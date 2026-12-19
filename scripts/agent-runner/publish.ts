@@ -438,8 +438,15 @@ export function prLinkComment(ticket: string, pr: { number: number; url: string 
 export type GitHubClient = {
   /** Push the gated commit from the runner's bare repository to this repo as the one branch (`<commit>:refs/heads/<branch>`, no tags, hooks off, no force), whatever the branch's ref holds by then. A failure says `final` when no retry mends it, and `unsent` when it stopped before the push ran (no token, say), so nothing can have reached GitHub. A final one says `workflow` when GitHub refused it for a workflow file the App may not write (github.ts `WORKFLOW_REFUSAL`, SMD-5306). */
   pushBranch: (opts: { branch: string; commit: string }) => Promise<{ ok: true } | { ok: false; detail: string; final?: boolean; unsent?: true; workflow?: true }>;
-  /** Fetch `main` as GitHub has it now into the bare repository, writing no ref, and give its commit (SMD-5306): run.ts reads its workflows against the gated commit's before the suites. Optional, so a stub needn't stand in for it; the App's client has it. Its `detail` carries no token, as the push's. */
-  fetchMain?: () => Promise<{ ok: true; sha: string } | { ok: false; detail: string }>;
+  /**
+   * Fetch `main` as GitHub has it now into the bare repository, keep it there as github.ts GITHUB_MAIN_REF (its one ref
+   * write, SMD-5327 PR 2b review pass 6), and give its commit (SMD-5306): run.ts reads its workflows against the gated
+   * commit's before the suites. `kept` says whether the ref was written: a write that fails still gives the commit,
+   * `kept: false` with why in `detail` (review pass 7), which a first run's step 7 reads as any other answer and a round
+   * (PR 2c) takes as a stop, its gate proving `main` by that ref. A round goes on only on `kept: true`. Optional, so a
+   * stub needn't stand in for it; the App's client has it. Its `detail` carries no token, as the push's.
+   */
+  fetchMain?: () => Promise<{ ok: true; sha: string; kept?: boolean; detail?: string } | { ok: false; detail: string }>;
   /**
    * Open a draft PR on this repo from the pushed branch, returning its number and URL. Must be idempotent: if a PR already
    * exists for this head, return it as `{ ok: true, number, url }` rather than failing — a publish that fails here is

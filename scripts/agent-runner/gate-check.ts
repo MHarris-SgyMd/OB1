@@ -21,7 +21,8 @@ import {
   branchFor, isFinished, listRuns, readRecord, readNoFollow, runId, slugOf, startRecord, updateRecord, writeNoFollow,
 } from "./record.ts";
 import { fixtureGit } from "./fixture-git.ts";
-import { FILE_CAP, GROWTH_CAP, fileCapProblem, parseTree, sizeProblem } from "./size.ts";
+import { GITHUB_MAIN_REF } from "./github.ts";
+import { COMMITS_CAP, FILE_CAP, GROWTH_CAP, LISTING_CAP, fileCapProblem, parseTree, sizeProblem } from "./size.ts";
 import { hostNameSpellings, type HostPath } from "./text.ts";
 
 const BOT = { name: "Agent Runner Bot", email: "bot@agent-runner.invalid" };
@@ -216,6 +217,207 @@ export async function selfCheck(): Promise<number> {
       await ok(() => JSON.stringify(failedOnly(other)) === JSON.stringify([want.check]), "another ticket's record, or one below changes/, fails it");
       const gone = branchOf("agent/smd-9-recordgone", [{ write: { "feature.txt": "the change\n", "changes/smd-9.md": "the record\n" } }, { remove: ["changes/smd-9.md"] }]);
       await ok(() => JSON.stringify(failedOnly(gone)) === JSON.stringify([want.check]), "a record one commit adds and the next removes fails it: the check reads the net change");
+    });
+
+    await section("a rework round's gate reads main: the CI-check set from main's tree, the line and the record on the branch's net change against main (SMD-5327 PR 2b)", async () => {
+      const want = fragmentFor("SMD-9");
+      const wr = join(fixture, "work-round");
+      git(["clone", "-q", bare, wr], fixture);
+      // The first run's branch: the work, its record, and a check of its own that imports a helper.
+      git(["switch", "-q", "-c", "agent/smd-9-first", base], wr);
+      const files: Record<string, string> = { "feature.txt": "the change\n", "changes/smd-9.md": "the record\n", "scripts/check-new.ts": 'import { h } from "./helper.ts";\nexport const x = h;\n', "scripts/helper.ts": "export const h = 1;\n" };
+      for (const [p, text] of Object.entries(files)) {
+        mkdirSync(join(wr, p, ".."), { recursive: true });
+        writeFileSync(join(wr, p), text);
+      }
+      git(["add", "--", ...Object.keys(files)], wr);
+      git(["commit", "-q", "-m", "[core] the first run (SMD-9)"], wr);
+      const firstHead = git(["rev-parse", "HEAD"], wr).stdout.trim();
+      git(["push", "-q", "origin", "agent/smd-9-first"], wr);
+      // A round over it: the helper and the work changed, the record left as it is; and one that deletes the record.
+      const round = (name: string, step: () => void): void => {
+        git(["switch", "-q", "-c", name, firstHead], wr);
+        step();
+        git(["commit", "-q", "-a", "-m", "[core] rework round 1 (SMD-9)"], wr);
+        git(["push", "-q", "origin", name], wr);
+      };
+      round("agent/smd-9-round", () => {
+        writeFileSync(join(wr, "scripts/helper.ts"), "export const h = 2;\n");
+        writeFileSync(join(wr, "feature.txt"), "the change, reworked\n");
+      });
+      round("agent/smd-9-round-del", () => {
+        writeFileSync(join(wr, "feature.txt"), "the change, reworked\n");
+        git(["rm", "-q", "changes/smd-9.md"], wr);
+      });
+      const onMain = gate(input({ base: firstHead, branch: "agent/smd-9-round", ciBase: base }));
+      const onBase = gate(input({ base: firstHead, branch: "agent/smd-9-round" }));
+      const failed = (r: GateResult) => r.checks.filter((c) => !c.pass).map((c) => `${c.name} — ${c.detail}`).join("; ");
+      await ok(() => onMain.pass && onMain.checks.find((c) => c.name === want.check)?.detail === "changes/smd-9.md", `with main named, a round that leaves the first run's record as it is passes, the record found on the net change against main${onMain.pass ? "" : `: ${failed(onMain)}`}`);
+      await ok(() => !onBase.pass && JSON.stringify(onBase.checks.filter((c) => !c.pass).map((c) => c.name)) === JSON.stringify([want.check]), "without it, the same round fails the record check alone: over the round's base it adds no record (the first run's gate, unchanged)");
+      await ok(() => JSON.stringify(onMain.ciCheckFiles) === JSON.stringify(["scripts/check-new.ts"]), `with main named, the PR body's line names what the branch changes against main, a check the first run added among it, and reads the set from main's tree, where no check imports the helper (named ${JSON.stringify(onMain.ciCheckFiles)})`);
+      await ok(() => JSON.stringify(onBase.ciCheckFiles) === JSON.stringify(["scripts/helper.ts"]), `without it, the line is the round's own change, read against its base's set, which the branch's own check widens (named ${JSON.stringify(onBase.ciCheckFiles)})`);
+      const deleted = gate(input({ base: firstHead, branch: "agent/smd-9-round-del", ciBase: base }));
+      await ok(() => !deleted.pass && deleted.checks.find((c) => c.name === want.check)?.pass === false, `with main named, a round that deletes the record fails the record check (${failed(deleted)})`);
+      const unread = gate(input({ base: firstHead, branch: "agent/smd-9-round", ciBase: "0".repeat(40) }));
+      await ok(() => !unread.pass && unread.checks.some((c) => c.name === "each commit's changes read" && !c.pass && c.detail.includes("main's names in")) && unread.checks.find((c) => c.name === want.check)?.pass === false, "a main the gate can't read fails its reads, and finds no record: no PR is made on a change it couldn't read against main");
+      const readsFail = (r: GateResult, has: string) => !r.pass && r.checks.some((c) => c.name === "each commit's changes read" && !c.pass && c.detail.includes(has));
+      const named = gate(input({ base: firstHead, branch: "agent/smd-9-round", ciBase: "main" }));
+      await ok(() => readsFail(named, "not a full commit id") && named.checks.find((c) => c.name === want.check)?.pass === false, "a main named by anything but a full commit id fails the gate's reads, with no read made against it (review pass 1)");
+      const offHistory = git(["-C", bare, "rev-parse", "refs/heads/agent/smd-9-x"], fixture).stdout.trim();
+      const off = gate(input({ base: firstHead, branch: "agent/smd-9-round", ciBase: offHistory }));
+      await ok(() => readsFail(off, "main is not in the branch's history") && off.checks.find((c) => c.name === want.check)?.pass === false && JSON.stringify(off.ciCheckFiles) === "[]", "a main the branch's history doesn't hold fails the gate's reads, and nothing is diffed against it: no record is found and no file named (review pass 1)");
+      const noDiff = gate(input({ base: firstHead, branch: "agent/smd-9-round", ciBase: base, deps: deps({ git: (args) => (args.includes("diff") && args.includes("--name-status") && args.includes(base) ? { code: 128, stdout: "", stderr: "fatal: the diff broke" } : git(args, fixture)) }) }));
+      await ok(() => readsFail(noDiff, "the branch's change against main") && readsFail(noDiff, "the diff broke") && !noDiff.checks.some((c) => c.detail.includes("main's names in")) && noDiff.checks.find((c) => c.name === want.check)?.pass === false, "main's tree read but the diff against it failing fails the gate's reads, named as that diff's (review pass 1)");
+      // Review pass 4: the gate checks for itself that ciBase is the newest main the branch brought in. A newer main
+      // merged into the first run's head (head first, main second, as round.ts makes it), and a round over that merge.
+      const mainCommit = (name: string, from: string, file: string): string => {
+        git(["switch", "-q", "-c", name, from], wr);
+        mkdirSync(join(wr, "scripts"), { recursive: true });
+        writeFileSync(join(wr, file), `export const ${name.replace(/-/g, "_")} = 1;\n`);
+        git(["add", "--", file], wr);
+        git(["commit", "-q", "-m", `[core] ${name}`], wr);
+        return git(["rev-parse", "HEAD"], wr).stdout.trim();
+      };
+      const newer = mainCommit("main-later", base, "scripts/check-later.ts");
+      // The bare repository's main, as ensureBareRepo fetches it every run: the gate needs ciBase in it (review pass 5).
+      const asMain = (commit: string): void => void git(["-C", bare, "update-ref", "refs/heads/main", commit], fixture);
+      const mergeInto = (branch: string, from: string, other: string, msg: string): string => {
+        git(["switch", "-q", "-c", branch, from], wr);
+        git(["merge", "-q", "--no-ff", "--no-edit", "-m", msg, other], wr);
+        return git(["rev-parse", "HEAD"], wr).stdout.trim();
+      };
+      const merge = mergeInto("agent/smd-9-merged", firstHead, "main-later", "[core] Merge main into the round (SMD-9)");
+      writeFileSync(join(wr, "feature.txt"), "the change, reworked over main\n");
+      git(["commit", "-q", "-a", "-m", "[core] rework round 1 (SMD-9)"], wr);
+      git(["push", "-q", "origin", "agent/smd-9-merged", "main-later"], wr);
+      asMain(newer);
+      const merged = (over: Partial<GateInput>) => gate(input({ base: merge, branch: "agent/smd-9-merged", ...over }));
+      const fresh = merged({ ciBase: newer });
+      await ok(() => fresh.pass && JSON.stringify(fresh.ciCheckFiles) === JSON.stringify(["scripts/check-new.ts"]), `the main the round's merge brought in passes, and main's own new check is not named the branch's (named ${JSON.stringify(fresh.ciCheckFiles)})${fresh.pass ? "" : `: ${failed(fresh)}`}`);
+      const older = merged({ ciBase: base });
+      await ok(() => readsFail(older, "which that main doesn't hold") && readsFail(older, "an older main would read main's own changes as the branch's") && older.checks.find((c) => c.name === want.check)?.pass === false && JSON.stringify(older.ciCheckFiles) === "[]", "an older main, still in the branch's history, beneath the round's merge of a newer one, is refused: the gate's reads fail, nothing diffed against it (review passes 3 and 4)");
+      // The reviewer's probe (review pass 4): merge1 brings `newer`, merge2 brings `newer2` over it; then the round's
+      // own change. Only the newest main passes.
+      const newer2 = mainCommit("main-later2", newer, "scripts/check-later2.ts");
+      git(["switch", "-q", "agent/smd-9-merged"], wr);
+      git(["switch", "-q", "-c", "agent/smd-9-twice"], wr);
+      git(["merge", "-q", "--no-ff", "--no-edit", "-m", "[core] Merge main again (SMD-9)", "main-later2"], wr);
+      const merge2 = git(["rev-parse", "HEAD"], wr).stdout.trim();
+      writeFileSync(join(wr, "feature.txt"), "the change, reworked twice\n");
+      git(["commit", "-q", "-a", "-m", "[core] rework round 2 (SMD-9)"], wr);
+      git(["push", "-q", "origin", "agent/smd-9-twice", "main-later2"], wr);
+      asMain(newer2);
+      const twice = (ciBase: string) => gate(input({ base: merge2, branch: "agent/smd-9-twice", ciBase }));
+      const newest = twice(newer2);
+      await ok(() => newest.pass && JSON.stringify(newest.ciCheckFiles) === JSON.stringify(["scripts/check-new.ts"]), `with two merges of main, the newest (merge2's) passes, reading only the branch's own change (named ${JSON.stringify(newest.ciCheckFiles)})${newest.pass ? "" : `: ${failed(newest)}`}`);
+      const behind = twice(newer);
+      await ok(() => readsFail(behind, `brings in ${newer2.slice(0, 9)}`) && JSON.stringify(behind.ciCheckFiles) === "[]", "the main merge1 brought in is refused, since merge2's second parent isn't in it (the reviewer's probe)");
+      // A round that merged nothing, over a start head that holds an earlier round's merge of a newer main: an older
+      // main is caught by that merge.
+      const roundOneHead = git(["rev-parse", "agent/smd-9-merged"], wr).stdout.trim();
+      git(["switch", "-q", "-c", "agent/smd-9-no-merge", roundOneHead], wr);
+      writeFileSync(join(wr, "feature.txt"), "the change, reworked again with no merge\n");
+      git(["commit", "-q", "-a", "-m", "[core] rework round 2 (SMD-9)"], wr);
+      git(["push", "-q", "origin", "agent/smd-9-no-merge"], wr);
+      const noMerge = (ciBase: string) => gate(input({ base: roundOneHead, branch: "agent/smd-9-no-merge", ciBase }));
+      const noMergeRound = noMerge(base);
+      const noMergeNewer = noMerge(newer);
+      await ok(() => !noMergeRound.pass && readsFail(noMergeRound, "which that main doesn't hold") && noMergeNewer.pass, "with no merge of its own, a round over a start head holding an earlier round's merge of a newer main passes that main and refuses an older one");
+      // main's own merge (a pull request's) above an older main is caught too.
+      const prTip = mainCommit("pr-tip", base, "scripts/pr-work.ts");
+      const mainMerged = mergeInto("main-merged", base, "pr-tip", "Merge pull request #1 from pr-tip");
+      mainCommit("agent/smd-9-on-merged", mainMerged, "feature-on-merged.txt");
+      git(["push", "-q", "origin", "agent/smd-9-on-merged", "main-merged", "pr-tip"], wr);
+      asMain(mainMerged);
+      const onMerged = (ciBase: string) => gate(input({ base: mainMerged, branch: "agent/smd-9-on-merged", ciBase }));
+      await ok(() => readsFail(onMerged(base), `brings in ${prTip.slice(0, 9)}`) && !onMerged(mainMerged).checks.some((c) => c.name === "each commit's changes read" && !c.pass), "a first run's head over main's own merge of a PR: the main below that merge is refused, the main that holds it read");
+      asMain(newer2);
+      // A merge of three parents, and one with main as its first parent, are no merge the runner makes.
+      mainCommit("main-third", base, "scripts/third.ts");
+      git(["switch", "-q", "-c", "agent/smd-9-octopus", firstHead], wr);
+      git(["merge", "-q", "--no-ff", "--no-edit", "-m", "[core] an octopus (SMD-9)", "main-later", "main-third"], wr);
+      const octopusHead = git(["rev-parse", "HEAD"], wr).stdout.trim();
+      git(["push", "-q", "origin", "agent/smd-9-octopus", "main-third"], wr);
+      const octopus = gate(input({ base: octopusHead, branch: "agent/smd-9-octopus", ciBase: base }));
+      await ok(() => readsFail(octopus, "has 3 parents, where the runner's merges have two") && JSON.stringify(octopus.ciCheckFiles) === "[]", "a merge of three parents above main is refused (review pass 4)");
+      const mainFirst = mergeInto("agent/smd-9-main-first", newer, firstHead, "[core] main first (SMD-9)");
+      git(["push", "-q", "origin", "agent/smd-9-main-first"], wr);
+      const flipped = gate(input({ base: mainFirst, branch: "agent/smd-9-main-first", ciBase: newer }));
+      await ok(() => readsFail(flipped, `brings in ${firstHead.slice(0, 9)}`) && JSON.stringify(flipped.ciCheckFiles) === "[]", "a merge with main as its first parent, the head second, is refused (review pass 4)");
+      // Review pass 5: ciBase must be in main. The round's own merge passes every other check (in the branch's history,
+      // no merge above it), and would read the first run's changes as main's, dropping its check from the line.
+      const NOT_MAIN = "is in neither main the bare repository holds";
+      const ownMerge = merged({ ciBase: merge });
+      await ok(() => readsFail(ownMerge, NOT_MAIN) && ownMerge.checks.find((c) => c.name === want.check)?.pass === false && JSON.stringify(ownMerge.ciCheckFiles) === "[]", `the round's own merge as main is refused: the gate's reads fail, nothing diffed against it (${failed(ownMerge)})`);
+      // The reviewer's probe: a round over that merge that edits the record, with the merge named as main.
+      git(["switch", "-q", "-c", "agent/smd-9-over-merge", merge], wr);
+      writeFileSync(join(wr, "changes/smd-9.md"), "the record, edited by the round\n");
+      git(["commit", "-q", "-a", "-m", "[core] rework round 1 (SMD-9)"], wr);
+      git(["push", "-q", "origin", "agent/smd-9-over-merge"], wr);
+      const overMerge = gate(input({ base: merge, branch: "agent/smd-9-over-merge", ciBase: merge }));
+      const overMergeFresh = gate(input({ base: merge, branch: "agent/smd-9-over-merge", ciBase: newer }));
+      await ok(() => readsFail(overMerge, NOT_MAIN) && JSON.stringify(overMerge.ciCheckFiles) === "[]" && overMergeFresh.pass && JSON.stringify(overMergeFresh.ciCheckFiles) === JSON.stringify(["scripts/check-new.ts"]), `a round over its merge that edits the record, with that merge named as main, is refused; with the main it merged, it passes and names the first run's check (${failed(overMergeFresh)})`);
+      const mainFails = merged({ ciBase: newer, deps: deps({ git: (args) => (args.includes("refs/heads/main") ? { code: 128, stdout: "", stderr: "fatal: no main here" } : git(args, fixture)) }) });
+      await ok(() => readsFail(mainFails, "refs/heads/main unread: fatal: no main here") && readsFail(mainFails, `${GITHUB_MAIN_REF} unread`) && JSON.stringify(mainFails.ciCheckFiles) === "[]", "a read of main that fails, with no GitHub main kept, fails the gate's reads, nothing diffed");
+      // Review pass 6, the lagging checkout: the bare repository's main is the main checkout's origin/main, copied with
+      // no network, at M0 (base); GitHub's main, M1 (newer), is kept under GITHUB_MAIN_REF by the runner's fetch; the
+      // round merged M1.
+      const asGitHubMain = (commit: string | null): void => void git(["-C", bare, "update-ref", ...(commit === null ? ["-d", GITHUB_MAIN_REF] : [GITHUB_MAIN_REF, commit])], fixture);
+      asMain(base);
+      const lagging = merged({ ciBase: newer });
+      asGitHubMain(newer);
+      const caughtUp = merged({ ciBase: newer });
+      const ownOverGitHub = merged({ ciBase: merge });
+      const githubFails = merged({ ciBase: newer, deps: deps({ git: (args) => (args.includes(GITHUB_MAIN_REF) ? { code: 128, stdout: "", stderr: "fatal: no ref here" } : git(args, fixture)) }) });
+      asGitHubMain(base);
+      const neither = merged({ ciBase: newer });
+      asGitHubMain(null);
+      asMain(newer2);
+      await ok(() => readsFail(lagging, NOT_MAIN) && readsFail(lagging, `not in refs/heads/main`) && readsFail(lagging, `${GITHUB_MAIN_REF} unread`), `(the probe) with the checkout's main at M0 and no GitHub main kept, the round that merged GitHub's M1 fails its reads, as at review pass 5 (${failed(lagging)})`);
+      await ok(() => caughtUp.pass && JSON.stringify(caughtUp.ciCheckFiles) === JSON.stringify(["scripts/check-new.ts"]), `with GitHub's M1 kept as ${GITHUB_MAIN_REF}, the round that merged it passes with ciBase M1, though the checkout's main lags at M0 (${failed(caughtUp)})`);
+      await ok(() => readsFail(ownOverGitHub, NOT_MAIN) && readsFail(ownOverGitHub, `not in ${GITHUB_MAIN_REF}`) && JSON.stringify(ownOverGitHub.ciCheckFiles) === "[]", "the round's own merge as main is still refused, in neither main");
+      await ok(() => readsFail(githubFails, `${GITHUB_MAIN_REF} unread: fatal: no ref here`) && readsFail(githubFails, "not in refs/heads/main"), "a read of GitHub's main that fails is that alternative failing, and with the checkout's main lagging, the reads fail");
+      await ok(() => readsFail(neither, `not in ${GITHUB_MAIN_REF}`) && readsFail(neither, "not in refs/heads/main") && JSON.stringify(neither.ciCheckFiles) === "[]", "with neither ref holding ciBase (both at M0), the round that merged M1 fails its reads, nothing diffed");
+      // Review pass 7: a symbolic ref planted at either name would steer the ancestry read to the ref it names. The
+      // reviewer's probe: ciBase the round's own merge, GitHub's main a symbolic ref to the round's branch.
+      const symref = (ref: string, target: string | null): void => void git(["-C", bare, ...(target === null ? ["update-ref", "--no-deref", "-d", ref] : ["symbolic-ref", ref, target])], fixture);
+      asMain(base);
+      symref(GITHUB_MAIN_REF, "refs/heads/agent/smd-9-merged");
+      const steered = merged({ ciBase: merge });
+      const steeredFresh = merged({ ciBase: newer });
+      symref(GITHUB_MAIN_REF, null);
+      symref("refs/heads/main", "refs/heads/agent/smd-9-merged");
+      const steeredMain = merged({ ciBase: merge });
+      symref("refs/heads/main", null);
+      asMain(newer2);
+      const SYMREF = "is a symbolic ref (to refs/heads/agent/smd-9-merged), which the runner never writes";
+      await ok(() => readsFail(steered, NOT_MAIN) && readsFail(steered, `${GITHUB_MAIN_REF} ${SYMREF}`) && readsFail(steered, "not in refs/heads/main") && JSON.stringify(steered.ciCheckFiles) === "[]", `(the probe) with GitHub's main a symbolic ref to the round's branch, the round's own merge as ciBase is still refused (review pass 7: ${failed(steered)})`);
+      await ok(() => readsFail(steeredFresh, `${GITHUB_MAIN_REF} ${SYMREF}`) && JSON.stringify(steeredFresh.ciCheckFiles) === "[]", "the symbolic ref is refused whatever ciBase is: with the checkout's main lagging, the main the round merged fails its reads too");
+      await ok(() => readsFail(steeredMain, `refs/heads/main ${SYMREF}`) && readsFail(steeredMain, `${GITHUB_MAIN_REF} unread`) && JSON.stringify(steeredMain.ciCheckFiles) === "[]", "a symbolic ref at refs/heads/main is refused alike");
+      // Review pass 5: newerMainIn's reads, each failing, injected. Merge-base on a merge's second parent (its last
+      // argument ciBase) failing; the listing failing, cut past its bytes, past its count, or holding a line it can't read.
+      const isNewerCheck = (args: string[]) => args.includes("--is-ancestor") && args[args.length - 1] === newer;
+      const baseFails = merged({ ciBase: newer, deps: deps({ git: (args) => (isNewerCheck(args) ? { code: 128, stdout: "", stderr: "fatal: bad object" } : git(args, fixture)) }) });
+      await ok(() => readsFail(baseFails, "holds what the merge") && readsFail(baseFails, "fatal: bad object") && JSON.stringify(baseFails.ciCheckFiles) === "[]", "a merge-base read on a merge's second parent that exits 128 fails the gate's reads, never a pass");
+      const listing: { args: string[]; maxBytes: number | undefined }[] = [];
+      const withList = (answer: { code: number; stdout: string; stderr: string; overflow?: boolean }, mergeBase?: number) => merged({ ciBase: newer, deps: deps({ git: (args, opts) => {
+        if (args.includes("rev-list") && args.includes("--merges")) {
+          listing.push({ args, maxBytes: opts?.maxBytes });
+          return answer;
+        }
+        return mergeBase !== undefined && isNewerCheck(args) ? { code: mergeBase, stdout: "", stderr: "" } : git(args, fixture);
+      } }) });
+      const listFails = withList({ code: 128, stdout: "", stderr: "fatal: the listing broke" });
+      await ok(() => readsFail(listFails, "the merges in the branch's history above main") && readsFail(listFails, "the listing broke") && JSON.stringify(listFails.ciCheckFiles) === "[]", "a listing of the merges that fails fails the gate's reads");
+      const garbled = withList({ code: 0, stdout: "not a commit line\n", stderr: "" });
+      const single = withList({ code: 0, stdout: `${"a".repeat(40)} ${"b".repeat(40)}\n`, stderr: "" });
+      await ok(() => readsFail(garbled, "a line the gate couldn't read (not a commit line)") && readsFail(single, "a line the gate couldn't read"), "a listing line that isn't ids, or names one parent, fails the gate's reads");
+      const cut = withList({ code: 0, stdout: "", stderr: "", overflow: true });
+      await ok(() => readsFail(cut, `ran past ${LISTING_CAP} bytes, so it was cut`) && listing.every((l) => l.maxBytes === LISTING_CAP && l.args.includes(`--max-count=${COMMITS_CAP + 1}`)), "a listing cut past its bytes fails the gate's reads, and every listing is asked for under size.ts's bounds");
+      const many = withList({ code: 0, stdout: Array.from({ length: COMMITS_CAP + 1 }, (_, n) => `${n.toString(16).padStart(40, "c")} ${"a".repeat(40)} ${"b".repeat(40)}`).join("\n") + "\n", stderr: "" }, 0);
+      const enough = withList({ code: 0, stdout: Array.from({ length: COMMITS_CAP }, (_, n) => `${n.toString(16).padStart(40, "c")} ${"a".repeat(40)} ${"b".repeat(40)}`).join("\n") + "\n", stderr: "" }, 0);
+      await ok(() => readsFail(many, `more than ${COMMITS_CAP}, past what the gate reads`) && enough.pass, `more than ${COMMITS_CAP} merges listed fails the gate's reads; ${COMMITS_CAP}, each bringing in what main holds, pass`);
+      asMain(base);
     });
 
     await section("the gate fails each bad branch or diff", async () => {

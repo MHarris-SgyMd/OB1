@@ -33,9 +33,10 @@ import { HOST_PATH_CHECK, gate, type Commitlint, type GitRun, type ScanSecrets }
 import { branchFor, bundleFile, clonePath, CLAUDE_CODE_CAP, diffFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type ReviewCounts, type RunRecord, type SessionCost, type Step } from "./record.ts";
 import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
-import { hostPathList, maskTokens, oneLine, realOrNull, scrubHost, scrubNames, scrubPaths, type HostPath } from "./text.ts";
+import { hostPathList, maskTokens, oneLine, realOrNull, scrubHost, scrubNames, scrubPaths, withoutTextSelectors, type HostPath } from "./text.ts";
 import { BOUND_WORDS, boundedDiff, sizeProblem, type SizeRefusal } from "./size.ts";
 import { OBJECT_ID, rebaseOnto, workflowsEntry } from "./rebase.ts";
+import type { FeedbackItem } from "./rework.ts";
 
 /** One session run, as the orchestrator asks for it. The caller turns this into a SessionSpec and calls session.ts's `runSession`; the self-check stubs it. */
 export type SessionRequest = {
@@ -101,12 +102,13 @@ export type RunDeps = {
    */
   hostNames: string[];
   /**
-   * `main` as GitHub has it now, fetched into the bare repository with no ref written (SMD-5306; github.ts
-   * `fetchMain`): read once the gate has passed, so a commit whose workflow files differ from `main`'s is put on `main`
+   * `main` as GitHub has it now, fetched into the bare repository and kept there as github.ts GITHUB_MAIN_REF alone
+   * (SMD-5306, SMD-5327 PR 2b review pass 6; github.ts `fetchMain`): read once the gate has passed, so a commit whose workflow files differ from `main`'s is put on `main`
    * and gated again (`ontoMain`) before the suites run and the publish pushes it. Given only to a run asked to publish
-   * (live-run.ts); without it the gated commit is published as it is.
+   * (live-run.ts); without it the gated commit is published as it is. `kept: false` (the ref's write failed; review
+   * pass 7) changes nothing here: step 7 reads the commit as it did before the ref.
    */
-  mainNow?: () => Promise<{ ok: true; sha: string } | { ok: false; detail: string }>;
+  mainNow?: () => Promise<{ ok: true; sha: string; kept?: boolean; detail?: string } | { ok: false; detail: string }>;
   /** The clock, for the run id and the record's timestamps; the self-check pins it. */
   now: () => Date;
 };
@@ -501,8 +503,16 @@ const FORMAT_CHARS = /\p{Cf}/gu;
  * another word. Single-character classes, so nothing backtracks past linear time.
  */
 const CODE_LEAD = /^[\s>*_`#|+\-]*(?:\d{1,4}[.)][\s*_`]*)?$/;
-/** What follows the code on an answer: the finding's label (`F` and its number), markdown allowed around it, a colon and the answer. */
-const ANSWER_TAIL = /^[*_`]*\s+[*_`]*F(\d{1,4})[*_`]*\s*:(.*)$/i;
+/**
+ * What follows the code on an answer: the label (`F` and its number, or a rework round's `R` and its number, SMD-5327
+ * PR 2b), markdown allowed around it, a colon and the answer. One label alone, so an answer by another is no answer.
+ */
+const ANSWER_TAILS: Record<AnswerLabel, RegExp> = {
+  F: /^[*_`]*\s+[*_`]*F(\d{1,4})[*_`]*\s*:(.*)$/i,
+  R: /^[*_`]*\s+[*_`]*R(\d{1,4})[*_`]*\s*:(.*)$/i,
+};
+/** The labels an answer is read by: a first run's findings (`F`), a rework round's feedback items (`R`). */
+export type AnswerLabel = "F" | "R";
 /** What follows the code on a new problem: `new`, markdown allowed around it, a colon and the problem. */
 const NEW_TAIL = /^[*_`]*\s+[*_`]*new[*_`]*\s*:(.*)$/i;
 /** What follows the code on a first read's finding: `finding`, markdown allowed around it, a colon and the finding (SMD-5130). */
@@ -561,26 +571,34 @@ function openedWith(lead: string): string {
  * - `answered` says which findings had any answer: the run takes the resume only when every finding has one.
  * - `<code> new: ...` lists a new problem (`added`), but for an empty one or one saying there is none. An answer to a
  *   label past the last finding is listed as one too (`F<n>: ...`), so nothing the read says of the changes is lost.
+ * `label` is the one answers are read by: `F` for a first run's findings, `R` for a rework round's feedback items
+ * (SMD-5327 PR 2b, brief.ts buildRoundReviewBrief). A line answering by the other label is no answer. With `R`, an
+ * answer to an item past the last one is not listed as a new problem: it answers feedback the maintainer never gave,
+ * so it must not resume the worker (`roundResumeFindings`; review pass 1). New problems come by `new:`.
+ * - `stray` keeps those answers past the last item, `R<n>: ...` each, so the round's record and its PR comment can show
+ *   what the review said of them (PR 2c, SMD-5328; review pass 2); `roundResumeFindings` doesn't read it. With `F` it
+ *   is always empty, its answers past the last finding being in `added` as before.
  */
-export function parseSecondReview(report: string, count: number, code: string): { addressed: boolean[]; answered: boolean[]; answers: string[]; added: string[] } {
+export function parseSecondReview(report: string, count: number, code: string, label: AnswerLabel = "F"): { addressed: boolean[]; answered: boolean[]; answers: string[]; added: string[]; stray: string[] } {
   const yes = new Set<number>();
   const no = new Set<number>();
   const answers: string[][] = Array.from({ length: count }, () => []);
   const added: string[] = [];
-  if (code === "") return { addressed: [], answered: [], answers: [], added: [] };
+  const stray: string[] = [];
+  if (code === "") return { addressed: [], answered: [], answers: [], added: [], stray: [] };
   for (const raw of report.split(LINE_END)) {
     const line = raw.replace(FORMAT_CHARS, "").trimEnd();
     const at = line.indexOf(code);
     if (at < 0 || !CODE_LEAD.test(line.slice(0, at))) continue;
     const opened = openedWith(line.slice(0, at));
     const after = line.slice(at + code.length);
-    const t = ANSWER_TAIL.exec(after);
+    const t = ANSWER_TAILS[label].exec(after);
     const n = t ? Number(t[1]) : 0;
     if (t && n >= 1) {
       const answer = unwrapped(opened, t[2]!);
       const bare = bareOf(answer);
       if (bare === "") continue;
-      if (n > count) added.push(`F${n}: ${answer}`);
+      if (n > count) (label === "F" ? added : stray).push(`${label}${n}: ${answer}`);
       else if (BARE_ADDRESSED.test(bare)) yes.add(n);
       else {
         no.add(n);
@@ -601,7 +619,33 @@ export function parseSecondReview(report: string, count: number, code: string): 
     answered: numbers.map((n) => yes.has(n) || no.has(n)),
     answers: answers.map((r) => r.join("; ")),
     added,
+    stray,
   };
+}
+
+/**
+ * The findings a rework round's review leaves for the worker's one resume (SMD-5327 PR 2b; the maintainer's call,
+ * 2026-12-17): each feedback item the review answered open, or left unanswered, with the maintainer's words and the
+ * review's, and each new problem it listed. `parsed` is `parseSecondReview` of the review's report, read with the label
+ * `R` over `items`. One finding a line (the resume brief lists them so, and the second read labels them F1, F2 …), so an
+ * item's text is folded onto one line. The text is GitHub's rendered text (`FeedbackItem.text`), never its Markdown,
+ * as the brief carries it (brief.ts feedbackBlock; review pass 7, the maintainer's call (a)): brief.ts
+ * `feedbackProblem` has refused an item without one. None when every item was addressed and nothing new was found.
+ *
+ * The caller first checks the review produced a report: its answer code on some line. A review that took its way out,
+ * or wrote no report, reads here as every item unanswered and would resume the worker on all of them, where a first
+ * run sends a review with no report to a person (review pass 1).
+ */
+export function roundResumeFindings(parsed: ReturnType<typeof parseSecondReview>, items: FeedbackItem[]): string[] {
+  // The text a model reads, a text character's lone U+FE0F taken out (text.ts withoutTextSelectors; review pass 7).
+  const line = (t: string): string => withoutTextSelectors(t).replace(/\s+/g, " ").trim();
+  const where = (item: FeedbackItem): string => (item.kind === "line" ? ` on ${line(item.path ?? "a file not given")}${typeof item.line === "number" ? ` line ${item.line}` : ""}` : "");
+  const open = items.flatMap((item, i) => {
+    if (parsed.addressed[i] === true) return [];
+    const said = parsed.answered[i] === true ? `the review's answer: ${line(parsed.answers[i] ?? "")}` : "the review left it unanswered";
+    return [`R${i + 1} (the maintainer's ${item.kind === "comment" ? "comment" : item.kind === "review" ? "review" : "line comment"}${where(item)}): ${line(item.text ?? "")} — ${said}`];
+  });
+  return [...open, ...parsed.added.map((a) => `a new problem the review found: ${line(a)}`)];
 }
 
 /** A fresh answer code for one second read: `R` and ten hex digits, made by the runner after the resumed worker ended. */
