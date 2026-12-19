@@ -2,7 +2,7 @@
 // read them, and the brain answers for each whether it is still at that version, and whether it is fit to act on and
 // why not. One read of SMD-3887's thought_validity for the ids (migration 165), the version compared, and the
 // eligibility rule applied (core/eligible.ts). The brain keeps no record of what a client read: the client holds the
-// versions, from a validity read today and from each hit once search, list and fetch carry them (PR 2).
+// versions, from each hit of search_thoughts, list_thoughts and fetch (PR 2, core/versions.ts) or from a validity read.
 //
 // A version is a thought's content fingerprint, and the seq of the newest event in its audit log (the record's row 7).
 // `textMoved` compares the fingerprint alone: an edit of the text as the fingerprint reads it, which folds case and

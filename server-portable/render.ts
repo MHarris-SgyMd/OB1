@@ -49,6 +49,7 @@ import type { ItemProposal, OpenItem, OpenItemEvent } from "./open-items.ts";
 import type { CaptureDeliverableCode, CaptureDeliverableResult, CaptureSummary, DeliverableHistoryCode, DeliverableHistoryResult, VerifyDeliverableCode, VerifyDeliverableResult } from "./core/deliverables.ts";
 import type { Deliverable, DeliverableEvent, DeliverableVerification } from "./deliverables.ts";
 import type { ValidityCode, ValidityResult } from "./core/validity.ts";
+import type { HitVersion } from "./core/versions.ts";
 import type { RevalidateCode, RevalidateResult, RevalidatedThought } from "./core/revalidate.ts";
 import { reasonWords } from "./core/eligible.ts";
 import { MARK_READ_FAILED, type MarkUnread, type ValidityFound, type ValidityPart, type ValidityRecord, type ValidityThought } from "./validity.ts";
@@ -115,6 +116,8 @@ const TIME_KEY = /(?:At|_at)$|^(?:since|oldest|newest|notBefore)$/;
 const ID_KEY = /^(?:id|after|cursor|supersedes|supersededBy|supersedesBefore|supersedesAfter|duplicateOf|fingerprintHeldBy|onto|heldKey|byClientKey|clientKey|thought|item|proposal)$|Ids?$/;
 /** A sha256 in hex, as forget_thought's evidence names the record a thought was ingested as (139): no sentence fits. */
 const SHA256 = /^[0-9a-f]{64}$/;
+/** A thought's content fingerprint as a version carries it (SMD-3900 PR 2): the stored key, which a write outside the brain's functions may leave in capitals. */
+const FINGERPRINT = /^[0-9a-f]{64}$/i;
 
 /**
  * The rule at the chokepoint (review pass 6): every string a picker hands over
@@ -161,6 +164,8 @@ function guard(v: unknown, key = ""): unknown {
   // An embedding's id (SMD-4212's little gap): the server's own setting, `<model>@<dim>`, held to no space, so no sentence.
   if (typeof v === "string" && (key === "embeddingId" || key === "measuredOn")) return EMBEDDING_ID.test(v) ? v : null;
   if (typeof v === "string" && key === "identitySha256") return SHA256.test(v) ? v : null;
+  // A result's version (SMD-3900 PR 2): its fingerprint, 64 hex digits in either case, as revalidate takes one.
+  if (typeof v === "string" && key === "fingerprint") return FINGERPRINT.test(v) ? v : null;
   // Who decided a settled part, in list_settled_parts' value (SMD-4446 PR 3b-2, the maintainer's word of 2026-12-15:
   // the value gave the time of a part's decision, which a later decision passes back, without who made it or with
   // what note, both of which were in the text alone). The reviewer's `name` is a key's name, held as a claim's holder
@@ -443,6 +448,38 @@ const settledShownRead = (v: { settled?: unknown; settledMore?: unknown }): { pa
   return parts.every(isSettledShown) ? { parts, more: read.more } : null;
 };
 
+/**
+ * A result's version as the reply reads it (SMD-3900 PR 2): undefined where the value carries none (plan_context's
+ * hits, a REST core older than this MCP server), null where it was not read or is of no version's shape: a
+ * fingerprint of 64 hex digits, a seq that is a whole number from 0 or null, `auditUnread` a boolean, and no seq
+ * beside an unread log. One reading for the line and the field.
+ */
+function versionRead(h: { version?: unknown }): HitVersion | null | undefined {
+  if (h.version === undefined) return undefined;
+  const v = h.version as { fingerprint?: unknown; seq?: unknown; auditUnread?: unknown } | null;
+  if (v === null || typeof v !== "object" || typeof v.fingerprint !== "string" || !FINGERPRINT.test(v.fingerprint) || typeof v.auditUnread !== "boolean") return null;
+  if (v.seq !== null && !(typeof v.seq === "number" && Number.isSafeInteger(v.seq) && v.seq >= 0)) return null;
+  if (v.auditUnread && v.seq !== null) return null;
+  return { fingerprint: v.fingerprint, seq: v.seq, auditUnread: v.auditUnread };
+}
+/** A result's `version` field: only where the value carries one, so plan_context's hits stay as they are. */
+const versionField = (h: { version?: unknown }): { version?: HitVersion | null } => {
+  const r = versionRead(h);
+  return r === undefined ? {} : { version: r };
+};
+/**
+ * A result's `Version:` line: what revalidate takes, the fingerprint whole and the seq; none where the value carries
+ * no version. A seq null is a log with no event, which revalidate compares as held; under an unread log there is no
+ * seq to give.
+ */
+export function versionLine(h: { version?: unknown }): string | null {
+  const r = versionRead(h);
+  if (r === undefined) return null;
+  if (r === null) return "Version: not read (read the thought again to hold one)";
+  if (r.auditUnread) return `Version: fingerprint ${r.fingerprint}, no seq (the audit log could not be read)`;
+  return `Version: fingerprint ${r.fingerprint}, seq ${r.seq === null ? "null (no event in its log)" : r.seq}`;
+}
+
 /** search_thoughts: per hit its id, date, scores, the newer thought that supersedes it, why it was demoted, its trust, its moved tickets and its claims; the window prefer_current read. */
 const safeSearch = (f: MarkFacts): Safe<SearchThoughtsResult> => (v) => ({
   preferCurrent: v.preferCurrent,
@@ -454,7 +491,8 @@ const safeSearch = (f: MarkFacts): Safe<SearchThoughtsResult> => (v) => ({
   // SMD-3668: the priority ranking's weight, floor and window; null with neither set. (A REST core older than this server
   // refuses the inputs this one always sends, as it does prefer_current's, so it never answers without the field.)
   priority: v.priority ?? null,
-  hits: v.hits.map(safeHit),
+  // SMD-3900 PR 2: each hit's version, which plan_context's hits (safeHit's other reader) do not carry.
+  hits: v.hits.map((h) => ({ ...safeHit(h), ...versionField(h) })),
   ...unreviewedReadField(f),
 });
 /** A search_thoughts hit's safe fields (and a plan_context knowledge hit's, SMD-2684): ids, times, scores, trust and its labels. */
@@ -476,7 +514,7 @@ const safeKeyword = (f: MarkFacts): Safe<KeywordResult> => (v) => ({
 });
 /** list_thoughts: per thought its id, date, the newer thought that supersedes it, its trust and its claims; the page's sort and the next page's cursor (SMD-2995). */
 const safeList = (f: MarkFacts): Safe<ListThoughtsResult> => (v) => ({
-  thoughts: v.thoughts.map((t) => ({ id: t.id, created_at: t.created_at, supersededBy: t.supersededBy, trust: trustOf(t.metadata), ...claimedFields(t), ...relationsFields(t), ...priorityFields(t), ...settledFields(t) })),
+  thoughts: v.thoughts.map((t) => ({ id: t.id, created_at: t.created_at, supersededBy: t.supersededBy, trust: trustOf(t.metadata), ...versionField(t), ...claimedFields(t), ...relationsFields(t), ...priorityFields(t), ...settledFields(t) })),
   sort: v.sort,
   cursor: v.cursor,
   ...unreviewedReadField(f),
@@ -1145,7 +1183,7 @@ export const renderFetch = (o: Outcome<FetchedThought>): Reply =>
  * search_thoughts' hit blocks, one a hit: its header, labels, who wrote it, its metadata one value a line, and its text
  * fenced. Shared with plan_context's knowledge section (SMD-2684), so a hit reads the same in both.
  */
-function hitBlocks(data: readonly SearchHit[], literal: string | null): string[] {
+function hitBlocks(data: readonly (SearchHit & { version?: unknown })[], literal: string | null): string[] {
   const onPage = new Map(data.map((t, i) => [t.id, `Result ${i + 1}`]));
   return data.map(
     (t, i) => {
@@ -1163,6 +1201,9 @@ function hitBlocks(data: readonly SearchHit[], literal: string | null): string[]
         // same way for the same block format. SMD-1248.
         `ID: ${t.id}`,
       ];
+      // SMD-3900 PR 2: the version it was read at, under its id, which is what revalidate takes beside it.
+      const version = versionLine(t);
+      if (version) parts.push(version);
       // 025: mark a hit a newer thought replaces, and name the replacement,
       // so the reader is not left ranking a superseded version as current.
       if (t.supersededBy) parts.push(`⚠ Superseded by a newer thought — ID ${t.supersededBy}`);
@@ -1398,6 +1439,9 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
         // e2e suite ([8]) matched on and a client may too.
         const by = actorLine(m);
         const who = by ? `\n   ${by}` : "";
+        // SMD-3900 PR 2: the version it was read at, after the id and who wrote it, the content-then-ID adjacency kept.
+        const version = versionLine(t);
+        const versioned = version ? `\n   ${version}` : "";
         // SMD-1724: an ingested row's notice goes BEFORE its text, the one
         // place in this format a reader meets it first; the content-then-ID
         // adjacency stays.
@@ -1408,7 +1452,7 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
         // SMD-2483: the text fenced and indented as the block is, every line
         // of it — no blank line inside an item, and no line of the text a
         // next item or an `ID:` line.
-        return `${i + 1}. [${displayDate(t.created_at) ?? "undated"}] (${metaText(m.type, TYPE_MAX) || "??"}${tags ? " - " + tags : ""})${warn}\n${fenceText(t.content, "   ")}\n   ID: ${t.id}${who}${mark}`;
+        return `${i + 1}. [${displayDate(t.created_at) ?? "undated"}] (${metaText(m.type, TYPE_MAX) || "??"}${tags ? " - " + tags : ""})${warn}\n${fenceText(t.content, "   ")}\n   ID: ${t.id}${who}${versioned}${mark}`;
       }
     );
     // SMD-2995: the next page's cursor, last, when more follow — what a caller passes as `after`.
@@ -3617,7 +3661,8 @@ const fetchedMarked = (v: FetchedThought): FetchedThought => {
   // 3c-1's review pass 6: this line compared the trust for itself; the two agree today, and would part if the
   // helper's rule widened).
   const settled = read ? { settled: read.parts.map((p) => { const notice = ingestedNotice({ trust: p.by.trust }); return notice ? { ...p, shownBy: `${notice}\n\n${p.shownBy}`, by: otherMarked(p.by) } : p; }), ...(read.more > 0 ? { settledMore: read.more } : {}) } : read === null ? { settled: null } : {};
-  return { ...rest, ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${parts ? `[settled in part: ${parts}] ` : read === null ? SETTLED_UNREAD_TITLE : ""}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(read === null ? { settledNote: unfit ? SETTLED_UNFIT_COMPAT : SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
+  // SMD-3900 PR 2: the version by the pages' reading (versionRead): null where it is of no version's shape.
+  return { ...rest, ...versionField(v), ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${parts ? `[settled in part: ${parts}] ` : read === null ? SETTLED_UNREAD_TITLE : ""}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(read === null ? { settledNote: unfit ? SETTLED_UNFIT_COMPAT : SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
 };
 const inTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>, own = OWN_KEY) =>
   `Refused: ${workText(r.ticket, r.piece)} is covered by ${r.heldBy.length === 1 ? "a live claim" : `${r.heldBy.length} live claims`}: ${r.heldBy.map(heldLine).join("; ")}. A whole ticket and any of its pieces are the same work. ${r.heldBy.some((c) => c.ownKey) ? own : "Leave it to its holder, or claim other work."}`;

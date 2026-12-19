@@ -739,6 +739,24 @@ read that fails, gives `claimed: null`, which the text tools say in a line and
 `claimsNote`, and the read goes on.
 Like `moved`, it never moves a rank.
 
+### The version a result was read at (SMD-3900 PR 2)
+
+`search_thoughts`, `list_thoughts` and `fetch` give each result its `version`,
+the version it was read at, so a client can hold it and give it to `revalidate`
+before a consequential step: `fingerprint` (the content fingerprint, the stored
+key, else the text's), `seq` (the seq of the newest event in its audit log, null
+where the log holds none) and `auditUnread` (true where the server's role may not
+read the audit log: then every seq is null and a client gives the fingerprint
+alone). It is the version `validity` reads (165), from one read a page after the
+page's own, and only for a row whose text and metadata are still what the page
+returned: a row edited or stamped between the two reads carries `version: null`,
+as does every result when the read fails (the log says why, once a reason), so a
+client never holds a version newer than what it read. Over MCP the text says
+`Version: fingerprint <64 hex digits>, seq <n>` under the id (after the `By:` line
+in `list_thoughts`), and the structured value carries the field. `plan_context`'s
+hits carry none (SMD-5233), nor do `search` and `search_thoughts_keyword`'s: the
+maintainer named these three reads (2026-12-18). It never moves a rank.
+
 ## Steps
 
 ### 1. Install
@@ -2516,7 +2534,7 @@ REST and MCP alike:
 | Tool | REST | Group | Answers |
 | --- | --- | --- | --- |
 | `validity` | `GET /v1/validity?ids=…` (`ids` once per id) | read | `{cap, thoughts}`, and `settledUnread` where the partly settled mark was not read: each thought's three states with the records each was read from, the mark beside its validity state, its version and `unread`; an id that is no thought `found: false`, `forgotten` and `forgottenAt` |
-| `revalidate` | `POST /v1/revalidate` | read | `{cap, thoughts}` (SMD-3900 PR 1): the check before acting on what a client read. The body is `{thoughts: [{id, fingerprint?, seq?}]}`, up to 100, each with the version it was read at (validity's `version`). Each answers in the order asked, a repeat again: `held` (what was given), `now` (its fingerprint and newest audit seq, null for an id that is no thought), `moved` (a part held differs: an edit, or any later event), `textMoved` (the fingerprint held differs: it folds case and spacing, and is the stored key), `seqMoved` (the seq held differs), each null where nothing of the kind was held or compared (the seq's also where the audit log could not be read, `auditUnread` then true; a seq held as null, a thought read at no event, is compared, so a client gives no seq where validity's `unread` named `audit`), and `eligible` with `reasons` and `othersMoved`. Fit to act on: validity unchallenged or supported, freshness current, legacy or none, and no axis unknown (the maintainer's rule, 2026-12-18, `docs/claim-validity.md`); the review axis alone leaves nothing out, so a pending proposal leaves out the side it would supersede by validity, and neither side by its review; a view stale only through another thought's edit or removal (a proposal's or a relation's row once the other side is edited) is not counted, and `othersMoved` lists those thoughts, so an edit of the side that falls leaves the standing side in, and an edit of the standing side's own text puts it out until the pass judges the pair again; requested counts whoever's text moved, so once an operator's rebuild or re-judge (`db/consolidate.ts --rejudge`), or a forget, marks the shared row, the standing side is out again until the pass judges the pair again (a generated section's row, until an operator writes the section). One read of `thought_validity` for the distinct ids; it labels nothing and moves no rank. Refused (400): an empty list or more than 100, an id that is no uuid, a fingerprint that is not 64 hex digits, a seq that is no whole number from 0, and any other key (validity's `version` object among them: its fingerprint and seq go beside the id) |
+| `revalidate` | `POST /v1/revalidate` | read | `{cap, thoughts}` (SMD-3900 PR 1): the check before acting on what a client read. The body is `{thoughts: [{id, fingerprint?, seq?}]}`, up to 100, each with the version it was read at (a hit's `version` from `search_thoughts`, `list_thoughts` or `fetch`, or validity's). Each answers in the order asked, a repeat again: `held` (what was given), `now` (its fingerprint and newest audit seq, null for an id that is no thought), `moved` (a part held differs: an edit, or any later event), `textMoved` (the fingerprint held differs: it folds case and spacing, and is the stored key), `seqMoved` (the seq held differs), each null where nothing of the kind was held or compared (the seq's also where the audit log could not be read, `auditUnread` then true; a seq held as null, a thought read at no event, is compared, so a client gives no seq where a hit's version says `auditUnread`, or validity's `unread` named `audit`), and `eligible` with `reasons` and `othersMoved`. Fit to act on: validity unchallenged or supported, freshness current, legacy or none, and no axis unknown (the maintainer's rule, 2026-12-18, `docs/claim-validity.md`); the review axis alone leaves nothing out, so a pending proposal leaves out the side it would supersede by validity, and neither side by its review; a view stale only through another thought's edit or removal (a proposal's or a relation's row once the other side is edited) is not counted, and `othersMoved` lists those thoughts, so an edit of the side that falls leaves the standing side in, and an edit of the standing side's own text puts it out until the pass judges the pair again; requested counts whoever's text moved, so once an operator's rebuild or re-judge (`db/consolidate.ts --rejudge`), or a forget, marks the shared row, the standing side is out again until the pass judges the pair again (a generated section's row, until an operator writes the section). One read of `thought_validity` for the distinct ids; it labels nothing and moves no rank. Refused (400): an empty list or more than 100, an id that is no uuid, a fingerprint that is not 64 hex digits, a seq that is no whole number from 0, and any other key (validity's `version` object among them: its fingerprint and seq go beside the id) |
 
 - **Up to 100 ids a call**, a repeat counted: the input's rule, so more is `REFUSED_INPUT`
   (400). A list of 100 ids fits the 16 KB request line Bun allows; 1,000 would not.

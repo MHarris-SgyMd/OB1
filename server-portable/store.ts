@@ -314,6 +314,14 @@ export type ThoughtListItem = {
   created_at: string | null;
 };
 
+/** A row a read returned, as it returned it, for its version (thoughtVersions, SMD-3900 PR 2). */
+export type VersionAsk = { id: string; content: string; metadata: Record<string, unknown> };
+/**
+ * thoughtVersions' answer: per id still as read, its fingerprint and newest audit seq (null where its log holds no
+ * event, and wherever the log may not be read: `auditUnread`).
+ */
+export type VersionsRead = { versions: Record<string, { fingerprint: string; seq: number | null }>; auditUnread: boolean };
+
 /**
  * list_thoughts' order (SMD-2995): by `created_at`, ties by id, in
  * thoughts_created_at_idx's order (`created_at DESC`, undated first) or its
@@ -4033,6 +4041,15 @@ export interface ThoughtStore {
    * de-duplicating, capping and answering in their order. A brain before 149 throws.
    */
   thoughtValidity(ids: string[]): Promise<ValidityAnswer>;
+  /**
+   * The versions of the thoughts a read returned (SMD-3900 PR 2), in one statement: each one's fingerprint and newest
+   * audit seq as thought_validity reads them (migration 165: the stored key, else the text's; the log's highest seq,
+   * null where it holds none), for each row whose text and metadata are still those the read returned. A row moved
+   * since, or gone, is absent: its version would be of a text or a stamp the reader did not see. Where the audit log
+   * may not be read, every seq is null and `auditUnread` says so, as validity's `unread` names `audit`. Throws on any
+   * other failure: the caller's label is best-effort.
+   */
+  thoughtVersions(rows: readonly VersionAsk[]): Promise<VersionsRead>;
   /** A thought's derived_from (025), lower-cased, or null when it names none or the thought is not there: whether a thought capture_deliverable left is its own (SMD-1715 PR 2). */
   derivedFromOf(id: string): Promise<string[] | null>;
   /**
@@ -4445,7 +4462,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   matchThoughts: true, keywordThoughts: true, hybridThoughts: true, literalFacts: true, textThoughts: true, getThought: true, listThoughts: true, countThoughts: true,
   listThoughtIds: true, listVectorless: true, mendLock: false, listLoggedSearches: true, workerStatus: true, heartbeats: true, retryFailed: true, releaseStaleLeases: true, dryRunClaim: true,
   statsSummary: true, databaseFacts: true, pageThoughtMeta: true, captureThought: true, updateThought: true, deleteThought: true, forgetThought: true, textForgottenAt: true, thoughtsKeyed: true, clientKeyOf: true,
-  resetCaptureStamp: true, recordThoughtMentions: true, reviewProposal: true, reviewSettledPart: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
+  resetCaptureStamp: true, recordThoughtMentions: true, reviewProposal: true, reviewSettledPart: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, thoughtVersions: true,derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
   prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, pendingMarksOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, thoughtEntities: true, findEntities: true, entityPage: true, listEntities: true, entityCounts: true, entityPath: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, registryKind: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
 };

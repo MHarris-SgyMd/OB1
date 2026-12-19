@@ -5123,6 +5123,86 @@ console.log("\n[28b] The revalidation read through both doors (SMD-3900 PR 1): P
     `a thought whose log held no event: validity's version (seq null) passes back as read and answers unmoved; after an event, moved, its fingerprint as held (${JSON.stringify(quietVersion)} ${quietBefore.status} ${qb?.moved} ${quietAfter.status} ${qa?.moved})`);
 }
 
+console.log("\n[28c] The version on each hit through both doors (SMD-3900 PR 2): list_thoughts', fetch's and search_thoughts' results each carry the version validity reads, its fingerprint and seq; MCP's text says it under the id and its value carries it; a hit's version passes to revalidate as read, unmoved, and moves with an edit; a stored key left behind by a raw write is the version, as validity's; a row moved since the page's read carries none; a role that may not read the audit log reads no seq, as validity does");
+{
+  const ins = async (content: string) => String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, '{"c28c": true}'::jsonb) RETURNING id`)[0].id);
+  const lease = await ins("[28c] version: the lease runs a week"), cap = await ins("[28c] version: the claim cap is fifty");
+  type Ver = { fingerprint: string; seq: number | null; auditUnread?: boolean };
+  const validityOf = async (ids: string[]) => new Map(((await rest("GET", `/v1/validity?ids=${ids.join("&ids=")}`, undefined, KEYS.reader)).body.thoughts as { id: string; version: Ver }[]).map((t) => [t.id, t.version]));
+  const same = (a: Ver | null | undefined, b: Ver | undefined) => !!a && !!b && a.fingerprint === b.fingerprint && a.seq === b.seq && a.auditUnread === false;
+  const v0 = await validityOf([lease, cap]);
+  const listed = await rest("GET", "/v1/thoughts?has_metadata=c28c&limit=10", undefined, KEYS.reader);
+  const items = (listed.body.thoughts ?? []) as { id: string; version?: Ver | null }[];
+  const fetched = await rest("GET", `/v1/thoughts/${lease}`, undefined, KEYS.reader);
+  const searched = await rest("POST", "/v1/search", { query: "\"the lease runs a week\"", limit: 5 }, KEYS.reader);
+  const hit = ((searched.body.hits ?? []) as { id: string; version?: Ver | null }[]).find((h) => h.id === lease);
+  assert(listed.status === 200 && items.length === 2 && items.every((t) => same(t.version, v0.get(t.id))) && typeof v0.get(lease)?.seq === "number"
+      && fetched.status === 200 && same(fetched.body.version as Ver, v0.get(lease)) && searched.status === 200 && same(hit?.version, v0.get(lease)),
+    `list_thoughts', fetch's and search_thoughts' results carry the version validity reads: its fingerprint and seq, the log read (${listed.status} ${JSON.stringify(items.map((t) => t.version))} ${fetched.status} ${JSON.stringify(fetched.body.version)} ${searched.status} ${JSON.stringify(hit?.version)} ${JSON.stringify([...v0.values()])})`);
+
+  // Over MCP: the text says it under the id, the fingerprint whole; the value carries it.
+  const viaMcp = await mcp("list_thoughts", { has_metadata: "c28c", limit: 10 }, KEYS.reader);
+  const vl = v0.get(lease)!;
+  const mcpItems = (viaMcp.sc.thoughts ?? []) as { id: string; version?: Ver | null }[];
+  assert(!viaMcp.isError && viaMcp.text.includes(`ID: ${lease}\n   Version: fingerprint ${vl.fingerprint}, seq ${vl.seq}`) && same(mcpItems.find((t) => t.id === lease)?.version, vl),
+    `MCP list_thoughts says the version under the id, the fingerprint whole, and its value carries it (${viaMcp.text.split("\n").filter((l) => l.includes("Version:")).join(" | ")})`);
+
+  // Held from the hit, the version passes to revalidate as read: unmoved; after an edit, moved, its text too, and the
+  // next page carries the new version.
+  const heldHit = hit!.version!;
+  const before = await rest("POST", "/v1/revalidate", { thoughts: [{ id: lease, fingerprint: heldHit.fingerprint, seq: heldHit.seq }] }, KEYS.reader);
+  const edit = await rest("PATCH", `/v1/thoughts/${lease}`, { content: "[28c] version: the lease runs two weeks" });
+  const after = await rest("POST", "/v1/revalidate", { thoughts: [{ id: lease, fingerprint: heldHit.fingerprint, seq: heldHit.seq }] }, KEYS.reader);
+  const refetched = (await rest("GET", `/v1/thoughts/${lease}`, undefined, KEYS.reader)).body.version as Ver;
+  type R = { moved: boolean | null; textMoved: boolean | null };
+  const b0 = ((before.body.thoughts ?? []) as R[])[0], a0 = ((after.body.thoughts ?? []) as R[])[0];
+  assert(before.status === 200 && b0?.moved === false && b0.textMoved === false && edit.status === 200 && after.status === 200 && a0?.moved === true && a0.textMoved === true
+      && same(refetched, (await validityOf([lease])).get(lease)) && refetched.fingerprint !== heldHit.fingerprint && (refetched.seq ?? 0) > (heldHit.seq ?? 0),
+    `a hit's version passes to revalidate as read and answers unmoved; after an edit, moved, its text too, and fetch carries the new version, validity's (${b0?.moved}/${b0?.textMoved} ${edit.status} ${a0?.moved}/${a0?.textMoved} ${JSON.stringify(refetched)})`);
+
+  // A raw write of the text leaves the stored key behind (018): the version is the stored key, as validity's is, and
+  // not the text's own. (A raw insert stores none, so the key is stored first, as the capture function stores it.)
+  await sql`UPDATE thoughts SET content_fingerprint = content_fingerprint_of(content) WHERE id = ${cap}::uuid`;
+  await sql`UPDATE thoughts SET content = '[28c] version: the claim cap is sixty' WHERE id = ${cap}::uuid`;
+  const textKey = String((await sql`SELECT content_fingerprint_of(content) AS k FROM thoughts WHERE id = ${cap}::uuid`)[0].k);
+  const capItem = (((await rest("GET", "/v1/thoughts?has_metadata=c28c&limit=10", undefined, KEYS.reader)).body.thoughts ?? []) as { id: string; version?: Ver | null }[]).find((t) => t.id === cap);
+  const capValidity = (await validityOf([cap])).get(cap);
+  assert(same(capItem?.version, capValidity) && capItem?.version?.fingerprint !== textKey && capItem?.version?.fingerprint === v0.get(cap)?.fingerprint,
+    `a stored key a raw write left behind is the version, as validity's, not the text's own (${JSON.stringify(capItem?.version)} ${JSON.stringify(capValidity)} text's ${textKey.slice(0, 12)})`);
+
+  // The store's read itself: a row whose text or metadata is no longer the page's carries no version; one still as
+  // read does. Then a role that may not read the audit log: every seq null and the read says so, the fingerprint as
+  // validity gives it under that role.
+  const { SqlStore } = await import("./store-sql.ts");
+  const lone = new SqlStore(URL_, { max: 1 });
+  const role = "ob1_3900_no_audit";
+  try {
+    const row = (await sql`SELECT content, metadata FROM thoughts WHERE id = ${lease}::uuid`)[0] as { content: string; metadata: Record<string, unknown> };
+    const asRead = await lone.thoughtVersions([{ id: lease, content: row.content, metadata: row.metadata }]);
+    const textMovedSince = await lone.thoughtVersions([{ id: lease, content: "[28c] version: the lease runs a week", metadata: row.metadata }]);
+    const stampMovedSince = await lone.thoughtVersions([{ id: lease, content: row.content, metadata: { c28c: false } }]);
+    const gone = await lone.thoughtVersions([{ id: "3900f028-0000-4000-8000-0000000028c0", content: row.content, metadata: row.metadata }]);
+    assert(same({ ...asRead.versions[lease], auditUnread: asRead.auditUnread } as Ver, (await validityOf([lease])).get(lease))
+        && Object.keys(textMovedSince.versions).length === 0 && Object.keys(stampMovedSince.versions).length === 0 && Object.keys(gone.versions).length === 0,
+      `the store gives a version for a row still as read, and none for one whose text or metadata moved since, or that is gone (${JSON.stringify(asRead)} ${JSON.stringify(textMovedSince)} ${JSON.stringify(stampMovedSince)} ${JSON.stringify(gone)})`);
+
+    await sql.unsafe(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${role}') THEN CREATE ROLE ${role} NOLOGIN; END IF; END $$`);
+    await sql.unsafe(`GRANT SELECT ON thoughts TO ${role}`);
+    const loneConn = (lone as unknown as { sql: SQL }).sql;
+    await loneConn.unsafe(`SET ROLE ${role}`);
+    const unread = await lone.thoughtVersions([{ id: lease, content: row.content, metadata: row.metadata }]);
+    const underRole = (await loneConn`SELECT thought_validity(ARRAY[${lease}]::uuid[]) AS r`)[0].r as { thoughts: { version: Ver; unread: string[] }[] };
+    await loneConn.unsafe("RESET ROLE");
+    const u = underRole.thoughts[0];
+    assert(unread.auditUnread === true && unread.versions[lease]?.seq === null && unread.versions[lease]?.fingerprint === u?.version.fingerprint && u?.version.seq === null && u.unread.includes("audit"),
+      `a role that may not read the audit log reads every seq null and says so, the fingerprint validity gives under that role (${JSON.stringify(unread)} ${JSON.stringify(u?.version)} ${JSON.stringify(u?.unread)})`);
+  } finally {
+    await lone.close();
+    await sql.unsafe(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${role}') THEN REVOKE ALL ON thoughts FROM ${role}; DROP ROLE ${role}; END IF; END $$`);
+    await sql`DELETE FROM thoughts WHERE content LIKE '[28c] version:%'`;
+  }
+}
+
 console.log("\n[29] set_subject_repo through both doors (SMD-3887 PR 3b-2, migrations 153 and 155): on a brain with 153 and not 155 a fault naming 155, and a mapping past its cap refused 409 SUBJECT_REPO_TOO_MANY_KEYS, nothing set either way; the operator sets a repository over REST, the standing bare keys mapped — a pull request's to the repository its GitHub link names — and the thread read follows; the same again over MCP unchanged; an agent key refused 403 NOT_OPERATOR; a repository 153's rule refuses, and none given, refused 400 before the brain is asked, and a remap with none 400 on 155's answer; a remap over MCP moves the keys scoped to the previous repository and leaves a link's; a clear; a remap after a clear moves nothing and says so, and an agent key's remap with none is refused 403 first");
 {
   await sql`SELECT set_agent_kind('writer', 'operator'), set_agent_kind('rival', 'agent')`;
