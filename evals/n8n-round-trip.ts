@@ -10,7 +10,8 @@
  *   bun n8n-round-trip.ts --hop
  *   bun n8n-round-trip.ts --seed --thoughts <N>
  *   bun n8n-round-trip.ts --time [--calls 300] [--warm 30] [--at-a-time 8] [--rounds 2]
- *                                [--n8n-started <ISO time>] [--settled <seconds>]
+ *                                [--n8n-started <ISO time>] [--n8n-healthy <ISO time>] [--settle-asked <seconds>]
+ *                                [--run <what to call this run>]
  *   bun n8n-round-trip.ts --report <timings.json>
  *   bun n8n-round-trip.ts --self-check
  *
@@ -28,6 +29,7 @@
  *
  * --seed captures N numbered thoughts through the REST core with ROUND_TRIP_SEED_KEY (a capture-scope key), so
  * the list call has rows to read. It is a step of its own so that the wait before the timing comes after it.
+ * The same text captured again adds no thought.
  *
  * --hop stands in for the coordinator's dispatch, which is not built: it POSTs what it is sent to the
  * workflow's trigger with the trigger key and hands back n8n's answer, and on /core it asks the REST core the
@@ -36,22 +38,30 @@
  *
  * --time is the caller. It times four shapes, each warmed first, then --calls one at a time, then --calls
  * with --at-a-time in flight:
- *   core      caller → REST core
- *   hop-core  caller → hop → REST core
  *   one       caller → hop → n8n: trigger → one brain call → answer
  *   two       caller → hop → n8n: trigger → two brain calls → answer
+ *   core      caller → REST core
+ *   hop-core  caller → hop → REST core
  * `two` is a one-step workflow once a run's input goes by reference (the maintainer's decision of 2026-12-18):
- * a fetch of the input, then the step. A round times the four in that order and the next round in the reverse,
- * since SMD-5496 saw a shape differ from itself by where in a run it was timed. It reads ROUND_TRIP_READ_KEY,
- * and asks the REST core how many thoughts the brain holds (GET /v1/stats). It prints the timings as JSON on
- * stdout and a line a timing on stderr, and exits 1 if any timed call failed or answered otherwise than with
- * a list of thoughts: a figure beside failures is no timing.
+ * a fetch of the input, then the step. An odd round times the four in that order and an even round in the
+ * reverse, so with two rounds `one` is timed first and last and `two` second and next to last: SMD-5496 saw
+ * a shape differ from itself by where in a run it was timed. It reads ROUND_TRIP_READ_KEY, and asks the REST
+ * core how many thoughts the brain holds (GET /v1/stats). It prints the timings as JSON on stdout, each
+ * timing's own milliseconds among them, and a line a timing on stderr. It exits 1 if any call failed, a
+ * warming one too, or answered otherwise than with a list of thoughts: a figure beside failures is no timing.
+ *
+ * A p95 here is by nearest rank: of 300 calls, the 285th value. Beside it goes its distribution-free 95%
+ * interval, from the order statistics with at most 2.5% left on each side: of 300 calls, the 277th value to
+ * the 293rd. One timing's p95 near the bar does not say which side of it the round trip is on; its interval,
+ * and the rounds pooled, say more.
  *
  * --report prints a timings file as Markdown: what ran, a table, and for `one` and `two` each one-at-a-time
- * p95 beside the 100 ms. It says which side of the bar each timing fell and decides nothing about the bar.
+ * p95 with its interval beside the 100 ms. A timing with a failed call is marked and counted on neither side.
+ * It says which side of the bar each timing fell and decides nothing about the bar.
  *
- * --self-check needs no stack: the percentiles, the two workflows' and the credentials' shape, the order of
- * the rounds, the report's lines and the flags' refusals.
+ * --self-check needs no stack: the percentiles and their interval, the two workflows' and the credentials'
+ * shape, what the hop sends and hands back, how an answer is judged, how a batch counts its calls and its
+ * failures, the order of the rounds, the report's lines and the flags' refusals.
  */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, tmpdir, totalmem } from "node:os";
@@ -108,8 +118,8 @@ function workflow(stem: keyof typeof WORKFLOWS) {
 }
 
 async function load(envFile: string, n8nBase: string | undefined): Promise<void> {
-  // Imported here and not at the top: --hop and --time run from this file alone, in a container that has no
-  // other file of the repository.
+  // Imported here and not at the top: --hop, --seed and --time run from this file alone, in a container that
+  // has no other file of the repository.
   const { provision, waitReady } = await import(join(HERE, "../deploy/orchestration/provision.ts"));
   const { parseEnv } = await import(join(HERE, "../db/env.ts"));
   const env = parseEnv(readFileSync(envFile, "utf8")) as Record<string, string>;
@@ -134,44 +144,50 @@ async function load(envFile: string, n8nBase: string | undefined): Promise<void>
 
 // ── The hop ─────────────────────────────────────────────────────────────────
 
+type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
+
+/** What the hop answers a request with: n8n's or the REST core's own status and body handed back, 599 when neither answered, 404 for another path. */
+function hopAnswerer(o: { trigger: string; read: string; fetch: Fetch }): (req: Request) => Promise<Response> {
+  const passOn = async (r: Response) => new Response(await r.text(), { status: r.status, headers: { "content-type": r.headers.get("content-type") ?? "text/plain" } });
+  return async (req) => {
+    const u = new URL(req.url);
+    try {
+      if (u.pathname === "/core") return await passOn(await o.fetch(`${CORE}${LIST}`, { headers: { "x-brain-key": o.read } }));
+      if (u.pathname.startsWith("/relay/")) {
+        const body = await req.text();
+        return await passOn(await o.fetch(`${N8N}/webhook/${u.pathname.slice("/relay/".length)}`, { method: "POST", headers: { "content-type": "application/json", [TRIGGER_HEADER]: o.trigger }, body }));
+      }
+    } catch (e) {
+      // 599 is no status n8n or the REST core gives, so the caller can tell the hop's own failure from theirs.
+      return Response.json({ hop: "no answer", error: String((e as Error).message ?? e) }, { status: 599 });
+    }
+    return new Response("no such path", { status: 404 });
+  };
+}
+
 function hop(): void {
   const trigger = process.env.ROUND_TRIP_TRIGGER_KEY ?? "";
   const read = process.env.ROUND_TRIP_READ_KEY ?? "";
   if (!trigger || !read) { console.error("--hop needs ROUND_TRIP_TRIGGER_KEY and ROUND_TRIP_READ_KEY in its environment"); process.exit(2); }
-  const passOn = async (r: Response) => new Response(await r.text(), { status: r.status, headers: { "content-type": r.headers.get("content-type") ?? "text/plain" } });
-  Bun.serve({
-    port: HOP_PORT,
-    hostname: "0.0.0.0",
-    idleTimeout: 255,
-    async fetch(req) {
-      const u = new URL(req.url);
-      try {
-        if (u.pathname === "/core") return await passOn(await fetch(`${CORE}${LIST}`, { headers: { "x-brain-key": read } }));
-        if (u.pathname.startsWith("/relay/")) {
-          const body = await req.text();
-          return await passOn(await fetch(`${N8N}/webhook/${u.pathname.slice("/relay/".length)}`, { method: "POST", headers: { "content-type": "application/json", [TRIGGER_HEADER]: trigger }, body }));
-        }
-      } catch (e) {
-        // 599 is no status n8n or the REST core gives, so the caller can tell the hop's own failure from theirs.
-        return Response.json({ hop: "no answer", error: String((e as Error).message ?? e) }, { status: 599 });
-      }
-      return new Response("no such path", { status: 404 });
-    },
-  });
+  Bun.serve({ port: HOP_PORT, hostname: "0.0.0.0", idleTimeout: 255, fetch: hopAnswerer({ trigger, read, fetch: (url, init) => fetch(url, init) }) });
   console.log(JSON.stringify({ hop: "up", port: HOP_PORT }));
 }
 
 // ── The caller ──────────────────────────────────────────────────────────────
 
 const SHAPES = {
-  core: "caller → REST core",
-  "hop-core": "caller → hop → REST core",
   one: "caller → hop → n8n: trigger → one brain call → answer",
   two: "caller → hop → n8n: trigger → two brain calls → answer",
+  core: "caller → REST core",
+  "hop-core": "caller → hop → REST core",
 } as const;
 type Shape = keyof typeof SHAPES;
 
-/** The shapes in the order a round times them: as listed in odd rounds, reversed in even ones. */
+/**
+ * The shapes in the order a round times them: as listed in odd rounds, reversed in even ones. The two through
+ * n8n come first, so over two rounds `one` is timed first and last and `two` second and next to last, with the
+ * two that reach no n8n between: neither n8n shape is timed twice back to back.
+ */
 function orderOf(round: number): Shape[] {
   const names = Object.keys(SHAPES) as Shape[];
   return round % 2 === 1 ? names : names.reverse();
@@ -181,20 +197,103 @@ function orderOf(round: number): Shape[] {
 function percentile(sorted: number[], p: number): number {
   return sorted.length ? sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))] : NaN;
 }
+
+/**
+ * The ranks, counted from 1, between which the p-th percentile of what the n values were drawn from lies with
+ * at least 95% confidence, whatever the distribution: the order statistics' interval, from the binomial count
+ * of values under the percentile, with at most 2.5% left on each side. `high` is null when no rank among the n
+ * is high enough, as with few values.
+ */
+function percentileRanks(n: number, p: number): { low: number; high: number | null } {
+  const q = p / 100;
+  // cdf[k] is the chance that at most k of the n values fall under the percentile.
+  const cdf: number[] = [];
+  let logP = n * Math.log(1 - q), sum = 0;
+  for (let k = 0; k <= n; k++) {
+    sum += Math.exp(logP);
+    cdf.push(sum);
+    logP += Math.log((n - k) / (k + 1)) + Math.log(q / (1 - q));
+  }
+  let low = 1;
+  for (let k = 1; k <= n; k++) if (cdf[k - 1] <= 0.025) low = k;
+  let high: number | null = null;
+  for (let k = n; k >= 1; k--) if (cdf[k - 1] >= 0.975) high = k;
+  return { low, high };
+}
+
 const tenth = (x: number) => Math.round(x * 10) / 10;
-type Summary = { n: number; p50: number; p95: number; p99: number; max: number; perSecond: number; failed: number; firstFailure: string | null };
+type Summary = {
+  n: number; p50: number; p95: number;
+  /** The ends of p95's 95% interval; the upper is null when the calls are too few to bound it. */
+  p95Low: number; p95High: number | null;
+  p99: number; max: number; perSecond: number; failed: number; firstFailure: string | null;
+  /** Each answered call's milliseconds, in the order the calls ended. */
+  samples: number[];
+};
 function summarise(ms: number[], wallMs: number, failures: string[]): Summary {
   const s = [...ms].sort((a, b) => a - b);
-  return { n: s.length, p50: tenth(percentile(s, 50)), p95: tenth(percentile(s, 95)), p99: tenth(percentile(s, 99)), max: tenth(s.at(-1) ?? NaN), perSecond: tenth((s.length / wallMs) * 1000), failed: failures.length, firstFailure: failures[0] ?? null };
+  const ranks = percentileRanks(s.length, 95);
+  return {
+    n: s.length, p50: tenth(percentile(s, 50)), p95: tenth(percentile(s, 95)),
+    p95Low: tenth(s[ranks.low - 1] ?? NaN), p95High: ranks.high === null ? null : tenth(s[ranks.high - 1]),
+    p99: tenth(percentile(s, 99)), max: tenth(s.at(-1) ?? NaN), perSecond: tenth((s.length / wallMs) * 1000), failed: failures.length, firstFailure: failures[0] ?? null,
+    samples: ms.map((x) => Math.round(x * 100) / 100),
+  };
+}
+
+/** What is wrong with an answer, or null: a timed call must answer 2xx with a JSON list of thoughts. */
+function judge(status: number, text: string): string | null {
+  let body: { thoughts?: unknown } | null = null;
+  try { body = JSON.parse(text); } catch { /* not JSON: a failure, said below */ }
+  return status >= 200 && status < 300 && Array.isArray(body?.thoughts) ? null : `HTTP ${status}: ${text.slice(0, 160)}`;
+}
+
+type Call = () => Promise<{ status: number; text: string }>;
+
+/** `n` calls with `inFlight` of them open at a time, each timed from its start to its whole answer; a failed call is counted and its time left out. */
+async function batch(call: Call, n: number, inFlight: number): Promise<Summary> {
+  const ms: number[] = [], bad: string[] = [];
+  let next = 0;
+  const once = async () => {
+    const t = performance.now();
+    try {
+      const r = await call();
+      const took = performance.now() - t;
+      const wrong = judge(r.status, r.text);
+      if (wrong) bad.push(wrong); else ms.push(took);
+    } catch (e) { bad.push(`threw: ${String((e as Error).message ?? e).slice(0, 160)}`); }
+  };
+  const t = performance.now();
+  await Promise.all(Array.from({ length: inFlight }, async () => { while (next++ < n) await once(); }));
+  return summarise(ms, performance.now() - t, bad);
 }
 
 type Timing = { round: number; shape: Shape; what: string; loadBefore: string; warmFailed: number; oneAtATime: Summary; atATime: Summary };
+
+/** One shape's turn: warmed one at a time, then `calls` one at a time, then `calls` with `atATime` in flight. */
+async function timeShape(call: Call, o: { warm: number; calls: number; atATime: number }, between: () => void = () => {}): Promise<{ warm: Summary; oneAtATime: Summary; atATime: Summary }> {
+  const warm = await batch(call, o.warm, 1);
+  between();
+  const oneAtATime = await batch(call, o.calls, 1);
+  const atATime = await batch(call, o.calls, o.atATime);
+  return { warm, oneAtATime, atATime };
+}
+
+/** Every failed call of a run, the warming ones too: a run with any is no timing, and the caller exits 1 on it. */
+const failuresIn = (timings: Timing[]) => timings.reduce((sum, x) => sum + x.warmFailed + x.oneAtATime.failed + x.atATime.failed, 0);
 type Timings = {
   ticket: "SMD-5545"; at: string; calls: number; warm: number; atATime: number; rounds: number;
+  /** What the caller of --time called this run: on a runner, the run's address and attempt. */
+  run: string | null;
   /** The thoughts the brain held as the timing began, by the REST core's own count; null when that was not read. */
   thoughts: number | null;
-  runner: { cpus: number; memoryGb: number; loadAtStart: string; loadAtEnd: string };
-  n8nStarted: string | null; secondsSinceN8nStarted: number | null; settledSeconds: number | null;
+  runner: { cpus: number; cpuModel: string; memoryGb: number; loadAtStart: string; loadAtEnd: string };
+  /** n8n's container's start, and when it was first seen healthy, as the caller of --time gave them. */
+  n8nStarted: string | null; n8nHealthy: string | null;
+  /** From each of those to the first call of the timing, in seconds. */
+  secondsSinceN8nStarted: number | null; secondsSinceN8nHealthy: number | null;
+  /** The wait asked for, from n8n healthy to the timing's start. */
+  settleAsked: number | null;
   timings: Timing[];
 };
 
@@ -211,34 +310,17 @@ async function seed(thoughts: number): Promise<void> {
   console.log(`seeded ${thoughts} thoughts`);
 }
 
-async function time(o: { calls: number; warm: number; atATime: number; rounds: number; n8nStarted: string | null; settled: number | null }): Promise<void> {
+async function time(o: { calls: number; warm: number; atATime: number; rounds: number; n8nStarted: string | null; n8nHealthy: string | null; settleAsked: number | null; run: string | null }): Promise<void> {
   const read = process.env.ROUND_TRIP_READ_KEY ?? "";
   if (!read) { console.error("--time needs ROUND_TRIP_READ_KEY in its environment"); process.exit(2); }
   const limit = () => AbortSignal.timeout(120_000);
-  const relay = (path: string) => fetch(`${HOP}/relay/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}", signal: limit() });
-  const call: Record<Shape, () => Promise<Response>> = {
-    core: () => fetch(`${CORE}${LIST}`, { headers: { "x-brain-key": read }, signal: limit() }),
-    "hop-core": () => fetch(`${HOP}/core`, { signal: limit() }),
+  const whole = async (r: Promise<Response>) => { const got = await r; return { status: got.status, text: await got.text() }; };
+  const relay = (path: string) => whole(fetch(`${HOP}/relay/${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}", signal: limit() }));
+  const call: Record<Shape, Call> = {
     one: () => relay(WORKFLOWS.one.path),
     two: () => relay(WORKFLOWS.two.path),
-  };
-  const once = async (shape: Shape): Promise<{ ms: number; bad: string | null }> => {
-    const t = performance.now();
-    try {
-      const r = await call[shape]();
-      const text = await r.text();
-      const ms = performance.now() - t;
-      let body: { thoughts?: unknown } | null = null;
-      try { body = JSON.parse(text); } catch { /* not JSON: a failure, said below */ }
-      return { ms, bad: r.ok && Array.isArray(body?.thoughts) ? null : `HTTP ${r.status}: ${text.slice(0, 160)}` };
-    } catch (e) { return { ms: performance.now() - t, bad: `threw: ${String((e as Error).message ?? e).slice(0, 160)}` }; }
-  };
-  const batch = async (shape: Shape, n: number, inFlight: number): Promise<Summary> => {
-    const ms: number[] = [], bad: string[] = [];
-    let next = 0;
-    const t = performance.now();
-    await Promise.all(Array.from({ length: inFlight }, async () => { while (next++ < n) { const r = await once(shape); if (r.bad) bad.push(r.bad); else ms.push(r.ms); } }));
-    return summarise(ms, performance.now() - t, bad);
+    core: () => whole(fetch(`${CORE}${LIST}`, { headers: { "x-brain-key": read }, signal: limit() })),
+    "hop-core": () => whole(fetch(`${HOP}/core`, { signal: limit() })),
   };
 
   let thoughts: number | null = null;
@@ -249,61 +331,79 @@ async function time(o: { calls: number; warm: number; atATime: number; rounds: n
   } catch { /* left null: the report says it was not read */ }
 
   const started = Date.now();
+  const since = (iso: string | null) => (iso ? Math.round((started - Date.parse(iso)) / 1000) : null);
   const out: Timings = {
-    ticket: "SMD-5545", at: new Date(started).toISOString(), calls: o.calls, warm: o.warm, atATime: o.atATime, rounds: o.rounds, thoughts,
-    runner: { cpus: cpus().length, memoryGb: tenth(totalmem() / 2 ** 30), loadAtStart: loadAverage(), loadAtEnd: "" },
-    n8nStarted: o.n8nStarted, secondsSinceN8nStarted: o.n8nStarted ? Math.round((started - Date.parse(o.n8nStarted)) / 1000) : null, settledSeconds: o.settled,
+    ticket: "SMD-5545", at: new Date(started).toISOString(), calls: o.calls, warm: o.warm, atATime: o.atATime, rounds: o.rounds, run: o.run, thoughts,
+    runner: { cpus: cpus().length, cpuModel: cpus()[0]?.model ?? "not read", memoryGb: tenth(totalmem() / 2 ** 30), loadAtStart: loadAverage(), loadAtEnd: "" },
+    n8nStarted: o.n8nStarted, n8nHealthy: o.n8nHealthy, secondsSinceN8nStarted: since(o.n8nStarted), secondsSinceN8nHealthy: since(o.n8nHealthy), settleAsked: o.settleAsked,
     timings: [],
   };
-  let failed = 0;
   for (let round = 1; round <= o.rounds; round++) {
     for (const shape of orderOf(round)) {
-      const warm = await batch(shape, o.warm, 1);
-      const loadBefore = loadAverage();
-      const oneAtATime = await batch(shape, o.calls, 1);
-      const atATime = await batch(shape, o.calls, o.atATime);
+      let loadBefore = "";
+      const { warm, oneAtATime, atATime } = await timeShape(call[shape], o, () => { loadBefore = loadAverage(); });
       out.timings.push({ round, shape, what: SHAPES[shape], loadBefore, warmFailed: warm.failed, oneAtATime, atATime });
-      failed += oneAtATime.failed + atATime.failed;
-      console.error(`round ${round} ${shape}: one at a time p50 ${oneAtATime.p50} p95 ${oneAtATime.p95} max ${oneAtATime.max} failed ${oneAtATime.failed}; ${o.atATime} at a time p50 ${atATime.p50} p95 ${atATime.p95} max ${atATime.max} failed ${atATime.failed} (${atATime.perSecond}/s)${oneAtATime.firstFailure ?? atATime.firstFailure ? ` — first failure: ${oneAtATime.firstFailure ?? atATime.firstFailure}` : ""}`);
+      const first = warm.firstFailure ?? oneAtATime.firstFailure ?? atATime.firstFailure;
+      console.error(`round ${round} ${shape}: one at a time p50 ${oneAtATime.p50} p95 ${oneAtATime.p95} max ${oneAtATime.max} failed ${oneAtATime.failed}; ${o.atATime} at a time p50 ${atATime.p50} p95 ${atATime.p95} max ${atATime.max} failed ${atATime.failed} (${atATime.perSecond}/s); warming failed ${warm.failed}${first ? ` — first failure: ${first}` : ""}`);
     }
   }
   out.runner.loadAtEnd = loadAverage();
-  console.log(JSON.stringify(out, null, 2));
-  if (failed) { console.error(`${failed} timed call(s) failed: the figures above are no timing`); process.exit(1); }
+  console.log(JSON.stringify(out));
+  const failed = failuresIn(out.timings);
+  if (failed) { console.error(`${failed} call(s) failed: the figures above are no timing`); process.exit(1); }
 }
 
 // ── The report ──────────────────────────────────────────────────────────────
 
+/** A figure read back from JSON, where a number that was not one is null. */
+const isFigure = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
+/** Whether a batch is a timing: every call answered, and a p95 to show for them. */
+const isTiming = (s: Summary) => s.failed === 0 && isFigure(s.p95);
+const interval = (s: { p95Low: number; p95High: number | null }) => `${isFigure(s.p95Low) ? s.p95Low : "?"} to ${isFigure(s.p95High) ? s.p95High : "over the largest"}`;
+
 function report(t: Timings): string {
+  const failures = failuresIn(t.timings);
+  const cells = (s: Summary) => (isTiming(s) ? [s.n, s.p50, s.p95] : [s.n, "no timing", "no timing"]);
   const lines = [
     `### The n8n round trip on this runner (${t.ticket})`,
     "",
+    ...(failures ? [`**${failures} call(s) failed. A timing with a failed call is no timing: it is marked below and counted on neither side of the bar.**`, ""] : []),
+    ...(t.run ? [`- The run: ${t.run}.`] : []),
     `- Timed at ${t.at}: ${t.rounds} round(s), each shape warmed with ${t.warm} calls, then ${t.calls} one at a time, then ${t.calls} with ${t.atATime} in flight.`,
-    `- The runner: ${t.runner.cpus} CPUs, ${t.runner.memoryGb} GB; load average ${t.runner.loadAtStart} at the start, ${t.runner.loadAtEnd} at the end.`,
-    `- n8n: ${t.n8nStarted ? `started ${t.n8nStarted}, ${t.secondsSinceN8nStarted} s before the timing began` : "its start was not given"}${t.settledSeconds === null ? "" : `; the wait after it was healthy was ${t.settledSeconds} s`}.`,
+    `- The runner: ${t.runner.cpus} CPUs (${t.runner.cpuModel}), ${t.runner.memoryGb} GB; load average ${t.runner.loadAtStart} at the start, ${t.runner.loadAtEnd} at the end.`,
+    `- n8n: ${t.n8nStarted ? `its container started ${t.secondsSinceN8nStarted} s before the timing began` : "its start was not given"}${t.n8nHealthy ? `, and it was first seen healthy ${t.secondsSinceN8nHealthy} s before` : ""}${t.settleAsked === null ? "" : `; the wait asked for after healthy was ${t.settleAsked} s`}.`,
     `- The brain: ${t.thoughts === null ? "its count of thoughts was not read" : `${t.thoughts} thoughts as the timing began`}.`,
     "",
-    `| Round | Shape | One at a time: p50 | p95 | max | ${t.atATime} at a time: p50 | p95 | a second | Failed |`,
-    "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-    ...t.timings.map((x) => `| ${x.round} | ${x.what} | ${x.oneAtATime.p50} | ${x.oneAtATime.p95} | ${x.oneAtATime.max} | ${x.atATime.p50} | ${x.atATime.p95} | ${x.atATime.perSecond} | ${x.oneAtATime.failed + x.atATime.failed} |`),
+    `| Round | Shape | One at a time: calls | p50 | p95 | p95's interval | max | ${t.atATime} at a time: calls | p50 | p95 | a second | Failed |`,
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ...t.timings.map((x) => `| ${x.round} | ${x.what} | ${cells(x.oneAtATime).join(" | ")} | ${isTiming(x.oneAtATime) ? interval(x.oneAtATime) : "no timing"} | ${isFigure(x.oneAtATime.max) ? x.oneAtATime.max : "none"} | ${cells(x.atATime).join(" | ")} | ${x.atATime.perSecond} | ${x.warmFailed + x.oneAtATime.failed + x.atATime.failed} |`),
     "",
-    "Times are in milliseconds. \"A second\" is the calls answered a second.",
+    "Times are in milliseconds. \"Calls\" are the calls answered, and \"a second\" is how many were answered a second. A p95 is by nearest rank, and its interval is the 95% interval the calls' own order gives, whatever their distribution.",
     "",
   ];
   for (const shape of ["one", "two"] as const) {
-    const p95s = t.timings.filter((x) => x.shape === shape).map((x) => x.oneAtATime.p95);
-    const under = p95s.filter((p) => p < BAR_MS).length;
-    lines.push(`- **${shape === "one" ? "One brain call" : "Two brain calls"}, one at a time:** p95 ${p95s.join(", ")} ms. Under the ${BAR_MS} ms bar in ${under} of ${p95s.length} timing(s).`);
+    const all = t.timings.filter((x) => x.shape === shape).map((x) => x.oneAtATime);
+    const good = all.filter(isTiming);
+    const under = good.filter((s) => s.p95 < BAR_MS).length;
+    const whollyUnder = good.filter((s) => isFigure(s.p95High) && s.p95High < BAR_MS).length;
+    const whollyOver = good.filter((s) => isFigure(s.p95Low) && s.p95Low >= BAR_MS).length;
+    const pooled = good.length > 1 && good.every((s) => Array.isArray(s.samples)) ? summarise(good.flatMap((s) => s.samples), 1, []) : null;
+    lines.push(
+      `- **${shape === "one" ? "One brain call" : "Two brain calls"}, one at a time:** ` +
+      (good.length ? `p95 ${good.map((s) => `${s.p95} (${interval(s)})`).join(", ")} ms. Under the ${BAR_MS} ms bar in ${under} of ${good.length} timing(s); the whole interval is under it in ${whollyUnder} and at or over it in ${whollyOver}.` : "no timing.") +
+      (pooled ? ` The ${good.length} timings pooled, ${pooled.n} calls: p95 ${pooled.p95} (${interval(pooled)}).` : "") +
+      (all.length > good.length ? ` ${all.length - good.length} more were no timing and are not counted.` : ""),
+    );
   }
   return lines.join("\n") + "\n";
 }
 
 // ── The command line ────────────────────────────────────────────────────────
 
-const USAGE = "usage: bun n8n-round-trip.ts --load --env-file <file> [--n8n <base URL>] | --hop | --seed --thoughts <N> | --time [--calls N] [--warm N] [--at-a-time N] [--rounds N] [--n8n-started <ISO time>] [--settled <seconds>] | --report <timings.json> | --self-check";
+const USAGE = "usage: bun n8n-round-trip.ts --load --env-file <file> [--n8n <base URL>] | --hop | --seed --thoughts <N> | --time [--calls N] [--warm N] [--at-a-time N] [--rounds N] [--n8n-started <ISO time>] [--n8n-healthy <ISO time>] [--settle-asked <seconds>] [--run <text>] | --report <timings.json> | --self-check";
 const MODES = ["--load", "--hop", "--seed", "--time", "--report", "--self-check"] as const;
 const VALUE_FLAGS: Record<(typeof MODES)[number], string[]> = {
-  "--load": ["--env-file", "--n8n"], "--hop": [], "--seed": ["--thoughts"], "--time": ["--calls", "--warm", "--at-a-time", "--rounds", "--n8n-started", "--settled"], "--report": [], "--self-check": [],
+  "--load": ["--env-file", "--n8n"], "--hop": [], "--seed": ["--thoughts"], "--time": ["--calls", "--warm", "--at-a-time", "--rounds", "--n8n-started", "--n8n-healthy", "--settle-asked", "--run"], "--report": [], "--self-check": [],
 };
 
 /** The mode and its flags' values, or the reason the arguments are refused. */
@@ -327,6 +427,7 @@ function parseArgs(argv: string[]): { mode: (typeof MODES)[number]; flags: Recor
   if (rest.length !== (mode === "--report" ? 1 : 0)) return { refused: mode === "--report" ? "--report takes one timings file" : `${mode} takes no ${rest[0]}` };
   if (mode === "--load" && !flags["--env-file"]) return { refused: "--load needs --env-file" };
   if (mode === "--seed" && !flags["--thoughts"]) return { refused: "--seed needs --thoughts" };
+  for (const name of ["--n8n-started", "--n8n-healthy"]) if (name in flags && Number.isNaN(Date.parse(flags[name]))) return { refused: `${name} must be a time, got "${flags[name]}"` };
   return { mode, flags, rest };
 }
 
@@ -342,16 +443,26 @@ async function selfCheck(): Promise<void> {
   let failed = 0;
   const expect = (what: string, ok: boolean) => { console.log(`${ok ? "✓" : "✗"} ${what}`); if (!ok) failed++; };
   const hundred = Array.from({ length: 100 }, (_, i) => i + 1);
+
+  // The percentiles and their interval.
   expect("p50, p95 and p99 of 1 to 100 are 50, 95 and 99, by nearest rank", percentile(hundred, 50) === 50 && percentile(hundred, 95) === 95 && percentile(hundred, 99) === 99);
   expect("p95 of twenty values is the nineteenth, of one value that value, of none not a number", percentile(hundred.slice(0, 20), 95) === 19 && percentile([7], 95) === 7 && Number.isNaN(percentile([], 95)));
   expect("a rank between two values takes the upper: of seven values p50 is the fourth and p95 the seventh", percentile(hundred.slice(0, 7), 50) === 4 && percentile(hundred.slice(0, 7), 95) === 7);
-  const s = summarise([30, 10, 20, 40], 2000, ["HTTP 500: x"]);
-  expect("a summary sorts, rounds to a tenth, counts the failures apart and gives the calls a second", s.n === 4 && s.p50 === 20 && s.max === 40 && s.perSecond === 2 && s.failed === 1 && s.firstFailure === "HTTP 500: x");
+  const r300 = percentileRanks(300, 95), r100 = percentileRanks(100, 95), r20 = percentileRanks(20, 95);
+  expect("p95's 95% interval runs from the 277th to the 293rd of 300 values, from the 559th to the 581st of 600, and from the 90th to the 100th of 100", r300.low === 277 && r300.high === 293 && percentileRanks(600, 95).low === 559 && percentileRanks(600, 95).high === 581 && r100.low === 90 && r100.high === 100);
+  expect("twenty values are too few to bound p95 above, and the median of 300 lies between the 133rd and the 168th", r20.high === null && r20.low === 17 && percentileRanks(300, 50).low === 133 && percentileRanks(300, 50).high === 168);
+  const s = summarise([30.04, 10.06, 20.26, 40.44], 2000, ["HTTP 500: x"]);
+  expect("a summary sorts, rounds to a tenth, counts the failures apart and gives the calls a second", s.n === 4 && s.p50 === 20.3 && s.p95 === 40.4 && s.max === 40.4 && s.perSecond === 2 && s.failed === 1 && s.firstFailure === "HTTP 500: x");
+  const big = summarise(hundred.map((x) => 101 - x), 1000, []);
+  expect("a summary's p50, p95, p99 and max are each their own value, with p95's interval beside it", big.p50 === 50 && big.p95 === 95 && big.p99 === 99 && big.max === 100 && big.p95Low === 90 && big.p95High === 100 && summarise([1, 2, 3], 1, []).p95High === null);
+  expect("a summary keeps each call's milliseconds, in the order given, to a hundredth", s.samples.join() === "30.04,10.06,20.26,40.44" && summarise([1.005, 2.004], 1, []).samples[1] === 2);
+
+  // The workflows and their credentials.
   for (const stem of ["one", "two"] as const) {
     const w = workflow(stem) as { settings: Record<string, unknown>; nodes: any[]; connections: Record<string, any> };
     const [trigger, ...calls] = w.nodes;
-    expect(`${stem}: the trigger is a Webhook with header auth that answers with the last node`, trigger.type === "n8n-nodes-base.webhook" && trigger.parameters.authentication === "headerAuth" && trigger.parameters.responseMode === "lastNode" && trigger.parameters.path === WORKFLOWS[stem].path && trigger.credentials.httpHeaderAuth.id === TRIGGER_CREDENTIAL.id);
-    expect(`${stem}: ${WORKFLOWS[stem].brainCalls} brain call(s), each the list call on the REST core with the read credential`, calls.length === WORKFLOWS[stem].brainCalls && calls.every((n) => n.type === "n8n-nodes-base.httpRequest" && n.parameters.url === "http://api:8000/v1/thoughts?limit=1" && n.credentials.httpHeaderAuth.id === READ_CREDENTIAL.id));
+    expect(`${stem}: the trigger is a Webhook that takes a POST with header auth and answers with the last node`, trigger.type === "n8n-nodes-base.webhook" && trigger.parameters.httpMethod === "POST" && trigger.parameters.authentication === "headerAuth" && trigger.parameters.responseMode === "lastNode" && trigger.parameters.path === WORKFLOWS[stem].path && trigger.credentials.httpHeaderAuth.id === TRIGGER_CREDENTIAL.id);
+    expect(`${stem}: ${WORKFLOWS[stem].brainCalls} brain call(s), each a GET of the list call on the REST core with the read credential as a header`, calls.length === WORKFLOWS[stem].brainCalls && calls.every((n) => n.type === "n8n-nodes-base.httpRequest" && n.parameters.method === "GET" && n.parameters.url === "http://api:8000/v1/thoughts?limit=1" && n.parameters.authentication === "genericCredentialType" && n.parameters.genericAuthType === "httpHeaderAuth" && n.credentials.httpHeaderAuth.id === READ_CREDENTIAL.id));
     expect(`${stem}: the nodes are one chain from the trigger`, Object.keys(w.connections).length === w.nodes.length - 1 && w.nodes.slice(0, -1).every((n, i) => w.connections[n.name].main[0][0].node === w.nodes[i + 1].name));
     expect(`${stem}: all four saving settings are off`, w.settings.saveDataSuccessExecution === "none" && w.settings.saveDataErrorExecution === "none" && w.settings.saveManualExecutions === false && w.settings.saveExecutionProgress === false);
     expect(`${stem}: no node id is another's`, new Set(w.nodes.map((n) => n.id)).size === w.nodes.length);
@@ -367,24 +478,98 @@ async function selfCheck(): Promise<void> {
   const filled = { ...read, data: { ...read.data, value: key } };
   const accepts = (scope: string) => { try { checkBrainKey(filled, { MCP_ACCESS_KEYS: `round-trip:${scope}:${hashKey(key)}` }); return true; } catch { return false; } };
   expect("provisioning finds the brain credential pinned, and takes its key as a read key and not as a write key", brainPinProblem(filled) === undefined && accepts("read") && !accepts("write"));
-  expect("odd rounds time core, hop-core, one, two; even rounds the reverse", orderOf(1).join() === "core,hop-core,one,two" && orderOf(2).join() === "two,one,hop-core,core" && orderOf(3).join() === orderOf(1).join());
-  const sum = (p95: number, failedCalls = 0): Summary => ({ n: 300, p50: 40, p95, p99: p95 + 1, max: p95 + 2, perSecond: 20, failed: failedCalls, firstFailure: null });
+
+  // The hop, with a stand-in for what it dials.
+  const dialled: { url: string; init?: RequestInit }[] = [];
+  let answer: () => Response = () => Response.json({ thoughts: [] });
+  const answerer = hopAnswerer({ trigger: "the-trigger-key", read: "the-read-key", fetch: async (url, init) => { dialled.push({ url, init }); return answer(); } });
+  const relayed = await answerer(new Request("http://hop/relay/round-trip-two", { method: "POST", body: '{"id":7}' }));
+  const sent = dialled[0]?.init as { method?: string; headers?: Record<string, string>; body?: string } | undefined;
+  expect("the hop POSTs what it is sent to the workflow's trigger on n8n, with the trigger key and never the read key", dialled.length === 1 && dialled[0].url === "http://n8n:5678/webhook/round-trip-two" && sent?.method === "POST" && sent.headers?.[TRIGGER_HEADER] === "the-trigger-key" && !JSON.stringify(sent.headers).includes("the-read-key") && sent.body === '{"id":7}' && relayed.status === 200 && (await relayed.text()) === '{"thoughts":[]}');
+  dialled.length = 0;
+  await answerer(new Request("http://hop/core"));
+  const asked = dialled[0]?.init as { method?: string; headers?: Record<string, string> } | undefined;
+  expect("on /core the hop asks the REST core the list call with the read key and never the trigger key", dialled.length === 1 && dialled[0].url === "http://api:8000/v1/thoughts?limit=1" && asked?.method === undefined && asked?.headers?.["x-brain-key"] === "the-read-key" && !JSON.stringify(asked.headers).includes("the-trigger-key"));
+  answer = () => new Response('{"message":"Error in workflow"}', { status: 500, headers: { "content-type": "application/json" } });
+  const passed = await answerer(new Request("http://hop/relay/round-trip-one", { method: "POST", body: "{}" }));
+  expect("the hop hands back n8n's own status and body for a failed run", passed.status === 500 && (await passed.text()) === '{"message":"Error in workflow"}');
+  answer = () => { throw new Error("getaddrinfo ENOTFOUND n8n"); };
+  const none = await answerer(new Request("http://hop/relay/round-trip-one", { method: "POST", body: "{}" }));
+  dialled.length = 0;
+  const stray = await answerer(new Request("http://hop/elsewhere"));
+  expect("the hop answers 599 when nothing answered it, and 404 for another path without dialling", none.status === 599 && (await none.text()).includes("ENOTFOUND") && stray.status === 404 && dialled.length === 0);
+
+  // How an answer is judged, and how a batch counts.
+  expect("a timed call must answer 2xx with a JSON list of thoughts: an empty list is taken", judge(200, '{"thoughts":[]}') === null && judge(201, '{"thoughts":[{"id":1}]}') === null);
+  expect("a 200 with no list, with other JSON or with no JSON, and a list under a failed status, are each a failure that says its status", judge(200, '{"ok":true}') !== null && judge(200, '{"thoughts":"none"}') !== null && judge(200, "<html>") !== null && judge(304, '{"thoughts":[]}') !== null && judge(199, '{"thoughts":[]}') !== null && judge(500, '{"thoughts":[]}') === "HTTP 500: {\"thoughts\":[]}" && judge(401, '{"code":"UNAUTHORIZED"}') === 'HTTP 401: {"code":"UNAUTHORIZED"}');
+  let calls = 0, open = 0, most = 0;
+  const inFlight: number[] = [];
+  const fake = (n: number): Call => async () => {
+    const mine = ++calls;
+    most = Math.max(most, ++open);
+    inFlight.push(open);
+    await new Promise((done) => setTimeout(done, 2));
+    open--;
+    if (mine % n === 0) throw new Error("reset");
+    return mine % n === 1 ? { status: 500, text: "boom" } : { status: 200, text: '{"thoughts":[]}' };
+  };
+  const b = await batch(fake(10), 40, 4);
+  expect("a batch makes exactly its calls, with as many in flight as asked and no more", calls === 40 && most === 4 && b.n + b.failed === 40);
+  expect("a batch counts a refused answer and a thrown call as failures and keeps their times out", b.failed === 8 && b.n === 32 && b.samples.length === 32 && (b.firstFailure === "HTTP 500: boom" || b.firstFailure === "threw: reset"));
+  calls = 0; most = 0;
+  const alone = await batch(fake(1000), 5, 1);
+  expect("one at a time is one call in flight, each timed for at least as long as it took", calls === 5 && most === 1 && alone.failed === 1 && alone.samples.every((ms) => ms >= 1));
+
+  calls = 0; most = 0; inFlight.length = 0;
+  let marked = -1;
+  const turn = await timeShape(fake(7), { warm: 7, calls: 21, atATime: 3 }, () => { marked = calls; });
+  expect("a shape's turn is its warming calls one at a time, then its calls one at a time, then as many again with the asked number in flight", calls === 49 && marked === 7 && inFlight.slice(0, 28).every((n) => n === 1) && Math.max(...inFlight.slice(28)) === 3 && most === 3 && turn.warm.n + turn.warm.failed === 7 && turn.oneAtATime.n + turn.oneAtATime.failed === 21 && turn.atATime.n + turn.atATime.failed === 21);
+  const part = (f: number): Summary => ({ ...summarise([1], 1, []), failed: f });
+  expect("a run's failed calls are every timing's, warming and eight at a time among them", failuresIn([{ round: 1, shape: "one", what: "", loadBefore: "", warmFailed: 1, oneAtATime: part(20), atATime: part(300) }, { round: 1, shape: "two", what: "", loadBefore: "", warmFailed: 0, oneAtATime: part(0), atATime: part(4000) }]) === 4321 && failuresIn([]) === 0);
+
+  // The order of the rounds.
+  expect("odd rounds time one, two, core, hop-core; even rounds the reverse", orderOf(1).join() === "one,two,core,hop-core" && orderOf(2).join() === "hop-core,core,two,one" && orderOf(3).join() === orderOf(1).join());
+  const twoRounds = [...orderOf(1), ...orderOf(2)];
+  expect("over two rounds neither n8n shape is timed twice back to back: one is first and last, two second and next to last", twoRounds.indexOf("one") === 0 && twoRounds.lastIndexOf("one") === 7 && twoRounds.indexOf("two") === 1 && twoRounds.lastIndexOf("two") === 6);
+
+  // The report.
+  const sum = (p95: number, o: Partial<Summary> = {}): Summary => ({ n: 300, p50: 40, p95, p95Low: p95 - 5, p95High: p95 + 7, p99: p95 + 9, max: p95 + 20, perSecond: 20, failed: 0, firstFailure: null, samples: Array.from({ length: 300 }, (_, i) => (i < 284 ? 40 : p95)), ...o });
   const crafted: Timings = {
-    ticket: "SMD-5545", at: "2026-12-19T00:00:00.000Z", calls: 300, warm: 30, atATime: 8, rounds: 2, thoughts: 50,
-    runner: { cpus: 4, memoryGb: 15.6, loadAtStart: "0.5 0.4 0.3", loadAtEnd: "1.5 1.0 0.6" }, n8nStarted: "2026-12-18T23:57:00.000Z", secondsSinceN8nStarted: 180, settledSeconds: 120,
-    timings: [1, 2].flatMap((round) => orderOf(round).map((shape): Timing => ({ round, shape, what: SHAPES[shape], loadBefore: "0.5 0.4 0.3", warmFailed: 0, oneAtATime: sum(shape === "two" ? (round === 1 ? 99.9 : 100) : 60), atATime: sum(300) }))),
+    ticket: "SMD-5545", at: "2026-12-19T00:00:00.000Z", calls: 300, warm: 30, atATime: 8, rounds: 2, run: "https://example.test/runs/1 (attempt 1)", thoughts: 50,
+    runner: { cpus: 4, cpuModel: "A Test CPU", memoryGb: 15.6, loadAtStart: "0.5 0.4 0.3", loadAtEnd: "1.5 1.0 0.6" },
+    n8nStarted: "2026-12-18T23:57:00.000Z", n8nHealthy: "2026-12-18T23:57:30.000Z", secondsSinceN8nStarted: 180, secondsSinceN8nHealthy: 150, settleAsked: 120,
+    timings: [1, 2].flatMap((round) => orderOf(round).map((shape): Timing => ({ round, shape, what: SHAPES[shape], loadBefore: "0.5 0.4 0.3", warmFailed: 0, oneAtATime: sum(shape === "two" ? (round === 1 ? 99.9 : 100) : 60), atATime: sum(300, { p50: 200, perSecond: 41.5 }) }))),
   };
   const text = report(crafted);
-  expect("the report has a row a timing, in the order timed", text.split("\n").filter((l) => /^\| [12] \|/.test(l)).length === 8 && text.indexOf("| 2 | caller → hop → n8n: trigger → two brain calls") < text.indexOf("| 2 | caller → REST core"));
-  expect("the report says the runner, n8n's start and the wait", text.includes("4 CPUs, 15.6 GB") && text.includes("180 s before the timing began") && text.includes("was healthy was 120 s") && text.includes("50 thoughts as the timing began") && report({ ...crafted, thoughts: null, n8nStarted: null, secondsSinceN8nStarted: null, settledSeconds: null }).includes("its count of thoughts was not read"));
-  expect("the report puts each one-at-a-time p95 beside the bar: 99.9 is under it and 100 is not", text.includes("**One brain call, one at a time:** p95 60, 60 ms. Under the 100 ms bar in 2 of 2 timing(s).") && text.includes("**Two brain calls, one at a time:** p95 99.9, 100 ms. Under the 100 ms bar in 1 of 2 timing(s)."));
+  expect("the report has a row a timing, in the order timed", text.split("\n").filter((l) => /^\| [12] \|/.test(l)).length === 8 && text.indexOf("| 1 | caller → hop → n8n: trigger → one brain call") < text.indexOf("| 1 | caller → REST core") && text.indexOf("| 2 | caller → REST core") < text.indexOf("| 2 | caller → hop → n8n: trigger → two brain calls"));
+  expect("a row gives the calls answered, p50, p95, its interval and the max, then the same at eight in flight, the calls a second and the failures", text.includes("| 1 | caller → hop → n8n: trigger → two brain calls → answer | 300 | 40 | 99.9 | 94.9 to 106.9 | 119.9 | 300 | 200 | 300 | 41.5 | 0 |"));
+  expect("the report says the run, the runner and its CPU, n8n's start, when it was healthy, the wait asked for and the brain's thoughts", text.includes("- The run: https://example.test/runs/1 (attempt 1).") && text.includes("4 CPUs (A Test CPU), 15.6 GB") && text.includes("its container started 180 s before the timing began, and it was first seen healthy 150 s before; the wait asked for after healthy was 120 s.") && text.includes("50 thoughts as the timing began"));
+  const bare = report({ ...crafted, run: null, thoughts: null, n8nStarted: null, n8nHealthy: null, secondsSinceN8nStarted: null, secondsSinceN8nHealthy: null, settleAsked: null });
+  expect("what a run was not given, the report says was not given, and leaves the rest out", bare.includes("its count of thoughts was not read") && bare.includes("- n8n: its start was not given.") && !bare.includes("The run:") && !bare.includes("healthy"));
+  expect("the report puts each one-at-a-time p95 beside the bar: 99.9 is under it and 100 is not", text.includes("**One brain call, one at a time:** p95 60 (55 to 67), 60 (55 to 67) ms. Under the 100 ms bar in 2 of 2 timing(s); the whole interval is under it in 2 and at or over it in 0.") && text.includes("**Two brain calls, one at a time:** p95 99.9 (94.9 to 106.9), 100 (95 to 107) ms. Under the 100 ms bar in 1 of 2 timing(s); the whole interval is under it in 0 and at or over it in 0."));
+  expect("an interval wholly at or over the bar is counted as such, and one whose upper end is not known as neither", report({ ...crafted, timings: crafted.timings.map((x) => (x.shape === "two" ? { ...x, oneAtATime: sum(120, { p95Low: x.round === 1 ? 100 : 99.9, p95High: x.round === 1 ? 140 : null }) } : x)) }).includes("p95 120 (100 to 140), 120 (99.9 to over the largest) ms. Under the 100 ms bar in 0 of 2 timing(s); the whole interval is under it in 0 and at or over it in 1."));
+  const onTheBar = report({ ...crafted, timings: crafted.timings.map((x) => (x.shape === "two" ? { ...x, oneAtATime: sum(90, { p95Low: 80, p95High: x.round === 1 ? 100 : 99.9 }) } : x)) });
+  expect("an interval that ends on the bar is not wholly under it, and one that ends a tenth short is", onTheBar.includes("p95 90 (80 to 100), 90 (80 to 99.9) ms. Under the 100 ms bar in 2 of 2 timing(s); the whole interval is under it in 1 and at or over it in 0."));
+  expect("the rounds pooled give one p95 of all their calls, with its own interval", text.includes("The 2 timings pooled, 600 calls: p95 60 (40 to 60).") && text.includes("The 2 timings pooled, 600 calls: p95 99.9 (40 to 99.9)."));
+  expect("with no failed call the report has no line about failures", !text.includes("failed.") && !text.includes("no timing"));
+  // A timing with a failed call, as JSON gives it back: a p95 that was not a number is null.
+  const broken = JSON.parse(JSON.stringify({ ...crafted, timings: crafted.timings.map((x) => (x.shape !== "two" ? x : x.round === 1 ? { ...x, oneAtATime: sum(NaN, { n: 0, p50: NaN, p95Low: NaN, p95High: null, max: NaN, failed: 300, samples: [] }) } : { ...x, warmFailed: 2, oneAtATime: sum(12, { n: 10, failed: 290 }), atATime: sum(300, { p50: 200, perSecond: 41.5, failed: 5 }) })) })) as Timings;
+  const sad = report(broken);
+  expect("a timing whose calls all failed, or some did, is no timing: marked in its row and counted on neither side", sad.includes("| 1 | caller → hop → n8n: trigger → two brain calls → answer | 0 | no timing | no timing | no timing | none |") && sad.includes("| 2 | caller → hop → n8n: trigger → two brain calls → answer | 10 | no timing | no timing | no timing | 32 | 300 | no timing | no timing | 41.5 | 297 |") && sad.includes("**Two brain calls, one at a time:** no timing. 2 more were no timing and are not counted.") && !sad.includes("Two brain calls, one at a time:** p95"));
+  expect("the report opens by saying how many calls failed, the warming ones among them", sad.includes("**597 call(s) failed. A timing with a failed call is no timing") && sad.indexOf("**597 call(s) failed") < sad.indexOf("- Timed at"));
+  const empty = JSON.parse(JSON.stringify({ ...crafted, timings: crafted.timings.map((x) => (x.shape === "two" ? { ...x, oneAtATime: sum(NaN, { n: 0, samples: [] }) } : x)) })) as Timings;
+  expect("a batch with no p95 is no timing even with no failed call", report(empty).includes("**Two brain calls, one at a time:** no timing. 2 more were no timing and are not counted.") && !report(empty).includes("call(s) failed") && report(empty).includes("| 0 | no timing | no timing | no timing |"));
+  expect("a timing that failed takes nothing from the other shape's count", sad.includes("**One brain call, one at a time:** p95 60 (55 to 67), 60 (55 to 67) ms. Under the 100 ms bar in 2 of 2 timing(s)"));
+
+  // The flags.
   const refused = (argv: string[]) => { const p = parseArgs(argv); return "refused" in p ? p.refused : ""; };
   expect("no mode, two modes, an unknown flag, a flag of another mode and a missing value are each refused", refused([]) === "no mode named" && refused(["--hop", "--time"]) === "one mode at a time, not --hop and --time" && refused(["--time", "--nope"]) !== "" && refused(["--hop", "--calls", "3"]) !== "" && refused(["--time", "--calls"]) !== "" && refused(["--time", "--calls", "--warm"]) !== "");
   expect("--load needs its env file, --seed its count, --report one file, and a flag given twice is refused", refused(["--load"]) !== "" && refused(["--seed"]) !== "" && refused(["--time", "--thoughts", "5"]) !== "" && refused(["--report"]) !== "" && refused(["--report", "a", "b"]) !== "" && refused(["--time", "--calls", "3", "--calls", "4"]) !== "" && refused(["--time", "stray"]) !== "");
-  const good = parseArgs(["--time", "--calls", "5", "--at-a-time", "2"]);
-  expect("a mode's own flags are taken", !("refused" in good) && good.mode === "--time" && good.flags["--calls"] === "5" && good.flags["--at-a-time"] === "2");
+  expect("a time that is no time is refused, for n8n's start and for when it was healthy", refused(["--time", "--n8n-started", "yesterday"]) === '--n8n-started must be a time, got "yesterday"' && refused(["--time", "--n8n-healthy", "soon"]) !== "" && refused(["--time", "--n8n-started", "2026-12-19T00:04:25.078136778Z", "--n8n-healthy", "2026-12-19T00:04:36Z"]) === "");
+  const good = parseArgs(["--time", "--calls", "5", "--at-a-time", "2", "--run", "a run"]);
+  expect("a mode's own flags are taken", !("refused" in good) && good.mode === "--time" && good.flags["--calls"] === "5" && good.flags["--at-a-time"] === "2" && good.flags["--run"] === "a run");
   const isRefused = (v: number | { refused: string }) => typeof v !== "number";
-  expect("a count is whole and at least its least: 0 calls, -1, 1.5, a word and seven digits are refused, a wait of 0 is taken, a missing one is the default", isRefused(count({ "--calls": "0" }, "--calls", 300, 1)) && isRefused(count({ "--calls": "-1" }, "--calls", 300, 1)) && isRefused(count({ "--calls": "1.5" }, "--calls", 300, 1)) && isRefused(count({ "--calls": "many" }, "--calls", 300, 1)) && isRefused(count({ "--calls": "1000000" }, "--calls", 300, 1)) && count({ "--settled": "0" }, "--settled", 0, 0) === 0 && count({}, "--calls", 300, 1) === 300);
+  expect("a count is whole and at least its least: 0 calls, -1, 1.5, a word and seven digits are refused, a wait of 0 is taken, a missing one is the default", isRefused(count({ "--calls": "0" }, "--calls", 300, 1)) && isRefused(count({ "--calls": "-1" }, "--calls", 300, 1)) && isRefused(count({ "--calls": "1.5" }, "--calls", 300, 1)) && isRefused(count({ "--calls": "many" }, "--calls", 300, 1)) && isRefused(count({ "--calls": "1000000" }, "--calls", 300, 1)) && count({ "--settle-asked": "0" }, "--settle-asked", 0, 0) === 0 && count({}, "--calls", 300, 1) === 300 && count({ "--calls": "999999" }, "--calls", 300, 1) === 999999);
   console.log(failed ? `${failed} check(s) failed` : "self-check passed");
   process.exit(failed ? 1 : 0);
 }
@@ -400,9 +585,9 @@ if (import.meta.main) {
   else {
     const n = (name: string, fallback: number, min: number) => { const v = count(flags, name, fallback, min); if (typeof v !== "number") { console.error(`${v.refused}\n${USAGE}`); process.exit(2); } return v; };
     if (mode === "--seed") { await seed(n("--thoughts", 0, 1)); process.exit(0); }
-    const startedAt = flags["--n8n-started"] ?? null;
-    if (startedAt !== null && Number.isNaN(Date.parse(startedAt))) { console.error(`--n8n-started must be a time, got "${startedAt}"\n${USAGE}`); process.exit(2); }
-    const settled = "--settled" in flags ? n("--settled", 0, 0) : null;
-    await time({ calls: n("--calls", 300, 1), warm: n("--warm", 30, 0), atATime: n("--at-a-time", 8, 1), rounds: n("--rounds", 2, 1), n8nStarted: startedAt, settled });
+    await time({
+      calls: n("--calls", 300, 1), warm: n("--warm", 30, 0), atATime: n("--at-a-time", 8, 1), rounds: n("--rounds", 2, 1),
+      n8nStarted: flags["--n8n-started"] ?? null, n8nHealthy: flags["--n8n-healthy"] ?? null, settleAsked: "--settle-asked" in flags ? n("--settle-asked", 0, 0) : null, run: flags["--run"] ?? null,
+    });
   }
 }

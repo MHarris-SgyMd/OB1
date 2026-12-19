@@ -10,17 +10,18 @@
 #
 # .github/workflows/n8n-round-trip.yml runs it, started by hand; no pull
 # request's checks do. It measures and holds nothing to a bar: it exits
-# non-zero when a step fails or a timed call does, never for a slow figure.
+# non-zero when a step fails or a call does, never for a slow figure.
 #
 # It reads, from the environment the step before left ($GITHUB_ENV):
 #   OB1_SMOKE_READ_KEY      a read-scope key of the stack's, for the brain calls
 #   OB1_SMOKE_CAPTURE_KEY   a capture-scope key, for the thoughts it seeds
-# and, each with a default:
+# and, each a whole number of at most six digits, with a default:
 #   ROUND_TRIP_CALLS            300   timed calls a shape, one at a time and again eight at a time
-#   ROUND_TRIP_ROUNDS           2     times each shape is timed, the second round in the reverse order
+#   ROUND_TRIP_ROUNDS           2     times each shape is timed, an even round in the reverse order
 #   ROUND_TRIP_SEED             50    thoughts captured before the wait
 #   ROUND_TRIP_SETTLE_SECONDS   120   from n8n healthy to the timing's start, at least
-#   ROUND_TRIP_OUT              $RUNNER_TEMP/n8n-round-trip   where timings.json, report.md and facts.txt go
+# and:
+#   ROUND_TRIP_OUT   where timings.json, report.md and facts.txt go ($RUNNER_TEMP/n8n-round-trip)
 # Off a runner it is refused unless both of these name a stack, since
 # compose.yaml's own project name is a deployed brain's: a rehearsal runs
 # against a throwaway stack of another name, with that stack's env file.
@@ -33,9 +34,14 @@
 # earlier. A second run on one stack is refused, since the lines would be there
 # twice.
 #
-# SMD-5496 saw n8n healthy 12 to 44 s after a start, and its slowest timing run
-# began 91 s after one, so the wait's default is 120 s; the report says what it
-# was and how long after n8n's start the timing began.
+# The wait. SMD-5496 saw n8n healthy 12 to 44 s after a start, and two of its
+# slower timing runs began 53 s and 91 s after one, so the default leaves
+# 120 s from n8n healthy to the first call. The load, the hop and the seed
+# fall inside that wait; if they outlast it the timing starts when they end.
+# What was asked for and what passed are both printed: the report gives the
+# seconds from n8n's start and from its first being seen healthy to the
+# timing's start, and facts.txt the pull, the start to healthy, and the quiet
+# from the seed's end to the timing.
 set -eo pipefail
 cd "$(dirname "$0")/../../deploy"
 if [ -z "${GITHUB_ACTIONS:-}" ] && { [ -z "${ROUND_TRIP_PROJECT:-}" ] || [ -z "${ROUND_TRIP_ENV_FILE:-}" ]; }; then
@@ -45,25 +51,36 @@ fi
 : "${OB1_SMOKE_READ_KEY:?OB1_SMOKE_READ_KEY is not set: .github/ci/full-stack-up.sh mints it}"
 : "${OB1_SMOKE_CAPTURE_KEY:?OB1_SMOKE_CAPTURE_KEY is not set: .github/ci/full-stack-up.sh mints it}"
 
-CALLS=${ROUND_TRIP_CALLS:-300}
-ROUNDS=${ROUND_TRIP_ROUNDS:-2}
-SEED=${ROUND_TRIP_SEED:-50}
-SETTLE=${ROUND_TRIP_SETTLE_SECONDS:-120}
 OUT=${ROUND_TRIP_OUT:-${RUNNER_TEMP:-/tmp}/n8n-round-trip}
 ENV_FILE=${ROUND_TRIP_ENV_FILE:-$PWD/.env}
 KIT=$(cd ../evals && pwd)/n8n-round-trip.ts
 HOP=ob1-round-trip-hop
-# A number typed into the workflow's form reaches here as text: digits alone, before any of it is used.
-for v in "CALLS=$CALLS" "ROUNDS=$ROUNDS" "SEED=$SEED" "SETTLE=$SETTLE"; do
-  case "${v#*=}" in '' | *[!0-9]*) echo "ROUND_TRIP_${v%%=*} must be a whole number, got \"${v#*=}\"" >&2; exit 2 ;; esac
-done
-[ "$CALLS" -ge 1 ] || { echo "ROUND_TRIP_CALLS must be at least 1" >&2; exit 2; }
-[ "$ROUNDS" -ge 1 ] || { echo "ROUND_TRIP_ROUNDS must be at least 1" >&2; exit 2; }
+# A number typed into the workflow's form reaches here as text. number NAME
+# DEFAULT LEAST prints it, or refuses it by the name the caller set: digits
+# alone, six at most as the kit takes, read in base ten (a leading zero would
+# make bash's arithmetic read it as octal), and at least LEAST. A blank is the
+# default, as a form left empty sends.
+number() {
+  local name=$1 value=${!1:-$2} least=$3
+  case "$value" in '' | *[!0-9]* | ???????*) echo "$name must be a whole number of at most six digits, got \"$value\"" >&2; return 2 ;; esac
+  value=$((10#$value))
+  [ "$value" -ge "$least" ] || { echo "$name must be at least $least, got $value" >&2; return 2; }
+  echo "$value"
+}
+CALLS=$(number ROUND_TRIP_CALLS 300 1)
+ROUNDS=$(number ROUND_TRIP_ROUNDS 2 1)
+SEED=$(number ROUND_TRIP_SEED 50 0)
+SETTLE=$(number ROUND_TRIP_SETTLE_SECONDS 120 0)
 [ -f "$ENV_FILE" ] || { echo "no env file at $ENV_FILE: bring the stack up first" >&2; exit 2; }
 if grep -q '^N8N_ROUND_TRIP_' "$ENV_FILE"; then echo "$ENV_FILE already holds this script's keys: it runs once on a stack" >&2; exit 2; fi
 mkdir -p "$OUT"
 
 compose() { docker compose ${ROUND_TRIP_PROJECT:+-p "$ROUND_TRIP_PROJECT"} --env-file "$ENV_FILE" -f compose.yaml --profile orchestration "$@"; }
+# Bun on the host, with nothing fetched: the scripts' imports are the
+# repository's own files and Bun's built-ins.
+host_bun() { bun --no-install "$@"; }
+epoch() { host_bun -e 'console.log(Math.floor(Date.parse(process.argv[1]) / 1000))' "$1"; }
+now() { date +%s; }
 
 # The trigger key is this run's own, a credential to its n8n while it runs:
 # masked in the job's log as full-stack-up.sh masks the stack's keys.
@@ -72,29 +89,48 @@ ROUND_TRIP_TRIGGER_KEY=$(openssl rand -hex 32)
 export ROUND_TRIP_TRIGGER_KEY ROUND_TRIP_READ_KEY="$OB1_SMOKE_READ_KEY" ROUND_TRIP_SEED_KEY="$OB1_SMOKE_CAPTURE_KEY"
 printf 'N8N_ROUND_TRIP_TRIGGER_KEY=%s\nN8N_ROUND_TRIP_READ_KEY=%s\n' "$ROUND_TRIP_TRIGGER_KEY" "$ROUND_TRIP_READ_KEY" >> "$ENV_FILE"
 
-echo "::group::n8n's secrets, and n8n up"
-bun orchestration/provision.ts --init --env-file "$ENV_FILE"
-up_began=$(date +%s)
+echo "::group::n8n's secrets, its image and n8n up"
+host_bun orchestration/provision.ts --init --env-file "$ENV_FILE"
+# The pull by itself, so its seconds are its own and not n8n's start's. The
+# image is compose.yaml's, by digest: a pull that fails fails the step here.
+t=$(now)
+compose pull --quiet n8n
+pull_seconds=$(($(now) - t))
+up_began=$(now)
 compose up -d --no-build --wait --wait-timeout 400 n8n
-healthy_at=$(date +%s)
+healthy_epoch=$(now)
 n8n_container=$(compose ps -q n8n)
 n8n_started=$(docker inspect -f '{{.State.StartedAt}}' "$n8n_container")
-echo "n8n healthy $((healthy_at - up_began)) s after its up began (its image's pull among them); its container started $n8n_started"
+started_epoch=$(epoch "$n8n_started")
+# When this up found n8n already running (a rehearsal's second run on one
+# stack), it returned at once and says nothing of when n8n was first healthy.
+if [ "$started_epoch" -ge "$((up_began - 1))" ]; then
+  n8n_healthy=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  start_to_healthy="$((healthy_epoch - started_epoch)) s"
+else
+  n8n_healthy=""
+  start_to_healthy="not seen: n8n was already running, started $((up_began - started_epoch)) s before this up"
+fi
+echo "the pull took $pull_seconds s; n8n's container started $n8n_started; from its start to healthy: $start_to_healthy"
 echo "::endgroup::"
 
 echo "::group::The timing workflows, loaded through provisioning"
-bun "$KIT" --load --env-file "$ENV_FILE"
+t=$(now)
+host_bun "$KIT" --load --env-file "$ENV_FILE"
+load_seconds=$(($(now) - t))
 echo "::endgroup::"
 
 # The hop and the caller run the stack's own server image, which has the pinned
 # Bun, with this one file mounted: nothing more is pulled, and --no-install
 # keeps Bun from fetching anything. Each is on `egress` alone, where n8n and
-# the REST core are, so no call leaves the compose network.
+# the REST core are, so no call leaves the compose network. The image's own
+# health check is the server's and is left off: it would run a probe inside
+# the two containers the timing passes through.
 config=$(compose config --format json)
-image=$(jq -r '.services.api.image' <<<"$config")
-network=$(jq -r '.networks.egress.name' <<<"$config")
-on_egress() { docker run --pull never --network "$network" --entrypoint bun -v "$KIT:/n8n-round-trip.ts:ro" "$@"; }
-# The hop goes with the script, its log first when the script failed.
+image=$(jq -r '.services.api.image // empty' <<<"$config")
+network=$(jq -r '.networks.egress.name // empty' <<<"$config")
+if [ -z "$image" ] || [ -z "$network" ]; then echo "compose's config names no image for api or no egress network (image \"$image\", network \"$network\")" >&2; exit 1; fi
+on_egress() { docker run --pull never --no-healthcheck --network "$network" --entrypoint bun -v "$KIT:/n8n-round-trip.ts:ro" "$@"; }
 # shellcheck disable=SC2317,SC2329 # the EXIT trap calls it: 0.9 and 0.10 name that SC2317, later versions SC2329
 goodbye() {
   local rc=$?
@@ -109,24 +145,36 @@ for i in $(seq 1 30); do
   sleep 1
 done
 
+t=$(now)
 if [ "$SEED" -gt 0 ]; then on_egress --rm -e ROUND_TRIP_SEED_KEY "$image" --no-install /n8n-round-trip.ts --seed --thoughts "$SEED"; fi
+seeded_epoch=$(now)
+seed_seconds=$((seeded_epoch - t))
 
+left=$((healthy_epoch + SETTLE - $(now)))
+if [ "$left" -gt 0 ]; then echo "waiting $left s more, so the timing starts $SETTLE s after this script saw n8n healthy"; sleep "$left"; fi
+quiet_seconds=$(($(now) - seeded_epoch))
+
+if [ -n "${GITHUB_RUN_ID:-}" ]; then
+  run="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} (attempt ${GITHUB_RUN_ATTEMPT:-?}) at ${GITHUB_SHA:-?}"
+else
+  run="a rehearsal off a runner, against the compose project $ROUND_TRIP_PROJECT"
+fi
 {
-  echo "runner: $(getconf _NPROCESSORS_ONLN 2> /dev/null || echo "?") CPUs, $(awk '/^MemTotal:/ { printf "%.1f GB", $2 / 1048576 }' /proc/meminfo 2> /dev/null || echo "memory not read"), $(uname -sr)"
+  echo "run: $run"
+  echo "runner: $(getconf _NPROCESSORS_ONLN 2> /dev/null || echo "?") CPUs ($(awk -F': *' '/^model name/ { print $2; exit }' /proc/cpuinfo 2> /dev/null || true)), $(awk '/^MemTotal:/ { printf "%.1f GB", $2 / 1048576 }' /proc/meminfo 2> /dev/null || echo "memory not read"), $(uname -sr); image ${ImageOS:-not a hosted runner} ${ImageVersion:-}"
   echo "engine: $(docker version --format '{{.Server.Version}}' 2> /dev/null || echo "not read"), compose $(docker compose version --short 2> /dev/null || echo "not read")"
   echo "n8n image: $(docker inspect -f '{{.Config.Image}}' "$n8n_container")"
-  echo "n8n healthy: $((healthy_at - up_began)) s after its up began"
-  echo "commit: ${GITHUB_SHA:-$(git rev-parse HEAD 2> /dev/null || echo "not read")}"
+  echo "n8n's image pull: $pull_seconds s"
+  echo "n8n from its container's start to healthy: $start_to_healthy"
+  echo "the workflows' load: $load_seconds s; the seed of $SEED thoughts: $seed_seconds s"
+  echo "the wait asked for, from healthy to the timing: $SETTLE s; from the seed's end to the timing: $quiet_seconds s"
 } | tee "$OUT/facts.txt"
 
-left=$((healthy_at + SETTLE - $(date +%s)))
-if [ "$left" -gt 0 ]; then echo "waiting $left s more, so the timing starts $SETTLE s after n8n was healthy"; sleep "$left"; fi
-
 code=0
-on_egress --rm -e ROUND_TRIP_READ_KEY "$image" --no-install /n8n-round-trip.ts --time --calls "$CALLS" --rounds "$ROUNDS" --n8n-started "$n8n_started" --settled "$SETTLE" > "$OUT/timings.json" || code=$?
+on_egress --rm -e ROUND_TRIP_READ_KEY "$image" --no-install /n8n-round-trip.ts --time --calls "$CALLS" --rounds "$ROUNDS" --n8n-started "$n8n_started" ${n8n_healthy:+--n8n-healthy "$n8n_healthy"} --settle-asked "$SETTLE" --run "$run" > "$OUT/timings.json" || code=$?
 if [ -s "$OUT/timings.json" ]; then
-  { bun "$KIT" --report "$OUT/timings.json"; echo; echo '```'; cat "$OUT/facts.txt"; echo '```'; } | tee "$OUT/report.md"
+  { host_bun "$KIT" --report "$OUT/timings.json"; echo; echo '```'; cat "$OUT/facts.txt"; echo '```'; } | tee "$OUT/report.md"
   [ -z "${GITHUB_STEP_SUMMARY:-}" ] || cat "$OUT/report.md" >> "$GITHUB_STEP_SUMMARY"
 fi
-[ "$code" -eq 0 ] || echo "::error title=n8n round trip::the caller exited $code: a timed call failed, or the timing did not run"
+[ "$code" -eq 0 ] || echo "::error title=n8n round trip::the caller exited $code: a call failed, or the timing did not run"
 exit "$code"

@@ -554,17 +554,27 @@ run's.
 `.github/workflows/n8n-round-trip.yml`, "n8n round trip", is a measurement and
 not a check. It brings up the compose stack as the full-stack jobs do, starts
 the `orchestration` profile's n8n beside it, and times four shapes on the
-stack's own network: the caller straight to the REST core, the same through a
-hop, and one and two brain calls through n8n (`evals/n8n-round-trip.ts` has
-them, `.github/ci/n8n-round-trip.sh` the steps). Start it from the Actions
-page or with `gh workflow run n8n-round-trip.yml`; `--ref <branch>` times a
-branch's copy of the kit. No pull request's checks run it, and "Brain Checks
-passed" does not wait on it. It fails when a step fails or a timed call does,
-never for a slow figure: `docs/brain-coordinator.md` has the 100 ms bar, and
-what the bar should be is the maintainer's. The figures are on the run's
-summary page and in its `n8n-round-trip` artifact, with the runner's size, how
-long n8n took to be healthy and how long after n8n's start the timing began.
-Run it more than once before reading a figure.
+stack's own network: one and two brain calls through n8n, the caller straight
+to the REST core, and the same through a hop (`evals/n8n-round-trip.ts` has
+them, `.github/ci/n8n-round-trip.sh` the steps, and `evals/README.md` how to
+read a figure). Start it from the Actions page or with `gh workflow run
+n8n-round-trip.yml`; `--ref <branch>` times a branch's copy of the kit. No
+pull request's checks run it, and "Brain Checks passed" does not wait on it.
+
+- **A red run** is a failed step or a failed call, never a slow figure. When a
+  call failed, the summary opens by saying how many, and that timing is counted
+  on neither side of the bar.
+- **A figure** is on the run's summary page and in its `n8n-round-trip`
+  artifact, which keeps every call's milliseconds. Each p95 has its 95%
+  interval beside it: one p95 of 300 calls near 100 ms does not say which side
+  of the bar the round trip is on.
+- **What a run says of itself:** its address, the runner's CPUs and image, how
+  long n8n's image took to pull and n8n to be healthy, and how long after each
+  the timing began. The row that reaches no n8n is the control: when it is
+  slow, the runner was.
+- **Run it more than once before reading a figure,** and once with a long
+  `settle_seconds`. `docs/brain-coordinator.md` has the 100 ms bar, and what
+  the bar should be is the maintainer's.
 
 ---
 

@@ -8254,62 +8254,100 @@ shapes below, and `.github/workflows/n8n-round-trip.yml` runs it on a
 GitHub-hosted runner when someone starts it.
 
 **What it times.** A caller in a container of its own on the stack's `egress`
-network, four shapes, each warmed with 30 calls, then 300 one at a time, then
-300 with 8 in flight:
+network, four shapes:
 
 | Shape | What it is |
 |---|---|
-| `core` | caller → REST core |
-| `hop-core` | caller → hop → REST core |
 | `one` | caller → hop → n8n: trigger → one brain call → answer |
 | `two` | caller → hop → n8n: trigger → two brain calls → answer |
+| `core` | caller → REST core |
+| `hop-core` | caller → hop → REST core |
 
-The brain call is `GET /v1/thoughts?limit=1` with a read key. The hop stands
-in for the coordinator's dispatch, which is not built. `two` is a one-step
-workflow once a run's input goes by reference (the maintainer's decision of
-2026-12-18). A second round times the four in the reverse order, since
-SMD-5496 saw a shape differ from itself by where in a run it was timed. The
-workflows are loaded through `deploy/orchestration/provision.ts`, with all
-four of n8n's saving settings off in each workflow's own settings.
+- **The brain call** is `GET /v1/thoughts?limit=1` with a read key, on a brain
+  the script has seeded with fifty thoughts. The hop stands in for the
+  coordinator's dispatch, which is not built. `two` is a one-step workflow
+  once a run's input goes by reference (the maintainer's decision of
+  2026-12-18).
+- **Each shape** is warmed with 30 calls, then timed over 300 one at a time,
+  then over 300 with 8 in flight. The bar is read against the one-at-a-time
+  p95.
+- **Two rounds.** The first times the four in the order above and the second
+  in the reverse, so `one` is timed first and last and `two` second and next
+  to last: SMD-5496 saw a shape differ from itself by where in a run it was
+  timed.
+- **The wait.** The timing starts 120 s after n8n is healthy, the workflows'
+  load and the seed inside that wait. The report gives the seconds from n8n's
+  start and from its being healthy to the first call.
+- **The workflows** are loaded through `deploy/orchestration/provision.ts`,
+  with all four of n8n's saving settings off in each workflow's own settings.
+- **`core` is the control.** It reaches no n8n and no hop. A run whose `core`
+  is slow was on a slow or busy machine, whatever its other rows say.
+
+**How to read a p95.** It is by nearest rank: of 300 calls, the 285th value.
+One such figure near 100 ms does not say which side of the bar the round trip
+is on. So each has its 95% interval beside it, the one the calls' own order
+gives whatever their distribution (of 300 calls, the 277th value to the
+293rd), and the report pools a shape's rounds into one p95 of 600 calls. The
+report says of each timing whether its p95 is under the bar, and whether its
+whole interval is under it or at or over it. `timings.json` keeps every call's
+milliseconds. SMD-5496's scripts are not in the repository; their p95 was by
+nearest rank too, with no interval.
 
 **How to run it.** On a runner: Actions → "n8n round trip" → Run workflow, or
 `gh workflow run n8n-round-trip.yml` (`--ref <branch>` for a branch's copy of
 the kit). The run's summary page has the table, and its `n8n-round-trip`
 artifact the JSON. It is a measurement: it fails on a failed step or a failed
-timed call, and never for a slow figure. Against a throwaway stack of your
-own, `.github/ci/n8n-round-trip.sh` takes the stack's project name and env
-file (`ROUND_TRIP_PROJECT`, `ROUND_TRIP_ENV_FILE`) and refuses to run without
-both, since the compose file's own project name is a deployed brain's.
+call, and never for a slow figure. A run with a failed call says so at the top
+of its summary and counts that timing on neither side of the bar. Against a
+throwaway stack of your own, `.github/ci/n8n-round-trip.sh` takes the stack's
+project name and env file (`ROUND_TRIP_PROJECT`, `ROUND_TRIP_ENV_FILE`) and
+refuses to run without both, since the compose file's own project name is a
+deployed brain's.
 
 **No runner's figure yet.** A workflow can be started by hand only once it is
 on the default branch, so the first runs come after this kit merges; SMD-5545's
-second pull request writes them into `docs/brain-coordinator.md`.
+second pull request writes them into `docs/brain-coordinator.md`. Run it more
+than once, and once with a long wait (`settle_seconds`), before reading a
+figure: two of SMD-5496's slower runs began 53 s and 91 s after a start of
+n8n, and a recent start was not ruled out as their cause.
 
-**The rehearsal, on a Mac, 2026-12-19.** The script as written, twice at its
-defaults, each on a throwaway stack of its own under podman (machine 6.0.2,
-8 CPUs and 14.5 GB given to it; Compose 5.8.1; n8n 2.40.6 by digest; a stub
-model provider). No timed call of 9,600 failed. One at a time, p50 / p95 in
-milliseconds, round 1 and round 2:
+**The rehearsal, on a Mac, 2026-12-19.** The script as it is committed, run
+twice at its defaults, each time on a throwaway stack made from nothing just
+before: n8n's first start, its key minted, the workflows created, fifty
+thoughts seeded. Podman's machine had 8 CPUs and 14.5 GB (engine 6.0.2,
+Compose 5.8.1; n8n 2.40.6 by digest; a stub model provider), and the Mac was
+doing other work throughout. No call of 9,600 timed failed. One at a time,
+p50 / p95 in milliseconds, with p95's interval:
 
-| Shape | First run | Second run |
-|---|---|---|
-| `core` | 1.7 / 3.2 and 1.5 / 2.8 | 1.4 / 2.9 and 1.1 / 1.9 |
-| `hop-core` | 1.7 / 2.8 and 1.8 / 4.4 | 1.5 / 2.6 and 1.4 / 2.0 |
-| `one` | 48.2 / 62.3 and 45.9 / 60.0 | 41.6 / 55.3 and 40.8 / 54.9 |
-| `two` | 67.6 / 96.4 and 56.2 / 103.4 | 44.8 / 56.0 and 44.7 / 57.8 |
+| Shape | Run 1, round 1 | Run 1, round 2 | Run 2, round 1 | Run 2, round 2 |
+|---|---|---|---|---|
+| `one` | 82.1 / 137.9 (125.3 to 149.2) | 159.4 / 258.9 (241.3 to 293.7) | 82.0 / 144.8 (133.6 to 162.7) | 48.6 / 64.3 (62.5 to 70.4) |
+| `two` | 98.0 / 197.5 (178.5 to 231.8) | 231.5 / 434.9 (417.1 to 488.8) | 78.8 / 133.2 (119.6 to 157.6) | 59.4 / 87.4 (81.9 to 92.8) |
+| `core` | 9.6 / 19.2 (17.4 to 21.0) | 10.9 / 25.6 (23.5 to 31.4) | 1.6 / 3.4 (3.0 to 4.3) | 2.1 / 4.4 (4.1 to 5.4) |
+| `hop-core` | 10.7 / 20.7 (19.5 to 23.1) | 15.4 / 33.2 (30.3 to 39.5) | 2.2 / 5.0 (4.0 to 6.0) | 1.9 / 3.6 (3.1 to 4.2) |
 
-The first run's brain held 55 thoughts and the second's 50. The timing began
-177 s and 163 s after n8n's start, 120 s after it was healthy. The Mac's
-one-minute load average was about 9 after the first run and about 6 after the
-second; the machine was doing other work throughout. These are not a runner's
-figures and say nothing of the bar on one. They show the kit runs end to end,
-and that `two` differed between two runs on one machine by more than `one`
-did (p95 96 and 103 against 56 and 58), as SMD-5496's sixth timing run did.
+- **These are a loaded Mac's figures, not a runner's,** and say nothing of the
+  bar on one. The Mac's one-minute load average was about 29 as the first run
+  ended and about 8 as the second did. The first run's `core` was six times
+  the second's, which is the control doing its work.
+- **What they show** is that the kit runs end to end on a stack just made, in
+  490 s and 310 s from the script's start, and that its figures move with the
+  machine: within the second run, as the load fell, `one` went from 144.8 to
+  64.3 ms at p95 and `two` from 133.2 to 87.4.
+- **The timing began** 143 s and 154 s after n8n's container started, and
+  121 s after it was healthy both times. n8n took 22 s and 33 s from its
+  start to healthy.
+- **Earlier the same day,** before the first review, the script ran twice on a
+  quieter machine against stacks whose n8n had already served a short run: one
+  brain call was 55 to 62 ms at p95 and two were 56 to 103. Those runs kept no
+  samples and timed the shapes in another order.
 
-`n8n-round-trip.ts --self-check` (CI) holds the percentiles, the two
-workflows' and the credentials' shape, the brain credential against
-provisioning's own pin and scope rules, the order of the rounds, the report's
-lines beside the bar, and the flags' refusals.
+`n8n-round-trip.ts --self-check` (CI) needs no stack. It holds the percentiles
+and their interval, the two workflows' and the credentials' shape, the brain
+credential against provisioning's own pin and scope rules, what the hop sends
+and hands back, how an answer is judged, how a batch and a shape's turn count
+their calls and failures, the order of the rounds, the report's lines beside
+the bar, and the flags' refusals.
 
 ## The first templates: the import runner and the act tool (SMD-2212)
 

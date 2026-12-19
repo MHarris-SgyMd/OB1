@@ -12,16 +12,21 @@
 # and .github/ci/n8n-round-trip.sh the steps.
 #
 # Started by hand, and by nothing else: it is a measurement, and its figures
-# mean something only when someone reads them. No pull request's checks run it and "Brain Checks passed" does
-# not wait on it. It fails when a step fails or a timed call does. A slow
-# figure does not fail it: what the bar should be is the maintainer's, and
-# SMD-5507 adds the step that holds the built run path to it.
+# mean something only when someone reads them. No pull request's checks run it
+# and "Brain Checks passed" does not wait on it. It fails when a step fails or
+# a call does, and its summary then says that the figures are no timing. A
+# slow figure does not fail it: what the bar should be is the maintainer's,
+# and SMD-5507 adds the step that holds the built run path to it.
 #
 # The timings are on the run's summary page and in its `n8n-round-trip`
-# artifact (timings.json, report.md, facts.txt). A run says which runner it
-# had, how long n8n took to be healthy, and how long after n8n's start the
-# timing began. Run it more than once before reading a figure: on the Mac one
-# timing run in six was slower than its neighbours for a reason not found.
+# artifact (timings.json with every call's milliseconds, report.md,
+# facts.txt). A run says its own address, which runner it had and its CPU, how
+# long n8n's image took to pull and n8n to be healthy from its start, and how
+# long after each the timing began. Each p95 has its 95% interval beside it.
+# Run it more than once before reading a figure, and once with a long wait
+# (`settle_seconds`): on the Mac one timing run in six was slower than its
+# neighbours for a reason not found, and a recent start of n8n was not ruled
+# out.
 name: n8n round trip
 
 on:
@@ -32,7 +37,7 @@ on:
         required: false
         default: "300"
       rounds:
-        description: "Times each shape is timed (the second round in the reverse order)"
+        description: "Times each shape is timed (an even round in the reverse order)"
         required: false
         default: "2"
       settle_seconds:
