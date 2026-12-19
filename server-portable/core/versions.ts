@@ -6,10 +6,11 @@
 // metadata moved between the two reads carries none, so no client holds a version of a text or metadata it did not
 // read. A row written between them and back, or by an event that moves neither, carries the newer seq: still the
 // version of what the page shows (review pass 1). A row whose metadata holds a number JavaScript cannot hold exactly
-// (an integer past 2^53, a decimal past a double's precision, one past its range) reads as moved at every read, and carries none; so does a stored key that is not 64 hex
-// digits, which only a write outside the brain's functions leaves and revalidate would refuse, the whole call with
-// it (review pass 1: REST handed it out as it was). plan_context's hits carry none
-// (SMD-5233), nor do search_thoughts_keyword's: the maintainer named these three reads (2026-12-18).
+// (an integer past 2^53, a decimal past a double's precision, one past its range) reads as moved at every read, and
+// carries none; so does a stored key that is not 64 hex digits, which only a write outside the brain's functions leaves
+// and revalidate would refuse, the whole call with it (review pass 1: REST handed it out as it was). plan_context's
+// hits carry none (SMD-5233), nor do search's and search_thoughts_keyword's: the maintainer named these three reads
+// (2026-12-18).
 //
 // Best-effort, as the other labels are: a read that fails gives every result `version: null`, and the log says why,
 // once a reason until a read succeeds. It labels and never ranks.
@@ -19,8 +20,8 @@ import { faultCode, faultMessage } from "../sqlstate.ts";
 
 /**
  * A result's version: its fingerprint, its newest audit seq (null where its log holds no event, and where the log
- * could not be read), and `auditUnread`, true where the log could not be read, so the seq says nothing and a client
- * gives revalidate the fingerprint alone.
+ * could not be read), and `auditUnread`, true where the log could not be read, so the seq says nothing: given whole,
+ * revalidate compares the fingerprint alone.
  */
 export type HitVersion = { fingerprint: string; seq: number | null; auditUnread: boolean };
 /** The log's key for a failed version read: once a reason (store.ts's labelUnreadOnce). */

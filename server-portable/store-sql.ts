@@ -2024,8 +2024,8 @@ export class SqlStore implements ThoughtStore {
   async thoughtVersions(rows: readonly VersionAsk[]): Promise<VersionsRead> {
     // SMD-3900 PR 2: the version as 165's thought_validity reads it, the stored key else the text's and the log's
     // highest seq, so what a hit carries is what revalidate compares. Only for a row whose text (by its SHA-256, as
-    // UTF-8) and metadata (as jsonb, a SQL NULL or a JSON null read as {}, as the store's rows read both) are still the read's:
-    // the read that returned it and this one are two statements, and a version taken after an edit or a stamp
+    // UTF-8) and metadata (as jsonb, a SQL NULL or a JSON null read as {}, as the store's rows read both) are still the
+    // read's: the read that returned it and this one are two statements, and a version taken after an edit or a stamp
     // between them would let a client hold, as read, what it never saw.
     const asked = rows.filter((r) => UUID_RE.test(r.id));
     if (asked.length === 0) return { versions: {}, auditUnread: false };

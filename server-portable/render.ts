@@ -482,7 +482,7 @@ export function versionLine(h: { version?: unknown }): string | null {
   return `Version: fingerprint ${r.fingerprint}, seq ${r.seq === null ? "null (no event in its log)" : r.seq}`;
 }
 
-/** search_thoughts: per hit its id, date, scores, the newer thought that supersedes it, why it was demoted, its trust, its moved tickets and its claims; the window prefer_current read. */
+/** search_thoughts: per hit its id, date, scores, the newer thought that supersedes it, why it was demoted, its trust, its moved tickets, its claims and its version; the window prefer_current read. */
 const safeSearch = (f: MarkFacts): Safe<SearchThoughtsResult> => (v) => ({
   preferCurrent: v.preferCurrent,
   // The marker word alone, as a capture's (SMD-2891): the words are in the text.
@@ -514,7 +514,7 @@ const safeKeyword = (f: MarkFacts): Safe<KeywordResult> => (v) => ({
   hits: v.hits.map((h) => ({ id: h.id, created_at: h.created_at, occurrences: h.occurrences, trust: trustOf(h.metadata), ...claimedFields(h), ...relationsFields(h), ...priorityFields(h), ...settledFields(h) })),
   ...unreviewedReadField(f),
 });
-/** list_thoughts: per thought its id, date, the newer thought that supersedes it, its trust and its claims; the page's sort and the next page's cursor (SMD-2995). */
+/** list_thoughts: per thought its id, date, the newer thought that supersedes it, its trust, its claims and its version; the page's sort and the next page's cursor (SMD-2995). */
 const safeList = (f: MarkFacts): Safe<ListThoughtsResult> => (v) => ({
   thoughts: v.thoughts.map((t) => ({ id: t.id, created_at: t.created_at, supersededBy: t.supersededBy, trust: trustOf(t.metadata), ...versionField(t), ...claimedFields(t), ...relationsFields(t), ...priorityFields(t), ...settledFields(t) })),
   sort: v.sort,

@@ -301,7 +301,8 @@ export async function search(ctx: Ctx, principal: Principal, { query }: Input<"s
  * fetch's thought: ChatGPT's compat shape, its claims where a ticket it names is claimed, and `threads` where it stands
  * in a work thread (SMD-3306 PR 7a-2a) — the thought it continues and the one continuing it in each, null when they
  * could not be read — and `settled` where an accepted settled part stands on it (SMD-4446 PR 3c): each statement of
- * its text a later record settled, the words that show it and the thought they are from, null when not read.
+ * its text a later record settled, the words that show it and the thought they are from, null when not read; and its
+ * `version`, the version it was read at (SMD-3900 PR 2), null when not given.
  */
 export type FetchedThought = { id: string; title: string; text: string; url: string; metadata: Record<string, unknown>; threads?: FetchedThread[] | null } & ReturnType<typeof versionLabel> & ReturnType<typeof claimedResult> & ReturnType<typeof relationsResult> & ReturnType<typeof priorityResult> & ReturnType<typeof settledResult>;
 

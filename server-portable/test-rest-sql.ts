@@ -5158,7 +5158,7 @@ console.log("\n[28b] The revalidation read through both doors (SMD-3900 PR 1): P
     `a thought whose log held no event: validity's version (seq null) passes back as read and answers unmoved; after an event, moved, its fingerprint as held (${JSON.stringify(quietVersion)} ${quietBefore.status} ${qb?.moved} ${quietAfter.status} ${qa?.moved})`);
 }
 
-console.log("\n[28c] The version on each hit through both doors (SMD-3900 PR 2): list_thoughts', fetch's and search_thoughts' results each carry the version validity reads, its fingerprint and seq; MCP's text says it under the id and its value carries it; a hit's version passes to revalidate as read, unmoved, and moves with an edit; a stored key left behind by a raw write is the version, as validity's; a row moved since the page's read carries none; a role that may not read the audit log reads no seq, as validity does");
+console.log("\n[28c] The version on each hit through both doors (SMD-3900 PR 2): list_thoughts', fetch's and search_thoughts' results each carry the version validity reads, its fingerprint and seq; MCP's text says it under the id and its value carries it; a hit's version passes to revalidate as read, unmoved, and moves with an edit, and is taken whole, an unread log's on its fingerprint alone and a number beside auditUnread true refused; metadata of JSON null carries its version and a stored key of no fingerprint's shape none; a stored key left behind by a raw write is the version, as validity's; a row moved since the page's read carries none; a role that may not read the audit log reads no seq, as validity does");
 {
   const ins = async (content: string) => String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, '{"c28c": true}'::jsonb) RETURNING id`)[0].id);
   const lease = await ins("[28c] version: the lease runs a week"), cap = await ins("[28c] version: the claim cap is fifty");
@@ -5182,8 +5182,8 @@ console.log("\n[28c] The version on each hit through both doors (SMD-3900 PR 2):
   assert(!viaMcp.isError && viaMcp.text.includes(`ID: ${lease}\n   Version: fingerprint ${vl.fingerprint}, seq ${vl.seq}`) && same(mcpItems.find((t) => t.id === lease)?.version, vl),
     `MCP list_thoughts says the version under the id, the fingerprint whole, and its value carries it (${viaMcp.text.split("\n").filter((l) => l.includes("Version:")).join(" | ")})`);
 
-  // Held from the hit, the version passes to revalidate as read: unmoved; after an edit, moved, its text too, and the
-  // next page carries the new version.
+  // Held from the hit, the version passes to revalidate as read: unmoved; after an edit, moved, its text too, and
+  // fetch carries the new version.
   // A hit with no version holds the fingerprint of none, which revalidate refuses: the row fails, and the suite goes on.
   const heldHit: Ver = hit?.version ?? { fingerprint: "none", seq: null };
   const before = await rest("POST", "/v1/revalidate", { thoughts: [{ id: lease, fingerprint: heldHit.fingerprint, seq: heldHit.seq }] }, KEYS.reader);

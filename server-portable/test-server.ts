@@ -16088,7 +16088,7 @@ console.log("\n[44] Support records over the contract (SMD-3896 PR 2, migration 
     "thought_support and thought_dependents are reads, at GET /v1/thoughts/{id}/support and /v1/thoughts/{id}/dependents");
 }
 
-console.log("\n[45] The version on each hit (SMD-3900 PR 2): the core's read asks the store once for a page's rows as read, each id's version labelled with the log's state, none for a row the store did not give, null for a page whose read failed, said once a reason; the reply's line under the id, the fingerprint whole, each seq's state in words; the value's field by one reading, null for a version of no version's shape, absent where the result carries none");
+console.log("\n[45] The version on each hit (SMD-3900 PR 2): the core's read asks the store once for a page's rows as read, each id's version labelled with the log's state, none for a row the store did not give, null for a page whose read failed, said once a reason; the reply's line under the id, the fingerprint whole, each seq's state in words; the value's field by one reading, null for a version of no version's shape, absent where the result carries none; a stored key of no fingerprint's shape gives none; revalidate takes a hit's version whole, auditUnread true leaving its seq uncompared and refusing a number beside it");
 {
   const { versionsOf, versionLabel, VERSION_LABEL } = await import("./core/versions.ts");
   const { labelReadAgain } = await import("./store.ts");
@@ -16163,7 +16163,7 @@ console.log("\n[45] The version on each hit (SMD-3900 PR 2): the core's read ask
     { fingerprint: FP, seq: 1.5, auditUnread: false }, { fingerprint: FP, seq: "7", auditUnread: false }, { fingerprint: FP, seq: 7, auditUnread: true }, { fingerprint: FP, seq: 7 }, { seq: 7, auditUnread: false }, "v", 7];
   const badLines = bad.map((v) => say.versionLine({ version: v }));
   assert(badLines.every((l) => l === "Version: none given (it moved as the page read it, or its version could not be read): revalidate checks it by id alone"),
-    `a version of no version's shape reads as not read: a fingerprint of 63 digits or not hex, a seq below none, fractional or a text, a seq beside an unread log, no log state, no fingerprint, not an object (${badLines.filter((l) => !l?.includes("not read")).join(" | ")})`);
+    `a version of no version's shape reads as not read: a fingerprint of 63 digits or not hex, a seq below none, fractional or a text, a seq beside an unread log, no log state, no fingerprint, not an object (${badLines.filter((l) => !l?.startsWith("Version: none given")).join(" | ")})`);
 
   // The pages: list's line after the id and who wrote it, the content-then-ID adjacency kept; search's under the id;
   // each value carries the field by the same reading; a result with none has neither line nor field.
