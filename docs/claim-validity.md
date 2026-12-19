@@ -158,9 +158,24 @@ An id the caller gives twice is answered once, and the cap counts distinct ids. 
 | SMD-4446 | The settled-part store (151), and the partly settled mark on this read (165) | PR 2 for the mark |
 | SMD-2011 | The valid window on `thoughts`; the read gains it as one more input when it lands | — |
 
+## What is fit to act on (SMD-3900)
+
+Decided by the maintainer on 2026-12-18, over this read. A thought is **eligible**, fit to act on, when:
+
+- its validity reads **unchallenged** or **supported**;
+- its freshness reads **current**, **legacy** or **none**, a row stale only through another thought's edit or removal not counted (the third choice below);
+- and no axis reads **unknown**.
+
+So superseded, contested and unresolved leave a thought out, and so do stale and requested freshness (a view derived before the thought's text moved, or a re-derivation asked). Unknown on any axis leaves it out: a record that could have counted was not read. Three choices were the maintainer's:
+
+- **The review axis alone leaves nothing out.** A pending proposal leaves out the side it would supersede, which validity reads contested or unresolved, and not the side that would stand, whose review alone reads pending. Chosen over leaving out both sides of an undecided proposal. An edit of the side that falls leaves that so (the third choice). An edit of the standing side's own text puts it out on freshness: the pair was judged on its old text, and nothing judges it again until an operator asks: a rebuild, or a re-judge (`rejudge_supersession_proposal`, 175) (review pass 5 of PR 1).
+- **Legacy is fresh.** A legacy row is 061's backfill whose input fingerprints still match. Chosen over counting only current and none.
+- **A view stale only through another thought's edit leaves nothing out.** Freshness reads a lineage row stale when any input's text moved, and a proposal's or a relation's row names both texts. So an edit of one thought made every thought paired with it read stale, the standing side of a pending proposal among them, and nothing judges a pending pair again on an edit (only an operator asks: a rebuild, or since 175 a re-judge), so the standing side stayed out. A stale row counts where the thought's own text moved under it, or where what moved cannot be read. The other thoughts whose edit alone made a row stale are listed beside the verdict (`othersMoved`); a thought removed outright reads as moved too (165 names an input with no thought behind it). Requested still leaves a thought out, whoever's text moved: once an operator's rebuild or re-judge, or a forget, marks a shared row, the other thought is out again until the row is derived again. For a proposal that is the pass's next judgement of the pair; a generated section's row no pool re-runs, so a thought under it is out until an operator writes the section again (review pass 4 of PR 1). Chosen on 2026-12-18, after PR 1's first review pass found the case, over keeping only a proposal's standing side in and over leaving both sides out until the pair is judged again.
+
+An id that is no thought, or a forgotten one, is not eligible. An open reassessment (SMD-3898) is no reason until something records one. The rule is one function, `server-portable/core/eligible.ts`. The revalidation read, `revalidate` (PR 1), applies it to thoughts a client holds at versions. The eligible mode on search, list and fetch (PR 3) applies it to the reads' hits. Neither changes a default read: labels stay the default.
+
 ## Not decided here
 
-- **What is fit to act on.** Whether an unchallenged thought, or a fresh one, is eligible is SMD-3900's decision, over this read.
 - **The valid window.** Assertion time and valid time are SMD-2011's: columns projected from 046's window, a valid-now flag and a `valid_at` read. This record names the window as one input to come, and repeats none of that work.
 - **"Moved since written."** It reads a subject's timeline against a thought's age (`docs/subject-anchored-claims.md`, row 1), not the thought's own validity, and SMD-2540's eval found that reading what a note states about a ticket is not reliable (precision 0.500 to 0.567). It stays a label where it is.
 - **Calibrating the judges.** Row 9 says the numbers are raw. Mapping them onto measured rates is a ticket of its own, from SMD-1809's ledger.

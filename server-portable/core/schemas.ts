@@ -1331,6 +1331,26 @@ export const SPECS = {
       ids: z.array(UUID_ARG).min(1).max(VALIDITY_CAP).describe(`The thoughts' ids, up to ${VALIDITY_CAP} (a repeat counted), in the order the answer keeps`),
     },
   },
+  revalidate: {
+    title: "Revalidate Thoughts",
+    description:
+      "The check before acting on what you read (SMD-3900): give the thoughts you read at the versions you read them, and for each the brain answers whether it is still at that version and whether it is fit to act on now, and why not. " +
+      "Context read before a correction, a supersession or a challenge may be stale: read it again here before a consequential step. The brain keeps no record of what you read, so the versions are yours to hold: each thought's `version` from validity, its fingerprint and seq given beside the id. " +
+      "Each thought answers `now` (its version: its content fingerprint and its newest audit seq), `moved` (a part you held differs from now: an edit, or any later event on the thought), `textMoved` (the fingerprint you held differs; the fingerprint folds case and spacing, so an edit of those alone reads unmoved, and it is the stored key, which a write outside the brain's own functions can leave behind), each null where you held no such part, the seq's also where the audit log could not be read (then `auditUnread` is true: an event since cannot be seen), and `seqMoved` likewise for the seq alone, so you know which parts `moved` rests on. A seq of null held means read at no event: where validity's `unread` named `audit` when you read it, its seq was null for that cause, so give no seq. " +
+      "Each also answers `eligible`, with `reasons` and `othersMoved`. A thought is fit to act on when its validity reads unchallenged or supported, its freshness current, legacy or none, and no axis unknown (validity's own read gives each axis and its records); a view stale only through another thought's edit or removal is not counted, and `othersMoved` lists those thoughts. " +
+      "Reasons, each that holds: superseded, contested or unresolved (validity; a pending supersession proposal leaves out the side it would supersede, and its review alone leaves out neither side), stale or requested (freshness: a view made on its own text predates an edit of it, or a re-derivation was asked; a pending proposal's view is derived again only when an operator asks the pass to judge the pair again (a rebuild, or a re-judge), so an edit of either side's own text puts that side out until then; a view stale only because another thought's text moved or it was removed, as a pending proposal's or a relation's once the other side is edited, is not counted, so an edit of the side that falls leaves the standing side in; requested counts whoever's text moved, so once an operator's rebuild or re-judge, or a forget, marks the shared view, the other thought is out again until it is derived again), unknown on any axis (a record that could have counted was not readable), and not_found or forgotten for an id that is no thought (not_found too where the forget ledger could not be read). The review axis alone leaves nothing out. " +
+      "A thought superseded since you read it answers unmoved and not eligible, superseded: the pointer is the newer thought's event. " +
+      `Up to ${VALIDITY_CAP} thoughts a call, answered in the order given; a repeat is answered again, against the version it holds. ` +
+      `Refused, by the input's own rule (REFUSED_INPUT over REST, 400): an empty list or more than ${VALIDITY_CAP}; an id that is no uuid; a fingerprint that is not 64 hex digits; a seq that is no whole number from 0; and any other key, validity's \`version\` object among them: give its fingerprint and seq as the thought's own.`,
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      thoughts: z.array(z.object({
+        id: UUID_ARG.describe("The thought's id"),
+        fingerprint: z.string().trim().toLowerCase().regex(/^[0-9a-fA-F]{64}$/, "64 hex digits").optional().describe("The content fingerprint you read it at (validity's `version.fingerprint`)"),
+        seq: z.number().int().min(0).nullable().optional().describe("The audit seq you read it at (validity's `version.seq`); null: read at no event, as validity gives a thought whose log holds none"),
+      }).strict()).min(1).max(VALIDITY_CAP).describe(`The thoughts you read, each with the version you read it at, up to ${VALIDITY_CAP}, in the order the answer keeps`),
+    },
+  },
   item_history: {
     title: "Item History",
     description:
