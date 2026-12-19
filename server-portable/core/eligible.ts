@@ -8,16 +8,17 @@
 //   neither side);
 // - freshness reads current, legacy or none (legacy is 061's backfill whose fingerprints still match: as fresh as
 //   current; stale and requested are left out: a view derived before the thought's text moved, or a re-derivation
-//   asked. A pending proposal's row is derived again only when an operator's rebuild asks the pass to judge the pair
-//   again, so an edit of the standing side's own text puts it out until then: review pass 5);
+//   asked. A pending proposal's row is derived again only when an operator asks the pass to judge the pair again (a
+//   rebuild, or migration 175's re-judge), so an edit of the standing side's own text puts it out until then: review
+//   pass 5);
 // - a lineage row stale only through another thought's edit, or its removal, is not counted (decided 2026-12-18, after
 //   review pass 1 found it): a proposal's and a relation's row name both texts, so an edit of one thought read every
 //   thought paired with it stale, the standing side of a proposal among them, and nothing judges a pending pair again
-//   on an edit (only an operator's rebuild asks), so the standing side stayed out. A stale row counts where this
-//   thought's own text moved under it, or where what moved cannot be read; the other thoughts are listed
-//   (`othersMoved`). A requested row counts whoever's text moved (review pass 4): once a rebuild or a forget marks a
-//   shared row, the other thought is out again until the row is derived again, and a generated section's row only an
-//   operator clears;
+//   on an edit (only an operator asks: a rebuild, or a re-judge), so the standing side stayed out. A stale row counts
+//   where this thought's own text moved under it, or where what moved cannot be read; the other thoughts are listed
+//   (`othersMoved`). A requested row counts whoever's text moved (review pass 4): once a rebuild, a re-judge or a
+//   forget marks a shared row, the other thought is out again until the row is derived again, and a generated
+//   section's row only an operator clears;
 // - no axis reads unknown (unknown is never eligible: a record that could have left the thought out was not read);
 // - the review axis alone never leaves a thought out;
 // - a thought not found, or forgotten, is not eligible.
