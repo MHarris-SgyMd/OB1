@@ -1335,10 +1335,12 @@ jobs:
           ready postgres-768
 
       # First, on the default width's server, before its schema run: a few
-      # seconds, its own database, and the roles it makes dropped at its end,
-      # so the server is fresh again for the leg after it. replay-gate runs it
-      # on PGlite.
+      # seconds, and a database of its own it drops at its end. It makes no
+      # role, and one it left by dying is a brain's database alone, which the
+      # guard lets the leg after it pass, so the server stays fresh for that
+      # leg. replay-gate runs it on PGlite.
       - name: The replay gate on PostgreSQL 16
+        timeout-minutes: 3
         working-directory: db
         run: bun test-replay.ts
         env:
@@ -1349,6 +1351,9 @@ jobs:
       # each, as db-schema runs them on PGlite: legs of .github/ci/legs.sh
       # (SMD-4722), whose header says what start and collect do. It runs when
       # the replay gate failed too, so one red step does not hide the other.
+      # After a failed install or a server that never came up each leg fails
+      # again for the same cause: check 34 lets a step that collects legs skip
+      # on nothing else, so no run that fails can pass it unseen.
       - name: Apply migrations and assert the schema on PostgreSQL 16, at the default width and at 768
         if: ${{ !cancelled() }}
         working-directory: db

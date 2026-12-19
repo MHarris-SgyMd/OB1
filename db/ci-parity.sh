@@ -410,7 +410,10 @@ schema_rows() {
 # schema suite at its two widths, as CI's db-schema-pg job runs them beside
 # db-schema's and replay-gate's PGlite runs, on a Postgres of its own (a role
 # is a server's, and each run creates and drops its own, so the three run one
-# after another where CI gives each width a server). The script
+# after another where CI gives each width a server). Not CI's: a row that
+# dies before its end (an uncaught throw, its time limit) leaves the roles its
+# sections made, and the rows after it on this server are refused at
+# suite-database.ts's guard, saying so, before they run. The script
 # runs itself again under with-postgres.sh with --schema-pg, as the pair
 # lane does. schema_pg_rows NOWFILE: at_row's file.
 schema_pg_rows() {

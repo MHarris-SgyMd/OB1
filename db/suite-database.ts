@@ -29,16 +29,19 @@
  *
  * What is sent is node-postgres's: each parameter as text, an array as an array literal, a Date in UTC (as PGlite's
  * `toISOString()`, set below). Not PGlite's: a JS array bound to a json parameter is sent as an array literal, which
- * the server refuses, where PGlite sends JSON. A query with no parameters and several statements is refused, as
- * PGlite's extended protocol refuses it; exec runs several.
+ * the server refuses, where PGlite sends JSON. query() always takes the extended protocol, as PGlite's does, so the
+ * server refuses several statements in one before it runs any (node-postgres would send one with no parameters as a
+ * simple query, which runs and commits each, review pass 2); exec() sends a simple query, and runs several.
  *
- * Roles are the server's, not a database's. A brain's sections create and drop roles, and a migration creates the
- * groups. The guard below finds no role but the URL's user and the server's own `pg_` roles when the run starts, so
- * closing the last brain open drops every other role, then checks none is left (exit 2 if one is): each part starts
- * from the roles a fresh server has, as each PGlite does, and the next run on the server finds it fresh. No DROP ROLE
- * meets a grant: by then every brain's database is gone, and with them the grants. A run that dies before its end
- * (an uncaught throw, a kill) leaves its brains and roles, and the next run on that server is refused: start a fresh
- * one (review pass 1).
+ * Roles are the server's, not a database's. No migration creates one; a brain's sections create and drop them, the
+ * grant groups among them. The guard below finds no role but the URL's user and the server's own `pg_` roles when the
+ * run starts, so closing the last brain open drops every other role, then checks none is left (exit 2 if one is, or
+ * if a DROP ROLE fails): each part starts from the roles a fresh server has, as each PGlite does, and the next run on
+ * the server finds it fresh. No DROP ROLE meets a grant: by then every brain's database is gone, and with them the
+ * grants. Not PGlite's: a second brain a part opens beside its own (part 1's [40], part 2's [50]) shares the part's
+ * roles, where a second PGlite has none of them. A run that dies before its end (an uncaught throw, a kill) leaves
+ * its brains and roles, and the next run on that server is refused: start a fresh one (review pass 1). Two runs at
+ * once on one server are not supported: each would drop the other's roles; CI and ci-parity give each its own.
  *
  * The server must be a fresh throwaway, such as with-postgres.sh and CI's containers start, read before a run creates
  * anything: connect.ts's rule for a command that drops a schema (a loopback host, or the operator's flag); no
@@ -124,17 +127,18 @@ function adminConnection(): Promise<Admin> {
     const client = new pg.Client({ connectionString: url });
     client.on("error", (e) => stop(`the connection that creates the brains failed: ${e.message}`));
     await client.connect();
-    const own = (await client.query<{ d: string }>(`SELECT current_database() AS d`)).rows[0].d;
-    const others = (await client.query<{ datname: string }>(`SELECT datname FROM pg_database ORDER BY datname`)).rows
+    // Every name schema-qualified: a search path the URL's options or PGOPTIONS set could shadow an unqualified one.
+    const own = (await client.query<{ d: string }>(`SELECT pg_catalog.current_database() AS d`)).rows[0].d;
+    const others = (await client.query<{ datname: string }>(`SELECT datname FROM pg_catalog.pg_database ORDER BY datname`)).rows
       .map((r) => r.datname).filter((d) => !TEMPLATES.has(d) && d !== own && !d.startsWith(BRAIN_PREFIX));
     if (others.length) stop(`the server at DATABASE_URL holds other databases (${others.join(", ")}): this run creates and drops databases and roles, so it runs only on a fresh server of its own`);
     const relations = (await client.query<{ n: string }>(`
-      SELECT c.relname AS n FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      SELECT c.relname AS n FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%' AND n.nspname NOT LIKE 'pg\\_temp%'
       ORDER BY 1 LIMIT 3`)).rows.map((r) => r.n);
     if (relations.length) stop(`the database DATABASE_URL names holds relations of its own (${relations.join(", ")}, …): this run creates and drops databases and roles on its server, so it runs only on a fresh server of its own`);
     const roles = (await madeRoles(client)).slice(0, 3);
-    if (roles.length) stop(`the server at DATABASE_URL holds roles besides its user (${roles.join(", ")}, …): a brain's, or a run's left behind, and this run drops every such role at its end, so it runs only on a fresh server of its own`);
+    if (roles.length) stop(`the server at DATABASE_URL holds roles besides its user (${roles.join(", ")}, …): a brain's, a run's left behind, or a URL whose user is not the server's first, and this run drops every such role at its end, so it runs only on a fresh server of its own, as the superuser it was made with`);
     serverVersion = `PostgreSQL ${(await client.query<{ v: string }>(`SELECT current_setting('server_version') AS v`)).rows[0].v.split(" ")[0]}`;
     return { client, url, open: 0 };
   })();
@@ -142,7 +146,7 @@ function adminConnection(): Promise<Admin> {
 }
 
 /** The roles a fresh server does not have: every role but the URL's user and the server's own `pg_` roles. */
-const MADE_ROLES = `SELECT rolname AS r FROM pg_roles WHERE rolname <> current_user AND rolname NOT LIKE 'pg\\_%' ORDER BY 1`;
+const MADE_ROLES = `SELECT rolname AS r FROM pg_catalog.pg_roles WHERE rolname <> CURRENT_USER AND rolname NOT LIKE 'pg\\_%' ORDER BY 1`;
 async function madeRoles(client: pg.Client): Promise<string[]> {
   return (await client.query<{ r: string }>(MADE_ROLES)).rows.map((x) => x.r);
 }
@@ -203,13 +207,11 @@ async function serverBrain(): Promise<Brain> {
   }
 
   let closed = false;
-  const query = async (sql: string, params?: unknown[]) => {
-    const r = (await client.query(sql, params as unknown[] | undefined)) as pg.QueryResult | pg.QueryResult[];
-    // With no parameters node-postgres sends the simple protocol, which runs several statements; PGlite's query is
-    // one prepared statement, and the server's words for more than one are these.
-    if (Array.isArray(r)) throw new Error("cannot insert multiple commands into a prepared statement");
-    return results(r);
-  };
+  // The extended protocol always, as PGlite's query takes: the server parses the text as one statement before it runs
+  // anything, and refuses several. Without `queryMode` node-postgres sends a query with no parameters as a simple
+  // query, which runs and commits each statement in it (review pass 2). @types/pg 8.23.1 does not declare the key.
+  const query = async (sql: string, params?: unknown[]) =>
+    results(await client.query({ text: sql, values: (params ?? []) as unknown[], queryMode: "extended" } as pg.QueryConfig));
   const exec = async (sql: string) => {
     // One statement's result comes back alone, several as a list; PGlite's exec answers a list either way, each
     // result's count the running total of the rows touched so far in the call.
@@ -247,7 +249,13 @@ async function serverBrain(): Promise<Brain> {
       await a.client.query(`DROP DATABASE IF EXISTS ${quoteIdent(name)} WITH (FORCE)`);
       if (--a.open === 0) {
         // Every role the run made: every brain's database is gone, and with it their grants. Then none may be left.
-        for (const role of await madeRoles(a.client)) await a.client.query(`DROP ROLE IF EXISTS ${quoteIdent(role)}`);
+        for (const role of await madeRoles(a.client)) {
+          try {
+            await a.client.query(`DROP ROLE IF EXISTS ${quoteIdent(role)}`);
+          } catch (e) {
+            stop(`the run's role ${role} could not be dropped at its end (${(e as Error).message}): the next run on this server would be refused`);
+          }
+        }
         const left = await madeRoles(a.client);
         if (left.length) stop(`the run's roles are not all gone at its end (${left.join(", ")}): the next run on this server would be refused`);
       }
