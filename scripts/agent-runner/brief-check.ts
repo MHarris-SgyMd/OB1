@@ -315,7 +315,12 @@ export async function selfCheck(): Promise<number> {
       ok(emoji.every((body) => feedbackProblem([{ ...ITEMS[0], body }]) === null), "ordinary emoji pass: a selector after an emoji (⚠️), a joiner after one (👨‍💻), after its selector (🏳️‍🌈) and after its skin tone (👩🏽‍💻)");
       const misplaced: [string, string][] = [["A\u{FE0F}", "<U+FE0F>"], ["A\u{200D}B", "<U+200D>"], ["\u{200D}\u{1F4BB}", "<U+200D>"], ["\u{26A0}\u{FE0F}\u{FE0F}", "<U+FE0F>"], ["\u{1F468}\u{200D}\u{200D}\u{1F4BB}", "<U+200D>"], ["\u{26A0}\n\u{FE0F}", "<U+FE0F>"]];
       ok(misplaced.every(([body, h]) => feedbackProblem([{ ...ITEMS[0], body }])?.includes(`R1 holds ${h} in its text`) === true), "a selector or joiner anywhere else is still refused: after a letter, at the start, twice in a row, or past a line break");
-      ok(ticketProblem(cleanTicket({ title: "Fix the \u{26A0}\u{FE0F} banner" })) === null && ticketProblem(cleanTicket({ title: "Fix\u{200D}it" }))?.includes("<U+200D>") === true, "a ticket's text reads through the same rule: the emoji passes, a joiner after a letter is refused");
+      ok(ticketProblem(cleanTicket({ title: "Fix the \u{26A0}\u{FE0F} banner" })) === null && ticketProblem(cleanTicket({ title: "Fix\u{200D}it" }))?.includes("<U+200D>") === true, "the brief reads a ticket's text through the same rule: the emoji passes, a joiner after a letter is refused. A first run's title has met select.ts's board check before this, which still refuses the emoji's selector");
+      // Review pass 4: a keycap is a digit, # or *, the selector, then U+20E3; the selector passes there alone.
+      const keycaps = ["step 1\u{FE0F}\u{20E3} first", "the \u{23}\u{FE0F}\u{20E3} key", "a \u{2A}\u{FE0F}\u{20E3} note"];
+      ok(keycaps.every((body) => feedbackProblem([{ ...ITEMS[0], body }]) === null), "the three keycaps pass: 1️⃣, #️⃣ and *️⃣");
+      const loneSelector: [string, string][] = [["step 1\u{FE0F} first", "<U+FE0F>"], ["1\u{FE0F}", "<U+FE0F>"], ["A\u{FE0F}\u{20E3}", "<U+FE0F>"], ["1\u{FE0F}\u{FE0F}\u{20E3}", "<U+FE0F>"]];
+      ok(loneSelector.every(([body, h]) => feedbackProblem([{ ...ITEMS[0], body }])?.includes(`R1 holds ${h} in its text`) === true), "a selector after a digit with no U+20E3 next is still refused, and so is one after a letter before U+20E3, or a second one");
     });
 
     section("feedbackSection labels each item, says its kind and place, and fences its text as data (SMD-5327 PR 2b)", () => {

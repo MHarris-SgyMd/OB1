@@ -50,7 +50,7 @@ export function publishedRun(r: RunRecord, token: "file" | "none" | "odd", prOpe
   // them (record.ts `readRounds`, SMD-5327 PR 2a). An unsettled push holds the ticket, saying so, until step 0's read of
   // the PR settles it: either guess can make the rule misread the PR's head as someone else's push, for good. A
   // published record always has its head; one without can match no PR's head, so the rule holds its ticket.
-  const { counted, unsettled, pushedHead, lastLanded } = readRounds(r);
+  const { counted, unsettled, pushedHead, lastLanded, lastN } = readRounds(r);
   // The feedback's window moves only for a round whose push landed: one that pushed nothing acted on nothing it read, so
   // that feedback is still the next round's (the maintainer's call, review pass 2). Before any such round, the PR's
   // opening stands in (rework.ts). The latest such round's read time decides: one that doesn't parse holds the ticket
@@ -67,6 +67,7 @@ export function publishedRun(r: RunRecord, token: "file" | "none" | "odd", prOpe
     tokenKept: token === "file",
     ...(token === "odd" ? { tokenOdd: true as const } : {}),
     rounds: counted.length,
+    ...(lastN > 0 ? { lastN } : {}),
     lastReadAt: readAt,
     ...(unsettled !== null ? { pushUnsettled: unsettled } : {}),
     ...(readUnreadable !== null ? { readUnreadable } : {}),

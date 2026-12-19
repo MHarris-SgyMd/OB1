@@ -337,9 +337,10 @@ export type RoundPair = "ready" | "handed-back";
  * (`reworkAt`, rework.ts `labelProof`'s `lastAdd`) and the pair's label was (`pairAt`, rework.ts `lastAddOf`), in ms
  * (`roundLabelsOf` reads them from the row the round was taken by). Either added again since (agent-rework re-added
  * mid-round, the pair's label taken off and put back) is the maintainer's new act, which step 8 reads as a reason.
- * Linear can update a history entry after it writes it, so a re-add can land in the add's own entry, its `createdAt`
- * kept: `reworkWrittenAt` and `pairWrittenAt` are when that entry was last written (rework.ts `lastAddWrittenOf`), and one that
- * moved since reads as an add again too, erring toward stopping the push (SMD-5327 PR 2b review pass 2).
+ * Linear can update a history entry after it writes it, so a re-add can land in an add's own entry, its `createdAt`
+ * kept: `reworkWrittenAt` and `pairWrittenAt` are the latest write of the label's add entries (rework.ts
+ * `lastAddWrittenOf`, every add entry at or after the last add's time; review pass 4), and one that moved since reads as
+ * an add again too, erring toward stopping the push (SMD-5327 PR 2b review pass 2).
  */
 export type RoundLabels = { pair: RoundPair; reworkAt: number; pairAt: number; reworkWrittenAt: number; pairWrittenAt: number };
 
@@ -476,8 +477,9 @@ export async function preRoundPushCheck(input: { briefed: Briefed; labels: Round
   if (!pr.ok) throw new Error(`its PR #${input.own.pr} couldn't be read: ${pr.detail}`);
   const facts = await readableWork(id, input.own.branch, deps);
   // Step 0 hands a PR over to a reviewer still requesting changes, and step 8 is the round's last read before its push
-  // (review pass 3). A read that fails leaves the step to try again.
-  const reviews = await deps.changesRequested(input.own.pr);
+  // (review pass 3). A read that fails leaves the step to try again. A PR merged or closed has decided the answer
+  // already, so its reviews are not read, and a failing read can't delay that answer (review pass 4).
+  const reviews = pr.state === "open" ? await deps.changesRequested(input.own.pr) : { ok: true as const, by: [] as string[] };
   if (!reviews.ok) throw new Error(`its PR #${input.own.pr}'s reviews couldn't be read: ${reviews.detail}`);
   const work = [...roundWorkReasons(id, facts, input.own, pr), ...(reviews.by.length ? [changesRequestedReason(input.own.pr, reviews.by)] : [])];
   if (again) return { ok: false, reason: sayReasons([...ticket, ...work]), ...(work.some((r) => !readLimit(r)) ? { acted: true as const } : { again: true as const }) };

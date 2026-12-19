@@ -15,6 +15,8 @@
  */
 
 import { realpathSync } from "node:fs";
+import { codePointName } from "./guard.ts";
+import { HIDDEN_TEXT } from "./select.ts";
 
 /**
  * A claim token masked wherever it appears in a text: `wc_` and its hex, and the markdown-escaped `wc\_` a server's
@@ -257,4 +259,58 @@ export function hostPathList(paths: HostPath[], real: (p: string) => string | nu
     for (const s of spellings) add(s.replace(/[^A-Za-z0-9]/g, "-"), w);
   }
   return out;
+}
+
+/** A pictographic emoji, the code point an emoji's presentation selector or joiner follows. */
+const EMOJI = /\p{Extended_Pictographic}/u;
+/** A skin-tone modifier, which keeps the emoji before it open to a joiner (👩🏽‍💻). */
+const EMOJI_MODIFIER = /\p{Emoji_Modifier}/u;
+const EMOJI_PRESENTATION = "\u{FE0F}";
+const ZERO_WIDTH_JOINER = "\u{200D}";
+/** A keycap's base (`1️⃣`, `#️⃣`, `*️⃣`), and the enclosing keycap that ends one; the selector between them passes. */
+const KEYCAP_BASE = /^[0-9#*]$/;
+const KEYCAP = "\u{20E3}";
+
+/**
+ * The first hidden code point in a text as `<U+XXXX>`, or null if it has none (SMD-5327 PR 2b, moved here from brief.ts
+ * at review pass 4 so the rework rule reads titles by it too). Tab, newline and carriage return show, as spacing and
+ * line breaks, and are expected in a multi-line description, so they are not hidden; only a genuinely invisible
+ * character (zero-width, bidi, a line or paragraph separator, unassigned) can smuggle an instruction past the fence,
+ * and those stay caught.
+ *
+ * Two are part of ordinary emoji and pass there alone (review pass 3): U+FE0F, the emoji presentation selector, right
+ * after an emoji (`⚠️`), once; and U+200D, the zero-width joiner, right after an emoji, its skin-tone modifier or that
+ * selector (`👨‍💻`, `🏳️‍🌈`). U+FE0F passes in a keycap too, after a digit, `#` or `*` with U+20E3 next (`1️⃣`; review
+ * pass 4). Anywhere else (after a letter, twice in a row, at the start) they are hidden as before. brief.ts
+ * `ticketProblem` and `feedbackProblem`, and rework.ts `reworkBoardReasons` for a rework ticket's title, read through
+ * here. select.ts's board check for `agent-ready` still refuses such a title for a first run (select.ts is
+ * probe-stamped, so it keeps its own rule).
+ */
+export function hiddenIn(text: string): string | null {
+  // What the last code point leaves open: an emoji (a selector or a joiner may follow), its selector (a joiner may), or
+  // nothing.
+  let open: "emoji" | "selector" | null = null;
+  const chs = [...text];
+  for (let i = 0; i < chs.length; i++) {
+    const ch = chs[i];
+    if (ch === "\t" || ch === "\n" || ch === "\r") {
+      open = null;
+      continue;
+    }
+    if (ch === EMOJI_PRESENTATION && open === "emoji") {
+      open = "selector";
+      continue;
+    }
+    if (ch === EMOJI_PRESENTATION && i > 0 && KEYCAP_BASE.test(chs[i - 1]) && chs[i + 1] === KEYCAP) {
+      open = null;
+      continue;
+    }
+    if (ch === ZERO_WIDTH_JOINER && open !== null) {
+      open = null;
+      continue;
+    }
+    if (HIDDEN_TEXT.test(ch)) return codePointName(ch);
+    open = EMOJI.test(ch) || (open === "emoji" && EMOJI_MODIFIER.test(ch)) ? "emoji" : null;
+  }
+  return null;
 }

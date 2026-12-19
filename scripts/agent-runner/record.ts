@@ -132,8 +132,10 @@ export const SESSION_UNENDED = "unknown";
  *     not toward `limits.reworkRounds` (`readRounds`), though its session started: the maintainer's new add asks for a
  *     round of its own (the maintainer's call, 2026-12-18, SMD-5327 PR 2b review pass 3). It still counts against the
  *     day's runs and spend, which read the round's own record (gates.ts `dayUse`). It ends before its push, so it
- *     writes no head; one that did is counted all the same, so its push is read. The next round's number is past every
- *     entry's, counted or not, so this entry is never read in place of another's.
+ *     writes no head; one that did is counted all the same, so its push is read. The next round's number must be past
+ *     every entry's, counted or not, so this entry is never read in place of another's: `readRounds` `lastN`, not the
+ *     count of rounds counted (rework-reads.ts `PublishedRun.rounds`), which an `again` round leaves behind. PR 2c
+ *     numbers its round so (SMD-5327 PR 2b review pass 4).
  */
 export type ReworkRound = { n: number; run: string; readAt: string; sessionStarted: boolean; pushedHead: string | null; pushed?: "yes" | "maybe" | "no"; endedAt?: string; ended?: string; again?: true };
 
@@ -171,9 +173,12 @@ export const roundPushOf = (x: ReworkRound): ReworkRound["pushed"] => x.pushed ?
  *     `maybe` may have landed or not, so the head is unknown (`unsettled`, that round's number) until step 0 settles it
  *     from the PR; a `no`, or no push, leaves the head before it, back to the record's own `head`. `pushedHead` is ""
  *     when unknown or never written;
- *   - `lastLanded`, the latest counted round whose push landed, whose read time the feedback's window moves to.
+ *   - `lastLanded`, the latest counted round whose push landed, whose read time the feedback's window moves to;
+ *   - `lastN`, the highest number any entry holds, counted or not (0 when none): the next round's number is past it,
+ *     never `counted.length` + 1, since an `again` round is an entry not counted (SMD-5327 PR 2b review pass 4; PR 2c
+ *     numbers by it).
  */
-export function readRounds(r: Pick<RunRecord, "rounds" | "head">): { counted: ReworkRound[]; unsettled: number | null; pushedHead: string; lastLanded: ReworkRound | undefined } {
+export function readRounds(r: Pick<RunRecord, "rounds" | "head">): { counted: ReworkRound[]; unsettled: number | null; pushedHead: string; lastLanded: ReworkRound | undefined; lastN: number } {
   const byN = new Map<number, ReworkRound>();
   for (const x of Array.isArray(r.rounds) ? r.rounds : []) if (typeof x === "object" && x !== null && Number.isFinite(x.n)) byN.set(x.n, x);
   // A head written means the worker ran, whatever `sessionStarted` says (a round killed before its entry said so, or not
@@ -185,7 +190,7 @@ export function readRounds(r: Pick<RunRecord, "rounds" | "head">): { counted: Re
   const lastPush = counted.find((x) => roundPushOf(x) === "yes" || roundPushOf(x) === "maybe");
   const unsettled = lastPush !== undefined && roundPushOf(lastPush) === "maybe" ? lastPush.n : null;
   const pushedHead = lastPush !== undefined && roundPushOf(lastPush) === "yes" ? (typeof lastPush.pushedHead === "string" ? lastPush.pushedHead : "") : unsettled === null && typeof r.head === "string" ? r.head : "";
-  return { counted, unsettled, pushedHead, lastLanded: counted.find((x) => roundPushOf(x) === "yes") };
+  return { counted, unsettled, pushedHead, lastLanded: counted.find((x) => roundPushOf(x) === "yes"), lastN: Math.max(0, ...byN.keys()) };
 }
 
 /** The commit the runner last pushed to a published run's PR (`readRounds`), or null while a round's push is unsettled or the record names none: CI is read, and said, on this head alone. */

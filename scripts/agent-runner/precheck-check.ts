@@ -297,6 +297,12 @@ export async function selfCheck(): Promise<number> {
     return says(moved, "agent-ready was taken off and added again since the round was taken") && !says(moved, "added after agent-rework") && !says(moved, "agent-rework was added again");
   }, "the pair's label added again since the round was taken is a reason even where its order against agent-rework still holds");
   await ok(() => {
+    // An older add of agent-rework, before the one the round was taken on, written again since (review pass 4): every
+    // add entry written at or after the last add counts toward the latest write, not only the last add's own.
+    const older = { ...addOf("L-rework", "2026-11-20T00:00:00.000Z"), updatedAt: "2026-12-12T00:00:00.000Z" };
+    return says(roundReasons({ row: rrow({ history: [LABELLED, older, REWORK_ADD] }) }), "agent-rework was added again since the round was taken") && roundReasons({ row: rrow({ history: [LABELLED, addOf("L-rework", "2026-11-20T00:00:00.000Z"), REWORK_ADD] }) }).length === 0;
+  }, "an older add of agent-rework whose entry was written after the round was taken reads as added again; one left as it was is none (review pass 4)");
+  await ok(() => {
     // Linear wrote a later change into the add's own entry: its createdAt kept, its updatedAt moved (review pass 2).
     const folded = roundReasons({ row: rrow({ history: [LABELLED, { ...REWORK_ADD, updatedAt: "2026-12-12T00:00:00.000Z" }] }) });
     const pairFolded = roundReasons({ row: rrow({ history: [{ ...LABELLED, updatedAt: "2026-11-20T00:00:00.000Z" }, REWORK_ADD] }) });
@@ -392,6 +398,15 @@ export async function selfCheck(): Promise<number> {
     const unread = await roundWorld({ text: null, reworkNodes: [reworkNode({ history: { pageInfo: { hasNextPage: false }, nodes: [node().history.nodes[0], reworkAddNode(REWORK_ADD.createdAt), reworkAddNode("2026-12-12T00:00:00.000Z")] } })] }).check();
     return !r.ok && "again" in r && r.again === true && !unread.ok && "again" in unread && unread.reason.includes("couldn't be read again");
   }, "end to end: the add's entry written again (its updatedAt moved) answers `again` too, and so does a re-add beside a read limit alone (the text not read again)");
+  await ok(async () => {
+    const r = await roundWorld({ reworkNodes: readded(), claims: json({ claims: [claim()], truncated: true }) }).check();
+    return !r.ok && "again" in r && r.again === true && !("acted" in r);
+  }, "end to end: a re-add beside a read limit on the work alone (the claims list cut short) answers `again` (review pass 4)");
+  await ok(async () => {
+    const w = roundWorld({ pr: { ok: true, state: "merged", head: HEAD }, reviews: { ok: false, detail: "GitHub answered 502" } });
+    const r = await w.check();
+    return !r.ok && "acted" in r && r.reason.includes("its PR #901 was merged") && w.reviewReads.length === 0;
+  }, "end to end: a PR merged answers so with no reviews read, so a failing reviews read can't delay it (review pass 4)");
   await ok(async () => {
     const readdedAssigned = await roundWorld({ reworkNodes: [reworkNode({ assignee: { id: "u1" }, history: { pageInfo: { hasNextPage: false }, nodes: [node().history.nodes[0], reworkAddNode(REWORK_ADD.createdAt), reworkAddNode("2026-12-12T00:00:00.000Z")] } })] }).check();
     const readdedPair = await roundWorld({ reworkNodes: [reworkNode({ history: { pageInfo: { hasNextPage: false }, nodes: [node().history.nodes[0], reworkAddNode(REWORK_ADD.createdAt), { ...node().history.nodes[0], createdAt: "2026-12-11T00:00:00.000Z", updatedAt: "2026-12-11T00:00:00.000Z" }, reworkAddNode("2026-12-12T00:00:00.000Z")] } })] }).check();

@@ -13,7 +13,8 @@
  * Where a fact can't be read whole, or placed in time, the check holds the ticket, as select.ts's do.
  */
 
-import { HIDDEN_TEXT, SETTLED_STATE_TYPES, byPriorityThenAge, neighbourReasons, takenFirst, workReasons, type Facts, type HistoryEntry, type NeighbourClaim, type Ticket } from "./select.ts";
+import { SETTLED_STATE_TYPES, byPriorityThenAge, neighbourReasons, takenFirst, workReasons, type Facts, type HistoryEntry, type NeighbourClaim, type Ticket } from "./select.ts";
+import { hiddenIn } from "./text.ts";
 
 const time = (iso: string): number => Date.parse(iso);
 /** When an entry was last written: its creation, or Linear's later update of it (select.ts reads entries so too). */
@@ -53,18 +54,20 @@ export function lastAddOf(t: Ticket, labelId: string): number | null {
 }
 
 /**
- * When the history entry of `labelId`'s last add (`lastAddOf`) was last written, in ms: its `updatedAt`, or its
- * `createdAt` where that is later, the latest of several entries at that time; null as `lastAddOf` is, or when a time
- * can't be read. Linear can write a re-add into the add's own entry, its `createdAt` kept, so this is the moment the
- * label vouches up to: the feedback's window ends here and an edit after it voids the label (`reworkReasons`), and a
- * round's step 8 reads a move of it as the label added again (precheck.ts `roundLabelsOf`; SMD-5327 PR 2b review
- * passes 2 and 3, the maintainer's call, 2026-12-18).
+ * The latest write, in ms, over every history entry adding `labelId` that `labelProof` reads (those last written at or
+ * after the label's last add, `lastAddOf`): an entry's `updatedAt`, or its `createdAt` where that is later. Null as
+ * `lastAddOf` is, or when a time can't be read. Linear can fold a later change into an add's entry, its `createdAt`
+ * kept: a re-add, or an unrelated change (a priority, another actor's edit), so a move of this can't be told apart
+ * from a re-add. A round's step 8 reads a move of it as the label added again (precheck.ts `roundLabelsOf`; SMD-5327
+ * PR 2b review pass 2), and the rework rule holds a ticket whose maintainer feedback was written in the span from the
+ * add to this write (`feedbackFor`'s `foldedTo`; review pass 4, the maintainer's call, replacing pass 3's). Every such
+ * entry counts, not only the last add's own: an older add rewritten after the last one moves it too (review pass 4).
  */
 export function lastAddWrittenOf(t: Ticket, labelId: string): number | null {
   const at = lastAddOf(t, labelId);
   if (at === null) return null;
-  const writes = t.history.filter((h) => h.addedLabelIds.includes(labelId) && time(h.createdAt) === at).map((h) => Math.max(at, time(h.updatedAt)));
-  return writes.every(Number.isFinite) ? Math.max(...writes) : null;
+  const writes = t.history.filter((h) => h.addedLabelIds.includes(labelId)).map(lastWrite);
+  return writes.every(Number.isFinite) ? Math.max(...writes.filter((w) => w >= at)) : null;
 }
 
 /**
@@ -83,8 +86,11 @@ export function lastAddWrittenOf(t: Ticket, labelId: string): number | null {
  * pass 1); a round whose head was written with no outcome and no end (killed mid-push) is read so too (review pass 3).
  * `readUnreadable`, the latest round whose push landed, when its read time doesn't parse: which feedback that push
  * answered can't be told, so the ticket is held (review pass 3).
+ * `lastN`, the highest round number any entry of the record holds, counted or not (record.ts `readRounds`), absent when
+ * none: the next round's number is past it, never `rounds` + 1, since a round step 8 ended `again` is an entry not
+ * counted (SMD-5327 PR 2b review pass 4; PR 2c numbers its round by it).
  */
-export type PublishedRun = { run: string; pr: number; branch: string; pushedHead: string; claimId: string; tokenKept: boolean; tokenOdd?: true; pushUnsettled?: number; readUnreadable?: number; rounds: number; lastReadAt: string | null; ciFailed: boolean; relabelOwed: boolean; prOpen: boolean | null };
+export type PublishedRun = { run: string; pr: number; branch: string; pushedHead: string; claimId: string; tokenKept: boolean; tokenOdd?: true; pushUnsettled?: number; readUnreadable?: number; rounds: number; lastN?: number; lastReadAt: string | null; ciFailed: boolean; relabelOwed: boolean; prOpen: boolean | null };
 
 /** One piece of feedback on a PR: a PR comment, a review's body, or a review's comment on a line. */
 export type FeedbackItem = {
@@ -205,7 +211,11 @@ export function pairOrderReasons(t: Ticket, pair: "ready" | "handed-back", ids: 
   return readyAt >= reworkAt ? ["agent-ready was added after agent-rework (the ticket handed back and put back since), so agent-rework asks for nothing since: the maintainer adds agent-rework again"] : [];
 }
 
-/** The board checks for a rework ticket: In Progress, assigned to no one and delegated to no agent, every blocker settled, a title with nothing hidden. */
+/**
+ * The board checks for a rework ticket: In Progress, assigned to no one and delegated to no agent, every blocker
+ * settled, a title with nothing hidden as the brief reads it (text.ts `hiddenIn`, where ordinary emoji pass, so the
+ * brief's allowance reaches a round's title; SMD-5327 PR 2b review pass 4). A round's step 8 reads it too.
+ */
 export function reworkBoardReasons(t: Ticket): string[] {
   const out: string[] = [];
   if (t.stateType !== "started" || t.stateName !== "In Progress") out.push(t.stateName === "In Progress" ? `in a state named In Progress but of type ${t.stateType}` : `in ${t.stateName}, not In Progress`);
@@ -214,19 +224,24 @@ export function reworkBoardReasons(t: Ticket): string[] {
   if (!t.blockersComplete) out.push("it has more relations than the dry run reads, so an open blocker could be among the rest");
   const open = t.blockers.filter((b) => !SETTLED_STATE_TYPES.includes(b.stateType));
   if (open.length) out.push(`blocked by ${open.map((b) => b.identifier).join(", ")}`);
-  if (HIDDEN_TEXT.test(t.title)) out.push("its title holds characters that don't show, so what it says can't be seen whole");
+  if (hiddenIn(t.title) !== null) out.push("its title holds characters that don't show, so what it says can't be seen whole");
   return out;
 }
 
 /**
  * The feedback a round would be handed (docs, "The feedback"): the maintainer's comments, review bodies and line
- * comments, counted from after `since` (when the last round read its feedback, or the PR's opening) to `labelAt`, the
- * last write of the label's last add's history entry (`lastAddWrittenOf`), a review not submitted or dismissed left
- * out; and why the ticket is held instead. An item of the maintainer's edited after `labelAt` voids the label; a review requesting changes, by anyone but the App, hands the PR
- * over at step 0, so no round takes it; the items past FEEDBACK_BOUNDS, or none at all, hold it too. Nothing by another
- * login is read.
+ * comments, counted from after `since` (when the last round read its feedback, or the PR's opening) to the label's last
+ * add (`labelAt`), a review not submitted or dismissed left out; and why the ticket is held instead. An item of the
+ * maintainer's edited after the label's last add voids the label; a review requesting changes, by anyone but the App,
+ * hands the PR over at step 0, so no round takes it; the items past FEEDBACK_BOUNDS, or none at all, hold it too.
+ * Nothing by another login is read.
+ *
+ * `foldedTo` (`lastAddWrittenOf`, `labelAt` when absent) is the latest write of the label's add entries. Linear folds
+ * later changes into an add's entry, a re-add or an unrelated one alike, so any of the maintainer's feedback made or
+ * edited after the add and up to that write holds the ticket, never vouched for: the maintainer adds the label again
+ * (SMD-5327 PR 2b review pass 4, the maintainer's call, replacing pass 3's window to that write).
  */
-export function feedbackFor(pr: PrFeedback, rules: ReworkRules, since: number, labelAt: number): { items: FeedbackItem[]; reasons: string[] } {
+export function feedbackFor(pr: PrFeedback, rules: ReworkRules, since: number, labelAt: number, foldedTo: number = labelAt): { items: FeedbackItem[]; reasons: string[] } {
   const reasons: string[] = [];
   if (!pr.complete) reasons.push("its PR holds more feedback than the read takes, so what the label vouches for can't be read whole");
   const login = rules.maintainerLogin;
@@ -252,6 +267,10 @@ export function feedbackFor(pr: PrFeedback, rules: ReworkRules, since: number, l
   // though its verdict counted above (PR 2 review pass 4).
   const mine = pr.items.filter((i) => same(i.author, login) && !bot(i.author) && !i.hidden && i.reviewState !== "PENDING" && i.reviewState !== "DISMISSED" && i.at !== null);
   if (mine.some((i) => !Number.isFinite(time(i.at as string)) || (i.editedAt !== null && !Number.isFinite(time(i.editedAt))))) return { items: [], reasons: [...reasons, "the maintainer's feedback holds a time the read can't place"] };
+  // Made or edited in the span Linear folded into the add's entry: whether the add came after it can't be told.
+  const folded = (ms: number): boolean => ms > labelAt && ms <= foldedTo;
+  const inFold = mine.filter((i) => folded(time(i.at as string)) || (i.editedAt !== null && folded(time(i.editedAt))));
+  if (inFold.length) reasons.push(`${inFold.length} piece(s) of the maintainer's feedback written after agent-rework's add, in a change Linear folded into that add: add agent-rework again to vouch for it`);
   const inWindow = mine.filter((i) => time(i.at as string) > since && time(i.at as string) <= labelAt);
   // An edit voids the label only where the label vouched: the window's feedback (review pass 1). A comment written
   // after the add, or before the last round read its feedback, is no round's, so its edits void nothing.
@@ -356,12 +375,12 @@ export function reworkReasons(t: Ticket, facts: ReworkFacts, rules: ReworkRules)
   if (pr.headSha !== run.pushedHead) reasons.push(`its PR ${run.pr}'s head is not the commit the runner last pushed (${run.pushedHead.slice(0, 9)}): someone pushed to its branch since`);
   const since = time(run.lastReadAt ?? pr.createdAt);
   if (!Number.isFinite(since)) reasons.push("when the last round read its feedback, or the PR opened, can't be read");
-  // The label vouches up to the last write of its last add's history entry, the moment step 8 reads a re-add by
-  // (`lastAddWrittenOf`; SMD-5327 PR 2b review pass 3, the maintainer's call, 2026-12-18). Its add's own time stays the
-  // proof's and the pair order's.
-  const labelAt = lastAddWrittenOf(t, rules.reworkLabelId);
-  if (labelAt === null) reasons.push("when agent-rework's last add was last written can't be read");
-  const fb = Number.isFinite(since) && labelAt !== null ? feedbackFor(pr, rules, since, labelAt) : { items: [], reasons: [] };
+  // The label vouches up to its last add's own time; feedback made or edited between that and the latest write of its
+  // add entries is in a change Linear folded into the add, and holds the ticket (`lastAddWrittenOf`; SMD-5327 PR 2b
+  // review pass 4, the maintainer's call, replacing pass 3's window to that write).
+  const foldedTo = lastAddWrittenOf(t, rules.reworkLabelId);
+  if (foldedTo === null) reasons.push("when agent-rework's add entries were last written can't be read");
+  const fb = Number.isFinite(since) && foldedTo !== null ? feedbackFor(pr, rules, since, head.lastAdd, foldedTo) : { items: [], reasons: [] };
   reasons.push(...fb.reasons);
   // A live claim the runner holds for another of its published PRs, next door, holds nothing: rounds run one at a time,
   // so that PR isn't changing meanwhile (the maintainer's call, review pass 3). The answer names no claim's id, so such a
