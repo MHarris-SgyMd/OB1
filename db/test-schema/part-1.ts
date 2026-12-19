@@ -4688,23 +4688,30 @@ console.log("\n[40] Every schemas/*.sql applies to a migrated brain with no Supa
   const fnOids = async (names: string[]) => (await cdb.query<{ o: number }>(`SELECT to_regprocedure('public.' || n)::oid AS o FROM unnest($1::text[]) AS u(n)`, [names])).rows.map((r) => r.o);
   const listedFns = grantedFunctions(["community"]);
   const listedOids = new Set(await fnOids(listedFns));
-  // The files' functions, not an extension's: on the stack's server 096 creates pg_stat_statements, whose
-  // pg_stat_statements, pg_stat_statements_info and pg_stat_statements_reset the extension itself holds from PUBLIC,
-  // and PGlite offers no pg_stat_statements, so this read met them only on PostgreSQL 16 (SMD-5549).
+  // pg_stat_statements_reset alone is left out: where the server offers pg_stat_statements, 096 creates it, and the
+  // extension's own script holds that one from PUBLIC; it is no file's REVOKE. PGlite offers no pg_stat_statements,
+  // so only PostgreSQL 16 meets it (SMD-5549).
   const definersWithoutPublic = (await cdb.query<{ sig: string; oid: number }>(
     `SELECT p.oid::regprocedure::text AS sig, p.oid FROM pg_proc p
      WHERE p.pronamespace = 'public'::regnamespace AND NOT has_function_privilege('ob1_community', p.oid, 'EXECUTE')
-       AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.deptype = 'e')
+       AND NOT (p.proname = 'pg_stat_statements_reset' AND EXISTS (SELECT 1 FROM pg_depend d JOIN pg_extension e ON e.oid = d.refobjid
+         WHERE d.classid = 'pg_proc'::regclass AND d.objid = p.oid AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e' AND e.extname = 'pg_stat_statements'))
      ORDER BY 1`)).rows;
   // Every group's: since 118 one core function is held from PUBLIC too, granted by closedclaims (SMD-3600); since 144
   // forget_thought and ob1_forget_leftovers, granted by the server group (SMD-1723).
   // Since 166 two more are held from PUBLIC and granted to no group: 166's helpers, which only the migrator, their owner, runs (SMD-4742).
   const lockedFns = grantedFunctions([...ROLE_GRANT_GROUPS]);
   const migratorFns = ["ob1_capture_function_acl(integer, text, text[])", "ob1_replay_function_acl(regprocedure, text)"];
-  const lockedOids = new Set(await fnOids([...lockedFns, ...migratorFns]));
+  // And 096's two, where the server offers pg_stat_statements: 096 holds pg_stat_statements(boolean) and
+  // pg_stat_statements_info() from PUBLIC itself and grants them to pg_monitor, no group of ours (SMD-1849). Both or
+  // neither: the extension brings both (SMD-5549, review pass 1).
+  const monitorAll = ["pg_stat_statements(boolean)", "pg_stat_statements_info()"];
+  const monitorFound = (await fnOids(monitorAll)).filter((o) => o !== null).length;
+  const monitorFns = monitorFound === monitorAll.length ? monitorAll : [];
+  const lockedOids = new Set(await fnOids([...lockedFns, ...migratorFns, ...monitorFns]));
   const unlistedFns = definersWithoutPublic.filter((f) => !lockedOids.has(f.oid)).map((f) => f.sig);
-  assert(definersWithoutPublic.length === lockedFns.length + migratorFns.length && unlistedFns.length === 0 && lockedFns.length === listedFns.length + 3 && lockedOids.size === lockedFns.length + migratorFns.length,
-    `every function the files REVOKEd FROM PUBLIC is in a grant group — the community group's, 118's release in closedclaims and 144's forget_thought and ob1_forget_leftovers in server — or is one of 166's two migrator's helpers, and nothing else is (${definersWithoutPublic.length}: ${definersWithoutPublic.map((f) => f.sig.split("(")[0]).join(", ")}; unlisted: ${unlistedFns.join(", ") || "none"})`);
+  assert((monitorFound === 0 || monitorFound === monitorAll.length) && definersWithoutPublic.length === lockedFns.length + migratorFns.length + monitorFns.length && unlistedFns.length === 0 && lockedFns.length === listedFns.length + 3 && lockedOids.size === lockedFns.length + migratorFns.length + monitorFns.length,
+    `every function the files REVOKEd FROM PUBLIC is in a grant group — the community group's, 118's release in closedclaims and 144's forget_thought and ob1_forget_leftovers in server — or is one of 166's two migrator's helpers, or of 096's two held for pg_monitor where the server offers pg_stat_statements (${monitorFns.length} here), and nothing else is (${definersWithoutPublic.length}: ${definersWithoutPublic.map((f) => f.sig.split("(")[0]).join(", ")}; unlisted: ${unlistedFns.join(", ") || "none"})`);
 
   // Tables alone, first: the bigserial tables are still refused — on the
   // sequence, not the table — and the identity table is not. That is the

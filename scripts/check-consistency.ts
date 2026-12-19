@@ -5819,7 +5819,7 @@ const AGGREGATE_ENV_KEYS = ["NEEDS", "MAY_SKIP"];
  * skip it: publish-test-counts, on a push to main, where nothing is gated.
  */
 const CHANGES_JOB = "changes";
-const AGGREGATE_GATED = ["portable-server", "db-schema", "replay-gate", "db-live", "data-layer", "preflight-rest", "deploy-stack", "deploy-stack-brains", "deploy-stack-auth", "deploy-stack-observability", "auth-poc"];
+const AGGREGATE_GATED = ["portable-server", "db-schema", "db-schema-pg", "replay-gate", "db-live", "data-layer", "preflight-rest", "deploy-stack", "deploy-stack-brains", "deploy-stack-auth", "deploy-stack-observability", "auth-poc"];
 const gatedIf = (job: string): string =>
   `\${{ !cancelled() && (needs.${CHANGES_JOB}.result != 'success' || (needs.${CHANGES_JOB}.outputs.code != 'false' && !contains(format(' {0} ', needs.${CHANGES_JOB}.outputs.skip), ' ${job} '))) }}`;
 /**
@@ -13123,6 +13123,7 @@ checkReadsRecorded();
 const MAP_ALWAYS_RUN: Record<string, string> = {
   "deploy-stack": "runs the compose stack and does not watch, so its list lacks what a container read through a mount; it reads half the tree, and watching would skip it for almost no pull request (3 of 100, SMD-2435's replay of 2026-11-23)",
   "deploy-stack-brains": "runs the compose stack twice over, and canary.sh has git read the tree back",
+  "db-schema-pg": "new with SMD-5549, so main has no record of its reads yet: it joins MAP_LISTS once its list is seen stable over main's runs, as the first six jobs' were (SMD-2435's measurement); its containers mount nothing of the checkout, as db-live's do",
 };
 /**
  * What a job MAP_LISTS names, and WATCHED does not, may ask of docker or podman: a container started, asked after and

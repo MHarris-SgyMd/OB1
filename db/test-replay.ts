@@ -52,8 +52,8 @@ const { dim, recallFloor, thoughts, queries } = fixture;
 // Schema at the fixture's width (not the shipped default), so the committed
 // vectors bind. Everything else is the real migration set, on the engine
 // OB1_SCHEMA_ENGINE names (suite-database.ts; SMD-5549).
-console.log(`On ${engineName()}`);
 const db = await openBrain();
+console.log(`On ${engineName()}`);
 const MIGRATIONS = join(HERE, "migrations");
 const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
 for (const f of files) {

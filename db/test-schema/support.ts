@@ -95,10 +95,10 @@ function partsNotRun(): string[] {
  * and the rest still apply, as in [1]: a part run alone, with no [1], fails on that row rather than throwing here
  * (whether its sections then reach the tally depends on what they call). A file that applies adds no row, so a run's
  * total is the one-file suite's. Not exported: a part takes its database from partBrain(), and db/test-schema.ts holds
- * no section, so a section put there again, on a freshBrain() of its own, fails the db typecheck.
+ * no section, so a section put there again, on a freshBrain() of its own, fails the db typecheck. The brain is the
+ * caller's, opened (partBrain).
  */
-async function freshBrain(): Promise<Brain> {
-  const db = await openBrain();
+async function freshBrain(db: Brain): Promise<Brain> {
   for (const f of files) {
     try {
       await db.exec(subst(readFileSync(join(MIGRATIONS, f), "utf8")));
@@ -124,8 +124,10 @@ export async function partBrain(url: string, { migrated = true } = {}): Promise<
     refusedFiles.add(path);
     assert(false, `${path} opened a database with partBrain(), which only a part directly in db/test-schema/ does: a new migration's section goes at the end of the last part, as db/test-schema.ts's header says`);
   }
+  // Opened before its line is printed, so the line names the server's version, which the first open reads.
+  const db = await openBrain();
   console.log(`\n── ${inParts ? `db/test-schema/${name}` : path}, on a database of its own, on ${engineName()} ──`);
-  return migrated ? await freshBrain() : await openBrain();
+  return migrated ? await freshBrain(db) : db;
 }
 /**
  * A part's last statement, `await partEnds(db, import.meta)`: mark the part ended, close its database, and when the

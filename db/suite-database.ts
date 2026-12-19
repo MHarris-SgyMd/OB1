@@ -24,14 +24,28 @@
  * bytea as a Uint8Array; an array of any type that exists when the brain opens as an array of its elements, each
  * parsed as above; everything else (numeric, interval, uuid, vector, a type a migration creates, an array of one) as
  * the server's text. node-postgres's own parsers (an interval as an object, a date at local midnight) are not used.
+ * Not PGlite's: an array holding a NULL reads `null` here, where PGlite's parser reads the word (`"NULL"`, NaN for a
+ * number, a throw for json); no section reads one, and the difference would fail a row, not pass one (review pass 1).
+ *
+ * What is sent is node-postgres's: each parameter as text, an array as an array literal, a Date in UTC (as PGlite's
+ * `toISOString()`, set below). Not PGlite's: a JS array bound to a json parameter is sent as an array literal, which
+ * the server refuses, where PGlite sends JSON. A query with no parameters and several statements is refused, as
+ * PGlite's extended protocol refuses it; exec runs several.
  *
  * Roles are the server's, not a database's. A brain's sections create and drop roles, and a migration creates the
- * groups, so the roles a run finds when its first brain opens are read once, and closing the last brain open drops
- * every role made since: each part starts from the roles the server started with, as each PGlite does.
+ * groups. The guard below finds no role but the URL's user and the server's own `pg_` roles when the run starts, so
+ * closing the last brain open drops every other role, then checks none is left (exit 2 if one is): each part starts
+ * from the roles a fresh server has, as each PGlite does, and the next run on the server finds it fresh. No DROP ROLE
+ * meets a grant: by then every brain's database is gone, and with them the grants. A run that dies before its end
+ * (an uncaught throw, a kill) leaves its brains and roles, and the next run on that server is refused: start a fresh
+ * one (review pass 1).
  *
- * The server must be a throwaway: connect.ts's rule for a command that drops a schema (a loopback host, a throwaway
- * name, or the operator's flag), and a server holding no database but the URL's own, the templates, `postgres` and
- * the brains this file names. A run on anything else stops before it creates one.
+ * The server must be a fresh throwaway, such as with-postgres.sh and CI's containers start, read before a run creates
+ * anything: connect.ts's rule for a command that drops a schema (a loopback host, or the operator's flag); no
+ * database but the URL's own, the templates, `postgres` and brains this file named; no relation of its own in the
+ * URL's database; and no role but the user the URL names and the server's own `pg_` roles. A brain's stack publishes
+ * its Postgres on 127.0.0.1 with one database (compose.host-ports.yaml), which the first two pass; its tables and its
+ * groups fail the last two (review pass 1). A server a run left roles on is refused too: start a fresh one.
  */
 
 import { PGlite, type Results, type Transaction } from "@electric-sql/pglite";
@@ -40,6 +54,9 @@ import { vector } from "@electric-sql/pglite/vector";
 // handed in at construction — without this the migration does not merely skip the index, it raises.
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import pg from "pg";
+// A Date parameter as UTC, as PGlite's serializer sends it (`toISOString()`), not node-postgres's local time with its
+// offset: a `timestamp` or `date` parameter would otherwise read the Mac's clock zone and CI's UTC apart.
+pg.defaults.parseInputDatesAsUTC = true;
 import { parse as parseArray } from "postgres-array";
 import { databaseUrlIfAny, resetRefusal } from "./connect.ts";
 
@@ -58,7 +75,7 @@ export const ENGINE: "pglite" | "postgres" = (() => {
 
 /** What a run's log says it ran on: printed at a suite's start, so a log shows which engine its counts are from. */
 export function engineName(): string {
-  return ENGINE === "pglite" ? "PGlite (PostgreSQL 17.5 in WASM)" : "the PostgreSQL server at DATABASE_URL";
+  return ENGINE === "pglite" ? "PGlite (PostgreSQL 17.5 in WASM)" : `the PostgreSQL server at DATABASE_URL${serverVersion ? ` (${serverVersion})` : ""}`;
 }
 
 /**
@@ -85,9 +102,11 @@ export async function openBrain(): Promise<Brain> {
 const BRAIN_PREFIX = "ob1_schema_brain_";
 const TEMPLATES = new Set(["template0", "template1", "postgres"]);
 
-type Admin = { client: pg.Client; url: string; roles: Set<string> | null; open: number };
+type Admin = { client: pg.Client; url: string; open: number };
 let admin: Promise<Admin> | null = null;
 let made = 0;
+/** The server's version, read when the first brain opens, for engineName. */
+let serverVersion = "";
 
 const quoteIdent = (s: string): string => `"${s.replaceAll('"', '""')}"`;
 
@@ -105,18 +124,27 @@ function adminConnection(): Promise<Admin> {
     const client = new pg.Client({ connectionString: url });
     client.on("error", (e) => stop(`the connection that creates the brains failed: ${e.message}`));
     await client.connect();
-    const own = new URL(url).pathname.slice(1);
+    const own = (await client.query<{ d: string }>(`SELECT current_database() AS d`)).rows[0].d;
     const others = (await client.query<{ datname: string }>(`SELECT datname FROM pg_database ORDER BY datname`)).rows
       .map((r) => r.datname).filter((d) => !TEMPLATES.has(d) && d !== own && !d.startsWith(BRAIN_PREFIX));
-    if (others.length) stop(`the server at DATABASE_URL holds other databases (${others.join(", ")}): this run creates and drops databases and roles, so it runs only on a server of its own`);
-    return { client, url, roles: null, open: 0 };
+    if (others.length) stop(`the server at DATABASE_URL holds other databases (${others.join(", ")}): this run creates and drops databases and roles, so it runs only on a fresh server of its own`);
+    const relations = (await client.query<{ n: string }>(`
+      SELECT c.relname AS n FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%' AND n.nspname NOT LIKE 'pg\\_temp%'
+      ORDER BY 1 LIMIT 3`)).rows.map((r) => r.n);
+    if (relations.length) stop(`the database DATABASE_URL names holds relations of its own (${relations.join(", ")}, …): this run creates and drops databases and roles on its server, so it runs only on a fresh server of its own`);
+    const roles = (await madeRoles(client)).slice(0, 3);
+    if (roles.length) stop(`the server at DATABASE_URL holds roles besides its user (${roles.join(", ")}, …): a brain's, or a run's left behind, and this run drops every such role at its end, so it runs only on a fresh server of its own`);
+    serverVersion = `PostgreSQL ${(await client.query<{ v: string }>(`SELECT current_setting('server_version') AS v`)).rows[0].v.split(" ")[0]}`;
+    return { client, url, open: 0 };
   })();
   return admin;
 }
 
-/** The server's roles, by name. */
-async function rolesOf(client: pg.Client): Promise<Set<string>> {
-  return new Set((await client.query<{ rolname: string }>(`SELECT rolname FROM pg_roles`)).rows.map((r) => r.rolname));
+/** The roles a fresh server does not have: every role but the URL's user and the server's own `pg_` roles. */
+const MADE_ROLES = `SELECT rolname AS r FROM pg_roles WHERE rolname <> current_user AND rolname NOT LIKE 'pg\\_%' ORDER BY 1`;
+async function madeRoles(client: pg.Client): Promise<string[]> {
+  return (await client.query<{ r: string }>(MADE_ROLES)).rows.map((x) => x.r);
 }
 
 /**
@@ -136,20 +164,23 @@ function scalarParsers(): Map<number, (text: string) => unknown> {
   return parsers;
 }
 
-/** A row's shape as PGlite's Results gives it, from node-postgres's result. */
-function results(r: pg.QueryResult): Results<never> {
+/**
+ * The rows a command touched, as PGlite counts them: those of an INSERT, UPDATE, DELETE, MERGE or COPY, and 0 for any
+ * other command, a SELECT's rows and a CREATE TABLE … AS among them (node-postgres reads the count off every tag).
+ */
+const touched = (r: pg.QueryResult): number => (["INSERT", "UPDATE", "DELETE", "MERGE", "COPY"].includes(r.command) ? (r.rowCount ?? 0) : 0);
+
+/** A row's shape as PGlite's Results gives it, from node-postgres's result, its count given. */
+function results(r: pg.QueryResult, affectedRows = touched(r)): Results<never> {
   return {
     rows: r.rows as never[],
     fields: (r.fields ?? []).map((f) => ({ name: f.name, dataTypeID: f.dataTypeID })),
-    // PGlite counts the rows an INSERT, UPDATE, DELETE, MERGE, COPY or SELECT … INTO touched, and 0 for any other
-    // command; node-postgres reads the count off every command tag, so a SELECT's would be its rows.
-    affectedRows: ["INSERT", "UPDATE", "DELETE", "MERGE", "COPY", "SELECT INTO"].includes(r.command) ? (r.rowCount ?? 0) : 0,
+    affectedRows,
   } as Results<never>;
 }
 
 async function serverBrain(): Promise<Brain> {
   const a = await adminConnection();
-  if (a.open === 0) a.roles = await rolesOf(a.client);
   const name = `${BRAIN_PREFIX}${process.pid}_${++made}`;
   await a.client.query(`CREATE DATABASE ${quoteIdent(name)}`);
   a.open++;
@@ -172,11 +203,19 @@ async function serverBrain(): Promise<Brain> {
   }
 
   let closed = false;
-  const query = async (sql: string, params?: unknown[]) => results(await client.query(sql, params as unknown[] | undefined));
+  const query = async (sql: string, params?: unknown[]) => {
+    const r = (await client.query(sql, params as unknown[] | undefined)) as pg.QueryResult | pg.QueryResult[];
+    // With no parameters node-postgres sends the simple protocol, which runs several statements; PGlite's query is
+    // one prepared statement, and the server's words for more than one are these.
+    if (Array.isArray(r)) throw new Error("cannot insert multiple commands into a prepared statement");
+    return results(r);
+  };
   const exec = async (sql: string) => {
-    // One statement's result comes back alone, several as a list; PGlite's exec answers a list either way.
+    // One statement's result comes back alone, several as a list; PGlite's exec answers a list either way, each
+    // result's count the running total of the rows touched so far in the call.
     const r = (await client.query(sql)) as pg.QueryResult | pg.QueryResult[];
-    return (Array.isArray(r) ? r : [r]).map(results);
+    let total = 0;
+    return (Array.isArray(r) ? r : [r]).map((x) => results(x, (total += touched(x))));
   };
   const brain = {
     query,
@@ -206,11 +245,11 @@ async function serverBrain(): Promise<Brain> {
       closed = true;
       await client.end();
       await a.client.query(`DROP DATABASE IF EXISTS ${quoteIdent(name)} WITH (FORCE)`);
-      if (--a.open === 0 && a.roles !== null) {
-        // The roles made since the first brain opened, dropped with their grants on the server's other databases.
-        for (const role of [...(await rolesOf(a.client))].filter((r) => !a.roles!.has(r)).sort()) {
-          await a.client.query(`DROP ROLE IF EXISTS ${quoteIdent(role)}`);
-        }
+      if (--a.open === 0) {
+        // Every role the run made: every brain's database is gone, and with it their grants. Then none may be left.
+        for (const role of await madeRoles(a.client)) await a.client.query(`DROP ROLE IF EXISTS ${quoteIdent(role)}`);
+        const left = await madeRoles(a.client);
+        if (left.length) stop(`the run's roles are not all gone at its end (${left.join(", ")}): the next run on this server would be refused`);
       }
     },
   };

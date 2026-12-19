@@ -5,7 +5,8 @@
 # a Postgres of its own as CI's db-live cells are (SMD-3688), test-upgrade
 # beside test-preflight's first shard on a Postgres of their own and its rest
 # shard on one of its own as CI's are (SMD-4717), test-schema's two widths in a
-# lane of their own (SMD-3715), and in two more by default
+# lane of their own (SMD-3715), the same two and test-replay on PostgreSQL 16 in
+# one more, on a Postgres of its own (SMD-5549), and in two more by default
 # (OB1_PARITY_FREE_WORKERS sets 1 to 9) the suites and self-checks that need no
 # database and every directory's typecheck, each row taken by whichever reaches
 # it first (SMD-1932, SMD-1870, SMD-2903, SMD-3638, SMD-4440).
@@ -63,7 +64,11 @@ ROOT="$PWD"
 # exported by the caller would send the database lane's first row into claimed,
 # where an unset WALKED ends the script with exit 0 and nothing reported, the
 # lanes already started running on unseen (SMD-4440 review pass 1).
-unset OB1_LIVE_SHARD OB1_PREFLIGHT_SHARD CLAIMS WALKED RAN
+# OB1_SCHEMA_ENGINE is the schema-pg lane's to set, on its rows: one exported
+# by the caller would send the PGlite rows to a server they have no URL for,
+# and drop the setting from the schema-pg rows' names, which ran_row holds
+# (SMD-5549 review pass 1).
+unset OB1_LIVE_SHARD OB1_PREFLIGHT_SHARD OB1_SCHEMA_ENGINE CLAIMS WALKED RAN
 # The suites run with the background slots off, as CI's suite jobs do: the
 # defaults (SMD-3379 PR 2b-2b) would hold every local stub's background calls in
 # each process a suite spawns, a connection per slot; the rows that test them
@@ -401,20 +406,22 @@ schema_rows() {
   at_row ''
   return "$FAILED"
 }
-# The schema lane on PostgreSQL 16 (SMD-5549): the same suite at its two
-# widths, then the replay gate, as CI's db-schema job runs them beside
-# PGlite's, on a Postgres of its own (a role is a server's, and each run
-# creates and drops its own, so the three run one after another). The script
+# The schema lane on PostgreSQL 16 (SMD-5549): the replay gate, then the
+# schema suite at its two widths, as CI's db-schema-pg job runs them beside
+# db-schema's and replay-gate's PGlite runs, on a Postgres of its own (a role
+# is a server's, and each run creates and drops its own, so the three run one
+# after another where CI gives each width a server). The script
 # runs itself again under with-postgres.sh with --schema-pg, as the pair
 # lane does. schema_pg_rows NOWFILE: at_row's file.
 schema_pg_rows() {
   FAILED=0 NOW_FILE="$1" LAST_ROW=''
   BASE_ENV=$(env | LC_ALL=C sort)
+  OB1_SCHEMA_ENGINE=postgres run db test-replay.ts
+  ran_row "OB1_SCHEMA_ENGINE=postgres db/test-replay.ts"
   OB1_SCHEMA_ENGINE=postgres run db test-schema.ts
   ran_row "OB1_SCHEMA_ENGINE=postgres db/test-schema.ts"
   OB1_SCHEMA_ENGINE=postgres OB1_EMBEDDING_DIM=768 OB1_EMBEDDING_MODEL=nomic-embed-text run db test-schema.ts
-  OB1_SCHEMA_ENGINE=postgres run db test-replay.ts
-  ran_row "OB1_SCHEMA_ENGINE=postgres db/test-replay.ts"
+  ran_row "OB1_EMBEDDING_DIM=768 OB1_EMBEDDING_MODEL=nomic-embed-text OB1_SCHEMA_ENGINE=postgres db/test-schema.ts"
   at_row ''
   return "$FAILED"
 }
