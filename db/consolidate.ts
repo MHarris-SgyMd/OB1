@@ -1367,6 +1367,407 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   }
 
   /**
+   * One pair the judge answered, as processRow's arms read it (SMD-4731): the thought in hand (`row`), the pair's
+   * candidate row (`c`) and its older side (`older`) as the judge was sent them, the judgement, its score, and the
+   * pair's stale proposal where it holds one.
+   */
+  type JudgedPair = { row: Row; c: Candidate; older: Row; j: Judgement; scored: ReturnType<typeof proposalConfidence>; staleRow: StaleRow | undefined };
+
+  /**
+   * Decide version 6 (SMD-4446): a judged pair's settled parts, each a write of its own (processRow says why they
+   * come first). `recordedAgain`: the attempt's waiting parts a write recorded again, which this adds to.
+   */
+  async function writeParts({ row, c, older, j, scored }: JudgedPair, recordedAgain: Set<string>) {
+    // What each write came to, by the part's place in the writer's answer, for the dump.
+    const partResults = new Map<number, { result: "recorded" | "replaced" | "stands" | "gone" | "moved" | "refused"; id?: string; status?: string }>();
+    /** Which text moved while the pair was judged, by the answer of the part's write that found so: none when null. */
+    let textMoved: { older: boolean; newer: boolean } | null = null;
+    /** A thought of the pair was gone when a part's write read it. */
+    let pairGone = false;
+    /** …and it was the thought in hand: nothing more of it is judged (review pass 2). */
+    let newerGone = false;
+    /** The store's own words for each part of the pair it refused. */
+    const refusals: string[] = [];
+    /** The rows the pair's part writes made, met or took the place of, by id (PR 2b-2): a part that waited among them was named again. */
+    const partRowsMet = new Set<string>();
+    /** …and those they made, the new rows alone: at the texts as the pass read them, so left at a moved text where a later write of this judgement finds one moved. */
+    const partRowsMade: string[] = [];
+    if (j.parts?.length) {
+      const judged = judgedRecipe(j, scored.source);
+      for (const [n, part] of j.parts.entries()) {
+        const rest = j.parts.slice(n);
+        let r: { id?: string; status?: string; replaced?: string | null; older_edited?: boolean; newer_edited?: boolean; newer_gone?: boolean } | null;
+        try {
+          [{ r }] = (await sql`
+            SELECT record_settled_part(${c.older_id}::uuid, ${row.id}::uuid, ${part.holder}::text, ${part.statement}::text, ${part.shown_by}::text,
+                                       ${part.word}::text, ${part.reason}::text, ${JOB}::text, ${older.fingerprint}::text, ${row.fingerprint}::text,
+                                       ${proposalRecipe(cfg, { similarity: c.similarity, candidates: K, minSimilarity: MIN_SIM }, partJudged(judged, part.index))}::jsonb,
+                                       ${agentId}::uuid) AS r`) as { r: typeof r }[];
+        } catch (e) {
+          const fault = partWriteFault(e);
+          // The store's own refusal names its function and echoes no argument (151): the part's, said once for the
+          // pair on the claim (below), and the pair's other parts go on.
+          if (fault !== null && "refused" in fault) {
+            totals.partsRefused++;
+            partResults.set(part.index, { result: "refused" });
+            refusals.push(fault.refused);
+            continue;
+          }
+          // Any other throw ends the pair here: this part and those still to write are counted so, and the summary's
+          // line still adds up; the thought's error says what it was.
+          totals.partsThrew += rest.length;
+          // A data error that is not the store's own is Postgres's cast, which can quote the value it was given: a
+          // statement or a reason is the brain's text, so only its code goes on (151's note to a caller).
+          if (fault !== null) throw partWriteError(e, fault.sqlstate);
+          // Anything else is the worker's to classify, as any write's.
+          throw e;
+        }
+        // One of the store's four answers, or one this pass does not know, as a later store might give: an error
+        // word, an action, an answer that is no object, or none (partAnswer). An unknown one is the part's refusal,
+        // in the pass's own words, with the word the store gave. Not a throw (review pass 2): a bare error here was
+        // the provider's to a follower, as a data error's was, and left the summary's line short of its sum.
+        const told = partAnswer(r);
+        if ("unknown" in told) {
+          totals.partsRefused++;
+          partResults.set(part.index, { result: "refused" });
+          refusals.push(`record_settled_part answered ${told.unknown}, which this pass does not know`);
+          continue;
+        }
+        // A known answer is an object: its other keys are read from it.
+        const said = r as NonNullable<typeof r>;
+        if (typeof said.id === "string") partRowsMet.add(said.id);
+        if (typeof said.replaced === "string") {
+          partRowsMet.add(said.replaced);
+          recordedAgain.add(said.replaced);
+          // The row whose place was taken is gone from here on, whatever exit the pair or the thought then takes:
+          // it is named now, over whatever an earlier attempt of the run left it as. SMD-4446 PR 3b-4: such a row
+          // kept that attempt's outcome where the pair then ended on a refused part, so a row left where a write
+          // found the text moved, then recorded again by the next attempt, was still counted as left (run on
+          // Postgres: two parts counted where one waited). Review pass 1: the first fix named it at that one exit,
+          // and with it every waiting part the writes had met, replaced or not; the write's answer is where it is
+          // known, and it is known of the replaced row alone.
+          partEnds.set(said.replaced, "named");
+        }
+        if (told.known === "stands") {
+          totals.partsStood++;
+          // A statement a reviewer rejected, named again, stands as rejected: counted, so the summary says so.
+          if (said.status === "rejected") totals.partsStoodRejected++;
+          partResults.set(part.index, { result: "stands", id: said.id, status: said.status });
+          continue;
+        }
+        if (told.known === "recorded") {
+          totals.partsRecorded++;
+          if (said.replaced) totals.partsReplaced++;
+          partResults.set(part.index, { result: said.replaced ? "replaced" : "recorded", id: said.id, status: said.status });
+          if (typeof said.id === "string") partRowsMade.push(said.id);
+          continue;
+        }
+        // A thought of the pair is gone, or a text moved while the pair was judged: every part of the pair still to
+        // write would be answered the same, so none is sent.
+        if (told.known === "NOT_FOUND") { totals.partsGone += rest.length; pairGone = true; newerGone = said.newer_gone === true; }
+        else { totals.partsMoved += rest.length; textMoved = { older: said.older_edited === true, newer: said.newer_edited === true }; }
+        for (const p of rest) partResults.set(p.index, { result: told.known === "NOT_FOUND" ? "gone" : "moved" });
+        break;
+      }
+    }
+    return { partResults, textMoved, pairGone, newerGone, refusals, partRowsMet, partRowsMade };
+  }
+
+  /** What a judged pair's part writes came to (writeParts). */
+  type PartWrites = Awaited<ReturnType<typeof writeParts>>;
+
+  /**
+   * PR 2b-2: the pair's parts that waited and that this judgement did not record again are removed, at the
+   * fingerprints of the texts it was made of. By id, not by statement: each write's answer names the row it made,
+   * met or replaced, and the pass's fold of a statement and the store's differ. A pair the writer was not asked
+   * on names no part, so its waiting parts go too.
+   *
+   * Not where the judgement is not recorded (above): the part waits for the judgement to come. Not where the
+   * answer was not read (review pass 1): the writer's, or the link step's, which caps the pair with no part
+   * asked for. And not a part whose statement the answer names again in an item that makes no row (review
+   * pass 4): one whose quotes fail the check or whose showing words are not read back, one that is no part by
+   * its shape, one past the twelve read. The writer still names the statement, the pass cannot record what it
+   * said of it, and a removal is for good.
+   * Each such item's statement is read back in its thought's own characters, as a recorded part's is (asidesOf:
+   * review pass 5; as typed, the same quote with its closing full stop read as another statement). Which part
+   * it names is then the store's to say, by the statement as it reads one (151's identity: 016's fold of case
+   * and white space): one read for the pair, of the parts' ids and the statements quoted. (Pass 3 had two
+   * rules for this one event. An item read whole whose quotes failed was "as good as not named", and its part
+   * was removed. An item that was no part, or past the twelve, kept EVERY waiting part of the pair, whatever
+   * it quoted: one that quoted nothing, or another statement, among them.)
+   * Where such an item quotes a statement that is in its thought and could not be read back, the pass cannot
+   * say which statement it names: every part of that thought not named again is kept. So too, for both
+   * thoughts, where the answer holds more items that are no part or past the twelve than the pass keeps the
+   * statements of.
+   * A part kept so waits on, and the claim fails saying so, as for a removal the store refuses: a claim that
+   * succeeded would have every later run ask the pair again. Nothing more of the pair's judgement is recorded
+   * either (review pass 2), as where a text moved: its stale proposal settled there closed the pair to the
+   * candidate rule, so the retry the failed claim asks for was never offered the pair, and the part was left
+   * beside a rejection of the pass's own (run: kept at the retry as held for a rebuild, which reopened
+   * nothing). So too where the store refuses a removal (review pass 4: the one kept part whose pair was still
+   * closed). The parts of that answer that were read stand as written.
+   *
+   * `waiting`: the pair's waiting parts; `dealt` and `unsettled`, the attempt's (processRow), which this adds to.
+   * Returns whether nothing more of the judgement is recorded (`judgedAway`), and where a removal found a text moved,
+   * which (`textMoved`) and how many more of the pair's waiting parts are left with it (`alsoLeft`).
+   */
+  async function removeAfterJudgement({ row, c, older, j }: JudgedPair, waiting: WaitingPart[], { partRowsMet, partRowsMade }: PartWrites, dealt: Set<string>, unsettled: string[]) {
+    const writer = j.decide?.writer as DecideNote["writer"];
+    const link = j.decide?.link as DecideNote["link"];
+    let judgedAway = false;
+    let textMoved: { older: boolean; newer: boolean } | null = null;
+    let alsoLeft = 0;
+    const notRead = writer?.falls === "unparsed" || link?.link === "unparsed";
+    const unmet = waiting.filter((wp) => !partRowsMet.has(wp.id));
+    const aside = j.aside ?? [];
+    /** The parts not recorded again whose statement the answer names in an item that makes no row. */
+    const namedAside = new Set<string>();
+    if (!notRead && unmet.length > 0 && aside.length > 0) {
+      // The statements are runs of the brain's own text (asidesOf), sent as one JSON parameter and compared in
+      // the store.
+      const quoted = JSON.stringify(aside);
+      const rows = (await sql`
+        SELECT s.id FROM settled_parts s
+         WHERE s.id = ANY(${sql.array(unmet.map((wp) => wp.id), "TEXT")}::uuid[])
+           AND EXISTS (SELECT 1 FROM jsonb_to_recordset((${quoted}::text)::jsonb) AS q(holder text, statement text)
+                        WHERE q.holder = s.holder
+                          AND content_fingerprint_of(q.statement) = content_fingerprint_of(s.statement))`) as { id: string }[];
+      for (const r of rows) namedAside.add(r.id);
+    }
+    const more = j.asideMore ?? 0;
+    /** The thoughts in which an unrecorded item quotes a statement that is there and was not read back. */
+    const notReadBack = new Set(j.asideUnread ?? []);
+    for (const wp of waiting) {
+      dealt.add(wp.id);
+      if (partRowsMet.has(wp.id)) {
+        partEnds.set(wp.id, "named");
+        continue;
+      }
+      if (notRead || namedAside.has(wp.id) || more > 0 || notReadBack.has(wp.holder)) {
+        partEnds.set(wp.id, namedAside.has(wp.id) ? "aside" : notRead || more > 0 ? "unread" : "notBack");
+        unsettled.push(notRead ? `the answer for its pair with ${c.older_id} could not be read, and the part is kept`
+          : namedAside.has(wp.id) ? `the answer for its pair with ${c.older_id} names its statement again in an item that is not recorded (a quote that fails the check or is not read back, an item that is no part, or one after the ${PARTS_MAX} read), and the part is kept`
+          : more > 0 ? `the answer for its pair with ${c.older_id} was not read whole (${more} more item(s) of it quote a statement than the pass keeps), and the part is kept`
+          : `the answer for its pair with ${c.older_id} quotes a statement of the part's thought that was not read back in the thought's own characters, in an item that is not recorded: the pass cannot say which statement it names, and the part is kept`);
+        judgedAway = true;
+        continue;
+      }
+      const settled = await settleWaitingPart(wp.id, older.fingerprint, row.fingerprint, "removed");
+      if (settled === null) continue;
+      if ("refused" in settled) {
+        unsettled.push(settled.refused);
+        judgedAway = true;
+        continue;
+      }
+      // The store found a text moved since the pass read the pair (EDITED_SINCE): the judgement is of a text that
+      // is no longer there, and nothing more of it is recorded (review pass 2), as where a part's write finds
+      // so. And the thought is put back as that write puts it back, below (review pass 3: the loop went on to
+      // the thought's other pairs and to the last loops at a text the store had just said was gone). Each other
+      // removal of the pair would be answered the same, so none is sent: those parts are left where the text
+      // moved too, but one this judgement recorded again (review pass 4: they kept no outcome).
+      textMoved = settled.moved;
+      judgedAway = true;
+      for (const other of waiting) {
+        if (dealt.has(other.id)) continue;
+        dealt.add(other.id);
+        if (partRowsMet.has(other.id)) partEnds.set(other.id, "named");
+        else {
+          partEnds.set(other.id, "moved");
+          alsoLeft++;
+        }
+      }
+      // …and so is each row this judgement's writes made, which is at the text as it was, as where a write finds
+      // the move (above). SMD-4446 PR 3b-4: they were marked there and not here, so where the move was found by a
+      // removal at every attempt, past the bound on put-backs, the summary was short by the row the last attempt
+      // made (run on Postgres: one part counted left where two waited). Where the thought is put back, the next
+      // attempt meets the row as a waiting part and gives it its end.
+      for (const made of partRowsMade) partEnds.set(made, "moved");
+      break;
+    }
+    return { judgedAway, textMoved, alsoLeft };
+  }
+
+  type Recorded = "proposed" | "under-confidence" | "already" | "replaced" | "settled" | null;
+
+  /**
+   * A judged pair's proposal: none at the floor, the pair's stale proposal settled; else the proposal recorded, or
+   * the stale one replaced in place. `verdict`, `proposing`, `gated` and `cappedBy` are processRow's reading of the
+   * judgement. Returns the proposal's id, where one was recorded, and what the write came to, for the dump.
+   */
+  async function writeProposal({ row, c, older, j, scored, staleRow }: JudgedPair, { verdict, proposing, gated, cappedBy }: { verdict: ReturnType<typeof proposalVerdict>; proposing: boolean; gated: boolean; cappedBy: string }): Promise<{ proposalId: string | null; recorded: Recorded }> {
+    let proposalId: string | null = null;
+    let recorded: Recorded = null;
+    if (verdict === null || scored.confidence < MIN_CONFIDENCE) {
+      if (proposing) {
+        totals.underConfidence++;
+        recorded = "under-confidence";
+      }
+      // 067: nothing proposed at the floor on a pair whose proposal is stale — the
+      // pass settles it, at the fingerprints the judge was sent.
+      // (The older's fingerprint from the read the judge was sent, not the
+      // stale read before the candidates — a move between the two would
+      // record a text the judge did not see; first review pass, cold read.)
+      if (staleRow && await settleStale(staleRow, !proposing ? `${judgedAgain(staleRow, older.fingerprint, row.fingerprint)} — ${j.verdict}${cappedBy}` : `${judgedAgain(staleRow, older.fingerprint, row.fingerprint)} — ${gated ? "outdates" : j.verdict} at confidence ${scored.confidence.toFixed(2)} (${scored.source === "token" ? "token probability" : "the number the model wrote"}), under the floor ${MIN_CONFIDENCE}${gated ? ", the writer not asked" : ""}${cappedBy}`, older.fingerprint, row.fingerprint, proposing ? "under-confidence" : j.verdict)) {
+        staleMet.settled.add(staleRow.id);
+        recorded = "settled";
+      }
+    } else {
+      // The fingerprints of the texts the judge was sent, not of the rows as
+      // they are at this write: an edit that landed during the call is then
+      // visible to the reviewer (review pass 4).
+      // 061: the judge's recipe — model, prompt version and hash, the
+      // candidate parameters this pair was found under — recorded in
+      // `derivations` with the proposal, beside both fingerprints (SMD-1731).
+      const [{ id }] = await sql`
+        SELECT record_supersession_proposal(${c.older_id}::uuid, ${row.id}::uuid, ${verdict}::text,
+                                            ${scored.confidence}::numeric, ${j.reason || null}::text, ${c.similarity}::float,
+                                            ${JOB}::text, ${agentId}::uuid, ${older.fingerprint}::text, ${row.fingerprint}::text,
+                                            ${proposalRecipe(cfg, { similarity: c.similarity, candidates: K, minSimilarity: MIN_SIM }, judgedRecipe(j, scored.source))}::jsonb) AS id`;
+      proposalId = (id as string | null) ?? null;
+      // 067: the same id back on a stale pair is 063's replacement in place.
+      if (proposalId && staleRow && proposalId === staleRow.id) { staleMet.replaced.add(staleRow.id); recorded = "replaced"; if (verdict === "conflict_undirected") totals.undirected++; }
+      else if (proposalId) { totals.proposed++; recorded = "proposed"; if (verdict === "conflict_undirected") totals.undirected++; }
+      else { totals.alreadyProposed++; recorded = "already"; }
+    }
+    return { proposalId, recorded };
+  }
+
+  /**
+   * 084 (SMD-1873 PR 2): a related, evolves or duplicate verdict at the
+   * floor is a relation on the newer thought, at the fingerprints the
+   * judge was sent, and since 102 an unrelated one is a distinct
+   * (SMD-3117); any other answer closes the pair's relation, so a
+   * re-judge that no longer sees one retracts it. Nothing when the pair
+   * has none and none is due — record_thought_relation answers "none".
+   *
+   * Returns the action the write answered, null where none was written.
+   */
+  async function recordRelation({ row, c, older, j }: JudgedPair): Promise<string | null> {
+    const rv = relationVerdict(j);
+    if (RELATIONS_OFF !== null) {
+      if (rv !== null) totals[rv === "distinct" ? "distinctUnstored" : "relationsUnstored"]++;
+      return null;
+    }
+    const rs = relationConfidence(j);
+    // The floor on the mass of the three relation words (a distinct's on its own probability); the word's own probability is what the relation stores.
+    const due = rv !== null && rs.mass >= MIN_CONFIDENCE ? rv : null;
+    // A brain short of 102 refuses distinct: there the verdict closes the edge, as it did before 102, and is counted.
+    // The sentinel is read again before a distinct is given up, so 102 applied under a running pass — a
+    // one-shot run reads it nowhere else — is taken at the first pair that would lose one (review pass 3).
+    if (due === "distinct" && !HAS_102 && (await readHas102().catch(() => false))) storesNow(RELATIONS_OFF, true, "from this pair on");
+    let write = due === "distinct" && !HAS_102 ? null : due;
+    let apartLost = due === "distinct" && write === null;
+    const writeRelation = async (w: string | null) => ((await sql`
+        SELECT record_thought_relation(${row.id}::uuid, ${c.older_id}::uuid, ${w}::text, ${w === null ? null : rs.confidence}::numeric,
+                                       ${JOB}::text, ${agentId}::uuid, ${older.fingerprint}::text, ${row.fingerprint}::text,
+                                       ${proposalRecipe(cfg, { similarity: c.similarity, candidates: K, minSimilarity: MIN_SIM }, judgedRecipe(j, rs.source))}::jsonb) AS r`) as { r: { action: string } }[])[0].r;
+    // …unless the edge standing is a distinct, which the verdict agrees
+    // with: a brain that had 102 and lost the word to a hand re-apply of
+    // 084 keeps it, since the claim ends succeeded and re-applying 102
+    // would not bring a closed one back (review pass 2). The sentinel was
+    // just read (above, or by the refusal below): a door that refuses
+    // distinct writes none, so none appears between this read and the
+    // close unless 102 lands in that instant.
+    const closeUnlessApart = async () => ((await sql`
+        SELECT EXISTS (SELECT 1 FROM thought_facets
+                        WHERE thought_id = ${row.id}::uuid AND kind = 'relation' AND valid_until IS NULL
+                          AND payload->>'target' = ${c.older_id}::uuid::text AND payload->>'relation' = 'distinct') AS apart`) as { apart: boolean }[])[0].apart
+      ? { action: "none", apartStands: true } : await writeRelation(null);
+    let r: { action: string; gone?: boolean; unstored?: boolean; apartStands?: boolean };
+    try {
+      try {
+        r = apartLost ? await closeUnlessApart() : await writeRelation(write);
+      } catch (e) {
+        // 084's door under a running pass (084 re-applied by hand since the
+        // sentinel was read): it refuses distinct by name. Read the sentinel
+        // again; where it is gone, distinct stops here and the pair's edge is
+        // closed, as before 102 — not a failed thought (review pass 1).
+        const code = (e as { code?: string; errno?: string }).errno ?? (e as { code?: string }).code;
+        if (!(write === "distinct" && code === "22023" && /relation must be related, evolves, duplicate or NULL/.test((e as Error).message))) throw e;
+        if (await readHas102().catch(() => true)) throw e;
+        storesNow(RELATIONS_OFF, false, "from this pair on");
+        write = null;
+        apartLost = true;
+        r = await closeUnlessApart();
+      }
+    } catch (e) {
+      // A side deleted between the judgement and this write (the target
+      // check, or the foreign key) is that pair's, not the thought's: the
+      // write answers nothing and the rest of the thought's pairs go on
+      // (review pass 1: a racing delete failed the newer thought).
+      // Only a side gone — the target check's message, or the foreign key;
+      // any other refusal is a defect to see, not a pair to skip (review pass 2).
+      const code = (e as { code?: string; errno?: string }).errno ?? (e as { code?: string }).code;
+      if (code === "42501") {
+        // A grant revoked while the pass runs: relations stop here, as
+        // the next poll would say, rather than every later thought
+        // failing on the write (review pass 4). A refusal relationsOff
+        // does not explain is the worker catch's: the end of a follower
+        // (SMD-2636 PR 4), the thought's in a one-shot run.
+        const off = await relationsOff(ctx).catch(() => null);
+        if (off === null) throw e;
+        storesNow(off, HAS_102, "from this pair on");
+        r = { action: "none", unstored: true };
+      } else if (code === "23503" || (code === "23514" && /is not a thought/.test((e as Error).message))) r = { action: "none", gone: true };
+      else throw e;
+    }
+    if (r.gone) totals.relationsGone++;
+    // A distinct counts apart from the three words: the summary names each (SMD-3117).
+    if (r.unstored && rv !== null) totals[rv === "distinct" ? "distinctUnstored" : "relationsUnstored"]++;
+    // One at the floor that a brain short of 102 could not take — not one under the floor, nor a pair a delete took (review pass 1).
+    else if (apartLost && !r.gone) {
+      totals.distinctNo102++;
+      if (r.apartStands) totals.distinctStands++;
+    }
+    // Each action counts the pair's one standing edge, and says how many of its writes were a distinct (review pass 1).
+    const apart = write === "distinct" ? 1 : 0;
+    if (r.action === "added") { totals.relationsAdded++; totals.distinctAdded += apart; }
+    else if (r.action === "kept") { totals.relationsKept++; totals.distinctKept += apart; }
+    else if (r.action === "replaced") { totals.relationsReplaced++; totals.distinctReplaced += apart; }
+    else if (r.action === "closed") totals.relationsClosed++;
+    return r.action;
+  }
+
+  /**
+   * 067: the stale rows no candidate reached — pairs the candidate rule no
+   * longer admits. A side without a vector is "not yet" (the reembed pool
+   * writes it; the run after that re-pools this thought); the rest — no
+   * shared entity, under the similarity floor, a side superseded — mean
+   * nothing to propose and are settled at the current texts. A pair whose call timed
+   * out, was refused by the egress gate or drew a malformed answer is in
+   * `problems` above and was reached: its row stays stale, the thought is
+   * recorded failed, and --retry-failed revisits it. None is settled
+   * on a pair whose waiting part was kept (keptOut): it stays stale
+   * with the part, for the same retry. And none, in judge mode, on a
+   * pair that holds an undecided part (decideOnly): the pair is a
+   * decide-mode pass's, and is counted among the pairs left, whether
+   * a candidate reached it or not.
+   *
+   * Returns the attempt's outcome where the hard stop ends it here, null to go on.
+   */
+  async function settleLeftStale({ row, stale, reachedOlders, keptOut, decideOnly }: { row: Row; stale: StaleRow[]; reachedOlders: Set<string>; keptOut: Set<string>; decideOnly: Set<string> }): Promise<Outcome | null> {
+    for (const s of stale) {
+      if (stops.hardStopped) return { outcome: "abandoned" };
+      if (decideOnly.has(s.older_id)) {
+        leftPairs.add(`${s.older_id} ${row.id}`);
+        continue;
+      }
+      if (reachedOlders.has(s.older_id) || keptOut.has(s.older_id)) continue;
+      // (Both sides' vectors as the stale read saw them, one statement — not
+      // the newer's from the claim-time batch read; third review pass.)
+      if (s.newer_vectorless || s.older_vectorless) { staleMet.wait.add(s.id); continue; }
+      // The reason, from the rule's own terms: a side superseded, no shared
+      // entity, or under this run's similarity floor (a stricter --min-sim
+      // than the one the pair was proposed under settles it, for good until
+      // a text moves — the flag is the rule); the day rule and a raw change
+      // no write function makes are the remainder.
+      const why = await notCandidateWhy(ctx, s.older_id, row.id, s, HAS_079);
+      if (await settleStale(s, `no longer a candidate pair — ${why}`, s.older_fingerprint, row.fingerprint, "not-a-candidate", why)) staleMet.settledOut.add(s.id);
+    }
+    return null;
+  }
+
+  /**
    * One attempt at a thought. `asked`: the worker's last pass of the admit gate
    * for it, its row's read the first, kept across attempts and moved on by each
    * pair's pass (SMD-3379 PR 1c-3a): a closure since — one that opened again
@@ -1831,102 +2232,15 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       // still a candidate when the thought is judged again. Written after them, the proposal had already closed
       // the pair to the candidate rule (5 of 5: no part, and never judged again), and a thought gone under a whole
       // failed the claim on the proposal's foreign key.
-      // What each write came to, by the part's place in the writer's answer, for the dump.
-      const partResults = new Map<number, { result: "recorded" | "replaced" | "stands" | "gone" | "moved" | "refused"; id?: string; status?: string }>();
+      const pair: JudgedPair = { row, c, older, j, scored, staleRow };
+      const written = await writeParts(pair, recordedAgain);
+      const { partResults, pairGone, newerGone, refusals, partRowsMet, partRowsMade } = written;
       /** Which text moved while the pair was judged, by the answer of the write that found so, a part's or a waiting part's removal: none when null. */
-      let textMoved: { older: boolean; newer: boolean } | null = null;
+      let textMoved = written.textMoved;
       /** …and it was a removal that found so (PR 2b-2): the put-back's line says what was kept. */
       let movedAtRemoval = false;
       /** …and how many more of the pair's waiting parts are left with the one whose removal found so. */
       let alsoLeft = 0;
-      /** A thought of the pair was gone when a part's write read it. */
-      let pairGone = false;
-      /** …and it was the thought in hand: nothing more of it is judged (review pass 2). */
-      let newerGone = false;
-      /** The store's own words for each part of the pair it refused. */
-      const refusals: string[] = [];
-      /** The rows the pair's part writes made, met or took the place of, by id (PR 2b-2): a part that waited among them was named again. */
-      const partRowsMet = new Set<string>();
-      /** …and those they made, the new rows alone: at the texts as the pass read them, so left at a moved text where a later write of this judgement finds one moved. */
-      const partRowsMade: string[] = [];
-      if (j.parts?.length) {
-        const judged = judgedRecipe(j, scored.source);
-        for (const [n, part] of j.parts.entries()) {
-          const rest = j.parts.slice(n);
-          let r: { id?: string; status?: string; replaced?: string | null; older_edited?: boolean; newer_edited?: boolean; newer_gone?: boolean } | null;
-          try {
-            [{ r }] = (await sql`
-              SELECT record_settled_part(${c.older_id}::uuid, ${row.id}::uuid, ${part.holder}::text, ${part.statement}::text, ${part.shown_by}::text,
-                                         ${part.word}::text, ${part.reason}::text, ${JOB}::text, ${older.fingerprint}::text, ${row.fingerprint}::text,
-                                         ${proposalRecipe(cfg, { similarity: c.similarity, candidates: K, minSimilarity: MIN_SIM }, partJudged(judged, part.index))}::jsonb,
-                                         ${agentId}::uuid) AS r`) as { r: typeof r }[];
-          } catch (e) {
-            const fault = partWriteFault(e);
-            // The store's own refusal names its function and echoes no argument (151): the part's, said once for the
-            // pair on the claim (below), and the pair's other parts go on.
-            if (fault !== null && "refused" in fault) {
-              totals.partsRefused++;
-              partResults.set(part.index, { result: "refused" });
-              refusals.push(fault.refused);
-              continue;
-            }
-            // Any other throw ends the pair here: this part and those still to write are counted so, and the summary's
-            // line still adds up; the thought's error says what it was.
-            totals.partsThrew += rest.length;
-            // A data error that is not the store's own is Postgres's cast, which can quote the value it was given: a
-            // statement or a reason is the brain's text, so only its code goes on (151's note to a caller).
-            if (fault !== null) throw partWriteError(e, fault.sqlstate);
-            // Anything else is the worker's to classify, as any write's.
-            throw e;
-          }
-          // One of the store's four answers, or one this pass does not know, as a later store might give: an error
-          // word, an action, an answer that is no object, or none (partAnswer). An unknown one is the part's refusal,
-          // in the pass's own words, with the word the store gave. Not a throw (review pass 2): a bare error here was
-          // the provider's to a follower, as a data error's was, and left the summary's line short of its sum.
-          const told = partAnswer(r);
-          if ("unknown" in told) {
-            totals.partsRefused++;
-            partResults.set(part.index, { result: "refused" });
-            refusals.push(`record_settled_part answered ${told.unknown}, which this pass does not know`);
-            continue;
-          }
-          // A known answer is an object: its other keys are read from it.
-          const said = r as NonNullable<typeof r>;
-          if (typeof said.id === "string") partRowsMet.add(said.id);
-          if (typeof said.replaced === "string") {
-            partRowsMet.add(said.replaced);
-            recordedAgain.add(said.replaced);
-            // The row whose place was taken is gone from here on, whatever exit the pair or the thought then takes:
-            // it is named now, over whatever an earlier attempt of the run left it as. SMD-4446 PR 3b-4: such a row
-            // kept that attempt's outcome where the pair then ended on a refused part, so a row left where a write
-            // found the text moved, then recorded again by the next attempt, was still counted as left (run on
-            // Postgres: two parts counted where one waited). Review pass 1: the first fix named it at that one exit,
-            // and with it every waiting part the writes had met, replaced or not; the write's answer is where it is
-            // known, and it is known of the replaced row alone.
-            partEnds.set(said.replaced, "named");
-          }
-          if (told.known === "stands") {
-            totals.partsStood++;
-            // A statement a reviewer rejected, named again, stands as rejected: counted, so the summary says so.
-            if (said.status === "rejected") totals.partsStoodRejected++;
-            partResults.set(part.index, { result: "stands", id: said.id, status: said.status });
-            continue;
-          }
-          if (told.known === "recorded") {
-            totals.partsRecorded++;
-            if (said.replaced) totals.partsReplaced++;
-            partResults.set(part.index, { result: said.replaced ? "replaced" : "recorded", id: said.id, status: said.status });
-            if (typeof said.id === "string") partRowsMade.push(said.id);
-            continue;
-          }
-          // A thought of the pair is gone, or a text moved while the pair was judged: every part of the pair still to
-          // write would be answered the same, so none is sent.
-          if (told.known === "NOT_FOUND") { totals.partsGone += rest.length; pairGone = true; newerGone = said.newer_gone === true; }
-          else { totals.partsMoved += rest.length; textMoved = { older: said.older_edited === true, newer: said.newer_edited === true }; }
-          for (const p of rest) partResults.set(p.index, { result: told.known === "NOT_FOUND" ? "gone" : "moved" });
-          break;
-        }
-      }
       // A write found a text moved: the pair's waiting parts are not tested below, and each is counted where this
       // judgement left it. One an earlier write of it recorded again is named, its row gone. The others are left
       // where a text moved, and so is each row those writes made, which is at the text as it was (the fifth review:
@@ -1952,232 +2266,23 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
        * part of the pair that waited is kept.
        */
       let judgedAway = textMoved !== null || pairGone || refusals.length > 0;
-      // PR 2b-2: the pair's parts that waited and that this judgement did not record again are removed, at the
-      // fingerprints of the texts it was made of. By id, not by statement: each write's answer names the row it made,
-      // met or replaced, and the pass's fold of a statement and the store's differ. A pair the writer was not asked
-      // on names no part, so its waiting parts go too.
-      //
-      // Not where the judgement is not recorded (above): the part waits for the judgement to come. Not where the
-      // answer was not read (review pass 1): the writer's, or the link step's, which caps the pair with no part
-      // asked for. And not a part whose statement the answer names again in an item that makes no row (review
-      // pass 4): one whose quotes fail the check or whose showing words are not read back, one that is no part by
-      // its shape, one past the twelve read. The writer still names the statement, the pass cannot record what it
-      // said of it, and a removal is for good.
-      // Each such item's statement is read back in its thought's own characters, as a recorded part's is (asidesOf:
-      // review pass 5; as typed, the same quote with its closing full stop read as another statement). Which part
-      // it names is then the store's to say, by the statement as it reads one (151's identity: 016's fold of case
-      // and white space): one read for the pair, of the parts' ids and the statements quoted. (Pass 3 had two
-      // rules for this one event. An item read whole whose quotes failed was "as good as not named", and its part
-      // was removed. An item that was no part, or past the twelve, kept EVERY waiting part of the pair, whatever
-      // it quoted: one that quoted nothing, or another statement, among them.)
-      // Where such an item quotes a statement that is in its thought and could not be read back, the pass cannot
-      // say which statement it names: every part of that thought not named again is kept. So too, for both
-      // thoughts, where the answer holds more items that are no part or past the twelve than the pass keeps the
-      // statements of.
-      // A part kept so waits on, and the claim fails saying so, as for a removal the store refuses: a claim that
-      // succeeded would have every later run ask the pair again. Nothing more of the pair's judgement is recorded
-      // either (review pass 2), as where a text moved: its stale proposal settled there closed the pair to the
-      // candidate rule, so the retry the failed claim asks for was never offered the pair, and the part was left
-      // beside a rejection of the pass's own (run: kept at the retry as held for a rebuild, which reopened
-      // nothing). So too where the store refuses a removal (review pass 4: the one kept part whose pair was still
-      // closed). The parts of that answer that were read stand as written.
+      // PR 2b-2: the pair's parts that waited and that this judgement did not record again are removed
+      // (removeAfterJudgement), where nothing above keeps the judgement from being recorded.
       if (!judgedAway) {
-        const notRead = writer?.falls === "unparsed" || link?.link === "unparsed";
-        const waiting = waitingByOlder.get(c.older_id) ?? [];
-        const unmet = waiting.filter((wp) => !partRowsMet.has(wp.id));
-        const aside = j.aside ?? [];
-        /** The parts not recorded again whose statement the answer names in an item that makes no row. */
-        const namedAside = new Set<string>();
-        if (!notRead && unmet.length > 0 && aside.length > 0) {
-          // The statements are runs of the brain's own text (asidesOf), sent as one JSON parameter and compared in
-          // the store.
-          const quoted = JSON.stringify(aside);
-          const rows = (await sql`
-            SELECT s.id FROM settled_parts s
-             WHERE s.id = ANY(${sql.array(unmet.map((wp) => wp.id), "TEXT")}::uuid[])
-               AND EXISTS (SELECT 1 FROM jsonb_to_recordset((${quoted}::text)::jsonb) AS q(holder text, statement text)
-                            WHERE q.holder = s.holder
-                              AND content_fingerprint_of(q.statement) = content_fingerprint_of(s.statement))`) as { id: string }[];
-          for (const r of rows) namedAside.add(r.id);
-        }
-        const more = j.asideMore ?? 0;
-        /** The thoughts in which an unrecorded item quotes a statement that is there and was not read back. */
-        const notReadBack = new Set(j.asideUnread ?? []);
-        for (const wp of waiting) {
-          dealt.add(wp.id);
-          if (partRowsMet.has(wp.id)) {
-            partEnds.set(wp.id, "named");
-            continue;
-          }
-          if (notRead || namedAside.has(wp.id) || more > 0 || notReadBack.has(wp.holder)) {
-            partEnds.set(wp.id, namedAside.has(wp.id) ? "aside" : notRead || more > 0 ? "unread" : "notBack");
-            unsettled.push(notRead ? `the answer for its pair with ${c.older_id} could not be read, and the part is kept`
-              : namedAside.has(wp.id) ? `the answer for its pair with ${c.older_id} names its statement again in an item that is not recorded (a quote that fails the check or is not read back, an item that is no part, or one after the ${PARTS_MAX} read), and the part is kept`
-              : more > 0 ? `the answer for its pair with ${c.older_id} was not read whole (${more} more item(s) of it quote a statement than the pass keeps), and the part is kept`
-              : `the answer for its pair with ${c.older_id} quotes a statement of the part's thought that was not read back in the thought's own characters, in an item that is not recorded: the pass cannot say which statement it names, and the part is kept`);
-            judgedAway = true;
-            continue;
-          }
-          const settled = await settleWaitingPart(wp.id, older.fingerprint, row.fingerprint, "removed");
-          if (settled === null) continue;
-          if ("refused" in settled) {
-            unsettled.push(settled.refused);
-            judgedAway = true;
-            continue;
-          }
-          // The store found a text moved since the pass read the pair (EDITED_SINCE): the judgement is of a text that
-          // is no longer there, and nothing more of it is recorded (review pass 2), as where a part's write finds
-          // so. And the thought is put back as that write puts it back, below (review pass 3: the loop went on to
-          // the thought's other pairs and to the last loops at a text the store had just said was gone). Each other
-          // removal of the pair would be answered the same, so none is sent: those parts are left where the text
-          // moved too, but one this judgement recorded again (review pass 4: they kept no outcome).
-          textMoved = settled.moved;
+        const after = await removeAfterJudgement(pair, waitingByOlder.get(c.older_id) ?? [], written, dealt, unsettled);
+        judgedAway = after.judgedAway;
+        if (after.textMoved !== null) {
+          textMoved = after.textMoved;
           movedAtRemoval = true;
-          judgedAway = true;
-          for (const other of waiting) {
-            if (dealt.has(other.id)) continue;
-            dealt.add(other.id);
-            if (partRowsMet.has(other.id)) partEnds.set(other.id, "named");
-            else {
-              partEnds.set(other.id, "moved");
-              alsoLeft++;
-            }
-          }
-          // …and so is each row this judgement's writes made, which is at the text as it was, as where a write finds
-          // the move (above). SMD-4446 PR 3b-4: they were marked there and not here, so where the move was found by a
-          // removal at every attempt, past the bound on put-backs, the summary was short by the row the last attempt
-          // made (run on Postgres: one part counted left where two waited). Where the thought is put back, the next
-          // attempt meets the row as a waiting part and gives it its end.
-          for (const made of partRowsMade) partEnds.set(made, "moved");
-          break;
+          alsoLeft = after.alsoLeft;
         }
       }
-      let proposalId: string | null = null;
-      let recorded: "proposed" | "under-confidence" | "already" | "replaced" | "settled" | null = null;
-      if (judgedAway) {
-        // No proposal, and no settle of a stale row: the pair stays as it was for the judgement to come.
-      } else if (verdict === null || scored.confidence < MIN_CONFIDENCE) {
-        if (proposing) {
-          totals.underConfidence++;
-          recorded = "under-confidence";
-        }
-        // 067: nothing proposed at the floor on a pair whose proposal is stale — the
-        // pass settles it, at the fingerprints the judge was sent.
-        // (The older's fingerprint from the read the judge was sent, not the
-        // stale read before the candidates — a move between the two would
-        // record a text the judge did not see; first review pass, cold read.)
-        if (staleRow && await settleStale(staleRow, !proposing ? `${judgedAgain(staleRow, older.fingerprint, row.fingerprint)} — ${j.verdict}${cappedBy}` : `${judgedAgain(staleRow, older.fingerprint, row.fingerprint)} — ${gated ? "outdates" : j.verdict} at confidence ${scored.confidence.toFixed(2)} (${scored.source === "token" ? "token probability" : "the number the model wrote"}), under the floor ${MIN_CONFIDENCE}${gated ? ", the writer not asked" : ""}${cappedBy}`, older.fingerprint, row.fingerprint, proposing ? "under-confidence" : j.verdict)) {
-          staleMet.settled.add(staleRow.id);
-          recorded = "settled";
-        }
-      } else {
-        // The fingerprints of the texts the judge was sent, not of the rows as
-        // they are at this write: an edit that landed during the call is then
-        // visible to the reviewer (review pass 4).
-        // 061: the judge's recipe — model, prompt version and hash, the
-        // candidate parameters this pair was found under — recorded in
-        // `derivations` with the proposal, beside both fingerprints (SMD-1731).
-        const [{ id }] = await sql`
-          SELECT record_supersession_proposal(${c.older_id}::uuid, ${row.id}::uuid, ${verdict}::text,
-                                              ${scored.confidence}::numeric, ${j.reason || null}::text, ${c.similarity}::float,
-                                              ${JOB}::text, ${agentId}::uuid, ${older.fingerprint}::text, ${row.fingerprint}::text,
-                                              ${proposalRecipe(cfg, { similarity: c.similarity, candidates: K, minSimilarity: MIN_SIM }, judgedRecipe(j, scored.source))}::jsonb) AS id`;
-        proposalId = (id as string | null) ?? null;
-        // 067: the same id back on a stale pair is 063's replacement in place.
-        if (proposalId && staleRow && proposalId === staleRow.id) { staleMet.replaced.add(staleRow.id); recorded = "replaced"; if (verdict === "conflict_undirected") totals.undirected++; }
-        else if (proposalId) { totals.proposed++; recorded = "proposed"; if (verdict === "conflict_undirected") totals.undirected++; }
-        else { totals.alreadyProposed++; recorded = "already"; }
-      }
-      // 084 (SMD-1873 PR 2): a related, evolves or duplicate verdict at the
-      // floor is a relation on the newer thought, at the fingerprints the
-      // judge was sent, and since 102 an unrelated one is a distinct
-      // (SMD-3117); any other answer closes the pair's relation, so a
-      // re-judge that no longer sees one retracts it. Nothing when the pair
-      // has none and none is due — record_thought_relation answers "none".
-      let relation: string | null = null;
-      const rv = relationVerdict(j);
-      if (judgedAway) {
-        // No relation of a judgement of a text that is no longer there, and none closed on its word.
-      } else if (RELATIONS_OFF === null) {
-        const rs = relationConfidence(j);
-        // The floor on the mass of the three relation words (a distinct's on its own probability); the word's own probability is what the relation stores.
-        const due = rv !== null && rs.mass >= MIN_CONFIDENCE ? rv : null;
-        // A brain short of 102 refuses distinct: there the verdict closes the edge, as it did before 102, and is counted.
-        // The sentinel is read again before a distinct is given up, so 102 applied under a running pass — a
-        // one-shot run reads it nowhere else — is taken at the first pair that would lose one (review pass 3).
-        if (due === "distinct" && !HAS_102 && (await readHas102().catch(() => false))) storesNow(RELATIONS_OFF, true, "from this pair on");
-        let write = due === "distinct" && !HAS_102 ? null : due;
-        let apartLost = due === "distinct" && write === null;
-        const writeRelation = async (w: string | null) => ((await sql`
-            SELECT record_thought_relation(${row.id}::uuid, ${c.older_id}::uuid, ${w}::text, ${w === null ? null : rs.confidence}::numeric,
-                                           ${JOB}::text, ${agentId}::uuid, ${older.fingerprint}::text, ${row.fingerprint}::text,
-                                           ${proposalRecipe(cfg, { similarity: c.similarity, candidates: K, minSimilarity: MIN_SIM }, judgedRecipe(j, rs.source))}::jsonb) AS r`) as { r: { action: string } }[])[0].r;
-        // …unless the edge standing is a distinct, which the verdict agrees
-        // with: a brain that had 102 and lost the word to a hand re-apply of
-        // 084 keeps it, since the claim ends succeeded and re-applying 102
-        // would not bring a closed one back (review pass 2). The sentinel was
-        // just read (above, or by the refusal below): a door that refuses
-        // distinct writes none, so none appears between this read and the
-        // close unless 102 lands in that instant.
-        const closeUnlessApart = async () => ((await sql`
-            SELECT EXISTS (SELECT 1 FROM thought_facets
-                            WHERE thought_id = ${row.id}::uuid AND kind = 'relation' AND valid_until IS NULL
-                              AND payload->>'target' = ${c.older_id}::uuid::text AND payload->>'relation' = 'distinct') AS apart`) as { apart: boolean }[])[0].apart
-          ? { action: "none", apartStands: true } : await writeRelation(null);
-        let r: { action: string; gone?: boolean; unstored?: boolean; apartStands?: boolean };
-        try {
-          try {
-            r = apartLost ? await closeUnlessApart() : await writeRelation(write);
-          } catch (e) {
-            // 084's door under a running pass (084 re-applied by hand since the
-            // sentinel was read): it refuses distinct by name. Read the sentinel
-            // again; where it is gone, distinct stops here and the pair's edge is
-            // closed, as before 102 — not a failed thought (review pass 1).
-            const code = (e as { code?: string; errno?: string }).errno ?? (e as { code?: string }).code;
-            if (!(write === "distinct" && code === "22023" && /relation must be related, evolves, duplicate or NULL/.test((e as Error).message))) throw e;
-            if (await readHas102().catch(() => true)) throw e;
-            storesNow(RELATIONS_OFF, false, "from this pair on");
-            write = null;
-            apartLost = true;
-            r = await closeUnlessApart();
-          }
-        } catch (e) {
-          // A side deleted between the judgement and this write (the target
-          // check, or the foreign key) is that pair's, not the thought's: the
-          // write answers nothing and the rest of the thought's pairs go on
-          // (review pass 1: a racing delete failed the newer thought).
-          // Only a side gone — the target check's message, or the foreign key;
-          // any other refusal is a defect to see, not a pair to skip (review pass 2).
-          const code = (e as { code?: string; errno?: string }).errno ?? (e as { code?: string }).code;
-          if (code === "42501") {
-            // A grant revoked while the pass runs: relations stop here, as
-            // the next poll would say, rather than every later thought
-            // failing on the write (review pass 4). A refusal relationsOff
-            // does not explain is the worker catch's: the end of a follower
-            // (SMD-2636 PR 4), the thought's in a one-shot run.
-            const off = await relationsOff(ctx).catch(() => null);
-            if (off === null) throw e;
-            storesNow(off, HAS_102, "from this pair on");
-            r = { action: "none", unstored: true };
-          } else if (code === "23503" || (code === "23514" && /is not a thought/.test((e as Error).message))) r = { action: "none", gone: true };
-          else throw e;
-        }
-        if (r.gone) totals.relationsGone++;
-        // A distinct counts apart from the three words: the summary names each (SMD-3117).
-        if (r.unstored && rv !== null) totals[rv === "distinct" ? "distinctUnstored" : "relationsUnstored"]++;
-        // One at the floor that a brain short of 102 could not take — not one under the floor, nor a pair a delete took (review pass 1).
-        else if (apartLost && !r.gone) {
-          totals.distinctNo102++;
-          if (r.apartStands) totals.distinctStands++;
-        }
-        relation = r.action;
-        // Each action counts the pair's one standing edge, and says how many of its writes were a distinct (review pass 1).
-        const apart = write === "distinct" ? 1 : 0;
-        if (r.action === "added") { totals.relationsAdded++; totals.distinctAdded += apart; }
-        else if (r.action === "kept") { totals.relationsKept++; totals.distinctKept += apart; }
-        else if (r.action === "replaced") { totals.relationsReplaced++; totals.distinctReplaced += apart; }
-        else if (r.action === "closed") totals.relationsClosed++;
-      } else if (rv !== null) totals[rv === "distinct" ? "distinctUnstored" : "relationsUnstored"]++;
+      // The pair's proposal (writeProposal). None, and no settle of a stale row, where nothing more of the judgement is
+      // recorded: the pair stays as it was for the judgement to come.
+      const { proposalId, recorded } = judgedAway ? { proposalId: null, recorded: null } : await writeProposal(pair, { verdict, proposing, gated, cappedBy });
+      // 084: the pair's relation (recordRelation). None of a judgement of a text that is no longer there, and none
+      // closed on its word.
+      const relation = judgedAway ? null : await recordRelation(pair);
       if (DUMP) {
         // The judge's reason and quotes are the brain's text: a file this creates is the owner's alone (SMD-3203).
         appendFileSync(DUMP, JSON.stringify({
@@ -2263,37 +2368,9 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       const ended = await removeOut(wp);
       if (ended !== null) return ended;
     }
-    // 067: the stale rows no candidate reached — pairs the candidate rule no
-    // longer admits. A side without a vector is "not yet" (the reembed pool
-    // writes it; the run after that re-pools this thought); the rest — no
-    // shared entity, under the similarity floor, a side superseded — mean
-    // nothing to propose and are settled at the current texts. A pair whose call timed
-    // out, was refused by the egress gate or drew a malformed answer is in
-    // `problems` above and was reached: its row stays stale, the thought is
-    // recorded failed, and --retry-failed revisits it. None is settled
-    // on a pair whose waiting part was kept (keptOut): it stays stale
-    // with the part, for the same retry. And none, in judge mode, on a
-    // pair that holds an undecided part (decideOnly): the pair is a
-    // decide-mode pass's, and is counted among the pairs left, whether
-    // a candidate reached it or not.
-    for (const s of stale) {
-      if (stops.hardStopped) return { outcome: "abandoned" };
-      if (decideOnly.has(s.older_id)) {
-        leftPairs.add(`${s.older_id} ${row.id}`);
-        continue;
-      }
-      if (reachedOlders.has(s.older_id) || keptOut.has(s.older_id)) continue;
-      // (Both sides' vectors as the stale read saw them, one statement — not
-      // the newer's from the claim-time batch read; third review pass.)
-      if (s.newer_vectorless || s.older_vectorless) { staleMet.wait.add(s.id); continue; }
-      // The reason, from the rule's own terms: a side superseded, no shared
-      // entity, or under this run's similarity floor (a stricter --min-sim
-      // than the one the pair was proposed under settles it, for good until
-      // a text moves — the flag is the rule); the day rule and a raw change
-      // no write function makes are the remainder.
-      const why = await notCandidateWhy(ctx, s.older_id, row.id, s, HAS_079);
-      if (await settleStale(s, `no longer a candidate pair — ${why}`, s.older_fingerprint, row.fingerprint, "not-a-candidate", why)) staleMet.settledOut.add(s.id);
-    }
+    // 067: the stale rows no candidate reached (settleLeftStale).
+    const staleEnded = await settleLeftStale({ row, stale, reachedOlders, keptOut, decideOnly });
+    if (staleEnded !== null) return staleEnded;
     if (problems.length || unsettled.length) return { outcome: "failed", error: failure() };
     return answered > 0 ? { outcome: "succeeded", called: true } : { outcome: "succeeded" };
   }
