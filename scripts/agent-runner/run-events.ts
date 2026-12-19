@@ -7,7 +7,7 @@
  * This module is the part of that with no package in it:
  *   - `RUN_EVENTS`, every event by its name, who makes it (the runner, by an act of its own; or a tick, by something
  *     it read) and the fields it carries. A field is a number, a yes or no, an id the runner or the brain made, or one
- *     of a written list of words: no event has a field for free text (`eventProblem`);
+ *     or several of a written list of words: no event has a field for free text (`eventProblem`);
  *   - `RUN_STATES`, every state by its name, and the kind step 0 reads a record in that state as today;
  *   - `RunState`, a run's state in the runner's own shape: the state's name and the few fields step 0 acts on;
  *   - `impliedEvents`, the events a record's fields imply, made up for the comparison with `classify` while nothing
@@ -48,15 +48,19 @@ const ROLES = ["worker", "review"] as const;
 /** A field of an event: an id, a whole number from 0, a yes or no, one word of a list, or several of one. */
 export type EventField = { name: string; optional?: true } & ({ is: "id" } | { is: "number" } | { is: "yes-no" } | { is: "one"; of: readonly string[] } | { is: "some"; of: readonly string[] });
 
-/** An event as the list gives it: its name, who makes it, what it says, where today's code makes the write or the read it stands for, and its fields. */
+/**
+ * An event as the list gives it: its name, who makes it, what it says, where today's code makes the write or the read
+ * it stands for, and its fields.
+ */
 export type RunEventSpec = { type: string; by: "runner" | "tick"; what: string; where: string; fields: readonly EventField[] };
 
 /**
  * Every event of a run. `by` is `runner` for an act of the runner's own and `tick` for what a tick read of the
- * world. A runner's event is a change to the record today, but for the token's delete, which is a file's. A settle's
- * outcome and the steps written ahead with it are one event, as they are one write, since between the two the run
- * would be in a state no record was in. Other writes are several events: a hand-back begun after run()'s outcome owes
- * its steps in one write and is an event a step; the publish's first write is the PR and its link's comment.
+ * world. A runner's event is a change to the record today, but for the token's delete, which is a file's, and a
+ * renewal, which may change nothing the record keeps. A settle's outcome and the steps written ahead with it are one
+ * event, as they are one write, since between the two the run would be in a state no record was in. Other writes are
+ * several events: a hand-back begun after run()'s outcome owes its steps in one write and is an event a step; the
+ * publish's first write is the PR and its link's comment.
  */
 export const RUN_EVENTS = [
   { type: "started", by: "runner", what: "the run's record was made, at its first step, `prepare`", where: "run.ts `run` (record.ts `startRecord`)", fields: [] },
@@ -89,7 +93,10 @@ export const RUN_EVENTS = [
   { type: "bound-passed", by: "tick", what: "the clock, or a count, passed one of the runner's bounds", where: "reconcile.ts `retryPublish` (`PUBLISH_TRIES`, `PUBLISH_STALL_HOURS`), `readAndSettle` (the lease's end), `reportReadDue` and `settleRoundPush`", fields: [{ name: "bound", is: "one", of: ["publish-tries", "publish-stall", "lease", "report-read", "round-push"] }] },
 ] as const satisfies readonly RunEventSpec[];
 
-/** An event of a run, by its name and fields (`RUN_EVENTS` is the same list as data, and `eventProblem` reads a value against it). */
+/**
+ * An event of a run, by its name and fields (`RUN_EVENTS` is the same list as data, and `eventProblem` reads a value
+ * against it).
+ */
 export type RunEvent =
   | { type: "started" }
   | { type: "round-started"; n: number }
@@ -133,7 +140,7 @@ const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 /**
  * Why a value is no event of the list, or null when it is one: a name the list has, each of its fields there and of its
  * kind, and no field of its own beside them. So no event has a field for free text, and a value given one is no
- * event. Read of a value as JSON gives it: a field that is inherited, or doesn't list, is not looked for.
+ * event. That holds of a value read from JSON: a field that is inherited, or isn't enumerable, is not looked for.
  */
 export function eventProblem(e: unknown): string | null {
   if (typeof e !== "object" || e === null || Array.isArray(e)) return "it is no object";
@@ -181,7 +188,11 @@ export const RUN_STATES = [
 ] as const satisfies readonly { name: string; reads: Kind | null; what: string }[];
 export type RunStateName = (typeof RUN_STATES)[number]["name"];
 
-/** The states a run ends in: every other state has a way on to one of them. */
+/**
+ * The states a run ends in: every other state has a way on to one of them. `finished` is not the end of every reading:
+ * a finished record that names a claim and no PR, and never said how the claim ended, is `stranded` again once
+ * something is seen at its token path, as `classify` reads it.
+ */
 export const FINISHED_STATES: readonly RunStateName[] = ["finished", "round-finished"];
 
 /** The kind step 0 reads a state as (`RUN_STATES`), or null for `new`. */
@@ -218,14 +229,18 @@ export type Projection = { ok: true; state: RunState } | { ok: false; at: number
  * its fields alone, the ones `classify` reads and five more (its sessions, its gate's verdict, its rounds, a claim
  * recorded lost, and how its PR ended). They are for the comparison with `classify` alone, until the events are
  * written as they happen (stage 3). The record is one of the runner's shape, as step 0 tests it before it reads one
- * (reconcile.ts `reconcile`): a list that isn't there is read as empty, where `classify` would throw.
+ * (reconcile.ts `reconcile`); even so, a list that isn't there is read as empty, where `classify` would throw.
  *
  * The order: the record's making and its claim; its steps in turn up to the one it reached, its sessions and its
  * gate's verdict at theirs; at its publish, a publish still owed, then its PR, the rounds on it and a claim recorded
- * lost; what it owes with no outcome; then its outcome with what it owes, what is at the token path, and how its
+ * lost; what else it owes with no outcome; then its outcome with what it owes, what is at the token path, and how its
  * claim ended. A record that says how its claim ended and owes no release is made up as one that owed a release
  * until its answer said so: most are, and one whose settle itself said the claim's end, owing no release, ends in the
  * same state. One that still owes its release had its claim's end written by the settle itself.
+ *
+ * The token is said after the outcome because the fold takes it to be there from the claim's recording. Said gone
+ * before the outcome, it would make the run `released`, which settles owing nothing: a settled record with its token
+ * gone that still owes steps, which `classify` reads `owed`, would be refused.
  */
 export function impliedEvents(r: RunRecord, token: TokenAt): RunEvent[] {
   const events: RunEvent[] = [];
@@ -287,12 +302,15 @@ export function impliedEvents(r: RunRecord, token: TokenAt): RunEvent[] {
 /** Whether a combination is one a reason names: the reason is of such a record, and its condition holds. */
 export const isImpossible = (x: (typeof IMPOSSIBLE_RECORDS)[number], f: RecordFacts): boolean => (x.of === "any" || (x.of === "round") === f.round) && x.when(f);
 
-/** The fields `classify` reads, as the walk of their combinations sets them: each a yes or no but what is owed, the token and the step. */
+/**
+ * The fields `classify` reads, as the walk of their combinations sets them: each a yes or no but what is owed, the
+ * token and the step.
+ */
 export type RecordFacts = { round: boolean; settled: boolean; owed: readonly OwedKind[]; claimed: boolean; token: TokenAt; claimEnded: boolean; pr: boolean; step: Step };
 
 /**
  * The combinations of the fields `classify` reads that no run can reach. `classify` gives each a kind all the same;
- * the machine refuses the events it implies, and each is here with why. `of` says whose record a reason is of: a
+ * the machine refuses the events it implies, and a reason here says why. `of` says whose record a reason is of: a
  * rework round's own, a first run's, or any. A combination that meets several is counted under the first. The reasons
  * are of the code as it stands: each names what writes, or never writes, the fields.
  */

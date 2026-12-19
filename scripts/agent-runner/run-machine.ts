@@ -10,11 +10,13 @@
  *
  * A run's course is five states the events drive: `unclaimed`, in course (`claimed`), `publishing`, `published` and
  * `settled`, with a rework round's own record in a sixth (`round`). Three of them split by what the record holds
- * besides, re-read after each event they take (`judge`):
+ * besides, re-read after each event that can change it (`judge`):
  *   - in course: `running` while the claim is held, else `released`;
  *   - settled: `stranded` while the claim is held with no release owed and no PR, else `owed` while a step is, else
  *     `finished`;
  *   - a settled round: `round-owed` while a step is, else `round-finished`.
+ * Beside these, a run is `new` before its first event, and a published run is `reworking` from a rework round's
+ * beginning to its end.
  * A claim is held while the record names it, something is at its token path, and the record doesn't say how it ended.
  * An event a state doesn't take is refused, and `project` says which and where. The conditions hold what the code
  * holds of a record's fields: the steps in turn, a publish only after a passed gate, a PR only at the publish, what
@@ -30,7 +32,11 @@ import { assign, initialTransition, setup, transition, type SnapshotFrom } from 
 import { STEPS } from "./record.ts";
 import { eventProblem, type OwedKind, type Projection, type RunEvent, type RunState, type RunStateName } from "./run-events.ts";
 
-/** What the machine keeps beside its state: `RunState` without the name. */
+/**
+ * What the machine keeps beside its state: `RunState` without the name. Its conditions read the step, the gate's
+ * verdict, the claim, the token, how the claim ended, the PR, what is owed and the round in course. The outcome, how
+ * the PR ended, a claim recorded lost and the worker's session are kept for step 0, and no condition reads them.
+ */
 type Kept = Omit<RunState, "name">;
 
 const START: Kept = { step: "prepare", outcome: null, claim: null, token: "none", claimEnd: null, claimLost: false, pr: null, prEnd: null, owed: [], gate: null, workerSession: false, rework: null };
@@ -41,6 +47,11 @@ const without = (owed: readonly OwedKind[], kind: OwedKind): OwedKind[] => {
   return at < 0 ? [...owed] : [...owed.slice(0, at), ...owed.slice(at + 1)];
 };
 
+/**
+ * Whether the claim is held, by the runner's own side of it, as `classify` reads it: the record names it, something
+ * was last seen at its token path, and the record doesn't say how it ended. A renewal that said the claim is lost
+ * (`claimLost`) changes nothing here: no condition reads that, and the run's state moves when a settle says so.
+ */
 const held = (c: Kept): boolean => c.claim !== null && c.token !== "none" && c.claimEnd === null;
 
 /** A settle owes its release once at most. */
@@ -63,7 +74,7 @@ export const runMachine = setup({
     toPublish: ({ context, event }) => event.type === "stepped" && event.to === "publish" && context.gate === true,
     /**
      * The step after the one the run is at, short of `publish`: run() writes each in turn. A run made without a claim
-     * goes through run() alone, which ends at the gate, so this is all it takes.
+     * goes through run() alone, which ends at the gate, so it takes a step by this alone.
      */
     toNextStep: ({ context, event }) => event.type === "stepped" && event.to !== "publish" && STEPS.indexOf(event.to) === STEPS.indexOf(context.step) + 1,
     /** The claim's id is written just after the record is made, before any later step. */
@@ -72,32 +83,53 @@ export const runMachine = setup({
     toLaterStepOfRound: ({ context, event }) => event.type === "stepped" && STEPS.indexOf(event.to) > STEPS.indexOf(context.step),
     /** A session's entry is written at its own step or after: the worker's from `work`, the review's from `review`. */
     sessionAtItsStep: ({ context, event }) => (event.type === "session-began" || event.type === "session-ended") && STEPS.indexOf(context.step) >= STEPS.indexOf(event.role === "worker" ? "work" : "review"),
-    /** A record that names no claim settles with nothing owed. Only a PR's end is settled `published`. */
+    /**
+     * A record that names no claim settles with nothing owed, and so does a run in course whose claim is no longer
+     * held. Only a PR's end is settled `published`.
+     */
     settlesOwingNothing: ({ event }) => event.type === "settled" && event.outcome !== "published" && event.owes.length === 0 && event.pr === undefined && event.claim === undefined,
-    /** A run in course settles owing no publish, and says nothing of a PR's end or of its claim's: its outcome alone (run.ts), or with its hand-back. */
+    /**
+     * A run in course settles owing no publish, and says nothing of a PR's end or of its claim's: its outcome alone
+     * (run.ts), or with its hand-back.
+     */
     settlesInCourse: ({ event }) => event.type === "settled" && event.outcome !== "published" && !event.owes.includes("publish") && oneRelease(event.owes) && event.pr === undefined && event.claim === undefined,
     /**
      * A run at its publish settles owing no publish and saying nothing of a PR's end. One that says its claim is lost
      * (its token gone) owes no release: there is nothing to release with.
      */
     settlesAtItsPublish: ({ event }) => event.type === "settled" && event.outcome !== "published" && !event.owes.includes("publish") && oneRelease(event.owes) && event.pr === undefined && (event.claim === undefined || !event.owes.includes("release")),
-    /** A published run's settle may say its claim is lost and still owe the release: the brain's record of the claim answers it after. */
+    /**
+     * A published run's settle may say its claim is lost and still owe the release: the brain's record of the claim
+     * answers it after.
+     */
     settlesWithItsPr: ({ event }) => event.type === "settled" && !event.owes.includes("publish") && oneRelease(event.owes),
     /** A round settles owing neither a release nor a publish: it has no claim and no PR of its own. */
     settlesARound: ({ event }) => event.type === "settled" && !event.owes.includes("publish") && !event.owes.includes("release") && event.pr === undefined && event.claim === undefined,
     owesItsPublish: ({ event }) => event.type === "step-owed" && event.kind === "publish",
     /** What an open PR can owe: its link's comment and CI's, the move to In Progress, CI's label. */
     owesForAnOpenPr: ({ event }) => event.type === "step-owed" && (event.kind === "comment" || event.kind === "move" || event.kind === "label"),
-    /** After its outcome a run owes no publish; and a release once, and not once the record says how the claim ended. */
+    /**
+     * After its outcome a run owes no publish. It owes a release once at most, and none once the record says how the
+     * claim ended.
+     */
     owesAfterSettling: ({ context, event }) => event.type === "step-owed" && event.kind !== "publish" && (event.kind !== "release" || (context.claimEnd === null && !context.owed.includes("release"))),
     owesForARound: ({ event }) => event.type === "step-owed" && event.kind !== "publish" && event.kind !== "release",
     /** An owed step of this kind is there to come off; a release comes off by `claim-ended` alone. */
     takesOffAnOwedStep: ({ context, event }) => (event.type === "step-landed" || event.type === "step-dropped") && event.kind !== "release" && context.owed.includes(event.kind),
-    /** A hand-back begins with its release: the writes that owe one after a settle put the release first (live.ts `handBackAhead`, reconcile.ts `handBackSteps`). */
+    /**
+     * A hand-back begins with its release: the writes that owe one after a settle put the release first (live.ts
+     * `handBackAhead`, reconcile.ts `handBackSteps`).
+     */
     beginsItsHandBack: ({ event }) => event.type === "step-owed" && event.kind === "release",
-    /** A round that died after its published run settled has its push written a `maybe` (reconcile.ts `settleRound`); nothing settles a push on a settled record. */
+    /**
+     * A round that died after its published run settled has its push written a `maybe` (reconcile.ts `settleRound`);
+     * nothing settles a push on a settled record.
+     */
     aPushLeftUnknown: ({ context, event }) => event.type === "round-pushed" && event.landed === "maybe" && context.pr !== null,
-    /** How a claim ended is said, apart from a settle, by the write that takes its owed release off. Only a record that names a claim owes one. */
+    /**
+     * How a claim ended is said, apart from a settle, by the write that takes its owed release off. Only a record that
+     * names a claim owes one.
+     */
     owesItsRelease: ({ context }) => context.owed.includes("release"),
     ofTheRoundInCourse: ({ context, event }) => (event.type === "round-head-written" || event.type === "round-ended") && event.n === context.rework,
   },
@@ -107,7 +139,10 @@ export const runMachine = setup({
     noteSession: assign(({ context, event }) => (event.type === "session-began" ? { workerSession: context.workerSession || event.role === "worker" } : {})),
     readGate: assign(({ event }) => (event.type === "gate-read" ? { gate: event.pass } : {})),
     recordPr: assign(({ event }) => (event.type === "pr-opened" ? { pr: event.pr } : {})),
-    /** The outcome, how the PR ended, how the claim ended when the settle says, and what the settle owes after what was owed before; an owed publish comes off. */
+    /**
+     * The outcome, how the PR ended, how the claim ended when the settle says, and what the settle owes after what was
+     * owed before; an owed publish comes off.
+     */
     settle: assign(({ context, event }) => (event.type === "settled" ? { outcome: event.outcome, prEnd: event.pr ?? null, claimEnd: event.claim ?? context.claimEnd, owed: [...context.owed.filter((k) => k !== "publish"), ...event.owes] } : {})),
     owe: assign(({ context, event }) => (event.type === "step-owed" ? { owed: [...context.owed, event.kind] } : {})),
     takeOff: assign(({ context, event }) => (event.type === "step-landed" || event.type === "step-dropped" ? { owed: without(context.owed, event.kind) } : {})),
@@ -137,8 +172,8 @@ export const runMachine = setup({
     unclaimed: {
       on: {
         "claim-recorded": { guard: "atItsFirstStep", target: "claimed", actions: "recordClaim" },
-        // A run made without a claim (run.ts takes one: its self-check's runs, and every live run before the claim's
-        // id was kept in the record) goes on through its steps, and settles with nothing owed.
+        // A run made without a claim (run() can be given none: its self-check's runs, and every live run before the
+        // claim's id was kept in the record) goes on through its steps, and settles with nothing owed.
         stepped: { guard: "toNextStep", actions: "step" },
         "session-began": { guard: "sessionAtItsStep", actions: "noteSession" },
         "session-ended": { guard: "sessionAtItsStep", actions: "noted" },
@@ -292,7 +327,10 @@ export const runMachine = setup({
 
 export type RunSnapshot = SnapshotFrom<typeof runMachine>;
 
-/** Each state the machine rests in, by XState's value for it, and its name in the runner's list (run-events.ts `RUN_STATES`). */
+/**
+ * Each state the machine rests in, by XState's value for it written as JSON, and its name in the runner's list
+ * (run-events.ts `RUN_STATES`).
+ */
 export const STATE_NAMES: Readonly<Record<string, RunStateName>> = {
   '"new"': "new",
   '"unclaimed"': "unclaimed",
@@ -338,15 +376,19 @@ export function restingStates(node: Node = runMachine.root as unknown as Node, p
 /** The machine before any event. */
 export const startSnapshot = (): RunSnapshot => initialTransition(runMachine)[0];
 
-/** One event taken from a snapshot: the next snapshot, or null when the state it is in doesn't take the event. Runs nothing. */
+/**
+ * One event taken from a snapshot: the next snapshot, or null when the state it is in doesn't take the event. Runs
+ * nothing.
+ */
 export function take(snapshot: RunSnapshot, event: RunEvent): RunSnapshot | null {
   return snapshot.can(event) ? transition(runMachine, snapshot, event)[0] : null;
 }
 
 /**
- * The fold: a list of events to the run's state. Each is read against the list first (run-events.ts `eventProblem`),
- * so a value that is no event, or carries a field the list doesn't give it, is refused as one no state takes is: by
- * its place in the list, its name, the state the run was in, and why. Pure: the same list gives the same state.
+ * The fold: a run's events, in order, to the run's state. Each is read against `RUN_EVENTS` first (run-events.ts
+ * `eventProblem`), so a value that is no event, or carries a field that list doesn't give it, is refused as one no
+ * state takes is: by its place among the events, its name, the state the run was in, and why. Pure: the same events
+ * give the same state.
  */
 export function project(events: readonly unknown[]): Projection {
   let snapshot = startSnapshot();

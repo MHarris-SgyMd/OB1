@@ -3,26 +3,29 @@
  *
  * Nothing acts on the machine's state yet, so what could be wrong is what it says. This holds it six ways:
  *   - the lists: every event of the list has a sample here and every sample is one; a value with a field the list
- *     doesn't give it, a sentence among them, is no event; and each state the machine rests in has one name;
+ *     doesn't give it is no event, and no field of an event takes a sentence; each function an event's `where` names
+ *     is declared in the file it names it of; and each state the machine rests in has one name;
  *   - every combination of the fields `classify` reads (reconcile.ts) is given the same kind by the machine, from the
  *     events the record implies, or is one of the named combinations no run can reach. One that maps to neither, or
  *     to both, fails, and the row gives the count by state and by reason;
  *   - a run's course, written here event by event from the code that makes each write, rests in the state named
  *     after every event; and lists no run could make are refused at the event and in the state named;
- *   - records made at random over more fields than `classify` reads: wherever the machine takes one, the state it
- *     gives holds the record's own fields, and reads as `classify`'s kind; and each it refuses is refused for a cause
- *     written here, a reason of the list's or a field no run writes so;
+ *   - the state the fold gives: it is in the runner's own shape and is its caller's own copy; after a course it holds
+ *     what happened, field by field; and of records made at random over more fields than `classify` reads, each the
+ *     machine takes gives a state that holds the record's own fields and reads as `classify`'s kind, and each it
+ *     refuses is refused for a cause written here, a reason of the list's or a field no run writes so;
  *   - the machine walked as a graph (run-machine-graph.ts): every state is reached, each but the finished ones has a
- *     way on to a finished one, and none reached is one the list names impossible;
+ *     way on to a finished one, none reached is one the list names impossible, and what tells the walk's states apart
+ *     is enough, as far as the states the courses and the random records meet show;
  *   - the design page's four tables (the states, the events, the transitions, the combinations no run reaches) are
  *     the ones made here from the lists and the walk, to the letter. `--tables` prints them.
  *
  * The machine imports a package, so it is loaded through install.ts `loadPackaged`, which loads nothing for a start
  * without the runner's three flags: without `--no-install` Bun would ask the registry for a package it couldn't find.
  * Started without them, as every other self-check is, this starts itself again with them and gives that child's
- * exit. The loader is given a made-up state directory, so it checks nothing, from the install too, and loads the
- * checkout's own `scripts/node_modules`, which `bun install --frozen-lockfile` in `scripts/` puts there. What it has
- * of the runner's way of loading is the flags and the path.
+ * exit. The loader is given a made-up state directory, so it checks nothing, even when this is started from the
+ * install, and loads the checkout's own `scripts/node_modules`, which `bun install --frozen-lockfile` in `scripts/`
+ * puts there. What it has of the runner's way of loading is the flags and the path.
  *
  *   bun scripts/agent-runner/run-machine-check.ts --self-check
  *   bun scripts/agent-runner/run-machine-check.ts --tables
@@ -47,7 +50,10 @@ const DESIGN_PAGE = "docs/agent-runner.md";
 /** Set for the one start this check makes of itself, so that start never makes another. */
 const RESTARTED = "RUN_MACHINE_CHECK_RESTARTED";
 
-/** The machine and its walk, loaded as the runner loads a file that imports a package. The state directory is made up, so nothing is checked and git is never asked. */
+/**
+ * The machine and its walk, loaded as the runner loads a file that imports a package. The state directory is made up,
+ * so nothing is checked and git is never asked.
+ */
 async function load(): Promise<{ ok: true; machine: Machine; graph: Graph } | { ok: false; problem: string }> {
   const state = mkdtempSync(join(tmpdir(), "run-machine-check-"));
   try {
@@ -90,7 +96,7 @@ const SAMPLES: readonly RunEvent[] = [
     { type: "settled", outcome: "handed-over", owes, pr: "taken", claim: "lost" },
     { type: "settled", outcome: "work-failure", owes, claim: "lost" },
   ]),
-  // Each outcome, so nothing a settle does can rest on which it is unseen.
+  // Each outcome, so that nothing a settle does can rest unseen on which it is.
   ...OUTCOMES.map((outcome): RunEvent => ({ type: "settled", outcome, owes: ["release"] })),
   ...OWED_KINDS.flatMap((kind): RunEvent[] => [{ type: "step-owed", kind }, { type: "step-landed", kind }, { type: "step-dropped", kind }]),
   { type: "claim-ended", how: "released" },
@@ -134,8 +140,9 @@ const factsOf = (r: RunRecord, token: TokenAt): RecordFacts => ({ round: isRound
 
 /**
  * What the machine refuses of a record beside the list's reasons, which are of the fields `classify` reads alone:
- * shapes of its other fields that no run writes. The records made at random hold each on purpose, and every refusal
- * there must be one of these or a reason of the list's.
+ * shapes no run writes, of its other fields and of what `classify` doesn't read of its own (which outcome, which word
+ * for a claim's end, a release owed twice). The records made at random hold each on purpose, and every refusal there
+ * must be one of these or a reason of the list's.
  */
 const REFUSED_BESIDE: readonly { name: string; when: (r: RunRecord) => boolean }[] = [
   { name: "a session's entry before its step", when: (r) => r.sessions.some((s) => STEPS.indexOf(r.step) < STEPS.indexOf(s.role === "worker" ? "work" : "review")) },
@@ -181,9 +188,10 @@ const TO_GATE: readonly (readonly [RunEvent, RunStateName])[] = [...TO_WORK, [{ 
 const TO_PUBLISHED: readonly (readonly [RunEvent, RunStateName])[] = [...TO_GATE, [{ type: "stepped", to: "publish" }, "publishing"], [{ type: "renewal-answered", answer: "held" }, "publishing"], [{ type: "claim-renewed" }, "publishing"], [{ type: "pr-opened", pr: 7 }, "published"], [{ type: "step-owed", kind: "comment" }, "published"], [{ type: "step-landed", kind: "comment" }, "published"]];
 
 /**
- * Courses a run takes, each event from the write that makes it today (run-events.ts `RUN_EVENTS` says where). They
- * are written here by hand from that code, not made from the machine, so a transition the machine has wrong and
- * `classify` can't see (a step, a round on a PR, an owed step coming off) fails one.
+ * Courses a run takes, each event from the write that makes it today (run-events.ts `RUN_EVENTS` says where, or that
+ * nothing makes it yet: SMD-5327 builds the round). They are written here by hand from that code, not made from the
+ * machine, so a transition the machine has wrong and `classify` can't see (a step, a round on a PR, an owed step
+ * coming off) fails one.
  */
 const COURSES: readonly Course[] = [
   { name: "a work failure the live run hands back: its outcome first (run.ts), then its hand-back written ahead, each step coming off as it lands", steps: [...TO_WORK, [{ type: "session-ended", role: "worker" }, "running"], [{ type: "settled", outcome: "work-failure", owes: [] }, "stranded"], ...owe(HAND_BACK, "owed"), [{ type: "claim-ended", how: "released" }, "owed"], [{ type: "token-deleted" }, "owed"], ...land(["move", "label", "comment"], "owed", "finished")], leaves: { name: "finished", step: "work", outcome: "work-failure", claim: "c1", token: "none", claimEnd: "released", claimLost: false, pr: null, prEnd: null, owed: [], gate: null, workerSession: true, rework: null } },
@@ -496,7 +504,8 @@ export async function selfCheck(): Promise<number> {
   ok(walked.wrong.length === 0 && possible + impossible === walked.total, `of ${walked.total} combinations, ${possible} give the state classify reads (${states}) and ${impossible} are named impossible; none maps to neither or to both (${Math.round(performance.now() - t0)} ms)${walked.wrong.length ? `: ${walked.wrong.length} wrong, among them ${walked.wrong.slice(0, 4).join("; ")}` : ""}`);
   const unused = IMPOSSIBLE_RECORDS.filter((x) => !walked.byReason.has(x.name)).map((x) => x.name);
   ok(unused.length === 0, `each of the ${IMPOSSIBLE_RECORDS.length} reasons names some combination: ${IMPOSSIBLE_RECORDS.map((x) => `${x.name} ${walked.byReason.get(x.name) ?? 0}`).join("; ")}`);
-  // `new` is before any record, and a round on a PR is in none of the fields classify reads: the courses below reach `reworking`.
+  // `new` is before any record, and a round on a PR is in none of the fields classify reads: the courses below reach
+  // `reworking`.
   const unmet = listed.filter((n) => n !== "new" && n !== "reworking" && !walked.byState.has(n));
   ok(unmet.length === 0, `and every state a record can be read in is met by some combination${unmet.length ? `; not ${unmet.join(", ")}` : ""}`);
   const blind = walkCombinations(project, []);
@@ -608,15 +617,16 @@ export async function selfCheck(): Promise<number> {
   const leaving = new Set(walk.edges.filter((e) => walk.nodes.find((n) => n.key === e.from)?.name !== walk.nodes.find((n) => n.key === e.to)?.name).map((e) => walk.nodes.find((n) => n.key === e.from)?.name));
   const deadEnds = listed.filter((n) => !leaving.has(n));
   ok(deadEnds.join(" ") === "round-finished", `the one state no event leads to another from is round-finished; finished has one, to stranded (${deadEnds.join(", ") || "none"})`);
-  // No state the walk stands in is one the list names: a reason the machine holds on one route and not on another is none.
-  // Each state an event gave is asked, not one for each key: two states alike by the key can owe other steps, and a
-  // reason reads which.
+  // No state the walk reaches is one the list names: a reason the machine holds on one route and not on another is
+  // none. Each state an event gave is asked, not only the one the walk stood in for each key: two states alike by the
+  // key can owe other steps, and a reason reads which.
   const gave = [...walk.nodes.map((n) => n.state), ...walk.edges.map((e) => e.gave)].filter((st) => st.name !== "new");
   const named = gave.map((st) => ({ st, reason: IMPOSSIBLE_RECORDS.find((x) => isImpossible(x, { round: st.name.startsWith("round"), settled: st.outcome !== null, owed: st.owed, claimed: st.claim !== null, token: st.token, claimEnded: st.claimEnd !== null, pr: st.pr !== null, step: st.step })) })).filter((x) => x.reason !== undefined);
   ok(named.length === 0, `no state the walk reaches is one the list names impossible, by any route it walks: each state an event gave is asked (${gave.length} states, ${IMPOSSIBLE_RECORDS.length} reasons)${named.length ? `: ${named.length} are, the first ${JSON.stringify(named[0].st).slice(0, 240)} (${named[0].reason?.name})` : ""}`);
   // What tells the walk's states apart is enough: of states met on the courses, the refused lists and the random
-  // records, any two alike by the key take the same events, to states alike by it. A step coming off asks for one of
-  // that very kind, which the key doesn't hold: those two events are compared among states that owe the same steps.
+  // records, four of a key at most, any two alike by the key take the same events, to states alike by it. A step
+  // coming off asks for one of that very kind, which the key doesn't hold: those two events are compared among states
+  // that owe the same steps.
   const met = new Map<string, Map<string, ReturnType<typeof startSnapshot>>>();
   const meet = (events: readonly RunEvent[]): void => {
     let s = startSnapshot();
