@@ -1004,10 +1004,13 @@ jobs:
         run: bun eval-orchestration.ts --self-check
 
       # SMD-5545: the kit .github/workflows/n8n-round-trip.yml times n8n's
-      # round trip with, started by hand. With no stack: its percentiles, the
-      # two workflows and their credentials (the brain's held to
-      # provisioning's own pin and scope rules), the order of the rounds, the
-      # report's lines beside the 100 ms bar, and the flags it refuses.
+      # round trip with, started by hand. With no stack: its percentiles and
+      # their interval, the two workflows and their credentials (the brain's
+      # held to provisioning's own pin and scope rules), what the hop and each
+      # shape dial against a stand-in, how a batch and the rounds count their
+      # calls and failures, the report's lines beside the 100 ms bar, and the
+      # flags it refuses. Its rows on timing compare a batch with itself and
+      # hold on a stalled machine.
       - name: The n8n round trip's timing kit
         working-directory: evals
         run: bun n8n-round-trip.ts --self-check

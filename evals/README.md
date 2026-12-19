@@ -8274,8 +8274,8 @@ network, four shapes:
 - **Two rounds.** The first gives the four their turns in the order above and
   the second in the reverse, so `one` is timed first and last and `two` second
   and next to last: SMD-5496 saw a shape differ from itself by where in a run
-  it was timed. `core` and `hop-core` are timed in the middle, minutes from
-  `one`'s two turns.
+  it was timed. `core` and `hop-core` are timed in the middle, tens of seconds
+  from `one`'s two turns on a quick machine and minutes on a slow one.
 - **The wait.** The timing starts 120 s after n8n is healthy, the workflows'
   load and the seed inside that wait. The report gives the seconds from n8n's
   start and from its being healthy to the first call.
@@ -8284,7 +8284,7 @@ network, four shapes:
 - **`core` is a control, one way only.** It reaches no n8n and no hop. A run
   whose `core` is slow was on a slow or busy machine, whatever its other rows
   say. A level `core` beside an n8n row that moved clears neither the machine
-  nor n8n: it was timed minutes away, and it does none of n8n's work.
+  nor n8n: it was timed at another moment, and it does none of n8n's work.
 
 **How to read a p95.** It is by nearest rank: of 300 calls, the 285th value,
 kept to a tenth of a millisecond, and the report compares that tenth with 100.
@@ -8293,44 +8293,62 @@ kept to a tenth of a millisecond, and the report compares that tenth with 100.
   calls' own order gives (of 300 calls, the 277th value to the 293rd, at most
   2.5% left on each side). It is the chance among those 300 calls alone, and
   it holds if they are independent draws of one stretch, which calls made one
-  after another are only roughly: in the four rehearsals below a call's time
-  went with the one before it, by a correlation of 0.16 to 0.81 over their 32
+  after another are only roughly: in the six rehearsals below a call's time
+  went with the one before it, by a correlation of 0.16 to 0.86 over their 48
   one-at-a-time timings.
 - **What the interval does not cover** is everything that differs between
   rounds, runs and runners: the machine and its neighbours, how long n8n has
-  been up, where in the run the turn fell. In the four rehearsals below, a
-  shape's two rounds had intervals that did not overlap in 10 of 16 pairs. A
+  been up, where in the run the turn fell. In the six rehearsals below, a
+  shape's two rounds had intervals that did not overlap in 14 of 24 pairs. A
   default run is two observations of each shape, not 600.
 - **So a run is read by its rounds side by side.** The report pools a shape's
   rounds into one p95 only where their intervals overlap, and says so where
   they do not. "The whole interval is under the bar" is a statement about one
-  turn.
+  turn. The pooled figure is a convenience where the rounds agree; it is not
+  the run's figure.
 - **A shape is under the bar in a run** only when every one of its turns' p95
   is. That is how SMD-5545's second pull request will count runs.
 - **A turn with a failed call,** a warming one too, is no timing: it is marked
   in the table and counted on neither side.
+- **"Load before"** in the table is the load average the caller's container
+  saw as a turn's timed calls began. The kernel refreshes it every five
+  seconds, so short turns can share a reading.
 - `timings.json` keeps every call's milliseconds in the order the calls ended,
   and every figure can be had again from them.
 
 **How to run it.** On a runner: Actions → "n8n round trip" → Run workflow, or
-`gh workflow run n8n-round-trip.yml` (`--ref <branch>` for a branch's copy of
-the kit). The run's summary page has the table, and its `n8n-round-trip`
-artifact the JSON. It is a measurement: it fails on a failed step or a failed
-call, and never for a slow figure. A run with a failed call says so at the top
-of its summary; a step that fails before the timing leaves no summary, only
-its log. Against a throwaway stack of your own, `.github/ci/n8n-round-trip.sh`
-takes the stack's project name and env file (`ROUND_TRIP_PROJECT`,
-`ROUND_TRIP_ENV_FILE`) and refuses to run without both, since the compose
-file's own project name is a deployed brain's.
+
+```
+gh workflow run n8n-round-trip.yml
+gh workflow run n8n-round-trip.yml -f settle_seconds=1800
+```
+
+`--ref <branch>` times a branch's copy of the kit, and `calls` and `rounds`
+are inputs too. The run's summary page has the report. Its `n8n-round-trip`
+artifact has `timings.json`, `report.md` (the summary as text) and `facts.txt`
+(`gh run download <run id> -n n8n-round-trip`). It is a measurement: it fails
+on a failed step or a failed call, and never for a slow figure. A run with a
+failed call says so at the top of its summary; a step that fails before the
+timing leaves no summary, only its log. Against a throwaway stack of your own,
+`.github/ci/n8n-round-trip.sh` takes the stack's project name and env file
+(`ROUND_TRIP_PROJECT`, `ROUND_TRIP_ENV_FILE`) and refuses to run without both,
+since the compose file's own project name is a deployed brain's.
 
 **No runner's figure yet.** A workflow can be started by hand only once it is
 on the default branch, so the first runs come after this kit merges; SMD-5545's
-second pull request writes them into `docs/brain-coordinator.md`. Before a
-figure is read: at least two runs at the defaults, in separate jobs, and one
-with `settle_seconds` at 1800. Two of SMD-5496's slower runs began 53 s and
-91 s after a start of n8n, and a recent start was not ruled out as their
-cause; every run of this kit times an n8n started two to three minutes
-before, unless the wait is lengthened.
+second pull request writes them into `docs/brain-coordinator.md`.
+
+- **Which runs.** At least two at the defaults, each a dispatch of its own (on
+  separate days if time allows), and one with `settle_seconds` at 1800. Two of
+  SMD-5496's slower runs began 53 s and 91 s after a start of n8n, and a
+  recent start was not ruled out as their cause; every run of this kit times
+  an n8n started about two minutes before, unless the wait is lengthened.
+- **What the entry quotes.** Each turn's one-at-a-time p95 with its interval,
+  the rounds side by side, and the figures with 8 in flight as SMD-5496's
+  tables have them. Where the report says a shape's rounds do not overlap, the
+  entry gives both and says no cause was read.
+- **What else it touches.** The record's lines that say nothing was measured
+  on a runner, and this section's "no runner's figure yet".
 
 **Beside SMD-5496's table** (`docs/brain-coordinator.md`, "The round trip on
 the real path"), a runner's table from this kit differs in more than the
@@ -8361,38 +8379,46 @@ p95's interval:
 
 | Shape | Run 1, round 1 | Run 1, round 2 | Run 2, round 1 | Run 2, round 2 |
 |---|---|---|---|---|
-| `one` | 42.9 / 58.3 (55.2 to 64.0) | 42.7 / 55.9 (51.9 to 64.5) | 39.7 / 51.4 (49.1 to 59.0) | 38.9 / 49.7 (46.1 to 52.2) |
-| `two` | 49.4 / 75.3 (67.7 to 92.1) | 47.0 / 61.9 (58.5 to 66.6) | 42.8 / 61.5 (59.8 to 65.9) | 45.1 / 56.7 (54.0 to 68.0) |
-| `core` | 1.1 / 1.9 (1.8 to 2.7) | 2.0 / 3.0 (2.8 to 3.4) | 1.3 / 2.2 (2.0 to 2.7) | 1.3 / 2.3 (2.0 to 3.1) |
-| `hop-core` | 1.3 / 2.0 (1.8 to 3.0) | 2.5 / 3.9 (3.4 to 5.6) | 1.6 / 2.5 (2.4 to 2.7) | 1.5 / 3.5 (3.0 to 4.4) |
+| `one` | 57.0 / 97.1 (87.4 to 136.4) | 40.2 / 53.8 (50.5 to 68.1) | 55.4 / 73.1 (70.0 to 77.0) | 64.2 / 90.4 (86.9 to 104.8) |
+| `two` | 49.1 / 71.5 (67.5 to 84.8) | 44.9 / 58.9 (57.1 to 67.2) | 69.2 / 98.0 (89.0 to 109.0) | 56.6 / 110.0 (102.1 to 122.8) |
+| `core` | 1.2 / 2.4 (2.0 to 2.8) | 1.2 / 2.0 (1.7 to 2.6) | 2.3 / 5.4 (5.0 to 6.1) | 2.1 / 4.0 (3.6 to 4.6) |
+| `hop-core` | 1.4 / 2.9 (2.5 to 3.4) | 1.4 / 2.4 (2.2 to 2.8) | 3.0 / 4.7 (4.5 to 5.4) | 2.8 / 4.7 (4.4 to 5.4) |
 
 - **These are a Mac's figures, not a runner's,** and say nothing of the bar on
-  one. They show the kit runs end to end on a stack just made, in 238 s and
-  231 s from the script's start.
-- **The loads.** The Mac's own one-minute load average was about 8 as each run
-  ended, read once by the rehearsal's harness. The report's load is the podman
-  machine's, and was between 1.3 and 5.8 through both runs.
-- **The timing began** 131 s after n8n's container started and 121 s after it
-  was healthy, both times. n8n took 10 s and 11 s from its start to healthy.
-- **A round moved within a run.** In the first run `two` was 75.3 ms at p95
-  and then 61.9, with intervals that do not overlap; the report said so and
-  did not pool them. Nothing read in the run says why.
+  one. They show the kit runs end to end on a stack just made, in 244 s and
+  277 s from the script's start.
+- **By this page's rule** `one` was under the bar in both runs (97.1 at its
+  highest), and `two` was under it in the first run and not in the second,
+  whose second turn was 110.0.
+- **The loads.** The Mac's own one-minute load average was about 7 and about 9
+  as the runs ended, read once each by the rehearsal's harness. The report's
+  load is the podman machine's: 1.2 and 0.7 as the runs began, 2.9 and 4.4 as
+  they ended.
+- **The timing began** 131 s and 132 s after n8n's container started and 121 s
+  after it was healthy. n8n took 11 s from its start to healthy both times.
+- **Rounds moved within a run.** In the first run `one` was 97.1 ms at p95 in
+  its first turn, the run's first, and 53.8 in its last. In three of the four
+  n8n pairs the two rounds' intervals do not overlap, and the report said so
+  and pooled none of them. Nothing read in the runs says why.
 
-**Two earlier pairs of runs the same day** used earlier forms of the kit, and
-their figures are not this table's.
+**Three earlier pairs of runs the same day** used earlier forms of the kit,
+and their figures are not this table's. The shapes, their order and the
+counts were this kit's in the two pairs made on stacks from nothing.
 
-- **While the Mac was busy** (its load about 29 as the first of the pair ended
-  and about 8 as the second did), on stacks made from nothing and with this
-  kit's shapes, order and counts: `one` was 137.9 and 258.9 ms at p95, then
-  144.8 and 64.3; `two` was 197.5 and 434.9, then 133.2 and 87.4.
-  - `core` was 9.6 and 10.9 ms at p50 in the first of them, against 1.1 to 2.1
-    in the other three fresh runs: the control saw the busy machine.
+- **The kit as review pass 2 left it,** from nothing: `one` was 58.3 and 55.9
+  ms at p95, then 51.4 and 49.7; `two` was 75.3 and 61.9, then 61.5 and 56.7.
+- **The kit as review pass 1 left it,** from nothing, while the Mac was busy
+  (its load about 29 as the first run ended and about 8 as the second did):
+  `one` was 137.9 and 258.9, then 144.8 and 64.3; `two` was 197.5 and 434.9,
+  then 133.2 and 87.4.
+  - `core` was 9.6 and 10.9 ms at p50 in the first of those two runs, against
+    1.1 to 2.3 in the other five fresh runs: the control saw the busy machine.
   - In the second, `core` was level (1.6 and 2.1) while `one` fell from 144.8
     to 64.3. The control did not see what moved n8n there, and the cause was
     not found.
 - **Before the first review,** on stacks whose n8n had already served a short
-  run: one brain call was 55 to 62 ms at p95 and two were 56 to 103. Those runs
-  kept no samples and timed the shapes in another order.
+  run: `one` was 55 to 62 ms at p95 and `two` was 56 to 103. Those runs kept
+  no samples and timed the shapes in another order.
 
 `n8n-round-trip.ts --self-check` (CI) needs no stack. It holds the percentiles
 and their interval, the two workflows' and the credentials' shape, the brain

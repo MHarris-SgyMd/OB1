@@ -77,9 +77,11 @@ if grep -q '^N8N_ROUND_TRIP_' "$ENV_FILE"; then echo "$ENV_FILE already holds th
 mkdir -p "$OUT"
 
 compose() { docker compose ${ROUND_TRIP_PROJECT:+-p "$ROUND_TRIP_PROJECT"} --env-file "$ENV_FILE" -f compose.yaml --profile orchestration "$@"; }
-# Bun on the host, with nothing fetched: the scripts' imports are the
-# repository's own files and Bun's built-ins.
-host_bun() { bun --no-install "$@"; }
+# Bun on the host, with nothing fetched and no .env read: the scripts' imports
+# are the repository's own files and Bun's built-ins, and each takes the env
+# file it is given. On a runner the working directory holds deploy/.env, which
+# Bun would otherwise put into the environment of every run here.
+host_bun() { bun --no-install --no-env-file "$@"; }
 epoch() { host_bun -e 'console.log(Math.floor(Date.parse(process.argv[1]) / 1000))' "$1"; }
 now() { date +%s; }
 
@@ -88,6 +90,8 @@ now() { date +%s; }
 ROUND_TRIP_TRIGGER_KEY=$(openssl rand -hex 32)
 [ -z "${GITHUB_ACTIONS:-}" ] || echo "::add-mask::$ROUND_TRIP_TRIGGER_KEY"
 export ROUND_TRIP_TRIGGER_KEY ROUND_TRIP_READ_KEY="$OB1_SMOKE_READ_KEY" ROUND_TRIP_SEED_KEY="$OB1_SMOKE_CAPTURE_KEY"
+# On a line of their own, whether or not the file ends in a newline.
+[ -z "$(tail -c 1 "$ENV_FILE")" ] || echo >> "$ENV_FILE"
 printf 'N8N_ROUND_TRIP_TRIGGER_KEY=%s\nN8N_ROUND_TRIP_READ_KEY=%s\n' "$ROUND_TRIP_TRIGGER_KEY" "$ROUND_TRIP_READ_KEY" >> "$ENV_FILE"
 
 echo "::group::n8n's secrets, its image and n8n up"

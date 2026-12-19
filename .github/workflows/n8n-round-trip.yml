@@ -63,10 +63,10 @@ jobs:
     # With these defaults the timing step took five to eight minutes on a busy
     # Mac's podman, on a stack just made and every image already there
     # (2026-12-19). The stack's build and the images' pulls come on top, and a
-    # wait of 1800 s adds half an hour: the limit, the most check 48 takes,
-    # leaves room for that run and no longer one, and a hung wait is cut off
-    # with its step named. facts.txt is written before the wait and kept
-    # whatever ends the job.
+    # wait of 1800 s adds half an hour. The job's limit is the most check 48
+    # takes. The timing step has a shorter one of its own, so a wait that
+    # outlasts it ends that step and not the job, and the steps after it still
+    # keep facts.txt, which is written before the wait.
     timeout-minutes: 60
     # The stack as shipped, as deploy-stack runs it: compose hands it the
     # background slots' defaults.
@@ -91,6 +91,7 @@ jobs:
       # The form's values go through the environment, never into the script's
       # text, and the script takes digits alone.
       - name: Time the n8n round trip
+        timeout-minutes: 50
         env:
           ROUND_TRIP_CALLS: ${{ inputs.calls }}
           ROUND_TRIP_ROUNDS: ${{ inputs.rounds }}

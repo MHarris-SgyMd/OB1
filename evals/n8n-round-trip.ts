@@ -94,7 +94,7 @@ const credentials = () => [
   { ...READ_CREDENTIAL, brainScope: "read", type: "httpHeaderAuth", data: { name: "x-brain-key", value: "${N8N_ROUND_TRIP_READ_KEY}", allowedHttpRequestDomains: "domains", allowedDomains: "api" } },
 ];
 
-/** Saving off, per workflow: the two settings row 14 of the record names, and n8n's other two. */
+/** Saving off, per workflow: the two settings that row 14 of docs/brain-coordinator.md's decision table names, and n8n's other two. */
 const SAVING_OFF = { executionOrder: "v1", saveDataSuccessExecution: "none", saveDataErrorExecution: "none", saveManualExecutions: false, saveExecutionProgress: false };
 
 const WORKFLOWS = { one: { path: "round-trip-one", brainCalls: 1 }, two: { path: "round-trip-two", brainCalls: 2 } } as const;
@@ -405,7 +405,7 @@ function report(t: Timings): string {
     "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ...t.timings.map((x) => `| ${x.round} | ${x.what} | ${cells(x, x.oneAtATime).join(" | ")} | ${isTiming(x) ? interval(x.oneAtATime) : "no timing"} | ${isFigure(x.oneAtATime.max) ? x.oneAtATime.max : "none"} | ${cells(x, x.atATime).join(" | ")} | ${x.atATime.perSecond} | ${x.warmFailed + x.oneAtATime.failed + x.atATime.failed} | ${x.loadBefore} |`),
     "",
-    "Times are in milliseconds, to a tenth. \"Calls\" are the calls answered, and \"a second\" is how many were answered a second. \"Load before\" is the load average as a shape's timed calls began. A p95 is by nearest rank. Its interval is the 95% interval the calls' own order gives if they are independent draws of one stretch: the chance among those calls alone. It says nothing of another round, another run or another runner.",
+    "Times are in milliseconds, to a tenth. \"Calls\" are the calls answered, and \"a second\" is how many were answered a second. \"Load before\" is the load average as a shape's timed calls began, which the kernel refreshes every five seconds, so short turns can share a reading. A p95 is by nearest rank. Its interval is the 95% interval the calls' own order gives if they are independent draws of one stretch: the chance among those calls alone. It says nothing of another round, another run or another runner.",
     "",
   ];
   for (const shape of ["one", "two"] as const) {
@@ -420,7 +420,7 @@ function report(t: Timings): string {
     lines.push(
       `- **${shape === "one" ? "One brain call" : "Two brain calls"}, one at a time:** ` +
       (good.length ? `p95 ${good.map((s) => `${s.p95} (${interval(s)})`).join(", ")} ms. Under the ${BAR_MS} ms bar in ${under} of ${good.length} timing(s); the whole interval is under it in ${whollyUnder} and at or over it in ${whollyOver}.` : "no timing.") +
-      (moved ? " The rounds' intervals do not overlap: the round trip moved between rounds by more than the calls within one account for, so they are not pooled." : pooled ? ` The ${good.length} timings pooled, ${pooled.n} calls: p95 ${pooled.p95} (${interval(pooled)}).` : "") +
+      (moved ? " The rounds' intervals do not overlap, so they are not pooled: the rounds differ by more than chance among independent calls would give, and nothing here says why." : pooled ? ` The ${good.length} timings pooled, ${pooled.n} calls: p95 ${pooled.p95} (${interval(pooled)}).` : "") +
       (left ? ` ${left} more ${left === 1 ? "was no timing and is" : "were no timing and are"} not counted.` : ""),
     );
   }
@@ -570,7 +570,10 @@ async function selfCheck(): Promise<void> {
   expect("one at a time is one call in flight, each timed for at least as long as it took", calls === 5 && most === 1 && alone.failed === 1 && alone.samples.every((ms) => ms >= 1));
   const steady = await batch(async () => { await pause(5); return { status: 200, text: LIST_OF_NONE }; }, 20, 1);
   const wallMs = (steady.n / steady.perSecond) * 1000;
-  expect("a call is timed from its own start and not the batch's, and the calls a second are the batch's own", steady.n === 20 && Math.max(...steady.samples) < 0.75 * wallMs && wallMs >= 80 && steady.perSecond > 0 && steady.perSecond <= 260);
+  // The median, not the largest: one stalled call on a busy machine must not fail the row. Eleven of twenty
+  // calls made one after another cannot each take over a quarter of the whole unless each is timed from the
+  // batch's start.
+  expect("a call is timed from its own start and not the batch's, and the calls a second are the batch's own", steady.n === 20 && steady.p50 < 0.25 * wallMs && wallMs >= 80 && steady.perSecond > 0 && steady.perSecond <= 260);
 
   calls = 0; most = 0; inFlight.length = 0;
   let marked = -1;
@@ -631,7 +634,7 @@ async function selfCheck(): Promise<void> {
   expect("an interval that ends on the bar is not wholly under it, and one that ends a tenth short is", report(withTwo((x) => ({ ...x, oneAtATime: sum(90, { p95Low: 80, p95High: x.round === 1 ? 100 : 99.9 }) }))).includes("p95 90 (80 to 100), 90 (80 to 99.9) ms. Under the 100 ms bar in 2 of 2 timing(s); the whole interval is under it in 1 and at or over it in 0."));
   expect("rounds whose intervals overlap are pooled into one p95 of all their calls, with its own interval", text.includes("The 2 timings pooled, 600 calls: p95 60 (40 to 60).") && text.includes("The 2 timings pooled, 600 calls: p95 99.9 (40 to 99.9)."));
   const movedApart = report(withTwo((x) => ({ ...x, oneAtATime: x.round === 1 ? sum(140, { p95Low: 130, p95High: 160 }) : sum(64, { p95Low: 62, p95High: 70 }) })));
-  expect("rounds whose intervals do not overlap are said to have moved, and are not pooled", movedApart.includes("**Two brain calls, one at a time:** p95 140 (130 to 160), 64 (62 to 70) ms. Under the 100 ms bar in 1 of 2 timing(s); the whole interval is under it in 1 and at or over it in 1. The rounds' intervals do not overlap: the round trip moved between rounds by more than the calls within one account for, so they are not pooled.") && !movedApart.split("\n").find((l) => l.includes("Two brain calls"))!.includes("pooled, ") && movedApart.includes("**One brain call, one at a time:**") && movedApart.split("\n").find((l) => l.includes("One brain call"))!.includes("The 2 timings pooled, 600 calls"));
+  expect("rounds whose intervals do not overlap are said to have moved, and are not pooled", movedApart.includes("**Two brain calls, one at a time:** p95 140 (130 to 160), 64 (62 to 70) ms. Under the 100 ms bar in 1 of 2 timing(s); the whole interval is under it in 1 and at or over it in 1. The rounds' intervals do not overlap, so they are not pooled: the rounds differ by more than chance among independent calls would give, and nothing here says why.") && !movedApart.split("\n").find((l) => l.includes("Two brain calls"))!.includes("pooled, ") && movedApart.includes("**One brain call, one at a time:**") && movedApart.split("\n").find((l) => l.includes("One brain call"))!.includes("The 2 timings pooled, 600 calls"));
   expect("intervals that touch are not apart, and one with no known upper end is apart only from one wholly under it", report(withTwo((x) => ({ ...x, oneAtATime: x.round === 1 ? sum(90, { p95Low: 80, p95High: 95 }) : sum(96, { p95Low: 95, p95High: 99 }) }))).includes("pooled, 600 calls: p95 9") && report(withTwo((x) => ({ ...x, oneAtATime: x.round === 1 ? sum(90, { p95Low: 80, p95High: null }) : sum(96, { p95Low: 95, p95High: 99 }) }))).includes("pooled, 600 calls") && report(withTwo((x) => ({ ...x, oneAtATime: x.round === 1 ? sum(90, { p95Low: 80, p95High: null }) : sum(60, { p95Low: 55, p95High: 67 }) }))).includes("Two brain calls, one at a time:** p95 90 (80 to over the largest), 60 (55 to 67) ms. Under the 100 ms bar in 2 of 2 timing(s); the whole interval is under it in 1 and at or over it in 0. The rounds' intervals do not overlap"));
   const three: Timings = { ...crafted, rounds: 3, timings: [...crafted.timings, ...crafted.timings.filter((x) => x.round === 1).map((x) => ({ ...x, round: 3 }))] };
   const ends = [{ p95Low: 80, p95High: 95 }, { p95Low: 90, p95High: 105 }, { p95Low: 100, p95High: 120 }];
