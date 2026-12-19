@@ -272,9 +272,23 @@ const entries = sources.filter((f) => {
     .map((f) => ({ flag: f[0], r: run("consolidate.ts", "--url", DEAD, "--accept-part", "00000000-0000-4000-8000-000000000001", "--was", "pending", ...f) }));
   ok(besidePart.every(({ flag, r }) => r.code === 2 && r.err.includes(`${flag} goes with a run of the pass, and --accept-part takes the pass's place, so ${flag} would be dropped without a word; pass one.`)),
      `consolidate.ts refuses --limit, --follow, --retry-failed and --dump beside a part's decision, each by its name (exit ${besidePart.map(({ r }) => r.code).join(", ")})`);
-  // Review pass 2: one command, one refusal. The script asks the rules before it connects, and run() asks them again
-  // with every option: the script's call lacked three of the pass's flags, so beside a later rule's problem (--force
-  // on a part's reject) it named that one, where the rules, asked whole, name the flag first.
+  // SMD-4446 PR 4: --rejudge at the terminal meets its rules before anything connects: an id that is none or no
+  // value, a decision or --dry-run beside it, and each of the pass's own flags, by the flag's name. The rules are
+  // test-engines'.
+  const RJ = "00000000-0000-4000-8000-00000000abcd";
+  const rejudgeNoId = run("consolidate.ts", "--url", DEAD, "--rejudge", "not-a-uuid"), rejudgeBare = run("consolidate.ts", "--url", DEAD, "--rejudge");
+  const rejudgeDecides = run("consolidate.ts", "--url", DEAD, "--rejudge", RJ, "--reject", RJ), rejudgeDry = run("consolidate.ts", "--url", DEAD, "--rejudge", RJ, "--dry-run");
+  ok(rejudgeNoId.code === 2 && /--rejudge needs a proposal id \(a UUID from --list or the list_supersession_proposals tool\)\./.test(rejudgeNoId.err) && rejudgeBare.code === 2 && /--rejudge/.test(rejudgeBare.err)
+      && rejudgeDecides.code === 2 && /--rejudge asks the pass to judge a pending proposal's pair again, and --reject writes a decision; pass one\./.test(rejudgeDecides.err)
+      && rejudgeDry.code === 2 && /--dry-run writes nothing, and --rejudge sets a proposal stale; pass one/.test(rejudgeDry.err),
+     `consolidate.ts refuses --rejudge with an id that is none or no value, beside a decision, and beside --dry-run, before connecting (exit ${rejudgeNoId.code}, ${rejudgeBare.code}, ${rejudgeDecides.code}, ${rejudgeDry.code})`);
+  const besideRejudge = ([["--limit", "5"], ["--follow"], ["--retry-failed"], ["--dump", "/tmp/ob1-test-cli-no-such-dump.jsonl"]] as const)
+    .map((f) => ({ flag: f[0], r: run("consolidate.ts", "--url", DEAD, "--rejudge", RJ, ...f) }));
+  ok(besideRejudge.every(({ flag, r }) => r.code === 2 && r.err.includes(`${flag} goes with a run of the pass, and --rejudge takes the pass's place, so ${flag} would be dropped without a word; pass one (the next run judges the pair).`)),
+     `consolidate.ts refuses --limit, --follow, --retry-failed and --dump beside --rejudge, each by its name (exit ${besideRejudge.map(({ r }) => r.code).join(", ")})`);
+  // PR 3b-3's review pass 2: one command, one refusal. The script asks the rules before it connects, and run() asks
+  // them again with every option: the script's call lacked three of the pass's flags, so beside a later rule's
+  // problem (--force on a part's reject) it named that one, where the rules, asked whole, name the flag first.
   const twoProblems = ([["--limit", "5"], ["--follow"], ["--retry-failed"], ["--dump", "/tmp/ob1-test-cli-no-such-dump.jsonl"]] as const)
     .map((f) => ({ flag: f[0], r: run("consolidate.ts", "--url", DEAD, "--reject-part", "00000000-0000-4000-8000-000000000001", "--was", "pending", "--force", ...f) }));
   ok(twoProblems.every(({ flag, r }) => r.code === 2 && r.err.includes(`${flag} goes with a run of the pass, and --reject-part takes the pass's place`) && !r.err.includes("--force goes with")),
