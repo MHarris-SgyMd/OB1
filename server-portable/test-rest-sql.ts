@@ -8119,7 +8119,7 @@ console.log("\n[42] Support records through both doors (SMD-3896 PR 2, migration
   }
 }
 
-console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migration 174): an operator key approves a ticket's text as board-sync copied it over REST, the same over MCP unchanged; a pin the copy does not match is APPROVAL_TEXT_DIFFERS 409 naming the title, a ticket with no copy APPROVAL_NO_BOARD_COPY 422 and retryable, a malformed key REFUSED_APPROVAL_INPUT 400, an agent key REFUSED_NOT_A_DECIDER 403 with its kind, a read key refused the writers; the read of one ticket live and matching its copy, alike over both doors; the listing with no cursor while it fits, a cursor with a ticket refused; an agent the operator declared a decider approves, withdraws its own, and the operator every open one");
+console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migration 174): an operator key approves a ticket's text as board-sync copied it over REST, the same over MCP unchanged; a pin the copy does not match is APPROVAL_TEXT_DIFFERS 409 naming the title, a ticket with no copy APPROVAL_NO_BOARD_COPY 422, not retryable, a malformed key REFUSED_APPROVAL_INPUT 400, an agent key REFUSED_NOT_A_DECIDER 403 with its kind, a read key refused the writers; the read of one ticket live and matching its copy, alike over both doors; the listing with no cursor while it fits, a cursor with a ticket refused; an agent the operator declared a decider approves, withdraws its own, and the operator every open one");
 {
   const hex = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
   type Ap = { ticket: string; titleSha256: string; descriptionSha256: string; decider: { name: string; kind: string | null; declared: boolean }; live?: boolean; matchesCopy?: boolean | null; closedAt: string | null; closeReason: string | null };
@@ -8161,8 +8161,9 @@ console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migrati
     const rows = read.body.approvals as Ap[] | undefined;
     assert(read.status === 200 && read.body.ticket === T && rows?.length === 1 && rows[0].live === true && rows[0].matchesCopy === true
         && (read.body.copy as { titleSha256?: string }).titleSha256 === hex(issue.title) && read.body.historyTruncated === false && read.body.closedMore === 0
-        && same(readMcp.sc, read.body) && readMcp.text.includes("SMD-99421 approved by writer (operator)") && readMcp.text.includes("; live"),
-      `one ticket's read: the approval live and matching the copy, the copy's hashes beside it, alike over both doors (${JSON.stringify(rows?.map((r) => [r.live, r.matchesCopy]))})`);
+        && same(readMcp.sc, read.body) && readMcp.text.includes("SMD-99421 approved by writer (operator)") && readMcp.text.includes("; live")
+        && readMcp.text.includes(`SMD-99421: its text as board-sync copied it at`) && readMcp.text.includes(", the ticket as Linear held it at 2026-12-18T10:00:00.000Z (title"),
+      `one ticket's read: the approval live and matching the copy, the copy's hashes and the Linear time it holds beside it, alike over both doors (${JSON.stringify(rows?.map((r) => [r.live, r.matchesCopy]))})`);
 
     // The words for an approval no longer matching the copy: board-sync copies an edit, the read says the copy changed.
     await sql`UPDATE thought_sources SET canonical = ${JSON.stringify({ ...issue, description: issue.description + "One more line.\n" })} WHERE system = 'linear' AND identity = ${T}`;

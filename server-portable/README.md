@@ -2531,10 +2531,12 @@ reach it, each over REST and MCP alike:
 - **Pinning.** `title_sha256` and `description_sha256` (either or both, any case) pin the
   text the decider read; the approval is refused if the brain's copy differs. A pin is a
   hash the decider computed: one copied from the brain's own answer always passes. Without
-  one, the copy's `linearUpdatedAt` (shown in every approval and read) against the ticket's
-  `updatedAt` in Linear says whether board-sync has copied the latest edit.
-- **The same approval again** (the same text, policy and reasons, by the same decider) is
-  `unchanged` and writes nothing; anything else replaces the decider's open approval.
+  one, the copy's `linearUpdatedAt` (in `ticket_approvals`' copy, and in each approval as it
+  was when approved) against the ticket's `updatedAt` in Linear says whether board-sync has
+  copied the latest edit.
+- **The same approval again** (the same text, policy and reasons, by the same decider with
+  its name, kind and declaration as they were) is `unchanged` and writes nothing; anything
+  else replaces the decider's open approval.
 - **Withdrawing.** An operator key closes every open approval on the ticket, any other key
   its own. A closed approval stays in the ticket's history.
 - **Reading.** One ticket's read holds its open approvals and its newest 100 closed ones;
@@ -2549,13 +2551,13 @@ Their refusals:
 
 | Code | Status | When |
 | --- | --- | --- |
-| `WRITE_SCOPE_REQUIRED` | 403 | The key has no write scope. Asked before the store. |
+| `WRITE_SCOPE_REQUIRED` | 403 | A key without write scope reaching a writer through a caller of the core's own; a read key is refused `FORBIDDEN` by the manifest before the core. Asked before the store. |
 | `APPROVAL_UNATTRIBUTED` | 503 | The key's agent id is not to hand: the registry is away (retryable), misconfigured, or knows no agent for the key (`registry_unknown`). |
 | `REFUSED_NOT_A_DECIDER` | 403 | The key is neither of operator kind nor a declared decider; `kind` and `agentId` say what it is. |
 | `REFUSED_NO_ACTIVE_KEY` | 403 | The key's agent holds no key that is not revoked, so its approval would not be live. |
 | `APPROVAL_NO_BOARD_COPY` | 422 | The brain holds no readable copy of the ticket: `problem` `no_copy` (board-sync has not copied it yet, or never will: a board it does not read), or `media_type`, `not_json` or `shape` for a malformed copy. Not retryable. |
 | `APPROVAL_TEXT_DIFFERS` | 409 | A pinned hash the copy does not match: `differs` names which, `copy` gives the copy's hashes and when it was copied. |
-| `REFUSED_APPROVAL_INPUT` | 400 | A malformed argument, `problem` naming it (`ticket`, `policy`, `reasons`, `pin`, `cursor`), the database's words in the MCP text; a cursor given with a ticket among them. |
+| `REFUSED_APPROVAL_INPUT` | 400 | A malformed argument, `problem` naming it (`ticket`, `policy`, `reasons`, `pin`, `cursor`, or `other` for words of 174's this server does not name), the database's words in the MCP text; a cursor given with a ticket among them. |
 
 Each writer is one statement in its own READ COMMITTED transaction holding the ticket's
 lock (174's rule). A role without the claims group's grants on `ticket_approvals` and

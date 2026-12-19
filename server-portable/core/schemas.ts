@@ -1376,8 +1376,8 @@ export const SPECS = {
       "The brain's copy lags Linear by up to a board-sync pass: if the ticket was edited just now, wait until `ticket_approvals` shows its copy's `linearUpdatedAt` at the ticket's `updatedAt` in Linear, then approve, or you approve the older text. " +
       "Pin the text you read with `title_sha256` and `description_sha256` (either or both, any case), each sha256 of the text as UTF-8 that you computed yourself: the approval is refused if the brain's copy differs (APPROVAL_TEXT_DIFFERS, naming which and giving the copy's hashes and when it was copied), " +
       "so you approve only what you read. Never pin a hash the brain gave you (a refusal's or ticket_approvals' copy): that pin always passes, and proves nothing. Without a way to compute sha256, leave the pins out and check `linearUpdatedAt` as above. " +
-      "The same approval again (the same text, policy and reasons) is `unchanged` and writes nothing; anything else replaces your open approval of the ticket. " +
-      "Who may: a key with write scope that is of operator kind, or one the operator named a decider (declare_approval_decider, by psql). Refused: a key without write scope (WRITE_SCOPE_REQUIRED); " +
+      "The same approval again (the same text, policy and reasons, by your key with its name, kind and declaration as they were) is `unchanged` and writes nothing; anything else replaces your open approval of the ticket. " +
+      "Who may: a key with write scope that is of operator kind, or one the operator named a decider (declare_approval_decider, by psql). Refused: a key without write scope (FORBIDDEN for a read key, which the manifest stops; WRITE_SCOPE_REQUIRED for one reaching it through a caller of the core's own); " +
       "one whose agent id the registry does not give (APPROVAL_UNATTRIBUTED, retryable while the registry is away); one that is no decider (REFUSED_NOT_A_DECIDER, with its kind); " +
       "one whose agent holds no key that is not revoked (REFUSED_NO_ACTIVE_KEY); a ticket the brain holds no readable copy of (APPROVAL_NO_BOARD_COPY: `no_copy` when board-sync has not copied it yet, or never will, its board being outside the boards board-sync reads; `media_type`, `not_json` or `shape` for a malformed copy); " +
       "a malformed argument (REFUSED_APPROVAL_INPUT, naming it). Not idempotent: the same call without pins, made again after board-sync copies an edit, approves the new text.",
@@ -1394,7 +1394,7 @@ export const SPECS = {
     title: "Withdraw Ticket Approval",
     description:
       "Withdraw approvals of a ticket: an operator key closes every open approval on it, any other key its own (a decider still or not). Each closes as withdrawn, naming your key, and stays in the ticket's history (ticket_approvals). " +
-      "`nothing_to_withdraw` when there is none. Refused: a key without write scope (WRITE_SCOPE_REQUIRED), one whose agent id the registry does not give (APPROVAL_UNATTRIBUTED), a malformed ticket key (REFUSED_APPROVAL_INPUT).",
+      "`nothing_to_withdraw` when there is none. Refused: a key without write scope (FORBIDDEN for a read key; WRITE_SCOPE_REQUIRED through a caller of the core's own), one whose agent id the registry does not give (APPROVAL_UNATTRIBUTED), a malformed ticket key (REFUSED_APPROVAL_INPUT).",
     annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: true, idempotentHint: true },
     inputSchema: {
       ticket: z.string().min(1).max(200).describe("The ticket key, e.g. SMD-3379"),
@@ -1408,7 +1408,8 @@ export const SPECS = {
       "Without: every ticket's open approvals, the newest first, 1000 a page; `truncated` and `nextBeforeSeq` when more are open, read with `before_seq` set to it. " +
       "Each approval: its ticket, hashes, policy, reasons, decider (name, agent id, kind, whether declared), when it was approved and when and why it closed (replaced or withdrawn), " +
       "`live` (open, its agent a decider now and holding a key not revoked) with `notLive` saying why not, and `matchesCopy` (its hashes equal the brain's copy now). " +
-      "The runner takes a ticket only with a live approval whose hashes match the ticket's text in Linear. A withdrawn declaration, or an agent's last key revoked, suspends its approvals until it is declared again or holds a key again.",
+      "The runner takes a ticket only with a live approval whose hashes match the ticket's text in Linear. A withdrawn declaration, or an agent's last key revoked, suspends its approvals until it is declared again or holds a key again. " +
+      "Refused: a malformed ticket key, or `before_seq` given with `ticket` (REFUSED_APPROVAL_INPUT).",
     annotations: { readOnlyHint: true },
     inputSchema: {
       ticket: z.string().min(1).max(200).optional().describe("One ticket's approvals; omit to list every ticket's open approvals"),
