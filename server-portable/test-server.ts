@@ -15419,14 +15419,14 @@ console.log("\n[42] The override mark on a priority (SMD-5390 PR 2): a pending o
     `plan_context's board marks its tickets in the agenda's order, a source the knowledge's marks hold not asked again; the line and the key say it; the compact value carries it, a source's alone, no maker (${JSON.stringify(boardAsks)} ${text(planReply).match(/2\. ticket SMD-5.*/)?.[0]})`);
 }
 
-console.log("\n[43] Support records over the contract (SMD-3896 PR 2, migration 173): the `support` argument's shape refused by the schema before anything is written, each of the validator's rules; a capture-only key refused REFUSED_SUPPORT_SCOPE before the store is asked; update_thought with support alone accepted, the thought not written, if_unchanged_since read against it, a thought that is not there NOT_FOUND; the store asked under the key's envelope and its scope, the sources cited; record_support's answers read whole, a shape it does not name a fault; the reply's support line and value for written, replaced, unchanged and refused; thought_support and thought_dependents as values and words (found, derived_from, none, not found, forgotten; truncated by the row past the limit, and at the cap); the tools' place in the manifest, the routes and the refusal's status");
+console.log("\n[43] Support records over the contract (SMD-3896 PR 2, migration 173): the `support` argument's shape refused by the schema before anything is written, each of the validator's rules; a capture-only key refused REFUSED_SUPPORT_SCOPE before the store is asked; update_thought with support alone accepted, the thought not written, if_unchanged_since read against it, a thought that is not there NOT_FOUND; the store asked under the key's envelope and its scope, the sources cited; record_support's answers read whole, a shape it does not name a fault; the reply's support line and value for written, replaced, unchanged and refused; thought_support and thought_dependents as values and words (found, derived_from, none, not found, forgotten; truncated by the row past the limit, and at the cap); review passes 1 to 3: a support write that raises beside a write that landed a value (UNAVAILABLE), the record's fingerprint where it names none, a source by its client_key and one named twice in a set refused REFUSED_INPUT, a capture's cites, each malformed answer a fault; the tools' scope, routes and read-only hints, and the refusals' statuses");
 {
   const { createCore } = await import("./core/index.ts");
   const { SPECS } = await import("./core/schemas.ts");
   const { z } = await import("zod");
   const say = await import("./render.ts");
   const { normaliseSupportWrite, normaliseSupportOf, normaliseSupportDependent } = await import("./support.ts");
-  const { ROUTES: R43, REFUSAL_STATUS } = await import("./rest/routes.ts");
+  const { REFUSAL_STATUS } = await import("./rest/routes.ts");
   const { scopeOf } = await import("./tools.ts");
   const T = "00000000-0000-4000-8000-000000004301", A = "00000000-0000-4000-8000-000000004302", B = "00000000-0000-4000-8000-000000004303";
   const F1 = "00000000-0000-4000-8000-000000004311", F0 = "00000000-0000-4000-8000-000000004310", SUCC = "00000000-0000-4000-8000-000000004320";
@@ -15434,6 +15434,8 @@ console.log("\n[43] Support records over the contract (SMD-3896 PR 2, migration 
   const HX = "abcdef01-0000-4000-8000-00000000abcd", KEY = "00000000-0000-4000-8000-0000000043cc", KEPT = "00000000-0000-4000-8000-0000000043cd", ELSEWHERE = "00000000-0000-4000-8000-0000000043ce";
   const AT = "2026-12-18T09:00:00.000Z";
   const text43 = (r: { content: { text: string }[] }) => r.content[0]?.text ?? "";
+  // A call that raises answers a refusal coded THROWN with its message, so its row fails and says why.
+  const caught43 = <T>(p: Promise<T>): Promise<T> => p.catch((e: unknown) => ({ ok: false as const, refusal: { code: `THROWN: ${(e as Error).message}`, retryable: false } }) as never);
   const record = { entries: [{ source_id: A, relation: "supports", set: 1 }, { source_id: B, relation: "contradicts" }], coverage: "complete" };
 
   // The shape, by the schema, through capture's and update's inputs alike: each of 173's rules refused before anything
@@ -15488,8 +15490,7 @@ console.log("\n[43] Support records over the contract (SMD-3896 PR 2, migration 
   // No `then`: ctx.store() is awaited, and a thenable that never settles would hang the suite rather than fail the row.
   const watched = new Proxy({}, { get: (_t, prop) => { if (prop === "then") return undefined; touched.push(String(prop)); return async () => { throw new Error(`the store was asked ${String(prop)}`); }; } });
   const capCore = createCore({ env: () => ({}) as never, door: "test", store: async () => watched as never });
-  const byHook = await capCore.capture({ name: "hook", scope: "capture", keyHash: "h" } as never, { content: "[43] a capture-only key's summary", support: record } as never)
-    .catch((e: unknown) => ({ ok: false as const, refusal: { code: `THROWN: ${(e as Error).message}`, retryable: false } }) as never);
+  const byHook = await caught43(capCore.capture({ name: "hook", scope: "capture", keyHash: "h" } as never, { content: "[43] a capture-only key's summary", support: record } as never));
   assert(!byHook.ok && byHook.refusal.code === "REFUSED_SUPPORT_SCOPE" && byHook.refusal.retryable === false && touched.length === 0 && REFUSAL_STATUS.REFUSED_SUPPORT_SCOPE === 403
       && /^Refused: `support` needs a key that can read — a capture-only key cannot send a support record\. Nothing was written\./.test(text43(say.renderCapture(byHook))),
     `a capture-only key's support is refused REFUSED_SUPPORT_SCOPE (403 over REST), final, before the store is asked, and said so (${byHook.ok ? "ok" : byHook.refusal.code}; asked ${touched.join(",") || "nothing"})`);
@@ -15521,6 +15522,10 @@ console.log("\n[43] Support records over the contract (SMD-3896 PR 2, migration 
         .every((m) => m.startsWith("record_support answered") && !m.includes(T)),
     `record_support's answers read whole in the API's names: written (no record replaced), replaced (a source fallen with its successor), unchanged (the thought moved), and each refusal with what it named; an unknown code, the unknown state, a fallen source's unknown state, no envelope and an empty source list are faults naming the call and nothing of the record`);
 
+  // The store's thoughtsNamed for the stubs below: `named` maps a lower-cased client_key to the thought keeping it.
+  const thoughtsNamed43 = (named: Record<string, string>) => async (names: string[]) =>
+    new Map(names.flatMap((n) => (named[n.toLowerCase()] ? [[n.toLowerCase(), named[n.toLowerCase()]] as [string, string]] : [])));
+
   // update_thought with support alone: the record written and the thought not, under the key's envelope and scope,
   // its sources cited and the thought opened; with a patch beside it, after the edit.
   // The store as update_thought meets it: `answer` is record_support's (a function: the write raises), `version` the
@@ -15528,7 +15533,7 @@ console.log("\n[43] Support records over the contract (SMD-3896 PR 2, migration 
   const updateOver = (answer: Record<string, unknown> | (() => never), version: { at: string | null; fingerprint: string } | null = { at: AT, fingerprint: "fp-read" }, named: Record<string, string> = {}) => {
     const asked: Record<string, any>[] = [], logged: unknown[] = [], updates: Record<string, any>[] = [], order: string[] = [];
     const store = {
-      thoughtsNamed: async (names: string[]) => new Map(names.flatMap((n) => (named[n.toLowerCase()] ? [[n.toLowerCase(), named[n.toLowerCase()]] as [string, string]] : []))),
+      thoughtsNamed: thoughtsNamed43(named),
       thoughtVersion: async () => { order.push("version"); return version; },
       getThought: async () => ({ id: T, content: "c", metadata: {}, created_at: AT, updated_at: AT }), textForgottenAt: async () => null,
       recordSupport: async (o: Record<string, unknown>) => { order.push("support"); asked.push(o); return normaliseSupportWrite(typeof answer === "function" ? answer() : answer, "record_support"); },
@@ -15672,10 +15677,8 @@ console.log("\n[43] Support records over the contract (SMD-3896 PR 2, migration 
   // server's, never the database's text; alone, where nothing else was written, the raise is the call's fault.
   const denied = () => { throw Object.assign(new Error("permission denied for table thought_facets"), { errno: "42501" }); };
   const editDenied = updateOver(denied);
-  const editDeniedOut = await editDenied.core.updateThought(writer43, { id: T, content: "[43] the edited text", support: record } as never)
-    .catch((e: unknown) => ({ ok: false as const, refusal: { code: `THROWN: ${(e as Error).message}`, retryable: false } }) as never);
-  const editMalformed = await updateOver({ ok: true, id: F1 }).core.updateThought(writer43, { id: T, metadata_patch: { k: "v" }, support: record } as never)
-    .catch((e: unknown) => ({ ok: false as const, refusal: { code: `THROWN: ${(e as Error).message}`, retryable: false } }) as never);
+  const editDeniedOut = await caught43(editDenied.core.updateThought(writer43, { id: T, content: "[43] the edited text", support: record } as never));
+  const editMalformed = await caught43(updateOver({ ok: true, id: F1 }).core.updateThought(writer43, { id: T, metadata_patch: { k: "v" }, support: record } as never));
   const aloneDenied = updateOver(denied);
   const aloneDeniedOut = await aloneDenied.core.updateThought(writer43, { id: T, support: record } as never).then((o: { ok: boolean }) => `answered ${o.ok}`, (e: Error) => `raised: ${e.message}`);
   const editDeniedText = editDeniedOut.ok ? text43(say.renderUpdate(editDeniedOut)) : "";
@@ -15694,10 +15697,9 @@ console.log("\n[43] Support records over the contract (SMD-3896 PR 2, migration 
   // endpoint), so the thought is written without a vector, as a capture with its provider away is.
   const captureOver = (answer: Record<string, unknown> | (() => never), opts: { named?: Record<string, string>; keyAt?: { id: string; clientKey: string | null } | null; existed?: boolean } = {}) => {
     const asked: Record<string, any>[] = [], logged: { tool: string; targetId: string }[] = [], written: unknown[] = [];
-    const named = opts.named ?? {};
     const store = {
       textForgottenAt: async () => null,
-      thoughtsNamed: async (names: string[]) => new Map(names.flatMap((n) => (named[n.toLowerCase()] ? [[n.toLowerCase(), named[n.toLowerCase()]] as [string, string]] : []))),
+      thoughtsNamed: thoughtsNamed43(opts.named ?? {}),
       keyAtText: async () => opts.keyAt ?? null,
       captureThought: async (o: unknown) => { written.push(o); return { id: T, existed: opts.existed ?? false }; },
       recordSupport: async (o: Record<string, unknown>) => { asked.push(o); return normaliseSupportWrite(typeof answer === "function" ? answer() : answer, "record_support"); },
@@ -15707,14 +15709,13 @@ console.log("\n[43] Support records over the contract (SMD-3896 PR 2, migration 
     return { core, asked, logged, written, cited: () => logged.filter((r) => r.tool === "capture_thought/support").map((r) => r.targetId) };
   };
   const capDenied = captureOver(denied);
-  const capDeniedOut = await capDenied.core.capture(writer43, { content: "[43] a digest", derived_from: [B], support: record } as never)
-    .catch((e: unknown) => ({ ok: false as const, refusal: { code: `THROWN: ${(e as Error).message}`, retryable: false } }) as never);
+  const capDeniedOut = await caught43(capDenied.core.capture(writer43, { content: "[43] a digest", derived_from: [B], support: record } as never));
   const capDeniedText = capDeniedOut.ok ? text43(say.renderCapture(capDeniedOut)) : "";
   assert(capDeniedOut.ok && capDeniedOut.value.id === T && capDenied.written.length === 1 && capDeniedOut.value.support?.ok === false && capDeniedOut.value.support.error === "UNAVAILABLE"
       && JSON.stringify(capDenied.logged.map((r) => `${r.tool} ${r.targetId}`)) === JSON.stringify([`capture_thought/derived_from ${B}`])
       && capDeniedOut.value.support.retryable === false
       && capDeniedText.endsWith("(UNAVAILABLE). The thought stands, captured. An operator must grant the server's role the support group (cd db && bun migrate.ts --grant <role> --groups support; preflight's support row names it); until then update_thought's `support` alone fails too.") && !capDeniedText.includes("permission denied"),
-    `a support write that raises after a capture landed is a value, UNAVAILABLE: the capture answers its id, its cites logged, the words saying the thought stands and what an operator must do first (${capDeniedOut.ok ? JSON.stringify(capDeniedOut.value.support) : capDeniedOut.refusal.code})`);
+    `a support write that raises after a capture landed is a value, UNAVAILABLE and not retryable: the capture answers its id, its derived_from cited and the record's sources not, the words saying the thought stands and what an operator must do first (${capDeniedOut.ok ? JSON.stringify(capDeniedOut.value.support) : capDeniedOut.refusal.code})`);
 
   // The record's fingerprint where it names none: the version the call wrote or read, so an edit landing between the
   // two writes refuses it THOUGHT_MOVED (review pass 1). A capture's text and a change of text's, hashed by the store;
@@ -15756,11 +15757,9 @@ console.log("\n[43] Support records over the contract (SMD-3896 PR 2, migration 
   const dropped = () => { throw Object.assign(new Error("Connection closed"), { code: "ERR_POSTGRES_CONNECTION_CLOSED" }); };
   const noFunction = () => { throw Object.assign(new Error("function record_support(uuid, jsonb) does not exist"), { errno: "42883" }); };
   const editDropped = updateOver(dropped);
-  const editDroppedOut = await editDropped.core.updateThought(writer43, { id: T, metadata_patch: { k: "v" }, support: record } as never)
-    .catch((e: unknown) => ({ ok: false as const, refusal: { code: `THROWN: ${(e as Error).message}`, retryable: false } }) as never);
+  const editDroppedOut = await caught43(editDropped.core.updateThought(writer43, { id: T, metadata_patch: { k: "v" }, support: record } as never));
   const editNoFn = updateOver(noFunction);
-  const editNoFnOut = await editNoFn.core.updateThought(writer43, { id: T, metadata_patch: { k: "v" }, support: record } as never)
-    .catch((e: unknown) => ({ ok: false as const, refusal: { code: `THROWN: ${(e as Error).message}`, retryable: false } }) as never);
+  const editNoFnOut = await caught43(editNoFn.core.updateThought(writer43, { id: T, metadata_patch: { k: "v" }, support: record } as never));
   const droppedText = editDroppedOut.ok ? text43(say.renderUpdate(editDroppedOut)) : "";
   const noFnText = editNoFnOut.ok ? text43(say.renderUpdate(editNoFnOut)) : "";
   assert(editDroppedOut.ok && editDropped.updates.length === 1
@@ -15812,7 +15811,7 @@ console.log("\n[43] Support records over the contract (SMD-3896 PR 2, migration 
       && twiceText === `Refused: ${twiceIssue[0].path}: ${twiceIssue[0].message}. Nothing was written.`
       && apartByKey.written.length === 1 && apartByKey.asked.length === 1
       && !capTwiceCaseOut.ok && capTwiceCaseOut.refusal.code === "REFUSED_INPUT" && capTwiceCase.written.length === 0,
-    `one thought named by its id and its client_key in one set is refused REFUSED_INPUT (400) once the names are read, before the thought or the record is written, on a capture, an edit (with content, supersedes or a metadata patch) and support alone; in two sets it is written (${JSON.stringify([capTwiceOut.ok ? "ok" : capTwiceOut.refusal, capTwice.written.length, editTwice.updates.length, supersedesTwice.updates.length, patchTwice.updates.length, aloneTwice.order])})`);
+    `one thought named by its id and its client_key in one set is refused REFUSED_INPUT (400) once the names are read, before the thought or the record is written, on a capture, an edit (with content, supersedes or a metadata patch) and support alone, whatever the id's case; in two sets it is written (${JSON.stringify([capTwiceOut.ok ? "ok" : capTwiceOut.refusal, capTwice.written.length, editTwice.updates.length, supersedesTwice.updates.length, patchTwice.updates.length, aloneTwice.order])})`);
 
   // A capture whose client_key matches a thought holding other text writes nothing: no thought and no record.
   const keyedElsewhere = captureOver(written, { named: { [KEY]: KEPT }, keyAt: { id: ELSEWHERE, clientKey: null } });
@@ -15886,9 +15885,9 @@ console.log("\n[43] Support records over the contract (SMD-3896 PR 2, migration 
       && JSON.stringify(capValue(refusalsDb[3])) === JSON.stringify({ ok: false, error: "FORGOTTEN", forgottenAt: "2026-12-18T09:00:00.000Z" }),
     `each malformed answer of the three is a fault naming its call, never a value; a recipe with no string version reads none; a set given as digits is read; a FORGOTTEN value keeps when (${JSON.stringify(faults43)})`);
 
-  // The tools' place: read scope, GET routes under the thought, the manifest's order beside validity.
+  // The tools' place: read scope, GET routes under the thought, read-only hints; test-mcp's [8b] holds their order.
   assert(scopeOf("thought_support") === "read" && scopeOf("thought_dependents") === "read"
-      && R43.thought_support.method === "GET" && R43.thought_support.path === "/v1/thoughts/{id}/support" && R43.thought_dependents.method === "GET" && R43.thought_dependents.path === "/v1/thoughts/{id}/dependents"
+      && ROUTES.thought_support.method === "GET" && ROUTES.thought_support.path === "/v1/thoughts/{id}/support" && ROUTES.thought_dependents.method === "GET" && ROUTES.thought_dependents.path === "/v1/thoughts/{id}/dependents"
       && SPECS.thought_support.annotations.readOnlyHint === true && SPECS.thought_dependents.annotations.readOnlyHint === true,
     "thought_support and thought_dependents are reads, at GET /v1/thoughts/{id}/support and /v1/thoughts/{id}/dependents");
 }

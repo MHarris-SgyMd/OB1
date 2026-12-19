@@ -313,8 +313,9 @@ export type Captured = {
   heldKey?: string;
   /**
    * The support record's write (SMD-3896 PR 2, migration 173), made after the thought's in a write of its own:
-   * record_support's answer — written, replaced or unchanged, or refused, the thought standing either way. Null when
-   * the capture sent no `support`, and when a client_key matched a thought holding other text, which writes nothing.
+   * record_support's answer — written, replaced or unchanged, or refused — or the server's UNAVAILABLE where it gave
+   * none this server reads, the thought standing either way. Null when the capture sent no `support`, and when a
+   * client_key matched a thought holding other text, which writes nothing.
    */
   support: SupportWrite | null;
 };
@@ -404,7 +405,7 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
       // a client_key can name one thought, which the schema could not see. Refused before anything is written.
       if (support) {
         support = sourcesNamed(support, named);
-        const twice = supportTwice(support, "support");
+        const twice = supportTwice(support);
         if (twice) return refuse(twice);
       }
       const matched = clientKey !== undefined ? named.get(clientKey) : undefined;
@@ -869,12 +870,12 @@ function sourcesNamed(record: SupportRecordInput, named: Map<string, string>): S
  * REFUSED_INPUT, the entry's path and the schema's words, before anything is written. A contradicting source is in no
  * set, so it is named once among those.
  */
-function supportTwice(record: SupportRecordInput, arg: string): Extract<Refusal, { code: "REFUSED_INPUT" }> | null {
+function supportTwice(record: SupportRecordInput): Extract<Refusal, { code: "REFUSED_INPUT" }> | null {
   const seen = new Set<string>();
   for (const [i, e] of record.entries.entries()) {
     const key = `${e.source_id.toLowerCase()}/${e.set ?? "none"}`;
     if (seen.has(key)) {
-      return { code: "REFUSED_INPUT", retryable: false, issues: [{ path: `${arg}.entries.${i}.source_id`, message: `a source is named once in a set: entry ${i} names it again in ${e.set == null ? "no set" : `set ${e.set}`}, by its id or the client_key it keeps` }] };
+      return { code: "REFUSED_INPUT", retryable: false, issues: [{ path: `support.entries.${i}.source_id`, message: `a source is named once in a set: entry ${i} names it again in ${e.set == null ? "no set" : `set ${e.set}`}, by its id or the client_key it keeps` }] };
     }
     seen.add(key);
   }
@@ -1089,7 +1090,7 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   // The record's sources so too, in one read (review pass 1), as capture's are.
   if (support !== undefined && canRead(principal)) support = sourcesNamed(support, await (await ctx.store()).thoughtsNamed(support.entries.map((e) => e.source_id)));
   // …and its once-in-a-set rule asked again on the names (review pass 2), before the thought or the record is written.
-  const twice = support !== undefined ? supportTwice(support, "support") : null;
+  const twice = support !== undefined ? supportTwice(support) : null;
   if (twice) return refuse(twice);
   if (support !== undefined && content === undefined && metadata_patch === undefined && supersedes === undefined) {
     return supportAlone(ctx, principal, { id, byClientKey, support, ifUnchangedSince: if_unchanged_since });
@@ -1201,8 +1202,8 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   // pointer (a ghost or a loop was refused above), so it is a cite of the
   // SUPERSEDED id; the edited id stays "opened". One batch, one round trip.
   // The support record (SMD-3896 PR 2), after the edit, in a write of its own (writeSupport): on a change of text,
-  // a fingerprint it names must be the new text's. Its sources' cites ride the edit's batch, logged whether or not
-  // the record was written: the edit stands either way (review pass 1).
+  // a fingerprint it names must be the new text's. Its sources' cites, a record written's alone, ride the edit's
+  // batch, which is logged whether or not the record was written: the edit stands either way (review pass 1).
   const supportWrite = supportRecord !== undefined ? await writeSupport(ctx, principal, id, supportRecord, "update_thought", content) : null;
   await ctx.logActions(principal, [
     { tool: "update_thought", targetId: id },
@@ -1253,7 +1254,7 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
  * NOT_FOUND, whether record_support says it never was or was forgotten (an edit's update_thought answers a forgotten
  * id NOT_FOUND too). Every other refusal of the record's is a value, as beside an edit. A raise is the call's fault:
  * nothing else was written, so it is not turned into a value as it is beside a write that stands. A record written
- * is an edit's open of the thought (034) and a cite of each source.
+ * or unchanged is an edit's open of the thought (034); one written is a cite of each source too.
  */
 async function supportAlone(ctx: Ctx, principal: Principal, a: { id: string; byClientKey?: string; support: SupportRecordInput; ifUnchangedSince?: string }): Promise<Outcome<Updated>> {
   let record = a.support;

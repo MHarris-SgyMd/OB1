@@ -48,8 +48,8 @@ type FallenSource = { sourceId: string; sourceState: SourceState; supersededBy?:
  * record_support's answer. Written: the record's facet, the one it replaced (null for a first record), its entries and
  * sets as stored. Unchanged: the same record stands, nothing written. Either way the record's state as support_of reads
  * it at once, the sources in a set that fell, and whether the thought's text moved while the record was written.
- * Refused: 173's code and what it named, or the server's UNAVAILABLE where the write did not answer; the thought
- * standing as it was.
+ * Refused: 173's code and what it named, or the server's UNAVAILABLE where the write gave no answer this server reads;
+ * the thought standing as it was.
  */
 export type SupportWrite =
   | { ok: true; unchanged: false; facetId: string; replacedFacetId: string | null; entries: number; sets: number; state: SupportState; fallen: FallenSource[]; thoughtMoved: boolean }
@@ -61,9 +61,10 @@ export type SupportWrite =
   | { ok: false; error: "SOURCE_NOT_FOUND"; sources: { sourceId: string; forgotten: boolean }[] }
   | { ok: false; error: "SOURCE_MOVED"; sources: { sourceId: string; fingerprint: string; now: string }[] }
   /**
-   * The server's, not 173's (review pass 1): the write did not answer. The thought's own write stands; `reason` says
-   * why as one of the server's words (SupportFault), never the database's text. Retryable for store_fault alone (review
-   * pass 2): the other three stay until an operator acts, and the record sent again meanwhile fails the same way.
+   * The server's, not 173's (review pass 1): the write gave no answer this server reads. The thought's own write
+   * stands; `reason` says why as one of the server's words (SupportFault), never the database's text. Retryable for
+   * store_fault alone (review pass 2): the other three stay until an operator acts, and the record sent again meanwhile
+   * fails the same way.
    */
   | { ok: false; error: "UNAVAILABLE"; retryable: boolean; reason: SupportFault };
 

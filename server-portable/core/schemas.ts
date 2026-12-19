@@ -53,7 +53,6 @@ const UUID_ARG = z.string().trim().regex(/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-f
 const DELIVERABLE_LINE = z.string().trim().min(1).max(200).refine((s) => !/\p{Cc}/u.test(s), "may not hold a control character");
 // A shape zod takes and Postgres cannot (a year 0000) is refused by the store as REFUSED_PRIORITY_INPUT, problem time.
 
-
 /**
  * What a judged relation is, said once for every read that carries one (SMD-2726; SMD-3306 PR 7a-2b): the
  * consolidation judge's word on a thought and a near neighbour, both sides, strongest first.
@@ -116,11 +115,11 @@ const AGENDA_SCOPE = z.string().min(1).max(200).refine(NO_NUL, "may not hold a N
 // A support record (SMD-3896 PR 2, migration 173): the shape 173's validator holds, held here first, so a malformed
 // record is refused before the thought is written (REFUSED_INPUT over REST, an error over MCP) and never meets the
 // write as BAD_RECORD. The once-in-a-set rule is asked again once the sources are named (writes.ts supportTwice, review
-// pass 2): an id and a client_key can name one thought. Every rule is the validator's: 1 to 200 entries; a source by a thought id; a relation of the
-// five; a set a whole number 1 to 200, null or absent for contradicts alone, which is in no set; a source at most
-// once in a set (the id in any case); coverage complete or unknown; a recipe exactly {model, prompt_version}; no other
-// key. A text is non-blank, holds no NUL and no lone surrogate (jsonb refuses both, a fault), and is at most 200
-// characters, past which no fingerprint or model name runs.
+// pass 2): an id and a client_key can name one thought. Every rule is the validator's: 1 to 200 entries; a source by
+// a thought id; a relation of the five; a set a whole number 1 to 200, null or absent for contradicts alone, which is
+// in no set; a source at most once in a set (the id in any case); coverage complete or unknown; a recipe exactly
+// {model, prompt_version}; no other key. A text is non-blank, holds no NUL and no lone surrogate (jsonb refuses both,
+// a fault), and is at most 200 characters, past which no fingerprint or model name runs.
 const SUPPORT_TEXT = z.string().max(200).refine((v) => v.trim() !== "", "may not be blank").refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate");
 const SUPPORT_ENTRY = z.object({
   source_id: UUID_ARG.describe("The source's thought id"),

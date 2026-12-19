@@ -25,8 +25,10 @@ const refusal = (description: string) => ({ description, content: { "application
 const CALLER_FORMS = [{ brainKey: [] }, { accessKey: [] }, { bearer: [] }];
 const KEYED = [...CALLER_FORMS, ...CALLER_FORMS.map((form) => ({ ...form, forwarder: [] }))];
 
-/** Which refusal codes answer each status (REFUSAL_STATUS), so the document says what a client may see under each. */
-// REFUSED_INPUT is named on its own beside the schema's refusal, which it is (review pass 2), not again in the list.
+/**
+ * Which refusal codes answer each status (REFUSAL_STATUS), so the document says what a client may see under each.
+ * REFUSED_INPUT is named on its own beside the schema's refusal, which it is (review pass 2), not again in the list.
+ */
 const codesAt = (status: number): string => Object.entries(REFUSAL_STATUS).filter(([code, s]) => s === status && code !== "REFUSED_INPUT").map(([code]) => code).join(", ");
 /** The answers every keyed operation may give besides its success: the caller's standing, the input, a refusal by its status, a fault. */
 const KEYED_ANSWERS = {

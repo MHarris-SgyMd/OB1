@@ -4030,8 +4030,9 @@ export interface ThoughtStore {
    * record's writer is stamped from the key, then the call. `textWritten`, where the record names no fingerprint: the
    * text the call's own write just wrote, whose fingerprint (content_fingerprint_of, the hash record_support compares)
    * the record then names, so an edit landing between the two writes is refused THOUGHT_MOVED, not stamped (review
-   * pass 1). Its refusals are values; any raise is the store's fault. supportOf: support_of, one statement.
-   * supportDependents: support_dependents with the limit given, one statement. A brain before 173 throws.
+   * pass 1). Its refusals are values; it raises on a fault, an answer it does not read among them (writes.ts's
+   * supportFault names which). supportOf: support_of, one statement. supportDependents: support_dependents with the
+   * limit given, one statement. A brain before 173 throws.
    */
   recordSupport(opts: { thought: string; record: SupportRecordInput; actor?: Actor; scope: "write" | "capture" | undefined; textWritten?: string }): Promise<SupportWrite>;
   /**

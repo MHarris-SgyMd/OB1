@@ -2475,7 +2475,6 @@ function safeSupport(s: SupportWrite | null | undefined): object | null {
   };
 }
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 /** Each of the server's words for a support write that raised (review pass 1), said. */
 const SUPPORT_FAULT_WORDS: Record<SupportFault, string> = {
   answer_unread: "the brain's answer was not one this server reads: the server and the brain are of different versions",
@@ -2515,8 +2514,9 @@ function supportRefusedWhy(s: Extract<SupportWrite, { ok: false }>): string {
 /**
  * What the `support` argument did, as one line after a capture's or an edit's words: written, replaced or unchanged,
  * the record's state now, each source already fallen and whether the thought's text moved meanwhile; or why it was
- * not written, and that what else the call wrote stands — for a write with no answer this server reads (UNAVAILABLE), how to send
- * the record again without the thought, or what an operator must do first. Empty when the call sent no record.
+ * not written, and that what else the call wrote stands — for a write with no answer this server reads (UNAVAILABLE),
+ * how to send the record again without the thought, or what an operator must do first. Empty when the call sent no
+ * record.
  */
 function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edit" | "alone"): string {
   if (!s) return "";
@@ -2528,7 +2528,7 @@ function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edi
     return `${head} — ${supportRefusedWhy(s)}. ${stands}${again}`;
   }
   const what = s.unchanged ? `Support record unchanged (${s.facetId}): the same record stands`
-    : `Support record ${s.replacedFacetId ? `written as ${s.facetId}, replacing ${s.replacedFacetId}` : `written as ${s.facetId}`}: ${plural(s.entries, "entry", "entries")} in ${plural(s.sets, "set")}`;
+    : `Support record ${s.replacedFacetId ? `written as ${s.facetId}, replacing ${s.replacedFacetId}` : `written as ${s.facetId}`}: ${counted(s.entries, "entry", "entries")} in ${counted(s.sets, "set", "sets")}`;
   const fallen = s.fallen.length
     ? ` Already fallen: ${s.fallen.map((f) => (f.supersededBy ? `${f.sourceId} superseded by ${f.supersededBy}` : `${f.sourceId} ${f.sourceState}`)).join(", ")}; the record keeps ${s.fallen.length === 1 ? "it" : "them"}, as what its writer used.`
     : "";
@@ -5140,7 +5140,7 @@ export const renderThoughtSupport = (o: Outcome<ThoughtSupportResult, ThoughtSup
   const w = v.writer;
   const record = v.origin === "support"
     ? [`Record ${v.facetId}, written ${v.writtenAt ?? "at an unknown time"} by ${w?.name ? quoted(w.name, 80) : "no key it names"}${w?.kind ? ` (${quoted(w.kind, 40)})` : ""}${v.recipe ? `, by model ${quoted(v.recipe.model, 80)} at prompt ${quoted(v.recipe.promptVersion, 80)}` : ""}.`,
-       ...(v.sets.length ? [`Sets: ${v.sets.map((x) => `set ${x.set} ${x.standing ? "stands" : "falls"} (${plural(x.entries, "entry", "entries")})`).join("; ")}.`] : [])]
+       ...(v.sets.length ? [`Sets: ${v.sets.map((x) => `set ${x.set} ${x.standing ? "stands" : "falls"} (${counted(x.entries, "entry", "entries")})`).join("; ")}.`] : [])]
     : [];
   const entries = v.entries.length ? [`Entries (${v.entries.length}):`, ...v.entries.map((e) => `- ${e.sourceId}: ${e.relation}${e.set === null ? ", in no set" : `, set ${e.set}`} — ${e.sourceState}`)] : [];
   return [head, ...record, ...entries].join("\n");
@@ -5150,6 +5150,6 @@ export const renderThoughtSupport = (o: Outcome<ThoughtSupportResult, ThoughtSup
 export const renderThoughtDependents = (o: Outcome<ThoughtDependentsResult, ThoughtDependentsCode>, id: string): Reply => render(o, (v) =>
   v.dependents.length === 0
     ? `Nothing rests on ${id}: no support record names it, and no thought's derived_from does.`
-    : [`Resting on ${id}, ${plural(v.dependents.length, "row")}${!v.truncated ? "" : v.dependents.length < DEPENDENTS_MAX ? `; more stand beyond these (raise \`limit\`, up to ${DEPENDENTS_MAX})` : `; more stand beyond these, past the ${DEPENDENTS_MAX} one read gives`}:`,
+    : [`Resting on ${id}, ${counted(v.dependents.length, "row", "rows")}${!v.truncated ? "" : v.dependents.length < DEPENDENTS_MAX ? `; more stand beyond these (raise \`limit\`, up to ${DEPENDENTS_MAX})` : `; more stand beyond these, past the ${DEPENDENTS_MAX} one read gives`}:`,
        ...v.dependents.map((d) => (d.origin === "support" ? `- ${d.thoughtId}: its support record ${d.facetId}, ${d.relation}${d.set === null ? ", in no set" : `, set ${d.set}`}` : `- ${d.thoughtId}: its derived_from`))].join("\n"),
   unknownRefusal, AS_JSON);

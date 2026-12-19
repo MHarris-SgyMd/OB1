@@ -3888,10 +3888,10 @@ if (configFailed) {
         /**
          * Migration 173's support records (SMD-3896 PR 2): the functions capture_thought's and update_thought's
          * `support` and the thought_support and thought_dependents tools call, under 173's signatures, and the server
-         * role's `support` grant — soft, as the deliverables group is (173's PRIVILEGES: a role without it is refused
-         * those calls alone, naming the table or the view). The group's tables and its view, each by
-         * has_table_privilege, which reads a view's privileges as a table's. Before 173 (no function, no view, and a
-         * ledger that does not record it) a skip; a function or the view missing where 173 stands, a failure.
+         * role's `support` grant — soft, as the deliverables group is (173's PRIVILEGES): a role without it is refused
+         * those calls, naming the table, and the warning below says which others fail. The group's tables and its view,
+         * each by has_table_privilege, which reads a view's privileges as a table's. Before 173 (no function, no view,
+         * and a ledger that does not record it) a skip; a function or the view missing where 173 stands, a failure.
          */
         {
           const SUPPORT_FNS = ["record_support(uuid,jsonb)", "support_of(uuid)", "support_dependents(uuid,integer)"];

@@ -1,8 +1,8 @@
 // The support reads (SMD-3896 PR 2): migration 173's support_of and support_dependents as operations of the core, so
 // the REST core and the MCP server answer them alike. docs/support-records.md decides what each state means; the
-// database reads them, and this file turns its answer into a value. Neither is a refusal: a thought that is not there
-// answers found false, as the validity read answers it. The write is capture_thought's and update_thought's `support`
-// argument (writes.ts's writeSupport).
+// database reads them, and this file turns its answer into a value. Neither refuses a thought that is not there:
+// thought_support answers found false, as the validity read answers it, and thought_dependents answers no rows. The
+// write is capture_thought's and update_thought's `support` argument (writes.ts's writeSupport).
 
 import type { Principal } from "../auth.ts";
 import type { SupportDependent, SupportRead } from "../support.ts";

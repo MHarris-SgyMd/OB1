@@ -4286,13 +4286,16 @@ else {
       // UPDATE is the capture group's too, so not "nothing else fails" (review pass 3): every delete fails.
       assert(/!  support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE: update_thought with support alone fails naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); every delete of a thought fails, as 042's citation guard and 084's close of relations read and write thought_facets as the caller \(the capture group's grants too: the write privileges row\)$/m.test(missingBoth.out)
              && /Grant the support group \(SMD-3896\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups support/.test(fix(missingBoth.out, "support")),
-             `…and the support group it lacks is a warning naming each write, the support write alone failing for it and a capture's or an edit's record not written (${missingBoth.out.split("\n").find((l) => /!  support\s/.test(l))?.trim().slice(0, 260)})`);
+             `…and the support group it lacks is a warning naming each write, the support write alone failing for it, a capture's or an edit's record not written and every delete failing (${missingBoth.out.split("\n").find((l) => /!  support\s/.test(l))?.trim().slice(0, 260)})`);
       // …and one short of a table the reads need too (review pass 1): thought_forgotten's SELECT taken away, the
-      // warning says the two reads fail as well, then the grant is put back.
-      await claims.unsafe("REVOKE SELECT ON thought_forgotten FROM ob1_pf_capture");
-      let noForgotten: Awaited<ReturnType<typeof run>>;
-      try { noForgotten = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT SELECT ON thought_forgotten TO ob1_pf_capture"); }
-      const noForgottenLine = noForgotten.out.split("\n").find((l) => /!  support\s/.test(l))?.trim() ?? "(no support warning)";
+      // warning names thought_support failing as well, then the grant is put back.
+      const runWithout = async (table: string) => {
+        await claims.unsafe(`REVOKE SELECT ON ${table} FROM ob1_pf_capture`);
+        try { return await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe(`GRANT SELECT ON ${table} TO ob1_pf_capture`); }
+      };
+      const supportWarning = (out: string) => out.split("\n").find((l) => /!  support\s/.test(l))?.trim() ?? "(no support warning)";
+      const noForgotten = await runWithout("thought_forgotten");
+      const noForgottenLine = supportWarning(noForgotten.out);
       // Review pass 2: thought_dependents reads neither the ledger nor the pointers, so it is not named; and the ledger's
       // SELECT is the capture group's too, so "nothing else fails" is not said: every capture and change of text fails first.
       assert(/^!\s+support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE, thought_forgotten SELECT: thought_support and update_thought with support alone fail naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); before them every capture and change of text fails, as ob1_text_forgotten_at reads thought_forgotten as the caller; every delete of a thought fails, as 042's citation guard and 084's close of relations read and write thought_facets as the caller \(the capture group's grants too: the write privileges row\)$/.test(noForgottenLine)
@@ -4302,11 +4305,7 @@ else {
       // support write alone, and every delete, the capture group's grant too; ob1_superseded_by's names thought_support
       // and the support write alone, not thought_dependents, and the write privileges row for what else fails; the
       // view's alone fails no call of the server's.
-      const supportWithout = async (table: string) => {
-        await claims.unsafe(`REVOKE SELECT ON ${table} FROM ob1_pf_capture`);
-        try { return (await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL })).out.split("\n").find((l) => /!  support\s/.test(l))?.trim() ?? "(no support warning)"; }
-        finally { await claims.unsafe(`GRANT SELECT ON ${table} TO ob1_pf_capture`); }
-      };
+      const supportWithout = async (table: string) => supportWarning((await runWithout(table)).out);
       await claims.unsafe("GRANT INSERT, UPDATE ON thought_facets TO ob1_pf_capture");
       let noFacetsRead: string, noPointers: string, noView: string;
       try {
