@@ -5149,7 +5149,8 @@ console.log("\n[28c] The version on each hit through both doors (SMD-3900 PR 2):
 
   // Held from the hit, the version passes to revalidate as read: unmoved; after an edit, moved, its text too, and the
   // next page carries the new version.
-  const heldHit = hit!.version!;
+  // A hit with no version holds the fingerprint of none, which revalidate refuses: the row fails, and the suite goes on.
+  const heldHit: Ver = hit?.version ?? { fingerprint: "none", seq: null };
   const before = await rest("POST", "/v1/revalidate", { thoughts: [{ id: lease, fingerprint: heldHit.fingerprint, seq: heldHit.seq }] }, KEYS.reader);
   const edit = await rest("PATCH", `/v1/thoughts/${lease}`, { content: "[28c] version: the lease runs two weeks" });
   const after = await rest("POST", "/v1/revalidate", { thoughts: [{ id: lease, fingerprint: heldHit.fingerprint, seq: heldHit.seq }] }, KEYS.reader);
@@ -5190,7 +5191,8 @@ console.log("\n[28c] The version on each hit through both doors (SMD-3900 PR 2):
     await sql.unsafe(`GRANT SELECT ON thoughts TO ${role}`);
     const loneConn = (lone as unknown as { sql: SQL }).sql;
     await loneConn.unsafe(`SET ROLE ${role}`);
-    const unread = await lone.thoughtVersions([{ id: lease, content: row.content, metadata: row.metadata }]);
+    // A read that throws under the role is a failed row, not the suite's end: the role is reset and dropped either way.
+    const unread = await lone.thoughtVersions([{ id: lease, content: row.content, metadata: row.metadata }]).catch((e: Error) => ({ versions: {} as Record<string, Ver>, auditUnread: `threw: ${e.message.slice(0, 80)}` }));
     const underRole = (await loneConn`SELECT thought_validity(ARRAY[${lease}]::uuid[]) AS r`)[0].r as { thoughts: { version: Ver; unread: string[] }[] };
     await loneConn.unsafe("RESET ROLE");
     const u = underRole.thoughts[0];

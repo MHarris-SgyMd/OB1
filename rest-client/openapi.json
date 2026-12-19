@@ -1355,7 +1355,7 @@
         ],
         "responses": {
           "200": {
-            "description": "A page (SMD-2995): `thoughts`, each with `supersededBy` (the id of a thought that supersedes it, or null); `sort`, the order they are in (newest or oldest); and `cursor` — pass it as the `after` query parameter, with the same `sort` and filters, for the next page; null when no more follow. A cursor that is none of this operation's, or an empty one, is refused REFUSED_CURSOR (400) with `reason: \"shape\"`; one made under the other sort with `reason: \"sort\"` and the `sort` it was made under.",
+            "description": "A page (SMD-2995): `thoughts`, each with `supersededBy` (the id of a thought that supersedes it, or null) and `version` (SMD-3900: `fingerprint`, `seq` and `auditUnread`, the version it was read at, which revalidate takes; null where it was not read); `sort`, the order they are in (newest or oldest); and `cursor` — pass it as the `after` query parameter, with the same `sort` and filters, for the next page; null when no more follow. A cursor that is none of this operation's, or an empty one, is refused REFUSED_CURSOR (400) with `reason: \"shape\"`; one made under the other sort with `reason: \"sort\"` and the `sort` it was made under.",
             "content": {
               "application/json": {
                 "schema": {
