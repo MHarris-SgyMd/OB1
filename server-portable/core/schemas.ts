@@ -1383,9 +1383,9 @@ export const SPECS = {
       "a malformed argument (REFUSED_APPROVAL_INPUT, naming it). Not idempotent: the same call without pins, made again after board-sync copies an edit, approves the new text.",
     annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: false, idempotentHint: false },
     inputSchema: {
-      ticket: z.string().min(1).max(200).describe("The ticket key, e.g. SMD-3379 (a team key of letters and digits, a hyphen, a number; case and surrounding white space don't matter)"),
-      policy: z.string().min(1).max(100).optional().describe("The policy the approval is given under, at most 100 characters (shown as data; no policy is checked yet)"),
-      reasons: z.string().min(1).max(1000).optional().describe("Why you approve, at most 1000 characters; control characters become spaces. Shown as data, trusted for nothing"),
+      ticket: z.string().min(1).max(200).refine(NO_NUL, "may not hold a NUL character").describe("The ticket key, e.g. SMD-3379 (a team key of letters and digits, a hyphen, a number; case and surrounding white space don't matter)"),
+      policy: z.string().min(1).max(100).refine(NO_NUL, "may not hold a NUL character").optional().describe("The policy the approval is given under, at most 100 characters (shown as data; no policy is checked yet)"),
+      reasons: z.string().min(1).max(1000).refine(NO_NUL, "may not hold a NUL character").optional().describe("Why you approve, at most 1000 characters; control characters become spaces. Shown as data, trusted for nothing"),
       title_sha256: z.string().regex(/^\s*[0-9a-fA-F]{64}\s*$/, "is sha256 as 64 hexadecimal digits").optional().describe("sha256 of the title you read, as UTF-8 (hex); refused if the brain's copy differs"),
       description_sha256: z.string().regex(/^\s*[0-9a-fA-F]{64}\s*$/, "is sha256 as 64 hexadecimal digits").optional().describe("sha256 of the description you read, as UTF-8 (hex; a missing description is the empty string); refused if the brain's copy differs"),
     },
@@ -1397,7 +1397,7 @@ export const SPECS = {
       "`nothing_to_withdraw` when there is none. Refused: a key without write scope (FORBIDDEN for a read key; WRITE_SCOPE_REQUIRED through a caller of the core's own), one whose agent id the registry does not give (APPROVAL_UNATTRIBUTED), a malformed ticket key (REFUSED_APPROVAL_INPUT).",
     annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: true, idempotentHint: true },
     inputSchema: {
-      ticket: z.string().min(1).max(200).describe("The ticket key, e.g. SMD-3379"),
+      ticket: z.string().min(1).max(200).refine(NO_NUL, "may not hold a NUL character").describe("The ticket key, e.g. SMD-3379"),
     },
   },
   ticket_approvals: {
@@ -1412,7 +1412,7 @@ export const SPECS = {
       "Refused: a malformed ticket key, or `before_seq` given with `ticket` (REFUSED_APPROVAL_INPUT).",
     annotations: { readOnlyHint: true },
     inputSchema: {
-      ticket: z.string().min(1).max(200).optional().describe("One ticket's approvals; omit to list every ticket's open approvals"),
+      ticket: z.string().min(1).max(200).refine(NO_NUL, "may not hold a NUL character").optional().describe("One ticket's approvals; omit to list every ticket's open approvals"),
       before_seq: z.number().int().min(1).optional().describe("The listing's cursor: the previous page's `nextBeforeSeq`. Only without `ticket`"),
     },
   },

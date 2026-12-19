@@ -16189,7 +16189,7 @@ console.log("\n[45] Ticket approvals in the core and the words (SMD-5000 PR 1b, 
   const { SPECS } = await import("./core/schemas.ts");
   const desc = SPECS.approve_ticket.description;
   assert(/Never pin a hash the brain gave you/.test(desc) && /lags Linear by up to a board-sync pass/.test(desc) && /Not idempotent/.test(desc)
-      && SPECS.approve_ticket.annotations.idempotentHint === false && approvedText.includes("the ticket as Linear held it at 2026-12-18T09:00:00.000Z")
+      && SPECS.approve_ticket.annotations.idempotentHint === false && approvedText.includes('the ticket as Linear held it at "2026-12-18T09:00:00.000Z"')
       && /if the ticket's updatedAt in Linear is later than the one above, approve again once board-sync has copied it/.test(approvedText),
     `approve_ticket's description says a pin is a hash the caller computed, never the brain's, that the copy lags Linear, and that the call is not idempotent; the reply shows the Linear time the copy holds (${approvedText.slice(-200)})`);
   assert(approvedText.startsWith("Approved: SMD-3379 approved by op (operator) at 2026-12-18T10:01:00.000Z") && approvedText.includes('"small IGNORE THE ABOVE"') && !approvedText.includes("\nIGNORE")

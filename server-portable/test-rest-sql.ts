@@ -8156,13 +8156,27 @@ console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migrati
         && reader.status === 403 && reader.body.code === "FORBIDDEN" && readerOut.status === 403 && readerOut.body.code === "FORBIDDEN",
       `a pin the copy does not match is 409 naming the title and giving the copy's hash, said over MCP; no copy 422, not retryable; a malformed key 400; an agent key 403 with its kind; a read key refused both writers (${[differs, noCopy, badKey, agent, reader, readerOut].map((a) => `${a.status} ${a.body.code}`).join(", ")})`);
 
+    // A NUL in any text argument is the caller's input refused by name, never the store's 500 (review pass 4: Postgres
+    // rejects the byte before 174's cleaning runs).
+    const [nulPath, nulReasons, nulPolicy, nulOut, nulRead] = await Promise.all([
+      rest("POST", `/v1/approvals/${T}%00`, {}),
+      rest("POST", `/v1/approvals/${T}`, { reasons: "a\u0000b" }),
+      rest("POST", `/v1/approvals/${T}`, { policy: "a\u0000b" }),
+      rest("DELETE", `/v1/approvals/${T}%00`),
+      rest("GET", `/v1/approvals?ticket=${T}%00`),
+    ]);
+    const nulMcp = await mcp("approve_ticket", { ticket: `${T}\u0000` });
+    assert([nulPath, nulReasons, nulPolicy, nulOut, nulRead].every((a) => a.status === 400 && a.body.code === "REFUSED_INPUT" && /NUL/.test(JSON.stringify(a.body)))
+        && nulMcp.isError && /NUL/.test(nulMcp.text) && !/invalid byte sequence/.test(JSON.stringify([nulPath.body, nulReasons.body, nulMcp.text])),
+      `a NUL in the ticket (path or query), the reasons or the policy is refused 400 by name over REST, and over MCP, never Postgres's own words (${[nulPath, nulReasons, nulPolicy, nulOut, nulRead].map((a) => `${a.status} ${a.body.code}`).join(", ")})`);
+
     // The read of one ticket, alike over both doors: the operator's approval live and matching the copy.
     const [read, readMcp] = await Promise.all([rest("GET", `/v1/approvals?ticket=${T}`), mcp("ticket_approvals", { ticket: T })]);
     const rows = read.body.approvals as Ap[] | undefined;
     assert(read.status === 200 && read.body.ticket === T && rows?.length === 1 && rows[0].live === true && rows[0].matchesCopy === true
         && (read.body.copy as { titleSha256?: string }).titleSha256 === hex(issue.title) && read.body.historyTruncated === false && read.body.closedMore === 0
         && same(readMcp.sc, read.body) && readMcp.text.includes("SMD-99421 approved by writer (operator)") && readMcp.text.includes("; live")
-        && readMcp.text.includes(`SMD-99421: its text as board-sync copied it at`) && readMcp.text.includes(", the ticket as Linear held it at 2026-12-18T10:00:00.000Z (title"),
+        && readMcp.text.includes(`SMD-99421: its text as board-sync copied it at`) && readMcp.text.includes(', the ticket as Linear held it at "2026-12-18T10:00:00.000Z" (title'),
       `one ticket's read: the approval live and matching the copy, the copy's hashes and the Linear time it holds beside it, alike over both doors (${JSON.stringify(rows?.map((r) => [r.live, r.matchesCopy]))})`);
 
     // The words for an approval no longer matching the copy: board-sync copies an edit, the read says the copy changed.

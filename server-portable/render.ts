@@ -4874,7 +4874,7 @@ const approvalLine = (a: Approval) =>
   `${a.ticket} approved by ${oneLine(snipText(a.decider.name, 80))}${a.decider.declared ? " (a declared decider)" : a.decider.kind === "operator" ? " (operator)" : ""} at ${a.approvedAt}`
   + `${a.policy ? ` under ${quoted(a.policy, 80)}` : ""}${a.reasons ? `: ${quoted(a.reasons, 160)}` : ""}`
   + ` (title ${a.titleSha256.slice(0, 12)}…, description ${a.descriptionSha256.slice(0, 12)}…, as copied ${a.textCopiedAt}`
-  + `${a.linearUpdatedAt ? `, the ticket as Linear held it at ${oneLine(snipText(a.linearUpdatedAt, 40))}` : ""})`;
+  + `${a.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(a.linearUpdatedAt, 40)}` : ""})`;
 const approvalState = (a: Approval) =>
   a.closedAt ? `closed ${a.closedAt}, ${a.closeReason}${a.withdrawnBy ? ` by ${oneLine(snipText(a.withdrawnBy.name, 80))}` : ""}`
   : a.live === undefined ? "open"
@@ -4914,7 +4914,7 @@ export const renderWithdrawTicketApproval = (o: Outcome<WithdrawTicketApprovalRe
 export const renderTicketApprovals = (o: Outcome<TicketApprovalsResult, TicketApprovalsCode>): Reply => render(o, (v) =>
   v.ticket !== null
     ? [
-      "problem" in v.copy ? `${v.ticket}: the brain holds no readable copy of its text (${v.copy.problemCode}).` : `${v.ticket}: its text as board-sync copied it at ${v.copy.copiedAt}${v.copy.linearUpdatedAt ? `, the ticket as Linear held it at ${oneLine(snipText(v.copy.linearUpdatedAt, 40))}` : ""} (title ${v.copy.titleSha256.slice(0, 12)}…, description ${v.copy.descriptionSha256.slice(0, 12)}…).`,
+      "problem" in v.copy ? `${v.ticket}: the brain holds no readable copy of its text (${v.copy.problemCode}).` : `${v.ticket}: its text as board-sync copied it at ${v.copy.copiedAt}${v.copy.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(v.copy.linearUpdatedAt, 40)}` : ""} (title ${v.copy.titleSha256.slice(0, 12)}…, description ${v.copy.descriptionSha256.slice(0, 12)}…).`,
       v.approvals.length ? `Approvals, oldest first (${v.approvals.length}${v.historyTruncated ? `; ${v.closedMore} older closed ones not shown` : ""}):` : "No approvals.",
       ...v.approvals.map((a) => `- ${approvalLine(a)}; ${approvalState(a)}`),
     ].join("\n")
