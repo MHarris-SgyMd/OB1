@@ -4287,8 +4287,9 @@ else {
       // 174's approvals (SMD-5000 PR 1b): soft too — this role reads every table, so the claims group's writes on
       // ticket_approvals are what it lacks, each named, the two writers alone failing, and the claims group the fix.
       assert(/!  approvals\s+the server's role holds no ticket_approvals INSERT, ticket_approvals UPDATE: approve_ticket and withdraw_ticket_approval fail naming the table, and nothing else does/.test(missingBoth.out)
-             && /--grant <role> --groups claims \(db\/README\.md/.test(missingBoth.out.split("\n").filter((l) => /approvals|--groups claims/.test(l)).join("\n")),
-             `…and the approval writes it lacks are a warning naming each, the two writers alone failing for it (${missingBoth.out.split("\n").find((l) => /!  approvals\s/.test(l))?.trim().slice(0, 220)})`);
+             // The row's own remedy, by its opening words: the ticket claims row prints the same --groups claims command.
+             && /Grant the claims group \(SMD-5000\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups claims/.test(missingBoth.out),
+             `…and the approval writes it lacks are a warning naming each, the two writers alone failing for it, with its own remedy (${missingBoth.out.split("\n").find((l) => /!  approvals\s/.test(l))?.trim().slice(0, 220)})`);
       // With UPDATE granted, INSERT alone missing breaks approve_ticket alone: a withdrawal only closes (review pass 1).
       let insertOnly: { out: string };
       await claims.unsafe("GRANT UPDATE ON ticket_approvals TO ob1_pf_capture");
