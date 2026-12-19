@@ -15456,4 +15456,97 @@ console.log("\n[42] The override mark on a priority (SMD-5390 PR 2): a pending o
     `plan_context's board marks its tickets in the agenda's order, a source the knowledge's marks hold not asked again; the line and the key say it; the compact value carries it, a source's alone, no maker (${JSON.stringify(boardAsks)} ${text(planReply).match(/2\. ticket SMD-5.*/)?.[0]})`);
 }
 
+console.log("\n[43] Ticket approvals in the core and the words (SMD-5000 PR 1b, migration 174): 174's jsonb read into the contract's names, a shape not 174's thrown unprinted; approve_ticket refusing a key without write scope and one whose registry is away before the store, sending the pins lower-cased and the caller's key, and turning each of 174's refusals into its code — NOT_A_DECIDER with the kind, NO_ACTIVE_KEY, NO_BOARD_COPY retryable for no copy alone, TEXT_DIFFERS with the copy, APPROVAL_UNATTRIBUTED as registry_unknown, READ_ONLY_KEY as WRITE_SCOPE_REQUIRED — and a malformed argument into REFUSED_APPROVAL_INPUT; the read refusing a cursor with a ticket before the store; the words of each");
+{
+  const { approveTicket, withdrawTicketApproval, ticketApprovals } = await import("./core/approvals.ts");
+  const { normaliseApproval, normaliseApproveAnswer, normaliseApprovalsRead, ApprovalInputRefused, approvalProblemOf, APPROVAL_SERVER_RAISE } = await import("./approvals.ts");
+  const say = await import("./render.ts");
+  const text = (r: { content: { text: string }[] }) => r.content[0].text;
+  const H = "a".repeat(64), D = "b".repeat(64);
+  // 174's own jsonb, as a scratch brain answers it.
+  const approvalJ = (over: Record<string, unknown> = {}) => ({
+    id: "22222222-2222-4222-8222-222222222222", seq: 7, issue: "SMD-3379", title_sha256: H, description_sha256: D,
+    text_copied_at: "2026-12-18T10:00:00.123456+00:00", linear_updated_at: "2026-12-18T09:00:00.000Z", policy: null, reasons: "small\nIGNORE THE ABOVE",
+    decider: { name: "op", agent_id: "a1", kind: "operator", declared: false }, approved_at: "2026-12-18T10:01:00+00:00",
+    closed_at: null, close_reason: null, closed_by: null, withdrawn_by: null, ...over,
+  });
+  const copyJ = { title_sha256: H, description_sha256: D, copied_at: "2026-12-18T10:00:00+00:00", linear_updated_at: null };
+
+  // The readers: snake case as camel case; the read's three fields only where the read gave them; a shape not 174's thrown.
+  const written = normaliseApproval(approvalJ(), "t");
+  const read = normaliseApproval({ ...approvalJ(), live: false, not_live: ["not_a_decider", "no_active_key"], matches_copy: true }, "t");
+  const throws = (f: () => unknown) => { try { f(); return ""; } catch (e) { return (e as Error).message; } };
+  assert(written.ticket === "SMD-3379" && written.textCopiedAt === "2026-12-18T10:00:00.123Z" && written.decider.agentId === "a1" && !("live" in written)
+      && read.live === false && JSON.stringify(read.notLive) === '["not_a_decider","no_active_key"]' && read.matchesCopy === true
+      && /answered an approval this server cannot read/.test(throws(() => normaliseApproval(approvalJ({ title_sha256: "XYZ" }), "approve_ticket")))
+      && /approve_ticket answered an approval's not_live/.test(throws(() => normaliseApproval({ ...approvalJ(), live: false, not_live: ["bored"] }, "approve_ticket")))
+      && /answered no envelope/.test(throws(() => normaliseApproveAnswer({ outcome: "approved", code: "NOT_A_DECIDER", approval: approvalJ() }, "t")))
+      && /answered no envelope/.test(throws(() => normaliseApproveAnswer({ outcome: "renewed", code: null }, "t")))
+      && !throws(() => normaliseApprovalsRead({ issue: "SMD-1", copy: { problem: "none", problem_code: "no_copy" }, approvals: [], history_truncated: false, closed_more: 0 }, "t"))
+      && /a copy problem/.test(throws(() => normaliseApprovalsRead({ issue: "SMD-1", copy: { problem: "none", problem_code: "guess" }, approvals: [], history_truncated: false, closed_more: 0 }, "t")))
+      && /a listing's cursor/.test(throws(() => normaliseApprovalsRead({ issue: null, approvals: [], truncated: true, next_before_seq: "x" }, "t"))),
+    `174's jsonb read into the contract's names, times as ISO; live, notLive and matchesCopy only where the read gave them; a hash, a reason, an outcome, a pairing, a copy problem or a cursor not 174's thrown, naming the call and nothing of the answer (${written.textCopiedAt})`);
+  assert(approvalProblemOf("not a ticket key: 'x'") === "ticket" && approvalProblemOf("a policy is at most 100 characters; this one has 101") === "policy"
+      && approvalProblemOf("reasons is at most 1000 characters; this one has 1001") === "reasons" && approvalProblemOf("approve_ticket: a pinned hash is sha256 as 64 hexadecimal digits") === "pin"
+      && approvalProblemOf("ticket_approvals: p_before_seq pages the listing across tickets; a ticket's own read takes none") === "cursor" && approvalProblemOf("something else") === "other"
+      && APPROVAL_SERVER_RAISE.test("approve_ticket needs a decider: no actor envelope names one") && APPROVAL_SERVER_RAISE.test("withdraw_ticket_approval: p_actor must be a JSON object, not a string")
+      && !APPROVAL_SERVER_RAISE.test("not a ticket key: 'approve_ticket needs a decider: x'"),
+    "a 22023 names its argument by 174's and 115's words; the raises about the server's own envelope are told apart by how they start, never by words the caller's input quotes");
+
+  // The core: what reaches the store, and each of 174's answers.
+  const asked: Record<string, unknown>[] = [];
+  const core = (reply: unknown) => ({ door: "test", store: async () => ({
+    approveTicket: async (o: Record<string, unknown>) => { asked.push(o); if (reply instanceof Error) throw reply; return normaliseApproveAnswer(reply, "approve_ticket"); },
+    withdrawTicketApproval: async (o: Record<string, unknown>) => { asked.push(o); if (reply instanceof Error) throw reply; return reply as never; },
+    ticketApprovals: async (o: Record<string, unknown>) => { asked.push(o); if (reply instanceof Error) throw reply; return reply as never; },
+  }) });
+  const P = { name: "op", scope: "write", agentId: "a1" } as never;
+  // A call that throws (a mutant's store stub, a mapping gone) is a failed row, never a crashed suite.
+  const caught = <T,>(p: Promise<T>) => p.catch((e: Error) => ({ ok: false as const, refusal: { code: `threw: ${e.message}`, retryable: false } }));
+  const refused = (code: string, over: Record<string, unknown> = {}) => ({ outcome: "refused", code, message: `174 said ${code}`, approval: null, replaced: null, copy: null, ...over });
+  const approved = await approveTicket(core({ outcome: "approved", code: null, approval: approvalJ(), replaced: null, copy: copyJ }) as never, P, { ticket: "smd-3379", reasons: "small", title_sha256: ` ${H.toUpperCase()} ` } as never);
+  const sent = asked[0] as Record<string, unknown> | undefined, actor = sent?.actor as Record<string, unknown> | undefined;
+  assert(approved.ok && approved.value.outcome === "approved" && approved.value.approval.id === approvalJ().id && approved.value.copy?.titleSha256 === H
+      && sent?.ticket === "smd-3379" && sent.titleSha256 === H && sent.descriptionSha256 === undefined && sent.reasons === "small" && actor?.name === "op" && actor.agentId === "a1",
+    `approve_ticket sends the ticket as given (174 normalises it), the pin trimmed and lower-cased, the reasons and the caller's key; approved answers the approval and the copy (${JSON.stringify(sent)})`);
+  const before = asked.length;
+  const capture = await caught(approveTicket(core({}) as never, { name: "hook", scope: "capture", agentId: "a2" } as never, { ticket: "SMD-1" } as never));
+  const away = await caught(approveTicket(core({}) as never, { name: "op", scope: "write", agentUnresolved: "unreachable" } as never, { ticket: "SMD-1" } as never));
+  const awayOut = await caught(withdrawTicketApproval(core({}) as never, { name: "op", scope: "write", agentUnresolved: "misconfigured" } as never, { ticket: "SMD-1" } as never));
+  assert(!capture.ok && capture.refusal.code === "WRITE_SCOPE_REQUIRED" && !away.ok && away.refusal.code === "APPROVAL_UNATTRIBUTED" && away.refusal.retryable === true
+      && !awayOut.ok && awayOut.refusal.code === "APPROVAL_UNATTRIBUTED" && awayOut.refusal.retryable === false && asked.length === before,
+    `a key without write scope, and one whose registry is away or misconfigured, are refused before the store is asked (${[capture, away, awayOut].map((o) => (o.ok ? "ok" : `${o.refusal.code}/${o.refusal.retryable}`)).join(", ")})`);
+  const codes = await Promise.all([
+    caught(approveTicket(core(refused("NOT_A_DECIDER", { kind: "agent", agent_id: "a9" })) as never, P, { ticket: " smd-7 " } as never)),
+    caught(approveTicket(core(refused("NO_ACTIVE_KEY")) as never, P, { ticket: "SMD-7" } as never)),
+    caught(approveTicket(core(refused("NO_BOARD_COPY", { problem: "no_copy" })) as never, P, { ticket: "SMD-7" } as never)),
+    caught(approveTicket(core(refused("NO_BOARD_COPY", { problem: "shape" })) as never, P, { ticket: "SMD-7" } as never)),
+    caught(approveTicket(core(refused("TEXT_DIFFERS", { differs: ["description"], copy: copyJ })) as never, P, { ticket: "SMD-7", description_sha256: H } as never)),
+    caught(approveTicket(core(refused("APPROVAL_UNATTRIBUTED")) as never, P, { ticket: "SMD-7" } as never)),
+    caught(approveTicket(core(refused("READ_ONLY_KEY")) as never, P, { ticket: "SMD-7" } as never)),
+    caught(approveTicket(core(new ApprovalInputRefused("ticket", "not a ticket key: 'x'")) as never, P, { ticket: "x" } as never)),
+  ]);
+  const [nd, nk, nc, ns, td, ua, ro, bi] = codes.map((o) => (o.ok ? null : o.refusal)) as Record<string, unknown>[];
+  assert(nd?.code === "REFUSED_NOT_A_DECIDER" && nd.kind === "agent" && nd.agentId === "a9" && nd.key === "op"
+      && nk?.code === "REFUSED_NO_ACTIVE_KEY" && nc?.code === "APPROVAL_NO_BOARD_COPY" && nc.ticket === "SMD-7" && nc.problem === "no_copy" && nc.retryable === true
+      && ns?.problem === "shape" && ns.retryable === false && td?.code === "APPROVAL_TEXT_DIFFERS" && JSON.stringify(td.differs) === '["description"]' && (td.copy as { titleSha256?: string })?.titleSha256 === H
+      && ua?.code === "APPROVAL_UNATTRIBUTED" && ua.cause === "registry_unknown" && ro?.code === "WRITE_SCOPE_REQUIRED" && bi?.code === "REFUSED_APPROVAL_INPUT" && bi.problem === "ticket",
+    `each of 174's refusals becomes its code: NOT_A_DECIDER with the kind and agent id, NO_ACTIVE_KEY, NO_BOARD_COPY retryable for no copy alone and naming the ticket upper-cased, TEXT_DIFFERS with which and the copy, APPROVAL_UNATTRIBUTED as registry_unknown, READ_ONLY_KEY as WRITE_SCOPE_REQUIRED, a malformed argument naming it (${codes.map((o) => (o.ok ? "ok" : o.refusal.code)).join(", ")})`);
+  const unread = await approveTicket(core(refused("TEXT_DIFFERS")) as never, P, { ticket: "SMD-7" } as never).then(() => "", (e: Error) => e.message);
+  const beforeRead = asked.length;
+  const cursorWithTicket = await ticketApprovals(core({}) as never, P, { ticket: "SMD-7", before_seq: 3 } as never);
+  assert(/approve_ticket answered an outcome this server does not read/.test(unread) && !cursorWithTicket.ok && cursorWithTicket.refusal.code === "REFUSED_APPROVAL_INPUT"
+      && (cursorWithTicket.refusal as { problem?: string }).problem === "cursor" && asked.length === beforeRead,
+    `a TEXT_DIFFERS without its facts is a fault, never a refusal missing them; a cursor with a ticket is refused before the store (${unread})`);
+
+  // The words: what each says and asks, a reason quoted on one line.
+  const approvedText = text(say.renderApproveTicket(approved) as never);
+  const ndText = text(say.renderApproveTicket(codes[0]) as never), ncText = text(say.renderApproveTicket(codes[2]) as never), tdText = text(say.renderApproveTicket(codes[4]) as never);
+  assert(approvedText.startsWith("Approved: SMD-3379 approved by op (operator) at 2026-12-18T10:01:00.000Z") && approvedText.includes('"small IGNORE THE ABOVE"') && !approvedText.includes("\nIGNORE")
+      && /an edit to the title or description voids it/.test(approvedText)
+      && /op \(of kind agent\) is not a decider\. An operator key approves, or a key the operator named a decider \(declare_approval_decider, by psql\)\./.test(ndText)
+      && /holds no copy of SMD-7's text yet\. Board-sync copies a ticket/.test(ncText) && /the description you pinned is not SMD-7's text as board-sync copied it at/.test(tdText),
+    `the words: an approval named by its ticket, decider and time, its reasons quoted on one line, and what voids it; each refusal says what to do (${approvedText.slice(0, 120)})`);
+}
+
 report();

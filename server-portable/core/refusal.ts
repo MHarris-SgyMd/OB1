@@ -137,6 +137,15 @@ export type Refusal =
   | { code: "NOT_A_DELIVERABLE"; retryable: false; id: string; deleted: boolean } // no deliverable was recorded on the thought, or its thought was deleted (deleted: its events stay as history)
   | { code: "ILLEGAL_TRANSITION"; retryable: false; id: string; from: string; to: string } // the status does not move from → to (unverified → verified or corrected, verified → corrected, corrected → verified)
   | { code: "VERIFY_NOT_YOURS"; retryable: false; id: string; as: "recorder" | "author" } // a move to verified by the key that recorded the deliverable, or a key the brain records as writing its thought
+  // Ticket approvals (174, SMD-5000 PR 1b): approve_ticket's and withdraw_ticket_approval's refusals. WRITE_SCOPE_REQUIRED
+  // above answers a key without write scope, asked before the store.
+  | { code: "APPROVAL_UNATTRIBUTED"; retryable: true; cause: "registry_away" } // this key's agent id is not to hand while the registry may answer: an approval names an agent, never a name
+  | { code: "APPROVAL_UNATTRIBUTED"; retryable: false; cause: "registry_misconfigured" | "registry_refused" | "registry_unknown" } // …the registry cannot answer until an operator acts, or knows no agent for the key (registry_unknown)
+  | { code: "REFUSED_NOT_A_DECIDER"; retryable: false; key: string; kind: string | null; agentId: string | null } // the key is neither of operator kind nor a decider the operator named (declare_approval_decider)
+  | { code: "REFUSED_NO_ACTIVE_KEY"; retryable: false; key: string } // the key's agent holds no key that is not revoked, so its approval would not be live
+  | { code: "APPROVAL_NO_BOARD_COPY"; retryable: boolean; ticket: string; problem: "no_copy" | "media_type" | "not_json" | "shape" } // the brain holds no readable copy of the ticket's text; retryable while board-sync has not copied it (no_copy)
+  | { code: "APPROVAL_TEXT_DIFFERS"; retryable: false; ticket: string; differs: ("title" | "description")[]; copy: { titleSha256: string; descriptionSha256: string; copiedAt: string; linearUpdatedAt: string | null } } // a pinned hash the brain's copy does not match
+  | { code: "REFUSED_APPROVAL_INPUT"; retryable: false; problem: "ticket" | "policy" | "reasons" | "pin" | "cursor" | "other"; message: string } // an argument 174 refused (SQLSTATE 22023); message: the database's words
   // The agenda (123, SMD-3669): holder mine reads work_claims, which a role without the claims group may not.
   | { code: "CLAIMS_UNREADABLE"; retryable: false } // the server's database role lacks the claims group, so it cannot read whose claims are whose
   | { code: "ORDER_UNAVAILABLE"; retryable: false } // order due on a brain before migration 129 (SMD-4192), whose agenda has the priority order alone
@@ -352,6 +361,12 @@ const FACTS: Facts = {
   NOT_A_DELIVERABLE: (r) => ({ id: r.id, deleted: r.deleted }),
   ILLEGAL_TRANSITION: (r) => ({ id: r.id, from: r.from, to: r.to }),
   VERIFY_NOT_YOURS: (r) => ({ id: r.id, as: r.as }),
+  APPROVAL_UNATTRIBUTED: (r) => ({ cause: r.cause }),
+  REFUSED_NOT_A_DECIDER: (r) => ({ kind: r.kind, agentId: r.agentId }),
+  REFUSED_NO_ACTIVE_KEY: none,
+  APPROVAL_NO_BOARD_COPY: (r) => ({ ticket: r.ticket, problem: r.problem }),
+  APPROVAL_TEXT_DIFFERS: (r) => ({ ticket: r.ticket, differs: r.differs, copy: r.copy }),
+  REFUSED_APPROVAL_INPUT: (r) => ({ problem: r.problem }),
   CLAIMS_UNREADABLE: none,
   ORDER_UNAVAILABLE: none,
   // The weights it names, from the known names alone: the database's words ride the text.
