@@ -4902,6 +4902,9 @@ console.log("\n[158] Migration 174: ticket approvals — the two tables and elev
   const hex = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
   const raised = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return "no raise"; } catch (e) { return (e as Error).message; } };
   try {
+    // 174's own rule: 176 holds an agent decider to trusted text ([160]), and this section's tickets have no
+    // provenance, so 174's approve_ticket and ob1_approval_read are put back for it and 176's after it.
+    await reapply(file);
     await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[158] op', 'operator'), ('[158] op2', 'operator'), ('[158] bot', 'agent'), ('[158] cap', 'operator'), ('[158] unclassified', NULL), ('[158] keyless', 'operator')`);
     const idOf = async (label: string) => (await db.query<{ id: string }>(`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = $1`, [label])).rows[0].id;
     const key = async (label: string, n = 1) => { await db.query(`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES ($1, $2::uuid)`, [hex(`[158] ${label} ${n}`), await idOf(label)]); };
@@ -5147,6 +5150,7 @@ console.log("\n[158] Migration 174: ticket approvals — the two tables and elev
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
   }
+  await restoreShipped("approve_ticket", "ob1_approval_read");
 }
 
 console.log("\n[159] Migration 175: a pending proposal set stale on request — rejudge_supersession_proposal moves the status alone, under the supersession lock: the verdict, the judge key and both fingerprints as judged, a note left as it was, no lineage mark and no claim queued; the pair a candidate again, for the pass to replace the row or settle it; a second request writes nothing; a decided row, a person's or the pass's own, refused as a value and left as it was; a stale row at its texts accepted without force; a role without UPDATE on the table refused by it (SMD-4446 PR 4)");
@@ -5312,6 +5316,298 @@ console.log("\n[159] Migration 175: a pending proposal set stale on request — 
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
   } finally {
     await db.exec(`DELETE FROM thoughts WHERE content LIKE '[159]%'`).catch(() => undefined);
+  }
+}
+
+console.log("\n[160] Migration 176: ticket text provenance — the table commented naming 176, its two refusing triggers, ten new functions and 174's two carried naming 176; a record stamped from the envelope, its text read from board-sync's copy or named by the writer's two hashes; the sources cleaned (kinds folded, a repeat kept once, other keys dropped) and a malformed list raised; the class: unknown with no record, trusted by an operator's record citing nothing whatever another record says, by sources when every one is trusted (an operator-trust thought; a commit and a pull request listed unchecked; a cited ticket whose text is trusted, its unchecked carried), outside when any record is (an agent- or ingested-trust thought, a thought not found, a malformed sha or number, another kind, an agent citing nothing, an importer's or an unclassified writer, a cited ticket not trusted, no copy or past three deep); a writer holding no key not revoked not counted; the same record again unchanged, another replacing it; a withdrawal of the writer's own, an operator's of any, nothing to withdraw; the refusals and the raises; approve_ticket refusing an agent decider on text not trusted (UNTRUSTED_TEXT), an operator approving any, each outcome carrying the class; an agent's approval not live (untrusted_text) once its text's record is withdrawn and live again once it is recorded again, an operator's live; the read; append-only but for a window's close; a re-apply keeping every row (SMD-5001)");
+{
+  type J = Record<string, unknown>;
+  type Src = { kind: string; ref: string };
+  type Cls = { class: string; by: string | null; records: number | null; why: string; outside: (J & { why: string; ref?: string; writer?: string })[]; unchecked: Src[] };
+  type Rec = { id: string; seq: number; issue: string; title_sha256: string; description_sha256: string; text_from: string; sources: Src[]; note: string | null; writer: { name: string; agent_id: string; kind: string | null }; closed_at: string | null; close_reason: string | null; closed_by: string | null; withdrawn_by: { name: string } | null; this_text?: boolean };
+  type Ans = { outcome: string; code?: string; message?: string; problem?: string; record?: Rec | null; replaced?: string | null; text?: { title_sha256: string; description_sha256: string; from: string }; class?: Cls; provenance?: Cls; approval?: J };
+  type Read = { issue: string; copy: J; text: { title_sha256: string; description_sha256: string; from: string } | null; class: Cls | null; records: Rec[]; history_truncated: boolean; closed_more: number };
+  const file = files.find((f) => /^\d{3}_ticket_text_provenance\.sql$/.test(f)) ?? "no _ticket_text_provenance.sql";
+  const hex = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+  const raised = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return "no raise"; } catch (e) { return (e as Error).message; } };
+  const J = (v: unknown) => JSON.stringify(v);
+  // jsonb keeps an object's keys in its own order: a list of sources compared as {kind, ref}.
+  const S = (v: Src[] | undefined) => J((v ?? []).map((x) => ({ kind: x.kind, ref: x.ref })));
+  try {
+    await reapply(file);
+    await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[160] op', 'operator'), ('[160] bot', 'agent'), ('[160] bot2', 'agent'), ('[160] imp', 'ingested'), ('[160] unclassified', NULL), ('[160] gone', 'agent')`);
+    const idOf = async (label: string) => (await db.query<{ id: string }>(`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = $1`, [label])).rows[0].id;
+    for (const l of ["[160] op", "[160] bot", "[160] bot2", "[160] imp", "[160] unclassified", "[160] gone"]) {
+      await db.query(`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES ($1, $2::uuid)`, [hex(`[160] key ${l}`), await idOf(l)]);
+    }
+    const as = async (label: string, scope = "write") => ({ name: label, agent_id: await idOf(label), scope });
+    const OP = await as("[160] op"), BOT = await as("[160] bot"), BOT2 = await as("[160] bot2"), IMP = await as("[160] imp");
+    const UNCL = await as("[160] unclassified"), GONE = await as("[160] gone");
+    await db.query(`SELECT declare_approval_decider('[160] bot')`);
+
+    const thought = async (content: string, actor: object) => {
+      let id = "";
+      await db.transaction(async (tx) => {
+        await tx.query(`SELECT set_config('ob1.actor', $1, true)`, [J(actor)]);
+        id = (await tx.query<{ id: string }>(`INSERT INTO thoughts (content) VALUES ($1) RETURNING id`, [content])).rows[0].id;
+      });
+      return id;
+    };
+    const trustOf = async (id: string) => (await db.query<{ t: string | null }>(`SELECT metadata->>'trust' AS t FROM thoughts WHERE id = $1::uuid`, [id])).rows[0].t;
+    const texts = new Map<string, { title: string; description: string | null }>();
+    const ticket = async (issue: string, title: string, description: string | null = null) => {
+      const t = await thought(`${issue} — [160] a ticket`, OP);
+      texts.set(issue, { title, description });
+      await db.query(`SELECT record_thought_source($1::uuid, 'linear', $2, $3, 'application/vnd.linear.issue+json')`,
+        [t, issue, J({ identifier: issue, title, description, updatedAt: "2026-12-19T10:00:00.000Z" })]);
+    };
+    const hashes = (issue: string) => { const x = texts.get(issue)!; return { t: hex(x.title), d: hex(x.description ?? "") }; };
+    const record = async (actor: object | null, issue: string, sources: unknown, o: { note?: string; t?: string; d?: string } = {}) =>
+      (await db.query<{ r: Ans }>(`SELECT record_ticket_text($1, $2::jsonb, $3, $4, $5, $6::jsonb) AS r`,
+        [issue, sources === undefined ? null : J(sources), o.note ?? null, o.t ?? null, o.d ?? null, actor ? J(actor) : null])).rows[0].r;
+    const klass = async (issue: string) => { const h = hashes(issue); return (await db.query<{ r: Cls }>(`SELECT ob1_text_class($1, $2, $3) AS r`, [issue, h.t, h.d])).rows[0].r; };
+    const approve = async (actor: object, issue: string) => (await db.query<{ r: Ans }>(`SELECT approve_ticket($1, p_actor => $2::jsonb) AS r`, [issue, J(actor)])).rows[0].r;
+    const withdraw = async (actor: object, id: string) => (await db.query<{ r: Ans }>(`SELECT withdraw_ticket_text($1::uuid, $2::jsonb) AS r`, [id, J(actor)])).rows[0].r;
+    const read = async (issue: string, t: string | null = null, d: string | null = null) => (await db.query<{ r: Read }>(`SELECT ticket_text_provenance($1, $2, $3) AS r`, [issue, t, d])).rows[0].r;
+    const approvalsOf = async (issue: string) => (await db.query<{ r: { approvals: (J & { live: boolean; not_live: string[] | null; text_class: string | null; decider: { name: string } })[] } }>(`SELECT ticket_approvals($1) AS r`, [issue])).rows[0].r.approvals;
+
+    // The shape: the table commented naming 176, its two refusing triggers, ten new functions and 174's two carried, each naming 176.
+    const tableNote = (await db.query<{ c: string | null }>(`SELECT obj_description('ticket_text_provenance'::regclass, 'pg_class') AS c`)).rows[0].c ?? "";
+    const triggers = (await db.query<{ n: string }>(`SELECT tgname AS n FROM pg_trigger WHERE tgrelid = 'ticket_text_provenance'::regclass AND NOT tgisinternal ORDER BY 1`)).rows.map((r) => r.n);
+    const named = (await db.query<{ n: string }>(`SELECT p.proname AS n FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace
+       WHERE s.nspname = 'public' AND obj_description(p.oid, 'pg_proc') ILIKE '%176 / SMD-5001%' ORDER BY 1`)).rows.map((r) => r.n);
+    assert(/Migration 176 \/ SMD-5001/.test(tableNote)
+        && J(triggers) === J(["ticket_text_provenance_append_only", "ticket_text_provenance_no_truncate"])
+        && J(named) === J(["approve_ticket", "ob1_approval_read", "ob1_text_class", "ob1_text_pins", "ob1_text_provenance_guard", "ob1_text_record_json", "ob1_text_source_class", "ob1_text_sources", "ob1_text_writer_named", "record_ticket_text", "ticket_text_provenance", "withdraw_ticket_text"]),
+      `the table commented naming 176, two refusing triggers, ten new functions and 174's two carried naming 176 (${triggers.join(", ")}; ${named.join(", ")})`);
+
+    const opThought = await thought("[160] the maintainer's note", OP);
+    const botThought = await thought("[160] an agent's summary", BOT);
+    const impThought = await thought("[160] an importer's copy", IMP);
+    assert(await trustOf(opThought) === "operator" && await trustOf(botThought) === "agent" && await trustOf(impThought) === "ingested",
+      `the fixture's thoughts carry operator, agent and ingested trust (${await trustOf(opThought)}, ${await trustOf(botThought)}, ${await trustOf(impThought)})`);
+
+    await ticket("SMD-9201", "Trusted by a maintainer's thought", "From the note.");
+    await ticket("SMD-9202", "No record", null);
+    await ticket("SMD-9203", "From an agent's summary", "x");
+    await ticket("SMD-9204", "From GitHub", "y");
+    await ticket("SMD-9205", "Cites a trusted ticket", "z");
+    await ticket("SMD-9206", "Cites an unknown ticket", "w");
+    await ticket("SMD-9207", "Vouched", "v");
+    await ticket("SMD-9208", "Two writers", "u");
+    await ticket("SMD-9209", "Writers of other kinds", "s");
+
+    // Unknown: no record, the agent decider refused naming why; an operator approves it, the class carried.
+    const unknown = await klass("SMD-9202");
+    const botOnUnknown = await approve(BOT, "SMD-9202");
+    const opOnUnknown = await approve(OP, "SMD-9202");
+    assert(unknown.class === "unknown" && unknown.records === 0 && /no provenance record/.test(unknown.why)
+        && botOnUnknown.outcome === "refused" && botOnUnknown.code === "UNTRUSTED_TEXT" && botOnUnknown.provenance!.class === "unknown"
+        && /SMD-9202: its text is unknown \(no provenance record for this text\): only an operator key approves text that is not trusted/.test(botOnUnknown.message ?? "")
+        && opOnUnknown.outcome === "approved" && opOnUnknown.provenance!.class === "unknown",
+      `with no record the text is unknown: an agent decider is refused UNTRUSTED_TEXT naming why, an operator approves it, the class carried (${botOnUnknown.code}, ${botOnUnknown.message?.slice(0, 80)}, ${opOnUnknown.outcome})`);
+
+    // A record from the copy: the writer stamped from the envelope, the sources cleaned; trusted by an operator-trust thought.
+    const r1 = await record(BOT, "smd-9201", [{ kind: " Thought ", ref: opThought, extra: 1 }, { kind: "thought", ref: ` ${opThought}\t` }], { note: "filed\tfrom the note" });
+    const h1 = hashes("SMD-9201");
+    assert(r1.outcome === "recorded" && r1.record!.issue === "SMD-9201" && r1.record!.text_from === "copy" && r1.text!.from === "copy"
+        && r1.record!.title_sha256 === h1.t && r1.record!.description_sha256 === h1.d
+        && S(r1.record!.sources) === J([{ kind: "thought", ref: opThought }]) && r1.record!.note === "filed from the note"
+        && r1.record!.writer.name === BOT.name && r1.record!.writer.agent_id === BOT.agent_id && r1.record!.writer.kind === "agent"
+        && r1.class!.class === "trusted" && r1.class!.by === "sources" && r1.class!.records === 1 && J(r1.class!.unchecked) === "[]",
+      `a record of the copied text, stamped from the envelope, its sources folded and a repeat kept once, trusted by an operator-trust thought (${S(r1.record?.sources)}, ${r1.class?.class})`);
+    const botOnTrusted = await approve(BOT, "SMD-9201");
+    assert(botOnTrusted.outcome === "approved" && botOnTrusted.provenance!.class === "trusted",
+      `an agent decider approves trusted text, the class carried (${botOnTrusted.outcome}, ${botOnTrusted.code})`);
+
+    // The same record again is unchanged; another by the same writer replaces it, naming the new row.
+    const again = await record(BOT, "SMD-9201", [{ kind: "thought", ref: opThought }], { note: "filed from the note" });
+    const r1b = await record(BOT, "SMD-9201", [{ kind: "thought", ref: opThought }], { note: "filed again" });
+    const closed1 = (await db.query<{ close_reason: string; closed_by: string }>(`SELECT close_reason, closed_by::text FROM ticket_text_provenance WHERE id = $1::uuid`, [r1.record!.id])).rows[0];
+    assert(again.outcome === "unchanged" && again.record!.id === r1.record!.id && r1b.outcome === "recorded" && r1b.replaced === r1.record!.id
+        && closed1.close_reason === "replaced" && closed1.closed_by === r1b.record!.id,
+      `the same record again is unchanged; another note replaces it, closed_by naming the new row (${again.outcome}, ${r1b.outcome}, ${closed1.close_reason})`);
+
+    // Outside: an agent-trust thought, an ingested one, a thought not found, a malformed id; the decider refused naming the source.
+    await record(BOT, "SMD-9203", [{ kind: "thought", ref: opThought }, { kind: "thought", ref: botThought }, { kind: "thought", ref: impThought },
+      { kind: "thought", ref: "00000000-0000-4000-8000-000000000160" }, { kind: "thought", ref: "not-an-id" }]);
+    const out3 = await klass("SMD-9203");
+    const botOnOutside = await approve(BOT, "SMD-9203");
+    const whys3 = out3.outside.map((o) => o.why);
+    assert(out3.class === "outside" && out3.by === "sources" && J(whys3) === J(["a thought of agent trust", "a thought of ingested trust", "no such thought", "not a thought id"])
+        && out3.why === `${botThought}: a thought of agent trust`
+        && botOnOutside.code === "UNTRUSTED_TEXT" && new RegExp(`its text is outside \\(${botThought}: a thought of agent trust\\)`).test(botOnOutside.message ?? ""),
+      `an agent-trust, an ingested-trust, a missing and a malformed thought are outside, and the decider is refused naming the first (${whys3.join(" | ")}; ${botOnOutside.message?.slice(0, 100)})`);
+    // The same writer, text and note with other sources is a new record, replacing the old: the sources are compared.
+    const first3 = (await read("SMD-9203")).records.find((r) => r.closed_at === null)!;
+    const resourced = await record(BOT, "SMD-9203", [{ kind: "thought", ref: opThought }]);
+    assert(resourced.outcome === "recorded" && resourced.replaced === first3.id && resourced.class!.class === "trusted",
+      `the same writer, text and note with other sources replaces the record, and the text is classed by the new sources (${resourced.outcome}, ${resourced.class?.class})`);
+
+    // GitHub sources: trusted, listed unchecked for the runner; a malformed sha or number, and another kind, outside.
+    const gh = await record(BOT, "SMD-9204", [{ kind: "pr", ref: "1167" }, { kind: "pr", ref: "owner/repo#12" }, { kind: "commit", ref: "605899F11" }, { kind: "thought", ref: opThought }]);
+    assert(gh.class!.class === "trusted" && S(gh.class!.unchecked) === J([{ kind: "pr", ref: "1167" }, { kind: "pr", ref: "owner/repo#12" }, { kind: "commit", ref: "605899F11" }])
+        && /the GitHub ones for the runner to check/.test(gh.class!.why),
+      `pull requests and a commit count toward trusted, each listed unchecked (${J(gh.class?.unchecked)})`);
+    const badGh = await record(BOT2, "SMD-9204", [{ kind: "pr", ref: "#0" }, { kind: "commit", ref: "xyz1234" }, { kind: "url", ref: "https://example.com/x" }, { kind: "comment", ref: "pr 12, by someone" }]);
+    assert(badGh.class!.class === "outside" && J(badGh.class!.outside.map((o) => o.why)) === J(["not a pull request number", "not a commit sha", "a source of kind url counts as outside", "a source of kind comment counts as outside"]),
+      `a malformed number or sha, a URL and a comment are outside, and taint the text another record made trusted (${J(badGh.class?.outside.map((o) => o.why))})`);
+    await withdraw(BOT2, badGh.record!.id);
+
+    // A cited ticket: trusted when its text is, carrying its unchecked; outside when not; past three deep outside.
+    const cites = await record(BOT, "SMD-9205", [{ kind: "ticket", ref: "smd-9204" }]);
+    const citesUnknown = await record(BOT, "SMD-9206", [{ kind: "ticket", ref: "SMD-9202" }, { kind: "ticket", ref: "SMD-9299" }, { kind: "ticket", ref: "SMD-0" }]);
+    assert(cites.class!.class === "trusted" && S(cites.class!.unchecked) === S(gh.class!.unchecked)
+        && citesUnknown.class!.class === "outside"
+        && J(citesUnknown.class!.outside.map((o) => o.why)) === J(["ticket SMD-9202's text is unknown", "ticket SMD-9299: board-sync holds no copy of this ticket", "not a ticket key"]),
+      `a cited ticket whose text is trusted is trusted, its unchecked carried; an unknown one, one with no copy and a malformed key outside (${J(citesUnknown.class?.outside.map((o) => o.why))})`);
+    for (const [i, n] of [["9211", "9212"], ["9212", "9213"], ["9213", "9214"], ["9214", "9201"]] as const) {
+      await ticket(`SMD-${i}`, `Chain ${i}`, "c");
+      await record(BOT, `SMD-${i}`, [{ kind: "ticket", ref: `SMD-${n}` }]);
+    }
+    const deep = await klass("SMD-9211"), shallow = await klass("SMD-9212");
+    await ticket("SMD-9215", "Cites itself", "loop");
+    const self = await record(BOT, "SMD-9215", [{ kind: "ticket", ref: "SMD-9215" }]);
+    assert(shallow.class === "trusted" && deep.class === "outside" && /ticket SMD-9212's text is outside/.test(deep.why)
+        && self.class!.class === "outside",
+      `a chain three tickets deep to trusted text is trusted, four deep outside; a ticket citing itself outside (${shallow.class}, ${deep.why}, ${self.class?.class})`);
+
+    // An agent citing nothing is outside; the operator citing nothing vouches, and that stands whatever another record says.
+    const bare = await record(BOT, "SMD-9207", []);
+    const bareClass = await klass("SMD-9207");
+    const vouch = await record(OP, "SMD-9207", null);
+    const opCites = await record(OP, "SMD-9208", [{ kind: "url", ref: "https://example.com" }]);
+    assert(bareClass.class === "outside" && bareClass.outside[0].why === "an agent's text citing no source" && bare.outcome === "recorded"
+        && vouch.class!.class === "trusted" && vouch.class!.by === "operator" && /the operator key \[160\] op vouched for this text/.test(vouch.class!.why)
+        && (await approve(BOT, "SMD-9207")).outcome === "approved"
+        && opCites.class!.class === "outside",
+      `an agent citing nothing is outside; an operator's record citing nothing makes it trusted over the agent's, and the decider approves; an operator citing a URL is outside (${bareClass.class}, ${vouch.class?.by}, ${opCites.class?.class})`);
+
+    // Taint: of two agents' records one outside makes the text outside.
+    await record(BOT2, "SMD-9208", [{ kind: "thought", ref: opThought }]);
+    await withdraw(OP, opCites.record!.id);
+    const oneClean = await klass("SMD-9208");
+    await record(BOT, "SMD-9208", [{ kind: "thought", ref: botThought }]);
+    const tainted = await klass("SMD-9208");
+    assert(oneClean.class === "trusted" && tainted.class === "outside" && tainted.records === 2,
+      `of two agents' records one outside makes the text outside (${oneClean.class}, ${tainted.class}, ${tainted.records})`);
+
+    // Writers of other kinds: an importer's and an unclassified key's records are outside; a writer holding no key not revoked counts for nothing.
+    await record(IMP, "SMD-9209", [{ kind: "thought", ref: opThought }]);
+    const byImporter = await klass("SMD-9209");
+    await withdraw(OP, (await read("SMD-9209")).records[0].id);
+    await record(UNCL, "SMD-9209", [{ kind: "thought", ref: opThought }]);
+    const byUnclassified = await klass("SMD-9209");
+    await withdraw(OP, (await read("SMD-9209")).records.find((r) => r.closed_at === null)!.id);
+    await record(GONE, "SMD-9209", [{ kind: "thought", ref: opThought }]);
+    const beforeRevoke = await klass("SMD-9209");
+    await db.query(`UPDATE ob1_agent_keys SET revoked_at = now() WHERE canonical_agent_id = $1::uuid`, [GONE.agent_id]);
+    const afterRevoke = await klass("SMD-9209");
+    const goneRecords = await record(GONE, "SMD-9209", [{ kind: "thought", ref: opThought }], { note: "again" });
+    assert(byImporter.class === "outside" && byImporter.outside[0].why === "written by a key of ingested kind"
+        && byUnclassified.class === "outside" && byUnclassified.outside[0].why === "written by a key of no kind"
+        && beforeRevoke.class === "trusted" && afterRevoke.class === "unknown" && goneRecords.code === "NO_ACTIVE_KEY",
+      `an importer's and an unclassified key's records are outside; a writer whose every key is revoked counts for nothing and may not record (${byImporter.outside[0]?.why}, ${byUnclassified.outside[0]?.why}, ${beforeRevoke.class} → ${afterRevoke.class}, ${goneRecords.code})`);
+
+    // The live rule: an agent's approval is not live once its text's record is withdrawn, and live again once it is recorded again.
+    const liveBefore = (await approvalsOf("SMD-9201")).find((a) => a.decider.name === BOT.name)!;
+    const withdrawn = await withdraw(OP, r1b.record!.id);
+    const liveAfter = (await approvalsOf("SMD-9201")).find((a) => a.decider.name === BOT.name)!;
+    const opApproval = (await approvalsOf("SMD-9202")).find((a) => a.decider.name === OP.name)!;
+    await record(BOT, "SMD-9201", [{ kind: "thought", ref: opThought }]);
+    const liveAgain = (await approvalsOf("SMD-9201")).find((a) => a.decider.name === BOT.name)!;
+    assert(liveBefore.live === true && liveBefore.text_class === "trusted"
+        && withdrawn.outcome === "withdrawn" && withdrawn.record!.withdrawn_by!.name === OP.name
+        && liveAfter.live === false && J(liveAfter.not_live) === J(["untrusted_text"]) && liveAfter.text_class === "unknown"
+        && opApproval.live === true && opApproval.not_live === null && opApproval.text_class === "unknown"
+        && liveAgain.live === true && liveAgain.not_live === null,
+      `an agent's approval is not live (untrusted_text) once its text's record is withdrawn and live again once recorded again; an operator's approval of unknown text is live (${liveAfter.not_live}, ${opApproval.live}, ${liveAgain.live})`);
+
+    // A text named by the writer: no copy needed, text_from writer; the class of that text, not the copy's.
+    const written = { t: hex("A ticket just filed"), d: hex("") };
+    const pinned = await record(BOT, "SMD-9290", [{ kind: "thought", ref: opThought }], { t: written.t.toUpperCase(), d: written.d });
+    const noCopy = await record(BOT, "SMD-9291", [{ kind: "thought", ref: opThought }]);
+    const pinnedRead = await read("SMD-9290", written.t, written.d), unpinnedRead = await read("SMD-9290");
+    assert(pinned.outcome === "recorded" && pinned.record!.text_from === "writer" && pinned.record!.title_sha256 === written.t && pinned.class!.class === "trusted"
+        && noCopy.code === "NO_BOARD_COPY" && noCopy.problem === "no_copy" && /name the text you wrote by its two hashes/.test(noCopy.message ?? "")
+        && pinnedRead.class!.class === "trusted" && pinnedRead.text!.from === "pinned" && pinnedRead.records.length === 1 && pinnedRead.records[0].this_text === true
+        && unpinnedRead.class === null && unpinnedRead.text === null && (unpinnedRead.copy as J).problem_code === "no_copy",
+      `a text named by its two hashes is recorded before board-sync copies it; with neither and no copy refused; the read classes a pinned text, and with no pin and no copy none (${pinned.record?.text_from}, ${noCopy.code}, ${unpinnedRead.class})`);
+
+    // The read: the ticket's records, open and closed, each saying whether it is of the text read.
+    const r9201 = await read("SMD-9201");
+    assert(r9201.class!.class === "trusted" && r9201.text!.from === "copy" && r9201.records.length === 3
+        && r9201.records.filter((r) => r.closed_at === null).length === 1 && r9201.records.every((r) => r.this_text === true)
+        && r9201.history_truncated === false && r9201.closed_more === 0,
+      `one ticket's read holds its open and closed records, each of the text read (${r9201.records.length}, ${r9201.records.map((r) => r.close_reason).join(",")})`);
+
+    // Refusals: no agent id, no write scope, an agent with no key not revoked.
+    const unattributed = await record({ name: "[160] unregistered", scope: "write" }, "SMD-9201", []);
+    const readOnly = await record({ ...BOT, scope: "read" }, "SMD-9201", []);
+    const capture = await record({ ...OP, scope: "capture" }, "SMD-9201", []);
+    const wUnattributed = await withdraw({ name: "[160] unregistered", scope: "write" }, r1.record!.id);
+    const wReadOnly = await withdraw({ ...OP, scope: "read" }, r1.record!.id);
+    assert(unattributed.code === "PROVENANCE_UNATTRIBUTED" && readOnly.code === "READ_ONLY_KEY" && capture.code === "READ_ONLY_KEY"
+        && wUnattributed.code === "PROVENANCE_UNATTRIBUTED" && wReadOnly.code === "READ_ONLY_KEY",
+      `a key with no agent id and one not stating write are refused, recording and withdrawing (${unattributed.code}, ${readOnly.code}, ${capture.code}, ${wUnattributed.code}, ${wReadOnly.code})`);
+
+    // A withdrawal: another agent's record not withdrawn; nothing to withdraw once closed.
+    const open9204 = (await read("SMD-9204")).records.find((r) => r.closed_at === null && r.writer.name === BOT.name)!;
+    const notMine = await withdraw(BOT2, open9204.id);
+    const mine = await withdraw(BOT, open9204.id);
+    const twice = await withdraw(OP, open9204.id);
+    assert(notMine.outcome === "nothing_to_withdraw" && /written by the key \[160\] bot2/.test(notMine.message ?? "")
+        && mine.outcome === "withdrawn" && mine.record!.close_reason === "withdrawn" && mine.record!.withdrawn_by!.name === BOT.name
+        && twice.outcome === "nothing_to_withdraw",
+      `an agent withdraws its own record and not another's; a closed record has nothing to withdraw (${notMine.outcome}, ${mine.outcome}, ${twice.outcome})`);
+
+    // The raises: malformed sources, one hash alone, a malformed hash, a long note, no envelope, a null id, REPEATABLE READ.
+    const bad = async (sources: string, extra = "") => raised(`SELECT record_ticket_text('SMD-9201', $1::jsonb${extra}, p_actor => $2::jsonb)`, [sources, J(BOT)]);
+    const notArray = await bad(`{"kind": "thought"}`);
+    const tooMany = await bad(J(Array.from({ length: 51 }, (_, i) => ({ kind: "pr", ref: String(i + 1) }))));
+    const badKind = await bad(J([{ kind: "Pull Request", ref: "1" }]));
+    const noRef = await bad(J([{ kind: "pr", ref: " \t" }]));
+    const noKind = await bad(J([{ ref: "1" }]));
+    const oneHash = await raised(`SELECT record_ticket_text('SMD-9201', p_title_sha256 => $1, p_actor => $2::jsonb)`, [written.t, J(BOT)]);
+    const badHash = await raised(`SELECT record_ticket_text('SMD-9201', p_title_sha256 => 'abc', p_description_sha256 => 'def', p_actor => $1::jsonb)`, [J(BOT)]);
+    const longNote = await raised(`SELECT record_ticket_text('SMD-9201', p_note => $1, p_actor => $2::jsonb)`, ["n".repeat(501), J(BOT)]);
+    const noActor = await raised(`SELECT record_ticket_text('SMD-9201')`);
+    const nullId = await raised(`SELECT withdraw_ticket_text(NULL, $1::jsonb)`, [J(OP)]);
+    let repeatable = "no raise";
+    try {
+      await db.transaction(async (tx) => {
+        await tx.exec(`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`);
+        await tx.query(`SELECT record_ticket_text('SMD-9201', p_actor => $1::jsonb)`, [J(BOT)]);
+      });
+    } catch (e) { repeatable = (e as Error).message; }
+    assert(/sources must be a JSON array of \{kind, ref\}, not a object/.test(notArray) && /at most 50 sources; these are 51/.test(tooMany)
+        && /a source's kind is a word of at most 30 letters and underscores/.test(badKind) && /a source of kind pr names no ref/.test(noRef)
+        && /each source is an object with a string kind and a string ref/.test(noKind)
+        && /record_ticket_text: name a text by both its hashes or neither/.test(oneHash) && /record_ticket_text: a hash is sha256 as 64 hexadecimal digits/.test(badHash)
+        && /a note is at most 500 characters; this one has 501/.test(longNote) && /record_ticket_text needs a writer: no actor envelope names one/.test(noActor)
+        && /withdraw_ticket_text: name the record by its id/.test(nullId)
+        && /record_ticket_text must run under READ COMMITTED; this transaction is REPEATABLE READ/.test(repeatable),
+      `malformed sources, one hash alone, a malformed hash, a long note, no envelope, a null id and REPEATABLE READ each raise (${[notArray, tooMany, badKind, noRef, noKind, oneHash, badHash, longNote, noActor, nullId, repeatable].map((m) => m.slice(0, 30)).join(" | ")})`);
+
+    // Append-only: another column changed, a delete and a truncate refused; a closed window not closed again.
+    const anyRow = (await read("SMD-9201")).records[0].id;
+    const editNote = await raised(`UPDATE ticket_text_provenance SET note = 'edited' WHERE id = $1::uuid`, [anyRow]);
+    const reclose = await raised(`UPDATE ticket_text_provenance SET closed_at = now(), close_reason = 'withdrawn', withdrawn_by_name = 'x' WHERE id = $1::uuid`, [r1.record!.id]);
+    const del = await raised(`DELETE FROM ticket_text_provenance WHERE id = $1::uuid`, [anyRow]);
+    const trunc = await raised(`TRUNCATE ticket_text_provenance`);
+    assert(/a row changes only to close its window, once/.test(editNote) && /a row changes only to close its window, once/.test(reclose)
+        && /DELETE refused/.test(del) && /TRUNCATE refused/.test(trunc),
+      `a column changed, a closed window closed again, a delete and a truncate are refused (${editNote.slice(0, 50)} | ${del.slice(0, 50)} | ${trunc.slice(0, 50)})`);
+
+    // A re-apply keeps every row.
+    const snapshot = async () => J((await db.query(`SELECT * FROM ticket_text_provenance ORDER BY seq`)).rows);
+    const snap = await snapshot();
+    let reapplied: string;
+    try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
+    assert(reapplied === file && (await snapshot()) === snap && (await klass("SMD-9201")).class === "trusted",
+      `a re-apply keeps every record as it was (${reapplied.slice(0, 80)})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
   }
 }
 
