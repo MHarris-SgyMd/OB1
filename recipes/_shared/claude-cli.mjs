@@ -6,18 +6,23 @@
  * a second spawn of the CLI under recipes/ in the shapes a copy of this one
  * would carry, so a fix here stays one edit.
  *
- * We run the `claude` CLI as an argv array with NO shell (SMD-1251), pipe the
- * prompt via stdin so it never touches a command line, and give it an
- * environment of its own (below), which never holds the variables by which
- * the CLI detects a nested session — otherwise it refuses to run.
- *
  * `claude -p` is an agent, and the text it is handed is untrusted (mail,
- * exported memories). So every spawn runs it shut in (SMD-5449): no tools, no
- * MCP server, none of the user's settings files (their hooks, permissions and
- * CLAUDE.md), no file a mention in the text names outside its folder, no
- * transcript or auto-memory saved, in a new empty folder removed after, with
- * an environment of its own that holds none of the recipe's keys, and with no
- * caller argument but the prompt mode and a model.
+ * exported memories). So every run goes through runShutIn (SMD-5449): no
+ * shell, the prompt on stdin; SHUT_IN_ARGS on the command line (no tools, MCP
+ * servers, settings files or transcript, reads kept to the folder); the
+ * environment buildCleanEnv makes (none of the recipe's keys, no session
+ * variable, no auto-memory, background traffic or file mentions); a new empty
+ * folder, removed after; at the timeout a kill, then SIGKILL KILL_GRACE_MS
+ * later; and, while a CLI runs, the recipe's exit, SIGINT or SIGTERM kills it
+ * and removes its folder.
+ *
+ * Exports: spawnClaudeCli (a call, `-p` and an optional `--model` only);
+ * checkClaudeCliReady and checkClaudeCliSignedIn (a recipe's startup checks,
+ * through atomize-text.mjs); inClaudeCodeSession; the rest for the tests.
+ *
+ * Errors carry `safeToLog: true` when the caller may log the message whole:
+ * it holds no untrusted text, or the operator asked for the text with
+ * ATOMIZE_DEBUG=1. Without it a caller that slices errors cuts the message.
  */
 
 import { spawn } from "node:child_process";
@@ -36,10 +41,8 @@ import { join, resolve as resolvePath } from "node:path";
  * Messages API: with them the request offers no tool, a planted hook and MCP
  * server never start, and a planted CLAUDE.md never reaches the model; with
  * `-p` alone it offers twelve tools, Bash, Read, Write, Edit and Agent among
- * them. With no tool the CLI still reads a file the text names as `@path`,
- * before the model sees it, so a mail could have any file the user can read
- * sent to the model; `--restricted` keeps such a read to the empty folder,
- * and CHILD_ENV_FIXED turns mentions off as well (review pass 4).
+ * them. `--restricted` is the documented guard against file mentions; see
+ * CHILD_ENV_FIXED.
  */
 export const SHUT_IN_ARGS = Object.freeze([
   "--tools", "",
@@ -98,7 +101,7 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
  * The variables by which the CLI detects a Claude Code session, which would
  * make it refuse to run. None is in CHILD_ENV_KEYS, and buildCleanEnv drops
  * each even when CLAUDE_CLI_ENV names it. The union of the two lists the
- * recipes kept apart before SMD-1317.
+ * recipes once kept apart.
  */
 export const STRIP_KEYS = new Set([
   "CLAUDECODE",
@@ -181,7 +184,11 @@ export function describeSpawnError(err) {
   return e;
 }
 
-/** A model id `--model` may take: a name or alias, never a flag. */
+/**
+ * A model id `--model` may take: a name or alias, never a flag. No caller
+ * passes --model yet (SMD-5442 adds one); `/`, `:`, `@` and brackets admit a
+ * gateway's or Bedrock's ids and a context-size suffix.
+ */
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]-]*$/;
 
 /**
@@ -210,7 +217,10 @@ function checkArgs(args) {
       i++;
       continue;
     }
-    refuse(a === "--model" ? "--model without an id" : JSON.stringify(a.slice(0, 40)));
+    // Only a flag-shaped argument is quoted: one that is not may be the
+    // prompt, passed in argv as the CLI's callers once did.
+    const shown = /^--?[A-Za-z][\w-]*$/.test(a) ? a : `an argument of ${a.length} characters`;
+    refuse(a !== "--model" ? shown : args[i + 1] === undefined ? "--model without an id" : `a --model id of ${args[i + 1].length} characters that is not a model name`);
   }
   if (prints !== 1) refuse(prints === 0 ? "a list without -p" : "-p given more than once");
 }
@@ -254,12 +264,12 @@ export function liveSpawns() {
 /**
  * The signals that end a recipe without its 'exit' event, and so end its live
  * CLIs too. Not SIGHUP: a recipe started under nohup ignores it, and a
- * listener would undo that (review pass 3); a terminal's hangup reaches the
+ * listener would undo that; a terminal's hangup reaches the
  * CLI itself, in the same session. A recipe that inherited an ignored SIGINT
  * or SIGTERM (a background job of a script) is ended by it at any time once a
  * spawn has run, the startup check's included: removing the listener puts
  * back the default, not the ignore, and neither Bun nor Node says whether a
- * signal was ignored (review pass 5).
+ * signal was ignored.
  */
 const END_SIGNALS = ["SIGINT", "SIGTERM"];
 let exitHooked = false;
@@ -317,7 +327,7 @@ function makeWorkFolder() {
  * list of names, or a temporary directory that cannot take a working folder.
  * atomize-text.mjs's assertProviderReady calls it, which a recipe calls once
  * at startup: one that keeps a text whole when its call fails would otherwise
- * do that for every text of the run (review pass 3).
+ * do that for every text of the run.
  */
 export function checkClaudeCliReady() {
   buildCleanEnv();
@@ -327,7 +337,7 @@ export function checkClaudeCliReady() {
 /**
  * The executable to spawn: CLAUDE_CLI_PATH, or `claude` on PATH. A path with a
  * separator in it is resolved here, from the recipe's working folder, since
- * the CLI runs in a temporary one (review pass 3).
+ * the CLI runs in a temporary one.
  */
 function claudeExecutable() {
   const path = process.env.CLAUDE_CLI_PATH;
@@ -351,8 +361,7 @@ function runShutIn(argv, timeoutMs, stdinData) {
       // An empty folder of its own, so the agent's working folder holds nothing
       // (the recipe's holds .env.local). `--setting-sources ""` leaves out the
       // settings files and CLAUDE.md of the folders above it, measured with
-      // ones planted there (review pass 4); `--restricted` keeps a file mention
-      // from reaching outside it.
+      // ones planted there; `--restricted` keeps a file read inside it.
       cwd = makeWorkFolder();
     } catch (err) {
       reject(err);
@@ -395,6 +404,10 @@ function runShutIn(argv, timeoutMs, stdinData) {
     let killed = false;
     let hardKill = null;
 
+    // Decoded as UTF-8 across chunks: a character split between two would
+    // otherwise become U+FFFD in the atoms.
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
     child.stdout.on("data", (d) => { stdout += d; });
     child.stderr.on("data", (d) => { stderr += d; });
 
@@ -418,7 +431,9 @@ function runShutIn(argv, timeoutMs, stdinData) {
           // already gone
         }
       }, KILL_GRACE_MS);
-      reject(new Error(`Claude CLI timed out after ${timeoutMs / 1000}s`));
+      const e = new Error(`Claude CLI timed out after ${timeoutMs / 1000}s`);
+      e.code = "CLAUDE_CLI_TIMEOUT";
+      reject(e);
     }, timeoutMs);
 
     const done = () => {
@@ -497,7 +512,7 @@ export async function spawnClaudeCli(args, timeoutMs = 180_000, stdinData = null
  * reads restricted, given before the subcommand, which refuses them after it.
  * Measured on 2.1.349: plain, a settings file's apiKeyHelper counts as a
  * sign-in (exit 0) the calls never see; with these, it does not (exit 1),
- * while a key in the environment still does (exit 0) (review pass 5).
+ * while a key in the environment still does (exit 0).
  */
 export const AUTH_STATUS_ARGS = Object.freeze(["--setting-sources", "", "--restricted", "auth", "status"]);
 
@@ -510,23 +525,31 @@ export const SIGN_IN_TIMEOUT_MS = 10_000;
  * when it finds no sign-in (measured on 2.1.349) and makes no model call. A
  * CLI that signed in through ANTHROPIC_API_KEY, a settings file or a
  * gateway's variables is not, unless CLAUDE_CLI_ENV names the variables;
- * without this a recipe would fail every call (review pass 4).
+ * without this a recipe would fail every call. A CLI too old for one of
+ * AUTH_STATUS_ARGS is told to update, as a call would be.
  */
 export async function checkClaudeCliSignedIn(timeoutMs = SIGN_IN_TIMEOUT_MS) {
   let code;
+  let stdout;
+  let stderr;
   try {
-    ({ code } = await runShutIn([...AUTH_STATUS_ARGS], timeoutMs, null));
+    ({ code, stdout, stderr } = await runShutIn([...AUTH_STATUS_ARGS], timeoutMs, null));
   } catch (err) {
-    if (!/^Claude CLI timed out/.test(err.message)) throw err;
+    if (err.code !== "CLAUDE_CLI_TIMEOUT") throw err;
     const e = new Error(`the claude-cli sign-in check: \`claude auth status\` did not answer in ${timeoutMs / 1000}s — run it yourself to see why`);
     e.safeToLog = true;
     throw e;
   }
   if (code === 0) return;
+  const old = code === null ? null : tooOldFlag(stdout, stderr);
+  if (old) {
+    const e = new Error(`the claude CLI does not know ${old}, which the sign-in check passes to \`claude auth status\` as the calls get it — update it (\`claude update\`); measured on 2.1.349`);
+    e.safeToLog = true;
+    throw e;
+  }
   const e = new Error(
     `the claude CLI is not signed in on its own (\`claude auth status\` exited ${code ?? "on a signal"} with the environment and settings it runs with): ` +
-    "it gets none of your settings files or keys (SMD-5449). Sign it in with `claude auth login`, or name the variables it signs in with in CLAUDE_CLI_ENV " +
-    "(a CLI too old for `claude auth status` says the same: `claude update`)",
+    "it gets none of your settings files or keys (SMD-5449). Sign it in with `claude auth login`, or name the variables it signs in with in CLAUDE_CLI_ENV",
   );
   e.safeToLog = true;
   throw e;

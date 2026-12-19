@@ -8,7 +8,7 @@
  * HTTP/CLI providers. The same function backs ingest-time splitting (pull-*
  * scripts) and offline repair (re-atomize-gmail-thought).
  *
- * Provider selection — HTTP first, CLI only as fallback:
+ * Provider selection — HTTP by default; claude-cli only when named:
  *   - Default: 'openrouter' (pure HTTP, no tool access, works anywhere);
  *     gmail-smart-pull passes its own default, 'anthropic'
  *   - Inside Claude Code (CLAUDECODE, CLAUDE_CODE_ENTRYPOINT or
@@ -37,6 +37,11 @@
  *     openrouterApiKey,// required when provider='openrouter'
  *     openrouterModel, // default 'anthropic/claude-sonnet-4.5'
  *   }) → Promise<string[]>
+ *   assertProviderReady({ provider, anthropicApiKey, openrouterApiKey })
+ *                      // throws what every call would; a recipe's startup check
+ *   assertProviderSignedIn({ provider })
+ *                      // for claude-cli, that the CLI is signed in as it runs
+ *   DEFAULT_PROVIDER, KNOWN_PROVIDERS
  *
  * Responses must contain a valid JSON array of non-empty strings.
  */
@@ -249,8 +254,8 @@ export const KNOWN_PROVIDERS = new Set(["openrouter", "anthropic", "claude-cli"]
  * the Claude CLI a Claude Code session, a CLAUDE_CLI_ENV that is not a list
  * of names, or a temporary directory that cannot take its working folder
  * (claude-cli.mjs's checkClaudeCliReady). atomizeText calls it per call;
- * gmail-smart-pull's pull-gmail.mjs and atomize-packs.mjs call it ONCE at
- * startup, because pull-gmail's
+ * gmail-smart-pull's pull-gmail.mjs calls it ONCE at startup, and
+ * atomize-packs.mjs too for a live claude-cli run, because pull-gmail's
  * per-email catch falls back to a whole-email record and continues — a run
  * misconfigured this way would otherwise ingest the whole corpus un-atomized
  * with exit 0 and a stats field to show it. Throws with the remedy in the

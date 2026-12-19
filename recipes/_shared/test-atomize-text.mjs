@@ -206,6 +206,9 @@ console.log('["x","y"]');`);
   const signedOut = fake("claude-signed-out", `if (!process.argv.includes("auth")) require("node:fs").appendFileSync(${JSON.stringify(callsLog)}, process.argv.slice(2).join(" ") + "\\n"); process.exit(process.argv.includes("auth") ? 1 : 2);`);
   // \`auth status\` that never answers, and one a signal ends.
   const authHangs = fake("claude-auth-hangs", `setTimeout(() => {}, 60_000);`);
+  // \`auth status\` on a CLI too old for the check's flags; and a CLI whose answer reaches us split mid-character.
+  const authTooOld = fake("claude-auth-too-old", `console.error("error: unknown option '--restricted'"); process.exit(1);`);
+  const splitChar = fake("claude-split-char", `process.stdout.write(Buffer.from([0x61, 0xe2])); setTimeout(() => process.stdout.write(Buffer.from([0x82, 0xac, 0x62])), 150);`);
   // One that warns of an unknown option and answers anyway, and one that answers, then fails with that line.
   const warnsOk = fake("claude-warns", `console.error("error: unknown option '--tools'"); console.log('["x"]');`);
   const saidThenFailed = fake("claude-said-failed", `console.log('["x"]'); console.error("error: unknown option '--tools'"); process.exit(1);`);
@@ -276,7 +279,7 @@ console.log('["x","y"]');`);
     assert(STRIP_KEYS.size === UNION.length && UNION.every((k) => STRIP_KEYS.has(k)), "STRIP_KEYS is the union of the two lists, each of its six names, CLAUDE_CODE_SESSION_ID among them");
   }
 
-  console.log("\n[6b] claude-cli runs shut in (SMD-5449): none of the run's keys, an empty folder of its own removed after, and no tools");
+  console.log("\n[6b] claude-cli runs shut in (SMD-5449): its environment and folder, the arguments it takes, an older CLI, and its timeouts");
   {
     // What a recipe's run holds: Bun loads .env.local into process.env, so the brain's key and the providers' are there.
     const keys = { BRAIN_KEY: "brain-key-value", BRAIN_URL: "http://brain.invalid", OPENROUTER_API_KEY: "or-key", ANTHROPIC_API_KEY: "an-key", GMAIL_OAUTH_CLIENT_SECRET: "oauth-secret", SOME_OTHER_SETTING: "x" };
@@ -313,6 +316,9 @@ console.log('["x","y"]');`);
 
     // A relative CLAUDE_CLI_PATH is the recipe's, though the CLI runs in a folder of its own.
     rmSync(record, { force: true });
+    // A character split between two chunks of the CLI's answer comes back whole.
+    const whole = await withEnv({ CLAUDE_CLI_PATH: splitChar }, () => spawnClaudeCli(["-p"], 30_000, "hello").then((r) => r.stdout, (e) => e.message));
+    assert(whole === "a\u20acb", `a character split between two chunks comes back whole (${JSON.stringify(whole)})`);
     const relativeRun = await withEnv({ CLAUDE_CLI_PATH: relative(process.cwd(), ok) }, () => spawnClaudeCli(["-p"], 30_000, "hello").then((r) => r.stdout.trim(), (e) => e.message));
     assert(relativeRun === '["x","y"]' && existsSync(record), "a CLAUDE_CLI_PATH relative to the recipe's folder still names the CLI");
 
@@ -344,17 +350,20 @@ console.log('["x","y"]');`);
       ["-pd"], ["-p", "--model=x"], [], ["--model", "x"], ["-p", "-p"], ["-p", "--model", 5], "-p", ["-p", "--model", "x y"]]) {
       argRefusals.push(await withEnv({ CLAUDE_CLI_PATH: ok }, () => spawnClaudeCli(args, 30_000, "hello").then(() => null, (e) => e)));
     }
+    const promptInArgv = await withEnv({ CLAUDE_CLI_PATH: ok }, () => spawnClaudeCli(["-p", `Dear Dana, ${SECRET} are attached`], 30_000, null).then(() => null, (e) => e));
+    assert(/not an argument of \d+ characters/.test(promptInArgv?.message ?? "") && !promptInArgv.message.includes(SECRET) && promptInArgv.safeToLog === true, "an argument that is not a flag, as a prompt passed in argv would be, is refused by its length, its text not shown");
+    assert(/not a --model id of 3 characters that is not a model name/.test(argRefusals[13]?.message ?? "") && /--model without an id/.test(argRefusals[3]?.message ?? ""), "--model with an id that is not a model name is said so, and --model with none is said so");
     assert(argRefusals.every((e) => /^spawnClaudeCli takes -p and --model <id> only, not /.test(e?.message ?? "") && e.safeToLog === true) && !existsSync(record), "any other argument, --model without an id, a list without -p or with two, or anything but strings, is refused before the CLI starts");
     const printed = await withEnv({ CLAUDE_CLI_PATH: ok }, () =>
       spawnClaudeCli(["--print", "--model", "anthropic/claude-sonnet-4.5"], 30_000, "hello").then(() => JSON.parse(readFileSync(record, "utf8")).argv.slice(0, 3), (e) => e.message));
-    assert(JSON.stringify(printed) === '["--print","--model","anthropic/claude-sonnet-4.5"]', "--print is -p's long form, and an OpenRouter model id passes");
+    assert(JSON.stringify(printed) === '["--print","--model","anthropic/claude-sonnet-4.5"]', "--print is -p's long form, and a model id with a slash, as a gateway's, passes");
 
     // An older CLI that refuses one of the flags says to update it; another refusal stays the plain exit.
     const refusal = (flag) => withEnv({ ...NO_SESSION, CLAUDE_CLI_PATH: older(flag) }, () => atomizeEmail(EMAIL, "claude-cli").then(() => null, (e) => e));
     const ours = await refusal("--setting-sources");
     const theirs = await refusal("--model");
     const settingsRefused = await refusal("--settings");
-    assert(/Claude CLI exited with code 1\. \(stderr/.test(settingsRefused?.message ?? ""), "a refusal of a flag that is not a shut-in one, though it starts like one, is the plain exit");
+    assert(/Claude CLI exited with code 1\. \(stderr/.test(settingsRefused?.message ?? ""), "a refusal of --settings, a prefix of --setting-sources and no shut-in flag, is the plain exit");
     const coloured = await withEnv({ CLAUDE_CLI_PATH: colourOld }, () => spawnClaudeCli(["-p"], 30_000, "hello").then(() => null, (e) => e));
     const wordy = await withEnv({ CLAUDE_CLI_PATH: wordyOld }, () => spawnClaudeCli(["-p"], 30_000, "hello").then(() => null, (e) => e));
     assert(/does not know --strict-mcp-config/.test(coloured?.message ?? "") && coloured.safeToLog === true, "commander's refusal in colour, with its suggestion line, is still the update message");
@@ -536,6 +545,8 @@ console.log('["x","y"]');`);
     const hangStart = performance.now();
     const hungCheck = await withEnv({ CLAUDE_CLI_PATH: authHangs }, () => checkClaudeCliSignedIn(1_000).then(() => null, (e) => e));
     assert(/^the claude-cli sign-in check: `claude auth status` did not answer in 1s/.test(hungCheck?.message ?? "") && hungCheck.safeToLog === true && performance.now() - hangStart < 3_000, "an `auth status` that never answers is named as the sign-in check, at its timeout");
+    const tooOldCheck = await withEnv({ CLAUDE_CLI_PATH: authTooOld }, () => checkClaudeCliSignedIn().then(() => null, (e) => e));
+    assert(/^the claude CLI does not know --restricted, which the sign-in check passes/.test(tooOldCheck?.message ?? "") && tooOldCheck.message.includes("claude update") && !tooOldCheck.message.includes("auth login") && tooOldCheck.safeToLog === true, "a CLI too old for the check's flags is told to update, not to sign in");
     const killedCheck = await withEnv({ CLAUDE_CLI_PATH: selfKilled }, () => checkClaudeCliSignedIn().then(() => null, (e) => e));
     assert(/exited on a signal/.test(killedCheck?.message ?? "") && killedCheck.safeToLog === true, "an `auth status` a signal ends is not taken for a sign-in");
 
@@ -554,6 +565,10 @@ console.log('["x","y"]');`);
     const packsRun = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "atomizer", "atomize-packs.mjs"), "--source", "instagram", "--provider", "claude-cli", "--data-dir", join(dir, "real-packs")], { env: noSessionEnv, stdout: "pipe", stderr: "pipe" });
     const packsOut = packsRun.stdout.toString() + packsRun.stderr.toString();
     assert(packsRun.exitCode === 1 && packsOut.includes("not signed in on its own") && !existsSync(callsLog) && readFileSync(join(packDir, "pack.json"), "utf8") === packText, "atomize-packs with a claude-cli that is not signed in stops at startup: no -p call, the pack as it was");
+    // The README's sanity test runs the same startup checks for claude-cli.
+    const sanity = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "atomizer", "test-atomize.mjs"), "--provider=claude-cli"], { env: noSessionEnv, stdout: "pipe", stderr: "pipe" });
+    const sanityOut = sanity.stdout.toString() + sanity.stderr.toString();
+    assert(sanity.exitCode === 1 && sanityOut.includes("not signed in on its own") && !existsSync(callsLog), "the sanity test with a claude-cli that is not signed in says so, before any call");
     // And inside a Claude Code session, where every call would refuse, before the sign-in check is reached.
     const inSession = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "atomizer", "atomize-packs.mjs"), "--source", "instagram", "--provider", "claude-cli", "--data-dir", join(dir, "packs")], { env: { ...noSessionEnv, CLAUDE_CLI_PATH: signedIn, CLAUDECODE: "1" }, stdout: "pipe", stderr: "pipe" });
     const inSessionOut = inSession.stdout.toString() + inSession.stderr.toString();
@@ -606,7 +621,8 @@ console.log("\n[8a] pull-gmail.mjs still runs as the entry script (this suite im
     assert(keyed.code === 1 && keyed.out.includes("Missing Gmail OAuth credentials") && !keyed.out.includes("requires ANTHROPIC_API_KEY"), "with ANTHROPIC_API_KEY set, a dry run gets past the atomizer check to the missing OAuth client");
     assert(keyless.code === 1 && keyless.out.includes("requires ANTHROPIC_API_KEY") && !keyless.out.includes("Missing Gmail OAuth"), "without it, the dry run stops at the atomizer check");
     // claude-cli with a CLAUDE_CLI_ENV of values stops there too, not after ingesting each mail whole.
-    const cliEnv = { ...env, GMAIL_ATOMIZE_PROVIDER: "claude-cli", CLAUDE_CLI_ENV: "sk-ant-not-a-name" };
+    // A CLAUDE_CLI_PATH that names nothing: if the checks ran out of order, the sign-in check would fail on it, never run a real \`claude\`.
+    const cliEnv = { ...env, GMAIL_ATOMIZE_PROVIDER: "claude-cli", CLAUDE_CLI_ENV: "sk-ant-not-a-name", CLAUDE_CLI_PATH: join(scratch, "no-such-claude") };
     for (const k of ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ID"]) delete cliEnv[k];
     const cliRun = Bun.spawnSync([process.execPath, entry, "--dry-run", "--limit=1"], { env: cliEnv, stdout: "pipe", stderr: "pipe" });
     const cliOut = cliRun.stdout.toString() + cliRun.stderr.toString();

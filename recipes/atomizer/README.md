@@ -27,7 +27,7 @@ The LLM call is [`recipes/_shared/atomize-text.mjs`](../_shared/atomize-text.mjs
   - Local `claude` CLI, signed in on its own, for `atomize-packs.mjs` only (the Gmail re-atomizer refuses it: see the warning below). Setup, step 5, says how it runs and how to set it up
 
 > [!WARNING]
-> The atomizer used to include a `codex` provider that ran `codex exec --dangerously-bypass-approvals-and-sandbox`. That path was **removed** before this PR. The atomizer feeds arbitrary user-controlled memory/email text into the LLM — running a sandbox-bypass agent on untrusted input is a prompt-injection → local-code-execution primitive. Use one of the providers above. The two HTTP APIs (OpenRouter, Anthropic) only generate text. `claude -p` is an agent, which the recipes run shut in: no tools, no settings, none of your keys (Setup, step 5). The Gmail re-atomizer does not offer it, since a mail's text is untrusted (the maintainer's choice of 2026-12-17, made before the spawn was shut in); `atomize-packs.mjs` does. If you have an older checkout that still references `--provider=codex`, upgrade.
+> The atomizer used to include a `codex` provider that ran `codex exec --dangerously-bypass-approvals-and-sandbox`. That path was **removed**. The atomizer feeds arbitrary user-controlled memory/email text into the LLM — running a sandbox-bypass agent on untrusted input is a prompt-injection → local-code-execution primitive. Use one of the providers above. The two HTTP APIs (OpenRouter, Anthropic) only generate text. `claude -p` is an agent, which the recipes run shut in: no tools, no settings, none of your keys (Setup, step 5). The Gmail re-atomizer does not offer it, since a mail's text is untrusted; `atomize-packs.mjs` does. If you have an older checkout that still references `--provider=codex`, upgrade.
 
 ## Credentials You'll Need
 
@@ -91,14 +91,14 @@ Expected: the script prints 2–3 atoms it extracted from a deliberately compoun
 - **A folder and an environment of its own.** It runs in a new empty temporary folder, removed after, with what the CLI needs to run, the locale, a proxy, `CLAUDE_CONFIG_DIR` and `CLAUDE_CODE_OAUTH_TOKEN` (the whole list is `CHILD_ENV_KEYS` in `claude-cli.mjs`), and `CLAUDE_CODE_DISABLE_AUTO_MEMORY` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` set. It gets none of this recipe's keys, not `ANTHROPIC_API_KEY`, and no other variable the CLI reads from your shell (`ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK` and the like).
 - **Stopped with the recipe.** A Ctrl-C or SIGTERM stops the CLI and removes its folder.
 
+The CLI must be run from a standalone terminal, not inside a Claude Code session. It is spawned without a shell, so `CLAUDE_CLI_PATH` is a bare executable path, absolute or relative to the folder you run from (no `~`, no `$VAR`, no flags); on Windows the `claude.exe` from Anthropic's native installer (`irm https://claude.ai/install.ps1 | iex`), since the npm install ships only a `.cmd` shim that cannot be run without a shell. The flags were measured on Claude Code 2.1.349; an older CLI that lacks one exits saying which, and to update it (`claude update`).
+
 So the CLI must be signed in on its own; a live run checks that at startup (`claude auth status` with the environment the CLI runs in, no model call) and stops if it is not:
 
 1. Sign in with `claude auth login` (on macOS it keeps the sign-in in the keychain). Or make a token with `claude setup-token` and export it as `CLAUDE_CODE_OAUTH_TOKEN` in the terminal you run the recipe from. It is a long-lived secret: do not put it in a shell profile that every program reads.
 2. A CLI that signs in another way, by `ANTHROPIC_API_KEY` or a gateway's or cloud provider's variables, needs their names in `CLAUDE_CLI_ENV`, comma- or space-separated (`CLAUDE_CLI_ENV=ANTHROPIC_API_KEY`). It takes names, never values.
 3. Set `CLAUDE_CLI_PATH`, `CLAUDE_CLI_ENV` and `CLAUDE_CODE_OAUTH_TOKEN` in your shell, not in `.env.local`: the scripts read `.env.local` for their own keys and pass none of it on, and a value there reaches the CLI only when Bun has loaded the file itself (`bun`, run from this folder), never under `node`.
 4. Check it with the sanity test, which goes through the same shut-in spawn: `bun --no-env-file test-atomize.mjs --provider=claude-cli` (`--no-env-file` keeps Bun from loading `.env.local`, as `node` does). `claude auth status` in your shell is no check: it sees your keys and settings, which the spawn does not.
-
-The CLI must be run from a standalone terminal, not inside a Claude Code session. It is spawned without a shell, so `CLAUDE_CLI_PATH` is a bare executable path, absolute or relative to the folder you run from (no `~`, no `$VAR`, no flags); on Windows the `claude.exe` from Anthropic's native installer (`irm https://claude.ai/install.ps1 | iex`), since the npm install ships only a `.cmd` shim that cannot be run without a shell. The flags were measured on Claude Code 2.1.349; an older CLI that lacks one exits saying which, and to update it (`claude update`).
 
 ## Workflow A — Generic pack atomizer
 
@@ -287,7 +287,12 @@ The Claude CLI refuses to run when it detects it's already inside a Claude Code 
 
 ### `the claude CLI is not signed in on its own`, or `Claude CLI exited with code 1`, with `--provider claude-cli`
 
-The CLI runs with none of your settings files and none of this recipe's keys (Setup, step 5), so it must be signed in on its own: a live run checks that at startup, and `bun --no-env-file test-atomize.mjs --provider=claude-cli` from this folder goes through the same spawn and shows whether it is (`claude auth status` in your shell sees your keys and settings, which the spawn does not), and `claude auth login` signs it in. A CLI that worked through `ANTHROPIC_API_KEY` or a gateway's variables now needs `CLAUDE_CLI_ENV` naming them, set in your shell; one that worked through a settings file's `apiKeyHelper` or `env` block needs `claude auth login`, or its key exported in your shell and named there. `ATOMIZE_DEBUG=1` shows the CLI's own message. A message saying the CLI does not know a flag means it is older than the flags that shut it in: `claude update`.
+The CLI runs with none of your settings files and none of this recipe's keys (Setup, step 5), so it must be signed in on its own. A live run, and the sanity test, check that at startup.
+
+- **`the claude CLI is not signed in on its own`.** Sign it in with `claude auth login`. A CLI that worked through `ANTHROPIC_API_KEY` or a gateway's variables needs `CLAUDE_CLI_ENV` naming them, set in your shell; one that worked through a settings file's `apiKeyHelper` or `env` block needs `claude auth login`, or its key exported in your shell and named there. `claude auth status` in your shell is no check: it sees your keys and settings, which the spawn does not. `bun --no-env-file test-atomize.mjs --provider=claude-cli` from this folder is.
+- **`the claude CLI does not know …`, or a call's `it does not know …, one of the flags that shut it in`.** The CLI is older than those flags: `claude update`.
+- **`the claude-cli sign-in check: claude auth status did not answer`.** Run `claude auth status` yourself to see what it waits for.
+- **`Claude CLI exited with code 1`** on a call. `ATOMIZE_DEBUG=1` shows the CLI's own message.
 
 ### `no JSON array found in LLM response`
 

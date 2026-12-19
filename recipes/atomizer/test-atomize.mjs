@@ -24,7 +24,7 @@
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { atomizeText } from "../_shared/atomize-text.mjs";
+import { assertProviderReady, assertProviderSignedIn, atomizeText } from "../_shared/atomize-text.mjs";
 import { loadEnv } from "./lib/env.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -54,6 +54,18 @@ if (effectiveProvider === "anthropic") {
   atomizeOpts.openrouterApiKey = env.OPENROUTER_API_KEY;
   if (!atomizeOpts.openrouterApiKey) {
     console.error("--provider=openrouter requires OPENROUTER_API_KEY in .env.local or process env");
+    process.exit(1);
+  }
+}
+
+// claude-cli: the startup checks a live run makes, so a CLI that is not signed
+// in as it runs is told so here, not as a bare exit code.
+if (effectiveProvider === "claude-cli") {
+  try {
+    assertProviderReady({ provider: "claude-cli" });
+    await assertProviderSignedIn({ provider: "claude-cli" });
+  } catch (err) {
+    console.error(`[test] FAIL: ${err.message}`);
     process.exit(1);
   }
 }
