@@ -31,11 +31,12 @@ import { DEFAULT_LIMITS, runSpend } from "./gates.ts";
 import { runLimitsOf } from "./limits.ts";
 import { reportOf } from "./report.ts";
 import { CHECKS_CAP, CLEANUP_MS, OUTSIDE_CLONE, fallbackSelections, UNKNOWN_DIR, type SuitesRequest, answerCode, claudeCodeOf, cleanup, removeWorkTrees, checksRan, parseFindings, parseSecondReview, resolveHead, roundResumeFindings, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
-import { CONCURRENCY, HARDENING, STOP_MARGIN_MS, SUITE_ONLY, SUITES, SUITE_IMAGE, TAIL_CHARS, atLimit, FAILED_IN, findPodman, floorMs, installArgs, installsFor, podmanProblem, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, type ContainerRun } from "./suites.ts";
+import { CONCURRENCY, HARDENING, STOP_MARGIN_MS, SUITE_ONLY, SUITES, SUITE_IMAGE, TAIL_CHARS, atLimit, FAILED_IN, findPodman, floorMs, installArgs, installsFor, main as suitesMain, podmanProblem, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, type ContainerRun } from "./suites.ts";
 import { INSTALL_ARGS, WORKFLOW, bunInstaller, dirProblem, holdsInstall, installDirs, preparePackages, type InstallRun } from "./packages.ts";
 import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, GROWTH_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
 import type { Ended, InitSummary, ResultSummary, SessionOutcome } from "./session.ts";
 import { fixtureGit } from "./fixture-git.ts";
+import { START_FLAGS, startFlagsProblem } from "./guard.ts";
 import { HOST_PATH_CHECK } from "./gate.ts";
 import { rebaseOnto, workflowsEntry } from "./rebase.ts";
 import { REBASE_MESSAGE } from "./run.ts";
@@ -2497,6 +2498,42 @@ export async function selfCheck(): Promise<number> {
       ok(threw.kind === "ran" && threw.results.every((r) => r.ok === null && r.note === "the container didn't start" && r.tail === "spawn failed"), "a container that can't start is no result, with why");
       const noSuites = await runSuites(base({ suites: [], installs: [] }));
       ok(noSuites.kind === "ran" && noSuites.results.length === 0, "no suites: none run");
+    });
+
+    await section("suites.ts --probe refuses a start without the runner's three flags, before a container starts (SMD-5376 PR 2b)", async () => {
+      let ran = 0;
+      const said: string[] = [];
+      const probe = async (): Promise<number> => { ran++; return 7; };
+      const say = (line: string): void => { said.push(line); };
+      const USAGE = `usage: bun ${START_FLAGS.join(" ")} scripts/agent-runner/suites.ts --probe`;
+      for (const flag of START_FLAGS) {
+        const lacking = START_FLAGS.filter((f) => f !== flag);
+        const before = ran;
+        const lines = said.length;
+        ok((await suitesMain(["--probe"], lacking, probe, say)) === 2 && ran === before && said.length === lines + 1 && said.at(-1) === `${startFlagsProblem(lacking)}\n${USAGE}` && (said.at(-1) ?? "").includes(`(this start had no ${flag})`), `started with every flag but ${flag}, --probe exits 2 on the one check's words and then the usage, said once, and the probe is not run`);
+      }
+      ok((await suitesMain(["--probe"], [...START_FLAGS], probe, say)) === 7 && ran === 1, "started with the three, the probe is run once and its exit is the command's");
+      const saidOf = async (argv: string[], flags: readonly string[]): Promise<string> => ((await suitesMain(argv, flags, probe, say)) === 2 ? (said.at(-1) ?? "") : "NOT REFUSED");
+      const saidBefore = said.length;
+      const usages = [await saidOf([], START_FLAGS), await saidOf(["--probe", "more"], START_FLAGS), await saidOf(["more", "--probe"], START_FLAGS), await saidOf(["--probe=1"], START_FLAGS), await saidOf(["--self-check"], START_FLAGS)];
+      ok(usages.every((u) => u === USAGE) && said.length === saidBefore + usages.length && ran === 1, "with the three, no argument, --probe with more before or after it, --probe=1 and --self-check are each told the usage alone, once, which gives the command with the three flags, and the probe is not run");
+      const bare = [await saidOf(["--probe"], []), await saidOf([], []), await saidOf(["--self-check"], []), await saidOf(["--probe", "more"], [])];
+      ok(bare.every((u) => u === `${startFlagsProblem([])}\n${USAGE}`) && ran === 1, "with no flag, whatever the arguments, --probe alone among them, the flags are told first: they are asked before the arguments are read");
+      // The file itself, started for real with no flag and with each one gone, each time with an argument that is no
+      // --probe, so that two checks stand before the probe: that the command asks the flags of the start it was given
+      // is what this shows. It is not started with the three: one check of main would then stand before podman
+      // (review pass 2).
+      const startHome = join(fixture, "suites-start-home");
+      mkdirSync(startHome, { mode: 0o700 });
+      const startedSuites = (flags: readonly string[]): { code: number | null; out: string; err: string } => {
+        const r = Bun.spawnSync([process.execPath, ...flags, join(import.meta.dir, "suites.ts"), "no-such-argument"], { cwd: startHome, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: startHome, TMPDIR: fixture, NO_COLOR: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" }, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 60_000, killSignal: "SIGKILL" });
+        return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString().trim() };
+      };
+      const realBare = [startedSuites([]), ...START_FLAGS.map((flag) => startedSuites(START_FLAGS.filter((f) => f !== flag)))];
+      ok(realBare.every((r, k) => r.code === 2 && r.out === "" && r.err === `${startFlagsProblem(k === 0 ? [] : START_FLAGS.filter((f) => f !== START_FLAGS[k - 1]))}\n${USAGE}`), `suites.ts started for real, with no flag and with each one gone, says the flags and the usage on its error stream and exits 2 (${realBare.map((r) => r.code).join(", ")})`);
+      const suitesText = readFileSync(join(import.meta.dir, "suites.ts"), "utf8");
+      const lastLine = suitesText.trimEnd().split("\n").at(-1) ?? "";
+      ok(lastLine === "if (import.meta.main) process.exit(await main(process.argv.slice(2), process.execArgv));" && suitesText.split("import.meta.main").length === 2, `and its last line, read as text, is the one place the file writes import.meta.main: it gives main the arguments after the file and the start's own flags, and exits on its answer, the arguments' half being what no start here can hold (found ${JSON.stringify(lastLine.slice(0, 140))}, and ${suitesText.split("import.meta.main").length - 1} place(s) that write it)`);
     });
 
     await section("podmanRunner on a stand-in podman: its arguments and environment, a rolling tail, and the kill at its limit (SMD-4998)", async () => {
