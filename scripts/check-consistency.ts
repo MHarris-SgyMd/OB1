@@ -1335,9 +1335,8 @@ function checkShellHazards(dirs: ContribDir[]) {
   }
   // The contribution directories, and each category's _shared/, the code they
   // import (contributionDirs() skips both _shared and the _template
-  // placeholders): the recipes' one Claude CLI spawn lives in
-  // recipes/_shared/ (SMD-1317), and a spawn there is shipped as much as one
-  // in a recipe. Never the placeholders, so this never depends on the display
+  // placeholders): code in recipes/_shared/ is shipped as much as a
+  // recipe's. Never the placeholders, so this never depends on the display
   // filter below to hide a placeholder's hits.
   const counts = scanLines(textFilesUnder([...dirs, ...sharedDirs()]), SHELL_HAZARDS.map(({ name, re, fileRe, only, what }) => ({
     name,
@@ -1384,7 +1383,8 @@ function sharedDirs() {
 // SMD-5449 then removed it: the recipes' `claude-cli` provider ran an agent
 // CLI on untrusted text, and shutting it in rested on the CLI's undocumented
 // internals (the maintainer's decision of 2026-12-19). This keeps a spawn from
-// growing back anywhere under recipes/. It reads the code files under recipes/: JavaScript and
+// growing back anywhere under recipes/. It reads the code files under
+// recipes/: JavaScript and
 // TypeScript in each extension, Python, shell, and an extensionless script by
 // its #! line (dotfiles, PowerShell, .cmd and package.json scripts are not
 // read). Comments are blanked: a whole-line one, and a trailing one after white

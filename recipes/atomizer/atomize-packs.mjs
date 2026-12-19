@@ -27,7 +27,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { assertKnownProvider, atomizeText } from "../_shared/atomize-text.mjs";
+import { assertKnownProvider, assertProviderReady, atomizeText } from "../_shared/atomize-text.mjs";
 import { loadEnv } from "./lib/env.mjs";
 
 // Load .env.local resolved relative to this script, not pwd. Lets users run
@@ -226,7 +226,7 @@ async function processInBatches(items, batchSize, fn) {
 // ── Provider config ─────────────────────────────────────────────────────────
 
 function resolveProviderConfig(opts) {
-  // Explicit CLI flag wins; otherwise let atomize-text.mjs auto-detect (defaults to 'openrouter').
+  // Explicit CLI flag wins; otherwise atomize-text.mjs's default, 'openrouter'.
   const provider = opts.provider || null;
 
   const atomizeOpts = {
@@ -237,7 +237,7 @@ function resolveProviderConfig(opts) {
 
   // Read credentials from .env.local-merged env, not just process.env. Without
   // this, a user following the README to put keys in recipes/atomizer/.env.local
-  // and then run `node atomize-packs.mjs --provider=openrouter` hits a spurious
+  // and then run `node atomize-packs.mjs --provider openrouter` hits a spurious
   // "requires OPENROUTER_API_KEY in env" error.
   if (provider === "anthropic") {
     atomizeOpts.anthropicApiKey = env.ANTHROPIC_API_KEY;
@@ -500,17 +500,20 @@ async function main() {
 
   const sources = opts.all ? KNOWN_SOURCES : [opts.source];
 
-  console.log(`\natomize-packs — ${opts.dryRun ? "DRY RUN" : "LIVE"} mode, concurrency: ${opts.concurrency}, provider: ${providerName}`);
-  console.log(`Sources: ${sources.join(", ")}\n`);
-
-  // A provider the shared atomizer does not know (a removed one: codex,
-  // claude-cli) stops the run here, not once a memory.
+  // What every call would refuse stops the run here, not once a memory: a
+  // provider the shared atomizer does not know (a removed one: codex,
+  // claude-cli) and, for a live run, a missing key, the default provider's
+  // too, which resolveProviderConfig does not require. A dry run makes no call.
   try {
-    assertKnownProvider(providerName);
+    if (opts.dryRun) assertKnownProvider(providerName);
+    else assertProviderReady({ provider: providerName, anthropicApiKey: atomizeOpts.anthropicApiKey, openrouterApiKey: atomizeOpts.openrouterApiKey });
   } catch (err) {
     console.error(err.message);
     process.exit(1);
   }
+
+  console.log(`\natomize-packs — ${opts.dryRun ? "DRY RUN" : "LIVE"} mode, concurrency: ${opts.concurrency}, provider: ${providerName}`);
+  console.log(`Sources: ${sources.join(", ")}\n`);
 
   const reports = [];
   for (const source of sources) {

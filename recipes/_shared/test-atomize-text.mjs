@@ -4,8 +4,9 @@
  * (SMD-4723, SMD-1317), with no network.
  *
  * fetch is stubbed, so a cell reads the request each provider would send.
- * The removed providers (codex, claude-cli: SMD-5449) are refused, by the
- * module and at each recipe's startup. gmail-smart-pull's own call (atomizeEmail) is imported and held here too:
+ * The removed providers (codex, SMD-1251; claude-cli, SMD-5449) are refused,
+ * by the module and at each recipe's startup. gmail-smart-pull's own call
+ * (atomizeEmail) is imported and held here too:
  * the email goes inside <INPUT>…</INPUT> with any closing tag in it escaped,
  * and a failed call's error carries no email or model text unless ATOMIZE_DEBUG=1.
  *
@@ -195,6 +196,10 @@ console.log("\n[8a] pull-gmail.mjs still runs as the entry script (this suite im
     const packsRun = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "atomizer", "atomize-packs.mjs"), "--source", "instagram", "--provider", "claude-cli", "--data-dir", join(scratch, "packs")], { env, stdout: "pipe", stderr: "pipe" });
     const packsOut = packsRun.stdout.toString() + packsRun.stderr.toString();
     assert(packsRun.exitCode === 1 && packsOut.includes("'codex' and 'claude-cli' providers were removed") && readFileSync(join(packDir, "pack.json"), "utf8") === packText && !existsSync(join(packDir, "atomization-errors.json")), "atomize-packs with claude-cli stops at startup, the pack as it was and no error file");
+    // And a live run with the default provider and no key: one check at startup, not a failure a memory.
+    const noKey = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "atomizer", "atomize-packs.mjs"), "--source", "instagram", "--data-dir", join(scratch, "packs")], { env, stdout: "pipe", stderr: "pipe" });
+    const noKeyOut = noKey.stdout.toString() + noKey.stderr.toString();
+    assert(noKey.exitCode === 1 && noKeyOut.includes("requires OPENROUTER_API_KEY") && readFileSync(join(packDir, "pack.json"), "utf8") === packText && !existsSync(join(packDir, "atomization-errors.json")), "atomize-packs with no provider named and no key stops at startup, the pack as it was");
     const sanity = Bun.spawnSync([process.execPath, join(import.meta.dir, "..", "atomizer", "test-atomize.mjs"), "--provider=claude-cli"], { env, stdout: "pipe", stderr: "pipe" });
     const sanityOut = sanity.stdout.toString() + sanity.stderr.toString();
     assert(sanity.exitCode === 1 && sanityOut.includes("'codex' and 'claude-cli' providers were removed"), "the sanity test with claude-cli fails saying it was removed");

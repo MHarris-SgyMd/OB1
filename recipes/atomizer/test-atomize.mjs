@@ -4,7 +4,7 @@
  *
  * Runs a deliberately-compound synthetic paragraph through the atomizer and
  * prints the atoms. Useful to verify your provider of choice (OpenRouter,
- * or Anthropic) is reachable before running any of the live
+ * Anthropic) is reachable before running any of the live
  * scripts.
  *
  * Usage:

@@ -26,7 +26,7 @@ The LLM call is [`recipes/_shared/atomize-text.mjs`](../_shared/atomize-text.mjs
   - Anthropic API key (direct)
 
 > [!WARNING]
-> The atomizer used to include a `codex` provider that ran `codex exec --dangerously-bypass-approvals-and-sandbox`. That path was **removed**. The atomizer feeds arbitrary user-controlled memory/email text into the LLM — running a sandbox-bypass agent on untrusted input is a prompt-injection → local-code-execution primitive. Use one of the providers above: the two HTTP APIs (OpenRouter, Anthropic) only generate text. The recipes' `claude-cli` provider, which ran `claude -p`, was removed (SMD-5449): an agent CLI fed untrusted text is no text provider, and shutting it in rested on the CLI's undocumented internals. A run that names it is refused at startup, naming the providers to use. If you have an older checkout that still references `--provider=codex` or `claude-cli`, upgrade.
+> The atomizer used to include a `codex` provider that ran `codex exec --dangerously-bypass-approvals-and-sandbox`. That path was **removed**. The atomizer feeds arbitrary user-controlled memory/email text into the LLM — running a sandbox-bypass agent on untrusted input is a prompt-injection → local-code-execution primitive. Use one of the providers above: the two HTTP APIs (OpenRouter, Anthropic) only generate text. The recipes' `claude-cli` provider, which ran `claude -p`, was removed (SMD-5449): an agent CLI fed untrusted text is no text provider, and shutting it in rested on the CLI's undocumented internals. A run that names it is refused at startup, naming the providers to use. If a script of yours still passes `codex` or `claude-cli`, switch it to `openrouter` or `anthropic`; without an API key to spare there is no provider yet (SMD-5443 is filed for a local one).
 
 ## Credentials You'll Need
 
@@ -67,7 +67,7 @@ OPENROUTER_API_KEY=sk-or-v1-your-key
 SELF_EMAILS=you@example.com
 ```
 
-If you prefer the direct Anthropic API, set `ANTHROPIC_API_KEY` and pass `--provider=anthropic` to the scripts. A `.env.example` template ships alongside this recipe; copy it to `.env.local` and fill in real values.
+If you prefer the direct Anthropic API, set `ANTHROPIC_API_KEY` and pass `--provider anthropic` to `atomize-packs.mjs`, or `--provider=anthropic` to the Gmail tools. A `.env.example` template ships alongside this recipe; copy it to `.env.local` and fill in real values.
 
 > [!IMPORTANT]
 > `.env.local` is loaded script-relative (via `import.meta.url` → `fileURLToPath`), so you can run the scripts from any working directory — `node recipes/atomizer/test-atomize.mjs`, `node test-atomize.mjs` from the recipe folder, etc. Keys are UPPER_SNAKE_CASE and single-line values only; `process.env` takes precedence over file values. Bun itself loads `.env` and `.env.local` from the directory you run it in into `process.env`, so those beat this folder's file for the Gmail tools: run them from this folder, or as `bun --no-env-file <script>`.
