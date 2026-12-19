@@ -30,7 +30,7 @@
 import { SQL } from "bun";
 import { existsSync, readFileSync } from "node:fs";
 import { loadEnv } from "./env.ts";
-import { EVAL_BASE, EVAL_HEADERS, applyPrompt, parseSpec } from "./lib.ts";
+import { embedMany, parseSpec, toVector } from "./lib.ts";
 import type { LmeQuestion } from "./lib.ts";
 type Question = Pick<LmeQuestion, "question_id" | "question_type" | "question" | "answer_session_ids" | "haystack_session_ids" | "haystack_sessions" | "haystack_dates">;
 
@@ -65,24 +65,6 @@ const map: SidMap = existsSync(MAP_PATH) ? (JSON.parse(readFileSync(MAP_PATH, "u
 if (!Object.keys(map).length) { console.error(`no map at ${MAP_PATH}; run the eval-longmemeval load first.`); process.exit(2); }
 const idToSids = new Map<string, string[]>();
 for (const [sid, id] of Object.entries(map)) idToSids.set(id, [...(idToSids.get(id) ?? []), sid]);
-
-async function embedMany(texts: string[]): Promise<number[][]> {
-  const out: number[][] = [];
-  for (let i = 0; i < texts.length; i += BATCH) {
-    const slice = texts.slice(i, i + BATCH).map((t) => applyPrompt(spec, t, true));
-    const r = await fetch(`${EVAL_BASE}/embeddings`, {
-      method: "POST", headers: EVAL_HEADERS,
-      body: JSON.stringify({ model: spec.name, input: slice, ...(spec.dims ? { dimensions: spec.dims } : {}) }),
-    });
-    if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
-    const data = (await r.json()) as { data: { index: number; embedding: number[] }[] };
-    const sorted = [...data.data].sort((a, b) => a.index - b.index).map((d) => d.embedding);
-    for (const v of sorted) if (v.length !== DIM) throw new Error(`provider returned ${v.length}-wide vectors for vector(${DIM})`);
-    out.push(...sorted);
-  }
-  return out;
-}
-const toVector = (v: number[]) => `[${v.join(",")}]`;
 
 const sql = new SQL({ url: URL_, max: 4 });
 
@@ -127,7 +109,7 @@ const use = MAXQ ? scored.slice(0, MAXQ) : scored;
 console.log(`▸ sweeping ${use.length} questions × ${rules.length} rules × ${KS.length} k — ${EMBED_MODEL}`);
 
 const filterFor = (q: Question) => ({ lme_q: [q.question_id] });
-const qvs = await embedMany(use.map((q) => q.question));
+const qvs = await embedMany(spec, use.map((q) => q.question), { isQuery: true, batch: BATCH, expectDim: DIM });
 const t0 = Date.now();
 let outside = 0;
 
