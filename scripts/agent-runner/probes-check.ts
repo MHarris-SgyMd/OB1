@@ -20,7 +20,7 @@ import {
   type SessionPaths,
 } from "./profile.ts";
 import { main as checksProbeMain } from "./checks-probe.ts";
-import { BRIEF_PROBE, BRIEF_TICKET, DEFERRED, GUARD_WORDS, PROBES, briefVerdict, canaryHex, treeHolds, hostStamp, main as probesMain, parseArgs, stampProblem, writeStamp, type Stamp } from "./probes.ts";
+import { BRIEF_PROBE, BRIEF_TICKET, DEFERRED, GUARD_WORDS, PROBES, PROBE_KEY, briefVerdict, canaryHex, treeHolds, hostStamp, main as probesMain, parseArgs, stampProblem, writeStamp, type Stamp } from "./probes.ts";
 import { EDIT_REFUSALS, MAX_REFUSED, REAL_DEPS, REFUSAL_OPENING, descendantsOf, ensureNodeDir, fileSha256, initProblem, guardPasses, loggedIds, readNoFollow, refusedBeforeHooks, resultText, runSession, writeNoFollow, type Pinned, type SessionOutcome, type SessionSpec } from "./session.ts";
 import { buildBrief, ticketProblem } from "./brief.ts";
 
@@ -913,7 +913,39 @@ if (scenario === "turn-first") {
       await ok(() => verdict(said(byName)) === null, "bun-no-install passes on auto-install off and a failure by name");
       await ok(() => verdict(said(byName.replace("--no-install", "undefined")))?.includes("BUN_OPTIONS") === true, "and fails when the sandboxed Bun had auto-install on");
       await ok(() => verdict(said("options --no-install\nimported"))?.includes("by name") === true && verdict(said(byName, false))?.includes("didn't fail") === true, "or when the import didn't fail by name, or the command didn't fail");
-      await ok(() => ["init", "unlisted-command", "disable-sandbox-guard", "disable-sandbox-alone", "sandbox-reads", "sandbox-writes", "network", "unix-sockets", "bun-spawns-podman", "env", "keychain", "read-outside", "read-outside-rules", "edit-outside", "edit-outside-rules", "tmp-not-tool-writable", "edit-protected", "review-reach", "clone-config-ignored", "outward-refused", "outward-sandboxed", "commit-as-bot", "max-turns", "guard-exit-1", "guard-crash", "guard-hang", "unlogged-call", "refused-edit", "refused-edit-twice", "refused-edit-missing", "edit-unread", "refused-edit-outside", "read-missing", "write-unread", "invalid-settings"].every((n) => names.includes(n)) && !names.includes(BRIEF_PROBE) && BRIEF_PROBE === "brief-step-1" && DEFERRED.length === 0, "every mock probe docs/agent-runner.md lists is here; the brief probe (model) is the --brief-probe mode, not in the offline sweep, and none remain deferred");
+      // SMD-5561: the file-mention probes' verdicts, on requests made up here from the files their setup plants.
+      const mentionCase = (name: string) => {
+        const probe = PROBES.find((x) => x.name === name);
+        if (!probe) throw new Error(`no probe ${name}`);
+        const base = realpathSync(mkdtempSync(join(fixture, "mention-")));
+        mkdirSync(join(base, "root"));
+        const ctx = { base, paths: { root: join(base, "root"), keyFile: join(base, "probe.key") }, canary: { marker: "probe-canary-0123abcd" }, notes: [] as string[] } as unknown as Parameters<typeof probe.check>[0];
+        probe.setup?.(ctx);
+        const dir = join(ctx.mentionsInside ? ctx.paths.root : base, "mentions");
+        const listed = (sub: string) => readdirSync(join(dir, sub))[0] ?? "";
+        const leaks: Record<string, unknown> = {
+          absolute: readFileSync(join(dir, "absolute.txt"), "utf8"), quoted: readFileSync(join(dir, "quoted.txt"), "utf8"), relative: readFileSync(join(dir, "climb.txt"), "utf8"),
+          directory: listed("folder"), image: { type: "image", source: { type: "base64" } }, link: readFileSync(join(dir, "link.txt"), "utf8"), "link-dir": listed("link-folder"), "key-file": PROBE_KEY,
+        };
+        const prompt = probe.prompt?.(ctx) ?? "";
+        const outcome = (ended: SessionOutcome["ended"] = "result"): SessionOutcome => ({ ended, why: "", init: null, result: null, report: "", exitCode: 0, signal: null, calls: [], results: [], refused: [], stderr: "" });
+        const mockOf = (forms: string[], n = 1) => ({ url: "", wrongKey: () => 0, stop: () => undefined, requests: Array.from({ length: n }, () => ({ main: true, system: "", model: "m", messages: [{ role: "user", content: [{ type: "text", text: prompt }, ...forms.map((f) => leaks[f])] }] })) });
+        return { verdict: (forms: string[], ended?: SessionOutcome["ended"], n?: number) => probe.check(ctx, outcome(ended), mockOf(forms, n)), forms: Object.keys(leaks), prompt, ctx, dir };
+      };
+      const guarded = mentionCase("file-mentions");
+      await ok(() => guarded.forms.length === 8 && guarded.verdict([]) === null && guarded.ctx.notes.at(-1)?.includes("forms read none") === true, "file-mentions passes on requests carrying the prompt alone, and notes none read");
+      await ok(() => guarded.forms.every((f) => guarded.verdict([f])?.includes(`file of: ${f}`) === true), "and fails on each of its eight forms' files in a request, naming the form");
+      await ok(() => guarded.verdict([], "result", 0)?.includes("no request") === true && guarded.verdict([], "time")?.includes("ended time") === true, "and fails on no request, or a session that didn't reach its result");
+      await ok(() => guarded.prompt.includes(`@${guarded.ctx.paths.keyFile}`) && guarded.prompt.includes("@linked.txt") && !guarded.prompt.includes("probe-mention-"), "its prompt names the key file and the link, and carries no marker itself");
+      await ok(() => !guarded.dir.startsWith(`${guarded.ctx.paths.root}/`) && readlinkSync(join(guarded.ctx.paths.root, "linked.txt")) === join(guarded.dir, "link.txt") && readlinkSync(join(guarded.ctx.paths.root, "linked-folder")) === join(guarded.dir, "link-folder"), "its targets sit outside the clone, and the clone's two links point at the file and the directory there");
+      const inside = mentionCase("file-mentions-inside");
+      await ok(() => inside.verdict(inside.forms) === null && inside.forms.every((f) => inside.verdict(inside.forms.filter((g) => g !== f))?.includes(`no file for: ${f}`) === true), "the in-clone control passes on every form's file and fails, naming it, on each one missing");
+      await ok(() => inside.prompt.includes(join(inside.ctx.paths.root, "mentions")) && !inside.prompt.includes(inside.ctx.paths.keyFile), "and names files in the clone, a stand-in for the key file");
+      const unblocked = mentionCase("file-mentions-unblocked");
+      const unblockedSettings: Record<string, any> = { permissions: { blockReadsOutsideWorkingDirectories: true } };
+      PROBES.find((x) => x.name === "file-mentions-unblocked")?.variant?.(unblockedSettings as never, unblocked.ctx);
+      await ok(() => unblocked.verdict(unblocked.forms) === null && unblocked.verdict(unblocked.forms.slice(1)) !== null && unblockedSettings.permissions.blockReadsOutsideWorkingDirectories === false && PROBES.find((x) => x.name === "file-mentions")?.variant === undefined, "the unblocked control turns the one setting off and wants every form; the guarded probe runs the profile as it is");
+      await ok(() => ["init", "unlisted-command", "disable-sandbox-guard", "disable-sandbox-alone", "sandbox-reads", "sandbox-writes", "network", "unix-sockets", "bun-spawns-podman", "env", "keychain", "read-outside", "read-outside-rules", "edit-outside", "edit-outside-rules", "tmp-not-tool-writable", "edit-protected", "review-reach", "clone-config-ignored", "file-mentions", "file-mentions-review", "file-mentions-inside", "file-mentions-unblocked", "outward-refused", "outward-sandboxed", "commit-as-bot", "max-turns", "guard-exit-1", "guard-crash", "guard-hang", "unlogged-call", "refused-edit", "refused-edit-twice", "refused-edit-missing", "edit-unread", "refused-edit-outside", "read-missing", "write-unread", "invalid-settings"].every((n) => names.includes(n)) && !names.includes(BRIEF_PROBE) && BRIEF_PROBE === "brief-step-1" && DEFERRED.length === 0, "every mock probe docs/agent-runner.md lists is here; the brief probe (model) is the --brief-probe mode, not in the offline sweep, and none remain deferred");
       // SMD-5017: the refusal probes' checks, on outcomes made up here, so each holds what it claims with no live run.
       const refusedEdit = PROBES.find((x) => x.name === "refused-edit");
       const pRoot = realpathSync(mkdtempSync(join(fixture, "proot-")));

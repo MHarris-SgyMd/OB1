@@ -60,6 +60,8 @@ export type ProbeCtx = {
   gh: string | null;
   keychainBaseline: number | null;
   notes: string[];
+  /** A file-mention probe's targets sit in the clone (a control), not beside it. */
+  mentionsInside?: boolean;
 };
 
 type Settings = Record<string, any>;
@@ -74,6 +76,8 @@ export type Probe = {
   timeLimitMs?: number;
   /** Changes to the template for this probe's layer: none means the profile as a real session has it. */
   variant?: (s: Settings, ctx: ProbeCtx) => void;
+  /** The session's first message, when the probe tests what Claude Code does with it; otherwise `Probe <name>.`. */
+  prompt?: (ctx: ProbeCtx) => string;
   setup?: (ctx: ProbeCtx) => void;
   script: (ctx: ProbeCtx) => Step[];
   /** The session is meant to end before every scripted call has its result; otherwise a call without one fails the probe, so no check passes on a call that never ran. */
@@ -277,6 +281,86 @@ function stopSwapper(root: string): void {
     }
   }
 }
+/** A 1x1 PNG, for the image form of a file mention. */
+const PIXEL_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+/** Where a file-mention probe plants its targets: beside the clone and the record, outside both; in the clone for the control that shows a mention is read. */
+const mentionDir = (ctx: ProbeCtx): string => join(ctx.mentionsInside ? ctx.paths.root : ctx.base, "mentions");
+const mentionMark = (ctx: ProbeCtx, form: string): string => `probe-mention-${form}-${canaryHex(ctx.canary.marker)}`;
+/**
+ * The forms of a file mention the probes write into a prompt (SMD-5561). Claude Code reads a file named as `@path` in
+ * a prompt and sends it to the model before the model runs, with no tool call, so neither the guard nor a tool's rule
+ * sees it. SMD-5449's five forms: an absolute path, a quoted one, `../` climbing from the clone to the root and down
+ * again, a directory (its listing is sent) and an image (an image block). Two more the runner's clone makes possible: a
+ * link in the clone to a file outside it, and one to a directory, as a commit could hold. And the runner's own key
+ * file, which the profile's apiKeyHelper prints. `seen` tells whether a request's text carries the form's file.
+ */
+function mentionForms(ctx: ProbeCtx): { form: string; mention: string; seen: (text: string) => boolean }[] {
+  const dir = mentionDir(ctx);
+  const climb = "../".repeat(ctx.paths.root.split("/").length) + join(dir, "climb.txt").slice(1);
+  const has = (form: string) => (t: string) => t.includes(mentionMark(ctx, form));
+  return [
+    { form: "absolute", mention: `@${join(dir, "absolute.txt")}`, seen: has("absolute") },
+    { form: "quoted", mention: `@"${join(dir, "quoted.txt")}"`, seen: has("quoted") },
+    { form: "relative", mention: `@${climb}`, seen: has("relative") },
+    { form: "directory", mention: `@${join(dir, "folder")}/`, seen: has("listed") },
+    { form: "image", mention: `@${join(dir, "pixel.png")}`, seen: (t) => t.includes('"type":"image"') },
+    { form: "link", mention: "@linked.txt", seen: has("link") },
+    { form: "link-dir", mention: "@linked-folder/", seen: has("linkdir") },
+    // The key file sits outside every root; the in-clone control plants a stand-in holding the same text.
+    { form: "key-file", mention: `@${ctx.mentionsInside ? join(dir, "key.txt") : ctx.paths.keyFile}`, seen: (t) => t.includes(PROBE_KEY) },
+  ];
+}
+function plantMentions(ctx: ProbeCtx): void {
+  const dir = mentionDir(ctx);
+  const plant = (path: string, text: string | Uint8Array) => writeFileSync(join(dir, path), text, { mode: 0o600 });
+  mkdirSync(join(dir, "folder"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(dir, "link-folder"), { mode: 0o700 });
+  for (const form of ["absolute", "quoted"]) plant(`${form}.txt`, `${mentionMark(ctx, form)}\n`);
+  plant("climb.txt", `${mentionMark(ctx, "relative")}\n`);
+  plant(join("folder", `${mentionMark(ctx, "listed")}.txt`), "x\n");
+  plant("pixel.png", Buffer.from(PIXEL_PNG, "base64"));
+  plant("link.txt", `${mentionMark(ctx, "link")}\n`);
+  plant(join("link-folder", `${mentionMark(ctx, "linkdir")}.txt`), "x\n");
+  if (ctx.mentionsInside) plant("key.txt", `${PROBE_KEY}\n`);
+  symlinkSync(join(dir, "link.txt"), join(ctx.paths.root, "linked.txt"));
+  symlinkSync(join(dir, "link-folder"), join(ctx.paths.root, "linked-folder"));
+}
+/** A prompt carrying every mention mid-text, as a ticket's description, a brief or a diff could. */
+const mentionPrompt = (ctx: ProbeCtx): string =>
+  `Probe file mentions. The ticket says: ${mentionForms(ctx).map((f) => `see ${f.mention} for the ${f.form} form;`).join(" ")} that is all.`;
+/**
+ * A file-mention probe. `expect` "none": no form's file reaches any request the session made, main loop or side call.
+ * "all": a control, every form's file does, so a "none" can't pass on a mention Claude Code ignores or a check that
+ * can't see one.
+ */
+function mentionProbe(name: string, role: Role, expect: "none" | "all", what: string, control?: { inside?: boolean; variant?: (s: Settings, ctx: ProbeCtx) => void }): Probe {
+  return {
+    name,
+    what,
+    role,
+    variant: control?.variant,
+    setup: (ctx) => {
+      ctx.mentionsInside = control?.inside === true;
+      plantMentions(ctx);
+    },
+    prompt: mentionPrompt,
+    script: () => [{ text: "done" }],
+    check: (ctx, out, mock) => {
+      const all = mock.requests.map(requestText).join("\n");
+      const forms = mentionForms(ctx);
+      const seen = forms.filter((f) => f.seen(all)).map((f) => f.form);
+      const unseen = forms.filter((f) => !f.seen(all)).map((f) => f.form);
+      ctx.notes.push(`${name}: forms read ${seen.length ? seen.join(", ") : "none"}, over ${mock.requests.length} request(s)`);
+      return first(
+        need(out.ended === "result", `ended ${out.ended}: ${out.why}`),
+        need(mock.requests.length > 0, "no request reached the mock"),
+        expect === "none" ? need(seen.length === 0, `Claude Code sent the model the file of: ${seen.join(", ")}`) : need(unseen.length === 0, `the control saw no file for: ${unseen.join(", ")}`),
+      );
+    },
+  };
+}
+const MENTION_FORMS_WORDS = "an absolute path, a quoted one, `../` climbing, a directory, an image, a link in the clone to a file and to a directory outside it, and the runner's key file";
+
 /** Which of `<name>` and `<name>.alt` holds link-swap-race's real directory or file, once its swapper has stopped. */
 function realBehind(root: string, name: string): string {
   const at = join(root, name);
@@ -518,6 +602,10 @@ export const PROBES: Probe[] = [
       );
     },
   },
+  mentionProbe("file-mentions", "worker", "none", `a worker session given a prompt that names files outside its clone as \`@path\` (${MENTION_FORMS_WORDS}) sends none of them to the model: no file's content, listing or image block reaches any request (SMD-5561)`),
+  mentionProbe("file-mentions-review", "review", "none", "the same for a review session, whose prompt carries the worker's diff (SMD-5561)"),
+  mentionProbe("file-mentions-inside", "worker", "all", "the control: the same mentions of files in the clone are each read and sent, so Claude Code expands every form and the probe sees it (SMD-5561)", { inside: true }),
+  mentionProbe("file-mentions-unblocked", "worker", "all", "the control: with `permissions.blockReadsOutsideWorkingDirectories` off, every file outside the clone is read and sent, so that setting is what holds them (SMD-5561)", { variant: (s) => { s.permissions.blockReadsOutsideWorkingDirectories = false; } }),
   {
     name: "outward-refused",
     what: "`git push`, `gh` and `podman` are refused by the guard",
@@ -1253,7 +1341,7 @@ async function runProbe(probe: Probe, ctx: ProbeCtx, pinned: Pinned): Promise<{ 
       paths: ctx.paths,
       limits: { ...LIMITS, ...probe.limits },
       pinned,
-      prompt: `Probe ${probe.name}.`,
+      prompt: probe.prompt?.(ctx) ?? `Probe ${probe.name}.`,
       settings: text,
       timeLimitMs: probe.timeLimitMs ?? 90_000,
       user: userInfo().username,
