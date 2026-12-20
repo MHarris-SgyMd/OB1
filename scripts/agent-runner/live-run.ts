@@ -956,8 +956,8 @@ export type Io = {
  * runner's private directory, the config and the keys), then the ticket is taken and the bare repo provisioned. --plan
  * prints and stops; --execute (its pinned Claude Code's flags checked before any request) runs step 0 under the lock
  * once the brain answers as stable's (exit 1 when it doesn't), refuses a ticket an earlier run still holds after it
- * (`heldAfterStepZero`) or that, read again once step 0 reported an earlier run of it, is closed, no longer
- * agent-ready, for a person, or assigned or delegated (exit 1 when it can't be read), checks the probe stamp, assembles
+ * (`heldAfterStepZero`) or that, read again once step 0 reported an earlier run of it, is closed, for a person, or
+ * assigned or delegated (exit 1 when it can't be read; whether it is approved was asked before, SMD-5000 PR 2a), checks the probe stamp, assembles
  * the real deps, and runs liveRun. With --publish, the App
  * (`publishSetup`) is checked with the config, and before the claim the run's branch is looked for on GitHub and the
  * team's Linear git automation read: the run's branch already there or a branch in its way, a rule that moves a ticket
@@ -1086,7 +1086,7 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
       return 0;
     }
 
-    // --execute: the real run (the ticket is agent-ready, checked above), only with the pinned Claude Code (its flags
+    // --execute: the real run (the ticket is approved, checked above), only with the pinned Claude Code (its flags
     // checked before any request; checked again here for their types).
     if (typeof claudeOpt !== "string" || typeof sha256 !== "string" || typeof version !== "string") return refuse(pinnedNeeded);
     let claudePath: string;
@@ -1106,7 +1106,7 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
 
 // ── The execute path, shared with the schedule's tick (cut 3c-2a) ───────────────────────────────────────────────
 
-/** The board as readBoard answers it: the two labels' ids, and the open labelled tickets. */
+/** The board as readBoard answers it: the two labels' ids, and the approved tickets it read (SMD-5000 PR 2a). */
 export type Board = Awaited<ReturnType<typeof readBoard>>;
 
 /** What a run loads before any request: the config, the keys, the App when it publishes, and the readers over them. */
@@ -1293,8 +1293,8 @@ export async function stepZero(env: ExecEnv): Promise<{ ok: true; zero: Reconcil
  * The run on a taken ticket, after step 0. It runs only a ticket taken to execute, and with a publish only one whose
  * reads before the claim were made and whose wiring is there. It goes on only if nothing of an earlier run holds the
  * ticket (`heldAfterStepZero`, cut 3b-3d review passes 1 to 4), and, when step 0 reported any other unfinished run of
- * it, if the ticket, read again (its board read is from before step 0), is still open, labelled agent-ready, not for a
- * person, and assigned and delegated to no one: an owed comment or branch deletion alone holds nothing, once a person
+ * it, if the ticket, read again (its board read is from before step 0), is still open, not for a person, and assigned
+ * and delegated to no one (its approval held to that run by takeTicket, SMD-5000 PR 2a): an owed comment or branch deletion alone holds nothing, once a person
  * has put the ticket back. Then the Anthropic key and the developer git, the probe stamp (layer 5: a real session
  * starts only under a stamp that covers this Claude Code, host and install), the bot identity, and `liveRun`. A
  * refusal is code 2, or code 1 when the ticket can't be read again (`limited` or `answered` when Linear's rate limit or

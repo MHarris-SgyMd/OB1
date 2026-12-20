@@ -191,13 +191,17 @@ export const APPROVED_QUERY = `query($team: String!, $numbers: [Float!], $initia
   }
 }`;
 
-/** The open tickets of the team carrying the ready label in a project of the initiative, by identifier alone (the dry run's list). */
+/**
+ * The Backlog tickets of the team carrying the ready label in a project of the initiative, by identifier alone (the dry
+ * run's list). Backlog alone: a ticket the runner took carries the label in another state (board.ts `moveToInProgress`),
+ * and is no ticket to ask an approval for (review pass 2).
+ */
 export const LABELLED_QUERY = `query($team: String!, $label: String!, $initiative: ID!, $after: String) {
   issues(first: 100, after: $after, filter: {
     team: { key: { eq: $team } },
     labels: { some: { name: { eq: $label } } },
     project: { initiatives: { some: { id: { eq: $initiative } } } },
-    state: { type: { nin: ["completed", "canceled", "duplicate"] } }
+    state: { type: { eq: "backlog" } }
   }) {
     pageInfo { hasNextPage endCursor }
     nodes { identifier }

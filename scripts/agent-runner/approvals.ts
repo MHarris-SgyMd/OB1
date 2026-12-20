@@ -41,6 +41,7 @@ export function approvalOf(v: unknown): TicketApproval | null {
     approvedAt: a.approvedAt,
     live: a.live,
     notLive: notLive as string[] | null,
+    matchesCopy: typeof a.matchesCopy === "boolean" ? a.matchesCopy : null,
   };
 }
 
@@ -112,7 +113,17 @@ export async function readApprovals(fetchImpl: Fetch, cfg: Config, key: string |
  * (`held`); one whose ticket can't be read either answers `unreadable`, which holds every ticket. No runs directory is no
  * runs. A record pruned after 90 days is no run, which leaves an approval older than it standing.
  */
-export type LastRuns = { last: Map<string, { run: string; startedAt: string; outcome: string | null }>; held: Map<string, string> } | { unreadable: string };
+export type LastRuns = { last: Map<string, { run: string; startedAt: string; outcome: string | null; endsAt: string | null }>; held: Map<string, string> } | { unreadable: string };
+
+/**
+ * When a run's attempt ended, for the approval check (review pass 2): a published run's PR's end (null while it is
+ * open: step 0 records `prEnd` when it reads the PR closed, merged or handed over), else the run's own end, or its start
+ * where the record keeps no end (a run that died, which step 0 settles).
+ */
+export function attemptEnd(r: Pick<RunRecord, "outcome" | "endedAt" | "startedAt" | "prEnd">): string | null {
+  if (r.outcome === "published") return typeof r.prEnd?.at === "string" ? r.prEnd.at : null;
+  return typeof r.endedAt === "string" ? r.endedAt : r.startedAt;
+}
 
 export function lastRuns(state: string, except: string | null = null): LastRuns {
   try {
@@ -123,7 +134,7 @@ export function lastRuns(state: string, except: string | null = null): LastRuns 
   }
   const listed = listRuns(state);
   if (!listed.exists) return { unreadable: `${runsDir(state)} can't be read` };
-  const last = new Map<string, { run: string; startedAt: string; outcome: string | null }>();
+  const last = new Map<string, { run: string; startedAt: string; outcome: string | null; endsAt: string | null }>();
   const held = new Map<string, string>();
   /** Holds the ticket a record that can't be read names; false when its ticket can't be read either. */
   const hold = (name: string): boolean => {
@@ -158,7 +169,7 @@ export function lastRuns(state: string, except: string | null = null): LastRuns 
     const k = r.ticket.toUpperCase();
     const prev = last.get(k);
     // A start time that can't be read wins and stays, so the rule holds the ticket (select.ts approvalVerdict).
-    if (!prev || (Number.isFinite(Date.parse(prev.startedAt)) && !(Date.parse(r.startedAt) <= Date.parse(prev.startedAt)))) last.set(k, { run: r.run, startedAt: r.startedAt, outcome: r.outcome });
+    if (!prev || (Number.isFinite(Date.parse(prev.startedAt)) && !(Date.parse(r.startedAt) <= Date.parse(prev.startedAt)))) last.set(k, { run: r.run, startedAt: r.startedAt, outcome: r.outcome, endsAt: attemptEnd(r) });
   }
   return { last, held };
 }

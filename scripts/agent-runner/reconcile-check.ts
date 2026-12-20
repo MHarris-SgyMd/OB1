@@ -649,7 +649,7 @@ export async function selfCheck(): Promise<number> {
       ok(!c.t.seq.some((s) => s.startsWith("update")), "started since: dropped");
       const dd = pub(["other"], { name: "Backlog", type: "backlog" });
       await reconcile(dd.t.d);
-      ok(dd.t.seq.includes("update:st-ip:-"), "not labelled agent-ready (a ticket taken on an approval alone, SMD-5000 PR 2a): moved to In Progress all the same");
+      ok(dd.t.seq.includes("update:st-ip:labels"), "not labelled agent-ready (a ticket taken on an approval alone, SMD-5000 PR 2a): moved to In Progress all the same, the label put on in the same write (review pass 2)");
     });
 
     await section("an owed comment, rebuilt from the record in the runner's words", async () => {

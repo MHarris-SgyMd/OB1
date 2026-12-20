@@ -885,8 +885,8 @@ async function handBackWrite(d: ReconcileDeps, ticket: string, move: boolean, la
 
 /**
  * Retry a run's owed steps: the release (its own reason), the hand-back's Linear write (a move to Backlog and a relabel,
- * as one guarded write), a move to In Progress while the ticket hasn't started and is still labelled `agent-ready` and
- * not for a person (a published run's), the deletion of a closed PR's branch while it is where the PR left it (cut
+ * as one guarded write), a move to In Progress while the ticket hasn't started and is not for a person (a published
+ * run's; `agent-ready` put on in the same write, not asked, SMD-5000 PR 2a), the deletion of a closed PR's branch while it is where the PR left it (cut
  * 3b-3b), and the comments last, each rebuilt from the record so it says what landed. A step the ticket's state makes
  * moot is dropped, said in the record's notes. An owed publish is retried apart (retryPublish, cut 3b-3c). Each step's
  * result is written to the record as it lands. The Linear writes and comments wait while a release a retry may land is
@@ -951,7 +951,7 @@ async function retryOwed(d: ReconcileDeps, dir: string, r: RunRecord, brain: Bra
         did.push(`dropped the move to In Progress: ${why}`);
         r = drop((o) => o.kind === "move" && o.to === "In Progress", (rec) => { rec.notes.push(`step 0: the owed move of ${ticket} to In Progress was dropped: ${why}`); });
       } else {
-        const moved = await moveToInProgress(d.gql, d.cfg, ticket);
+        const moved = await moveToInProgress(d.gql, d.cfg, ticket, d.readyLabelId);
         if (moved.ok) {
           did.push("moved to In Progress");
           r = drop((o) => o.kind === "move" && o.to === "In Progress");

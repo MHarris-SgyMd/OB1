@@ -199,6 +199,8 @@ export type TicketApproval = {
   approvedAt: string;
   live: boolean;
   notLive: string[] | null;
+  /** Whether both hashes equal the brain's copy now (the listing's `matchesCopy`); null when there is no copy or it wasn't said. */
+  matchesCopy: boolean | null;
 };
 
 /**
@@ -207,8 +209,13 @@ export type TicketApproval = {
  */
 export type ApprovalsRead = { ownAgentId: string; tickets: string[]; of: (identifier: string) => TicketApproval[] } | { unreadable: string };
 
-/** The runner's last run on a ticket that counts against its approvals, none, or why its records can't say. */
-export type LastRunRead = { run: string; startedAt: string; outcome: string | null } | null | { unreadable: string };
+/**
+ * The runner's last run on a ticket that counts against its approvals, none, or why its records can't say. `endsAt` is
+ * when the attempt ended (review pass 2): a published run's PR's end, or the run's own end (its start where its record
+ * keeps none, as a run that died before step 0 settled it does); null while a published run's PR is open, when the
+ * ticket is still the runner's.
+ */
+export type LastRunRead = { run: string; startedAt: string; outcome: string | null; endsAt: string | null } | null | { unreadable: string };
 
 /** What the approval check reads besides the ticket: the brain's approvals, and the runner's own last run on each ticket. */
 export type ApprovalFacts = { read: ApprovalsRead; lastRun: (identifier: string) => LastRunRead };
@@ -249,7 +256,11 @@ export function approvalVerdict(t: Ticket, facts: ApprovalFacts): { reasons: str
   if ("unreadable" in facts.read) return held(`its approvals can't be read: ${facts.read.unreadable}`);
   const last = facts.lastRun(t.identifier);
   if (last !== null && "unreadable" in last) return held(`${RUN_RECORDS_LIMIT} whether it ran ${t.identifier} since an approval: ${last.unreadable}`);
-  if (last !== null && !Number.isFinite(time(last.startedAt))) return held(`${RUN_RECORDS_LIMIT} when its run ${last.run} on it started`);
+  if (last !== null && (!Number.isFinite(time(last.startedAt)) || (last.endsAt !== null && !Number.isFinite(time(last.endsAt))))) return held(`${RUN_RECORDS_LIMIT} when its run ${last.run} on it started or ended`);
+  // A published run whose PR is open holds the ticket for the runner: no approval counts, and one given now would be
+  // older than the PR's end, so it won't count after it either (review pass 2: the advice to approve again sat on
+  // tickets in review).
+  if (last !== null && last.endsAt === null) return held(`the runner's run ${last.run} on it is published and its draft PR open: the ticket is the runner's until the PR ends, and an approval given before then won't count after it`);
   const own = facts.read.ownAgentId;
   const all = [...facts.read.of(t.identifier)].sort((a, b) => b.seq - a.seq);
   if (!all.length) return held("no approval in the brain (approve_ticket): a label approves nothing");
@@ -260,7 +271,7 @@ export function approvalVerdict(t: Ticket, facts: ApprovalFacts): { reasons: str
     else if (a.decider.agentId === own) out.push(`${said} was made with the runner's own key, which never approves its own work`);
     else if (a.decider.kind !== "operator") out.push(`${said} was made with a key of kind ${a.decider.kind ?? "none"}: the runner counts an operator key's alone until SMD-5002`);
     else if (!Number.isFinite(time(a.approvedAt))) out.push(`${said} holds a time the rule can't read`);
-    else if (last !== null && time(a.approvedAt) <= time(last.startedAt) + APPROVAL_CLOCK_MARGIN_MS) out.push(`${said} was given before the runner's run of ${last.startedAt} on it ended ${last.outcome ?? "unfinished"} (or within ${APPROVAL_CLOCK_MARGIN_MS / 60_000} minutes after its start): a ticket the runner ran needs a fresh approval: ${APPROVE_AGAIN}`);
+    else if (last !== null && last.endsAt !== null && time(a.approvedAt) <= time(last.endsAt) + APPROVAL_CLOCK_MARGIN_MS) out.push(`${said} was given before the runner's run of ${last.startedAt} on it ended (${last.outcome ?? "unfinished"}, at ${last.endsAt}), or within ${APPROVAL_CLOCK_MARGIN_MS / 60_000} minutes after: a ticket the runner ran needs a fresh approval, given after its run ended: ${APPROVE_AGAIN}`);
     else return true;
     return false;
   });
@@ -269,7 +280,12 @@ export function approvalVerdict(t: Ticket, facts: ApprovalFacts): { reasons: str
   if (match) return { reasons: [], approval: match };
   for (const a of counted) {
     const changed = [a.titleSha256 !== t.titleSha256 ? "title" : null, a.descriptionSha256 !== t.descriptionSha256 ? "description" : null].filter((x) => x !== null).join(" and ");
-    out.push(`its ${changed} in Linear ${changed.includes(" and ") ? "are" : "is"} not the text ${approvalWords(a)} approved${a.linearUpdatedAt ? ` (board-sync's copy of ${a.linearUpdatedAt})` : ""}: approve it again once board-sync has copied the ticket`);
+    const next = a.matchesCopy === true
+      ? "board-sync hasn't copied the edit yet (the brain's copy still holds the approved text): approve it again once it has, when ticket_approvals shows the copy's linearUpdatedAt at Linear's updatedAt"
+      : a.matchesCopy === false
+        ? "the brain's copy has changed since: approve it again now"
+        : "approve it again once board-sync has copied the ticket";
+    out.push(`its ${changed} in Linear ${changed.includes(" and ") ? "are" : "is"} not the text ${approvalWords(a)} approved${a.linearUpdatedAt ? ` (board-sync's copy of ${a.linearUpdatedAt})` : ""}: ${next}`);
   }
   return { reasons: out, approval: null };
 }

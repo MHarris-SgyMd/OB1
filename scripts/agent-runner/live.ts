@@ -245,8 +245,8 @@ export function handbackComment(result: Pick<RunResult, "record" | "outcome" | "
       ? "The run passed the gate — handed over for you to publish from the bundle (this run was not asked to publish)."
       : result.outcome === "env-failure"
         ? pk !== undefined && !pk.ok
-          ? "The base's packages couldn't be installed before the work started; the label is kept so a later run can take it."
-          : "An environment step did not answer before the work started; the label is kept so a later run can take it."
+          ? "The base's packages couldn't be installed before the work started; the ticket is left for a later run, its approval standing."
+          : "An environment step did not answer before the work started; the ticket is left for a later run, its approval standing."
         : `The work could not be completed. ${labelSentence(relabelled)}`,
   );
   return maskTokens(lines.join("\n"));
@@ -257,8 +257,8 @@ const NOT_RELABELLED = "The runner couldn't yet move the ticket to Backlog and l
 
 /**
  * What a hand-back's Linear write came to, for its comment: landed whole (`true`), owed (`false`), or, when step 0's
- * reconcile guarded it by the ticket as a person left it (cut 3b-3a), moved to Backlog alone (`moved`: it was no longer
- * labelled `agent-ready`), relabelled alone (`labelled`: it was no longer In Progress), or left as it was (`left`).
+ * reconcile guarded it by the ticket as a person left it (cut 3b-3a), moved to Backlog alone (`moved`: in a record
+ * written before SMD-5000 PR 2a, when it was no longer labelled `agent-ready`), relabelled alone (`labelled`: it was no longer In Progress), or left as it was (`left`).
  */
 export type Relabelled = boolean | "moved" | "labelled" | "left";
 
@@ -378,7 +378,7 @@ async function liveRunInner(input: LiveInput): Promise<LiveResult> {
   // Step 4 — move to In Progress. Best-effort and people-facing: the claim, not the state, holds the work. A failure
   // here is noted, never owed: a hand-back moves the ticket to Backlog anyway, a closed or handed-over run leaves it to
   // the person (step 0 must not re-move such a ticket to In Progress), and a published run tries the move again then.
-  const toProgress = await moveToInProgress(d.gql, input.cfg, ident);
+  const toProgress = await moveToInProgress(d.gql, input.cfg, ident, d.readyLabelId);
   if (!toProgress.ok) notes.push(`couldn't move ${ident} to In Progress (people-facing only): ${toProgress.detail}`);
 
   // Steps 4-10 — the whole local run on the real claim. run() records failures as outcomes and doesn't throw but for a
@@ -453,7 +453,7 @@ async function liveRunInner(input: LiveInput): Promise<LiveResult> {
       // The ticket stays In Progress while its PR is open, so a move that didn't land at the claim is tried again now,
       // and owed if it fails again: on this path no hand-back to Backlog supersedes it.
       if (!toProgress.ok) {
-        const again = await moveToInProgress(d.gql, input.cfg, ident);
+        const again = await moveToInProgress(d.gql, input.cfg, ident, d.readyLabelId);
         if (again.ok) notes.splice(0, notes.length, ...notes.filter((n) => !n.startsWith(`couldn't move ${ident} to In Progress`)));
         else recordOwed.push(owedStep("move", `move ${ident} to In Progress: ${again.detail}`, { to: "In Progress" }));
       }

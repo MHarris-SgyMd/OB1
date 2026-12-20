@@ -960,7 +960,7 @@ export async function selfCheck(): Promise<number> {
     // A finished earlier run whose leftover token step 0 deletes holds nothing: no read again (here it would fail), the
     // run goes on.
     const doneRec = sameRec("run-same-done");
-    updateRecord(runDir(zeroState, doneRec.run), (r) => { r.outcome = "no-op"; r.endedAt = "t"; r.claimId = "claim-done"; r.claimEnd = "released"; });
+    updateRecord(runDir(zeroState, doneRec.run), (r) => { r.outcome = "no-op"; r.endedAt = new Date().toISOString(); r.claimId = "claim-done"; r.claimEnd = "released"; });
     writeToken(claimsDir(runnerDir), { id: "claim-done", token: `wc_${"d".repeat(64)}`, ticket: "SMD-9", piece: null, lease_seconds: 86400 });
     const doneRun = await zeroDrive({ now: "fail" });
     await ok(() => doneRun.code === 2 && doneRun.err.includes("no Anthropic key"), "a finished earlier run, its leftover token deleted by step 0: not read again, the run goes on (review pass 2)");
@@ -981,14 +981,14 @@ export async function selfCheck(): Promise<number> {
     rmSync(join(claimsDir(runnerDir), "claim-same.json"), { force: true });
     // An owed comment alone, its claim released: once a person has put the ticket back, it holds nothing.
     const commentRec = sameRec("run-same-comment");
-    updateRecord(runDir(zeroState, commentRec.run), (r) => { r.outcome = "work-failure"; r.endedAt = "t"; r.claimId = "claim-gone"; r.claimEnd = "released"; r.owed = [{ kind: "comment", why: "c", at: "t" }]; });
+    updateRecord(runDir(zeroState, commentRec.run), (r) => { r.outcome = "work-failure"; r.endedAt = new Date().toISOString(); r.claimId = "claim-gone"; r.claimEnd = "released"; r.owed = [{ kind: "comment", why: "c", at: "t" }]; });
     const commentRun = await zeroDrive();
     await ok(() => commentRun.code === 2 && commentRun.err.includes("no Anthropic key"), "an earlier run owing a comment alone, the ticket labelled agent-ready again: the run goes on (review pass 2)");
     rmSync(runDir(zeroState, commentRec.run), { recursive: true, force: true });
     // A hand-back whose write didn't land (its claim released): its move and relabel still owed hold the ticket, which the
     // next tick's step 0 would otherwise move under a new run (review pass 3).
     const owesRec = sameRec("run-same-owes");
-    updateRecord(runDir(zeroState, owesRec.run), (r) => { r.outcome = "work-failure"; r.endedAt = "t"; r.claimId = "claim-gone2"; r.claimEnd = "released"; r.owed = [{ kind: "move", why: "m", at: "t", to: "Backlog" }, { kind: "label", why: "l", at: "t" }]; });
+    updateRecord(runDir(zeroState, owesRec.run), (r) => { r.outcome = "work-failure"; r.endedAt = new Date().toISOString(); r.claimId = "claim-gone2"; r.claimEnd = "released"; r.owed = [{ kind: "move", why: "m", at: "t", to: "Backlog" }, { kind: "label", why: "l", at: "t" }]; });
     const owesRun = await zeroDrive({ now: { state: { name: "In Progress", type: "started" }, labelIds: ["L-ready"] } });
     await ok(() => owesRun.code === 2 && owesRun.err.includes("still owes move, label") && !owesRun.sent.some((u) => u.endsWith("/v1/claims")), "an earlier run still owing its hand-back's move and relabel: refused, nothing claimed (review pass 3)");
     rmSync(runDir(zeroState, owesRec.run), { recursive: true, force: true });
@@ -1079,7 +1079,7 @@ export async function selfCheck(): Promise<number> {
     }
     await ok(() => heldAfterStepZero(heldState, heldRunner, "SMD-9", zeroOf("died")) === null && heldAfterStepZero(heldState, heldRunner, "SMD-10", zeroOf("published")) === null, "a died run's report is left to the ticket's read again; another ticket's report holds nothing");
     const capRec = startRecord(heldState, { run: "run-cap", ticket: "SMD-9", base: "b", branch: "agent/smd-9-x" });
-    updateRecord(runDir(heldState, capRec.run), (r) => { r.outcome = "work-failure"; r.endedAt = "t"; r.owed = [{ kind: "capture" as never, why: "c", at: "t" }, { kind: "comment", why: "c", at: "t" }]; });
+    updateRecord(runDir(heldState, capRec.run), (r) => { r.outcome = "work-failure"; r.endedAt = new Date().toISOString(); r.owed = [{ kind: "capture" as never, why: "c", at: "t" }, { kind: "comment", why: "c", at: "t" }]; });
     await ok(() => heldAfterStepZero(heldState, heldRunner, "SMD-9", nothingReported) === null, "an owed step outside the four that hold (a comment, a kind step 0 doesn't retry) holds nothing (review pass 4)");
     writeToken(claimsDir(heldRunner), { id: "claim-h", token: `wc_${"h".repeat(64)}`, ticket: "SMD-11", piece: null, lease_seconds: 86400 });
     writeFileSync(join(claimsDir(heldRunner), "claim-h copy.json"), readFileSync(join(claimsDir(heldRunner), "claim-h.json")), { mode: 0o600 });
@@ -1119,7 +1119,7 @@ export async function selfCheck(): Promise<number> {
     updateRecord(runDir(viewState, held.run), (r) => { r.claimId = "claim-v"; });
     writeToken(claimsDir(viewRunner), { id: "claim-v", token: `wc_${"c".repeat(64)}`, ticket: "SMD-3", piece: null, lease_seconds: 86400 });
     const done = startRecord(viewState, { run: "run-done", ticket: "SMD-4", base: "b", branch: "agent/smd-4-x" });
-    updateRecord(runDir(viewState, done.run), (r) => { r.outcome = "no-op"; r.endedAt = "t"; });
+    updateRecord(runDir(viewState, done.run), (r) => { r.outcome = "no-op"; r.endedAt = new Date().toISOString(); });
     mkdirSync(join(viewState, "runs", "run-odd"), { recursive: true });
     writeFileSync(join(viewState, "runs", "run-odd", "record.json"), "not json");
     writeToken(claimsDir(viewRunner), { id: "claim-o", token: `wc_${"o".repeat(64)}`, ticket: "SMD-5", piece: null, lease_seconds: 86400 });
@@ -1140,7 +1140,7 @@ export async function selfCheck(): Promise<number> {
     rmSync(join(claimsDir(viewRunner), "bad2.json"));
     await ok(() => readView.includes("a claim token no record names (SMD-5, claim claim-o)") && !readView.includes("held:") && readView.includes("(a claim token that can't be read:"), "once every record reads, the orphan token is one step 0 releases, a token file that can't be read beside it not holding that release (review pass 3)");
     const leftRec = startRecord(viewState, { run: "run-left", ticket: "SMD-12", base: "b", branch: "agent/smd-12-x" });
-    updateRecord(runDir(viewState, leftRec.run), (r) => { r.outcome = "no-op"; r.endedAt = "t"; r.claimId = "claim-left"; r.claimEnd = "released"; });
+    updateRecord(runDir(viewState, leftRec.run), (r) => { r.outcome = "no-op"; r.endedAt = new Date().toISOString(); r.claimId = "claim-left"; r.claimEnd = "released"; });
     writeToken(claimsDir(viewRunner), { id: "claim-left", token: `wc_${"l".repeat(64)}`, ticket: "SMD-12", piece: null, lease_seconds: 86400 });
     const leftoverView = openRunLines(viewState, viewRunner).join("\n");
     rmSync(join(claimsDir(viewRunner), "claim-left.json"));
@@ -1203,7 +1203,7 @@ export async function selfCheck(): Promise<number> {
       if (loadedOk.ok) {
         const board: Board = { readyLabelId: "L-ready", handedBackLabelId: "L-back", initiativeId: "i", tickets: [{ identifier: "SMD-9", title: "Fix it", labelIds: [], titleSha256: sha256Text("Fix it"), descriptionSha256: sha256Text("") } as unknown as Ticket, { identifier: "SMD-10", title: "Fix it", labelIds: [], titleSha256: sha256Text("Fix it"), descriptionSha256: sha256Text("") } as unknown as Ticket] };
         // SMD-10 approved by an operator, of its text as the board read it; SMD-9 not (SMD-5000 PR 2a).
-        const approvalOf10: TicketApproval = { id: "ap-10", seq: 1, ticket: "SMD-10", titleSha256: sha256Text("Fix it"), descriptionSha256: sha256Text(""), linearUpdatedAt: null, policy: "pilot", reasons: null, decider: { name: "maintainer-operator", agentId: "op", kind: "operator" }, approvedAt: "2026-11-01T00:00:00.000Z", live: true, notLive: null };
+        const approvalOf10: TicketApproval = { id: "ap-10", seq: 1, ticket: "SMD-10", titleSha256: sha256Text("Fix it"), descriptionSha256: sha256Text(""), linearUpdatedAt: null, policy: "pilot", reasons: null, decider: { name: "maintainer-operator", agentId: "op", kind: "operator" }, approvedAt: "2026-11-01T00:00:00.000Z", live: true, notLive: null, matchesCopy: null };
         const approvals: ApprovalFacts = { read: { ownAgentId: "runner", tickets: ["SMD-10"], of: (id) => (id === "SMD-10" ? [approvalOf10] : []) }, lastRun: () => null };
         // takeTicket's arguments over the plain load, and a Linear that answers one issue.
         const plainWith = (gql: Gql) => ({ loaded: { ...loadedOk.loaded, gql }, board, approvals, makeGitRun: null });

@@ -236,7 +236,7 @@ export async function selfCheck(): Promise<number> {
     const after = await world({ own }).check();
     writeFileSync(join(root, "runs", "2026-11-28T00-00-00-000Z", "record.json"), JSON.stringify({ ticket: "SMD-9", torn: true }));
     const torn = await world({ own }).check();
-    await ok(() => mine.ok && !after.ok && after.reason.includes("needs a fresh approval") && actedOf(after) && !torn.ok && torn.reason.includes(RUN_RECORDS_LIMIT) && !actedOf(torn), "the run's own record is left out of the last runs; another run since the approval voids it, and a record that can't be read is a read limit, no act");
+    await ok(() => mine.ok && !after.ok && after.reason.includes("was given before the runner's run of 2026-11-28T00:00:00.000Z on it ended (work-failure") && actedOf(after) && !torn.ok && torn.reason.includes(RUN_RECORDS_LIMIT) && !actedOf(torn), "the run's own record is left out of the last runs; another run since the approval voids it, and a record that can't be read is a read limit, no act");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

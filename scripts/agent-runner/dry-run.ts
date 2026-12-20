@@ -72,7 +72,7 @@ import { FEEDBACK_QUERY, GRAPHQL_URL, mapFeedback, publishedRun, readFeedback, r
 import { narrowNeighbours, ownClaims, type IsOwn } from "./near.ts";
 import { briefNeighbours } from "./brief.ts";
 import { ownClaimsFrom } from "./near-records.ts";
-import { APPROVAL_PAGES, approvalOf, lastRuns, readApprovalFacts, readApprovals } from "./approvals.ts";
+import { APPROVAL_PAGES, approvalOf, attemptEnd, lastRuns, readApprovalFacts, readApprovals } from "./approvals.ts";
 import {
   HIDDEN_TEXT,
   boardReasons,
@@ -429,7 +429,9 @@ export async function dryRun(cfg: Config, deps: Deps): Promise<DryRun> {
     v.notes = [...(v.notes ?? []), ...passed.slice(0, 5).map((p) => `a live claim next door holds nothing (SMD-5415): ${p}`), ...(passed.length > 5 ? [`and ${passed.length - 5} more live claims next door that hold nothing`] : [])];
   }
   const out: DryRun = { tickets: board.tickets.length, claimsNote, approvalsNote, taken: verdicts.find((v) => v.take)?.identifier ?? null, verdicts, board, approvals };
-  if (deps.listLabelled) {
+  // With approvals unread, which labelled tickets no approval counts for is unknown, and the list would ask for an
+  // approval the brain may not take (review pass 2): none is read.
+  if (deps.listLabelled && approvalsNote === null) {
     const approved = new Set(verdicts.filter((v) => v.approval).map((v) => v.identifier));
     out.labelled = (await readLabelled(deps.gql, cfg, board.initiativeId)).filter((id) => !approved.has(id));
   }
@@ -511,7 +513,7 @@ export function render(r: DryRun, cfg: Config, on?: RunsOn): string {
   const lines = [
     "Agent runner, dry run (SMD-4087 cut 1): reads only, claims nothing, writes nothing.",
     ...(r.rework ? reworkLines(r.rework, r.taken) : []),
-    `${r.tickets} open ticket(s) with an open approval in the brain, in ${shown(cfg.team, 40)}'s projects of the initiative "${shown(cfg.initiative, 120)}".`,
+    r.approvalsNote ? `No ticket was read: the approvals in the brain, which name the tickets to read, can't be read.` : `${r.tickets} open ticket(s) with an open approval in the brain, in ${shown(cfg.team, 40)}'s projects of the initiative "${shown(cfg.initiative, 120)}".`,
   ];
   if (r.approvalsNote) lines.push(`Approvals can't be read: ${shown(r.approvalsNote, 300)}.`);
   if (r.claimsNote) lines.push(`Claims can't be read: ${shown(r.claimsNote, 300)}.`);
@@ -626,14 +628,16 @@ export async function main(io: Io): Promise<number> {
     }
     const safeFetch = noRedirect(io.fetch);
     const result = await dryRun(cfg, { gql: linearClient(keys.linear, safeFetch, { timeoutMs: TIME_LIMITS.linear }), run, fetch: safeFetch, keys: { brain: keys.brain, github: keys.github }, rework: { state: DEFAULT_STATE(io.home), runnerDir: io.runnerDir }, own: { state: DEFAULT_STATE(io.home), runnerDir: io.runnerDir }, listLabelled: true });
-    // The board the verdicts were read from is for the tick (cut 3c-2b): neither --json nor the text prints it.
-    const { board: _board, ...shown } = result;
+    // The board the verdicts were read from, and the approvals they were held to, are for the tick (cut 3c-2b, SMD-5000
+    // PR 2a): neither --json nor the text prints them. Each verdict carries the approval it passed on, and the approvals'
+    // functions would read as nothing in JSON (review pass 2).
+    const { board: _board, approvals: _approvals, ...shown } = result;
     // What a run would run on (SMD-5250). The stamp's name is probes.ts's, imported here alone: the tick, which imports
     // this module for dryRun, needs none of probes.ts.
     const { STAMP_FILE } = await import("./probes.ts");
     const on = await runsOn(run, realpathSync(fileURLToPath(new URL("../..", import.meta.url))), join(DEFAULT_STATE(io.home), STAMP_FILE));
-    const masked = JSON.parse(mask(JSON.stringify({ ...shown, runsOn: on }))) as Omit<DryRun, "board"> & { runsOn: RunsOn };
-    io.out(opts["--json"] ? safeJson(masked) : render({ ...masked, board: result.board }, cfg, masked.runsOn));
+    const masked = JSON.parse(mask(JSON.stringify({ ...shown, runsOn: on }))) as Omit<DryRun, "board" | "approvals"> & { runsOn: RunsOn };
+    io.out(opts["--json"] ? safeJson(masked) : render({ ...masked, board: result.board, approvals: result.approvals }, cfg, masked.runsOn));
     return 0;
   } catch (e) {
     io.err(`dry-run: a read failed: ${shown(mask((e as Error).message), 400)}`);
@@ -662,7 +666,7 @@ const OPERATOR_AGENT = "b0000000-0000-4000-8000-00000000000b";
 /** An open, live approval of SMD-100's text by an operator key, at T0 (SMD-5000). */
 const approval = (over: Partial<TicketApproval> = {}): TicketApproval => ({
   id: "ap-1", seq: 1, ticket: "SMD-100", titleSha256: sha256Text("A low-level ticket"), descriptionSha256: sha256Text(""), linearUpdatedAt: T0, policy: null, reasons: null,
-  decider: { name: "maintainer-operator", agentId: OPERATOR_AGENT, kind: "operator" }, approvedAt: T0, live: true, notLive: null, ...over,
+  decider: { name: "maintainer-operator", agentId: OPERATOR_AGENT, kind: "operator" }, approvedAt: T0, live: true, notLive: null, matchesCopy: null, ...over,
 });
 /** The approval facts: these approvals by ticket, and each ticket's last run (none, unless given). */
 const approvalsOf = (list: TicketApproval[], lastRun: ApprovalFacts["lastRun"] = () => null): ApprovalFacts => ({
@@ -944,14 +948,23 @@ async function selfCheck(): Promise<number> {
     const two = v([approval({ id: "old", seq: 1, descriptionSha256: sha256Text("older text") }), approval({ id: "new", seq: 2, decider: { name: "other-operator", agentId: "d0", kind: "operator" } })]);
     await ok(() => two.reasons.length === 0 && two.approval?.id === "new", "of two operators' approvals, the one matching the text passes");
     await ok(() => v([approval({ id: "a", seq: 3 }), approval({ id: "b", seq: 9 })]).approval?.id === "b", "of two that match, the newest is named");
-    await ok(() => { const r = v([approval()], {}, () => ({ run: "r1", startedAt: T1, outcome: "work-failure" })); return r.approval === null && says(r, `was given before the runner's run of ${T1} on it ended work-failure (or within 10 minutes after its start): a ticket the runner ran needs a fresh approval: ${APPROVE_AGAIN}`) && APPROVE_AGAIN.startsWith("withdraw_ticket_approval, then approve_ticket"); }, "an approval older than the runner's last run on the ticket doesn't count (a hand-back needs a fresh one), and the reason says how to give one: withdraw, then approve (review pass 1: the same approval again answers unchanged, its time the old one's)");
+    await ok(() => { const r = v([approval()], {}, () => ({ run: "r1", startedAt: T1, outcome: "work-failure", endsAt: T1 })); return r.approval === null && says(r, `was given before the runner's run of ${T1} on it ended (work-failure, at ${T1}), or within 10 minutes after: a ticket the runner ran needs a fresh approval, given after its run ended: ${APPROVE_AGAIN}`) && APPROVE_AGAIN.startsWith("withdraw_ticket_approval, then approve_ticket"); }, "an approval older than the runner's last run on the ticket doesn't count (a hand-back needs a fresh one), and the reason says how to give one: withdraw, then approve (review pass 1: the same approval again answers unchanged, its time the old one's)");
     const start = Date.parse(T1);
-    const after = (ms: number) => v([approval({ approvedAt: new Date(start + ms).toISOString() })], {}, () => ({ run: "r1", startedAt: T1, outcome: "work-failure" })).approval !== null;
-    await ok(() => !after(5 * 60_000) && !after(APPROVAL_CLOCK_MARGIN_MS) && after(APPROVAL_CLOCK_MARGIN_MS + 1), "an approval within ten minutes after a run's start reads as given before it: the brain's clock and the Mac's may drift apart, and a drift holds, never passes (review pass 1)");
-    await ok(() => says(v([approval()], {}, () => ({ run: "r1", startedAt: T0, outcome: null })), "ended unfinished"), "nor one given at the very time a run started, or before a run not yet ended");
-    await ok(() => v([approval({ approvedAt: T1 })], {}, () => ({ run: "r1", startedAt: T0, outcome: "handed-over" })).approval !== null, "one given after the last run passes");
+    const after = (ms: number) => v([approval({ approvedAt: new Date(start + ms).toISOString() })], {}, () => ({ run: "r1", startedAt: T1, outcome: "work-failure", endsAt: T1 })).approval !== null;
+    await ok(() => !after(5 * 60_000) && !after(APPROVAL_CLOCK_MARGIN_MS) && after(APPROVAL_CLOCK_MARGIN_MS + 1), "an approval within ten minutes after a run's end reads as given before it: the brain's clock and the Mac's may drift apart, and a drift holds, never passes (review pass 1)");
+    // Review pass 2: an attempt ends when its run does, or for a published run when its PR does.
+    const T2 = "2026-11-04T00:00:00.000Z";
+    const published = v([approval()], {}, () => ({ run: "r1", startedAt: T0, outcome: "published", endsAt: null }));
+    await ok(() => published.approval === null && published.reasons.join() === "the runner's run r1 on it is published and its draft PR open: the ticket is the runner's until the PR ends, and an approval given before then won't count after it" && !published.reasons.join().includes("withdraw_ticket_approval"), "a published run whose PR is open holds the ticket, and asks for no approval: one given now would be older than the PR's end (review pass 2)");
+    const duringReview = v([approval({ approvedAt: T1 })], {}, () => ({ run: "r1", startedAt: T0, outcome: "published", endsAt: T2 }));
+    await ok(() => duringReview.approval === null && says(duringReview, `ended (published, at ${T2})`), "an approval given while the run's PR was in review doesn't count after the PR ends: each approval is good for one attempt (review pass 2)");
+    await ok(() => v([approval({ approvedAt: "2026-11-05T00:00:00.000Z" })], {}, () => ({ run: "r1", startedAt: T0, outcome: "published", endsAt: T2 })).approval !== null, "one given after the PR ended counts");
+    await ok(() => attemptEnd({ outcome: "published", endedAt: T0, startedAt: T0 }) === null && attemptEnd({ outcome: "published", endedAt: T0, startedAt: T0, prEnd: { state: "closed", at: T2 } }) === T2 && attemptEnd({ outcome: "work-failure", endedAt: T1, startedAt: T0 }) === T1 && attemptEnd({ outcome: null, endedAt: null, startedAt: T0 }) === T0, "an attempt's end: a published run's PR's end (none while open), else the run's end, else its start (a run that died, which step 0 settles)");
+    await ok(() => says(v([approval({ matchesCopy: true })], { title: "x" }), "board-sync hasn't copied the edit yet") && says(v([approval({ matchesCopy: false })], { title: "x" }), "the brain's copy has changed since: approve it again now") && says(v([approval({ matchesCopy: null })], { title: "x" }), "approve it again once board-sync has copied the ticket"), "a changed text says whether board-sync's copy still lags (wait) or has caught up (approve now), by the listing's matchesCopy (review pass 2)");
+    await ok(() => says(v([approval()], {}, () => ({ run: "r1", startedAt: T0, outcome: null, endsAt: T0 })), "ended (unfinished, at"), "nor one given at the very time a run started, or before a run not yet ended");
+    await ok(() => v([approval({ approvedAt: T1 })], {}, () => ({ run: "r1", startedAt: T0, outcome: "handed-over", endsAt: T0 })).approval !== null, "one given after the last run passes");
     await ok(() => { const r = v([approval()], {}, () => ({ unreadable: "the run record x can't be read" })); return r.approval === null && r.reasons.join().startsWith(RUN_RECORDS_LIMIT) && r.reasons.join().includes("x can't be read"); }, "run records that can't say whether it ran since hold the ticket, as the runner's own limit");
-    await ok(() => v([approval()], {}, () => ({ run: "r1", startedAt: "not a time", outcome: null })).reasons.join().startsWith(RUN_RECORDS_LIMIT), "a run whose start time can't be read holds it too");
+    await ok(() => v([approval()], {}, () => ({ run: "r1", startedAt: "not a time", outcome: null, endsAt: "not a time" })).reasons.join().startsWith(RUN_RECORDS_LIMIT), "a run whose start time can't be read holds it too");
     await ok(() => { const r = approvalVerdict(ticket(), { read: { unreadable: "no route" }, lastRun: () => null }); return r.approval === null && r.reasons.join() === "its approvals can't be read: no route"; }, "approvals that can't be read hold the ticket");
     await ok(() => says(v([approval({ approvedAt: "not a time" })]), "holds a time the rule can't read"), "an approval whose time can't be read doesn't count");
     await ok(() => says(v([approval()], { descriptionSha256: null }), "description wasn't read"), "a ticket read without its description matches no approval");
@@ -1584,6 +1597,8 @@ async function selfCheck(): Promise<number> {
     // SMD-5000 PR 2a: the labelled tickets no approval counts for, listed when asked (the dry run's main asks).
     const labelledGql: Gql = async <T>(query: string) => (query === LABELLED_QUERY ? { data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ identifier: "SMD-10" }, { identifier: "SMD-99" }] } } as T, errors: [] } : gql<T>(query));
     const listed = await dryRun(cfg, { own: NO_RECORDS, gql: labelledGql, run, fetch: fetchStub, keys: { brain: SENTINEL, github: GH_TOKEN }, listLabelled: true });
+    const blindListed = await dryRun(noUrl, { own: NO_RECORDS, gql: labelledGql, run, fetch: fetchStub, keys: { brain: SENTINEL, github: GH_TOKEN }, listLabelled: true });
+    await ok(() => blindListed.labelled === undefined && render(blindListed, noUrl).includes("No ticket was read: the approvals in the brain, which name the tickets to read, can't be read.") && !render(blindListed, noUrl).includes("0 open ticket(s)") && LABELLED_QUERY.includes('state: { type: { eq: "backlog" } }'), "with approvals unread, no labelled list and no count of approved tickets: both unknown (review pass 2); the list holds Backlog tickets alone");
     await ok(() => listed.labelled?.join() === "SMD-99" && render(listed, cfg).includes("Labelled agent-ready with no approval that counts, so not taken (the label approves nothing since SMD-5000; approve_ticket does): SMD-99.") && result.labelled === undefined, "asked, the dry run lists the labelled tickets no approval counts for (an approved one not among them); unasked, it reads none");
     const noClaimOps = sent.length;
     const claimless = await dryRun(cfg, { own: NO_RECORDS, gql, run, fetch: (u, init) => (u.startsWith("http://127.0.0.1:8010/api/v1/claims?") ? Promise.resolve(json({}, 404)) : fetchStub(u, init)), keys: { brain: SENTINEL, github: GH_TOKEN } });
@@ -2033,7 +2048,7 @@ async function selfCheck(): Promise<number> {
       await ok(() => linearCall?.init?.redirect === "manual" && (linearCall?.init as { verbose?: boolean }).verbose === false && (linearCall?.init as { tls?: { rejectUnauthorized?: boolean } }).tls?.rejectUnauthorized === true && JSON.stringify(linearCall?.init?.headers).includes(linearKey) && linearCall?.init?.signal instanceof AbortSignal, "main hands Linear's client the no-redirect fetch, with the runner's own key and an abort signal");
       await ok(() => readdirSync(tmpRoot).length === 0, "main removes the temporary home git ran with");
       title = `Fix ${chr(0x202e)}gnp.exe`;
-      await ok(async () => (await main(io({ argv: ["--json"] }))) === 0 && JSON.parse(lines.at(-1) ?? "{}").verdicts?.[0]?.title === title && !(lines.at(-1) ?? "").includes(chr(0x202e)) && !("board" in JSON.parse(lines.at(-1) ?? "{}")), "--json prints the verdicts as JSON, a bidi character escaped, without the board they came from (cut 3c-2b)");
+      await ok(async () => (await main(io({ argv: ["--json"] }))) === 0 && JSON.parse(lines.at(-1) ?? "{}").verdicts?.[0]?.title === title && !(lines.at(-1) ?? "").includes(chr(0x202e)) && !("board" in JSON.parse(lines.at(-1) ?? "{}")) && !("approvals" in JSON.parse(lines.at(-1) ?? "{}")) && JSON.parse(lines.at(-1) ?? "{}").verdicts?.[0]?.approval?.decider?.kind === "operator", "--json prints the verdicts as JSON, a bidi character escaped, each with the approval it passed on, without the board or the approvals they came from (cut 3c-2b; SMD-5000 PR 2a review pass 2)");
       title = "t";
       mkdirSync(join(root, "alt"));
       writeFileSync(join(root, "alt", "conf.json"), configBody, { mode: 0o600 });
