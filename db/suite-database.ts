@@ -143,8 +143,14 @@ function adminConnection(): Promise<Admin> {
     if (refusal !== null) stop(`DATABASE_URL is not a throwaway server, and this run creates and drops databases and roles there: ${refusal}`);
     const client = new pg.Client({ connectionString: url });
     client.on("error", (e) => stop(`the connection that creates the brains failed: ${e.message}`));
-    await client.connect();
-    // Every name schema-qualified: a search path the URL's options or PGOPTIONS set could shadow an unqualified one.
+    try {
+      await client.connect();
+    } catch (e) {
+      stop(`the server at DATABASE_URL could not be reached (${(e as Error).message}); nothing of the URL is printed`);
+    }
+    // The catalog's names and operators only: a search path the URL's options or PGOPTIONS set could put a schema's
+    // `<>` or LIKE ahead of pg_catalog's and blind every read below (review pass 4). Its names are qualified too.
+    await client.query("SET search_path = pg_catalog");
     const own = (await client.query<{ d: string }>(`SELECT pg_catalog.current_database() AS d`)).rows[0].d;
     const others = (await client.query<{ datname: string }>(`SELECT datname FROM pg_catalog.pg_database ORDER BY datname`)).rows
       .map((r) => r.datname).filter((d) => !TEMPLATES.has(d) && d !== own && !d.startsWith(BRAIN_PREFIX));
@@ -213,7 +219,11 @@ async function serverBrain(): Promise<Brain> {
     types: { getTypeParser: ((oid: number) => parsers.get(oid) ?? ((s: string) => s)) as never },
   });
   client.on("error", (e) => stop(`brain ${name}'s connection failed: ${e.message}`));
-  await client.connect();
+  try {
+    await client.connect();
+  } catch (e) {
+    stop(`brain ${name} could not be reached (${(e as Error).message}); nothing of the URL is printed`);
+  }
   const arrays = await client.query<{ oid: number; typarray: number }>(`
     SELECT b.oid::int AS oid, b.typarray::int AS typarray
     FROM pg_catalog.pg_type a JOIN pg_catalog.pg_type b ON b.oid = a.typelem
@@ -224,40 +234,57 @@ async function serverBrain(): Promise<Brain> {
   }
 
   let closed = false;
+  // One thing at a time on the brain's connection, as PGlite runs its queries (review pass 4): its two locks, one a
+  // transaction holds for its whole callback and every query outside one takes too, and one each statement takes,
+  // inside a transaction or not. Two queries a section starts together (Promise.all) run one after the other, where
+  // node-postgres would queue them on the connection itself, a use it warns pg@9 removes. And a query outside an open
+  // transaction waits for it to end, as on PGlite, rather than running inside it.
+  const lock = () => {
+    let turn: Promise<unknown> = Promise.resolve();
+    return <T>(work: () => Promise<T>): Promise<T> => {
+      const run = turn.then(work, work);
+      turn = run.catch(() => undefined);
+      return run;
+    };
+  };
+  const inTransaction = lock(), perStatement = lock();
   // The extended protocol always, as PGlite's query takes: the server parses the text as one statement before it runs
   // anything, and refuses several. Without `queryMode` node-postgres sends a query with no parameters as a simple
   // query, which runs and commits each statement in it (review pass 2). @types/pg 8.23.1 does not declare the key.
-  const query = async (sql: string, params?: unknown[]) =>
-    results(await client.query({ text: sql, values: (params ?? []) as unknown[], queryMode: "extended" } as pg.QueryConfig));
-  const exec = async (sql: string) => {
+  const query = (sql: string, params?: unknown[]) => perStatement(async () =>
+    results(await client.query({ text: sql, values: (params ?? []) as unknown[], queryMode: "extended" } as pg.QueryConfig)));
+  const exec = (sql: string) => perStatement(async () => {
     // One statement's result comes back alone, several as a list; PGlite's exec answers a list either way, each
     // result's count the running total of the rows touched so far in the call.
     const r = (await client.query(sql)) as pg.QueryResult | pg.QueryResult[];
     let total = 0;
     return (Array.isArray(r) ? r : [r]).map((x) => results(x, (total += touched(x))));
-  };
+  });
+  const command = (sql: string) => perStatement(() => client.query(sql));
   const brain = {
-    query,
-    exec,
-    async transaction<T>(callback: (tx: Transaction) => Promise<T>): Promise<T> {
+    query: (sql: string, params?: unknown[]) => inTransaction(() => query(sql, params)),
+    exec: (sql: string) => inTransaction(() => exec(sql)),
+    transaction<T>(callback: (tx: Transaction) => Promise<T>): Promise<T> {
       // PGlite's: BEGIN, the callback, then COMMIT unless the callback rolled back, and ROLLBACK when it throws.
-      await client.query("BEGIN");
-      let ended = false;
-      const open = () => { if (ended) throw new Error("Transaction is closed"); };
-      const tx = {
-        query: async (sql: string, params?: unknown[]) => (open(), await query(sql, params)),
-        exec: async (sql: string) => (open(), await exec(sql)),
-        rollback: async () => { open(); await client.query("ROLLBACK"); ended = true; },
-        get closed() { return ended; },
-      } as unknown as Transaction;
-      try {
-        const out = await callback(tx);
-        if (!ended) { ended = true; await client.query("COMMIT"); }
-        return out;
-      } catch (e) {
-        if (!ended) { ended = true; await client.query("ROLLBACK"); }
-        throw e;
-      }
+      return inTransaction(async () => {
+        await command("BEGIN");
+        let ended = false;
+        const open = () => { if (ended) throw new Error("Transaction is closed"); };
+        const tx = {
+          query: async (sql: string, params?: unknown[]) => (open(), await query(sql, params)),
+          exec: async (sql: string) => (open(), await exec(sql)),
+          rollback: async () => { open(); await command("ROLLBACK"); ended = true; },
+          get closed() { return ended; },
+        } as unknown as Transaction;
+        try {
+          const out = await callback(tx);
+          if (!ended) { ended = true; await command("COMMIT"); }
+          return out;
+        } catch (e) {
+          if (!ended) { ended = true; await command("ROLLBACK"); }
+          throw e;
+        }
+      });
     },
     async close(): Promise<void> {
       if (closed) return;
@@ -266,7 +293,11 @@ async function serverBrain(): Promise<Brain> {
       await a.client.query(`DROP DATABASE IF EXISTS ${quoteIdent(name)} WITH (FORCE)`);
       if (--a.open === 0) {
         // Every role the run made: every brain's database is gone, and with it their grants. Then none may be left.
-        for (const role of await madeRoles(a.client)) {
+        // Each is named in the log, so a role someone else made on the server mid-run, which this drops with the
+        // run's own, is not dropped unsaid (review pass 4); two runs at once on one server are not supported.
+        const made = await madeRoles(a.client);
+        if (made.length) console.log(`  (the run's roles dropped: ${made.join(", ")})`);
+        for (const role of made) {
           try {
             await a.client.query(`DROP ROLE IF EXISTS ${quoteIdent(role)}`);
           } catch (e) {
