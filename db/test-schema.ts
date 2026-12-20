@@ -13,6 +13,9 @@
  * apply, are idempotent, and behave the way the guide describes.
  *
  * Run: bun db/test-schema.ts
+ * On PostgreSQL 16, the stack's server, as CI's db-schema-pg job runs it (SMD-5549), from the repository's root:
+ *   db/with-postgres.sh env OB1_SCHEMA_ENGINE=postgres bun db/test-schema.ts
+ * db/suite-database.ts says what the engine setting does; a part alone takes it too.
  *
  * The sections are in parts (SMD-4732): db/test-schema/part-N.ts, each on a
  * database of its own, the helpers they share in db/test-schema/support.ts. This

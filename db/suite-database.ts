@@ -14,7 +14,7 @@
  * the queries after it, and a transaction is that connection's. node-postgres, not Bun's client, because its parameters are
  * PGlite's: text the server reads by the parameter's type, so a string bound to `$1::jsonb` is the object it spells
  * and a JS array bound to `$1::text[]` is that array. Bun's client binds the first as a JSON string and refuses the
- * second (measured on 1.4.3), and the suites hold a thousand such calls. What Bun's binding does to a write is
+ * second (measured on 1.4.3), and the suites hold more than 700 such parameters. What Bun's binding does to a write is
  * db/test-live.ts's to hold. So this is the one db/ module with a client that is not connect.ts's openSql; the URL is
  * still connect.ts's to read (databaseUrlIfAny), and never printed.
  *
@@ -40,11 +40,14 @@
  * the server finds it fresh. No DROP ROLE meets a grant: by then every brain's database is gone, and with them the
  * grants. Not PGlite's: a second brain a part opens beside its own (part 1's [40], part 2's [50]) shares the part's
  * roles, where a second PGlite has none of them. A run that dies before its end (an uncaught throw, a kill) leaves
- * its brains and roles, and the next run on that server is refused: start a fresh one (review pass 1). Two runs at
+ * its brains and the roles it made, and the next run on that server is refused while a role is left: start a fresh
+ * one, or drop them (review pass 1). One that dies before it made a role leaves only its brains' databases, which the
+ * guard lets pass and nothing drops: a kept server gathers them until someone does (review pass 3). Two runs at
  * once on one server are not supported: each would drop the other's roles; CI and ci-parity give each its own.
  *
  * The server must be a fresh throwaway, such as with-postgres.sh and CI's containers start, read before a run creates
- * anything: connect.ts's rule for a command that drops a schema (a loopback host, or the operator's flag); no
+ * anything: connect.ts's rule, before connecting, for a command that drops a schema (resetRefusal: a loopback host,
+ * or the operator's flag; its after-connecting half is not run, the reads below standing for it); no
  * database but the URL's own, the templates, `postgres` and brains this file named; no relation of its own in the
  * URL's database; and no role but the user the URL names and the server's own `pg_` roles. A brain's stack publishes
  * its Postgres on 127.0.0.1 with one database (compose.host-ports.yaml), which the first two pass; its tables and its
@@ -61,6 +64,8 @@ import pg from "pg";
 // offset: a `timestamp` or `date` parameter would otherwise read the Mac's clock zone and CI's UTC apart.
 pg.defaults.parseInputDatesAsUTC = true;
 import { parse as parseArray } from "postgres-array";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { databaseUrlIfAny, resetRefusal } from "./connect.ts";
 
 /** What a section calls on its brain: PGlite's surface, which the `postgres` engine answers as PGlite does. */
@@ -118,10 +123,22 @@ function stop(why: string): never {
   process.exit(2);
 }
 
+/** The repository's root, from this file's place in db/. */
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+/**
+ * The command that runs this process's suite on a fresh server of its own, from the repository's root: the suite
+ * named as Bun ran it (test-schema.ts, a part, test-replay.ts), so a pasted hint runs what was asked (review pass 3).
+ */
+function freshServerHint(): string {
+  return `from the repository's root: db/with-postgres.sh env OB1_SCHEMA_ENGINE=postgres bun ${relative(ROOT, Bun.main)}`;
+}
+/** Up to three names, and an ellipsis only when there are more. */
+const someOf = (names: string[]): string => `${names.slice(0, 3).join(", ")}${names.length > 3 ? ", …" : ""}`;
+
 /** The connection that creates and drops the brains, opened once, after the server is found to be a throwaway. */
 function adminConnection(): Promise<Admin> {
   admin ??= (async () => {
-    const url = databaseUrlIfAny() ?? stop("OB1_SCHEMA_ENGINE=postgres runs on the server at DATABASE_URL, which is not set or does not parse (nothing of it is printed). Try: ./with-postgres.sh env OB1_SCHEMA_ENGINE=postgres bun test-schema.ts");
+    const url = databaseUrlIfAny() ?? stop(`OB1_SCHEMA_ENGINE=postgres runs on the server at DATABASE_URL, which is not set or does not parse (nothing of it is printed). To start one for the run, ${freshServerHint()}`);
     const refusal = resetRefusal(url);
     if (refusal !== null) stop(`DATABASE_URL is not a throwaway server, and this run creates and drops databases and roles there: ${refusal}`);
     const client = new pg.Client({ connectionString: url });
@@ -131,14 +148,14 @@ function adminConnection(): Promise<Admin> {
     const own = (await client.query<{ d: string }>(`SELECT pg_catalog.current_database() AS d`)).rows[0].d;
     const others = (await client.query<{ datname: string }>(`SELECT datname FROM pg_catalog.pg_database ORDER BY datname`)).rows
       .map((r) => r.datname).filter((d) => !TEMPLATES.has(d) && d !== own && !d.startsWith(BRAIN_PREFIX));
-    if (others.length) stop(`the server at DATABASE_URL holds other databases (${others.join(", ")}): this run creates and drops databases and roles, so it runs only on a fresh server of its own`);
+    if (others.length) stop(`the server at DATABASE_URL holds other databases (${someOf(others)}): this run creates and drops databases and roles, so it runs only on a fresh server of its own. To start one, ${freshServerHint()}`);
     const relations = (await client.query<{ n: string }>(`
       SELECT c.relname AS n FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%' AND n.nspname NOT LIKE 'pg\\_temp%'
-      ORDER BY 1 LIMIT 3`)).rows.map((r) => r.n);
-    if (relations.length) stop(`the database DATABASE_URL names holds relations of its own (${relations.join(", ")}, …): this run creates and drops databases and roles on its server, so it runs only on a fresh server of its own`);
-    const roles = (await madeRoles(client)).slice(0, 3);
-    if (roles.length) stop(`the server at DATABASE_URL holds roles besides its user (${roles.join(", ")}, …): a brain's, a run's left behind, or a URL whose user is not the server's first, and this run drops every such role at its end, so it runs only on a fresh server of its own, as the superuser it was made with`);
+      ORDER BY 1 LIMIT 4`)).rows.map((r) => r.n);
+    if (relations.length) stop(`the database DATABASE_URL names holds relations of its own (${someOf(relations)}): this run creates and drops databases and roles on its server, so it runs only on a fresh server of its own. To start one, ${freshServerHint()}`);
+    const roles = await madeRoles(client);
+    if (roles.length) stop(`the server at DATABASE_URL holds roles besides its user (${someOf(roles)}): a brain's, a run's left behind, or a URL whose user is not the server's first, and this run drops every such role at its end, so it runs only on a fresh server of its own, as the superuser it was made with. To start one, ${freshServerHint()}; a server a run of this file left them on is fresh again once each is dropped (DROP ROLE), with every ${BRAIN_PREFIX}* database before it`);
     serverVersion = `PostgreSQL ${(await client.query<{ v: string }>(`SELECT current_setting('server_version') AS v`)).rows[0].v.split(" ")[0]}`;
     return { client, url, open: 0 };
   })();

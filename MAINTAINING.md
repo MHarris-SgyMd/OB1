@@ -327,7 +327,7 @@ which the waiting line names. A TERM, INT, QUIT or HUP sent to the holder
 alone is passed on as a TERM to its run's main process, which stops its lanes
 as a Ctrl-C does. `OB1_PARITY_LOCK=off` runs at once, as before,
 and its summary says it ran unlocked. A lane run by hand
-(`db/with-postgres.sh db/ci-parity.sh --pair`, `--preflight-rest` or `--live`)
+(`db/with-postgres.sh db/ci-parity.sh --pair`, `--preflight-rest`, `--schema-pg` or `--live`)
 takes no lock: run one on a quiet machine. The summary gives the load
 average at the start and the end: quote it in a flake report.
 Overlapping runs had pushed the load past 25 on 18 cores, and every such run

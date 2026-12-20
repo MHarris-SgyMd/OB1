@@ -95,6 +95,7 @@ db/ci-parity.sh	replay-gate"
 # jobs, eleven lists, were stable over main's runs (SMD-2435's measurement,
 # 2026-11-20). The last three run containers and are here since PR 3c-2: each
 # watches (WATCHED, below). Not here, so run by any path off the lists above:
+# db-schema-pg (SMD-5549), until main has a record of its reads to measure;
 # deploy-stack and deploy-stack-brains, which run containers and do not
 # watch, so their lists lack whatever a container reads through a mount
 # (deploy-stack's lacks two files today; watching, each would skip almost no

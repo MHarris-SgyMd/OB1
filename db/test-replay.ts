@@ -26,8 +26,9 @@
  * arm and fail — the deliberate-regression check the ticket's Verify asks for,
  * self-contained rather than a git-revert.
  *
+ * From the repository's root, on PGlite, then on PostgreSQL 16 (SMD-5549):
  *   bun db/test-replay.ts
- *   ./with-postgres.sh env OB1_SCHEMA_ENGINE=postgres bun test-replay.ts   (on PostgreSQL 16, SMD-5549)
+ *   db/with-postgres.sh env OB1_SCHEMA_ENGINE=postgres bun db/test-replay.ts
  */
 
 import { readdirSync, readFileSync } from "node:fs";

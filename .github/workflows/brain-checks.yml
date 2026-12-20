@@ -1350,10 +1350,10 @@ jobs:
       # The suite at the default width and at 768, side by side, one server
       # each, as db-schema runs them on PGlite: legs of .github/ci/legs.sh
       # (SMD-4722), whose header says what start and collect do. It runs when
-      # the replay gate failed too, so one red step does not hide the other.
-      # After a failed install or a server that never came up each leg fails
-      # again for the same cause: check 34 lets a step that collects legs skip
-      # on nothing else, so no run that fails can pass it unseen.
+      # the replay gate failed too, so one red step does not hide the other;
+      # after a failed install or a server that never came up each leg fails
+      # again for the same cause. Check 34 refuses a collect step an outcome
+      # test (steps.<id>.outcome) could skip, so `!cancelled()` it is.
       - name: Apply migrations and assert the schema on PostgreSQL 16, at the default width and at 768
         if: ${{ !cancelled() }}
         working-directory: db
