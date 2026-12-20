@@ -569,26 +569,26 @@ pull request's checks run it, and "Brain Checks passed" does not wait on it.
   opens by saying how many, and it is counted for neither shape. The job
   fails for that or for a failed step, never for a slow figure. A step that
   failed before the timing leaves no summary: read its log. If n8n's image is
-  slow to pull or is refused, say so on the ticket and leave the image as it
-  is.
+  slow to pull or is refused, say so on SMD-5545, or on a new ticket once it
+  is closed, and leave the image as it is.
 - **A figure** is on the run's summary page and in its `n8n-round-trip`
   artifact, which keeps every timed call's milliseconds. Each one-at-a-time
   p95 has an interval beside it, which allows only for which 300 calls one
-  turn drew.
-  It says nothing of another turn, run or runner, and the two turns of a
-  shape in one run have differed by far more. Read a run by its turns side by
-  side; no figure pools them.
+  turn drew. It says nothing of another turn, run or runner, and the two
+  turns of a shape in one run have differed by far more. Read a run by its
+  turns side by side; no figure pools them.
 - **What a run says of itself:** its address, the machine's CPUs and image,
   how long n8n's image took to pull and n8n to be healthy from its start, how
   long after n8n's start and after its being healthy the timing began, and
   the load before each turn. The row that reaches no n8n is a control one way
   only: when it is slow the machine was, and when it is level the machine is
   not thereby cleared.
-- **Run it at least twice at the defaults, each a dispatch of its own, and
-  once with `settle_seconds` at 1800,** before reading a figure. The timing
-  step's limit leaves room for that wait and no longer one.
-  `docs/brain-coordinator.md` has the bar, and what the bar should be is the
-  maintainer's.
+- **Before a figure goes into the record,** `evals/README.md` asks for at
+  least two runs at the defaults, each a dispatch of its own, and one with
+  `settle_seconds` at 1800. That is the brief of the kit's author for
+  SMD-5545's second pull request, not a rule decided. The timing step's
+  limit leaves room for that wait. `docs/brain-coordinator.md` has the bar,
+  and what the bar should be is the maintainer's.
 
 ---
 
