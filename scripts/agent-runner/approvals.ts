@@ -148,6 +148,12 @@ export function lastRuns(state: string, except: string | null = null): LastRuns 
       if (!hold(name)) return whole(name);
       continue;
     }
+    // readRecord holds `run` alone to its type: a record whose ticket isn't text is one the runner doesn't write
+    // (review pass 1), held as one that can't be read.
+    if (typeof r.ticket !== "string" || typeof r.startedAt !== "string") {
+      if (!hold(name)) return whole(name);
+      continue;
+    }
     if (r.outcome === "env-failure") continue;
     const k = r.ticket.toUpperCase();
     const prev = last.get(k);

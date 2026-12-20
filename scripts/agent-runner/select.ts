@@ -219,6 +219,19 @@ export type ApprovalFacts = { read: ApprovalsRead; lastRun: (identifier: string)
  */
 export const RUN_RECORDS_LIMIT = "the runner's run records can't say";
 
+/**
+ * How much newer than a run's start an approval must be to count after it (review pass 1): the approval's time is the
+ * brain's clock (Postgres, in the podman VM, which drifts after the Mac sleeps) and the run's the Mac's. An approval
+ * within the margin of a run's start is read as given before it: a drift then holds a ticket, never passes one.
+ */
+export const APPROVAL_CLOCK_MARGIN_MS = 10 * 60_000;
+
+/**
+ * How a ticket the runner ran is approved again (review pass 1): `approve_ticket` with the same text, policy and reasons
+ * answers `unchanged` and keeps the old approval's time, so the old one is withdrawn first.
+ */
+export const APPROVE_AGAIN = "withdraw_ticket_approval, then approve_ticket (the same approval again answers unchanged and keeps its old time)";
+
 /** An approval's decider and time, in words. */
 export const approvalWords = (a: TicketApproval): string => `${a.decider.name}'s approval of ${a.approvedAt}`;
 
@@ -247,7 +260,7 @@ export function approvalVerdict(t: Ticket, facts: ApprovalFacts): { reasons: str
     else if (a.decider.agentId === own) out.push(`${said} was made with the runner's own key, which never approves its own work`);
     else if (a.decider.kind !== "operator") out.push(`${said} was made with a key of kind ${a.decider.kind ?? "none"}: the runner counts an operator key's alone until SMD-5002`);
     else if (!Number.isFinite(time(a.approvedAt))) out.push(`${said} holds a time the rule can't read`);
-    else if (last !== null && time(a.approvedAt) <= time(last.startedAt)) out.push(`${said} was given before the runner's run of ${last.startedAt} on it ended ${last.outcome ?? "unfinished"}: a ticket the runner ran needs a fresh approval`);
+    else if (last !== null && time(a.approvedAt) <= time(last.startedAt) + APPROVAL_CLOCK_MARGIN_MS) out.push(`${said} was given before the runner's run of ${last.startedAt} on it ended ${last.outcome ?? "unfinished"} (or within ${APPROVAL_CLOCK_MARGIN_MS / 60_000} minutes after its start): a ticket the runner ran needs a fresh approval: ${APPROVE_AGAIN}`);
     else return true;
     return false;
   });

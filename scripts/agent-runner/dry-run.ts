@@ -78,6 +78,8 @@ import {
   boardReasons,
   branchOfLabel,
   byPriorityThenAge,
+  APPROVAL_CLOCK_MARGIN_MS,
+  APPROVE_AGAIN,
   RUN_RECORDS_LIMIT,
   firstVerdict,
   approvalVerdict,
@@ -942,7 +944,10 @@ async function selfCheck(): Promise<number> {
     const two = v([approval({ id: "old", seq: 1, descriptionSha256: sha256Text("older text") }), approval({ id: "new", seq: 2, decider: { name: "other-operator", agentId: "d0", kind: "operator" } })]);
     await ok(() => two.reasons.length === 0 && two.approval?.id === "new", "of two operators' approvals, the one matching the text passes");
     await ok(() => v([approval({ id: "a", seq: 3 }), approval({ id: "b", seq: 9 })]).approval?.id === "b", "of two that match, the newest is named");
-    await ok(() => { const r = v([approval()], {}, () => ({ run: "r1", startedAt: T1, outcome: "work-failure" })); return r.approval === null && says(r, `was given before the runner's run of ${T1} on it ended work-failure: a ticket the runner ran needs a fresh approval`); }, "an approval older than the runner's last run on the ticket doesn't count (a hand-back needs a fresh one)");
+    await ok(() => { const r = v([approval()], {}, () => ({ run: "r1", startedAt: T1, outcome: "work-failure" })); return r.approval === null && says(r, `was given before the runner's run of ${T1} on it ended work-failure (or within 10 minutes after its start): a ticket the runner ran needs a fresh approval: ${APPROVE_AGAIN}`) && APPROVE_AGAIN.startsWith("withdraw_ticket_approval, then approve_ticket"); }, "an approval older than the runner's last run on the ticket doesn't count (a hand-back needs a fresh one), and the reason says how to give one: withdraw, then approve (review pass 1: the same approval again answers unchanged, its time the old one's)");
+    const start = Date.parse(T1);
+    const after = (ms: number) => v([approval({ approvedAt: new Date(start + ms).toISOString() })], {}, () => ({ run: "r1", startedAt: T1, outcome: "work-failure" })).approval !== null;
+    await ok(() => !after(5 * 60_000) && !after(APPROVAL_CLOCK_MARGIN_MS) && after(APPROVAL_CLOCK_MARGIN_MS + 1), "an approval within ten minutes after a run's start reads as given before it: the brain's clock and the Mac's may drift apart, and a drift holds, never passes (review pass 1)");
     await ok(() => says(v([approval()], {}, () => ({ run: "r1", startedAt: T0, outcome: null })), "ended unfinished"), "nor one given at the very time a run started, or before a run not yet ended");
     await ok(() => v([approval({ approvedAt: T1 })], {}, () => ({ run: "r1", startedAt: T0, outcome: "handed-over" })).approval !== null, "one given after the last run passes");
     await ok(() => { const r = v([approval()], {}, () => ({ unreadable: "the run record x can't be read" })); return r.approval === null && r.reasons.join().startsWith(RUN_RECORDS_LIMIT) && r.reasons.join().includes("x can't be read"); }, "run records that can't say whether it ran since hold the ticket, as the runner's own limit");
@@ -1390,8 +1395,13 @@ async function selfCheck(): Promise<number> {
       write("2026-11-04T00-00-00-000Z", JSON.stringify({ ticket: "SMD-3", torn: true }));
       const r3 = lastRuns(root);
       await ok(() => !("unreadable" in r3) && r3.held.get("SMD-3")?.includes("can't be read") === true && r3.last.has("SMD-1"), "a record that isn't one the runner writes holds its own ticket alone");
+      write("2026-11-04T00-00-00-000Z", rec("SMD-3", "2026-11-04T00:00:00.000Z", null));
+      write("2026-11-05T00-00-00-000Z", JSON.stringify({ run: "2026-11-05T00-00-00-000Z", startedAt: "2026-11-05T00:00:00.000Z", outcome: null, owed: [], steps: [] }));
+      await ok(() => { try { const r = lastRuns(root); return "unreadable" in r && r.unreadable.includes("2026-11-05"); } catch { return false; } }, "a record that reads but names no ticket holds every ticket, and never throws out of the read (review pass 1)");
+      write("2026-11-05T00-00-00-000Z", JSON.stringify({ run: "2026-11-05T00-00-00-000Z", ticket: "SMD-4", outcome: null, owed: [], steps: [] }));
+      await ok(() => { const r = lastRuns(root); return !("unreadable" in r) && r.held.has("SMD-4") && !r.last.has("SMD-4"); }, "one that names its ticket and no start holds that ticket");
       const facts = await readApprovalFacts(brainAt({ "": () => json(page([row()])) }), cfg, KEY, root);
-      await ok(() => { const l = facts.lastRun("SMD-1"); const h = facts.lastRun("smd-3"); return l !== null && !("unreadable" in l) && l.outcome === "work-failure" && h !== null && "unreadable" in h && facts.lastRun("SMD-9") === null; }, "the approval facts give each ticket its last run, a held one's reason, or none");
+      await ok(() => { const l = facts.lastRun("SMD-1"); const h = facts.lastRun("smd-4"); return l !== null && !("unreadable" in l) && l.outcome === "work-failure" && h !== null && "unreadable" in h && facts.lastRun("SMD-9") === null; }, "the approval facts give each ticket its last run, a held one's reason, or none");
       const blind = await readApprovalFacts(brainAt({ "": () => json(page([])) }), cfg, KEY, null);
       await ok(() => { const l = blind.lastRun("SMD-1"); return l !== null && "unreadable" in l && l.unreadable.includes("no run records"); }, "no records given holds every ticket");
     } finally {

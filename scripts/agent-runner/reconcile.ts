@@ -839,8 +839,9 @@ async function release(d: ReconcileDeps, claimId: string, ticket: string, reason
 
 /**
  * The hand-back's Linear write, guarded by the ticket as it is now, as one write: the move to Backlog only while it is
- * still In Progress, where the run left it, and the relabel only while it is still labelled `agent-ready`. A ticket a
- * person moved or relabelled since is left as they left it; one Linear has no more (deleted, or moved to another team)
+ * still In Progress, where the run left it, and the relabel only while it is not handed back already (`agent-ready`
+ * is not asked since SMD-5000 PR 2a: a ticket is taken on an approval, labelled or not, as board.ts `handBack`
+ * relabels). A ticket a person moved since is left as they left it; one Linear has no more (deleted, or moved to another team)
  * drops both. Returns what it came to (null while it is still owed), and a note for a write it dropped.
  */
 async function handBackWrite(d: ReconcileDeps, ticket: string, move: boolean, label: boolean, did: string[]): Promise<{ came: Relabelled | null; note: string | null; already?: true }> {
@@ -863,10 +864,10 @@ async function handBackWrite(d: ReconcileDeps, ticket: string, move: boolean, la
     return { came: true, note: null, already: true };
   }
   const moveDue = move && t.state.name === IN_PROGRESS.name && t.state.type === IN_PROGRESS.type;
-  const labelDue = label && agentReady;
+  const labelDue = label && !relabelled;
   const write = moveDue && labelDue ? "work" : moveDue ? "env" : labelDue ? "label" : null;
   if (write === null) {
-    const where = `${t.state.name}, ${agentReady ? "labelled" : "not labelled"} agent-ready`;
+    const where = `${t.state.name}${relabelled ? ", labelled for a person" : ""}`;
     did.push(`left ${ticket} as it is (${where}): not where a hand-back would move it from`);
     return { came: "left", note: `step 0: the owed hand-back of ${ticket} was dropped: it is ${where}` };
   }
@@ -942,7 +943,8 @@ async function retryOwed(d: ReconcileDeps, dir: string, r: RunRecord, brain: Bra
     const t = await ticketNow(d.gql, r.ticket);
     if (!t.ok && !t.gone) did.push(`move owed: ${t.detail}`);
     else {
-      const due = t.ok && (t.state.type === "backlog" || t.state.type === "unstarted" || t.state.type === "triage") && t.labelIds.includes(d.readyLabelId) && !t.labelIds.includes(d.handedBackLabelId);
+      // `agent-ready` is not asked (SMD-5000 PR 2a): a ticket is taken on an approval in the brain, labelled or not.
+      const due = t.ok && (t.state.type === "backlog" || t.state.type === "unstarted" || t.state.type === "triage") && !t.labelIds.includes(d.handedBackLabelId);
       const ticket = r.ticket;
       if (!due) {
         const why = t.ok ? `${ticket} is ${t.state.name}, as someone left it` : t.detail;

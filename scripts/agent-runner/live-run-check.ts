@@ -792,7 +792,7 @@ export async function selfCheck(): Promise<number> {
           // The stable brain's approval of SMD-9's text (SMD-5000 PR 2a), made as the request is: after every record a
           // case wrote before it, so it is fresh for each run of the ticket.
           if (u.endsWith("/v1/whoami")) return json({ agentId: "runner-agent" });
-          if (u.endsWith("/v1/approvals")) return json({ ticket: null, approvals: [{ id: "ap-9", seq: 1, ticket: "SMD-9", titleSha256: sha256Text("Fix it"), descriptionSha256: sha256Text("## Verify\n- it works"), linearUpdatedAt: T0, policy: null, reasons: null, decider: { name: "maintainer-operator", agentId: "op", kind: "operator", declared: false }, approvedAt: new Date(Date.now() + 1000).toISOString(), closedAt: null, live: true, notLive: null }], truncated: false, nextBeforeSeq: null });
+          if (u.endsWith("/v1/approvals")) return json({ ticket: null, approvals: [{ id: "ap-9", seq: 1, ticket: "SMD-9", titleSha256: sha256Text("Fix it"), descriptionSha256: sha256Text("## Verify\n- it works"), linearUpdatedAt: T0, policy: null, reasons: null, decider: { name: "maintainer-operator", agentId: "op", kind: "operator", declared: false }, approvedAt: new Date(Date.now() + 3_600_000).toISOString(), closedAt: null, live: true, notLive: null }], truncated: false, nextBeforeSeq: null });
           if (u !== "https://api.linear.app/graphql") return json({ message: "the stub doesn't know this URL" }, 404);
           const q = String(JSON.parse(String(init?.body)).query);
           if (q.includes("initiatives(")) return json({ data: { initiatives: { nodes: [{ id: "i", name: "I" }] } } });
