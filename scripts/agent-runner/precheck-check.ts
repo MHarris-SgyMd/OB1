@@ -340,17 +340,17 @@ export async function selfCheck(): Promise<number> {
   /** The ticket as the rework board reads it: agent-ready, then agent-rework added by the maintainer. */
   const reworkNode = (over: Record<string, unknown> = {}) => node({ labelIds: ["L-ready", "L-rework"], history: { pageInfo: { hasNextPage: false }, nodes: [node().history.nodes[0], { ...node().history.nodes[0], createdAt: REWORK_ADD.createdAt, updatedAt: REWORK_ADD.updatedAt, addedLabelIds: ["L-rework"] }] }, ...over });
   await ok(async () => { const w = roundWorld(); const r = await w.check(); return r.ok && w.prReads.join() === `901 ${BRANCH}` && w.reviewReads.join() === "901"; }, "end to end: a round's ticket and work as it took them passes, its PR read by number and branch, and its reviews by number");
-  // Review pass 5: step 8 reads the title by the rework rule (rework.ts reworkBoardReasons, text.ts hiddenIn), so an
-  // emoji the brief took passes; a joiner no emoji follows, or a line break, is a hand-over.
+  // Review pass 5: step 8 reads the title by the rework rule (rework.ts reworkBoardReasons, text.ts hiddenInTicket since
+  // review pass 9), so an emoji the brief took passes; a selector, a joiner or a line break is a hand-over.
   await ok(async () => {
     const titled = (title: string) => roundWorld({ briefed: { ...BRIEFED, title }, reworkNodes: [reworkNode({ title })], text: { identifier: "SMD-9", title, description: BRIEFED.description } }).check();
-    const emoji = await titled("Fix the \u{1F6A7} banner for \u{1F468}\u{200D}\u{1F4BB} 1\u{FE0F}\u{20E3}");
-    const joiner = await titled("Fix the \u{1F7E2}\u{200D} banner");
+    const emoji = await titled("Fix the \u{1F6A7} banner for \u{1F469}\u{1F3FD}");
+    const joiner = await titled("Fix the \u{1F468}\u{200D}\u{1F4BB} banner");
     const broken = await titled("Fix the\nbanner");
-    // Review pass 7 (the maintainer's call (a)): a text character's selector alone passes again; the brief takes it out.
+    // Review pass 9 (the maintainer's call): a text character's selector is refused, as the brief refuses it.
     const selected = await titled("Fix the \u{26A0}\u{FE0F} banner");
-    return emoji.ok && selected.ok && !joiner.ok && "acted" in joiner && joiner.reason.includes("its title holds characters that don't show") && !broken.ok && "acted" in broken && broken.reason.includes("its title holds characters that don't show");
-  }, "end to end: a title with ordinary emoji, a keycap or a text character's selector alone (⚠️, review pass 7) passes step 8; one with a joiner no emoji follows, or a newline, is `acted`");
+    return emoji.ok && [joiner, broken, selected].every((r) => !r.ok && "acted" in r && r.reason.includes("its title holds characters that don't show"));
+  }, "end to end: a title with an emoji shown as one by default and a skin tone passes step 8; one with a ZWJ sequence, a text character's selector (review pass 9) or a newline is `acted`");
   // Review pass 3: step 8 reads who still requests changes, as step 0 does (github.ts changesRequested).
   await ok(async () => {
     const r = await roundWorld({ reviews: { ok: true, by: ["someone"] } }).check();

@@ -11,10 +11,10 @@
  *
  * The ticket is untrusted text. Two defences:
  *   - `ticketProblem` refuses a ticket whose id is malformed or whose title, description or Verify holds a character
- *     that doesn't show, read by text.ts `hiddenIn`: select.ts's HIDDEN_TEXT, but for a tab, a line break and the
- *     code points inside a whole RGI emoji (SMD-5327 PR 2b) — the runner hands such a ticket back before any of it
- *     reaches the brief, so a hidden instruction can't ride in (docs, cut 2b note). The tickets this one names are
- *     checked the same way.
+ *     that doesn't show, read by text.ts `hiddenInTicket`: select.ts's HIDDEN_TEXT but for a tab and a line break, an
+ *     emoji's selector and joiner among them, as on `main`, and the few code points it misses (SMD-5327 PR 2b review
+ *     passes 6 and 9) — the runner hands such a ticket back before any of it reaches the brief, so a hidden
+ *     instruction can't ride in (docs, cut 2b note). The tickets this one names are checked the same way.
  *   - `buildBrief` puts the ticket's own text in one fenced block, the fence longer than any run of backticks inside
  *     it, and tells the session that block is data — a task to do, never an instruction to widen the profile or leave
  *     the ticket's scope. The sandbox and the guard enforce the profile regardless (cut 2a); the fence is so the model
@@ -27,7 +27,7 @@
 import { fragmentFor } from "./gate.ts";
 import { passedOver, type IsOwn } from "./near.ts";
 import { TICKET_ID, neighbourWords, type NeighboursRead } from "./select.ts";
-import { hiddenIn, textSelectorIn, withoutTextSelectors } from "./text.ts";
+import { hiddenIn, hiddenInTicket, textSelectorIn } from "./text.ts";
 import type { FeedbackItem } from "./rework.ts";
 
 /** The ticket the brief is for: its id, its title, description and Verify items, and the ids it names (parsed by the runner). */
@@ -231,20 +231,16 @@ function roundRecordRule(identifier: string): string {
 
 /**
  * Why the ticket can't be briefed, or null. A malformed id, or a character that doesn't show in the title, the
- * description, a Verify item or a named id, read by text.ts `hiddenIn`, where ordinary emoji pass; or a text character's
- * lone U+FE0F inside code in one of those fields (`codeParts`), which the brief takes out of prose alone, so code reaches
- * the worker as written (SMD-5327 PR 2b review pass 8; refused as `main` refused every such selector). The runner hands
- * such a ticket back (a work failure) before the brief. A first run's title has already met select.ts's board check,
- * which still refuses an emoji's selector or joiner in it.
+ * description, a Verify item or a named id, read by text.ts `hiddenInTicket` as on `main`: an emoji's selector or
+ * joiner is refused wherever it stands (SMD-5327 PR 2b review pass 9, the maintainer's call). The runner hands such a
+ * ticket back (a work failure) before the brief.
  */
 export function ticketProblem(t: BriefTicket): string | null {
   if (!TICKET_ID.test(t.identifier)) return `the ticket id ${JSON.stringify(t.identifier)} is not a team key (letters, a dash, a number)`;
   const fields: [string, string][] = [["title", t.title], ["description", t.description], ...t.verify.map((v, i) => [`Verify item ${i + 1}`, v] as [string, string])];
   for (const [name, text] of fields) {
-    const h = hiddenIn(text);
+    const h = hiddenInTicket(text);
     if (h) return `the ticket's ${name} holds ${h}, a character that doesn't show`;
-    const c = selectorInCode(text);
-    if (c) return `the ticket's ${name} holds ${c} in code, a text character's selector the brief can't take out of code without changing it`;
   }
   for (const n of t.named) {
     if (!TICKET_ID.test(n)) return `a named ticket id ${JSON.stringify(n)} is not a team key`;
@@ -342,13 +338,11 @@ function feedbackKind(item: FeedbackItem): string {
  * One feedback item as data: for a line comment its file and line first, then its text. Fenced by the caller. The text
  * is GitHub's rendered text (`FeedbackItem.text`, `bodyText`), never the Markdown (SMD-5327 PR 2b review pass 7, the
  * maintainer's call (a)): what the maintainer saw on the PR, so nothing GitHub hides (an HTML comment, a tag, a link's
- * destination or title, an image's alt) reaches the model. A text character's lone U+FE0F is taken out of the text
- * (text.ts `withoutTextSelectors`, review pass 7), which holds no code markers; `feedbackProblem` has refused one in the
- * Markdown's code, and in the file's name, which is carried as GitHub gives it (review pass 8). `feedbackProblem`
- * refuses an item with no text first.
+ * destination or title, an image's alt) reaches the model. The text and the file are carried as GitHub gives them
+ * (review pass 9): `feedbackProblem` has refused an item with no text, and one holding what they could hide.
  */
 function feedbackBlock(item: FeedbackItem): string {
-  const text = withoutTextSelectors(item.text ?? "");
+  const text = item.text ?? "";
   if (item.kind !== "line") return text;
   const where = typeof item.line === "number" ? `line ${item.line}` : "a line the diff has since changed (outdated)";
   return [`File: ${item.path ?? "(not given)"}`, `Line: ${where}`, "", text].join("\n");
@@ -364,154 +358,90 @@ function feedbackBlock(item: FeedbackItem): string {
 const RENDERED_FENCE = /^[ \t]*(?:(?:>|[-*+]|\d{1,9}[.)])[ \t]*)*(?:`{3,}|~{3,})[ \t]*(mermaid|geojson|topojson|stl|math)(?![A-Za-z0-9_])/im;
 
 /**
- * A piece of a Markdown text (`codeParts`): code GitHub shows as it is (`block`, a fenced or indented block; `span`, a
- * code span), or the rest (`null`). `sure` marks code that nothing before it could have taken for something else.
+ * A line that could open a fence, past any indent, block quote or list marker, with its info string (SMD-5327 PR 2b
+ * review pass 9): any line starting so, a closing fence's or one inside another block among them, read over-wide.
  */
-type Part = { kind: "block" | "span" | null; text: string; sure: boolean };
+const FENCE_LINE = /^[ \t]*(?:(?:>|[-*+]|\d{1,9}[.)])[ \t]*)*(?:`{3,}|~{3,})(.*)$/;
+/** An info string a fence may carry here: letters, digits, `_`, `+` and `-` (`ts`, `c++`, `objective-c`), or none. */
+const PLAIN_INFO = /^[A-Za-z0-9_+-]*$/;
 
-/** A line that opens a list item or a block quote: a container, inside which a fence or an indent can mean another thing. */
-const CONTAINER = /^ {0,3}(?:>|[-*+](?:[ \t]|$)|\d{1,9}[.)](?:[ \t]|$))/;
-/** A line indented as an indented code block's: four spaces, or a tab within the first four columns. */
-const INDENTED = /^(?: {4}| {0,3}\t)/;
-/** A code span on one line: a run of backticks no backslash or backtick comes before, closed by a run of exactly its length. */
-const SPAN = /(?<![\\`])(`+)(?!`)(.*?)(?<!`)\1(?!`)/g;
 /**
- * An autolink as CommonMark reads one (`<https://…>`, `<mailto:…>`, `<user@host>`), holding no backtick, or an inline
- * link's whole destination and title (`](…)`) holding none: what may stand before a code span without taking its
- * opening backtick for its own (`codeParts`). The page shows an autolink as its own text (review pass 8).
+ * An autolink as CommonMark reads one (`<https://…>`, `<mailto:…>`, `<user@host>`), holding no backtick: no tag, since
+ * a tag's name holds no `:` or `@` (`markupIn`). The page shows an autolink as its own text (review pass 8).
  */
 const AUTOLINK = /<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>`\x00-\x1f\x7f]*|[A-Za-z0-9.!#$%&'*+/=?^_{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/g;
-const LINK_TAIL = /\]\((?:<[^<>`\n]*>|[^\s()<>`]*)(?:\s+(?:"[^"`]*"|'[^'`]*'|\([^()`]*\)))?[ \t]*\)/g;
 /** Raw HTML as CommonMark starts it: `<` then a letter, `!` or `?`, or `</` then a letter. */
 const RAW_HTML = /<(?:[A-Za-z!?]|\/[A-Za-z])/;
 /** An HTML character reference: decimal, hexadecimal or named. */
 const CHAR_REF = /&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);/;
 
 /**
- * A Markdown text cut into what GitHub surely shows as code and the rest, in order, their texts joining to the text
- * (SMD-5327 PR 2b review pass 8). Read line by line, every CommonMark line ending counted:
- *   - a fenced block: a line of three or more backticks (no backtick after them) or tildes, at most three spaces in, to
- *     the next fence of its kind and at least its length, or to the text's end where none closes it, as GitHub renders
- *     it. Indented at all, it counts only before any list item or block quote, inside which it could end early;
- *   - an indented block: lines indented four spaces or a tab, after a blank line or the text's start, before any list
- *     item or block quote, to its last indented line;
- *   - a code span on one line, `sure` only where its paragraph before it holds nothing that could take its opening
- *     backtick for its own: raw HTML, an autolink or a link's destination or title left open (`](`), or a reference
- *     definition (`]:`). One that isn't sure is code for a selector's refusal, and prose for every other read.
- * What isn't surely code is read as prose, so a misreading refuses more, never less.
- */
-function codeParts(text: string): Part[] {
-  const lines: { body: string; eol: string }[] = [];
-  let at = 0;
-  for (const m of text.matchAll(/\r\n|\r|\n/g)) {
-    lines.push({ body: text.slice(at, m.index), eol: m[0] });
-    at = (m.index ?? 0) + m[0].length;
-  }
-  lines.push({ body: text.slice(at), eol: "" });
-  const parts: Part[] = [];
-  const add = (kind: Part["kind"], t: string, sure = true): void => {
-    const last = parts[parts.length - 1];
-    if (t === "") return;
-    if (kind === null && last?.kind === null) last.text += t;
-    else parts.push({ kind, text: t, sure });
-  };
-  const whole = (from: number, to: number): string => lines.slice(from, to + 1).map((l) => l.body + l.eol).join("");
-  const blank = (s: string): boolean => /^[ \t]*$/.test(s);
-  let container = false;
-  let blankBefore = true;
-  let para = "";
-  for (let i = 0; i < lines.length; i++) {
-    const { body, eol } = lines[i];
-    const open = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(body);
-    if (open && !(open[2][0] === "`" && open[3].includes("`")) && (open[1] === "" || !container)) {
-      const close = new RegExp(`^ {0,3}${open[2][0] === "`" ? "`" : "~"}{${open[2].length},}[ \\t]*$`);
-      const found = lines.findIndex((l, j) => j > i && close.test(l.body));
-      const end = found < 0 ? lines.length - 1 : found;
-      add("block", whole(i, end));
-      [i, blankBefore, para] = [end, false, ""];
-      continue;
-    }
-    if (!container && blankBefore && INDENTED.test(body) && !blank(body)) {
-      let end = i;
-      for (let j = i + 1; j < lines.length && (blank(lines[j].body) || INDENTED.test(lines[j].body)); j++) if (!blank(lines[j].body)) end = j;
-      add("block", whole(i, end));
-      [i, blankBefore, para] = [end, false, ""];
-      continue;
-    }
-    if (CONTAINER.test(body)) container = true;
-    if (blank(body)) para = "";
-    let from = 0;
-    for (const m of body.matchAll(SPAN)) {
-      const before = body.slice(from, m.index);
-      add(null, before);
-      para += before;
-      const sure = !/<[A-Za-z!?/]|\]\(|\]:/.test(para.replace(AUTOLINK, "").replace(LINK_TAIL, ""));
-      add("span", m[0], sure);
-      para += sure ? " " : m[0];
-      from = (m.index ?? 0) + m[0].length;
-    }
-    add(null, body.slice(from) + eol);
-    para += body.slice(from) + "\n";
-    blankBefore = blank(body);
-  }
-  return parts;
-}
-
-/** A text's prose, its sure code taken out (`codeParts`): a block as a line end, so the prose either side stays apart, and a span as `span`. */
-const proseOf = (parts: Part[], span: string): string => parts.map((p) => (p.kind === null || !p.sure ? p.text : p.kind === "block" ? "\n" : span)).join("");
-
-/**
- * Raw HTML or an HTML character reference in a Markdown text outside code (`codeParts`), named, or null (SMD-5327 PR 2b
- * review pass 8, a stopgap until PR 2b-2 builds the model's text from GitHub's sanitised HTML). GitHub's `bodyText` is
- * the rendered HTML's text nodes, so it holds what the browser hides: a ruby's `<rp>`, a `<pre lang="mermaid">` the
- * page draws, a closed `<details>`, math built from references (`&#36;`, `&#92;`). Raw HTML is `<` then a letter, `!`
- * or `?`, or `</` then a letter. An autolink (`<https://…>`, `<user@host>`) is no HTML: the page shows it as its own
- * text, so it passes. A span stands as a space, so no autolink is made of the text either side of one. A reference is
- * looked for before autolinks are taken out, so one inside an autolink is found.
+ * Raw HTML or an HTML character reference anywhere in a Markdown text, code included, named, or null (SMD-5327 PR 2b
+ * review passes 8 and 9, a stopgap until PR 2b-2 builds the model's text from GitHub's sanitised HTML). GitHub's
+ * `bodyText` is the rendered HTML's text nodes, so it holds what the browser hides: a ruby's `<rp>`, a
+ * `<pre lang="mermaid">` the page draws, a closed `<details>`, math or a fence's info string built from references
+ * (`&#36;`, `&#x6D;ath`). Raw HTML is `<` then a letter, `!` or `?`, or `</` then a letter. Pass 8 looked for these
+ * outside code alone, and every way it told code from prose broke (a span over lines, a table cell, a footnote's
+ * indent: review pass 9), so they are looked for everywhere, and code holding `Promise<void>` or `&amp;` is refused
+ * too: the maintainer can put it in words, or wait for PR 2b-2. An autolink (`<https://…>`, `<user@host>`) is no HTML:
+ * the page shows it as its own text, so it is taken out first and passes; nothing it takes out can be a tag. A
+ * reference is looked for before that, so one inside an autolink is found.
  */
 function markupIn(markdown: string): string | null {
-  const prose = proseOf(codeParts(markdown), " ");
-  if (RAW_HTML.test(prose.replace(AUTOLINK, ""))) return "raw HTML";
-  if (CHAR_REF.test(prose)) return "a character reference";
+  if (CHAR_REF.test(markdown)) return "an HTML character reference";
+  if (RAW_HTML.test(markdown.replace(AUTOLINK, ""))) return "raw HTML";
   return null;
 }
 
 /**
- * A Markdown text with what GitHub surely shows as code taken out (`codeParts`), for `browserRenderedIn`'s math search,
- * since GitHub draws no math in code (review pass 7). A span goes with nothing in its place, so `` $`…`$ `` reads as
- * `$$`. Where the prose left holds raw HTML (`markupIn`), nothing is taken out: an HTML block or a tag's attribute can
- * hold backticks or fence lines that are no code (review pass 8: looked for in the prose alone, so `Promise<void>` or
- * `<<EOF` in code takes nothing out of reach). What is left in is read for math, so a misreading refuses more.
- */
-function withoutCode(text: string): string {
-  const parts = codeParts(text);
-  return RAW_HTML.test(proseOf(parts, " ").replace(AUTOLINK, "")) ? text : proseOf(parts, "");
-}
-
-/**
- * What GitHub's page draws in the browser from source, in a feedback item's Markdown, or null (SMD-5327 PR 2b review
- * pass 7, the maintainer's call (a)). `bodyText` keeps such content as its source, so what the drawing hides would reach
- * the model while the maintainer never saw it. Refused: a Mermaid, GeoJSON, TopoJSON, STL or math fence
- * (RENDERED_FENCE); display math (`$$`, and the `` $`…`$ `` form, which reads as it once its code span is out); and
- * inline math (`$…$`, the `$` after it no space, the one closing it after no space, no blank line between) that holds a
- * backslash or a `%`, TeX's commands (`\phantom`, `\color` …) and its comment. Inline math with neither shows every
- * character it holds, so it passes, as a price with a `$` does, and so does an escaped `\$` (review pass 8). Math is
- * looked for outside code (`withoutCode`): a template literal's `${a}\n${b}` in a code span or block shows as it is.
+ * What GitHub's page draws in the browser from source, or may, in a feedback item's Markdown, or null (SMD-5327 PR 2b
+ * review pass 7, the maintainer's call (a)). `bodyText` keeps such content as its source, so what the drawing hides
+ * would reach the model while the maintainer never saw it. Refused, anywhere in the Markdown, code included (review
+ * pass 9: no code is told from prose until PR 2b-2):
+ *   - a Mermaid, GeoJSON, TopoJSON, STL or math fence (RENDERED_FENCE);
+ *   - a fence whose info string holds more than letters, digits, `_`, `+` and `-` (FENCE_LINE, PLAIN_INFO), so no
+ *     escape, reference or second word can name one of those (review pass 9);
+ *   - display math (`$$`);
+ *   - and inline math (`$…$`, the `$` after it no space, the one closing it after no space, no blank line between,
+ *     any `$` between passed over) that holds a backslash or a `%`, TeX's commands (`\phantom`, `\color` …) and its
+ *     comment, GitHub's `` $`…`$ `` form among it.
+ * Inline math with neither shows every character it holds, so it passes, as a price with a `$` does, and so does an
+ * escaped `\$` (review pass 8).
  */
 export function browserRenderedIn(body: string): string | null {
   const fence = RENDERED_FENCE.exec(body);
   if (fence) return `a \`${fence[1].toLowerCase()}\` fence, which the page draws from its source`;
-  const prose = withoutCode(body);
-  if (prose.includes("$$")) return "display math (`$$`), which the page draws from its source";
+  for (const line of body.split(/\r\n|\r|\n/)) {
+    const info = FENCE_LINE.exec(line)?.[1].replace(/^[ \t]+|[ \t]+$/g, "");
+    if (info !== undefined && !PLAIN_INFO.test(info)) return "a fence whose info string holds more than letters, digits, `_`, `+` and `-`, which may name what the page draws from its source";
+  }
+  if (body.includes("$$")) return "display math (`$$`), which the page draws from its source";
   // A `$` after an odd run of backslashes is escaped, shown as itself, and opens or closes no math (review pass 8).
-  const dollars = [...prose.matchAll(/(?<!\\)(?:\\\\)*\$/g)].map((m) => (m.index ?? 0) + m[0].length - 1);
-  for (let k = 0; k + 1 < dollars.length; k++) {
-    const [from, to] = [dollars[k], dollars[k + 1]];
-    const inner = prose.slice(from + 1, to);
-    if (inner === "" || /^\s/.test(inner) || /\s$/.test(inner) || /\n[ \t]*\n/.test(inner)) continue;
-    if (/[\\%]/.test(inner)) return "inline math (`$…$`) holding a TeX command or comment, which the page draws from its source";
+  const dollars = [...body.matchAll(/(?<!\\)(?:\\\\)*\$/g)].map((m) => (m.index ?? 0) + m[0].length - 1);
+  const closers = dollars.filter((d) => !/\s/.test(body[d - 1] ?? " "));
+  const tex = [...body.matchAll(/[\\%]/g)].map((m) => m.index ?? 0);
+  const breaks = [...body.matchAll(/(?:\r\n|\r|\n)[ \t]*(?:\r\n|\r|\n)/g)].map((m) => m.index ?? 0);
+  // Any `$` that may open math, then a backslash or `%`, then any `$` that may close it, in one paragraph: a `$` in
+  // between (`$a $ b \phantom{x}$`, or GitHub's `` $`…`$ `` form) is no end, since a renderer may pass over one that
+  // can't close (review pass 9).
+  for (const from of dollars) {
+    if (/\s/.test(body[from + 1] ?? " ")) continue;
+    const end = nextPast(breaks, from);
+    const at = nextPast(tex, from);
+    if (at < end && nextPast(closers, at) < end) return "inline math (`$…$`) holding a TeX command or comment, which the page draws from its source";
   }
   return null;
+}
+
+/** The first of an ascending list past `x`, or Infinity. */
+function nextPast(xs: number[], x: number): number {
+  let [lo, hi] = [0, xs.length];
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (xs[mid] <= x) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo < xs.length ? xs[lo] : Infinity;
 }
 
 /**
@@ -519,12 +449,14 @@ export function browserRenderedIn(body: string): string | null {
  * (`feedbackBlock`; review pass 7, the maintainer's call (a)), so an item is refused, its body not empty:
  *   - with no rendered text from GitHub (`text` absent or null): the read is incomplete, and the body is never read in
  *     its place; or with a blank one: the item holds nothing GitHub shows as text, an image alone say (review pass 8);
- *   - whose text or body, or a line comment's file, holds a character that doesn't show, as `ticketProblem` refuses a
- *     ticket so; or whose body's code (`codeParts`), or file, holds a text character's lone U+FE0F, which the brief
- *     takes out of the text alone, since taking it out of code or a file's name would change what that says (pass 8);
- *   - whose body holds raw HTML or a character reference outside code (`markupIn`, review pass 8, the maintainer's
- *     stopgap until PR 2b-2): `bodyText` is the rendered HTML's text nodes, so it holds what the browser hides;
- *   - or whose body holds what the page draws in the browser from source (`browserRenderedIn`).
+ *   - whose text or body, or a line comment's file, holds a character that doesn't show (text.ts `hiddenIn`, where
+ *     ordinary emoji pass), or a text character's lone U+FE0F (`textSelectorIn`), which may show nothing, or whose
+ *     file holds a tab or a line break, which the round's findings can't carry on their one line;
+ *   - whose body holds raw HTML or a character reference (`markupIn`): `bodyText` is the rendered HTML's text nodes,
+ *     so it holds what the browser hides;
+ *   - or whose body holds what the page draws in the browser from source, or may (`browserRenderedIn`).
+ * Each is looked for anywhere, code included: until PR 2b-2 reads the rendered HTML, with its real code markers, no
+ * code is told from prose (review pass 9, the maintainer's call, replacing pass 8's code reading and pass 7's strip).
  * The round ends before any of it reaches a brief.
  */
 export function feedbackProblem(items: FeedbackItem[]): string | null {
@@ -532,29 +464,21 @@ export function feedbackProblem(items: FeedbackItem[]): string | null {
     const label = `the maintainer's feedback R${i + 1}`;
     if (item.body.trim() !== "" && typeof item.text !== "string") return `${label} has no text as GitHub renders it (bodyText) though its Markdown isn't empty, so the read is incomplete`;
     if (item.body.trim() !== "" && item.text?.trim() === "") return `${label} holds nothing GitHub shows as text (its bodyText is blank), an image alone say: the maintainer can say it in words`;
-    const h = hiddenIn(item.text ?? "");
-    if (h) return `${label} holds ${h} in its text, a character that doesn't show`;
-    const m = hiddenIn(item.body);
-    if (m) return `${label} holds ${m} in its Markdown, a character that doesn't show`;
-    const p = item.path === undefined ? null : hiddenIn(item.path);
-    if (p) return `${label} holds ${p} in its file's name, a character that doesn't show`;
-    const ps = item.path === undefined ? null : textSelectorIn(item.path);
-    if (ps) return `${label} holds ${ps} in its file's name, a text character's selector the brief can't take out without naming another file`;
-    const c = selectorInCode(item.body);
-    if (c) return `${label} holds ${c} in its Markdown's code, a text character's selector the brief can't take out of code without changing it`;
+    const where: [string, string][] = [["text", item.text ?? ""], ["Markdown", item.body], ...(item.path === undefined ? [] : [["file's name", item.path] as [string, string]])];
+    for (const [name, t] of where) {
+      const h = hiddenIn(t);
+      if (h) return `${label} holds ${h} in its ${name}, a character that doesn't show`;
+      const s = textSelectorIn(t);
+      if (s) return `${label} holds ${s} in its ${name}, a text character's selector, which may show nothing: the maintainer can drop it (until PR 2b-2)`;
+    }
+    if (item.path !== undefined && /[\t\n\r]/.test(item.path)) return `${label} holds a tab or a line break in its file's name, which a finding can't carry on its one line`;
     const k = markupIn(item.body);
-    if (k) return `${label} holds ${k} outside code, which GitHub's rendered text (bodyText) can carry where the page hides it: the maintainer can rewrite it in plain Markdown, or put it in code`;
+    if (k) return `${label} holds ${k}, which GitHub's rendered text (bodyText) can carry where the page hides it: the maintainer can rewrite it in plain Markdown, with no HTML or reference, in code too (until PR 2b-2)`;
     const r = browserRenderedIn(item.body);
     if (r) return `${label} holds ${r}, so the maintainer may not have seen all it says`;
   }
   return null;
 }
-
-/** A text character's lone U+FE0F inside code in a Markdown text (`codeParts`, any span, sure or not), or null (review pass 8). */
-const selectorInCode = (text: string): string | null => (text.includes("\u{FE0F}") ? codeParts(text).filter((p) => p.kind !== null).map((p) => textSelectorIn(p.text)).find((s) => s !== null) ?? null : null);
-
-/** A text with a text character's lone U+FE0F taken out of its prose alone, never its code (`codeParts`, any span; review pass 8). */
-const selectorsOutOfProse = (text: string): string => (text.includes("\u{FE0F}") ? codeParts(text).map((p) => (p.kind === null ? withoutTextSelectors(p.text) : p.text)).join("") : text);
 
 /**
  * The maintainer's feedback as a brief carries it (SMD-5327 PR 2b; docs, "The brief"): each item labelled R1, R2 …,
@@ -570,21 +494,17 @@ export function feedbackSection(items: FeedbackItem[]): string[] {
   ];
 }
 
-/**
- * The ticket's fields as one text block, to be fenced as data inside a brief (the worker's or the review's), a text
- * character's lone U+FE0F taken out of each field's prose (text.ts `withoutTextSelectors`; SMD-5327 PR 2b review pass
- * 7), never its code, which `ticketProblem` refuses such a selector in (`selectorsOutOfProse`, review pass 8).
- */
+/** The ticket's fields as one text block, to be fenced as data inside a brief (the worker's or the review's). */
 function ticketBlock(ticket: BriefTicket): string {
   return [
     `Ticket: ${ticket.identifier}`,
-    `Title: ${selectorsOutOfProse(ticket.title)}`,
+    `Title: ${ticket.title}`,
     "",
     "Description:",
-    selectorsOutOfProse(ticket.description),
+    ticket.description,
     "",
     "Verify (how the work will be checked):",
-    ...(ticket.verify.length ? ticket.verify.map((v, i) => `${i + 1}. ${selectorsOutOfProse(v)}`) : ["(none given)"]),
+    ...(ticket.verify.length ? ticket.verify.map((v, i) => `${i + 1}. ${v}`) : ["(none given)"]),
     ...(ticket.named.length
       ? ["", `Other tickets this one names, by id only — their contents are not provided and are not vouched for: ${ticket.named.join(", ")}`]
       : []),

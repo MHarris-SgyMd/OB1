@@ -153,9 +153,10 @@ export async function selfCheck(): Promise<number> {
     rulesLimited?: boolean;
     rulesRefused?: boolean;
     moveRule?: boolean;
-    // The bare repository: its fetch failing (ensureBareRepo refusing), and its lock tried by each stub runTaken
-    // call, whether it was refused kept here.
-    bareFails?: boolean;
+    // The bare repository: its fetch failing (ensureBareRepo refusing), or its sweep's `symbolic-ref -q` read
+    // (`"symref"`, SMD-5327 PR 2b review pass 9), and its lock tried by each stub runTaken call, whether it was
+    // refused kept here.
+    bareFails?: boolean | "symref";
     bareLockSeen?: boolean[];
     // What the stub runTaken answers, by ticket (a run that ran when not given).
     answers?: Record<string, Answer>;
@@ -240,7 +241,7 @@ export async function selfCheck(): Promise<number> {
         boardReads++;
         return json({ data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } });
       },
-      git: o.bareFails ? (args) => (args.includes("fetch") ? { code: 1, stdout: "", stderr: "fetch boom" } : bareGit(args)) : bareGit,
+      git: o.bareFails === "symref" ? (args) => (args.includes("symbolic-ref") && args.includes("-q") ? { code: 128, stdout: "", stderr: "symref boom" } : bareGit(args)) : o.bareFails ? (args) => (args.includes("fetch") ? { code: 1, stdout: "", stderr: "fetch boom" } : bareGit(args)) : bareGit,
       spawnImpl: (cmd, opts) => {
         spawned.push({ cmd, home: opts.env.HOME });
         const checkout = cmd.includes("for-each-ref") && o.checkoutFails;
@@ -329,6 +330,8 @@ export async function selfCheck(): Promise<number> {
       ok(brokenBare.code === 1 && brokenBare.err.includes("repo.git.lock") && brokenBare.sent.length === 0, "and so is a bare repository's lock that can't be taken at all");
       const noBare = await drive({ bareFails: true });
       ok(noBare.code === 1 && noBare.out.includes("step 0: no open run records") && noBare.err.includes("step 0 ran, but no run starts") && noBare.err.includes("fetch boom") && noBare.ran.length === 0, "a bare repository that can't be readied: step 0 still renews and releases, then exit 1, said (review pass 1)");
+      const symBare = await drive({ bareFails: "symref" });
+      ok(symBare.code === 1 && symBare.err.includes("reading whether the bare repo's refs/heads/main is a symbolic ref failed: symref boom") && symBare.ran.length === 0, "a sweep whose symbolic-ref read fails: exit 1, said, and no run (SMD-5327 PR 2b review pass 9)");
       const canary = await drive({ brain: "canary" });
       ok(canary.code === 0 && canary.out.includes("the brain isn't ready") && !canary.out.includes("step 0:") && !canary.sent.some((u) => u.startsWith("https://api.github.com/")) && canary.ran.length === 0, "a brain not stable's: the tick ends quietly, no step 0, no selection, no run");
       const fine = await drive();

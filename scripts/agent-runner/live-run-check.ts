@@ -50,7 +50,7 @@ function throwingGql(e: Error): Gql {
 }
 
 /** A stub git: each call's reply by the subcommand it runs, so ensureBareRepo runs with no real git. */
-function stubGit(opts: { initCode?: number; fetchCode?: number; rev?: string; config?: string; refs?: string | string[]; gcCode?: number; fsck?: string } = {}): { git: GitRun; calls: string[][] } {
+function stubGit(opts: { initCode?: number; fetchCode?: number; rev?: string; config?: string; refs?: string | string[]; gcCode?: number; fsck?: string; symrefCode?: number } = {}): { git: GitRun; calls: string[][] } {
   const calls: string[][] = [];
   // A list of listings answers one per call, the last repeated.
   const listings = Array.isArray(opts.refs) ? [...opts.refs] : [opts.refs ?? "refs/heads/main\n"];
@@ -58,7 +58,8 @@ function stubGit(opts: { initCode?: number; fetchCode?: number; rev?: string; co
     calls.push(args);
     if (args.includes("init")) return { code: opts.initCode ?? 0, stdout: "", stderr: opts.initCode ? "init boom" : "" };
     if (args.includes("for-each-ref")) return { code: 0, stdout: listings.length > 1 ? (listings.shift() as string) : listings[0], stderr: "" };
-    if (args.includes("symbolic-ref") && args.includes("-q")) return { code: 1, stdout: "", stderr: "" }; // no symbolic ref at a kept name (review pass 8)
+    // No symbolic ref at a kept name (review pass 8), or a read that fails (`symrefCode`, review pass 9).
+    if (args.includes("symbolic-ref") && args.includes("-q")) return { code: opts.symrefCode ?? 1, stdout: "", stderr: opts.symrefCode ? "symref boom" : "" };
     if (args.includes("--get")) return { code: 1, stdout: "", stderr: "" }; // no remote.origin: a repository the runner made
     if (args.includes("gc")) return { code: opts.gcCode ?? 0, stdout: "", stderr: opts.gcCode ? "gc boom" : "" };
     if (args.includes("fsck")) return { code: 0, stdout: opts.fsck ?? "", stderr: "" };
@@ -316,6 +317,13 @@ export async function selfCheck(): Promise<number> {
       const r = ensureBareRepo(git, made("l.git"), "/some/checkout");
       return !r.ok && r.problem.includes("fetch main") && r.problem.includes("the sweep deleted 1 stray ref(s)");
     }, "a fetch that fails after a sweep says what the sweep deleted, since that is not undone");
+    await ok(() => {
+      // SMD-5327 PR 2b review pass 9: `symbolic-ref -q` failing (128) at a kept name, beside a stray, is no answer.
+      const bare = made("m.git");
+      const { git, calls } = stubGit({ refs: "refs/heads/main\nrefs/heads/wip\n", symrefCode: 128 });
+      const r = sweepBareRepo(git, bare);
+      return !r.ok && r.problem === "reading whether the bare repo's refs/heads/main is a symbolic ref failed: symref boom" && !calls.some((c) => c.includes("update-ref") || c.includes("gc")) && !existsSync(join(bare, SWEEP_PENDING));
+    }, "a read of whether a kept name is a symbolic ref that fails stops the sweep, saying so, before any ref is deleted or a marker written (review pass 9)");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

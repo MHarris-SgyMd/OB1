@@ -14,7 +14,7 @@
  */
 
 import { SETTLED_STATE_TYPES, byPriorityThenAge, neighbourReasons, takenFirst, workReasons, type Facts, type HistoryEntry, type NeighbourClaim, type Ticket } from "./select.ts";
-import { hiddenIn } from "./text.ts";
+import { hiddenInTicket } from "./text.ts";
 
 const time = (iso: string): number => Date.parse(iso);
 /** When an entry was last written: its creation, or Linear's later update of it (select.ts reads entries so too). */
@@ -228,10 +228,10 @@ const TITLE_BREAK = /[\t\n\r]/;
 
 /**
  * The board checks for a rework ticket: In Progress, assigned to no one and delegated to no agent, every blocker
- * settled, a title with nothing hidden as the brief reads it (text.ts `hiddenIn`, where ordinary emoji pass, so the
- * brief's allowance reaches a round's title; SMD-5327 PR 2b review pass 4) and no tab or line break, which `hiddenIn`
- * lets through for a description but select.ts's board check refuses in a title (review pass 5). A round's step 8
- * reads it too.
+ * settled, a title with nothing hidden as the brief reads it (text.ts `hiddenInTicket`, as on `main`: an emoji's
+ * selector or joiner held, so a round takes no title its brief would refuse; SMD-5327 PR 2b review passes 4 and 9) and
+ * no tab or line break, which `hiddenInTicket` lets through for a description but select.ts's board check refuses in
+ * a title (review pass 5). A round's step 8 reads it too.
  */
 export function reworkBoardReasons(t: Ticket): string[] {
   const out: string[] = [];
@@ -241,7 +241,7 @@ export function reworkBoardReasons(t: Ticket): string[] {
   if (!t.blockersComplete) out.push("it has more relations than the dry run reads, so an open blocker could be among the rest");
   const open = t.blockers.filter((b) => !SETTLED_STATE_TYPES.includes(b.stateType));
   if (open.length) out.push(`blocked by ${open.map((b) => b.identifier).join(", ")}`);
-  if (hiddenIn(t.title) !== null || TITLE_BREAK.test(t.title)) out.push("its title holds characters that don't show, so what it says can't be seen whole");
+  if (hiddenInTicket(t.title) !== null || TITLE_BREAK.test(t.title)) out.push("its title holds characters that don't show, so what it says can't be seen whole");
   return out;
 }
 

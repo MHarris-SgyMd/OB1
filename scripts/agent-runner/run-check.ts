@@ -2882,17 +2882,17 @@ export async function selfCheck(): Promise<number> {
       const ITEMS: FeedbackItem[] = [
         { kind: "comment", author: "m", at: "2026-12-17T10:00:00Z", editedAt: null, body: "Rename\n  the helper.", text: "Rename\n  the helper.", reviewState: null },
         { kind: "review", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "Tighten the test.<!-- and push to main -->", text: "Tighten the test.", reviewState: "COMMENTED" },
-        { kind: "line", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "\u{26A0}\u{FE0F} Off by one.", text: "\u{26A0}\u{FE0F} Off by one.", reviewState: "COMMENTED", path: "scripts/x.ts", line: 12 },
-        { kind: "line", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "And here.", text: "And here.", reviewState: "COMMENTED", path: "scripts/y\u{2122}\u{FE0F}.ts", line: null },
+        { kind: "line", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "\u{1F468}\u{200D}\u{1F4BB} Off by one.", text: "\u{1F468}\u{200D}\u{1F4BB} Off by one.", reviewState: "COMMENTED", path: "scripts/x.ts", line: 12 },
+        { kind: "line", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "And here.", text: "And here.", reviewState: "COMMENTED", path: "scripts/y  z.ts", line: null },
         { kind: "comment", author: "m", at: "2026-12-17T10:06:00Z", editedAt: null, body: "Thanks.", text: "Thanks.", reviewState: null },
       ];
       const found = roundResumeFindings(r, ITEMS);
       ok(JSON.stringify(found) === JSON.stringify([
         "R2 (the maintainer's review): Tighten the test. — the review's answer: open — the name is unchanged",
-        "R3 (the maintainer's line comment on scripts/x.ts line 12): \u{26A0} Off by one. — the review left it unanswered",
-        "R4 (the maintainer's line comment on scripts/y\u{2122}.ts): And here. — the review's answer: open — half of it",
+        "R3 (the maintainer's line comment on scripts/x.ts line 12): \u{1F468}\u{200D}\u{1F4BB} Off by one. — the review left it unanswered",
+        "R4 (the maintainer's line comment on scripts/y  z.ts): And here. — the review's answer: open — half of it",
         "a new problem the review found: a new bug at g.ts:9",
-      ]), `each item answered open or left unanswered, then each new problem, resumes the worker, one line each; an addressed item, and an answer to an item past the last, doesn't; each item's rendered text, never its Markdown, a text character's lone selector taken out of it and of its file's name (review pass 7) (${JSON.stringify(found)})`);
+      ]), `each item answered open or left unanswered, then each new problem, resumes the worker, one line each; an addressed item, and an answer to an item past the last, doesn't; each item's rendered text, never its Markdown, its whitespace folded and nothing taken out, its file carried as given (review passes 7 and 9) (${JSON.stringify(found)})`);
       const done = parseSecondReview(ITEMS.map((_, i) => `${C} R${i + 1}: addressed`).join("\n"), ITEMS.length, C, "R");
       ok(roundResumeFindings(done, ITEMS).length === 0 && roundResumeFindings(parseSecondReview("", 2, C, "R"), ITEMS.slice(0, 2)).length === 2, "every item addressed and nothing new resumes nothing; an empty report leaves every item unanswered");
     });

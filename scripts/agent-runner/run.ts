@@ -33,7 +33,7 @@ import { HOST_PATH_CHECK, gate, type Commitlint, type GitRun, type ScanSecrets }
 import { branchFor, bundleFile, clonePath, CLAUDE_CODE_CAP, diffFile, reviewCheckout, runDir, suitesCheckout, suitesInstallCheckout, runId, SESSION_UNENDED, startRecord, updateRecord, writeNoFollow, type GateSummary, type Outcome, type ReviewCounts, type RunRecord, type SessionCost, type Step } from "./record.ts";
 import { shownText } from "./guard.ts";
 import type { SessionOutcome } from "./session.ts";
-import { hostPathList, maskTokens, oneLine, realOrNull, scrubHost, scrubNames, scrubPaths, withoutTextSelectors, type HostPath } from "./text.ts";
+import { hostPathList, maskTokens, oneLine, realOrNull, scrubHost, scrubNames, scrubPaths, type HostPath } from "./text.ts";
 import { BOUND_WORDS, boundedDiff, sizeProblem, type SizeRefusal } from "./size.ts";
 import { OBJECT_ID, rebaseOnto, workflowsEntry } from "./rebase.ts";
 import type { FeedbackItem } from "./rework.ts";
@@ -641,9 +641,9 @@ export function parseSecondReview(report: string, count: number, code: string, l
  * run sends a review with no report to a person (review pass 1).
  */
 export function roundResumeFindings(parsed: ReturnType<typeof parseSecondReview>, items: FeedbackItem[]): string[] {
-  // The text a model reads, a text character's lone U+FE0F taken out (text.ts withoutTextSelectors; review pass 7).
-  const line = (t: string): string => withoutTextSelectors(t).replace(/\s+/g, " ").trim();
-  const where = (item: FeedbackItem): string => (item.kind === "line" ? ` on ${line(item.path ?? "a file not given")}${typeof item.line === "number" ? ` line ${item.line}` : ""}` : "");
+  const line = (t: string): string => t.replace(/\s+/g, " ").trim();
+  // The file as GitHub gives it, never changed (review pass 9): feedbackProblem has refused one with a line break.
+  const where = (item: FeedbackItem): string => (item.kind === "line" ? ` on ${item.path ?? "a file not given"}${typeof item.line === "number" ? ` line ${item.line}` : ""}` : "");
   const open = items.flatMap((item, i) => {
     if (parsed.addressed[i] === true) return [];
     const said = parsed.answered[i] === true ? `the review's answer: ${line(parsed.answers[i] ?? "")}` : "the review left it unanswered";
