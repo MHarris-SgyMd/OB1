@@ -1642,7 +1642,8 @@ console.log("\n[10c] Who wrote it, over MCP: a hit says By: <key> (kind) from th
   const both = await call("search_thoughts", { query: "theta schedule", limit: 10, threshold: -1 });
   assert(/\nBy: op-key \(operator\) · trust operator\n/.test(blockOf(both, /operator typed/)) && /\nBy: bot-key \(agent\) · trust agent\n/.test(blockOf(both, /agent concluded/)),
     `each hit says who wrote it, from the key that made the write (${both.replace(/\n/g, " ⏎ ").slice(0, 400)})`);
-  assert(/\nID: [0-9a-f-]{36}\n(⚠[^\n]*\n)?Captured: [^\n]*\nType: [^\n]*\nBy: /.test(both), "…on its own line under Type:, so the ID: line is still the id alone and [8]'s reach through it holds");
+  // SMD-3900 PR 2: the hit's version on its own line under the id.
+  assert(/\nID: [0-9a-f-]{36}\nVersion: fingerprint [0-9a-fA-F]{64}, [^\n]*\n(⚠[^\n]*\n)?Captured: [^\n]*\nType: [^\n]*\nBy: /.test(both), "…on its own line under Type:, so the ID: line is still the id alone and [8]'s reach through it holds");
   const onlyOp = await call("search_thoughts", { query: "theta schedule", limit: 10, threshold: -1, said_by: "operator" });
   assert(/operator typed/.test(onlyOp) && !/agent concluded/.test(onlyOp) && /^Found 1 thought/.test(onlyOp), `said_by: operator returns the operator's row and not the agent's (${onlyOp.split("\n")[0]})`);
   const onlyBot = await call("search_thoughts_keyword", { query: "theta", actor: "bot-key" });
@@ -3547,6 +3548,9 @@ const wordless = (v: unknown, at = ""): string[] => {
   // value carries beside its text. Spelled here apart from the guard's, as the pass key's rule is: a name of printable
   // characters with no space, and a note on one line with no control character, within the listing's cut of 400 code
   // points and its mark.
+  // A result's version (SMD-3900 PR 2): its content fingerprint, 64 hex digits in either case, which carries no word;
+  // spelled here apart from the guard's FINGERPRINT, under the field it rides in alone.
+  if (typeof v === "string" && /(?:^|\.)version\.fingerprint$/.test(at)) return /^[0-9a-f]{64}$/i.test(v) ? [] : [at];
   if (typeof v === "string" && /^parts\[\d+\]\.reviewer\.name$/.test(at)) return /^[!-~]{1,200}$/.test(v) ? [] : [at];
   if (typeof v === "string" && /^parts\[\d+\]\.reviewNote$/.test(at)) return !/[\x00-\x1f\x7f]/.test(v) && [...v].length <= 401 ? [] : [at];
   if (typeof v === "string") return SHAPE.test(v) ? [] : [at || "(root)"];
