@@ -16088,7 +16088,107 @@ console.log("\n[44] Support records over the contract (SMD-3896 PR 2, migration 
     "thought_support and thought_dependents are reads, at GET /v1/thoughts/{id}/support and /v1/thoughts/{id}/dependents");
 }
 
-console.log("\n[45] Ticket approvals in the core and the words (SMD-5000 PR 1b, migration 174): 174's jsonb read into the contract's names, a shape not 174's thrown unprinted; a 22023 named by its argument, the raises about the server's own envelope told apart; approve_ticket refusing a key without write scope, and either writer one whose registry is away, before the store; approve_ticket sending the pins lower-cased and the caller's key, and turning each of 174's refusals into its code — NOT_A_DECIDER with the kind, NO_ACTIVE_KEY, NO_BOARD_COPY never retryable, TEXT_DIFFERS with the copy (a fault without it), APPROVAL_UNATTRIBUTED as registry_unknown, READ_ONLY_KEY a fault (the envelope lost its scope) — and a malformed argument into REFUSED_APPROVAL_INPUT; the withdrawal's APPROVAL_UNATTRIBUTED and READ_ONLY_KEY alike; a refusal naming the ticket as 174 cleans it; the read refusing a cursor with a ticket before the store; approve_ticket's description on pins, the copy's lag and idempotence; the words of each");
+console.log("\n[45] The version on each hit (SMD-3900 PR 2): the core's read asks the store once for a page's rows as read, each id's version labelled with the log's state, none for a row the store did not give, null for a page whose read failed, said once a reason; the reply's line under the id, the fingerprint whole, each seq's state in words; the value's field by one reading, null for a version of no version's shape, absent where the result carries none; a stored key of no fingerprint's shape gives none; revalidate takes a hit's version whole, auditUnread true leaving its seq uncompared and refusing a number beside it");
+{
+  const { versionsOf, versionLabel, VERSION_LABEL } = await import("./core/versions.ts");
+  const { labelReadAgain } = await import("./store.ts");
+  const say = await import("./render.ts");
+  const A = "39000000-0000-4000-8000-0000000000a1", B = "39000000-0000-4000-8000-0000000000b2";
+  const FP = "c".repeat(64), FP2 = "D".repeat(64);
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const rowA = { id: A, content: "the lease runs a week", metadata: { type: "note" } }, rowB = { id: B, content: "the cap is fifty", metadata: {} };
+
+  // The read: the page's rows go to the store as read, once; each id's version carries the log's state; an id the
+  // store did not give (moved between the reads, or gone) labels null; no rows asks nothing.
+  const asks: unknown[][] = [];
+  let calls = 0;
+  const storeOf = (answer: unknown) => ({ thoughtVersions: async (rows: unknown[]) => { calls++; asks.push(rows); if (answer instanceof Error) throw answer; return answer; } }) as never;
+  const read = await versionsOf(storeOf({ versions: { [A]: { fingerprint: FP, seq: 7 } }, auditUnread: false }), [rowA, rowB]);
+  const unread = await versionsOf(storeOf({ versions: { [A]: { fingerprint: FP2, seq: null } }, auditUnread: true }), [rowA]);
+  const callsBefore = calls;
+  const none = await versionsOf(storeOf({ versions: {}, auditUnread: false }), []);
+  // Review pass 3: each call's rows, the page's two first (it read the last call's alone, so a read that sent the first
+  // row only passed).
+  assert(same(asks[0], [rowA, rowB]) && same(asks[1], [rowA]) && asks.length === 2 && calls === callsBefore && same(none, {}) && same(versionLabel(read, A), { version: { fingerprint: FP, seq: 7, auditUnread: false } })
+      && same(versionLabel(read, B), { version: null }) && same(versionLabel(read, A.toUpperCase()), { version: { fingerprint: FP, seq: 7, auditUnread: false } })
+      && same(versionLabel(unread, A), { version: { fingerprint: FP2, seq: null, auditUnread: true } }),
+    `the store is asked for the page's rows as read, each id labelled with its version and the log's state, an id it did not give null, in any case; no rows ask nothing (${JSON.stringify(read)} ${JSON.stringify(unread)})`);
+  // Review pass 1: a stored key that is not 64 hex digits gives no version, which revalidate would refuse.
+  const badKey = await versionsOf(storeOf({ versions: { [A]: { fingerprint: "not-a-fingerprint", seq: 3 }, [B]: { fingerprint: FP2, seq: 4 } }, auditUnread: false }), [rowA, rowB]);
+  assert(same(versionLabel(badKey, A), { version: null }) && same(versionLabel(badKey, B), { version: { fingerprint: FP2, seq: 4, auditUnread: false } }),
+    `a stored key of no fingerprint's shape gives no version; a key in capitals is one (${JSON.stringify(badKey)})`);
+
+  // Review pass 2: revalidate takes a hit's version whole. Its auditUnread, true, says the seq was not read: not
+  // compared, so a seq of null read then does not read as an event since; false, the seq is compared as given.
+  const { revalidated } = await import("./core/revalidate.ts");
+  const nowAt = (seq: number | null) => ({ id: A, found: true, version: { fingerprint: FP, seq }, validity: { state: "unchallenged", found: "unchallenged", records: [], settledMore: 0 },
+    review: { state: "none", records: [] }, freshness: { state: "none", kinds: [], records: [] }, unread: [] }) as never;
+  const wholeUnread = revalidated({ id: A, fingerprint: FP, seq: null, auditUnread: true }, nowAt(9));
+  const wholeRead = revalidated({ id: A, fingerprint: FP, seq: null, auditUnread: false }, nowAt(9));
+  const { SPECS } = await import("./core/schemas.ts");
+  const { z } = await import("zod");
+  const parse = (t: Record<string, unknown>) => z.object(SPECS.revalidate.inputSchema).safeParse({ thoughts: [{ id: A, fingerprint: FP, ...t }] }).success;
+  // Review pass 3: a number beside auditUnread true is refused, so `held` echoes what was given; null and none pass.
+  const takes = [parse({ seq: null, auditUnread: true }), parse({ auditUnread: true }), parse({ seq: 7, auditUnread: false }), parse({ seq: 7, auditUnread: true }), parse({ seq: 0, auditUnread: true })];
+  assert(same(takes, [true, true, true, false, false]) && wholeUnread.moved === false && wholeUnread.seqMoved === null && wholeRead.moved === true && wholeRead.seqMoved === true,
+    `revalidate takes a hit's version whole; auditUnread true leaves its seq uncompared and refuses a number beside it, false compares the seq (${takes.join(",")} ${wholeUnread.moved}/${wholeUnread.seqMoved} ${wholeRead.moved}/${wholeRead.seqMoved})`);
+
+  // A read that fails: every result null, said once a reason until a read succeeds; then said again.
+  const realError = console.error, said: string[] = [];
+  console.error = (...a: unknown[]) => { said.push(a.map(String).join(" ")); };
+  let f1, f2, f3, f4;
+  try {
+    labelReadAgain(VERSION_LABEL);
+    const boom = Object.assign(new Error("permission denied for function content_fingerprint_of"), { errno: "42501" });
+    f1 = await versionsOf(storeOf(boom), [rowA]);
+    f2 = await versionsOf(storeOf(boom), [rowA]);
+    await versionsOf(storeOf({ versions: {}, auditUnread: false }), [rowA]);
+    f3 = await versionsOf(storeOf(boom), [rowA]);
+    f4 = await versionsOf(storeOf(Object.assign(new Error("other"), { errno: "XX000" })), [rowA]);
+  } finally { console.error = realError; }
+  assert(f1 === null && f2 === null && f3 === null && f4 === null && same(versionLabel(null, A), { version: null }) && said.length === 3
+      && said[0].includes("version: the versions read failed (42501)") && said[0].includes("results carry version: null") && said[2].includes("(XX000)"),
+    `a failed read labels every result null and says why once a reason, again after a read succeeds (${said.length}: ${said.map((s) => s.slice(0, 60)).join(" | ")})`);
+
+  // The line: the fingerprint whole and the seq; a log with no event; an unread log, no seq; not read; none where the
+  // result carries no version.
+  assert(say.versionLine({ version: { fingerprint: FP, seq: 7, auditUnread: false } }) === `Version: fingerprint ${FP}, seq 7`
+      && say.versionLine({ version: { fingerprint: FP2, seq: null, auditUnread: false } }) === `Version: fingerprint ${FP2}, seq null (no event in its log)`
+      && say.versionLine({ version: { fingerprint: FP, seq: null, auditUnread: true } }) === `Version: fingerprint ${FP}, no seq (the audit log could not be read)`
+      && say.versionLine({ version: null }) === "Version: none given (it moved as the page read it, or its version could not be read): revalidate checks it by id alone" && say.versionLine({}) === null,
+    "the line gives the fingerprint whole and the seq, says a log with no event, an unread log with no seq, a version not read, and nothing where the result carries none");
+
+  // Of no version's shape, read as not read: line and field alike.
+  const bad = [{ fingerprint: "c".repeat(63), seq: 7, auditUnread: false }, { fingerprint: "g".repeat(64), seq: 7, auditUnread: false }, { fingerprint: FP, seq: -1, auditUnread: false },
+    { fingerprint: FP, seq: 1.5, auditUnread: false }, { fingerprint: FP, seq: "7", auditUnread: false }, { fingerprint: FP, seq: 7, auditUnread: true }, { fingerprint: FP, seq: 7 }, { seq: 7, auditUnread: false }, "v", 7];
+  const badLines = bad.map((v) => say.versionLine({ version: v }));
+  assert(badLines.every((l) => l === "Version: none given (it moved as the page read it, or its version could not be read): revalidate checks it by id alone"),
+    `a version of no version's shape reads as not read: a fingerprint of 63 digits or not hex, a seq below none, fractional or a text, a seq beside an unread log, no log state, no fingerprint, not an object (${badLines.filter((l) => !l?.startsWith("Version: none given")).join(" | ")})`);
+
+  // The pages: list's line after the id and who wrote it, the content-then-ID adjacency kept; search's under the id;
+  // each value carries the field by the same reading; a result with none has neither line nor field.
+  const base = { content: "the lease runs a week", metadata: { type: "note" }, created_at: "2026-12-19T00:00:00.000Z", supersededBy: null };
+  const listed = say.renderListThoughts({ ok: true, value: { thoughts: [{ ...base, id: A, version: { fingerprint: FP, seq: 7, auditUnread: false } }, { ...base, id: B, version: bad[0] }, { ...base, id: "39000000-0000-4000-8000-0000000000c3" }], sort: "newest", cursor: null } } as never);
+  const lt = listed.content[0].text, lsc = (listed.structuredContent.thoughts ?? []) as Record<string, unknown>[];
+  assert(lt.includes(`   ID: ${A}\n   Version: fingerprint ${FP}, seq 7`) && lt.includes(`   ID: ${B}\n   Version: none given`) && (lt.match(/Version:/g) ?? []).length === 2
+      && same(lsc[0]?.version, { fingerprint: FP, seq: 7, auditUnread: false }) && lsc[1]?.version === null && lsc[2] !== undefined && !("version" in lsc[2]),
+    `list_thoughts: the line after the id, a version of no shape said not read and null in the value, a result with none neither (${lt.split("\n").filter((l) => l.includes("Version") || l.includes("ID:")).join(" | ")})`);
+  const NO_FACTS = { needles: [], needleCounts: [], commonNeedles: [], literalOnly: false };
+  const hit = (id: string, extra: Record<string, unknown>) => ({ ...base, id, similarity: 0.9, matchedNeedles: [], score: 0.01, fused: 0.01, demoted: [], moved: [], movedNotRead: 0, ...extra });
+  const searched = say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits: [hit(A, { version: { fingerprint: FP2, seq: null, auditUnread: true } }), hit(B, {})], facts: NO_FACTS, window: null, priority: null } } as never, false);
+  const st = searched.content[0].text, ssc = (searched.structuredContent.hits ?? []) as Record<string, unknown>[];
+  assert(st.includes(`ID: ${A}\nVersion: fingerprint ${FP2}, no seq (the audit log could not be read)`) && (st.match(/Version:/g) ?? []).length === 1
+      && same(ssc[0]?.version, { fingerprint: FP2, seq: null, auditUnread: true }) && ssc[1] !== undefined && !("version" in ssc[1]),
+    `search_thoughts: the line under the id, a fingerprint in capitals kept whole in the value; a hit with none neither (${st.split("\n").filter((l) => l.includes("Version") || l.startsWith("ID:")).join(" | ")})`);
+
+  // fetch: the value's field by the same reading; a version of no shape null; a fetch from a core that sends none has none.
+  const fetched = (version?: unknown) => JSON.parse(say.renderFetch({ ok: true, value: { id: A, title: "t", text: "x", url: "u", metadata: {}, ...(version === undefined ? {} : { version }) } } as never).content[0].text) as Record<string, unknown>;
+  const fGood = fetched({ fingerprint: FP, seq: 3, auditUnread: false }), fBad = fetched(bad[2]), fNone = fetched();
+  assert(same(fGood.version, { fingerprint: FP, seq: 3, auditUnread: false }) && fBad.version === null && !("version" in fNone),
+    `fetch: the version carried by the pages' reading, one of no shape null, none where the core sent none (${JSON.stringify([fGood.version, fBad.version, "version" in fNone])})`);
+}
+
+console.log("\n[46] Ticket approvals in the core and the words (SMD-5000 PR 1b, migration 174): 174's jsonb read into the contract's names, a shape not 174's thrown unprinted; a 22023 named by its argument, the raises about the server's own envelope told apart; approve_ticket refusing a key without write scope, and either writer one whose registry is away, before the store; approve_ticket sending the pins lower-cased and the caller's key, and turning each of 174's refusals into its code — NOT_A_DECIDER with the kind, NO_ACTIVE_KEY, NO_BOARD_COPY never retryable, TEXT_DIFFERS with the copy (a fault without it), APPROVAL_UNATTRIBUTED as registry_unknown, READ_ONLY_KEY a fault (the envelope lost its scope) — and a malformed argument into REFUSED_APPROVAL_INPUT; the withdrawal's APPROVAL_UNATTRIBUTED and READ_ONLY_KEY alike; a refusal naming the ticket as 174 cleans it; the read refusing a cursor with a ticket before the store; approve_ticket's description on pins, the copy's lag and idempotence; the words of each");
 {
   const { approveTicket, withdrawTicketApproval, ticketApprovals } = await import("./core/approvals.ts");
   const { normaliseApproval, normaliseApproveAnswer, normaliseApprovalsRead, ApprovalInputRefused, approvalProblemOf, APPROVAL_SERVER_RAISE } = await import("./approvals.ts");
