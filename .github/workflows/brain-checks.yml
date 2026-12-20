@@ -242,8 +242,8 @@ jobs:
 
       # The recipes' shared atomizer (SMD-4723, SMD-1317): gmail-smart-pull's
       # call and the shared defaults against a stubbed fetch — the email fenced
-      # in <INPUT>, errors with no email text — and the Claude CLI spawn against
-      # a fake CLI. Bun only, no network, no database.
+      # in <INPUT>, errors with no email text — and the removed providers
+      # (codex, claude-cli) refused. Bun only, no network, no database.
       - name: The recipes' shared atomizer
         run: bun recipes/_shared/test-atomize-text.mjs
 
