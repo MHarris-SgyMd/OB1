@@ -30,6 +30,7 @@ import { sqlState } from "./sqlstate.ts";
 import { FINDING_INPUT_ERRORS, isFindingKind, isFindingStatus, isOverrideStep, PRIORITY_KINDS, type FindingInputError, type FindingKind, type FindingStatus, type OverrideStep, type PriorityKind } from "./priority-kinds.ts";
 import type { ItemAnswer, ItemListRow, ItemRecord, ItemStatus } from "./open-items.ts";
 import type { DeliverableAnswer, DeliverableRecord, VerifyStatus } from "./deliverables.ts";
+import type { ApprovalsRead, ApproveAnswer, WithdrawAnswer } from "./approvals.ts";
 import type { ValidityAnswer } from "./validity.ts";
 import type { SupportDependent, SupportRead, SupportRecordInput, SupportWrite } from "./support.ts";
 
@@ -314,6 +315,14 @@ export type ThoughtListItem = {
   metadata: Record<string, unknown>;
   created_at: string | null;
 };
+
+/** A row a read returned, as it returned it, for its version (thoughtVersions, SMD-3900 PR 2). */
+export type VersionAsk = { id: string; content: string; metadata: Record<string, unknown> };
+/**
+ * thoughtVersions' answer: per id still as read, its fingerprint and newest audit seq (null where its log holds no
+ * event, and wherever the log may not be read: `auditUnread`).
+ */
+export type VersionsRead = { versions: Record<string, { fingerprint: string; seq: number | null }>; auditUnread: boolean };
 
 /**
  * list_thoughts' order (SMD-2995): by `created_at`, ties by id, in
@@ -1941,6 +1950,7 @@ export { PRIORITY_KINDS };
 // a value re-exported both ways was an import cycle).
 export type { ItemAnswer, ItemListRow, ItemProposal, ItemRecord, ItemStatus, OpenItem, OpenItemEvent } from "./open-items.ts";
 export type { Deliverable, DeliverableAnswer, DeliverableEvent, DeliverableRecord, DeliverableStatus, DeliverableVerification, VerifyStatus } from "./deliverables.ts";
+export type { Approval, ApprovalCopy, ApprovalDecider, ApprovalsRead, ApproveAnswer, CopyProblem, CopyProblemOf, NotLiveReason, WithdrawAnswer } from "./approvals.ts";
 /**
  * One priority assertion as 116's ob1_priority_json answers it (SMD-3664): the
  * item, the level and times, the reason (the maker's free text, data), the
@@ -4030,10 +4040,29 @@ export interface ThoughtStore {
   /** One deliverable's record (134's deliverable_history), in one statement. */
   deliverableHistory(thought: string): Promise<DeliverableRecord>;
   /**
+   * Ticket approvals (SMD-5000 PR 1b, migration 174): approve_ticket and withdraw_ticket_approval, one statement each,
+   * the actor as the decider's envelope with the write scope stated (174 refuses any other, READ_ONLY_KEY), and
+   * ticket_approvals, which takes no actor. The database decides every rule and answers refusals as values; a malformed
+   * argument's raise (22023) is ApprovalInputRefused, any other raise the store's fault. A database before 174 throws.
+   */
+  approveTicket(opts: { ticket: string; policy?: string; reasons?: string; titleSha256?: string; descriptionSha256?: string; actor?: Actor }): Promise<ApproveAnswer>;
+  withdrawTicketApproval(opts: { ticket: string; actor?: Actor }): Promise<WithdrawAnswer>;
+  /** One ticket's approvals (with `ticket`), or a page of every ticket's open ones (without; `beforeSeq` the cursor). */
+  ticketApprovals(opts: { ticket?: string; beforeSeq?: number }): Promise<ApprovalsRead>;
+  /**
    * Thoughts on three axes (149's thought_validity, SMD-3887), in one statement: the ids as given, the database
    * de-duplicating, capping and answering in their order. A brain before 149 throws.
    */
   thoughtValidity(ids: string[]): Promise<ValidityAnswer>;
+  /**
+   * The versions of the thoughts a read returned (SMD-3900 PR 2), in one statement: each one's fingerprint and newest
+   * audit seq as thought_validity reads them (migration 165: the stored key, else the text's; the log's highest seq,
+   * null where it holds none), for each row whose text and metadata are still those the read returned. A row moved
+   * since, or gone, is absent: its version would be of a text or a stamp the reader did not see. Where the audit log
+   * may not be read, every seq is null and `auditUnread` says so, as validity's `unread` names `audit`. Throws on any
+   * other failure: the caller's label is best-effort.
+   */
+  thoughtVersions(rows: readonly VersionAsk[]): Promise<VersionsRead>;
   /**
    * Support records (SMD-3896 PR 2, migration 173). recordSupport: record_support in a short transaction of its own,
    * after the thought's write (the maintainer, 2026-12-18): ob1.actor set to the key's envelope with its scope, so the
@@ -4466,7 +4495,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   matchThoughts: true, keywordThoughts: true, hybridThoughts: true, literalFacts: true, textThoughts: true, getThought: true, listThoughts: true, countThoughts: true,
   listThoughtIds: true, listVectorless: true, mendLock: false, listLoggedSearches: true, workerStatus: true, heartbeats: true, retryFailed: true, releaseStaleLeases: true, dryRunClaim: true,
   statsSummary: true, databaseFacts: true, pageThoughtMeta: true, captureThought: true, updateThought: true, deleteThought: true, forgetThought: true, textForgottenAt: true, thoughtsKeyed: true, clientKeyOf: true,
-  resetCaptureStamp: true, recordThoughtMentions: true, reviewProposal: true, reviewSettledPart: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, recordSupport: true, thoughtVersion: true, supportOf: true, supportDependents: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
+  resetCaptureStamp: true, recordThoughtMentions: true, reviewProposal: true, reviewSettledPart: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, approveTicket: true, withdrawTicketApproval: true, ticketApprovals: true, thoughtValidity: true, thoughtVersions: true, recordSupport: true, thoughtVersion: true, supportOf: true, supportDependents: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
   prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, pendingMarksOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, thoughtEntities: true, findEntities: true, entityPage: true, listEntities: true, entityCounts: true, entityPath: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, registryKind: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
 };
