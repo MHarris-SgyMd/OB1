@@ -23,7 +23,7 @@
 # part of that path: no run is opened or closed and nothing is admitted.
 #
 # The timings are on the run's summary page and in its `n8n-round-trip`
-# artifact (timings.json with every call's milliseconds, report.md,
+# artifact (timings.json with every timed call's milliseconds, report.md,
 # facts.txt). A run says its own address, which runner it had and its CPU, how
 # long n8n's image took to pull and n8n to be healthy from its start, and how
 # long after n8n's start and after its being healthy the timing began. Each

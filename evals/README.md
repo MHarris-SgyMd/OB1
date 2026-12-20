@@ -8340,8 +8340,9 @@ network, four shapes:
   saw as a turn's timed calls began. The kernel refreshes it every five
   seconds, so short turns can share a reading, and after the first turn it
   holds this kit's own earlier calls.
-- `timings.json` keeps every call's milliseconds in the order the calls ended,
-  and every figure but the calls a second can be had again from them.
+- `timings.json` keeps every timed call's milliseconds in the order the calls
+  ended, and every figure but the calls a second can be had again from them,
+  a half rounded up.
 
 **How to run it.** On a runner: Actions → "n8n round trip" → Run workflow, or
 
@@ -8369,7 +8370,8 @@ by hand only once it is on the default branch, so the runs the record will
 quote come after this kit merges; SMD-5545's second pull request writes them
 into `docs/brain-coordinator.md`. Before merging, on 2026-12-20, one run was
 made from a scratch branch whose copy of the workflow also started on a push
-(run 50574055587; the kit and the script as they are committed). One at a
+(run 50574055587, of commit `fbee4e3ae`: the kit and the script as they are
+committed, and the workflow with a push added to what starts it). One at a
 time, p50 / p95 in milliseconds, with p95's interval:
 
 | Shape | Round 1 | Round 2 |
@@ -8381,23 +8383,34 @@ time, p50 / p95 in milliseconds, with p95's interval:
 
 - **It is one run, on one runner, of a commit that is not on main.** By this
   page's rule both shapes were at or under the bar in it, each turn's whole
-  interval under. It says nothing of the next run or the next runner, which
-  is why the runs below are still to make.
+  interval under. That is the stand-in's figure, and does not show the built
+  path under the bar. It says nothing of the next run or the next runner,
+  which is why the runs below are still to make.
 - **The run.** No call of 4,800 timed failed. The runner had 4 CPUs (an Intel
   Xeon 6975P-C) and 15.3 GiB, with Docker 28.0.4 and Compose 2.38.2; its load
   average was 0.17 as the timing began and 3.35 as it ended. With 8 in flight
   the n8n turns were 331 to 357 ms at p95.
 - **Its times.** n8n's image took 20 s to pull and n8n 6 s from its start to
   healthy. The timing began 126 s after n8n's start and 120 s after it was
-  healthy. The timing step took 264 s, and the job a little over five
-  minutes.
-- **One call and the next.** A call's time went with the one before it by a
-  correlation of 0.09 to 0.19 over the four n8n turns, against 0.29 to 0.86
-  in the rehearsals on a Mac.
+  healthy. The timing step took 265 s, and the job a little over five
+  minutes. Bringing n8n up ran the stack's migrator once more, as compose
+  does for what n8n depends on: under a second, ended as n8n started.
+- **One call and the next, in this one run.** The correlation of a call's
+  time with the one before it was 0.09 to 0.19 over the four n8n turns,
+  where 300 independent calls would give within about 0.11 of none, and it
+  was 0.29 to 0.86 in the rehearsals on a Mac. Over the controls' four turns
+  it was 0.19 to 0.51, inside the rehearsals' 0.09 to 0.66. One run does not
+  show the calls independent on a runner.
 - **Not shown by it:** the workflow started by hand with its inputs (a push
-  sends them blank, and the script took its defaults), a wait of 1800 s, and
-  the masks, since nothing printed a secret for one to hide. Nothing shaped
-  like a secret is in the run's log or its artifact.
+  sends them blank, and the script took its defaults); a wait of 1800 s; a
+  red run on a runner, with the "Logs on failure" step and n8n's own log; and
+  this script's masks, since nothing printed one of its secrets for a mask to
+  hide. Nothing shaped like a secret is in the run's log or its artifact. The
+  summary page was not looked at: its text is the artifact's `report.md`.
+
+**The runs still to make** are started by hand on main, and the run above is
+not one of them.
+
 
 - **Which runs.** At least two at the defaults, each a dispatch of its own (on
   separate days if time allows), and one with `settle_seconds` at 1800. Two of

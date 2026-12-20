@@ -572,8 +572,9 @@ pull request's checks run it, and "Brain Checks passed" does not wait on it.
   slow to pull or is refused, say so on the ticket and leave the image as it
   is.
 - **A figure** is on the run's summary page and in its `n8n-round-trip`
-  artifact, which keeps every call's milliseconds. Each one-at-a-time p95 has
-  an interval beside it, which allows only for which 300 calls one turn drew.
+  artifact, which keeps every timed call's milliseconds. Each one-at-a-time
+  p95 has an interval beside it, which allows only for which 300 calls one
+  turn drew.
   It says nothing of another turn, run or runner, and the two turns of a
   shape in one run have differed by far more. Read a run by its turns side by
   side; no figure pools them.
