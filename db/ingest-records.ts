@@ -98,7 +98,7 @@ import { markdownAdapter, markdownFiles } from "./ingest-markdown.ts";
 import { ItemsRefusal, parseItems, PIPELINE_META_KEYS, RESERVED_SYSTEMS, SAMPLE_ITEM, SAMPLE_LINE } from "./ingest-items.ts";
 import { IdentityHeld, identityHash, partSupport, recordStructure, runName as structureRunName, type Structure, type StructureResult } from "./ingest-structure.ts";
 import { recordSupportOn } from "../server-portable/store-sql.ts";
-import { supportSaid, supportUnavailable, type SupportWrite } from "../server-portable/support.ts";
+import { supportCounted, supportSaid, supportUnavailable, type SupportWrite } from "../server-portable/support.ts";
 import { commandLine } from "./cli.ts";
 import { databaseUrl, openSql } from "./connect.ts";
 
@@ -1067,7 +1067,7 @@ async function main(): Promise<void> {
       const r = await upsertRecord(sql, doc, run, actor, priorities, supports);
       tally[r.outcome]++;
       if (r.support) {
-        const k = r.support.ok ? (r.support.unchanged ? "unchanged" : "written") : r.support.error === "UNAVAILABLE" ? `not written ${r.support.reason}` : `refused ${r.support.error}`;
+        const k = supportCounted(r.support);
         const n = (supportTally.get(k) ?? 0) + 1;
         supportTally.set(k, n);
         // A refusal is the record's own, said each time; a fault (a role without the support group, say) is every

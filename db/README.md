@@ -8421,9 +8421,8 @@ step 4) is still the plan. One run writes one subject's profile:
   one last), as many as fit (`derived_from` is stored sorted by id, so its order
   says nothing of age; a source sent again is this run's). The recipe names the
   model and `BIO_PROFILE_PROMPT_VERSION`, bumped by hand when what the model is
-  asked changes. A refused record, or one the brain
-  cannot take (before 173, or a role without the `support` group), is said and
-  the profile stands, exit 0.
+  asked changes. A refused record, or one the brain cannot take (before 173, or
+  a role without the `support` group), is said and the profile stands, exit 0.
 - **Its record:** the thought's own audit row, a summary on stdout, and, on a
   brain that has `schemas/entity-extraction`'s `consolidation_log` (the
   maintainer's call, 2026-12-03), a row there.
@@ -9525,7 +9524,7 @@ committed, its support record is written as the run's actor (SMD-3896 PR 3;
 "A ticket's dated sections" below): the run's last lines count them
 (`support records of the derived parts (SMD-3896, as ingest-records):
 written N, unchanged N, …`), name each refusal, and say a fault every part
-meets once (a role without the `support` group: grant it, `--groups support`).
+meets once (`UNAVAILABLE`: a role short of the grants, say).
 On a brain before 173 none is written, and the run says so.
 
 **Items from a file (SMD-2136).** The third adapter is not a map but a seam:
@@ -10148,10 +10147,9 @@ before the rows), as that writer's actor: this tool through its store, the
 ingester after the record's own transaction has committed. The same record
 again writes nothing, so a visit to an unchanged part answers `unchanged`; a
 ticket whose text moved writes its parts' records again, naming the row's new
-version. A refused record, or one the brain cannot take (a brain before 173,
-which this tool asks once and says, or a role without the `support` group), is
-said and counted, and the pass goes on: the part stands without it. A
-refusal is the record's own, said beside each part; a fault every part meets
+version. A refused record, or one the brain cannot take, is said and counted,
+and the pass goes on: the part stands without it. A refusal is the record's
+own, said beside each part; a fault every part meets
 alike (`UNAVAILABLE`: a role short of the grants) is said once a pass. This
 tool's pass report counts the records by outcome (`sections' support records
 (SMD-3896): written N, unchanged N, refused <code> N, not written <reason> N`,

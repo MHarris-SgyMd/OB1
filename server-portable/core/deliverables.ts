@@ -58,8 +58,8 @@ const summaryOf = (c: Captured): CaptureSummary => ({
 type WriterCode = "WRITE_SCOPE_REQUIRED" | "NOT_FOUND";
 /**
  * `capture` is null when this call captured nothing: its text was a thought already, answered by what that thought is.
- * `support` is the deliverable's support record's write (SMD-3896 PR 3): written, unchanged, or why not, the
- * deliverable standing either way.
+ * `support` is the deliverable's support record's write (SMD-3896 PR 3): written, unchanged, left as it is (the record
+ * standing, read back), or why not, the deliverable standing either way.
  */
 export type CaptureDeliverableResult = { outcome: "captured" | "unchanged"; deliverable: Deliverable; event: DeliverableEvent | null; capture: CaptureSummary | null; support: SupportWrite };
 /** What a deliverable's answer says before its support record is written. */

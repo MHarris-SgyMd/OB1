@@ -907,12 +907,10 @@ async function recordSupportOf(ctx: Ctx, principal: Principal, thought: string, 
  * raise of the record's write — the store down, a brain before 173, a role without the support group, an answer this
  * server does not read — is the value UNAVAILABLE, not the call's fault. Unturned, it answered a committed capture
  * STORE_UNAVAILABLE and a committed edit FAILED, skipping the edit's log rows, and a client retrying the edit with the
- * same if_unchanged_since was refused a stale read of its own write. The reason is one of the server's words
- * (SupportFault, turned by supportUnavailable); the error itself goes to the server's log, as other faults beside a
- * write do. Retryable for a fault of the store's alone (review pass 2): a brain without 173, a role without the group
- * and an answer this server does not read each stay until an operator acts, and the record sent again meanwhile fails
- * the same way. capture_deliverable writes its record through here too, after the deliverable is recorded (SMD-3896
- * PR 3).
+ * same if_unchanged_since was refused a stale read of its own write. The value is supportUnavailable's (support.ts):
+ * its reason one of the server's words (SupportFault), retryable for a fault of the store's alone (review pass 2); the
+ * error itself goes to the server's log, as other faults beside a write do. capture_deliverable writes its record
+ * through here too, after the deliverable is recorded (SMD-3896 PR 3).
  */
 export async function writeSupport(ctx: Ctx, principal: Principal, thought: string, record: SupportRecordInput, writer: SupportWriter, textWritten?: string): Promise<{ support: SupportWrite; cites: ReturnType<typeof citeRows> }> {
   try {

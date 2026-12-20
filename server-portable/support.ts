@@ -193,6 +193,15 @@ export function supportSaid(s: SupportWrite): string {
   return `not written (${s.error}${detail})`;
 }
 
+/**
+ * A support write as a db/ worker's tally counts it (SMD-3896 PR 3): `written`, `unchanged`, `refused <code>`
+ * (record_support's refusal, the record's own) or `not written <reason>` (a raise, UNAVAILABLE's reason). Board-sync's
+ * pass report and the importer's run count by it alike.
+ */
+export function supportCounted(s: SupportWrite): string {
+  return s.ok ? (s.unchanged ? "unchanged" : "written") : s.error === "UNAVAILABLE" ? `not written ${s.reason}` : `refused ${s.error}`;
+}
+
 /** A record's writer, each field kept where it is a string: a raw writer's object is what it said (173's header). */
 function writerOf(v: unknown): SupportWriter | null {
   const o = obj(v);

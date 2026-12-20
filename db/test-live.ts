@@ -25598,12 +25598,13 @@ if (want("22")) {
 }
 
 if (want("23")) {
-  console.log("\n[23] a ticket's dated sections are thoughts of their own — derived_from the ticket, type observation, one row per section from either writer, and both writers converge on them (SMD-2059); each section's support record names its head, derived_from in set 1, complete, written by either writer after its write as that writer, the same record again unchanged, the importer's after its record's transaction has committed (SMD-3896 PR 3)");
+  console.log("\n[23] a ticket's dated sections are thoughts of their own — derived_from the ticket, type observation, one row per section from either writer, and both writers converge on them (SMD-2059); each section's support record names its head, derived_from in set 1, complete, written by either writer after its write as that writer, the same record again unchanged, the importer's after its record's transaction has committed; the importer's edit and patch of a part each write one, and a section with no standing record gains one on the sync's next visit (SMD-3896 PR 3)");
   // Its own function body: test-live's module body is at TypeScript's control-flow limit (TS2563).
   await (async () => {
     const { store, calls, dbNow, sync } = syncHarness(9);
-    /** A section's support records, the standing one first: its writer, its entries and coverage, and how many there are in all. */
+    /** One support record on a section: whether it stands, its writer and scope, its coverage and entries, and the fingerprint it names. */
     type SupportFacet = { standing: boolean; writer: string | null; scope: string | null; coverage: string; entries: { source_id: string; relation: string; set: number | null }[]; fingerprint: string };
+    /** A section's support records, every one, the standing one first. */
     const supportsOf = async (id: string) => (await sql`SELECT valid_until IS NULL AND superseded_by IS NULL AS standing, payload->'writer'->>'name' AS writer, payload->'writer'->>'scope' AS scope, payload->>'coverage' AS coverage,
                                                               payload->'entries' AS entries, payload->>'fingerprint' AS fingerprint
                                                          FROM thought_facets WHERE thought_id = ${id}::uuid AND kind = 'support' ORDER BY (valid_until IS NULL) DESC, created_at DESC`) as SupportFacet[];
@@ -26153,8 +26154,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       // No .env file is read (review pass 2): run from a checkout whose deploy/.env names a model, a child filled its
       // unset knobs from it, as board-sync's spawn in [37] is kept from doing.
       const env = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", LINEAR_API_KEY: "lin_api_23g", OB1_BACKGROUND_SLOTS: "off", OB1_ENV_FILES: "off", OB1_LLM_BASE_URL: "https://fake-provider.invalid/v1" };
+      /** A child as every row runs it: no .env file read, and Linear's stand-in preloaded. */
+      const child = (args: string[]) => Bun.spawn(["bun", "--no-env-file", "--preload", shim, ...args], { cwd: HERE, env, stdout: "pipe", stderr: "pipe" });
       const run = async (args: string[]) => {
-        const p = Bun.spawn(["bun", "--no-env-file", "--preload", shim, ...args], { cwd: HERE, env, stdout: "pipe", stderr: "pipe" });
+        const p = child(args);
         const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
         return { code, stdout, stderr };
       };
@@ -26189,7 +26192,7 @@ console.log(said + " | env files " + process.env.OB1_ENV_FILES);
        * a pass, until the next begins; SIGTERM once `passes` passes are done. 90 s at most, then killed.
        */
       const triggered = async (args: string[], passes: number) => {
-        const p = Bun.spawn(["bun", "--no-env-file", "--preload", shim, ...args], { cwd: HERE, env, stdout: "pipe", stderr: "pipe" });
+        const p = child(args);
         const stderr = new Response(p.stderr).text();
         const reader = p.stdout.getReader(), decoder = new TextDecoder();
         let stdout = "", ended = false;
@@ -26268,6 +26271,7 @@ console.log(said + " | env files " + process.env.OB1_ENV_FILES);
       assert(twice.code === 0 && count(twice.stdout, /^  done \(/) === 2 && (twice.stdout.match(REPORT) ?? []).length === 2
           && count(twice.stdout, /: its support record was not written \(UNAVAILABLE: no_support_grant\): .* \(said once a pass/) === 2,
         `two passes in one --trigger process: each pass's report counts its own 6 sections, and the fault is said once in each (exit ${twice.code}: ${count(twice.stdout, /^  done \(/)} passes; ${twice.stdout.split("\n").filter((l) => /support record/.test(l)).map((l) => l.trim().slice(0, 90)).join(" | ").slice(0, 500)})`);
+      // The importer's main meeting the same fault: said once, every part counted, the import going on.
       const importFault = await importDump(board(IMPORTED, 2, " (fault)", "2026-12-04T00:00:00.000Z"));
       assert(importFault.code === 0 && /inserted 0  updated 6 /.test(importFault.stdout) && count(importFault.stderr, /^  support: .*'s support record was not written \(UNAVAILABLE: no_support_grant\)/) === 1
           && /support records of the derived parts \(SMD-3896, as ingest-records\): not written no_support_grant 4\n/.test(importFault.stdout),
@@ -41126,7 +41130,7 @@ if (want("51")) {
 }
 
 if (want("52")) {
-  console.log("\n[52] db/bio-profile.ts on a real Postgres (SMD-3319): a subject's person notes, decisions and recent journals reach the model and nothing restricted does; the profile is written once and rewritten in place, through the core's write functions, with its vector and sources; consolidation_log gets a row where the table exists; the default egress refuses the synthesis; its support record summarises the sources the model was given in one set, complete, with the model and prompt version, a carried source assumed and coverage unknown, past 200 sources this run's first, then the carried newest by created_at, and unknown, and a record the brain cannot take said beside a profile that stands (SMD-3896 PR 3)");
+  console.log("\n[52] db/bio-profile.ts on a real Postgres (SMD-3319): a subject's person notes, decisions and recent journals reach the model and nothing restricted does; the profile is written once and rewritten in place, through the core's write functions, with its vector and sources; consolidation_log gets a row where the table exists; the default egress refuses the synthesis; its support record summarises the sources the model was given in one set, complete, with the model and prompt version, a carried source assumed and coverage unknown, a previous profile with an empty derived_from unknown too; past 200 sources this run's first, then the carried newest by created_at, undated last and ties by the greatest id, and unknown; newestFirst's read raising, and a record the brain cannot take, each said beside a profile that stands (SMD-3896 PR 3)");
   // Its own function body: test-live's module body is at TypeScript's control-flow limit (TS2563).
   await (async () => {
     // integrations/consolidation-workers/bio's stopgap port (decided 2026-12-03), driven as deployed: `bun
@@ -41461,8 +41465,8 @@ if (want("52")) {
 
       // A profile carrying more sources than a support record holds (SMD-3896 PR 3): the record keeps 200 — the run's
       // own sources first, then the carried newest first by their thoughts' created_at (the maintainer, 2026-12-20:
-      // derived_from is stored sorted by id, 025's rule, so its end held the largest ids, not the newest; review pass 1
-      // kept the oldest) — and says its coverage is unknown. The profile's 253 sources are written as bio-profile writes
+      // derived_from is stored sorted by id, 025's rule, so review pass 1's cut from its end kept the largest ids, not
+      // the newest) — and says its coverage is unknown. The profile's 253 sources are written as bio-profile writes
       // them, through update_thought, so derived_from is stored sorted as on a brain; the 250 fillers' ages are a fixed
       // permutation of their id order (the p-th by id p * 101 mod 250 days old), so the newest are neither the largest
       // ids nor the smallest. The run's 3 sources are carried too, sent again: they are this run's.
@@ -41486,17 +41490,17 @@ if (want("52")) {
       const widened = await bio(local, "--name", QUINN);
       const sWide = await supportOf(rival);
       const readQ = [lone, longQuinn, capNote].sort().join();
-      const newest = wide.map((id, p) => ({ id, age: ageOf(p) })).sort((a, b) => a.age - b.age).slice(0, 197).map((x) => x.id);
+      const byAge = wide.map((id, p) => ({ id, age: ageOf(p) })).sort((a, b) => a.age - b.age).map((x) => x.id);
+      const newest = byAge.slice(0, 197);
       const keptCarried = (sWide?.entries ?? []).slice(3).map((e) => e.source_id);
       assert(carriedWritten.ok && storedFrom.length === 253 && storedFrom.join() === [...storedFrom].sort().join()
              && widened.code === 0 && sWide?.entries.length === 200 && named(sWide, "summarises") === readQ && sWide.entries.slice(0, 3).every((e) => e.relation === "summarises")
              && sWide.entries.slice(3).every((e) => e.relation === "assumes") && keptCarried.join() === newest.join() && sWide.coverage === "unknown",
         `a profile carrying 253 sources, its derived_from stored sorted by id: its support record holds 200, this run's 3 summarised first, then the 197 carried newest by created_at, newest first, assumed, coverage unknown (exit ${widened.code}: ${sWide?.entries.length} entries, ${sWide?.coverage}; derived_from ${storedFrom.length}, sorted ${storedFrom.join() === [...storedFrom].sort().join()}; kept ${keptCarried.filter((id) => newest.includes(id)).length} of the newest 197, in order ${keptCarried.join() === newest.join()}; ${widened.stderr.trim().slice(-160)})`);
-      // SMD-3896 PR 3 review pass 3: an undated carried source (created_at NULL) comes after every dated one, as the source selection
-      // puts it: Postgres sorts NULL first in a descending order, so undated sources counted as the newest and pushed the
-      // newest dated ones out at the cut. The 5 newest fillers made undated: the record keeps the 197 newest of the
-      // dated 245, in order, and the undated are cut.
-      const byAge = wide.map((id, p) => ({ id, age: ageOf(p) })).sort((a, b) => a.age - b.age).map((x) => x.id);
+      // SMD-3896 PR 3 review pass 3: an undated carried source (created_at NULL) comes after every dated one, as the
+      // source selection puts it: Postgres sorts NULL first in a descending order, so undated sources counted as the
+      // newest and pushed the newest dated ones out at the cut. The 5 newest fillers made undated: the record keeps the
+      // 197 newest of the dated 245, in order, and the undated are cut.
       const undated = byAge.slice(0, 5);
       await sql`UPDATE thoughts SET created_at = NULL WHERE id = ANY(${sql.array(undated, "TEXT")}::uuid[])`;
       answer = "Canonical Profile: Quinn Ashe sells honey; five of her jars are undated.";
@@ -41504,8 +41508,8 @@ if (want("52")) {
       const keptDated = ((await supportOf(rival))?.entries ?? []).slice(3).map((e) => e.source_id);
       assert(undatedRun.code === 0 && keptDated.length === 197 && keptDated.join() === byAge.slice(5, 202).join() && !undated.some((u) => keptDated.includes(u)),
         `carried sources with no created_at come last, so past 200 entries the undated are cut before a dated one: the 197 newest dated kept in order (SMD-3896 PR 3 review pass 3; exit ${undatedRun.code}: ${keptDated.length} kept, ${undated.filter((u) => keptDated.includes(u)).length} undated among them, in order ${keptDated.join() === byAge.slice(5, 202).join()}; ${undatedRun.stderr.trim().slice(-160)})`);
-      // SMD-3896 PR 3 review pass 3: carried sources sharing one created_at across the cut: the id breaks the tie, the greatest first,
-      // so the same 197 are kept, in the same order, run after run.
+      // SMD-3896 PR 3 review pass 3: carried sources sharing one created_at across the cut: the id breaks the tie, the
+      // greatest first, so the same 197 are kept, in the same order, run after run.
       await sql`UPDATE thoughts SET created_at = '2026-06-01T00:00:00Z'::timestamptz WHERE id = ANY(${sql.array(wide, "TEXT")}::uuid[])`;
       const byIdDesc = [...wide].sort().reverse().slice(0, 197);
       const tiedKept: string[][] = [];
@@ -41516,9 +41520,9 @@ if (want("52")) {
       }
       assert(tiedKept.length === 2 && tiedKept.every((k) => k.join() === byIdDesc.join()),
         `carried sources at one created_at across the cut are kept by the greatest id first, the same 197 in the same order on each of two runs (SMD-3896 PR 3 review pass 3; ${tiedKept.map((k) => `${k.filter((id) => byIdDesc.includes(id)).length} of 197, in order ${k.join() === byIdDesc.join()}`).join("; ")})`);
-      // SMD-3896 PR 3 review pass 3: newestFirst's read raising (a preload failing its one statement) is the record's UNAVAILABLE,
-      // said beside the profile, which is written and stands; the run exits 0, and the record standing names the text
-      // before.
+      // SMD-3896 PR 3 review pass 3: newestFirst's read raising (a preload failing its one statement) is the record's
+      // UNAVAILABLE, said beside the profile, which is written and stands; the run exits 0, and the record standing
+      // names the text before.
       const faultShim = join(scratch, "newest-first-fault.ts");
       writeFileSync(faultShim, [
         "const Real = Bun.SQL;",
@@ -41541,7 +41545,7 @@ if (want("52")) {
              && sUnordered !== undefined && sUnordered.fingerprint !== sUnordered.current,
         `newestFirst's read raising is said as the record's UNAVAILABLE beside the profile, written and standing, the run exiting 0; the record standing still names the text before (SMD-3896 PR 3 review pass 3; exit ${unordered.code}: ${unordered.stderr.trim().slice(-200)})`);
       // A support write the brain cannot take (record_support renamed away for the run, a brain before 173): the run
-      // says so and the profile stands, rewritten, exit 0.
+      // says so and the profile stands, rewritten, exit 0; the record standing still names the text before.
       answer = "Canonical Profile: Quinn Ashe sells honey; the support record is not taken.";
       await sql.unsafe(`ALTER FUNCTION record_support(uuid, jsonb) RENAME TO record_support_away`);
       let untaken: Awaited<ReturnType<typeof bio>>;
@@ -41550,8 +41554,9 @@ if (want("52")) {
       } finally {
         await sql.unsafe(`ALTER FUNCTION record_support_away(uuid, jsonb) RENAME TO record_support`);
       }
+      const sUntaken = await supportOf(rival);
       assert(untaken.code === 0 && (await quinnRows())[0]?.content === answer && /its support record was not written \(UNAVAILABLE: no_record_support\): .*; the profile stands/.test(untaken.stderr)
-             && (await supportOf(rival))?.fingerprint !== (await supportOf(rival))?.current,
+             && sUntaken?.fingerprint !== sUntaken?.current,
         `a support record the brain cannot take is said, the profile written and standing, the run exiting 0; the record standing still names the text before (exit ${untaken.code}: ${untaken.stderr.trim().slice(-200)})`);
 
       // Past the cap on the sources a profile carries, it is rewritten from the run's sources alone, and records the

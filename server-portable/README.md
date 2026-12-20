@@ -2485,8 +2485,7 @@ it, each over REST and MCP alike:
   `UNAVAILABLE` with `readFailed: true`, its words saying the read failed (review pass
   3), the deliverable standing: a store's fault retryable, by the same call again; an
   answer the server does not read `answer_unread`, an operator's to mend, as the write's
-  is.
-  Only a write key calls it, so a key that cannot read never meets a record's refusal.
+  is. Only a write key calls it, so a key that cannot read never meets a record's refusal.
 - **What remains for SMD-4248:**
   - another key capturing the same text while this call's model calls run has its row
     merged into by this call's capture, before this call is refused;

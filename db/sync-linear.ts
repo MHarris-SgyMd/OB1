@@ -131,7 +131,7 @@ import type { Derived } from "./ingest-contract.ts";
 // pass; the self-check holds this file's import closure to db/ and
 // server-portable/).
 import { identityHash, partSupport, readForgottenIdentities, recordStructure, runName, type Structure } from "./ingest-structure.ts";
-import { supportSaid, supportUnavailable, type SupportRecordInput, type SupportWrite } from "../server-portable/support.ts";
+import { supportCounted, supportSaid, supportUnavailable, type SupportRecordInput, type SupportWrite } from "../server-portable/support.ts";
 import { commandLine, readNumber } from "./cli.ts";
 import { databaseUrl, databaseUrlIfAny, openSql } from "./connect.ts";
 import { installBackgroundSlots } from "../server-portable/slots.ts";
@@ -547,8 +547,9 @@ export type PassReport = {
 /**
  * The dated sections' support records a pass sent (SMD-3896 PR 3), counted by outcome — `written`, `unchanged`,
  * `refused <code>` (record_support's refusal, the record's own) and `not written <reason>` (a fault the write raised,
- * UNAVAILABLE's reason: a role without the support group, a brain without 173, a store fault) — and the first fault's
- * line, said once a pass however many sections meet it. The pass report says both, under --quiet too.
+ * UNAVAILABLE's reason: a role without the support group, a brain without 173, an answer this server does not read,
+ * a store fault) — and the first fault's line, said once a pass however many sections meet it. The pass report says
+ * both, under --quiet too.
  */
 export type SupportTally = { counts: Map<string, number>; fault?: string };
 
@@ -809,7 +810,7 @@ async function syncDerived(w: Writer, headId: string, parts: readonly Derived[])
         s = supportUnavailable(e);
         fault = (e as Error).message.split("\n")[0];
       }
-      const key = s.ok ? (s.unchanged ? "unchanged" : "written") : s.error === "UNAVAILABLE" ? `not written ${s.reason}` : `refused ${s.error}`;
+      const key = supportCounted(s);
       const tally = w.supportTally;
       tally?.counts.set(key, (tally.counts.get(key) ?? 0) + 1);
       if (s.ok) return;
@@ -2356,9 +2357,9 @@ async function main(): Promise<void> {
   // Writer's contract says the hook is absent on such a brain; this is where.
   const has053 = ((await sql`SELECT to_regproc('record_thought_source') IS NOT NULL AS ok`)[0] as { ok: boolean }).ok;
   if (!has053 && !cli.has("audit")) console.error(`  migration 053 is not applied on this brain: tickets land without their canonical, links and mentions until it is (cd db && bun migrate.ts --url …)`);
-  // A dated section's support record (SMD-3896 PR 3) is 173's: asked once, as 053 is.
+  // A dated section's support record (SMD-3896 PR 3) is 173's: asked once, at start, as 053 is, so a brain migrated
+  // while this runs is seen once board-sync is restarted (the coordinator recreated).
   const has173 = ((await sql`SELECT to_regprocedure('record_support(uuid, jsonb)') IS NOT NULL AS ok`)[0] as { ok: boolean }).ok;
-  // Asked at start alone: a brain migrated while this runs is seen once it is restarted (the coordinator recreated).
   if (!has173 && !cli.has("audit")) console.error(`  migration 173 is not applied on this brain: dated sections land without their support records until it is (cd db && bun migrate.ts --url …) and board-sync is restarted (under the stack, the coordinator recreated): this is asked once, at its start`);
   // The findings step (SMD-2681, db/board-findings.ts): after each pass, a
   // consolidation finding between two tickets the board does not link is

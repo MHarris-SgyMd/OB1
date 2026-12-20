@@ -2536,11 +2536,13 @@ function supportRefusedWhy(s: Extract<SupportWrite, { ok: false }>): string {
 }
 
 /**
- * What the `support` argument did, as one line after a capture's or an edit's words: written, replaced or unchanged,
- * the record's state now, each source already fallen and whether the thought's text moved meanwhile; or why it was
- * not written, and that what else the call wrote stands — for a write with no answer this server reads (UNAVAILABLE),
- * how to send the record again without the thought, or what an operator must do first. Empty when the call sent no
- * record.
+ * What the `support` argument did, as one line after a capture's or an edit's words — or capture_deliverable's record,
+ * after the deliverable's (`deliverable`): written, replaced, unchanged or left as it is (a record standing, which
+ * capture_deliverable does not replace), the record's state now, each source already fallen and whether the thought's
+ * text moved meanwhile; or why it was not written (for a deliverable, a read of the record standing that failed among
+ * them), and that what else the call wrote stands — for a write with no answer this server reads (UNAVAILABLE), how to
+ * send the record again without the thought (for a deliverable, the same call again), or what an operator must do
+ * first. Empty when the call sent no record.
  */
 function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edit" | "alone" | "deliverable"): string {
   if (!s) return "";

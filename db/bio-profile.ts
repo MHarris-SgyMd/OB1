@@ -34,9 +34,10 @@
  *      its vector (the core's embedder, gated; refused, the row is written without one and the run says so),
  *      `derived_from` its sources, trust agent (declared; capped at the key's kind, so null with no key or one never
  *      classified), the worker key as its actor. Then its support record (SMD-3896 PR 3, profileSupport), in a write
- *      of its own once the profile's has committed: the sources it summarises, in one set, and the model and prompt
- *      version that wrote it; refused or failing, the run says so and the profile stands. Then, on a brain that has
- *      `schemas/entity-extraction`'s `consolidation_log` (the maintainer's call, 2026-12-03), a row there too.
+ *      of its own once the profile's has committed: the sources it summarises and those it carries through the
+ *      previous profile (assumes), in one set, and the model and prompt version that wrote it; refused or failing, the
+ *      run says so and the profile stands. Then, on a brain that has `schemas/entity-extraction`'s `consolidation_log`
+ *      (the maintainer's call, 2026-12-03), a row there too.
  *
  * `--dry-run` reads, asks the model, and prints the profile; nothing is written.
  *
