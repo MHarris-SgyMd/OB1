@@ -266,11 +266,11 @@ const lockWaitOf = async (sql: SQL, pid: number, answered: Promise<unknown>) => 
 const settledPart = async (sql: SQL, key: string, o: string, n: string, statement: string, shownBy: string) =>
   String(((await sql`SELECT record_settled_part(${o}::uuid, ${n}::uuid, 'older', ${statement}, ${shownBy}, 'updates', 'made up for the upgrade', ${key}, ${await fingerprintOfContent(sql, o)}, ${await fingerprintOfContent(sql, n)}, '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
 
-/** Drop the schema, then apply every migration whose file sorts before `stop`: the state a section's upgrade starts from. */
-const schemaBefore = async (stop: string) => {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < stop });
-};
+/**
+ * test-support's resetSchema up to `stop`: drop the schema, then apply every migration whose file sorts before it,
+ * the state a section's upgrade starts from. It and brainBefore reach the database by URL_, not by a connection.
+ */
+const schemaBefore = (stop: string) => resetSchema(URL_, { ...OPTS, only: (f) => f < stop });
 
 /** `schemaBefore(stop)`, then one connection on it, which the section closes. */
 const brainBefore = async (stop: string) => {
@@ -1008,8 +1008,7 @@ console.log("\n[11] 021 with the acceptances out of its sight on a plain run —
 {
   /** A brain through 020 with the fixture's corpus and an acceptance under a SUFFIXED key over an unlabelled thought — the row 030 can never correct. */
   const build = async () => {
-    await resetSchema(URL_, { ...OPTS, only: (f) => f < "021" });
-    const sql = new SQL({ url: URL_, max: 1 });
+    const sql = await brainBefore("021");
     const fx = evidenceFixture(sql);
     const corpus = await fx.corpus();
     const suffixed = await fx.plant("unlabelled; a backfill under a suffixed key was refused and accepted");
@@ -9058,8 +9057,7 @@ console.log("\n[22] --baseline and --force are retired: each is refused by name,
   await probe.close();
 
   // Leave the database clean and migrated, as the blocks before this one do.
-  await dropSchema(URL_);
-  await applyMigrations(URL_, OPTS);
+  await resetSchema(URL_, OPTS);
 }
 
 console.log("\n[23] The migrator builds in public whatever the session's search_path puts first, and refuses, changing nothing, where the path reaches another brain or public cannot come first (SMD-2247)");
@@ -9267,8 +9265,7 @@ console.log("\n[23] The migrator builds in public whatever the session's search_
     await admin.close();
   }
   // Leave the database clean and migrated, as the blocks before this one do.
-  await dropSchema(URL_);
-  await applyMigrations(URL_, OPTS);
+  await resetSchema(URL_, OPTS);
 }
 
 console.log("\n[24] --reapply on a brain holding rows a later migration's rule admits — a judged relation, an own subject, a settled part, a literal search and a set of two subjects: an earlier file's narrower CHECK or unique index is left to the file that decides it last, said beside its line; every row stands, both CHECKs stand validated as they were and 111's index stays dropped (SMD-3149)");
@@ -9398,8 +9395,7 @@ console.log("\n[24] --reapply on a brain holding rows a later migration's rule a
   assert(lone.first === null, "a COMMENT on a constraint or index nothing later redefines or drops stands");
 
   // Leave the database clean and migrated, as the blocks before this one do.
-  await dropSchema(URL_);
-  await applyMigrations(URL_, OPTS);
+  await resetSchema(URL_, OPTS);
 }
 
 report();
