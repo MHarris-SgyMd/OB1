@@ -3076,7 +3076,7 @@ console.log("\n[16b] Work threads, review pass 1 (SMD-3306 PR 7a-2a): a thread w
   const real = await db();
   const denied = new Proxy(real, { get: (t, k) => k === "threadPlaces" ? async () => { throw Object.assign(new Error("permission denied for table thought_facets"), { errno: "42501" }); } : Reflect.get(t, k, t) });
   const deniedCore = createCore({ env, store: async () => denied, door: "open-brain-direct" });
-  const deniedFetch = await deniedCore.fetch(writer!, { id: big[3] }) as { ok: boolean; value?: Record<string, unknown> };
+  const deniedFetch = await deniedCore.fetch(writer!, { id: big[3] , eligible: false }) as { ok: boolean; value?: Record<string, unknown> };
   assert(deniedFetch.ok && deniedFetch.value?.id === big[3] && "threads" in (deniedFetch.value ?? {}) && deniedFetch.value?.threads === null,
     `a fetch whose threads cannot be read answers, its threads null (${JSON.stringify(deniedFetch.value?.threads)})`);
 }
@@ -3660,7 +3660,7 @@ console.log("\n[18] Judged relations through both doors (SMD-2726; SMD-3306 PR 7
 
   // Not read: every read goes on, its relations null, and the text says so.
   const deniedCore = await relationsDeniedCore();
-  const dFetch = await deniedCore.fetch(writer!, { id: oa }) as { ok: boolean; value?: Record<string, unknown> };
+  const dFetch = await deniedCore.fetch(writer!, { id: oa , eligible: false }) as { ok: boolean; value?: Record<string, unknown> };
   const dList = await deniedCore.listThoughts(writer!, z.object(SPECS.list_thoughts.inputSchema as z.ZodRawShape).parse({ actor: "fresh", limit: 50 }) as never) as { ok: boolean; value?: { thoughts: Labelled[] } };
   const dListText = say.renderListThoughts(dList as never).content[0].text;
   assert(dFetch.ok && dFetch.value?.id === oa && "relations" in (dFetch.value ?? {}) && dFetch.value?.relations === null
@@ -3945,7 +3945,7 @@ console.log("\n[18b] Judged relations, review pass 1 (SMD-2726; SMD-3306 PR 7a-2
 
     // A superseding read that throws: fetch answers, its relations null.
     const supCore = await coreWhoseReadThrows("supersededAmong", "supersededAmong down", "XX000");
-    const supFetch = await supCore.fetch(writer!, { id: inside }) as { ok: boolean; value?: Record<string, unknown> };
+    const supFetch = await supCore.fetch(writer!, { id: inside , eligible: false }) as { ok: boolean; value?: Record<string, unknown> };
     assert(supFetch.ok && supFetch.value?.relations === null,
       `a superseding read that throws inside the label read gives relations: null, and fetch answers (${JSON.stringify(supFetch.value?.relations)})`);
   }
@@ -5260,6 +5260,105 @@ console.log("\n[28c] The version on each hit through both doors (SMD-3900 PR 2):
     await lone.close();
     await sql.unsafe(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${role}') THEN REVOKE ALL ON thoughts FROM ${role}; DROP ROLE ${role}; END IF; END $$`);
     await sql`DELETE FROM thoughts WHERE content LIKE '[28c] version:%'`;
+  }
+}
+
+console.log("\n[28d] The eligible mode through both doors (SMD-3900 PR 3): a fixture for each reason — superseded, a pending proposal's falling side, a standing side edited (stale), one an operator's rebuild marked (requested) — and thoughts fit to act on; the default read returns every one, labelled, with no leftOut; eligible: true leaves out what revalidate reads as not fit, counting it by reason, on list_thoughts (a walk by pages missing none), search_thoughts (its page filled from the window) and over MCP; fetch returns the thought either way, its verdict beside it");
+{
+  const MARK = "[28d] eligible fixture";
+  const ins = async (content: string) => String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${`${MARK}: ${content}`}, '{"c28d": true}'::jsonb) RETURNING id`)[0].id);
+  const propose = (older: string, newer: string) => sql`SELECT record_supersession_proposal(${older}::uuid, ${newer}::uuid, 'newer_supersedes_older', 0.8, '[28d]', 0.9, 'consolidate:[28d]@p1', NULL, NULL, NULL, NULL)`;
+  const ok1 = await ins("the cache holds an hour"), ok2 = await ins("the queue drains nightly");
+  const old = await ins("the build runs on four cores");
+  const newerRes = await rest("POST", "/v1/thoughts", { content: `${MARK}: the build runs on eight cores`, metadata: { c28d: true }, supersedes: old });
+  const newer = String(newerRes.body.id);
+  const falls = await ins("the backup runs at two"), stands = await ins("the backup runs at three");
+  await propose(falls, stands);
+  const falls2 = await ins("the report goes out on Monday"), stands2 = await ins("the report goes out on Tuesday");
+  await propose(falls2, stands2);
+  const edited = await rest("PATCH", `/v1/thoughts/${stands2}`, { content: `${MARK}: the report goes out on Tuesday morning` });
+  const falls3 = await ins("the deploy window is noon"), stands3 = await ins("the deploy window is nine");
+  await propose(falls3, stands3);
+  // As [28b]: the falling side's text moved, then an operator's rebuild marks the shared proposal, and the standing
+  // side reads requested.
+  const edited3 = await rest("PATCH", `/v1/thoughts/${falls3}`, { content: `${MARK}: the deploy window is noon, or one` });
+  await sql`SELECT rebuild_derived(${falls3}::uuid, '[28d] operator: rebuild', false, NULL, false, false)`;
+  const all = [ok1, ok2, old, newer, falls, stands, falls2, stands2, falls3, stands3];
+  type Reason = { axis: string; state: string };
+  type LeftOut = { read: number; kept: number; total: number; reasons: (Reason & { count: number })[] };
+  try {
+    // The verdicts the mode must apply: revalidate's, the same rule over the same read.
+    const verdicts = new Map(((await rest("POST", "/v1/revalidate", { thoughts: all.map((id) => ({ id })) }, KEYS.reader)).body.thoughts as { id: string; eligible: boolean; reasons: Reason[] }[]).map((t) => [t.id, t]));
+    const fit = all.filter((id) => verdicts.get(id)?.eligible === true);
+    const unfit = all.filter((id) => verdicts.get(id)?.eligible === false);
+    const tally = (ids: string[]) => {
+      const m = new Map<string, number>();
+      for (const id of ids) for (const r of verdicts.get(id)?.reasons ?? []) m.set(`${r.axis}:${r.state}`, (m.get(`${r.axis}:${r.state}`) ?? 0) + 1);
+      return [...m.entries()].sort().map(([k, n]) => `${k}=${n}`).join(",");
+    };
+    const tallyOf = (l: LeftOut | undefined) => (l?.reasons ?? []).map((r) => `${r.axis}:${r.state}=${r.count}`).sort().join(",");
+    const why = (id: string) => (verdicts.get(id)?.reasons ?? []).map((r) => `${r.axis}:${r.state}`).join("+");
+    const sorted = (ids: string[]) => [...ids].sort().join();
+    assert(newerRes.status === 201 && edited.status === 200 && edited3.status === 200 && why(old).includes("validity:superseded") && /validity:(contested|unresolved)/.test(why(falls)) && verdicts.get(stands)?.eligible === true
+        && why(stands2).includes("freshness:stale") && why(stands3).includes("freshness:requested") && [ok1, ok2, newer].every((id) => verdicts.get(id)?.eligible === true),
+      `the fixtures read as meant: superseded, a falling side, the standing side eligible, a standing side edited stale, one a rebuild marked requested, three fit (${all.map((id) => why(id) || "fit").join(" | ")})`);
+
+    // list_thoughts: the default read is every fixture, labelled, no leftOut; the mode keeps the fit and counts the rest.
+    const listed = await rest("GET", "/v1/thoughts?has_metadata=c28d&limit=50", undefined, KEYS.reader);
+    const items = (listed.body.thoughts ?? []) as { id: string; supersededBy: string | null }[];
+    const fitList = await rest("GET", "/v1/thoughts?has_metadata=c28d&limit=50&eligible=true", undefined, KEYS.reader);
+    const fitItems = (fitList.body.thoughts ?? []) as { id: string }[];
+    const fl = fitList.body.leftOut as LeftOut | undefined;
+    assert(listed.status === 200 && sorted(items.map((t) => t.id)) === sorted(all) && !("leftOut" in listed.body) && items.find((t) => t.id === old)?.supersededBy === newer
+        && fitList.status === 200 && sorted(fitItems.map((t) => t.id)) === sorted(fit) && fl?.read === all.length && fl.kept === fit.length && fl.total === unfit.length && tallyOf(fl) === tally(unfit),
+      `list_thoughts: the default read is all ${all.length}, the superseded one labelled and no leftOut; eligible keeps the ${fit.length} fit and counts the ${unfit.length} left out by reason (${JSON.stringify(fl)} vs ${tally(unfit)})`);
+
+    // A walk by pages of three under the mode: every fit thought once, none skipped, the pages' leftOut adding up.
+    const walked: string[] = [];
+    let after: string | null = null, pages = 0, leftTotal = 0, read = 0;
+    do {
+      const page = await rest("GET", `/v1/thoughts?has_metadata=c28d&limit=3&eligible=true${after ? `&after=${encodeURIComponent(after)}` : ""}`, undefined, KEYS.reader);
+      walked.push(...((page.body.thoughts ?? []) as { id: string }[]).map((t) => t.id));
+      const l = page.body.leftOut as LeftOut | undefined;
+      leftTotal += l?.total ?? 0;
+      read += l?.read ?? 0;
+      after = (page.body.cursor as string | null) ?? null;
+      pages++;
+    } while (after && pages < 10);
+    assert(sorted(walked) === sorted(fit) && walked.length === fit.length && leftTotal === unfit.length && read === all.length && pages >= 4,
+      `a walk by pages of three under the mode finds every fit thought once and counts every one left out (${pages} pages, ${walked.length} kept, ${leftTotal} left out of ${read} read)`);
+
+    // search_thoughts: the default read returns every fixture; the mode keeps the fit, counted; a small page is filled
+    // from the window. The fixtures' metadata scopes it (the suite's stub embedding finds other sections' thoughts too).
+    const q = { query: `"${MARK}"`, filter: { c28d: true } };
+    const searched = await rest("POST", "/v1/search", { ...q, limit: 20 }, KEYS.reader);
+    const fitSearch = await rest("POST", "/v1/search", { ...q, limit: 20, eligible: true }, KEYS.reader);
+    const two = await rest("POST", "/v1/search", { ...q, limit: 2, eligible: true }, KEYS.reader);
+    const hitIds = (r: Awaited<ReturnType<typeof rest>>) => ((r.body.hits ?? []) as { id: string }[]).map((h) => h.id);
+    const sl = fitSearch.body.leftOut as LeftOut | undefined;
+    assert(searched.status === 200 && sorted(hitIds(searched)) === sorted(all) && !("leftOut" in searched.body)
+        && fitSearch.status === 200 && sorted(hitIds(fitSearch)) === sorted(fit) && sl?.read === all.length && sl.total === unfit.length && tallyOf(sl) === tally(unfit)
+        && two.status === 200 && hitIds(two).length === 2 && hitIds(two).every((id) => fit.includes(id)),
+      `search_thoughts: the default read returns all ${all.length}, no leftOut; eligible the ${fit.length} fit, the rest counted by reason; a page of two filled from the window with fit ones (${JSON.stringify(sl)}; ${hitIds(two).length})`);
+
+    // fetch: the thought either way, its verdict beside it under the mode, nothing beside it by default.
+    const fetchOld = await rest("GET", `/v1/thoughts/${old}?eligible=true`, undefined, KEYS.reader);
+    const fetchOk = await rest("GET", `/v1/thoughts/${ok1}?eligible=true`, undefined, KEYS.reader);
+    const fetchPlain = await rest("GET", `/v1/thoughts/${old}`, undefined, KEYS.reader);
+    const eo = fetchOld.body.eligibility as { eligible: boolean; reasons: Reason[]; othersMoved: string[] } | undefined;
+    assert(fetchOld.status === 200 && fetchOld.body.id === old && eo?.eligible === false && eo.reasons.map((r) => `${r.axis}:${r.state}`).join("+") === why(old)
+        && fetchOk.status === 200 && (fetchOk.body.eligibility as { eligible?: boolean } | undefined)?.eligible === true && fetchPlain.status === 200 && !("eligibility" in fetchPlain.body),
+      `fetch returns the thought under the mode with its verdict beside it (superseded: not fit, its reasons as revalidate's; a fit one fit) and nothing beside it by default (${JSON.stringify(eo)})`);
+
+    // Over MCP: the line and the value, the same count as REST's; fetch's title marked.
+    const viaMcp = await mcp("list_thoughts", { has_metadata: "c28d", limit: 50, eligible: true }, KEYS.reader);
+    const mcpFetch = await mcp("fetch", { id: old, eligible: true }, KEYS.reader);
+    const mcpTitle = String((mcpFetch.sc as { title?: unknown }).title ?? "");
+    assert(!viaMcp.isError && viaMcp.text.includes(`Eligible mode: only thoughts fit to act on; ${unfit.length} of the ${all.length} read left out (`) && JSON.stringify(viaMcp.sc.leftOut) === JSON.stringify(fl)
+        && !mcpFetch.isError && mcpTitle.startsWith("[not fit to act on: superseded] "),
+      `MCP: list_thoughts says what the mode left out, its value the REST count; fetch's title marks a thought not fit to act on (${viaMcp.text.split("\n").find((l) => l.startsWith("Eligible mode")) ?? "no line"} | ${mcpTitle.slice(0, 60)})`);
+  } finally {
+    await sql`DELETE FROM thoughts WHERE content LIKE ${`${MARK}%`}`;
   }
 }
 

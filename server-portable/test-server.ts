@@ -13384,7 +13384,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   let many = null as Many, manyTitle = "";
   console.error = () => {};
   try {
-    many = await coreOf({ env: () => ({}) as never, store: async () => manyStore as never, door: "test" }).fetch({ name: "reader", scope: "read" } as never, { id: O }) as unknown as Many;
+    many = await coreOf({ env: () => ({}) as never, store: async () => manyStore as never, door: "test" }).fetch({ name: "reader", scope: "read" } as never, { id: O , eligible: false }) as unknown as Many;
     manyTitle = String((JSON.parse(renderFetch(many as never).content[0].text) as { title?: unknown }).title);
   } catch { /* said by the row below */ } finally { console.error = realError; }
   reads(() => many?.ok === true && fetchAsked.length === 1 && fetchAsked[0].ids.join() === O && fetchAsked[0].per === PARTS_ON_FETCH && many.value?.settled.length === 20
@@ -16186,6 +16186,79 @@ console.log("\n[45] The version on each hit (SMD-3900 PR 2): the core's read ask
   const fGood = fetched({ fingerprint: FP, seq: 3, auditUnread: false }), fBad = fetched(bad[2]), fNone = fetched();
   assert(same(fGood.version, { fingerprint: FP, seq: 3, auditUnread: false }) && fBad.version === null && !("version" in fNone),
     `fetch: the version carried by the pages' reading, one of no shape null, none where the core sent none (${JSON.stringify([fGood.version, fBad.version, "version" in fNone])})`);
+}
+
+console.log("\n[46] The eligible mode (SMD-3900 PR 3): the verdicts read from thought_validity in calls of at most its cap, the ids distinct and lower-cased, a refusal or a row not answered a fault; the page kept in its order, what it left out counted by reason, a thought with two reasons under each, unknown a reason like any other; the reply's line and field only under the mode, an emptied list page still giving its cursor; fetch's verdict and title mark, read once, null for one of no such shape");
+{
+  const { eligibilityAmong, keepEligible } = await import("./core/eligible-read.ts");
+  const say = await import("./render.ts");
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const id = (n: number) => `46000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  const row = (tid: string, validity: string, freshness = "current", review = "none") => ({ id: tid, found: true, version: { fingerprint: "a".repeat(64), seq: 1 },
+    validity: { state: validity, found: validity === "unknown" ? "unchallenged" : validity, records: [], settled: null }, review: { state: review, records: [] },
+    freshness: { state: freshness, kinds: [], records: [] }, unread: [] });
+
+  // The read: distinct, lower-cased ids in calls of at most 100; each id's verdict by the rule.
+  const asked: string[][] = [];
+  const many = Array.from({ length: 150 }, (_, i) => id(i));
+  const storeOf = (answer: (ids: string[]) => unknown) => ({ thoughtValidity: async (ids: string[]) => { asked.push(ids); return answer(ids); } }) as never;
+  const byAll = await eligibilityAmong(storeOf((ids) => ({ ok: true, cap: 100, thoughts: ids.map((t) => row(t, t.endsWith("7") ? "superseded" : "unchallenged")) })), [...many, many[3].toUpperCase(), ` ${many[4]} `]);
+  assert(asked.length === 2 && asked[0].length === 100 && asked[1].length === 50 && byAll.size === 150 && byAll.get(id(7))?.eligible === false && byAll.get(id(8))?.eligible === true
+      && same(byAll.get(id(7))?.reasons, [{ axis: "validity", state: "superseded" }]),
+    `the verdicts are read in calls of at most 100, each id once, lower-cased and trimmed, each judged by the rule (${asked.map((a) => a.length).join("+")}, ${byAll.size})`);
+  const faultOf = async (answer: (ids: string[]) => unknown) => { try { await eligibilityAmong(storeOf(answer), [id(1), id(2)]); return "none"; } catch (e) { return (e as Error).message; } };
+  const refused = await faultOf(() => ({ ok: false, error: "NOT_READABLE" })), missing = await faultOf((ids) => ({ ok: true, cap: 100, thoughts: [row(ids[0], "unchallenged")] }));
+  assert(refused.includes("NOT_READABLE") && missing.includes(id(2)),
+    `a refusal of the read, and an id it did not answer, are faults, never a page filtered by nothing (${refused} | ${missing})`);
+
+  // The page: kept in order, left out counted by reason in the rule's order, a thought with two reasons under each.
+  const verdicts = await eligibilityAmong(storeOf((ids) => ({ ok: true, cap: 100, thoughts: [row(ids[0], "unchallenged"), row(ids[1], "superseded", "stale"), row(ids[2], "contested"),
+    row(ids[3], "unchallenged", "legacy"), row(ids[4], "unknown"), row(ids[5], "unchallenged", "requested"), row(ids[6], "unchallenged", "current", "unknown")] })),
+    [id(11), id(12), id(13), id(14), id(15), id(16), id(17)]);
+  const page = [id(11), id(12), id(13), id(14), id(15), id(16), id(17)].map((t) => ({ id: t, n: t.slice(-2) }));
+  const { kept, leftOut } = keepEligible(page, verdicts);
+  let noVerdict = "none";
+  try { keepEligible([{ id: id(99) }], verdicts); } catch (e) { noVerdict = (e as Error).message; }
+  assert(same(kept.map((r) => r.n), ["11", "14"]) && leftOut.read === 7 && leftOut.kept === 2 && leftOut.total === 5
+      && same(leftOut.reasons.map((r) => `${r.axis}:${r.state}=${r.count}`), ["validity:contested=1", "validity:superseded=1", "validity:unknown=1", "review:unknown=1", "freshness:requested=1", "freshness:stale=1"])
+      && noVerdict.includes(id(99)),
+    `the page keeps the fit in its order (legacy fresh); the rest counted by reason in the rule's order, a thought superseded and stale under each, unknown a reason; a row with no verdict a fault (${JSON.stringify(leftOut)})`);
+
+  // The line: none without the mode; none left out; some, by reason, the double count said; one of no shape.
+  const two = { read: 4, kept: 2, total: 2, reasons: [{ axis: "validity", state: "superseded", count: 2 }, { axis: "freshness", state: "stale", count: 1 }] };
+  assert(say.leftOutNote({}) === null && say.leftOutNote({ leftOut: { read: 3, kept: 3, total: 0, reasons: [] } }) === "Eligible mode: only thoughts fit to act on; none of the 3 read was left out."
+      && say.leftOutNote({ leftOut: two }) === "Eligible mode: only thoughts fit to act on; 2 of the 4 read left out (superseded 2, freshness stale 1; a thought with two reasons counted under each)."
+      && say.leftOutNote({ leftOut: { ...two, reasons: [two.reasons[0]] } }) === "Eligible mode: only thoughts fit to act on; 2 of the 4 read left out (superseded 2)."
+      && [{ read: -1, kept: 0, total: 0, reasons: [] }, { read: 1, kept: 1, total: 0 }, { ...two, reasons: [{ axis: "mood", state: "bad", count: 1 }] }, { ...two, reasons: [{ axis: "validity", state: "superseded", count: 1.5 }] }, "x"]
+        .every((l) => say.leftOutNote({ leftOut: l }) === "Eligible mode: only thoughts fit to act on; what it left out could not be read."),
+    "the mode's line: none without it, none left out said, each reason with its count and the double count said where it happens, a count of no shape said as not read");
+
+  // The pages: the line and the field only under the mode; an emptied list page still gives its cursor.
+  const base = { content: "x", metadata: { type: "note" }, created_at: "2026-12-20T00:00:00.000Z", supersededBy: null };
+  const NO_FACTS = { needles: [], needleCounts: [], commonNeedles: [], literalOnly: false };
+  const hit = (tid: string) => ({ ...base, id: tid, similarity: 0.9, matchedNeedles: [], score: 0.01, fused: 0.01, demoted: [], moved: [], movedNotRead: 0 });
+  const searchOf = (extra: Record<string, unknown>, hits = [hit(id(21))]) => say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits, facts: NO_FACTS, window: null, priority: null, ...extra } } as never, false);
+  const sOn = searchOf({ leftOut: two }), sOff = searchOf({}), sEmpty = searchOf({ leftOut: two }, []);
+  const listOf = (extra: Record<string, unknown>, thoughts = [{ ...base, id: id(22) }]) => say.renderListThoughts({ ok: true, value: { thoughts, sort: "newest", cursor: "c1", ...extra } } as never);
+  const cursor = (await import("./core/list-cursor.ts")).listCursor("newest", "2026-12-20T00:00:00.000Z", id(23));
+  const lEmpty = say.renderListThoughts({ ok: true, value: { thoughts: [], sort: "newest", cursor, leftOut: { read: 3, kept: 0, total: 3, reasons: [{ axis: "validity", state: "superseded", count: 3 }] } } } as never);
+  const lOff = say.renderListThoughts({ ok: true, value: { thoughts: [], sort: "newest", cursor: null } } as never);
+  const lOn = listOf({ leftOut: two });
+  assert(sOn.content[0].text.includes("Eligible mode: only thoughts fit to act on; 2 of the 4 read left out") && same(sOn.structuredContent.leftOut, two)
+      && !sOff.content[0].text.includes("Eligible mode") && !("leftOut" in sOff.structuredContent)
+      && sEmpty.content[0].text.startsWith('No thoughts found matching "q".') && sEmpty.content[0].text.includes("2 of the 4 read left out")
+      && lOn.content[0].text.startsWith("1 recent thought(s):\nEligible mode: only thoughts fit to act on; 2 of the 4 read left out") && same(lOn.structuredContent.leftOut, two)
+      && lEmpty.content[0].text.startsWith("No thoughts fit to act on in this page.\nEligible mode: only thoughts fit to act on; 3 of the 3 read left out (superseded 3).") && lEmpty.content[0].text.includes(`More follow. Cursor: ${cursor}`)
+      && lOff.content[0].text === "No thoughts found.",
+    `the pages: the mode's line and field only under it, an empty search saying what it left out, an emptied list page giving its cursor (${lEmpty.content[0].text.replace(/\n/g, " ⏎ ").slice(0, 160)})`);
+
+  // fetch: the verdict carried by one reading, the title marked first among the marks where not fit; nothing without the mode.
+  const fetched = (eligibility?: unknown) => JSON.parse(say.renderFetch({ ok: true, value: { id: id(24), title: "A title", text: "x", url: "u", metadata: {}, ...(eligibility === undefined ? {} : { eligibility }) } } as never).content[0].text) as { title: string; eligibility?: unknown };
+  const unfit = { eligible: false, reasons: [{ axis: "validity", state: "superseded" }, { axis: "freshness", state: "stale" }], othersMoved: [] };
+  const fUnfit = fetched(unfit), fFit = fetched({ eligible: true, reasons: [], othersMoved: [id(25)] }), fNone = fetched(), fBad = fetched({ eligible: true, reasons: [{ axis: "validity", state: "superseded" }], othersMoved: [] });
+  assert(fUnfit.title === "[not fit to act on: superseded, freshness stale] A title" && same(fUnfit.eligibility, unfit) && fFit.title === "A title" && same(fFit.eligibility, { eligible: true, reasons: [], othersMoved: [id(25)] })
+      && fNone.title === "A title" && !("eligibility" in fNone) && fBad.eligibility === null && fBad.title === "[fit to act on not read] A title",
+    `fetch: not fit marked in the title with its reasons, fit unmarked, the verdict carried; none without the mode; a verdict that contradicts itself null and said not read (${fUnfit.title} | ${fBad.title})`);
 }
 
 report();

@@ -50,6 +50,8 @@ import type { CaptureDeliverableCode, CaptureDeliverableResult, CaptureSummary, 
 import type { Deliverable, DeliverableEvent, DeliverableVerification } from "./deliverables.ts";
 import type { ValidityCode, ValidityResult } from "./core/validity.ts";
 import type { HitVersion } from "./core/versions.ts";
+import type { LeftOut, ReasonCount } from "./core/eligible-read.ts";
+import type { Eligibility, IneligibleReason } from "./core/eligible.ts";
 import type { RevalidateCode, RevalidateResult, RevalidatedThought } from "./core/revalidate.ts";
 import { reasonWords } from "./core/eligible.ts";
 import type { ThoughtDependentsCode, ThoughtDependentsResult, ThoughtSupportCode, ThoughtSupportResult } from "./core/support.ts";
@@ -482,6 +484,49 @@ export function versionLine(h: { version?: unknown }): string | null {
   return `Version: fingerprint ${r.fingerprint}, seq ${r.seq === null ? "null (no event in its log)" : r.seq}`;
 }
 
+/** The rule's reasons as a reply reads them: an axis it knows and a state that is a word (eligible.ts's IneligibleReason). */
+const REASON_AXES = new Set(["thought", "validity", "review", "freshness"]);
+const isReason = (r: unknown): r is IneligibleReason =>
+  r !== null && typeof r === "object" && REASON_AXES.has(String((r as { axis?: unknown }).axis)) && typeof (r as { state?: unknown }).state === "string" && /^[a-z_]{1,20}$/.test((r as { state: string }).state);
+const isCount = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+/**
+ * A page's `leftOut` as the reply reads it (SMD-3900 PR 3): undefined where the value carries none (the mode off, or a
+ * REST core before it), null where it is of no such shape. One reading for the note and the field.
+ */
+function leftOutRead(v: { leftOut?: unknown }): LeftOut | null | undefined {
+  if (v.leftOut === undefined) return undefined;
+  const l = v.leftOut as { read?: unknown; kept?: unknown; total?: unknown; reasons?: unknown } | null;
+  if (l === null || typeof l !== "object" || !isCount(l.read) || !isCount(l.kept) || !isCount(l.total) || !Array.isArray(l.reasons)) return null;
+  if (!l.reasons.every((r) => isReason(r) && isCount((r as { count?: unknown }).count))) return null;
+  return { read: l.read, kept: l.kept, total: l.total, reasons: (l.reasons as ReasonCount[]).map((r) => ({ axis: r.axis, state: r.state, count: r.count }) as ReasonCount) };
+}
+/** A page's `leftOut` field: only under the mode, so a default read's value is as it was. */
+const leftOutField = (v: { leftOut?: unknown }): { leftOut?: LeftOut | null } => {
+  const r = leftOutRead(v);
+  return r === undefined ? {} : { leftOut: r };
+};
+/**
+ * The eligible mode's line: what it left out of what it read, by reason (a thought with two reasons counted under
+ * each); none where the mode is off.
+ */
+export function leftOutNote(v: { leftOut?: unknown }): string | null {
+  const r = leftOutRead(v);
+  if (r === undefined) return null;
+  if (r === null) return "Eligible mode: only thoughts fit to act on; what it left out could not be read.";
+  if (r.total === 0) return `Eligible mode: only thoughts fit to act on; none of the ${r.read} read was left out.`;
+  const counted = r.reasons.reduce((n, x) => n + x.count, 0);
+  return `Eligible mode: only thoughts fit to act on; ${r.total} of the ${r.read} read left out (${r.reasons.map((x) => `${reasonWords(x)} ${x.count}`).join(", ")}${counted > r.total ? "; a thought with two reasons counted under each" : ""}).`;
+}
+/** fetch's `eligibility` as the reply reads it: undefined where it carries none, null where it is of no such shape. */
+function eligibilityRead(v: { eligibility?: unknown }): Eligibility | null | undefined {
+  if (v.eligibility === undefined) return undefined;
+  const e = v.eligibility as { eligible?: unknown; reasons?: unknown; othersMoved?: unknown } | null;
+  if (e === null || typeof e !== "object" || typeof e.eligible !== "boolean" || !Array.isArray(e.reasons) || !e.reasons.every(isReason)) return null;
+  if (!Array.isArray(e.othersMoved) || !e.othersMoved.every((id) => typeof id === "string" && UUID.test(id))) return null;
+  if (e.eligible !== (e.reasons.length === 0)) return null;
+  return { eligible: e.eligible, reasons: e.reasons as IneligibleReason[], othersMoved: e.othersMoved as string[] };
+}
+
 /** search_thoughts: per hit its id, date, scores, the newer thought that supersedes it, why it was demoted, its trust, its moved tickets, its claims and its version; the window prefer_current read. */
 const safeSearch = (f: MarkFacts): Safe<SearchThoughtsResult> => (v) => ({
   preferCurrent: v.preferCurrent,
@@ -496,6 +541,8 @@ const safeSearch = (f: MarkFacts): Safe<SearchThoughtsResult> => (v) => ({
   // SMD-3900 PR 2: each hit's version, which plan_context's hits (safeHit's other reader) do not carry.
   hits: v.hits.map((h) => ({ ...safeHit(h), ...versionField(h) })),
   ...unreviewedReadField(f),
+  // SMD-3900 PR 3: what the eligible mode left out, only under the mode.
+  ...leftOutField(v),
 });
 /** A search_thoughts hit's safe fields (and a plan_context knowledge hit's, SMD-2684): ids, times, scores, trust and its labels. */
 function safeHit(h: SearchHit) {
@@ -520,6 +567,7 @@ const safeList = (f: MarkFacts): Safe<ListThoughtsResult> => (v) => ({
   sort: v.sort,
   cursor: v.cursor,
   ...unreviewedReadField(f),
+  ...leftOutField(v),
 });
 /**
  * list_supersession_proposals: per proposal its ids, verdict, numbers, dates and the pass that judged it — the sides and the
@@ -1286,6 +1334,9 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
       // SMD-3668: a floor that kept none of the window's matches.
       const prio = priorityNote(v.priority);
       if (prio && v.priority!.read > 0) why.push(prio);
+      // SMD-3900 PR 3: under the eligible mode, what it read and left out.
+      const left = leftOutNote(v);
+      if (left) why.push(left);
       return `No thoughts found matching "${query}".${why.length ? ` ${why.join(" ")}` : ""}`;
     }
 
@@ -1327,6 +1378,9 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
     notes.push(...settledNotes(data));
     if (anyStale(data)) notes.push(STALE_KEY);
     // prefer_current's window rides the value once; the note reads it off the first row.
+    // SMD-3900 PR 3: under the eligible mode, what it read and left out.
+    const left = leftOutNote(v);
+    if (left) notes.push(left);
     const current = currentNote(data.map((t) => ({ demoted: t.demoted, window: v.window ?? undefined })), reranked);
     if (current) notes.push(current);
     // SMD-3668: how priority ranked or filtered the window.
@@ -1416,8 +1470,12 @@ export function renderSearchThoughtsKeyword(o: Outcome<KeywordResult>): Reply {
 
 export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
   const marks = factsOfReply(o, (v) => v.thoughts);
-  return render(o, ({ thoughts: data, sort, cursor }) => {
-    if (!data.length) return "No thoughts found.";
+  return render(o, (v) => {
+    const { thoughts: data, sort, cursor } = v;
+    // SMD-3900 PR 3: under the eligible mode, what this page left out; a page it emptied still gives its cursor.
+    const left = leftOutNote(v);
+    const walkOn = cursor ? `\n\nMore follow. Cursor: ${cursor} — pass it as \`after\`${sort === "oldest" ? " with `sort: oldest` and" : " with"} the same filters for the next page.` : "";
+    if (!data.length) return left ? `No thoughts fit to act on in this page.\n${left}${walkOn}` : "No thoughts found.";
     const onPage = new Map(data.map((t, i) => [t.id, `item ${i + 1}`]));
     const results = data.map(
       (t, i) => {
@@ -1458,10 +1516,10 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
       }
     );
     // SMD-2995: the next page's cursor, last, when more follow — what a caller passes as `after`.
-    const more = cursor ? `\n\nMore follow. Cursor: ${cursor} — pass it as \`after\`${sort === "oldest" ? " with `sort: oldest` and" : " with"} the same filters for the next page.` : "";
+    const more = walkOn;
     // Newest first keeps main's header, which the old SvelteKit dashboard's parser read until SMD-3310 retired it;
     // oldest first says its order, since a page deep in the walk is not the oldest (review pass 3).
-    return `${data.length} ${sort === "oldest" ? "thought(s), oldest first" : "recent thought(s)"}:${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}${more}`;
+    return `${data.length} ${sort === "oldest" ? "thought(s), oldest first" : "recent thought(s)"}:${left ? `\n${left}` : ""}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}${more}`;
   }, (r) => r.code === "REFUSED_CURSOR"
     ? r.reason === "sort"
       ? `Refused: that cursor was made with \`sort: ${r.sort}\` — pass the same sort with it, or leave out \`after\` to start the list again.`
@@ -3759,8 +3817,12 @@ const fetchedMarked = (v: FetchedThought): FetchedThought => {
   // 3c-1's review pass 6: this line compared the trust for itself; the two agree today, and would part if the
   // helper's rule widened).
   const settled = read ? { settled: read.parts.map((p) => { const notice = ingestedNotice({ trust: p.by.trust }); return notice ? { ...p, shownBy: `${notice}\n\n${p.shownBy}`, by: otherMarked(p.by) } : p; }), ...(read.more > 0 ? { settledMore: read.more } : {}) } : read === null ? { settled: null } : {};
+  // SMD-3900 PR 3: under the eligible mode, the verdict by one reading (null where it is of no such shape), and the
+  // title marked first among the marks where the thought is not fit to act on.
+  const judged = eligibilityRead(v);
+  const unfitMark = judged?.eligible === false ? `[not fit to act on: ${judged.reasons.map(reasonWords).join(", ")}] ` : judged === null ? "[fit to act on not read] " : "";
   // SMD-3900 PR 2: the version by the pages' reading (versionRead): null where it is of no version's shape.
-  return { ...rest, ...versionField(v), ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${parts ? `[settled in part: ${parts}] ` : read === null ? SETTLED_UNREAD_TITLE : ""}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(read === null ? { settledNote: unfit ? SETTLED_UNFIT_COMPAT : SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
+  return { ...rest, ...versionField(v), ...(judged === undefined ? {} : { eligibility: judged }), ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${unfitMark}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${parts ? `[settled in part: ${parts}] ` : read === null ? SETTLED_UNREAD_TITLE : ""}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(read === null ? { settledNote: unfit ? SETTLED_UNFIT_COMPAT : SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
 };
 const inTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>, own = OWN_KEY) =>
   `Refused: ${workText(r.ticket, r.piece)} is covered by ${r.heldBy.length === 1 ? "a live claim" : `${r.heldBy.length} live claims`}: ${r.heldBy.map(heldLine).join("; ")}. A whole ticket and any of its pieces are the same work. ${r.heldBy.some((c) => c.ownKey) ? own : "Leave it to its holder, or claim other work."}`;
