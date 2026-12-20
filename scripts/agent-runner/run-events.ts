@@ -12,6 +12,9 @@
  *   - `RunState`, a run's state in the runner's own shape: the state's name and the few fields step 0 acts on;
  *   - `impliedEvents`, the events a record's fields imply, made up for the comparison with `classify` while nothing
  *     writes a log (stage 3 writes the events as they happen);
+ *   - `besideClassify`, that comparison for one record, with the fold handed in: step 0 makes it of every record it
+ *     reads and says a difference in the tick's log, and `live-run.ts --states` lists it for every run on disk
+ *     (PR 2);
  *   - `IMPOSSIBLE_RECORDS`, the combinations of the fields `classify` reads that no run can reach, each with why.
  *
  * The machine itself is run-machine.ts, which imports XState and so is loaded through install.ts `loadPackaged` alone.
@@ -297,6 +300,33 @@ export function impliedEvents(r: RunRecord, token: TokenAt): RunEvent[] {
   if (r.claimId !== null || token !== "none") events.push({ type: "token-seen", at: token });
   if (r.claimEnd !== undefined && !bySettle) events.push({ type: "claim-ended", how: r.claimEnd });
   return events;
+}
+
+/**
+ * The fold (run-machine.ts `project`) as a file with no package takes it: handed in by whoever loaded the machine
+ * (install.ts `loadPackaged`), never imported.
+ */
+export type Fold = (events: readonly RunEvent[]) => Projection;
+
+/**
+ * The machine's reading of one record beside step 0's (SMD-5374 PR 2): the record's implied events folded, and the
+ * state they give held to `kind`, what `classify` made of the same record and the same `token`. `state` is the
+ * state the fold gave, or null when it gave none. `differs` is null when that state reads as `kind`, and otherwise
+ * says the difference in the fold's own words: the event a state didn't take, by its place and its name, the state
+ * the run was in, and why; or the state that reads as another kind. A reason of `IMPOSSIBLE_RECORDS` is never
+ * quoted: a record can be refused where no reason names it. Never throws: a fold that does is a difference too.
+ * Nothing acts on what this gives: step 0 says it in the tick's log, and `live-run.ts --states` lists it.
+ */
+export function besideClassify(fold: Fold, r: RunRecord, token: TokenAt, kind: Kind): { state: RunStateName | null; differs: string | null } {
+  try {
+    const events = impliedEvents(r, token);
+    const p = fold(events);
+    if (!p.ok) return { state: null, differs: `the run's machine doesn't take its record, which step 0 reads ${kind}: of the ${events.length} event(s) the record implies, number ${p.at + 1} (${p.event}) came while the run was ${p.in}: ${p.why}` };
+    const reads = kindOfState(p.state.name);
+    return { state: p.state.name, differs: reads === kind ? null : `the run's machine reads its record otherwise: ${p.state.name}, ${reads === null ? "which is no kind of step 0's" : `which is step 0's ${reads}`}, where step 0 reads it ${kind}` };
+  } catch (e) {
+    return { state: null, differs: `the run's machine couldn't fold its record, which step 0 reads ${kind}: ${String((e as Error)?.message ?? e).split("\n")[0].slice(0, 200)}` };
+  }
 }
 
 /** Whether a combination is one a reason names: the reason is of such a record, and its condition holds. */

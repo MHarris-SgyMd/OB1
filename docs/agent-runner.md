@@ -384,12 +384,13 @@ Step 0 of every tick, under the lock and after the brain check, for every run wh
     * Not read at all: a PR whose end the record gives no time for, one dated more than a minute ahead of the clock (a clock stepped back), and a record whose PR number or branch is none the runner makes.
   * **A PR the runner let go while it was open** (handed to a person, or its claim taken) is read by nothing here: its kept report says it was let go, and how it ended is the report command's to read.
   * A report that can't be written is one line in the tick's log, and changes nothing of what step 0 did.
+* **The run's machine reads each record beside it** (SMD-5374 PR 2): the kind above is `classify`'s, and step 0 goes by it alone. Each record is also folded by the run's machine, and a difference between the two is a line in the tick's log ("A run's states and events", "Beside step 0").
 
 Records are pruned after 90 days.
 
 ## A run's states and events
 
-Decided by the maintainer 2026-12-15 (SMD-5373): a run gets a log of its events, a machine that folds the log into the run's state, and a stored state that is that fold. **Built so far** (SMD-5374 PR 1): the events as a list, the machine, and the fold, held by a self-check to `classify` and to a reading of today's code. Nothing is written or stored yet, and nothing acts on the machine's state: step 0 still reads a record's kind with `classify` ("Reconciling open runs"). Next, the same ticket's PR 2 folds each record step 0 reads beside `classify` and says a difference in the tick's log. The log and the stored state come after that (SMD-5373's later stages).
+Decided by the maintainer 2026-12-15 (SMD-5373): a run gets a log of its events, a machine that folds the log into the run's state, and a stored state that is that fold. **Built so far** (SMD-5374): the events as a list, the machine, and the fold, held by a self-check to `classify` and to a reading of today's code (PR 1); and step 0 folding each record it reads beside `classify`, a difference said in the tick's log, with a read-only look at every run on disk (PR 2; "Beside step 0", below). Nothing is written or stored yet, and nothing acts on the machine's state: step 0 still goes by the kind `classify` gives a record ("Reconciling open runs"). The log and the stored state come after that (SMD-5373's later stages).
 
 **Why.** A run's state was worked out from a dozen fields of its record, by `classify` and by where each branch of step 0 happens to stand. Nobody had listed the states or the events, and SMD-4091's worst bug was a transition nobody had written down: a run that goes from published to finished inside one tick.
 
@@ -589,11 +590,29 @@ The table is made by walking the machine as a graph (`xstate/graph`, in `run-mac
 | an open PR that owes a branch's deletion or a capture | An open PR owes its link's comment, its move to In Progress, CI's comment and label, and a publish its record hasn't yet taken off. A branch's deletion is owed by the settle of a PR that merged or closed (reconcile.ts `readAndSettle`), and nothing writes a capture. |
 <!-- run-machine:impossible:end -->
 
-The reasons are of the code as it stands, and of its history where a reason says so. The two of a round are of the design below ("Responding to review") and of step 0's reading: nothing writes a round's record yet (SMD-5327). A record on disk that meets one of the reasons would be a finding: PR 2's read-only look at the real records, and its line in the tick's log, are how one shows.
+The reasons are of the code as it stands, and of its history where a reason says so. The two of a round are of the design below ("Responding to review") and of step 0's reading: nothing writes a round's record yet (SMD-5327). A record on disk that meets one of the reasons would be a finding: the read-only look at the real records, and the line in the tick's log, are how one shows ("Beside step 0", below).
 
 The table is of what `classify` reads. The machine also refuses a record whose other fields are as no run writes them, in seven shapes the check names: a session's entry before its step, a gate's verdict before the gate, a publish with no gate that passed, an outcome `published` with no PR, a claim recorded lost on a round's record, a settle's own word of the claim's end that is neither `lost` nor `gone`, and a release owed twice. The fold says which event it refused, and in which state, for these as for the rest.
 
 **The comparison with `classify`** is made on events the record implies (`run-events.ts` `impliedEvents`): made up from its fields, in an order a run could have made them, since nothing writes events yet. They depend on the record's fields and what is at the token path: the seven fields `classify` reads, and its sessions, its gate's verdict, its rounds, a claim recorded lost and how its PR ended. That is for the comparison alone, until the events are written as they happen.
+
+**Beside step 0** (PR 2). Each tick loads the machine once, as the runner loads any file that imports a package (`install.ts` `loadPackaged`: from the install, only once its packages are read as put), after the brain has answered and before the reconcile. Step 0 then folds each record it reads, finished ones too, just after `classify` has read it, from the same record and the same reading of the token path, and holds the kind of the state the fold gives to the kind `classify` gave (`run-events.ts` `besideClassify`). Where the two agree, nothing is said. Where they differ, the tick's log gets a line, after step 0's own lines and with their `step 0:` in front. There are three, and each holds the words `the run's machine`, so one search of launchd's log finds them all:
+
+* `<run> (<ticket>): the run's machine doesn't take its record, which step 0 reads <kind>: …`, with the event the fold refused, by its place among the events the record implies and by its name, the state the run was in, and why;
+* `<run> (<ticket>): the run's machine reads its record otherwise: <state>, …`, when the fold gives a state that reads as another kind;
+* `the run's machine isn't loaded this tick, so step 0 reads each record alone: …`, when the machine can't be loaded: the install's packages don't hold, which refuses the tick's run too.
+
+Nothing acts on a line. Step 0 goes by `classify` as it did, and does the same with a record whatever the machine made of it. A tick names the first ten records read otherwise and counts the rest. A finished record is read at every tick, so its line comes at every tick, until the record or the machine changes. A record step 0 can't read is not folded: it is said unreadable, as before.
+
+The look, for a person to run, lists every run on disk, finished ones too, by its run, its ticket, the kind step 0 reads and the state the machine gives. A record the machine reads otherwise is marked `NO`, with the same words a tick's log would say. Then come the counts by kind, how many differ, and the records neither can read:
+
+```
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --states
+```
+
+It takes no other option. It reads the records and looks at each claim's token path; it reads no key and no config, makes no request, takes no lock and writes nothing. It exits 0 when the machine reads every record as step 0 does, and 1 when it reads one otherwise or can't be loaded. Run from the install, it loads the machine only once the install's packages are read as put, as a tick does; from another checkout it loads that checkout's own `scripts/node_modules`, which nothing checks.
+
+The self-checks that drive step 0 (`reconcile-check.ts`, `tick-check.ts`, `live-run.ts --self-check`) load the machine for real, so each starts itself again with the runner's three flags when started without them, as `run-machine-check.ts` does (`install.ts` `startedAgainWithFlags`). Every record they make is folded: the machine reads each as step 0 does, but a few `reconcile-check.ts` makes on purpose as no run writes them, each for a guard of step 0's, which its last row counts by the event refused and the state. A record of theirs shaped at its publish has a gate that passed, as every real one has.
 
 **The self-check** (`run-machine-check.ts --self-check`; CI runs it) holds the machine six ways:
 

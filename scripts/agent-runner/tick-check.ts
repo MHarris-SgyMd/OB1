@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claimsDir, writeToken } from "./claims.ts";
 import { START_FLAGS, startFlagsProblem } from "./dry-run.ts";
+import { startedAgainWithFlags } from "./install.ts";
 import { KILL_SWITCH, OUTAGES_FILE, OUTAGE_TICKS, lockTick, readOutages } from "./gates.ts";
 import { lockBareRepo, type ExecEnv, type Taken, type runTaken } from "./live-run.ts";
 import type { LiveResult } from "./live.ts";
@@ -65,6 +66,10 @@ const result = (a: { stage: LiveResult["stage"]; block?: LiveResult["claimBlock"
 const ranIds = (d: { ran: { id: string }[] }): string => d.ran.map((r) => r.id).join(", ");
 
 export async function selfCheck(): Promise<number> {
+  // Step 0 loads the run's machine, which loads only in a process started with the runner's flags: started without
+  // them, as CI starts it, this check starts itself again with them, and gives that start's exit.
+  const restarted = startedAgainWithFlags();
+  if (restarted !== null) return restarted;
   let passed = 0;
   let failed = 0;
   const ok = (cond: unknown, what: string): void => {
@@ -98,6 +103,8 @@ export async function selfCheck(): Promise<number> {
   };
 
   type Drive = {
+    /** A stand-in for the run's machine, where a case gives one; else step 0 loads the real one. */
+    loadMachine?: TickIo["loadMachine"];
     // The start: its arguments and Bun's flags, the runner and state directories (fresh ones when not given), the
     // clock, and whether caffeinate is there.
     argv?: string[];
@@ -191,6 +198,7 @@ export async function selfCheck(): Promise<number> {
       awakeSpawn: (cmd) => { awakeCalls.push(cmd); return { kill: () => { awakeKills++; } }; },
       caffeinateExists: () => o.caffeinate ?? true,
       runTaken: stub,
+      ...(o.loadMachine ? { loadMachine: o.loadMachine } : {}),
       fetch: async (u, init) => {
         sent.push(u);
         if (u === `${REST}/v1/brain`) return json({ tier: o.brain ?? "stable", ...(o.near ? { database: { workers: { heartbeats: [{ worker: "board-sync", stale: false, ended: false, outcome: "ok" }] } } } : {}) });
@@ -280,7 +288,7 @@ export async function selfCheck(): Promise<number> {
       ok(held.code === 0 && held.ran.length === 0 && held.out.includes("no run: no ticket to take") && clear.ran.map((r) => r.id).join() === "SMD-9", `no published run of the runner's: the live claim a link away holds SMD-9, which the same claim lapsed doesn't (${held.out.split("\n").filter((l) => l.includes("no run")).join(" | ")})`);
       const d = dirs();
       startRecord(d.state, { run: "R90", ticket: "SMD-90", base: "b".repeat(40), branch: "agent/smd-90-x" });
-      updateRecord(runDir(d.state, "R90"), (r) => Object.assign(r, { head: "a".repeat(40), claimId: "c-SMD-90", pr: 390, step: "publish", startedAt: "2026-12-05T12:00:00.000Z" }));
+      updateRecord(runDir(d.state, "R90"), (r) => Object.assign(r, { head: "a".repeat(40), claimId: "c-SMD-90", pr: 390, step: "publish", gate: { pass: true, failed: [], ciCheckFiles: [] }, startedAt: "2026-12-05T12:00:00.000Z" }));
       writeToken(claimsDir(d.runner), { id: "c-SMD-90", token: "wc_x", ticket: "SMD-90", piece: null, lease_seconds: 604800 });
       const own = await drive({ ...d, tickets: [issue("SMD-9")], near, claimsOf });
       ok(own.code === 0 && own.ran.map((r) => r.id).join() === "SMD-9" && own.out.includes("note on SMD-9, a live claim next door holds nothing (SMD-5415): SMD-90 (related to it): the runner's own claim, on a PR it published"), `its own published run's claim, its token kept: the tick takes SMD-9 and logs the claim passed over (${own.out.split("\n").filter((l) => l.includes("no run") || l.includes("note on")).join(" | ")})`);
@@ -333,6 +341,19 @@ export async function selfCheck(): Promise<number> {
       const fine = await drive();
       ok(JSON.stringify(fine.awakeCalls) === JSON.stringify([["/usr/bin/caffeinate", "-i", "-w", "4242"]]) && fine.awakeKills === 1, "caffeinate held for the tick's pid, and let go when it ends");
       ok(fine.out.includes("step 0: no open run records"), "step 0 runs and says what it found");
+      // The run's machine beside step 0 (SMD-5374 PR 2): loaded once a tick, and said only where it differs.
+      ok(!fine.out.includes("the run's machine"), "the run's machine loads, and with no record it reads otherwise the tick's log has no line of it");
+      const unloaded = await drive({ loadMachine: async () => ({ ok: false, problem: "its packages don't hold (a stand-in)" }) });
+      ok(unloaded.code === fine.code && unloaded.ran.length === fine.ran.length && unloaded.out.includes("step 0: no open run records\nstep 0: the run's machine isn't loaded this tick, so step 0 reads each record alone: its packages don't hold (a stand-in)"), "a machine that can't be loaded: said after step 0's own line, and the tick goes on as it would have");
+      const thrown = await drive({ loadMachine: async () => { throw new Error("the load broke\nits second line"); } });
+      ok(thrown.code === fine.code && thrown.ran.length === fine.ran.length && thrown.out.includes("step 0: no open run records\nstep 0: the run's machine isn't loaded this tick, so step 0 reads each record alone: loading it threw: the load broke\n"), "a load that throws: said in one line, and the tick goes on as it would have");
+      const sd = dirs();
+      startRecord(sd.state, { run: "S70", ticket: "SMD-70", base: "b".repeat(40), branch: "agent/smd-70-x" });
+      // A step no run writes: step 0 settles the record as one that never claimed, and the machine doesn't take it.
+      updateRecord(runDir(sd.state, "S70"), (r) => Object.assign(r, { step: "lock", startedAt: "2026-12-05T12:00:00.000Z" }));
+      const strange = await drive({ ...sd });
+      const own = strange.out.indexOf("step 0: S70 (SMD-70, unclaimed): ");
+      ok(own >= 0 && strange.out.indexOf("step 0: S70 (SMD-70): the run's machine doesn't take its record, which step 0 reads unclaimed: ") > own && strange.code === fine.code && strange.ran.length === fine.ran.length, "a record the run's machine doesn't take: a line in the tick's log after step 0's own for it, and the tick goes on as it would have");
       const again = lockTick(state, NOON, 1);
       ok(again.ok, "the tick lock is free once the tick ends");
       if (again.ok) again.release();
@@ -349,7 +370,7 @@ export async function selfCheck(): Promise<number> {
       const threeRuns = (state: string): void => {
         for (const run of ["r1", "r2", "r3"]) {
           mkdirSync(join(state, "runs", run), { recursive: true, mode: 0o700 });
-          writeFileSync(join(state, "runs", run, "record.json"), JSON.stringify({ run, ticket: "SMD-1", base: "b", branch: "x", head: null, claimId: null, pr: null, pgid: null, step: "gate", outcome: "published", owed: [], startedAt: "2026-12-07T15:00:00.000Z", endedAt: "t", sessions: [], gate: null, bound: null, notes: [] }), { mode: 0o600 });
+          writeFileSync(join(state, "runs", run, "record.json"), JSON.stringify({ run, ticket: "SMD-1", base: "b", branch: "x", head: null, claimId: null, pr: null, pgid: null, step: "gate", outcome: "work-failure", owed: [], startedAt: "2026-12-07T15:00:00.000Z", endedAt: "t", sessions: [], gate: null, bound: null, notes: [] }), { mode: 0o600 });
         }
       };
       const { runner: rc, state: sc } = dirs();

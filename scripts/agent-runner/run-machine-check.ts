@@ -22,8 +22,8 @@
  *
  * The machine imports a package, so it is loaded through install.ts `loadPackaged`, which loads nothing for a start
  * without the runner's three flags: without `--no-install` Bun would ask the registry for a package it couldn't find.
- * Started without them, as every other self-check is, this starts itself again with them and gives that child's
- * exit. The loader is given a made-up state directory, so it checks nothing, even when this is started from the
+ * Started without them, as every self-check is, this starts itself again with them and gives that start's exit, as
+ * the self-checks that drive step 0 do (install.ts `startedAgainWithFlags`). The loader is given a made-up state directory, so it checks nothing, even when this is started from the
  * install, and loads the checkout's own `scripts/node_modules`, which `bun install --frozen-lockfile` in `scripts/`
  * puts there. What it has of the runner's way of loading is the flags and the path.
  *
@@ -31,12 +31,10 @@
  *   bun scripts/agent-runner/run-machine-check.ts --tables
  */
 
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { GitRun } from "./gate.ts";
-import { START_FLAGS, startFlagsProblem } from "./guard.ts";
-import { loadPackaged } from "./install.ts";
+import { CHECK_RESTARTED, loadPackagedForCheck, startedAgainWithFlags } from "./install.ts";
 import { classify, type Kind } from "./reconcile.ts";
 import { OUTCOMES, SESSION_UNENDED, STEPS, isRound, type RunRecord, type Step } from "./record.ts";
 import { CLAIM_ENDS, FINISHED_STATES, IMPOSSIBLE_RECORDS, OWED_KINDS, PR_ENDS, RUN_EVENTS, RUN_STATES, RUN_STEPS, TOKEN_AT, eventProblem, impliedEvents, isImpossible, kindOfState, type OwedKind, type Projection, type RecordFacts, type RunEvent, type RunEventSpec, type RunState, type RunStateName, type TokenAt } from "./run-events.ts";
@@ -44,30 +42,20 @@ import { CLAIM_ENDS, FINISHED_STATES, IMPOSSIBLE_RECORDS, OWED_KINDS, PR_ENDS, R
 type Machine = typeof import("./run-machine.ts");
 type Graph = typeof import("./run-machine-graph.ts");
 
-/** The repository this file is in, by its whole path: what the loader loads from. */
+/** The repository this file is in, by its whole path: where the design page is read from. */
 const HERE = resolve(import.meta.dir, "..", "..");
 const DESIGN_PAGE = "docs/agent-runner.md";
-/** Set for the one start this check makes of itself, so that start never makes another. */
-const RESTARTED = "RUN_MACHINE_CHECK_RESTARTED";
 
 /**
- * The machine and its walk, loaded as the runner loads a file that imports a package. The state directory is made up,
- * so nothing is checked and git is never asked.
+ * The machine and its walk, loaded as the runner loads a file that imports a package (install.ts
+ * `loadPackagedForCheck`: on a made-up state directory, so nothing is checked and git is never asked).
  */
 async function load(): Promise<{ ok: true; machine: Machine; graph: Graph } | { ok: false; problem: string }> {
-  const state = mkdtempSync(join(tmpdir(), "run-machine-check-"));
-  try {
-    const git: GitRun = () => {
-      throw new Error("git was asked, though the made-up state directory holds no install");
-    };
-    const machine = await loadPackaged<Machine>(git, state, HERE, "run-machine.ts");
-    if (!machine.ok) return machine;
-    const graph = await loadPackaged<Graph>(git, state, HERE, "run-machine-graph.ts");
-    if (!graph.ok) return graph;
-    return { ok: true, machine: machine.module, graph: graph.module };
-  } finally {
-    rmSync(state, { recursive: true, force: true });
-  }
+  const machine = await loadPackagedForCheck<Machine>("run-machine.ts");
+  if (!machine.ok) return machine;
+  const graph = await loadPackagedForCheck<Graph>("run-machine-graph.ts");
+  if (!graph.ok) return graph;
+  return { ok: true, machine: machine.module, graph: graph.module };
 }
 
 /**
@@ -416,6 +404,21 @@ export async function selfCheck(): Promise<number> {
   const loaded = await load();
   ok(loaded.ok, `run-machine.ts and run-machine-graph.ts load through loadPackaged, in a process started with the runner's flags${loaded.ok ? "" : `: ${loaded.problem}`}`);
   if (!loaded.ok) return done();
+  // The start a self-check makes of itself with the flags (install.ts `startedAgainWithFlags`), on a script of three
+  // lines and never on this check, so that a break in it can start no chain of checks. The script exits 7 where it
+  // has the flags and its argument, and 70 where the start it made of itself exited 7.
+  const restartDir = mkdtempSync(join(tmpdir(), "obr-restart-"));
+  try {
+    const script = join(restartDir, "restart.ts");
+    writeFileSync(script, [`import { startedAgainWithFlags } from ${JSON.stringify(join(import.meta.dir, "install.ts"))};`, "const again = startedAgainWithFlags();", 'process.exit(again === null ? (process.argv[2] === "an argument" ? 7 : 8) : again === 7 ? 70 : again);'].join("\n"));
+    const unmarked = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== CHECK_RESTARTED));
+    const bare = Bun.spawnSync([process.execPath, script, "an argument"], { stdio: ["ignore", "pipe", "pipe"], env: unmarked });
+    const marked = Bun.spawnSync([process.execPath, script, "an argument"], { stdio: ["ignore", "pipe", "pipe"], env: { ...unmarked, [CHECK_RESTARTED]: "1" } });
+    ok(bare.exitCode === 70, `a self-check started without the flags starts itself again with them and with its arguments, once, and gives that start's exit (exit ${bare.exitCode}, 70 looked for: ${bare.stderr.toString().slice(0, 200)})`);
+    ok(marked.exitCode === 2 && marked.stderr.toString().includes(`${CHECK_RESTARTED} is set`) && process.env[CHECK_RESTARTED] === undefined, `and one started without them with the mark of that start set refuses and starts nothing more; the mark is out of the environment of the start that has the flags (exit ${marked.exitCode})`);
+  } finally {
+    rmSync(restartDir, { recursive: true, force: true });
+  }
   const { project, startSnapshot, take, stateOf, restingStates, STATE_NAMES } = loaded.machine;
 
   console.log("The events and the states, as lists");
@@ -747,16 +750,8 @@ if (import.meta.main) {
     process.exit(2);
   }
   // The machine loads only in a process started with the runner's flags (install.ts loadPackaged): started without
-  // them, this starts itself again with them, and gives that child's exit.
-  const unflagged = startFlagsProblem(process.execArgv);
-  if (unflagged !== null) {
-    // Once only: a start that the restart itself made and that still lacks the flags says so, and starts nothing more.
-    if (process.env[RESTARTED] === "1") {
-      console.error(`run-machine-check.ts is started without the runner's flags, and ${RESTARTED} is set, which marks the one start this check makes of itself: it starts no other. ${unflagged}. If nothing of this check set the variable, unset it`);
-      process.exit(2);
-    }
-    const child = Bun.spawnSync([process.execPath, ...START_FLAGS, import.meta.path, ...process.argv.slice(2)], { stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, [RESTARTED]: "1" } });
-    process.exit(child.exitCode ?? 1);
-  }
+  // them, this starts itself again with them, and gives that start's exit (install.ts `startedAgainWithFlags`).
+  const restarted = startedAgainWithFlags();
+  if (restarted !== null) process.exit(restarted);
   process.exit(tablesAsked ? await printTables() : await selfCheck());
 }

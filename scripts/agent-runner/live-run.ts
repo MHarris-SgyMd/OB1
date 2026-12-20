@@ -45,13 +45,14 @@ import { GIT_SAFE, READY_LABEL, TIME_LIMITS, gitEnv, readBoard, type Config, typ
 import { isRateLimited, linearClient, strict, type Gql } from "../../db/linear-api.ts";
 import { ticketProblem, type BriefTicket } from "./brief.ts";
 import { SETTLED_STATE_TYPES, TICKET_ID, type Ticket } from "./select.ts";
-import { STEPS, branchFor, listRuns, readRecord, runDir } from "./record.ts";
+import { branchFor, listRuns, readRecord, runDir, type RunRecord } from "./record.ts";
 import { isDefaultLimits, limitsText, limitsWarnings, usd } from "./gates.ts";
 import { RUN_LIMITS, parseOptions, runLimitsOf } from "./limits.ts";
 import { run, type RunDeps, type RunInput, type RunSession, type SessionRequest } from "./run.ts";
 import { liveRun, type LiveDeps, type LivePublish, type LiveResult } from "./live.ts";
 import { APP_KEY_FILE, PEM_SHAPE, appClient, canSign, botIdentity, botLogin, prReads, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
-import { REAL_PROCESSES, classify, reconcile, reconcileLines, type ProcessDeps, type ReconcileDeps, type ReconcileResult } from "./reconcile.ts";
+import { REAL_PROCESSES, classify, isRunnerRecord, machineLines, reconcile, reconcileLines, type Kind, type ProcessDeps, type ReconcileDeps, type ReconcileResult } from "./reconcile.ts";
+import { besideClassify, type Fold } from "./run-events.ts";
 import { brainReady, claimsDir, listTokens, tokenState } from "./claims.ts";
 import { IN_PROGRESS, linearDown, markedLinear, ticketNow } from "./board.ts";
 import { prePublishCheck, type PrecheckDeps } from "./precheck.ts";
@@ -59,7 +60,7 @@ import { shownText } from "./guard.ts";
 import { OBJECT_ID } from "./rebase.ts";
 import { REAL_DEPS, markerAt, runSession, writeNoFollow, type Pinned } from "./session.ts";
 import { profileHashes, settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
-import { CLAUDE_DIR, hostNow, packagesLine, runPackagesProblem, stampReport } from "./install.ts";
+import { CLAUDE_DIR, hostNow, loadPackaged, packagesLine, runPackagesProblem, stampReport } from "./install.ts";
 import { pruneUnreached, unreachedObjects } from "./prune.ts";
 import { lockFile } from "./lock.ts";
 import { CACHE_DIR, HOME_DIR, bunInstaller } from "./packages.ts";
@@ -193,10 +194,11 @@ export type StepZeroPublish = { setup: PublishSetup; live: LivePublish; githubTo
  * wiring, for an owed publish's retry. Without one, a run that published, or stopped during its publish, is held, its
  * claim renewed and nothing written to its ticket, until a tick that reads GitHub (reconcile.ts, review pass 1).
  */
-export function stepZeroDeps(a: { state: string; runnerDir: string; claude: string | string[]; fetch: Fetch; brainKey: string; cfg: Config; gql: Gql; readyLabelId: string; handedBackLabelId: string; processes: ProcessDeps; publish?: StepZeroPublish }): ReconcileDeps {
+export function stepZeroDeps(a: { state: string; runnerDir: string; claude: string | string[]; fetch: Fetch; brainKey: string; cfg: Config; gql: Gql; readyLabelId: string; handedBackLabelId: string; processes: ProcessDeps; publish?: StepZeroPublish; fold?: Fold }): ReconcileDeps {
   const deps: ReconcileDeps = {
     state: a.state, runnerDir: a.runnerDir, claude: a.claude, fetch: a.fetch, brainKey: a.brainKey, cfg: a.cfg, gql: a.gql,
     readyLabelId: a.readyLabelId, handedBackLabelId: a.handedBackLabelId, processes: a.processes,
+    ...(a.fold ? { fold: a.fold } : {}),
   };
   if (!a.publish) return deps;
   const { setup, live, githubToken, bareRepo, home } = a.publish;
@@ -282,7 +284,7 @@ export function openRunLines(state: string, runnerDir: string): string[] {
   for (const run of listed.runs) {
     try {
       const r = readRecord(runDir(state, run));
-      if (!Array.isArray(r.owed) || !Array.isArray(r.sessions) || typeof r.ticket !== "string" || !(STEPS as readonly string[]).includes(r.step)) throw new Error("not a record the runner writes");
+      if (!isRunnerRecord(r)) throw new Error("not a record the runner writes");
       if (r.claimId !== null) named.add(r.claimId);
       const kept = r.claimId === null ? "none" : tokenState(dir, r.claimId);
       const kind = classify(r, kept);
@@ -300,6 +302,90 @@ export function openRunLines(state: string, runnerDir: string): string[] {
   }
   if (open.length === 0) return [listed.exists ? "  step 0:   no open run records" : "  step 0:   no run records yet"];
   return [`  step 0:   ${open.length} open run record(s) or token(s), which --execute reconciles before its run: ${open.slice(0, 10).join(", ")}${open.length > 10 ? ", …" : ""}`];
+}
+
+/**
+ * Every run on disk as step 0 reads it and as the run's machine does, for --states (SMD-5374 PR 2): a line for each
+ * record, by its run, its ticket, its kind (reconcile.ts `classify`) and the state the machine's fold gives
+ * (run-events.ts `besideClassify`, with `fold` the loaded machine's), finished ones too; a record the machine reads
+ * otherwise is marked NO, with the difference as a tick's log would say it. Then the counts: by kind, how many
+ * differ, and the records neither can read (step 0's own test of a record's shape). Read-only: the records are
+ * read, each record's token path looked at, and nothing written. A record's words are shown printable.
+ */
+export function stateLines(state: string, runnerDir: string, fold: Fold): { lines: string[]; differ: number } {
+  const listed = listRuns(state);
+  if (!listed.exists) return { lines: ["no run records yet: there is no runs directory"], differ: 0 };
+  const dir = claimsDir(runnerDir);
+  const lines: string[] = [];
+  const unread = listed.unreadable.map((u) => shownText(u, 120));
+  const kinds = new Map<Kind, number>();
+  let read = 0;
+  let differ = 0;
+  for (const run of listed.runs) {
+    let r: RunRecord;
+    try {
+      r = readRecord(runDir(state, run));
+      if (!isRunnerRecord(r)) throw new Error("not a record the runner writes");
+    } catch {
+      unread.push(shownText(run, 60));
+      continue;
+    }
+    const token = r.claimId === null ? "none" : tokenState(dir, r.claimId);
+    const kind = classify(r, token);
+    const beside = besideClassify(fold, r, token, kind);
+    read++;
+    kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+    const name = `${shownText(run, 60)} (${shownText(String(r.ticket), 20)})`;
+    if (beside.differs === null) lines.push(`  ${name}: step 0 reads it ${kind}, the run's machine ${beside.state}`);
+    else {
+      differ++;
+      lines.push(`  NO — ${name}: ${shownText(beside.differs, 2000)}`);
+    }
+  }
+  const byKind = [...kinds].sort((a, b) => a[0].localeCompare(b[0])).map(([k, n]) => `${n} ${k}`).join(", ");
+  lines.push(read === 0 ? "No run record was read." : `${read} run record(s), by step 0's reading: ${byKind}.`);
+  if (read > 0) lines.push(differ === 0 ? "The run's machine reads each of them as step 0 does." : `The run's machine reads ${differ} of them otherwise than step 0 does, each marked NO above, and ${read - differ} as step 0 does.`);
+  if (unread.length > 0) lines.push(`${unread.length} record(s) couldn't be read, by step 0 either, and are in no count above: ${unread.slice(0, 10).join(", ")}${unread.length > 10 ? ", …" : ""}`);
+  lines.push("--states only: the records were read and each claim's token path looked at; no key was read, no request made, no lock taken and nothing written.");
+  return { lines, differ };
+}
+
+/** The run's machine as step 0 and --states take it: its fold. Only the type is named: the file imports a package, and is loaded through install.ts `loadPackaged` alone. */
+export type RunMachine = { project: Fold };
+
+/**
+ * The run's machine, loaded for step 0's fold and for --states: install.ts `loadPackaged` of run-machine.ts from the
+ * checkout this file is in, which checks the install's packages first when that checkout is `state`'s install; or
+ * the self-check's stand-in (`Io.loadMachine`). Never throws: a load that does is a problem too, so no tick stops
+ * for a machine nothing acts on.
+ */
+async function loadMachine(io: Io, state: string): Promise<{ ok: true; module: RunMachine } | { ok: false; problem: string }> {
+  try {
+    return await (io.loadMachine ?? (() => loadPackaged<RunMachine>(io.git, state, installDir(), "run-machine.ts")))();
+  } catch (e) {
+    return { ok: false, problem: `loading it threw: ${String((e as Error)?.message ?? e).split("\n")[0].slice(0, 300)}` };
+  }
+}
+
+/**
+ * --states (SMD-5374 PR 2): every run on disk, as step 0 reads it and as the run's machine does (`stateLines`), for
+ * a person to run. It reads no key and no config, makes no request, takes no lock (a record is replaced whole, by
+ * rename) and writes nothing; of the runner's own directory it looks only at whether each claim's token file is
+ * there. It loads a package's code, so the environment is held to what a run's is. 0 when the machine reads every
+ * record as step 0 does, 1 when it reads one otherwise or can't be loaded, 2 for a refused start.
+ */
+async function statesLook(io: Io, state: string): Promise<number> {
+  const refuse = (m: string): number => { io.err(`live-run: ${m}`); return 2; };
+  const risky = riskyEnv(io.env);
+  if (risky.length) return refuse(`the environment sets ${risky.join(", ")}: unset it for --states`);
+  const machine = await loadMachine(io, state);
+  if (!machine.ok) {
+    io.err(`live-run: the run's machine can't be loaded, so there is nothing to hold step 0's reading to: ${shownText(machine.problem, 2000)}`);
+    return 1;
+  }
+  const look = stateLines(state, io.runnerDir, machine.module.project);
+  io.out(look.lines.join("\n"));
+  return look.differ > 0 ? 1 : 0;
 }
 
 /**
@@ -924,7 +1010,7 @@ function suitesPlanLine(): string {
 }
 
 /** `--name value` or `--name=value`; a flag takes none; anything not in `known` is refused (tick.ts passes its own). Mirrors probes.ts/dry-run.ts. */
-const KNOWN: Record<string, "value" | "flag"> = { "--ticket": "value", "--claude": "value", "--sha256": "value", "--version": "value", "--plan": "flag", "--execute": "flag", "--publish": "flag", "--self-check": "flag", "--help": "flag" };
+const KNOWN: Record<string, "value" | "flag"> = { "--ticket": "value", "--claude": "value", "--sha256": "value", "--version": "value", "--plan": "flag", "--execute": "flag", "--publish": "flag", "--states": "flag", "--self-check": "flag", "--help": "flag" };
 export function parseArgs(argv: string[], known: Record<string, "value" | "flag"> = KNOWN): Record<string, string | true> | { error: string } {
   return parseOptions(argv, known);
 }
@@ -946,6 +1032,8 @@ export type Io = {
   processes?: ProcessDeps;
   /** The plan's word on the container suites (suitesPlanLine, which asks podman, unless the self-check gives its own; SMD-4998). */
   suitesPlan?: () => string;
+  /** The run's machine, for step 0's fold and for --states (`loadMachine`: install.ts loadPackaged of run-machine.ts, unless the self-check gives its own; SMD-5374 PR 2). */
+  loadMachine?: () => Promise<{ ok: true; module: RunMachine } | { ok: false; problem: string }>;
   out: (s: string) => void;
   err: (s: string) => void;
 };
@@ -982,11 +1070,17 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
   if ("error" in opts) return refuse(String(opts.error));
   if (opts["--self-check"]) return (await import("./live-run-check.ts")).selfCheck();
   if (opts["--help"]) {
-    io.out("bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --ticket SMD-NNNN --claude <path> --sha256 <hex> --version <x.y.z> [--plan | --execute] [--publish]");
+    io.out("bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --ticket SMD-NNNN --claude <path> --sha256 <hex> --version <x.y.z> [--plan | --execute] [--publish]\nbun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --states");
     return 0;
   }
   const flags = startFlagsProblem(io.execArgv);
   if (flags) return refuse(flags);
+  // --states is a look of its own, at the records alone: it takes no ticket, and no option of a run.
+  if (opts["--states"]) {
+    const others = Object.keys(opts).filter((k) => k !== "--states");
+    if (others.length) return refuse(`--states takes no other option (${others.join(", ")} given): it lists every run record as step 0 and the run's machine read it, and starts nothing`);
+    return statesLook(io, state);
+  }
   if (opts["--plan"] && opts["--execute"]) return refuse("--plan and --execute are exclusive");
   const mode = opts["--execute"] ? "execute" : "plan";
   const publishing = opts["--publish"] === true;
@@ -1272,13 +1366,20 @@ export async function stepZero(env: ExecEnv): Promise<{ ok: true; zero: Reconcil
   const ready = await brainReady(safeFetch, cfg, brainKey);
   if (!ready.ok) return { ok: false, message: `the brain isn't ready, so neither step 0 nor a run starts: ${mask(ready.detail)}` };
   const zeroPublish: StepZeroPublish | undefined = publish && setup?.ok && gitHome !== null ? { setup: setup.setup, live: publish, githubToken, bareRepo, home: gitHome } : undefined;
+  // The run's machine, asked for once a tick: step 0 folds each record it reads beside its own reading, and says a
+  // difference. One that can't be loaded (the install's packages don't hold) is said too, and step 0 goes on alone.
+  const machine = await loadMachine(io, state);
   const zero = await reconcile(stepZeroDeps({
     state, runnerDir: io.runnerDir, claude: stepZeroClaudes(state, claudePath), fetch: safeFetch, brainKey, cfg, gql,
     readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, processes: io.processes ?? REAL_PROCESSES(),
     ...(zeroPublish ? { publish: zeroPublish } : {}),
+    ...(machine.ok ? { fold: machine.module.project } : {}),
   }));
+  // Step 0's own lines first, as they always were; the machine's after them, so no line of step 0's own is moved or
+  // left out for one.
   const zeroLines = reconcileLines(zero);
-  io.out(mask(zeroLines.length ? zeroLines.map((l) => `step 0: ${shownText(l, 2000)}`).join("\n") : "step 0: no open run records"));
+  const beside = machine.ok ? machineLines(zero) : [`the run's machine isn't loaded this tick, so step 0 reads each record alone: ${machine.problem}`];
+  io.out(mask([...(zeroLines.length ? zeroLines : ["no open run records"]), ...beside].map((l) => `step 0: ${shownText(l, 2000)}`).join("\n")));
   return { ok: true, zero };
 }
 

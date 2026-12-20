@@ -14,10 +14,12 @@ import { join } from "node:path";
 import { claimsDir, hasToken, readToken, tokenState, writeToken } from "./claims.ts";
 import type { Config, Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
-import { classify, commentFor, dirKind, diedComment, endStrays, parsePs, PUBLISH_STALL_GAP_HOURS, PUBLISH_STALL_HOURS, PUBLISH_TRIES, REPORT_READ_HOURS, reconcile, reconcileLines, removeWorkTrees, strayProcesses, type Proc, type ProcessDeps, type PublishedGitHub, type ReconcileDeps } from "./reconcile.ts";
+import { classify, commentFor, dirKind, diedComment, endStrays, parsePs, PUBLISH_STALL_GAP_HOURS, PUBLISH_STALL_HOURS, PUBLISH_TRIES, MACHINE_LINES, REPORT_READ_HOURS, machineLines, reconcile as reconcileOnce, reconcileLines, removeWorkTrees, strayProcesses, type Proc, type ProcessDeps, type PublishedGitHub, type ReconcileDeps } from "./reconcile.ts";
 import type { LivePublish } from "./live.ts";
 import type { PublishInput, PublishResult } from "./publish.ts";
 import { ticketNow } from "./board.ts";
+import { loadPackagedForCheck, startedAgainWithFlags } from "./install.ts";
+import type { Fold } from "./run-events.ts";
 import { isPublished } from "./rework-reads.ts";
 import { readReading } from "./reading.ts";
 import { clonePath, isFinished, prBodyFile, readRecord, recordFile, reportFile, reviewCheckout, roundPushOf, runDir, runsDir, startRecord, updateRecord, type RunRecord } from "./record.ts";
@@ -217,6 +219,22 @@ function stubProcs(procs: Proc[] | { problem: string }, o: { diesOn?: "SIGTERM" 
 }
 
 export async function selfCheck(): Promise<number> {
+  // The machine loads only in a process started with the runner's flags: started without them, as CI starts it, this
+  // check starts itself again with them, and gives that start's exit.
+  const restarted = startedAgainWithFlags();
+  if (restarted !== null) return restarted;
+  // The run's machine, loaded as the runner loads a file that imports a package, for the fold step 0 makes beside
+  // `classify`.
+  const machine = await loadPackagedForCheck<{ project: Fold }>("run-machine.ts");
+  /** Every reconcile of this check is given the run's machine, and what it made of the records is kept: how many reconciles, how many records folded, and each difference by the reconcile it came in. */
+  const beside = { reconciles: 0, folded: 0, differ: [] as string[] };
+  const reconcile = async (d: ReconcileDeps): Promise<Awaited<ReturnType<typeof reconcileOnce>>> => {
+    const res = await reconcileOnce(d);
+    beside.reconciles++;
+    beside.folded += res.machine?.folded ?? 0;
+    beside.differ.push(...(res.machine?.differ ?? []));
+    return res;
+  };
   let passed = 0;
   let failed = 0;
   const ok = (cond: unknown, what: string): void => {
@@ -244,7 +262,9 @@ export async function selfCheck(): Promise<number> {
     mkdirSync(runnerDir, { recursive: true, mode: 0o700 });
     const rec = startRecord(state, { run: `run-${n}`, ticket: "SMD-9", base: "base0", branch: "agent/smd-9-fix-it" });
     const dir = runDir(state, rec.run);
-    updateRecord(dir, (r) => { r.claimId = "claim-1"; shape(r); });
+    // A run reaches its publish only after a gate that passed (run.ts): a record shaped at its publish gets that
+    // verdict here, unless the shape gave one of its own, so the run's machine reads it as a record a run wrote.
+    updateRecord(dir, (r) => { r.claimId = "claim-1"; shape(r); if (r.step === "publish" && r.gate === null) r.gate = { pass: true, failed: [], ciCheckFiles: [] }; });
     if (token) writeToken(claimsDir(runnerDir), { id: "claim-1", token: `wc_${"a".repeat(64)}`, ticket: "SMD-9", piece: null, lease_seconds: 86400 });
     return { state, runnerDir, dir, run: rec.run };
   };
@@ -254,7 +274,7 @@ export async function selfCheck(): Promise<number> {
     const sg = stubGql(g, seq);
     const sp = stubProcs(procs, po);
     const sh = gs === null ? null : stubGh(gs, seq);
-    const d: ReconcileDeps = { state: w.state, runnerDir: w.runnerDir, claude: CLAUDE, fetch: sf.fetch, brainKey: `bk${"0".repeat(60)}`, cfg: CFG, gql: sg.gql, readyLabelId: READY, handedBackLabelId: HANDED, processes: sp.p, now: () => new Date("2026-12-02T00:00:00Z"), ...(sh ? { github: sh.gh } : {}) };
+    const d: ReconcileDeps = { state: w.state, runnerDir: w.runnerDir, claude: CLAUDE, fetch: sf.fetch, brainKey: `bk${"0".repeat(60)}`, cfg: CFG, gql: sg.gql, readyLabelId: READY, handedBackLabelId: HANDED, processes: sp.p, now: () => new Date("2026-12-02T00:00:00Z"), ...(sh ? { github: sh.gh } : {}), ...(machine.ok ? { fold: machine.module.project } : {}) };
     return { d, seq, fetchCalls: sf.calls, gqlCalls: sg.calls, sent: sp.sent, deletes: sh?.deletes ?? [] };
   };
   /** The deps for a run that reached its publish step (published, stopped during it, or its publish owed): `deps` with an empty process table and a stubbed GitHub (its head `PR_HEAD` unless `gs` says another). */
@@ -544,7 +564,7 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("a record with no outcome but no claim to hand back", async () => {
-      const unclaimed = world((r) => { r.claimId = null; r.step = "claim"; }, false);
+      const unclaimed = world((r) => { r.claimId = null; }, false);
       const t = deps(unclaimed);
       await reconcile(t.d);
       const rec = readRecord(unclaimed.dir);
@@ -2258,11 +2278,11 @@ export async function selfCheck(): Promise<number> {
       await reconcile(deps(done).d);
       ok(doneText !== "" && readFileSync(reportFile(done.dir), "utf8") === doneText, "once: a finished run whose kept report is not behind is left as it is, though its record says more since (how its claim ended)");
 
-      const old = world((r) => { settled("published")(r); r.pr = 12; r.head = H; r.prEnd = { state: "merged", at: "2026-11-30T23:00:00.000Z" }; }, false);
+      const old = world((r) => { settled("published")(r); r.step = "publish"; r.pr = 12; r.head = H; r.prEnd = { state: "merged", at: "2026-11-30T23:00:00.000Z" }; }, false);
       const od = pubDeps(old, {}, {}, { pr: "merged" });
       const ores = await reconcile({ ...od.d, reportReads: reads(od.seq) });
       ok(ores.reports.length === 0 && od.seq.length === 0 && readReading(old.dir)?.report.fate === "merged, changes unread" && readReading(old.dir)?.github === false && readRecord(old.dir).kept === undefined, "a finished run whose PR was found merged more than a day ago, before the runner kept GitHub's word: its report is made from the record alone, GitHub not read for it");
-      const undated = world((r) => { settled("published")(r); r.pr = 12; r.head = H; r.prEnd = { state: "merged", at: "t" }; }, false);
+      const undated = world((r) => { settled("published")(r); r.step = "publish"; r.pr = 12; r.head = H; r.prEnd = { state: "merged", at: "t" }; }, false);
       const ud = pubDeps(undated, {}, {}, { pr: "merged" });
       await reconcile({ ...ud.d, reportReads: reads(ud.seq) });
       ok(ud.seq.length === 0 && existsSync(reportFile(undated.dir)), "nor for one whose record gives its PR's end no time that reads as one");
@@ -2296,6 +2316,53 @@ export async function selfCheck(): Promise<number> {
       ok(commentFor(w.dir, rec, "owner/name", "merged").includes("merged"), "the merged one says merged");
     });
 
+    await section("the run's machine beside step 0's reading: a difference is a line, and nothing acts on it (SMD-5374 PR 2)", async () => {
+      ok(machine.ok, `run-machine.ts loads through loadPackaged, in a process started with the runner's flags${machine.ok ? "" : `: ${machine.problem}`}`);
+      // What step 0 did with a record, whatever fold it was given: the calls it made, in order, and the record it left.
+      const acted = async (shape: (r: RunRecord) => void, fold: Fold | null) => {
+        const w = world(shape);
+        const x = deps(w);
+        if (fold === null) delete x.d.fold;
+        else x.d.fold = fold;
+        const res = await reconcileOnce(x.d);
+        const rec = readRecord(w.dir);
+        return { w, res, did: JSON.stringify([x.seq, res.reports.map((p) => [p.kind, p.did, p.owed]), rec.outcome, rec.owed, rec.claimEnd ?? null]) };
+      };
+      const real = machine.ok ? machine.module.project : null;
+      const alone = await acted(work, null);
+      ok(alone.res.machine === undefined && machineLines(alone.res).length === 0, "a reconcile given no fold: nothing of the machine in its result, and no line");
+      if (real !== null) {
+        const alike = await acted(work, real);
+        ok(alike.res.machine?.folded === 1 && alike.res.machine.differ.length === 0 && machineLines(alike.res).length === 0 && alike.did === alone.did, "a record the machine reads as step 0 does: folded, no line, and step 0 does what it did with no fold");
+        // A record no run writes: stopped during its publish with its link's comment owed and no PR (run-events.ts
+        // IMPOSSIBLE_RECORDS; step 0 still guards for it).
+        const odd = (r: RunRecord): void => { r.step = "publish"; r.owed = [{ kind: "comment", why: "link", at: "t" }]; };
+        const refused = await acted(odd, real);
+        const line = refused.res.machine?.differ[0] ?? "";
+        ok(refused.res.machine?.differ.length === 1 && line.startsWith(`${refused.w.run} (SMD-9): the run's machine doesn't take its record, which step 0 reads publishing: of the 9 event(s) the record implies, number 8 (step-owed) came while the run was publishing: `), `a record the machine doesn't take: one line, by its run and its ticket, with step 0's kind, the event and the state (${line.slice(0, 200)})`);
+        ok(refused.did === (await acted(odd, null)).did && JSON.stringify(machineLines(refused.res)) === JSON.stringify(refused.res.machine?.differ) && !reconcileLines(refused.res).some((l) => l.includes("the run's machine")), "and step 0 does with it what it does with no fold; the line is the machine's own, among none of step 0's lines");
+        const finishedRec = world(settled("passed"), false);
+        const fx = deps(finishedRec);
+        const fres = await reconcileOnce(fx.d);
+        ok(fres.reports.length === 0 && fres.machine?.folded === 1 && fres.machine.differ.length === 0, "a finished record, which step 0 handles no further, is folded all the same");
+      }
+      // Stand-ins for the fold: one that reads every record finished, and one that throws.
+      const FINISHED: ReturnType<Fold> = { ok: true, state: { name: "finished", step: "work", outcome: "no-op", claim: null, token: "none", claimEnd: null, claimLost: false, pr: null, prEnd: null, owed: [], gate: null, workerSession: false, rework: null } };
+      const other = await acted(work, () => FINISHED);
+      ok(other.res.machine?.differ.length === 1 && other.res.machine.differ[0].endsWith("the run's machine reads its record otherwise: finished, which is step 0's finished, where step 0 reads it died") && other.did === alone.did, "a fold that gives a state of another kind: said, with the state and both kinds, and step 0 goes by its own reading");
+      const thrown = await acted(work, () => { throw new Error("the fold broke\nits second line"); });
+      ok(thrown.res.machine?.differ.length === 1 && thrown.res.machine.differ[0].endsWith("the run's machine couldn't fold its record, which step 0 reads died: the fold broke") && thrown.did === alone.did, "a fold that throws: said in one line, and step 0 goes on");
+      let asked = 0;
+      const shapeless = world(work);
+      writeFileSync(recordFile(shapeless.dir), JSON.stringify({ run: shapeless.run, ticket: "SMD-9", outcome: null, claimId: "claim-1", pr: null, step: "work", sessions: [] }));
+      const sx = deps(shapeless);
+      sx.d.fold = () => { asked++; return FINISHED; };
+      const sres = await reconcileOnce(sx.d);
+      ok(asked === 0 && sres.machine?.folded === 0 && sres.unreadable.length === 1, "a record that isn't one the runner writes is never folded: `classify` would throw on it");
+      const many = (k: number): string[] => machineLines({ reports: [], unreadable: [], ended: [], machine: { folded: k, differ: Array.from({ length: k }, (_, i) => `run-${i} (SMD-9): the run's machine reads its record otherwise`) } });
+      ok(many(MACHINE_LINES).length === MACHINE_LINES && many(MACHINE_LINES + 3).length === MACHINE_LINES + 1 && many(MACHINE_LINES + 3)[MACHINE_LINES] === "the run's machine reads 3 more record(s) otherwise than step 0 does: live-run.ts --states lists every one" && many(MACHINE_LINES + 3)[MACHINE_LINES - 1].startsWith(`run-${MACHINE_LINES - 1} `), `the tick's log names the first ${MACHINE_LINES} records read otherwise, and counts the rest`);
+    });
+
     await section("what is read and what is skipped; it never throws", async () => {
       const w = world(settled("passed"), false);
       const t = deps(w);
@@ -2305,8 +2372,14 @@ export async function selfCheck(): Promise<number> {
       const odd = join(runsDir(w.state), "run-odd");
       mkdirSync(odd, { recursive: true });
       writeFileSync(recordFile(odd), JSON.stringify({ run: "run-odd", ticket: "SMD-9", outcome: "work-failure", claimId: "claim-1", pr: null, step: "work", sessions: [] }));
+      // The other two of the shape test's four: no sessions list, and a ticket that is no text.
+      for (const [name, rec] of [["run-sessionless", { ticket: "SMD-9", owed: [] }], ["run-ticketless", { ticket: 9, owed: [], sessions: [] }]] as const) {
+        mkdirSync(join(runsDir(w.state), name), { recursive: true });
+        writeFileSync(recordFile(join(runsDir(w.state), name)), JSON.stringify({ run: name, outcome: "work-failure", claimId: "claim-1", pr: null, step: "work", ...rec }));
+      }
       const res = await reconcile(t.d);
       ok(res.reports.length === 0 && t.seq.length === 0, "a finished record is skipped");
+      ok(res.unreadable.some((u) => u.startsWith("run-sessionless")) && res.unreadable.some((u) => u.startsWith("run-ticketless")) && res.unreadable.length === 4, "and so is one with no sessions list, or whose ticket is no text: four records unread, each said (SMD-5374 PR 2)");
       ok(res.unreadable.some((u) => u.startsWith("run-garbled")) && res.unreadable.some((u) => u.startsWith("run-odd")), "a record that can't be read, or isn't one the runner writes (no owed list), is reported, not fatal");
       const lines = reconcileLines({ reports: [{ run: "r", ticket: "SMD-9", kind: "died", did: ["released its claim"], owed: 1 }], unreadable: ["x: bad"], ended: ["group 5"] });
       ok(lines.join("\n") === "a leftover session: group 5\na run record couldn't be read: x: bad\nr (SMD-9, died): released its claim; 1 step(s) still owed", "the tick's log lines");
@@ -2343,6 +2416,23 @@ export async function selfCheck(): Promise<number> {
     rmSync(root, { recursive: true, force: true });
   }
 
+  // Every reconcile above was given the run's machine. It reads each record this check makes as step 0 does, but the
+  // few made on purpose as no run writes them, each for a guard of step 0's: counted here by the event the machine
+  // refused and the state the run was in, so a fixture that drifts from what a run writes fails this row.
+  //   - step-owed while publishing, 4: a run stopped during its publish that owes its link's comment or its move with
+  //     no PR recorded (the adopted PR's link owed once; a retried publish's link and move owed once);
+  //   - settled while running, 1: a settled run that owes its publish, and a capture ("stays owed, for later cuts");
+  //   - claim-recorded while round, 1: a round's own record that names a claim, never taken for the claim's holder;
+  //   - step-owed while round, 1: a round's own record with a PR written in it, and a publish owed.
+  const NO_RUN_WRITES: Record<string, number> = { "step-owed while publishing": 4, "settled while running": 1, "claim-recorded while round": 1, "step-owed while round": 1 };
+  const refusals = new Map<string, number>();
+  for (const l of beside.differ) {
+    const m = /number \d+ \(([a-z-]+)\) came while the run was ([a-z-]+): /.exec(l);
+    const key = m ? `${m[1]} while ${m[2]}` : l.slice(0, 160);
+    refusals.set(key, (refusals.get(key) ?? 0) + 1);
+  }
+  const unlooked = [...refusals].filter(([k, c]) => NO_RUN_WRITES[k] !== c).map(([k, c]) => `${k}: ${c}, not ${NO_RUN_WRITES[k] ?? 0}`).concat(Object.keys(NO_RUN_WRITES).filter((k) => !refusals.has(k)).map((k) => `${k}: 0, not ${NO_RUN_WRITES[k]}`));
+  ok(machine.ok && beside.reconciles >= 400 && beside.folded >= 400 && unlooked.length === 0, `over this check's ${beside.reconciles} reconciles the run's machine folded ${beside.folded} records beside step 0's reading, and read each as step 0 did but ${beside.differ.length} made here as no run writes them${unlooked.length ? `: ${unlooked.slice(0, 5).join("; ")}` : ""} (SMD-5374 PR 2)`);
   console.log(`${passed} passed, ${failed} failed`);
   console.log(failed ? "FAILED" : "all passed");
   return failed ? 1 : 0;
