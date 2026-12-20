@@ -11,6 +11,7 @@
  * read or erase a credential of the maintainer's.
  */
 
+import { createHash } from "node:crypto";
 import { strict, type Gql } from "../../db/linear-api.ts";
 import type { Limits } from "./gates.ts";
 import { CLAIMS_LIMIT, DEFAULT_BRANCH, TICKET_ID, type Branch, type BranchPrs, type Claim, type ClaimsRead, type HistoryEntry, type Neighbour, type NeighboursRead, type OpenPr, type Ticket, type Worktree } from "./select.ts";
@@ -20,7 +21,10 @@ export type Runner = (cmd: string[], opts?: { cwd?: string }) => Promise<{ code:
 /** fetch, or a stub. */
 export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
-/** SMD-4086's two labels. Their names are fixed, not configured: a config mistake must not make another label the one that approves. */
+/**
+ * SMD-4086's two labels. Their names are fixed, not configured. Since SMD-5000 PR 2a the ready label approves nothing:
+ * an approval in the brain does, and the label is read for the dry run's list of labelled tickets no approval counts for.
+ */
 export const READY_LABEL = "agent-ready";
 export const HANDED_BACK_LABEL = "agent-handed-back";
 /**
@@ -104,6 +108,8 @@ export const GIT_SAFE = [
 type LinearIssue = {
   identifier: string;
   title: string;
+  /** Asked by the ready board (APPROVED_QUERY) alone. */
+  description?: string | null;
   priority: number;
   createdAt: string;
   state: { name: string; type: string };
@@ -111,7 +117,8 @@ type LinearIssue = {
   delegate: { id: string } | null;
   labelIds: string[];
   inverseRelations: { pageInfo: { hasNextPage: boolean }; nodes: { type: string; issue: { identifier: string; state: { type: string } } }[] };
-  history: {
+  /** Asked by the rework board (BOARD_QUERY) alone. */
+  history?: {
     pageInfo: { hasNextPage: boolean };
     nodes: {
       createdAt: string;
@@ -132,8 +139,9 @@ export const LABELS_QUERY = `query($team: String!, $names: [String!]) {
   issueLabels(first: 10, filter: { team: { key: { eq: $team } }, name: { in: $names } }) { nodes { id name } }
 }`;
 /**
- * The board: every open ticket of the team carrying the label `$label` (the ready label, or readReworkBoard's
- * agent-rework), in a project of the initiative.
+ * The rework board (readReworkBoard): every open ticket of the team carrying the label `$label` (agent-rework), in a
+ * project of the initiative, with its history, which rework.ts `labelProof` reads (the ready board reads by approval
+ * since SMD-5000 PR 2a: APPROVED_QUERY).
  */
 export const BOARD_QUERY = `query($team: String!, $label: String!, $initiative: ID!, $after: String) {
   issues(first: ${BOARD_PAGE}, after: $after, filter: {
@@ -158,6 +166,50 @@ export const BOARD_QUERY = `query($team: String!, $label: String!, $initiative: 
   }
 }`;
 
+/** The fields the ready board reads of each ticket: BOARD_QUERY's, with the description and no history. */
+const APPROVED_FIELDS = `identifier title description priority createdAt
+      state { name type }
+      assignee { id }
+      delegate { id }
+      labelIds
+      inverseRelations(first: ${RELATIONS_PAGE}) { pageInfo { hasNextPage } nodes { type issue { identifier state { type } } } }`;
+
+/**
+ * The ready board (SMD-5000 PR 2a): the open tickets of the team, in a project of the initiative, whose numbers are
+ * among `$numbers`, the tickets the brain holds an open approval for. The description is read so its hash can be held
+ * to an approval's; the history isn't (the approval binds the text, not the label's adds).
+ */
+export const APPROVED_QUERY = `query($team: String!, $numbers: [Float!], $initiative: ID!, $after: String) {
+  issues(first: ${BOARD_PAGE}, after: $after, filter: {
+    team: { key: { eq: $team } },
+    number: { in: $numbers },
+    project: { initiatives: { some: { id: { eq: $initiative } } } },
+    state: { type: { nin: ["completed", "canceled", "duplicate"] } }
+  }) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ${APPROVED_FIELDS} }
+  }
+}`;
+
+/** The open tickets of the team carrying the ready label in a project of the initiative, by identifier alone (the dry run's list). */
+export const LABELLED_QUERY = `query($team: String!, $label: String!, $initiative: ID!, $after: String) {
+  issues(first: 100, after: $after, filter: {
+    team: { key: { eq: $team } },
+    labels: { some: { name: { eq: $label } } },
+    project: { initiatives: { some: { id: { eq: $initiative } } } },
+    state: { type: { nin: ["completed", "canceled", "duplicate"] } }
+  }) {
+    pageInfo { hasNextPage endCursor }
+    nodes { identifier }
+  }
+}`;
+
+/** Numbers asked of Linear in one ready-board read: the filter's list stays short. */
+export const APPROVED_CHUNK = 100;
+
+/** sha256 of a text as UTF-8, hex: as migration 174 hashes board-sync's copy (`convert_to(…, 'UTF8')`). */
+export const sha256Text = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
+
 /**
  * The agent-rework label by its name at any level, each with its team (null for a workspace label), as the board's
  * query matches it by name (SMD-5325 review pass 2): the reader keeps the team's and the workspace's.
@@ -166,9 +218,13 @@ export const REWORK_LABEL_QUERY = `query($name: String!) {
   issueLabels(first: 50, filter: { name: { eq: $name } }) { pageInfo { hasNextPage } nodes { id name team { key } } }
 }`;
 
-/** One Linear issue as the selection rule reads it. Its blockers are the issues whose relation to it is "blocks". */
+/**
+ * One Linear issue as the selection rule reads it. Its blockers are the issues whose relation to it is "blocks". Its
+ * text's hashes are of the title and of the description as Linear answered them, none as "" (migration 174's
+ * `coalesce`); a read that asked for no description gives none. A read that asked for no history holds none, not whole.
+ */
 export function toTicket(i: LinearIssue): Ticket {
-  const history: HistoryEntry[] = i.history.nodes.map((h) => ({
+  const history: HistoryEntry[] = (i.history?.nodes ?? []).map((h) => ({
     createdAt: h.createdAt,
     updatedAt: h.updatedAt ?? h.createdAt,
     actorId: h.actorId,
@@ -180,6 +236,8 @@ export function toTicket(i: LinearIssue): Ticket {
   return {
     identifier: i.identifier,
     title: i.title,
+    titleSha256: sha256Text(i.title),
+    descriptionSha256: "description" in i ? sha256Text(i.description ?? "") : null,
     priority: i.priority,
     createdAt: i.createdAt,
     stateType: i.state.type,
@@ -188,17 +246,22 @@ export function toTicket(i: LinearIssue): Ticket {
     delegateId: i.delegate?.id ?? null,
     labelIds: i.labelIds ?? [],
     history,
-    historyComplete: !i.history.pageInfo.hasNextPage,
+    historyComplete: i.history ? !i.history.pageInfo.hasNextPage : false,
     blockers: i.inverseRelations.nodes.filter((r) => r.type === "blocks").map((r) => ({ identifier: r.issue.identifier, stateType: r.issue.state.type })),
     blockersComplete: !i.inverseRelations.pageInfo.hasNextPage,
   };
 }
 
+/** The board as readBoard answers it: the two labels' ids, the approved tickets it read, and the initiative's id. */
+export type Board = { readyLabelId: string; handedBackLabelId: string; tickets: Ticket[]; initiativeId: string };
+
 /**
- * The two labels' ids, every open ticket in the initiative's projects that carries the ready label, and the initiative's
- * id, which the rework board reads by (SMD-5325) without asking for it again.
+ * The two labels' ids, the open tickets in the initiative's projects among `approved` (the tickets the brain holds an
+ * open approval for: SMD-5000 PR 2a; none asked, none read), and the initiative's id, which the rework board reads by
+ * (SMD-5325) without asking for it again. A ticket of another team is not this board's, and is not asked. The ready
+ * label is still resolved: the dry run lists the tickets carrying it (readLabelled), and PR 2b mirrors approvals onto it.
  */
-export async function readBoard(gql: Gql, cfg: Config): Promise<{ readyLabelId: string; handedBackLabelId: string; tickets: Ticket[]; initiativeId: string }> {
+export async function readBoard(gql: Gql, cfg: Config, approved: string[] = []): Promise<Board> {
   const initiatives = await strict<{ initiatives: { nodes: { id: string }[] } }>(gql, INITIATIVE_QUERY, { name: cfg.initiative });
   if (initiatives.initiatives.nodes.length !== 1) throw new Error(`Linear has ${initiatives.initiatives.nodes.length} initiatives of the configured name, not one`);
   const initiative = initiatives.initiatives.nodes[0].id;
@@ -210,16 +273,37 @@ export async function readBoard(gql: Gql, cfg: Config): Promise<{ readyLabelId: 
   };
   const readyLabelId = idOf(READY_LABEL);
   const handedBackLabelId = idOf(HANDED_BACK_LABEL);
+  const numbers = [...new Set(approved.map((id) => TICKET_ID.exec(id)).filter((m): m is RegExpExecArray => m !== null && m[1].toUpperCase() === cfg.team.toUpperCase()).map((m) => Number(m[2])))].sort((a, b) => a - b);
   const tickets: Ticket[] = [];
+  for (let at = 0; at < numbers.length; at += APPROVED_CHUNK) {
+    let after: string | null = null;
+    for (let page = 0; ; page++) {
+      if (page >= 50) throw new Error(`more than ${50 * BOARD_PAGE} approved tickets in one read: the runner reads no further`);
+      type Page = { issues: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: LinearIssue[] } };
+      const data: Page = await strict<Page>(gql, APPROVED_QUERY, { team: cfg.team, numbers: numbers.slice(at, at + APPROVED_CHUNK), initiative, after });
+      tickets.push(...data.issues.nodes.map(toTicket));
+      if (!data.issues.pageInfo.hasNextPage) break;
+      after = data.issues.pageInfo.endCursor;
+    }
+  }
+  return { readyLabelId, handedBackLabelId, tickets, initiativeId: initiative };
+}
+
+/**
+ * The identifiers of the open tickets in the initiative's projects carrying the ready label (SMD-5000 PR 2a: the dry
+ * run names those no approval counts for, the maintainer's "no bridge" pick of 2026-12-17).
+ */
+export async function readLabelled(gql: Gql, cfg: Config, initiative: string): Promise<string[]> {
+  const out: string[] = [];
   let after: string | null = null;
-  for (let page = 0; page < 50; page++) {
-    type Page = { issues: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: LinearIssue[] } };
-    const data: Page = await strict<Page>(gql, BOARD_QUERY, { team: cfg.team, label: READY_LABEL, initiative, after });
-    tickets.push(...data.issues.nodes.map(toTicket));
-    if (!data.issues.pageInfo.hasNextPage) return { readyLabelId, handedBackLabelId, tickets, initiativeId: initiative };
+  for (let page = 0; page < 20; page++) {
+    type Page = { issues: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: { identifier: string }[] } };
+    const data: Page = await strict<Page>(gql, LABELLED_QUERY, { team: cfg.team, label: READY_LABEL, initiative, after });
+    out.push(...data.issues.nodes.map((n) => n.identifier));
+    if (!data.issues.pageInfo.hasNextPage) return out;
     after = data.issues.pageInfo.endCursor;
   }
-  throw new Error(`more than ${50 * BOARD_PAGE} labelled tickets: the dry run reads no further`);
+  throw new Error(`more than 2000 tickets labelled ${READY_LABEL}: the dry run reads no further`);
 }
 
 /**

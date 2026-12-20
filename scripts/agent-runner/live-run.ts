@@ -40,11 +40,12 @@ import { homedir, hostname, tmpdir, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { KEY_FILES, RUNNER_DIR, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, spawner, startFlagsProblem, type SpawnImpl } from "./dry-run.ts";
-import { GIT_SAFE, READY_LABEL, TIME_LIMITS, gitEnv, readBoard, type Config, type Fetch, type Runner } from "./facts.ts";
+import { KEY_FILES, RUNNER_DIR, approvalLine, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, spawner, startFlagsProblem, type SpawnImpl } from "./dry-run.ts";
+import { GIT_SAFE, TIME_LIMITS, gitEnv, readBoard, type Config, type Fetch, type Runner } from "./facts.ts";
 import { isRateLimited, linearClient, strict, type Gql } from "../../db/linear-api.ts";
 import { ticketProblem, type BriefTicket } from "./brief.ts";
-import { SETTLED_STATE_TYPES, TICKET_ID, type Ticket } from "./select.ts";
+import { SETTLED_STATE_TYPES, TICKET_ID, approvalVerdict, type ApprovalFacts, type Ticket, type TicketApproval } from "./select.ts";
+import { readApprovalFacts } from "./approvals.ts";
 import { STEPS, branchFor, listRuns, readRecord, runDir } from "./record.ts";
 import { isDefaultLimits, limitsText, limitsWarnings, usd } from "./gates.ts";
 import { RUN_LIMITS, parseOptions, runLimitsOf } from "./limits.ts";
@@ -1006,13 +1007,16 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
   const loaded = load.loaded;
   const { cfg, setup, gql, mask } = loaded;
 
+  // The ticket's row, read whether it is approved or not, so a plan says why not; then the approvals (SMD-5000 PR 2a).
+  // Approvals that can't be read refuse an execute in takeTicket, and a plan says so.
   let board: Board;
   try {
-    board = await readBoard(gql, cfg);
+    board = await readBoard(gql, cfg, [ticketId]);
   } catch (e) {
     io.err(`live-run: reading the board failed: ${mask((e as Error).message)}`);
     return 1;
   }
+  const approvals = await readApprovalFacts(loaded.safeFetch, cfg, loaded.brainKey, state);
 
   // git runs with an empty HOME of its own (gitEnv), the push's too: made only once a publish's reads before the claim
   // are reached, under the OS's temp directory, as dry-run.ts makes its own (git needs no short path, and shortTmp's
@@ -1026,9 +1030,9 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
     git.run = spawner(home, io.spawnImpl);
     return git.run;
   };
-  const took = await takeTicket({ loaded, board, makeGitRun: setup?.ok ? makeGitRun : null }, ticketId, mode);
+  const took = await takeTicket({ loaded, board, approvals, makeGitRun: setup?.ok ? makeGitRun : null }, ticketId, mode);
   if (!took.ok) { io.err(`live-run: ${took.message}`); return took.code; }
-  const { built, branch, agentReady, publishLines } = took.taken;
+  const { built, branch, approved, publishLines } = took.taken;
 
   // The plan's podman question (up to 30 s when its machine hangs) is asked before the bare repository's lock is taken.
   const suitesLine = mode === "plan" ? (io.suitesPlan ?? suitesPlanLine)() : "";
@@ -1056,7 +1060,7 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
       const runnerLine = `  runner:   ${runsOn.problem !== null ? `${runsOn.problem}, so a run's record would keep it as null` : `the install at ${runsOn.runner.commit}`}; Claude Code ${typeof version === "string" ? `${shownText(version, 40)} pinned (--version)` : "pinned: no --version given (the stamp's is below)"}`;
       io.out(mask([
         `A run would take ${t.identifier} — "${t.title}"`,
-        `  agent-ready label: ${agentReady ? "yes" : "NO (not labelled for the runner)"}`,
+        `  approval: ${approved.approval ? approvalLine(approved.approval) : `NO — ${approved.reasons.join("; ")}`}`,
         `  branch:   ${branch}`,
         `  base:     ${bare.base} (the main checkout's origin/main, fetched into ${bareRepo})`,
         `  bot:      ${bot.name} <${bot.email}>${bot.app ? " (the GitHub App's bot user)" : cfg.githubAppSlug ? " (placeholder: the config gives no githubAppBotUserId)" : " (placeholder: the config names no GitHub App)"}`,
@@ -1167,15 +1171,16 @@ export function loadRunner(io: Pick<Io, "env" | "runnerDir" | "fetch">, publishi
 }
 
 /**
- * A ticket taken for a run: its brief, its branch, whether it is labelled agent-ready, --plan's lines for a publish's
+ * A ticket taken for a run: its brief, its branch, the approval it passed on or why none counts (SMD-5000 PR 2a), --plan's lines for a publish's
  * reads before the claim, the mode it was taken in, and whether a publish's reads were made and found nothing in its
  * way. `runTaken` runs only a ticket taken to execute, and with a publish only one whose reads were made (review
  * pass 1).
  */
-export type Taken = { built: BriefTicket; branch: string; agentReady: boolean; publishLines: string[]; mode: "plan" | "execute"; publishReads: boolean };
+export type Taken = { built: BriefTicket; branch: string; approved: { reasons: string[]; approval: TicketApproval | null }; publishLines: string[]; mode: "plan" | "execute"; publishReads: boolean };
 
 /**
- * Takes `ticketId` from the board: it must be on it, labelled agent-ready to execute, and its full fields must brief
+ * Takes `ticketId` from the board: it must be on it, pass the approval check to execute (select.ts `approvalVerdict`, over
+ * the approvals the caller read), and its full fields must brief
  * cleanly (`ticketFor`). With a publish, it makes the reads before the claim (`readsBeforeClaim`) over the git
  * `makeGitRun` makes, called only once they are reached, so a ticket refused before them makes no git home. To execute,
  * what those reads find in the way is refused, every reason at once, and so is a publish with no git to read with; to
@@ -1183,12 +1188,14 @@ export type Taken = { built: BriefTicket; branch: string; agentReady: boolean; p
  * (`limited`) or Linear refusing (`answered`) failed it. Each says its `scope`: this ticket alone, or the run (what
  * every run would meet: the team's rules, a branch in the way of every run branch, no git).
  */
-export async function takeTicket(a: { loaded: Loaded; board: Board; makeGitRun: (() => Runner) | null }, ticketId: string, mode: "plan" | "execute"): Promise<{ ok: true; taken: Taken } | { ok: false; code: 1 | 2; message: string; scope: "ticket" | "run"; limited?: boolean; answered?: boolean }> {
+export async function takeTicket(a: { loaded: Loaded; board: Board; approvals: ApprovalFacts; makeGitRun: (() => Runner) | null }, ticketId: string, mode: "plan" | "execute"): Promise<{ ok: true; taken: Taken } | { ok: false; code: 1 | 2; message: string; scope: "ticket" | "run"; limited?: boolean; answered?: boolean }> {
   const { cfg, gql, mask, setup } = a.loaded;
   const row = a.board.tickets.find((t) => t.identifier === ticketId);
-  if (!row) return { ok: false, code: 2, message: `${ticketId} is not on the board (team ${cfg.team}, initiative, open states). Only a labelled, open ticket can be taken.`, scope: "ticket" };
-  const agentReady = row.labelIds.includes(a.board.readyLabelId);
-  if (mode === "execute" && !agentReady) return { ok: false, code: 2, message: `${ticketId} is not labelled ${READY_LABEL}; the runner takes only tickets the maintainer marked for it`, scope: "ticket" };
+  if (!row) return { ok: false, code: 2, message: `${ticketId} is not on the board (team ${cfg.team}, initiative, open states). Only an open ticket of the board can be taken.`, scope: "ticket" };
+  const approved = approvalVerdict(row, a.approvals);
+  // Approvals that can't be read are a read that failed, as Linear's are (code 1), and about every run, not this ticket.
+  if (mode === "execute" && "unreadable" in a.approvals.read) return { ok: false, code: 1, message: `the approvals can't be read: ${a.approvals.read.unreadable}`, scope: "run" };
+  if (mode === "execute" && approved.approval === null) return { ok: false, code: 2, message: `${ticketId} has no approval the runner counts, so it isn't taken: ${approved.reasons.join("; ")}`, scope: "ticket" };
   const built = await ticketFor(gql, row);
   if (!built.ok) return { ok: false, code: 2, message: mask(built.problem), scope: "ticket" };
   const branch = branchFor(built.ticket.identifier, built.ticket.title);
@@ -1210,7 +1217,7 @@ export async function takeTicket(a: { loaded: Loaded; board: Board; makeGitRun: 
       }
     }
   }
-  return { ok: true, taken: { built: built.ticket, branch, agentReady, publishLines, mode, publishReads } };
+  return { ok: true, taken: { built: built.ticket, branch, approved, publishLines, mode, publishReads } };
 }
 
 /**
@@ -1315,7 +1322,10 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
     // is said apart (cut 3c-2b review passes 3, 4).
     if (!again.ok && again.gone) return refuse(`step 0 reported an earlier run of ${id}, and ${id} is gone from Linear now (${mask(again.detail)}): this run doesn't go on it`, "ticket");
     if (!again.ok) return { kind: "refused", code: 1, message: `step 0 reported an earlier run of ${id}, and ${id} couldn't be read again after it (${mask(again.detail)}): no run this tick`, scope: "ticket", ...(again.limited ? { limited: true } : {}), ...(again.answered ? { answered: true } : {}) };
-    const why = SETTLED_STATE_TYPES.includes(again.state.type) ? `it is ${shownText(again.state.name, 40)} now` : !again.labelIds.includes(board.readyLabelId) ? `it is no longer labelled ${READY_LABEL}` : again.labelIds.includes(board.handedBackLabelId) ? "it is labelled for a person" : again.assignee || again.delegate ? "it is assigned or delegated to someone now" : null;
+    // Whether it is still approved is not asked again here: takeTicket held it to the approval check with the earlier run
+    // in the records, which counts while unended (approvals.ts lastRuns), so an approval older than that run let nothing
+    // through (SMD-5000 PR 2a).
+    const why = SETTLED_STATE_TYPES.includes(again.state.type) ? `it is ${shownText(again.state.name, 40)} now` : again.labelIds.includes(board.handedBackLabelId) ? "it is labelled for a person" : again.assignee || again.delegate ? "it is assigned or delegated to someone now" : null;
     if (why) return refuse(`step 0 reported an earlier run of ${id} (${mine.map((p) => `${shownText(p.run, 60)}, ${p.kind}`).join("; ")}), and ${why}: this run doesn't go on it`, "ticket");
   }
 

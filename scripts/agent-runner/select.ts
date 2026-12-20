@@ -9,10 +9,20 @@
  * time, the check holds the ticket: a rule that reads less than it needs must not pass a ticket it would refuse.
  */
 
-/** A Linear issue as the dry run reads it: its state, assignment, labels, history and blockers. */
+/**
+ * A Linear issue as the dry run reads it: its state, assignment, labels, the hashes of its text, its history and its
+ * blockers.
+ */
 export type Ticket = {
   identifier: string;
   title: string;
+  /** sha256 of the title as Linear answered it, as UTF-8, hex: what an approval binds (SMD-5000, migration 174). */
+  titleSha256: string;
+  /**
+   * sha256 of the description as Linear answered it (none as ""), as UTF-8, hex; null where the read asked for no
+   * description (the rework board's), which no approval matches.
+   */
+  descriptionSha256: string | null;
   /** Linear's priority: 1 urgent, 2 high, 3 medium, 4 low, 0 none. */
   priority: number;
   createdAt: string;
@@ -21,7 +31,10 @@ export type Ticket = {
   assigneeId: string | null;
   delegateId: string | null;
   labelIds: string[];
-  /** The issue's history entries the dry run read, in any order. */
+  /**
+   * The issue's history entries the dry run read, in any order: the rework board's alone (rework.ts `labelProof`, which
+   * SMD-5492 moves onto a record too). The ready board's reads none, so its tickets hold none, and not whole.
+   */
   history: HistoryEntry[];
   /** Whether `history` is the whole history (Linear pages it). */
   historyComplete: boolean;
@@ -113,15 +126,16 @@ export type Facts = {
   neighbours?: (identifier: string) => NeighboursRead;
 };
 
-/** What the rule needs besides the facts: the two labels' ids, from Linear, and the maintainer's Linear user id, from the runner's config. */
-export type Rules = { readyLabelId: string; handedBackLabelId: string; maintainerId: string };
+/** What the rule needs besides the facts: the hand-back label's id, from Linear. */
+export type Rules = { handedBackLabelId: string };
 
 /**
  * One ticket's verdict: taken, or skipped with every reason found. `notes` are what a check that could not run says
  * beside a verdict it didn't decide (SMD-5137: the neighbour check, which takes the ticket and says so): select gives
- * every verdict its list, empty where nothing was said; optional so a verdict built elsewhere needs none.
+ * every verdict its list, empty where nothing was said; optional so a verdict built elsewhere needs none. `approval` is
+ * the approval the ticket passed the approval check on (SMD-5000), null where none did; select gives every verdict one.
  */
-export type Verdict = { identifier: string; title: string; take: boolean; reasons: string[]; notes?: string[] };
+export type Verdict = { identifier: string; title: string; take: boolean; reasons: string[]; notes?: string[]; approval?: TicketApproval | null };
 
 /** A blocker in one of these states no longer blocks. */
 export const SETTLED_STATE_TYPES = ["completed", "canceled", "duplicate"];
@@ -165,40 +179,91 @@ export function branchOfLabel(label: string | null, identifier: string): string 
 }
 
 const time = (iso: string): number => Date.parse(iso);
-/** When an entry was last written: its creation, or Linear's later update of it. */
-const lastWrite = (h: HistoryEntry): number => Math.max(time(h.createdAt), time(h.updatedAt));
 
 /**
- * The label checks. agent-ready is present and agent-handed-back isn't; the history is read whole, and every time in
- * it can be read. Then, of the entries written at or after the label's last add (by an entry's creation, or by
- * Linear's later update of it): every add of the label is the maintainer's own, made directly, with no bot; and none
- * changes the description or the title, whoever made it, the maintainer included. An entry that adds the label and
- * edits the text at once is refused too; the maintainer adds the label again, on its own. Other changes, such as the
- * priority, the project or a relation, leave the label standing: it vouches for the text.
+ * An open approval as the stable brain's `ticket_approvals` listing answers it (server-portable/approvals.ts,
+ * Approval), the fields read here. `live` is the brain's: open, its decider a decider now and holding a key not revoked.
  */
-export function labelReasons(t: Ticket, rules: Rules): string[] {
+export type TicketApproval = {
+  id: string;
+  seq: number;
+  ticket: string;
+  titleSha256: string;
+  descriptionSha256: string;
+  /** The Linear time of the board-sync copy the hashes were read from; null when the copy held none. */
+  linearUpdatedAt: string | null;
+  policy: string | null;
+  reasons: string | null;
+  /** Stamped from the key that approved: its name, its agent id and its registry kind then (`operator`, `agent`, `ingested`, null). */
+  decider: { name: string; agentId: string; kind: string | null };
+  approvedAt: string;
+  live: boolean;
+  notLive: string[] | null;
+};
+
+/**
+ * Every open approval in the brain, by ticket (`of`), the tickets holding one (`tickets`, upper-cased as the brain keys
+ * them), and the runner's own key's agent id; or why they could not be read.
+ */
+export type ApprovalsRead = { ownAgentId: string; tickets: string[]; of: (identifier: string) => TicketApproval[] } | { unreadable: string };
+
+/** The runner's last run on a ticket that counts against its approvals, none, or why its records can't say. */
+export type LastRunRead = { run: string; startedAt: string; outcome: string | null } | null | { unreadable: string };
+
+/** What the approval check reads besides the ticket: the brain's approvals, and the runner's own last run on each ticket. */
+export type ApprovalFacts = { read: ApprovalsRead; lastRun: (identifier: string) => LastRunRead };
+
+/**
+ * How a reason that is the runner's own records failing it begins: a limit of the runner's, not anyone's act (precheck.ts
+ * `readLimit`).
+ */
+export const RUN_RECORDS_LIMIT = "the runner's run records can't say";
+
+/** An approval's decider and time, in words. */
+export const approvalWords = (a: TicketApproval): string => `${a.decider.name}'s approval of ${a.approvedAt}`;
+
+/**
+ * The approval check (SMD-5000; docs/agent-runner.md, "Choosing a ticket"): an approval in the brain that counts, whose
+ * hashes match the ticket's text as Linear answers it now. One counts when it is live (the brain's word: open, its
+ * decider a decider now, holding a key not revoked), was made with an operator key (the maintainer's pick of 2026-12-20:
+ * a declared agent decider's waits for SMD-5002) that is not the runner's own, and was given after the start of the
+ * runner's last run on the ticket, unless that run ended in an environment failure (a ticket handed back needs a fresh
+ * approval). Approvals that can't be read, or run records that can't say, hold the ticket. The answer names the
+ * approval taken (the newest that counts and matches), or every reason none was.
+ */
+export function approvalVerdict(t: Ticket, facts: ApprovalFacts): { reasons: string[]; approval: TicketApproval | null } {
+  const held = (why: string) => ({ reasons: [why], approval: null });
+  if ("unreadable" in facts.read) return held(`its approvals can't be read: ${facts.read.unreadable}`);
+  const last = facts.lastRun(t.identifier);
+  if (last !== null && "unreadable" in last) return held(`${RUN_RECORDS_LIMIT} whether it ran ${t.identifier} since an approval: ${last.unreadable}`);
+  if (last !== null && !Number.isFinite(time(last.startedAt))) return held(`${RUN_RECORDS_LIMIT} when its run ${last.run} on it started`);
+  const own = facts.read.ownAgentId;
+  const all = [...facts.read.of(t.identifier)].sort((a, b) => b.seq - a.seq);
+  if (!all.length) return held("no approval in the brain (approve_ticket): a label approves nothing");
   const out: string[] = [];
-  const labelled = t.labelIds.includes(rules.readyLabelId);
-  if (!labelled) out.push("not labelled agent-ready");
-  if (t.labelIds.includes(rules.handedBackLabelId)) out.push("handed back to a person (agent-handed-back): the maintainer removes that label and adds agent-ready again");
-  if (!t.historyComplete) return [...out, "its history runs past what the dry run reads, so who added agent-ready, and what changed after, can't be checked whole"];
-  if (t.history.some((h) => !Number.isFinite(time(h.createdAt)) || !Number.isFinite(time(h.updatedAt)))) return [...out, "its history holds a time the dry run can't read"];
-  const adds = t.history.filter((h) => h.addedLabelIds.includes(rules.readyLabelId));
-  if (!adds.length) {
-    if (labelled) out.push("its history shows no one adding agent-ready (Linear logs nothing in an issue's first minutes), so the maintainer adds it again");
-    return out;
+  const counted = all.filter((a) => {
+    const said = approvalWords(a);
+    if (!a.live) out.push(`${said} is not live (${a.notLive?.length ? a.notLive.join(", ") : "the brain doesn't say why"})`);
+    else if (a.decider.agentId === own) out.push(`${said} was made with the runner's own key, which never approves its own work`);
+    else if (a.decider.kind !== "operator") out.push(`${said} was made with a key of kind ${a.decider.kind ?? "none"}: the runner counts an operator key's alone until SMD-5002`);
+    else if (!Number.isFinite(time(a.approvedAt))) out.push(`${said} holds a time the rule can't read`);
+    else if (last !== null && time(a.approvedAt) <= time(last.startedAt)) out.push(`${said} was given before the runner's run of ${last.startedAt} on it ended ${last.outcome ?? "unfinished"}: a ticket the runner ran needs a fresh approval`);
+    else return true;
+    return false;
+  });
+  if (t.descriptionSha256 === null) return { reasons: [...out, "its description wasn't read, so no approval can be matched to its text"], approval: null };
+  const match = counted.find((a) => a.titleSha256 === t.titleSha256 && a.descriptionSha256 === t.descriptionSha256);
+  if (match) return { reasons: [], approval: match };
+  for (const a of counted) {
+    const changed = [a.titleSha256 !== t.titleSha256 ? "title" : null, a.descriptionSha256 !== t.descriptionSha256 ? "description" : null].filter((x) => x !== null).join(" and ");
+    out.push(`its ${changed} in Linear ${changed.includes(" and ") ? "are" : "is"} not the text ${approvalWords(a)} approved${a.linearUpdatedAt ? ` (board-sync's copy of ${a.linearUpdatedAt})` : ""}: approve it again once board-sync has copied the ticket`);
   }
-  const lastAdd = Math.max(...adds.map((h) => time(h.createdAt)));
-  const found = new Set<string>();
-  for (const h of t.history.filter((e) => lastWrite(e) >= lastAdd)) {
-    if (h.addedLabelIds.includes(rules.readyLabelId)) {
-      if (h.actorId !== rules.maintainerId) found.add(`agent-ready was added by ${h.actorId ?? "an integration or automation"}, not the maintainer`);
-      else if (h.botActor) found.add(`agent-ready was added through ${h.botActor}, not by the maintainer directly`);
-    }
-    if (h.updatedDescription) found.add("its description changed in the entry of agent-ready's last add, or after it: the maintainer adds the label again, on its own, to approve the text");
-    if (h.titleChanged) found.add("its title changed in the entry of agent-ready's last add, or after it: the maintainer adds the label again, on its own, to approve the text");
-  }
-  return [...out, ...found];
+  return { reasons: out, approval: null };
+}
+
+/** The hand-back check: a ticket the runner handed to a person (`agent-handed-back`) is the person's until the label is off. */
+export function handedBackReasons(t: Ticket, rules: Rules): string[] {
+  return t.labelIds.includes(rules.handedBackLabelId) ? ["handed back to a person (agent-handed-back): the maintainer takes that label off, and approves the ticket again"] : [];
 }
 
 /** The board checks: state Backlog, assigned to no one and delegated to no agent, every blocker settled, and a title with nothing hidden in it. */
@@ -214,9 +279,13 @@ export function boardReasons(t: Ticket): string[] {
   return out;
 }
 
-/** The checks that need nothing beyond the board: the label's and the board's. A ticket failing them needs no other read. */
-export function firstReasons(t: Ticket, rules: Rules): string[] {
-  return [...labelReasons(t, rules), ...boardReasons(t)];
+/**
+ * The checks that need nothing beyond the board and the approvals: the hand-back label's, the approval's and the
+ * board's, and the approval the ticket passed on. A ticket failing them needs no other read.
+ */
+export function firstVerdict(t: Ticket, rules: Rules, approvals: ApprovalFacts): { reasons: string[]; approval: TicketApproval | null } {
+  const approved = approvalVerdict(t, approvals);
+  return { reasons: [...handedBackReasons(t, rules), ...approved.reasons, ...boardReasons(t)], approval: approved.approval };
 }
 
 /**
@@ -349,21 +418,22 @@ export function byPriorityThenAge(a: Ticket, b: Ticket): number {
 export const takenFirst = (taken: string): string => `a run takes one ticket, and ${taken} comes first`;
 
 /**
- * Every ticket's verdict, in the order a run considers them. A ticket that fails the label or board checks is
- * skipped for those; one that passes them is held to the work checks, and one those leave clear to the neighbour check,
- * whose notes it carries (the dry run reads the neighbours of those alone, review pass 1). The first that passes
- * everything is taken, and each later one that does is skipped for that reason alone.
+ * Every ticket's verdict, in the order a run considers them. A ticket that fails the hand-back, approval or board
+ * checks is skipped for those; one that passes them is held to the work checks, and one those leave clear to the
+ * neighbour check, whose notes it carries (the dry run reads the neighbours of those alone, review pass 1). The first
+ * that passes everything is taken, and each later one that does is skipped for that reason alone.
  */
-export function select(tickets: Ticket[], facts: Facts, rules: Rules): Verdict[] {
+export function select(tickets: Ticket[], facts: Facts, rules: Rules, approvals: ApprovalFacts): Verdict[] {
   let taken: string | null = null;
   return [...tickets].sort(byPriorityThenAge).map((t) => {
-    const first = firstReasons(t, rules);
+    const firstOf = firstVerdict(t, rules, approvals);
+    const first = firstOf.reasons;
     const work = first.length ? [] : workReasons(t.identifier, facts);
     const near = first.length || work.length ? { reasons: [], notes: [] } : neighbourReasons(t.identifier, facts);
     const reasons = first.length ? first : [...work, ...near.reasons];
     if (reasons.length === 0 && taken !== null) reasons.push(takenFirst(taken));
     const take = reasons.length === 0;
     if (take) taken = t.identifier;
-    return { identifier: t.identifier, title: t.title, take, reasons, notes: near.notes };
+    return { identifier: t.identifier, title: t.title, take, reasons, notes: near.notes, approval: firstOf.approval };
   });
 }

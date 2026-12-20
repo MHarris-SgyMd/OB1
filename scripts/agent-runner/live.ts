@@ -771,7 +771,7 @@ export type PublishArgs = { dir: string; ticket: string; claimId: string; token:
  */
 export async function publishWith(pub: LivePublish, d: Pick<LiveDeps, "fetch" | "gql" | "brainKey" | "runnerDir">, base: string, a: PublishArgs): Promise<PublishResult> {
   try {
-    const own: OwnWork = { claimId: a.claimId, branch: a.branch, head: a.head, bot: pub.botLogin, since: a.startedAt };
+    const own: OwnWork = { claimId: a.claimId, branch: a.branch, head: a.head, bot: pub.botLogin, since: a.startedAt, dir: a.dir };
     const briefed: Briefed = { identifier: a.ticket, title: a.input.title, description: a.input.description };
     const deps: PublishDeps = { github: pub.github, fetch: d.fetch, base, brainKey: d.brainKey, runnerDir: d.runnerDir, gql: d.gql };
     return await (pub.publish ?? publish)({
