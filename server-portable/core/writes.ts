@@ -29,6 +29,7 @@ import type { Reviewer } from "../proposal-review.ts";
 import type { PartWriterFlag } from "../part-review.ts";
 import { faultCode, missingFunction, readFailedLine, sqlState } from "../sqlstate.ts";
 import { isRecord } from "../is-record.ts";
+import { actionItemTexts } from "../action-item-texts.ts";
 
 // A caller-set metadata key (SMD-2014): lower-case, starts with a letter, 2-40
 // characters — the shape a reader can filter on. The server owns some keys of
@@ -1653,17 +1654,10 @@ export async function reviewSettledPart(ctx: Ctx, principal: Principal, { id, de
   });
 }
 
-/** At most this many items are proposed from one capture: an extraction listing more is reading a list, not to-dos. */
-const MAX_PROPOSED_PER_CAPTURE = 20;
-
-/** An action item as 117 will read it (115's ob1_work_claim_text: control characters made spaces, the soft hyphen,
- * zero-width space, word joiner and byte-order mark deleted, white space collapsed, trimmed). */
-const CLEANED_AWAY = new RegExp(`[${String.fromCharCode(0xad, 0x200b, 0x2060, 0xfeff)}]`, "g");
-const cleanedAsItem = (s: string): string => s.replace(/\p{Cc}/gu, " ").replace(CLEANED_AWAY, "").replace(/\s+/gu, " ").trim();
-
 /**
  * The extractor's action items as proposed open items (SMD-3665 PR 3a): one per distinct string as 117 reads it
- * (cleaned, case aside: its identity), non-blank and within its 1000 characters, at most 20, read from the captured
+ * (cleaned, case aside: its identity), non-blank and within its 1000 characters, at most 20 (the texts are
+ * action-item-texts.ts's, which a measurement of them reads too), read from the captured
  * thought and opened by the capturing key, `proposed` (a write key confirms one; the maintainer, 2026-11-03).
  * Proposed once, for the thought this capture wrote: a re-capture's extraction may word them otherwise. Never fails
  * the capture: a refusal stops the rest (117's refusals of open_item — a key the registry did not attribute, a thought
@@ -1674,19 +1668,9 @@ const cleanedAsItem = (s: string): string => s.replace(/\p{Cc}/gu, " ").replace(
  */
 async function proposeActionItems(ctx: Ctx, principal: Principal, thoughtId: string, metadata: Record<string, unknown>): Promise<string[]> {
   const scope = writerScope(principal);
-  const raw = metadata.action_items;
   const opened: string[] = [];
-  if (!scope || !Array.isArray(raw)) return opened;
-  const seen = new Set<string>();
-  const texts: string[] = [];
-  for (const t of raw) {
-    if (typeof t !== "string" || t.length > 4000) continue;
-    const text = cleanedAsItem(t), key = text.toLowerCase();
-    if (!text || text.length > 1000 || seen.has(key)) continue;
-    seen.add(key);
-    texts.push(text);
-    if (texts.length === MAX_PROPOSED_PER_CAPTURE) break;
-  }
+  if (!scope) return opened;
+  const texts = actionItemTexts(metadata.action_items);
   if (texts.length === 0) return opened;
   const store = await ctx.store();
   for (const text of texts) {

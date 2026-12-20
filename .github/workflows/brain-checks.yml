@@ -914,6 +914,17 @@ jobs:
         working-directory: evals
         run: bun eval-inferred-priority.ts --self-check
 
+      # The item-closes measurement's rules (SMD-3665 PR 4): a part's to-dos as
+      # a capture proposes them, the frame and its split by a hash of the
+      # part's identity, the strata and the pilot, the first wording against
+      # its pinned hash, a list's foils, an answer read by place, the sheet
+      # and its reply file read back, two readers' kappa, a private file
+      # refused inside a work tree, and the test sheet refused while no
+      # registration is pinned. No database, no model.
+      - name: Item closes eval rules
+        working-directory: evals
+        run: bun eval-item-closes.ts --self-check
+
       # The claim-validity measurement's rules (SMD-3887 PR 2c): the
       # registration (the read-to-truth mapping, the strata, the draw and its
       # SQL, the gold, the bar of every miss explained), the draw re-drawn as

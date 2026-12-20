@@ -5127,6 +5127,48 @@ The labels were returned as a list and written into a copy of the sheet by scrip
 `fixtures/inferred-priority.json` records the run's calls, both raters' labels, the population's counts and the
 registration's hash.
 
+## Which of a thought's to-dos does a settled part close? (SMD-3665 PR 4)
+
+`eval-item-closes.ts`, its rules in `item-closes.ts`. Row 12 of `docs/subject-anchored-claims.md` has an open item's
+proposed close read a settled part, matched to its item by a question of its own. This measures that question before
+anything proposes a close: one part (a statement of an earlier thought, and the later thought's words that show it
+settled) against the to-dos read from the earlier thought, which are its action items as a capture proposes them
+(`server-portable/action-item-texts.ts`).
+
+```bash
+bun eval-item-closes.ts --self-check           # every rule, the first wording's hash and the registration's state; no database, no model
+bun eval-item-closes.ts --print-sql            # the population's SQL, one JSON line a settled part, for a brain whose database only a container reaches
+bun eval-item-closes.ts --print-sql counts     # one JSON object of counts (items, parts, close proposals): no text
+D=~/.cache/ob1-3665-pr4   # private files live outside any repo; the eval refuses a parts, sheet or reply file in a git work tree
+bun eval-item-closes.ts --describe $D/parts.jsonl                              # the frame and its lists, counts only
+OB1_LLM_BASE_URL=http://127.0.0.1:11434/v1 OB1_LLM_LOCAL=1 OB1_JUDGE_MODEL=qwen3.8:27b \
+  bun eval-item-closes.ts --probe $D/parts.jsonl --out $D/results.jsonl        # the first wording, two arms, foils in every list
+bun eval-item-closes.ts --score $D/results.jsonl                               # the probe's counts
+bun eval-item-closes.ts --split $D/parts.jsonl --results $D/results.jsonl --dir $D/sheets
+bun eval-item-closes.ts --sheet pilot --parts $D/parts.jsonl --dir $D/sheets   # the sheet, an empty reply file and a key
+bun eval-item-closes.ts --rules                                                # what a reader is given
+bun eval-item-closes.ts --compare $D/sheets/pilot-reply.txt <reader 1> <reader 2>
+```
+
+* **The criterion** (the maintainer, 2026-12-20): a to-do is closed by a part only when the part's own showing words,
+  read with its statement, show that very thing done or no longer wanted. A reader marks the looser reading beside it
+  (`e`: closed only by words elsewhere in the later thought), so what the strict rule costs is counted and not guessed.
+* **The frame** is the done-or-settled parts whose holding thought lists a to-do, ordered by a hash of the part's
+  identity (the pair, the holding side and the statement), which outlasts an undecided part's id. The first 20 are the
+  development split, read by the wording's author and never scored. The rest are the test, in two strata: the parts
+  the first wording closed a to-do on, all of them on the sheet, and the others, taken in order to a sheet of 40 and
+  weighted back.
+* **A probe is not a test.** `--probe` asks a wording with no reader's marks behind it. Its one figure for false
+  closes is the foils: to-dos read from another holding thought, where a close is wrong for certain unless two
+  thoughts name one piece of work. The first wording's hash is pinned, so a changed wording is another wording.
+* **The registration** (the criterion, the marks, the ten edge cases, the population's SQL and the draw) is hashed.
+  It is not pinned yet and its bar is not fixed: a pilot of 8 development parts, marked by two readers, corrects the
+  rules first. `--sheet test` is refused until one change pins the hash and fixes the bar.
+* **What is committed** is ids and counts. The parts, the sheets and a reply file's notes hold the brain's text.
+
+The probe of 2026-12-20 on the canary (86 parts, 172 calls to `qwen3.8:27b`) is in
+`docs/subject-anchored-claims.md`, under Measured.
+
 ## Does the validity read agree with the truth? (SMD-3887)
 
 `eval-claim-validity.ts`, its rules in `claim-validity.ts`. Migration 149's `thought_validity` reads a thought's

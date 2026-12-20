@@ -518,6 +518,7 @@ free_rows() {
   nodb evals              eval-priority.ts --self-check
   nodb evals              eval-priority-gates.ts --self-check
   nodb evals              eval-inferred-priority.ts --self-check
+  nodb evals              eval-item-closes.ts --self-check
   nodb evals              eval-claim-validity.ts --self-check
   nodb evals              board-replay.ts --self-check
   nodb evals              eval-plan-context.ts --self-check

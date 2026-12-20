@@ -784,7 +784,7 @@ async function askWriter(pairs: MPairLine[], out: string, cfg: EmbedConfig): Pro
 }
 
 /** One chat call to the writer: the raw answer and its time. Refuses before the call when the egress gate says either row may not leave. */
-async function chat(cfg: EmbedConfig, p: MPairLine, messages: { role: "user"; content: string }[]): Promise<{ raw: string; ms: number }> {
+export async function chat(cfg: EmbedConfig, p: MPairLine, messages: { role: "user"; content: string }[]): Promise<{ raw: string; ms: number }> {
   for (const side of [p.older, p.newer]) {
     const gate = mayLeaveBox({ kind: "judge", metadata: side.metadata, content: side.content }, cfg.chat, cfg.egress);
     if (!gate.allowed) throw refuseEgress("Writer", cfg.chat.base, gate);
