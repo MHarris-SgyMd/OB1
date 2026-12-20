@@ -3011,8 +3011,7 @@ console.log("\n[20x] Migration 073 on a schema without 061 — refused up front,
   await sql.close();
 
   // A brain at the file before 073, written through its own writers.
-  await schemaBefore(the073);
-  sql = new SQL({ url: URL_, max: 1 });
+  sql = await brainBefore(the073);
   await sql`SELECT set_agent_kind('op-key', 'operator'), set_agent_kind('bot-key', 'agent'), set_agent_kind('imp-key', 'ingested')`;
   const cap = async (content: string, envelope: Record<string, unknown>) =>
     ((await sql`SELECT upsert_thought(${content}, ${JSON.stringify(envelope)}::text::jsonb) AS r`)[0].r as { id: string }).id;
@@ -3059,10 +3058,8 @@ console.log("\n[20x] Migration 073 on a schema without 061 — refused up front,
 
 console.log("\n[20y] Migration 074 onto a populated brain at the file before it — match_thoughts and search_thoughts_keyword replaced by their min_trust forms, the earlier forms gone, an operator's REVOKE on each carried to its successor, every call without min_trust answering row for row as before, min_trust read through the new index, no audit row and no row moved; a re-apply a no-op (SMD-1724)");
 {
-  await dropSchema(URL_);
   const the074 = MIGRATIONS.find((f) => f.endsWith("_min_trust.sql"))!;  // by name: renumbered when main takes its number
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the074 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the074);
   await sql`SELECT set_agent_kind('op-key', 'operator'), set_agent_kind('imp-key', 'ingested')`;
   for (let i = 0; i < 6; i++) {
     const key = i % 2 === 0 ? "op-key" : "imp-key";
@@ -3868,15 +3865,12 @@ console.log("\n[20an] Migration 093: onto a populated brain at the file before i
 console.log("\n[20ao] Migration 094: refused by name without 092; onto a populated brain at the file before it — proposals recorded before it read their writers after it, 070's listing untouched, no row and no audit row moved; a re-apply a no-op (SMD-2707)");
 {
   const the094 = MIGRATIONS.find((f) => f.endsWith("_listing_names_the_writers.sql"))!;  // by name: renumbered when main takes its number
-  const before094 = (f: string) => f < the094;
   await schemaBefore("092");
   const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the094 }).then(() => "applied", (e: Error) => e.message);
   assert(refused === "migration 094 needs 092 (ob1_capture_taken_by_log); this schema lacks it",
     `094 on a schema stopped before 092 is refused up front, naming what it needs (${refused})`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: before094 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the094);
   const HOOK = { name: "hook-key", agent_id: await agentOf(sql, "5", "hook-key", "capture"), via: "open-brain", scope: "capture" };
   const WRITER = { name: "writer-key", agent_id: await agentOf(sql, "4", "writer-key", "write"), via: "open-brain" };
   await sql`SELECT set_agent_kind('hook-key', 'agent'), set_agent_kind('writer-key', 'operator')`;
