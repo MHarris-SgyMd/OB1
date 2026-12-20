@@ -9335,10 +9335,10 @@ console.log("\n[20dg] Migration 176: onto a populated brain at the file before i
     const recorded = (await sql`SELECT record_ticket_text('SMD-9401', (${JSON.stringify([{ kind: "thought", ref: note }])}::text)::jsonb, p_actor => (${BOT}::text)::jsonb) AS r`)[0].r as Ans;
     const afterRecord = await approvals();
     const op = (rows: Row[]) => rows.find((a) => a.decider.name === "provenance-op")!, bot = (rows: Row[]) => rows.find((a) => a.decider.name === "provenance-bot")!;
-    assert(applied === "applied" && op(after).live === true && op(after).text_class === "unknown"
+    assert(applied === "applied" && op(after).live === true && op(after).text_class === null
         && bot(after).live === false && JSON.stringify(bot(after).not_live) === JSON.stringify(["untrusted_text"])
         && recorded.outcome === "recorded" && recorded.class?.class === "trusted" && bot(afterRecord).live === true,
-      `applied: the operator's approval given before stays live; the agent's reads not live (untrusted_text) until the text is recorded from the operator's note, then live (${JSON.stringify(bot(after).not_live)}, ${recorded.class?.class}, ${bot(afterRecord).live})`);
+      `applied: the operator's approval given before stays live, reading no class; the agent's reads not live (untrusted_text) until the text is recorded from the operator's note, then live (${JSON.stringify(bot(after).not_live)}, ${recorded.class?.class}, ${bot(afterRecord).live})`);
 
     // The grant carried: the role granted the claims group before the file holds the table's grants and records; board-sync's kind of role nothing.
     const held = async (role: string) => (await sql`SELECT has_table_privilege(${role}, 'ticket_text_provenance', 'SELECT') AS s, has_table_privilege(${role}, 'ticket_text_provenance', 'INSERT') AS i,
@@ -9363,10 +9363,11 @@ console.log("\n[20dg] Migration 176: onto a populated brain at the file before i
     await sqlA.begin(async (tx) => {
       const rec = (await tx`SELECT record_ticket_text('SMD-9402', (${JSON.stringify([{ kind: "thought", ref: note }])}::text)::jsonb, p_actor => (${BOT}::text)::jsonb) AS r`)[0].r as Ans;
       const t0 = Date.now();
-      const pending = approve(sql, BOT, "SMD-9402");
+      void approve(sql, BOT, "SMD-9402").then((r) => { late = r; waitedMs = Date.now() - t0; });
       await Bun.sleep(400);
       if (rec.outcome !== "recorded") throw new Error(`A's record: ${rec.outcome}`);
-      void pending.then((r) => { late = r; waitedMs = Date.now() - t0; });
+      // A commits as the callback returns; B's approval must still be waiting on the ticket's lock here.
+      if (late !== null) throw new Error("the approval answered while the record's lock was held");
     });
     for (let i = 0; i < 100 && late === null; i++) await Bun.sleep(50);
     const lateAns = late as Ans | null;
@@ -9375,8 +9376,11 @@ console.log("\n[20dg] Migration 176: onto a populated brain at the file before i
 
     // A role holding the capture, server and claims groups records (reading a thought's trust), reads and withdraws on
     // Postgres's own privileges; one without the claims group is refused naming the table.
-    for (const st of grantStatements(ROLES[0], { groups: ["capture", "server", "claims"] })) await sql.unsafe(st);
-    for (const st of grantStatements(ROLES[1], { groups: ["capture", "server"] })) await sql.unsafe(st);
+    // Granted as the brain stands at the file: an object a later file adds to a group is skipped, as --grant skips it.
+    const presentNow = new Set(((await sql.unsafe(grantPresenceSql(grantedObjects(["capture", "server", "claims"])))) as { name: string; present: boolean }[])
+      .filter((r) => r.present).map((r) => r.name));
+    for (const st of grantStatements(ROLES[0], { groups: ["capture", "server", "claims"], present: presentNow })) await sql.unsafe(st);
+    for (const st of grantStatements(ROLES[1], { groups: ["capture", "server"], present: presentNow })) await sql.unsafe(st);
     const asRole = async (role: string, call: string, params: unknown[]) => {
       try {
         let out = "";

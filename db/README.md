@@ -3131,25 +3131,32 @@ not revoked (refused `PROVENANCE_UNATTRIBUTED`, `READ_ONLY_KEY`,
 record again is `unchanged`, another by the same writer of the same text
 replaces it. `withdraw_ticket_text(id)` closes one: an operator key any, any
 other key its own. `ticket_text_provenance(issue)` reads the class of the
-copied text (or of the text two hashes name) and the ticket's records, open and
-the newest 100 closed. The class, `ob1_text_class`, by the maintainer's rule
-of 2026-12-19: `unknown` with no record by an agent holding a key not revoked;
-`trusted` by an operator-kind writer's record citing no source, whatever any
-other record says (only this record, never Linear's history, says the text is
-the maintainer's); else `outside` if any record is (a writer of neither
-operator nor agent kind, an agent citing nothing, a source outside), `trusted`
-when every one is. A thought source is trusted at operator trust, else
-outside; a commit and a pull request count toward trusted and are listed
-`unchecked`, for the runner to check (SMD-5001's PR 3); a cited ticket is
-trusted when its copied text is, read three tickets deep; any other kind is
-outside. 176 carries 174's `approve_ticket` and `ob1_approval_read` whole with
-one change each: a decider not of operator kind approving text that is not
-trusted is refused `UNTRUSTED_TEXT` (every outcome carries the class as
-`provenance`), and such an approval is not live (`untrusted_text`) while its
-text is not trusted, the read showing `text_class`. Append-only but for
+copied text (or of the text two hashes name) and the ticket's records: that
+text's open records whole, and the newest 100 of the rest, `more` counting
+those left out. The class, `ob1_text_class`, by the maintainer's rule of
+2026-12-19: `trusted` by an open record citing no source whose writer is of
+operator kind now and holds a key not revoked, whatever any other record says
+(only this record, never Linear's history, says the text is the maintainer's);
+else `outside` if any open record is (a writer of neither operator nor agent
+kind now, an agent citing nothing, a source outside), `trusted` when at least
+one counts and none is outside, `unknown` when none counts. A writer whose
+every key is revoked can no longer make a text trusted, but its outside
+records still taint it. A thought source is trusted at operator trust (073's
+stamp), else outside; a commit and a pull request (`#` required after
+`owner/repo`) count toward trusted and are listed `unchecked`, for the runner
+to check (SMD-5001's PR 3); a cited ticket is trusted when its copied text is
+trusted by its own records, one level only, since each level reads up to 50
+sources a record; any other kind is outside. The read stops at the tenth
+outside source. 176 carries 174's `approve_ticket` and `ob1_approval_read`
+whole with one change each, read for a decider not of operator kind alone: such
+a decider approving text that is not trusted is refused `UNTRUSTED_TEXT`, its
+outcomes carrying the class as `provenance`, and its approval is not live
+(`untrusted_text`) while its text is not trusted, the read showing
+`text_class` and `text_unchecked`, the GitHub sources the runner must check.
+An operator's approval reads no provenance, as before. Append-only but for
 closing a window, by trigger. The claims group gains `SELECT, INSERT, UPDATE`
-on the table, carried as 174's grants are. Needs 050, 115 and 174; a re-apply
-keeps every row. test-schema [160], test-upgrade [20dg].
+on the table, carried as 174's grants are. Needs 008, 010, 046, 073, 115 and
+174; a re-apply keeps every row. test-schema [160], test-upgrade [20dg].
 
 Migration 157 has the agenda name a blocked item at or above its first row's
 level (SMD-4594's second PR). A blocks link takes the blocked item off the
