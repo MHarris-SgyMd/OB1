@@ -8417,9 +8417,9 @@ step 4) is still the plan. One run writes one subject's profile:
   it. Coverage `complete` only when the model read no previous profile and every
   source fits, else `unknown` (a previous profile's text may carry what no
   listed source holds); past 200 entries this run's sources are kept first,
-  then the carried newest first by the source thought's `created_at`, as many as
-  fit (`derived_from` is stored sorted by id, so its order says nothing of age;
-  a source sent again is this run's). The recipe names the
+  then the carried newest first by the source thought's `created_at` (an undated
+  one last), as many as fit (`derived_from` is stored sorted by id, so its order
+  says nothing of age; a source sent again is this run's). The recipe names the
   model and `BIO_PROFILE_PROMPT_VERSION`, bumped by hand when what the model is
   asked changes. A refused record, or one the brain
   cannot take (before 173, or a role without the `support` group), is said and

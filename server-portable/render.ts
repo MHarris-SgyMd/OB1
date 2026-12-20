@@ -2500,6 +2500,20 @@ const SUPPORT_FAULT_NEXT: Record<SupportFault, string> = {
 };
 /** A deliverable's record after a store's fault: the same capture_deliverable again, which writes it where none stands. */
 const DELIVERABLE_FAULT_NEXT = "Call capture_deliverable again with the same arguments: it writes the record where none stands, and leaves one standing as it is.";
+/**
+ * capture_deliverable's read of the record standing that raised (SMD-3896 PR 3 review pass 3), no write tried: what
+ * failed, said as a read, where the write's words would say "the write failed" or name record_support.
+ */
+const SUPPORT_READ_FAULT_WORDS: Record<SupportFault, string> = {
+  ...SUPPORT_FAULT_WORDS,
+  no_record_support: "this brain has no support_of: migration 173 is not applied",
+  store_fault: "the read failed; the server's log says why",
+};
+/**
+ * After capture_deliverable's read whose answer this server does not read: nothing written, and a record may stand
+ * that the read did not show.
+ */
+const DELIVERABLE_UNREAD_NEXT = "An operator must bring the server and the brain to one version; until then the same call fails the same way. A record may stand on the deliverable: once the server and the brain are of one version, thought_support reads it, and the same call again writes one where none stands.";
 /** Why a support record was not written, by record_support's code: the record's own words quoted, bounded. */
 function supportRefusedWhy(s: Extract<SupportWrite, { ok: false }>): string {
   switch (s.error) {
@@ -2514,7 +2528,10 @@ function supportRefusedWhy(s: Extract<SupportWrite, { ok: false }>): string {
     }
     case "SOURCE_MOVED": return `${s.sources.map((x) => `${x.sourceId} (read at ${quoted(x.fingerprint, 80)}, now ${quoted(x.now, 80)})`).join(", ")} moved since the fingerprint given (SOURCE_MOVED): read ${s.sources.length === 1 ? "it" : "them"} again`;
     case "CONCURRENT_RECORD": return "another record of this thought was written beside it at the same moment (CONCURRENT_RECORD): send it again";
-    case "UNAVAILABLE": return `${s.reason === "answer_unread" ? "" : "the brain did not take it: "}${SUPPORT_FAULT_WORDS[s.reason]} (UNAVAILABLE)`;
+    case "UNAVAILABLE":
+      // capture_deliverable's read of the record standing (review pass 3): a read, no write tried.
+      if (s.readFailed) return `whether one stands was not read: ${SUPPORT_READ_FAULT_WORDS[s.reason]} (UNAVAILABLE)`;
+      return `${s.reason === "answer_unread" ? "" : "the brain did not take it: "}${SUPPORT_FAULT_WORDS[s.reason]} (UNAVAILABLE)`;
   }
 }
 
@@ -2531,9 +2548,11 @@ function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edi
     const stands = after === "capture" ? "The thought stands, captured." : after === "edit" ? "The edit stands." : after === "deliverable" ? "The deliverable stands, recorded." : "Nothing was written.";
     // A deliverable's record is sent again by the same call (SMD-3896 PR 3 review pass 2): it writes one only where
     // none stands, where update_thought's `support` would replace a fuller record standing with the spec alone.
-    const again = s.error !== "UNAVAILABLE" ? "" : after === "deliverable" && s.reason === "store_fault" ? ` ${DELIVERABLE_FAULT_NEXT}` : ` ${SUPPORT_FAULT_NEXT[s.reason]}`;
-    // An answer this server does not read came after the brain's write (review pass 2): the record may stand.
-    const head = s.error === "UNAVAILABLE" && s.reason === "answer_unread" ? "Support record unconfirmed" : "Support record not written";
+    const again = s.error !== "UNAVAILABLE" ? "" : after === "deliverable" && s.reason === "store_fault" ? ` ${DELIVERABLE_FAULT_NEXT}`
+      : s.readFailed && s.reason === "answer_unread" ? ` ${DELIVERABLE_UNREAD_NEXT}` : ` ${SUPPORT_FAULT_NEXT[s.reason]}`;
+    // An answer this server does not read came after the brain's write (review pass 2): the record may stand. After
+    // capture_deliverable's read (review pass 3) no write was tried.
+    const head = s.error === "UNAVAILABLE" && s.reason === "answer_unread" && !s.readFailed ? "Support record unconfirmed" : "Support record not written";
     return `${head} — ${supportRefusedWhy(s)}. ${stands}${again}`;
   }
   // A record found standing where the writer writes only into none (capture_deliverable's, SMD-3896 PR 3 review pass 1).

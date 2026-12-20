@@ -69,9 +69,10 @@ export type SupportWrite =
    * The server's, not 173's (review pass 1): the write gave no answer this server reads. The thought's own write
    * stands; `reason` says why as one of the server's words (SupportFault), never the database's text. Retryable for
    * store_fault alone (review pass 2): the other three stay until an operator acts, and the record sent again meanwhile
-   * fails the same way.
+   * fails the same way. `readFailed` is the server's too, capture_deliverable's alone (SMD-3896 PR 3 review pass 3):
+   * its read of the record standing raised, so no write was tried.
    */
-  | { ok: false; error: "UNAVAILABLE"; retryable: boolean; reason: SupportFault };
+  | { ok: false; error: "UNAVAILABLE"; retryable: boolean; reason: SupportFault; readFailed?: true };
 
 /**
  * Why a support write raised, as a word a value carries (render.ts's guard keeps a token and nulls a sentence; the
@@ -83,10 +84,12 @@ export type SupportFault = "answer_unread" | "no_record_support" | "no_support_g
 /**
  * Why a support write raised, as the server's word for it: never the database's text, which may quote the record.
  * capture_deliverable reads the standing record before it writes one (SMD-3896 PR 3 review pass 2), so a brain with no
- * support_of is read as one with no record_support: 173 is not applied.
+ * support_of is read as one with no record_support: 173 is not applied; and a support_of answer this server does not
+ * read is answer_unread, as record_support's is (review pass 3: read as a store's fault, it was called retryable and
+ * failed the same way every time).
  */
 function supportFault(e: unknown): SupportFault {
-  if (String((e as Error)?.message ?? "").startsWith("record_support answered")) return "answer_unread";
+  if (/^(record_support|support_of) answered/.test(String((e as Error)?.message ?? ""))) return "answer_unread";
   if (missingFunction(e, "record_support") || missingFunction(e, "support_of")) return "no_record_support";
   if (sqlState(e) === "42501") return "no_support_grant";
   return "store_fault";
@@ -95,11 +98,13 @@ function supportFault(e: unknown): SupportFault {
 /**
  * A support write that raised beside a write that landed, as the value UNAVAILABLE (review pass 1): its reason a word
  * of the server's, retryable for a store's fault alone (review pass 2). The server's writeSupport and the db/ workers'
- * writes (SMD-3896 PR 3) turn a raise into this; each says the error itself in its own log.
+ * writes (SMD-3896 PR 3) turn a raise into this; each says the error itself in its own log. `read` is
+ * capture_deliverable's read of the standing record raising, no write tried (review pass 3): the value says
+ * `readFailed`, so its words say a read failed.
  */
-export function supportUnavailable(e: unknown): Extract<SupportWrite, { error: "UNAVAILABLE" }> {
+export function supportUnavailable(e: unknown, read = false): Extract<SupportWrite, { error: "UNAVAILABLE" }> {
   const reason = supportFault(e);
-  return { ok: false, error: "UNAVAILABLE", retryable: reason === "store_fault", reason };
+  return { ok: false, error: "UNAVAILABLE", retryable: reason === "store_fault", reason, ...(read ? { readFailed: true as const } : {}) };
 }
 
 /** Who wrote a record, as record_support stamped it from the key (a raw writer's is what it said: each field held to its type). */

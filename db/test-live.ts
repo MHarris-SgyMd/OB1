@@ -41492,6 +41492,54 @@ if (want("52")) {
              && widened.code === 0 && sWide?.entries.length === 200 && named(sWide, "summarises") === readQ && sWide.entries.slice(0, 3).every((e) => e.relation === "summarises")
              && sWide.entries.slice(3).every((e) => e.relation === "assumes") && keptCarried.join() === newest.join() && sWide.coverage === "unknown",
         `a profile carrying 253 sources, its derived_from stored sorted by id: its support record holds 200, this run's 3 summarised first, then the 197 carried newest by created_at, newest first, assumed, coverage unknown (exit ${widened.code}: ${sWide?.entries.length} entries, ${sWide?.coverage}; derived_from ${storedFrom.length}, sorted ${storedFrom.join() === [...storedFrom].sort().join()}; kept ${keptCarried.filter((id) => newest.includes(id)).length} of the newest 197, in order ${keptCarried.join() === newest.join()}; ${widened.stderr.trim().slice(-160)})`);
+      // SMD-3896 PR 3 review pass 3: an undated carried source (created_at NULL) comes after every dated one, as the source selection
+      // puts it: Postgres sorts NULL first in a descending order, so undated sources counted as the newest and pushed the
+      // newest dated ones out at the cut. The 5 newest fillers made undated: the record keeps the 197 newest of the
+      // dated 245, in order, and the undated are cut.
+      const byAge = wide.map((id, p) => ({ id, age: ageOf(p) })).sort((a, b) => a.age - b.age).map((x) => x.id);
+      const undated = byAge.slice(0, 5);
+      await sql`UPDATE thoughts SET created_at = NULL WHERE id = ANY(${sql.array(undated, "TEXT")}::uuid[])`;
+      answer = "Canonical Profile: Quinn Ashe sells honey; five of her jars are undated.";
+      const undatedRun = await bio(local, "--name", QUINN);
+      const keptDated = ((await supportOf(rival))?.entries ?? []).slice(3).map((e) => e.source_id);
+      assert(undatedRun.code === 0 && keptDated.length === 197 && keptDated.join() === byAge.slice(5, 202).join() && !undated.some((u) => keptDated.includes(u)),
+        `carried sources with no created_at come last, so past 200 entries the undated are cut before a dated one: the 197 newest dated kept in order (SMD-3896 PR 3 review pass 3; exit ${undatedRun.code}: ${keptDated.length} kept, ${undated.filter((u) => keptDated.includes(u)).length} undated among them, in order ${keptDated.join() === byAge.slice(5, 202).join()}; ${undatedRun.stderr.trim().slice(-160)})`);
+      // SMD-3896 PR 3 review pass 3: carried sources sharing one created_at across the cut: the id breaks the tie, the greatest first,
+      // so the same 197 are kept, in the same order, run after run.
+      await sql`UPDATE thoughts SET created_at = '2026-06-01T00:00:00Z'::timestamptz WHERE id = ANY(${sql.array(wide, "TEXT")}::uuid[])`;
+      const byIdDesc = [...wide].sort().reverse().slice(0, 197);
+      const tiedKept: string[][] = [];
+      for (const n of ["one", "two"]) {
+        answer = `Canonical Profile: Quinn Ashe sells honey; her jars were all filled on one day (${n}).`;
+        const tied = await bio(local, "--name", QUINN);
+        tiedKept.push(tied.code === 0 ? ((await supportOf(rival))?.entries ?? []).slice(3).map((e) => e.source_id) : [`exit ${tied.code}: ${tied.stderr.trim().slice(-160)}`]);
+      }
+      assert(tiedKept.length === 2 && tiedKept.every((k) => k.join() === byIdDesc.join()),
+        `carried sources at one created_at across the cut are kept by the greatest id first, the same 197 in the same order on each of two runs (SMD-3896 PR 3 review pass 3; ${tiedKept.map((k) => `${k.filter((id) => byIdDesc.includes(id)).length} of 197, in order ${k.join() === byIdDesc.join()}`).join("; ")})`);
+      // SMD-3896 PR 3 review pass 3: newestFirst's read raising (a preload failing its one statement) is the record's UNAVAILABLE,
+      // said beside the profile, which is written and stands; the run exits 0, and the record standing names the text
+      // before.
+      const faultShim = join(scratch, "newest-first-fault.ts");
+      writeFileSync(faultShim, [
+        "const Real = Bun.SQL;",
+        "function Faulting(...a) {",
+        "  const s = new Real(...a), unsafe = s.unsafe;",
+        "  s.unsafe = (q, ...r) => {",
+        "    if (String(q).startsWith(\"SELECT id::text AS id FROM thoughts WHERE id = ANY(\") && String(q).includes(\"ORDER BY created_at DESC\")) throw new Error(\"zqbio newestFirst read refused\");",
+        "    return unsafe.call(s, q, ...r);",
+        "  };",
+        "  return s;",
+        "}",
+        "Bun.SQL = Faulting;",
+        "",
+      ].join("\n"));
+      answer = "Canonical Profile: Quinn Ashe sells honey; the order of her sources was not read.";
+      const unordered = await runScript(["bun", "--preload", faultShim, join(HERE, "bio-profile.ts"), "--name", QUINN], { cwd: scratch, env: { ...base, ...local } });
+      const sUnordered = await supportOf(rival);
+      assert(unordered.code === 0 && (await quinnRows())[0]?.content === answer
+             && /its support record was not written \(UNAVAILABLE: store_fault\): zqbio newestFirst read refused; the profile stands/.test(unordered.stderr)
+             && sUnordered !== undefined && sUnordered.fingerprint !== sUnordered.current,
+        `newestFirst's read raising is said as the record's UNAVAILABLE beside the profile, written and standing, the run exiting 0; the record standing still names the text before (SMD-3896 PR 3 review pass 3; exit ${unordered.code}: ${unordered.stderr.trim().slice(-200)})`);
       // A support write the brain cannot take (record_support renamed away for the run, a brain before 173): the run
       // says so and the profile stands, rewritten, exit 0.
       answer = "Canonical Profile: Quinn Ashe sells honey; the support record is not taken.";

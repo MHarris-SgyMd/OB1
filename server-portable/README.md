@@ -2482,8 +2482,10 @@ it, each over REST and MCP alike:
   answer, which refuses a missing source, it can list a source `forgotten` or `gone`
   since the record was written. A read of the standing record that raises writes
   nothing, since the write could replace a fuller record (review pass 2): `support` is
-  `UNAVAILABLE` (a store's fault retryable, by the same call again), the deliverable
-  standing.
+  `UNAVAILABLE` with `readFailed: true`, its words saying the read failed (review pass
+  3), the deliverable standing: a store's fault retryable, by the same call again; an
+  answer the server does not read `answer_unread`, an operator's to mend, as the write's
+  is.
   Only a write key calls it, so a key that cannot read never meets a record's refusal.
 - **What remains for SMD-4248:**
   - another key capturing the same text while this call's model calls run has its row

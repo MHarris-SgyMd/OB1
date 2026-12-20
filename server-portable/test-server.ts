@@ -16085,17 +16085,34 @@ console.log("\n[44] Support records over the contract (SMD-3896 PR 2, migration 
 
   // Review pass 2: the standing record's read raising writes nothing — the write after it could replace a fuller
   // record — and answers UNAVAILABLE beside the deliverable: a store's fault retryable, the same call named as the way to
-  // send it again; a brain with no support_of, 173 not applied.
+  // send it again; a brain with no support_of, 173 not applied. Review pass 3: the value says `readFailed` and the words
+  // a read that failed, not a write; the error goes to the server's log, the operator's one clue.
   const dlReadDown = deliverableOver(written, { held: true, readThrows: new Error("connection closed") });
-  const dlReadDownOut = await caught44(dlReadDown.core.captureDeliverable(writer44, dlInput));
+  const dlReadLogged: string[] = [], dlRealError = console.error;
+  console.error = (...x: unknown[]) => { dlReadLogged.push(x.join(" ")); };
+  let dlReadDownOut: Awaited<ReturnType<typeof dlReadDown.core.captureDeliverable>>;
+  try { dlReadDownOut = await caught44(dlReadDown.core.captureDeliverable(writer44, dlInput)); } finally { console.error = dlRealError; }
   const dlReadDownText = text44(say.renderCaptureDeliverable(dlReadDownOut)).split("\n\n").at(-1);
   const dlNo173 = deliverableOver(written, { held: true, readThrows: Object.assign(new Error("function support_of(uuid) does not exist"), { errno: "42883" }) });
   const dlNo173Out = await caught44(dlNo173.core.captureDeliverable(writer44, dlInput));
+  const dlNo173Text = text44(say.renderCaptureDeliverable(dlNo173Out)).split("\n\n").at(-1);
   assert(dlReadDownOut.ok && dlReadDownOut.value.outcome === "unchanged" && dlReadDown.asked.length === 0 && dlReadDown.cited().length === 0
-      && JSON.stringify(dlReadDownOut.value.support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: true, reason: "store_fault" })
-      && dlReadDownText === "Support record not written — the brain did not take it: the write failed; the server's log says why (UNAVAILABLE). The deliverable stands, recorded. Call capture_deliverable again with the same arguments: it writes the record where none stands, and leaves one standing as it is."
-      && dlNo173Out.ok && dlNo173.asked.length === 0 && JSON.stringify(dlNo173Out.value.support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: false, reason: "no_record_support" }),
-    `a deliverable whose standing record cannot be read writes none: UNAVAILABLE beside it, a store's fault retryable by the same call, a brain with no support_of 173 missing (${JSON.stringify([dlReadDownOut.ok ? dlReadDownOut.value.support : dlReadDownOut.refusal.code, dlReadDown.asked.length, dlNo173Out.ok ? dlNo173Out.value.support : dlNo173Out.refusal.code])} | ${dlReadDownText})`);
+      && JSON.stringify(dlReadDownOut.value.support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: true, reason: "store_fault", readFailed: true })
+      && dlReadDownText === "Support record not written — whether one stands was not read: the read failed; the server's log says why (UNAVAILABLE). The deliverable stands, recorded. Call capture_deliverable again with the same arguments: it writes the record where none stands, and leaves one standing as it is."
+      && dlReadLogged.length === 1 && dlReadLogged[0].startsWith(`capture_deliverable: the support record standing on thought ${T} was not read, so none was written, the deliverable standing (`) && dlReadLogged[0].endsWith("): connection closed")
+      && dlNo173Out.ok && dlNo173.asked.length === 0 && JSON.stringify(dlNo173Out.value.support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: false, reason: "no_record_support", readFailed: true })
+      && dlNo173Text === "Support record not written — whether one stands was not read: this brain has no support_of: migration 173 is not applied (UNAVAILABLE). The deliverable stands, recorded. An operator must apply migration 173 (db/migrations/173_support_records.sql); until then update_thought's `support` alone fails too.",
+    `a deliverable whose standing record cannot be read writes none: UNAVAILABLE beside it, readFailed, the words a read's, a store's fault retryable by the same call and its error in the server's log, a brain with no support_of 173 missing (${JSON.stringify([dlReadDownOut.ok ? dlReadDownOut.value.support : dlReadDownOut.refusal.code, dlReadDown.asked.length, dlNo173Out.ok ? dlNo173Out.value.support : dlNo173Out.refusal.code])} | ${dlReadDownText} | ${dlNo173Text} | logged ${JSON.stringify(dlReadLogged)})`);
+
+  // Review pass 3: a support_of answer this server does not read (the server and the brain of different versions) is
+  // answer_unread, not a store's fault: not retryable, nothing written, the words an operator's, the read named.
+  const dlUnread = deliverableOver(written, { held: true, standing: { ...dbSupport, state: "half-standing" } });
+  const dlUnreadOut = await caught44(dlUnread.core.captureDeliverable(writer44, dlInput));
+  const dlUnreadText = text44(say.renderCaptureDeliverable(dlUnreadOut)).split("\n\n").at(-1);
+  assert(dlUnreadOut.ok && dlUnread.asked.length === 0 && dlUnread.cited().length === 0
+      && JSON.stringify(dlUnreadOut.value.support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: false, reason: "answer_unread", readFailed: true })
+      && dlUnreadText === "Support record not written — whether one stands was not read: the brain's answer was not one this server reads: the server and the brain are of different versions (UNAVAILABLE). The deliverable stands, recorded. An operator must bring the server and the brain to one version; until then the same call fails the same way. A record may stand on the deliverable: once the server and the brain are of one version, thought_support reads it, and the same call again writes one where none stands.",
+    `a support_of answer the server does not read is answer_unread beside the deliverable, not retryable, nothing written, an operator named (${JSON.stringify(dlUnreadOut.ok ? dlUnreadOut.value.support : dlUnreadOut.refusal.code)} | ${dlUnreadText})`);
 
   // An edit's supersedes beside support: both written, the pointer (set or cleared) by the edit and the record after it.
   const superseding = updateOver(written);

@@ -137,9 +137,10 @@ async function onExisting(ctx: Ctx, principal: Principal, thought: string, spec:
  * (the closest to what a retry of a record already written answered: nothing written, a record stands, its state now)
  * with `leftAsItIs` set, since the record standing may not be the spec's. A read that raises writes nothing (review
  * pass 2: the write after it could replace a fuller record standing, pass 1's fault again): the answer is UNAVAILABLE
- * beside the deliverable that stands, its reason the server's word for the raise (supportUnavailable) — a fault of the
- * store's (the connection lost, a statement cancelled, an answer this server does not read), retryable; a brain
- * before 173, with no support_of — and the error in the server's log. A record that did not land, or was not read, is
+ * beside the deliverable that stands, `readFailed` set, its reason the server's word for the raise (supportUnavailable)
+ * — a fault of the store's (the connection lost, a statement cancelled), retryable; an answer this server does not read
+ * (the server and the brain of different versions, review pass 3) or a brain before 173, with no support_of, each an
+ * operator's to mend — and the error in the server's log. A record that did not land, or was not read, is
  * written by the same call again where none stands. Only a write key reaches here: capture_deliverable refuses every
  * other first, so a key that cannot read (SMD-3896 PR 2's REFUSED_SUPPORT_SCOPE) never meets a record's refusal.
  */
@@ -172,7 +173,7 @@ async function standingSupport(ctx: Ctx, thought: string): Promise<SupportWrite 
     r = await store.supportOf(thought);
   } catch (e) {
     console.error(readFailedLine(`capture_deliverable: the support record standing on thought ${thought} was not read, so none was written, the deliverable standing`, e));
-    return supportUnavailable(e);
+    return supportUnavailable(e, true);
   }
   if (!r.found || r.origin !== "support" || r.facetId === null || r.state === "unknown") return null;
   const falls = new Set(r.sets.filter((x) => !x.standing).map((x) => x.set));

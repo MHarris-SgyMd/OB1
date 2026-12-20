@@ -4299,6 +4299,35 @@ console.log("\n[21] Deliverables through both doors (SMD-1715 PR 2, migration 13
       && (await rest("GET", `/v1/thoughts/${unheldThought}/support`, undefined, KEYS.reader)).body.coverage === "unknown",
     `a support write the brain cannot take leaves the deliverable recorded, the reply saying UNAVAILABLE and what an operator must do; the same call again writes the record (${JSON.stringify(unheldSupport)} | ${unheld.text.slice(-200)} | ${unheldAgain.status} ${JSON.stringify(unheldAgain.body.support)})`);
 
+  // The successor the left-as-it-is answer names for a fallen source (review pass 3): supersededAmong's, the newest by
+  // (created_at, id) descending, as 068's ob1_superseded_by holds it — an older successor never, and of two at one
+  // created_at the greater id, whichever was written first (two olds, their tied successors written in each order).
+  {
+    const ids = Array.from({ length: 8 }, () => crypto.randomUUID());
+    const [olderA, olderB, ...rest6] = ids;
+    const [earlyA, earlyB] = rest6.slice(0, 2);
+    const [lowA, highA] = rest6.slice(2, 4).sort(), [lowB, highB] = rest6.slice(4, 6).sort();
+    const put = (tid: string, supersedes: string | null, at: string) =>
+      sql`INSERT INTO thoughts (id, content, metadata, supersedes, created_at) VALUES (${tid}::uuid, ${`[21] successor rule ${tid}`}, '{}'::jsonb, ${supersedes}::uuid, ${at}::timestamptz)`;
+    await put(olderA, null, "2026-01-01T00:00:00Z");
+    await put(olderB, null, "2026-01-01T00:00:00Z");
+    await put(earlyA, olderA, "2026-01-02T00:00:00Z");
+    await put(earlyB, olderB, "2026-01-02T00:00:00Z");
+    await put(lowA, olderA, "2026-01-03T00:00:00Z");
+    await put(highA, olderA, "2026-01-03T00:00:00Z");
+    await put(highB, olderB, "2026-01-03T00:00:00Z");
+    await put(lowB, olderB, "2026-01-03T00:00:00Z");
+    let named: Record<string, string>, projected: Record<string, string>;
+    try {
+      named = await (await db()).supersededAmong([olderA, olderB]);
+      projected = Object.fromEntries(((await sql`SELECT old_id::text AS o, new_id::text AS n FROM ob1_superseded_by WHERE old_id = ANY(${sql.array([olderA, olderB], "TEXT")}::uuid[])`) as { o: string; n: string }[]).map((r) => [r.o, r.n]));
+    } finally {
+      await sql`DELETE FROM thoughts WHERE id = ANY(${sql.array(ids, "TEXT")}::uuid[])`;
+    }
+    assert(named[olderA] === highA && named[olderB] === highB && projected[olderA] === highA && projected[olderB] === highB && Object.keys(named).length === 2,
+      `supersededAmong names each old thought's newest successor by (created_at, id) descending, as ob1_superseded_by does: never the older successor, and of two at one time the greater id, written first or last (${JSON.stringify({ named, projected, want: { [olderA]: highA, [olderB]: highB } })})`);
+  }
+
   // Verification: the maker refused, another key verifies, a move not allowed refused, the maker corrects.
   const byMaker = await rest("POST", `/v1/deliverables/${id}/verifications`, { status: "verified", method: "self-review", finding: "looks right" });
   const byMakerM = await mcp("verify_deliverable", { id, status: "verified", method: "self-review", finding: "looks right" });

@@ -116,8 +116,8 @@ export const BIO_PROFILE_PROMPT_VERSION = "1";
  * Coverage is complete only when the model read no previous profile and every source fits: a previous profile's text
  * may carry what no listed source holds, even with a derived_from that is empty. Past 200 entries it is unknown, and
  * 200 are kept: this run's first, in the order the model was given them, then the carried in the order given, the
- * newest first, as many as fit (the maintainer, 2026-12-20: derived_from is stored sorted by id, 025's rule, so its
- * order says nothing of age). The recipe names the model and the prompt's version.
+ * newest first (an undated one last), as many as fit (the maintainer, 2026-12-20: derived_from is stored sorted by
+ * id, 025's rule, so its order says nothing of age). The recipe names the model and the prompt's version.
  */
 export function profileSupport(sent: readonly string[], carried: readonly string[] | null, model: string): SupportRecordInput {
   const read = [...new Set(sent.map((id) => id.toLowerCase()))];
@@ -136,15 +136,19 @@ export function profileSupport(sent: readonly string[], carried: readonly string
 
 /**
  * A profile's carried sources, newest first by their thoughts' created_at, the id breaking a tie (SMD-3896 PR 3, the
- * maintainer's decision of 2026-12-20): the order profileSupport keeps them in past 200 entries. One statement, read
- * after the profile's write. A source gone before the run held the previous profile back (taintedSources), and one
- * deleted while the model ran fails the profile's own write (derived_from names only thoughts that exist), so no record
- * is written; one deleted after that write has no row here and is put last, and record_support refuses the record
- * SOURCE_NOT_FOUND, said beside the profile that stands.
+ * maintainer's decision of 2026-12-20): the order profileSupport keeps them in past 200 entries. An undated source
+ * (created_at NULL) comes after every dated one, as the source selection puts it (SMD-3896 PR 3 review pass 3:
+ * Postgres sorts NULL first in a descending order, so undated sources counted as the newest and pushed the newest out
+ * at the cut). One statement, read after the profile's write; a raise is said as the record's UNAVAILABLE beside the
+ * profile that stands. A source gone before the run held the previous profile back (taintedSources), and one deleted
+ * while the model ran fails the profile's own write (derived_from names only thoughts that exist), so no record is
+ * written; one deleted after that write has no row here and is put last, and record_support refuses the record
+ * SOURCE_NOT_FOUND, said beside the profile that stands — unless the cut at 200 drops it, as it drops the oldest first
+ * (that pass again): then the record is written without it, its coverage unknown already.
  */
 export async function newestFirst(sql: SQL, ids: readonly string[]): Promise<string[]> {
   if (ids.length === 0) return [];
-  const rows = (await sql.unsafe(`SELECT id::text AS id FROM thoughts WHERE id = ANY($1::uuid[]) ORDER BY created_at DESC, id DESC`, [sql.array([...ids], "TEXT")])) as { id: string }[];
+  const rows = (await sql.unsafe(`SELECT id::text AS id FROM thoughts WHERE id = ANY($1::uuid[]) ORDER BY created_at DESC NULLS LAST, id DESC`, [sql.array([...ids], "TEXT")])) as { id: string }[];
   const found = new Set(rows.map((r) => r.id));
   return [...rows.map((r) => r.id), ...ids.filter((id) => !found.has(id))];
 }
