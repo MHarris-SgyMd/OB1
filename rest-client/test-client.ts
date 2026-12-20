@@ -173,6 +173,10 @@ console.log("\n[3] Every operation through the client: its input arrives as the 
     capture_deliverable: { content: "shipped the thing & more?", spec: ID, checkpoint: "c0ffee" },
     verify_deliverable: { id: ID, status: "verified", method: "review & tests", finding: "it meets the spec?" },
     deliverable_history: { id: ID },
+    // Ticket approvals (SMD-5000 PR 1b): the ticket in the path, the policy and reasons with characters a query or path would mangle, a pin in either case; the listing's cursor in the query.
+    approve_ticket: { ticket: "SMD-3379", policy: "docs & tests", reasons: "small, clear & read whole?", title_sha256: "a".repeat(64), description_sha256: "B".repeat(64) },
+    withdraw_ticket_approval: { ticket: "SMD-3379" },
+    ticket_approvals: { before_seq: 42 },
     validity: { ids: [ID] },
     // The revalidation read (SMD-3900 PR 1): each id with the version held rides the body.
     revalidate: { thoughts: [{ id: ID, fingerprint: "a".repeat(64), seq: 7 }, { id: ID }] },
