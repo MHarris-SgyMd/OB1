@@ -23,7 +23,7 @@ import {
   migrationValues,
   substituteMigration,
 } from "../config.mjs";
-import { createAssert } from "../test-support.ts";
+import { createAssert, oneHot } from "../test-support.ts";
 import { closeEngine, engineName, engineVariant, openBrain, type Brain } from "../suite-database.ts";
 
 /** db/, which the sections' paths are joined from. */
@@ -55,11 +55,9 @@ export function subst(sql: string, trgm = DEFAULT_TRGM_INDEX): string {
 const tally = createAssert();
 export const assert = tally.assert;
 
-/** A unit vector of EMBEDDING_DIM width that is `1` at one position and 0 elsewhere. */
+/** A unit vector of EMBEDDING_DIM width that is `1` at one position and 0 elsewhere; a position outside the width throws (`oneHot`). */
 export function unit(at: number): string {
-  const v = new Array(EMBEDDING_DIM).fill(0);
-  v[at] = 1;
-  return `[${v.join(",")}]`;
+  return oneHot(EMBEDDING_DIM, at);
 }
 /** A unit vector of EMBEDDING_DIM width spanning two axes, so cosine similarity is strictly between. */
 export function blend(a: number, b: number, wa: number, wb: number): string {

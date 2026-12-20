@@ -4843,6 +4843,11 @@ console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's s
       rest("POST", "/v1/plan-context", { request: 'how do I do "quill plan omega"', limit: 20 }), mcp("plan_context", { request: 'how do I do "quill plan omega"', limit: 20 }),
       rest("GET", `/v1/thoughts/${fid}`), mcp("fetch", { id: fid }), rest("GET", `/v1/thoughts/${hid}`), mcp("fetch", { id: hid }),
     ]);
+    // Each read that did not answer: a REST status other than 200, an MCP error. A failed search_thoughts, ranked
+    // search or list, or an MCP read whose text is parsed, throws below; any other reads as no rows or no value, so
+    // the rows comparing two reads name it (SMD-5138).
+    const failed = [...Object.entries({ compat, st, kw, list, fetched, ranked, ag, pc, bill, heirR }).filter(([, a]) => a.status !== 200).map(([n, a]) => `${n} ${a.status}`),
+      ...Object.entries({ compatMcp, stMcp, kwMcp, listMcp, fetchedMcp, agMcp, pcMcp, billMcp, heirMcp }).filter(([, r]) => r.isError).map(([n, r]) => `${n} ${r.text.slice(0, 80)}`)];
     const items = (ag.body.items ?? []) as { key: string; rank: number; effective: number; unreviewed?: On["unreviewed"]; inheritedFrom?: { key: string; unreviewed?: Mark } | null }[];
     const board = ((pc.body.board as { tickets?: { key: string; effective: number; unreviewed?: On["unreviewed"] }[] } | undefined)?.tickets ?? []);
     return {
@@ -4856,15 +4861,36 @@ console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's s
       notes: [JSON.parse(compatMcp.text).unreviewedNote, JSON.parse(fetchedMcp.text).unreviewedNote] as (string | undefined)[],
       scRead: [stMcp.sc.unreviewedRead, kwMcp.sc.unreviewedRead, listMcp.sc.unreviewedRead],
       bill: (bill.body.priority as On[] | undefined)?.[0], billTitle: String(JSON.parse(billMcp.text).title ?? ""), billSc: (JSON.parse(billMcp.text).priority as Record<string, unknown>[] | undefined)?.[0],
-      heir: heirR.body.priority as On[] | undefined, heirTitle: String(JSON.parse(heirMcp.text).title ?? ""),
+      heir: heirR.body.priority as On[] | undefined, heirTitle: String(JSON.parse(heirMcp.text).title ?? ""), failed,
     };
   };
   const on = (r: Row | undefined, key: string) => r?.priority?.find((p) => p.key === key);
   const days = (u: On["unreviewed"] | undefined) => (u === false ? "none" : u === null ? "unread" : u === undefined ? "absent" : u.days);
+  type Read = Awaited<ReturnType<typeof reads>>;
   // Everything a mark leaves alone: each read's order, and each item's kind, key and effective priority.
-  const bare = (r: Awaited<ReturnType<typeof reads>>) => JSON.stringify({ order: r.order, prio: r.rest.map((x) => x?.priority?.map((p) => [p.kind, p.key, p.effective])),
-    items: r.items.map((i) => [i.rank, i.key, i.effective]), board: r.board.map((t) => [t.key, t.effective]) });
+  const parts = (r: Read): Record<string, unknown[]> => ({ search: r.order[0].split(","), ranked: r.order[1].split(","), list: r.order[2].split(","),
+    prio: r.rest.map((x) => x?.priority?.map((p) => [p.kind, p.key, p.effective])), items: r.items.map((i) => [i.rank, i.key, i.effective]), board: r.board.map((t) => [t.key, t.effective]) });
+  // Which parts of two reads differ, each at its first differing place with both values cut short (SMD-5138).
+  const unlike = (a: Read, b: Read) => {
+    const [pa, pb] = [parts(a), parts(b)];
+    return Object.keys(pa).filter((k) => !same(pa[k], pb[k])).map((k) => {
+      const i = pa[k].findIndex((x, j) => !same(x, pb[k][j]));
+      const at = i === -1 ? pa[k].length : i;
+      return `${k}[${at} of ${pa[k].length}/${pb[k].length}] ${JSON.stringify(pa[k][at])?.slice(0, 100)} vs ${JSON.stringify(pb[k][at])?.slice(0, 100)}`;
+    }).join(", ");
+  };
+  // A row's terms: each one's name, whether it held, and what it read, told only when it failed (SMD-5138: a label that
+  // printed one term's values hid which term failed).
+  type Term = [string, boolean, () => string];
+  const told = (terms: Term[]) => terms.map(([n, held, value]) => `${n} ${held ? "held" : `FAILED: ${value()}`}`).join("; ");
+  // Under the stub embedding most thoughts tie on distance, and which of them a search's index scan returns can change
+  // when a VACUUM of either table repairs the vector index: autovacuum between two reads failed the two rows comparing
+  // them (SMD-5138; a VACUUM forced between two reads moved the ranked search's fifth hit). Vacuumed now, the index
+  // cleaned however few rows are dead, and analyzed, the two tables should leave autovacuum nothing to do while the
+  // rows below read: none of the section's writes after the VACUUM touches either table.
   try {
+    await sql`VACUUM (INDEX_CLEANUP ON, ANALYZE) thoughts`;
+    await sql`VACUUM (INDEX_CLEANUP ON, ANALYZE) thought_chunks`;
     const marked = await reads();
     const ev = ((found?.evidence as { statements?: { asserted_at: string }[] } | undefined)?.statements ?? []).map((s) => s.asserted_at);
     assert(note.status === 201 && own.status === 200 && scan.ok === true && typeof found?.id === "string" && ev.length === 2 && mirrored.length === 0,
@@ -4908,18 +4934,27 @@ console.log("\n[27] The unreviewed mark on a priority (SMD-3671 PR 3): sleep's s
         && after.items.every((i) => i.unreviewed === false && (i.inheritedFrom?.unreviewed ?? false) === false) && after.board.every((t) => t.unreviewed === false)
         && after.texts.every((t) => !t.includes("unreviewed") && !t.includes("Unreviewed:")) && !after.compatTitle.includes("unreviewed") && !after.agText.includes("unreviewed"),
       `rejected or mooted, a finding marks nothing: every read, the agenda and the board say none (${after.rest.map((r) => days(on(r, STALE)?.unreviewed)).join(" ")} | ${after.items.map((i) => days(i.unreviewed)).join(" ")})`);
-    assert(bare(after) === bare(marked) && marked.order[0].includes(tid),
-      `with the marks or without, every read's order, rank and effective priority are the same (${bare(marked).slice(0, 200)})`);
+    const kept: Term[] = [["the same", same(parts(after), parts(marked)), () => unlike(after, marked)], ["the note found", marked.order[0].includes(tid), () => marked.order[0]],
+      ["every read answered", after.failed.length === 0 && marked.failed.length === 0, () => [...after.failed, ...marked.failed.map((f) => `first ${f}`)].join(", ")]];
+    assert(kept.every(([, held]) => held), `with the marks or without, every read's order, rank and effective priority are the same (${told(kept)})`);
 
     // A brain without the table (before 142): the priorities as read, every mark null, said once.
     await sql`ALTER TABLE priority_findings RENAME TO priority_findings_away_27`;
     let gone;
     try { gone = await reads(); } finally { await sql`ALTER TABLE priority_findings_away_27 RENAME TO priority_findings`; }
-    assert(bare(gone) === bare(marked) && gone.rest.every((r) => (r?.priority?.length ?? 0) > 0 && r!.priority!.every((p) => p.unreviewed === null)) && gone.items.every((i) => i.unreviewed === null && (i.inheritedFrom ? i.inheritedFrom.unreviewed === null : true))
-        && gone.texts.every((t) => t.split("Whether these priorities are unreviewed or overridden could not be read").length === 2 && t.includes(`ticket ${STALE} at 4 (urgent (4))`))
-        && gone.scRead.every((x) => x === false) && gone.sc.slice(0, 3).every((p) => (p ?? []).every((x) => !("unreviewed" in x)))
-        && gone.notes.every((n) => typeof n === "string" && n.startsWith("Whether these priorities are unreviewed or overridden could not be read")),
-      `without priority_findings every read keeps its priorities, order and effective values, each mark null and said once, the MCP values' unreviewedRead false and no null on an item, search's and fetch's note (${gone.rest.map((r) => r?.priority?.map((p) => String(p.unreviewed)).join("/")).join(" ")})`);
+    const unread = "Whether these priorities are unreviewed or overridden could not be read";
+    const without: Term[] = [
+      ["the same", same(parts(gone), parts(marked)), () => unlike(gone, marked)],
+      ["REST marks null", gone.rest.every((r) => (r?.priority?.length ?? 0) > 0 && r!.priority!.every((p) => p.unreviewed === null)), () => gone.rest.map((r) => r?.priority?.map((p) => String(p.unreviewed)).join("/") ?? "none").join(" ")],
+      ["items null", gone.items.every((i) => i.unreviewed === null && (i.inheritedFrom ? i.inheritedFrom.unreviewed === null : true)), () => gone.items.map((i) => `${i.key}:${String(i.unreviewed)}/${String(i.inheritedFrom?.unreviewed)}`).join(" ")],
+      ["texts keep the level and say it once", gone.texts.every((t) => t.split(unread).length === 2 && t.includes(`ticket ${STALE} at 4 (urgent (4))`)), () => gone.texts.map((t) => `${t.split(unread).length - 1}x ${t.includes(`ticket ${STALE} at 4 (urgent (4))`)}`).join(" ")],
+      ["unreviewedRead false", gone.scRead.every((x) => x === false), () => JSON.stringify(gone.scRead)],
+      ["no mark in a value", gone.sc.slice(0, 3).every((p) => (p ?? []).every((x) => !("unreviewed" in x))), () => gone.sc.slice(0, 3).map((p) => (p ?? []).filter((x) => "unreviewed" in x).map((x) => `${x.key}:${JSON.stringify(x.unreviewed)}`).join("/") || "-").join(" ")],
+      ["search's and fetch's notes say it", gone.notes.every((n) => typeof n === "string" && n.startsWith(unread)), () => gone.notes.map((n) => String(n).slice(0, 60)).join(" | ")],
+      ["every read answered", gone.failed.length === 0, () => gone.failed.join(", ")],
+    ];
+    assert(without.every(([, held]) => held),
+      `without priority_findings every read keeps its priorities, order and effective values, each mark null and said once, the MCP values' unreviewedRead false and no null on an item, search's and fetch's note (${told(without)})`);
   } finally {
     await sql`UPDATE priority_findings SET status = 'moot', moot_at = now() WHERE status = 'pending'`;
   }
@@ -5121,6 +5156,111 @@ console.log("\n[28b] The revalidation read through both doors (SMD-3900 PR 1): P
   const qb = ((quietBefore.body.thoughts ?? []) as R[])[0], qa = ((quietAfter.body.thoughts ?? []) as R[])[0];
   assert(quietVersion?.seq === null && quietBefore.status === 200 && qb?.moved === false && qb.held.seq === null && quietAfter.status === 200 && qa?.moved === true && qa.textMoved === false && typeof qa.now?.seq === "number",
     `a thought whose log held no event: validity's version (seq null) passes back as read and answers unmoved; after an event, moved, its fingerprint as held (${JSON.stringify(quietVersion)} ${quietBefore.status} ${qb?.moved} ${quietAfter.status} ${qa?.moved})`);
+}
+
+console.log("\n[28c] The version on each hit through both doors (SMD-3900 PR 2): list_thoughts', fetch's and search_thoughts' results each carry the version validity reads, its fingerprint and seq; MCP's text says it under the id and its value carries it; a hit's version passes to revalidate as read, unmoved, and moves with an edit, and is taken whole, an unread log's on its fingerprint alone and a number beside auditUnread true refused; metadata of JSON null carries its version and a stored key of no fingerprint's shape none; a stored key left behind by a raw write is the version, as validity's; a row moved since the page's read carries none; a role that may not read the audit log reads no seq, as validity does");
+{
+  const ins = async (content: string) => String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, '{"c28c": true}'::jsonb) RETURNING id`)[0].id);
+  const lease = await ins("[28c] version: the lease runs a week"), cap = await ins("[28c] version: the claim cap is fifty");
+  type Ver = { fingerprint: string; seq: number | null; auditUnread?: boolean };
+  const validityOf = async (ids: string[]) => new Map(((await rest("GET", `/v1/validity?ids=${ids.join("&ids=")}`, undefined, KEYS.reader)).body.thoughts as { id: string; version: Ver }[]).map((t) => [t.id, t.version]));
+  const same = (a: Ver | null | undefined, b: Ver | undefined) => !!a && !!b && a.fingerprint === b.fingerprint && a.seq === b.seq && a.auditUnread === false;
+  const v0 = await validityOf([lease, cap]);
+  const listed = await rest("GET", "/v1/thoughts?has_metadata=c28c&limit=10", undefined, KEYS.reader);
+  const items = (listed.body.thoughts ?? []) as { id: string; version?: Ver | null }[];
+  const fetched = await rest("GET", `/v1/thoughts/${lease}`, undefined, KEYS.reader);
+  const searched = await rest("POST", "/v1/search", { query: "\"the lease runs a week\"", limit: 5 }, KEYS.reader);
+  const hit = ((searched.body.hits ?? []) as { id: string; version?: Ver | null }[]).find((h) => h.id === lease);
+  assert(listed.status === 200 && items.length === 2 && items.every((t) => same(t.version, v0.get(t.id))) && typeof v0.get(lease)?.seq === "number"
+      && fetched.status === 200 && same(fetched.body.version as Ver, v0.get(lease)) && searched.status === 200 && same(hit?.version, v0.get(lease)),
+    `list_thoughts', fetch's and search_thoughts' results carry the version validity reads: its fingerprint and seq, the log read (${listed.status} ${JSON.stringify(items.map((t) => t.version))} ${fetched.status} ${JSON.stringify(fetched.body.version)} ${searched.status} ${JSON.stringify(hit?.version)} ${JSON.stringify([...v0.values()])})`);
+
+  // Over MCP: the text says it under the id, the fingerprint whole; the value carries it.
+  const viaMcp = await mcp("list_thoughts", { has_metadata: "c28c", limit: 10 }, KEYS.reader);
+  const vl = v0.get(lease)!;
+  const mcpItems = (viaMcp.sc.thoughts ?? []) as { id: string; version?: Ver | null }[];
+  assert(!viaMcp.isError && viaMcp.text.includes(`ID: ${lease}\n   Version: fingerprint ${vl.fingerprint}, seq ${vl.seq}`) && same(mcpItems.find((t) => t.id === lease)?.version, vl),
+    `MCP list_thoughts says the version under the id, the fingerprint whole, and its value carries it (${viaMcp.text.split("\n").filter((l) => l.includes("Version:")).join(" | ")})`);
+
+  // Held from the hit, the version passes to revalidate as read: unmoved; after an edit, moved, its text too, and
+  // fetch carries the new version.
+  // A hit with no version holds the fingerprint of none, which revalidate refuses: the row fails, and the suite goes on.
+  const heldHit: Ver = hit?.version ?? { fingerprint: "none", seq: null };
+  const before = await rest("POST", "/v1/revalidate", { thoughts: [{ id: lease, fingerprint: heldHit.fingerprint, seq: heldHit.seq }] }, KEYS.reader);
+  const edit = await rest("PATCH", `/v1/thoughts/${lease}`, { content: "[28c] version: the lease runs two weeks" });
+  const after = await rest("POST", "/v1/revalidate", { thoughts: [{ id: lease, fingerprint: heldHit.fingerprint, seq: heldHit.seq }] }, KEYS.reader);
+  const refetched = (await rest("GET", `/v1/thoughts/${lease}`, undefined, KEYS.reader)).body.version as Ver;
+  type R = { moved: boolean | null; textMoved: boolean | null };
+  const b0 = ((before.body.thoughts ?? []) as R[])[0], a0 = ((after.body.thoughts ?? []) as R[])[0];
+  assert(before.status === 200 && b0?.moved === false && b0.textMoved === false && edit.status === 200 && after.status === 200 && a0?.moved === true && a0.textMoved === true
+      && same(refetched, (await validityOf([lease])).get(lease)) && refetched.fingerprint !== heldHit.fingerprint && (refetched.seq ?? 0) > (heldHit.seq ?? 0),
+    `a hit's version passes to revalidate as read and answers unmoved; after an edit, moved, its text too, and fetch carries the new version, validity's (${b0?.moved}/${b0?.textMoved} ${edit.status} ${a0?.moved}/${a0?.textMoved} ${JSON.stringify(refetched)})`);
+
+  // Review pass 2: a hit's version given whole, `{id, ...version}`, is taken.
+  const whole = await rest("POST", "/v1/revalidate", { thoughts: [{ id: lease, ...refetched }] }, KEYS.reader);
+  const w0 = ((whole.body.thoughts ?? []) as R[])[0];
+  // Review pass 3: and an unread log's version, its seq null beside auditUnread true, answers on the fingerprint
+  // alone though this log reads; a number beside it is refused.
+  const unreadWhole = await rest("POST", "/v1/revalidate", { thoughts: [{ id: lease, fingerprint: refetched.fingerprint, seq: null, auditUnread: true }] }, KEYS.reader);
+  const u0 = ((unreadWhole.body.thoughts ?? []) as (R & { seqMoved: boolean | null })[])[0];
+  const numberUnread = await rest("POST", "/v1/revalidate", { thoughts: [{ id: lease, fingerprint: refetched.fingerprint, seq: 3, auditUnread: true }] }, KEYS.reader);
+  assert(whole.status === 200 && w0?.moved === false && w0.textMoved === false && unreadWhole.status === 200 && u0?.moved === false && u0.seqMoved === null && numberUnread.status === 400,
+    `revalidate takes a hit's version whole, its auditUnread among the keys, and answers it unmoved; one read under an unread log answers on its fingerprint alone; a number beside auditUnread true is refused 400 (${whole.status} ${w0?.moved}/${w0?.textMoved} ${unreadWhole.status} ${u0?.moved}/${u0?.seqMoved} ${numberUnread.status})`);
+
+  // A raw write of the text leaves the stored key behind (018): the version is the stored key, as validity's is, and
+  // not the text's own. (A raw insert stores none, so the key is stored first, as the capture function stores it.)
+  await sql`UPDATE thoughts SET content_fingerprint = content_fingerprint_of(content) WHERE id = ${cap}::uuid`;
+  await sql`UPDATE thoughts SET content = '[28c] version: the claim cap is sixty' WHERE id = ${cap}::uuid`;
+  const textKey = String((await sql`SELECT content_fingerprint_of(content) AS k FROM thoughts WHERE id = ${cap}::uuid`)[0].k);
+  const capItem = (((await rest("GET", "/v1/thoughts?has_metadata=c28c&limit=10", undefined, KEYS.reader)).body.thoughts ?? []) as { id: string; version?: Ver | null }[]).find((t) => t.id === cap);
+  const capValidity = (await validityOf([cap])).get(cap);
+  assert(same(capItem?.version, capValidity) && capItem?.version?.fingerprint !== textKey && capItem?.version?.fingerprint === v0.get(cap)?.fingerprint,
+    `a stored key a raw write left behind is the version, as validity's, not the text's own (${JSON.stringify(capItem?.version)} ${JSON.stringify(capValidity)} text's ${textKey.slice(0, 12)})`);
+
+  // Review pass 1: metadata that is a JSON null reads {} on the page, as the store reads it, and carries its version;
+  // a stored key that is not 64 hex digits carries none (revalidate would refuse it, and the whole call), and
+  // revalidate by id alone still answers.
+  const nullMeta = String((await sql`INSERT INTO thoughts (content, metadata) VALUES ('[28c] version: metadata of null', 'null'::jsonb) RETURNING id`)[0].id);
+  const badKey = await ins("[28c] version: a key of no shape");
+  await sql`UPDATE thoughts SET content_fingerprint = 'not-a-fingerprint' WHERE id = ${badKey}::uuid`;
+  const nullFetched = await rest("GET", `/v1/thoughts/${nullMeta}`, undefined, KEYS.reader);
+  const badFetched = await rest("GET", `/v1/thoughts/${badKey}`, undefined, KEYS.reader);
+  const byIdAlone = await rest("POST", "/v1/revalidate", { thoughts: [{ id: badKey }] }, KEYS.reader);
+  assert(nullFetched.status === 200 && same(nullFetched.body.version as Ver, (await validityOf([nullMeta])).get(nullMeta)) && badFetched.status === 200 && badFetched.body.version === null && byIdAlone.status === 200,
+    `metadata of JSON null carries its version; a stored key of no fingerprint's shape carries none, and revalidate by id alone answers (${JSON.stringify(nullFetched.body.version)} ${JSON.stringify(badFetched.body.version)} ${byIdAlone.status})`);
+
+  // The store's read itself: a row whose text or metadata is no longer the page's carries no version; one still as
+  // read does. Then a role that may not read the audit log: every seq null and the read says so, the fingerprint as
+  // validity gives it under that role.
+  const { SqlStore } = await import("./store-sql.ts");
+  const lone = new SqlStore(URL_, { max: 1 });
+  const role = "ob1_3900_no_audit";
+  try {
+    const row = (await sql`SELECT content, metadata FROM thoughts WHERE id = ${lease}::uuid`)[0] as { content: string; metadata: Record<string, unknown> };
+    const asRead = await lone.thoughtVersions([{ id: lease, content: row.content, metadata: row.metadata }]);
+    const textMovedSince = await lone.thoughtVersions([{ id: lease, content: "[28c] version: the lease runs a week", metadata: row.metadata }]);
+    const stampMovedSince = await lone.thoughtVersions([{ id: lease, content: row.content, metadata: { c28c: false } }]);
+    const gone = await lone.thoughtVersions([{ id: "3900f028-0000-4000-8000-0000000028c0", content: row.content, metadata: row.metadata }]);
+    assert(same({ ...asRead.versions[lease], auditUnread: asRead.auditUnread } as Ver, (await validityOf([lease])).get(lease))
+        && Object.keys(textMovedSince.versions).length === 0 && Object.keys(stampMovedSince.versions).length === 0 && Object.keys(gone.versions).length === 0,
+      `the store gives a version for a row still as read, and none for one whose text or metadata moved since, or that is gone (${JSON.stringify(asRead)} ${JSON.stringify(textMovedSince)} ${JSON.stringify(stampMovedSince)} ${JSON.stringify(gone)})`);
+
+    await sql.unsafe(`DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${role}') THEN CREATE ROLE ${role} NOLOGIN; END IF; END $$`);
+    await sql.unsafe(`GRANT SELECT ON thoughts TO ${role}`);
+    const loneConn = (lone as unknown as { sql: SQL }).sql;
+    await loneConn.unsafe(`SET ROLE ${role}`);
+    // A read that throws under the role is a failed row, not the suite's end: the role is reset and dropped either way.
+    const unread = await lone.thoughtVersions([{ id: lease, content: row.content, metadata: row.metadata }]).catch((e: Error) => ({ versions: {} as Record<string, Ver>, auditUnread: `threw: ${e.message.slice(0, 80)}` }));
+    const underRole = (await loneConn`SELECT thought_validity(ARRAY[${lease}]::uuid[]) AS r`)[0].r as { thoughts: { version: Ver; unread: string[] }[] };
+    await loneConn.unsafe("RESET ROLE");
+    const u = underRole.thoughts[0];
+    assert(unread.auditUnread === true && unread.versions[lease]?.seq === null && unread.versions[lease]?.fingerprint === u?.version.fingerprint && u?.version.seq === null && u.unread.includes("audit"),
+      `a role that may not read the audit log reads every seq null and says so, the fingerprint validity gives under that role (${JSON.stringify(unread)} ${JSON.stringify(u?.version)} ${JSON.stringify(u?.unread)})`);
+  } finally {
+    await lone.close();
+    await sql.unsafe(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${role}') THEN REVOKE ALL ON thoughts FROM ${role}; DROP ROLE ${role}; END IF; END $$`);
+    await sql`DELETE FROM thoughts WHERE content LIKE '[28c] version:%'`;
+  }
 }
 
 console.log("\n[29] set_subject_repo through both doors (SMD-3887 PR 3b-2, migrations 153 and 155): on a brain with 153 and not 155 a fault naming 155, and a mapping past its cap refused 409 SUBJECT_REPO_TOO_MANY_KEYS, nothing set either way; the operator sets a repository over REST, the standing bare keys mapped — a pull request's to the repository its GitHub link names — and the thread read follows; the same again over MCP unchanged; an agent key refused 403 NOT_OPERATOR; a repository 153's rule refuses, and none given, refused 400 before the brain is asked, and a remap with none 400 on 155's answer; a remap over MCP moves the keys scoped to the previous repository and leaves a link's; a clear; a remap after a clear moves nothing and says so, and an agent key's remap with none is refused 403 first");
@@ -7277,6 +7417,9 @@ console.log("\n[39] The override mark on a priority through both doors (SMD-5390
   const WORDS1 = `override pending: 2 agents state other levels, the source's high (3) wins until an operator decides (review_priority_finding)`;
   const WORDS3 = `override pending: "rival" says low (1), the source's urgent (4) wins until an operator decides (review_priority_finding)`;
   try {
+    // As in [27]: a VACUUM between two reads can change which tied hits the index scan returns (SMD-5138).
+    await sql`VACUUM (INDEX_CLEANUP ON, ANALYZE) thoughts`;
+    await sql`VACUUM (INDEX_CLEANUP ON, ANALYZE) thought_chunks`;
     const marked = await reads();
     const o1 = on(marked.rest[0], T1)?.override;
     assert(said1.status === 200 && said3.status === 200 && typeof f1 === "string" && typeof f3 === "string"
@@ -7707,12 +7850,12 @@ console.log("\n[40] recipes/atomizer's Gmail tools as clients of the REST core (
       refusedArg(() => raArgs([`--id=${r1}`, "--retry-kept"])), refusedArg(() => bfArgs(["--since=2026-04-20T10:00"])),
     ];
     const okArgs = [raArgs(["--all", "--limit=5", "--min-words=0", "--provider=anthropic", "--retry-kept"]), bfArgs(["--since=2026-04-20"]), bfArgs(["--since=2026-04-20T10:00:00Z", "--limit=3"])];
-    assert(flagWords.every((w) => w.length > 0) && flagWords[0].startsWith("--limit takes a whole number") && flagWords[3].includes("claude -p is an agent with tools") && flagWords[6].startsWith("--since takes an ISO date")
+    assert(flagWords.every((w) => w.length > 0) && flagWords[0].startsWith("--limit takes a whole number") && flagWords[3].startsWith('--provider takes openrouter or anthropic, not "claude-cli"') && flagWords[6].startsWith("--since takes an ISO date")
         && okArgs[0].limit === 5 && okArgs[0].minWords === 0 && okArgs[0].provider === "anthropic" && okArgs[0].retryKept === true && okArgs[1].since === "2026-04-20" && okArgs[2].limit === 3
         && exitCodeOf({ failed: 0, left_out: 0, refused: 0 }) === 0 && exitCodeOf({ failed: 0, left_out: 1, refused: 0 }) === 2 && exitCodeOf({ failed: 0, left_out: 0, refused: 1 }) === 2
         && exitCodeOf({ failed: 0, left_out: 0, refused: 0, more: 4 }) === 3 && exitCodeOf({ failed: 1, left_out: 0, refused: 0, more: 4 }) === 2 && exitCodeOf({ failed: 1, left_out: 0, refused: 0, stopped: true }) === 1
         && backfillExitCode({ errors: 1 }) === 2 && backfillExitCode({ errors: 0 }) === 0,
-      `a count flag takes digits only, --since a real ISO date, the provider openrouter or anthropic (claude-cli refused for mail), and --id with --all is refused; --retry-kept goes with --all, a time carries its zone; the exit code is 0 when nothing is left, 1 on a setup fault, 2 when a target failed, was left out or was refused, 3 when more follow; the backfill exits 2 when a set was not recorded (${JSON.stringify(flagWords.map((w) => w.slice(0, 50)))})`);
+      `a count flag takes digits only, --since a real ISO date, the provider openrouter or anthropic (claude-cli refused, removed), and --id with --all is refused; --retry-kept goes with --all, a time carries its zone; the exit code is 0 when nothing is left, 1 on a setup fault, 2 when a target failed, was left out or was refused, 3 when more follow; the backfill exits 2 when a set was not recorded (${JSON.stringify(flagWords.map((w) => w.slice(0, 50)))})`);
 
     // The client: a route nothing serves says where to look; plain http to another host warns; a key no header carries is refused.
     const routeWords = [said("list_thoughts", { status: 404, body: { code: "NO_ROUTE" } }), said("list_thoughts", { status: 405, body: null })];
@@ -8078,6 +8221,106 @@ console.log("\n[42] Support records through both doors (SMD-3896 PR 2, migration
       `a capture key reads neither (403); a limit of 2000 is refused 400 REFUSED_INPUT, 1999 answered; an id that is no uuid 400 (${hookRead.status} ${hookDeps.status} ${tooMany.status} ${atCap.status} ${badId.status})`);
   } finally {
     await sql`DELETE FROM thoughts WHERE content LIKE '[42] support:%'`;
+  }
+}
+
+console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migration 174): an operator key approves a ticket's text as board-sync copied it over REST, the same over MCP unchanged; a pin the copy does not match is APPROVAL_TEXT_DIFFERS 409 naming the title, a ticket with no copy APPROVAL_NO_BOARD_COPY 422, not retryable, a malformed key REFUSED_APPROVAL_INPUT 400, an agent key REFUSED_NOT_A_DECIDER 403 with its kind, a read key refused the writers; a NUL in any text argument REFUSED_INPUT 400 over both doors, never Postgres's words; the read of one ticket live and matching its copy, alike over both doors, and once board-sync copies an edit live but no longer matching, said so; the listing with no cursor while it fits, a cursor with a ticket refused; an agent the operator declared a decider approves, reads not live while its declaration is withdrawn, withdraws its own, and the operator every open one");
+{
+  const hex = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
+  type Ap = { ticket: string; titleSha256: string; descriptionSha256: string; decider: { name: string; kind: string | null; declared: boolean }; live?: boolean; matchesCopy?: boolean | null; closedAt: string | null };
+  const T = "SMD-99421", NONE = "SMD-99422";
+  const issue = { identifier: T, title: "[43] Approve the café's queue", description: "## Problem\n\nIt waits.\n", updatedAt: "2026-12-18T10:00:00.000Z" };
+  await sql`SELECT set_agent_kind('writer', 'operator'), set_agent_kind('rival', 'agent')`;
+  const [{ id }] = await sql`INSERT INTO thoughts (content) VALUES (${`${T} — [43] a ticket`}) RETURNING id`;
+  await sql`SELECT record_thought_source(${id}::uuid, 'linear', ${T}, ${JSON.stringify(issue)}, 'application/vnd.linear.issue+json')`;
+  try {
+    // An operator key approves over REST, the title pinned in capitals; the same again over MCP is unchanged.
+    const approved = await rest("POST", `/v1/approvals/${T.toLowerCase()}`, { reasons: "[43] small and clear", title_sha256: hex(issue.title).toUpperCase() });
+    const again = await mcp("approve_ticket", { ticket: T, reasons: "[43] small and clear" });
+    const ap = approved.body.approval as Ap | undefined;
+    assert(approved.status === 200 && approved.body.outcome === "approved" && ap?.ticket === T && ap.titleSha256 === hex(issue.title) && ap.descriptionSha256 === hex(issue.description)
+        && ap.decider.name === "writer" && ap.decider.kind === "operator" && approved.body.replaced === null
+        && !again.isError && again.sc.outcome === "unchanged" && again.text.startsWith("Already approved, unchanged: SMD-99421 approved by writer (operator)"),
+      `an operator key approves over REST, the hashes sha256 of the copy's title and description, the decider its own key; the same over MCP is unchanged, said so (${approved.status} ${approved.body.outcome}; ${again.text.slice(0, 90)})`);
+
+    // The refusals: a pin the copy does not match, no copy, a malformed key, an agent that is no decider, a read key.
+    const [differs, noCopy, badKey, agent, reader, readerOut] = await Promise.all([
+      rest("POST", `/v1/approvals/${T}`, { title_sha256: hex("another title") }),
+      rest("POST", `/v1/approvals/${NONE}`, {}),
+      rest("POST", "/v1/approvals/SMD-0123", {}),
+      rest("POST", `/v1/approvals/${T}`, {}, KEYS.rival),
+      rest("POST", `/v1/approvals/${T}`, {}, KEYS.reader),
+      rest("DELETE", `/v1/approvals/${T}`, undefined, KEYS.reader),
+    ]);
+    const differsMcp = await mcp("approve_ticket", { ticket: T, title_sha256: hex("another title") });
+    assert(differs.status === 409 && differs.body.code === "APPROVAL_TEXT_DIFFERS" && same(differs.body.differs, ["title"]) && (differs.body.copy as { titleSha256?: string } | undefined)?.titleSha256 === hex(issue.title)
+        && differsMcp.isError && /the title you pinned is not SMD-99421's text as board-sync copied it at/.test(differsMcp.text)
+        && noCopy.status === 422 && noCopy.body.code === "APPROVAL_NO_BOARD_COPY" && noCopy.body.problem === "no_copy" && noCopy.body.retryable === false
+        && badKey.status === 400 && badKey.body.code === "REFUSED_APPROVAL_INPUT" && badKey.body.problem === "ticket"
+        && agent.status === 403 && agent.body.code === "REFUSED_NOT_A_DECIDER" && agent.body.kind === "agent"
+        && reader.status === 403 && reader.body.code === "FORBIDDEN" && readerOut.status === 403 && readerOut.body.code === "FORBIDDEN",
+      `a pin the copy does not match is 409 naming the title and giving the copy's hash, said over MCP; no copy 422, not retryable; a malformed key 400; an agent key 403 with its kind; a read key refused both writers (${[differs, noCopy, badKey, agent, reader, readerOut].map((a) => `${a.status} ${a.body.code}`).join(", ")})`);
+
+    // A NUL in any text argument is the caller's input refused by name, never the store's 500 (review pass 4: Postgres
+    // rejects the byte before 174's cleaning runs).
+    const [nulPath, nulReasons, nulPolicy, nulOut, nulRead] = await Promise.all([
+      rest("POST", `/v1/approvals/${T}%00`, {}),
+      rest("POST", `/v1/approvals/${T}`, { reasons: "a\u0000b" }),
+      rest("POST", `/v1/approvals/${T}`, { policy: "a\u0000b" }),
+      rest("DELETE", `/v1/approvals/${T}%00`),
+      rest("GET", `/v1/approvals?ticket=${T}%00`),
+    ]);
+    const nulMcp = await mcp("approve_ticket", { ticket: `${T}\u0000` });
+    assert([nulPath, nulReasons, nulPolicy, nulOut, nulRead].every((a) => a.status === 400 && a.body.code === "REFUSED_INPUT" && /NUL/.test(JSON.stringify(a.body)))
+        && nulMcp.isError && /NUL/.test(nulMcp.text) && !/invalid byte sequence/.test(JSON.stringify([nulPath.body, nulReasons.body, nulMcp.text])),
+      `a NUL in the ticket (path or query), the reasons or the policy is refused 400 by name over REST, and over MCP, never Postgres's own words (${[nulPath, nulReasons, nulPolicy, nulOut, nulRead].map((a) => `${a.status} ${a.body.code}`).join(", ")})`);
+
+    // The read of one ticket, alike over both doors: the operator's approval live and matching the copy.
+    const [read, readMcp] = await Promise.all([rest("GET", `/v1/approvals?ticket=${T}`), mcp("ticket_approvals", { ticket: T })]);
+    const rows = read.body.approvals as Ap[] | undefined;
+    assert(read.status === 200 && read.body.ticket === T && rows?.length === 1 && rows[0].live === true && rows[0].matchesCopy === true
+        && (read.body.copy as { titleSha256?: string }).titleSha256 === hex(issue.title) && read.body.historyTruncated === false && read.body.closedMore === 0
+        && same(readMcp.sc, read.body) && readMcp.text.includes("SMD-99421 approved by writer (operator)") && readMcp.text.includes("; live")
+        && readMcp.text.includes(`SMD-99421: its text as board-sync copied it at`) && readMcp.text.includes(', the ticket as Linear held it at "2026-12-18T10:00:00.000Z" (title'),
+      `one ticket's read: the approval live and matching the copy, the copy's hashes and the Linear time it holds beside it, alike over both doors (${JSON.stringify(rows?.map((r) => [r.live, r.matchesCopy]))})`);
+
+    // The words for an approval no longer matching the copy: board-sync copies an edit, the read says the copy changed.
+    await sql`UPDATE thought_sources SET canonical = ${JSON.stringify({ ...issue, description: issue.description + "One more line.\n" })} WHERE system = 'linear' AND identity = ${T}`;
+    const [edited, editedMcp] = await Promise.all([rest("GET", `/v1/approvals?ticket=${T}`), mcp("ticket_approvals", { ticket: T })]);
+    await sql`UPDATE thought_sources SET canonical = ${JSON.stringify(issue)} WHERE system = 'linear' AND identity = ${T}`;
+    assert((edited.body.approvals as Ap[])[0]?.live === true && (edited.body.approvals as Ap[])[0]?.matchesCopy === false
+        && editedMcp.text.includes("; live, but the brain's copy has changed since: approve the new text again"),
+      `once board-sync copies an edit, the approval is live and no longer matches the copy, and the words say to approve the new text (${editedMcp.text.split("\n").find((l) => l.startsWith("- "))?.slice(-80)})`);
+
+    // The listing, and a cursor given with a ticket.
+    const [listed, cursorWithTicket] = await Promise.all([rest("GET", "/v1/approvals"), rest("GET", `/v1/approvals?ticket=${T}&before_seq=5`)]);
+    assert(listed.status === 200 && listed.body.ticket === null && listed.body.truncated === false && listed.body.nextBeforeSeq === null
+        && (listed.body.approvals as Ap[]).some((a) => a.ticket === T && a.live === true)
+        && cursorWithTicket.status === 400 && cursorWithTicket.body.code === "REFUSED_APPROVAL_INPUT" && cursorWithTicket.body.problem === "cursor",
+      `the listing holds the open approval, with no cursor while it fits; a cursor with a ticket is refused 400 (${listed.status}, ${cursorWithTicket.status} ${cursorWithTicket.body.code})`);
+
+    // An agent the operator declares a decider approves; it withdraws its own, and the operator then every open one.
+    await sql`SELECT declare_approval_decider('rival')`;
+    const declared = await rest("POST", `/v1/approvals/${T}`, { policy: "[43] docs-only" }, KEYS.rival);
+    // Its declaration withdrawn, the agent's approval reads not live, said so, until it is declared again.
+    await sql`SELECT declare_approval_decider('rival', false)`;
+    const suspended = await mcp("ticket_approvals", { ticket: T });
+    await sql`SELECT declare_approval_decider('rival')`;
+    assert(suspended.text.includes("approved by rival (a declared decider)") && suspended.text.includes("; not live (not_a_decider)")
+        && (suspended.sc.approvals as Ap[]).some((a) => a.decider.name === "rival" && a.live === false),
+      `a declared agent's approval reads not live once its declaration is withdrawn, the words naming why (${suspended.text.split("\n").find((l) => l.includes("rival"))?.slice(-60)})`);
+    const ownOut = await mcp("withdraw_ticket_approval", { ticket: T }, KEYS.rival);
+    await rest("POST", `/v1/approvals/${T}`, { policy: "[43] again" }, KEYS.rival);
+    const allOut = await rest("DELETE", `/v1/approvals/${T}`);
+    const none = await rest("DELETE", `/v1/approvals/${T}`);
+    const stillOpen = ((await rest("GET", `/v1/approvals?ticket=${T}`)).body.approvals as Ap[]).filter((a) => a.closedAt === null);
+    assert(declared.status === 200 && (declared.body.approval as Ap).decider.declared === true && (declared.body.approval as Ap).decider.kind === "agent"
+        && !ownOut.isError && ownOut.sc.outcome === "withdrawn" && (ownOut.sc.withdrawn as Ap[]).length === 1 && ownOut.text.startsWith("Withdrew 1 approval;")
+        && allOut.status === 200 && allOut.body.outcome === "withdrawn" && (allOut.body.withdrawn as Ap[]).length === 2
+        && none.status === 200 && none.body.outcome === "nothing_to_withdraw" && stillOpen.length === 0,
+      `a declared agent approves; it withdraws its own over MCP; the operator withdraws every open one, its own and the agent's; then nothing, none left open (${declared.status}, ${ownOut.sc.outcome}, ${allOut.body.outcome} ${(allOut.body.withdrawn as Ap[] | undefined)?.length}, ${none.body.outcome})`);
+  } finally {
+    await sql`SELECT declare_approval_decider('rival', false)`;
   }
 }
 

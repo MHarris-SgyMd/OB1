@@ -739,6 +739,30 @@ read that fails, gives `claimed: null`, which the text tools say in a line and
 `claimsNote`, and the read goes on.
 Like `moved`, it never moves a rank.
 
+### The version a result was read at (SMD-3900 PR 2)
+
+`search_thoughts`, `list_thoughts` and `fetch` give each result its `version`,
+the version it was read at, so a client can hold it and give it to `revalidate`
+before a consequential step: `fingerprint` (the content fingerprint, the stored
+key, else the text's), `seq` (the seq of the newest event in its audit log, null
+where the log holds none) and `auditUnread` (true where the server's role may
+not read the audit log: then every seq is null, and given whole, `revalidate`
+compares the fingerprint alone). It is the version `validity` reads (165), from
+one read a page after the page's own, and only for a row whose text and metadata are still
+what the page returned: a row whose text or metadata moved between the two reads
+carries `version: null`, as does every result when the read fails (the log says
+why, once a reason), so a client never holds the version of a text or metadata
+it did not read. A row written between them and back carries the newer seq,
+still the version of what it shows. A row whose metadata holds a number
+JavaScript cannot hold exactly (an integer past 2^53, a decimal past a double's
+precision, one past its range), or whose stored key is not 64 hex digits,
+carries none at every read; `revalidate` then checks it by id alone. Over MCP
+the text says `Version: fingerprint <64 hex digits>, seq <n>` under the id
+(after the `By:` line in `list_thoughts`), and the structured value carries the
+field. `plan_context`'s hits carry none (SMD-5233), nor do `search` and
+`search_thoughts_keyword`'s: the maintainer named these three reads
+(2026-12-18). It never moves a rank.
+
 ## Steps
 
 ### 1. Install
@@ -2506,6 +2530,69 @@ fail). It warns: a brain holding an older body starts today. Its remedy is 169,
 or the migrator's re-run from a tree that holds 169 where the ledger records it.
 Before 053, 079 or 134 it skips, naming what is missing.
 
+### Ticket approvals (SMD-5000)
+
+An approval is a decider's word that the agent runner may take a ticket, bound to the
+ticket's text and the key that gave it (migration 174, SMD-5000 PR 1a). The brain hashes
+the ticket's title and description as board-sync last copied them (sha256 of each as
+UTF-8, a null description as the empty string) and stamps the decider from the calling
+key, never from an argument. The runner (SMD-5000 PR 2) takes a ticket only with a live
+approval whose hashes match the ticket's text in Linear, so an edit voids it. Three tools
+reach it, each over REST and MCP alike:
+
+| Tool | REST | Group | Answers |
+| --- | --- | --- | --- |
+| `approve_ticket` | `POST /v1/approvals/{ticket}` | write | `{outcome: approved\|unchanged, approval, replaced, copy}` |
+| `withdraw_ticket_approval` | `DELETE /v1/approvals/{ticket}` | write | `{outcome: withdrawn\|nothing_to_withdraw, withdrawn}` |
+| `ticket_approvals` | `GET /v1/approvals?ticket=…&before_seq=…` | read | with `ticket`: `{ticket, copy, approvals, historyTruncated, closedMore}`; without: `{ticket: null, approvals, truncated, nextBeforeSeq}` |
+
+- **Who may approve.** A key with write scope that is of operator kind, or one the
+  operator named a decider (`declare_approval_decider`, by psql). The write scope is
+  stated in the envelope the server sends (`itemEnvelope`), since the actor's own
+  envelope states one for a capture key alone and 174 refuses any but write; a key
+  without it is refused before the store, as a key whose agent id the registry cannot
+  give is (`APPROVAL_UNATTRIBUTED`, retryable while the registry is away).
+- **Pinning.** `title_sha256` and `description_sha256` (either or both, any case) pin the
+  text the decider read; the approval is refused if the brain's copy differs. A pin is a
+  hash the decider computed: one copied from the brain's own answer always passes. Without
+  one, the copy's `linearUpdatedAt` (in `ticket_approvals`' copy, and in each approval as it
+  was when approved) against the ticket's `updatedAt` in Linear says whether board-sync has
+  copied the latest edit.
+- **The same approval again** (the same text, policy and reasons, by the same decider with
+  its name, kind and declaration as they were) is `unchanged` and writes nothing; anything
+  else replaces the decider's open approval. So the call is not idempotent: made again
+  without pins after board-sync copies an edit, it approves the new text.
+- **Withdrawing.** An operator key closes every open approval on the ticket, any other key
+  its own. A closed approval stays in the ticket's history.
+- **Reading.** One ticket's read holds its open approvals and its newest 100 closed ones;
+  the listing pages every ticket's open approvals 1000 at a time, the newest first, read on
+  with `before_seq` set to `nextBeforeSeq`. Each approval says whether it is `live` (open,
+  its agent a decider now and holding a key not revoked), why not (`notLive`), and whether
+  its hashes match the brain's copy now (`matchesCopy`). A withdrawn declaration, or an
+  agent's last key revoked, suspends its approvals until it is declared again or holds a
+  key again.
+
+Their refusals:
+
+| Code | Status | When |
+| --- | --- | --- |
+| `WRITE_SCOPE_REQUIRED` | 403 | A key without write scope reaching a writer through a caller of the core's own; a read key is refused `FORBIDDEN` by the manifest before the core. Asked before the store. |
+| `APPROVAL_UNATTRIBUTED` | 503 | The key's agent id is not to hand: the registry is away (retryable), misconfigured, or knows no agent for the key (`registry_unknown`). |
+| `REFUSED_NOT_A_DECIDER` | 403 | The key is neither of operator kind nor a declared decider; `kind` and `agentId` say what it is. |
+| `REFUSED_NO_ACTIVE_KEY` | 403 | The key's agent holds no key that is not revoked, so its approval would not be live. |
+| `APPROVAL_NO_BOARD_COPY` | 422 | The brain holds no readable copy of the ticket: `problem` `no_copy` (board-sync has not copied it yet, or never will: a board it does not read), or `media_type`, `not_json` or `shape` for a malformed copy. Not retryable. |
+| `APPROVAL_TEXT_DIFFERS` | 409 | A pinned hash the copy does not match: `differs` names which, `copy` gives the copy's hashes and when it was copied. |
+| `REFUSED_APPROVAL_INPUT` | 400 | A malformed argument, `problem` naming it (`ticket`, `policy`, `reasons`, `pin`, `cursor`, or `other` for words of 174's this server does not name), the database's words in the MCP text; a cursor given with a ticket among them. |
+
+A NUL in the ticket, `policy` or `reasons` is refused `REFUSED_INPUT` (400) by the
+operation's schema, naming the field, before the database reads it (as capture's is).
+
+Each writer is one statement in its own READ COMMITTED transaction holding the ticket's
+lock (174's rule). A role without the claims group's grants on `ticket_approvals` and
+`approval_deciders` has the approval calls fail, naming the table, and nothing else; 174
+carries them to every role holding the claims group. Preflight's `approvals` row checks
+the functions and the grants.
+
 ### Validity (SMD-3887)
 
 A thought's state on three axes, read from the records the brain keeps (migration 149,
@@ -2516,7 +2603,7 @@ REST and MCP alike:
 | Tool | REST | Group | Answers |
 | --- | --- | --- | --- |
 | `validity` | `GET /v1/validity?ids=…` (`ids` once per id) | read | `{cap, thoughts}`, and `settledUnread` where the partly settled mark was not read: each thought's three states with the records each was read from, the mark beside its validity state, its version and `unread`; an id that is no thought `found: false`, `forgotten` and `forgottenAt` |
-| `revalidate` | `POST /v1/revalidate` | read | `{cap, thoughts}` (SMD-3900 PR 1): the check before acting on what a client read. The body is `{thoughts: [{id, fingerprint?, seq?}]}`, up to 100, each with the version it was read at (validity's `version`). Each answers in the order asked, a repeat again: `held` (what was given), `now` (its fingerprint and newest audit seq, null for an id that is no thought), `moved` (a part held differs: an edit, or any later event), `textMoved` (the fingerprint held differs: it folds case and spacing, and is the stored key), `seqMoved` (the seq held differs), each null where nothing of the kind was held or compared (the seq's also where the audit log could not be read, `auditUnread` then true; a seq held as null, a thought read at no event, is compared, so a client gives no seq where validity's `unread` named `audit`), and `eligible` with `reasons` and `othersMoved`. Fit to act on: validity unchallenged or supported, freshness current, legacy or none, and no axis unknown (the maintainer's rule, 2026-12-18, `docs/claim-validity.md`); the review axis alone leaves nothing out, so a pending proposal leaves out the side it would supersede by validity, and neither side by its review; a view stale only through another thought's edit or removal (a proposal's or a relation's row once the other side is edited) is not counted, and `othersMoved` lists those thoughts, so an edit of the side that falls leaves the standing side in, and an edit of the standing side's own text puts it out until the pass judges the pair again; requested counts whoever's text moved, so once an operator's rebuild or re-judge (`db/consolidate.ts --rejudge`), or a forget, marks the shared row, the standing side is out again until the pass judges the pair again (a generated section's row, until an operator writes the section). One read of `thought_validity` for the distinct ids; it labels nothing and moves no rank. Refused (400): an empty list or more than 100, an id that is no uuid, a fingerprint that is not 64 hex digits, a seq that is no whole number from 0, and any other key (validity's `version` object among them: its fingerprint and seq go beside the id) |
+| `revalidate` | `POST /v1/revalidate` | read | `{cap, thoughts}` (SMD-3900 PR 1): the check before acting on what a client read. The body is `{thoughts: [{id, fingerprint?, seq?, auditUnread?}]}`, up to 100, each with the version it was read at (a hit's `version` from `search_thoughts`, `list_thoughts` or `fetch`, given whole as `{id, ...version}`, or validity's; a hit's `auditUnread`, true, says its seq was not read, and it is not compared, SMD-3900 PR 2). Each answers in the order asked, a repeat again: `held` (what was given), `now` (its fingerprint and newest audit seq, null for an id that is no thought), `moved` (a part held differs: an edit, or any later event), `textMoved` (the fingerprint held differs: it folds case and spacing, and is the stored key), `seqMoved` (the seq held differs), each null where nothing of the kind was held or compared (the seq's also where the audit log could not be read, `auditUnread` then true; a seq held as null, a thought read at no event, is compared, so a client gives a hit's `auditUnread` beside it, or no seq, where its version says `auditUnread`, and no seq where validity's `unread` named `audit`), and `eligible` with `reasons` and `othersMoved`. Fit to act on: validity unchallenged or supported, freshness current, legacy or none, and no axis unknown (the maintainer's rule, 2026-12-18, `docs/claim-validity.md`); the review axis alone leaves nothing out, so a pending proposal leaves out the side it would supersede by validity, and neither side by its review; a view stale only through another thought's edit or removal (a proposal's or a relation's row once the other side is edited) is not counted, and `othersMoved` lists those thoughts, so an edit of the side that falls leaves the standing side in, and an edit of the standing side's own text puts it out until the pass judges the pair again; requested counts whoever's text moved, so once an operator's rebuild or re-judge (`db/consolidate.ts --rejudge`), or a forget, marks the shared row, the standing side is out again until the pass judges the pair again (a generated section's row, until an operator writes the section). One read of `thought_validity` for the distinct ids; it labels nothing and moves no rank. Refused (400): an empty list or more than 100, an id that is no uuid, a fingerprint that is not 64 hex digits, a seq that is no whole number from 0, or any seq but null beside `auditUnread` true, and any other key (a `version` object among them: its fields go beside the id) |
 
 - **Up to 100 ids a call**, a repeat counted: the input's rule, so more is `REFUSED_INPUT`
   (400). A list of 100 ids fits the 16 KB request line Bun allows; 1,000 would not.

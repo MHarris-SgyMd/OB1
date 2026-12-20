@@ -206,7 +206,8 @@ jobs:
       # ../db/version.mjs through their .d.mts files and ../server-portable/tools.ts;
       # none of that needs a package installed, so this job installs only the types,
       # oxlint and jscpd for the steps after the typecheck, and the agent runner's one
-      # run-time package, which scripts/package.json pins and no file imports yet (SMD-5376).
+      # run-time package, which scripts/package.json pins (SMD-5376) and the run's
+      # machine imports (SMD-5374).
       - name: Install the scripts' pinned packages
         working-directory: scripts
         run: bun install --frozen-lockfile
@@ -241,8 +242,8 @@ jobs:
 
       # The recipes' shared atomizer (SMD-4723, SMD-1317): gmail-smart-pull's
       # call and the shared defaults against a stubbed fetch — the email fenced
-      # in <INPUT>, errors with no email text — and the Claude CLI spawn against
-      # a fake CLI. Bun only, no network, no database.
+      # in <INPUT>, errors with no email text — and the removed providers
+      # (codex, claude-cli) refused. Bun only, no network, no database.
       - name: The recipes' shared atomizer
         run: bun recipes/_shared/test-atomize-text.mjs
 
@@ -350,6 +351,23 @@ jobs:
       # registry.
       - name: The agent runner's packages install from the frozen lockfile alone
         run: bun scripts/agent-runner/install-packages-check.ts --self-check
+      # SMD-5374 PR 1 (stage 2 of SMD-5373): a run's states and events, as a
+      # machine in XState and a list, held to the runner as it is. Every
+      # combination of the fields step 0's classify reads gives the same kind by
+      # the machine, from the events the record implies, or is one of the
+      # combinations named as ones no run can reach; a run's courses, written
+      # by hand from the code that makes each write, rest in the state named
+      # after every event; records made at random hold their own fields in the
+      # state the machine gives; walked as a graph, every state is reached and
+      # each has a way on to a finished one; and the design page's four tables
+      # are the ones the check makes. Nothing acts on the machine's state yet.
+      # The machine imports the runner's one package, so the check loads it as
+      # the runner does (install.ts loadPackaged), which needs the runner's
+      # three start flags: started without them, as here, it starts itself
+      # again with them. Needs "Install the scripts' pinned packages" above.
+      # Bun only: no key, no network.
+      - name: The agent runner's run machine agrees with step 0's reading of a record
+        run: bun scripts/agent-runner/run-machine-check.ts --self-check
       # SMD-4088 (SMD-4087 cut 2a): the runner sessions' profile on fixtures —
       # the guard's decisions, the settings, environment and command line, the
       # launcher's checks on a stand-in for Claude Code, and the probes' mock.

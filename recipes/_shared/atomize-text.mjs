@@ -4,30 +4,26 @@
  * kept its own copy until then, and the copy lacked the <INPUT> wrapper and
  * the error redaction below.
  *
- * Splits a block of text into atomic single-topic thoughts using one of three
- * HTTP/CLI providers. The same function backs ingest-time splitting (pull-*
+ * Splits a block of text into atomic single-topic thoughts using one of two
+ * HTTP providers. The same function backs ingest-time splitting (pull-*
  * scripts) and offline repair (re-atomize-gmail-thought).
  *
- * Provider selection — HTTP first, CLI only as fallback:
- *   - Default: 'openrouter' (pure HTTP, no tool access, works anywhere);
- *     gmail-smart-pull passes its own default, 'anthropic'
- *   - Inside Claude Code (CLAUDECODE, CLAUDE_CODE_ENTRYPOINT or
- *     CLAUDE_CODE_SESSION_ID set) with provider='claude-cli' → throw
- *     (nested-Claude detection / OAuth will fail; use HTTP instead)
- * Explicit opts.provider overrides the default.
+ * Provider selection: 'openrouter' by default; gmail-smart-pull passes its
+ * own default, 'anthropic'. Explicit opts.provider overrides the default.
  *
- * Security note: the atomizer used to support a `codex` provider that shelled
- * out with `--dangerously-bypass-approvals-and-sandbox`. That path was
- * removed because the LLM is fed arbitrary user-controlled memory/email text
- * and a prompt-injection payload could trigger tool calls on the host
- * (filesystem/network) — classic untrusted-input → agent-with-tools problem.
- * gmail-smart-pull's copy kept the same branch until SMD-1251 removed it.
- * Use one of the three HTTP/CLI providers below; they only generate text.
+ * Security note: the text is untrusted (mail, exported memories), so the
+ * providers are APIs that only generate text. Two agent providers were
+ * removed. `codex` shelled out with
+ * `--dangerously-bypass-approvals-and-sandbox`, so a prompt-injection payload
+ * could trigger tool calls on the host (SMD-1251). `claude-cli` ran the
+ * `claude` agent CLI; shutting it in rested on the CLI's undocumented
+ * internals, and with no tool it still read a file the text named as
+ * `@path` (SMD-5449). A run naming either is refused, saying so.
  *
  * API:
  *   atomizeText(text, {
  *     prompt,          // system-style prompt; text is appended
- *     provider,        // 'openrouter' | 'anthropic' | 'claude-cli'
+ *     provider,        // 'openrouter' | 'anthropic'
  *     timeoutMs,       // default 30_000
  *     minAtoms,        // minimum # of atoms to expect; default 1
  *     anthropicApiKey, // required when provider='anthropic'
@@ -38,8 +34,6 @@
  *
  * Responses must contain a valid JSON array of non-empty strings.
  */
-
-import { buildCleanEnv, inClaudeCodeSession, spawnClaudeCli } from "./claude-cli.mjs";
 
 /** The provider a caller that names none gets. */
 export const DEFAULT_PROVIDER = "openrouter";
@@ -144,23 +138,6 @@ function parseAtomsFromResponse(raw) {
   return cleaned;
 }
 
-// ── Provider: claude-cli ─────────────────────────────────────────────────────
-
-async function atomizeViaClaudeCli(text, { prompt, timeoutMs }) {
-  // Pipe the prompt via stdin instead of the -p command-line arg. Multi-line
-  // prompts with quotes and newlines were mangled when this ran through a
-  // Windows shell; stdin avoids every escaping question, and the spawn now uses
-  // no shell at all (SMD-1251).
-  const fullPrompt = `${prompt}\n\n${wrapInput(text)}\n\nOUTPUT (JSON array of atomic thoughts):`;
-  const { stdout } = await spawnClaudeCli(
-    ["-p"],
-    buildCleanEnv(),
-    timeoutMs,
-    fullPrompt,
-  );
-  return parseAtomsFromResponse(stdout);
-}
-
 // ── Provider: anthropic (direct API) ─────────────────────────────────────────
 
 async function atomizeViaAnthropic(text, { prompt, timeoutMs, anthropicApiKey, anthropicModel }) {
@@ -243,38 +220,41 @@ async function atomizeViaOpenRouter(text, { prompt, timeoutMs, openrouterApiKey,
 // ── Public API ───────────────────────────────────────────────────────────────
 
 /** The providers this module knows. */
-export const KNOWN_PROVIDERS = new Set(["openrouter", "anthropic", "claude-cli"]);
+export const KNOWN_PROVIDERS = new Set(["openrouter", "anthropic"]);
+
+/**
+ * Throw unless this module knows the provider: a removed one (codex,
+ * claude-cli) is named as removed, with what to use. It checks no key:
+ * atomize-packs.mjs calls it for a dry run; assertProviderReady calls it first.
+ */
+export function assertKnownProvider(provider = DEFAULT_PROVIDER) {
+  if (!KNOWN_PROVIDERS.has(provider)) {
+    throw new Error(
+      `atomizeText: unknown provider '${provider}'. Supported: ${[...KNOWN_PROVIDERS].join(", ")}. ` +
+      `(The 'codex' and 'claude-cli' providers were removed for security reasons — see recipes/_shared/atomize-text.mjs's header.)`,
+    );
+  }
+}
 
 /**
  * Every configuration error a run can know before its first call, in one
- * place: an unknown provider, a missing key for the HTTP providers, and the
- * Claude CLI inside a Claude Code session. atomizeText calls it per call;
- * gmail-smart-pull's pull-gmail.mjs calls it ONCE at startup, because its
- * per-email catch falls back to a whole-email record and continues — a run
- * misconfigured this way would otherwise ingest the whole corpus un-atomized
- * with exit 0 and a stats field to show it. Throws with the remedy in the
+ * place: an unknown or removed provider and a missing key. atomizeText calls
+ * it per call. Each recipe calls it ONCE at startup too: gmail-smart-pull's
+ * pull-gmail.mjs because its per-email catch falls back to a whole-email
+ * record and continues — a run misconfigured this way would otherwise ingest
+ * the whole corpus un-atomized with exit 0 and a stats field to show it —
+ * and atomize-packs.mjs, on a live run, so the run stops before it reads a
+ * pack instead of failing once a memory. Throws with the remedy in the
  * message. The keys are the caller's to read: none is taken from the
  * environment here.
  */
 export function assertProviderReady({ provider = DEFAULT_PROVIDER, anthropicApiKey, openrouterApiKey } = {}) {
-  if (!KNOWN_PROVIDERS.has(provider)) {
-    throw new Error(
-      `atomizeText: unknown provider '${provider}'. Supported: ${[...KNOWN_PROVIDERS].join(", ")}. ` +
-      `(The 'codex' provider was removed for security reasons — see atomize-text.mjs header.)`,
-    );
-  }
+  assertKnownProvider(provider);
   if (provider === "anthropic" && !anthropicApiKey) {
     throw new Error("atomizeText: provider='anthropic' requires ANTHROPIC_API_KEY (opts.anthropicApiKey)");
   }
   if (provider === "openrouter" && !openrouterApiKey) {
     throw new Error("atomizeText: provider='openrouter' requires OPENROUTER_API_KEY (opts.openrouterApiKey)");
-  }
-  if (provider === "claude-cli" && inClaudeCodeSession()) {
-    throw new Error(
-      "atomizeText: claude-cli cannot be invoked from inside a Claude Code " +
-      "session (nested detection / OAuth will fail). Run from a standalone " +
-      "terminal, or pass provider='openrouter' | 'anthropic'.",
-    );
   }
 }
 
@@ -285,7 +265,7 @@ export function assertProviderReady({ provider = DEFAULT_PROVIDER, anthropicApiK
  * @param {string} text
  * @param {object} opts
  * @param {string} [opts.prompt] Override the default atomize prompt.
- * @param {"openrouter"|"anthropic"|"claude-cli"} [opts.provider] Default DEFAULT_PROVIDER, 'openrouter'.
+ * @param {"openrouter"|"anthropic"} [opts.provider] Default DEFAULT_PROVIDER, 'openrouter'.
  * @param {number} [opts.timeoutMs=30000]
  * @param {number} [opts.minAtoms=1]
  * @param {string} [opts.anthropicApiKey]
@@ -312,9 +292,7 @@ export async function atomizeText(text, opts = {}) {
   assertProviderReady({ provider, anthropicApiKey, openrouterApiKey });
 
   let atoms;
-  if (provider === "claude-cli") {
-    atoms = await atomizeViaClaudeCli(text, { prompt, timeoutMs });
-  } else if (provider === "anthropic") {
+  if (provider === "anthropic") {
     atoms = await atomizeViaAnthropic(text, { prompt, timeoutMs, anthropicApiKey, anthropicModel });
   } else {
     atoms = await atomizeViaOpenRouter(text, { prompt, timeoutMs, openrouterApiKey, openrouterModel });
