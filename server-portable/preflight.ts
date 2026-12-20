@@ -544,7 +544,7 @@ const FORGOTTEN_TIMEOUT_MS = 10_000;
 const DIRECT_CHECKS = [
   "vector extension",
   "atomic capture", "write privileges", "fingerprint backfill", "audit trail", "audit events", "lineage", "agent identity",
-  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "claim place", "review list", "priority", "open items", "deliverables", "support", "link words", "validity", "subject repository", "thought mentions", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
+  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "claim place", "review list", "priority", "open items", "deliverables", "approvals", "support", "link words", "validity", "subject repository", "thought mentions", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
   "candidate scan", "walk index", "chunk context", "trigram index", "thought indexes", "embedding contract", "vector models",
   "updated_at trigger", "re-embed pass", "consolidate pass", "proposals", "settled parts", "retag pass", "priority findings", "threads", "migration ledger", "plugin tables", "schema version", "query log", "tier", "workers", "sleep", "tasks", "slot relay",
 ];
@@ -3883,6 +3883,44 @@ if (configFailed) {
                 "Grant the deliverables group (SMD-1715): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups deliverables (db/README.md, Grants for a capturing role).");
           } else {
             add("deliverables", "ok", "record_deliverable, verify_deliverable, and deliverable_history present; the server's role holds the deliverables group");
+          }
+        }
+
+        /**
+         * Migration 174's ticket approvals (SMD-5000 PR 1b): the functions the approval tools call, under 174's
+         * signatures, and the server role's grants on 174's two tables — the claims group's, which 174 carries to every
+         * role holding INSERT on work_claims; a role granted the group in pieces lacks them. Soft, as 174's PRIVILEGES
+         * says: a role without them is refused the approval calls alone, naming the table. Nothing to read before 174: a skip.
+         */
+        {
+          const APPROVAL_FNS = ["approve_ticket(text,text,text,text,text,jsonb)", "withdraw_ticket_approval(text,jsonb)", "ticket_approvals(text,bigint)"];
+          const APPROVAL_TABLES = new Set(["ticket_approvals", "approval_deciders"]);
+          const APPROVAL_GRANTS = ROLE_GRANTS.claims.filter((g) => g.table && APPROVAL_TABLES.has(g.table)).flatMap((g) => g.privileges.map((p) => [g.table as string, p] as const));
+          const aRows = await sql.unsafe(`
+            SELECT to_regclass('public.ticket_approvals') IS NOT NULL AS has_table,
+                   ARRAY(SELECT f FROM unnest(ARRAY[${APPROVAL_FNS.map((f) => `'${f}'`).join(", ")}]) f WHERE to_regprocedure('public.' || f) IS NULL) AS missing,
+                   CASE WHEN to_regclass('public.ticket_approvals') IS NULL THEN NULL
+                        ELSE ARRAY(SELECT g.o || ' ' || g.p FROM (VALUES ${APPROVAL_GRANTS.map(([o, p]) => `('${o}', '${p}')`).join(", ")}) g(o, p)
+                                    WHERE CASE WHEN to_regclass('public.' || g.o) IS NULL THEN true
+                                               ELSE NOT has_table_privilege('public.' || g.o, g.p) END) END AS ungranted`)
+            .then((r) => r as GrantsRow[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+          const ap = Array.isArray(aRows) ? aRows[0] : null;
+          if (!ap) {
+            add("approvals", "warn", `could not verify: ${(aRows as Error).message}`, "The check reads ticket_approvals and 174's functions in public; the message says why it failed.");
+          } else if (!ap.has_table) {
+            add("approvals", "skip", "not checked — ticket_approvals does not exist (migration 174 not applied)");
+          } else if (ap.missing.length) {
+            add("approvals", "fail", `migration 174's ${ap.missing.join(", ")} missing under 174's signature; the approval tools call them`,
+                ledgerRemedy("174", "Apply db/migrations/174_ticket_approvals.sql."));
+          } else if (ap.ungranted?.length) {
+            // What each grant breaks: a SELECT every tool (each reads the tables); UPDATE both writers (an approval
+            // closes the one it replaces, a withdrawal closes); INSERT approve_ticket alone (review pass 1).
+            const fails = ap.ungranted.some((g) => g.endsWith(" SELECT")) ? "every approval tool fails"
+              : ap.ungranted.some((g) => g.endsWith(" UPDATE")) ? "approve_ticket and withdraw_ticket_approval fail" : "approve_ticket fails";
+            add("approvals", "warn", `the server's role holds no ${ap.ungranted.join(", ")}: ${fails} naming the table, and nothing else does`,
+                "Grant the claims group (SMD-5000): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups claims (db/README.md, Grants for a capturing role).");
+          } else {
+            add("approvals", "ok", "approve_ticket, withdraw_ticket_approval and ticket_approvals present; the server's role holds the claims group's grants on ticket_approvals and approval_deciders");
           }
         }
 
