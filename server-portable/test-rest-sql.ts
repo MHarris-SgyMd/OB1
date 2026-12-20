@@ -7850,12 +7850,12 @@ console.log("\n[40] recipes/atomizer's Gmail tools as clients of the REST core (
       refusedArg(() => raArgs([`--id=${r1}`, "--retry-kept"])), refusedArg(() => bfArgs(["--since=2026-04-20T10:00"])),
     ];
     const okArgs = [raArgs(["--all", "--limit=5", "--min-words=0", "--provider=anthropic", "--retry-kept"]), bfArgs(["--since=2026-04-20"]), bfArgs(["--since=2026-04-20T10:00:00Z", "--limit=3"])];
-    assert(flagWords.every((w) => w.length > 0) && flagWords[0].startsWith("--limit takes a whole number") && flagWords[3].includes("claude -p is an agent with tools") && flagWords[6].startsWith("--since takes an ISO date")
+    assert(flagWords.every((w) => w.length > 0) && flagWords[0].startsWith("--limit takes a whole number") && flagWords[3].startsWith('--provider takes openrouter or anthropic, not "claude-cli"') && flagWords[6].startsWith("--since takes an ISO date")
         && okArgs[0].limit === 5 && okArgs[0].minWords === 0 && okArgs[0].provider === "anthropic" && okArgs[0].retryKept === true && okArgs[1].since === "2026-04-20" && okArgs[2].limit === 3
         && exitCodeOf({ failed: 0, left_out: 0, refused: 0 }) === 0 && exitCodeOf({ failed: 0, left_out: 1, refused: 0 }) === 2 && exitCodeOf({ failed: 0, left_out: 0, refused: 1 }) === 2
         && exitCodeOf({ failed: 0, left_out: 0, refused: 0, more: 4 }) === 3 && exitCodeOf({ failed: 1, left_out: 0, refused: 0, more: 4 }) === 2 && exitCodeOf({ failed: 1, left_out: 0, refused: 0, stopped: true }) === 1
         && backfillExitCode({ errors: 1 }) === 2 && backfillExitCode({ errors: 0 }) === 0,
-      `a count flag takes digits only, --since a real ISO date, the provider openrouter or anthropic (claude-cli refused for mail), and --id with --all is refused; --retry-kept goes with --all, a time carries its zone; the exit code is 0 when nothing is left, 1 on a setup fault, 2 when a target failed, was left out or was refused, 3 when more follow; the backfill exits 2 when a set was not recorded (${JSON.stringify(flagWords.map((w) => w.slice(0, 50)))})`);
+      `a count flag takes digits only, --since a real ISO date, the provider openrouter or anthropic (claude-cli refused, removed), and --id with --all is refused; --retry-kept goes with --all, a time carries its zone; the exit code is 0 when nothing is left, 1 on a setup fault, 2 when a target failed, was left out or was refused, 3 when more follow; the backfill exits 2 when a set was not recorded (${JSON.stringify(flagWords.map((w) => w.slice(0, 50)))})`);
 
     // The client: a route nothing serves says where to look; plain http to another host warns; a key no header carries is refused.
     const routeWords = [said("list_thoughts", { status: 404, body: { code: "NO_ROUTE" } }), said("list_thoughts", { status: 405, body: null })];
@@ -8221,6 +8221,106 @@ console.log("\n[42] Support records through both doors (SMD-3896 PR 2, migration
       `a capture key reads neither (403); a limit of 2000 is refused 400 REFUSED_INPUT, 1999 answered; an id that is no uuid 400 (${hookRead.status} ${hookDeps.status} ${tooMany.status} ${atCap.status} ${badId.status})`);
   } finally {
     await sql`DELETE FROM thoughts WHERE content LIKE '[42] support:%'`;
+  }
+}
+
+console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migration 174): an operator key approves a ticket's text as board-sync copied it over REST, the same over MCP unchanged; a pin the copy does not match is APPROVAL_TEXT_DIFFERS 409 naming the title, a ticket with no copy APPROVAL_NO_BOARD_COPY 422, not retryable, a malformed key REFUSED_APPROVAL_INPUT 400, an agent key REFUSED_NOT_A_DECIDER 403 with its kind, a read key refused the writers; a NUL in any text argument REFUSED_INPUT 400 over both doors, never Postgres's words; the read of one ticket live and matching its copy, alike over both doors, and once board-sync copies an edit live but no longer matching, said so; the listing with no cursor while it fits, a cursor with a ticket refused; an agent the operator declared a decider approves, reads not live while its declaration is withdrawn, withdraws its own, and the operator every open one");
+{
+  const hex = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
+  type Ap = { ticket: string; titleSha256: string; descriptionSha256: string; decider: { name: string; kind: string | null; declared: boolean }; live?: boolean; matchesCopy?: boolean | null; closedAt: string | null };
+  const T = "SMD-99421", NONE = "SMD-99422";
+  const issue = { identifier: T, title: "[43] Approve the café's queue", description: "## Problem\n\nIt waits.\n", updatedAt: "2026-12-18T10:00:00.000Z" };
+  await sql`SELECT set_agent_kind('writer', 'operator'), set_agent_kind('rival', 'agent')`;
+  const [{ id }] = await sql`INSERT INTO thoughts (content) VALUES (${`${T} — [43] a ticket`}) RETURNING id`;
+  await sql`SELECT record_thought_source(${id}::uuid, 'linear', ${T}, ${JSON.stringify(issue)}, 'application/vnd.linear.issue+json')`;
+  try {
+    // An operator key approves over REST, the title pinned in capitals; the same again over MCP is unchanged.
+    const approved = await rest("POST", `/v1/approvals/${T.toLowerCase()}`, { reasons: "[43] small and clear", title_sha256: hex(issue.title).toUpperCase() });
+    const again = await mcp("approve_ticket", { ticket: T, reasons: "[43] small and clear" });
+    const ap = approved.body.approval as Ap | undefined;
+    assert(approved.status === 200 && approved.body.outcome === "approved" && ap?.ticket === T && ap.titleSha256 === hex(issue.title) && ap.descriptionSha256 === hex(issue.description)
+        && ap.decider.name === "writer" && ap.decider.kind === "operator" && approved.body.replaced === null
+        && !again.isError && again.sc.outcome === "unchanged" && again.text.startsWith("Already approved, unchanged: SMD-99421 approved by writer (operator)"),
+      `an operator key approves over REST, the hashes sha256 of the copy's title and description, the decider its own key; the same over MCP is unchanged, said so (${approved.status} ${approved.body.outcome}; ${again.text.slice(0, 90)})`);
+
+    // The refusals: a pin the copy does not match, no copy, a malformed key, an agent that is no decider, a read key.
+    const [differs, noCopy, badKey, agent, reader, readerOut] = await Promise.all([
+      rest("POST", `/v1/approvals/${T}`, { title_sha256: hex("another title") }),
+      rest("POST", `/v1/approvals/${NONE}`, {}),
+      rest("POST", "/v1/approvals/SMD-0123", {}),
+      rest("POST", `/v1/approvals/${T}`, {}, KEYS.rival),
+      rest("POST", `/v1/approvals/${T}`, {}, KEYS.reader),
+      rest("DELETE", `/v1/approvals/${T}`, undefined, KEYS.reader),
+    ]);
+    const differsMcp = await mcp("approve_ticket", { ticket: T, title_sha256: hex("another title") });
+    assert(differs.status === 409 && differs.body.code === "APPROVAL_TEXT_DIFFERS" && same(differs.body.differs, ["title"]) && (differs.body.copy as { titleSha256?: string } | undefined)?.titleSha256 === hex(issue.title)
+        && differsMcp.isError && /the title you pinned is not SMD-99421's text as board-sync copied it at/.test(differsMcp.text)
+        && noCopy.status === 422 && noCopy.body.code === "APPROVAL_NO_BOARD_COPY" && noCopy.body.problem === "no_copy" && noCopy.body.retryable === false
+        && badKey.status === 400 && badKey.body.code === "REFUSED_APPROVAL_INPUT" && badKey.body.problem === "ticket"
+        && agent.status === 403 && agent.body.code === "REFUSED_NOT_A_DECIDER" && agent.body.kind === "agent"
+        && reader.status === 403 && reader.body.code === "FORBIDDEN" && readerOut.status === 403 && readerOut.body.code === "FORBIDDEN",
+      `a pin the copy does not match is 409 naming the title and giving the copy's hash, said over MCP; no copy 422, not retryable; a malformed key 400; an agent key 403 with its kind; a read key refused both writers (${[differs, noCopy, badKey, agent, reader, readerOut].map((a) => `${a.status} ${a.body.code}`).join(", ")})`);
+
+    // A NUL in any text argument is the caller's input refused by name, never the store's 500 (review pass 4: Postgres
+    // rejects the byte before 174's cleaning runs).
+    const [nulPath, nulReasons, nulPolicy, nulOut, nulRead] = await Promise.all([
+      rest("POST", `/v1/approvals/${T}%00`, {}),
+      rest("POST", `/v1/approvals/${T}`, { reasons: "a\u0000b" }),
+      rest("POST", `/v1/approvals/${T}`, { policy: "a\u0000b" }),
+      rest("DELETE", `/v1/approvals/${T}%00`),
+      rest("GET", `/v1/approvals?ticket=${T}%00`),
+    ]);
+    const nulMcp = await mcp("approve_ticket", { ticket: `${T}\u0000` });
+    assert([nulPath, nulReasons, nulPolicy, nulOut, nulRead].every((a) => a.status === 400 && a.body.code === "REFUSED_INPUT" && /NUL/.test(JSON.stringify(a.body)))
+        && nulMcp.isError && /NUL/.test(nulMcp.text) && !/invalid byte sequence/.test(JSON.stringify([nulPath.body, nulReasons.body, nulMcp.text])),
+      `a NUL in the ticket (path or query), the reasons or the policy is refused 400 by name over REST, and over MCP, never Postgres's own words (${[nulPath, nulReasons, nulPolicy, nulOut, nulRead].map((a) => `${a.status} ${a.body.code}`).join(", ")})`);
+
+    // The read of one ticket, alike over both doors: the operator's approval live and matching the copy.
+    const [read, readMcp] = await Promise.all([rest("GET", `/v1/approvals?ticket=${T}`), mcp("ticket_approvals", { ticket: T })]);
+    const rows = read.body.approvals as Ap[] | undefined;
+    assert(read.status === 200 && read.body.ticket === T && rows?.length === 1 && rows[0].live === true && rows[0].matchesCopy === true
+        && (read.body.copy as { titleSha256?: string }).titleSha256 === hex(issue.title) && read.body.historyTruncated === false && read.body.closedMore === 0
+        && same(readMcp.sc, read.body) && readMcp.text.includes("SMD-99421 approved by writer (operator)") && readMcp.text.includes("; live")
+        && readMcp.text.includes(`SMD-99421: its text as board-sync copied it at`) && readMcp.text.includes(', the ticket as Linear held it at "2026-12-18T10:00:00.000Z" (title'),
+      `one ticket's read: the approval live and matching the copy, the copy's hashes and the Linear time it holds beside it, alike over both doors (${JSON.stringify(rows?.map((r) => [r.live, r.matchesCopy]))})`);
+
+    // The words for an approval no longer matching the copy: board-sync copies an edit, the read says the copy changed.
+    await sql`UPDATE thought_sources SET canonical = ${JSON.stringify({ ...issue, description: issue.description + "One more line.\n" })} WHERE system = 'linear' AND identity = ${T}`;
+    const [edited, editedMcp] = await Promise.all([rest("GET", `/v1/approvals?ticket=${T}`), mcp("ticket_approvals", { ticket: T })]);
+    await sql`UPDATE thought_sources SET canonical = ${JSON.stringify(issue)} WHERE system = 'linear' AND identity = ${T}`;
+    assert((edited.body.approvals as Ap[])[0]?.live === true && (edited.body.approvals as Ap[])[0]?.matchesCopy === false
+        && editedMcp.text.includes("; live, but the brain's copy has changed since: approve the new text again"),
+      `once board-sync copies an edit, the approval is live and no longer matches the copy, and the words say to approve the new text (${editedMcp.text.split("\n").find((l) => l.startsWith("- "))?.slice(-80)})`);
+
+    // The listing, and a cursor given with a ticket.
+    const [listed, cursorWithTicket] = await Promise.all([rest("GET", "/v1/approvals"), rest("GET", `/v1/approvals?ticket=${T}&before_seq=5`)]);
+    assert(listed.status === 200 && listed.body.ticket === null && listed.body.truncated === false && listed.body.nextBeforeSeq === null
+        && (listed.body.approvals as Ap[]).some((a) => a.ticket === T && a.live === true)
+        && cursorWithTicket.status === 400 && cursorWithTicket.body.code === "REFUSED_APPROVAL_INPUT" && cursorWithTicket.body.problem === "cursor",
+      `the listing holds the open approval, with no cursor while it fits; a cursor with a ticket is refused 400 (${listed.status}, ${cursorWithTicket.status} ${cursorWithTicket.body.code})`);
+
+    // An agent the operator declares a decider approves; it withdraws its own, and the operator then every open one.
+    await sql`SELECT declare_approval_decider('rival')`;
+    const declared = await rest("POST", `/v1/approvals/${T}`, { policy: "[43] docs-only" }, KEYS.rival);
+    // Its declaration withdrawn, the agent's approval reads not live, said so, until it is declared again.
+    await sql`SELECT declare_approval_decider('rival', false)`;
+    const suspended = await mcp("ticket_approvals", { ticket: T });
+    await sql`SELECT declare_approval_decider('rival')`;
+    assert(suspended.text.includes("approved by rival (a declared decider)") && suspended.text.includes("; not live (not_a_decider)")
+        && (suspended.sc.approvals as Ap[]).some((a) => a.decider.name === "rival" && a.live === false),
+      `a declared agent's approval reads not live once its declaration is withdrawn, the words naming why (${suspended.text.split("\n").find((l) => l.includes("rival"))?.slice(-60)})`);
+    const ownOut = await mcp("withdraw_ticket_approval", { ticket: T }, KEYS.rival);
+    await rest("POST", `/v1/approvals/${T}`, { policy: "[43] again" }, KEYS.rival);
+    const allOut = await rest("DELETE", `/v1/approvals/${T}`);
+    const none = await rest("DELETE", `/v1/approvals/${T}`);
+    const stillOpen = ((await rest("GET", `/v1/approvals?ticket=${T}`)).body.approvals as Ap[]).filter((a) => a.closedAt === null);
+    assert(declared.status === 200 && (declared.body.approval as Ap).decider.declared === true && (declared.body.approval as Ap).decider.kind === "agent"
+        && !ownOut.isError && ownOut.sc.outcome === "withdrawn" && (ownOut.sc.withdrawn as Ap[]).length === 1 && ownOut.text.startsWith("Withdrew 1 approval;")
+        && allOut.status === 200 && allOut.body.outcome === "withdrawn" && (allOut.body.withdrawn as Ap[]).length === 2
+        && none.status === 200 && none.body.outcome === "nothing_to_withdraw" && stillOpen.length === 0,
+      `a declared agent approves; it withdraws its own over MCP; the operator withdraws every open one, its own and the agent's; then nothing, none left open (${declared.status}, ${ownOut.sc.outcome}, ${allOut.body.outcome} ${(allOut.body.withdrawn as Ap[] | undefined)?.length}, ${none.body.outcome})`);
+  } finally {
+    await sql`SELECT declare_approval_decider('rival', false)`;
   }
 }
 

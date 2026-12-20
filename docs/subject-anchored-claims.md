@@ -449,6 +449,40 @@ SMD-3340 set out to measure SMD-3116's settling labels on the canary, and then t
 - **The word** was right as given on 24 of the 29 kept parts, and right by group on all 29. The maintainer saw the writer's word, and wrote that it was right or gave another.
 - **A second reading separates good parts from bad.** Two blind model looks at the same 49 parts gave the maintainer's keep-or-not on 46 and 47 of them (κ 0.87 and 0.92). Both readers were models of the session that did the measuring, not the brain's own. The tier, asked one yes/no a part over a short excerpt, did not separate the 45 parts it could be asked (AUC 0.59, one wording, after the fact). SMD-4441 measures a local check.
 
+### The writer's 6,000-character window (2026-12-19)
+
+The pass shows each of its models the first 6,000 characters of a thought (`CONTENT_LIMIT_CHARS`), and checks every quote against that cut text. So every quote the brain holds sits inside the cut, and no proposal, part or mark made on one can show a statement missed past it. SMD-5565 counted what the cut hides on the canary, then put the pairs it touches to the writer with a wider one.
+
+**What the cut hides.** Of the canary's 5,456 thoughts, 591 are longer than the cut (10.8%), and 21.1% of all text lies past it.
+
+| Source | Thoughts | Longer than the cut | Its text past the cut |
+|---|---|---|---|
+| session summaries (`claude-code`) | 2,804 | 7 | 0.7% |
+| ticket rows (`linear`) | 2,240 | 315 | 9.2% |
+| the project's change records | 307 | 246 | 53.3% |
+| `mcp` | 83 | 3 | 2.8% |
+| `research` | 17 | 17 | 92.7% |
+| `arxiv` | 3 | 3 | 91.8% |
+
+- **Pairs.** Under `@p4d7` the pass judged 13,084 pairs, 3,521 of them with a cut side (26.9%). The tier's outdates have a cut side as often as its other verdicts do (27.7% and 26.8%). The writer was asked on 308 pairs, 65 with a cut side. It named a part on 23 of the 65 and on 68 of the other 243, and a part was recorded or stood on 16 and on 64. So a pair with a cut side gets a part as often as one without, which counts pairs and cannot show a statement missed.
+- **Where recorded statements start.** Of the 132 parts recorded, 129 statements start in the first 3,000 characters of their thought (67, 47 and 15 by the thousand) and 3 after. In a thought that fits the cut, the statement starts in the first quarter of the text 34 times, the second 36, the third 35 and the last 17.
+- **The cut is not why 13 of the canary's 32 re-judged pairs hold no part** (SMD-5567). Version 5 proposed only where its stale quote was found in the cut text, so the statement it quoted is inside the cut in every one. The writer was asked on all 13 and named no part on 12.
+
+**The test,** its measures and its rule fixed on the ticket before the run. The 65 pairs with a cut side were put to the writer twice, on one model server the same day: by the pass's code as on main, and by the same code with the cut at 12,000. `qwen3.8:27b`, temperature 0, reasoning off, the pass's own question and checks; 130 calls, none failed, no answer unparsed.
+
+| | Cut at 6,000 | Cut at 12,000 |
+|---|---|---|
+| parts named | 43 on 23 pairs | 36 on 18 pairs |
+| parts that pass every check | 24 on 16 pairs | 26 on 17 pairs |
+| passing parts with a quote that starts past 6,000 | 0 | 5 on 5 pairs: the statement in 2, the showing quote alone in 3 |
+| of the 24 that pass at 6,000, still passing | 24 | 11 |
+
+- **Reading, by the rule: undecided, and the cut stays.** The rule read "the cut costs parts" at 5 pairs gaining a part past it, with the wide arm keeping at least 90% of the other's parts. Five gained one. The wide arm kept 46%.
+- **The arm at 6,000 is the pass.** It named the canary's own 43 parts on these pairs, typed alike on all 65, and kept the same 24. The writer is deterministic here, so every difference is the window's.
+- **A wider window is not more of the same.** Shown 12,000 characters, the writer no longer named 13 of its 24 parts and named 15 others, 10 of them inside the first 6,000. Where the older thought alone is long (29 pairs) passing parts fell from 13 to 6; where the newer alone is (31 pairs) they rose from 10 to 18.
+- **One reading names about two thirds of what the two name between them** (24 and 26 of 39). That is the writer's reach, and it bears on the parts it does not name (SMD-5567) more than on the cut.
+- **What the test does not show.** Whether any of these parts is right: no reader marked them. Nor the tier and the link step, which these pairs had passed at 6,000, nor the pairs the tier never sent to the writer.
+
 ## What this amends
 
 - **SMD-3203's title** proposed superseding a claim about a third subject on that subject's timeline. Row 1 reads the timeline instead, and writes nothing.
@@ -492,6 +526,8 @@ SMD-3340 set out to measure SMD-3116's settling labels on the canary, and then t
 - **What a measured local check changes** (row 10): whether a part that passes one is recorded without review.
 - **Whether a mediated pair may hold a part.** Row 3 stands for the whole-thought supersession. The writer was measured only on pairs the link step did not cap, and SMD-4446 asks it only of those. Nor is it decided whether a statement about a third subject's state, inside a direct pair, is a part or row 1's to read from that subject's timeline: the review counted any outdated statement of the falling thought.
 - **The quote check's rule for a part,** which SMD-4442 measures.
+- **Whether the writer is shown more of a long thought.** The cut stays at 6,000 characters: the test of a 12,000 cut read undecided by its rule (Measured, 2026-12-19). A wider window changes which parts the writer names inside the cut too, so it would be a new decide version, measured with a reader's marks.
+- **What becomes of a pair marked part where the writer names none.** On the canary that is 13 of version 5's 32 (SMD-5567).
 - **What the screen leaves out** (row 11): the pairs the tier does not call outdates at the floor. SMD-4417's gold set is to measure it.
 - **The pending whole-thought proposals beyond version 5's 41:** what a reviewer does with one that is right about a part, and what becomes of its row. On the canary they are the 476 under versions 1, 3 and 4 (2026-11-19; SMD-3288 has the 336 under versions 1 and 3) and those version 5 has made since.
 - **For SMD-4446 to settle:** whether one pair may hold a whole-thought proposal and parts, whether a rejected part holds its pair as a rejected proposal does, whether a part is shown with its word or only its group, and what becomes of the 32's whole-thought rows once their parts are proposed. The last is settled by the build's PR 4 (The path, step 5): the pass replaces or settles each row, as it does any stale proposal.
@@ -507,4 +543,5 @@ SMD-3340 set out to measure SMD-3116's settling labels on the canary, and then t
 - SMD-2872: `docs/one-brain-per-stack.md`, where brains reach each other through the edge.
 - SMD-2937: consolidation and genre.
 - SMD-3340: the settling labels measured, and rows 8 to 12. SMD-4446 builds rows 8 to 11, and SMD-3665's PR 4 produces row 12's closes; SMD-4441, SMD-4442 and SMD-4417 measure beside them.
+- SMD-5565: the 6,000-character window, measured. SMD-5567: the pairs marked part where the writer names none.
 - SMD-3887: the claim-validity record, proposed 2026-11-19. Its read gives an accepted part a mark beside the thought's state, and reads a thought contested while a whole-thought proposal against it is pending, as version 5's 32 are.

@@ -10,10 +10,10 @@ The atomizer takes long, multi-topic text and breaks it into small, self-contain
 
 This recipe ships two workflows:
 
-1. **Generic pack atomizer (`atomize-packs.mjs`)** — walks local JSON "pack" files of memories from any capture source (Instagram, ChatGPT, X/Twitter, journals, etc.), detects compound memories using lightweight heuristics (sentence count, enumeration, semicolon clauses, conjunction density), and splits each compound into atomic children. Supports three LLM providers: OpenRouter (default), Anthropic API, and Claude CLI.
+1. **Generic pack atomizer (`atomize-packs.mjs`)** — walks local JSON "pack" files of memories from any capture source (Instagram, ChatGPT, X/Twitter, journals, etc.), detects compound memories using lightweight heuristics (sentence count, enumeration, semicolon clauses, conjunction density), and splits each compound into atomic children. Supports two LLM providers: OpenRouter (default) and the Anthropic API.
 2. **Gmail re-atomization + audit (`re-atomize-gmail-thought.mjs`, `audit-gmail-pipeline.mjs`, `backfill-gmail-correspondents.mjs`)** — heals a brain's Gmail thoughts where long messages were stored whole-body instead of atomized. Splits the body, captures each atom, records its correspondents as entity mentions, and deletes the original thought, all through the brain's REST core. Comes with an audit that reports scale, metadata completeness, the correspondents' mentions, and a retrieval probe.
 
-The LLM call is [`recipes/_shared/atomize-text.mjs`](../_shared/atomize-text.mjs), with its Claude CLI spawn in [`claude-cli.mjs`](../_shared/claude-cli.mjs) and the From/To/Cc parsing in [`email-address.mjs`](../_shared/email-address.mjs) beside it. [`recipes/gmail-smart-pull`](../gmail-smart-pull/) uses the same three, so run both recipes from a checkout of this repository (SMD-4723, SMD-1317). The shared module's defaults are this recipe's: `openrouter`, with `claude-sonnet-4-5` (Anthropic) or `anthropic/claude-sonnet-4.5` (OpenRouter).
+The LLM call is [`recipes/_shared/atomize-text.mjs`](../_shared/atomize-text.mjs), with the From/To/Cc parsing in [`email-address.mjs`](../_shared/email-address.mjs) beside it. [`recipes/gmail-smart-pull`](../gmail-smart-pull/) uses the same two, so run both recipes from a checkout of this repository (SMD-4723, SMD-1317). The shared module's defaults are this recipe's: `openrouter`, with `claude-sonnet-4-5` (Anthropic) or `anthropic/claude-sonnet-4.5` (OpenRouter).
 
 ## Prerequisites
 
@@ -24,10 +24,9 @@ The LLM call is [`recipes/_shared/atomize-text.mjs`](../_shared/atomize-text.mjs
 - An LLM provider — one of:
   - OpenRouter API key (same one from your Open Brain setup) **recommended, default**
   - Anthropic API key (direct)
-  - Local `claude` CLI on PATH, for `atomize-packs.mjs` only (the Gmail re-atomizer refuses it: see the warning below; must be run from a standalone terminal, not inside a Claude Code session; spawned without a shell, so `CLAUDE_CLI_PATH` must be a bare executable path — on Windows the `claude.exe` from Anthropic's native installer (`irm https://claude.ai/install.ps1 | iex`), since the npm install ships only a `.cmd` shim that cannot be run without a shell)
 
 > [!WARNING]
-> The atomizer used to include a `codex` provider that ran `codex exec --dangerously-bypass-approvals-and-sandbox`. That path was **removed** before this PR. The atomizer feeds arbitrary user-controlled memory/email text into the LLM — running a sandbox-bypass agent on untrusted input is a prompt-injection → local-code-execution primitive. Use one of the providers above. The two HTTP APIs (OpenRouter, Anthropic) only generate text. `claude -p` is an agent with tools, started with this process's environment and in its folder, where `.env.local` holds your keys: the Gmail re-atomizer does not offer it, since a mail's text is untrusted (the maintainer's choice of 2026-12-17); `atomize-packs.mjs` still does, for packs you trust. If you have an older checkout that still references `--provider=codex`, upgrade.
+> The atomizer used to include a `codex` provider that ran `codex exec --dangerously-bypass-approvals-and-sandbox`. That path was **removed**. The atomizer feeds arbitrary user-controlled memory/email text into the LLM — running a sandbox-bypass agent on untrusted input is a prompt-injection → local-code-execution primitive. Use one of the providers above: the two HTTP APIs (OpenRouter, Anthropic) only generate text. The recipes' `claude-cli` provider, which ran `claude -p`, was removed (SMD-5449): an agent CLI fed untrusted text is no text provider, and shutting it in rested on the CLI's undocumented internals. A run that names it is refused at startup, naming the providers to use. If a script of yours still passes `codex` or `claude-cli`, switch it to `openrouter` or `anthropic`; without an API key to spare there is no provider yet (SMD-5443 is filed for a local one).
 
 ## Credentials You'll Need
 
@@ -68,7 +67,7 @@ OPENROUTER_API_KEY=sk-or-v1-your-key
 SELF_EMAILS=you@example.com
 ```
 
-If you prefer the direct Anthropic API, set `ANTHROPIC_API_KEY` and pass `--provider=anthropic` to the scripts. A `.env.example` template ships alongside this recipe; copy it to `.env.local` and fill in real values.
+If you prefer the direct Anthropic API, set `ANTHROPIC_API_KEY` and pass `--provider anthropic` to `atomize-packs.mjs`, or `--provider=anthropic` to the Gmail tools. A `.env.example` template ships alongside this recipe; copy it to `.env.local` and fill in real values.
 
 > [!IMPORTANT]
 > `.env.local` is loaded script-relative (via `import.meta.url` → `fileURLToPath`), so you can run the scripts from any working directory — `node recipes/atomizer/test-atomize.mjs`, `node test-atomize.mjs` from the recipe folder, etc. Keys are UPPER_SNAKE_CASE and single-line values only; `process.env` takes precedence over file values. Bun itself loads `.env` and `.env.local` from the directory you run it in into `process.env`, so those beat this folder's file for the Gmail tools: run them from this folder, or as `bun --no-env-file <script>`.
@@ -109,7 +108,7 @@ Prints how many compound memories were detected and shows 3 samples. No files ch
 ### 3. Live run
 
 ```bash
-node atomize-packs.mjs --source instagram --provider=openrouter --concurrency 4
+node atomize-packs.mjs --source instagram --provider openrouter --concurrency 4
 ```
 
 Each compound memory becomes several children with `memoryId = <parent>-split-<index>` and `metadata.atomization = {parent_id, split_index, split_total, provider}`. Pack files are rewritten in place. A sidecar `atomization-report.json` is written next to each pack directory.
@@ -117,7 +116,7 @@ Each compound memory becomes several children with `memoryId = <parent>-split-<i
 ### 4. Process everything
 
 ```bash
-node atomize-packs.mjs --all --provider=openrouter --concurrency 4
+node atomize-packs.mjs --all --provider openrouter --concurrency 4
 ```
 
 Iterates known sources: instagram, grok, x-twitter, claude, journals, gemini, google-activity, limitless, chatgpt.
@@ -131,7 +130,7 @@ Iterates known sources: instagram, grok, x-twitter, claude, journals, gemini, go
 | `--dry-run` | Detect compounds only; no writes |
 | `--concurrency <N>` | Parallel LLM calls (default 1, clamps to 4 with a warning if higher) |
 | `--data-dir <path>` | Override the pack root (default `./data/atomic-memories`) |
-| `--provider <name>` | `openrouter` (default), `anthropic`, or `claude-cli` |
+| `--provider <name>` | `openrouter` (default) or `anthropic` |
 
 Re-running `atomize-packs.mjs` on the same data is safe: children whose `memoryId` ends in `-split-N` or whose `metadata.atomization.parent_id` is set are skipped on subsequent runs (they are already atomic). By default, `atomization-errors.json` captures only a 60-char preview + fingerprint per failure; set `ATOMIZE_DEBUG_ERRORS=1` to persist full memory text for debugging.
 
@@ -256,15 +255,9 @@ After a Gmail re-atomization + audit cycle, an actual run over a 350-thought STA
 
 ## Troubleshooting
 
-### `atomizeText: claude-cli cannot be invoked from inside a Claude Code session`
+### `atomizeText: unknown provider 'claude-cli'` (or `'codex'`)
 
-The Claude CLI refuses to run when it detects it's already inside a Claude Code session. Fix with one of:
-
-- Run the script from a separate terminal window (not via Claude Code's tool interface).
-- Use `--provider=openrouter` or `--provider=anthropic` — pure HTTP, no CLI at all. OpenRouter is the default; these two are the only providers the Gmail re-atomizer offers.
-
-> [!NOTE]
-> Earlier versions of this recipe supported `--provider=codex` as the nested-Claude-Code workaround. That provider was removed after code review flagged it as a prompt-injection → local-code-execution primitive: the atomizer feeds arbitrary user-controlled email/memory text into a sandbox-bypassed agent. Use `openrouter` or `anthropic` instead.
+Both providers were removed: each ran an agent CLI on the text it splits (see the warning above). Use `--provider openrouter` (the default) or `--provider anthropic` with `atomize-packs.mjs`, and `--provider=openrouter` or `--provider=anthropic` with the Gmail tools.
 
 ### `no JSON array found in LLM response`
 
@@ -288,13 +281,13 @@ The Gmail tools say each refusal by its operation, status, code and fixed words 
 
 ### Failure rate halted the run
 
-`atomize-packs.mjs` halts if more than 2% of the last 100 memories failed. Inspect `atomization-errors.json` in the affected source folder — typical causes are (a) your provider hit a rate cap, (b) the CLI binary path is wrong, or (c) the prompt is being blocked by a content filter on certain memory texts. Fix the root cause and rerun; the script is idempotent — memories whose `memoryId` already ends in `-split-N` or that carry `metadata.atomization.parent_id` are skipped on re-run, so re-splitting the same pack is safe.
+`atomize-packs.mjs` halts if more than 2% of the last 100 memories failed. Inspect `atomization-errors.json` in the affected source folder — typical causes are (a) your provider hit a rate cap, (b) its key is wrong or out of credit, or (c) the prompt is being blocked by a content filter on certain memory texts. Fix the root cause and rerun; the script is idempotent — memories whose `memoryId` already ends in `-split-N` or that carry `metadata.atomization.parent_id` are skipped on re-run, so re-splitting the same pack is safe.
 
 ### Error log / response-body contains sensitive content
 
 Error-path logging now redacts sensitive payloads by default:
 
-- `atomize-text.mjs` gives raw model output and a provider's error body in thrown errors only as a length (its first 120 characters via `ATOMIZE_DEBUG=1`; a Claude CLI exit then shows up to 500 characters of stderr and 200 of stdout). That includes a reply that looks like an array but does not parse, and a provider's success reply that is not JSON: the parser's own message quotes the text, so it is left out.
+- `atomize-text.mjs` gives raw model output and a provider's error body in thrown errors only as a length (its first 120 characters via `ATOMIZE_DEBUG=1`). That includes a reply that looks like an array but does not parse, and a provider's success reply that is not JSON: the parser's own message quotes the text, so it is left out.
 - `atomization-errors.json` persists only a 60-char preview + fingerprint per failure (full memory text via `ATOMIZE_DEBUG_ERRORS=1`).
 - The Gmail tools log a thought by its id, and a refusal by its operation, status, code and fixed words, never the key, `BRAIN_URL` or a value. Some output is the mail's own: the audit prints the top correspondents' addresses, the first 240 characters of sample atoms, and the label names; a re-atomizer `--dry-run` prints each target's `[Email from … to … | Subject: …]` line and previews its first atoms' text. Keep those reports where you keep the mail.
 
