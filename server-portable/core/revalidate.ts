@@ -2,17 +2,19 @@
 // read them, and the brain answers for each whether it is still at that version, and whether it is fit to act on and
 // why not. One read of SMD-3887's thought_validity for the ids (migration 165), the version compared, and the
 // eligibility rule applied (core/eligible.ts). The brain keeps no record of what a client read: the client holds the
-// versions, from a validity read today and from each hit once search, list and fetch carry them (PR 2).
+// versions, from each hit of search_thoughts, list_thoughts and fetch (PR 2, core/versions.ts) or from a validity read.
 //
 // A version is a thought's content fingerprint, and the seq of the newest event in its audit log (the record's row 7).
 // `textMoved` compares the fingerprint alone: an edit of the text as the fingerprint reads it, which folds case and
 // spacing, and is the stored key, which a write outside the brain's own functions can leave behind (review pass 1).
 // `moved` compares what the client held, either part: an edit, or any later event on the thought (a metadata change, a
 // trust change). A seq held as null is a thought read at no event, as validity gives one whose log holds none, and is
-// compared (review pass 1: the schema refused it); a seq not given is not. Where the audit log could not be read now
-// (`unread` names `audit`), the seq reads null for every thought, and the seq is not compared. Neither says whether the
-// thought may be acted on: a thought superseded since writes its event on the thought that supersedes it, and answers
-// unmoved and not eligible, superseded.
+// compared (review pass 1: the schema refused it); a seq not given is not, nor one given beside `auditUnread: true`,
+// which a hit's version carries where the log could not be read when it was read (PR 2's review pass 2: a hit's version
+// given whole was refused for that key, and its seq of null, given alone, read later as an event since). Where the
+// audit log could not be read now (`unread` names `audit`), the seq reads null for every thought, and the seq is not
+// compared. Neither says whether the thought may be acted on: a thought superseded since writes its event on the
+// thought that supersedes it, and answers unmoved and not eligible, superseded.
 
 import type { Principal } from "../auth.ts";
 import type { ValidityThought } from "../validity.ts";
@@ -59,16 +61,19 @@ export type RevalidateResult = { cap: number; thoughts: RevalidatedThought[] };
 export type RevalidateCode = never;
 
 /** One held version against the thought as read now. */
-export function revalidated(held: { id: string; fingerprint?: string; seq?: number | null }, t: ValidityThought): RevalidatedThought {
+export function revalidated(held: { id: string; fingerprint?: string; seq?: number | null; auditUnread?: boolean }, t: ValidityThought): RevalidatedThought {
   const { eligible, reasons, othersMoved } = eligibilityOf(t);
-  const fingerprint = held.fingerprint ?? null, seq = held.seq ?? null;
+  // A seq read under an unread log says nothing: held as none. The input refuses a number beside it (PR 2's review
+  // pass 3), so what `held` echoes, null, is what was given.
+  const seqHeld = held.auditUnread === true ? undefined : held.seq;
+  const fingerprint = held.fingerprint ?? null, seq = seqHeld ?? null;
   const auditUnread = t.unread.includes("audit");
   if (!t.found) return { id: held.id, found: false, held: { fingerprint, seq }, now: null, moved: null, textMoved: null, seqMoved: null, auditUnread, eligible, reasons, othersMoved };
   const now = { fingerprint: t.version.fingerprint, seq: t.version.seq };
   // The input is lower-cased; the stored key is compared in the same case (review pass 2: a key stored in capitals by a
   // write outside the brain's functions read as moved).
   const textMoved = fingerprint === null ? null : fingerprint !== now.fingerprint.toLowerCase();
-  const seqMoved = held.seq === undefined || auditUnread ? null : seq !== now.seq;
+  const seqMoved = seqHeld === undefined || auditUnread ? null : seq !== now.seq;
   const moved = textMoved === null && seqMoved === null ? null : textMoved === true || seqMoved === true;
   return { id: held.id, found: true, held: { fingerprint, seq }, now, moved, textMoved, seqMoved, auditUnread, eligible, reasons, othersMoved };
 }
