@@ -45,6 +45,7 @@ const issue = (identifier: string, createdAt = T0) => ({
 /** A stub git for the bare repository: ensureBareRepo runs with no real git. */
 const bareGit: GitRun = (args) => {
   if (args.includes("for-each-ref")) return { code: 0, stdout: "refs/heads/main\n", stderr: "" };
+  if (args.includes("symbolic-ref") && args.includes("-q")) return { code: 1, stdout: "", stderr: "" }; // no symbolic ref at a kept name (SMD-5327 PR 2b review pass 8)
   if (args.includes("--get")) return { code: 1, stdout: "", stderr: "" };
   if (args.includes("rev-parse")) return { code: 0, stdout: `${"b".repeat(40)}\n`, stderr: "" };
   if (args.includes("config")) return { code: 0, stdout: "local\tcore.bare\n", stderr: "" };

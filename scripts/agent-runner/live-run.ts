@@ -50,7 +50,7 @@ import { isDefaultLimits, limitsText, limitsWarnings, usd } from "./gates.ts";
 import { RUN_LIMITS, parseOptions, runLimitsOf } from "./limits.ts";
 import { run, type RunDeps, type RunInput, type RunSession, type SessionRequest } from "./run.ts";
 import { liveRun, type LiveDeps, type LivePublish, type LiveResult } from "./live.ts";
-import { APP_KEY_FILE, PEM_SHAPE, appClient, canSign, botIdentity, botLogin, prReads, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
+import { APP_KEY_FILE, GITHUB_MAIN_REF, PEM_SHAPE, appClient, canSign, botIdentity, botLogin, prReads, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
 import { REAL_PROCESSES, classify, reconcile, reconcileLines, type ProcessDeps, type ReconcileDeps, type ReconcileResult } from "./reconcile.ts";
 import { brainReady, claimsDir, listTokens, tokenState } from "./claims.ts";
 import { IN_PROGRESS, linearDown, markedLinear, ticketNow } from "./board.ts";
@@ -475,6 +475,13 @@ export function gitRunner(home: string): GitRun {
  */
 export const BARE_REFS_KEPT = /^refs\/(heads\/(main|agent\/.+)|runner\/github-main)$/;
 
+/**
+ * The fixed names BARE_REFS_KEPT keeps, each asked with `symbolic-ref -q` at a sweep (sweepBareRepo): `for-each-ref`
+ * lists no symbolic ref whose target is missing, so one there would never be listed, nor deleted (SMD-5327 PR 2b
+ * review pass 8).
+ */
+export const BARE_NAMES_KEPT = ["refs/heads/main", GITHUB_MAIN_REF] as const;
+
 /** The refs a `git for-each-ref` listing (STRAY_FORMAT) names: a ref name holds no white space, so a line is a name, then, for a symbolic ref, the ref it names. */
 export const STRAY_FORMAT = "--format=%(refname) %(symref)";
 const refsOf = (listing: string): { name: string; symref: string }[] =>
@@ -524,8 +531,8 @@ export function lockBareRepo(bareRepo: string): { ok: true; release: () => void 
 
 /**
  * Delete every ref of the bare repository but `main`, the runner's own `agent/` branches and GitHub's `main` as the
- * runner last fetched it (BARE_REFS_KEPT), and a symbolic ref at any of those names (strayRefs, review pass 7), then
- * the objects only the deleted refs reached. Anything else that wrote a
+ * runner last fetched it (BARE_REFS_KEPT), and a symbolic ref at any of those names (strayRefs, review pass 7), its
+ * target missing or not (BARE_NAMES_KEPT, asked by name, review pass 8), then the objects only the deleted refs reached. Anything else that wrote a
  * ref (a `refs/replace/` or a note) goes the same way. A bare repository made before SMD-4574 was a `clone --bare` of
  * the main checkout, holding its every branch, the maintainer's unpushed work among them, and its tags. Such a
  * repository, told by the RUNNER_MADE file it lacks, keeps no ref at all: its `main` was the checkout's local main,
@@ -559,7 +566,15 @@ export function sweepBareRepo(git: GitRun, bareRepo: string, apply = true, now =
   const strays = (): string[] | string => {
     const refs = git(["-C", bareRepo, "for-each-ref", STRAY_FORMAT]);
     if (refs.code !== 0) return `listing the bare repo's refs failed: ${refs.stderr.trim()}`;
-    return made === "clone" ? refsOf(refs.stdout).map((r) => r.name) : strayRefs(refs.stdout);
+    const listed = made === "clone" ? refsOf(refs.stdout).map((r) => r.name) : strayRefs(refs.stdout);
+    // for-each-ref skips a symbolic ref whose target is missing, so each fixed name kept is asked directly (review pass 8):
+    // exit 0 is a symbolic ref, a stray; 1 is none (a plain ref, or no ref at all); anything else is a read that failed.
+    for (const name of BARE_NAMES_KEPT) {
+      const sym = git(["-C", bareRepo, "symbolic-ref", "-q", name]);
+      if (sym.code === 0 && !listed.includes(name)) listed.push(name);
+      else if (sym.code !== 0 && sym.code !== 1) return `reading whether the bare repo's ${name} is a symbolic ref failed: ${sym.stderr.trim() || `exit ${sym.code}`}`;
+    }
+    return listed;
   };
   const found = strays();
   if (typeof found === "string") return { ok: false, problem: found };

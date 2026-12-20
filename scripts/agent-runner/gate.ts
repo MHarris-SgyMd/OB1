@@ -601,8 +601,8 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
  * branch doesn't (review pass 1). It must be in `main` too, as the bare repository holds it: a commit of the branch's
  * own would pass every other check and drop from the line a check the first run added (review pass 5). That is
  * GITHUB_MAIN_REF, GitHub's `main` as the runner last fetched it, or else `refs/heads/main`, the main checkout's
- * `origin/main`, which can lag GitHub's (review pass 6); a ref missing, or a symbolic ref at its name (review pass 7),
- * fails its alternative, and both failing is a read that failed. Nothing the branch holds above it may bring in a newer one (`newerMainIn`, review pass 4).
+ * `origin/main`, which can lag GitHub's (review pass 6); a ref missing, by its exact name (review pass 8), or a symbolic
+ * ref at its name (review pass 7), fails its alternative, and both failing is a read that failed. Nothing the branch holds above it may bring in a newer one (`newerMainIn`, review pass 4).
  */
 function againstMain(input: GateInput, ciBase: string): { tree: Tree | null; net: DiffEntry[]; unread: string[] } {
   if (!OBJECT_ID.test(ciBase)) return { tree: null, net: [], unread: [`main's commit ${JSON.stringify(shown(ciBase, 80))}: not a full commit id`] };
@@ -624,12 +624,16 @@ function againstMain(input: GateInput, ciBase: string): { tree: Tree | null; net
   // BARE_REFS_KEPT). Exit 0: in it; 1: not; anything else (a ref missing among it): that alternative fails too. The
   // runner writes neither as a symbolic ref, and one planted there would steer the read to any ref it names, the
   // round's own branch among them (review pass 7): `symbolic-ref -q` must exit 1, and the ancestry is read against the
-  // commit id the ref resolves to, never the name.
+  // commit id the ref resolves to, never the name. That id is read by the ref's exact name (`show-ref --verify`), never
+  // `rev-parse`'s, which would take `refs/heads/<ref>` for a missing ref (review pass 8), then peeled to a commit.
   const inRef = (ref: string): { ok: boolean; said: string } => {
     const sym = input.deps.git(["-C", input.bareRepo, "symbolic-ref", "-q", ref]);
     if (sym.code === 0) return { ok: false, said: `${ref} is a symbolic ref (to ${shown(sym.stdout.trim(), 80)}), which the runner never writes` };
     if (sym.code !== 1) return { ok: false, said: `${ref} unread: ${shown(sym.stderr) || `exit ${sym.code}`}` };
-    const at = input.deps.git(["-C", input.bareRepo, "rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]);
+    const exact = input.deps.git(["-C", input.bareRepo, "show-ref", "--verify", "--hash", ref]);
+    const held = exact.stdout.trim();
+    if (exact.code !== 0 || !OBJECT_ID.test(held)) return { ok: false, said: `${ref} unread: ${shown(exact.stderr) || `exit ${exact.code}`}` };
+    const at = input.deps.git(["-C", input.bareRepo, "rev-parse", "--verify", "--end-of-options", `${held}^{commit}`]);
     const id = at.stdout.trim();
     if (at.code !== 0 || !OBJECT_ID.test(id)) return { ok: false, said: `${ref} unread: ${shown(at.stderr) || `exit ${at.code}`}` };
     const r = input.deps.git(["-C", input.bareRepo, "merge-base", "--is-ancestor", ciBase, id]);

@@ -58,6 +58,7 @@ function stubGit(opts: { initCode?: number; fetchCode?: number; rev?: string; co
     calls.push(args);
     if (args.includes("init")) return { code: opts.initCode ?? 0, stdout: "", stderr: opts.initCode ? "init boom" : "" };
     if (args.includes("for-each-ref")) return { code: 0, stdout: listings.length > 1 ? (listings.shift() as string) : listings[0], stderr: "" };
+    if (args.includes("symbolic-ref") && args.includes("-q")) return { code: 1, stdout: "", stderr: "" }; // no symbolic ref at a kept name (review pass 8)
     if (args.includes("--get")) return { code: 1, stdout: "", stderr: "" }; // no remote.origin: a repository the runner made
     if (args.includes("gc")) return { code: opts.gcCode ?? 0, stdout: "", stderr: opts.gcCode ? "gc boom" : "" };
     if (args.includes("fsck")) return { code: 0, stdout: opts.fsck ?? "", stderr: "" };
@@ -506,6 +507,17 @@ export async function selfCheck(): Promise<number> {
       return !plan.ok && plan.problem.includes(`1 stray ref(s), ${GITHUB_MAIN_REF}`) && r.ok && r.swept === 1 && git(["-C", fresh, "rev-parse", "-q", "--verify", GITHUB_MAIN_REF]).code !== 0 && must(["-C", fresh, "rev-parse", "refs/heads/agent/smd-9-x"]) === agentAt
         && JSON.stringify(refsOf(fresh)) === JSON.stringify(["refs/heads/agent/smd-9-gh", "refs/heads/agent/smd-9-x", "refs/heads/agent/smd-9-z", "refs/heads/main"]);
     }, "a symbolic ref at GitHub's main's name is a stray: --plan refuses naming it, and the sweep deletes it, leaving the branch it named (review pass 7)");
+    // Review pass 8: a symbolic ref whose target is missing, which for-each-ref never lists, at each fixed kept name.
+    for (const name of [GITHUB_MAIN_REF, "refs/heads/main"]) {
+      must(["-C", fresh, "symbolic-ref", name, "refs/heads/ghost"]);
+      await ok(() => {
+        const listed = must(["-C", fresh, "for-each-ref", "--format=%(refname)"]).split("\n").includes(name);
+        const plan = sweepBareRepo(git, fresh, false);
+        const r = ensureBareRepo(git, fresh, checkout);
+        return !listed && !plan.ok && plan.problem.includes(`1 stray ref(s), ${name}`) && r.ok && r.swept === 1 && git(["-C", fresh, "symbolic-ref", "-q", name]).code === 1
+          && must(["-C", fresh, "rev-parse", "refs/heads/main"]) === originMain && git(["-C", fresh, "rev-parse", "-q", "--verify", GITHUB_MAIN_REF]).code !== 0;
+      }, `a symbolic ref at ${name} to a ref that doesn't exist, which for-each-ref doesn't list, is a stray all the same: --plan names it, and the sweep deletes it (review pass 8)`);
+    }
 
     // An object written in the sweep's own start second: git prunes what is not past the date it is given, so the date
     // must be a second before the start's, or this object goes. A stray branch makes the sweep due.

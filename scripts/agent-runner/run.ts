@@ -106,7 +106,8 @@ export type RunDeps = {
    * (SMD-5306, SMD-5327 PR 2b review pass 6; github.ts `fetchMain`): read once the gate has passed, so a commit whose workflow files differ from `main`'s is put on `main`
    * and gated again (`ontoMain`) before the suites run and the publish pushes it. Given only to a run asked to publish
    * (live-run.ts); without it the gated commit is published as it is. `kept: false` (the ref's write failed; review
-   * pass 7) changes nothing here: step 7 reads the commit as it did before the ref.
+   * pass 7) changes nothing here but a note in the record naming its detail (review pass 8): step 7 reads the commit as
+   * it did before the ref.
    */
   mainNow?: () => Promise<{ ok: true; sha: string; kept?: boolean; detail?: string } | { ok: false; detail: string }>;
   /** The clock, for the run id and the record's timestamps; the self-check pins it. */
@@ -274,6 +275,9 @@ export async function ontoMain(a: OntoMainArgs): Promise<{ base: string; head: s
     note(`main as GitHub has it couldn't be read, so the gated commit is kept on the run's base: ${trunc(maskTokens(read.detail))}`);
     return null;
   }
+  // Read but not kept as its ref (github.ts fetchMain's `kept: false`): this step goes on as before the ref, and a person
+  // reads why in the record, since a round's gate proves its main by that ref (SMD-5327 PR 2b review pass 8).
+  if (read.kept === false) note(`main as GitHub has it was read but not kept in the bare repository, which this run doesn't need and a rework round's gate does: ${trunc(maskTokens(read.detail ?? "no detail given"))}`);
   const onto = read.sha;
   if (!OBJECT_ID.test(onto)) {
     note(`main as GitHub has it was read as no commit id, so the gated commit is kept on the run's base`);

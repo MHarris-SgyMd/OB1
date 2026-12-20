@@ -283,13 +283,25 @@ const TEXT_BASE_SELECTED = /^\P{Emoji_Presentation}\u{FE0F}$/u;
  * code points (TEXT_BASE_SELECTED: `⚠️` becomes `⚠`, `™️` becomes `™`), and nowhere else: a keycap, a ZWJ sequence
  * (`❤️‍🔥`, `🏳️‍🌈`) and a tag sequence keep theirs, each matched whole by RGI_EMOJI first (SMD-5327 PR 2b review pass 7,
  * the maintainer's call (a)). Such a selector may change nothing a reader sees, so it could carry a bit no reader can
- * be sure of; taken out, the model reads what any reader sees. brief.ts applies it to every outside text a model reads:
- * the ticket's title, description and Verify items, and the feedback's text and file names. A text with no U+FE0F is
+ * be sure of; taken out, the model reads what any reader sees. brief.ts applies it outside code to the ticket's title,
+ * description and Verify items, and to the feedback's rendered text, and refuses such a selector in code or in a file's
+ * name (`textSelectorIn`), where taking it out would change what the text says (review pass 8). A text with no U+FE0F is
  * returned as it is, so a first run's brief is unchanged.
  */
 export function withoutTextSelectors(text: string): string {
   if (!text.includes("\u{FE0F}")) return text;
   return text.replace(RGI_EMOJI, (seq) => (TEXT_BASE_SELECTED.test(seq) ? seq.slice(0, -1) : seq));
+}
+
+/**
+ * The first text character with its lone U+FE0F in a text (TEXT_BASE_SELECTED, as `withoutTextSelectors` would take it
+ * out), as `<U+XXXX><U+FE0F>`, or null (SMD-5327 PR 2b review pass 8): for brief.ts to refuse one in code or a file's
+ * name, which the selector's removal would change.
+ */
+export function textSelectorIn(text: string): string | null {
+  if (!text.includes("\u{FE0F}")) return null;
+  for (const m of text.matchAll(RGI_EMOJI)) if (TEXT_BASE_SELECTED.test(m[0])) return `${codePointName(m[0])}<U+FE0F>`;
+  return null;
 }
 
 /**

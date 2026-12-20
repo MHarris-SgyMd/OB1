@@ -1869,6 +1869,8 @@ export async function selfCheck(): Promise<number> {
       const keptFalse = (bare: string, base: string) => async () => ({ ...(await mainWith(WF_CHANGED, unkept)(bare, base)()), kept: false, detail: "keeping the fetched main as refs/runner/github-main failed: fatal: cannot lock ref" });
       const k = await runScenario({ mainNow: keptFalse, worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
       ok(unkept.n === 1 && k.result.gatePassed === true && k.record.rebase?.outcome === "rebased" && k.record.rebase.onto === unkept.sha && k.result.publishable?.base === unkept.sha, "main read with its ref not kept (`kept: false`) still has the commits put on it, as before the ref (review pass 7)");
+      // Review pass 8: and the record says so, naming fetchMain's detail, for a person to read; with the ref kept, it doesn't.
+      ok(note(k.record, "main as GitHub has it was read but not kept in the bare repository") && note(k.record, "fatal: cannot lock ref") && !note(r.record, "not kept in the bare repository"), "main read with its ref not kept puts a note in the record naming why; one kept puts none (review pass 8)");
     });
 
     await section("main as GitHub has it after the gate: no change where its workflows are the commit's, where it is the base, or where it can't be read (SMD-5306)", async () => {

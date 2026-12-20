@@ -394,6 +394,21 @@ export async function selfCheck(): Promise<number> {
       await ok(() => readsFail(steered, NOT_MAIN) && readsFail(steered, `${GITHUB_MAIN_REF} ${SYMREF}`) && readsFail(steered, "not in refs/heads/main") && JSON.stringify(steered.ciCheckFiles) === "[]", `(the probe) with GitHub's main a symbolic ref to the round's branch, the round's own merge as ciBase is still refused (review pass 7: ${failed(steered)})`);
       await ok(() => readsFail(steeredFresh, `${GITHUB_MAIN_REF} ${SYMREF}`) && JSON.stringify(steeredFresh.ciCheckFiles) === "[]", "the symbolic ref is refused whatever ciBase is: with the checkout's main lagging, the main the round merged fails its reads too");
       await ok(() => readsFail(steeredMain, `refs/heads/main ${SYMREF}`) && readsFail(steeredMain, `${GITHUB_MAIN_REF} unread`) && JSON.stringify(steeredMain.ciCheckFiles) === "[]", "a symbolic ref at refs/heads/main is refused alike");
+      // Review pass 8: each ref is read by its exact name. With GitHub's main missing and the checkout's lagging at M0,
+      // a branch named `refs/heads/refs/runner/github-main` at M1, which `rev-parse` would take for the missing ref, is
+      // no GitHub main.
+      const lookalike = `refs/heads/${GITHUB_MAIN_REF}`;
+      asMain(base);
+      git(["-C", bare, "update-ref", lookalike, newer], fixture);
+      const loose = git(["-C", bare, "rev-parse", "--verify", `${GITHUB_MAIN_REF}^{commit}`], fixture).stdout.trim();
+      const planted = merged({ ciBase: newer });
+      asGitHubMain(newer);
+      const exactNamed = merged({ ciBase: newer });
+      asGitHubMain(null);
+      git(["-C", bare, "update-ref", "-d", lookalike], fixture);
+      asMain(newer2);
+      await ok(() => loose === newer && readsFail(planted, NOT_MAIN) && readsFail(planted, `${GITHUB_MAIN_REF} unread`) && readsFail(planted, "not in refs/heads/main") && JSON.stringify(planted.ciCheckFiles) === "[]", `(the probe) with GitHub's main missing, \`${lookalike}\` at M1, which rev-parse takes for it, fails that alternative, and with the checkout's main lagging the reads fail (review pass 8: ${failed(planted)})`);
+      await ok(() => exactNamed.pass, "with GitHub's main kept beside the lookalike, the round that merged it passes: the exact name is read");
       // Review pass 5: newerMainIn's reads, each failing, injected. Merge-base on a merge's second parent (its last
       // argument ciBase) failing; the listing failing, cut past its bytes, past its count, or holding a line it can't read.
       const isNewerCheck = (args: string[]) => args.includes("--is-ancestor") && args[args.length - 1] === newer;
