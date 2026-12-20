@@ -11913,9 +11913,9 @@ console.log("\n[37b] A page's claimed neighbours from the read's paths (SMD-4517
   assert(said(tieA) === "SMD-1>SMD-2:relates_to@SMD-9:blocks" && said(tieB) === said(tieA), `a tie in the ticket between's relation goes to the relation's order, whatever the input order (${said(tieA)} | ${said(tieB)})`);
 }
 
-console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's board (SMD-4517 PR 2): one read for the listed tickets, grouped by row, its claims live or lapsed, a guard for a neighbour with none; under the agenda's ceiling, or what is left of plan_context's deadline; out of time or failed, every row's note null and said once; the order the agenda's, with the note or without; the nearest first, a lapsed claim first among the equally near; the words, the waiting state, the budget's cut");
+console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's board (SMD-4517 PR 2): one read for the listed tickets, grouped by row, its claims live or lapsed, a guard for a neighbour with none; under the agenda's ceiling, or what is left of plan_context's deadline; out of time or failed, every row's note null and said once; the order the agenda's, with the note or without; one link away alone (SMD-5415), one holding a lapsed claim first; the words, the waiting state, the budget's cut");
 {
-  const { neighboursOf, withNeighbours, NEIGHBOURS_CEILING_MS } = await import("./core/neighbours.ts");
+  const { neighboursOf, withNeighbours, groupNeighbours, NEIGHBOURS_CEILING_MS } = await import("./core/neighbours.ts");
   const { agenda: agendaRead } = await import("./core/agenda.ts");
   const { boardOf, budgetPlan, TICKET_LABELS, BOARD_SHOWN } = await import("./core/plan.ts");
   const say = await import("./render.ts");
@@ -11944,9 +11944,9 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
   const read = await neighboursOf(nStore(answer) as never, ["SMD-1", "SMD-5", "SMD-1", "SMD-9"], { timeoutMs: 500 });
   const readAsk = asks.splice(0);
   assert(readAsk.length === 1 && JSON.stringify(readAsk[0]) === JSON.stringify({ keys: ["SMD-1", "SMD-5", "SMD-9"], opts: { timeoutMs: 500 } }) && read.failed === null && read.waitingUnread === null
-      && said(read.by.get("SMD-1")) === "SMD-4:blocked_by[lapsed] SMD-3:relates_to@SMD-2[live]" && said(read.by.get("SMD-5")) === "SMD-6:original[live PR 2,live PR 3,live PR 4]" && !read.by.has("SMD-9")
+      && said(read.by.get("SMD-1")) === "SMD-4:blocked_by[lapsed]" && said(read.by.get("SMD-5")) === "SMD-6:original[live PR 2,live PR 3,live PR 4]" && !read.by.has("SMD-9")
       && read.by.get("SMD-5")?.[0].claims[0].waiting?.state === "maintainer" && read.by.get("SMD-1")?.[0].claims[0].expiresAt === UNTIL && !JSON.stringify([...read.by.values()]).includes("\"id\""),
-    `one read of the distinct keys under the deadline; each claimed neighbour under its row, the nearest first, its claims live or lapsed, their pieces and waiting state, a neighbour with no claim dropped, no claim id (${said(read.by.get("SMD-1"))} | ${said(read.by.get("SMD-5"))})`);
+    `one read of the distinct keys under the deadline; each claimed neighbour one link away under its row, its claims live or lapsed, their pieces and waiting state; one two links away through a settled ticket left out (SMD-5415), and a neighbour with no claim; no claim id (${said(read.by.get("SMD-1"))} | ${said(read.by.get("SMD-5"))})`);
   // No keys, nothing asked; no time left, nothing asked and said as the deadline; a cancelled statement the deadline too, unlogged; any
   // other failure, and a 57014 with no deadline of ours, failed and logged once each.
   const logged: string[] = [], realError = console.error;
@@ -11964,7 +11964,7 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
       && logged.length === 2 && logged[0].startsWith("neighbours: the claimed neighbours read failed (42501): permission denied") && logged[1].startsWith("neighbours: the claimed neighbours read failed (57014)"),
     `no keys asks nothing; no time left asks nothing and is the deadline; a cancelled statement the deadline, unlogged; any other failure, or a cancel no deadline of ours made, failed and logged (${shortAsks.length} asked; ${logged.map((l) => l.slice(0, 60)).join(" | ")})`);
   const rows = [{ kind: "ticket", key: "SMD-1" }, { kind: "item", key: "an item" }, { kind: "ticket", key: "SMD-9" }];
-  assert(JSON.stringify(withNeighbours(rows, read).map((r) => said(r.claimedNeighbours))) === JSON.stringify(["SMD-4:blocked_by[lapsed] SMD-3:relates_to@SMD-2[live]", "", ""])
+  assert(JSON.stringify(withNeighbours(rows, read).map((r) => said(r.claimedNeighbours))) === JSON.stringify(["SMD-4:blocked_by[lapsed]", "", ""])
       && withNeighbours(rows, broken).every((r) => r.claimedNeighbours === null),
     "a ticket's note from the read, an open item's and a ticket with none empty; a read that did not answer leaves every row's null");
 
@@ -11990,16 +11990,16 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
   const agItems = ag.ok ? ag.value.items : [];
   assert(agAsks.length === 1 && JSON.stringify(agAsks[0]) === JSON.stringify({ keys: ["SMD-1", "SMD-5", "SMD-9"], opts: { timeoutMs: NEIGHBOURS_CEILING_MS } })
       && order(ag) === `1:SMD-1:4 2:SMD-5:3 3:${ITEM}:3 4:SMD-9:2` && agFailed?.ok && order(agFailed) === order(ag)
-      && said(agItems[0]?.claimedNeighbours) === "SMD-4:blocked_by[lapsed] SMD-3:relates_to@SMD-2[live]" && said(agItems[2]?.claimedNeighbours) === "" && said(agItems[3]?.claimedNeighbours) === ""
+      && said(agItems[0]?.claimedNeighbours) === "SMD-4:blocked_by[lapsed]" && said(agItems[2]?.claimedNeighbours) === "" && said(agItems[3]?.claimedNeighbours) === ""
       && ag.ok && ag.value.neighboursUnread === null && agFailed.value.neighboursUnread === "failed" && agFailed.value.items.every((i) => i.claimedNeighbours === null),
     `the agenda asks the read for its tickets alone under its ceiling; the list, ranks and order are the store's with the note or without; a failed read every row's note null and said why (${order(ag)} | ${JSON.stringify(agAsks[0]?.opts)})`);
   const agText = ag.ok ? text(say.renderAgenda(ag)) : "";
   const agFailedText = agFailed?.ok ? text(say.renderAgenda(agFailed)) : "";
-  assert(agText.includes(`1. ticket SMD-1 ("Todo") "SMD-1" — 4: urgent (4) [claimed neighbours: SMD-4, which is blocked by this ticket, a lapsed claim by "claude-code", never released; SMD-3, which relates to SMD-2 (settled), which relates to this ticket, claimed by "claude-code" until ${UNTIL}: check before starting, a lapsed claim may be work paused elsewhere]`)
+  assert(agText.includes(`1. ticket SMD-1 ("Todo") "SMD-1" — 4: urgent (4) [claimed neighbour: SMD-4, which is blocked by this ticket, a lapsed claim by "claude-code", never released: check before starting, a lapsed claim may be work paused elsewhere]`)
       && agText.includes(`2. ticket SMD-5 ("Todo") "SMD-5" — 3: high (3) [claimed neighbour: SMD-6, which is the original this ticket duplicates, claimed by "claude-code" (piece "PR 2") until ${UNTIL}, waiting on the maintainer and claimed by "claude-code" (piece "PR 3") until ${UNTIL} and 1 more claim: check before starting]`)
       && /\n4\. ticket SMD-9 \("Todo"\) "SMD-9" — 2: medium \(2\)\n/.test(agText) && !agText.includes("Claimed neighbours were not read") && !agText.includes("waiting states could not be read")
       && agFailedText.split("Claimed neighbours were not read (the read failed; the server's log says why): no row says whether a ticket near it is under a claim.").length === 2 && !agFailedText.includes("claimed neighbour"),
-    `a row's claimed neighbours in words: how each stands to it, at two links through the settled ticket, its claims live until their lease ends or lapsed, a piece and a waiting state, the claims past two counted; a row with none says nothing; a failed read said once (${agText.match(/1\. .*/)?.[0]?.slice(0, 160)})`);
+    `a row's claimed neighbours in words: how each stands to it, none two links away (SMD-5415), its claims live until their lease ends or lapsed, a piece and a waiting state, the claims past two counted; a row with none says nothing; a failed read said once (${agText.match(/1\. .*/)?.[0]?.slice(0, 160)})`);
   // The claims' waiting state not read: said once beside a note holding a live claim, never without a note.
   const unreadWaiting = await agendaRead(ctxWith({ ...answer, waitingUnread: "before_158" }) as never, P, I);
   const unreadNone = await agendaRead(ctxWith({ neighbours: [], claims: [], waitingUnread: "ungranted" }) as never, P, I);
@@ -12126,32 +12126,49 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
         && !loFlagged.includes("waiting states could not be read"),
       `a waiting state not read beside lapsed claims alone is no flag on the agenda, no entry on the board and no line, nor in the words for a value that flags one (${loAg.ok ? loAg.value.neighboursWaitingUnread : "refused"} ${JSON.stringify(loBoard.notes)})`);
   }
-  // Review pass 3, the maintainer's call: the nearest first, a neighbour holding a lapsed claim first only among the
-  // equally near; those counted past the ones said say how many hold a lapsed claim; the waiting line and the board's
-  // entry judged on the claims said, after the budget.
+  // Review pass 3, the maintainer's call: a neighbour holding a lapsed claim first among the equally near, and since
+  // SMD-5415 the note's are all one link away (the nearest-first order is claimed_neighbours', held in [37d]; two
+  // values built from its grouping hold the far case here); those counted past the ones said say how many hold a
+  // lapsed claim; the waiting line and the board's entry judged on the claims said, after the budget.
   {
     const { claimsUnread } = await import("./core/neighbours.ts");
-    // A live claim on the ticket's parent, one link away, and a lapsed one two links away: the parent first.
-    const parentLapsedFar = { neighbours: [one("SMD-100", "SMD-70", "parent"), two("SMD-100", "SMD-71", "relates_to", "SMD-72", "relates_to")],
-      claims: [claim("SMD-70"), claim("SMD-71", "lapsed")], waitingUnread: null };
-    const nearRead = await neighboursOf(nStore(parentLapsedFar) as never, ["SMD-100"]);
-    const board4 = await boardOf(boardStore(parentLapsedFar) as never, { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => 0);
+    // A live claim on the ticket's parent and two lapsed ones, all one link away (SMD-5415: the note holds none
+    // further): the lapsed ones first; the board keeps one and counts the rest, saying how many hold a lapsed claim.
+    const parentTwoLapsed = { neighbours: [one("SMD-100", "SMD-70", "parent"), one("SMD-100", "SMD-71", "relates_to"), one("SMD-100", "SMD-72", "relates_to")],
+      claims: [claim("SMD-70"), claim("SMD-71", "lapsed"), claim("SMD-72", "lapsed")], waitingUnread: null };
+    const nearRead = await neighboursOf(nStore(parentTwoLapsed) as never, ["SMD-100"]);
+    const board4 = await boardOf(boardStore(parentTwoLapsed) as never, { keys: twenty.map((x) => x.key), notRead: 0 }, 5000, new Map(), () => 0);
     asks.splice(0);
     const cut4 = budgetPlan({ ...planValue, board: board4.board, notes: board4.notes, gaps: board4.gaps } as never);
     const line4 = text(say.renderPlanContext({ ok: true, value: cut4 } as never)).split("\n").find((l) => l.startsWith("1. ticket SMD-100 ")) ?? "";
-    assert(said(nearRead.by.get("SMD-100")) === "SMD-70:parent[live] SMD-71:relates_to@SMD-72[lapsed]" && cut4.board.available && cut4.board.ticketMore?.["SMD-100"]?.neighboursLapsed === 1
-        && line4.endsWith(`[claimed neighbours: SMD-70, which is the parent of this ticket, claimed by "claude-code" until ${UNTIL}; and 1 more, with a lapsed claim: check before starting, a lapsed claim may be work paused elsewhere]`),
-      `a live claim on the parent one link away comes before a lapsed one two links away; the board keeps the parent and says the one it counts holds a lapsed claim, with the hint (${line4.slice(-190)})`);
-    // The agenda's three said live and near; of the two counted, two links away, one lapsed or both.
+    assert(said(nearRead.by.get("SMD-100")) === "SMD-71:relates_to[lapsed] SMD-72:relates_to[lapsed] SMD-70:parent[live]" && cut4.board.available && cut4.board.ticketMore?.["SMD-100"]?.neighboursLapsed === 1
+        && line4.endsWith(`[claimed neighbours: SMD-71, which relates to this ticket, a lapsed claim by "claude-code", never released; and 2 more, 1 with a lapsed claim: check before starting, a lapsed claim may be work paused elsewhere]`),
+      `of three equally near, the two holding a lapsed claim come first; the board keeps one and says how many of the two it counts hold a lapsed claim, with the hint (${line4.slice(-190)})`);
+    // The budget and the words for a value that holds a neighbour two links away, as claimed_neighbours' grouping
+    // (groupNeighbours) gives one: the note's read gives none since SMD-5415, so a lapsed claim counted behind a live
+    // one said no longer comes from it (review pass 1 of SMD-5415 PR 2). The board keeps the parent, live and one link
+    // away, and counts the lapsed one two links away, which brings the hint.
+    const parentLapsedFar = { neighbours: [one("SMD-100", "SMD-70", "parent"), two("SMD-100", "SMD-71", "relates_to", "SMD-72", "relates_to")], claims: [claim("SMD-70"), claim("SMD-71", "lapsed")] };
+    const b4 = board4.board as unknown as { tickets: Record<string, unknown>[] };
+    const farBoard = { ...b4, tickets: b4.tickets.map((x, i) => (i === 0 ? { ...x, claimedNeighbours: groupNeighbours(parentLapsedFar as never).get("SMD-100") ?? [] } : x)) };
+    const cutFar = budgetPlan({ ...planValue, board: farBoard, notes: [], gaps: board4.gaps } as never);
+    const lineFar = text(say.renderPlanContext({ ok: true, value: cutFar } as never)).split("\n").find((l) => l.startsWith("1. ticket SMD-100 ")) ?? "";
+    assert(cutFar.board.available && cutFar.board.ticketMore?.["SMD-100"]?.neighboursLapsed === 1
+        && lineFar.endsWith(`[claimed neighbours: SMD-70, which is the parent of this ticket, claimed by "claude-code" until ${UNTIL}; and 1 more, with a lapsed claim: check before starting, a lapsed claim may be work paused elsewhere]`),
+      `for a value with a neighbour two links away, the board keeps the live one on the parent and says the one it counts holds a lapsed claim, with the hint (${lineFar.slice(-190)})`);
+    // The agenda's words for a value whose three said are live and one link away, and whose two counted, two links
+    // away, hold no lapsed claim, one, or two: built from claimed_neighbours' grouping, as above (review pass 1 of
+    // SMD-5415 PR 2), since the note's read gives none two links away.
     const counted = (lapsedFar: number) => ({ neighbours: [one("SMD-1", "SMD-80", "relates_to"), one("SMD-1", "SMD-81", "relates_to"), one("SMD-1", "SMD-82", "relates_to"),
         two("SMD-1", "SMD-83", "relates_to", "SMD-89", "relates_to"), two("SMD-1", "SMD-84", "relates_to", "SMD-89", "relates_to")],
-      claims: [claim("SMD-80"), claim("SMD-81"), claim("SMD-82"), claim("SMD-83", lapsedFar > 0 ? "lapsed" : "live"), claim("SMD-84", lapsedFar > 1 ? "lapsed" : "live")], waitingUnread: null });
-    const lineOf = async (a: ReturnType<typeof counted>) => {
-      const ag = await agendaRead(ctxWith(a) as never, P, I);
-      return ag.ok ? text(say.renderAgenda(ag)).split("\n").find((l) => l.startsWith("1. ")) ?? "" : "";
+      claims: [claim("SMD-80"), claim("SMD-81"), claim("SMD-82"), claim("SMD-83", lapsedFar > 0 ? "lapsed" : "live"), claim("SMD-84", lapsedFar > 1 ? "lapsed" : "live")] });
+    const agValue = ag.ok ? ag.value : null;
+    const lineOf = (a: ReturnType<typeof counted>) => {
+      if (agValue === null) return "";
+      const value = { ...agValue, items: agValue.items.map((x, i) => (i === 0 ? { ...x, claimedNeighbours: groupNeighbours(a as never).get("SMD-1") ?? [] } : x)) };
+      return text(say.renderAgenda({ ok: true, value } as never)).split("\n").find((l) => l.startsWith("1. ")) ?? "";
     };
-    const [none0, one1, both2] = [await lineOf(counted(0)), await lineOf(counted(1)), await lineOf(counted(2))];
-    asks.splice(0);
+    const [none0, one1, both2] = [lineOf(counted(0)), lineOf(counted(1)), lineOf(counted(2))];
     assert(none0.endsWith("; and 2 more: check before starting]") && one1.endsWith("; and 2 more, 1 with a lapsed claim: check before starting, a lapsed claim may be work paused elsewhere]")
         && both2.endsWith("; and 2 more, each with a lapsed claim: check before starting, a lapsed claim may be work paused elsewhere]"),
       `those counted past the three said say how many hold a lapsed claim, and bring the hint (${one1.slice(-110)} | ${both2.slice(-110)})`);
@@ -12171,7 +12188,7 @@ console.log("\n[37c] A claimed neighbour's note on the agenda and plan_context's
       `the board's waiting entry judged after the budget: a live claim cut behind a lapsed one takes the entry and the line with it; a live claim kept keeps both (${JSON.stringify(m5.after)} | ${JSON.stringify(l5.after)})`);
     // The agenda's words: three lapsed neighbours said, the live one counted: the value flags the waiting state (its
     // claims hold a live one), the words say no line (none said).
-    const lapsedSaid = { neighbours: [one("SMD-1", "SMD-85", "relates_to"), one("SMD-1", "SMD-86", "relates_to"), one("SMD-1", "SMD-87", "relates_to"), two("SMD-1", "SMD-88", "relates_to", "SMD-89", "relates_to")],
+    const lapsedSaid = { neighbours: [one("SMD-1", "SMD-85", "relates_to"), one("SMD-1", "SMD-86", "relates_to"), one("SMD-1", "SMD-87", "relates_to"), one("SMD-1", "SMD-88", "relates_to")],
       claims: [claim("SMD-85", "lapsed"), claim("SMD-86", "lapsed"), claim("SMD-87", "lapsed"), claim("SMD-88")], waitingUnread: "before_158" };
     const lsAg = await agendaRead(ctxWith(lapsedSaid) as never, P, I);
     asks.splice(0);
@@ -12246,6 +12263,26 @@ console.log("\n[37d] claimed_neighbours, one ticket's claimed neighbours as an o
   assert(got.ok && got.value.ticket === "SMD-9" && JSON.stringify(gotAsk) === JSON.stringify([{ keys: ["SMD-9"], opts: { timeoutMs: NEIGHBOURS_CEILING_MS, known: true } }])
       && keys === "SMD-12:blocks[lapsed] SMD-11:relates_to@SMD-10[live PR 2]" && got.value.waitingRead === true && !("waitingUnread" in got.value) && !JSON.stringify(got.value).includes("\"id\""),
     `the ticket read as claim_work reads one and asked once under the agenda's ceiling; its neighbours alone, the nearest first, a released claim not listed, waitingRead true, no claim id (${keys})`);
+  // SMD-5415: the agenda's and plan_context's note, over the same answer, leaves out SMD-11, two links away through the
+  // settled SMD-10, which the operation lists for the agent runner.
+  {
+    const { neighboursOf } = await import("./core/neighbours.ts");
+    const note = await neighboursOf((await ctxOf(answer).store()) as never, ["SMD-9"]);
+    asks.splice(0);
+    const noteKeys = (note.by.get("SMD-9") ?? []).map((n) => `${n.key}${n.via ? `@${n.via.key}` : ""}`).join(" ");
+    assert(noteKeys === "SMD-12" && keys.includes("SMD-11:relates_to@SMD-10"),
+      `the note leaves out the neighbour two links away through a settled ticket, which claimed_neighbours lists (SMD-5415; note ${noteKeys} | operation ${keys})`);
+    // The operation's order, the nearest first (SMD-4517's review pass 3, the maintainer's call): a live claim on the
+    // parent, one link away, ahead of a lapsed one two links away. Held here since the note gives none two links away
+    // (review pass 1 of SMD-5415 PR 2).
+    const parentFar = { neighbours: [two("SMD-9", "SMD-71", "relates_to", "SMD-72", "relates_to"), one("SMD-9", "SMD-70", "parent")],
+      claims: [claim("SMD-71", "lapsed"), claim("SMD-70")], waitingUnread: null, known: ["SMD-9"] };
+    const ordered = await neighboursOp(ctxOf(parentFar) as never, P, { ticket: "SMD-9" } as never);
+    asks.splice(0);
+    const orderKeys = ordered.ok ? ordered.value.neighbours.map((n) => `${n.key}${n.via ? `@${n.via.key}` : ""}[${n.claims.map((c) => c.state).join(",")}]`).join(" ") : "refused";
+    assert(orderKeys === "SMD-70[live] SMD-71@SMD-72[lapsed]",
+      `claimed_neighbours lists a live claim on the parent, one link away, ahead of a lapsed one two links away that the read listed first (${orderKeys})`);
+  }
   // Review pass 1: a ticket that is no key is refused, never answered "none", and nothing is asked; 115's marks and
   // white space are read away as claim_work reads them; a read past the ceiling fails the call.
   const { claimTicketKey } = await import("./core/neighbours.ts");
@@ -15417,6 +15454,638 @@ console.log("\n[42] The override mark on a priority (SMD-5390 PR 2): a pending o
       && JSON.stringify((planTickets[2].inheritedFrom as Record<string, unknown>)) === JSON.stringify({ kind: "ticket", key: "SMD-50", override: { findingId: FID, agents: [{ level: 2 }], source: { level: 3 }, foundAt: AT } })
       && !JSON.stringify(planTickets).includes("claude-code"),
     `plan_context's board marks its tickets in the agenda's order, a source the knowledge's marks hold not asked again; the line and the key say it; the compact value carries it, a source's alone, no maker (${JSON.stringify(boardAsks)} ${text(planReply).match(/2\. ticket SMD-5.*/)?.[0]})`);
+}
+
+console.log("\n[43] What is fit to act on, and the revalidation read (SMD-3900 PR 1): the maintainer's rule over the validity read's three axes, every state of each against an independent statement of it; an id that is no thought; the version held against the version now, each part; the core's read in the order asked, a repeat answered again, the ids read once and lower-cased, a row missing or a refusal of the call a fault; the reply's words and its value");
+{
+  const { eligibilityOf, reasonWords, ELIGIBLE_VALIDITY, ELIGIBLE_FRESHNESS } = await import("./core/eligible.ts");
+  const { revalidated, revalidate } = await import("./core/revalidate.ts");
+  const { VALIDITY_STATES, REVIEW_STATES, FRESHNESS_STATES } = await import("./validity.ts");
+  const say = await import("./render.ts");
+  const ID = "39000000-0000-4000-8000-000000000001", FP = "a".repeat(64);
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  // A thought's line in the reply: its first line is the rule, then a line a thought.
+  const lineOf = (t: object) => (say.renderRevalidate({ ok: true, value: { cap: 100, thoughts: [t] } } as never).content[0] as { text: string }).text.split("\n")[1];
+  const thought = (validity: string, review: string, freshness: string, version: { fingerprint: string; seq: number | null } = { fingerprint: FP, seq: 7 }) =>
+    ({ id: ID, found: true as const, version, validity: { state: validity, found: validity === "unknown" ? "unchallenged" : validity, records: [], settledMore: 0 },
+       review: { state: review, records: [] }, freshness: { state: freshness, kinds: [], records: [] }, unread: [] }) as never;
+  // The rule, stated again here apart from its code: eligible iff validity is unchallenged or supported, freshness is
+  // current, legacy or none, and review is not unknown; the reasons, validity's, then review's, then freshness's.
+  const wrong: string[] = [];
+  let combos = 0, eligibleCount = 0;
+  for (const v of VALIDITY_STATES) for (const r of REVIEW_STATES) for (const f of FRESHNESS_STATES) {
+    combos++;
+    const expect: string[] = [];
+    if (!["unchallenged", "supported"].includes(v)) expect.push(`validity:${v}`);
+    if (r === "unknown") expect.push("review:unknown");
+    if (!["current", "legacy", "none"].includes(f)) expect.push(`freshness:${f}`);
+    const got = eligibilityOf(thought(v, r, f));
+    if (got.eligible) eligibleCount++;
+    const said = got.reasons.map((x) => `${x.axis}:${x.state}`);
+    if (got.eligible !== (expect.length === 0) || said.join() !== expect.join()) wrong.push(`${v}/${r}/${f}: ${got.eligible} ${said.join()}`);
+  }
+  assert(combos === 6 * 6 * 6 && wrong.length === 0 && eligibleCount === 2 * 5 * 3 && same([...ELIGIBLE_VALIDITY], ["unchallenged", "supported"]) && same([...ELIGIBLE_FRESHNESS], ["current", "legacy", "none"]),
+    `every combination of the three axes' states (${combos}) judged as the rule says: eligible only for validity unchallenged or supported, freshness current, legacy or none, and review not unknown (${eligibleCount} eligible), every reason that holds in axis order (${wrong.slice(0, 3).join(" | ")})`);
+  // The decided cases by name: a pending review alone leaves nothing out (the side that would stand); legacy is fresh.
+  const standing = eligibilityOf(thought("unchallenged", "pending", "current")), legacy = eligibilityOf(thought("supported", "decided", "legacy"));
+  const gone = (forgotten: boolean | null) => eligibilityOf({ id: ID, found: false, forgotten, forgottenAt: null, unread: [] } as never);
+  assert(standing.eligible && legacy.eligible && !eligibilityOf(thought("contested", "pending", "current")).eligible
+      && JSON.stringify(gone(true).reasons) === '[{"axis":"thought","state":"forgotten"}]' && JSON.stringify(gone(false).reasons) === '[{"axis":"thought","state":"not_found"}]'
+      && JSON.stringify(gone(null).reasons) === '[{"axis":"thought","state":"not_found"}]' && !gone(true).eligible
+      && reasonWords({ axis: "validity", state: "superseded" }) === "superseded" && reasonWords({ axis: "freshness", state: "stale" }) === "freshness stale"
+      && reasonWords({ axis: "review", state: "unknown" }) === "review unknown" && reasonWords({ axis: "thought", state: "forgotten" }) === "forgotten" && reasonWords({ axis: "thought", state: "not_found" }) === "not found",
+    "the decided cases: the side a pending proposal would leave standing is eligible, its review pending; legacy freshness is fresh; the side that falls is not; an id that is no thought is forgotten where the ledger says so, else not found; each reason in words");
+
+  // The maintainer's third choice (2026-12-18): a lineage row stale only through another thought's edit is not counted,
+  // and those thoughts are listed; a row on the thought's own text counts, and so does one whose `moved` cannot be read.
+  const OTHER = "39000000-0000-4000-8000-0000000000ff", THIRD = "39000000-0000-4000-8000-0000000000fe";
+  const lrow = (state: string, moved?: unknown) => ({ kind: "proposal", artifact: "p", produced_by: "consolidate", state, ...(moved === undefined ? {} : { moved }) });
+  const staleBy = (rows: object[], v = "unchallenged") => ({ ...(thought(v, "pending", "stale") as object), freshness: { state: "stale", kinds: [], records: rows } }) as never;
+  const said = (e: { eligible: boolean; reasons: { axis: string; state: string }[]; othersMoved: string[] }) => `${e.eligible}|${e.reasons.map((x) => `${x.axis}:${x.state}`).join()}|${e.othersMoved.join()}`;
+  const othersOnly = eligibilityOf(staleBy([lrow("stale", [OTHER.toUpperCase()]), lrow("stale", [OTHER, THIRD]), lrow("current", [])]));
+  const ownToo = eligibilityOf(staleBy([lrow("stale", [OTHER]), lrow("stale", [OTHER, ID.toUpperCase()])]));
+  const plusRequested = eligibilityOf(staleBy([lrow("stale", [OTHER]), lrow("requested", [])]));
+  const unreadMoved = [eligibilityOf(staleBy([lrow("stale")])), eligibilityOf(staleBy([lrow("stale", [])])), eligibilityOf(staleBy([lrow("stale", [5])])), eligibilityOf(staleBy([lrow("stale", OTHER)]))];
+  const fallsEdited = eligibilityOf(staleBy([lrow("stale", [OTHER])], "unresolved"));
+  const noOthers = eligibilityOf(thought("unchallenged", "none", "current"));
+  // Review pass 4: a requested row counts whoever's text moved, as 165 gives it after a rebuild of the other thought.
+  const requestedOther = eligibilityOf({ ...(thought("unchallenged", "pending", "requested") as object), freshness: { state: "requested", kinds: [], records: [lrow("requested", [OTHER])] } } as never);
+  assert(said(othersOnly) === `true||${THIRD},${OTHER}` && said(ownToo) === `false|freshness:stale|${OTHER}` && said(plusRequested) === `false|freshness:requested|${OTHER}`
+      && unreadMoved.every((e) => said(e) === "false|freshness:stale|") && said(fallsEdited) === `false|validity:unresolved|${OTHER}`
+      && said(noOthers) === "true||" && same(gone(true).othersMoved, []) && said(requestedOther) === "false|freshness:requested|",
+    `a row stale only through other thoughts' edits is not counted, those thoughts listed once, lower-cased and sorted; a row on its own text counts, in any case; a requested row still leaves it out, one naming only another thought too, and names none; a moved list that cannot be read counts; the falling side stays out on validity (${[othersOnly, ownToo, plusRequested, fallsEdited].map(said).join(" ; ")})`);
+  const atHeld = (rows: object[]) => lineOf(revalidated({ id: ID, fingerprint: FP, seq: 7 }, staleBy(rows)));
+  const othersLine = atHeld([lrow("stale", [OTHER])]), bothLine = atHeld([lrow("stale", [OTHER]), lrow("stale", [ID])]);
+  const requestedLine = atHeld([lrow("stale", [OTHER]), lrow("requested", [])]);
+  assert(othersLine === `- ${ID}: fit to act on; views stale only through 1 other thought(s) edited or removed, not counted; at the version held (now seq 7).`
+      && bothLine === `- ${ID}: NOT fit to act on (freshness stale); also views stale through 1 other thought(s) edited or removed; at the version held (now seq 7).`
+      && requestedLine === `- ${ID}: NOT fit to act on (freshness requested); views stale only through 1 other thought(s) edited or removed, not counted; at the version held (now seq 7).`
+      && same(revalidated({ id: ID }, staleBy([lrow("stale", [OTHER])])).othersMoved, [OTHER]) && same(revalidated({ id: ID }, thought("unchallenged", "none", "current")).othersMoved, []),
+    `the revalidation read carries othersMoved, and its line says a view stale only through others, not counted, or, beside a row stale on its own text, also through others (review pass 4) (${othersLine} | ${bothLine})`);
+
+  // The version held against the version now: each part compared where held, null where neither was.
+  const now = thought("unchallenged", "none", "none", { fingerprint: FP, seq: 7 });
+  const r = (held: { fingerprint?: string; seq?: number }) => revalidated({ id: ID, ...held }, now);
+  const none = r({}), same7 = r({ fingerprint: FP, seq: 7 }), edited = r({ fingerprint: "b".repeat(64), seq: 7 }), evented = r({ fingerprint: FP, seq: 6 }), seqOnly = r({ seq: 7 }), printOnly = r({ fingerprint: "b".repeat(64) });
+  const noLog = revalidated({ id: ID, seq: 3 }, thought("unchallenged", "none", "none", { fingerprint: FP, seq: null }));
+  const missing = revalidated({ id: ID, fingerprint: FP, seq: 2 }, { id: ID, found: false, forgotten: false, forgottenAt: null, unread: [] } as never);
+  assert(none.moved === null && none.textMoved === null && none.held.fingerprint === null && none.held.seq === null && none.eligible
+      && same7.moved === false && same7.textMoved === false && edited.moved === true && edited.textMoved === true && evented.moved === true && evented.textMoved === false
+      && seqOnly.moved === false && seqOnly.textMoved === null && printOnly.moved === true && printOnly.textMoved === true && noLog.moved === true
+      && missing.found === false && missing.now === null && missing.moved === null && missing.textMoved === null && missing.held.seq === 2 && !missing.eligible,
+    "the version held against now: nothing held compares nothing; the same version is unmoved; another fingerprint moved, its text too; another seq alone moved, its text as held; a seq held and none now moved; an id that is no thought compares nothing and is not eligible");
+  // Review pass 1: a seq held as null is a thought read at no event, as validity gives one whose log holds none, and is
+  // compared; where the audit log could not be read now, every seq reads null, and the seq is not compared.
+  const atNoEvent = thought("unchallenged", "none", "none", { fingerprint: FP, seq: null });
+  const auditUnread = { ...(thought("unchallenged", "none", "none", { fingerprint: FP, seq: null }) as object), unread: ["audit"] } as never;
+  const nullNull = revalidated({ id: ID, seq: null }, atNoEvent), nullThen7 = revalidated({ id: ID, seq: null }, now);
+  const blindSeq = revalidated({ id: ID, seq: 7 }, auditUnread), blindBoth = revalidated({ id: ID, fingerprint: "b".repeat(64), seq: 7 }, auditUnread);
+  assert(nullNull.moved === false && nullNull.held.seq === null && nullThen7.moved === true && nullThen7.textMoved === null
+      && blindSeq.moved === null && blindBoth.moved === true && blindBoth.textMoved === true,
+    "a seq held as null is compared: at no event still unmoved, an event since moved; with the audit log unread the seq is not compared, the fingerprint still is");
+  // Review pass 2: the audit log unread is said, in the value and the words; a stored key in capitals is compared in the
+  // case the input is read in.
+  const blindSame = revalidated({ id: ID, fingerprint: FP, seq: 6 }, auditUnread);
+  const capsStored = revalidated({ id: ID, fingerprint: FP }, thought("unchallenged", "none", "none", { fingerprint: FP.toUpperCase(), seq: 7 }));
+  assert(blindSame.moved === false && blindSame.auditUnread && !nullNull.auditUnread && blindSeq.auditUnread && capsStored.textMoved === false && capsStored.moved === false
+      && lineOf({ ...blindSame, id: ID }) === `- ${ID}: fit to act on; its fingerprint as held (no seq compared: the audit log could not be read, so an event since is not seen) (now seq unread).`
+      && lineOf({ ...blindSeq, id: ID }) === `- ${ID}: fit to act on; nothing compared: no fingerprint held, and no seq compared: the audit log could not be read (now seq unread).`,
+    `with the audit log unread the answer says so (auditUnread), an unmoved fingerprint said as no more than that and a seq alone said as nothing compared; a key stored in capitals reads as held (${lineOf({ ...blindSame, id: ID })})`);
+  // The input's own rules (review pass 1: held only by test-rest-sql, which no mutant run reached): a null seq taken,
+  // a fingerprint trimmed and lower-cased and of 64 hex digits, an unknown key refused, the list 1 to 100.
+  const { SPECS } = await import("./core/schemas.ts");
+  const { z } = await import("zod");
+  const input = z.object(SPECS.revalidate.inputSchema);
+  const parsed = input.safeParse({ thoughts: [{ id: ` ${ID.toUpperCase()} `, fingerprint: ` ${"A".repeat(64)} `, seq: null }] });
+  const refusedOf = (v: unknown) => !input.safeParse(v).success;
+  assert(parsed.success && parsed.data.thoughts[0].fingerprint === "a".repeat(64) && parsed.data.thoughts[0].seq === null && parsed.data.thoughts[0].id === ID.toUpperCase()
+      && refusedOf({ thoughts: [{ id: ID, fingerprint: "a".repeat(63) }] }) && refusedOf({ thoughts: [{ id: ID, fingerprint: "g".repeat(64) }] })
+      && refusedOf({ thoughts: [{ id: ID, seq: -1 }] }) && refusedOf({ thoughts: [{ id: ID, seq: 1.5 }] }) && refusedOf({ thoughts: [{ id: ID, version: 3 }] })
+      && refusedOf({ thoughts: [] }) && refusedOf({ thoughts: Array.from({ length: 101 }, () => ({ id: ID })) }) && !refusedOf({ thoughts: Array.from({ length: 100 }, () => ({ id: ID })) })
+      && refusedOf({ thoughts: [{ id: "not-a-uuid" }] })
+      // Review pass 5: the published pattern takes the capitals the input takes, so a client checking against it can
+      // send back a key validity gave in capitals.
+      && new RegExp(String(((z.toJSONSchema(input, { io: "input" }) as unknown as { properties: { thoughts: { items: { properties: { fingerprint: { pattern: string } } } } } }).properties.thoughts.items.properties.fingerprint.pattern))).test("A".repeat(64)),
+    `the input takes a null seq and a fingerprint in capitals or padded, as its lower case; it refuses a fingerprint of 63 digits or not hex, a negative or fractional seq, an unknown key, an empty list, 101 thoughts and an id that is no uuid; 100 pass (${JSON.stringify(parsed.success ? parsed.data.thoughts[0] : parsed.error.issues[0])})`);
+
+  // The core's read: one validity read of the distinct ids, lower-cased; each thought answered in the order asked, a
+  // repeat against its own version; a row the read did not answer, and a refusal of the call, a fault.
+  const A = "39000000-0000-4000-8000-00000000000a", B = "39000000-0000-4000-8000-00000000000b";
+  const row = (id: string, fingerprint: string, seq: number, state = "unchallenged") => ({ ...(thought(state, "none", "none", { fingerprint, seq }) as object), id });
+  let asked: string[] = [];
+  const ctxOf = (answer: (ids: string[]) => unknown) => ({ store: async () => ({ thoughtValidity: async (ids: string[]) => { asked = ids; return answer(ids); } }) }) as never;
+  const good = await revalidate(ctxOf(() => ({ ok: true, cap: 100, thoughts: [row(A, FP, 4), row(B, FP, 9, "superseded")] })), { name: "k", scope: "read" } as never,
+    { thoughts: [{ id: A.toUpperCase(), seq: 4 }, { id: B, fingerprint: FP }, { id: A, seq: 3 }] } as never);
+  const gv = good.ok ? good.value : null;
+  const faultOf = async (answer: unknown) => { try { await revalidate(ctxOf(() => answer), { name: "k", scope: "read" } as never, { thoughts: [{ id: A }] } as never); return "none"; } catch (e) { return (e as Error).message; } };
+  const short = await faultOf({ ok: true, cap: 100, thoughts: [] });
+  const tooMany = await faultOf({ ok: false, error: "TOO_MANY", cap: 100, given: 101 }), unreadable = await faultOf({ ok: false, error: "NOT_READABLE", cap: 100, unread: ["thoughts"] }), noIds = await faultOf({ ok: false, error: "NO_IDS", cap: 100 });
+  assert(gv !== null && gv.cap === 100 && gv.thoughts.map((t) => t.id).join() === [A, B, A].join() && gv.thoughts[0].moved === false && gv.thoughts[2].moved === true
+      && !gv.thoughts[1].eligible && gv.thoughts[1].moved === false && JSON.stringify(gv.thoughts[1].reasons) === '[{"axis":"validity","state":"superseded"}]'
+      && /answered no row for/.test(short) && /TOO_MANY/.test(tooMany) && /cannot read thoughts/.test(unreadable) && /NO_IDS/.test(noIds),
+    `the core reads each thought once, answers in the order asked with a repeat against its own version, judges each by the rule, and takes a row missing or a refusal of the call for a fault (${gv?.thoughts.map((t) => `${t.moved}/${t.eligible}`).join(" ")} | ${short.slice(0, 40)})`);
+  // The ids asked of the store: distinct and lower-cased, in the order first asked.
+  await revalidate(ctxOf(() => ({ ok: true, cap: 100, thoughts: [row(A, FP, 4), row(B, FP, 9)] })), { name: "k", scope: "read" } as never,
+    { thoughts: [{ id: B }, { id: A.toUpperCase() }, { id: B }] } as never);
+  assert(same(asked, [B, A]), `the store is asked each id once, lower-cased, in the order first asked (${asked.join()})`);
+
+  // The reply: the rule in a line, then a line a thought; the value is the read's JSON and quotes no thought.
+  const reply = say.renderRevalidate(good);
+  const t43 = (reply.content[0] as { text: string }).text;
+  assert(t43.startsWith("3 thought(s) revalidated against the versions held (up to 100 a call). Fit to act on: validity unchallenged or supported, freshness current, legacy or none (a view stale only through another thought's edit or removal not counted), and no axis unknown.")
+      && t43.includes(`- ${A}: fit to act on; its seq as held (no fingerprint held) (now seq 4).`) && t43.includes(`- ${B}: NOT fit to act on (superseded); its fingerprint as held (no seq held, so an event since is not seen) (now seq 9).`)
+      && t43.includes(`- ${A}: fit to act on; moved since the version held: a later event (no fingerprint held, so whether its text moved is not said) (now seq 4).`)
+      && JSON.stringify(reply.structuredContent) === JSON.stringify(gv),
+    `the reply says the rule, then each thought's verdict and where it stands against the version held; its value is the read's (${t43.split("\n")[1]})`);
+  const ghostReply = say.renderRevalidate({ ok: true, value: { cap: 100, thoughts: [{ ...missing, id: B }, { ...edited, id: A }, { ...none, id: A }] } } as never);
+  const gt = (ghostReply.content[0] as { text: string }).text;
+  assert(gt.includes(`- ${B}: NOT fit to act on (not found).`) && gt.includes(`- ${A}: fit to act on; moved since the version held: its fingerprint moved (an edit) (now seq 7).`)
+      && gt.includes(`- ${A}: fit to act on; nothing compared: no version held (now seq 7).`),
+    "an id that is no thought says why, alone; an edit says its text moved; nothing held says there was nothing to compare");
+  // Review pass 3: each part said as compared or not (seqMoved beside textMoved): a later event with the text as held, a
+  // seq alone as held, a fingerprint alone as held with no seq held.
+  const printSame = r({ fingerprint: FP });
+  const partsReply = say.renderRevalidate({ ok: true, value: { cap: 100, thoughts: [{ ...evented, id: A }, { ...seqOnly, id: B }, { ...printSame, id: ID }] } } as never);
+  const pt = (partsReply.content[0] as { text: string }).text;
+  assert(evented.seqMoved === true && seqOnly.seqMoved === false && printSame.seqMoved === null && printSame.textMoved === false && printSame.moved === false
+      && none.seqMoved === null && missing.seqMoved === null && blindSame.seqMoved === null && same7.seqMoved === false
+      && pt.includes(`- ${A}: fit to act on; moved since the version held: a later event, its fingerprint as held (now seq 7).`)
+      && pt.includes(`- ${B}: fit to act on; its seq as held (no fingerprint held) (now seq 7).`)
+      && pt.includes(`- ${ID}: fit to act on; its fingerprint as held (no seq held, so an event since is not seen) (now seq 7).`),
+    `seqMoved is null where no seq was compared; the reply says a later event with the text as held, a seq alone as held, and a fingerprint alone as held with no seq held (${pt.split("\n").slice(1).join(" | ")})`);
+}
+
+console.log("\n[44] Support records over the contract (SMD-3896 PR 2, migration 173): the `support` argument's shape refused by the schema before anything is written, each of the validator's rules; a capture-only key refused REFUSED_SUPPORT_SCOPE before the store is asked; update_thought with support alone accepted, the thought not written, if_unchanged_since read against it, a thought that is not there NOT_FOUND; the store asked under the key's envelope and its scope, the sources cited; record_support's answers read whole, a shape it does not name a fault; the reply's support line and value for written, replaced, unchanged and refused; thought_support and thought_dependents as values and words (found, derived_from, none, not found, forgotten; truncated by the row past the limit, and at the cap); review passes 1 to 3: a support write that raises beside a write that landed a value (UNAVAILABLE), the record's fingerprint where it names none, a source by its client_key and one named twice in a set refused REFUSED_INPUT, a capture's cites, each malformed answer a fault; the tools' scope, routes and read-only hints, and the refusals' statuses");
+{
+  const { createCore } = await import("./core/index.ts");
+  const { SPECS } = await import("./core/schemas.ts");
+  const { z } = await import("zod");
+  const say = await import("./render.ts");
+  const { normaliseSupportWrite, normaliseSupportOf, normaliseSupportDependent } = await import("./support.ts");
+  const { REFUSAL_STATUS } = await import("./rest/routes.ts");
+  const { scopeOf } = await import("./tools.ts");
+  const T = "00000000-0000-4000-8000-000000004301", A = "00000000-0000-4000-8000-000000004302", B = "00000000-0000-4000-8000-000000004303";
+  const F1 = "00000000-0000-4000-8000-000000004311", F0 = "00000000-0000-4000-8000-000000004310", SUCC = "00000000-0000-4000-8000-000000004320";
+  // Review pass 1: ids with hex letters, whose upper case is another spelling; a client_key and the thought keeping it.
+  const HX = "abcdef01-0000-4000-8000-00000000abcd", KEY = "00000000-0000-4000-8000-0000000043cc", KEPT = "00000000-0000-4000-8000-0000000043cd", ELSEWHERE = "00000000-0000-4000-8000-0000000043ce";
+  const AT = "2026-12-18T09:00:00.000Z";
+  const text44 = (r: { content: { text: string }[] }) => r.content[0]?.text ?? "";
+  // A call that raises answers a refusal coded THROWN with its message, so its row fails and says why.
+  const caught44 = <T>(p: Promise<T>): Promise<T> => p.catch((e: unknown) => ({ ok: false as const, refusal: { code: `THROWN: ${(e as Error).message}`, retryable: false } }) as never);
+  const record = { entries: [{ source_id: A, relation: "supports", set: 1 }, { source_id: B, relation: "contradicts" }], coverage: "complete" };
+
+  // The shape, by the schema, through capture's and update's inputs alike: each of 173's rules refused before anything
+  // is written, with a path naming the entry where one is at fault.
+  const captureInput = z.object(SPECS.capture_thought.inputSchema).strict(), updateInput = z.object(SPECS.update_thought.inputSchema).strict();
+  const shaped = (support: unknown) => { const r = captureInput.safeParse({ content: "c", support }); return r.success ? "ok" : r.error.issues.map((i) => i.path.join(".")).join("|"); };
+  const entry = (e: Record<string, unknown>) => ({ entries: [e], coverage: "unknown" });
+  const shapes = {
+    whole: shaped(record),
+    contradictsNull: shaped(entry({ source_id: A, relation: "contradicts", set: null })),
+    twoSets: shaped({ entries: [{ source_id: A, relation: "supports", set: 1 }, { source_id: A, relation: "assumes", set: 2 }], coverage: "unknown" }),
+    recipe: shaped({ ...record, fingerprint: "abc", recipe: { model: "m", prompt_version: "v1" } }),
+    none: shaped({ entries: [], coverage: "unknown" }),
+    tooMany: shaped({ entries: Array.from({ length: 201 }, (_, i) => ({ source_id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`, relation: "supports", set: 1 })), coverage: "unknown" }),
+    notId: shaped(entry({ source_id: "x", relation: "supports", set: 1 })),
+    relation: shaped(entry({ source_id: A, relation: "bogus", set: 1 })),
+    noSet: shaped(entry({ source_id: A, relation: "supports" })),
+    nullSet: shaped(entry({ source_id: A, relation: "summarises", set: null })),
+    halfSet: shaped(entry({ source_id: A, relation: "supports", set: 1.5 })),
+    zeroSet: shaped(entry({ source_id: A, relation: "supports", set: 0 })),
+    bigSet: shaped(entry({ source_id: A, relation: "supports", set: 201 })),
+    contradictsSet: shaped(entry({ source_id: A, relation: "contradicts", set: 1 })),
+    twice: shaped({ entries: [{ source_id: A, relation: "supports", set: 1 }, { source_id: A.toUpperCase(), relation: "assumes", set: 1 }], coverage: "unknown" }),
+    twiceNoSet: shaped({ entries: [{ source_id: A, relation: "contradicts" }, { source_id: A, relation: "contradicts", set: null }], coverage: "unknown" }),
+    coverage: shaped({ entries: record.entries, coverage: "partial" }),
+    entryKey: shaped(entry({ source_id: A, relation: "supports", set: 1, weight: 2 })),
+    writer: shaped({ ...record, writer: { name: "forged" } }),
+    recipeShort: shaped({ ...record, recipe: { model: "m" } }),
+    recipeMore: shaped({ ...record, recipe: { model: "m", prompt_version: "v", temperature: 0 } }),
+    blankPrint: shaped({ ...record, fingerprint: "  " }),
+    nulPrint: shaped(entry({ source_id: A, relation: "supports", set: 1, source_fingerprint: `a${String.fromCharCode(0)}b` })),
+    // Review pass 1: an id with hex letters, so its upper case differs (A's digits alone read the same either way).
+    twiceMixed: shaped({ entries: [{ source_id: HX, relation: "supports", set: 1 }, { source_id: HX.toUpperCase(), relation: "assumes", set: 1 }], coverage: "unknown" }),
+    longModel: shaped({ ...record, recipe: { model: "m".repeat(201), prompt_version: "v" } }),
+    model200: shaped({ ...record, recipe: { model: "m".repeat(200), prompt_version: "v" } }),
+    loneModel: shaped({ ...record, recipe: { model: `m${String.fromCharCode(0xd800)}`, prompt_version: "v" } }),
+  };
+  const nullOnUpdate = updateInput.safeParse({ id: T, support: null }).success;
+  const aloneOnUpdate = updateInput.safeParse({ id: T, support: record }).success;
+  assert(shapes.whole === "ok" && shapes.contradictsNull === "ok" && shapes.twoSets === "ok" && shapes.recipe === "ok"
+      && shapes.none === "support.entries" && shapes.tooMany === "support.entries" && shapes.notId === "support.entries.0.source_id" && shapes.relation === "support.entries.0.relation"
+      && shapes.noSet === "support.entries.0.set" && shapes.nullSet === "support.entries.0.set" && shapes.halfSet === "support.entries.0.set" && shapes.zeroSet === "support.entries.0.set" && shapes.bigSet === "support.entries.0.set"
+      && shapes.contradictsSet === "support.entries.0.set" && shapes.twice === "support.entries.1.source_id" && shapes.twiceNoSet === "support.entries.1.source_id"
+      && shapes.coverage === "support.coverage" && shapes.entryKey === "support.entries.0" && shapes.writer === "support" && shapes.recipeShort === "support.recipe.prompt_version"
+      && shapes.recipeMore === "support.recipe" && shapes.blankPrint === "support.fingerprint" && shapes.nulPrint === "support.entries.0.source_fingerprint"
+      && shapes.twiceMixed === "support.entries.1.source_id" && shapes.longModel === "support.recipe.model" && shapes.model200 === "ok" && shapes.loneModel === "support.recipe.model"
+      && !nullOnUpdate && aloneOnUpdate,
+    `the schema holds 173's shape: a record with a contradicting source in no set, a source in two sets and a recipe pass; no entry or 201, a source that is no id, a relation of none of the five, a set missing, null, fractional, 0 or 201 where one is needed, a contradicting source in a set, a source twice in a set (in any case, or twice in none), a coverage of neither word, a key not of the shape (a writer among them), a recipe short or long, a blank fingerprint and a NUL, a text past 200 characters and a lone surrogate are each refused at its path (a mixed-case id named twice in one set too); update takes support alone, and refuses null (${JSON.stringify(shapes)} null:${nullOnUpdate})`);
+
+  // A capture-only key: refused by scope before the store is asked, so nothing is written and no model is called.
+  const touched: string[] = [];
+  // No `then`: ctx.store() is awaited, and a thenable that never settles would hang the suite rather than fail the row.
+  const watched = new Proxy({}, { get: (_t, prop) => { if (prop === "then") return undefined; touched.push(String(prop)); return async () => { throw new Error(`the store was asked ${String(prop)}`); }; } });
+  const capCore = createCore({ env: () => ({}) as never, door: "test", store: async () => watched as never });
+  const byHook = await caught44(capCore.capture({ name: "hook", scope: "capture", keyHash: "h" } as never, { content: "[44] a capture-only key's summary", support: record } as never));
+  assert(!byHook.ok && byHook.refusal.code === "REFUSED_SUPPORT_SCOPE" && byHook.refusal.retryable === false && touched.length === 0 && REFUSAL_STATUS.REFUSED_SUPPORT_SCOPE === 403
+      && /^Refused: `support` needs a key that can read — a capture-only key cannot send a support record\. Nothing was written\./.test(text44(say.renderCapture(byHook))),
+    `a capture-only key's support is refused REFUSED_SUPPORT_SCOPE (403 over REST), final, before the store is asked, and said so (${byHook.ok ? "ok" : byHook.refusal.code}; asked ${touched.join(",") || "nothing"})`);
+
+  // record_support's answers, read whole: each success and each refusal, in the API's names; an answer of a shape
+  // or a word this server does not name is a fault that carries nothing of the record.
+  const written = { ok: true, id: F1, replaced: null, thought_id: T, entries: 2, sets: 1, state: "supported", fallen: [], thought_moved: false };
+  const replaced = { ...written, replaced: F0, state: "unsupported", fallen: [{ source_id: A, source_state: "superseded", superseded_by: SUCC }] };
+  const unchanged = { ok: true, id: F1, thought_id: T, unchanged: true, state: "supported", fallen: [], thought_moved: true };
+  const refusalsDb = [
+    { ok: false, error: "BAD_RECORD", id: T, reason: "a support record's coverage is complete or unknown" },
+    { ok: false, error: "SELF_REFERENCE", id: T },
+    { ok: false, error: "THOUGHT_NOT_FOUND", id: T },
+    { ok: false, error: "FORGOTTEN", id: T, forgotten_at: "2026-12-18T09:00:00+00:00" },
+    { ok: false, error: "THOUGHT_MOVED", id: T, fingerprint: "f-old", now: "f-new" },
+    { ok: false, error: "SOURCE_NOT_FOUND", id: T, sources: [{ source_id: A, forgotten: true }, { source_id: B, forgotten: false }] },
+    { ok: false, error: "SOURCE_MOVED", id: T, sources: [{ source_id: A, fingerprint: "fa", now: "fb" }] },
+    { ok: false, error: "CONCURRENT_RECORD", id: T },
+  ];
+  const thrown44 = (r: unknown) => { try { normaliseSupportWrite(r, "record_support"); return "read"; } catch (e) { return (e as Error).message; } };
+  assert(JSON.stringify(normaliseSupportWrite(written, "w")) === JSON.stringify({ ok: true, unchanged: false, facetId: F1, replacedFacetId: null, entries: 2, sets: 1, state: "supported", fallen: [], thoughtMoved: false })
+      && JSON.stringify(normaliseSupportWrite(replaced, "w")) === JSON.stringify({ ok: true, unchanged: false, facetId: F1, replacedFacetId: F0, entries: 2, sets: 1, state: "unsupported", fallen: [{ sourceId: A, sourceState: "superseded", supersededBy: SUCC }], thoughtMoved: false })
+      && JSON.stringify(normaliseSupportWrite(unchanged, "w")) === JSON.stringify({ ok: true, unchanged: true, facetId: F1, state: "supported", fallen: [], thoughtMoved: true })
+      && JSON.stringify(refusalsDb.map((r) => normaliseSupportWrite(r, "w"))) === JSON.stringify([
+        { ok: false, error: "BAD_RECORD", reason: "a support record's coverage is complete or unknown" }, { ok: false, error: "SELF_REFERENCE" }, { ok: false, error: "THOUGHT_NOT_FOUND" },
+        { ok: false, error: "FORGOTTEN", forgottenAt: "2026-12-18T09:00:00.000Z" }, { ok: false, error: "THOUGHT_MOVED", fingerprint: "f-old", now: "f-new" },
+        { ok: false, error: "SOURCE_NOT_FOUND", sources: [{ sourceId: A, forgotten: true }, { sourceId: B, forgotten: false }] }, { ok: false, error: "SOURCE_MOVED", sources: [{ sourceId: A, fingerprint: "fa", now: "fb" }] }, { ok: false, error: "CONCURRENT_RECORD" }])
+      && [thrown44({ ok: false, error: "NEW_CODE", id: T }), thrown44({ ...written, state: "unknown" }), thrown44({ ...written, fallen: [{ source_id: A, source_state: "lost" }] }), thrown44(null), thrown44({ ok: false, error: "SOURCE_MOVED", sources: [] })]
+        .every((m) => m.startsWith("record_support answered") && !m.includes(T)),
+    `record_support's answers read whole in the API's names: written (no record replaced), replaced (a source fallen with its successor), unchanged (the thought moved), and each refusal with what it named; an unknown code, the unknown state, a fallen source's unknown state, no envelope and an empty source list are faults naming the call and nothing of the record`);
+
+  // The store's thoughtsNamed for the stubs below: `named` maps a lower-cased client_key to the thought keeping it.
+  const thoughtsNamed44 = (named: Record<string, string>) => async (names: string[]) =>
+    new Map(names.flatMap((n) => (named[n.toLowerCase()] ? [[n.toLowerCase(), named[n.toLowerCase()]] as [string, string]] : [])));
+
+  // update_thought with support alone: the record written and the thought not, under the key's envelope and scope,
+  // its sources cited and the thought opened; with a patch beside it, after the edit.
+  // The store as update_thought meets it: `answer` is record_support's (a function: the write raises), `version` the
+  // thought's as thoughtVersion reads it (null: no thought), `named` the client_keys thoughtsNamed resolves.
+  const updateOver = (answer: Record<string, unknown> | (() => never), version: { at: string | null; fingerprint: string } | null = { at: AT, fingerprint: "fp-read" }, named: Record<string, string> = {}) => {
+    const asked: Record<string, any>[] = [], logged: unknown[] = [], updates: Record<string, any>[] = [], order: string[] = [];
+    const store = {
+      thoughtsNamed: thoughtsNamed44(named),
+      thoughtVersion: async () => { order.push("version"); return version; },
+      getThought: async () => ({ id: T, content: "c", metadata: {}, created_at: AT, updated_at: AT }), textForgottenAt: async () => null,
+      recordSupport: async (o: Record<string, unknown>) => { order.push("support"); asked.push(o); return normaliseSupportWrite(typeof answer === "function" ? answer() : answer, "record_support"); },
+      updateThought: async (o: Record<string, unknown>) => { order.push("update"); updates.push(o); return { ok: true, id: T, updatedAt: AT, stamp: {}, metadataMerged: true, sameText: true }; },
+      logActions: async (rows: unknown[]) => { logged.push(...rows); },
+    };
+    const core = createCore({ env: () => ({ OB1_LLM_BASE_URL: "http://embed.invalid/v1", OB1_QUERY_LOG: "on" }) as never, door: "test", store: async () => store as never });
+    return { core, asked, logged, updates, order };
+  };
+  const writer44 = { name: "writer", scope: "write", agentId: "00000000-0000-4000-8000-0000000043aa", keyHash: "h" } as never;
+  const alone = updateOver(written);
+  const aloneOut = await alone.core.updateThought(writer44, { id: T, support: { entries: [{ source_id: A, relation: "supports", set: 1 }, { source_id: A, relation: "supports", set: 2 }, { source_id: B, relation: "contradicts" }], coverage: "complete" } } as never);
+  const nothing = await updateOver(written).core.updateThought(writer44, { id: T } as never);
+  assert(aloneOut.ok && aloneOut.value.supportOnly === true && aloneOut.value.updatedAt === undefined && alone.updates.length === 0 && alone.asked.length === 1
+      && alone.asked[0].thought === T && JSON.stringify(alone.asked[0].actor) === JSON.stringify({ name: "writer", agentId: "00000000-0000-4000-8000-0000000043aa", via: "test" }) && alone.asked[0].scope === "write"
+      && JSON.stringify(aloneOut.value.support) === JSON.stringify(normaliseSupportWrite(written, "w"))
+      && JSON.stringify(alone.logged) === JSON.stringify([{ tool: "update_thought", agentId: "00000000-0000-4000-8000-0000000043aa", targetId: T, tier: undefined }, { tool: "update_thought/support", agentId: "00000000-0000-4000-8000-0000000043aa", targetId: A, tier: undefined }, { tool: "update_thought/support", agentId: "00000000-0000-4000-8000-0000000043aa", targetId: B, tier: undefined }].map((r) => JSON.parse(JSON.stringify(r))))
+      && !nothing.ok && nothing.refusal.code === "REFUSED_NOTHING_TO_UPDATE",
+    `support alone is an update: the record written under the key's envelope and scope, the thought not written (no updated_at), the thought opened and each source cited once; with nothing at all, refused as before (${JSON.stringify(alone.logged)})`);
+
+  // if_unchanged_since against the thought as it stands; a thought record_support does not find, never was or was
+  // forgotten, NOT_FOUND as an edit's; every other refusal a value, the tool answering.
+  const stale = updateOver(written, { at: "2026-12-18T10:00:00.000Z", fingerprint: "fp-read" });
+  const staleOut = await stale.core.updateThought(writer44, { id: T, support: record, if_unchanged_since: AT } as never);
+  const fresh = updateOver(written);
+  const freshOut = await fresh.core.updateThought(writer44, { id: T, support: record, if_unchanged_since: AT } as never);
+  const noRow = updateOver(written, null);
+  const noRowOut = await noRow.core.updateThought(writer44, { id: T, support: record, if_unchanged_since: AT } as never);
+  const gone = await updateOver({ ok: false, error: "THOUGHT_NOT_FOUND", id: T }).core.updateThought(writer44, { id: T, support: record } as never);
+  const forgot = await updateOver({ ok: false, error: "FORGOTTEN", id: T, forgotten_at: AT }).core.updateThought(writer44, { id: T, support: record } as never);
+  const missingSrc = updateOver({ ok: false, error: "SOURCE_NOT_FOUND", id: T, sources: [{ source_id: A, forgotten: false }] });
+  const missingOut = await missingSrc.core.updateThought(writer44, { id: T, support: record } as never);
+  assert(!staleOut.ok && staleOut.refusal.code === "REFUSED_STALE_READ" && JSON.stringify(staleOut.refusal) === JSON.stringify({ code: "REFUSED_STALE_READ", retryable: false, id: T, currentUpdatedAt: "2026-12-18T10:00:00.000Z" }) && stale.asked.length === 0
+      && freshOut.ok && fresh.asked.length === 1 && !noRowOut.ok && noRowOut.refusal.code === "NOT_FOUND" && noRow.asked.length === 0
+      && !gone.ok && JSON.stringify(gone.refusal) === JSON.stringify({ code: "NOT_FOUND", retryable: false, id: T }) && !forgot.ok && forgot.refusal.code === "NOT_FOUND"
+      && missingOut.ok && missingOut.value.support?.ok === false && missingSrc.logged.length === 0,
+    `support alone checks if_unchanged_since against the thought as it stands (written since: a stale read, nothing asked; not since: written; no thought: NOT_FOUND); record_support's THOUGHT_NOT_FOUND and FORGOTTEN are the edit's NOT_FOUND; SOURCE_NOT_FOUND is a value, nothing cited (${JSON.stringify([staleOut, gone, forgot].map((o) => (o.ok ? "ok" : o.refusal.code)))})`);
+
+  const patched = updateOver(replaced);
+  const patchedOut = await patched.core.updateThought(writer44, { id: T, metadata_patch: { summary_model: "m" }, support: record } as never);
+  assert(patchedOut.ok && patched.updates.length === 1 && patched.asked.length === 1 && patchedOut.value.supportOnly === undefined && patchedOut.value.support?.ok === true
+      && patched.order.join() === "version,update,support" && patched.asked[0].record.fingerprint === "fp-read" && patched.asked[0].textWritten === undefined
+      && JSON.stringify((patched.logged as { tool: string }[]).map((r) => r.tool)) === JSON.stringify(["update_thought", "update_thought/support", "update_thought/support"])
+      && text44(say.renderUpdate(patchedOut)).endsWith(`\n\nSupport record written as ${F1}, replacing ${F0}: 2 entries in 1 set; it reads unsupported. Already fallen: ${A} superseded by ${SUCC}; the record keeps it, as what its writer used.`),
+    `beside a patch, the edit is written first and the record after it, naming the version read just before the edit (review pass 1); the sources cited in the edit's batch; the reply's last line says the record replaced, its state and the source already fallen (${text44(say.renderUpdate(patchedOut)).split("\n").slice(-1)[0]})`);
+
+  // The words and the value of each answer: capture's and update's support line, the value's guarded fields (the
+  // fingerprints and a shape's reason in the text alone), the update alone's reply naming no updated_at.
+  const capReply = (support: unknown) => say.renderCapture({ ok: true, value: { id: T, existed: false, reader: true, tags: { topics: ["t"], type: "idea" }, embeddings: { allowed: true, reason: "r" }, chat: { allowed: true, reason: "r", base: "b" }, chunks: 0, contextFailures: 0, headWindow: null, recapture: null, support: support === null ? null : normaliseSupportWrite(support, "w") } } as never);
+  const last = (r: { content: { text: string }[] }) => text44(r).split("\n\n").slice(-1)[0];
+  const lines44 = {
+    written: last(capReply(written)), unchanged: last(capReply(unchanged)),
+    bad: last(capReply(refusalsDb[0])), moved: last(capReply(refusalsDb[4])), missing: last(capReply(refusalsDb[5])), srcMoved: last(capReply(refusalsDb[6])), concurrent: last(capReply(refusalsDb[7])),
+  };
+  const capValue = (support: unknown) => capReply(support).structuredContent.support;
+  const aloneReply = say.renderUpdate(aloneOut);
+  const aloneRefused = say.renderUpdate(missingOut);
+  assert(lines44.written === `Support record written as ${F1}: 2 entries in 1 set; it reads supported.`
+      && lines44.unchanged === `Support record unchanged (${F1}): the same record stands; it reads supported. The thought's text moved while the record was written: it names the version read first.`
+      && lines44.bad === `Support record not written — the brain refused its shape (BAD_RECORD): "a support record's coverage is complete or unknown". The thought stands, captured.`
+      && lines44.moved === `Support record not written — its fingerprint "f-old" is not the thought's text now, "f-new" (THOUGHT_MOVED): send the record with the fingerprint now, or none. The thought stands, captured.`
+      && lines44.missing === `Support record not written — no thought has ${A}, ${B} (SOURCE_NOT_FOUND; forgotten: ${A}): drop them, or name the thoughts that stand. The thought stands, captured.`
+      && lines44.srcMoved === `Support record not written — ${A} (read at "fa", now "fb") moved since the fingerprint given (SOURCE_MOVED): read it again. The thought stands, captured.`
+      && lines44.concurrent.startsWith("Support record not written — another record of this thought was written beside it at the same moment (CONCURRENT_RECORD)")
+      && !text44(capReply(null)).includes("Support record")
+      && JSON.stringify(capValue(written)) === JSON.stringify({ ok: true, unchanged: false, facetId: F1, replacedFacetId: null, entries: 2, sets: 1, state: "supported", fallen: [], thoughtMoved: false })
+      && JSON.stringify(capValue(replaced)) === JSON.stringify({ ok: true, unchanged: false, facetId: F1, replacedFacetId: F0, entries: 2, sets: 1, state: "unsupported", fallen: [{ sourceId: A, sourceState: "superseded", supersededBy: SUCC }], thoughtMoved: false })
+      && JSON.stringify(capValue(refusalsDb[6])) === JSON.stringify({ ok: false, error: "SOURCE_MOVED", sources: [{ sourceId: A }] }) && JSON.stringify(capValue(refusalsDb[0])) === JSON.stringify({ ok: false, error: "BAD_RECORD" })
+      && capValue(null) === null
+      && text44(aloneReply) === `Thought ${T}: its text and metadata untouched. Support record written as ${F1}: 2 entries in 1 set; it reads supported.` && !text44(aloneReply).includes("updated_at")
+      && (aloneReply.structuredContent as Record<string, unknown>).supportOnly === true
+      && text44(aloneRefused).endsWith("(SOURCE_NOT_FOUND): drop it, or name the thoughts that stand. Nothing was written.") && !aloneRefused.isError,
+    `the reply's last line says the record written, unchanged (the thought moved meanwhile) or refused by each code, the thought standing; no record, no line; the value carries ids, counts and words, the fingerprints and a shape's reason in the text alone; support alone names no updated_at, and a refused record says nothing was written, the tool answering (${JSON.stringify(lines44)})`);
+
+  // The reads. thought_support: support_of's answer whole, in the API's names; no thought and a forgotten one found
+  // false, told apart; a word it does not name a fault.
+  const dbSupport = { thought_id: T, origin: "support", state: "supported", coverage: "complete", thought_moved: false,
+    entries: [{ source_id: A, relation: "supports", set: 1, source_state: "moved" }, { source_id: B, relation: "contradicts", set: null, source_state: "superseded" }],
+    sets: [{ set: 1, standing: true, entries: 1 }], facet_id: F1, writer: { name: "claude-code@laptop", agent_id: "00000000-0000-4000-8000-0000000043aa", kind: "agent", trust: "agent", scope: "write" },
+    recipe: { model: "qwen3:4b", prompt_version: "v1" }, written_at: "2026-12-18T09:00:00+00:00" };
+  const dbDerived = { thought_id: T, origin: "derived_from", state: "unknown", coverage: "unknown", thought_moved: null, entries: [{ source_id: A, relation: "derived_from", set: null, source_state: "superseded" }], sets: [], facet_id: null, writer: null, recipe: null, written_at: null };
+  const dbNone = { ...dbDerived, origin: "none", state: "none", entries: [] };
+  const readOver = (supportOf: unknown, deps: Record<string, unknown>[] = []) => {
+    const limits: number[] = [];
+    const core = createCore({ env: () => ({}) as never, door: "test", store: async () => ({
+      supportOf: async () => normaliseSupportOf(supportOf, "support_of"),
+      supportDependents: async (_s: string, limit: number) => { limits.push(limit); return deps.slice(0, Math.min(limit, 2000)).map((r) => normaliseSupportDependent(r, "support_dependents")); },
+    }) as never });
+    return { core, limits };
+  };
+  const reader44 = { name: "reader", scope: "read", keyHash: "h" } as never;
+  const sup = await readOver(dbSupport).core.thoughtSupport(reader44, { id: T.toUpperCase() } as never);
+  const der = await readOver(dbDerived).core.thoughtSupport(reader44, { id: T } as never);
+  const non = await readOver(dbNone).core.thoughtSupport(reader44, { id: T } as never);
+  const nf = await readOver(null).core.thoughtSupport(reader44, { id: T } as never);
+  const fg = await readOver({ forgotten: true }).core.thoughtSupport(reader44, { id: T } as never);
+  const readThrown = (r: unknown) => { try { normaliseSupportOf(r, "support_of"); return "read"; } catch (e) { return (e as Error).message; } };
+  const supText = sup.ok ? text44(say.renderThoughtSupport(sup, T)) : "";
+  assert(sup.ok && JSON.stringify(sup.value) === JSON.stringify({ found: true, thoughtId: T, origin: "support", state: "supported", coverage: "complete", thoughtMoved: false,
+        entries: [{ sourceId: A, relation: "supports", set: 1, sourceState: "moved" }, { sourceId: B, relation: "contradicts", set: null, sourceState: "superseded" }], sets: [{ set: 1, standing: true, entries: 1 }],
+        facetId: F1, writer: { name: "claude-code@laptop", agentId: "00000000-0000-4000-8000-0000000043aa", kind: "agent", trust: "agent", scope: "write" }, recipe: { model: "qwen3:4b", promptVersion: "v1" }, writtenAt: AT })
+      && JSON.stringify(say.renderThoughtSupport(sup, T).structuredContent) === JSON.stringify(sup.value)
+      && supText === [`Support of ${T}: its support record reads supported (a whole set of its sources stands), coverage complete.`,
+        `Record ${F1}, written ${AT} by "claude-code@laptop" ("agent"), by model "qwen3:4b" at prompt "v1".`, "Sets: set 1 stands (1 entry).",
+        "Entries (2):", `- ${A}: supports, set 1 — moved`, `- ${B}: contradicts, in no set — superseded`].join("\n")
+      && der.ok && der.value.found && der.value.state === "unknown" && text44(say.renderThoughtSupport(der, T)) === [`Support of ${T}: no support record; its derived_from is listed, not judged — state unknown, coverage unknown.`, "Entries (1):", `- ${A}: derived_from, in no set — superseded`].join("\n")
+      && non.ok && text44(say.renderThoughtSupport(non, T)) === `Support of ${T}: none recorded — no support record and no derived_from.`
+      && nf.ok && JSON.stringify(nf.value) === '{"found":false}' && text44(say.renderThoughtSupport(nf, T)) === `No thought has the id ${T}.`
+      && fg.ok && JSON.stringify(fg.value) === '{"found":false,"forgotten":true}' && text44(say.renderThoughtSupport(fg, T)).startsWith(`Thought ${T} was forgotten`)
+      && [readThrown({ ...dbSupport, state: "first_hand" }), readThrown({ ...dbSupport, entries: [{ source_id: A, relation: "supports", set: 1, source_state: "lost" }] }), readThrown({ forgotten: false })].every((m) => m.startsWith("support_of answered")),
+    `thought_support reads support_of whole in the API's names (the writer's agent id and the recipe's prompt version too), the value its JSON beside the words; a derived_from reading unknown, listed; none; no thought found false; a forgotten one found false and forgotten, each said; a state, a source state or a shape it does not name a fault (${supText.split("\n")[0]})`);
+
+  // thought_dependents: the store asked for one row past the limit; a page that fills the limit with more beyond
+  // truncated, one that does not not; at the cap of 1999, one under the brain's clamp of 2000, the same (review
+  // pass 1: a cap of 2000 read a full page truncated though it held every row).
+  const depRow = (i: number) => ({ thought_id: `00000000-0000-4000-8000-${String(5000 + i).padStart(12, "0")}`, origin: i % 2 ? "derived_from" : "support", relation: i % 2 ? "derived_from" : "supports", set_no: i % 2 ? null : 1, facet_id: i % 2 ? null : F1 });
+  const rows44 = Array.from({ length: 2001 }, (_, i) => depRow(i));
+  const three = readOver(null, rows44.slice(0, 3));
+  const atThree = await three.core.thoughtDependents(reader44, { id: T, limit: 3 } as never);
+  const atTwo = await readOver(null, rows44.slice(0, 3)).core.thoughtDependents(reader44, { id: T, limit: 2 } as never);
+  const capFull = await readOver(null, rows44.slice(0, 2000)).core.thoughtDependents(reader44, { id: T, limit: 1999 } as never);
+  const capShort = await readOver(null, rows44.slice(0, 1999)).core.thoughtDependents(reader44, { id: T, limit: 1999 } as never);
+  const capText = capFull.ok ? text44(say.renderThoughtDependents(capFull, T)).split("\n")[0] : "";
+  const none44 = await readOver(null, []).core.thoughtDependents(reader44, { id: T, limit: 5 } as never);
+  const depText = atTwo.ok ? text44(say.renderThoughtDependents(atTwo, T)) : "";
+  const depSchema = z.object(SPECS.thought_dependents.inputSchema).strict();
+  assert(three.limits.join() === "4" && atThree.ok && atThree.value.dependents.length === 3 && atThree.value.truncated === false
+      && atTwo.ok && atTwo.value.dependents.length === 2 && atTwo.value.truncated === true
+      && JSON.stringify(atTwo.value.dependents[0]) === JSON.stringify({ thoughtId: rows44[0].thought_id, origin: "support", relation: "supports", set: 1, facetId: F1 })
+      && JSON.stringify(atTwo.value.dependents[1]) === JSON.stringify({ thoughtId: rows44[1].thought_id, origin: "derived_from", relation: "derived_from", set: null, facetId: null })
+      && capFull.ok && capFull.value.truncated === true && capFull.value.dependents.length === 1999 && capShort.ok && capShort.value.truncated === false && capShort.value.dependents.length === 1999
+      && capText === `Resting on ${T}, 1999 rows; more stand beyond these, past the 1999 one read gives:`
+      && depText === [`Resting on ${T}, 2 rows; more stand beyond these (raise \`limit\`, up to 1999):`, `- ${rows44[0].thought_id}: its support record ${F1}, supports, set 1`, `- ${rows44[1].thought_id}: its derived_from`].join("\n")
+      && none44.ok && text44(say.renderThoughtDependents(none44, T)) === `Nothing rests on ${T}: no support record names it, and no thought's derived_from does.`
+      && depSchema.safeParse({ id: T }).success && (depSchema.parse({ id: T }) as { limit: number }).limit === 500 && depSchema.safeParse({ id: T, limit: 1999 }).success && !depSchema.safeParse({ id: T, limit: 2000 }).success && !depSchema.safeParse({ id: T, limit: 0 }).success,
+    `thought_dependents asks for one row past the limit: a page with more beyond truncated, one without not; at the cap of 1999 a page with a row beyond truncated, one holding every row not, and no raise offered there; each row in the API's names; said, and none said; the limit 500 by default, 1 to 1999 (${JSON.stringify({ limits: three.limits, two: atTwo.ok && atTwo.value.truncated, cap: capFull.ok && capFull.value.truncated })})`);
+
+  // ── Review pass 1 ──
+  // A support write that raises beside a write that landed (the maintainer's rule: the thought stands): the edit and
+  // the capture answer ok, their own write reported and logged, `support` UNAVAILABLE with a few words of the
+  // server's, never the database's text; alone, where nothing else was written, the raise is the call's fault.
+  const denied = () => { throw Object.assign(new Error("permission denied for table thought_facets"), { errno: "42501" }); };
+  const editDenied = updateOver(denied);
+  const editDeniedOut = await caught44(editDenied.core.updateThought(writer44, { id: T, content: "[44] the edited text", support: record } as never));
+  const editMalformed = await caught44(updateOver({ ok: true, id: F1 }).core.updateThought(writer44, { id: T, metadata_patch: { k: "v" }, support: record } as never));
+  const aloneDenied = updateOver(denied);
+  const aloneDeniedOut = await aloneDenied.core.updateThought(writer44, { id: T, support: record } as never).then((o: { ok: boolean }) => `answered ${o.ok}`, (e: Error) => `raised: ${e.message}`);
+  const editDeniedText = editDeniedOut.ok ? text44(say.renderUpdate(editDeniedOut)) : "";
+  assert(editDeniedOut.ok && editDeniedOut.value.updatedAt === AT && editDeniedOut.value.contentChange === "no_vector" && editDenied.updates.length === 1
+      && JSON.stringify(editDeniedOut.value.support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: false, reason: "no_support_grant" })
+      && JSON.stringify((editDenied.logged as { tool: string; targetId: string }[]).map((r) => `${r.tool} ${r.targetId}`)) === JSON.stringify([`update_thought ${T}`])
+      && editDeniedText.includes("\nupdated_at: 2026-12-18T09:00:00.000Z\n") && !editDeniedText.includes("permission denied")
+      && editDeniedText.endsWith("\n\nSupport record not written — the brain did not take it: the server's role lacks the support grant group (UNAVAILABLE). The edit stands. An operator must grant the server's role the support group (cd db && bun migrate.ts --grant <role> --groups support; preflight's support row names it); until then update_thought's `support` alone fails too.")
+      && JSON.stringify((say.renderUpdate(editDeniedOut).structuredContent as Record<string, unknown>).support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: false, reason: "no_support_grant" })
+      && editMalformed.ok && JSON.stringify(editMalformed.value.support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: false, reason: "answer_unread" })
+      && text44(say.renderUpdate(editMalformed)).endsWith("\n\nSupport record unconfirmed — the brain's answer was not one this server reads: the server and the brain are of different versions (UNAVAILABLE). The edit stands. An operator must bring the server and the brain to one version; until then update_thought's `support` alone fails too. The brain answered, so the record may stand: once the server and the brain are of one version, thought_support reads it.")
+      && aloneDeniedOut === "raised: permission denied for table thought_facets" && aloneDenied.updates.length === 0,
+    `a support write that raises after an edit landed is a value, UNAVAILABLE, the edit answered and logged and its updated_at said, the words saying the edit stands and, a role without the group waiting on an operator (review pass 2), what the operator must do, nothing of the database's text; an answer the server does not read the same, not retryable, the record perhaps standing; alone, the raise is the call's (${editDeniedOut.ok ? JSON.stringify(editDeniedOut.value.support) : editDeniedOut.refusal.code} | ${aloneDeniedOut})`);
+
+  // The capture's side, over a store as capture meets it: the egress gate refuses both model calls (no local
+  // endpoint), so the thought is written without a vector, as a capture with its provider away is.
+  const captureOver = (answer: Record<string, unknown> | (() => never), opts: { named?: Record<string, string>; keyAt?: { id: string; clientKey: string | null } | null; existed?: boolean } = {}) => {
+    const asked: Record<string, any>[] = [], logged: { tool: string; targetId: string }[] = [], written: unknown[] = [];
+    const store = {
+      textForgottenAt: async () => null,
+      thoughtsNamed: thoughtsNamed44(opts.named ?? {}),
+      keyAtText: async () => opts.keyAt ?? null,
+      captureThought: async (o: unknown) => { written.push(o); return { id: T, existed: opts.existed ?? false }; },
+      recordSupport: async (o: Record<string, unknown>) => { asked.push(o); return normaliseSupportWrite(typeof answer === "function" ? answer() : answer, "record_support"); },
+      logActions: async (rows: { tool: string; targetId: string }[]) => { logged.push(...rows); },
+    };
+    const core = createCore({ env: () => ({ OB1_LLM_BASE_URL: "http://embed.invalid/v1", OB1_QUERY_LOG: "on" }) as never, door: "test", store: async () => store as never });
+    return { core, asked, logged, written, cited: () => logged.filter((r) => r.tool === "capture_thought/support").map((r) => r.targetId) };
+  };
+  const capDenied = captureOver(denied);
+  const capDeniedOut = await caught44(capDenied.core.capture(writer44, { content: "[44] a digest", derived_from: [B], support: record } as never));
+  const capDeniedText = capDeniedOut.ok ? text44(say.renderCapture(capDeniedOut)) : "";
+  assert(capDeniedOut.ok && capDeniedOut.value.id === T && capDenied.written.length === 1 && capDeniedOut.value.support?.ok === false && capDeniedOut.value.support.error === "UNAVAILABLE"
+      && JSON.stringify(capDenied.logged.map((r) => `${r.tool} ${r.targetId}`)) === JSON.stringify([`capture_thought/derived_from ${B}`])
+      && capDeniedOut.value.support.retryable === false
+      && capDeniedText.endsWith("(UNAVAILABLE). The thought stands, captured. An operator must grant the server's role the support group (cd db && bun migrate.ts --grant <role> --groups support; preflight's support row names it); until then update_thought's `support` alone fails too.") && !capDeniedText.includes("permission denied"),
+    `a support write that raises after a capture landed is a value, UNAVAILABLE and not retryable: the capture answers its id, its derived_from cited and the record's sources not, the words saying the thought stands and what an operator must do first (${capDeniedOut.ok ? JSON.stringify(capDeniedOut.value.support) : capDeniedOut.refusal.code})`);
+
+  // The record's fingerprint where it names none: the version the call wrote or read, so an edit landing between the
+  // two writes refuses it THOUGHT_MOVED (review pass 1). A capture's text and a change of text's, hashed by the store;
+  // an edit that leaves the text, the version read just before it; alone with if_unchanged_since, the version the check
+  // read; alone without it, none (record_support reads the thought as it stands). One the caller gave is kept.
+  const capPrint = captureOver(written);
+  await capPrint.core.capture(writer44, { content: "[44] a capture's text", support: record } as never);
+  const editPrint = updateOver(written);
+  await editPrint.core.updateThought(writer44, { id: T, content: "[44] the edited text", support: record } as never);
+  const editGiven = updateOver(written);
+  await editGiven.core.updateThought(writer44, { id: T, metadata_patch: { k: "v" }, support: { ...record, fingerprint: "fp-given" } } as never);
+  const alonePrint = updateOver(written, { at: AT, fingerprint: "fp-checked" });
+  await alonePrint.core.updateThought(writer44, { id: T, support: record, if_unchanged_since: AT } as never);
+  const aloneBare = updateOver(written);
+  await aloneBare.core.updateThought(writer44, { id: T, support: record } as never);
+  assert(capPrint.asked[0]?.textWritten === "[44] a capture's text" && capPrint.asked[0].record.fingerprint === undefined
+      && editPrint.asked[0]?.textWritten === "[44] the edited text" && editPrint.asked[0].record.fingerprint === undefined && !editPrint.order.includes("version")
+      && editGiven.asked[0]?.record.fingerprint === "fp-given" && !editGiven.order.includes("version")
+      && alonePrint.asked[0]?.record.fingerprint === "fp-checked" && alonePrint.order.join() === "version,support"
+      && aloneBare.asked[0]?.record.fingerprint === undefined && aloneBare.asked[0].textWritten === undefined && aloneBare.order.join() === "support",
+    `a record naming no fingerprint names the version the call wrote or read: a capture's text and a change of text's (hashed by the store), the version if_unchanged_since's check read for support alone; none alone without it; a caller's own kept (${JSON.stringify([capPrint.asked[0]?.textWritten, editPrint.asked[0]?.textWritten, alonePrint.asked[0]?.record.fingerprint, aloneBare.order])})`);
+
+  // A source named by a client_key is the thought keeping it, as derived_from's is (SMD-3314); a name that is neither
+  // goes on as given, for record_support to refuse SOURCE_NOT_FOUND. On a capture and an edit alike.
+  const keyedRecord = { entries: [{ source_id: KEY.toUpperCase(), relation: "supports", set: 1 }, { source_id: ELSEWHERE, relation: "supports", set: 1 }], coverage: "unknown" };
+  const capNamed = captureOver(written, { named: { [KEY]: KEPT } });
+  await capNamed.core.capture(writer44, { content: "[44] resting on a keyed source", support: keyedRecord } as never);
+  const editNamed = updateOver(written, undefined, { [KEY]: KEPT });
+  await editNamed.core.updateThought(writer44, { id: T, support: keyedRecord } as never);
+  assert(JSON.stringify(capNamed.asked[0]?.record.entries.map((e: { source_id: string }) => e.source_id)) === JSON.stringify([KEPT, ELSEWHERE])
+      && JSON.stringify(editNamed.asked[0]?.record.entries.map((e: { source_id: string }) => e.source_id)) === JSON.stringify([KEPT, ELSEWHERE])
+      && JSON.stringify(capNamed.cited()) === JSON.stringify([KEPT, ELSEWHERE]),
+    `a source named by its client_key is the thought keeping it, on a capture and an edit; a name that is neither goes on as given (${JSON.stringify(capNamed.asked[0]?.record.entries)})`);
+
+  // ── Review pass 2 ──
+  // UNAVAILABLE is retryable for a store's fault alone (A04, A05): a plain connection error beside an edit is
+  // store_fault, retryable, the record to be sent again; a brain without record_support (42883 naming it, A02) waits on
+  // an operator, not retryable, the words naming migration 173.
+  const dropped = () => { throw Object.assign(new Error("Connection closed"), { code: "ERR_POSTGRES_CONNECTION_CLOSED" }); };
+  const noFunction = () => { throw Object.assign(new Error("function record_support(uuid, jsonb) does not exist"), { errno: "42883" }); };
+  const editDropped = updateOver(dropped);
+  const editDroppedOut = await caught44(editDropped.core.updateThought(writer44, { id: T, metadata_patch: { k: "v" }, support: record } as never));
+  const editNoFn = updateOver(noFunction);
+  const editNoFnOut = await caught44(editNoFn.core.updateThought(writer44, { id: T, metadata_patch: { k: "v" }, support: record } as never));
+  const droppedText = editDroppedOut.ok ? text44(say.renderUpdate(editDroppedOut)) : "";
+  const noFnText = editNoFnOut.ok ? text44(say.renderUpdate(editNoFnOut)) : "";
+  assert(editDroppedOut.ok && editDropped.updates.length === 1
+      && JSON.stringify(editDroppedOut.value.support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: true, reason: "store_fault" })
+      && JSON.stringify((say.renderUpdate(editDroppedOut).structuredContent as Record<string, unknown>).support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: true, reason: "store_fault" })
+      && droppedText.endsWith("\n\nSupport record not written — the brain did not take it: the write failed; the server's log says why (UNAVAILABLE). The edit stands. Send the record again with update_thought's `support` alone, on this thought's id.")
+      && !droppedText.includes("Connection closed")
+      && editNoFnOut.ok && JSON.stringify(editNoFnOut.value.support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: false, reason: "no_record_support" })
+      && noFnText.endsWith("\n\nSupport record not written — the brain did not take it: this brain has no record_support: migration 173 is not applied (UNAVAILABLE). The edit stands. An operator must apply migration 173 (db/migrations/173_support_records.sql); until then update_thought's `support` alone fails too."),
+    `a store's fault beside an edit is UNAVAILABLE store_fault, retryable, the record to be sent again; a brain without record_support is no_record_support, not retryable, an operator to apply 173 (${JSON.stringify([editDroppedOut.ok ? editDroppedOut.value.support : editDroppedOut.refusal.code, editNoFnOut.ok ? editNoFnOut.value.support : editNoFnOut.refusal.code])})`);
+
+  // An edit with content or a metadata patch names a source by its client_key too, as support alone does (K05).
+  const editTextNamed = updateOver(written, undefined, { [KEY]: KEPT });
+  await editTextNamed.core.updateThought(writer44, { id: T, content: "[44] an edit resting on a keyed source", support: keyedRecord } as never);
+  const editPatchNamed = updateOver(written, undefined, { [KEY]: KEPT });
+  await editPatchNamed.core.updateThought(writer44, { id: T, metadata_patch: { k: "v" }, support: keyedRecord } as never);
+  assert(editTextNamed.updates.length === 1 && JSON.stringify(editTextNamed.asked[0]?.record.entries.map((e: { source_id: string }) => e.source_id)) === JSON.stringify([KEPT, ELSEWHERE])
+      && editPatchNamed.updates.length === 1 && JSON.stringify(editPatchNamed.asked[0]?.record.entries.map((e: { source_id: string }) => e.source_id)) === JSON.stringify([KEPT, ELSEWHERE]),
+    `an edit with content, and one with a metadata patch, name a source by its client_key as support alone does (${JSON.stringify([editTextNamed.asked[0]?.record.entries, editPatchNamed.asked[0]?.record.entries])})`);
+
+  // One thought named in one set by its id and by its client_key passes the schema, which reads the names as sent; once
+  // they are named it is refused as the schema refuses a source twice (REFUSED_INPUT, 400), before anything is written:
+  // on a capture, an edit with content, one with supersedes, one with a metadata patch (review pass 3), and support alone.
+  const twiceByKey = { entries: [{ source_id: KEPT, relation: "supports", set: 1 }, { source_id: KEY.toUpperCase(), relation: "assumes", set: 1 }, { source_id: B, relation: "contradicts" }], coverage: "unknown" };
+  const twiceIssue = [{ path: "support.entries.1.source_id", message: "a source is named once in a set: entry 1 names it again in set 1, by its id or the client_key it keeps" }];
+  const capTwice = captureOver(written, { named: { [KEY]: KEPT } });
+  const capTwiceOut = await capTwice.core.capture(writer44, { content: "[44] resting twice on one source", support: twiceByKey } as never);
+  const editTwice = updateOver(written, undefined, { [KEY]: KEPT });
+  const editTwiceOut = await editTwice.core.updateThought(writer44, { id: T, content: "[44] an edit resting twice", support: twiceByKey } as never);
+  const supersedesTwice = updateOver(written, undefined, { [KEY]: KEPT });
+  const supersedesTwiceOut = await supersedesTwice.core.updateThought(writer44, { id: T, supersedes: A, support: twiceByKey } as never);
+  const patchTwice = updateOver(written, undefined, { [KEY]: KEPT });
+  const patchTwiceOut = await patchTwice.core.updateThought(writer44, { id: T, metadata_patch: { k: "v" }, support: twiceByKey } as never);
+  const aloneTwice = updateOver(written, undefined, { [KEY]: KEPT });
+  const aloneTwiceOut = await aloneTwice.core.updateThought(writer44, { id: T, support: twiceByKey } as never);
+  const apartByKey = captureOver(written, { named: { [KEY]: KEPT } });
+  await apartByKey.core.capture(writer44, { content: "[44] one source in two sets", support: { ...twiceByKey, entries: [twiceByKey.entries[0], { ...twiceByKey.entries[1], set: 2 }] } } as never);
+  // …whatever the spelling: an id given in capitals against the same id a client_key names (F2e).
+  const capTwiceCase = captureOver(written, { named: { [KEY]: HX } });
+  const capTwiceCaseOut = await capTwiceCase.core.capture(writer44, { content: "[44] resting twice, in capitals", support: { entries: [{ source_id: HX.toUpperCase(), relation: "supports", set: 1 }, { source_id: KEY, relation: "assumes", set: 1 }], coverage: "unknown" } } as never);
+  const twiceText = !capTwiceOut.ok ? text44(say.renderCapture(capTwiceOut)) : "";
+  assert(captureInput.safeParse({ content: "c", support: twiceByKey }).success
+      && !capTwiceOut.ok && JSON.stringify(capTwiceOut.refusal) === JSON.stringify({ code: "REFUSED_INPUT", retryable: false, issues: twiceIssue }) && capTwice.written.length === 0 && capTwice.asked.length === 0
+      && !editTwiceOut.ok && editTwiceOut.refusal.code === "REFUSED_INPUT" && editTwice.updates.length === 0 && editTwice.asked.length === 0
+      && !supersedesTwiceOut.ok && supersedesTwiceOut.refusal.code === "REFUSED_INPUT" && supersedesTwice.updates.length === 0 && supersedesTwice.asked.length === 0
+      && !patchTwiceOut.ok && patchTwiceOut.refusal.code === "REFUSED_INPUT" && patchTwice.updates.length === 0 && patchTwice.asked.length === 0
+      && !aloneTwiceOut.ok && aloneTwiceOut.refusal.code === "REFUSED_INPUT" && aloneTwice.asked.length === 0 && aloneTwice.order.length === 0
+      && REFUSAL_STATUS.REFUSED_INPUT === 400 && say.renderCapture(capTwiceOut).isError === true
+      && twiceText === `Refused: ${twiceIssue[0].path}: ${twiceIssue[0].message}. Nothing was written.`
+      && apartByKey.written.length === 1 && apartByKey.asked.length === 1
+      && !capTwiceCaseOut.ok && capTwiceCaseOut.refusal.code === "REFUSED_INPUT" && capTwiceCase.written.length === 0,
+    `one thought named by its id and its client_key in one set is refused REFUSED_INPUT (400) once the names are read, before the thought or the record is written, on a capture, an edit (with content, supersedes or a metadata patch) and support alone, whatever the id's case; in two sets it is written (${JSON.stringify([capTwiceOut.ok ? "ok" : capTwiceOut.refusal, capTwice.written.length, editTwice.updates.length, supersedesTwice.updates.length, patchTwice.updates.length, aloneTwice.order])})`);
+
+  // A capture whose client_key matches a thought holding other text writes nothing: no thought and no record.
+  const keyedElsewhere = captureOver(written, { named: { [KEY]: KEPT }, keyAt: { id: ELSEWHERE, clientKey: null } });
+  const keyedOut = await keyedElsewhere.core.capture(writer44, { content: "[44] other text", client_key: KEY, support: record } as never);
+  assert(keyedOut.ok && keyedOut.value.id === KEPT && keyedOut.value.keyed === "matched" && keyedOut.value.support === null && keyedElsewhere.asked.length === 0 && keyedElsewhere.written.length === 0
+      && !text44(say.renderCapture(keyedOut)).includes("Support record"),
+    `a client_key matching a thought holding other text writes nothing, the record neither: support null, record_support not asked (${keyedOut.ok ? JSON.stringify(keyedOut.value.support) : keyedOut.refusal.code})`);
+
+  // A capture's cites: each source of a record written once, under capture_thought/support, lower-cased whatever its
+  // spelling; none for one unchanged, none for one refused.
+  const twoSpellings = { entries: [{ source_id: HX.toUpperCase(), relation: "supports", set: 1 }, { source_id: HX, relation: "assumes", set: 2 }, { source_id: B, relation: "contradicts" }], coverage: "unknown" };
+  const capCites = captureOver(written);
+  await capCites.core.capture(writer44, { content: "[44] cited", support: twoSpellings } as never);
+  const capUnchanged = captureOver(unchanged);
+  await capUnchanged.core.capture(writer44, { content: "[44] cited again", support: twoSpellings } as never);
+  const capRefused = captureOver(refusalsDb[5]);
+  const capRefusedOut = await capRefused.core.capture(writer44, { content: "[44] cited, refused", support: twoSpellings } as never);
+  assert(JSON.stringify(capCites.cited()) === JSON.stringify([HX, B]) && capUnchanged.asked.length === 1 && capUnchanged.cited().length === 0
+      && capRefused.asked.length === 1 && capRefused.cited().length === 0 && capRefusedOut.ok && capRefusedOut.value.support?.ok === false,
+    `a capture's record written cites each source once, lower-cased; one unchanged cites none, nor one refused (${JSON.stringify([capCites.cited(), capUnchanged.cited(), capRefused.cited()])})`);
+
+  // An edit's supersedes beside support: both written, the pointer (set or cleared) by the edit and the record after it.
+  const superseding = updateOver(written);
+  const supersedingOut = await superseding.core.updateThought(writer44, { id: T, supersedes: A, support: record } as never);
+  const unlinking = updateOver(written);
+  const unlinkingOut = await unlinking.core.updateThought(writer44, { id: T, supersedes: null, support: record } as never);
+  assert(supersedingOut.ok && supersedingOut.value.supportOnly === undefined && superseding.updates.length === 1 && JSON.stringify(superseding.updates[0].provenance) === JSON.stringify({ supersedes: A })
+      && superseding.asked.length === 1 && superseding.order.join() === "version,update,support"
+      && unlinkingOut.ok && unlinking.updates.length === 1 && JSON.stringify(unlinking.updates[0].provenance) === JSON.stringify({ supersedes: null }) && unlinking.asked.length === 1,
+    `supersedes beside support, set or cleared, is an edit: the pointer written by update_thought, the record after it (${JSON.stringify([superseding.order, superseding.updates[0]?.provenance, unlinking.updates[0]?.provenance])})`);
+
+  // thought_support's words for a record unsupported (a set that falls, the thought's text moved since) and one
+  // reading none (no set), beside the supported one above.
+  const dbUnsupported = { ...dbSupport, state: "unsupported", thought_moved: true, sets: [{ set: 1, standing: false, entries: 1 }, { set: 2, standing: false, entries: 2 }] };
+  const dbNoSet = { ...dbSupport, state: "none", sets: [], entries: [{ source_id: B, relation: "contradicts", set: null, source_state: "standing" }] };
+  const uns = await readOver(dbUnsupported).core.thoughtSupport(reader44, { id: T } as never);
+  const nos = await readOver(dbNoSet).core.thoughtSupport(reader44, { id: T } as never);
+  const unsText = uns.ok ? text44(say.renderThoughtSupport(uns, T)).split("\n") : [];
+  const nosText = nos.ok ? text44(say.renderThoughtSupport(nos, T)).split("\n") : [];
+  assert(unsText[0] === `Support of ${T}: its support record reads unsupported (no set of its sources stands), coverage complete; the thought's text has moved since the record was written.`
+      && unsText[2] === "Sets: set 1 falls (1 entry); set 2 falls (2 entries)."
+      && nosText[0] === `Support of ${T}: its support record reads none (it names no set), coverage complete.` && !nosText.some((l) => l.startsWith("Sets:")),
+    `thought_support says an unsupported record (each set that falls, the thought's text moved) and one naming no set (${unsText[0]} | ${unsText[2]} | ${nosText[0]})`);
+
+  // The normalisers, each malformed answer a fault naming the call, never a value of the wrong shape; a recipe whose
+  // version is no string read as none; a dependent's set as Postgres's driver may give it, a string of digits.
+  const faultOf = (f: () => unknown) => { try { return `read ${JSON.stringify(f())}`; } catch (e) { return (e as Error).message; } };
+  const malformedWrites: [string, unknown][] = [
+    ["N02 thought_moved not a boolean", { ...written, thought_moved: "no" }], ["N03 replaced not a string", { ...written, replaced: 5 }],
+    ["N04 entries not a whole number", { ...written, entries: "2" }], ["N04 sets not a whole number", { ...written, sets: 1.5 }],
+    ["N05 a successor not a string", { ...replaced, fallen: [{ source_id: A, source_state: "superseded", superseded_by: 5 }] }],
+    ["N06 fallen not a list", { ...written, fallen: null }], ["N07 SOURCE_NOT_FOUND naming none", { ok: false, error: "SOURCE_NOT_FOUND", id: T, sources: [] }],
+    ["N09 THOUGHT_MOVED without its fingerprint", { ok: false, error: "THOUGHT_MOVED", id: T, now: "f-new" }], ["N10 BAD_RECORD without its reason", { ok: false, error: "BAD_RECORD", id: T }],
+  ];
+  const malformedReads: [string, unknown][] = [
+    ["N11 forgotten with more beside it", { forgotten: true, thought_id: T }], ["N12 thought_moved not a boolean", { ...dbSupport, thought_moved: "yes" }],
+    ["N13 facet_id not a string", { ...dbSupport, facet_id: 5 }], ["N14 an entry's set not a whole number", { ...dbSupport, entries: [{ source_id: A, relation: "supports", set: 1.5, source_state: "standing" }] }],
+    ["N15 a set's standing not a boolean", { ...dbSupport, sets: [{ set: 1, standing: "yes", entries: 1 }] }], ["N17 an origin of none of the three", { ...dbSupport, origin: "citation" }],
+  ];
+  const malformedDeps: [string, Record<string, unknown>][] = [
+    ["N19 an origin of neither", { ...depRow(0), origin: "citation" }], ["N20 facet_id not a string", { ...depRow(0), facet_id: 5 }], ["N18 a set not a number", { ...depRow(0), set_no: "one" }],
+  ];
+  const faults44 = [
+    ...malformedWrites.map(([what, r]) => [what, faultOf(() => normaliseSupportWrite(r, "record_support")), "record_support answered"]),
+    ...malformedReads.map(([what, r]) => [what, faultOf(() => normaliseSupportOf(r, "support_of")), "support_of answered"]),
+    ...malformedDeps.map(([what, r]) => [what, faultOf(() => normaliseSupportDependent(r, "support_dependents")), "support_dependents answered"]),
+  ].filter(([, said, call]) => !said.startsWith(call));
+  const promptless = normaliseSupportOf({ ...dbSupport, recipe: { model: "qwen3:4b", prompt_version: 5 } }, "support_of");
+  const digits = faultOf(() => normaliseSupportDependent({ ...depRow(0), set_no: "2" }, "support_dependents").set);
+  assert(faults44.length === 0 && promptless.found && promptless.recipe === null && digits === "read 2"
+      && JSON.stringify(capValue(refusalsDb[3])) === JSON.stringify({ ok: false, error: "FORGOTTEN", forgottenAt: "2026-12-18T09:00:00.000Z" }),
+    `each malformed answer of the three is a fault naming its call, never a value; a recipe with no string version reads none; a set given as digits is read; a FORGOTTEN value keeps when (${JSON.stringify(faults44)})`);
+
+  // The tools' place: read scope, GET routes under the thought, read-only hints; test-mcp's [8b] holds their order.
+  assert(scopeOf("thought_support") === "read" && scopeOf("thought_dependents") === "read"
+      && ROUTES.thought_support.method === "GET" && ROUTES.thought_support.path === "/v1/thoughts/{id}/support" && ROUTES.thought_dependents.method === "GET" && ROUTES.thought_dependents.path === "/v1/thoughts/{id}/dependents"
+      && SPECS.thought_support.annotations.readOnlyHint === true && SPECS.thought_dependents.annotations.readOnlyHint === true,
+    "thought_support and thought_dependents are reads, at GET /v1/thoughts/{id}/support and /v1/thoughts/{id}/dependents");
 }
 
 report();

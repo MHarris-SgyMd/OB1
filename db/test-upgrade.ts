@@ -27,6 +27,7 @@
  */
 
 import { SQL } from "bun";
+import { createHash } from "node:crypto";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -5026,9 +5027,10 @@ console.log("\n[20bg] Migration 115: onto a populated brain at the file before i
   assert((await rows()) === before && (await audits()) === auditBefore && claimed.outcome === "claimed" && claimed.claim?.holder === "laptop" && other.outcome === "refused" && other.code === "WORK_CLAIMED",
     `applied, the file moves no thought nor audit row; a claim is taken under the envelope's key, and another holder's piece of it refused (${claimed.outcome}, ${other.code})`);
   const grants = grantStatements("ob1_upgrade_probe", { groups: ["claims"] });
-  assert(grants.length === 3 && /^GRANT SELECT, INSERT, UPDATE ON work_claims TO "ob1_upgrade_probe";$/.test(grants[0]) && /^GRANT SELECT, INSERT, UPDATE ON work_claim_cap_settings TO "ob1_upgrade_probe";$/.test(grants[1])
-      && /^GRANT SELECT, INSERT ON work_claim_waits TO "ob1_upgrade_probe";$/.test(grants[2]),
-    `--grant's claims group is SELECT, INSERT and UPDATE on work_claims and 140's work_claim_cap_settings, and SELECT and INSERT on 158's work_claim_waits, no DELETE (${grants.join("; ")})`);
+  assert(grants.length === 5 && /^GRANT SELECT, INSERT, UPDATE ON work_claims TO "ob1_upgrade_probe";$/.test(grants[0]) && /^GRANT SELECT, INSERT, UPDATE ON work_claim_cap_settings TO "ob1_upgrade_probe";$/.test(grants[1])
+      && /^GRANT SELECT, INSERT ON work_claim_waits TO "ob1_upgrade_probe";$/.test(grants[2])
+      && /^GRANT SELECT, INSERT, UPDATE ON ticket_approvals TO "ob1_upgrade_probe";$/.test(grants[3]) && /^GRANT SELECT ON approval_deciders TO "ob1_upgrade_probe";$/.test(grants[4]),
+    `--grant's claims group is SELECT, INSERT and UPDATE on work_claims, 140's work_claim_cap_settings and 174's ticket_approvals, SELECT and INSERT on 158's work_claim_waits, and SELECT alone on 174's approval_deciders, no DELETE (${grants.join("; ")})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the115 });
   const kept = Number((await sql`SELECT count(*)::int AS n FROM list_work_claims(ARRAY['SMD-9201'])`)[0].n);
   assert((await rows()) === before && kept === 1, `a re-apply is a no-op: the thoughts as they were, the claim kept (${kept})`);
@@ -8935,6 +8937,334 @@ console.log("\n[20dc] Migration 171: onto a populated brain at the file before i
     `applied again is a no-op: every part and what its accept recorded as they were, one decision of seven arguments, one CHECK and one trigger, the grants kept (${again}; ${await forms()} arguments; ${await can(DECIDER, SIG)}/${await can(OTHER, SIG)})`);
 
   await sql.unsafe(`DROP OWNED BY ${DECIDER}; DROP ROLE ${DECIDER}; DROP ROLE ${OTHER}`);
+  await sql.close();
+}
+
+console.log("\n[20de] Migration 174: onto a populated brain at the file before it — refused by name without 053's thought_sources or 115's ob1_work_claim_issue, nothing made; then applied: a ticket board-sync copied before the file is approved, its hashes sha256 of the copy's title and description, the copy's time before the approval's and the issue's updatedAt kept; a role granted the claims group before the file approves after it, board-sync's kind of role, SELECT and UPDATE on work_claims alone, gets nothing, and a PUBLIC grant of INSERT on work_claims is not carried; two approvals by one decider at once, the second waits for the first's lock and replaces it, one open; a role holding the capture, server and claims groups approves, withdraws and reads on Postgres's own privileges and cannot name a decider, one without the claims group refused naming the table; a re-apply keeps every row (SMD-5000)");
+{
+  const the174 = MIGRATIONS.find((f) => /^\d{3}_ticket_approvals\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const NUM = the174.slice(0, 3);
+  await dropSchema(URL_);
+  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the174 });
+  const sql = new SQL({ url: URL_, max: 1 });
+  const sqlA = new SQL({ url: URL_, max: 1 });
+  const ROLES = ["ob1_upgrade_174_claims", "ob1_upgrade_174_noclaims", "ob1_upgrade_174_before", "ob1_upgrade_174_closed"];
+  try {
+    const hex = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+    await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator'), ('upgrade-bot', 'agent')`;
+    const idOf = async (label: string) => String((await sql`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = ${label}`)[0].id);
+    await sql`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES (${hex("upgrade-op key")}, ${await idOf("upgrade-op")}::uuid)`;
+    const OP = JSON.stringify({ name: "upgrade-op", agent_id: await idOf("upgrade-op"), scope: "write" });
+    // Before 174: board-sync's copy of a ticket, as Linear's API gave it.
+    const issue = { identifier: "SMD-9301", title: "Approve me — once", description: "## Problem\n\nThe café's line.\n", updatedAt: "2026-12-17T09:00:00.000Z" };
+    const t = String((await sql`INSERT INTO thoughts (content) VALUES ('SMD-9301 — upgrade 174: a ticket') RETURNING id`)[0].id);
+    await sql`SELECT record_thought_source(${t}::uuid, 'linear', 'SMD-9301', ${JSON.stringify(issue)}, 'application/vnd.linear.issue+json')`;
+    type Ans = { outcome: string; replaced?: string | null; approval?: { title_sha256: string; description_sha256: string; text_copied_at: string; approved_at: string; linear_updated_at: string | null } };
+    const approve = async (db: SQL, reasons: string, actor = OP) => (await db`SELECT approve_ticket('SMD-9301', NULL, ${reasons}, NULL, NULL, (${actor}::text)::jsonb) AS r`)[0].r as Ans;
+    const apply174 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the174 }).then(() => "applied", (e: Error) => e.message);
+    // Before 174: a role granted the capture, server and claims groups as a brain at the file before holds them (an
+    // object a later file adds is skipped, as migrate.ts --grant skips it), and one holding what board-sync's
+    // closedclaims group holds on work_claims, SELECT and UPDATE.
+    for (const r of ROLES) await sql.unsafe(`CREATE ROLE ${r} NOLOGIN; GRANT USAGE ON SCHEMA public TO ${r}`);
+    const presentBefore = new Set(((await sql.unsafe(grantPresenceSql(grantedObjects(["capture", "server", "claims"])))) as { name: string; present: boolean }[])
+      .filter((r) => r.present).map((r) => r.name));
+    for (const st of grantStatements(ROLES[2], { groups: ["capture", "server", "claims"], present: presentBefore })) await sql.unsafe(st);
+    await sql.unsafe(`GRANT SELECT, UPDATE ON work_claims TO ${ROLES[3]}`);
+    // A PUBLIC grant of INSERT on work_claims, a misconfiguration the carry must not copy onto the approvals.
+    await sql.unsafe(`GRANT INSERT ON work_claims TO PUBLIC`);
+    const made = async () => String((await sql`SELECT to_regclass('ticket_approvals') IS NOT NULL AS m`)[0].m);
+
+    // Without 053's table, or 115's ticket reader: refused by name, nothing made.
+    await sql`ALTER TABLE thought_sources RENAME TO thought_sources_away`;
+    const noTable = await apply174();
+    const madeNoTable = await made();
+    await sql`ALTER TABLE thought_sources_away RENAME TO thought_sources`;
+    await sql`ALTER FUNCTION ob1_work_claim_issue(text) RENAME TO ob1_work_claim_issue_away`;
+    const noFn = await apply174();
+    const madeNoFn = await made();
+    await sql`ALTER FUNCTION ob1_work_claim_issue_away(text) RENAME TO ob1_work_claim_issue`;
+    assert(noTable.startsWith(`migration ${NUM} needs 053 (thought_sources); this schema lacks it`) && madeNoTable === "false"
+        && noFn.startsWith(`migration ${NUM} needs 115 (ob1_work_claim_issue); this schema lacks it`) && madeNoFn === "false",
+      `without 053's thought_sources, or 115's ob1_work_claim_issue, the file is refused by name, nothing made (${noTable.slice(0, 80)} | ${noFn.slice(0, 80)})`);
+
+    const applied = await apply174();
+    const first = await approve(sql, "read it whole");
+    assert(applied === "applied" && first.outcome === "approved" && first.approval?.title_sha256 === hex(issue.title) && first.approval.description_sha256 === hex(issue.description)
+        && Date.parse(first.approval.text_copied_at) < Date.parse(first.approval.approved_at) && first.approval.linear_updated_at === issue.updatedAt,
+      `applied: the ticket board-sync copied before the file is approved, its hashes sha256 of the copy's title and description, the copy's time before the approval's and the issue's updatedAt kept (${first.outcome}, ${first.approval?.text_copied_at} < ${first.approval?.approved_at})`);
+
+    // The grant carried: the role granted the claims group before 174 holds the new tables' grants and approves; the
+    // role holding SELECT and UPDATE on work_claims alone holds nothing on them, and PUBLIC's INSERT is not carried.
+    const held = async (role: string) => (await sql`SELECT has_table_privilege(${role}, 'ticket_approvals', 'SELECT') AS s, has_table_privilege(${role}, 'ticket_approvals', 'INSERT') AS i,
+        has_table_privilege(${role}, 'ticket_approvals', 'UPDATE') AS u, has_table_privilege(${role}, 'approval_deciders', 'SELECT') AS d, has_table_privilege(${role}, 'approval_deciders', 'INSERT') AS di`)[0] as Record<string, boolean>;
+    const heldBefore = await held(ROLES[2]), heldClosed = await held(ROLES[3]);
+    const publicHeld = Number((await sql`SELECT count(*)::int AS n FROM pg_class c, aclexplode(c.relacl) a WHERE c.relname IN ('ticket_approvals', 'approval_deciders') AND a.grantee = 0`)[0].n);
+    await sql.unsafe(`REVOKE INSERT ON work_claims FROM PUBLIC`);
+    let carried = "";
+    try {
+      await sql.begin(async (tx) => {
+        await tx.unsafe(`SET LOCAL ROLE ${ROLES[2]}`);
+        carried = String(((await tx`SELECT approve_ticket('SMD-9301', NULL, 'granted before', NULL, NULL, (${OP}::text)::jsonb) AS r`)[0] as { r: Ans }).r.outcome);
+      });
+    } catch (e) { carried = `raised: ${(e as Error).message.split("\n")[0]}`; }
+    assert(heldBefore.s && heldBefore.i && heldBefore.u && heldBefore.d && !heldBefore.di && !heldClosed.s && !heldClosed.i && !heldClosed.u && !heldClosed.d && carried === "approved" && publicHeld === 0,
+      `a role granted the claims group before the file holds SELECT, INSERT and UPDATE on ticket_approvals and SELECT alone on approval_deciders after it, and approves; a role holding SELECT and UPDATE on work_claims alone holds nothing there, and a PUBLIC grant of INSERT on work_claims is not carried (${JSON.stringify(heldBefore)} ${JSON.stringify(heldClosed)} ${carried} ${publicHeld})`);
+
+    // Two approvals by one decider at once: the second waits for the first's lock, then replaces it; one stays open.
+    await sql`SET statement_timeout = '10s'`;
+    let waitedMs = -1;
+    let second = null as Ans | null;
+    await sqlA.begin(async (tx) => {
+      const held = (await tx`SELECT approve_ticket('SMD-9301', NULL, 'from A', NULL, NULL, (${OP}::text)::jsonb) AS r`)[0].r as Ans;
+      const t0 = Date.now();
+      const pending = approve(sql, "from B");
+      await Bun.sleep(400);
+      if (held.outcome !== "approved") throw new Error(`A's approval: ${held.outcome}`);
+      // A commits as the callback returns; B's call is still waiting on the ticket's lock here.
+      void pending.then((r) => { second = r; waitedMs = Date.now() - t0; });
+    });
+    for (let i = 0; i < 100 && second === null; i++) await Bun.sleep(50);
+    const rows = (await sql`SELECT reasons, closed_at IS NULL AS open, close_reason, closed_by::text AS closed_by, id::text AS id FROM ticket_approvals WHERE issue = 'SMD-9301' ORDER BY seq`) as { reasons: string; open: boolean; close_reason: string | null; closed_by: string | null; id: string }[];
+    const ans = second as Ans | null;
+    assert(ans?.outcome === "approved" && waitedMs >= 350 && rows.length === 4 && rows.filter((r) => r.open).length === 1 && rows[3].reasons === "from B" && rows[3].open
+        && rows[2].reasons === "from A" && rows[2].close_reason === "replaced" && rows[2].closed_by === rows[3].id && ans.replaced === rows[2].id,
+      `two approvals by one decider at once: the second waits for the first (${waitedMs} ms), then replaces it; one open (${JSON.stringify(rows.map((r) => [r.reasons, r.open, r.close_reason]))})`);
+
+    // A role holding the capture, server and claims groups approves, withdraws and reads on Postgres's own privileges, but
+    // cannot name a decider; one without the claims group is refused naming the table.
+    for (const st of grantStatements(ROLES[0], { groups: ["capture", "server", "claims"] })) await sql.unsafe(st);
+    for (const st of grantStatements(ROLES[1], { groups: ["capture", "server"] })) await sql.unsafe(st);
+    const asRole = async (role: string, call: string) => {
+      try {
+        let out = "";
+        await sql.begin(async (tx) => {
+          await tx.unsafe(`SET LOCAL ROLE ${role}`);
+          out = JSON.stringify((await tx.unsafe(call, [OP]))[0].r);
+        });
+        return out;
+      } catch (e) { return `raised: ${(e as Error).message.split("\n")[0]}`; }
+    };
+    const roleApprove = await asRole(ROLES[0], `SELECT approve_ticket('SMD-9301', NULL, 'by the role', NULL, NULL, ($1::text)::jsonb) AS r`);
+    const roleRead = await asRole(ROLES[0], `SELECT ticket_approvals('SMD-9301') AS r, $1::text AS x`);
+    const roleWithdraw = await asRole(ROLES[0], `SELECT withdraw_ticket_approval('SMD-9301', ($1::text)::jsonb) AS r`);
+    const roleDeclare = await asRole(ROLES[0], `SELECT declare_approval_decider('upgrade-bot') AS r, $1::text AS x`);
+    const noClaims = await asRole(ROLES[1], `SELECT approve_ticket('SMD-9301', NULL, 'refused', NULL, NULL, ($1::text)::jsonb) AS r`);
+    assert(/"outcome":"approved"/.test(roleApprove) && /"live":true/.test(roleRead) && /"outcome":"withdrawn"/.test(roleWithdraw)
+        && /^raised: permission denied for table approval_deciders/.test(roleDeclare) && /^raised: permission denied for table approval_deciders/.test(noClaims),
+      `a role holding the capture, server and claims groups approves, reads and withdraws; it cannot name a decider, and a role without the claims group is refused at the first of its tables the call reads, approval_deciders (${roleDeclare.slice(0, 70)} | ${noClaims.slice(0, 70)})`);
+
+    // A re-apply keeps every row.
+    const snap = async () => JSON.stringify(await sql`SELECT * FROM ticket_approvals ORDER BY seq`);
+    const before = await snap();
+    const again = await apply174();
+    assert(again === "applied" && (await snap()) === before, `a re-apply keeps every approval as it was (${again.slice(0, 80)})`);
+  } catch (e) {
+    assert(false, `[20de] ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    for (const r of ROLES) await sql.unsafe(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${r}') THEN EXECUTE 'DROP OWNED BY ${r}'; EXECUTE 'DROP ROLE ${r}'; END IF; END $$`);
+    await sql.close();
+    await sqlA.close();
+  }
+}
+
+console.log("\n[20df] Migration 175: onto a populated brain at the file before it — refused by name without the proposals' table or 063's stale status, nothing made; then applied: every proposal as it was, the function standing and the status column's comment naming it once; a pending proposal set stale on request, a decided one refused; a request sent while a reviewer's decision on the same proposal is uncommitted waits on the supersession lock, then answers by the status that decision left; one sent while the pass's replacement of the row is uncommitted waits on the row, is told the pair was judged and leaves the replaced row pending, and so is one that found the row pending and waited on the advisory lock while it was set stale and replaced; a re-apply is a no-op (SMD-4446 PR 4)");
+{
+  const theRejudge = MIGRATIONS.find((f) => /^\d{3}_rejudge_proposal\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const NUM = theRejudge.slice(0, 3);
+  await dropSchema(URL_);
+  await applyMigrations(URL_, { ...OPTS, only: (f) => f < theRejudge });
+  const sql = new SQL({ url: URL_, max: 1 });
+  const thought = async (content: string) => String((await sql`INSERT INTO thoughts (content, content_fingerprint) VALUES (${content}, content_fingerprint_of(${content})) RETURNING id`)[0].id);
+  const V5 = "consolidate:stub+writer@p4d5";
+  const WHO = `{"name": "upgrade-rejudge-op"}`;
+  const SIG = "rejudge_supersession_proposal(uuid)";
+  type Ans = { ok: boolean; error?: string; action?: string; id?: string; was?: string; status?: string; newer_id?: string };
+  // An answer by its keys in order: jsonb hands them back in its own.
+  const canon = (v: object) => JSON.stringify(Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : 1))));
+
+  // A brain at the file before it: four pairs, each with a proposal an earlier pass wrote. Two are left pending, one
+  // is rejected by a reviewer, and one is left for a reviewer to decide while a request waits.
+  const pairs: { older: string; newer: string; id: string }[] = [];
+  for (const [o, n] of [["the count stands at 40", "the count is 52 now"], ["the review is open", "the review closed"], ["the rota is Ana's", "the rota went to Cy"], ["the gate opens at nine", "the gate opens at ten now"]]) {
+    const older = await thought(`upgrade 175: ${o}`), newer = await thought(`upgrade 175: ${n}`);
+    const id = String((await sql`SELECT record_supersession_proposal(${older}::uuid, ${newer}::uuid, 'newer_supersedes_older', 0.9, 'made up for the upgrade', 0.8, ${V5}, NULL, NULL, NULL, '{"deterministic": false, "model": "stub"}'::jsonb) AS id`)[0].id);
+    pairs.push({ older, newer, id });
+  }
+  const [asked, second, rejected, raced] = pairs;
+  await sql`SELECT review_supersession_proposal(${rejected.id}::uuid, 'reject', 'both stand', NULL, (${WHO}::text)::jsonb, false)`;
+  const proposals = async () => JSON.stringify(await sql`SELECT id::text AS id, status, verdict, confidence::text AS confidence, reason, judge_key, judged_at::text AS judged_at, older_fingerprint, newer_fingerprint, reviewed_at::text AS reviewed_at, review_note FROM supersession_proposals ORDER BY id`);
+  const lineage = async () => JSON.stringify(await sql`SELECT artifact_id::text AS a, produced_by, input_fingerprints, stale_since::text AS since FROM derivations WHERE artifact_kind = 'proposal' ORDER BY 1, 2`);
+  const forms = async () => Number((await sql`SELECT count(*)::int AS n FROM pg_proc WHERE proname = 'rejudge_supersession_proposal'`)[0].n);
+  const statusComment = async () => String((await sql`SELECT col_description('supersession_proposals'::regclass, (SELECT attnum::int FROM pg_attribute WHERE attrelid = 'supersession_proposals'::regclass AND attname = 'status')) AS c`)[0].c ?? "");
+  const statusOf = async (id: string) => String((await sql`SELECT status FROM supersession_proposals WHERE id = ${id}::uuid`)[0].status);
+  const applyRejudge = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === theRejudge }).then(() => "applied", (e: Error) => e.message);
+  const rejudge = async (id: string, on: SQL = sql) => (await on`SELECT rejudge_supersession_proposal(${id}::uuid) AS r`)[0].r as Ans;
+  const claims = async () => JSON.stringify(await sql`SELECT thought_id::text AS t, work_type, status FROM thought_work_claims ORDER BY 1, 2`);
+  const [before, lineageBefore, commentBefore] = [await proposals(), await lineage(), await statusComment()];
+  const claimsBefore = await claims();
+  assert((await forms()) === 0 && !commentBefore.includes("rejudge_supersession_proposal") && /067/.test(commentBefore) && JSON.parse(before).length === 4,
+    `at the file before it there is no request: no such function, the status column's comment 067's, four proposals standing (${await forms()} form(s); ${JSON.parse(before).length} proposals)`);
+
+  // Refused by name without the table, in the file's own words: nothing made. (The table moved aside, not dropped.)
+  await sql.unsafe(`ALTER TABLE supersession_proposals RENAME TO supersession_proposals_away`);
+  const tablelessSaid = await applyRejudge();
+  const formsTableless = await forms();
+  await sql.unsafe(`ALTER TABLE supersession_proposals_away RENAME TO supersession_proposals`);
+  assert(new RegExp(`migration ${NUM} needs 029 \\(supersession_proposals\\) and 063 \\(the stale proposal status\\); this schema lacks them`).test(tablelessSaid) && formsTableless === 0 && (await proposals()) === before,
+    `without the proposals' table the file is refused by name, in its own words, and makes nothing (${tablelessSaid.slice(0, 110)}; ${formsTableless} form(s))`);
+  // Refused by name without 063's stale status, nothing made: under 029's own CHECK, which admits three statuses,
+  // beside 063's other CHECK, which names stale and is not the one asked for. With 063's CHECK back, applied.
+  const check = String((await sql`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conrelid = 'supersession_proposals'::regclass AND conname = 'supersession_proposals_status_check'`)[0].d);
+  await sql.unsafe(`ALTER TABLE supersession_proposals DROP CONSTRAINT supersession_proposals_status_check;
+    ALTER TABLE supersession_proposals ADD CONSTRAINT supersession_proposals_status_check CHECK (status IN ('pending', 'accepted', 'rejected'))`);
+  const otherNamesStale = Number((await sql`SELECT count(*)::int AS n FROM pg_constraint WHERE conrelid = 'supersession_proposals'::regclass AND conname <> 'supersession_proposals_status_check' AND pg_get_constraintdef(oid) LIKE '%''stale''%'`)[0].n);
+  const refusedSaid = await applyRejudge();
+  const formsRefused = await forms();
+  await sql.unsafe(`ALTER TABLE supersession_proposals DROP CONSTRAINT supersession_proposals_status_check;
+    ALTER TABLE supersession_proposals ADD CONSTRAINT supersession_proposals_status_check ${check}`);
+  assert(new RegExp(`migration ${NUM} needs 029 \\(supersession_proposals\\) and 063 \\(the stale proposal status\\); this schema lacks them`).test(refusedSaid) && formsRefused === 0 && (await statusComment()) === commentBefore && otherNamesStale >= 1 && /stale/.test(check),
+    `under a status CHECK that admits no stale the file is refused by name and makes nothing, though another CHECK of the table names stale (${refusedSaid.slice(0, 110)}; ${formsRefused} form(s); ${otherNamesStale} other CHECK(s) naming stale)`);
+  const applied = await applyRejudge();
+  const commentAfter = await statusComment();
+  assert(applied === "applied" && (await proposals()) === before && (await lineage()) === lineageBefore && (await forms()) === 1
+      && commentAfter.startsWith(commentBefore) && commentAfter.split("rejudge_supersession_proposal").length === 2 && new RegExp(`migration ${NUM}\\)\\.$`).test(commentAfter)
+      && new RegExp(`Migration ${NUM} / SMD-4446`).test(String((await sql`SELECT obj_description(${SIG}::regprocedure, 'pg_proc') AS c`)[0].c)),
+    `applied: every proposal and its lineage row as they were, the one function standing, its comment naming ${NUM}, and the status column's comment 067's with one sentence more that names it (${applied}; ${await forms()} form(s))`);
+
+  // The request on Postgres: a pending row stale, a second request standing, a reviewer's rejection refused.
+  const first = await rejudge(asked.id), again = await rejudge(asked.id), ofRejected = await rejudge(rejected.id);
+  const moved = JSON.parse(await proposals()) as { id: string; status: string }[];
+  const but = (rows: string, id: string) => JSON.stringify((JSON.parse(rows) as { id: string; status: string }[]).map((r) => (r.id === id ? { ...r, status: "pending" } : r)));
+  assert(canon(first) === canon({ ok: true, action: "requested", id: asked.id, was: "pending", newer_id: asked.newer })
+      && canon(again) === canon({ ok: true, action: "stands", id: asked.id, was: "stale", newer_id: asked.newer })
+      && canon(ofRejected) === canon({ ok: false, error: "NOT_PENDING", id: rejected.id, status: "rejected" })
+      && moved.find((r) => r.id === asked.id)?.status === "stale" && but(await proposals(), asked.id) === before && (await lineage()) === lineageBefore
+      && (await claims()) === claimsBefore,
+    `a pending proposal is set stale and nothing else of any proposal moves, no lineage row and no claim written; asked again the request stands; a reviewer's rejection is refused NOT_PENDING (${JSON.stringify(first)}; ${JSON.stringify(again)}; ${JSON.stringify(ofRejected)})`);
+
+  // The lock. A reviewer's rejection of a pending proposal is held uncommitted, and a request for that proposal is
+  // sent on another connection: it waits on the supersession advisory lock, which the decision holds, and once the
+  // decision commits it answers by the status the decision left. Without the lock the request would wait on the row
+  // alone; without the row's lock either it would read the row pending and set a rejected proposal stale.
+  const other = new SQL({ url: URL_, max: 1 }), third = new SQL({ url: URL_, max: 1 });
+  const thirdPid = Number((await third`SELECT pg_backend_pid() AS p`)[0].p);
+  const waitOf = async (answered: Promise<unknown>): Promise<string> => {
+    let done = false;
+    void answered.then(() => { done = true; }, () => { done = true; });
+    for (let i = 0; i < 600 && !done; i++) {
+      const w = (await sql`SELECT wait_event_type AS t, wait_event AS e FROM pg_stat_activity WHERE pid = ${thirdPid}`)[0] as { t: string | null; e: string | null } | undefined;
+      if (w?.t === "Lock") return String(w.e);
+      await Bun.sleep(20);
+    }
+    return done ? "answered without waiting" : "never seen waiting";
+  };
+  let waitedOn = "not asked", late: Promise<Ans> = Promise.resolve({ ok: true });
+  let lockOnly = "not asked", lateFree: Promise<Ans> = Promise.resolve({ ok: true });
+  try {
+    await other.begin(async (held) => {
+      await held`SELECT review_supersession_proposal(${raced.id}::uuid, 'reject', 'decided while a request waits', NULL, (${WHO}::text)::jsonb, false)`;
+      // Awaited after this transaction ends: a call that waits here waits on this transaction's own lock, and
+      // awaiting it inside would hold the row up for good (SMD-4446 PR 3b's lesson).
+      late = rejudge(raced.id, third);
+      waitedOn = await waitOf(late);
+    });
+    // The advisory lock alone, no row of the proposal's touched: a request for another proposal waits all the same.
+    await other.begin(async (held) => {
+      await held`SELECT pg_advisory_xact_lock(hashtext('ob1:supersession-review'))`;
+      lateFree = rejudge(second.id, third);
+      lockOnly = await waitOf(lateFree);
+    });
+  } catch (e) { waitedOn = `threw: ${(e as Error).message.slice(0, 100)}`; }
+  // Each answer within ten seconds of its lock's release, or the row says it still waits (a suite that hangs says nothing).
+  const within = (p: Promise<Ans>) => Promise.race([p, Bun.sleep(10_000).then(() => ({ ok: false, error: "still waiting 10 s after the commit" }) as Ans)]).catch((e: Error) => ({ ok: false, error: `threw: ${e.message.slice(0, 80)}` } as Ans));
+  const [lateSaid, lateFreeSaid] = [await within(late), await within(lateFree)];
+  await other.close();
+  await third.close();
+  assert(waitedOn === "advisory" && canon(lateSaid) === canon({ ok: false, error: "NOT_PENDING", id: raced.id, status: "rejected" }) && (await statusOf(raced.id)) === "rejected",
+    `a request sent while a reviewer's rejection of the proposal is uncommitted waits on the advisory lock, then is refused by the status the decision left, the rejection standing (waited on ${waitedOn}; ${JSON.stringify(lateSaid)})`);
+  assert(lockOnly === "advisory" && lateFreeSaid.ok === true && lateFreeSaid.action === "requested" && (await statusOf(second.id)) === "stale",
+    `…and a request for a proposal nothing else touches waits while another transaction holds that lock alone, then is made (waited on ${lockOnly}; ${JSON.stringify(lateFreeSaid)})`);
+
+  // The row's own lock (review pass 2). The pass's replacement of a stale row takes the row alone, no advisory lock
+  // (063's record_supersession_proposal). Held uncommitted, it makes a request for that proposal wait on the row,
+  // and once it commits the request reads the row as replaced: pending. Read without the row's lock, the request
+  // saw the row still stale and answered at once that the request stands.
+  // Review pass 4: the row was stale when the request was made and the pass has judged its pair since, which is
+  // what a request asks. So it is told so and writes nothing: the replaced row stays pending, under the pass's
+  // key. (Pass 2 had it set the fresh row stale in its turn: that judgement thrown away, and the pair judged a
+  // third time.)
+  const V6 = "consolidate:stub+writer@p4d6";
+  const fourth = new SQL({ url: URL_, max: 1 }), fifth = new SQL({ url: URL_, max: 1 });
+  const fifthPid = Number((await fifth`SELECT pg_backend_pid() AS p`)[0].p);
+  let replacedWait = "not asked", afterReplace: Promise<Ans> = Promise.resolve({ ok: true });
+  try {
+    await fourth.begin(async (held) => {
+      await held`SELECT record_supersession_proposal(${asked.older}::uuid, ${asked.newer}::uuid, 'newer_supersedes_older', 0.9, 'found again', 0.8, ${V6}, NULL, NULL, NULL, '{"deterministic": false, "model": "stub"}'::jsonb)`;
+      afterReplace = rejudge(asked.id, fifth);
+      let done = false;
+      void afterReplace.then(() => { done = true; }, () => { done = true; });
+      replacedWait = "never seen waiting";
+      for (let i = 0; i < 600 && !done; i++) {
+        const w = (await sql`SELECT wait_event_type AS t, wait_event AS e FROM pg_stat_activity WHERE pid = ${fifthPid}`)[0] as { t: string | null; e: string | null } | undefined;
+        if (w?.t === "Lock") { replacedWait = String(w.e); break; }
+        await Bun.sleep(20);
+      }
+      if (done) replacedWait = "answered without waiting";
+    });
+  } catch (e) { replacedWait = `threw: ${(e as Error).message.slice(0, 100)}`; }
+  const afterReplaceSaid = await within(afterReplace);
+  const replacedRow = (await sql`SELECT status, judge_key FROM supersession_proposals WHERE id = ${asked.id}::uuid`)[0] as { status: string; judge_key: string };
+  await fourth.close();
+  await fifth.close();
+  assert(/^(transactionid|tuple)$/.test(replacedWait) && canon(afterReplaceSaid) === canon({ ok: true, action: "judged", id: asked.id, was: "stale", newer_id: asked.newer })
+      && replacedRow.status === "pending" && replacedRow.judge_key === V6,
+    `a request sent while the pass's replacement of the row is uncommitted waits on the row, which the replacement locks alone, then is told the pair was judged while it waited and writes nothing: the replaced row stays pending under the pass's key (waited on ${replacedWait}; ${JSON.stringify(afterReplaceSaid)}; ${JSON.stringify(replacedRow)})`);
+  // …and asked again now, of the row as it stands, pending: an ordinary request.
+  const ofReplaced = await rejudge(asked.id);
+  assert(canon(ofReplaced) === canon({ ok: true, action: "requested", id: asked.id, was: "pending", newer_id: asked.newer }) && (await statusOf(asked.id)) === "stale",
+    `…and a request made once the replacement has committed finds the row pending and sets it stale (${JSON.stringify(ofReplaced)})`);
+
+  // Review pass 5: judged again while the request waited on the ADVISORY lock, which a replacement does not take.
+  // The request finds the row pending and waits behind another transaction's hold of the lock. Meanwhile the row
+  // is set stale (by hand here; a rebuild takes the lock) and the pass's replacement makes it pending again,
+  // another judgement by its time. Pending both times: read by the status alone, the request set the fresh
+  // proposal stale. It is told the pair was judged, and writes nothing.
+  const flipOlder = await thought("upgrade 175: the lamp is out"), flipNewer = await thought("upgrade 175: the lamp was relit");
+  const flip = String((await sql`SELECT record_supersession_proposal(${flipOlder}::uuid, ${flipNewer}::uuid, 'newer_supersedes_older', 0.9, 'made up for the upgrade', 0.8, ${V5}, NULL, NULL, NULL, '{"deterministic": false, "model": "stub"}'::jsonb) AS id`)[0].id);
+  const flipJudged = String((await sql`SELECT judged_at::text AS t FROM supersession_proposals WHERE id = ${flip}::uuid`)[0].t);
+  const sixth = new SQL({ url: URL_, max: 1 }), seventh = new SQL({ url: URL_, max: 1 });
+  const seventhPid = Number((await seventh`SELECT pg_backend_pid() AS p`)[0].p);
+  let flipWait = "not asked", flipAsked: Promise<Ans> = Promise.resolve({ ok: true });
+  try {
+    await sixth.begin(async (held) => {
+      await held`SELECT pg_advisory_xact_lock(hashtext('ob1:supersession-review'))`;
+      flipAsked = rejudge(flip, seventh);
+      let done = false;
+      void flipAsked.then(() => { done = true; }, () => { done = true; });
+      flipWait = "never seen waiting";
+      for (let i = 0; i < 600 && !done; i++) {
+        const w = (await sql`SELECT wait_event_type AS t, wait_event AS e FROM pg_stat_activity WHERE pid = ${seventhPid}`)[0] as { t: string | null; e: string | null } | undefined;
+        if (w?.t === "Lock") { flipWait = String(w.e); break; }
+        await Bun.sleep(20);
+      }
+      if (done) flipWait = "answered without waiting";
+      await sql`UPDATE supersession_proposals SET status = 'stale' WHERE id = ${flip}::uuid`;
+      await sql`SELECT record_supersession_proposal(${flipOlder}::uuid, ${flipNewer}::uuid, 'newer_supersedes_older', 0.9, 'found again', 0.8, ${V6}, NULL, NULL, NULL, '{"deterministic": false, "model": "stub"}'::jsonb)`;
+    });
+  } catch (e) { flipWait = `threw: ${(e as Error).message.slice(0, 100)}`; }
+  const flipSaid = await within(flipAsked);
+  const flipRow = (await sql`SELECT status, judge_key, judged_at::text AS t FROM supersession_proposals WHERE id = ${flip}::uuid`)[0] as { status: string; judge_key: string; t: string };
+  await sixth.close();
+  await seventh.close();
+  assert(flipWait === "advisory" && canon(flipSaid) === canon({ ok: true, action: "judged", id: flip, was: "pending", newer_id: flipNewer })
+      && flipRow.status === "pending" && flipRow.judge_key === V6 && flipRow.t !== flipJudged,
+    `a request that finds the row pending and waits on the advisory lock while the row is set stale and replaced is told the pair was judged, by the row's judged time, and leaves the fresh proposal pending (waited on ${flipWait}; ${JSON.stringify(flipSaid)}; ${JSON.stringify(flipRow)}; judged first at ${flipJudged})`);
+
+  // A re-apply is a no-op: the rows, the one form, the comment's one sentence.
+  const [rowsNow, commentNow] = [await proposals(), await statusComment()];
+  const reapplied = await applyRejudge();
+  assert(reapplied === "applied" && (await proposals()) === rowsNow && (await forms()) === 1 && (await statusComment()) === commentNow,
+    `a re-apply is a no-op: every proposal as it was, one form, the comment unchanged (${reapplied})`);
   await sql.close();
 }
 

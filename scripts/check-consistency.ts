@@ -11477,7 +11477,7 @@ const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "db/README.md": { by: ["db/bench-hnsw.ts", "db/ingest-records.ts", "db/test-schema/part-1.ts", "db/test-schema/part-2.ts", "deploy/tier.sh", "evals/eval-jev-gate.ts", "scripts/assemble-release.ts", "scripts/check-landing.ts", "server-portable/brain-info.ts", "server-portable/preflight.ts", "server-portable/render.ts", "server-portable/test-server.ts", "server-portable/test-thoughts.ts"], why: "named in messages and as test data; its suites' counts moved to the wiki (SMD-3614), and no [doc] section reads it" },
   "docs/01-getting-started.md": { by: ["db/test-schema/part-1.ts", "recipes/entity-wiki/generate-wiki.mjs"], why: "named in test-schema [3]'s label (its columns hard-coded) and by scripts no job runs" },
   "docs/agent-runner.md": { by: ["scripts/agent-runner/probes-check.ts", "scripts/agent-runner/start-flags-check.ts"], why: "named in the self-check's assertion text (the probe list matches the design) and a refused-path case; it opens no file; start-flags-check.ts reads it for how the start flags are written, in a step repo-consistency runs" },
-  "docs/claim-validity.md": { by: ["db/test-schema.ts"], why: "named in the comment lines of the partly settled mark's migration, which test-schema [150] holds as text against the file; the suite opens no document" },
+  "docs/claim-validity.md": { by: ["db/test-schema/part-6.ts"], why: "named in the comment lines of the partly settled mark's migration, which test-schema [150] holds as text against the file; the suite opens no document" },
   "docs/connector-taxonomy.md": { by: ["docs/connector-registry.json", "scripts/connector-registry.ts"], why: "read by connector-registry.ts, which the checker (repo-consistency) runs; the registry names it as its spec" },
   "docs/vendored-disposition.md": { by: ["scripts/connector-registry.ts"], why: "read by connector-registry.ts, which the checker (repo-consistency) runs" },
   "docs/work-claims.md": { by: ["recipes/session-capture-hook/test-session-capture.mjs", "server-portable/render.ts", "server-portable/test-rest-sql.ts", "server-portable/test-server.ts"], why: "named in the claim tools' reply text as the claim rule's reference, and in the suites' assertions of that text, the session hook's among them; none opens it (SMD-5061); the checker reads it, which repo-consistency runs" },
@@ -16195,9 +16195,9 @@ checkDefinerPins();
 //
 // The scripts ran on Bun's and Node's own modules and this repository's
 // files alone, and so did the agent runner among them: its install was a
-// bare checkout, and seven of its commands refuse a start that could fetch
-// a package (`--no-install`, SMD-5376 PR 1). scripts/package.json pins
-// run-time packages in its `dependencies`, which `setup.ts checkout`
+// bare checkout, and nine of its commands refuse a start that could fetch a
+// package (`--no-install`, SMD-5376 PRs 1 and 2b). scripts/package.json
+// pins run-time packages in its `dependencies`, which `setup.ts checkout`
 // installs into the runner's install from the frozen lockfile, and a run
 // checks against the record of what was put
 // (scripts/agent-runner/install-packages.ts). A package there can be

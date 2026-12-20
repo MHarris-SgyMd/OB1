@@ -46,6 +46,16 @@ export type Refusal =
   // capture_thought's `client_key` (SMD-3314, migration 112).
   | { code: "REFUSED_CLIENT_KEY_SHAPE"; retryable: false; value: string } // not a UUID
   | { code: "REFUSED_CLIENT_KEY_SCOPE"; retryable: false }                // a capture-only key sent one: its dedup reply would say whether an id exists
+  // capture_thought's `support` (SMD-3896 PR 2, migration 173): a key that can read only, as client_key — a record's
+  // answers (SOURCE_NOT_FOUND, SOURCE_MOVED…) would say whether a thought exists (the maintainer, 2026-12-18).
+  | { code: "REFUSED_SUPPORT_SCOPE"; retryable: false }
+  // The input outside its schema by a rule asked once its names are read (SMD-3896 PR 2, review pass 2): a support
+  // record naming one thought twice in a set, by its id and its client_key. Alike a schema's refusal (rest/app.ts) in its
+  // code, its status (400) and its `issues` ({path, message} each), so a client reads either by those; unlike it, the
+  // REST body carries `retryable: false`, which the schema's has not, and over MCP the text is the server's
+  // ("Refused: <path>: <message>. Nothing was written."), not the SDK's "Input validation error: …". Each path and
+  // message the server's own words.
+  | { code: "REFUSED_INPUT"; retryable: false; issues: { path: string; message: string }[] }
   // capture_thought's `source` and update_thought's metadata_patch (SMD-3600): a label the board's importers write directly, which a ticket row's closing release reads (migration 118);
   // or a plugin's name, which only that plugin's own ctx.call writes (`plugin`, SMD-5384).
   | { code: "REFUSED_SOURCE_RESERVED"; retryable: false; source: string; plugin?: string }
@@ -55,7 +65,7 @@ export type Refusal =
   | { code: "REFUSED_SUPERSEDES_UNKNOWN"; retryable: false }          // the supersedes names no thought
   | { code: "DERIVED_FROM_MISSING"; retryable: false; named: { position: number; id: string }[] } // derived_from entries that name no thought — empty for a key that cannot read (the existence-oracle rule)
   // update_thought and delete_thought: the store's refusals (018, 032, 042).
-  | { code: "REFUSED_NOTHING_TO_UPDATE"; retryable: false }           // none of content, metadata_patch, supersedes
+  | { code: "REFUSED_NOTHING_TO_UPDATE"; retryable: false }           // none of content, metadata_patch, supersedes, support
   | { code: "REFUSED_STALE_READ"; retryable: false; id: string; currentUpdatedAt?: string } // changed since the if_unchanged_since passed
   | { code: "REFUSED_DUPLICATE_CONTENT"; retryable: false }           // the text is another thought's
   | { code: "REFUSED_WOULD_CYCLE"; retryable: false; id: string }     // the supersedes pointer would close a loop
@@ -155,7 +165,7 @@ export type Refusal =
   | { code: "REFUSED_FINDING_DECISION"; retryable: false; id: string; problem: "NOT_PENDING" | "NOTHING_TO_CLEAR" | "WRITER_REFUSED"; message: string; status?: "accepted" | "rejected" | "moot" | (string & {}); statusUnread?: true; writerCode?: string }
   // review_supersession_proposal (029/036, 070, 094; SMD-3338): `id` the proposal's. The first three are the checks
   // `force` waives on an accept, as the CLI's --force does.
-  | { code: "REFUSED_EDITED_SINCE"; retryable: false; id: string; olderEdited: boolean; newerEdited: boolean } // a text moved since the pair was judged (a stale row's is one)
+  | { code: "REFUSED_EDITED_SINCE"; retryable: false; id: string; olderEdited: boolean; newerEdited: boolean } // a text moved since the pair was judged (as a stale row's most often has)
   | { code: "REFUSED_LINEAGE_PAIR"; retryable: false; id: string; status: string | null; flags: StandingFlag[] } // one side's derived_from names the other (070); flags: a WRITER flag the force would also waive
   | { code: "REFUSED_WRITER"; retryable: false; id: string; status: string; flags: StandingFlag[]; edited: boolean; lapses: { older: number; newer: number } } // the side to stand is a capture-only key's text or of a lower trust (094)
   | { code: "REFUSED_REVIEW_ARGUMENT"; retryable: false; problem: ReviewArgumentProblem } // an argument the decision does not take
@@ -283,6 +293,9 @@ const FACTS: Facts = {
   REFUSED_METADATA_SHAPE: (r) => ({ problem: r.problem, ...(r.key !== undefined && r.problem !== "bad_key" ? { key: r.key } : {}), ...(r.count !== undefined ? { count: r.count } : {}), ...(r.length !== undefined ? { length: r.length } : {}), ...(r.plugin !== undefined ? { plugin: r.plugin } : {}) }),
   REFUSED_CLIENT_KEY_SHAPE: none,
   REFUSED_CLIENT_KEY_SCOPE: none,
+  REFUSED_SUPPORT_SCOPE: none,
+  // The paths and messages are the server's words, never the caller's text: the schema's issues are told so too.
+  REFUSED_INPUT: (r) => ({ issues: r.issues }),
   REFUSED_SOURCE_RESERVED: (r) => ({ source: r.source, ...(r.plugin !== undefined ? { plugin: r.plugin } : {}) }),
   SUPERSEDES_UNJUDGED: none,
   REFUSED_SUPERSEDES_UNKNOWN: none,
