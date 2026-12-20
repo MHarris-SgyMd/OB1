@@ -43,6 +43,8 @@ import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, 
 import type {
   Actor,
   AgentResolution,
+  VersionAsk,
+  VersionsRead,
   ClaimAnswer,
   WaitingAnswer,
   WaitingUnread,
@@ -2017,6 +2019,51 @@ export class SqlStore implements ThoughtStore {
     // operation's schema), so the cast refuses nothing a caller could send.
     const rows = await this.sql`SELECT thought_validity(${this.sql.array(ids, "TEXT")}::uuid[]) AS r`;
     return normaliseValidity(rows[0]?.r, "thought_validity");
+  }
+
+  async thoughtVersions(rows: readonly VersionAsk[]): Promise<VersionsRead> {
+    // SMD-3900 PR 2: the version as 165's thought_validity reads it, the stored key else the text's and the log's
+    // highest seq, so what a hit carries is what revalidate compares. Only for a row whose text (by its SHA-256, as
+    // UTF-8) and metadata (as jsonb, a SQL NULL or a JSON null read as {}, as the store's rows read both) are still the
+    // read's: the read that returned it and this one are two statements, and a version taken after an edit or a stamp
+    // between them would let a client hold, as read, what it never saw.
+    const asked = rows.filter((r) => UUID_RE.test(r.id));
+    if (asked.length === 0) return { versions: {}, auditUnread: false };
+    const ids = this.sql.array(asked.map((r) => r.id.toLowerCase()), "TEXT");
+    const texts = this.sql.array(asked.map((r) => new Bun.CryptoHasher("sha256").update(r.content).digest("hex")), "TEXT");
+    const metas = this.sql.array(asked.map((r) => JSON.stringify(r.metadata ?? {})), "TEXT");
+    const read = (audit: boolean) => audit
+      ? this.sql`
+        SELECT t.id::text AS id, COALESCE(t.content_fingerprint, content_fingerprint_of(t.content)) AS fingerprint,
+               (SELECT max(a.seq) FROM thought_audit a WHERE a.thought_id = t.id) AS seq
+          FROM unnest(${ids}::uuid[], ${texts}::text[], ${metas}::text[]) AS u(id, text_key, meta)
+          JOIN thoughts t ON t.id = u.id
+         WHERE encode(sha256(convert_to(t.content, 'UTF8')), 'hex') = u.text_key AND COALESCE(NULLIF(t.metadata, 'null'::jsonb), '{}'::jsonb) = u.meta::jsonb`
+      : this.sql`
+        SELECT t.id::text AS id, COALESCE(t.content_fingerprint, content_fingerprint_of(t.content)) AS fingerprint, NULL::bigint AS seq
+          FROM unnest(${ids}::uuid[], ${texts}::text[], ${metas}::text[]) AS u(id, text_key, meta)
+          JOIN thoughts t ON t.id = u.id
+         WHERE encode(sha256(convert_to(t.content, 'UTF8')), 'hex') = u.text_key AND COALESCE(NULLIF(t.metadata, 'null'::jsonb), '{}'::jsonb) = u.meta::jsonb`;
+    let got: Record<string, unknown>[];
+    let auditUnread = false;
+    try {
+      got = await read(true);
+    } catch (e) {
+      // A role that may not read the audit log reads the fingerprints alone, as 165 does (its r_audit, by the same
+      // privilege). Any other refusal, of thoughts or of content_fingerprint_of, is the caller's to say.
+      if (sqlState(e) !== "42501") throw e;
+      const [p] = await this.sql`SELECT has_table_privilege('thought_audit', 'SELECT') AS audit`;
+      if ((p as { audit?: unknown } | undefined)?.audit !== false) throw e;
+      auditUnread = true;
+      got = await read(false);
+    }
+    const versions: VersionsRead["versions"] = {};
+    for (const r of got) {
+      const seq = r.seq === null || r.seq === undefined ? null : Number(r.seq);
+      if (typeof r.fingerprint !== "string" || (seq !== null && !Number.isSafeInteger(seq))) throw new Error(`thoughtVersions: a row of no version's shape for ${String(r.id)}`);
+      versions[String(r.id)] = { fingerprint: r.fingerprint, seq };
+    }
+    return { versions, auditUnread };
   }
 
   // SMD-3896 PR 2: 173's writer after the thought's write, in a short transaction of its own (the maintainer,
