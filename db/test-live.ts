@@ -41126,7 +41126,7 @@ if (want("51")) {
 }
 
 if (want("52")) {
-  console.log("\n[52] db/bio-profile.ts on a real Postgres (SMD-3319): a subject's person notes, decisions and recent journals reach the model and nothing restricted does; the profile is written once and rewritten in place, through the core's write functions, with its vector and sources; consolidation_log gets a row where the table exists; the default egress refuses the synthesis; its support record summarises the sources the model was given in one set, complete, with the model and prompt version, a carried source assumed and coverage unknown, past 200 sources the first 200 and unknown, and a record the brain cannot take said beside a profile that stands (SMD-3896 PR 3)");
+  console.log("\n[52] db/bio-profile.ts on a real Postgres (SMD-3319): a subject's person notes, decisions and recent journals reach the model and nothing restricted does; the profile is written once and rewritten in place, through the core's write functions, with its vector and sources; consolidation_log gets a row where the table exists; the default egress refuses the synthesis; its support record summarises the sources the model was given in one set, complete, with the model and prompt version, a carried source assumed and coverage unknown, past 200 sources this run's first, then the carried newest by created_at, and unknown, and a record the brain cannot take said beside a profile that stands (SMD-3896 PR 3)");
   // Its own function body: test-live's module body is at TypeScript's control-flow limit (TS2563).
   await (async () => {
     // integrations/consolidation-workers/bio's stopgap port (decided 2026-12-03), driven as deployed: `bun
@@ -41460,20 +41460,38 @@ if (want("52")) {
         `a source whose allow marker lies past what a prompt carries of it keeps the profile on the box, as it is kept as a source (review pass 6; exit ${shared.code}: ${shared.stderr.trim().slice(-220)})`);
 
       // A profile carrying more sources than a support record holds (SMD-3896 PR 3): the record keeps 200 — the run's
-      // own sources first, then the newest carried, from derived_from's end (review pass 1: the oldest were kept, and the
-      // most recent runs' sources lost) — and says its coverage is unknown. The 250 fillers are put first, the oldest.
-      const wide = (await sql.unsafe(
+      // own sources first, then the carried newest first by their thoughts' created_at (the maintainer, 2026-12-20:
+      // derived_from is stored sorted by id, 025's rule, so its end held the largest ids, not the newest; review pass 1
+      // kept the oldest) — and says its coverage is unknown. The profile's 253 sources are written as bio-profile writes
+      // them, through update_thought, so derived_from is stored sorted as on a brain; the 250 fillers' ages are a fixed
+      // permutation of their id order (the p-th by id p * 101 mod 250 days old), so the newest are neither the largest
+      // ids nor the smallest. The run's 3 sources are carried too, sent again: they are this run's.
+      const wide = ((await sql.unsafe(
         `INSERT INTO thoughts (content, metadata, content_fingerprint)
-         SELECT 'zqbio filler wide ' || n, '{}'::jsonb, content_fingerprint_of('zqbio filler wide ' || n) FROM generate_series(1, 250) n RETURNING id::text AS id`)) as { id: string }[];
+         SELECT 'zqbio filler wide ' || n, '{}'::jsonb, content_fingerprint_of('zqbio filler wide ' || n) FROM generate_series(1, 250) n RETURNING id::text AS id`)) as { id: string }[]).map((f) => f.id).sort();
+      const ageOf = (p: number) => (p * 101) % 250;
+      await sql.unsafe(`UPDATE thoughts t SET created_at = now() - make_interval(days => v.age::int) FROM unnest($1::text[], $2::text[]) AS v(id, age) WHERE t.id = v.id::uuid`,
+        [sql.array(wide, "TEXT"), sql.array(wide.map((_, p) => String(ageOf(p))), "TEXT")]);
       const [beforeWide] = await quinnRows();
-      await sql`UPDATE thoughts SET derived_from = ${JSON.stringify([...wide.map((f) => f.id), ...(beforeWide?.derived_from ?? [])])}::text::jsonb WHERE id = ${rival}::uuid`;
+      const wideStore = new SqlStore(URL_!, { max: 1 });
+      let carriedWritten: Awaited<ReturnType<SqlStore["updateThought"]>>;
+      try {
+        carriedWritten = await wideStore.updateThought({ id: rival, provenance: { derivedFrom: [...wide, ...(beforeWide?.derived_from ?? [])] } });
+      } finally {
+        await wideStore.close();
+      }
+      const [carriedRow] = await quinnRows();
+      const storedFrom = carriedRow?.derived_from ?? [];
       answer = "Canonical Profile: Quinn Ashe sells honey and keeps a ledger of two hundred and fifty jars.";
       const widened = await bio(local, "--name", QUINN);
       const sWide = await supportOf(rival);
       const readQ = [lone, longQuinn, capNote].sort().join();
-      assert(widened.code === 0 && sWide?.entries.length === 200 && named(sWide, "summarises") === readQ && sWide.entries.slice(0, 3).every((e) => e.relation === "summarises")
-             && sWide.entries.slice(3).every((e, i) => e.relation === "assumes" && e.source_id === wide[i + 53].id) && sWide.coverage === "unknown",
-        `a profile carrying 253 sources: its support record holds 200, this run's 3 summarised first, then the newest 197 carried (the last of derived_from), assumed, coverage unknown (exit ${widened.code}: ${sWide?.entries.length} entries, ${sWide?.coverage}; ${widened.stderr.trim().slice(-160)})`);
+      const newest = wide.map((id, p) => ({ id, age: ageOf(p) })).sort((a, b) => a.age - b.age).slice(0, 197).map((x) => x.id);
+      const keptCarried = (sWide?.entries ?? []).slice(3).map((e) => e.source_id);
+      assert(carriedWritten.ok && storedFrom.length === 253 && storedFrom.join() === [...storedFrom].sort().join()
+             && widened.code === 0 && sWide?.entries.length === 200 && named(sWide, "summarises") === readQ && sWide.entries.slice(0, 3).every((e) => e.relation === "summarises")
+             && sWide.entries.slice(3).every((e) => e.relation === "assumes") && keptCarried.join() === newest.join() && sWide.coverage === "unknown",
+        `a profile carrying 253 sources, its derived_from stored sorted by id: its support record holds 200, this run's 3 summarised first, then the 197 carried newest by created_at, newest first, assumed, coverage unknown (exit ${widened.code}: ${sWide?.entries.length} entries, ${sWide?.coverage}; derived_from ${storedFrom.length}, sorted ${storedFrom.join() === [...storedFrom].sort().join()}; kept ${keptCarried.filter((id) => newest.includes(id)).length} of the newest 197, in order ${keptCarried.join() === newest.join()}; ${widened.stderr.trim().slice(-160)})`);
       // A support write the brain cannot take (record_support renamed away for the run, a brain before 173): the run
       // says so and the profile stands, rewritten, exit 0.
       answer = "Canonical Profile: Quinn Ashe sells honey; the support record is not taken.";

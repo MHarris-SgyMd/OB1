@@ -110,13 +110,14 @@ export const BIO_PROFILE_PROMPT_VERSION = "1";
  * unsupported — a source it rests on has been replaced. Running it again reads what the brain holds then, and the
  * source selection does not leave a superseded row out, so a source superseded is read again and the record stays
  * unsupported until that selection filters it. `carried` is null when the model was given no previous profile;
- * otherwise the previous profile's derived_from, oldest first, and each of its sources this run did not send is
- * assumed, in the same set: the profile carries it through the previous profile's text, which the model did read.
+ * otherwise the previous profile's derived_from, newest first by its thoughts' created_at (newestFirst), and each of its
+ * sources this run did not send is assumed, in the same set: the profile carries it through the previous profile's
+ * text, which the model did read. A source sent again this run is this run's, so it never competes among the carried.
  * Coverage is complete only when the model read no previous profile and every source fits: a previous profile's text
  * may carry what no listed source holds, even with a derived_from that is empty. Past 200 entries it is unknown, and
- * 200 are kept: this run's first, in the order the model was given them, then the newest carried (from the end of
- * derived_from), so the sources of the most recent runs survive the cut. The recipe names the model and the prompt's
- * version.
+ * 200 are kept: this run's first, in the order the model was given them, then the carried in the order given, the
+ * newest first, as many as fit (the maintainer, 2026-12-20: derived_from is stored sorted by id, 025's rule, so its
+ * order says nothing of age). The recipe names the model and the prompt's version.
  */
 export function profileSupport(sent: readonly string[], carried: readonly string[] | null, model: string): SupportRecordInput {
   const read = [...new Set(sent.map((id) => id.toLowerCase()))];
@@ -126,11 +127,26 @@ export function profileSupport(sent: readonly string[], carried: readonly string
   return {
     entries: [
       ...kept.map((source_id) => ({ source_id, relation: "summarises" as const, set: 1 })),
-      ...(room > 0 ? assumed.slice(-room) : []).map((source_id) => ({ source_id, relation: "assumes" as const, set: 1 })),
+      ...assumed.slice(0, room).map((source_id) => ({ source_id, relation: "assumes" as const, set: 1 })),
     ],
     coverage: carried === null && read.length <= SUPPORT_ENTRIES_MAX ? "complete" : "unknown",
     recipe: { model, prompt_version: BIO_PROFILE_PROMPT_VERSION },
   };
+}
+
+/**
+ * A profile's carried sources, newest first by their thoughts' created_at, the id breaking a tie (SMD-3896 PR 3, the
+ * maintainer's decision of 2026-12-20): the order profileSupport keeps them in past 200 entries. One statement, read
+ * after the profile's write. A source gone before the run held the previous profile back (taintedSources), and one
+ * deleted while the model ran fails the profile's own write (derived_from names only thoughts that exist), so no record
+ * is written; one deleted after that write has no row here and is put last, and record_support refuses the record
+ * SOURCE_NOT_FOUND, said beside the profile that stands.
+ */
+export async function newestFirst(sql: SQL, ids: readonly string[]): Promise<string[]> {
+  if (ids.length === 0) return [];
+  const rows = (await sql.unsafe(`SELECT id::text AS id FROM thoughts WHERE id = ANY($1::uuid[]) ORDER BY created_at DESC, id DESC`, [sql.array([...ids], "TEXT")])) as { id: string }[];
+  const found = new Set(rows.map((r) => r.id));
+  return [...rows.map((r) => r.id), ...ids.filter((id) => !found.has(id))];
 }
 
 /**
@@ -567,7 +583,7 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
     // the profile stands.
     if (stored) {
       try {
-        const s = await store.recordSupport({ thought: thoughtId, record: profileSupport(sent.map((x) => x.id), previousText !== null ? carried : null, model), actor, scope: "write", textWritten: profile });
+        const s = await store.recordSupport({ thought: thoughtId, record: profileSupport(sent.map((x) => x.id), previousText !== null ? await newestFirst(sql, carried) : null, model), actor, scope: "write", textWritten: profile });
         supportNote = { ok: s.ok, line: `its support record was ${supportSaid(s)}` };
       } catch (e) {
         supportNote = { ok: false, line: `its support record was ${supportSaid(supportUnavailable(e))}: ${(e as Error).message.split("\n")[0]}` };
