@@ -99,6 +99,12 @@ export const REFUSAL_STATUS: Record<RefusalCode, 400 | 403 | 404 | 409 | 422 | 5
   NOT_A_DELIVERABLE: 404,
   ILLEGAL_TRANSITION: 409,
   VERIFY_NOT_YOURS: 403,
+  APPROVAL_UNATTRIBUTED: 503,
+  REFUSED_NOT_A_DECIDER: 403,
+  REFUSED_NO_ACTIVE_KEY: 403,
+  APPROVAL_NO_BOARD_COPY: 422,
+  APPROVAL_TEXT_DIFFERS: 409,
+  REFUSED_APPROVAL_INPUT: 400,
   CLAIMS_UNREADABLE: 503,
   ORDER_UNAVAILABLE: 503,
   REFUSED_WEIGHTS: 400,
@@ -235,6 +241,10 @@ export const ROUTES: { [K in ToolName]: Route<K> } = {
   thought_support: { method: "GET", path: "/v1/thoughts/{id}/support", ok: 200, call: CALLS.thought_support },
   thought_dependents: { method: "GET", path: "/v1/thoughts/{id}/dependents", ok: 200, call: CALLS.thought_dependents },
   verify_deliverable: { method: "POST", path: "/v1/deliverables/{id}/verifications", ok: 200, call: CALLS.verify_deliverable },
+  // Ticket approvals (SMD-5000 PR 1b, migration 174): a ticket by its key in the path; the read's ticket and cursor in the query.
+  approve_ticket: { method: "POST", path: "/v1/approvals/{ticket}", ok: 200, call: CALLS.approve_ticket },
+  withdraw_ticket_approval: { method: "DELETE", path: "/v1/approvals/{ticket}", ok: 200, call: CALLS.withdraw_ticket_approval },
+  ticket_approvals: { method: "GET", path: "/v1/approvals", ok: 200, call: CALLS.ticket_approvals },
 };
 
 /** The `{field}` names a route's path fills, in order — core/calls.ts's, which a plugin's manifest is checked by too. */
