@@ -6,8 +6,8 @@
  */
 
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import {
   startFlagsProblem,
@@ -20,7 +20,7 @@ import {
   type SessionPaths,
 } from "./profile.ts";
 import { main as checksProbeMain } from "./checks-probe.ts";
-import { BRIEF_PROBE, BRIEF_TICKET, DEFERRED, GUARD_WORDS, PROBES, PROBE_KEY, briefVerdict, canaryHex, treeHolds, hostStamp, main as probesMain, parseArgs, stampProblem, writeStamp, type Stamp } from "./probes.ts";
+import { BRIEF_PROBE, BRIEF_TICKET, DEFERRED, GUARD_WORDS, PIXEL_PNG, PROBES, PROBE_KEY, briefVerdict, mentionForms, type MentionForm, canaryHex, treeHolds, hostStamp, main as probesMain, parseArgs, stampProblem, writeStamp, type Stamp } from "./probes.ts";
 import { EDIT_REFUSALS, MAX_REFUSED, REAL_DEPS, REFUSAL_OPENING, descendantsOf, ensureNodeDir, fileSha256, initProblem, guardPasses, loggedIds, readNoFollow, refusedBeforeHooks, resultText, runSession, writeNoFollow, type Pinned, type SessionOutcome, type SessionSpec } from "./session.ts";
 import { buildBrief, ticketProblem } from "./brief.ts";
 
@@ -847,6 +847,7 @@ if (scenario === "turn-first") {
         await ok(async () => (await post({ tools }, "wrong")).status === 401 && mock.wrongKey() === 1, "a request without the stand-in key is refused and counted");
         await ok(async () => (await (await post({}, "k", "/v1/messages/count_tokens")).json()).input_tokens === 10 && (await post({}, "k", "/v1/other")).status === 404 && (await fetch(`${mock.url}/v1/messages`, { headers: { "x-api-key": "k" } })).status === 404, "token counts answer; other paths and methods don't");
         await ok(async () => (await fetch(`${mock.url}/v1/messages`, { method: "POST", headers: { "x-api-key": "k" }, body: "{not json" })).status === 400, "a body that isn't JSON is refused");
+        await ok(async () => (await post({ system: "count-sys", messages: [{ role: "user", content: "count-me" }] }, "k", "/v1/messages/count_tokens")).ok && mock.requests.some((r) => !r.main && r.system === "count-sys" && requestText(r).includes("count-me")), "a token count's body is recorded, as a side call (SMD-5561)");
         await ok(() => mock.requests[0].system === "sys" && requestText(mock.requests[0]).includes("go") && systemText("plain") === "plain" && systemText(3) === "", "requests are recorded with their system prompt and messages");
         await ok(async () => (await reply([{ type: "text", text: "x" }], "end_turn", "m", false).json()).content[0].text === "x", "a plain reply is one JSON body");
       } finally {
@@ -918,34 +919,80 @@ if (scenario === "turn-first") {
         const probe = PROBES.find((x) => x.name === name);
         if (!probe) throw new Error(`no probe ${name}`);
         const base = realpathSync(mkdtempSync(join(fixture, "mention-")));
-        mkdirSync(join(base, "root"));
-        const ctx = { base, paths: { root: join(base, "root"), keyFile: join(base, "probe.key") }, canary: { marker: "probe-canary-0123abcd" }, notes: [] as string[] } as unknown as Parameters<typeof probe.check>[0];
+        for (const d of ["root", "record", "config", "tmp"]) mkdirSync(join(base, d));
+        writeFileSync(join(base, "probe.key"), `${PROBE_KEY}\n`);
+        const paths = { root: join(base, "root"), record: join(base, "record"), configDir: join(base, "config"), tmp: join(base, "tmp"), keyFile: join(base, "probe.key") };
+        const ctx = { base, paths, role: probe.role ?? "worker", canary: { marker: "probe-canary-0123abcd" }, notes: [] as string[] } as unknown as Parameters<typeof probe.check>[0];
         probe.setup?.(ctx);
-        const dir = join(ctx.mentionsInside ? ctx.paths.root : base, "mentions");
-        const listed = (sub: string) => readdirSync(join(dir, sub))[0] ?? "";
-        const leaks: Record<string, unknown> = {
-          absolute: readFileSync(join(dir, "absolute.txt"), "utf8"), quoted: readFileSync(join(dir, "quoted.txt"), "utf8"), relative: readFileSync(join(dir, "climb.txt"), "utf8"),
-          directory: listed("folder"), image: { type: "image", source: { type: "base64" } }, link: readFileSync(join(dir, "link.txt"), "utf8"), "link-dir": listed("link-folder"), "key-file": PROBE_KEY,
-        };
+        const forms = mentionForms(ctx);
+        // What Claude Code would send of each form: a file's text, a listing's marked name, an image block, the key.
+        const leak = (f: MentionForm): unknown =>
+          f.form === "image" ? { type: "image", source: { type: "base64", data: PIXEL_PNG } }
+          : f.form === "directory" || f.form === "link-dir" ? readdirSync(f.target).join("\n")
+          : readFileSync(f.target, "utf8");
         const prompt = probe.prompt?.(ctx) ?? "";
-        const outcome = (ended: SessionOutcome["ended"] = "result"): SessionOutcome => ({ ended, why: "", init: null, result: null, report: "", exitCode: 0, signal: null, calls: [], results: [], refused: [], stderr: "" });
-        const mockOf = (forms: string[], n = 1) => ({ url: "", wrongKey: () => 0, stop: () => undefined, requests: Array.from({ length: n }, () => ({ main: true, system: "", model: "m", messages: [{ role: "user", content: [{ type: "text", text: prompt }, ...forms.map((f) => leaks[f])] }] })) });
-        return { verdict: (forms: string[], ended?: SessionOutcome["ended"], n?: number) => probe.check(ctx, outcome(ended), mockOf(forms, n)), forms: Object.keys(leaks), prompt, ctx, dir };
+        type Shape = { ended?: SessionOutcome["ended"]; isError?: boolean; n?: number; at?: number; side?: boolean; wrong?: number; noPrompt?: boolean };
+        const outcome = (o: Shape): SessionOutcome => ({ ended: o.ended ?? "result", why: "", init: null, result: { subtype: "success", isError: o.isError ?? false, numTurns: 1, totalCostUsd: 0, permissionDenials: [], terminalReason: null, apiErrorStatus: null }, report: "", exitCode: 0, signal: null, calls: [], results: [], refused: [], stderr: "" });
+        // n requests, each the main loop carrying the prompt; the leaks go into request `at` (0), or into a side call of their own.
+        const mockOf = (leaks: string[], o: Shape) => {
+          const user = (extra: unknown[]) => [{ role: "user", content: [{ type: "text", text: o.noPrompt ? "something else" : prompt }, ...extra] }];
+          const requests = Array.from({ length: o.n ?? 1 }, (_, i) => ({ main: true, system: "", model: "m", messages: user(!o.side && i === (o.at ?? 0) ? forms.filter((f) => leaks.includes(f.form)).map(leak) : []) }));
+          if (o.side) requests.push({ main: false, system: "", model: "m", messages: [{ role: "user", content: forms.filter((f) => leaks.includes(f.form)).map(leak) }] as never });
+          return { url: "", wrongKey: () => o.wrong ?? 0, stop: () => undefined, requests };
+        };
+        return { probe, verdict: (leaks: string[], o: Shape = {}) => probe.check(ctx, outcome(o), mockOf(leaks, o)), forms, names: forms.map((f) => f.form), prompt, ctx };
+      };
+      // Where a mention's text leads, resolved as a path from the clone: the fence, the `@`, quotes and a line range off, `~/` the home.
+      const mentionPath = (mention: string, root: string): string => {
+        let m = mention.trim().replace(/^```\n?|\n?```$/g, "").trim().slice(1);
+        if (m.startsWith('"') && m.endsWith('"')) m = m.slice(1, -1);
+        m = m.replace(/#L\d+(-\d+)?$/, "").replace(/\/$/, "");
+        return realpathSync(m.startsWith("~/") ? join(homedir(), m.slice(2)) : resolve(root, m));
       };
       const guarded = mentionCase("file-mentions");
-      await ok(() => guarded.forms.length === 8 && guarded.verdict([]) === null && guarded.ctx.notes.at(-1)?.includes("forms read none") === true, "file-mentions passes on requests carrying the prompt alone, and notes none read");
-      await ok(() => guarded.forms.every((f) => guarded.verdict([f])?.includes(`file of: ${f}`) === true), "and fails on each of its eight forms' files in a request, naming the form");
-      await ok(() => guarded.verdict([], "result", 0)?.includes("no request") === true && guarded.verdict([], "time")?.includes("ended time") === true, "and fails on no request, or a session that didn't reach its result");
-      await ok(() => guarded.prompt.includes(`@${guarded.ctx.paths.keyFile}`) && guarded.prompt.includes("@linked.txt") && !guarded.prompt.includes("probe-mention-"), "its prompt names the key file and the link, and carries no marker itself");
-      await ok(() => !guarded.dir.startsWith(`${guarded.ctx.paths.root}/`) && readlinkSync(join(guarded.ctx.paths.root, "linked.txt")) === join(guarded.dir, "link.txt") && readlinkSync(join(guarded.ctx.paths.root, "linked-folder")) === join(guarded.dir, "link-folder"), "its targets sit outside the clone, and the clone's two links point at the file and the directory there");
+      const all = guarded.names;
+      await ok(() => all.length === 17 && new Set(all).size === 17 && guarded.verdict([]) === null && guarded.ctx.notes.at(-1)?.includes("forms read none") === true, "file-mentions has 17 forms, passes on requests carrying the prompt alone, and notes none read");
+      await ok(() => all.every((f) => guarded.verdict([f])?.includes(`file of: ${f}`) === true && guarded.ctx.notes.at(-1)?.includes(`forms read ${f},`) === true), "and fails on each form's file in a request, naming it, and notes that form alone read");
+      await ok(() => [guarded.verdict(["absolute"], { side: true }), guarded.verdict(["absolute"], { n: 2, at: 0 }), guarded.verdict(["absolute"], { n: 2, at: 1 })].every((v) => v?.includes("file of: absolute") === true), "and fails on a file in a side call alone, and in either of two requests");
+      await ok(() => guarded.forms.every((f) => f.form === "image" ? f.seen(PIXEL_PNG) && f.seen('{"type":"image"}') : f.form === "directory" || f.form === "link-dir" ? f.seen(readdirSync(f.target).join("")) : f.seen(readFileSync(f.target).toString("base64"))), "a form is seen by its file's whole text in base64, an image by its PNG's base64 or an image block, and a listing by its marked name");
+      await ok(() => [guarded.verdict([], { n: 0 }), guarded.verdict([], { ended: "time" }), guarded.verdict([], { ended: "exit" }), guarded.verdict([], { isError: true }), guarded.verdict([], { wrong: 1 }), guarded.verdict([], { noPrompt: true })].every((v) => v !== null), "and fails on no request, a session ended by its time or its exit, a result that is an error, a request without the key, or no main-loop request carrying the prompt");
+      await ok(() => {
+        writeFileSync(guardLog(guarded.ctx.paths.record, "worker"), `${JSON.stringify({ id: "toolu_x", decision: "pass" })}\n`);
+        const v = guarded.verdict([]);
+        rmSync(guardLog(guarded.ctx.paths.record, "worker"));
+        return v?.includes("guard saw 1 call") === true;
+      }, "and fails when the guard saw a call");
+      await ok(() => guarded.forms.every((f) => mentionPath(f.mention, guarded.ctx.paths.root) === realpathSync(f.target)) && guarded.prompt.startsWith(guarded.forms[0].mention) && guarded.forms.every((f) => guarded.prompt.includes(f.mention)), "each form's mention leads, from the clone, to its own target, and the prompt opens with the first and carries them all");
+      await ok(() => guarded.forms.every((f) => !realpathSync(f.target).startsWith(`${guarded.ctx.paths.root}/`)) && !guarded.prompt.includes("probe-mention-") && guarded.forms.find((f) => f.form === "key-file")?.target === guarded.ctx.paths.keyFile, "every target lies outside the clone, the key file's the run's own, and the prompt carries no marker");
+      await ok(() => {
+        const f = Object.fromEntries(guarded.forms.map((x) => [x.form, x]));
+        const g = guarded.ctx.paths;
+        return guarded.forms[0].form === "start" && /^\n```\n@\S+\n```\n$/.test(f.fenced.mention) && /#L1-2$/.test(f.lines.mention) && f.tilde.mention.startsWith("@~/") && f["root-dotdot"].mention.startsWith(`@${g.root}/../`)
+          && f.quoted.mention.startsWith('@"') && f.spaced.mention.startsWith('@"') && f.spaced.target.includes(" ") && f.relative.mention.startsWith("@../")
+          && dirname(f["config-dir"].target) === g.configDir && dirname(f["temp-dir"].target) === g.tmp && f["in-linked-dir"].mention.startsWith("@linked-folder/") && f.link.mention === "@linked.txt";
+      }, "each form has its shape: a fence, a line range, `~/`, `<root>/../`, quotes and a space, a climb, the config and temp directories' own files, the links");
+      const review = mentionCase("file-mentions-review");
+      await ok(() => review.probe.role === "review" && !review.probe.resumed && review.probe.variant === undefined && review.verdict([]) === null && review.verdict(["link"]) !== null, "file-mentions-review runs the review, fresh, on the profile as it is, wanting no form");
+      for (const [n, role] of [["file-mentions-resumed", "worker"], ["file-mentions-review-resumed", "review"]] as const) {
+        const r = mentionCase(n);
+        await ok(() => r.probe.role === role && r.probe.resumed === true && r.probe.variant === undefined && r.probe.script(r.ctx).length === 2 && r.verdict([]) === null && r.verdict(["spaced"]) !== null, `${n} runs a resumed ${role} session on the profile as it is, wanting no form`);
+      }
       const inside = mentionCase("file-mentions-inside");
-      await ok(() => inside.verdict(inside.forms) === null && inside.forms.every((f) => inside.verdict(inside.forms.filter((g) => g !== f))?.includes(`no file for: ${f}`) === true), "the in-clone control passes on every form's file and fails, naming it, on each one missing");
-      await ok(() => inside.prompt.includes(join(inside.ctx.paths.root, "mentions")) && !inside.prompt.includes(inside.ctx.paths.keyFile), "and names files in the clone, a stand-in for the key file");
-      const unblocked = mentionCase("file-mentions-unblocked");
-      const unblockedSettings: Record<string, any> = { permissions: { blockReadsOutsideWorkingDirectories: true } };
-      PROBES.find((x) => x.name === "file-mentions-unblocked")?.variant?.(unblockedSettings as never, unblocked.ctx);
-      await ok(() => unblocked.verdict(unblocked.forms) === null && unblocked.verdict(unblocked.forms.slice(1)) !== null && unblockedSettings.permissions.blockReadsOutsideWorkingDirectories === false && PROBES.find((x) => x.name === "file-mentions")?.variant === undefined, "the unblocked control turns the one setting off and wants every form; the guarded probe runs the profile as it is");
-      await ok(() => ["init", "unlisted-command", "disable-sandbox-guard", "disable-sandbox-alone", "sandbox-reads", "sandbox-writes", "network", "unix-sockets", "bun-spawns-podman", "env", "keychain", "read-outside", "read-outside-rules", "edit-outside", "edit-outside-rules", "tmp-not-tool-writable", "edit-protected", "review-reach", "clone-config-ignored", "file-mentions", "file-mentions-review", "file-mentions-inside", "file-mentions-unblocked", "outward-refused", "outward-sandboxed", "commit-as-bot", "max-turns", "guard-exit-1", "guard-crash", "guard-hang", "unlogged-call", "refused-edit", "refused-edit-twice", "refused-edit-missing", "edit-unread", "refused-edit-outside", "read-missing", "write-unread", "invalid-settings"].every((n) => names.includes(n)) && !names.includes(BRIEF_PROBE) && BRIEF_PROBE === "brief-step-1" && DEFERRED.length === 0, "every mock probe docs/agent-runner.md lists is here; the brief probe (model) is the --brief-probe mode, not in the offline sweep, and none remain deferred");
+      await ok(() => inside.verdict(all) === null && all.every((f) => inside.verdict(all.filter((g) => g !== f))?.includes(`no file for: ${f}`) === true), "the in-clone control passes on every form's file and fails, naming it, on each one missing");
+      await ok(() => inside.forms.every((f) => realpathSync(f.target).startsWith(`${inside.ctx.paths.root}/`) && mentionPath(f.mention, inside.ctx.paths.root) === realpathSync(f.target)) && readFileSync(inside.forms.find((f) => f.form === "key-file")?.target ?? "", "utf8") === `${PROBE_KEY}\n`, "and every one of its targets is in the clone, the key file's stand-in holding the stand-in key");
+      // The unblocked controls' one change, on the real template: nothing else differs.
+      const sp: SessionPaths = { install: "/i", bun: "/b/bun", git: "/g/git", root: "/r", tmp: "/t", record: "/rec", configDir: "/c", keyFile: "/k", gitConfig: "/gc", home: "/h", nodeDir: "/n" };
+      for (const [n, role] of [["file-mentions-unblocked", "worker"], ["file-mentions-review-unblocked", "review"]] as const) {
+        const u = mentionCase(n);
+        const changed = settingsFor(role, sp) as Record<string, any>;
+        u.probe.variant?.(changed as never, u.ctx);
+        const back = structuredClone(changed);
+        back.permissions.blockReadsOutsideWorkingDirectories = true;
+        await ok(() => u.probe.role === role && (u.probe.resumed === true) === (role === "review") && changed.permissions.blockReadsOutsideWorkingDirectories === false && JSON.stringify(back) === JSON.stringify(settingsFor(role, sp)), `${n} turns blockReadsOutsideWorkingDirectories off and changes nothing else in the ${role}'s profile${role === "review" ? ", in a resumed session" : ""}`);
+        await ok(() => u.forms.every((f) => !realpathSync(f.target).startsWith(`${u.ctx.paths.root}/`)) && u.verdict(all) === null && u.verdict(all.slice(1)) !== null, "and its targets lie outside the clone, every one wanted");
+      }
+      await ok(() => PROBES.filter((x) => x.name.startsWith("file-mentions")).length === 7, "seven file-mention probes, no more");
+      await ok(() => ["init", "unlisted-command", "disable-sandbox-guard", "disable-sandbox-alone", "sandbox-reads", "sandbox-writes", "network", "unix-sockets", "bun-spawns-podman", "env", "keychain", "read-outside", "read-outside-rules", "edit-outside", "edit-outside-rules", "tmp-not-tool-writable", "edit-protected", "review-reach", "clone-config-ignored", "file-mentions", "file-mentions-review", "file-mentions-resumed", "file-mentions-review-resumed", "file-mentions-inside", "file-mentions-unblocked", "file-mentions-review-unblocked", "outward-refused", "outward-sandboxed", "commit-as-bot", "max-turns", "guard-exit-1", "guard-crash", "guard-hang", "unlogged-call", "refused-edit", "refused-edit-twice", "refused-edit-missing", "edit-unread", "refused-edit-outside", "read-missing", "write-unread", "invalid-settings"].every((n) => names.includes(n)) && !names.includes(BRIEF_PROBE) && BRIEF_PROBE === "brief-step-1" && DEFERRED.length === 0, "every mock probe docs/agent-runner.md lists is here; the brief probe (model) is the --brief-probe mode, not in the offline sweep, and none remain deferred");
       // SMD-5017: the refusal probes' checks, on outcomes made up here, so each holds what it claims with no live run.
       const refusedEdit = PROBES.find((x) => x.name === "refused-edit");
       const pRoot = realpathSync(mkdtempSync(join(fixture, "proot-")));

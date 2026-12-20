@@ -4,9 +4,10 @@
  * tool call, or text that ends the turn. So a probe makes exactly the call it tests, on the pinned Claude Code, with no
  * model and no spend: the profile's layers are Claude Code's, and what a model would ask for is the script.
  *
- * It records each request's system prompt and messages, so a probe can check what the session loaded (a CLAUDE.md,
- * a skill) and what each call returned. A request without the probe's stand-in key is counted and refused, never
- * answered, and no header is ever recorded.
+ * It records each request's system prompt and messages, a message's and a token count's, so a probe can check what
+ * the session loaded (a CLAUDE.md, a skill) and what each call returned. A request without the probe's stand-in key is
+ * counted and refused, never answered or recorded; one to another path, or whose body isn't JSON, is refused unrecorded;
+ * and no header is ever recorded.
  */
 import { isObject } from "./guard.ts";
 
@@ -78,9 +79,13 @@ export function startMock(script: Step[], key: string): Mock {
       } catch {
         return new Response("not JSON", { status: 400 });
       }
-      if (url.pathname === "/v1/messages/count_tokens") return Response.json({ input_tokens: 10 });
-      if (url.pathname !== "/v1/messages") return new Response("not found", { status: 404 });
       const messages = Array.isArray(body.messages) ? body.messages : [];
+      // A token count carries the text it counts, so it is recorded too, as a side call (SMD-5561).
+      if (url.pathname === "/v1/messages/count_tokens") {
+        requests.push({ main: false, system: systemText(body.system), messages, model: body.model });
+        return Response.json({ input_tokens: 10 });
+      }
+      if (url.pathname !== "/v1/messages") return new Response("not found", { status: 404 });
       const main = Array.isArray(body.tools) && body.tools.length > 0;
       requests.push({ main, system: systemText(body.system), messages, model: body.model });
       const stream = body.stream === true;
