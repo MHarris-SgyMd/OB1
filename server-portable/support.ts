@@ -80,10 +80,14 @@ export type SupportWrite =
  */
 export type SupportFault = "answer_unread" | "no_record_support" | "no_support_grant" | "store_fault";
 
-/** Why a support write raised, as the server's word for it: never the database's text, which may quote the record. */
+/**
+ * Why a support write raised, as the server's word for it: never the database's text, which may quote the record.
+ * capture_deliverable reads the standing record before it writes one (SMD-3896 PR 3 review pass 2), so a brain with no
+ * support_of is read as one with no record_support: 173 is not applied.
+ */
 function supportFault(e: unknown): SupportFault {
   if (String((e as Error)?.message ?? "").startsWith("record_support answered")) return "answer_unread";
-  if (missingFunction(e, "record_support")) return "no_record_support";
+  if (missingFunction(e, "record_support") || missingFunction(e, "support_of")) return "no_record_support";
   if (sqlState(e) === "42501") return "no_support_grant";
   return "store_fault";
 }
@@ -172,12 +176,13 @@ export function normaliseSupportWrite(r: unknown, what: string): SupportWrite {
 /**
  * A support write as a db/ worker's log line says it (SMD-3896 PR 3): written (replacing a record or not) or unchanged,
  * with the state it reads; or not written, with record_support's code, and a shape's rule beside BAD_RECORD or the
- * sources beside SOURCE_NOT_FOUND and SOURCE_MOVED. A reply's words are render.ts's.
+ * sources beside SOURCE_NOT_FOUND and SOURCE_MOVED. A reply's words are render.ts's. A `leftAsItIs` answer is
+ * capture_deliverable's alone, which no db/ writer gets, so it is not said here (review pass 2).
  */
 export function supportSaid(s: SupportWrite): string {
   if (s.ok) {
     const fallen = s.fallen.length ? `, ${s.fallen.length} of its sources fallen already` : "";
-    return `${s.unchanged ? (s.leftAsItIs ? "left as it is, a record standing" : "unchanged") : s.replacedFacetId ? `written, replacing ${s.replacedFacetId}` : "written"} (${s.facetId}); it reads ${s.state}${fallen}${s.thoughtMoved ? "; the thought's text moved while it was written" : ""}`;
+    return `${s.unchanged ? "unchanged" : s.replacedFacetId ? `written, replacing ${s.replacedFacetId}` : "written"} (${s.facetId}); it reads ${s.state}${fallen}${s.thoughtMoved ? "; the thought's text moved while it was written" : ""}`;
   }
   const detail = s.error === "BAD_RECORD" ? `: ${s.reason}` : s.error === "SOURCE_NOT_FOUND" || s.error === "SOURCE_MOVED" ? `: ${s.sources.map((x) => x.sourceId).join(", ")}` : s.error === "UNAVAILABLE" ? `: ${s.reason}` : "";
   return `not written (${s.error}${detail})`;

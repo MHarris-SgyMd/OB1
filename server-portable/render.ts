@@ -2462,11 +2462,14 @@ function forgottenTextRefusal(r: Extract<Refusal, { code: "FORGOTTEN" }>, what: 
 // The `support` argument's write, said in one line after the capture's or the edit's own words, and the support reads.
 // The write's value keeps ids, counts and words; the fingerprints and a refused shape's reason ride the text alone.
 
-/** A support write's value, as capture's and update's values carry it: what the guard lets through, the rest in the text. */
+/**
+ * A support write's value, as capture's and update's values carry it: what the guard lets through, the rest in the
+ * text. Neither is ever `leftAsItIs` (capture_deliverable's alone, whose value is the result as REST gives it).
+ */
 function safeSupport(s: SupportWrite | null | undefined): object | null {
   if (!s) return null;
   if (s.ok) {
-    return { ok: true, unchanged: s.unchanged, ...(s.unchanged && s.leftAsItIs ? { leftAsItIs: true } : {}), facetId: s.facetId, ...(s.unchanged ? {} : { replacedFacetId: s.replacedFacetId, entries: s.entries, sets: s.sets }), state: s.state, fallen: s.fallen, thoughtMoved: s.thoughtMoved };
+    return { ok: true, unchanged: s.unchanged, facetId: s.facetId, ...(s.unchanged ? {} : { replacedFacetId: s.replacedFacetId, entries: s.entries, sets: s.sets }), state: s.state, fallen: s.fallen, thoughtMoved: s.thoughtMoved };
   }
   return {
     ok: false, error: s.error,
@@ -2495,6 +2498,8 @@ const SUPPORT_FAULT_NEXT: Record<SupportFault, string> = {
   no_support_grant: "An operator must grant the server's role the support group (cd db && bun migrate.ts --grant <role> --groups support; preflight's support row names it); until then update_thought's `support` alone fails too.",
   answer_unread: "An operator must bring the server and the brain to one version; until then update_thought's `support` alone fails too. The brain answered, so the record may stand: once the server and the brain are of one version, thought_support reads it.",
 };
+/** A deliverable's record after a store's fault: the same capture_deliverable again, which writes it where none stands. */
+const DELIVERABLE_FAULT_NEXT = "Call capture_deliverable again with the same arguments: it writes the record where none stands, and leaves one standing as it is.";
 /** Why a support record was not written, by record_support's code: the record's own words quoted, bounded. */
 function supportRefusedWhy(s: Extract<SupportWrite, { ok: false }>): string {
   switch (s.error) {
@@ -2524,7 +2529,9 @@ function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edi
   if (!s) return "";
   if (!s.ok) {
     const stands = after === "capture" ? "The thought stands, captured." : after === "edit" ? "The edit stands." : after === "deliverable" ? "The deliverable stands, recorded." : "Nothing was written.";
-    const again = s.error === "UNAVAILABLE" ? ` ${SUPPORT_FAULT_NEXT[s.reason]}` : "";
+    // A deliverable's record is sent again by the same call (SMD-3896 PR 3 review pass 2): it writes one only where
+    // none stands, where update_thought's `support` would replace a fuller record standing with the spec alone.
+    const again = s.error !== "UNAVAILABLE" ? "" : after === "deliverable" && s.reason === "store_fault" ? ` ${DELIVERABLE_FAULT_NEXT}` : ` ${SUPPORT_FAULT_NEXT[s.reason]}`;
     // An answer this server does not read came after the brain's write (review pass 2): the record may stand.
     const head = s.error === "UNAVAILABLE" && s.reason === "answer_unread" ? "Support record unconfirmed" : "Support record not written";
     return `${head} — ${supportRefusedWhy(s)}. ${stands}${again}`;

@@ -2476,7 +2476,14 @@ it, each over REST and MCP alike:
   gets the record only where none stands, so a record that did not land is written by
   the same call again; a record standing, any writer's — one `update_thought` made fuller,
   say — is left as it is (review pass 1), and `support` is that record read back in the
-  unchanged shape with `leftAsItIs: true`, MCP's line "Support record left as it is".
+  unchanged shape with `leftAsItIs: true`, MCP's line "Support record left as it is": its
+  state, each source fallen in a set that falls (a superseded one with its successor, as
+  record_support names it), and whether the text moved since. Unlike record_support's own
+  answer, which refuses a missing source, it can list a source `forgotten` or `gone`
+  since the record was written. A read of the standing record that raises writes
+  nothing, since the write could replace a fuller record (review pass 2): `support` is
+  `UNAVAILABLE` (a store's fault retryable, by the same call again), the deliverable
+  standing.
   Only a write key calls it, so a key that cannot read never meets a record's refusal.
 - **What remains for SMD-4248:**
   - another key capturing the same text while this call's model calls run has its row

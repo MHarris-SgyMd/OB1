@@ -30,7 +30,8 @@
 
 import type { Principal } from "../auth.ts";
 import type { DeliverableAnswer } from "../deliverables.ts";
-import { FALLEN_SOURCE_STATES, type SupportRead, type SupportRecordInput, type SupportWrite } from "../support.ts";
+import { FALLEN_SOURCE_STATES, supportUnavailable, type SupportRead, type SupportRecordInput, type SupportWrite } from "../support.ts";
+import { readFailedLine } from "../sqlstate.ts";
 import type { Deliverable, DeliverableEvent, DeliverableRecord } from "../store.ts";
 import type { Ctx } from "./context.ts";
 import { ok, refuse, type Outcome, type RefusalCode } from "./refusal.ts";
@@ -134,10 +135,13 @@ async function onExisting(ctx: Ctx, principal: Principal, thought: string, spec:
  * or a fuller one update_thought wrote since, whoever's — is left as it is, so the same call again never replaces a
  * richer record with the spec alone. Its answer is the standing record read back, in record_support's unchanged shape
  * (the closest to what a retry of a record already written answered: nothing written, a record stands, its state now)
- * with `leftAsItIs` set, since the record standing may not be the spec's. A read that raises (a brain before 173, a
- * role without the support group) falls to the write, which answers the fault as UNAVAILABLE. A record that did not
- * land is written by the same call again. Only a write key reaches here: capture_deliverable refuses every other
- * first, so a key that cannot read (SMD-3896 PR 2's REFUSED_SUPPORT_SCOPE) never meets a record's refusal.
+ * with `leftAsItIs` set, since the record standing may not be the spec's. A read that raises writes nothing (review
+ * pass 2: the write after it could replace a fuller record standing, pass 1's fault again): the answer is UNAVAILABLE
+ * beside the deliverable that stands, its reason the server's word for the raise (supportUnavailable) — a fault of the
+ * store's (the connection lost, a statement cancelled, an answer this server does not read), retryable; a brain
+ * before 173, with no support_of — and the error in the server's log. A record that did not land, or was not read, is
+ * written by the same call again where none stands. Only a write key reaches here: capture_deliverable refuses every
+ * other first, so a key that cannot read (SMD-3896 PR 2's REFUSED_SUPPORT_SCOPE) never meets a record's refusal.
  */
 async function deliverableSupport(ctx: Ctx, principal: Principal, answered: Outcome<Answered, CaptureDeliverableCode>, spec: string, text: string, fresh: boolean): Promise<Outcome<CaptureDeliverableResult, CaptureDeliverableCode>> {
   if (!answered.ok) return answered;
@@ -154,19 +158,28 @@ async function deliverableSupport(ctx: Ctx, principal: Principal, answered: Outc
 
 /**
  * The support record standing on a thought, as record_support's unchanged answer says one, `leftAsItIs` set; null where
- * none stands or the read raises (deliverableSupport writes then). Its fallen sources are the entries in a set that no
- * longer stands whose source fell, once each.
+ * none stands (deliverableSupport writes then); UNAVAILABLE where the read raises (deliverableSupport writes nothing).
+ * Its fallen sources are the entries in a set that no longer stands whose source fell, once each, in the record's
+ * order, a superseded one with its successor as record_support names it (review pass 2: supersededAmong, 068's rule,
+ * the newest successor; none where that best-effort read finds none). A source forgotten or gone since the record was
+ * written is listed too, as support_of reads it: record_support's own answer never lists one, since it refuses a
+ * missing source and holds every source standing through its write, but its shape names each state that falls.
  */
 async function standingSupport(ctx: Ctx, thought: string): Promise<SupportWrite | null> {
+  const store = await ctx.store();
   let r: SupportRead;
   try {
-    r = await (await ctx.store()).supportOf(thought);
-  } catch {
-    return null;
+    r = await store.supportOf(thought);
+  } catch (e) {
+    console.error(readFailedLine(`capture_deliverable: the support record standing on thought ${thought} was not read, so none was written, the deliverable standing`, e));
+    return supportUnavailable(e);
   }
   if (!r.found || r.origin !== "support" || r.facetId === null || r.state === "unknown") return null;
   const falls = new Set(r.sets.filter((x) => !x.standing).map((x) => x.set));
-  const fallen = [...new Map(r.entries.filter((e) => e.set !== null && falls.has(e.set) && FALLEN_SOURCE_STATES.has(e.sourceState)).map((e) => [e.sourceId, { sourceId: e.sourceId, sourceState: e.sourceState }])).values()];
+  const fell = [...new Map(r.entries.filter((e) => e.set !== null && falls.has(e.set) && FALLEN_SOURCE_STATES.has(e.sourceState)).map((e) => [e.sourceId, e.sourceState])).entries()];
+  const superseded = fell.filter(([, state]) => state === "superseded").map(([id]) => id);
+  const successors = superseded.length ? await store.supersededAmong(superseded) : {};
+  const fallen = fell.map(([sourceId, sourceState]) => ({ sourceId, sourceState, ...(sourceState === "superseded" && successors[sourceId] ? { supersededBy: successors[sourceId] } : {}) }));
   return { ok: true, unchanged: true, leftAsItIs: true, facetId: r.facetId, state: r.state, fallen, thoughtMoved: r.thoughtMoved === true };
 }
 

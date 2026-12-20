@@ -26111,7 +26111,7 @@ if (want("23f")) {
 }
 
 if (want("23g")) {
-  console.log("\n[23g] The dated sections' support records through the two writers' mains (SMD-3896 PR 3 review pass 1), on a database of their own with Linear's API answered by a stand-in: board-sync's pass writes each section's record as board-sync and counts them in its report, unchanged on the next pass; on a brain without record_support it says so once at its start and sends none; a refusal is said for each section and counted; a fault every section meets is said once, counted in the report under --quiet too, and fails no pass; the importer's main writes the parts' records as the importer and counts them, and a fault is said once, counted, the import going on");
+  console.log("\n[23g] The dated sections' support records through the two writers' mains (SMD-3896 PR 3 review pass 1), on a database of their own with Linear's API answered by a stand-in: board-sync's pass writes each section's record as board-sync and counts them in its report, unchanged on the next pass; on a brain without record_support it says so once at its start and sends none; a refusal is said for each section and counted; a fault every section meets is said once, counted in the report under --quiet too, and fails no pass; the importer's main writes the parts' records as the importer and counts them, and a fault is said once, counted, the import going on. Review pass 2: each child reads no .env file and has every fetch but Linear's refused; the importer's refusal said for each part and counted with its code; two passes in one --trigger process each counting its own and saying the fault once");
   await (async () => {
     const db = "ob1_mains_23g";
     const urlOf = (name: string) => { const u = new URL(URL_!); u.pathname = `/${name}`; return u.toString(); };
@@ -26121,14 +26121,14 @@ if (want("23g")) {
     await sql.unsafe(`CREATE DATABASE ${db}`);
     const scratch = new SQL({ url, max: 1 });
     try {
-      // Linear's API as a preload: the census, the issues and the initiative from a board file the section rewrites
-      // between passes; every other fetch goes out as it would.
+      // Linear's API as a preload in every child: the census, the issues and the initiative from a board file the
+      // section rewrites between passes; every other fetch refused, naming its URL (review pass 2: one passed through,
+      // and with a checkout's deploy/.env naming a model the children sent the test's text to it).
       const boardFile = join(dir, "board.json"), shim = join(dir, "linear-shim.ts");
       writeFileSync(shim, `import { readFileSync } from "node:fs";
-const real = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-  if (!url.startsWith("https://api.linear.app/")) return real(input as never, init);
+  if (!url.startsWith("https://api.linear.app/")) throw new TypeError("[23g]'s stand-in refuses " + url + ": only Linear's API is answered here");
   const body = JSON.parse(String(init?.body ?? "{}")) as { query: string; variables?: Record<string, unknown> };
   const issues = JSON.parse(readFileSync(${JSON.stringify(boardFile)}, "utf8")) as { identifier: string; updatedAt: string; project: { name: string }; state: { name: string } }[];
   const ok = (data: unknown) => new Response(JSON.stringify({ data }), { status: 200, headers: { "content-type": "application/json" } });
@@ -26150,13 +26150,16 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
           description: `## Problem\n\nTicket ${t}'s plan, zq23g.\n\n## Update 2026-11-10 (first)\n\nTicket ${t} began${edit}.\n\n## Update 2026-11-11 (second)\n\nTicket ${t} went on${edit}.`,
           project: { id: "p-23g", name: "Mains — 23g" }, labels: { nodes: [] }, children: { nodes: [] }, relations: { nodes: [] }, inverseRelations: { nodes: [] }, dueDate: null } as LinearIssue;
       });
-      const env = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", LINEAR_API_KEY: "lin_api_23g", OB1_BACKGROUND_SLOTS: "off", OB1_LLM_BASE_URL: "https://fake-provider.invalid/v1" };
+      // No .env file is read (review pass 2): run from a checkout whose deploy/.env names a model, a child filled its
+      // unset knobs from it, as board-sync's spawn in [37] is kept from doing.
+      const env = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", LINEAR_API_KEY: "lin_api_23g", OB1_BACKGROUND_SLOTS: "off", OB1_ENV_FILES: "off", OB1_LLM_BASE_URL: "https://fake-provider.invalid/v1" };
       const run = async (args: string[]) => {
-        const p = Bun.spawn(["bun", "--no-env-file", ...args], { cwd: HERE, env, stdout: "pipe", stderr: "pipe" });
+        const p = Bun.spawn(["bun", "--no-env-file", "--preload", shim, ...args], { cwd: HERE, env, stdout: "pipe", stderr: "pipe" });
         const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
         return { code, stdout, stderr };
       };
-      const sync = (issues: LinearIssue[], ...more: string[]) => { writeFileSync(boardFile, JSON.stringify(issues)); return run(["--preload", shim, "sync-linear.ts", "--url", url, "--initiative", "Mains 23g", "--allow-refused", ...more]); };
+      const syncArgs = (more: string[]) => ["sync-linear.ts", "--url", url, "--initiative", "Mains 23g", "--allow-refused", ...more];
+      const sync = (issues: LinearIssue[], ...more: string[]) => { writeFileSync(boardFile, JSON.stringify(issues)); return run(syncArgs(more)); };
       const importDump = async (issues: LinearIssue[]) => {
         const at = (await scratch`SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS t`)[0].t as string;
         const file = join(dir, "dump.json");
@@ -26170,6 +26173,47 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 
       const migrated = await run(["migrate.ts", "--url", url]);
       assert(migrated.code === 0, `the scratch brain is migrated (exit ${migrated.code}: ${migrated.stderr.trim().slice(-200)})`);
+
+      // Each child as the rows below run it reads no .env file, and its fetch to anything but Linear's API is refused,
+      // naming the URL (review pass 2), so a checkout's model is never sent the test's text.
+      const probeFile = join(dir, "probe.ts");
+      writeFileSync(probeFile, `const said = await fetch("https://model.invalid/v1/embeddings", { method: "POST", body: "{}" }).then(() => "answered", (e: Error) => "refused: " + e.message);
+console.log(said + " | env files " + process.env.OB1_ENV_FILES);
+`);
+      const probe = await run([probeFile]);
+      assert(probe.code === 0 && probe.stdout.trim() === "refused: [23g]'s stand-in refuses https://model.invalid/v1/embeddings: only Linear's API is answered here | env files off",
+        `a child reads no .env file, and its fetch to a model's URL is refused by the stand-in, naming the URL (exit ${probe.code}: ${(probe.stdout + probe.stderr).trim().slice(0, 300)})`);
+
+      /**
+       * A --trigger run, as the coordinator keeps board-sync: SIGWINCH (its trigger) sent while the process waits after
+       * a pass, until the next begins; SIGTERM once `passes` passes are done. 90 s at most, then killed.
+       */
+      const triggered = async (args: string[], passes: number) => {
+        const p = Bun.spawn(["bun", "--no-env-file", "--preload", shim, ...args], { cwd: HERE, env, stdout: "pipe", stderr: "pipe" });
+        const stderr = new Response(p.stderr).text();
+        const reader = p.stdout.getReader(), decoder = new TextDecoder();
+        let stdout = "", ended = false;
+        const done = () => (stdout.match(/^  done \(/gm) ?? []).length;
+        // Waiting after a pass: nothing written since its "done" line (the next pass's first is its "▸" stamp). A trigger
+        // that lands before the wait is let go, so it is sent again until the next pass writes.
+        const poke = setInterval(() => {
+          const n = done();
+          if (n > 0 && n < passes && stdout.slice(stdout.lastIndexOf("\n  done (") + 1).split("\n").length <= 2) p.kill("SIGWINCH");
+        }, 200);
+        const until = Date.now() + 90_000;
+        try {
+          for (;;) {
+            const r = await Promise.race([reader.read(), Bun.sleep(Math.max(0, until - Date.now())).then(() => null)]);
+            if (r === null) { p.kill("SIGKILL"); break; }
+            if (r.done) break;
+            stdout += decoder.decode(r.value, { stream: true });
+            if (!ended && done() >= passes) { ended = true; p.kill("SIGTERM"); }
+          }
+        } finally {
+          clearInterval(poke);
+        }
+        return { code: await p.exited, stdout, stderr: await stderr };
+      };
 
       // board-sync: the first pass writes each section's record as board-sync and counts them; the next, unchanged.
       const SYNCED = 92301, IMPORTED = 92311;
@@ -26201,6 +26245,11 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const refused = await sync(board(SYNCED, 3, " (refused)", "2026-12-03T00:00:00.000Z"), "--full");
       assert(refused.code === 0 && count(refused.stdout, /: its support record was not written \(CONCURRENT_RECORD\); the section stands$/) === 6 && /\n  sections' support records \(SMD-3896\): refused CONCURRENT_RECORD 6\n/.test(refused.stdout) && !/errors:/.test(refused.stdout),
         `a refused section record is said for each section and counted in the pass report, the pass not failing (${said(refused)})`);
+      // The importer's main, its parts' records refused: said for each part and counted under the code (review pass 2).
+      const importRefused = await importDump(board(IMPORTED, 2, " (refused)", "2026-12-03T00:00:00.000Z"));
+      assert(importRefused.code === 0 && count(importRefused.stderr, /^  support: .*'s support record was not written \(CONCURRENT_RECORD\); its row stands$/) === 4
+          && /support records of the derived parts \(SMD-3896, as ingest-records\): refused CONCURRENT_RECORD 4\n/.test(importRefused.stdout),
+        `…and the importer's main, its parts' records refused, says so for each part and counts them as refused with the code (${said(importRefused)})`);
 
       // A fault every section meets alike (a role without the support group: record_support raises 42501): said once a
       // pass, with the count, in the report under --quiet too, and the pass does not fail.
@@ -26211,6 +26260,14 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       assert(quiet.code === 0 && FAULT.test(quiet.stdout) && !/its support record/.test(quiet.stdout + quiet.stderr) && !/errors:/.test(quiet.stdout)
           && loud.code === 0 && FAULT.test(loud.stdout) && count(loud.stdout, /: its support record was not written \(UNAVAILABLE: no_support_grant\): permission denied for function record_support; the section stands \(said once a pass/) === 1 && !/errors:/.test(loud.stdout),
         `a fault every section meets is said once a pass and counted in the report, under --quiet too, and fails no pass (${said(quiet)} || ${said(loud)})`);
+      // Two passes in one process, as the coordinator's --trigger runs them (review pass 2): each pass's report counts
+      // its own sections, and the fault is said once in each.
+      writeFileSync(boardFile, JSON.stringify(board(SYNCED, 3, " (loud)", "2026-12-05T00:00:00.000Z")));
+      const twice = await triggered(syncArgs(["--full", "--trigger"]), 2);
+      const REPORT = new RegExp(FAULT.source, "g");
+      assert(twice.code === 0 && count(twice.stdout, /^  done \(/) === 2 && (twice.stdout.match(REPORT) ?? []).length === 2
+          && count(twice.stdout, /: its support record was not written \(UNAVAILABLE: no_support_grant\): .* \(said once a pass/) === 2,
+        `two passes in one --trigger process: each pass's report counts its own 6 sections, and the fault is said once in each (exit ${twice.code}: ${count(twice.stdout, /^  done \(/)} passes; ${twice.stdout.split("\n").filter((l) => /support record/.test(l)).map((l) => l.trim().slice(0, 90)).join(" | ").slice(0, 500)})`);
       const importFault = await importDump(board(IMPORTED, 2, " (fault)", "2026-12-04T00:00:00.000Z"));
       assert(importFault.code === 0 && /inserted 0  updated 6 /.test(importFault.stdout) && count(importFault.stderr, /^  support: .*'s support record was not written \(UNAVAILABLE: no_support_grant\)/) === 1
           && /support records of the derived parts \(SMD-3896, as ingest-records\): not written no_support_grant 4\n/.test(importFault.stdout),
