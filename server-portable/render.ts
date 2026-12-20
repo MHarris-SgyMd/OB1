@@ -4942,6 +4942,10 @@ const approvalRefusal = (r: Refusal) =>
     ? `Refused: the ${r.differs.join(" and the ")} you pinned ${r.differs.length > 1 ? "are" : "is"} not ${oneLine(snipText(r.ticket, 40))}'s text as board-sync copied it at ${r.copy.copiedAt}. `
       + "Read the ticket again, or wait for board-sync to copy the edit you read, then approve."
   : r.code === "REFUSED_APPROVAL_INPUT" ? `Refused: ${oneLine(snipText(r.message, 300))}`
+  : r.code === "REFUSED_UNTRUSTED_TEXT"
+    ? `Refused: ${oneLine(snipText(r.ticket, 40))}'s text is ${r.textClass} (${oneLine(snipText(r.why, 200))}), and only an operator key approves text that is not trusted. `
+      + (r.textClass === "unknown" ? "Nothing records where its text came from: record it with its sources, or ask the operator to approve it."
+        : "Its provenance names a source outside: the operator approves it, or the record is withdrawn once the source is shown trusted.")
   : `Refused (${r.code}).`;
 
 export const renderApproveTicket = (o: Outcome<ApproveTicketResult, ApproveTicketCode>): Reply => render(o, (v) =>

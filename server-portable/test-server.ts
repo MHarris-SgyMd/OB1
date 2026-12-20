@@ -16282,6 +16282,30 @@ console.log("\n[46] Ticket approvals in the core and the words (SMD-5000 PR 1b, 
       && (cursorWithTicket.refusal as { problem?: string }).problem === "cursor" && asked.length === beforeRead,
     `a TEXT_DIFFERS without its facts is a fault, never a refusal missing them; a cursor with a ticket is refused before the store (${unread})`);
 
+  // 176 (SMD-5001): an agent decider's approval of text not trusted is REFUSED_UNTRUSTED_TEXT 403, carrying the class;
+  // an approval carries the text's class as provenance; the read's untrusted_text, text_class and text_unchecked read.
+  const { REFUSAL_STATUS: APPROVAL_STATUS } = await import("./rest/routes.ts");
+  const classJ = { class: "outside", by: "sources", records: 1, why: "https://x: a source of kind url counts as outside",
+    outside: [{ record: "r1", writer: "bot", kind: "url", ref: "https://x", why: "a source of kind url counts as outside" }], unchecked: [{ kind: "pr", ref: "12" }] };
+  const untrusted = await caught(approveTicket(core(refused("UNTRUSTED_TEXT", { provenance: classJ, copy: copyJ })) as never, P, { ticket: "smd-7" } as never));
+  const unknownText = await caught(approveTicket(core(refused("UNTRUSTED_TEXT", { provenance: { ...classJ, class: "unknown", by: null, records: 0, why: "no provenance record for this text", outside: [], unchecked: [] } })) as never, P, { ticket: "SMD-7" } as never));
+  const noFacts = await approveTicket(core(refused("UNTRUSTED_TEXT")) as never, P, { ticket: "SMD-7" } as never).then(() => "", (e: Error) => e.message);
+  const withClass = await approveTicket(core({ outcome: "approved", code: null, approval: approvalJ(), replaced: null, copy: copyJ, provenance: { ...classJ, class: "trusted", outside: [] } }) as never, P, { ticket: "SMD-3379" } as never);
+  const ut = untrusted.ok ? undefined : (untrusted.refusal as { code: string; ticket?: string; textClass?: string; why?: string; outside?: { ref: string | null }[]; unchecked?: { ref: string }[] });
+  const readUntrusted = normaliseApproval({ ...approvalJ(), live: false, not_live: ["untrusted_text"], matches_copy: true, text_class: "outside", text_unchecked: [{ kind: "commit", ref: "abc1234" }] }, "t");
+  const badClass = throws(() => normaliseApproval({ ...approvalJ(), live: true, not_live: null, matches_copy: true, text_class: "probably" }, "t"));
+  const untrustedText = untrusted.ok ? "" : text(say.renderApproveTicket(untrusted as never));
+  const unknownWords = unknownText.ok ? "" : text(say.renderApproveTicket(unknownText as never));
+  assert(ut?.code === "REFUSED_UNTRUSTED_TEXT" && ut.ticket === "SMD-7" && ut.textClass === "outside" && ut.outside?.[0]?.ref === "https://x" && ut.unchecked?.[0]?.ref === "12"
+      && APPROVAL_STATUS.REFUSED_UNTRUSTED_TEXT === 403 && /approve_ticket answered an outcome this server does not read/.test(noFacts)
+      && withClass.ok && withClass.value.provenance?.class === "trusted"
+      && approved.ok && approved.value.provenance === null
+      && readUntrusted.live === false && JSON.stringify(readUntrusted.notLive) === '["untrusted_text"]' && readUntrusted.textClass === "outside" && readUntrusted.textUnchecked?.[0]?.ref === "abc1234"
+      && read.textClass === null && read.textUnchecked === null && /text_class/.test(badClass)
+      && /SMD-7's text is outside \(https:\/\/x: a source of kind url counts as outside\), and only an operator key approves text that is not trusted/.test(untrustedText)
+      && /Nothing records where its text came from/.test(unknownWords),
+    `176's UNTRUSTED_TEXT is REFUSED_UNTRUSTED_TEXT 403 with the class, why, the outside and unchecked sources, and its words; one without its facts a fault; an approval carries the class as provenance (null with none); the read's untrusted_text, text_class and text_unchecked read, a class not 176's a fault (${ut?.code}, ${APPROVAL_STATUS.REFUSED_UNTRUSTED_TEXT}, ${untrustedText.slice(0, 80)})`);
+
   // The words: what each says and asks, a reason quoted on one line.
   const approvedText = text(say.renderApproveTicket(approved));
   const ndText = text(say.renderApproveTicket(codes[0] as never)), ncText = text(say.renderApproveTicket(codes[2] as never)), tdText = text(say.renderApproveTicket(codes[4] as never));

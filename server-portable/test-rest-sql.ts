@@ -8224,11 +8224,11 @@ console.log("\n[42] Support records through both doors (SMD-3896 PR 2, migration
   }
 }
 
-console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migration 174): an operator key approves a ticket's text as board-sync copied it over REST, the same over MCP unchanged; a pin the copy does not match is APPROVAL_TEXT_DIFFERS 409 naming the title, a ticket with no copy APPROVAL_NO_BOARD_COPY 422, not retryable, a malformed key REFUSED_APPROVAL_INPUT 400, an agent key REFUSED_NOT_A_DECIDER 403 with its kind, a read key refused the writers; a NUL in any text argument REFUSED_INPUT 400 over both doors, never Postgres's words; the read of one ticket live and matching its copy, alike over both doors, and once board-sync copies an edit live but no longer matching, said so; the listing with no cursor while it fits, a cursor with a ticket refused; an agent the operator declared a decider approves, reads not live while its declaration is withdrawn, withdraws its own, and the operator every open one");
+console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migration 174): an operator key approves a ticket's text as board-sync copied it over REST, the same over MCP unchanged; a pin the copy does not match is APPROVAL_TEXT_DIFFERS 409 naming the title, a ticket with no copy APPROVAL_NO_BOARD_COPY 422, not retryable, a malformed key REFUSED_APPROVAL_INPUT 400, an agent key REFUSED_NOT_A_DECIDER 403 with its kind, a read key refused the writers; a NUL in any text argument REFUSED_INPUT 400 over both doors, never Postgres's words; the read of one ticket live and matching its copy, alike over both doors, and once board-sync copies an edit live but no longer matching, said so; the listing with no cursor while it fits, a cursor with a ticket refused; an agent the operator declared a decider is refused text nothing records (176), approves once the operator vouches for the text, reads not live while its declaration is withdrawn, withdraws its own, and the operator every open one");
 {
   const hex = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
   type Ap = { ticket: string; titleSha256: string; descriptionSha256: string; decider: { name: string; kind: string | null; declared: boolean }; live?: boolean; matchesCopy?: boolean | null; closedAt: string | null };
-  const T = "SMD-99421", NONE = "SMD-99422";
+  const T = "SMD-99421", NONE = "SMD-99422", T2 = "SMD-99423";
   const issue = { identifier: T, title: "[43] Approve the café's queue", description: "## Problem\n\nIt waits.\n", updatedAt: "2026-12-18T10:00:00.000Z" };
   await sql`SELECT set_agent_kind('writer', 'operator'), set_agent_kind('rival', 'agent')`;
   const [{ id }] = await sql`INSERT INTO thoughts (content) VALUES (${`${T} — [43] a ticket`}) RETURNING id`;
@@ -8299,8 +8299,18 @@ console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migrati
         && cursorWithTicket.status === 400 && cursorWithTicket.body.code === "REFUSED_APPROVAL_INPUT" && cursorWithTicket.body.problem === "cursor",
       `the listing holds the open approval, with no cursor while it fits; a cursor with a ticket is refused 400 (${listed.status}, ${cursorWithTicket.status} ${cursorWithTicket.body.code})`);
 
-    // An agent the operator declares a decider approves; it withdraws its own, and the operator then every open one.
+    // An agent the operator declares a decider approves only text whose provenance is trusted (176, SMD-5001): on a
+    // ticket nothing records the text of, it is refused 403 naming the class over both doors; once the operator's key
+    // vouches for the text, it approves; it withdraws its own, and the operator then every open one.
     await sql`SELECT declare_approval_decider('rival')`;
+    const [{ id: id2 }] = await sql`INSERT INTO thoughts (content) VALUES (${`${T2} — [43] a ticket nobody vouched for`}) RETURNING id`;
+    await sql`SELECT record_thought_source(${id2}::uuid, 'linear', ${T2}, ${JSON.stringify({ ...issue, identifier: T2, title: "[43] Nobody vouched" })}, 'application/vnd.linear.issue+json')`;
+    const untrustedRest = await rest("POST", `/v1/approvals/${T2}`, { policy: "[43] docs-only" }, KEYS.rival);
+    const untrustedMcp = await mcp("approve_ticket", { ticket: T2 }, KEYS.rival);
+    assert(untrustedRest.status === 403 && untrustedRest.body.code === "REFUSED_UNTRUSTED_TEXT" && untrustedRest.body.textClass === "unknown" && untrustedRest.body.ticket === T2
+        && untrustedMcp.isError && untrustedMcp.text.includes("text is unknown") && untrustedMcp.text.includes("only an operator key approves text that is not trusted"),
+      `a declared agent approving text nothing records is refused 403 REFUSED_UNTRUSTED_TEXT, the class unknown, over both doors (${untrustedRest.status} ${untrustedRest.body.code} ${untrustedRest.body.textClass}; ${untrustedMcp.text.slice(0, 80)})`);
+    await sql`SELECT record_ticket_text(${T}, NULL, '[43] the operator typed it', NULL, NULL, ${JSON.stringify({ name: "writer", scope: "write" })}::text::jsonb)`;
     const declared = await rest("POST", `/v1/approvals/${T}`, { policy: "[43] docs-only" }, KEYS.rival);
     // Its declaration withdrawn, the agent's approval reads not live, said so, until it is declared again.
     await sql`SELECT declare_approval_decider('rival', false)`;
@@ -8315,6 +8325,7 @@ console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migrati
     const none = await rest("DELETE", `/v1/approvals/${T}`);
     const stillOpen = ((await rest("GET", `/v1/approvals?ticket=${T}`)).body.approvals as Ap[]).filter((a) => a.closedAt === null);
     assert(declared.status === 200 && (declared.body.approval as Ap).decider.declared === true && (declared.body.approval as Ap).decider.kind === "agent"
+        && (declared.body.provenance as { class?: string } | null)?.class === "trusted"
         && !ownOut.isError && ownOut.sc.outcome === "withdrawn" && (ownOut.sc.withdrawn as Ap[]).length === 1 && ownOut.text.startsWith("Withdrew 1 approval;")
         && allOut.status === 200 && allOut.body.outcome === "withdrawn" && (allOut.body.withdrawn as Ap[]).length === 2
         && none.status === 200 && none.body.outcome === "nothing_to_withdraw" && stillOpen.length === 0,
