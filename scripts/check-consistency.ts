@@ -711,12 +711,11 @@
  *      alone. Its probes: the file with the core's first rule dropped, a
  *      tagger that reads everything standard, and one that adds an email
  *      where none is, each fail
- *  59. the recipes spawn the Claude CLI in one place: no JavaScript,
- *      TypeScript, Python or shell file under recipes/ but
- *      recipes/_shared/claude-cli.mjs reads CLAUDE_CLI_PATH, calls a spawn
+ *  59. no recipe spawns the Claude CLI: no JavaScript, TypeScript, Python
+ *      or shell file under recipes/ reads CLAUDE_CLI_PATH, calls a spawn
  *      with `claude` first, opens an argv with it, hands an exec a command
  *      string that runs it, or (in shell, read by a tokenizer) runs it with a
- *      flag; and that file still holds its spawn line (SMD-1317). A
+ *      flag (SMD-1317 kept it to one spawn; SMD-5449 removed that). A
  *      heuristic: a name held in a variable set elsewhere, or a command
  *      assembled from parts, passes. Each shape's probes pin it, its
  *      non-probes what it passes, its file probes which files it reads and
@@ -1336,9 +1335,8 @@ function checkShellHazards(dirs: ContribDir[]) {
   }
   // The contribution directories, and each category's _shared/, the code they
   // import (contributionDirs() skips both _shared and the _template
-  // placeholders): the recipes' one Claude CLI spawn lives in
-  // recipes/_shared/ (SMD-1317), and a spawn there is shipped as much as one
-  // in a recipe. Never the placeholders, so this never depends on the display
+  // placeholders): code in recipes/_shared/ is shipped as much as a
+  // recipe's. Never the placeholders, so this never depends on the display
   // filter below to hide a placeholder's hits.
   const counts = scanLines(textFilesUnder([...dirs, ...sharedDirs()]), SHELL_HAZARDS.map(({ name, re, fileRe, only, what }) => ({
     name,
@@ -1378,21 +1376,22 @@ function sharedDirs() {
   return CATEGORIES.map((c) => ({ dir: join(ROOT, c, "_shared"), rel: `${c}/_shared` })).filter((d) => existsSync(d.dir));
 }
 
-// ── 59: the recipes spawn the Claude CLI in one place, recipes/_shared/claude-cli.mjs (SMD-1317) ──
+// ── 59: no recipe spawns the Claude CLI (SMD-1317, SMD-5449) ──
 //
 // atomizer and gmail-smart-pull each carried a Claude CLI spawn, and SMD-1251's
-// fixes to it (no shell, the synchronous throw, the Windows hints, the
-// redaction) were each made twice; one copy also stripped a session variable
-// the other did not. The spawn now lives once, and this keeps a second from
-// growing back. It reads the code files under recipes/: JavaScript and
-// TypeScript in each extension, Python, shell, and an extensionless script by
-// its #! line (dotfiles, PowerShell, .cmd and package.json scripts are not
-// read). Comments are blanked: a whole-line one, and a trailing one after white
+// fixes to it were each made twice, so SMD-1317 kept the spawn in one place.
+// SMD-5449 then removed it: the recipes' `claude-cli` provider ran an agent
+// CLI on untrusted text, and shutting it in rested on the CLI's undocumented
+// internals (the maintainer's decision of 2026-12-19). This keeps a spawn from
+// growing back anywhere under recipes/. It reads the code files under
+// recipes/: JavaScript and TypeScript in each extension, Python, shell, and
+// an extensionless script by its #! line (dotfiles, PowerShell, .cmd and
+// package.json scripts are not read). Comments are blanked: a whole-line one, and a trailing one after white
 // space that holds no quote, so a `#` or `//` inside a string keeps the code
 // after it. It looks for what a copy of the spawn carries:
 //   - a read of CLAUDE_CLI_PATH (`env.X`, `env["X"]`, a destructure from env,
 //     Python's environ and getenv, shell's `$X`); a string that only names it,
-//     a hint or an `export X=` that configures the shared spawn, passes;
+//     or an `export X=`, passes;
 //   - a spawn call (Node's, Bun's, Deno's, execa's, Python's exec and asyncio
 //     forms) with `claude` first;
 //   - an argv that opens with `claude` and a flag, a spread or a concatenation;
@@ -1406,12 +1405,7 @@ function sharedDirs() {
 //     heredoc's body is skipped.
 // A call, an argv and a command string may span lines. It is a heuristic, not
 // a proof: a spawn of a name held in a variable set elsewhere, or of a command
-// assembled from parts, passes it. Only the home may match, and the home must
-// still hold its spawn line, so the rule cannot pass because the spawn moved or
-// was renamed out from under it.
-const CLAUDE_SPAWN_HOME = "recipes/_shared/claude-cli.mjs";
-/** The home's spawn: the line that must stay there. */
-const CLAUDE_SPAWN_HOME_LINE = /\bspawn\(\s*process\.env\.CLAUDE_CLI_PATH\s*\|\|\s*["']claude["']/;
+// assembled from parts, passes it. No file is exempt.
 type SpawnLang = "js" | "py" | "sh";
 /** The language check 59 reads a file as, by its extension or an extensionless file's #! line; null for a file it does not read. */
 function spawnLang(rel: string, text: string): SpawnLang | null {
@@ -1563,7 +1557,7 @@ function claudeSpawnLines(text: string, lang: SpawnLang, shapes = CLAUDE_SPAWN_S
   }
   return [...lines].sort((a, b) => a - b);
 }
-function checkOneClaudeSpawn() {
+function checkNoClaudeSpawn() {
   for (const [name, lang, probe] of CLAUDE_SPAWN_PROBES) {
     const shape = CLAUDE_SPAWN_SHAPES.filter((s) => s.name === name);
     if (shape.length === 0 || claudeSpawnLines(probe, lang, shape).length === 0) fail(SELF, `check 59's shape '${name}' no longer catches its probe: ${probe}`);
@@ -1588,16 +1582,13 @@ function checkOneClaudeSpawn() {
   const started = performance.now();
   const after = claudeSpawnLines(long, "sh");
   if (JSON.stringify(after) !== "[3]" || performance.now() - started > 1000) fail(SELF, `check 59's shell reader took ${Math.round(performance.now() - started)} ms over a long line of prefixes and found ${JSON.stringify(after)}, not [3]`);
-  let home = false;
   for (const file of textFilesUnder([{ dir: join(ROOT, "recipes"), rel: "recipes" }])) {
     const rel = relOf(file);
     const text = readFileSync(file, "utf8");
-    if (rel === CLAUDE_SPAWN_HOME) { home = CLAUDE_SPAWN_HOME_LINE.test(text); continue; }
     const lang = spawnLang(rel, text);
     if (!lang) continue;
-    for (const line of claudeSpawnLines(text, lang)) fail(`${rel}:${line}`, `spawns the Claude CLI, or reads the path it is spawned from — the recipes' one spawn is ${CLAUDE_SPAWN_HOME}: import spawnClaudeCli from it (check 59, SMD-1317)`);
+    for (const line of claudeSpawnLines(text, lang)) fail(`${rel}:${line}`, "spawns the Claude CLI, or reads the path it is spawned from — no recipe runs `claude`: the atomizer's providers are the HTTP APIs (check 59, SMD-5449)");
   }
-  if (!home) fail(CLAUDE_SPAWN_HOME, "no longer holds the recipes' Claude CLI spawn (`spawn(process.env.CLAUDE_CLI_PATH || \"claude\", …)`) — it moved or was renamed; point CLAUDE_SPAWN_HOME and CLAUDE_SPAWN_HOME_LINE at its new home (check 59, SMD-1317)");
 }
 
 // ── 7: vendored SQL never redefines or drops a function a migration owns ─────
@@ -3328,7 +3319,7 @@ for (const d of dirs) {
 checkSqlGuards();
 await checkMigrationNumbers();
 checkShellHazards(dirs);
-checkOneClaudeSpawn();
+checkNoClaudeSpawn();
 checkCoreFunctions();
 checkCredentialCompares();
 checkThoughtWritesAround();
@@ -11485,7 +11476,7 @@ const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "SETUP.md": { by: ["recipes/session-capture-hook/test-session-capture.mjs", "server-portable/preflight.ts"], why: "named in preflight's messages and by the hook's test (repo-consistency)" },
   "db/README.md": { by: ["db/bench-hnsw.ts", "db/ingest-records.ts", "db/test-schema/part-1.ts", "db/test-schema/part-2.ts", "deploy/tier.sh", "evals/eval-jev-gate.ts", "scripts/assemble-release.ts", "scripts/check-landing.ts", "server-portable/brain-info.ts", "server-portable/preflight.ts", "server-portable/render.ts", "server-portable/test-server.ts", "server-portable/test-thoughts.ts"], why: "named in messages and as test data; its suites' counts moved to the wiki (SMD-3614), and no [doc] section reads it" },
   "docs/01-getting-started.md": { by: ["db/test-schema/part-1.ts", "recipes/entity-wiki/generate-wiki.mjs"], why: "named in test-schema [3]'s label (its columns hard-coded) and by scripts no job runs" },
-  "docs/agent-runner.md": { by: ["scripts/agent-runner/probes-check.ts", "scripts/agent-runner/start-flags-check.ts"], why: "named in the self-check's assertion text (the probe list matches the design) and a refused-path case; it opens no file; start-flags-check.ts reads it for how the start flags are written, in a step repo-consistency runs" },
+  "docs/agent-runner.md": { by: ["scripts/agent-runner/probes-check.ts", "scripts/agent-runner/run-machine-check.ts", "scripts/agent-runner/start-flags-check.ts"], why: "probes-check.ts names it in its assertion text (the probe list matches the design) and in a refused-path case, and opens no file; start-flags-check.ts reads it for how the start flags are written, and run-machine-check.ts for its four tables of the run's machine (SMD-5374), each in a step repo-consistency runs" },
   "docs/claim-validity.md": { by: ["db/test-schema/part-6.ts"], why: "named in the comment lines of the partly settled mark's migration, which test-schema [150] holds as text against the file; the suite opens no document" },
   "docs/connector-taxonomy.md": { by: ["docs/connector-registry.json", "scripts/connector-registry.ts"], why: "read by connector-registry.ts, which the checker (repo-consistency) runs; the registry names it as its spec" },
   "docs/vendored-disposition.md": { by: ["scripts/connector-registry.ts"], why: "read by connector-registry.ts, which the checker (repo-consistency) runs" },
@@ -16301,8 +16292,9 @@ checkDefinerPins();
 // read here: the install leaves them out (`bun install --production`), and
 // an import of one from a script fails this check as any package's does.
 const RUNNER_PACKAGES: Record<string, string[]> = {
-  // SMD-5373's state machine. No file imports it yet: stage 2 (SMD-5374) adds its module here.
-  xstate: [],
+  // SMD-5373's state machine (SMD-5374): the run's machine and its fold, and the machine walked as a graph with
+  // `xstate/graph`, which the self-check alone loads (run-machine-check.ts).
+  xstate: ["scripts/agent-runner/run-machine.ts", "scripts/agent-runner/run-machine-graph.ts"],
 };
 const SCRIPTS_MANIFEST = "scripts/package.json";
 const SCRIPTS_LOCK = "scripts/bun.lock";

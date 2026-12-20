@@ -48,6 +48,8 @@ import type { DecideItemCloseCode, DecideItemCloseResult, ItemHistoryCode, ItemH
 import type { ItemProposal, OpenItem, OpenItemEvent } from "./open-items.ts";
 import type { CaptureDeliverableCode, CaptureDeliverableResult, CaptureSummary, DeliverableHistoryCode, DeliverableHistoryResult, VerifyDeliverableCode, VerifyDeliverableResult } from "./core/deliverables.ts";
 import type { Deliverable, DeliverableEvent, DeliverableVerification } from "./deliverables.ts";
+import type { ApproveTicketCode, ApproveTicketResult, TicketApprovalsCode, TicketApprovalsResult, WithdrawTicketApprovalCode, WithdrawTicketApprovalResult } from "./core/approvals.ts";
+import type { Approval } from "./approvals.ts";
 import type { ValidityCode, ValidityResult } from "./core/validity.ts";
 import type { HitVersion } from "./core/versions.ts";
 import type { LeftOut, ReasonCount } from "./core/eligible-read.ts";
@@ -4971,6 +4973,64 @@ export const renderCaptureDeliverable = (o: Outcome<CaptureDeliverableResult, Ca
 export const renderVerifyDeliverable = (o: Outcome<VerifyDeliverableResult, VerifyDeliverableCode>): Reply => render(o, (v) =>
   `Set it ${v.to} (it was ${v.from}): ${deliverableLine(v.deliverable)}${v.deliverable.verification ? `; ${verificationLine(v.deliverable.verification)}` : ""}.`,
   deliverableRefusal, AS_JSON);
+
+// ── Ticket approvals (SMD-5000 PR 1b, migration 174) ───────────────────────────
+// The value is the answer's JSON (AS_JSON): a runner reads the hashes and live flags from it. The text names each
+// approval by its ticket, decider and time, and the Linear time its copy held, quoting the reasons and that time on
+// one line, and says what a refusal asks of the caller.
+const approvalLine = (a: Approval) =>
+  `${a.ticket} approved by ${oneLine(snipText(a.decider.name, 80))}${a.decider.declared ? " (a declared decider)" : a.decider.kind === "operator" ? " (operator)" : ""} at ${a.approvedAt}`
+  + `${a.policy ? ` under ${quoted(a.policy, 80)}` : ""}${a.reasons ? `: ${quoted(a.reasons, 160)}` : ""}`
+  + ` (title ${a.titleSha256.slice(0, 12)}…, description ${a.descriptionSha256.slice(0, 12)}…, as copied ${a.textCopiedAt}`
+  + `${a.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(a.linearUpdatedAt, 40)}` : ""})`;
+const approvalState = (a: Approval) =>
+  a.closedAt ? `closed ${a.closedAt}, ${a.closeReason}${a.withdrawnBy ? ` by ${oneLine(snipText(a.withdrawnBy.name, 80))}` : ""}`
+  : a.live === undefined ? "open"
+  : a.live ? `live${a.matchesCopy === false ? ", but the brain's copy has changed since: approve the new text again" : ""}`
+  : `not live (${(a.notLive ?? []).join(", ")})`;
+const approvalRefusal = (r: Refusal) =>
+  r.code === "WRITE_SCOPE_REQUIRED" ? `Refused: ${oneLine(snipText(r.key, 80))} has no write scope; a ticket is approved, and an approval withdrawn, by a write key alone.`
+  : r.code === "APPROVAL_UNATTRIBUTED"
+    ? r.retryable ? "Refused for now: the agent registry is away, and an approval names an agent, never a name. Try again shortly."
+    : r.cause === "registry_unknown" ? "Refused: the registry gives your key no agent id, and an approval names an agent, never a name. An operator registers the key (set_agent_kind, by psql)."
+    : "Refused: the agent registry cannot answer this server until an operator acts, and an approval names an agent."
+  : r.code === "REFUSED_NOT_A_DECIDER"
+    ? `Refused: ${oneLine(snipText(r.key, 80))} (of kind ${r.kind ?? "none"}) is not a decider. An operator key approves, or a key the operator named a decider (declare_approval_decider, by psql).`
+  : r.code === "REFUSED_NO_ACTIVE_KEY" ? `Refused: ${oneLine(snipText(r.key, 80))}'s agent holds no key that is not revoked, so its approval would not be live.`
+  : r.code === "APPROVAL_NO_BOARD_COPY"
+    ? r.problem === "no_copy" ? `Refused: the brain holds no copy of ${oneLine(snipText(r.ticket, 40))}'s text. Board-sync copies a ticket of the boards it reads within a pass or two, so approve it once it has; a ticket on another board is never copied, and cannot be approved.`
+    : `Refused: the brain's copy of ${oneLine(snipText(r.ticket, 40))} is not one an approval can read (${r.problem}); board-sync's next copy of the ticket replaces it.`
+  : r.code === "APPROVAL_TEXT_DIFFERS"
+    ? `Refused: the ${r.differs.join(" and the ")} you pinned ${r.differs.length > 1 ? "are" : "is"} not ${oneLine(snipText(r.ticket, 40))}'s text as board-sync copied it at ${r.copy.copiedAt}. `
+      + "Read the ticket again, or wait for board-sync to copy the edit you read, then approve."
+  : r.code === "REFUSED_APPROVAL_INPUT" ? `Refused: ${oneLine(snipText(r.message, 300))}`
+  : `Refused (${r.code}).`;
+
+export const renderApproveTicket = (o: Outcome<ApproveTicketResult, ApproveTicketCode>): Reply => render(o, (v) =>
+  `${v.outcome === "unchanged" ? "Already approved, unchanged" : v.replaced ? `Approved, replacing your earlier approval ${v.replaced}` : "Approved"}: ${approvalLine(v.approval)}. `
+  + "The runner takes it while the approval is live and the ticket's text in Linear still hashes the same; an edit to the title or description voids it, "
+  + (v.approval.linearUpdatedAt
+    ? "and so does one made before board-sync copied it: if the ticket's updatedAt in Linear is later than the one above, approve again once board-sync has copied it."
+    : "and so does one made before board-sync copied it: the copy holds no Linear time to compare, so check ticket_approvals once board-sync has copied the ticket again."),
+  approvalRefusal, AS_JSON);
+
+export const renderWithdrawTicketApproval = (o: Outcome<WithdrawTicketApprovalResult, WithdrawTicketApprovalCode>): Reply => render(o, (v) =>
+  v.outcome === "nothing_to_withdraw" ? "Nothing to withdraw: no open approval of yours (or, for an operator, of anyone's) on that ticket."
+  : [`Withdrew ${v.withdrawn.length} approval${v.withdrawn.length === 1 ? "" : "s"}; each stays in the ticket's history:`, ...v.withdrawn.map((a) => `- ${approvalLine(a)}`)].join("\n"),
+  approvalRefusal, AS_JSON);
+
+export const renderTicketApprovals = (o: Outcome<TicketApprovalsResult, TicketApprovalsCode>): Reply => render(o, (v) =>
+  v.ticket !== null
+    ? [
+      "problem" in v.copy ? `${v.ticket}: the brain holds no readable copy of its text (${v.copy.problemCode}).` : `${v.ticket}: its text as board-sync copied it at ${v.copy.copiedAt}${v.copy.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(v.copy.linearUpdatedAt, 40)}` : ""} (title ${v.copy.titleSha256.slice(0, 12)}…, description ${v.copy.descriptionSha256.slice(0, 12)}…).`,
+      v.approvals.length ? `Approvals, oldest first (${v.approvals.length}${v.historyTruncated ? `; ${v.closedMore} older closed ones not shown` : ""}):` : "No approvals.",
+      ...v.approvals.map((a) => `- ${approvalLine(a)}; ${approvalState(a)}`),
+    ].join("\n")
+    : [
+      v.approvals.length ? `Open approvals, newest first (${v.approvals.length}${v.truncated ? `; more follow: pass before_seq ${v.nextBeforeSeq}` : ""}):` : "No open approvals.",
+      ...v.approvals.map((a) => `- ${approvalLine(a)}; ${approvalState(a)}`),
+    ].join("\n"),
+  approvalRefusal, AS_JSON);
 
 // ── The validity read (SMD-3887 PR 2b, migration 149) ─────────────────────────
 // The value is the read's JSON (AS_JSON): each axis's records are data a client reads. The text gives each thought's
