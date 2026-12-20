@@ -8,12 +8,6 @@
  * JSON file whose memory array is either the top-level array, or nested
  * under `memories` or `safe_memories`.
  *
- * WARNING: When using provider='claude-cli', this script must be run from a
- * STANDALONE terminal, NOT from within a Claude Code session. The claude
- * CLI fails with nested-detection / OAuth errors when called from inside
- * a Claude Code agent session. Workaround: pass --provider=openrouter or
- * --provider=anthropic (pure HTTP APIs, nest safely anywhere).
- *
  * Usage:
  *   node atomize-packs.mjs --source <name>              Process one source
  *   node atomize-packs.mjs --all                        Process all sources
@@ -26,7 +20,6 @@
  * Env (loaded from recipes/atomizer/.env.local or process.env):
  *   OPENROUTER_API_KEY   Required when --provider openrouter (default)
  *   ANTHROPIC_API_KEY    Required when --provider anthropic
- *   CLAUDE_CLI_PATH      Optional path to `claude` binary
  *   ATOMIZE_DEBUG_ERRORS Set to 1 to persist full memory text into atomization-errors.json
  */
 
@@ -34,7 +27,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { atomizeText } from "../_shared/atomize-text.mjs";
+import { assertKnownProvider, assertProviderReady, atomizeText, DEFAULT_PROVIDER } from "../_shared/atomize-text.mjs";
 import { loadEnv } from "./lib/env.mjs";
 
 // Load .env.local resolved relative to this script, not pwd. Lets users run
@@ -233,7 +226,7 @@ async function processInBatches(items, batchSize, fn) {
 // ── Provider config ─────────────────────────────────────────────────────────
 
 function resolveProviderConfig(opts) {
-  // Explicit CLI flag wins; otherwise let atomize-text.mjs auto-detect (defaults to 'openrouter').
+  // Explicit CLI flag wins; otherwise atomize-text.mjs's DEFAULT_PROVIDER, 'openrouter'.
   const provider = opts.provider || null;
 
   const atomizeOpts = {
@@ -244,7 +237,7 @@ function resolveProviderConfig(opts) {
 
   // Read credentials from .env.local-merged env, not just process.env. Without
   // this, a user following the README to put keys in recipes/atomizer/.env.local
-  // and then run `node atomize-packs.mjs --provider=openrouter` hits a spurious
+  // and then run `node atomize-packs.mjs --provider openrouter` hits a spurious
   // "requires OPENROUTER_API_KEY in env" error.
   if (provider === "anthropic") {
     atomizeOpts.anthropicApiKey = env.ANTHROPIC_API_KEY;
@@ -260,9 +253,8 @@ function resolveProviderConfig(opts) {
     }
   }
 
-  // Display name for logs. Default (no --provider flag) resolves to 'openrouter'
-  // in atomize-text.mjs since the codex path was removed.
-  const effective = provider || "openrouter";
+  // The provider a call will use, for the startup check and the logs.
+  const effective = provider || DEFAULT_PROVIDER;
   return { atomizeOpts, providerName: effective };
 }
 
@@ -479,7 +471,6 @@ Usage:
 Providers:
   openrouter   OpenRouter API, default (requires OPENROUTER_API_KEY)
   anthropic    Anthropic API direct (requires ANTHROPIC_API_KEY)
-  claude-cli   Shell out to local \`claude\` binary (requires standalone terminal)
 
 Known sources: ${KNOWN_SOURCES.join(", ")}
 
@@ -508,12 +499,22 @@ async function main() {
 
   const sources = opts.all ? KNOWN_SOURCES : [opts.source];
 
+  // What every call would refuse stops the run here, not once a memory: a
+  // provider the shared atomizer does not know (a removed one: codex,
+  // claude-cli) and, for a live run, a missing key, the default provider's
+  // too, which resolveProviderConfig does not require. A dry run makes no call,
+  // so only the name is checked here (a provider named with --provider still
+  // needs its key: resolveProviderConfig requires it, dry run or not).
+  try {
+    if (opts.dryRun) assertKnownProvider(providerName);
+    else assertProviderReady({ provider: providerName, anthropicApiKey: atomizeOpts.anthropicApiKey, openrouterApiKey: atomizeOpts.openrouterApiKey });
+  } catch (err) {
+    console.error(err.message);
+    process.exit(1);
+  }
+
   console.log(`\natomize-packs — ${opts.dryRun ? "DRY RUN" : "LIVE"} mode, concurrency: ${opts.concurrency}, provider: ${providerName}`);
   console.log(`Sources: ${sources.join(", ")}\n`);
-
-  if (!opts.dryRun && providerName === "claude-cli") {
-    console.log("NOTE: provider=claude-cli must be run from a STANDALONE terminal, not inside Claude Code.\n");
-  }
 
   const reports = [];
   for (const source of sources) {
