@@ -8364,9 +8364,40 @@ deployed brain's. It also needs a read key and a capture key of that stack's
 (`OB1_SMOKE_READ_KEY`, `OB1_SMOKE_CAPTURE_KEY`), and the stack then keeps
 the trigger key and the two workflows until it is removed.
 
-**No runner's figure yet.** A workflow can be started by hand only once it is
-on the default branch, so the first runs come after this kit merges; SMD-5545's
-second pull request writes them into `docs/brain-coordinator.md`.
+**One run on a runner so far, and none from main.** A workflow can be started
+by hand only once it is on the default branch, so the runs the record will
+quote come after this kit merges; SMD-5545's second pull request writes them
+into `docs/brain-coordinator.md`. Before merging, on 2026-12-20, one run was
+made from a scratch branch whose copy of the workflow also started on a push
+(run 50574055587; the kit and the script as they are committed). One at a
+time, p50 / p95 in milliseconds, with p95's interval:
+
+| Shape | Round 1 | Round 2 |
+|---|---|---|
+| `one` | 50.6 / 60.0 (59.2 to 62.1) | 48.2 / 57.2 (56.3 to 61.7) |
+| `two` | 52.7 / 62.8 (61.3 to 64.1) | 52.3 / 62.2 (61.1 to 64.5) |
+| `core` | 1.4 / 1.7 (1.6 to 1.9) | 1.5 / 2.0 (1.7 to 2.4) |
+| `hop-core` | 1.6 / 2.3 (1.9 to 2.9) | 1.6 / 2.4 (2.2 to 2.8) |
+
+- **It is one run, on one runner, of a commit that is not on main.** By this
+  page's rule both shapes were at or under the bar in it, each turn's whole
+  interval under. It says nothing of the next run or the next runner, which
+  is why the runs below are still to make.
+- **The run.** No call of 4,800 timed failed. The runner had 4 CPUs (an Intel
+  Xeon 6975P-C) and 15.3 GiB, with Docker 28.0.4 and Compose 2.38.2; its load
+  average was 0.17 as the timing began and 3.35 as it ended. With 8 in flight
+  the n8n turns were 331 to 357 ms at p95.
+- **Its times.** n8n's image took 20 s to pull and n8n 6 s from its start to
+  healthy. The timing began 126 s after n8n's start and 120 s after it was
+  healthy. The timing step took 264 s, and the job a little over five
+  minutes.
+- **One call and the next.** A call's time went with the one before it by a
+  correlation of 0.09 to 0.19 over the four n8n turns, against 0.29 to 0.86
+  in the rehearsals on a Mac.
+- **Not shown by it:** the workflow started by hand with its inputs (a push
+  sends them blank, and the script took its defaults), a wait of 1800 s, and
+  the masks, since nothing printed a secret for one to hide. Nothing shaped
+  like a secret is in the run's log or its artifact.
 
 - **Which runs.** At least two at the defaults, each a dispatch of its own (on
   separate days if time allows), and one with `settle_seconds` at 1800. Two of
@@ -8378,7 +8409,7 @@ second pull request writes them into `docs/brain-coordinator.md`.
   tables have them. Where a shape's two turns differ by more than their
   intervals, the entry gives both and says no cause was read.
 - **What else it touches.** The record's lines that say nothing was measured
-  on a runner, and this section's "no runner's figure yet".
+  on a runner, and this section's "one run on a runner so far".
 
 **Beside SMD-5496's table** (`docs/brain-coordinator.md`, "The round trip on
 the real path"), a runner's table from this kit differs in more than the
