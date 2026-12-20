@@ -5735,12 +5735,11 @@ console.log("\n[20bz] Migration 135: refused by name without 122 or 130; onto a 
   const the135 = MIGRATIONS.find((f) => f.endsWith("_item_serves_subject_set.sql"))!;  // by name: renumbered when main takes its number
   const the130 = MIGRATIONS.find((f) => f.endsWith("_subject_sets.sql"))!;
   // Each prerequisite in turn, the first missing named.
-  for (const [only, needs] of [
-    [(f: string) => f < "122", "migration 135 needs 122 (ob1_item_serves); this schema lacks it"],
-    [(f: string) => f < the130, "migration 135 needs 130 (record_thought_subjects); this schema lacks it"],
+  for (const [stop, needs] of [
+    ["122", "migration 135 needs 122 (ob1_item_serves); this schema lacks it"],
+    [the130, "migration 135 needs 130 (record_thought_subjects); this schema lacks it"],
   ] as const) {
-    await dropSchema(URL_);
-    await applyMigrations(URL_, { ...OPTS, only });
+    await schemaBefore(stop);
     const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the135 }).then(() => "applied", (e: Error) => e.message);
     assert(refused === needs, `135 on a schema stopped before its prerequisite is refused up front, naming what it needs (${refused})`);
   }
