@@ -40,8 +40,7 @@
 //   OPENROUTER_API_KEY           (optional) for --atomize-provider=openrouter
 //   ANTHROPIC_API_KEY            (optional) for --atomize-provider=anthropic
 //   GMAIL_ATOMIZE_PROVIDER       (optional) default for --atomize-provider
-//   CLAUDE_CLI_PATH              (optional) bare path to the claude executable, for --atomize-provider=claude-cli
-//   ATOMIZE_DEBUG                (optional) 1 to include model output, provider error bodies and CLI stdout/stderr snippets in atomization errors
+//   ATOMIZE_DEBUG                (optional) 1 to include model output and provider error bodies in atomization errors
 //   GMAIL_STATE_DIR              (optional) where run state lives (default: ../data/gmail-state)
 //   GMAIL_OUTPUT_DIR             (optional) where packs are written (default: ../data/local-export/gmail)
 //   CONTACTS_CACHE_PATH          (optional) JSON file mapping emails → contact names
@@ -597,9 +596,9 @@ async function main() {
   const args = parseArgs(process.argv);
   // Refuse a misconfigured atomizer once, here, rather than once per long email:
   // the per-message catch below falls back to a whole-email record and
-  // continues, so an unknown provider (a stale GMAIL_ATOMIZE_PROVIDER=codex — a
-  // provider removed on SMD-1251), a missing API key or the Claude CLI inside a
-  // Claude Code session would otherwise ingest the whole corpus un-atomized
+  // continues, so an unknown or removed provider (a stale
+  // GMAIL_ATOMIZE_PROVIDER=codex, SMD-1251, or claude-cli, SMD-5449) or a
+  // missing API key would otherwise ingest the whole corpus un-atomized
   // with exit 0 and a stats field to show it. --list-labels never atomizes and
   // is the documented first step, so it is not gated on the atomizer.
   if (args.atomize && !args.listLabels) {
@@ -814,13 +813,10 @@ async function main() {
     } catch (err) {
       // Fall back to single-thought capture; log and continue. Never lose the email.
       atomizeFailures++;
-      // A spawn failure (paths and errno text, marked safeToLog by the atomizer)
-      // is logged whole so its hint survives; anything else is cut at 160
-      // characters. The atomizer already gives a provider's response body and
-      // the model's output only as a length unless ATOMIZE_DEBUG=1 (both may
-      // hold email text); the cut is the second guard. A CLI exit under
-      // ATOMIZE_DEBUG=1 is marked safeToLog too: its snippets were asked for.
-      console.warn(`   [atomize] ${email.gmailId} failed, capturing whole-email: ${err.safeToLog ? err.message : err.message.slice(0, 160)}`);
+      // Cut at 160 characters. The atomizer already gives a provider's
+      // response body and the model's output only as a length unless
+      // ATOMIZE_DEBUG=1 (both may hold email text); the cut is the second guard.
+      console.warn(`   [atomize] ${email.gmailId} failed, capturing whole-email: ${err.message.slice(0, 160)}`);
       packMemories.push(buildAtomRecord(email, runId, recordCtx));
     }
   }

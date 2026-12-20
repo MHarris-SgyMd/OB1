@@ -410,8 +410,17 @@ const WORDS: Record<ToolName, Words> = {
   capture_deliverable: { render: (o) => say.renderCaptureDeliverable(o), fault: writeFault("capture_deliverable failed: ") },
   verify_deliverable: { render: (o) => say.renderVerifyDeliverable(o), fault: writeFault("verify_deliverable failed: ") },
   deliverable_history: { render: (o) => say.renderDeliverableHistory(o), fault: readFault() },
+  // Ticket approvals (SMD-5000 PR 1b, migration 174).
+  approve_ticket: { render: (o) => say.renderApproveTicket(o), fault: writeFault("approve_ticket failed: ") },
+  withdraw_ticket_approval: { render: (o) => say.renderWithdrawTicketApproval(o), fault: writeFault("withdraw_ticket_approval failed: ") },
+  ticket_approvals: { render: (o) => say.renderTicketApprovals(o), fault: readFault() },
   // The validity read (SMD-3887 PR 2b).
   validity: { render: (o) => say.renderValidity(o), fault: readFault() },
+  // The revalidation read (SMD-3900 PR 1).
+  revalidate: { render: (o) => say.renderRevalidate(o), fault: readFault() },
+  // Support records (SMD-3896 PR 2): the id asked for, which an id that is no thought answers without.
+  thought_support: { render: (o, input: Input<"thought_support">) => say.renderThoughtSupport(o, input.id), fault: readFault() },
+  thought_dependents: { render: (o, input: Input<"thought_dependents">) => say.renderThoughtDependents(o, input.id), fault: readFault() },
   // The agenda (SMD-3669).
   agenda: { render: (o) => say.renderAgenda(o), fault: readFault(() => say.weightSettingHint) },
   // plan_context (SMD-2684).

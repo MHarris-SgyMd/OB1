@@ -1,0 +1,195 @@
+// Support records (SMD-3896 PR 2): migration 173's answers as the store's values. The database decides every rule — a
+// record's shape, a source that is missing or has moved, the thought's own version, which sets stand — and these
+// readers hold its jsonb to the shapes the server shows, an answer that is not one refused by name, as validity.ts's
+// are: the server never passes on a word it was not told of. docs/support-records.md is the design record.
+//
+// Three answers: record_support's (the `support` argument of capture_thought and update_thought, a write in its own
+// transaction after the thought's), support_of's (the thought_support read) and support_dependents' rows (the
+// thought_dependents read). Each is put in the API's names, camelCase; a record's ids stay as the database wrote them.
+
+import { isoTimestamp } from "./store.ts";
+import { isRecord } from "./is-record.ts";
+
+/** How a source bears on the thought it supports (173's validator). */
+export const SUPPORT_RELATIONS = ["supports", "assumes", "summarises", "contradicts", "derived_from"] as const;
+type SupportRelation = (typeof SUPPORT_RELATIONS)[number];
+/** Whether a record names all its thought's sources (complete) or may not (unknown). */
+export const SUPPORT_COVERAGE = ["complete", "unknown"] as const;
+/** The most entries a record holds, and the highest set number (173's validator). */
+export const SUPPORT_ENTRIES_MAX = 200;
+/**
+ * How many dependents thought_dependents gives by default, and at most: one under support_dependents' own clamp (2000),
+ * so the row past the page that says whether more stand is always one the brain gives (review pass 1).
+ */
+export const DEPENDENTS_DEFAULT = 500;
+export const DEPENDENTS_MAX = 1999;
+
+/** A record's state as support_of reads it: a record supported, unsupported or none; a derived_from reading unknown; nothing recorded none. */
+const SUPPORT_STATES = ["supported", "unsupported", "none", "unknown"] as const;
+/** A source's state: standing, moved and superseded_here count; superseded, forgotten and gone fall. */
+const SOURCE_STATES = ["standing", "moved", "superseded_here", "superseded", "forgotten", "gone"] as const;
+/** Where a thought's support is read from: its record, its derived_from, or neither. */
+const SUPPORT_ORIGINS = ["support", "derived_from", "none"] as const;
+type SupportState = (typeof SUPPORT_STATES)[number];
+type SourceState = (typeof SOURCE_STATES)[number];
+type SupportOrigin = (typeof SUPPORT_ORIGINS)[number];
+
+/** The record a caller sends, as record_support takes it: the `support` argument's shape (core/schemas.ts holds it). */
+export type SupportRecordInput = {
+  entries: { source_id: string; source_fingerprint?: string; relation: SupportRelation; set?: number | null }[];
+  coverage: (typeof SUPPORT_COVERAGE)[number];
+  fingerprint?: string;
+  recipe?: { model: string; prompt_version: string };
+};
+
+/** A source in a set that fell at once: its state, and for a superseded one the thought 068's projection names as its successor. */
+type FallenSource = { sourceId: string; sourceState: SourceState; supersededBy?: string };
+/**
+ * record_support's answer. Written: the record's facet, the one it replaced (null for a first record), its entries and
+ * sets as stored. Unchanged: the same record stands, nothing written. Either way the record's state as support_of reads
+ * it at once, the sources in a set that fell, and whether the thought's text moved while the record was written.
+ * Refused: 173's code and what it named, or the server's UNAVAILABLE where the write gave no answer this server reads;
+ * the thought standing as it was.
+ */
+export type SupportWrite =
+  | { ok: true; unchanged: false; facetId: string; replacedFacetId: string | null; entries: number; sets: number; state: SupportState; fallen: FallenSource[]; thoughtMoved: boolean }
+  | { ok: true; unchanged: true; facetId: string; state: SupportState; fallen: FallenSource[]; thoughtMoved: boolean }
+  | { ok: false; error: "BAD_RECORD"; reason: string }
+  | { ok: false; error: "SELF_REFERENCE" | "THOUGHT_NOT_FOUND" | "CONCURRENT_RECORD" }
+  | { ok: false; error: "FORGOTTEN"; forgottenAt: string | null }
+  | { ok: false; error: "THOUGHT_MOVED"; fingerprint: string; now: string }
+  | { ok: false; error: "SOURCE_NOT_FOUND"; sources: { sourceId: string; forgotten: boolean }[] }
+  | { ok: false; error: "SOURCE_MOVED"; sources: { sourceId: string; fingerprint: string; now: string }[] }
+  /**
+   * The server's, not 173's (review pass 1): the write gave no answer this server reads. The thought's own write
+   * stands; `reason` says why as one of the server's words (SupportFault), never the database's text. Retryable for
+   * store_fault alone (review pass 2): the other three stay until an operator acts, and the record sent again meanwhile
+   * fails the same way.
+   */
+  | { ok: false; error: "UNAVAILABLE"; retryable: boolean; reason: SupportFault };
+
+/**
+ * Why a support write raised, as a word a value carries (render.ts's guard keeps a token and nulls a sentence; the
+ * reply's text says each in words): an answer of a shape this server does not read, a brain with no record_support
+ * (before 173), a role without the support grant group, or any other fault of the store's, its log saying which.
+ */
+export type SupportFault = "answer_unread" | "no_record_support" | "no_support_grant" | "store_fault";
+
+/** Who wrote a record, as record_support stamped it from the key (a raw writer's is what it said: each field held to its type). */
+type SupportWriter = { name?: string; agentId?: string; kind?: string; trust?: string; scope?: string };
+/** One entry of a thought's support as support_of reads it: the source, how it bears, its set (null: in none) and its state now. */
+type SupportEntry = { sourceId: string; relation: SupportRelation; set: number | null; sourceState: SourceState };
+/** thought_support's value: a thought's support one level deep, or that it is no thought (forgotten, where the ledger says so). */
+export type SupportRead =
+  | {
+      found: true; thoughtId: string; origin: SupportOrigin; state: SupportState; coverage: (typeof SUPPORT_COVERAGE)[number];
+      /** The thought's text has moved since its record was written; null without a record. */
+      thoughtMoved: boolean | null;
+      entries: SupportEntry[];
+      sets: { set: number; standing: boolean; entries: number }[];
+      /** The record's facet, its writer, recipe and time: null without a record. */
+      facetId: string | null; writer: SupportWriter | null; recipe: { model: string; promptVersion: string } | null; writtenAt: string | null;
+    }
+  | { found: false; forgotten?: true };
+/** One thought resting on a source, as support_dependents reads it: through its record (with the relation and set) or its derived_from. */
+export type SupportDependent = { thoughtId: string; origin: "support" | "derived_from"; relation: SupportRelation; set: number | null; facetId: string | null };
+
+const obj = (v: unknown): Record<string, unknown> | undefined => (isRecord(v) ? v : undefined);
+const word = <T extends string>(words: readonly T[], v: unknown): T | undefined => (typeof v === "string" && (words as readonly string[]).includes(v) ? (v as T) : undefined);
+const whole = (v: unknown): number | undefined => (typeof v === "number" && Number.isSafeInteger(v) ? v : undefined);
+const text = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+
+function fallenOf(v: unknown, what: string): FallenSource[] {
+  if (!Array.isArray(v)) throw new Error(`${what} answered no fallen list this server reads`);
+  return v.map((f) => {
+    const o = obj(f);
+    const state = word(SOURCE_STATES, o?.source_state);
+    if (!o || typeof o.source_id !== "string" || !state || (o.superseded_by != null && typeof o.superseded_by !== "string")) throw new Error(`${what} answered a fallen source this server cannot read`);
+    return { sourceId: o.source_id, sourceState: state, ...(typeof o.superseded_by === "string" ? { supersededBy: o.superseded_by } : {}) };
+  });
+}
+
+/** 173's record_support answer as a SupportWrite; a shape or a word it does not name throws, naming the call and nothing of the record. */
+export function normaliseSupportWrite(r: unknown, what: string): SupportWrite {
+  const o = obj(r);
+  if (!o) throw new Error(`${what} answered no envelope this server reads`);
+  if (o.ok === true) {
+    const state = word(SUPPORT_STATES, o.state);
+    if (typeof o.id !== "string" || !state || state === "unknown" || typeof o.thought_moved !== "boolean") throw new Error(`${what} answered a record this server cannot read`);
+    const fallen = fallenOf(o.fallen, what);
+    if (o.unchanged === true) return { ok: true, unchanged: true, facetId: o.id, state, fallen, thoughtMoved: o.thought_moved };
+    const entries = whole(o.entries), sets = whole(o.sets);
+    if (entries === undefined || sets === undefined || (o.replaced != null && typeof o.replaced !== "string")) throw new Error(`${what} answered a record this server cannot read`);
+    return { ok: true, unchanged: false, facetId: o.id, replacedFacetId: text(o.replaced) ?? null, entries, sets, state, fallen, thoughtMoved: o.thought_moved };
+  }
+  if (o.ok !== false) throw new Error(`${what} answered no envelope this server reads`);
+  switch (o.error) {
+    case "BAD_RECORD": if (typeof o.reason === "string") return { ok: false, error: "BAD_RECORD", reason: o.reason }; break;
+    case "SELF_REFERENCE": case "THOUGHT_NOT_FOUND": case "CONCURRENT_RECORD": return { ok: false, error: o.error };
+    case "FORGOTTEN": return { ok: false, error: "FORGOTTEN", forgottenAt: o.forgotten_at == null ? null : isoTimestamp(o.forgotten_at) };
+    case "THOUGHT_MOVED": if (typeof o.fingerprint === "string" && typeof o.now === "string") return { ok: false, error: "THOUGHT_MOVED", fingerprint: o.fingerprint, now: o.now }; break;
+    case "SOURCE_NOT_FOUND": {
+      const sources = Array.isArray(o.sources) ? o.sources.map(obj) : undefined;
+      if (sources?.length && sources.every((s) => s && typeof s.source_id === "string" && typeof s.forgotten === "boolean")) {
+        return { ok: false, error: "SOURCE_NOT_FOUND", sources: sources.map((s) => ({ sourceId: s!.source_id as string, forgotten: s!.forgotten as boolean })) };
+      }
+      break;
+    }
+    case "SOURCE_MOVED": {
+      const sources = Array.isArray(o.sources) ? o.sources.map(obj) : undefined;
+      if (sources?.length && sources.every((s) => s && typeof s.source_id === "string" && typeof s.fingerprint === "string" && typeof s.now === "string")) {
+        return { ok: false, error: "SOURCE_MOVED", sources: sources.map((s) => ({ sourceId: s!.source_id as string, fingerprint: s!.fingerprint as string, now: s!.now as string })) };
+      }
+      break;
+    }
+  }
+  throw new Error(`${what} answered a refusal this server does not read`);
+}
+
+/** A record's writer, each field kept where it is a string: a raw writer's object is what it said (173's header). */
+function writerOf(v: unknown): SupportWriter | null {
+  const o = obj(v);
+  if (!o) return null;
+  const pick = (k: string) => (typeof o[k] === "string" ? (o[k] as string) : undefined);
+  const w = { name: pick("name"), agentId: pick("agent_id"), kind: pick("kind"), trust: pick("trust"), scope: pick("scope") };
+  return Object.fromEntries(Object.entries(w).filter(([, x]) => x !== undefined)) as SupportWriter;
+}
+
+/** 173's support_of answer as a SupportRead: NULL is no thought, {forgotten: true} one forgotten; a word it does not name throws. */
+export function normaliseSupportOf(r: unknown, what: string): SupportRead {
+  if (r === null || r === undefined) return { found: false };
+  const o = obj(r);
+  if (o && o.forgotten === true && Object.keys(o).length === 1) return { found: false, forgotten: true };
+  const origin = word(SUPPORT_ORIGINS, o?.origin), state = word(SUPPORT_STATES, o?.state), coverage = word(SUPPORT_COVERAGE, o?.coverage);
+  if (!o || typeof o.thought_id !== "string" || !origin || !state || !coverage || !Array.isArray(o.entries) || !Array.isArray(o.sets)
+      || (o.thought_moved !== null && typeof o.thought_moved !== "boolean") || (o.facet_id !== null && typeof o.facet_id !== "string")) {
+    throw new Error(`${what} answered a support this server cannot read`);
+  }
+  const entries = o.entries.map((e) => {
+    const x = obj(e);
+    const relation = word(SUPPORT_RELATIONS, x?.relation), sourceState = word(SOURCE_STATES, x?.source_state);
+    if (!x || typeof x.source_id !== "string" || !relation || !sourceState || (x.set !== null && whole(x.set) === undefined)) throw new Error(`${what} answered an entry this server cannot read`);
+    return { sourceId: x.source_id, relation, set: x.set === null ? null : whole(x.set)!, sourceState };
+  });
+  const sets = o.sets.map((s) => {
+    const x = obj(s);
+    const set = whole(x?.set), n = whole(x?.entries);
+    if (!x || set === undefined || n === undefined || typeof x.standing !== "boolean") throw new Error(`${what} answered a set this server cannot read`);
+    return { set, standing: x.standing, entries: n };
+  });
+  const recipe = obj(o.recipe);
+  return {
+    found: true, thoughtId: o.thought_id, origin, state, coverage, thoughtMoved: o.thought_moved as boolean | null, entries, sets,
+    facetId: o.facet_id as string | null, writer: writerOf(o.writer),
+    recipe: recipe && typeof recipe.model === "string" && typeof recipe.prompt_version === "string" ? { model: recipe.model, promptVersion: recipe.prompt_version } : null,
+    writtenAt: o.written_at == null ? null : isoTimestamp(o.written_at),
+  };
+}
+
+/** One of 173's support_dependents rows as a SupportDependent; a word it does not name throws. */
+export function normaliseSupportDependent(r: Record<string, unknown>, what: string): SupportDependent {
+  const relation = word(SUPPORT_RELATIONS, r.relation), origin = word(["support", "derived_from"] as const, r.origin);
+  const set = r.set_no == null ? null : whole(Number(r.set_no));
+  if (typeof r.thought_id !== "string" || !relation || !origin || set === undefined || (r.facet_id != null && typeof r.facet_id !== "string")) throw new Error(`${what} answered a dependent this server cannot read`);
+  return { thoughtId: r.thought_id, origin, relation, set, facetId: (r.facet_id as string | null) ?? null };
+}
