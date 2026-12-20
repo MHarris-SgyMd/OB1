@@ -29,11 +29,11 @@
 # long after n8n's start and after its being healthy the timing began. Each
 # one-at-a-time p95 has an interval beside it, which is the chance among that
 # turn's calls alone: evals/README.md says how to read one. Run it at least
-# twice at the defaults, in separate jobs, and once with `settle_seconds` at
-# 1800: on the Mac one timing run in six was slower than its neighbours for a
-# reason not found, and a recent start of n8n was not ruled out. If n8n's
-# image is slow to pull or is refused, say so on the ticket and leave the
-# image as it is.
+# twice at the defaults, each a dispatch of its own, and once with
+# `settle_seconds` at 1800: on the Mac one timing run in six was slower than
+# its neighbours for a reason not found, and a recent start of n8n was not
+# ruled out. If n8n's image is slow to pull or is refused, say so on the
+# ticket and leave the image as it is.
 name: n8n round trip
 
 on:

@@ -8337,7 +8337,8 @@ network, four shapes:
   opens by saying so. It is counted for neither shape, though the turns that
   had no failed call are still shown; a turn with one is marked "no timing".
 - **"Load before"** in the table is the load average the caller's container
-  saw as a turn's timed calls began. The kernel refreshes it every five
+  saw as a turn's timed calls began, over 1, 5 and 15 minutes. The kernel
+  refreshes it every five
   seconds, so short turns can share a reading, and after the first turn it
   holds this kit's own earlier calls.
 - `timings.json` keeps every timed call's milliseconds in the order the calls
@@ -8354,7 +8355,8 @@ gh workflow run n8n-round-trip.yml -f settle_seconds=1800
 `--ref <branch>` times a branch's copy of the kit, and `calls` and `rounds`
 are inputs too. The run's summary page has the report. Its `n8n-round-trip`
 artifact has `timings.json`, `report.md` (the summary as text) and `facts.txt`
-(`gh run download <run id> -n n8n-round-trip`). It is a measurement: it fails
+(`gh run download <run id> -n n8n-round-trip -D <a directory for that run>`:
+every run's files have the same names). It is a measurement: it fails
 on a failed step or a failed call, and never for a slow figure. A step that
 fails before the timing leaves no summary, only its log; so does an n8n that
 takes calls and never answers, which the timing step's limit ends. Against a
@@ -8370,9 +8372,11 @@ by hand only once it is on the default branch, so the runs the record will
 quote come after this kit merges; SMD-5545's second pull request writes them
 into `docs/brain-coordinator.md`. Before merging, on 2026-12-20, one run was
 made from a scratch branch whose copy of the workflow also started on a push
-(run 50574055587, of commit `fbee4e3ae`: the kit and the script as they are
-committed, and the workflow with a push added to what starts it). One at a
-time, p50 / p95 in milliseconds, with p95's interval:
+(run 50574055587, of commit `fbee4e3ae`: the kit as it is committed, the
+script as it is committed but for the lines, added since, that register the
+masks when the workflows' load fails, and the workflow with a push added to
+what starts it). One at a time, p50 / p95 in milliseconds, with p95's
+interval:
 
 | Shape | Round 1 | Round 2 |
 |---|---|---|
@@ -8409,20 +8413,52 @@ time, p50 / p95 in milliseconds, with p95's interval:
   summary page was not looked at: its text is the artifact's `report.md`.
 
 **The runs still to make** are started by hand on main, and the run above is
-not one of them.
-
+not one of them. They are made first, of main as this kit merged: a run of a
+branch (`--ref`) is again a run of a commit that is not on main. What this
+kit leaves the second pull request to change in the kit comes after them, and
+changes no figure the report prints from the files kept.
 
 - **Which runs.** At least two at the defaults, each a dispatch of its own (on
-  separate days if time allows), and one with `settle_seconds` at 1800. Two of
-  SMD-5496's slower runs began 53 s and 91 s after a start of n8n, and a
-  recent start was not ruled out as their cause; every run of this kit times
-  an n8n started about two minutes before, unless the wait is lengthened.
-- **What the entry quotes.** Each turn's one-at-a-time p95 with its interval,
-  the turns side by side, and the figures with 8 in flight as SMD-5496's
-  tables have them. Where a shape's two turns differ by more than their
-  intervals, the entry gives both and says no cause was read.
+  separate days if time allows), and one with `settle_seconds` at 1800. A
+  second attempt of a run is not a dispatch of its own. Main may move between
+  them, so the entry names each run's commit. Two of SMD-5496's slower runs
+  began 53 s and 91 s after a start of n8n, and a recent start was not ruled
+  out as their cause; every run of this kit times an n8n started about two
+  minutes before, unless the wait is lengthened.
+- **Which runs the entry counts.** Every dispatch on main goes into the entry
+  with its address: red, slow or neither. A red one is listed as red, and
+  another is started beside it. A slow `core` is said beside its run and
+  takes nothing out of the count. The run with the long wait is counted with
+  the others and labelled: one such run, on a runner of its own, does not
+  tell the wait from the runner.
+- **What the entry quotes.** Each turn's one-at-a-time p50 and p95 with the
+  p95's interval, the turns side by side, and the figures with 8 in flight as
+  SMD-5496's tables have them. Where a shape's two turns differ by more than
+  their intervals, the entry gives both and says no cause was read. No mode
+  of the kit lays runs side by side yet: the table is built from the
+  `timings.json` files by round and shape, never by a report's row order,
+  which an even round reverses, in the form of the rehearsal's table below.
+- **What the entry says of the bar.** For each shape, in how many runs of how
+  many it was at or under the bar by the rule above, as the stand-in's
+  figure, with the range with 8 in flight in the same sentence. What the
+  record concludes of the bar, where it now says "not shown to hold", and at
+  which load the bar is read, are the maintainer's: the entry gives the
+  counts and leaves both.
+- **Where the samples are kept.** The artifact lasts only the repository's
+  own period, so the entry says where each run's three files are kept.
 - **What else it touches.** The record's lines that say nothing was measured
-  on a runner, and this section's "one run on a runner so far".
+  on a runner, each by a dated addition and not a rewrite: the 2026-12-18
+  entry's "In short", its closing paragraph and its "Not measured" list,
+  answer 7, and "Not decided here". This section's "one run on a runner so
+  far" and its rule's "will count runs". The workflow's header, which says
+  every figure behind the bar was taken on one Mac.
+- **What else is the second pull request's,** in the kit and after the runs:
+  in the report, what started a run and from which ref, the stand-in caveat
+  inside the two lines beside the bar, and 60.0 where it prints 60; a mode
+  that lays runs side by side; and a word on whether the self-check stays in
+  `brain-checks.yml` once SMD-5507's step holds the built path. Its first
+  run's summary page is to be looked at in a signed-in browser, and its first
+  red run's log read before it is linked.
 
 **Beside SMD-5496's table** (`docs/brain-coordinator.md`, "The round trip on
 the real path"), a runner's table from this kit differs in more than the
@@ -8443,9 +8479,9 @@ machine:
 
 Both took p95 by nearest rank; SMD-5496's had no interval.
 
-**The rehearsal, on a Mac, 2026-12-19.** The script and the kit as they are
-committed, run twice at the defaults, each time on a throwaway stack made from
-nothing just before: n8n's first start, its key minted, the workflows created,
+**The rehearsal, on a Mac, 2026-12-19.** The kit as it is committed and the
+script but for those same lines, run twice at the defaults, each time on a
+throwaway stack made from nothing just before: n8n's first start, its key minted, the workflows created,
 fifty thoughts seeded, the 120 s wait. Podman's machine had 8 CPUs and 14.5
 GiB (engine 6.0.2, Compose 5.8.1; n8n 2.40.6 by digest; a stub model
 provider). No call of 9,600 timed failed. One at a time, p50 / p95 in

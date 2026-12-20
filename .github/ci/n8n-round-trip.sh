@@ -100,7 +100,10 @@ ROUND_TRIP_TRIGGER_KEY=$(openssl rand -hex 32)
 # So are the secrets provisioning writes into the env file for n8n, and the
 # API key it mints at the load. Nothing here prints one. The masks are for
 # what n8n's own log may hold, which the workflow prints when a step fails.
-# On a runner alone: off one, a mask's line would be the secret in a log.
+# On a runner alone: off one, a mask's line would be the secret in a log. The
+# names are provision.ts's INIT_WRITES and N8N_API_KEY, and the lines are read
+# as provisioning writes them: NAME=value, the value bare or in one pair of
+# quotes.
 mask_n8n_secrets() {
   local line name value
   [ -n "${GITHUB_ACTIONS:-}" ] || return 0
@@ -147,9 +150,13 @@ echo "the pull took $pull_seconds s; n8n's container started $n8n_started; from 
 
 echo "--- the timing workflows, loaded through provisioning"
 t=$(now)
-host_bun "$KIT" --load --env-file "$ENV_FILE"
+# The load mints n8n's API key before it creates anything, so a load that
+# fails later has still made a secret: the masks first, then its exit.
+load_code=0
+host_bun "$KIT" --load --env-file "$ENV_FILE" || load_code=$?
 load_seconds=$(($(now) - t))
 mask_n8n_secrets
+[ "$load_code" -eq 0 ] || exit "$load_code"
 
 # The hop and the caller run the stack's own server image, which has the pinned
 # Bun, with this one file mounted: nothing more is pulled, and --no-install
