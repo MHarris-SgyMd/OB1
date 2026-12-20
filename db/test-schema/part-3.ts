@@ -4498,7 +4498,7 @@ console.log("\n[86] Migration 096: pg_stat_statements where the server offers it
   // What 096 grants, where it created the extension: the two views and the two functions to pg_monitor, and nothing of
   // them to PUBLIC. PGlite offers no pg_stat_statements, so no row held this until the suite ran on PostgreSQL 16, the
   // stack's server, which offers it (SMD-5549 review pass 2). On PGlite the row holds with nothing to read.
-  const grants = async () => (await db.query<{ name: string; monitor: boolean; public: boolean }>(`
+  const granted = (await db.query<{ name: string; monitor: boolean; public: boolean }>(`
     WITH ns AS (SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_stat_statements'),
     obj AS (
       SELECT o.kind, o.name,
@@ -4510,7 +4510,6 @@ console.log("\n[86] Migration 096: pg_stat_statements where the server offers it
                 THEN EXISTS (SELECT 1 FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE p.oid = obj.oid AND a.grantee = 0)
                 ELSE EXISTS (SELECT 1 FROM pg_class c, aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a WHERE c.oid = obj.oid AND a.grantee = 0) END AS public
     FROM obj ORDER BY 1`)).rows;
-  const granted = await grants();
   const wrong = granted.filter((g) => !g.monitor || g.public).map((g) => `${g.name}: pg_monitor ${g.monitor}, PUBLIC ${g.public}`);
   assert(granted.length === (offered ? 4 : 0) && wrong.length === 0,
     `where it created it, 096 grants pg_monitor the two views and the two functions and leaves PUBLIC none of them (${granted.length} read; ${wrong.join("; ") || "none wrong"})`);

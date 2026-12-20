@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
- * test-replay.ts — the CI replay gate (SMD-1295). Offline: real PostgreSQL 17 in
- * WASM (PGlite) with pgvector, no service container, no model, no key, under a
+ * test-replay.ts — the CI replay gate (SMD-1295). Offline, by default: real PostgreSQL
+ * 17 in WASM (PGlite) with pgvector, no service container, no model, no key, under a
  * minute. It replays a committed, content-free fixture through the shipped VECTOR
  * arm — match_thoughts, the candidate scan the server's search sits on — and
  * fails when recall@5 drops past the fixture's floor, so a change that reorders

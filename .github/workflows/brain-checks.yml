@@ -1336,7 +1336,7 @@ jobs:
 
       # First, on the default width's server, before its schema run: a few
       # seconds, and a database of its own it drops at its end. It makes no
-      # role, and one it left by dying is a brain's database alone, which the
+      # role: what it leaves by dying is a brain's database alone, which the
       # guard lets the leg after it pass, so the server stays fresh for that
       # leg. replay-gate runs it on PGlite.
       - name: The replay gate on PostgreSQL 16

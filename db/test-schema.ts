@@ -2,10 +2,10 @@
 /**
  * test-schema.ts — apply db/migrations/*.sql to a real Postgres and assert the result.
  *
- * Uses PGlite: actual PostgreSQL 17 compiled to WASM, running in-process with real
- * pgvector. No daemon, no container, no network — so this runs in CI as easily as
- * it does locally, and it is the same query planner and the same operators that a
- * managed Postgres would use.
+ * Uses PGlite by default: actual PostgreSQL 17 compiled to WASM, running
+ * in-process with real pgvector. No daemon, no container, no network — so this
+ * runs in CI as easily as it does locally, and it is the same query planner and
+ * the same operators that a managed Postgres would use.
  *
  * What it protects: the core schema currently exists as prose inside
  * docs/01-getting-started.md, where nothing can execute it and nothing can check

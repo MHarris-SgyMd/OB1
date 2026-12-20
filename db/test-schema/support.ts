@@ -151,10 +151,11 @@ export async function partEnds(db: Brain, meta: ImportMeta): Promise<void> {
   if (meta.main) tally.report(engineVariant(`part ${name.replace(/^part-|\.ts$/g, "")}, width ${EMBEDDING_DIM}`));
 }
 /**
- * The entry's last statement, `suiteEnds(\`width ${EMBEDDING_DIM}\`)`: a failed row for each part that did not open
- * (one the entry does not import, imports where it never runs, or whose name was mistyped) and for each that opened
- * and did not end (one imported with no `await` that outlasted the entry), then the report, as the variant given. A row
- * only on a fault, so a passing run's total is the sections'. Not held: a part that exits the process of itself.
+ * The entry's last statement, `await suiteEnds(\`width ${EMBEDDING_DIM}\`)`: a failed row for each part that did not
+ * open (one the entry does not import, imports where it never runs, or whose name was mistyped) and for each that
+ * opened and did not end (one imported with no `await` that outlasted the entry), then the report, as the variant
+ * given. A row only on a fault, so a passing run's total is the sections'. Not held: a part that exits the process of
+ * itself.
  */
 export async function suiteEnds(variant: string): Promise<never> {
   for (const f of partsNotRun()) {

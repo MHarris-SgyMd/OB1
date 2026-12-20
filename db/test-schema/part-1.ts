@@ -4709,8 +4709,9 @@ console.log("\n[40] Every schemas/*.sql applies to a migrated brain with no Supa
   const monitorFound = (await fnOids(monitorAll)).filter((o) => o !== null).length;
   const monitorFns = monitorFound === monitorAll.length ? monitorAll : [];
   const lockedOids = new Set(await fnOids([...lockedFns, ...migratorFns, ...monitorFns]));
+  const heldCount = lockedFns.length + migratorFns.length + monitorFns.length;
   const unlistedFns = definersWithoutPublic.filter((f) => !lockedOids.has(f.oid)).map((f) => f.sig);
-  assert((monitorFound === 0 || monitorFound === monitorAll.length) && definersWithoutPublic.length === lockedFns.length + migratorFns.length + monitorFns.length && unlistedFns.length === 0 && lockedFns.length === listedFns.length + 3 && lockedOids.size === lockedFns.length + migratorFns.length + monitorFns.length,
+  assert((monitorFound === 0 || monitorFound === monitorAll.length) && definersWithoutPublic.length === heldCount && unlistedFns.length === 0 && lockedFns.length === listedFns.length + 3 && lockedOids.size === heldCount,
     `every function the files REVOKEd FROM PUBLIC is in a grant group — the community group's, 118's release in closedclaims and 144's forget_thought and ob1_forget_leftovers in server — or is one of 166's two migrator's helpers, or of 096's two held for pg_monitor where the server offers pg_stat_statements (${monitorFns.length} here), and nothing else is (${definersWithoutPublic.length}: ${definersWithoutPublic.map((f) => f.sig.split("(")[0]).join(", ")}; unlisted: ${unlistedFns.join(", ") || "none"})`);
 
   // Tables alone, first: the bigserial tables are still refused — on the
