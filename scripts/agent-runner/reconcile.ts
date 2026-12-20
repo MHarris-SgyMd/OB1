@@ -498,7 +498,8 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
       if (d.fold) {
         machine.folded++;
         const beside = besideClassify(d.fold, r, token, kind);
-        if (beside.differs !== null) machine.differ.push(`${run} (${r.ticket}): ${beside.differs}`);
+        // The run's name and the ticket are cut, so words of a record never push the line's own off its end.
+        if (beside.differs !== null) machine.differ.push(`${run.slice(0, 80)} (${r.ticket.slice(0, 40)}): ${beside.differs}`);
       }
       if (kind === "finished") {
         // A finished run is handled no further, but its kept report is made again when this tick did something
@@ -1828,14 +1829,22 @@ export function reconcileLines(res: ReconcileResult): string[] {
 /** How many records the run's machine read otherwise a tick's log names one by one: the rest are counted. */
 export const MACHINE_LINES = 10;
 
+/** How the count line of `machineLines` begins: the words to search a log for to see that a tick folded its records. */
+export const FOLD_READ = "the fold beside it read";
+
 /**
- * The tick log's lines for what the run's machine made of the records beside step 0 (SMD-5374 PR 2): one for each
- * record it read otherwise, the first `MACHINE_LINES` of them, then how many more there are. None when it read every
- * record as step 0 did, or when the reconcile was given no fold. Each holds the words "the run's machine", so one
- * search of a week's log finds them all. A finished record is read at every tick, so its line is said at every tick.
+ * The tick log's lines for what the run's machine made of the records beside step 0 (SMD-5374 PR 2). None when the
+ * reconcile was given no fold. Else the count first, at every tick: how many records were folded, and that each read
+ * as step 0 reads it, or how many did not. It begins `FOLD_READ` and holds no other line's words, so a log shows
+ * that its ticks folded (review pass 1: with no such line, a tick that agreed and a tick with no machine printed the
+ * same). Then one line for each record read otherwise, the first `MACHINE_LINES` of them, and how many more there
+ * are. Each of those holds the words "the run's machine", so one search of a week's log finds them all. A finished
+ * record is read at every tick, so its line is said at every tick.
  */
 export function machineLines(res: ReconcileResult): string[] {
-  const differ = res.machine?.differ ?? [];
+  if (!res.machine) return [];
+  const { folded, differ } = res.machine;
   const more = differ.length - MACHINE_LINES;
-  return [...differ.slice(0, MACHINE_LINES), ...(more > 0 ? [`the run's machine reads ${more} more record(s) otherwise than step 0 does: live-run.ts --states lists every one`] : [])];
+  const count = differ.length === 0 ? `${FOLD_READ} ${folded} record(s)${folded > 0 ? ", each as step 0 does" : ""}` : `${FOLD_READ} ${folded} record(s), ${differ.length} of them otherwise than step 0 does`;
+  return [count, ...differ.slice(0, MACHINE_LINES), ...(more > 0 ? [`the run's machine reads ${more} more record(s) otherwise than step 0 does: live-run.ts --states lists every one`] : [])];
 }

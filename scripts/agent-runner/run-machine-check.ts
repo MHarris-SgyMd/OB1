@@ -23,9 +23,10 @@
  * The machine imports a package, so it is loaded through install.ts `loadPackaged`, which loads nothing for a start
  * without the runner's three flags: without `--no-install` Bun would ask the registry for a package it couldn't find.
  * Started without them, as every self-check is, this starts itself again with them and gives that start's exit, as
- * the self-checks that drive step 0 do (install.ts `startedAgainWithFlags`). The loader is given a made-up state directory, so it checks nothing, even when this is started from the
- * install, and loads the checkout's own `scripts/node_modules`, which `bun install --frozen-lockfile` in `scripts/`
- * puts there. What it has of the runner's way of loading is the flags and the path.
+ * the self-checks that drive step 0 do (install.ts `startedAgainWithFlags`). The loader is given a made-up state
+ * directory, so it checks nothing, even when this is started from the install, and loads the checkout's own
+ * `scripts/node_modules`, which `bun install --frozen-lockfile` in `scripts/` puts there. What it has of the
+ * runner's way of loading is the flags and the path.
  *
  *   bun scripts/agent-runner/run-machine-check.ts --self-check
  *   bun scripts/agent-runner/run-machine-check.ts --tables
@@ -404,18 +405,39 @@ export async function selfCheck(): Promise<number> {
   const loaded = await load();
   ok(loaded.ok, `run-machine.ts and run-machine-graph.ts load through loadPackaged, in a process started with the runner's flags${loaded.ok ? "" : `: ${loaded.problem}`}`);
   if (!loaded.ok) return done();
-  // The start a self-check makes of itself with the flags (install.ts `startedAgainWithFlags`), on a script of three
-  // lines and never on this check, so that a break in it can start no chain of checks. The script exits 7 where it
-  // has the flags and its argument, and 70 where the start it made of itself exited 7.
+  // The start a self-check makes of itself with the flags (install.ts `startedAgainWithFlags`), on a script of a
+  // few lines and never on this check, so that a break in it can start no chain of checks. Where it has the flags the
+  // script notes the start in a file, prints its argument and a word of its environment, and exits 7 (or ends itself
+  // by a signal when asked); where the start it made of itself exited 7, it exits 70. It is started with a PATH that
+  // holds no bun, so the start it makes is of this Bun by its own path.
   const restartDir = mkdtempSync(join(tmpdir(), "obr-restart-"));
   try {
     const script = join(restartDir, "restart.ts");
-    writeFileSync(script, [`import { startedAgainWithFlags } from ${JSON.stringify(join(import.meta.dir, "install.ts"))};`, "const again = startedAgainWithFlags();", 'process.exit(again === null ? (process.argv[2] === "an argument" ? 7 : 8) : again === 7 ? 70 : again);'].join("\n"));
-    const unmarked = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== CHECK_RESTARTED));
-    const bare = Bun.spawnSync([process.execPath, script, "an argument"], { stdio: ["ignore", "pipe", "pipe"], env: unmarked });
-    const marked = Bun.spawnSync([process.execPath, script, "an argument"], { stdio: ["ignore", "pipe", "pipe"], env: { ...unmarked, [CHECK_RESTARTED]: "1" } });
-    ok(bare.exitCode === 70, `a self-check started without the flags starts itself again with them and with its arguments, once, and gives that start's exit (exit ${bare.exitCode}, 70 looked for: ${bare.stderr.toString().slice(0, 200)})`);
-    ok(marked.exitCode === 2 && marked.stderr.toString().includes(`${CHECK_RESTARTED} is set`) && process.env[CHECK_RESTARTED] === undefined, `and one started without them with the mark of that start set refuses and starts nothing more; the mark is out of the environment of the start that has the flags (exit ${marked.exitCode})`);
+    const starts = join(restartDir, "starts");
+    writeFileSync(script, [
+      'import { appendFileSync } from "node:fs";',
+      `import { startedAgainWithFlags } from ${JSON.stringify(join(import.meta.dir, "install.ts"))};`,
+      "const again = startedAgainWithFlags();",
+      "if (again !== null) process.exit(again === 7 ? 70 : again);",
+      'appendFileSync(process.argv[3], "x");',
+      "console.log(`flagged, with ${process.argv[2]} and ${process.env.OBR_RESTART_WORD}, its mark its parent's: ${process.env." + CHECK_RESTARTED + " === String(process.ppid)}`);",
+      'if (process.argv[2] === "a signal") process.kill(process.pid, "SIGKILL");',
+      "process.exit(7);",
+    ].join("\n"));
+    const started = (arg: string, env: Record<string, string>): { code: number | null; out: string; err: string; starts: number } => {
+      writeFileSync(starts, "");
+      const r = Bun.spawnSync([process.execPath, script, arg, starts], { stdio: ["ignore", "pipe", "pipe"], env: { ...(process.env as Record<string, string>), PATH: "/nonexistent", OBR_RESTART_WORD: "a word", ...env } });
+      return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString(), starts: readFileSync(starts, "utf8").length };
+    };
+    // No env of the mark is given here: when this check is itself the start a bare one made, its own mark is inherited.
+    const bare = started("an argument", {});
+    ok(bare.code === 70 && bare.out === "flagged, with an argument and a word, its mark its parent's: true\n" && bare.starts === 1, `a self-check started without the flags starts itself again with them, once, with its arguments, its environment and the mark that names it, its output where the first start's goes, and gives that start's exit (exit ${bare.code}, ${bare.starts} start(s): ${(bare.out + bare.err).slice(0, 200)})`);
+    const marked = started("an argument", { [CHECK_RESTARTED]: String(process.pid) });
+    ok(marked.code === 2 && marked.starts === 0 && marked.out === "" && marked.err.includes(`${CHECK_RESTARTED} is set to its parent's pid`), `one started without them whose mark names its own parent, as the start a self-check made of itself is, refuses and starts nothing more (exit ${marked.code}, ${marked.starts} start(s))`);
+    const inherited = started("an argument", { [CHECK_RESTARTED]: "1" });
+    ok(inherited.code === 70 && inherited.starts === 1, `a mark that names another process, as one inherited from a restarted check above it, refuses nothing: the start is made (exit ${inherited.code}; review pass 1)`);
+    const ended = started("a signal", {});
+    ok(ended.code === 1 && ended.starts === 1 && ended.err.includes("SIGKILL"), `a start of itself that a signal ended gives a failing exit, and the signal is said (exit ${ended.code}: ${ended.err.slice(0, 160)})`);
   } finally {
     rmSync(restartDir, { recursive: true, force: true });
   }

@@ -10,7 +10,7 @@
  */
 
 import { generateKeyPairSync } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_LIMITS, isDefaultLimits, limitsText } from "./gates.ts";
@@ -27,7 +27,7 @@ import { pathsProblem } from "./profile.ts";
 import { LinearRateLimited, type Gql, type GqlResult } from "../../db/linear-api.ts";
 import type { GitRun } from "./gate.ts";
 import type { Ticket } from "./select.ts";
-import type { ProcessDeps } from "./reconcile.ts";
+import { FOLD_READ, type ProcessDeps } from "./reconcile.ts";
 import { readRecord, runDir, startRecord, updateRecord } from "./record.ts";
 import { claimsDir, writeToken } from "./claims.ts";
 import { markedLinear } from "./board.ts";
@@ -74,6 +74,7 @@ export async function selfCheck(): Promise<number> {
   // them, as CI starts it, this check starts itself again with them, and gives that start's exit.
   const restarted = startedAgainWithFlags();
   if (restarted !== null) return restarted;
+  const foldSaid = { counts: 0, machine: [] as string[] };
   let passed = 0;
   let failed = 0;
   const ok = async (check: () => unknown, what: string): Promise<void> => {
@@ -782,14 +783,14 @@ export async function selfCheck(): Promise<number> {
     };
     const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
     const stream = (text: string): ReadableStream<Uint8Array> => new Response(text).body as ReadableStream<Uint8Array>;
-    const liveDrive = async (o: { loadMachine?: Io["loadMachine"]; env?: Record<string, string>; rules?: AutomationRule[]; lsRemote?: string; lsCode?: number; lsStderr?: string; argv?: string[]; stateDir?: string; git?: GitRun; out?: string[]; brain?: unknown; procs?: ProcessDeps; now?: { state: { name: string; type: string }; labelIds: string[]; assignee?: unknown; delegate?: unknown } | "fail" }): Promise<{ code: number; err: string; sent: string[]; spawned: string[][]; made: boolean; home: string }> => {
+    const liveDrive = async (o: { loadMachine?: Io["loadMachine"]; outDone?: Io["outDone"]; env?: Record<string, string>; execArgv?: string[]; rules?: AutomationRule[]; lsRemote?: string; lsCode?: number; lsStderr?: string; argv?: string[]; stateDir?: string; git?: GitRun; out?: string[]; brain?: unknown; procs?: ProcessDeps; now?: { state: { name: string; type: string }; labelIds: string[]; assignee?: unknown; delegate?: unknown } | "fail" }): Promise<{ code: number; err: string; sent: string[]; spawned: string[][]; made: boolean; home: string }> => {
       const sent: string[] = [];
       const spawned: string[][] = [];
       const errs: string[] = [];
       let made = false;
       let home = "";
       const io: Io = {
-        argv: o.argv ?? ["--ticket", "SMD-9", "--execute", "--publish", ...PINNED], env: o.env ?? {}, runnerDir, stateDir: o.stateDir ?? join(pubRoot, "drive-state"), execArgv: [...START_FLAGS], cwd: pubRoot, processes: o.procs ?? NO_PROCS, suitesPlan: () => "the self-check's stand-in: no podman asked",
+        argv: o.argv ?? ["--ticket", "SMD-9", "--execute", "--publish", ...PINNED], env: o.env ?? {}, runnerDir, stateDir: o.stateDir ?? join(pubRoot, "drive-state"), execArgv: o.execArgv ?? [...START_FLAGS], cwd: pubRoot, processes: o.procs ?? NO_PROCS, suitesPlan: () => "the self-check's stand-in: no podman asked",
         ...(o.loadMachine ? { loadMachine: o.loadMachine } : {}),
         fetch: async (u, init) => {
           sent.push(u);
@@ -811,7 +812,16 @@ export async function selfCheck(): Promise<number> {
           made = made || existsSync(home);
           return { stdout: stream(o.lsRemote ?? ""), stderr: stream(o.lsStderr ?? (o.lsCode ? "fatal: unable to access" : "")), exited: Promise.resolve(o.lsCode ?? 0), kill() {} };
         },
-        out: (m) => o.out?.push(m), err: (m) => errs.push(m),
+        out: (m) => {
+          o.out?.push(m);
+          // Every line of step 0's about the run's machine, over every drive of this check, for its last row.
+          for (const l of m.split("\n")) {
+            if (l.startsWith(`step 0: ${FOLD_READ} `)) foldSaid.counts++;
+            else if (l.startsWith("step 0: ") && l.includes("the run's machine")) foldSaid.machine.push(l);
+          }
+        },
+        ...(o.outDone ? { outDone: o.outDone } : {}),
+        err: (m) => errs.push(m),
       };
       return { code: await main(io), err: errs.join("\n"), sent, spawned, made, home };
     };
@@ -938,7 +948,7 @@ export async function selfCheck(): Promise<number> {
     await ok(() => again.code === 2 && again.err.includes("no Anthropic key") && againOut.join("\n").includes("step 0: no open run records"), "a second run: step 0 finds nothing open, and says so");
     // The run's machine beside step 0 (SMD-5374 PR 2): loaded once a tick, each record folded beside step 0's own
     // reading, and said only where the two differ.
-    await ok(() => [zeroText, againOut.join("\n")].every((t) => t.includes("step 0:") && !t.includes("the run's machine")), "the run's machine loads, and reads each record as step 0 does: no line of it in either log");
+    await ok(() => [zeroText, againOut.join("\n")].every((t) => t.includes(`\nstep 0: ${FOLD_READ} 1 record(s), each as step 0 does`) && !t.includes("the run's machine")), "the run's machine loads, and reads each record as step 0 does: each log says the fold ran, and has no line of the machine's");
     const unloadedOut: string[] = [];
     const unloaded = await zeroDrive({ out: unloadedOut, loadMachine: async () => ({ ok: false, problem: "its packages don't hold (a stand-in)" }) });
     await ok(() => unloaded.code === again.code && unloaded.err === again.err && unloadedOut.join("\n").includes("step 0: no open run records\nstep 0: the run's machine isn't loaded this tick, so step 0 reads each record alone: its packages don't hold (a stand-in)"), "a machine that can't be loaded: said after step 0's own line, and step 0 and the run's checks go on as they did");
@@ -960,7 +970,7 @@ export async function selfCheck(): Promise<number> {
       return own >= 0 && beside !== null && beside.index > own && strangeSettled === "no-op" && strangeRun.code === again.code && strangeRun.err === again.err;
     }, "a record the run's machine doesn't take: a line after step 0's own for it, with the event's place and name and the state, and step 0 settles it and the run's checks go on as they would have");
     await ok(() => { const text = strangeOut.join("\n") + strangeAgainOut.join("\n"); return !text.includes("ab".repeat(32)) && !/[\u001b\u0007]/.test(text); }, "the machine's line masks a key the run's name carries and shows the ticket's words printable, as step 0's own lines do");
-    await ok(() => /^step 0: no open run records\nstep 0: run-strange-<a key> \(SMD-7[^\n]*\): the run's machine doesn't take its record, which step 0 reads finished: /m.test(strangeAgainOut.join("\n")), "the next tick reads it finished, and says the machine's line again: a finished record is folded at every tick");
+    await ok(() => /^step 0: no open run records\nstep 0: the fold beside it read \d+ record\(s\), 1 of them otherwise than step 0 does\nstep 0: run-strange-<a key> \(SMD-7[^\n]*\): the run's machine doesn't take its record, which step 0 reads finished: /m.test(strangeAgainOut.join("\n")), "the next tick reads it finished, and says the count and the machine's line again: a finished record is folded at every tick");
     // A record whose run's name carries the brain key: step 0's lines say it masked (cut 3c-2a review pass 3).
     const keyed = startRecord(zeroState, { run: `run-${"ab".repeat(32)}`, ticket: "SMD-8", base: "base0", branch: "agent/smd-8-x" });
     const keyedOut: string[] = [];
@@ -1179,13 +1189,21 @@ export async function selfCheck(): Promise<number> {
       // put under this drive's own runner directory first for the token path the look reads, then taken away.
       writeToken(claimsDir(runnerDir), { id: "claim-v", token: `wc_${"c".repeat(64)}`, ticket: "SMD-3", piece: null, lease_seconds: 86400 });
       const statesDrive = (o: Parameters<typeof liveDrive>[0] = {}) => liveDrive({ argv: ["--states"], stateDir: viewState, out: [], ...o });
-      const bytes = (): string => [held.run, done.run].map((run) => readFileSync(join(viewState, "runs", run, "record.json"), "utf8")).join("\n") + readdirSync(viewState).sort().join();
+      // Everything under the state directory and the runner's own: each name with its size, its times, its inode and
+      // its mode, so a file made, a record written back with the same bytes, or a mode changed shows.
+      const under = (dir: string): string => (readdirSync(dir, { recursive: true }) as string[]).sort().map((n) => { const st = lstatSync(join(dir, n)); return `${n} ${st.size} ${st.mtimeMs} ${st.ctimeMs} ${st.ino} ${st.mode}`; }).join("\n");
+      const bytes = (): string => `${under(viewState)}\n--\n${under(runnerDir)}`;
       const was = bytes();
       const lookOut: string[] = [];
       const look = await statesDrive({ out: lookOut });
       const lookText = lookOut.join("\n");
       await ok(() => look.code === 0 && look.err === "" && lookText.includes("  run-done (SMD-4): step 0 reads it finished, the run's machine finished") && lookText.includes("  run-held (SMD-3): step 0 reads it died, the run's machine running") && lookText.includes("2 run record(s), by step 0's reading: 1 died, 1 finished.") && lookText.includes("The run's machine reads each of them as step 0 does."), `each run on disk by its run, its ticket, step 0's kind and the machine's state, finished ones too, then the counts; exit 0 (${lookText.slice(0, 300)})`);
-      await ok(() => look.sent.length === 0 && look.spawned.length === 0 && bytes() === was && lookText.endsWith("no key was read, no request made, no lock taken and nothing written."), "read-only: no request, nothing started, no record changed and nothing made in the state directory, and it says so");
+      await ok(() => look.sent.length === 0 && look.spawned.length === 0 && bytes() === was && lookText.endsWith("no key was read, no request made, no lock taken and nothing written."), "read-only: no request, nothing started, and nothing under the state directory or the runner's own made, written or changed (each file's size, times, inode and mode as they were), and it says so");
+      // What it printed is waited for, once, after the list is out and before it returns.
+      const waited: string[] = [];
+      const waitOut: string[] = [];
+      const waitLook = await statesDrive({ out: waitOut, outDone: async () => { waited.push(`${waitOut.length} out`); } });
+      await ok(() => waitLook.code === 0 && waited.join() === "1 out", "the look waits for what it printed to leave, once, after the list is out (review pass 1)");
       rmSync(join(claimsDir(runnerDir), "claim-v.json"));
       const goneOut: string[] = [];
       await statesDrive({ out: goneOut });
@@ -1193,13 +1211,25 @@ export async function selfCheck(): Promise<number> {
       const withTicket = await statesDrive({ argv: ["--states", "--ticket", "SMD-9"] });
       const withRun = await statesDrive({ argv: ["--states", "--execute", ...PINNED] });
       await ok(() => withTicket.code === 2 && withTicket.err.includes("--states takes no other option (--ticket given)") && withRun.code === 2 && withRun.err.includes("--states takes no other option") && withRun.sent.length === 0, "with a ticket, or a run's options: refused, nothing read");
-      const risky = await statesDrive({ env: { NODE_OPTIONS: "--require ./x.js" } });
-      await ok(() => risky.code === 2 && risky.err.includes("the environment sets NODE_OPTIONS: unset it for --states"), "a risky environment: refused before the machine's package is loaded");
+      let asked = 0;
+      const counted: Io["loadMachine"] = async () => { asked++; return { ok: false, problem: "counted (a stand-in)" }; };
+      const risky = await statesDrive({ env: { NODE_OPTIONS: "--require ./x.js" }, loadMachine: counted });
+      await ok(() => risky.code === 2 && asked === 0 && risky.err.includes("the environment sets NODE_OPTIONS: unset it for --states"), "a risky environment: refused before the machine's package is asked for");
+      const unflagged = await statesDrive({ execArgv: [], loadMachine: counted });
+      await ok(() => unflagged.code === 2 && asked === 0 && unflagged.err.includes(startFlagsProblem([]) ?? "no problem said"), "started without the runner's flags: refused as every other start is, the machine not asked for");
+      const onlyOdd = join(pubRoot, "only-odd-state");
+      mkdirSync(join(onlyOdd, "runs", "run-odd"), { recursive: true });
+      writeFileSync(join(onlyOdd, "runs", "run-odd", "record.json"), "not json");
+      const oddOut: string[] = [];
+      const oddLook = await statesDrive({ out: oddOut, stateDir: onlyOdd });
+      await ok(() => oddLook.code === 1 && oddOut.join("\n").includes("  UNREAD — run-odd: its record doesn't parse\nNo run record was read.\n1 record(s) couldn't be read"), "a runs directory with nothing that reads: no run record was read, said, exit 1");
       const unloadedLook = await statesDrive({ loadMachine: async () => ({ ok: false, problem: "its packages don't hold (a stand-in)" }) });
       await ok(() => unloadedLook.code === 1 && unloadedLook.err.includes("the run's machine can't be loaded, so there is nothing to hold step 0's reading to: its packages don't hold (a stand-in)"), "a machine that can't be loaded: exit 1, said, and no record listed as read alike");
       // A step no run writes, and a record that can't be read.
       const strangeLook = startRecord(viewState, { run: "run-strange", ticket: "SMD-2\u001b]0;x\u0007", base: "b", branch: "agent/smd-2-x" });
       updateRecord(runDir(viewState, strangeLook.run), (r) => { r.step = "lock"; });
+      const differOnly = await statesDrive();
+      await ok(() => differOnly.code === 1, "a record the machine doesn't take, and every record read: exit 1 for the difference alone");
       mkdirSync(join(viewState, "runs", "run-odd"), { recursive: true });
       writeFileSync(join(viewState, "runs", "run-odd", "record.json"), "not json");
       const shapedLook = startRecord(viewState, { run: "run-shape", ticket: "SMD-2", base: "b", branch: "agent/smd-2-x" });
@@ -1208,14 +1238,47 @@ export async function selfCheck(): Promise<number> {
       const differ = await statesDrive({ out: differOut });
       const differText = differOut.join("\n");
       await ok(() => differ.code === 1 && /\n {2}NO — run-strange \(SMD-2[^\n\u001b\u0007]*\): the run's machine doesn't take its record, which step 0 reads unclaimed: /.test(`\n${differText}`) && differText.includes("The run's machine reads 1 of them otherwise than step 0 does, each marked NO above, and 2 as step 0 does.") && !/[\u001b\u0007]/.test(differText), `a record the machine doesn't take: marked NO with the difference, counted, exit 1, a record's words shown printable (${differText.slice(0, 300)})`);
-      await ok(() => /\n2 record\(s\) couldn't be read, by step 0 either, and are in no count above: [^\n]*run-odd[^\n]*, run-shape\n/.test(differText) && !differText.includes("  run-shape") && differText.includes("3 run record(s), by step 0's reading: 1 finished, 1 released, 1 unclaimed."), "a record that can't be read, and one of a shape step 0 doesn't take, are said, and are in no count");
+      await ok(() => differText.includes("  UNREAD — run-odd: its record doesn't parse\n") && differText.includes("  UNREAD — run-shape: it isn't a record the runner writes\n") && differText.includes("\n2 record(s) couldn't be read, each marked UNREAD above, and are in no count: this look is of fewer runs than are on disk.\n") && !differText.includes("  run-shape") && differText.includes("3 run record(s), by step 0's reading: 1 finished, 1 released, 1 unclaimed."), "a record that doesn't parse, and one of a shape step 0 doesn't take, are each marked UNREAD with why, and are in no count");
       // A stand-in machine that reads every record finished: the state it gives is said beside step 0's kind.
       const otherOut: string[] = [];
       const other = await statesDrive({ out: otherOut, loadMachine: async () => ({ ok: true, module: { project: () => ({ ok: true, state: { name: "finished", step: "work", outcome: "no-op", claim: null, token: "none", claimEnd: null, claimLost: false, pr: null, prEnd: null, owed: [], gate: null, workerSession: false, rework: null } }) } }) });
       await ok(() => other.code === 1 && otherOut.join("\n").includes("  NO — run-held (SMD-3): the run's machine reads its record otherwise: finished, which is step 0's finished, where step 0 reads it released"), "a machine that gives a state of another kind: marked NO, with the state and both kinds");
       rmSync(runDir(viewState, strangeLook.run), { recursive: true, force: true });
       rmSync(runDir(viewState, shapedLook.run), { recursive: true, force: true });
+      // A record unread and no difference: the exit says the look is of fewer runs than are on disk (review pass 1:
+      // it was 0, with "reads each of them as step 0 does").
+      const unreadOut: string[] = [];
+      const unreadOnly = await statesDrive({ out: unreadOut });
+      await ok(() => unreadOnly.code === 1 && unreadOut.join("\n").includes("The run's machine reads each of them as step 0 does.\n1 record(s) couldn't be read, each marked UNREAD above"), "a record that can't be read and no difference: exit 1, never a 0 for a look that missed a run");
       rmSync(join(viewState, "runs", "run-odd"), { recursive: true, force: true });
+      // A record `classify` throws on (settled, its claim held, no PR, a null among what it owes): marked UNREAD with
+      // the error's words, and the records beside it listed all the same (review pass 1: it ended the whole look).
+      const thrower = startRecord(viewState, { run: "run-thrower", ticket: "SMD-13", base: "b", branch: "agent/smd-13-x" });
+      updateRecord(runDir(viewState, thrower.run), (r) => { r.step = "gate"; r.outcome = "work-failure"; r.endedAt = "t"; r.claimId = "claim-thrower"; (r as { owed: unknown[] }).owed = [null]; });
+      writeToken(claimsDir(runnerDir), { id: "claim-thrower", token: `wc_${"t".repeat(64)}`, ticket: "SMD-13", piece: null, lease_seconds: 86400 });
+      const throwerOut: string[] = [];
+      const throwerLook = await statesDrive({ out: throwerOut });
+      rmSync(join(claimsDir(runnerDir), "claim-thrower.json"));
+      rmSync(runDir(viewState, thrower.run), { recursive: true, force: true });
+      await ok(() => { const text = throwerOut.join("\n"); return throwerLook.code === 1 && /\n {2}UNREAD — run-thrower: [^\n]+\n/.test(`\n${text}`) && text.includes("  run-done (SMD-4): step 0 reads it finished, the run's machine finished") && text.includes("  run-held (SMD-3): step 0 reads it released, the run's machine released") && text.includes("2 run record(s), by step 0's reading: 1 finished, 1 released."); }, "a record step 0's reading throws on: marked UNREAD with the error's words, the others listed, exit 1");
+      // A runs directory that is there and can't be read as one (a file at its path, so the case is root's too).
+      const fileState = join(pubRoot, "runs-is-a-file-state");
+      mkdirSync(fileState, { recursive: true });
+      writeFileSync(join(fileState, "runs"), "no directory");
+      const fileOut: string[] = [];
+      const fileLook = await statesDrive({ out: fileOut, stateDir: fileState });
+      await ok(() => fileLook.code === 1 && fileOut.join("\n") === "what is at the runs directory's path can't be read as a directory, so no run record was read", "a runs directory that is there and can't be read: said, exit 1, never taken for no records yet");
+      // streamEnded, the wait the real start gives: a script writes 400,000 bytes to a pipe and exits at once after it.
+      const endDir = mkdtempSync(join(tmpdir(), "obr-out-"));
+      try {
+        writeFileSync(join(endDir, "out.ts"), [`import { streamEnded } from ${JSON.stringify(join(import.meta.dir, "live-run.ts"))};`, 'process.stdout.write(`${"x".repeat(400000)}\\n`);', "await streamEnded(process.stdout)();", "process.exit(3);"].join("\n"));
+        // Through a shell's pipe, as a person's `| grep` is: into the pipes Bun.spawnSync itself makes nothing was
+        // lost with no wait at all (measured, review pass 1), so a row read that way would hold nothing.
+        const piped = Bun.spawnSync(["/bin/sh", "-c", '"$0" "$@" | cat', process.execPath, ...START_FLAGS, join(endDir, "out.ts")], { stdio: ["ignore", "pipe", "pipe"] });
+        await ok(() => piped.stdout.length === 400001, `the real start's wait: 400,001 bytes written to a shell's pipe just before the exit all arrive (${piped.stdout.length} arrived: ${piped.stderr.toString().slice(0, 200)})`);
+      } finally {
+        rmSync(endDir, { recursive: true, force: true });
+      }
       const noneOut: string[] = [];
       const none = await statesDrive({ out: noneOut, stateDir: join(pubRoot, "no-runs-state") });
       await ok(() => none.code === 0 && noneOut.join("\n") === "no run records yet: there is no runs directory", "no runs directory: no records yet, exit 0");
@@ -1410,6 +1473,11 @@ export async function selfCheck(): Promise<number> {
     rmSync(pubRoot, { recursive: true, force: true });
   }
 
+  // The records this check's drives make are ones the run's machine takes: over every drive above, step 0's only
+  // lines of the machine's are the ones made on purpose (run-strange's, and the stand-in for a machine that isn't
+  // loaded). A fixture that drifts from what a run writes fails this row (review pass 1: no row held it).
+  const unlooked = foldSaid.machine.filter((l) => !l.startsWith("step 0: run-strange-") && !l.startsWith("step 0: the run's machine isn't loaded this tick, so step 0 reads each record alone: its packages don't hold (a stand-in)"));
+  await ok(() => foldSaid.counts >= 20 && foldSaid.machine.length === 3 && unlooked.length === 0, `over this check's drives the fold's count was said ${foldSaid.counts} times, and the run's machine had ${foldSaid.machine.length} lines in step 0, each made here on purpose${unlooked.length ? `: not ${unlooked.slice(0, 3).join(" | ").slice(0, 400)}` : ""} (SMD-5374 PR 2)`);
   console.log(`${passed} passed, ${failed} failed`);
   return failed ? 1 : 0;
 }

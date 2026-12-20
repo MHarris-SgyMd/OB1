@@ -17,7 +17,7 @@ import { startedAgainWithFlags } from "./install.ts";
 import { KILL_SWITCH, OUTAGES_FILE, OUTAGE_TICKS, lockTick, readOutages } from "./gates.ts";
 import { lockBareRepo, type ExecEnv, type Taken, type runTaken } from "./live-run.ts";
 import type { LiveResult } from "./live.ts";
-import type { ProcessDeps } from "./reconcile.ts";
+import { FOLD_READ, type ProcessDeps } from "./reconcile.ts";
 import type { GitRun } from "./gate.ts";
 import { runDir, startRecord, updateRecord } from "./record.ts";
 import { candidatesOf, selectionDeps, tick, type TickIo } from "./tick.ts";
@@ -167,6 +167,7 @@ export async function selfCheck(): Promise<number> {
     answers?: Record<string, Answer>;
   };
   /** One tick over stubs: what it said, what it asked, what it spawned, and which tickets reached runTaken. */
+  const foldSaid = { counts: 0, machine: [] as string[] };
   const drive = async (o: Drive = {}) => {
     const d = o.runner && o.state ? { runner: o.runner, state: o.state } : dirs();
     const out: string[] = [];
@@ -259,6 +260,11 @@ export async function selfCheck(): Promise<number> {
       out: (m) => out.push(m), err: (m) => err.push(m),
     };
     const code = await tick(io);
+    // Every line of step 0's about the run's machine, over every tick of this check, for its last row.
+    for (const l of out.join("\n").split("\n")) {
+      if (l.startsWith(`step 0: ${FOLD_READ} `)) foldSaid.counts++;
+      else if (l.includes("the run's machine")) foldSaid.machine.push(l);
+    }
     return { code, out: out.join("\n"), err: err.join("\n"), sent, queries, spawned, ran, awakeCalls, awakeKills, ...d };
   };
 
@@ -342,18 +348,24 @@ export async function selfCheck(): Promise<number> {
       ok(JSON.stringify(fine.awakeCalls) === JSON.stringify([["/usr/bin/caffeinate", "-i", "-w", "4242"]]) && fine.awakeKills === 1, "caffeinate held for the tick's pid, and let go when it ends");
       ok(fine.out.includes("step 0: no open run records"), "step 0 runs and says what it found");
       // The run's machine beside step 0 (SMD-5374 PR 2): loaded once a tick, and said only where it differs.
-      ok(!fine.out.includes("the run's machine"), "the run's machine loads, and with no record it reads otherwise the tick's log has no line of it");
+      ok(!fine.out.includes("the run's machine") && fine.out.includes(`step 0: no open run records\nstep 0: ${FOLD_READ} 0 record(s)\n`), "the run's machine loads, and the tick's log says the fold ran, on no record here, in a line with none of the machine's words");
       const unloaded = await drive({ loadMachine: async () => ({ ok: false, problem: "its packages don't hold (a stand-in)" }) });
       ok(unloaded.code === fine.code && unloaded.ran.length === fine.ran.length && unloaded.out.includes("step 0: no open run records\nstep 0: the run's machine isn't loaded this tick, so step 0 reads each record alone: its packages don't hold (a stand-in)"), "a machine that can't be loaded: said after step 0's own line, and the tick goes on as it would have");
       const thrown = await drive({ loadMachine: async () => { throw new Error("the load broke\nits second line"); } });
       ok(thrown.code === fine.code && thrown.ran.length === fine.ran.length && thrown.out.includes("step 0: no open run records\nstep 0: the run's machine isn't loaded this tick, so step 0 reads each record alone: loading it threw: the load broke\n"), "a load that throws: said in one line, and the tick goes on as it would have");
+      let loads = 0;
+      const counted: TickIo["loadMachine"] = async () => { loads++; return { ok: false, problem: "counted (a stand-in)" }; };
+      await drive({ loadMachine: counted });
+      const inATick = loads;
+      await drive({ loadMachine: counted, brain: "canary" });
+      ok(inATick === 1 && loads === 1, `the machine is asked for once a tick, and not at all by a tick whose brain isn't ready (${inATick}, then ${loads - inATick})`);
       const sd = dirs();
       startRecord(sd.state, { run: "S70", ticket: "SMD-70", base: "b".repeat(40), branch: "agent/smd-70-x" });
       // A step no run writes: step 0 settles the record as one that never claimed, and the machine doesn't take it.
       updateRecord(runDir(sd.state, "S70"), (r) => Object.assign(r, { step: "lock", startedAt: "2026-12-05T12:00:00.000Z" }));
       const strange = await drive({ ...sd });
       const own = strange.out.indexOf("step 0: S70 (SMD-70, unclaimed): ");
-      ok(own >= 0 && strange.out.indexOf("step 0: S70 (SMD-70): the run's machine doesn't take its record, which step 0 reads unclaimed: ") > own && strange.code === fine.code && strange.ran.length === fine.ran.length, "a record the run's machine doesn't take: a line in the tick's log after step 0's own for it, and the tick goes on as it would have");
+      ok(own >= 0 && strange.out.indexOf(`\nstep 0: ${FOLD_READ} 1 record(s), 1 of them otherwise than step 0 does\nstep 0: S70 (SMD-70): the run's machine doesn't take its record, which step 0 reads unclaimed: `) > own && strange.code === fine.code && strange.ran.length === fine.ran.length, "a record the run's machine doesn't take: after step 0's own line for it, the count and then the machine's line, and the tick goes on as it would have");
       const again = lockTick(state, NOON, 1);
       ok(again.ok, "the tick lock is free once the tick ends");
       if (again.ok) again.release();
@@ -661,6 +673,11 @@ export async function selfCheck(): Promise<number> {
     rmSync(root, { recursive: true, force: true });
   }
 
+  // The records this check's ticks make are ones the run's machine takes: over every tick above, the only lines of
+  // the machine's are the ones made on purpose (S70's, and the stand-ins for a machine that isn't loaded). A fixture
+  // that drifts from what a run writes fails this row (review pass 1: no row held it).
+  const unlooked = foldSaid.machine.filter((l) => !l.startsWith("step 0: S70 (SMD-70): the run's machine doesn't take its record") && !l.startsWith("step 0: the run's machine isn't loaded this tick, so step 0 reads each record alone: "));
+  ok(foldSaid.counts >= 50 && foldSaid.machine.length === 4 && unlooked.length === 0, `over this check's ticks the fold's count was said ${foldSaid.counts} times, and the run's machine had ${foldSaid.machine.length} lines, each made here on purpose${unlooked.length ? `: not ${unlooked.slice(0, 3).join(" | ").slice(0, 400)}` : ""} (SMD-5374 PR 2)`);
   console.log(`${passed} passed, ${failed} failed`);
   console.log(failed ? `${failed} failed` : "all passed");
   return failed ? 1 : 0;

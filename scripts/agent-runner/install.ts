@@ -376,29 +376,33 @@ export async function loadPackaged<T>(git: GitRun, state: string, here: string, 
   }
 }
 
-/** Set for the one start a self-check makes of itself with the runner's flags (`startedAgainWithFlags`), so that start never makes another. */
+/** Set, to the pid of the start that made it, for the one start a self-check makes of itself with the runner's flags (`startedAgainWithFlags`), so that start never makes another. */
 export const CHECK_RESTARTED = "AGENT_RUNNER_CHECK_RESTARTED";
 
 /**
  * For a self-check that needs a file loadPackaged loads: CI, and anyone, starts a self-check with no flag, and
  * loadPackaged loads nothing in such a process. Called first in the self-check: in a process started with the
- * runner's three flags it gives null, and the self-check goes on. In one started without them it makes the same start
- * again with them (the same file, the same arguments), waits, and gives that start's exit code for the self-check to
- * return, having run nothing itself. Once only: a start this made that still lacks the flags is refused, 2, and starts
- * nothing more. The mark is taken out of the environment of the start that has the flags, so nothing it starts in
- * turn is taken for a second go.
+ * runner's three flags it gives null, and the self-check goes on. In one started without them it starts the same
+ * file again with the three and the same arguments (any other flag of Bun's the first start had is not carried),
+ * its output going where the first start's goes, waits, and gives that start's exit code for the self-check to
+ * return, having run nothing itself. A start that a signal ended gives 1, and the signal is said.
+ *
+ * Once only: the start it makes carries a mark, the pid of the start that made it, and a start without the flags
+ * whose own parent the mark names is refused, 2, and starts nothing more. The mark names a process because a
+ * variable in a process's environment reaches everything started under it: deleting it from `process.env` does not
+ * take it from what Bun starts with no `env` of its own (measured on Bun 1.4.3, review pass 1). A mark that only
+ * said "started again" would so refuse a self-check that a row of the restarted check starts with no flag. One that
+ * names another process than a start's parent refuses nothing.
  */
 export function startedAgainWithFlags(): number | null {
   const unflagged = startFlagsProblem(process.execArgv);
-  if (unflagged === null) {
-    delete process.env[CHECK_RESTARTED];
-    return null;
-  }
-  if (process.env[CHECK_RESTARTED] === "1") {
-    console.error(`this self-check is started without the runner's flags, and ${CHECK_RESTARTED} is set, which marks the one start a self-check makes of itself: it starts no other. ${unflagged}. If no self-check set the variable, unset it`);
+  if (unflagged === null) return null;
+  if (process.env[CHECK_RESTARTED] === String(process.ppid)) {
+    console.error(`this self-check is started without the runner's flags, and ${CHECK_RESTARTED} is set to its parent's pid, which marks the one start a self-check makes of itself: it starts no other. ${unflagged}`);
     return 2;
   }
-  const child = Bun.spawnSync([process.execPath, ...START_FLAGS, ...process.argv.slice(1)], { stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, [CHECK_RESTARTED]: "1" } });
+  const child = Bun.spawnSync([process.execPath, ...START_FLAGS, ...process.argv.slice(1)], { stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, [CHECK_RESTARTED]: String(process.pid) } });
+  if (child.exitCode === null) console.error(`the start this self-check made of itself with the runner's flags gave no exit: it was ended by ${child.signalCode ?? "a signal"}`);
   return child.exitCode ?? 1;
 }
 
