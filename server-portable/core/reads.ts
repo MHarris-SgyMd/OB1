@@ -979,9 +979,10 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
   // The rule over the window, before the ranking and the cut to `limit`: what it leaves out is no candidate for either.
   // A literal-only answer (the provider away) is judged alike: the verdict reads no vector.
   let leftOut: LeftOut | undefined;
-  // What the window read, before the mode's filter: the priority ranking's `read`, whose note tells a full window by
-  // it (review pass 1: under the mode it counted the fit alone, and a full window read as one that was not).
-  const windowRead = data.length;
+  // What the window read, before the mode's filter. The priority ranking reads the priorities of all of it and orders
+  // the fit, so its `read` and `known` are of one set, the window, whatever the mode left out (review pass 3: passes 1
+  // and 2 gave `read` the window's and `known` the fit's, and an emptied window no read at all).
+  const windowRows = data;
   if (eligible && data.length) {
     const judged = keepEligible(data, await eligibilityAmong(await ctx.store(), data.map((t) => t.id)));
     data = judged.kept;
@@ -994,14 +995,14 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
   // pass 1: a window read of every ticket its rows name read up to 900 the page never shows, and could fail the search
   // on one). An unranked search reads its page's, best-effort, beside the claims.
   let labels: Promise<Record<string, PriorityHit> | null> | null = null;
-  if (ranked && data.length) {
+  if (ranked && windowRows.length) {
     const store = await ctx.store();
     // The blend's scale is the brain's own (SMD-4194): read beside the window, and only when a weight blends; a floor
     // alone at weight 0 never divides. The window read's failure is the one said when both fail (review pass 1: on a
     // brain before 122 the span's failed first, and the hint named 128 alone).
     // A call's own weights (SMD-4193) read the window and scale the blend: 131's span under them, 128's without.
     const blends = priority_weight > 0;
-    const [allRead, spanRead] = await Promise.allSettled([readPriorities(store, data, { tickets: false, ...(weights === undefined ? {} : { weights }) }), blends ? store.prioritySpan(weights) : Promise.resolve(1)]);
+    const [allRead, spanRead] = await Promise.allSettled([readPriorities(store, windowRows, { tickets: false, ...(weights === undefined ? {} : { weights }) }), blends ? store.prioritySpan(weights) : Promise.resolve(1)]);
     // 122's refusal of the weights (22023, naming the weight), from either read: the caller's to mend, not a fault.
     for (const s of [allRead, spanRead]) {
       const bad = s.status === "rejected" ? weightsRefused(s.reason, weights) : null;
@@ -1010,14 +1011,13 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
     if (allRead.status === "rejected") throw allRead.reason;
     if (spanRead.status === "rejected") throw spanRead.reason;
     const all = allRead.value, span = spanRead.value;
-    const prio = prioritiesOf(all, data);
-    const read = windowRead;
+    const prio = prioritiesOf(all, windowRows);
+    const read = windowRows.length;
     data = rankByPriority(data, prio, priority_weight, min_priority ?? null, limit, span);
     labels = priorityOf(store, data, all.by, weights);
     priority = { weight: priority_weight, min: min_priority ?? null, window, read, kept: data.length, known: Object.values(prio).filter((p) => p.known).length, weights: weights ?? null, span: blends ? span : null };
   } else if (ranked) {
-    // No priority was read: the window held none, or the mode left every one out (review pass 2: pass 1 gave the
-    // window's count here, and the note said none of them carried a known priority, of a read that never ran).
+    // No priority was read: the window held none.
     priority = { weight: priority_weight, min: min_priority ?? null, window, read: 0, kept: 0, known: 0, weights: weights ?? null, span: null };
   }
   const failed = r.vectorFailed ? { vectorFailed: r.vectorFailed } : {};

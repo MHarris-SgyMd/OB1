@@ -502,6 +502,14 @@ function leftOutRead(v: { leftOut?: unknown }): LeftOut | null | undefined {
   if (!l.reasons.every((r) => isReason(r) && isCount((r as { count?: unknown }).count))) return null;
   return { read: l.read, kept: l.kept, total: l.total, reasons: (l.reasons as ReasonCount[]).map((r) => ({ axis: r.axis, state: r.state, count: r.count }) as ReasonCount) };
 }
+/**
+ * The priority note's word on the mode (review pass 3): the ranking read the whole window's priorities, and the mode
+ * left the unfit out of its order or its floor. Nothing without the mode, or where it left none out.
+ */
+const modeBeforeRanking = (v: { leftOut?: unknown }): string => {
+  const r = leftOutRead(v);
+  return r && r.total > 0 ? ` The eligible mode left the ${r.total} not fit to act on out of its order.` : "";
+};
 /** A page's `leftOut` field: only under the mode, so a default read's value is as it was. */
 const leftOutField = (v: { leftOut?: unknown }): { leftOut?: LeftOut | null } => {
   const r = leftOutRead(v);
@@ -515,9 +523,11 @@ export function leftOutNote(v: { leftOut?: unknown }): string | null {
   const r = leftOutRead(v);
   if (r === undefined) return null;
   if (r === null) return "Eligible mode: only thoughts fit to act on; what it left out could not be read.";
+  if (r.read === 0) return "Eligible mode: only thoughts fit to act on; nothing was read.";
   if (r.total === 0) return `Eligible mode: only thoughts fit to act on; none of the ${r.read} read was left out.`;
   const counted = r.reasons.reduce((n, x) => n + x.count, 0);
-  return `Eligible mode: only thoughts fit to act on; ${r.total} of the ${r.read} read left out (${r.reasons.map((x) => `${reasonWords(x)} ${x.count}`).join(", ")}${counted > r.total ? "; a thought with two reasons counted under each" : ""}).`;
+  // Review pass 3: said here once, for every note that advises a higher limit (passes 1 and 2 put it in two of them).
+  return `Eligible mode: only thoughts fit to act on; ${r.total} of the ${r.read} read left out (${r.reasons.map((x) => `${reasonWords(x)} ${x.count}`).join(", ")}${counted > r.total ? "; a thought with two reasons counted under each" : ""}); a higher limit does not bring those back.`;
 }
 
 /** search_thoughts: per hit its id, date, scores, the newer thought that supersedes it, why it was demoted, its trust, its moved tickets, its claims and its version; the window prefer_current read. */
@@ -1326,7 +1336,7 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
       }
       // SMD-3668: a floor that kept none of the window's matches.
       const prio = priorityNote(v.priority);
-      if (prio && v.priority!.read > 0) why.push(prio);
+      if (prio && v.priority!.read > 0) why.push(`${prio}${modeBeforeRanking(v)}`);
       // SMD-3900 PR 3: under the eligible mode, what it read and left out.
       const left = leftOutNote(v);
       if (left) why.push(left);
@@ -1358,10 +1368,10 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
     // Past the page the shown are the newest of the first rows the scan met, not of every holder (review pass 9).
     if (asText && head.needleCounts[0] > data.length) notes.push(head.needleCounts[0] > TEXT_PAGE
       ? `It is in ${thoughtCount(head.needleCounts[0])}; these ${data.length} are ${reranked ? `drawn from the newest the scan found and ordered by priority_weight` : `the newest of the first ${TEXT_PAGE + 1} the scan found`}, not of all — page with search_thoughts_keyword.`
-      : `It is in ${thoughtCount(head.needleCounts[0])}; these are ${reranked ? `${data.length} of the newest, ordered by priority_weight` : `the newest ${data.length}`}${(v.leftOut?.total ?? 0) > 0 ? " fit to act on (the eligible mode left the rest out)" : ""} — raise limit or page with search_thoughts_keyword.`);
+      : `It is in ${thoughtCount(head.needleCounts[0])}; these are ${reranked ? `${data.length} of the newest, ordered by priority_weight` : `the newest ${data.length}`} — raise limit or page with search_thoughts_keyword.`);
     if (asText && v.preferCurrent) notes.push(reranked ? "prefer_current does not rank a text match, and priority_weight orders these: a superseded one labelled." : "prefer_current does not rank a text match: these are in its order, a superseded one labelled.");
     if (absent.length) notes.push(`No thought contains: ${absent.join(", ")}.`);
-    if (truncated.length) notes.push(`Outside the top ${data.length}${v.preferCurrent ? " (or demoted past it)" : ""}${v.priority?.min != null ? " (or below min_priority)" : ""}${reranked ? " (or ranked past it by priority)" : ""}${(v.leftOut?.total ?? 0) > 0 ? " (or left out as not fit to act on)" : ""}: ${truncated.map((n, ) => `${n} (in ${head.needleCounts[head.needles.indexOf(n)]} thought${head.needleCounts[head.needles.indexOf(n)] === 1 ? "" : "s"})`).join(", ")}${v.priority?.min != null ? " — lower min_priority, raise limit" : " — raise limit"} or use search_thoughts_keyword.`);
+    if (truncated.length) notes.push(`Outside the top ${data.length}${v.preferCurrent ? " (or demoted past it)" : ""}${v.priority?.min != null ? " (or below min_priority)" : ""}${reranked ? " (or ranked past it by priority)" : ""}: ${truncated.map((n, ) => `${n} (in ${head.needleCounts[head.needles.indexOf(n)]} thought${head.needleCounts[head.needles.indexOf(n)] === 1 ? "" : "s"})`).join(", ")}${v.priority?.min != null ? " — lower min_priority, raise limit" : " — raise limit"} or use search_thoughts_keyword.`);
     if (head.commonNeedles.length) notes.push(`Too common to match exactly (more thoughts contain it than one keyword page returns): ${head.commonNeedles.join(", ")}.`);
     // SMD-3599: claims not read are said, not left to read as none held (review pass 1).
     if (data.some((t) => t.claimed === null)) notes.push(CLAIMS_UNREAD);
@@ -1379,7 +1389,7 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
     // SMD-3668: how priority ranked or filtered the window.
     const prio = priorityNote(v.priority);
     // SMD-3900 PR 3, review pass 2: under the mode the ranking's `read` is the window's, and only its fit were ranked.
-    if (prio) notes.push((v.leftOut?.total ?? 0) > 0 ? `${prio} Under the eligible mode only the ${v.leftOut!.kept} fit to act on among them were ranked.` : prio);
+    if (prio) notes.push(`${prio}${modeBeforeRanking(v)}`);
     // Without a vector there is no similarity to rank the rest by (SMD-2891).
     if (head.literalOnly && !literal) {
       notes.push(reranked
@@ -1470,7 +1480,7 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
     const left = leftOutNote(v);
     const walkOn = cursor ? `\n\nMore follow. Cursor: ${cursor} — pass it as \`after\`${sort === "oldest" ? " with `sort: oldest` and" : " with"} the same filters for the next page.` : "";
     // Review pass 2: a page that read nothing is no page the mode emptied, so it says what the default read says.
-    if (!data.length) return left && (v.leftOut as { read?: unknown } | undefined)?.read !== 0 ? `No thoughts fit to act on in this page.\n${left}${walkOn}` : `No thoughts found.${walkOn}`;
+    if (!data.length) return left && leftOutRead(v)?.read !== 0 ? `No thoughts fit to act on in this page.\n${left}${walkOn}` : `No thoughts found.${walkOn}`;
     const onPage = new Map(data.map((t, i) => [t.id, `item ${i + 1}`]));
     const results = data.map(
       (t, i) => {

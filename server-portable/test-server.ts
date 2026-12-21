@@ -16342,11 +16342,13 @@ console.log("\n[47] The eligible mode (SMD-3900 PR 3): the verdicts read from th
   // The line: none without the mode; none left out; some, by reason, the double count said; one of no shape.
   const two = { read: 4, kept: 2, total: 2, reasons: [{ axis: "validity", state: "superseded", count: 2 }, { axis: "freshness", state: "stale", count: 1 }] };
   assert(say.leftOutNote({}) === null && say.leftOutNote({ leftOut: { read: 3, kept: 3, total: 0, reasons: [] } }) === "Eligible mode: only thoughts fit to act on; none of the 3 read was left out."
-      && say.leftOutNote({ leftOut: two }) === "Eligible mode: only thoughts fit to act on; 2 of the 4 read left out (superseded 2, freshness stale 1; a thought with two reasons counted under each)."
-      && say.leftOutNote({ leftOut: { ...two, reasons: [two.reasons[0]] } }) === "Eligible mode: only thoughts fit to act on; 2 of the 4 read left out (superseded 2)."
+      && say.leftOutNote({ leftOut: two }) === "Eligible mode: only thoughts fit to act on; 2 of the 4 read left out (superseded 2, freshness stale 1; a thought with two reasons counted under each); a higher limit does not bring those back."
+      && say.leftOutNote({ leftOut: { ...two, reasons: [two.reasons[0]] } }) === "Eligible mode: only thoughts fit to act on; 2 of the 4 read left out (superseded 2); a higher limit does not bring those back."
+      // Review pass 3: a read of nothing says so, not "none of the 0 read".
+      && say.leftOutNote({ leftOut: { read: 0, kept: 0, total: 0, reasons: [] } }) === "Eligible mode: only thoughts fit to act on; nothing was read."
       && [{ read: -1, kept: 0, total: 0, reasons: [] }, { read: 1, kept: 1, total: 0 }, { ...two, reasons: [{ axis: "mood", state: "bad", count: 1 }] }, { ...two, reasons: [{ axis: "validity", state: "superseded", count: 1.5 }] }, "x"]
         .every((l) => say.leftOutNote({ leftOut: l }) === "Eligible mode: only thoughts fit to act on; what it left out could not be read."),
-    "the mode's line: none without it, none left out said, each reason with its count and the double count said where it happens, a count of no shape said as not read");
+    "the mode's line: none without it, none left out said, each reason with its count and the double count said where it happens, a higher limit said not to bring them back, a read of nothing said, a count of no shape said as not read");
 
   // The pages: the line and the field only under the mode; an emptied list page still gives its cursor.
   const base = { content: "x", metadata: { type: "note" }, created_at: "2026-12-20T00:00:00.000Z", supersededBy: null };
@@ -16363,7 +16365,7 @@ console.log("\n[47] The eligible mode (SMD-3900 PR 3): the verdicts read from th
       && !sOff.content[0].text.includes("Eligible mode") && !("leftOut" in sOff.structuredContent)
       && sEmpty.content[0].text.startsWith('No thoughts found matching "q".') && sEmpty.content[0].text.includes("2 of the 4 read left out")
       && lOn.content[0].text.startsWith("1 recent thought(s):\nEligible mode: only thoughts fit to act on; 2 of the 4 read left out") && same(lOn.structuredContent.leftOut, two)
-      && lEmpty.content[0].text.startsWith("No thoughts fit to act on in this page.\nEligible mode: only thoughts fit to act on; 3 of the 3 read left out (superseded 3).") && lEmpty.content[0].text.includes(`More follow. Cursor: ${cursor}`)
+      && lEmpty.content[0].text.startsWith("No thoughts fit to act on in this page.\nEligible mode: only thoughts fit to act on; 3 of the 3 read left out (superseded 3); a higher limit does not bring those back.") && lEmpty.content[0].text.includes(`More follow. Cursor: ${cursor}`)
       && lOff.content[0].text === "No thoughts found.",
     `the pages: the mode's line and field only under it, an empty search saying what it left out, an emptied list page giving its cursor (${lEmpty.content[0].text.replace(/\n/g, " ⏎ ").slice(0, 160)})`);
 
@@ -16372,9 +16374,14 @@ console.log("\n[47] The eligible mode (SMD-3900 PR 3): the verdicts read from th
   const rankedNote = searchOf({ leftOut: { read: 40, kept: 30, total: 10, reasons: [{ axis: "validity", state: "superseded", count: 10 }] },
     priority: { weight: 0.5, min: null, window: 40, read: 40, kept: 10, known: 5, weights: null, span: 5.8 } }).content[0].text;
   const readNone = say.renderListThoughts({ ok: true, value: { thoughts: [], sort: "newest", cursor: null, leftOut: { read: 0, kept: 0, total: 0, reasons: [] } } } as never).content[0].text;
-  assert(rankedNote.includes("Under the eligible mode only the 30 fit to act on among them were ranked.") && !searchOf({ priority: { weight: 0.5, min: null, window: 40, read: 40, kept: 10, known: 5, weights: null, span: 5.8 } }).content[0].text.includes("Under the eligible mode")
+  // Review pass 3: the ranking read the whole window's priorities; the note says the mode left the unfit out of its
+  // order, in an emptied search's reply too.
+  const emptiedNote = searchOf({ leftOut: { read: 4, kept: 0, total: 4, reasons: [{ axis: "validity", state: "superseded", count: 4 }] },
+    priority: { weight: 0.5, min: null, window: 40, read: 4, kept: 0, known: 1, weights: null, span: 5.8 } }, []).content[0].text;
+  assert(rankedNote.includes("The eligible mode left the 10 not fit to act on out of its order.") && !searchOf({ priority: { weight: 0.5, min: null, window: 40, read: 40, kept: 10, known: 5, weights: null, span: 5.8 } }).content[0].text.includes("The eligible mode left")
+      && emptiedNote.includes("The eligible mode left the 4 not fit to act on out of its order.")
       && readNone === "No thoughts found.",
-    `under the mode the ranking's note says only the fit were ranked, and not without it; a list page that read nothing says no thoughts were found (${readNone})`);
+    `under the mode the ranking's note says the unfit were left out of its order, in an emptied search too, and not without the mode; a list page that read nothing says no thoughts were found (${readNone})`);
 
   // fetch and search take no mode (the maintainer, 2026-12-21): ChatGPT's compatibility tools keep their exact input
   // shapes, `{id}` and `{query}`; search_thoughts and list_thoughts take it.

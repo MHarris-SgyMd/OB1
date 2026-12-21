@@ -5348,14 +5348,15 @@ console.log("\n[28d] The eligible mode through both doors (SMD-3900 PR 3): a fix
     assert(ranked.status === 200 && rp?.read === all.length && rl?.read === all.length && rl.total === unfit.length && sorted(hitIds(ranked)) === sorted(fit),
       `under a priority ranking the mode keeps the fit, and the ranking's read is the window's, not the fit's (${JSON.stringify(rp)} ${JSON.stringify(rl && { read: rl.read, total: rl.total })})`);
 
-    // Review pass 2: a ranked search the mode empties read no priorities, and says none: its ranking's `read` is 0. A
-    // superseded thought of its own, under a metadata key no other carries, is the whole window.
+    // Review pass 3: a ranked search the mode empties still read its window's priorities (`read` the window's, as
+    // `leftOut.read`), and orders none. A superseded thought of its own, under a metadata key no other carries, is the
+    // whole window.
     const lone = String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${`${MARK}: the lone old word`}, '{"c28d_lone": true}'::jsonb) RETURNING id`)[0].id);
     await sql`INSERT INTO thoughts (content, metadata, supersedes) VALUES (${`${MARK}: the lone new word`}, '{}'::jsonb, ${lone}::uuid)`;
     const emptied = await rest("POST", "/v1/search", { query: `"${MARK}: the lone old word"`, filter: { c28d_lone: true }, limit: 5, eligible: true, priority_weight: 0.5 }, KEYS.reader);
     const ep = emptied.body.priority as { read: number; known: number } | null, el = emptied.body.leftOut as LeftOut | undefined;
-    assert(emptied.status === 200 && hitIds(emptied).length === 0 && ep?.read === 0 && el?.read === 1 && el.total === 1 && tallyOf(el) === "validity:superseded=1",
-      `a ranked search the mode emptied reads no priorities and says none (read 0), its leftOut the one superseded thought (${JSON.stringify(ep)} ${JSON.stringify(el)})`);
+    assert(emptied.status === 200 && hitIds(emptied).length === 0 && ep?.read === 1 && el?.read === 1 && el.total === 1 && tallyOf(el) === "validity:superseded=1",
+      `a ranked search the mode emptied read its window's priorities (read 1, as leftOut's) and kept none, its leftOut the one superseded thought (${JSON.stringify(ep)} ${JSON.stringify(el)})`);
 
     // fetch takes no mode (the maintainer, 2026-12-21): it keeps ChatGPT's exact shape. REST refuses `eligible` by the
     // input's own rule; MCP, whose tool lists `id` alone, drops an argument it does not list, and answers no verdict.

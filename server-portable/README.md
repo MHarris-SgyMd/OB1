@@ -776,8 +776,9 @@ axis unknown (`docs/claim-validity.md`, "What is fit to act on").
   out before the ranking and the cut to `limit`, and answers `leftOut`: `read`
   (the window), `kept` (the window's fit, of which the page shows the first
   `limit`), `total` (left out) and `reasons`, each reason with how many it held
-  for (a thought with two reasons counted under each). The priority ranking's
-  `read` is the window's too. A search under the mode is not logged,
+  for (a thought with two reasons counted under each). The priority ranking
+  reads the whole window's priorities and orders the fit, so its `read` and
+  `known` are the window's. A search under the mode is not logged,
   as a ranked one is not: a replay would run it without the rule. A literal-only
   answer, the provider away, is judged the same and says it is literal-only.
 - **`list_thoughts`** leaves out of each page what the rule leaves out, with the
@@ -789,8 +790,8 @@ axis unknown (`docs/claim-validity.md`, "What is fit to act on").
   any thought's verdict.
 
 Over MCP a page says `Eligible mode: only thoughts fit to act on; N of the M read
-left out (<reason> <count>, …).` under its header, and the value carries
-`leftOut`. A refusal of the validity read is a fault, never a page filtered by
+left out (<reason> <count>, …); a higher limit does not bring those back.` under
+its header, and the value carries `leftOut`. A refusal of the validity read is a fault, never a page filtered by
 nothing. Without `eligible` none of this runs and no field of it is given: labels
 stay the default read. `search_thoughts_keyword` takes no mode either. The
 agent-memory plugin's recall passes it on as `scope.eligible`.
