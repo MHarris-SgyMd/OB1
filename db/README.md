@@ -3659,7 +3659,7 @@ windowed capture fails on `thought_chunks`, and 008's audit trigger fails on
 its `service_role` holds default privileges on the public schema, which is why
 the hosted path never hits this.)
 
-`db/config.mjs`'s `ROLE_GRANTS` is the machine-readable list; this table is the
+`db/grants.mjs`'s `ROLE_GRANTS` is the machine-readable list; this table is the
 same one, grouped by what the role does. Preflight's `write privileges` check
 refuses a server role missing any of the **capture** group; `migrate.ts --grant`
 issues every group at once, or with `--groups

@@ -8,7 +8,7 @@
 
 import { PRIORITY_GRANT_FIX } from "../../brain-info.ts";
 import { RELEASE_SHIPPED_RE } from "../../../db/plan-config.mjs";
-import { ROLE_GRANTS } from "../../../db/config.mjs";
+import { ROLE_GRANTS } from "../../../db/grants.mjs";
 import type { Context } from "../context.ts";
 import type { Base } from "./state.ts";
 import type { Out as CaptureOut } from "./capture.ts";
@@ -386,7 +386,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
   {
     const PRIORITY_FNS = ["assert_priority(text,text,integer,timestamptz,timestamptz,text,text,text,boolean,jsonb)", "clear_priority(text,text,jsonb)",
       "priority_history(text,text)", "ob1_priority_item(text,text)", "ob1_priority_item_exists(text,text)", "ob1_priority_winner(text,text)", "ob1_priority_json(public.priority_assertions)"];
-    // The group's grants, each table and privilege a pair, read from db/config.mjs's ROLE_GRANTS — the list
+    // The group's grants, each table and privilege a pair, read from db/grants.mjs's ROLE_GRANTS — the list
     // `migrate.ts --grant` grants — not copied here (review pass 1: a copy drifts from a group that grows).
     const PRIORITY_GRANTS = ROLE_GRANTS.priority.flatMap((g) => (g.table ? g.privileges.map((p) => [g.table as string, p, g.since] as const) : []));
     // Its own read, caught here, as the ticket claims' is: a refusal warns this row alone.

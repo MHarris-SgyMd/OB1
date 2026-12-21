@@ -345,7 +345,7 @@ defines. `write privileges`: a role missing any privilege the capture path's
 writers need — SELECT/INSERT/DELETE on `thought_chunks`, INSERT on
 `thought_audit`, DML on `thoughts`, each writer running as its caller — is a
 failure naming each
-missing one with its GRANT (`db/config.mjs`'s `ROLE_GRANTS`, the same list
+missing one with its GRANT (`db/grants.mjs`'s `ROLE_GRANTS`, the same list
 `migrate.ts --grant` issues). `fingerprint backfill` (023): a thought without a fingerprint
 whose text no row holds is a capture doubled in waiting — a warning naming the
 migration, or after it the one statement `SELECT backfill_content_fingerprints();`

@@ -115,7 +115,7 @@ COPY plugins /app/plugins
 # (deploy/compose.yaml) — by name, the passes' and the servers' import graph
 # alone, which db/test-coordinator.ts holds this list to (and .dockerignore's
 # allow-list).
-COPY db/config.mjs db/config.d.mts db/pass-keys.mjs db/pass-keys.d.mts db/plan-config.mjs db/plan-config.d.mts db/version.mjs db/version.d.mts /app/db/
+COPY db/config.mjs db/config.d.mts db/grants.mjs db/grants.d.mts db/pass-keys.mjs db/pass-keys.d.mts db/plan-config.mjs db/plan-config.d.mts db/version.mjs db/version.d.mts /app/db/
 # The sensitivity patterns, which plugin-sdk.ts's restrictedIn reads: a plugin
 # refuses before a model call what the core marks restricted (SMD-4721).
 COPY db/sensitivity.ts /app/db/

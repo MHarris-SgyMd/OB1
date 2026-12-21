@@ -13093,10 +13093,10 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
       && ["thoughts_archive", "settled_parts_old", "supersession_proposals2", "ob1_agents_log", "thought_audit"].every((t) => partsHint(`permission denied for table ${t}`) === ""),
     "a cursor that is none of this listing's, and one made under other filters, with a key or without, are refused in the listing's own words with the filters in the value; an error that names the missing listing gets the hint the CLI gives, naming its file as the tree numbers it; a permission denied on the parts, the proposals, the thoughts or the agents names a group that grants it; no other error gets a hint, a table whose name only begins as one of those among them");
   // Review pass 4. The group each hint names is one that holds SELECT on the denied table in the grants themselves
-  // (db/config.mjs's ROLE_GRANTS), and so are the two the hints name in passing: the pairs were a copy the rows above
+  // (db/grants.mjs's ROLE_GRANTS), and so are the two the hints name in passing: the pairs were a copy the rows above
   // read by the hint's own words, so a grant moved to another group left the hint naming a group that no longer
   // grants the table.
-  const { ROLE_GRANTS } = await import("../db/config.mjs");
+  const { ROLE_GRANTS } = await import("../db/grants.mjs");
   const selects = (group: string, table: string) => ((ROLE_GRANTS as Record<string, readonly { table: string; privileges: readonly string[] }[]>)[group] ?? []).some((g) => g.table === table && g.privileges.includes("SELECT"));
   const groupIn = (table: string) => /--groups ([a-z]+)\)/.exec(partsHint(`permission denied for table ${table}`))?.[1] ?? "no group";
   const HINTED = ["settled_parts", "supersession_proposals", "thoughts", "ob1_agents"];

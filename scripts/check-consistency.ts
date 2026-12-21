@@ -3462,7 +3462,7 @@ export function grantsDrift(section: string, rows: readonly GrantRow[]): string[
     if (!documented) {
       // The name check fires when the object is absent everywhere; this fires
       // when it is present but not in this group's row.
-      out.push(`"Grants for a capturing role" has no **${g}** row for the ${kind} \`${name}\` that db/config.mjs's ROLE_GRANTS grants in that group — the table and ROLE_GRANTS have drifted (SMD-1471)`);
+      out.push(`"Grants for a capturing role" has no **${g}** row for the ${kind} \`${name}\` that db/grants.mjs's ROLE_GRANTS grants in that group — the table and ROLE_GRANTS have drifted (SMD-1471)`);
       continue;
     }
     const missing = privileges.filter((p) => !documented.has(p));
@@ -3475,7 +3475,7 @@ export function grantsDrift(section: string, rows: readonly GrantRow[]): string[
   for (const key of documentedHead) {
     const [g, name = ""] = key.split("\t");
     if (!/^[a-z_][a-z0-9_]*(?:\([^)]*\))?$/.test(name) || granted.has(key)) continue; // a table, or a function with its signature
-    out.push(`"Grants for a capturing role" has a **${g}** row for \`${name}\` that db/config.mjs's ROLE_GRANTS does not grant in that group — a privilege the docs claim and no role gets (SMD-1471, SMD-1298)`);
+    out.push(`"Grants for a capturing role" has a **${g}** row for \`${name}\` that db/grants.mjs's ROLE_GRANTS does not grant in that group — a privilege the docs claim and no role gets (SMD-1471, SMD-1298)`);
   }
   return out;
 }
@@ -3519,22 +3519,22 @@ for (const [table, rows, n, why] of GRANTS_PROBES) {
 }
 
 /**
- * db/README.md's "Grants for a capturing role" names every table db/config.mjs's
+ * db/README.md's "Grants for a capturing role" names every table db/grants.mjs's
  * ROLE_GRANTS requires — and, since SMD-1796, every view, sequence and function the
  * community group adds — the two are one spelling (SMD-1226). Preflight's `write
  * privileges` check and `migrate.ts --grant` both read ROLE_GRANTS; the README is
- * the human list. An object added to a group in config without a line in the
+ * the human list. An object added to a group in grants.mjs without a line in the
  * README would leave a self-hoster's role short a privilege the docs never
  * mention. Matched in backticks, the doc's convention for a name, so `thoughts`
  * is not satisfied by `thought_chunks` merely containing it; a function is
  * matched with its argument types, as the row spells them.
  */
 async function checkCapturingGrants() {
-  const cfg = await import("../db/config.mjs");
+  const grants = await import("../db/grants.mjs");
   const readme = readFileSync(join(ROOT, "db", "README.md"), "utf8");
   const heading = /^#+\s+Grants for a capturing role\s*$/m.exec(readme);
   if (!heading) {
-    violations.push({ where: "db/README.md", msg: 'no "Grants for a capturing role" section — db/config.mjs ROLE_GRANTS has no documented home (SMD-1226)' });
+    violations.push({ where: "db/README.md", msg: 'no "Grants for a capturing role" section — db/grants.mjs ROLE_GRANTS has no documented home (SMD-1226)' });
     return;
   }
   // Bound at the next level-2 heading, not any `#`-led line: the section holds a
@@ -3547,15 +3547,15 @@ async function checkCapturingGrants() {
   // prose: a table named only in a paragraph would otherwise satisfy the check
   // even if its privilege row were deleted. The rows are where the grant lives.
   const tableRows = section.split("\n").filter((l) => l.trimStart().startsWith("|")).join("\n");
-  for (const { kind, name } of cfg.grantedObjects()) {
+  for (const { kind, name } of grants.grantedObjects()) {
     if (!tableRows.includes("`" + name + "`")) {
       violations.push({
         where: "db/README.md",
-        msg: `"Grants for a capturing role" does not name the ${kind} \`${name}\`, which db/config.mjs's ROLE_GRANTS requires — the list and the docs have drifted (SMD-1226${kind === "table" ? "" : ", SMD-1796"})`,
+        msg: `"Grants for a capturing role" does not name the ${kind} \`${name}\`, which db/grants.mjs's ROLE_GRANTS requires — the list and the docs have drifted (SMD-1226${kind === "table" ? "" : ", SMD-1796"})`,
       });
     }
   }
-  for (const msg of grantsDrift(section, cfg.grantRows())) violations.push({ where: "db/README.md", msg });
+  for (const msg of grantsDrift(section, grants.grantRows())) violations.push({ where: "db/README.md", msg });
 }
 await checkCapturingGrants();
 

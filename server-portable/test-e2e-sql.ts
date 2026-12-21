@@ -3102,7 +3102,7 @@ console.log("\n[14] brain_info and the keyed /health body read the live database
 
     // A server role granted capture and server — no worker group — reads the
     // queue: the server group's SELECT on supersession_proposals (SMD-2680).
-    const { grantStatements } = await import("../db/config.mjs");
+    const { grantStatements } = await import("../db/grants.mjs");
     await sql.unsafe(`DROP ROLE IF EXISTS e2e_server_only`);
     await sql.unsafe(`CREATE ROLE e2e_server_only LOGIN PASSWORD 'server'`);
     await sql.unsafe(`GRANT USAGE ON SCHEMA public TO e2e_server_only`);

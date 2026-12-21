@@ -2150,7 +2150,7 @@ const grantGroup = (group: "server" | "capture"): string => `add the ${group} gr
 const PARTS_OF_BOTH = ` — this server's database role may not list the settled parts: ${grantGroup("server")}, which holds SELECT on settled_parts and on supersession_proposals`;
 /**
  * What the hint says for each of the four tables the listing reads, by the table Postgres names in the denial. The
- * group each names is one that holds SELECT on the table in db/config.mjs's ROLE_GRANTS, which test-server [38]
+ * group each names is one that holds SELECT on the table in db/grants.mjs's ROLE_GRANTS, which test-server [38]
  * holds it to, and each sentence whole.
  */
 const PARTS_DENIED = new Map<string, string>([

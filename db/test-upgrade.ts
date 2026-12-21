@@ -33,7 +33,8 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { COLUMN_COMMENT_SQL, TABLE_COMMENT_SQL, TID_PROBE, applyMigrations, createAssert, dropSchema, ledgerStrangers, ledgerNames, loadChunkRows, migrationFiles, migratorEnv, oneHot, plantLedger, plantLegacyRow, requireDatabaseUrl, resetSchema, runMigrator, runScript, seededRandom, updatedAtTriggerState } from "./test-support.ts";
-import { LOCK_TIMEOUT_S, ROLE_GRANT_GROUPS, grantPresenceSql, grantStatements, grantedObjects } from "./config.mjs";
+import { LOCK_TIMEOUT_S } from "./config.mjs";
+import { ROLE_GRANT_GROUPS, grantPresenceSql, grantStatements, grantedObjects } from "./grants.mjs";
 import { UPDATE_THOUGHT_SIGNATURE, UPDATE_THOUGHT_SIGNATURE_9, UPDATE_THOUGHT_SIGNATURE_10, quoteIdent } from "./plan-config.mjs";
 import { ACCEPTED_CAVEAT_PREFIX, ACCEPTED_CLAIM_SQL, reembedKey } from "./pass-keys.mjs";
 import { supersededStatements } from "./sql-rules.mjs";
@@ -7781,11 +7782,11 @@ console.log("\n[20cy] Migration 163: onto a populated brain at the file before i
 
   // Who reads: a role holding SELECT on the parts, the thoughts and the proposals lists; one without the proposals
   // is refused by that table (the listing joins the whole-thought proposal on a part's pair), whatever the page holds;
-  // and one holding the parts and the proposals without the thoughts, which is what db/config.mjs's worker group
+  // and one holding the parts and the proposals without the thoughts, which is what db/grants.mjs's worker group
   // grants of the three, and its server group, is refused by thoughts (review pass 1: the file's header and the
   // README said the worker group held every table the listing reads).
   const READER = "ob1_upgrade_163_reader", NARROW = "ob1_upgrade_163_narrow", WORKER = "ob1_upgrade_163_worker", ALONE = "ob1_upgrade_163_alone";
-  const { grantRows } = await import("./config.mjs");
+  const { grantRows } = await import("./grants.mjs");
   const holds = (group: "worker" | "server" | "capture") => ["settled_parts", "supersession_proposals", "thoughts"]
     .filter((t) => (grantRows([group]) as { name: string; privileges: string[] }[]).some((r) => r.name === t && r.privileges.includes("SELECT"))).join(",");
   // (Review pass 3: the file's header said a role granted the parts alone, by hand, was refused by thoughts. It is

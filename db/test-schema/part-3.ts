@@ -8,9 +8,8 @@
  */
 
 import { readdirSync, readFileSync } from "node:fs";
-import {
-  EMBEDDING_DIM, EMBEDDING_MODEL, grantPresenceSql, grantStatements, grantedObjects, ROLE_GRANTS,
-} from "../config.mjs";
+import { EMBEDDING_DIM, EMBEDDING_MODEL } from "../config.mjs";
+import { grantPresenceSql, grantStatements, grantedObjects, ROLE_GRANTS } from "../grants.mjs";
 import {
   MATCH_THOUGHTS_SIGNATURE, MATCH_THOUGHTS_SIGNATURE_6, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, ROUTE_ESTIMATE_MIN_PAGES,
   UPDATE_THOUGHT_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE_7,

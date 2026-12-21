@@ -9,10 +9,11 @@
 
 import { openBrain } from "../suite-database.ts";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { EMBEDDING_DIM, EMBEDDING_MODEL } from "../config.mjs";
 import {
-  EMBEDDING_DIM, EMBEDDING_MODEL, grantPresenceSql, grantStatements, grantVerifySql, mergedGrants, grantedFunctions,
-  grantedObjects, grantedSequences, grantedTables, grantedViews, RETIRED_GRANT_GROUPS, ROLE_GRANT_GROUPS, ROLE_GRANTS,
-} from "../config.mjs";
+  grantPresenceSql, grantStatements, grantVerifySql, mergedGrants, grantedFunctions, grantedObjects,
+  grantedSequences, grantedTables, grantedViews, RETIRED_GRANT_GROUPS, ROLE_GRANT_GROUPS, ROLE_GRANTS,
+} from "../grants.mjs";
 import {
   UPDATE_THOUGHT_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE,
 } from "../plan-config.mjs";
@@ -2518,7 +2519,7 @@ console.log("\n[53] A role migrate.ts --grant set up runs the entity writer (an 
     `every table in the migrated schema is named by one of the migrations' ROLE_GRANTS groups, and so is migrate.ts's ledger, but for 166's ob1_function_forms, which is the migrator's alone and named by none (unnamed: ${ungranted.join(", ") || "none"})`);
   // The community row for 016's mention table is issued on every migrated
   // brain, so it is held to the extraction row's privileges, no wider and now
-  // no narrower (config.mjs, the schemas/entity-extraction comment).
+  // no narrower (grants.mjs, the schemas/entity-extraction comment).
   const mentionPrivs = (group: string) => (mergedGrants([group]).find((g) => g.name === "thought_entities")?.privileges ?? []).join(", ");
   assert(mentionPrivs("community") === mentionPrivs("extraction") && mentionPrivs("extraction") === "SELECT, INSERT, UPDATE, DELETE",
     `the community and extraction rows grant the mention table alike (${mentionPrivs("community")} / ${mentionPrivs("extraction")})`);

@@ -1859,7 +1859,7 @@ services:
   # starts.
   orchestration-runner-role:
     # migrate's image, by migrate's name, never pulled or built here: an image
-    # of its own kept an old config.mjs's grants after an `up --build` of the
+    # of its own kept an old grants.mjs's grants after an `up --build` of the
     # server rebuilt migrate (review pass 5), and building it on every `up` made an
     # offline `up` wait ~16 min on the registry (pass 6). The release overlay
     # pins it to the release's migrator.
