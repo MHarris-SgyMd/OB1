@@ -209,9 +209,10 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
   } catch (e) {
     return fail(`the selection failed, GitHub and Linear having answered: ${mask((e as Error).message)}`);
   }
+  if (picked.approvalsNote) { say(`no run: approvals can't be read: ${mask(picked.approvalsNote)}`); return 0; }
   if (picked.claimsNote) { say(`no run: claims can't be read: ${mask(picked.claimsNote)}`); return 0; }
   const candidates = candidatesOf(picked);
-  if (candidates.length === 0) { say(`no run: no ticket to take (${picked.tickets} open ticket(s) labelled agent-ready)`); return 0; }
+  if (candidates.length === 0) { say(`no run: no ticket to take (${picked.tickets} open ticket(s) with an open approval)`); return 0; }
   say(`candidates: ${candidates.join(", ")}`);
   // A check that couldn't run holds nothing, so the log is where an unattended run says so (SMD-5137 review pass 1).
   for (const v of picked.verdicts) if (candidates.includes(v.identifier)) for (const note of v.notes ?? []) say(`note on ${v.identifier}, ${mask(note)}`);
@@ -223,7 +224,7 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
   for (const id of candidates) {
     let took: Awaited<ReturnType<typeof takeTicket>>;
     try {
-      took = await takeTicket({ loaded, board: picked.board, makeGitRun: run ? () => run : null }, id, "execute");
+      took = await takeTicket({ loaded, board: picked.board, approvals: picked.approvals, makeGitRun: run ? () => run : null }, id, "execute");
     } catch (e) {
       return unanswered(`taking ${id} failed (${linearWords(e)}): ${mask((e as Error).message)}`, !linearDown(e));
     }

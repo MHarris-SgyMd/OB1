@@ -29,7 +29,7 @@ const TICKET = "SMD-9";
 const MAINTAINER = "11111111-2222-3333-4444-555555555555";
 const RULES: ReworkRules = { reworkLabelId: "L-rework", readyLabelId: "L-ready", handedBackLabelId: "L-handed", maintainerId: MAINTAINER, maintainerLogin: "MHarris-SgyMd", botLogins: ["ob1-agent-runner[bot]"], rounds: 2, runnerHolder: "agent-runner" };
 const add = (iso: string, labels: string[]): HistoryEntry => ({ createdAt: iso, updatedAt: iso, actorId: MAINTAINER, botActor: null, addedLabelIds: labels, updatedDescription: false, titleChanged: false });
-const ticketFor = (): Ticket => ({ identifier: TICKET, title: "ticket SMD-9", priority: 3, createdAt: "2026-12-01T00:00:00Z", stateType: "started", stateName: "In Progress", assigneeId: null, delegateId: null, labelIds: ["L-ready", "L-rework"], history: [add("2026-12-10T09:00:00Z", ["L-ready"]), add("2026-12-17T12:00:00Z", ["L-rework"])], historyComplete: true, blockers: [], blockersComplete: true });
+const ticketFor = (): Ticket => ({ identifier: TICKET, title: "ticket SMD-9", titleSha256: "", descriptionSha256: null, priority: 3, createdAt: "2026-12-01T00:00:00Z", stateType: "started", stateName: "In Progress", assigneeId: null, delegateId: null, labelIds: ["L-ready", "L-rework"], history: [add("2026-12-10T09:00:00Z", ["L-ready"]), add("2026-12-17T12:00:00Z", ["L-rework"])], historyComplete: true, blockers: [], blockersComplete: true });
 
 export async function selfCheck(): Promise<number> {
   let passed = 0;

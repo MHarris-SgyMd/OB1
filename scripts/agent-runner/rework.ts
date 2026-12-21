@@ -6,8 +6,8 @@
  * dry run, which alone shows its verdicts.
  *
  * It lives apart from select.ts, which the probe stamp hashes (the maintainer's choice, 2026-12-14): `labelProof` here
- * is select.ts `labelReasons`'s rule for any label, and select.ts can fold onto it the next time it changes for its own
- * reasons. The "nobody's work" and neighbour checks are select.ts's own, called unchanged on facts that leave out the
+ * is the rule select.ts `labelReasons` held agent-ready to, for any label, until SMD-5000 PR 2a moved the ready rule
+ * onto an approval in the brain; SMD-5492 moves agent-rework onto a record too. The "nobody's work" and neighbour checks are select.ts's own, called unchanged on facts that leave out the
  * published run's own branch, PR and claim.
  *
  * Where a fact can't be read whole, or placed in time, the check holds the ticket, as select.ts's do.
@@ -21,12 +21,13 @@ const time = (iso: string): number => Date.parse(iso);
 const lastWrite = (h: HistoryEntry): number => Math.max(time(h.createdAt), time(h.updatedAt));
 
 /**
- * A label's proof (select.ts `labelReasons`'s rule, for any label): the history is read whole and every time in it can
- * be read; then, of the entries written at or after the label's last add, every add of the label is the maintainer's
- * own, made directly, with no bot, and none changes the description or the title, whoever made it. `lastAdd` is when
- * the label was last added (ms), null when no add is in the history or a check before that one failed. A label the
- * ticket doesn't carry has nothing to prove: its caller says it is missing, and no old add of it is read (where
- * labelReasons reads on; review pass 1: a missing label's history only told the maintainer to add it again).
+ * A label's proof (the rule select.ts `labelReasons` held agent-ready to before SMD-5000 PR 2a, for any label): the
+ * history is read whole and every time in it can be read; then, of the entries written at or after the label's last
+ * add, every add of the label is the maintainer's own, made directly, with no bot, and none changes the description or
+ * the title, whoever made it. `lastAdd` is when the label was last added (ms), null when no add is in the history or a
+ * check before that one failed. A label the ticket doesn't carry has nothing to prove: its caller says it is missing,
+ * and no old add of it is read (where labelReasons read on; review pass 1: a missing label's history only told the
+ * maintainer to add it again).
  */
 export function labelProof(t: Ticket, labelId: string, name: string, maintainerId: string): { reasons: string[]; lastAdd: number | null } {
   if (!t.labelIds.includes(labelId)) return { reasons: [], lastAdd: null };

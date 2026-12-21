@@ -8,39 +8,51 @@
  *   bun scripts/agent-runner/precheck-check.ts --self-check
  */
 
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Gql } from "../../db/linear-api.ts";
-import type { Config, Fetch, Runner } from "./facts.ts";
+import { sha256Text, type Config, type Fetch, type Runner } from "./facts.ts";
 import { DEFAULT_LIMITS } from "./gates.ts";
 import { REASON_CAP, REASONS_SAID, REWORK_ADDED_AGAIN, entityNotFound, prePublishCheck, preRoundPushCheck, roundLabelsOf, roundTicketReasons, roundWorkReasons, sayReasons, ticketReasons, withoutOwnWork, withoutRoundWork, workReasonsFor, type Briefed, type LeftIn, type OwnWork, type RoundLabelIds, type RoundLabels, type RoundPrecheckDeps, type RoundWork } from "./precheck.ts";
-import type { BranchPrs, Claim, ClaimsRead, Facts, Rules, Ticket } from "./select.ts";
+import { RUN_RECORDS_LIMIT, type BranchPrs, type Claim, type ClaimsRead, type Facts, type Rules, type Ticket } from "./select.ts";
 
 const MAINTAINER = "11111111-2222-3333-4444-555555555555";
-const RULES: Rules = { readyLabelId: "L-ready", handedBackLabelId: "L-back", maintainerId: MAINTAINER };
+const RULES: Rules = { handedBackLabelId: "L-back" };
 const OWN = "claim-own";
 const BRANCH = "agent/smd-9-fix-the-thing";
 const HEAD = "c".repeat(40);
 const BOT = "ob1-agent-runner[bot]";
 const SINCE = "2026-11-29T00:00:00.000Z";
-const OWN_WORK: OwnWork = { claimId: OWN, branch: BRANCH, head: HEAD, bot: BOT, since: SINCE };
+/** The run's directory: under a state no records are in, so no other run of the ticket is read (SMD-5000 PR 2a). */
+const RUN_DIR = "/nonexistent/agent-runner/runs/2026-11-29T00-00-00-000Z";
+const OWN_WORK: OwnWork = { claimId: OWN, branch: BRANCH, head: HEAD, bot: BOT, since: SINCE, dir: RUN_DIR };
 /** A merged or closed PR from the run's branch, opened at `at` (the first argument names who opened it, for the reader: the rule reads only the time). */
 const ended = (_by: string, at: string) => ({ createdAt: at });
 const BRIEFED: Briefed = { identifier: "SMD-9", title: "Fix the thing", description: "## Problem\nbroken\n## Verify\n- it works" };
-const LABELLED = { createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z", actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, titleChanged: false };
+/** When the operator approved the ticket's text, before the run began (SINCE). */
+const APPROVED_AT = "2026-11-01T00:00:00.000Z";
 
-/** The ticket as the board reads it once the runner moved it: In Progress, labelled by the maintainer, nothing changed since. */
+/** The ticket as the board reads it once the runner moved it: In Progress, its text the brief's, its hashes of that text. */
 const row = (over: Partial<Ticket> = {}): Ticket => ({
-  identifier: "SMD-9", title: BRIEFED.title, priority: 3, createdAt: "2026-10-01T00:00:00.000Z", stateType: "started", stateName: "In Progress",
-  assigneeId: null, delegateId: null, labelIds: ["L-ready"], history: [LABELLED], historyComplete: true, blockers: [], blockersComplete: true, ...over,
+  identifier: "SMD-9", title: BRIEFED.title, titleSha256: sha256Text(BRIEFED.title), descriptionSha256: sha256Text(BRIEFED.description), priority: 3, createdAt: "2026-10-01T00:00:00.000Z", stateType: "started", stateName: "In Progress",
+  assigneeId: null, delegateId: null, labelIds: [], history: [], historyComplete: false, blockers: [], blockersComplete: true, ...over,
+});
+/** The brain's open approval of the brief's text, by an operator, as `GET /v1/approvals` answers it. */
+const approvalRow = (over: Record<string, unknown> = {}) => ({
+  id: "ap-9", seq: 9, ticket: "SMD-9", titleSha256: sha256Text(BRIEFED.title), descriptionSha256: sha256Text(BRIEFED.description), textCopiedAt: APPROVED_AT, linearUpdatedAt: APPROVED_AT,
+  policy: null, reasons: null, decider: { name: "maintainer-operator", agentId: "op-agent", kind: "operator", declared: false }, approvedAt: APPROVED_AT,
+  closedAt: null, closeReason: null, closedBy: null, withdrawnBy: null, live: true, notLive: null, matchesCopy: true, ...over,
 });
 const claim = (over: Partial<Claim> = {}): Claim => ({ id: OWN, issue: "SMD-9", piece: null, holder: "agent-runner", label: "agent-runner@mac agent/smd-9-fix-the-thing", state: "live", expiresAt: "2026-12-01T00:00:00.000Z", ...over });
 const facts = (over: Partial<Facts> = {}, claims: ClaimsRead = { claims: [claim()], truncated: false }, prs: Record<string, BranchPrs> = {}): Facts => ({
   branches: [], worktrees: [], openPrs: [], trustedAuthors: ["mharris-sgymd"], claims: () => claims, prsOfBranch: (b) => prs[b] ?? null, ...over,
 });
 /** The ticket's reasons then its work's, from the two pure functions prePublishCheck calls (it reads the work only when the ticket gives none). */
-const prePublishReasons = (input: { briefed: Briefed; leftIn: LeftIn; own: OwnWork; row: Ticket; fresh: { title: string; description: string } | null; rules: Rules; facts: Facts }): string[] =>
+const prePublishReasons = (input: { briefed: Briefed; leftIn: LeftIn; own: OwnWork; row: Ticket; fresh: { title: string; description: string } | null; rules: Rules; facts: Facts; approved: string[] }): string[] =>
   [...ticketReasons(input), ...workReasonsFor(input.briefed.identifier, input.facts, input.own)];
-const reasons = (over: { leftIn?: LeftIn; row?: Ticket; fresh?: { title: string; description: string } | null; facts?: Facts } = {}): string[] =>
-  prePublishReasons({ briefed: BRIEFED, leftIn: over.leftIn ?? "In Progress", own: OWN_WORK, row: over.row ?? row(), fresh: over.fresh === undefined ? { title: BRIEFED.title, description: BRIEFED.description } : over.fresh, rules: RULES, facts: over.facts ?? facts() });
+const reasons = (over: { leftIn?: LeftIn; row?: Ticket; fresh?: { title: string; description: string } | null; facts?: Facts; approved?: string[] } = {}): string[] =>
+  prePublishReasons({ briefed: BRIEFED, leftIn: over.leftIn ?? "In Progress", own: OWN_WORK, row: over.row ?? row(), fresh: over.fresh === undefined ? { title: BRIEFED.title, description: BRIEFED.description } : over.fresh, rules: RULES, facts: over.facts ?? facts(), approved: over.approved ?? [] });
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
 export async function selfCheck(): Promise<number> {
@@ -65,9 +77,8 @@ export async function selfCheck(): Promise<number> {
   await ok(() => says(reasons({ row: row({ stateType: "backlog", stateName: "Backlog" }) }), "not In Progress") && says(reasons({ row: row({ stateType: "started", stateName: "In Review" }) }), "In Review"), "a ticket moved out of In Progress is a reason");
   await ok(() => reasons({ leftIn: "unknown", row: row({ stateType: "backlog", stateName: "Backlog" }) }).length === 0 && reasons({ leftIn: "unknown" }).length === 0 && says(reasons({ leftIn: "unknown", row: row({ stateType: "started", stateName: "In Review" }) }), "not In Progress or Backlog"), "where the move to In Progress failed (its reply perhaps lost), Backlog and In Progress both pass, and any other state is a reason");
   await ok(() => says(reasons({ row: row({ stateType: "unstarted", stateName: "In Progress" }) }), "not In Progress"), "a state named In Progress of another type is a reason");
-  await ok(() => says(reasons({ row: row({ labelIds: [] }) }), "not labelled agent-ready") && says(reasons({ row: row({ labelIds: ["L-ready", "L-back"] }) }), "handed back"), "the label taken off, or the hand-back label put on, is a reason");
-  await ok(() => says(reasons({ row: row({ history: [LABELLED, { ...LABELLED, createdAt: "2026-11-02T00:00:00.000Z", updatedAt: "2026-11-02T00:00:00.000Z", addedLabelIds: [], updatedDescription: true }] }) }), "description changed"), "a description edit after the label's last add is a reason, as the selection reads it");
-  await ok(() => says(reasons({ row: row({ history: [{ ...LABELLED, actorId: "someone-else" }] }) }), "not the maintainer"), "the label added again by anyone but the maintainer is a reason");
+  await ok(() => reasons({ row: row({ labelIds: [] }) }).length === 0 && says(reasons({ row: row({ labelIds: ["L-back"] }) }), "handed back"), "the ready label off is no reason (it approves nothing since SMD-5000 PR 2a); the hand-back label put on is one");
+  await ok(() => says(reasons({ approved: ["no approval in the brain (approve_ticket): a label approves nothing"] }), "no approval in the brain"), "the approval check's reasons are the ticket's own, as the selection makes them");
   await ok(() => says(reasons({ row: row({ assigneeId: "u1" }) }), "assigned") && says(reasons({ row: row({ delegateId: "a1" }) }), "delegated"), "a ticket assigned to someone, or delegated to an agent, is a reason");
   await ok(() => says(reasons({ row: row({ blockers: [{ identifier: "SMD-8", stateType: "started" }] }) }), "blocked by SMD-8") && reasons({ row: row({ blockers: [{ identifier: "SMD-8", stateType: "completed" }] }) }).length === 0 && says(reasons({ row: row({ blockersComplete: false }) }), "more relations"), "an open blocker is a reason, a settled one isn't, and relations not read whole are");
   await ok(() => says(reasons({ fresh: { title: "Fix another thing", description: BRIEFED.description } }), "title is not") && says(reasons({ fresh: { title: BRIEFED.title, description: `${BRIEFED.description}\n- and more` } }), "description is not") && says(reasons({ fresh: null }), "couldn't be read again"), "a title or description that isn't the brief's text, or that can't be read, is a reason");
@@ -107,7 +118,7 @@ export async function selfCheck(): Promise<number> {
     return reasons({ facts: earlier }).length === 0 && says(reasons({ facts: someone }), "was merged or closed");
   }, "an earlier run's PR from the same branch name, opened before the run, is no reason; one a person opened from it since, then closed, is");
   await ok(() => {
-    const odd = (at: string, since = SINCE) => prePublishReasons({ briefed: BRIEFED, leftIn: "In Progress", own: { ...OWN_WORK, since }, row: row(), fresh: { title: BRIEFED.title, description: BRIEFED.description }, rules: RULES, facts: facts({}, { claims: [claim()], truncated: false }, { [BRANCH]: { open: false, merged: false, closedHeads: [], ended: [ended(BOT, at)] } }) });
+    const odd = (at: string, since = SINCE) => prePublishReasons({ briefed: BRIEFED, leftIn: "In Progress", own: { ...OWN_WORK, since }, row: row(), fresh: { title: BRIEFED.title, description: BRIEFED.description }, rules: RULES, facts: facts({}, { claims: [claim()], truncated: false }, { [BRANCH]: { open: false, merged: false, closedHeads: [], ended: [ended(BOT, at)] } }), approved: [] });
     return says(odd("not a time"), "was merged or closed") && says(odd("2026-11-01T00:00:00Z", "not a time"), "was merged or closed");
   }, "an opening time or a run start that can't be read counts the App's PR as this run's: it errs to a person");
   await ok(() => {
@@ -127,12 +138,11 @@ export async function selfCheck(): Promise<number> {
   console.log("the reads before a publish, end to end (prePublishCheck)");
   const cfg: Config = { team: "SMD", initiative: "Initiative", maintainerLinearId: MAINTAINER, repo: "MHarris-SgyMd/OB1", githubAppId: "1", githubAppInstallationId: "2", githubAppSlug: "ob1-agent-runner", githubAppBotUserId: "3", mainCheckout: "/home/x/src/repo", restUrl: "http://127.0.0.1:8010/api", maintainerGithubLogin: null, limits: { ...DEFAULT_LIMITS } };
   const node = (over: Record<string, unknown> = {}) => ({
-    identifier: "SMD-9", title: BRIEFED.title, priority: 3, createdAt: "2026-10-01T00:00:00.000Z", state: { name: "In Progress", type: "started" }, assignee: null, delegate: null, labelIds: ["L-ready"],
+    identifier: "SMD-9", title: BRIEFED.title, description: BRIEFED.description, priority: 3, createdAt: "2026-10-01T00:00:00.000Z", state: { name: "In Progress", type: "started" }, assignee: null, delegate: null, labelIds: [],
     inverseRelations: { pageInfo: { hasNextPage: false }, nodes: [] },
-    history: { pageInfo: { hasNextPage: false }, nodes: [{ createdAt: LABELLED.createdAt, updatedAt: LABELLED.updatedAt, actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, toTitle: null }] },
     ...over,
   });
-  const world = (over: { nodes?: unknown[]; text?: { identifier: string; title: string; description: string | null; state?: { name: string; type: string } } | null; textFails?: boolean | "transport"; tier?: string; claims?: Response; branches?: string; openPrs?: unknown[]; branchPrs?: unknown[] } = {}) => {
+  const world = (over: { nodes?: unknown[]; text?: { identifier: string; title: string; description: string | null; state?: { name: string; type: string } } | null; textFails?: boolean | "transport"; tier?: string; claims?: Response; branches?: string; openPrs?: unknown[]; branchPrs?: unknown[]; approvals?: Response; own?: OwnWork } = {}) => {
     const queries: string[] = [];
     const sent: { url: string; init?: RequestInit }[] = [];
     const gql = (async (query: string) => {
@@ -152,6 +162,8 @@ export async function selfCheck(): Promise<number> {
     const fetch: Fetch = async (u, init) => {
       sent.push({ url: u, init });
       if (u === "http://127.0.0.1:8010/api/v1/brain") return json({ tier: over.tier ?? "stable" });
+      if (u === "http://127.0.0.1:8010/api/v1/whoami") return json({ agentId: "runner-agent" });
+      if (u === "http://127.0.0.1:8010/api/v1/approvals") return over.approvals ?? json({ ticket: null, approvals: [approvalRow()], truncated: false, nextBeforeSeq: null });
       if (u.startsWith("http://127.0.0.1:8010/api/v1/claims?ticket=SMD-9&")) return over.claims ?? json({ claims: [claim()], truncated: false });
       if (u.startsWith("https://api.github.com/repos/MHarris-SgyMd/OB1/pulls?state=open")) return json(over.openPrs ?? []);
       if (u.startsWith(`https://api.github.com/repos/MHarris-SgyMd/OB1/pulls?state=all&per_page=100&head=${encodeURIComponent(`MHarris-SgyMd:${BRANCH}`)}&`)) return json(over.branchPrs ?? []);
@@ -159,7 +171,7 @@ export async function selfCheck(): Promise<number> {
       return json({ message: "the stub doesn't know this URL" }, 404);
     };
     const deps = { gql, run, fetch, brainKey: "bk", githubToken: null, cfg };
-    const check = () => prePublishCheck({ briefed: BRIEFED, leftIn: "In Progress", own: OWN_WORK }, deps);
+    const check = () => prePublishCheck({ briefed: BRIEFED, leftIn: "In Progress", own: over.own ?? OWN_WORK }, deps);
     return { check, deps, queries, sent, runs };
   };
   await ok(async () => { const w = world(); const r = await w.check(); return r.ok && w.queries.every((q) => !/^\s*mutation\b/.test(q)) && w.sent.every((s) => (s.init?.method ?? "GET") === "GET"); }, "a ticket as the runner left it publishes, and the check writes nothing: queries and GETs alone");
@@ -197,17 +209,38 @@ export async function selfCheck(): Promise<number> {
     return !actedOf(unread) && actedOf(assigned) && actedOf(rewritten) && actedOf(gone) && actedOf(branch);
   }, "a reason that is someone's act (assigned, rewritten, off the board, another branch) says acted; a read the check couldn't complete doesn't (cut 3b-2b)");
   await ok(async () => {
-    const longHistory = await world({ nodes: [node({ history: { ...node().history, pageInfo: { hasNextPage: true } } })] }).check();
     const relations = await world({ nodes: [node({ inverseRelations: { pageInfo: { hasNextPage: true }, nodes: [] } })] }).check();
     const unreadHeld = await world({ text: null, branches: "a1a1\trefs/heads/main\nb2b2\trefs/heads/michaelharris/smd-9-by-hand\n" }).check();
-    return !longHistory.ok && "reason" in longHistory && longHistory.reason.includes("history runs past") && !actedOf(longHistory) && actedOf(relations) && actedOf(unreadHeld) && "reason" in unreadHeld && unreadHeld.reason.includes("smd-9-by-hand");
-  }, "a history past what is read is no act, more relations than read is one, and a text not read again still reads the work, where another branch is an act (cut 3b-2b)");
+    return actedOf(relations) && actedOf(unreadHeld) && "reason" in unreadHeld && unreadHeld.reason.includes("smd-9-by-hand");
+  }, "more relations than read is an act, and a text not read again still reads the work, where another branch is an act (cut 3b-2b)");
   await ok(async () => {
-    const badTime = await world({ nodes: [node({ history: { pageInfo: { hasNextPage: false }, nodes: [{ ...node().history.nodes[0], createdAt: "not a time" }] } })] }).check();
     const cutList = await world({ claims: json({ claims: [claim()], truncated: true }) }).check();
-    return !badTime.ok && "reason" in badTime && badTime.reason.includes("holds a time") && !actedOf(badTime)
-      && !cutList.ok && "reason" in cutList && cutList.reason.includes("claim list was cut") && !actedOf(cutList);
-  }, "a history time the runner can't read, and a claim list cut at its limit, are read limits, no act (cut 3b-2b)");
+    return !cutList.ok && "reason" in cutList && cutList.reason.includes("claim list was cut") && !actedOf(cutList);
+  }, "a claim list cut at its limit is a read limit, no act (cut 3b-2b)");
+
+  console.log("the approval at publish (SMD-5000 PR 2a)");
+  await ok(async () => { const w = world(); const r = await w.check(); const urls = w.sent.map((x) => x.url); return r.ok && urls.indexOf("http://127.0.0.1:8010/api/v1/approvals") >= 0 && urls.indexOf("http://127.0.0.1:8010/api/v1/approvals") < urls.findIndex((u) => u.includes("/v1/claims?")); }, "the approvals are read before the work, and a ticket still approved publishes");
+  await ok(async () => { const r = await world({ approvals: json({ ticket: null, approvals: [], truncated: false, nextBeforeSeq: null }) }).check(); return !r.ok && r.reason.includes("no approval in the brain") && actedOf(r); }, "an approval withdrawn during the run hands the ticket to a person, as someone's act");
+  await ok(async () => { const r = await world({ approvals: json({ ticket: null, approvals: [approvalRow({ live: false, notLive: ["no_active_key"] })], truncated: false, nextBeforeSeq: null }) }).check(); return !r.ok && r.reason.includes("not live (no_active_key)") && actedOf(r); }, "and so does one whose decider's keys were revoked meanwhile");
+  await ok(async () => { const r = await world({ nodes: [node({ description: "edited in Linear" })], text: { identifier: "SMD-9", title: BRIEFED.title, description: "edited in Linear" } }).check(); return !r.ok && r.reason.includes("its description in Linear is not the text") && r.reason.includes("description is not the one the brief carried"); }, "a description edited during the run voids the approval, and the brief's text, both said");
+  await ok(async () => { try { await world({ approvals: json({}, 500) }).check(); return false; } catch (e) { return String((e as Error).message).includes("approvals couldn't be read"); } }, "approvals that can't be read throw: the brain's outage leaves the publish owed, never handed over");
+  const root = mkdtempSync(join(tmpdir(), "precheck-records-"));
+  try {
+    const record = (run: string, startedAt: string, outcome: string | null) => {
+      mkdirSync(join(root, "runs", run), { recursive: true });
+      writeFileSync(join(root, "runs", run, "record.json"), JSON.stringify({ run, ticket: "SMD-9", startedAt, outcome, owed: [], steps: [] }));
+    };
+    record("2026-11-29T00-00-00-000Z", SINCE, null);
+    const own: OwnWork = { ...OWN_WORK, dir: join(root, "runs", "2026-11-29T00-00-00-000Z") };
+    const mine = await world({ own }).check();
+    record("2026-11-28T00-00-00-000Z", "2026-11-28T00:00:00.000Z", "work-failure");
+    const after = await world({ own }).check();
+    writeFileSync(join(root, "runs", "2026-11-28T00-00-00-000Z", "record.json"), JSON.stringify({ ticket: "SMD-9", torn: true }));
+    const torn = await world({ own }).check();
+    await ok(() => mine.ok && !after.ok && after.reason.includes("was given before the runner's run of 2026-11-28T00:00:00.000Z on it ended (work-failure") && actedOf(after) && !torn.ok && torn.reason.includes(RUN_RECORDS_LIMIT) && !actedOf(torn), "the run's own record is left out of the last runs; another run since the approval voids it, and a record that can't be read is a read limit, no act");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
   await ok(async () => { const r = await world({ text: { identifier: "SMD-10", title: BRIEFED.title, description: BRIEFED.description } }).check(); return !r.ok && r.reason.includes("couldn't be read again"); }, "another issue's text, answered for this one, is not taken for its text");
   await ok(async () => { const r = await world({ nodes: [node({ identifier: "SMD-10", assignee: { id: "u1" } }), node()] }).check(); return r.ok; }, "the board's row for this ticket is the one read, not another labelled ticket's");
   await ok(async () => { const r = await world({ nodes: [node({ identifier: "SMD-10" })] }).check(); return !r.ok && r.reason.includes("no longer on the board"); }, "a board holding only other tickets is this one gone from it");
@@ -221,7 +254,7 @@ export async function selfCheck(): Promise<number> {
   await ok(async () => { const r = await world({ claims: unlabelled(), branchPrs: [pr("closed", null, HEAD, BOT, "2026-11-29T01:00:00Z")] }).check(); return !r.ok && r.reason.includes("was merged or closed"); }, "the run's own branch is looked up by name, whatever its claim's label says, even once deleted");
   await ok(async () => (await world({ claims: unlabelled(), branchPrs: [pr("closed", "2026-11-02T00:00:00Z", "e".repeat(40), BOT, "2026-11-01T00:00:00Z")] }).check()).ok, "an earlier run's merged PR from the branch name lets a fresh run publish");
   await ok(async () => { const r = await world({ text: { identifier: "SMD-9", title: BRIEFED.title, description: BRIEFED.description, state: { name: "Done", type: "completed" } } }).check(); return !r.ok && "closed" in r && r.closed === true; }, "a ticket closed between the board read and the text read is said closed too");
-  await ok(async () => { const r = await world({ nodes: [node({ assignee: { id: "u1" } })], tier: "canary" }).check(); return !r.ok && r.reason.includes("assigned"); }, "a reason the ticket gives answers at once, with no read of its work: a claims outage doesn't hold it back");
+  await ok(async () => { const r = await world({ nodes: [node({ assignee: { id: "u1" } })], claims: json({}, 500) }).check(); return !r.ok && r.reason.includes("assigned"); }, "a reason the ticket gives answers at once, with no read of its work: a claims outage doesn't hold it back");
   await ok(async () => {
     const w = world({ nodes: [node({ assignee: { id: "u1" } })] });
     await w.check();
@@ -252,17 +285,22 @@ export async function selfCheck(): Promise<number> {
       return String((e as Error).message).includes(has);
     }
   };
-  await ok(() => threw(world({ tier: "canary" }), "claims couldn't be read"), "claims the brain won't answer as stable throw: the publish is left owed, not handed over");
+  await ok(() => threw(world({ claims: json({}, 500) }), "claims couldn't be read"), "claims the brain won't answer throw: the publish is left owed, not handed over");
+  await ok(() => threw(world({ tier: "canary" }), "approvals couldn't be read"), "a brain that won't answer as stable throws at the approvals, read first: the publish is left owed (SMD-5000 PR 2a)");
   await ok(() => threw(world({ claims: json({ message: "boom" }, 500) }), "list_claims answered 500"), "a claims read that fails throws too");
 
   console.log("a rework round's step 8: its own work exact, its ticket as when the round was taken (SMD-5327 PR 2b)");
+  // The ready label's add by the maintainer, as the history the rework board reads holds it (main's fixtures dropped
+  // theirs when SMD-5000 PR 2a moved the ready rule onto approvals; the rework rule still reads the labels' adds).
+  const LABELLED = { createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z", actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, titleChanged: false };
+  const READY_NODE = { createdAt: LABELLED.createdAt, updatedAt: LABELLED.updatedAt, actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, toTitle: null };
   const IDS: RoundLabelIds = { reworkLabelId: "L-rework", readyLabelId: "L-ready", handedBackLabelId: "L-back", maintainerId: MAINTAINER };
   const REWORK_ADD = { ...LABELLED, createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z", addedLabelIds: ["L-rework"] };
   /** The CI failure's relabel, step 0's (agent-handed-back on), before agent-rework's last add. */
   const BACK_ADD = { ...LABELLED, createdAt: "2026-11-15T00:00:00.000Z", updatedAt: "2026-11-15T00:00:00.000Z", addedLabelIds: ["L-back"] };
   /** An add, by the maintainer, of `label` at `at`, after the round was taken. */
   const addOf = (label: string, at: string) => ({ ...LABELLED, createdAt: at, updatedAt: at, addedLabelIds: [label] });
-  const rrow = (over: Partial<Ticket> = {}): Ticket => row({ labelIds: ["L-ready", "L-rework"], history: [LABELLED, REWORK_ADD], ...over });
+  const rrow = (over: Partial<Ticket> = {}): Ticket => row({ labelIds: ["L-ready", "L-rework"], history: [LABELLED, REWORK_ADD], historyComplete: true, ...over });
   /** The labels the round was taken with: agent-ready, or the CI failure's relabel, each with its last add and agent-rework's as they were then. */
   const READY: RoundLabels = { pair: "ready", reworkAt: Date.parse(REWORK_ADD.createdAt), pairAt: Date.parse(LABELLED.createdAt), reworkWrittenAt: Date.parse(REWORK_ADD.updatedAt), pairWrittenAt: Date.parse(LABELLED.updatedAt) };
   const BACK: RoundLabels = { pair: "handed-back", reworkAt: Date.parse(REWORK_ADD.createdAt), pairAt: Date.parse(BACK_ADD.createdAt), reworkWrittenAt: Date.parse(REWORK_ADD.updatedAt), pairWrittenAt: Date.parse(BACK_ADD.updatedAt) };
@@ -338,7 +376,7 @@ export async function selfCheck(): Promise<number> {
     return { check: () => preRoundPushCheck({ briefed: over.briefed ?? BRIEFED, labels: READY, own: RW }, deps), sent: base.sent, runs: base.runs, prReads, reviewReads };
   };
   /** The ticket as the rework board reads it: agent-ready, then agent-rework added by the maintainer. */
-  const reworkNode = (over: Record<string, unknown> = {}) => node({ labelIds: ["L-ready", "L-rework"], history: { pageInfo: { hasNextPage: false }, nodes: [node().history.nodes[0], { ...node().history.nodes[0], createdAt: REWORK_ADD.createdAt, updatedAt: REWORK_ADD.updatedAt, addedLabelIds: ["L-rework"] }] }, ...over });
+  const reworkNode = (over: Record<string, unknown> = {}) => node({ labelIds: ["L-ready", "L-rework"], history: { pageInfo: { hasNextPage: false }, nodes: [READY_NODE, { ...READY_NODE, createdAt: REWORK_ADD.createdAt, updatedAt: REWORK_ADD.updatedAt, addedLabelIds: ["L-rework"] }] }, ...over });
   await ok(async () => { const w = roundWorld(); const r = await w.check(); return r.ok && w.prReads.join() === `901 ${BRANCH}` && w.reviewReads.join() === "901"; }, "end to end: a round's ticket and work as it took them passes, its PR read by number and branch, and its reviews by number");
   // Review pass 5: step 8 reads the title by the rework rule (rework.ts reworkBoardReasons, text.ts hiddenInTicket since
   // review pass 9), so an emoji the brief took passes; a selector, a joiner or a line break is a hand-over.
@@ -375,9 +413,9 @@ export async function selfCheck(): Promise<number> {
       && clean.runs.some((c) => c.includes("ls-remote"));
   }, "end to end: a ticket assigned or relabelled mid-round, its work clean, is someone's act, answered at once: no PR, claim, GitHub or git read (a clean world's run does ls-remote, so the harness sees it)");
   /** A history entry of the rework board's, by the maintainer: agent-rework added at `at`, written last at `written`. */
-  const reworkAddNode = (at: string, written = at) => ({ ...node().history.nodes[0], createdAt: at, updatedAt: written, addedLabelIds: ["L-rework"] });
+  const reworkAddNode = (at: string, written = at) => ({ ...READY_NODE, createdAt: at, updatedAt: written, addedLabelIds: ["L-rework"] });
   /** The rework board's node with agent-rework added again mid-round, after the add the round was taken on. */
-  const readded = (over: Record<string, unknown> = {}) => [reworkNode({ history: { pageInfo: { hasNextPage: false }, nodes: [node().history.nodes[0], reworkAddNode(REWORK_ADD.createdAt), reworkAddNode("2026-12-12T00:00:00.000Z")] }, ...over })];
+  const readded = (over: Record<string, unknown> = {}) => [reworkNode({ history: { pageInfo: { hasNextPage: false }, nodes: [READY_NODE, reworkAddNode(REWORK_ADD.createdAt), reworkAddNode("2026-12-12T00:00:00.000Z")] }, ...over })];
   await ok(async () => {
     const w = roundWorld({ reworkNodes: readded() });
     const r = await w.check();
@@ -405,8 +443,8 @@ export async function selfCheck(): Promise<number> {
   }, "end to end: a re-add beside a review requesting changes is `acted` (review pass 3)");
   await ok(async () => { try { await roundWorld({ reworkNodes: readded(), pr: { ok: false, detail: "GitHub answered 502" } }).check(); return false; } catch (e) { return String((e as Error).message).includes("couldn't be read"); } }, "end to end: with a re-add, a PR that can't be read still throws (review pass 3)");
   await ok(async () => {
-    const r = await roundWorld({ reworkNodes: [reworkNode({ history: { pageInfo: { hasNextPage: false }, nodes: [node().history.nodes[0], reworkAddNode(REWORK_ADD.createdAt, "2026-12-12T00:00:00.000Z")] } })] }).check();
-    const unread = await roundWorld({ text: null, reworkNodes: [reworkNode({ history: { pageInfo: { hasNextPage: false }, nodes: [node().history.nodes[0], reworkAddNode(REWORK_ADD.createdAt), reworkAddNode("2026-12-12T00:00:00.000Z")] } })] }).check();
+    const r = await roundWorld({ reworkNodes: [reworkNode({ history: { pageInfo: { hasNextPage: false }, nodes: [READY_NODE, reworkAddNode(REWORK_ADD.createdAt, "2026-12-12T00:00:00.000Z")] } })] }).check();
+    const unread = await roundWorld({ text: null, reworkNodes: [reworkNode({ history: { pageInfo: { hasNextPage: false }, nodes: [READY_NODE, reworkAddNode(REWORK_ADD.createdAt), reworkAddNode("2026-12-12T00:00:00.000Z")] } })] }).check();
     return !r.ok && "again" in r && r.again === true && !unread.ok && "again" in unread && unread.reason.includes("couldn't be read again");
   }, "end to end: the add's entry written again (its updatedAt moved) answers `again` too, and so does a re-add beside a read limit alone (the text not read again)");
   await ok(async () => {
@@ -419,8 +457,8 @@ export async function selfCheck(): Promise<number> {
     return !r.ok && "acted" in r && r.reason.includes("its PR #901 was merged") && w.reviewReads.length === 0;
   }, "end to end: a PR merged answers so with no reviews read, so a failing reviews read can't delay it (review pass 4)");
   await ok(async () => {
-    const readdedAssigned = await roundWorld({ reworkNodes: [reworkNode({ assignee: { id: "u1" }, history: { pageInfo: { hasNextPage: false }, nodes: [node().history.nodes[0], reworkAddNode(REWORK_ADD.createdAt), reworkAddNode("2026-12-12T00:00:00.000Z")] } })] }).check();
-    const readdedPair = await roundWorld({ reworkNodes: [reworkNode({ history: { pageInfo: { hasNextPage: false }, nodes: [node().history.nodes[0], reworkAddNode(REWORK_ADD.createdAt), { ...node().history.nodes[0], createdAt: "2026-12-11T00:00:00.000Z", updatedAt: "2026-12-11T00:00:00.000Z" }, reworkAddNode("2026-12-12T00:00:00.000Z")] } })] }).check();
+    const readdedAssigned = await roundWorld({ reworkNodes: [reworkNode({ assignee: { id: "u1" }, history: { pageInfo: { hasNextPage: false }, nodes: [READY_NODE, reworkAddNode(REWORK_ADD.createdAt), reworkAddNode("2026-12-12T00:00:00.000Z")] } })] }).check();
+    const readdedPair = await roundWorld({ reworkNodes: [reworkNode({ history: { pageInfo: { hasNextPage: false }, nodes: [READY_NODE, reworkAddNode(REWORK_ADD.createdAt), { ...READY_NODE, createdAt: "2026-12-11T00:00:00.000Z", updatedAt: "2026-12-11T00:00:00.000Z" }, reworkAddNode("2026-12-12T00:00:00.000Z")] } })] }).check();
     return !readdedAssigned.ok && "acted" in readdedAssigned && !("again" in readdedAssigned) && readdedAssigned.reason.includes("assigned")
       && !readdedPair.ok && "acted" in readdedPair && !("again" in readdedPair) && readdedPair.reason.includes("agent-ready was taken off and added again");
   }, "end to end: a re-add beside another act (the ticket assigned, the pair's label taken off and put back) is still `acted`, a hand-over");

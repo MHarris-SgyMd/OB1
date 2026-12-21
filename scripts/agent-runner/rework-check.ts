@@ -6,7 +6,7 @@
  */
 
 import { FEEDBACK_BOUNDS, feedbackFor, labelProof, lastAddWrittenOf, reworkReasons, selectRework, type FeedbackItem, type PrFeedback, type PublishedRun, type ReworkFacts, type ReworkRules } from "./rework.ts";
-import { labelReasons, type HistoryEntry, type Ticket } from "./select.ts";
+import type { HistoryEntry, Ticket } from "./select.ts";
 
 const MAINTAINER = "11111111-2222-3333-4444-555555555555";
 const OTHER = "99999999-8888-7777-6666-555555555555";
@@ -21,6 +21,9 @@ const add = (iso: string, labels: string[], actor: string | null = MAINTAINER, m
 const ticket = (id: string, more: Partial<Ticket> = {}): Ticket => ({
   identifier: id,
   title: `ticket ${id}`,
+  // The rework board reads no description, so no text hash is held to anything here (SMD-5000 PR 2a).
+  titleSha256: "",
+  descriptionSha256: null,
   priority: 3,
   createdAt: "2026-12-01T00:00:00Z",
   stateType: "started",
@@ -101,11 +104,11 @@ export async function selfCheck(): Promise<number> {
     ok(has(reasons(ticket("SMD-1", { history: [...ticket("SMD-1").history, add("2026-12-14T12:30:00Z", [], OTHER, { titleChanged: true })] })), "title changed"), "a title edit after it, by anyone, voids it");
     ok(has(reasons(ticket("SMD-1", { history: [add("2026-12-10T09:00:00Z", ["L-ready"])] })), "shows no one adding agent-rework"), "a label with no add in the history is refused");
     ok(has(reasons(ticket("SMD-1", { historyComplete: false })), "can't be checked whole"), "a history read short is refused");
-    // labelProof is labelReasons's rule: on agent-ready, they agree on the reasons the proof gives.
+    // labelProof read agent-ready as select.ts's labelReasons did, until SMD-5000 PR 2a moved the ready rule onto an
+    // approval in the brain: on any label it still names an add by another and a text edit after it.
     const t = ticket("SMD-9", { history: [add("2026-12-10T09:00:00Z", ["L-ready"], OTHER), add("2026-12-10T10:00:00Z", [], OTHER, { titleChanged: true })] });
     const proof = labelProof(t, "L-ready", "agent-ready", MAINTAINER).reasons;
-    const select = labelReasons({ ...t, labelIds: ["L-ready"] }, { readyLabelId: "L-ready", handedBackLabelId: "L-handed", maintainerId: MAINTAINER });
-    ok(proof.length === 2 && proof.every((p) => select.includes(p)), "labelProof gives select.ts labelReasons's words for agent-ready");
+    ok(proof.length === 2 && proof.some((p) => p.includes("not the maintainer")) && proof.some((p) => p.includes("title changed")), "labelProof, on any label, names an add by another and a title edit after it");
   });
 
   await section("agent-ready and agent-handed-back", () => {
