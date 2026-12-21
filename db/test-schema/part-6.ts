@@ -6161,4 +6161,118 @@ console.log("\n[161] Migration 177: what correcting a thought touches (SMD-3897)
   }
 }
 
+console.log("\n[162] Migration 179: forget_thought and support records (SMD-5472) — forget's answer lists in support_dependents[] the thoughts whose active support record names the forgotten thought, beside irreproducible[] (the derived_from it stripped), the entries kept and read forgotten; the support reading reads a source a forget stripped from derived_from back from the ledger: [A, B] with A forgotten lists A forgotten and B standing, as with A deleted (A gone), [X] reads origin derived_from and X forgotten, not none; the view and support_dependents alike; a thought with an active record reads through it alone; a source derived_from names again listed once; a ledger element that is no id left out; the wrapper still runs as its owner, its search_path pinned, PUBLIC refused; the ledger's index; each comment; a re-apply a no-op");
+{
+  // By name, not number: main may take the number.
+  const file = files.find((f) => f.endsWith("_forget_and_support.sql")) ?? "no NNN_forget_and_support.sql";
+  type J = Record<string, unknown>;
+  type Of = { origin: string; state: string; entries: { source_id: string; relation: string; set: number | null; source_state: string }[]; sets: { set: number; standing: boolean }[] };
+  const ACT = JSON.stringify({ name: "[162] op" });
+  const thought = async (content: string, extra: Record<string, unknown> = {}) =>
+    (await db.query<{ r: { id: string } }>(`SELECT upsert_thought($1::text, $2::jsonb, NULL::vector) AS r`, [`[162] ${content}`, JSON.stringify({ metadata: { source: "test" }, ...extra })])).rows[0].r.id;
+  const support = async (id: string, entries: { source_id: string; relation: string; set: number | null }[]) => {
+    const r = (await db.query<{ r: { ok: boolean } }>(`SELECT record_support($1::uuid, $2::jsonb) AS r`, [id, JSON.stringify({ entries, coverage: "complete" })])).rows[0].r;
+    if (!r.ok) throw new Error(`record_support(${id}) answered ${JSON.stringify(r)}`);
+  };
+  const forget = async (id: string) => (await db.query<{ r: J }>(`SELECT forget_thought($1::uuid, $2::jsonb) AS r`, [id, ACT])).rows[0].r;
+  const of = async (id: string) => (await db.query<{ r: Of }>(`SELECT support_of($1::uuid) AS r`, [id])).rows[0].r;
+  const read = (r: Of) => r.entries.map((e) => `${e.source_id}:${e.source_state}`).join(" ");
+  const viewOf = async (id: string) => (await db.query<{ s: string }>(`SELECT source_id::text || ':' || origin || ':' || relation || ':' || COALESCE(set_no::text, '-') || ':' || coverage AS s FROM thought_support_entries WHERE thought_id = $1::uuid ORDER BY source_id`, [id])).rows.map((r) => r.s);
+  const dependents = async (source: string) => (await db.query<{ s: string }>(`SELECT thought_id::text || ':' || origin AS s FROM support_dependents($1::uuid) ORDER BY 1`, [source])).rows.map((r) => r.s);
+  const J_ = (x: unknown) => JSON.stringify(x);
+  try {
+    await restoreShipped("forget_thought", "support_of", "support_dependents");
+
+    // The shape: the wrapper carries both markers, runs as its owner with its search_path pinned (pg_temp last) and
+    // PUBLIC refused; support_of carries the ledger's marker; the index; each comment names 179.
+    const w = await one<{ src: string; def: boolean; cfg: string[] | null; pub: boolean; c: string }>(
+      `SELECT p.prosrc AS src, p.prosecdef AS def, p.proconfig AS cfg, has_function_privilege('public', p.oid, 'EXECUTE') AS pub, obj_description(p.oid, 'pg_proc') AS c
+         FROM pg_proc p WHERE p.oid = 'forget_thought(uuid, jsonb, boolean)'::regprocedure`);
+    const path = (w.cfg ?? []).find((x) => x.startsWith("search_path=")) ?? "";
+    const idx = (await one<{ d: string | null }>(`SELECT indexdef AS d FROM pg_indexes WHERE indexname = 'thought_forgotten_irreproducible_idx'`))?.d ?? "";
+    const comments = await q<{ c: string | null }>(`SELECT obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid IN ('support_of(uuid)'::regprocedure, 'support_dependents(uuid, integer)'::regprocedure)`);
+    const viewComment = (await one<{ c: string | null }>(`SELECT obj_description('thought_support_entries'::regclass, 'pg_class') AS c`)).c ?? "";
+    assert(w.src.includes("ob1:forget-definer") && w.src.includes("ob1:forget-lists-support-dependents") && w.def && /, pg_temp$/.test(path) && !w.pub
+        && /support_dependents\[\]/.test(w.c) && (await src("support_of(uuid)")).includes("ob1:support-reads-forgotten-sources")
+        && /USING gin \(+evidence -> 'irreproducible'::text\)+/.test(idx)
+        && comments.length === 2 && comments.every((r) => /179 \/ SMD-5472/.test(r.c ?? "")) && /179, SMD-5472/.test(viewComment),
+      `forget_thought carries 144's marker and 179's, runs as its owner, its search_path pinned with pg_temp last (${path}), PUBLIC refused; support_of reads the ledger; the ledger's index; the comments name 179`);
+
+    // Forget A: S rests on A by a record, F2 by derived_from. The answer lists S in support_dependents and F2 in
+    // irreproducible; S's entry stays, reads forgotten and its set falls.
+    const A = await thought("a source a record and a digest rest on"), B = await thought("a second source");
+    const S = await thought("a summary resting on the source by its record");
+    await support(S, [{ source_id: A, relation: "summarises", set: 1 }, { source_id: B, relation: "summarises", set: 2 }]);
+    const F2 = await thought("a digest of the source", { derived_from: [A] });
+    // S2's record once named A and was replaced by one naming B alone: not listed.
+    const S2 = await thought("a summary that rested on the source once");
+    await support(S2, [{ source_id: A, relation: "supports", set: 1 }]);
+    await support(S2, [{ source_id: B, relation: "supports", set: 1 }]);
+    const fa = await forget(A);
+    const sOf = await of(S);
+    assert(fa.ok === true && J_(fa.support_dependents) === J_([S]) && J_(fa.irreproducible) === J_([F2])
+        && read(sOf) === `${A}:forgotten ${B}:standing` && J_(sOf.sets.map((x) => `${x.set}:${x.standing}`)) === J_(["1:false", "2:true"]) && sOf.state === "supported",
+      `forgetting A lists S, whose record names it, in support_dependents (not S2, whose record naming it was replaced) and F2, whose derived_from it stripped, in irreproducible; S's entry is kept and reads forgotten, its set falls, the other stands (${J_({ dep: fa.support_dependents, irr: fa.irreproducible, s: read(sOf) })})`);
+
+    // Forgetting reads as deleting: P derived from [Af, B], Q from [Ad, B]; Af forgotten, Ad deleted.
+    const Af = await thought("a source to forget"), Ad = await thought("a source to delete");
+    const P = await thought("derived from a forgotten source and another", { derived_from: [Af, B] });
+    const Qd = await thought("derived from a deleted source and another", { derived_from: [Ad, B] });
+    await forget(Af);
+    await db.query(`SELECT delete_thought($1::uuid, $2::jsonb)`, [Ad, ACT]);
+    const [pOf, qOf] = [await of(P), await of(Qd)];
+    const states = (r: Of) => r.entries.map((e) => e.source_state).sort().join(",");
+    assert(pOf.origin === "derived_from" && qOf.origin === "derived_from" && pOf.state === "unknown" && qOf.state === "unknown"
+        && read(pOf) === `${B}:standing ${Af}:forgotten` && states(qOf) === "gone,standing"
+        && J_(await viewOf(P)) === J_([`${Af}:derived_from:derived_from:-:unknown`, `${B}:derived_from:derived_from:-:unknown`].sort()),
+      `[Af, B] with Af forgotten reads as [Ad, B] with Ad deleted: origin derived_from, state unknown, the lost source listed (forgotten after derived_from's own, as gone), the view alike (${read(pOf)} | ${read(qOf)})`);
+
+    // [X] with X forgotten: derived_from is emptied, and the reading still says what was lost.
+    const X = await thought("a lone source");
+    const Z = await thought("derived from the lone source alone", { derived_from: [X] });
+    await forget(X);
+    const zOf = await of(Z);
+    const zDerived = (await one<{ d: unknown }>(`SELECT derived_from AS d FROM thoughts WHERE id = $1::uuid`, [Z])).d;
+    assert(zOf.origin === "derived_from" && zOf.state === "unknown" && read(zOf) === `${X}:forgotten` && J_(await dependents(X)) === J_([`${Z}:derived_from`])
+        && J_(await viewOf(Z)) === J_([`${X}:derived_from:derived_from:-:unknown`]) && (zDerived === null || J_(zDerived) === "[]"),
+      `[X] with X forgotten: derived_from emptied (${J_(zDerived)}), and Z reads origin derived_from, X forgotten, not none; the view lists it and support_dependents(X) lists Z`);
+
+    // A thought with an active support record reads through it alone, the ledger not read for it; a source derived_from
+    // names again is listed once; a ledger element that is no id is left out.
+    const A3 = await thought("a source both read"), B3 = await thought("what the record names");
+    const Wr = await thought("derived from a source, resting by its record on another", { derived_from: [A3] });
+    await support(Wr, [{ source_id: B3, relation: "supports", set: 1 }]);
+    const A4 = await thought("a source written back");
+    const Rr = await thought("derived from a source that comes back", { derived_from: [A4] });
+    const fw = await forget(A3);
+    await forget(A4);
+    await db.query(`UPDATE thoughts SET derived_from = $2::jsonb WHERE id = $1::uuid`, [Rr, J_([A4])]);
+    await db.query(`INSERT INTO thought_forgotten (thought_id, evidence) VALUES ($1::uuid, $2::jsonb)`, ["00000000-0000-4000-8000-000000000162", J_({ irreproducible: ["not an id", Z] })]);
+    const [wOf, rOf] = [await of(Wr), await of(Rr)];
+    const viewAll = await q<{ n: number }>(`SELECT count(*)::int AS n FROM thought_support_entries`);
+    assert(J_(fw.irreproducible) === J_([Wr]) && read(wOf) === `${B3}:standing` && wOf.origin === "support" && !(await viewOf(Wr)).some((s) => s.startsWith(A3))
+        && read(rOf) === `${A4}:forgotten` && rOf.entries.length === 1 && viewAll.length === 1 && J_(await viewOf(Rr)) === J_([`${A4}:derived_from:derived_from:-:unknown`])
+        && J_(await viewOf(Z)) === J_([`${X}:derived_from:derived_from:-:unknown`, `00000000-0000-4000-8000-000000000162:derived_from:derived_from:-:unknown`].sort()),
+      `a thought with an active record reads through it alone (Wr: ${read(wOf)}); a source derived_from names again is listed once, by support_of and the view (Rr: ${read(rOf)}); a ledger element that is no id is left out and the view reads on`);
+
+    // Answers that are no forget carry no list: NOT_FOUND as it was.
+    const nf = await forget("00000000-0000-4000-8000-0000000a0162");
+    assert(nf.ok === false && nf.error === "NOT_FOUND" && !("support_dependents" in nf), `a refusal carries no support_dependents (${J_(nf)})`);
+
+    // A re-apply is a no-op: the bodies, the view's definition and the index as they were, one form of each.
+    const bodies = async () => J_([await src("forget_thought(uuid, jsonb, boolean)"), await src("support_of(uuid)"), await src("support_dependents(uuid, integer)"),
+      (await one<{ d: string }>(`SELECT pg_get_viewdef('thought_support_entries'::regclass) AS d`)).d,
+      (await one<{ c: string[] | null }>(`SELECT proconfig AS c FROM pg_proc WHERE oid = 'forget_thought(uuid, jsonb, boolean)'::regprocedure`)).c]);
+    const before = await bodies();
+    let reapplied: string;
+    try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
+    assert(reapplied === file && (await bodies()) === before && (await functionsNamed("forget_thought")) === 1 && (await functionsNamed("support_of")) === 1,
+      `a re-apply is a no-op: the bodies, the view, the search_path, one form of each (${reapplied.slice(0, 80)})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[162]%'`).catch(() => undefined);
+  }
+}
+
 await partEnds(db, import.meta);

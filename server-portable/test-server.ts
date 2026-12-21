@@ -6442,7 +6442,7 @@ console.log("\n[23c] forget_thought's reply and fault: the item and proposal ids
   const { renderForget, forgetHint } = await import("./render.ts");
   const { normaliseForget } = await import("./store.ts");
   const T = "00000000-0000-4000-8000-000000001723", I = "00000000-0000-4000-8000-0000000017a1", P = "00000000-0000-4000-8000-0000000017b1", TW = "00000000-0000-4000-8000-0000000017c1";
-  const evidence = { id: T, forgottenAt: "2026-11-16T00:00:00.000Z", gone: false, orphanEntities: 0, removed: { audit_events: 2 }, irreproducible: [], pages: [], twins: [] as string[], source: null, itemIds: [I], proposalIds: [P], outside: [] };
+  const evidence = { id: T, forgottenAt: "2026-11-16T00:00:00.000Z", gone: false, orphanEntities: 0, removed: { audit_events: 2 }, irreproducible: [], supportDependents: [] as string[], pages: [], twins: [] as string[], source: null, itemIds: [I], proposalIds: [P], outside: [] };
   const plain = renderForget({ ok: true, value: evidence } as never);
   const twinned = renderForget({ ok: true, value: { ...evidence, twins: [TW] } } as never);
   const sc = plain.structuredContent as Record<string, unknown>;
@@ -6450,6 +6450,17 @@ console.log("\n[23c] forget_thought's reply and fault: the item and proposal ids
       && /the same text is refused if captured again/.test(plain.content[0].text) && !/refused if captured again/.test(twinned.content[0].text)
       && new RegExp(`lands on them rather than being refused: ${TW}`).test(twinned.content[0].text),
     `the values carry the item and proposal ids; the text promises a refusal only when no twin keeps the text (${JSON.stringify({ itemIds: sc.itemIds, proposalIds: sc.proposalIds })})`);
+  // 179 (SMD-5472): the thoughts a support record rests on it by, said and carried as ids; a brain before 179 answers
+  // no such key, read as none.
+  const SD = "00000000-0000-4000-8000-0000000017f1";
+  const rested = renderForget({ ok: true, value: { ...evidence, supportDependents: [SD] } } as never);
+  const rsc = rested.structuredContent as Record<string, unknown>;
+  const read179 = normaliseForget({ ok: true, id: T, forgotten_at: "2026-11-16T00:00:00Z", removed: {}, support_dependents: [SD] });
+  const readOld = normaliseForget({ ok: true, id: T, forgotten_at: "2026-11-16T00:00:00Z", removed: {} });
+  assert(new RegExp(`Resting on it by a support record, for you to review — each record still names it, read as forgotten, and the set it was in no longer stands: ${SD}`).test(rested.content[0].text)
+      && JSON.stringify(rsc.supportDependentIds) === JSON.stringify([SD]) && !/Resting on it by a support record/.test(plain.content[0].text)
+      && read179.ok && JSON.stringify(read179.supportDependents) === JSON.stringify([SD]) && readOld.ok && JSON.stringify(readOld.supportDependents) === "[]",
+    `the thoughts a support record rests on it by are said and carried as supportDependentIds; none, no line; a brain before 179's answer reads none (${JSON.stringify(rsc.supportDependentIds)})`);
   const tableHint = forgetHint("permission denied for table thought_audit");
   const fnHint = forgetHint("permission denied for function forget_thought");
   assert(/apply migration 144/.test(tableHint) && /--url <the owner's connection string> --grant <role> --groups server/.test(fnHint) && forgetHint("connection refused") === "",
