@@ -57,10 +57,10 @@ decision 1, `operator-surface-tiers.md`):
 yet built, but for two key scopes, SMD-5499):
 - Decision 2 is reversed: n8n becomes a default service of every brain,
   not an opt-in profile, so a brain plus Claude Code runs it too.
-- Decision 4's REST-core boundary holds. A plugin workflow holds
-  its plugin's `run` key, which grants nothing alone; with an open
-  run's id it acts as that run's caller within the run's bound, writes
-  included. A template still holds no standing write key.
+- Decision 4's REST-core boundary holds. A plugin workflow holds its
+  plugin's `run` key, which grants nothing alone; with an open run's id it
+  acts as that run's caller within the run's bound, writes included. A
+  template still holds no standing write key.
 - Decision 5: OB1 still ships templates, now also each plugin's workflows
   (`plugins/<name>/workflows/`), and n8n becomes the runtime for plugin
   operations.
@@ -76,9 +76,9 @@ yet built, but for two key scopes, SMD-5499):
   decided that day that a run's input goes by reference. Measured that way,
   nothing was saved of JSON that nodes carried; an `application/octet-stream`
   response left to the node was, and so was a node's data with progress
-  saving on. Both records are drawn to it now (SMD-5535, 2026-12-21): the
-  trigger gets a one-time handle, the workflow fetches the input from the
-  REST core, and the lint keeps a node's data out of n8n's store
+  saving on. Both records now follow the decision (SMD-5535, 2026-12-21):
+  the trigger gets a one-time handle, the workflow fetches the input from
+  the REST core, and the lint keeps a node's data out of n8n's store
   (`brain-coordinator.md`, row 15 and "What n8n runs with").
 - Gate 1's reading holds. With decision 2 reversed, every brain runs
   software under the SUL, which the maintainer accepted.
