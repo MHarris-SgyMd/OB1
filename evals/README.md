@@ -8386,9 +8386,12 @@ runners"). No call of 24,000 timed failed. By this page's rule `one` was at
 or under the bar in three runs of five and `two` in four of five, and the
 result went with the runner's processor: over the bar on an AMD EPYC 9V74,
 at or under it on the three others drawn. The medians were 57 to 81 ms; the
-difference was the slow tail. With 8 in flight the n8n turns were 375 to 837
-ms at p95. Each run's three files are kept outside the repository, and the
-second pull request's change record says where.
+difference was the slow tail. A diagnostic on a branch found that tail to be
+the disk under n8n's data on the runner that showed it: on one AMD EPYC 9V74
+runner the tail was there with n8n's data on disk, gone with it in memory
+and back on disk, and steal was nil. With 8 in flight the n8n turns were 375
+to 837 ms at p95. Each run's three files are kept outside the repository,
+and the second pull request's change record says where.
 
 **One run on a runner before the workflow was on main.** A workflow can be
 started by hand only once it is on the default branch. Before merging, on

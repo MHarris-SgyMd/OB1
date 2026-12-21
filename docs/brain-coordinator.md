@@ -403,7 +403,7 @@ So **the 100 ms bar is not shown to hold.** One brain call met it on this Mac ex
 
 - No call failed: 24,000 timed and 1,200 warming, 12,000 of the timed through n8n. No stall: the longest timed call through n8n took 1,124 ms, with eight in flight.
 - **One at a time, a workflow with one brain call was at or under 100 ms at p95 in three runs of five. With two brain calls, the one-step workflow under the decision of 2026-12-18, it was in four of five.** A shape is counted in a run only when each of its two turns is at or under the bar.
-- **The result went with the runner's processor.** On an AMD EPYC 9V74 (runs 1 and 2) one brain call was over the bar in both runs and two brain calls in one. On the three other processors both shapes were at or under it. The medians were close, 57 to 81 ms; the difference was the slow tail. No cause was read, and a job does not choose its runner's processor.
+- **The result went with the runner's processor.** On an AMD EPYC 9V74 (runs 1 and 2) one brain call was over the bar in both runs and two brain calls in one. On the three other processors both shapes were at or under it. The medians were close, 57 to 81 ms; the difference was the slow tail. A diagnostic the same day found the tail on an AMD EPYC 9V74 runner to be the disk under n8n's data ("Why the tail", below). A job does not choose its runner.
 - With eight in flight the same turns were 375 to 837 ms at p95.
 - **What was timed stands in for part of the run path**: no run is opened or closed and nothing is admitted, since that is not built. So these figures do not show the built path under the bar, and "not shown to hold" above stands. On these figures a step that fails above 100 ms at p95 would pass or fail by the runner it drew.
 
@@ -451,8 +451,16 @@ What it says:
 - **The long wait.** Run 5 timed an n8n started half an hour before, and was at or under the bar in every turn (85.0 to 96.1 ms at p95). It was slower than run 3, timed two minutes after a start (70.4 to 74.4). It drew a processor no other run had, so the wait is not told from the runner.
 - **One run was made before the workflow was on main**, on 2026-12-20, from a branch whose push started it: on an Intel Xeon 6975P-C, one brain call was 60.0 and 57.2 ms at p95 and two were 62.8 and 62.2. It is not one of the five; `evals/README.md` has it.
 - **n8n's image** took 35 to 47 s to pull on a runner, and n8n was healthy 8 to 11 s from its start.
+- **Why the tail: the disk under n8n's data, on the runner that showed it.** A diagnostic on a branch, not one of the five runs, timed the round trip three times in one job on one runner: n8n's data on disk, then in memory (a tmpfs), then on disk again, each on an n8n made from nothing, with the host's CPU counters and the kernel's pressure figures read every second. Three such runs were started together and drew an AMD EPYC 9V74, an AMD EPYC 7763 and an Intel Xeon 6975P-C. No call of 43,200 timed failed.
+  - **On the AMD EPYC 9V74** the tail was there on disk, gone in memory and back on disk. On disk the n8n turns were 95.4 to 188.7 ms at p95, with 132 and then 151 calls of 1,200 over 100 ms; in memory they were 72.9 to 77.3 ms, with 4 of 1,200. On disk the kernel counted tasks wholly stalled on I/O for 1.5 to 4.0 s of each n8n turn of about 40 s, and the CPUs waiting on I/O 3.2 to 7.0% of the time; in memory, under 0.1 s and under 0.3%.
+  - **It was not CPU taken by a neighbour:** steal was 0.0% in every turn of all three runs.
+  - **On the Intel Xeon 6975P-C** there was no tail on disk or in memory (1 call of 1,200 over 100 ms in each arm), and tasks were stalled on I/O for 22 to 30 ms a turn on disk.
+  - **On the AMD EPYC 7763** the disk added little (p95 90.2 to 109.8 ms on disk, 88.2 to 98.4 in memory), and its higher medians, 72 to 84 ms, stayed in memory: there the kernel counted tasks waiting for a CPU for 7.9 to 8.9 s a turn, against 4.4 to 4.9 on the Intel runner. That runner's processor was slower; its disk was not the matter.
+  - **With n8n's data in memory every n8n turn on all three runners was at or under the bar.**
+  - A plain write of 4 KiB with its fsync took 0.11 to 0.29 ms at the median on all three runners' disks; the longest of 300 was 16.6 and 29.0 ms on the AMD EPYC 9V74's and 1.5 ms or less on the others'. n8n's data directory held its SQLite database with a write-ahead log, and an event log. n8n writes a row as each run starts, with saving off ("Row 14", above).
+  - It is one runner of that kind, read on, off and on again in one job; the two runs on main on that processor showed the same tail. The processor's name marks the kind of host. What of n8n's writes costs most, and why that host's disk stalls, were not read.
 
-Not measured: the built run path, whose step SMD-5507 adds; a red run on a runner; why the tail is heavy on some runners; the same processor twice, with and without the long wait; a runner of another size or image.
+Not measured: the built run path, whose step SMD-5507 adds; a red run on a runner; which of n8n's writes meets the stalled disk, and why that kind of host's disk stalls; the same processor twice, with and without the long wait; a runner of another size or image.
 
 ## Failure and limits
 
