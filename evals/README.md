@@ -8306,11 +8306,13 @@ network, four shapes:
   is opened or closed and nothing is admitted. The built path has more to do,
   so a figure over the bar here is taken as over it there, and a figure under
   it here does not show the built path under it.
-- **One at a time.** This page reads the bar against the one-at-a-time p95,
-  as SMD-5496 read it. Whether that is the reading is the maintainer's: the
-  record's bar does not say one at a time, though the measurement its
-  ceiling rests on was made so (answer 7). With 8 in flight, every n8n turn
-  of the ten rehearsals below was 222 to 1,321 ms at p95.
+- **One at a time.** The bar is read against the one-at-a-time p95, as
+  SMD-5496 read it and as the maintainer agreed on 2026-12-21. The record's
+  bar does not say one at a time, but the measurement its ceiling rests on
+  was made so (answer 7), and on that same day the workflows it timed were
+  199 to 434 ms at p95 with eight in flight: a ceiling of 100 ms could not
+  have been meant for them. With 8 in flight, every n8n turn of the ten
+  rehearsals below was 222 to 1,321 ms at p95.
 - **At the bar.** The record's step "fails above 100 ms", so a p95 of 100.0 is
   at the bar and not over it. The report says "at or under".
 
@@ -8433,32 +8435,39 @@ interval:
   to open.
 
 **The runs still to make** are started by hand on main, and the run above is
-not one of them. What follows is the brief this kit's author leaves for them.
-The maintainer has decided none of it: the ticket asks for more than one run,
-each linked from it, a dated entry in the record's "Measured" beside
-SMD-5496's, and whether p95 was under 100 ms in every run. The runs are made
-of main and never of a branch: a run of a branch (`--ref`) is again a run of
-a commit that is not on main.
+not one of them. What follows began as the brief this kit's author left for
+them. On 2026-12-21 the maintainer was shown an answer to each of its open
+questions, drawn from the record and from how like questions had been
+settled before, and agreed them; each is marked below. The ticket itself
+asks for more than one run, each linked from it, a dated entry in the
+record's "Measured" beside SMD-5496's, and whether p95 was under 100 ms in
+every run. The runs are made of main and never of a branch: a run of a
+branch (`--ref`) is again a run of a commit that is not on main.
 
 - **Which runs.** At least two at the defaults, each a dispatch of its own (on
-  separate days if time allows), and one with `settle_seconds` at 1800. Main
-  may move between them, so the entry names each run's commit. The long wait
-  is this brief's, where the ticket asks only for a stated wait: two of
-  SMD-5496's slower runs began 53 s and 91 s after a start of n8n, and a
-  recent start was not ruled out as their cause; every run of this kit times
-  an n8n started about two minutes before, unless the wait is lengthened.
+  separate days if time allows). Main may move between them, so the entry
+  names each run's commit. A run with `settle_seconds` at 1800 is made only
+  if those runs disagree with each other (agreed 2026-12-21). The ticket
+  asks only for a stated wait; the step SMD-5507 adds will always time an
+  n8n minutes after its start, so the short wait is the one the bar is held
+  under; and the one run on a runner, timed two minutes after n8n's start,
+  showed no sign of a slow start. The long wait was first asked for because
+  two of SMD-5496's slower runs began 53 s and 91 s after a start of n8n,
+  and a recent start was not ruled out as their cause.
 - **Which runs the entry lists.** Every dispatch on main, with its address:
   red, slow or neither. A second attempt of a run is listed as a second
   attempt, and a dispatch with other `calls` or `rounds` as that; neither is
-  counted. The run made
-  before merging is named, and counted apart. A red run is listed as red and
-  another is started beside it; two red in a row are said on the ticket
-  before a third is started. A slow `core` is said beside its run and takes
-  nothing out of the count; what makes it slow is the entry's author's to
-  say, the one run on a runner having had it at 1.4 and 1.5 ms at p50. The
-  run with the long wait is counted with the
-  others and labelled: one such run, on a runner of its own, does not tell
-  the wait from the runner.
+  counted. The run made before merging is named, and counted apart. A slow
+  `core` is said beside its run and takes nothing out of the count; what
+  makes it slow is the entry's author's to say, the one run on a runner
+  having had it at 1.4 and 1.5 ms at p50. A run with the long wait, if one
+  is made, is counted with the others and labelled: one such run, on a
+  runner of its own, does not tell the wait from the runner.
+- **A red run** is a finding of its own, and no evidence for or against the
+  bar (agreed 2026-12-21): the bar is a ceiling on a latency, and the record
+  answers a failed run by its own refusals, which SMD-5507 holds apart. It
+  is listed as red and another run is started beside it; two red in a row
+  are said on the ticket before a third is started.
 - **What the entry quotes.** Each turn's one-at-a-time p50 and p95 with the
   p95's interval, the turns side by side, and the figures with 8 in flight as
   SMD-5496's tables have them. Where a shape's two turns differ by more than
@@ -8469,25 +8478,24 @@ a commit that is not on main.
 - **What the entry says of the bar.** For each shape: in how many of the runs
   that were not red it was at or under the bar by the rule above, how many
   runs were red, and the range with 8 in flight, in one sentence, as the
-  stand-in's figure. That is this brief's answer to the ticket's "whether
-  the bar held on the runner": the entry gives the counts and does not say
-  "held".
-- **What is the maintainer's,** and not settled by the entry: what the bar
-  should be; whether it is read one at a time, as these counts are made and
-  as SMD-5496 read it, or with 8 in flight; whether a red run is evidence
-  against the bar or no evidence; what the record concludes, where it now
-  says "not shown to hold"; whether the run with the long wait stands; where
-  a runner's samples are kept; whether the kit's later work rides with the
-  second pull request; and the look at a run's summary page, which needs a
-  signed-in browser. SMD-5507, which adds the step that fails above the bar,
-  already holds the question of the bar in its Notes. Where these are open
-  when the entry is written, the entry says so.
+  stand-in's figure. That is the answer to the ticket's "whether the bar
+  held on the runner": the entry gives the counts and does not say "held".
+- **What the record then concludes** (agreed 2026-12-21). Its "not shown to
+  hold" stays, since it is said of the built path, which SMD-5507's step
+  will hold to the bar. The entry adds, dated, what was measured on runners,
+  and that the bar is reachable there for the stand-in if the counts say so.
+  It takes back only "nothing was measured on a CI runner".
+- **The bar itself** is 100 ms at p95, as decided on 2026-10-28, and nothing
+  here needs it decided again (agreed 2026-12-21). Whether it moves now that
+  a one-step workflow is two brain calls is still the maintainer's, and
+  SMD-5507 holds that question in its Notes, to be answered before its step
+  can fail a pull request.
 - **The ticket's own Verify.** Each run is linked from the ticket. If two
   brain calls are over the bar in a run, the ticket says so and names the
   bar for the maintainer.
-- **Where the samples are kept.** The artifact lasts only the repository's
-  own period, so the entry says where each run's three files are kept. Where
-  that is, is the maintainer's to say.
+- **Where the samples are kept.** Outside the repository, as SMD-5496's logs
+  and timing files are, with the change record saying where (agreed
+  2026-12-21). The artifact lasts only the repository's own period.
 - **What else the second pull request touches.** The record's lines that say
   nothing was measured on a runner, each by a dated addition and not a
   rewrite: the 2026-12-18 entry's "In short", its closing paragraph and the
@@ -8496,18 +8504,21 @@ a commit that is not on main.
   closing stays; and "Not decided here". This section's "one run on a runner
   so far" and its rule's line on the second pull request. The workflow's
   header, which says every figure behind the bar was taken on one Mac.
-- **What may come with the entry or after it,** in the kit, none of it needed
-  for the entry: in the report, what started a run and from which ref, the
-  stand-in caveat inside the two lines beside the bar, and 60.0 where it
-  prints 60, and its sentence on a p95 said of the one-at-a-time p95 alone;
-  a mode that lays runs side by side; a time of its own for each turn; a
-  turn ended early when every warming call has failed; the wait held to the
-  second; and a word on whether the self-check stays in `brain-checks.yml`
-  once SMD-5507's step holds the built path. If any of it lands before the
-  runs, it changes no figure the report prints from the files kept.
+- **What comes after it, in a pull request of its own** (agreed 2026-12-21),
+  none of it needed for the entry: in the report, what started a run and
+  from which ref, the stand-in caveat inside the two lines beside the bar,
+  60.0 where it prints 60, and its sentence on a p95 said of the
+  one-at-a-time p95 alone; a mode that lays runs side by side; a time of its
+  own for each turn; a turn ended early when every warming call has failed;
+  the wait held to the second; and a word on whether the self-check stays
+  in `brain-checks.yml` once SMD-5507's step holds the built path.
 - **Before a run is linked.** Whoever makes the runs reads the first red
   run's log before linking it, since n8n's own log is printed there for the
   first time.
+- **Still the maintainer's:** whether the bar moves, as said above; and a
+  look at a run's summary page, which needs a signed-in browser. Nothing
+  here waits on the second: the artifact's `report.md` is the summary's
+  text.
 
 **Beside SMD-5496's table** (`docs/brain-coordinator.md`, "The round trip on
 the real path"), a runner's table from this kit differs in more than the
