@@ -1,6 +1,6 @@
 // What is fit to act on (SMD-3900): the maintainer's rule over SMD-3887's validity read (docs/claim-validity.md, which
 // left the question to this ticket). One function over a validity row, so the revalidation read (PR 1) and the
-// eligible mode on search, list and fetch (PR 3) judge alike.
+// eligible mode on search_thoughts and list_thoughts (PR 3) judge alike.
 //
 // The rule, decided 2026-12-18:
 // - validity reads unchallenged or supported (superseded, contested and unresolved are left out; a pending proposal
