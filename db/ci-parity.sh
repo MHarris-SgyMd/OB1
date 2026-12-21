@@ -5,7 +5,8 @@
 # a Postgres of its own as CI's db-live cells are (SMD-3688), test-upgrade
 # beside test-preflight's first shard on a Postgres of their own and its rest
 # shard on one of its own as CI's are (SMD-4717), test-schema's two widths in a
-# lane of their own (SMD-3715), and in two more by default
+# lane of their own (SMD-3715), the same two and test-replay on PostgreSQL 16 in
+# one more, on a Postgres of its own (SMD-5549), and in two more by default
 # (OB1_PARITY_FREE_WORKERS sets 1 to 9) the suites and self-checks that need no
 # database and every directory's typecheck, each row taken by whichever reaches
 # it first (SMD-1932, SMD-1870, SMD-2903, SMD-3638, SMD-4440).
@@ -22,10 +23,10 @@
 # rest as its child: a signal sent to it reaches the run's main as a TERM, and
 # one killed with kill -9 leaves its run going, which the next run waits for
 # (parity-lock.sh's header). A lane run by hand (--live, --pair,
-# --preflight-rest) takes no lock. OB1_PARITY_LOCK=off runs at once, as
-# before, and its summary says it ran unlocked. The summary prints the load
-# average at the start and the end, so a flake report carries the load it ran
-# under.
+# --preflight-rest, --schema-pg) takes no lock. OB1_PARITY_LOCK=off runs at
+# once, as before, and its summary says it ran unlocked. The summary prints the
+# load average at the start and the end, so a flake report carries the load it
+# ran under.
 #
 # This exists because running the suites individually cannot catch a whole class
 # of bug. `with-postgres.sh` starts a fresh container per invocation, so state one
@@ -63,7 +64,11 @@ ROOT="$PWD"
 # exported by the caller would send the database lane's first row into claimed,
 # where an unset WALKED ends the script with exit 0 and nothing reported, the
 # lanes already started running on unseen (SMD-4440 review pass 1).
-unset OB1_LIVE_SHARD OB1_PREFLIGHT_SHARD CLAIMS WALKED RAN
+# OB1_SCHEMA_ENGINE is the schema-pg lane's to set, on its rows: one exported
+# by the caller would send the PGlite rows to a server they have no URL for,
+# and drop the setting from the schema-pg rows' names, which ran_row holds
+# (SMD-5549 review pass 1).
+unset OB1_LIVE_SHARD OB1_PREFLIGHT_SHARD OB1_SCHEMA_ENGINE CLAIMS WALKED RAN
 # The suites run with the background slots off, as CI's suite jobs do: the
 # defaults (SMD-3379 PR 2b-2b) would hold every local stub's background calls in
 # each process a suite spawns, a connection per slot; the rows that test them
@@ -401,6 +406,28 @@ schema_rows() {
   at_row ''
   return "$FAILED"
 }
+# The schema lane on PostgreSQL 16 (SMD-5549): the replay gate, then the
+# schema suite at its two widths, as CI's db-schema-pg job runs them beside
+# db-schema's and replay-gate's PGlite runs, on a Postgres of its own (a role
+# is a server's, and each run creates and drops its own, so the three run one
+# after another where CI gives each width a server). Not CI's: a row that
+# dies before its end (an uncaught throw, its time limit) leaves the roles its
+# sections made, and the rows after it on this server are refused at
+# suite-database.ts's guard, saying so, before they run. The script
+# runs itself again under with-postgres.sh with --schema-pg, as the pair
+# lane does. schema_pg_rows NOWFILE: at_row's file.
+schema_pg_rows() {
+  FAILED=0 NOW_FILE="$1" LAST_ROW=''
+  BASE_ENV=$(env | LC_ALL=C sort)
+  OB1_SCHEMA_ENGINE=postgres run db test-replay.ts
+  ran_row "OB1_SCHEMA_ENGINE=postgres db/test-replay.ts"
+  OB1_SCHEMA_ENGINE=postgres run db test-schema.ts
+  ran_row "OB1_SCHEMA_ENGINE=postgres db/test-schema.ts"
+  OB1_SCHEMA_ENGINE=postgres OB1_EMBEDDING_DIM=768 OB1_EMBEDDING_MODEL=nomic-embed-text run db test-schema.ts
+  ran_row "OB1_EMBEDDING_DIM=768 OB1_EMBEDDING_MODEL=nomic-embed-text OB1_SCHEMA_ENGINE=postgres db/test-schema.ts"
+  at_row ''
+  return "$FAILED"
+}
 
 # The database-free lane (SMD-3638): every other row with no DATABASE_URL and
 # every typecheck, beside the database suites, its rows printed when the
@@ -485,6 +512,7 @@ free_rows() {
   nodb .                 scripts/agent-runner/dry-run.ts --self-check
   nodb .                 scripts/agent-runner/start-flags-check.ts --self-check
   nodb .                 scripts/agent-runner/install-packages-check.ts --self-check
+  nodb .                 scripts/agent-runner/run-machine-check.ts --self-check
   nodb .                 scripts/agent-runner/brief-check.ts --self-check
   nodb .                 scripts/agent-runner/claims-check.ts --self-check
   nodb .                 scripts/agent-runner/board-check.ts --self-check
@@ -779,7 +807,7 @@ start_lanes() {
   local shard w
   LANES=$(mktemp -d "$PARITY_TMP/ci-parity-lanes.XXXXXX")
   LANES_AT=$SECONDS
-  echo "  … the other lanes write to $LANES: live-<shard>.out each test-live shard's row, pair.out test-upgrade's and test-preflight's first shard's (pair-first.out that shard's as it runs), preflight-rest.out test-preflight's rest shard's, schema.out test-schema's, free-<n>.out the rows each database-free worker took; each lane's .status its exit status once it ends"
+  echo "  … the other lanes write to $LANES: live-<shard>.out each test-live shard's row, pair.out test-upgrade's and test-preflight's first shard's (pair-first.out that shard's as it runs), preflight-rest.out test-preflight's rest shard's, schema.out test-schema's on PGlite, schema-pg.out test-schema's and test-replay's on PostgreSQL 16, free-<n>.out the rows each database-free worker took; each lane's .status its exit status once it ends"
   for shard in $LIVE_SHARDS; do
     lane "$LANES" "live-$shard" "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --live "$shard" "$LANES/live-$shard.now"
     LIVE_PIDS="$LIVE_PIDS $!" LANE_NAMES="$LANE_NAMES $!:live-$shard"
@@ -790,6 +818,8 @@ start_lanes() {
   REST_PID=$! LANE_NAMES="$LANE_NAMES $!:preflight-rest"
   lane "$LANES" schema schema_rows "$LANES/schema.now"
   SCHEMA_PID=$! LANE_NAMES="$LANE_NAMES $!:schema"
+  lane "$LANES" schema-pg "$ROOT/db/with-postgres.sh" "$ROOT/db/${0##*/}" --schema-pg "$LANES/schema-pg.now"
+  SCHEMA_PG_PID=$! LANE_NAMES="$LANE_NAMES $!:schema-pg"
   mkdir "$LANES/free-claims"
   for w in $FREE_IDS; do
     lane "$LANES" "free-$w" free_rows "$LANES/free-$w.now" "$LANES/free-claims"
@@ -836,7 +866,7 @@ stop_lanes() {
   # (SMD-5095 review pass 2). A function's lane dies at its TERM, so a row it
   # started meanwhile has left it, and the second listing does not find it,
   # as before.
-  for pid in $FREE_PIDS $SCHEMA_PID $REST_PID $PAIR_PID $LIVE_PIDS; do
+  for pid in $FREE_PIDS $SCHEMA_PID $SCHEMA_PG_PID $REST_PID $PAIR_PID $LIVE_PIDS; do
     seen=" $(pgrep -P "$pid" | tr '\n' ' ')"
     for child in $seen; do stop_tree "$child"; done
     kill "$pid" 2>/dev/null
@@ -852,7 +882,7 @@ stop_lanes() {
   # bash reaps an exited lane itself, so ps no longer shows it and wait
   # returns at once.
   local deadline=$((SECONDS + 30)) name
-  for pid in $FREE_PIDS $SCHEMA_PID $REST_PID $PAIR_PID $LIVE_PIDS; do
+  for pid in $FREE_PIDS $SCHEMA_PID $SCHEMA_PG_PID $REST_PID $PAIR_PID $LIVE_PIDS; do
     while ps -p "$pid" > /dev/null 2>&1 && [ "$SECONDS" -lt "$deadline" ]; do sleep 1; done
     if ps -p "$pid" > /dev/null 2>&1; then
       name=lane
@@ -919,7 +949,7 @@ main() {
   echo "  … load average (1, 5, 15 min) at the start: ${LOAD_AT_START:-not read}"
   # NEAR_MADE empty until the near-limit file is made (below), so an exit
   # before then removes nothing, whatever the caller's shell set it to.
-  FREE_PIDS='' SCHEMA_PID='' PAIR_PID='' REST_PID='' LIVE_PIDS='' LANE_NAMES='' LANES='' NEAR_MADE=''
+  FREE_PIDS='' SCHEMA_PID='' SCHEMA_PG_PID='' PAIR_PID='' REST_PID='' LIVE_PIDS='' LANE_NAMES='' LANES='' NEAR_MADE=''
   FREE_IDS=$(seq 1 "$FREE_WORKERS" | tr '\n' ' ')
   # A closed terminal's hangup reaches every process of this script's group,
   # the lanes and their with-postgres.sh runs among them, and limit's trap
@@ -950,7 +980,8 @@ main() {
 
   # Every other lane starts now, beside this one (SMD-3688): the six test-live
   # shards (live_rows), test-upgrade beside test-preflight's first shard
-  # (pair_rows), its rest shard (rest_rows), test-schema (schema_rows) and the
+  # (pair_rows), its rest shard (rest_rows), test-schema on PGlite (schema_rows)
+  # and on PostgreSQL 16 with test-replay (schema_pg_rows), and the
   # database-free rows (free_rows). Until SMD-3639 test-live's rest shard's [2]
   # appended a line to the tracked db/migrations/002 for a moment, which the
   # checker (17c hashes the frozen migrations), test-engines, test-schema,
@@ -1002,6 +1033,8 @@ main() {
   REST_PID=''
   wait_lane "$SCHEMA_PID" schema "test-schema at its two widths, on PGlite"
   SCHEMA_PID=''
+  wait_lane "$SCHEMA_PG_PID" schema-pg "test-schema at its two widths and test-replay, on PostgreSQL 16, on a Postgres of its own"
+  SCHEMA_PG_PID=''
   local w
   set -- $FREE_PIDS
   for w in $FREE_IDS; do
@@ -1036,6 +1069,9 @@ if [ "${1:-}" = --pair ]; then
 elif [ "${1:-}" = --preflight-rest ]; then
   [ -n "${DATABASE_URL:-}" ] || { echo "ci-parity.sh --preflight-rest runs under with-postgres.sh, as main() starts it" >&2; exit 2; }
   rest_rows "${2:-}"
+elif [ "${1:-}" = --schema-pg ]; then
+  [ -n "${DATABASE_URL:-}" ] || { echo "ci-parity.sh --schema-pg runs under with-postgres.sh, as main() starts it" >&2; exit 2; }
+  schema_pg_rows "${2:-}"
 elif [ "${1:-}" = --live ]; then
   [ -n "${DATABASE_URL:-}" ] || { echo "ci-parity.sh --live runs under with-postgres.sh, as main() starts it" >&2; exit 2; }
   live_rows "${2:-}" "${3:-}"

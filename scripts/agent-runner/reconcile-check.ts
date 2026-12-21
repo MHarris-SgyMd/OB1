@@ -396,14 +396,16 @@ export async function selfCheck(): Promise<number> {
       const t = deps(moved, {}, { state: { name: "Todo", type: "unstarted" }, labels: ["other"] });
       await reconcile(t.d);
       const rec = readRecord(moved.dir);
-      ok(!t.seq.some((s) => s.startsWith("update")) && rec.outcome === "work-failure" && isFinished(rec) && rec.handed === "left", "moved and relabelled since: no Linear write, the record settled, and it keeps that it left the ticket");
+      // SMD-5000 PR 2a: `agent-ready` is not asked, so a ticket moved since, its label off, is still labelled for a
+      // person (the move left alone), as board.ts handBack relabels.
+      ok(t.seq.includes("update:-:labels") && !t.seq.some((s) => s.includes("st-bl")) && rec.outcome === "work-failure" && isFinished(rec) && rec.handed === "labelled", "moved since, unlabelled: no move, relabelled for a person, the record settled, and it keeps that it labelled the ticket alone");
       const body = commentBody(t.gqlCalls);
-      ok(body.includes("left it as it is") && !body.includes("labelled for a person"), "the comment says it left the ticket as it is, never that it labelled it");
+      ok(body.includes("labelled for a person") && !body.includes("back in Backlog"), "the comment says it labelled the ticket, never that it moved it");
       const unlabelled = world((r) => { r.step = "review"; });
       const t2 = deps(unlabelled, {}, { labels: ["other"] });
       await reconcile(t2.d);
       const body2 = commentBody(t2.gqlCalls);
-      ok(t2.seq.includes("update:st-bl:-") && readRecord(unlabelled.dir).handed === "moved" && body2.includes("back in Backlog; its labels were left") && !body2.includes("labelled for a person"), "still In Progress but no longer labelled agent-ready: moved alone, and the comment says its labels were left");
+      ok(t2.seq.includes("update:st-bl:labels") && readRecord(unlabelled.dir).handed === undefined && body2.includes("labelled for a person") && !body2.includes("its labels were left"), "still In Progress, not labelled agent-ready (a ticket taken on an approval alone, SMD-5000 PR 2a): moved and relabelled whole (a whole write keeps no handed), as the live hand-back does");
     });
 
     await section("what couldn't be done is owed, and the next tick does it: one comment in all", async () => {
@@ -583,7 +585,11 @@ export async function selfCheck(): Promise<number> {
       const label = owing([{ kind: "label", why: "x", at: "t" }]);
       const t2 = deps(label, {}, { labels: ["other"] });
       await reconcile(t2.d);
-      ok(isFinished(readRecord(label.dir)) && !t2.seq.some((s) => s.startsWith("update")), "a relabel of a ticket no longer labelled agent-ready is dropped");
+      ok(isFinished(readRecord(label.dir)) && t2.seq.includes("update:-:labels"), "a relabel owed of a ticket not labelled agent-ready is made all the same (SMD-5000 PR 2a: the label is not asked)");
+      const handedAlready = owing([{ kind: "label", why: "x", at: "t" }]);
+      const t2h = deps(handedAlready, {}, { labels: [HANDED] });
+      await reconcile(t2h.d);
+      ok(isFinished(readRecord(handedAlready.dir)) && !t2h.seq.some((s) => s.startsWith("update")), "a relabel owed of a ticket already labelled for a person is done: no write");
       const both = owing([toBacklog, relabel]);
       const tb = deps(both);
       await reconcile(tb.d);
@@ -643,7 +649,7 @@ export async function selfCheck(): Promise<number> {
       ok(!c.t.seq.some((s) => s.startsWith("update")), "started since: dropped");
       const dd = pub(["other"], { name: "Backlog", type: "backlog" });
       await reconcile(dd.t.d);
-      ok(!dd.t.seq.some((s) => s.startsWith("update")), "no longer labelled agent-ready: dropped");
+      ok(dd.t.seq.includes("update:st-ip:labels"), "not labelled agent-ready (a ticket taken on an approval alone, SMD-5000 PR 2a): moved to In Progress all the same, the label put on in the same write (review pass 2)");
     });
 
     await section("an owed comment, rebuilt from the record in the runner's words", async () => {

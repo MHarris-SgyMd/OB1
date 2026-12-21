@@ -2517,7 +2517,10 @@ function forgottenTextRefusal(r: Extract<Refusal, { code: "FORGOTTEN" }>, what: 
 // The `support` argument's write, said in one line after the capture's or the edit's own words, and the support reads.
 // The write's value keeps ids, counts and words; the fingerprints and a refused shape's reason ride the text alone.
 
-/** A support write's value, as capture's and update's values carry it: what the guard lets through, the rest in the text. */
+/**
+ * A support write's value, as capture's and update's values carry it: what the guard lets through, the rest in the
+ * text. Neither is ever `leftAsItIs` (capture_deliverable's alone, whose value is the result as REST gives it).
+ */
 function safeSupport(s: SupportWrite | null | undefined): object | null {
   if (!s) return null;
   if (s.ok) {
@@ -2550,6 +2553,22 @@ const SUPPORT_FAULT_NEXT: Record<SupportFault, string> = {
   no_support_grant: "An operator must grant the server's role the support group (cd db && bun migrate.ts --grant <role> --groups support; preflight's support row names it); until then update_thought's `support` alone fails too.",
   answer_unread: "An operator must bring the server and the brain to one version; until then update_thought's `support` alone fails too. The brain answered, so the record may stand: once the server and the brain are of one version, thought_support reads it.",
 };
+/** A deliverable's record after a store's fault: the same capture_deliverable again, which writes it where none stands. */
+const DELIVERABLE_FAULT_NEXT = "Call capture_deliverable again with the same arguments: it writes the record where none stands, and leaves one standing as it is.";
+/**
+ * capture_deliverable's read of the record standing that raised (SMD-3896 PR 3 review pass 3), no write tried: what
+ * failed, said as a read, where the write's words would say "the write failed" or name record_support.
+ */
+const SUPPORT_READ_FAULT_WORDS: Record<SupportFault, string> = {
+  ...SUPPORT_FAULT_WORDS,
+  no_record_support: "this brain has no support_of: migration 173 is not applied",
+  store_fault: "the read failed; the server's log says why",
+};
+/**
+ * After capture_deliverable's read whose answer this server does not read: nothing written, and a record may stand
+ * that the read did not show.
+ */
+const DELIVERABLE_UNREAD_NEXT = "An operator must bring the server and the brain to one version; until then the same call fails the same way. A record may stand on the deliverable: once the server and the brain are of one version, thought_support reads it, and the same call again writes one where none stands.";
 /** Why a support record was not written, by record_support's code: the record's own words quoted, bounded. */
 function supportRefusedWhy(s: Extract<SupportWrite, { ok: false }>): string {
   switch (s.error) {
@@ -2564,32 +2583,43 @@ function supportRefusedWhy(s: Extract<SupportWrite, { ok: false }>): string {
     }
     case "SOURCE_MOVED": return `${s.sources.map((x) => `${x.sourceId} (read at ${quoted(x.fingerprint, 80)}, now ${quoted(x.now, 80)})`).join(", ")} moved since the fingerprint given (SOURCE_MOVED): read ${s.sources.length === 1 ? "it" : "them"} again`;
     case "CONCURRENT_RECORD": return "another record of this thought was written beside it at the same moment (CONCURRENT_RECORD): send it again";
-    case "UNAVAILABLE": return `${s.reason === "answer_unread" ? "" : "the brain did not take it: "}${SUPPORT_FAULT_WORDS[s.reason]} (UNAVAILABLE)`;
+    case "UNAVAILABLE":
+      // capture_deliverable's read of the record standing (review pass 3): a read, no write tried.
+      if (s.readFailed) return `whether one stands was not read: ${SUPPORT_READ_FAULT_WORDS[s.reason]} (UNAVAILABLE)`;
+      return `${s.reason === "answer_unread" ? "" : "the brain did not take it: "}${SUPPORT_FAULT_WORDS[s.reason]} (UNAVAILABLE)`;
   }
 }
 
 /**
- * What the `support` argument did, as one line after a capture's or an edit's words: written, replaced or unchanged,
- * the record's state now, each source already fallen and whether the thought's text moved meanwhile; or why it was
- * not written, and that what else the call wrote stands — for a write with no answer this server reads (UNAVAILABLE),
- * how to send the record again without the thought, or what an operator must do first. Empty when the call sent no
- * record.
+ * What the `support` argument did, as one line after a capture's or an edit's words — or capture_deliverable's record,
+ * after the deliverable's (`deliverable`): written, replaced, unchanged or left as it is (a record standing, which
+ * capture_deliverable does not replace), the record's state now, each source already fallen and whether the thought's
+ * text moved meanwhile; or why it was not written (for a deliverable, a read of the record standing that failed among
+ * them), and that what else the call wrote stands — for a write with no answer this server reads (UNAVAILABLE), how to
+ * send the record again without the thought (for a deliverable, the same call again), or what an operator must do
+ * first. Empty when the call sent no record.
  */
-function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edit" | "alone"): string {
+function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edit" | "alone" | "deliverable"): string {
   if (!s) return "";
   if (!s.ok) {
-    const stands = after === "capture" ? "The thought stands, captured." : after === "edit" ? "The edit stands." : "Nothing was written.";
-    const again = s.error === "UNAVAILABLE" ? ` ${SUPPORT_FAULT_NEXT[s.reason]}` : "";
-    // An answer this server does not read came after the brain's write (review pass 2): the record may stand.
-    const head = s.error === "UNAVAILABLE" && s.reason === "answer_unread" ? "Support record unconfirmed" : "Support record not written";
+    const stands = after === "capture" ? "The thought stands, captured." : after === "edit" ? "The edit stands." : after === "deliverable" ? "The deliverable stands, recorded." : "Nothing was written.";
+    // A deliverable's record is sent again by the same call (SMD-3896 PR 3 review pass 2): it writes one only where
+    // none stands, where update_thought's `support` would replace a fuller record standing with the spec alone.
+    const again = s.error !== "UNAVAILABLE" ? "" : after === "deliverable" && s.reason === "store_fault" ? ` ${DELIVERABLE_FAULT_NEXT}`
+      : s.readFailed && s.reason === "answer_unread" ? ` ${DELIVERABLE_UNREAD_NEXT}` : ` ${SUPPORT_FAULT_NEXT[s.reason]}`;
+    // An answer this server does not read came after the brain's write (review pass 2): the record may stand. After
+    // capture_deliverable's read (review pass 3) no write was tried.
+    const head = s.error === "UNAVAILABLE" && s.reason === "answer_unread" && !s.readFailed ? "Support record unconfirmed" : "Support record not written";
     return `${head} — ${supportRefusedWhy(s)}. ${stands}${again}`;
   }
-  const what = s.unchanged ? `Support record unchanged (${s.facetId}): the same record stands`
+  // A record found standing where the writer writes only into none (capture_deliverable's, SMD-3896 PR 3 review pass 1).
+  const what = s.unchanged && s.leftAsItIs ? `Support record left as it is (${s.facetId}): a record stands already, which this call does not replace (thought_support reads it)`
+    : s.unchanged ? `Support record unchanged (${s.facetId}): the same record stands`
     : `Support record ${s.replacedFacetId ? `written as ${s.facetId}, replacing ${s.replacedFacetId}` : `written as ${s.facetId}`}: ${counted(s.entries, "entry", "entries")} in ${counted(s.sets, "set", "sets")}`;
   const fallen = s.fallen.length
     ? ` Already fallen: ${s.fallen.map((f) => (f.supersededBy ? `${f.sourceId} superseded by ${f.supersededBy}` : `${f.sourceId} ${f.sourceState}`)).join(", ")}; the record keeps ${s.fallen.length === 1 ? "it" : "them"}, as what its writer used.`
     : "";
-  const moved = s.thoughtMoved ? " The thought's text moved while the record was written: it names the version read first." : "";
+  const moved = !s.thoughtMoved ? "" : s.unchanged && s.leftAsItIs ? " The thought's text has moved since that record was written." : " The thought's text moved while the record was written: it names the version read first.";
   return `${what}; it reads ${s.state}.${fallen}${moved}`;
 }
 
@@ -4911,11 +4941,17 @@ const captureNote = (c: CaptureSummary | null) =>
   : c?.noVector === "provider_down" ? " Its thought was saved without a vector: the embedding provider did not answer; it is embedded once it does."
   : "";
 
-export const renderCaptureDeliverable = (o: Outcome<CaptureDeliverableResult, CaptureDeliverableCode>): Reply => render(o, (v) =>
-  v.outcome === "captured"
+/**
+ * capture_deliverable's reply: the deliverable, then its support record's write in capture_thought's words (SMD-3896
+ * PR 3). Its value is the result as REST gives it, `support` included: the record is the server's own (the spec's
+ * id), so no answer to it quotes a caller's text.
+ */
+export const renderCaptureDeliverable = (o: Outcome<CaptureDeliverableResult, CaptureDeliverableCode>): Reply => render(o, (v) => {
+  const said = v.outcome === "captured"
     ? `Recorded ${deliverableLine(v.deliverable)}. Another key verifies it (verify_deliverable).${captureNote(v.capture)}`
-    : `That deliverable is recorded already — ${deliverableLine(v.deliverable)} — so ${v.capture === null ? "nothing was written" : "nothing was recorded; this call's capture landed on its thought"}.`,
-  deliverableRefusal, AS_JSON);
+    : `That deliverable is recorded already — ${deliverableLine(v.deliverable)} — so ${v.capture === null ? "nothing was captured or recorded" : "nothing was recorded; this call's capture landed on its thought"}.`;
+  return `${said}\n\n${supportLine(v.support, "deliverable")}`;
+}, deliverableRefusal, AS_JSON);
 
 export const renderVerifyDeliverable = (o: Outcome<VerifyDeliverableResult, VerifyDeliverableCode>): Reply => render(o, (v) =>
   `Set it ${v.to} (it was ${v.from}): ${deliverableLine(v.deliverable)}${v.deliverable.verification ? `; ${verificationLine(v.deliverable.verification)}` : ""}.`,

@@ -1792,10 +1792,13 @@ export const ROLE_GRANTS = Object.freeze({
   // group's. The server calls these since SMD-3896 PR 2 (the `support`
   // argument, thought_support and thought_dependents), and preflight's
   // `support` row checks the group. Soft: a role holding capture without it
-  // fails update_thought's support alone, naming the table; a capture's or an
-  // edit's record is not written, the thought standing (its reply's support
-  // UNAVAILABLE); nothing else fails, the two reads answering, as capture
-  // holds every table they read.
+  // (and neither structure nor deliverables, whose INSERT covers the record's
+  // write) fails update_thought's support alone, naming the table; a capture's
+  // or an edit's record is not written, the thought standing (its reply's
+  // support UNAVAILABLE); nothing else fails, the two reads answering, as
+  // capture holds every table they read. The db/ writers of SMD-3896 PR 3:
+  // board-sync's and the importer's roles hold structure, so they need it not;
+  // bio-profile's role does, unless it holds structure or deliverables.
   support: Object.freeze([
     Object.freeze({ table: "thought_facets",    privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "042" }),
     // 153 (SMD-3887) carries SELECT on the subject-key repository to every role reading or writing thought_facets.

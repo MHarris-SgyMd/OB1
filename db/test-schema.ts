@@ -2,10 +2,10 @@
 /**
  * test-schema.ts — apply db/migrations/*.sql to a real Postgres and assert the result.
  *
- * Uses PGlite: actual PostgreSQL 17 compiled to WASM, running in-process with real
- * pgvector. No daemon, no container, no network — so this runs in CI as easily as
- * it does locally, and it is the same query planner and the same operators that a
- * managed Postgres would use.
+ * Uses PGlite by default: actual PostgreSQL 17 compiled to WASM, running
+ * in-process with real pgvector. No daemon, no container, no network — so this
+ * runs in CI as easily as it does locally, and it is the same query planner and
+ * the same operators that a managed Postgres would use.
  *
  * What it protects: the core schema currently exists as prose inside
  * docs/01-getting-started.md, where nothing can execute it and nothing can check
@@ -13,6 +13,9 @@
  * apply, are idempotent, and behave the way the guide describes.
  *
  * Run: bun db/test-schema.ts
+ * On PostgreSQL 16, the stack's server, as CI's db-schema-pg job runs it (SMD-5549), from the repository's root:
+ *   db/with-postgres.sh env OB1_SCHEMA_ENGINE=postgres bun db/test-schema.ts
+ * db/suite-database.ts says what the engine setting does; a part alone takes it too.
  *
  * The sections are in parts (SMD-4732): db/test-schema/part-N.ts, each on a
  * database of its own, the helpers they share in db/test-schema/support.ts. This
@@ -79,4 +82,4 @@ await import("./test-schema/part-6.ts");
 // main (SMD-3614), where db/README.md quoted it and a [doc] check held it to
 // the run's (SMD-1805). suiteEnds first fails a row for any part that did not
 // run to its end (SMD-4732).
-suiteEnds(`width ${EMBEDDING_DIM}`);
+await suiteEnds(`width ${EMBEDDING_DIM}`);

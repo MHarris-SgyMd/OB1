@@ -2461,7 +2461,7 @@ it, each over REST and MCP alike:
 
 | Tool | REST | Group | Answers |
 | --- | --- | --- | --- |
-| `capture_deliverable` | `POST /v1/deliverables` | write | `{outcome: captured\|unchanged, deliverable, event, capture}`; `capture` null when nothing was captured |
+| `capture_deliverable` | `POST /v1/deliverables` | write | `{outcome: captured\|unchanged, deliverable, event, capture, support}`; `capture` null when nothing was captured; `support` the support record's write (SMD-3896 PR 3) |
 | `verify_deliverable` | `POST /v1/deliverables/{id}/verifications` | write | `{outcome: changed, deliverable, event, from, to}` |
 | `deliverable_history` | `GET /v1/deliverables/{id}` | read | `{deliverable, events}`; `deliverable` null when its thought was deleted |
 
@@ -2487,6 +2487,29 @@ it, each over REST and MCP alike:
   `SPEC_NOT_FOUND` names it (`left`), and a failed record leaves it for the same call to
   record again. A text is matched by the thought's fingerprint, which ignores letter case
   and runs of white space: two checkpoints that differ only there name one deliverable.
+- **Its support record** (SMD-3896 PR 3, `docs/support-records.md`). Once the
+  deliverable is recorded, its thought's support record is written: the spec, relation
+  `derived_from`, in set 1, coverage `unknown` — the spec is what the output was built
+  against, not all it rests on. It goes through `capture_thought`'s own path: a short
+  write of its own after the deliverable's, as the key, its fingerprint the deliverable's
+  text, the spec cited `capture_deliverable/support` in the query log when written.
+  `support` in the reply is that write's answer as `capture_thought`'s `support` gives it
+  (written, unchanged, a refusal, or `UNAVAILABLE` with its reason), the same value
+  through both doors, and MCP's text one line after the deliverable's. The deliverable
+  stands whichever it is. A deliverable found recorded already (the same call again)
+  gets the record only where none stands, so a record that did not land is written by
+  the same call again; a record standing, any writer's — one `update_thought` made fuller,
+  say — is left as it is (review pass 1), and `support` is that record read back in the
+  unchanged shape with `leftAsItIs: true`, MCP's line "Support record left as it is": its
+  state, each source fallen in a set that falls (a superseded one with its successor, as
+  record_support names it), and whether the text moved since. Unlike record_support's own
+  answer, which refuses a missing source, it can list a source `forgotten` or `gone`
+  since the record was written. A read of the standing record that raises writes
+  nothing, since the write could replace a fuller record (review pass 2): `support` is
+  `UNAVAILABLE` with `readFailed: true`, its words saying the read failed (review pass
+  3), the deliverable standing: a store's fault retryable, by the same call again; an
+  answer the server does not read `answer_unread`, an operator's to mend, as the write's
+  is. Only a write key calls it, so a key that cannot read never meets a record's refusal.
 - **What remains for SMD-4248:**
   - another key capturing the same text while this call's model calls run has its row
     merged into by this call's capture, before this call is refused;

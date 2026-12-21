@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
- * test-replay.ts — the CI replay gate (SMD-1295). Offline: real PostgreSQL 17 in
- * WASM (PGlite) with pgvector, no service container, no model, no key, under a
+ * test-replay.ts — the CI replay gate (SMD-1295). Offline, by default: real PostgreSQL
+ * 17 in WASM (PGlite) with pgvector, no service container, no model, no key, under a
  * minute. It replays a committed, content-free fixture through the shipped VECTOR
  * arm — match_thoughts, the candidate scan the server's search sits on — and
  * fails when recall@5 drops past the fixture's floor, so a change that reorders
@@ -26,17 +26,17 @@
  * arm and fail — the deliberate-regression check the ticket's Verify asks for,
  * self-contained rather than a git-revert.
  *
+ * From the repository's root, on PGlite, then on PostgreSQL 16 (SMD-5549):
  *   bun db/test-replay.ts
+ *   db/with-postgres.sh env OB1_SCHEMA_ENGINE=postgres bun db/test-replay.ts
  */
 
-import { PGlite } from "@electric-sql/pglite";
-import { vector } from "@electric-sql/pglite/vector";
-import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { migrationValues, substituteMigration, DEFAULT_TRGM_INDEX } from "./config.mjs";
 import { createAssert, seededRandom } from "./test-support.ts";
+import { closeEngine, engineName, engineVariant, openBrain } from "./suite-database.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const { assert, report } = createAssert();
@@ -51,8 +51,10 @@ const fixture: Fixture = JSON.parse(readFileSync(join(HERE, "..", "evals", "fixt
 const { dim, recallFloor, thoughts, queries } = fixture;
 
 // Schema at the fixture's width (not the shipped default), so the committed
-// vectors bind. Everything else is the real migration set.
-const db = new PGlite({ extensions: { vector, pg_trgm } });
+// vectors bind. Everything else is the real migration set, on the engine
+// OB1_SCHEMA_ENGINE names (suite-database.ts; SMD-5549).
+const db = await openBrain();
+console.log(`On ${engineName()}`);
 const MIGRATIONS = join(HERE, "migrations");
 const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).sort();
 for (const f of files) {
@@ -97,4 +99,5 @@ const randomMean = randomSum / queries.length;
 assert(randomMean < recallFloor, `an unrelated ranking fails the floor (${randomMean.toFixed(3)} < ${recallFloor}) — a scrambling regression would score like this`);
 
 await db.close();
-report();
+await closeEngine();
+report(engineVariant());

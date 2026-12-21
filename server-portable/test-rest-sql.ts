@@ -4213,7 +4213,7 @@ console.log("\n[20] The priority a capture's text states (SMD-3670): with OB1_IN
   }
 }
 
-console.log("\n[21] Deliverables through both doors (SMD-1715 PR 2, migration 134): a write key captures output against a spec — a thought whose text closes with its checkpoint line and whose derived_from is the spec, unverified; the same again from its key unchanged, from another key refused naming the first; its maker refused verification and a key that wrote its thought too, another key verifies, a move not allowed refused naming it, the maker corrects; the history any key reads, the finding named apart from the call's outcome; a read key sees neither writer (the ticket's Verify) and a capture key may call neither; a spec naming nothing refused before any thought is written, the spec's own text refused, a thought that is no deliverable refused");
+console.log("\n[21] Deliverables through both doors (SMD-1715 PR 2, migration 134): a write key captures output against a spec — a thought whose text closes with its checkpoint line and whose derived_from is the spec, unverified; the same again from its key unchanged, from another key refused naming the first; its maker refused verification and a key that wrote its thought too, another key verifies, a move not allowed refused naming it, the maker corrects; the history any key reads, the finding named apart from the call's outcome; a read key sees neither writer (the ticket's Verify) and a capture key may call neither; a spec naming nothing refused before any thought is written, the spec's own text refused, a thought that is no deliverable refused; its support record (SMD-3896 PR 3) derived_from the spec in set 1, coverage unknown, said through both doors, the same again unchanged, a fuller record standing left as it is by the same call again, a brain without record_support UNAVAILABLE beside a deliverable that stands, a capture key's refused call writing none, and supersededAmong naming the newest successor by (created_at, id) descending, as ob1_superseded_by does");
 {
   type D = { thoughtId: string; specRef: string; checkpoint: string; status: string; capturedBy: string; verification: { method: string; finding: string; by: string } | null };
   const spec = String((await rest("POST", "/v1/thoughts", { content: "[21] the spec: ship the widget, with its tests passing" })).body.id);
@@ -4243,6 +4243,91 @@ console.log("\n[21] Deliverables through both doors (SMD-1715 PR 2, migration 13
       && await rowState(id) === captured,
     `a write key captures it: unverified, its thought's text closing with the checkpoint line and derived from the spec, the capture said by its safe fields alone; the same again unchanged over MCP, capturing nothing; from another key, and at a checkpoint differing only in case, 409 naming the one that stands; the thought's row and audit untouched by them (${cap.status} ${JSON.stringify(capSummary).slice(0, 120)} | ${again.text.slice(0, 60)} | ${rivalAgain.status} ${rivalAgain.body.code} | ${casedAgain.status})`);
 
+  // Its support record (SMD-3896 PR 3): the deliverable rests on its spec, derived_from in set 1, coverage unknown,
+  // written after the record as the key; the reply's `support` is the write's answer through both doors, the same call
+  // again unchanged, and thought_support reads it.
+  type SW = { ok: boolean; unchanged?: boolean; leftAsItIs?: boolean; facetId?: string; replacedFacetId?: string | null; entries?: number; sets?: number; state?: string; error?: string; reason?: string; retryable?: boolean };
+  const capSupport = cap.body.support as SW;
+  const againSupport = again.sc.support as SW;
+  const supportRead = await rest("GET", `/v1/thoughts/${id}/support`, undefined, KEYS.reader);
+  const readBody = supportRead.body as { origin: string; state: string; coverage: string; entries: unknown[]; writer: { name?: string } | null; recipe: unknown };
+  const viaMcp = await mcp("capture_deliverable", { content: "[21] shipped the gadget over MCP", spec, checkpoint: "m1" });
+  const mcpSupport = viaMcp.sc.support as SW;
+  const mcpThought = String((viaMcp.sc.deliverable as D | undefined)?.thoughtId);
+  const mcpRead = await mcp("thought_support", { id: mcpThought }, KEYS.reader);
+  assert(capSupport?.ok === true && capSupport.unchanged === false && capSupport.replacedFacetId === null && capSupport.entries === 1 && capSupport.sets === 1 && capSupport.state === "supported"
+      && againSupport?.ok === true && againSupport.unchanged === true && againSupport.leftAsItIs === true && againSupport.facetId === capSupport.facetId && /\n\nSupport record left as it is \(/.test(again.text)
+      && supportRead.status === 200 && readBody.origin === "support" && readBody.state === "supported" && readBody.coverage === "unknown" && readBody.recipe === null
+      && same(readBody.entries, [{ sourceId: spec, relation: "derived_from", set: 1, sourceState: "standing" }]) && readBody.writer?.name === "writer"
+      && !viaMcp.isError && mcpSupport?.ok === true && mcpSupport.unchanged === false && new RegExp(`\\n\\nSupport record written as ${mcpSupport.facetId}: 1 entry in 1 set; it reads supported\\.$`).test(viaMcp.text)
+      && mcpRead.sc.coverage === "unknown" && same(mcpRead.sc.entries, [{ sourceId: spec, relation: "derived_from", set: 1, sourceState: "standing" }]),
+    `the deliverable's support record: derived_from its spec in set 1, coverage unknown, its writer the key, said in the reply over REST and over MCP (value and words), the same call again leaving it as it is (${JSON.stringify(capSupport)} | ${JSON.stringify(againSupport)} | ${JSON.stringify(readBody).slice(0, 160)} | ${viaMcp.text.slice(-120)})`);
+
+  // A retry never replaces a record standing (review pass 1: the same call again wrote the spec's record over a fuller
+  // one): update_thought gives the deliverable a fuller record, and capture_deliverable again, through both doors,
+  // leaves it standing, its answer the standing record read back, `leftAsItIs`, nothing written.
+  const fuller = await rest("PATCH", `/v1/thoughts/${id}`, { support: { entries: [{ source_id: spec, relation: "derived_from", set: 1 }, { source_id: mcpThought, relation: "supports", set: 1 }], coverage: "complete" } });
+  const fullerId = (fuller.body.support as SW | undefined)?.facetId;
+  const retryRest = await rest("POST", "/v1/deliverables", { content: out, spec, checkpoint: "c0ffee1" });
+  const retryMcp = await mcp("capture_deliverable", { content: out, spec, checkpoint: "c0ffee1" });
+  const afterRetry = (await rest("GET", `/v1/thoughts/${id}/support`, undefined, KEYS.reader)).body as { coverage: string; entries: unknown[]; facetId: string | null };
+  const supportRows = Number(((await sql`SELECT count(*)::int AS n FROM thought_facets WHERE thought_id = ${id}::uuid AND kind = 'support'`)[0] as { n: number }).n);
+  assert(fuller.status === 200 && fullerId !== undefined && fullerId !== capSupport.facetId
+      && retryRest.status === 200 && retryRest.body.outcome === "unchanged" && same(retryRest.body.support, { ok: true, unchanged: true, leftAsItIs: true, facetId: fullerId, state: "supported", fallen: [], thoughtMoved: false })
+      && !retryMcp.isError && same(retryMcp.sc.support, retryRest.body.support) && new RegExp(`\\n\\nSupport record left as it is \\(${fullerId}\\): a record stands already, which this call does not replace \\(thought_support reads it\\); it reads supported\\.$`).test(retryMcp.text)
+      && afterRetry.facetId === fullerId && afterRetry.coverage === "complete" && afterRetry.entries.length === 2 && supportRows === 2,
+    `a fuller record update_thought wrote on the deliverable stands through the same capture_deliverable again, over REST and MCP: the answer the standing record, left as it is, nothing written (${fuller.status} ${fullerId} | ${JSON.stringify(retryRest.body.support)} | ${retryMcp.text.slice(-160)} | ${JSON.stringify(afterRetry).slice(0, 160)} | ${supportRows} rows)`);
+
+  // A support write the brain cannot take (record_support renamed away for the call, a brain before 173):
+  // the deliverable stands, recorded, and the reply says UNAVAILABLE in the server's words; the same call again, once
+  // the brain has it, writes the record.
+  const unheldText = "[21] output whose support record cannot be written";
+  await sql.unsafe(`ALTER FUNCTION record_support(uuid, jsonb) RENAME TO record_support_away`);
+  let unheld: Reply;
+  try {
+    unheld = await mcp("capture_deliverable", { content: unheldText, spec, checkpoint: "u1" });
+  } finally {
+    await sql.unsafe(`ALTER FUNCTION record_support_away(uuid, jsonb) RENAME TO record_support`);
+  }
+  const unheldSupport = unheld.sc.support as SW;
+  const unheldThought = String((unheld.sc.deliverable as D | undefined)?.thoughtId);
+  const unheldAgain = await rest("POST", "/v1/deliverables", { content: unheldText, spec, checkpoint: "u1" });
+  assert(!unheld.isError && unheld.sc.outcome === "captured" && (unheld.sc.deliverable as D | undefined)?.status === "unverified"
+      && same(unheldSupport, { ok: false, error: "UNAVAILABLE", retryable: false, reason: "no_record_support" })
+      && /\n\nSupport record not written — the brain did not take it: this brain has no record_support: migration 173 is not applied \(UNAVAILABLE\)\. The deliverable stands, recorded\. An operator must apply migration 173/.test(unheld.text)
+      && unheldAgain.status === 200 && unheldAgain.body.outcome === "unchanged" && (unheldAgain.body.support as SW)?.ok === true && (unheldAgain.body.support as SW)?.unchanged === false
+      && (await rest("GET", `/v1/thoughts/${unheldThought}/support`, undefined, KEYS.reader)).body.coverage === "unknown",
+    `a support write the brain cannot take leaves the deliverable recorded, the reply saying UNAVAILABLE and what an operator must do; the same call again writes the record (${JSON.stringify(unheldSupport)} | ${unheld.text.slice(-200)} | ${unheldAgain.status} ${JSON.stringify(unheldAgain.body.support)})`);
+
+  // The successor the left-as-it-is answer names for a fallen source (review pass 3): supersededAmong's, the newest by
+  // (created_at, id) descending, as 068's ob1_superseded_by holds it — an older successor never, and of two at one
+  // created_at the greater id, whichever was written first (two olds, their tied successors written in each order).
+  {
+    const ids = Array.from({ length: 8 }, () => crypto.randomUUID());
+    const [olderA, olderB, ...rest6] = ids;
+    const [earlyA, earlyB] = rest6.slice(0, 2);
+    const [lowA, highA] = rest6.slice(2, 4).sort(), [lowB, highB] = rest6.slice(4, 6).sort();
+    const put = (tid: string, supersedes: string | null, at: string) =>
+      sql`INSERT INTO thoughts (id, content, metadata, supersedes, created_at) VALUES (${tid}::uuid, ${`[21] successor rule ${tid}`}, '{}'::jsonb, ${supersedes}::uuid, ${at}::timestamptz)`;
+    await put(olderA, null, "2026-01-01T00:00:00Z");
+    await put(olderB, null, "2026-01-01T00:00:00Z");
+    await put(earlyA, olderA, "2026-01-02T00:00:00Z");
+    await put(earlyB, olderB, "2026-01-02T00:00:00Z");
+    await put(lowA, olderA, "2026-01-03T00:00:00Z");
+    await put(highA, olderA, "2026-01-03T00:00:00Z");
+    await put(highB, olderB, "2026-01-03T00:00:00Z");
+    await put(lowB, olderB, "2026-01-03T00:00:00Z");
+    let named: Record<string, string>, projected: Record<string, string>;
+    try {
+      named = await (await db()).supersededAmong([olderA, olderB]);
+      projected = Object.fromEntries(((await sql`SELECT old_id::text AS o, new_id::text AS n FROM ob1_superseded_by WHERE old_id = ANY(${sql.array([olderA, olderB], "TEXT")}::uuid[])`) as { o: string; n: string }[]).map((r) => [r.o, r.n]));
+    } finally {
+      await sql`DELETE FROM thoughts WHERE id = ANY(${sql.array(ids, "TEXT")}::uuid[])`;
+    }
+    assert(named[olderA] === highA && named[olderB] === highB && projected[olderA] === highA && projected[olderB] === highB && Object.keys(named).length === 2,
+      `supersededAmong names each old thought's newest successor by (created_at, id) descending, as ob1_superseded_by does: never the older successor, and of two at one time the greater id, written first or last (${JSON.stringify({ named, projected, want: { [olderA]: highA, [olderB]: highB } })})`);
+  }
+
   // Verification: the maker refused, another key verifies, a move not allowed refused, the maker corrects.
   const byMaker = await rest("POST", `/v1/deliverables/${id}/verifications`, { status: "verified", method: "self-review", finding: "looks right" });
   const byMakerM = await mcp("verify_deliverable", { id, status: "verified", method: "self-review", finding: "looks right" });
@@ -4271,10 +4356,14 @@ console.log("\n[21] Deliverables through both doors (SMD-1715 PR 2, migration 13
   const [readerCap, readerVer, hookCap] = [await rest("POST", "/v1/deliverables", { content: "[21] a reader's output", spec, checkpoint: "r" }, KEYS.reader),
     await rest("POST", `/v1/deliverables/${id}/verifications`, { status: "verified", method: "m", finding: "f" }, KEYS.reader),
     await rest("POST", "/v1/deliverables", { content: "[21] a hook's output", spec, checkpoint: "h" }, KEYS.hook)];
+  // A capture-only key is refused the whole call before anything is written, so no record of its is ever written or
+  // refused (SMD-3896 PR 3: a refusal would tell it whether a source exists, as PR 2's REFUSED_SUPPORT_SCOPE guards).
+  const hookWrote = Number(((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[21] a hook''s output%'`)[0] as { n: number }).n);
   assert(!readerTools.includes("capture_deliverable") && !readerTools.includes("verify_deliverable") && readerTools.includes("deliverable_history")
       && writerTools.includes("capture_deliverable") && writerTools.includes("verify_deliverable")
-      && readerCap.status === 403 && readerCap.body.code === "FORBIDDEN" && readerVer.status === 403 && hookCap.status === 403 && hookCap.body.code === "FORBIDDEN",
-    `a read key's tools/list holds neither writer (the history, yes), a write key's both; a read key and a capture key are refused them 403 (${readerCap.status} ${readerVer.status} ${hookCap.status})`);
+      && readerCap.status === 403 && readerCap.body.code === "FORBIDDEN" && readerVer.status === 403 && hookCap.status === 403 && hookCap.body.code === "FORBIDDEN"
+      && !("support" in hookCap.body) && hookWrote === 0,
+    `a read key's tools/list holds neither writer (the history, yes), a write key's both; a read key and a capture key are refused them 403, the capture key's call writing no thought and no support record (${readerCap.status} ${readerVer.status} ${hookCap.status} ${hookWrote})`);
 
   // Text that is a thought already, not a deliverable, is refused and captures nothing (the maintainer's choice, review
   // pass 1: the capture landed on it, its derived_from never set, and the caller became the recorder of another key's
@@ -8051,7 +8140,7 @@ console.log("\n[42] Support records through both doors (SMD-3896 PR 2, migration
   const fingerprintOf = async (text: string) => String((await sql`SELECT content_fingerprint_of(${text}) AS f`)[0].f);
   const standingWriter = async (id: string) => ((await sql`SELECT payload->'writer' AS w FROM thought_facets WHERE thought_id = ${id}::uuid AND kind = 'support' AND valid_until IS NULL AND superseded_by IS NULL`)[0]?.w ?? null) as Record<string, unknown> | null;
   const [writerAgent] = (await sql`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = 'writer'`) as { id: string }[];
-  type SW = { ok: boolean; unchanged?: boolean; facetId?: string; replacedFacetId?: string | null; entries?: number; sets?: number; state?: string; error?: string; sources?: { sourceId: string; forgotten?: boolean }[]; fallen?: unknown[] };
+  type SW = { ok: boolean; unchanged?: boolean; leftAsItIs?: boolean; facetId?: string; replacedFacetId?: string | null; entries?: number; sets?: number; state?: string; error?: string; sources?: { sourceId: string; forgotten?: boolean }[]; fallen?: unknown[] };
   try {
     const a = await ins("[42] support: the first report"), b = await ins("[42] support: the second report");
     const record = { entries: [{ source_id: a, relation: "supports", set: 1 }, { source_id: b, relation: "supports", set: 2 }], coverage: "complete" };

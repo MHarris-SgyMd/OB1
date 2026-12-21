@@ -5810,7 +5810,7 @@ const AGGREGATE_ENV_KEYS = ["NEEDS", "MAY_SKIP"];
  * skip it: publish-test-counts, on a push to main, where nothing is gated.
  */
 const CHANGES_JOB = "changes";
-const AGGREGATE_GATED = ["portable-server", "db-schema", "replay-gate", "db-live", "data-layer", "preflight-rest", "deploy-stack", "deploy-stack-brains", "deploy-stack-auth", "deploy-stack-observability", "auth-poc"];
+const AGGREGATE_GATED = ["portable-server", "db-schema", "db-schema-pg", "replay-gate", "db-live", "data-layer", "preflight-rest", "deploy-stack", "deploy-stack-brains", "deploy-stack-auth", "deploy-stack-observability", "auth-poc"];
 const gatedIf = (job: string): string =>
   `\${{ !cancelled() && (needs.${CHANGES_JOB}.result != 'success' || (needs.${CHANGES_JOB}.outputs.code != 'false' && !contains(format(' {0} ', needs.${CHANGES_JOB}.outputs.skip), ' ${job} '))) }}`;
 /**
@@ -11476,7 +11476,7 @@ const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "SETUP.md": { by: ["recipes/session-capture-hook/test-session-capture.mjs", "server-portable/preflight.ts"], why: "named in preflight's messages and by the hook's test (repo-consistency)" },
   "db/README.md": { by: ["db/bench-hnsw.ts", "db/ingest-records.ts", "db/test-schema/part-1.ts", "db/test-schema/part-2.ts", "deploy/tier.sh", "evals/eval-jev-gate.ts", "scripts/assemble-release.ts", "scripts/check-landing.ts", "server-portable/brain-info.ts", "server-portable/preflight.ts", "server-portable/render.ts", "server-portable/test-server.ts", "server-portable/test-thoughts.ts"], why: "named in messages and as test data; its suites' counts moved to the wiki (SMD-3614), and no [doc] section reads it" },
   "docs/01-getting-started.md": { by: ["db/test-schema/part-1.ts", "recipes/entity-wiki/generate-wiki.mjs"], why: "named in test-schema [3]'s label (its columns hard-coded) and by scripts no job runs" },
-  "docs/agent-runner.md": { by: ["scripts/agent-runner/probes-check.ts", "scripts/agent-runner/start-flags-check.ts"], why: "named in the self-check's assertion text (the probe list matches the design) and a refused-path case; it opens no file; start-flags-check.ts reads it for how the start flags are written, in a step repo-consistency runs" },
+  "docs/agent-runner.md": { by: ["scripts/agent-runner/probes-check.ts", "scripts/agent-runner/run-machine-check.ts", "scripts/agent-runner/start-flags-check.ts"], why: "probes-check.ts names it in its assertion text (the probe list matches the design) and in a refused-path case, and opens no file; start-flags-check.ts reads it for how the start flags are written, and run-machine-check.ts for its four tables of the run's machine (SMD-5374), each in a step repo-consistency runs" },
   "docs/claim-validity.md": { by: ["db/test-schema/part-6.ts"], why: "named in the comment lines of the partly settled mark's migration, which test-schema [150] holds as text against the file; the suite opens no document" },
   "docs/connector-taxonomy.md": { by: ["docs/connector-registry.json", "scripts/connector-registry.ts"], why: "read by connector-registry.ts, which the checker (repo-consistency) runs; the registry names it as its spec" },
   "docs/vendored-disposition.md": { by: ["scripts/connector-registry.ts"], why: "read by connector-registry.ts, which the checker (repo-consistency) runs" },
@@ -13114,6 +13114,7 @@ checkReadsRecorded();
 const MAP_ALWAYS_RUN: Record<string, string> = {
   "deploy-stack": "runs the compose stack and does not watch, so its list lacks what a container read through a mount; it reads half the tree, and watching would skip it for almost no pull request (3 of 100, SMD-2435's replay of 2026-11-23)",
   "deploy-stack-brains": "runs the compose stack twice over, and canary.sh has git read the tree back",
+  "db-schema-pg": "is new with SMD-5549, so main has no record of its reads yet: it joins MAP_LISTS once its list is seen stable over main's runs, as the first six jobs' were (SMD-2435's measurement); its containers mount nothing of the checkout, as db-live's do",
 };
 /**
  * What a job MAP_LISTS names, and WATCHED does not, may ask of docker or podman: a container started, asked after and
@@ -16292,8 +16293,9 @@ checkDefinerPins();
 // read here: the install leaves them out (`bun install --production`), and
 // an import of one from a script fails this check as any package's does.
 const RUNNER_PACKAGES: Record<string, string[]> = {
-  // SMD-5373's state machine. No file imports it yet: stage 2 (SMD-5374) adds its module here.
-  xstate: [],
+  // SMD-5373's state machine (SMD-5374): the run's machine and its fold, and the machine walked as a graph with
+  // `xstate/graph`, which the self-check alone loads (run-machine-check.ts).
+  xstate: ["scripts/agent-runner/run-machine.ts", "scripts/agent-runner/run-machine-graph.ts"],
 };
 const SCRIPTS_MANIFEST = "scripts/package.json";
 const SCRIPTS_LOCK = "scripts/bun.lock";
