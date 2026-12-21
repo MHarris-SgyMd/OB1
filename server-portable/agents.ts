@@ -57,7 +57,7 @@
  * 010, rather than a server that refuses to start.
  */
 
-import type { Principal } from "./auth.ts";
+import { isClientScope, type Principal } from "./auth.ts";
 import type { AgentResolution, ThoughtStore } from "./store.ts";
 import { sqlState } from "./sqlstate.ts";
 
@@ -184,7 +184,7 @@ export function recordedScope(principal: Principal): string | undefined {
   // its tokens holds, so recording each token's would rewrite the row on every change of scope, a write per request
   // between two sign-ins of one client, and the column would show churn, not a privilege change. Recorded NULL, as a
   // forwarder's is.
-  return principal.scope === "forward" || principal.name.startsWith("oauth:") ? undefined : principal.scope;
+  return !isClientScope(principal.scope) || principal.name.startsWith("oauth:") ? undefined : principal.scope;
 }
 
 export class AgentResolver {

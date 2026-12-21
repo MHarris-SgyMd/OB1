@@ -796,7 +796,7 @@ up. `bun api.ts` serves it on `PORT` (default 8000).
 Required in every environment:
 
 ```
-MCP_ACCESS_KEYS              name:scope:sha256 entries, scope read | write | capture | forward (no caller's; SMD-2284) — bun keygen.ts mints one (or the legacy MCP_ACCESS_KEY, one raw key, write scope)
+MCP_ACCESS_KEYS              name:scope:sha256 entries, scope read | write | capture | forward (no caller's; SMD-2284) | run, coordinate (no caller's: n8n's and the coordinator's, read by nothing yet; SMD-5499) — bun keygen.ts mints one (or the legacy MCP_ACCESS_KEY, one raw key, write scope)
 DATABASE_URL                 the brain's postgres:// connection string — the SQL store, the default
 OPENROUTER_API_KEY           embeddings, and metadata extraction unless OB1_CHAT_BASE_URL gives chat its own endpoint — then OB1_CHAT_API_KEY (neither needed for a local endpoint)
 ```

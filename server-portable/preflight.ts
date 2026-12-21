@@ -25,7 +25,7 @@
  */
 
 import { createStore, databaseUrl, DEFAULT_STORE, maskUrl, missingDatabaseUrl, POSTGREST_RETIRED, storeKind, type StoreEnv } from "./store.ts";
-import { parseKeyRecords } from "./auth.ts";
+import { isClientScope, parseKeyRecords, SCOPES, SERVICE_SCOPES } from "./auth.ts";
 import { DEFAULT_MAX_TOKENS } from "./chunk.ts";
 import { isRedirect, resolveEmbedConfig, resolveProviderEndpoints, shownBase, shownLocation, stringOr, type ProviderEndpoint } from "./embed.ts";
 import { EGRESS_UNITS, KEYED_UNITS, hostOf, localKnob, type EgressTerm, type EgressUnit } from "./egress.ts";
@@ -1557,21 +1557,22 @@ if (!env.MCP_ACCESS_KEYS && !env.MCP_ACCESS_KEY) {
 } else if (env.MCP_ACCESS_KEYS) {
   const { keys, problems } = accessKeys;
   if (problems.length) {
-    for (const p of problems) add("access keys", "fail", p, "bun keygen.ts --name <client> --scope read|write|capture|forward");
+    for (const p of problems) add("access keys", "fail", p, `bun keygen.ts --name <client> --scope ${SCOPES.join("|")}`);
   } else {
     // A capture-only key (SMD-1298) adds thoughts and reads nothing: it counts
     // as a capturer here and as a writer for the "every key can write" warning,
-    // since either kind of leak can put a thought into the brain. A forwarder
-    // (SMD-2284) is no server's caller: it is neither, and a list of
-    // forwarders alone is a server no client can reach. The legacy single
-    // key, set beside the list, is one more client, with write scope.
-    const clients = keys.filter((k) => k.scope !== "forward");
+    // since either kind of leak can put a thought into the brain. A service's
+    // key (a forwarder's, SMD-2284; a run or coordinate key, SMD-5499) is no
+    // server's caller: it is neither, and a list of services' keys alone is a
+    // server no client can reach. The legacy single key, set beside the list,
+    // is one more client, with write scope.
+    const clients = keys.filter((k) => isClientScope(k.scope));
     const legacyClient = env.MCP_ACCESS_KEY ? 1 : 0;
     const capturers = clients.filter((k) => k.scope !== "read").length + legacyClient;
     add("access keys", "ok",
         `${keys.length} key(s): ${keys.map((k) => `${k.name}(${k.scope})`).join(", ")}`);
     if (clients.length + legacyClient === 0) {
-      add("access keys scope", "fail", "every key is a forwarder — a forward-scope key is no caller's, so no client can authenticate",
+      add("access keys scope", "fail", `every key is a service's (${SERVICE_SCOPES.join(", ")}) — no caller holds such a key, so no client can authenticate`,
           "Mint a client key: bun keygen.ts --name laptop --scope write");
     } else if (capturers === 0) {
       add("access keys scope", "warn", "every key is read-only — capture_thought will not be registered for anyone",

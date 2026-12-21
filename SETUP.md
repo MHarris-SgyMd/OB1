@@ -437,6 +437,15 @@ so test a guess at a key; and of any caller's name, whether an operator has
 ordered that name's listen streams ended (`end_listen_streams`), and when.
 Nothing more. Give it to no client.
 
+Two more, `--scope run` and `--scope coordinate`, are no caller's either: they
+are for the run path the coordinator's record draws
+([`docs/brain-coordinator.md`](docs/brain-coordinator.md), SMD-3477). n8n will
+hold the run key, which alone grants nothing and with an open run's id acts as
+that run's caller, held to the run's bound; the coordinator will hold the
+coordinate key, which opens the runs of declared tasks and reports a run's end.
+Nothing reads either yet (SMD-5499): every server refuses each as it refuses a
+forward key alone, so a stack needs neither until runs are built.
+
 That matters because the key can travel in the URL (`?key=…`). Claude Desktop's
 custom connectors are URL-only, so Daemonic Brain keeps that form — but query
 strings reach access logs, browser history and shell history. A read-only key limits what

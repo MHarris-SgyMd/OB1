@@ -12,7 +12,7 @@
  *                           nothing listens on and refused at once; [11] says why)
  */
 
-import { authenticate, bearerOf, hashKey, headerKeys, KEY_HEADERS, parseKeyRecords, canCapture, canRead, canWrite, presentedKeys, queryOf, secretMatches, CLIENT_SCOPES, SCOPES } from "./auth.ts";
+import { authenticate, bearerOf, hashKey, headerKeys, KEY_HEADERS, parseKeyRecords, canCapture, canRead, canWrite, presentedKeys, queryOf, secretMatches, CLIENT_SCOPES, isClientScope, SCOPES, SERVICE_SCOPES } from "./auth.ts";
 import { actorPayload } from "./store.ts";
 import { createAssert, RuntimeUrl } from "../db/test-support.ts";
 import { mcpClient, serveMcp } from "./test-support.ts";
@@ -33,11 +33,16 @@ const READ_KEY = "r".repeat(64);
 const CAPTURE_KEY = "c".repeat(64);
 // The forwarder (SMD-2284): no caller's, the MCP server's own key when it forwards a client's.
 const FORWARD_KEY = "f".repeat(64);
+// The run path's two (SMD-5499), no caller's either: n8n's run key and the coordinator's.
+const RUN_KEY = "u".repeat(64);
+const COORDINATE_KEY = "o".repeat(64);
 const KEYS = [
   `laptop:write:${hashKey(WRITE_KEY)}`,
   `chatgpt:read:${hashKey(READ_KEY)}`,
   `session-hook:capture:${hashKey(CAPTURE_KEY)}`,
   `mcp-forwarder:forward:${hashKey(FORWARD_KEY)}`,
+  `n8n-run:run:${hashKey(RUN_KEY)}`,
+  `coordinator:coordinate:${hashKey(COORDINATE_KEY)}`,
 ].join(",");
 
 console.log("[1] Keys are stored as hashes, never as keys");
@@ -60,7 +65,7 @@ console.log("\n[2] Parsing rejects a config that stores raw keys");
 {
   const good = parseKeyRecords(KEYS);
   assert(good.problems.length === 0, "a well-formed config parses cleanly");
-  assert(good.keys.length === 4, "…yielding all four keys");
+  assert(good.keys.length === 6, "…yielding all six keys");
   assert(good.keys.map((k) => k.scope).sort().join() === [...SCOPES].sort().join(), "…one of each scope the module names");
 
   /**
@@ -78,15 +83,15 @@ console.log("\n[2] Parsing rejects a config that stores raw keys");
   assert(/keygen\.ts/.test(dup.problems[0] ?? ""), "…and how to mint a separate key");
   // The mirror: it must be the SHARED digest that trips this, not merely having
   // two keys. A check that rejected every multi-key config would also pass above.
-  assert(parseKeyRecords(KEYS).problems.length === 0, "four names with distinct digests still parse cleanly");
+  assert(parseKeyRecords(KEYS).problems.length === 0, "six names with distinct digests still parse cleanly");
 
   const raw = parseKeyRecords(`laptop:write:${WRITE_KEY}`);
   assert(raw.problems.length > 0, "a raw key in the hash position is rejected");
   assert(/Store the HASH, not the key/.test(raw.problems[0]), "…with an explanation");
   assert(/keygen\.ts/.test(raw.problems[0]), "…and the command to mint one properly");
 
-  assert(parseKeyRecords("laptop:admin:" + hashKey("x")).problems.some((p) => /expected read, write, capture or forward/.test(p)),
-    "an unknown scope is rejected, naming the four");
+  assert(parseKeyRecords("laptop:admin:" + hashKey("x")).problems.some((p) => /expected read, write, capture, forward, run, coordinate$/.test(p)),
+    "an unknown scope is rejected, naming the six");
   assert(parseKeyRecords("laptop:admin:" + hashKey("x")).keys.length === 0, "…and yields no key");
   assert(parseKeyRecords("no-colons").problems.some((p) => /name:scope:sha256/.test(p)),
     "a malformed entry is rejected");
@@ -94,7 +99,7 @@ console.log("\n[2] Parsing rejects a config that stores raw keys");
     "a duplicate key name is rejected");
 
   const commented = parseKeyRecords(`# a comment\n${KEYS}\n\n`);
-  assert(commented.keys.length === 4 && commented.problems.length === 0,
+  assert(commented.keys.length === 6 && commented.problems.length === 0,
     "comments and blank lines are ignored, so the value can be readable");
 }
 
@@ -116,10 +121,19 @@ console.log("\n[3] Authentication resolves a principal, or nothing");
   // — the REST core's forwarder slot — sees it.
   assert(authenticate(FORWARD_KEY, cfg) === null, "a forwarder key is NO principal to the vendored servers");
   assert(authenticate(FORWARD_KEY, cfg, { admit: CLIENT_SCOPES }) === null, "…nor to the core servers, which admit every caller's scope and not forward");
-  assert(!CLIENT_SCOPES.includes("forward") && SCOPES.includes("forward") && CLIENT_SCOPES.every((x) => SCOPES.includes(x)), "CLIENT_SCOPES is every scope but forward");
+  assert(SCOPES.every((s) => isClientScope(s) !== SERVICE_SCOPES.includes(s as never)) && CLIENT_SCOPES.every((s) => SCOPES.includes(s)) && SERVICE_SCOPES.every((s) => SCOPES.includes(s)),
+    "every scope is a caller's or a service's, never both: CLIENT_SCOPES is every scope but forward, run and coordinate");
+  assert(SERVICE_SCOPES.join() === "forward,run,coordinate" && CLIENT_SCOPES.join() === "read,write,capture", "…the three services' scopes and the three callers'");
   const f = authenticate(FORWARD_KEY, cfg, { admit: ["forward"] });
   assert(f?.name === "mcp-forwarder" && f?.scope === "forward", "…and resolves to its principal only where forward is asked for by name");
   assert(authenticate(WRITE_KEY, cfg, { admit: ["forward"] }) === null, "a client's key is no forwarder: a write key is refused where only forward is admitted");
+  // The run path's two keys (SMD-5499): no caller's, as a forwarder's is not, and nothing admits either yet.
+  for (const [what, raw] of [["run", RUN_KEY], ["coordinate", COORDINATE_KEY]] as const) {
+    assert(authenticate(raw, cfg) === null, `a ${what} key is NO principal to the vendored servers`);
+    assert(authenticate(raw, cfg, { admit: CLIENT_SCOPES }) === null, `…nor to the core servers, which admit every caller's scope and not ${what}`);
+    assert(authenticate(raw, cfg, { admit: ["forward"] }) === null, `…nor in the forwarder slot: a ${what} key is no forwarder`);
+    assert(authenticate(raw, cfg, { admit: [what] })?.scope === what, `…and resolves to its principal only where ${what} is asked for by name`);
+  }
   assert(authenticate(WRITE_KEY, cfg, { admit: ["read"] }) === null && authenticate(READ_KEY, cfg, { admit: ["read"] })?.scope === "read",
     "admission is by scope, not by kind of key: a write key is refused where only read is admitted");
   assert(authenticate("old-style-key", { MCP_ACCESS_KEY: "old-style-key" }, { admit: ["read", "capture"] }) === null,
@@ -147,6 +161,10 @@ console.log("\n[4] Scopes");
   const f = { name: "mcp-forwarder", scope: "forward", keyHash: hashKey(FORWARD_KEY) } as const;
   assert(!canWrite(f) && !canRead(f) && !canCapture(f), "forward scope may not write, read or capture — it is no caller's (SMD-2284)");
   assert(visibleToolNames({ scope: "forward" }).length === 0, "…and unlocks no tool");
+  for (const scope of ["run", "coordinate"] as const) {
+    const s = { name: `the-${scope}`, scope, keyHash: hashKey(scope) } as const;
+    assert(!canWrite(s) && !canRead(s) && !canCapture(s) && visibleToolNames({ scope }).length === 0, `${scope} scope may not write, read or capture, and unlocks no tool — it is no caller's (SMD-5499)`);
+  }
   // canRead, canCapture and canWrite restate the hierarchy for callers without a
   // tool name and for auth.ts's copies, which have no manifest: each agrees with
   // UNLOCKS, tools.ts's one statement of it, for every scope (SMD-1931).

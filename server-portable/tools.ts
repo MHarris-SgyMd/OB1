@@ -141,8 +141,11 @@ export const UNLOCKS: Readonly<Record<Scope, readonly ToolScope[]>> = {
   read: ["read"],
   capture: ["capture"],
   write: ["read", "capture", "write"],
-  // A forwarder's key reaches no tool (SMD-2284); no server admits it as a caller.
+  // A service's key reaches no tool: a forwarder's (SMD-2284), n8n's run key and the coordinator's (SMD-5499); no
+  // server admits one as a caller.
   forward: [],
+  run: [],
+  coordinate: [],
 };
 
 const SCOPE_OF: ReadonlyMap<ToolName, ToolScope> = new Map(TOOLS.map((t) => [t.name, t.scope]));
