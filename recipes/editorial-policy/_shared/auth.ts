@@ -55,6 +55,17 @@
  *   (agents.ts, recordedScope): 049's CHECK does not hold `forward`, and no
  *   migration widens it.
  *
+ *   Two more are no caller's either, for the run path the coordinator's record
+ *   draws (docs/brain-coordinator.md, "Credentials"; SMD-3477, SMD-5499): `run`,
+ *   the key n8n will hold, one per plugin (SMD-5535), which alone will grant
+ *   nothing and with an open run's id will be that run's bounded caller; and
+ *   `coordinate`, the coordinator's, which will open runs of declared tasks and
+ *   report a run's end. Nothing reads either yet: no server admits them, so
+ *   each is refused like an unknown key everywhere, and the registry, asked
+ *   only of an admitted key, holds no row for either. Once the run path admits
+ *   one, recordedScope sends its scope as none, as a forwarder's.
+ *   SERVICE_SCOPES names the three.
+ *
  *   Named keys, revocable independently. One per client, so retiring the key you
  *   pasted into a laptop does not break the rest.
  *
@@ -99,15 +110,26 @@
 import { Buffer } from "node:buffer";
 import { createHash, timingSafeEqual } from "node:crypto";
 
-export type Scope = "read" | "write" | "capture" | "forward";
+/** A scope a caller may hold: what the core servers admit, and what an operation or a tool group needs. */
+export type ClientScope = "read" | "write" | "capture";
+/** A scope no caller holds: a key one of the stack's own services holds, refused as a caller's everywhere. */
+export type ServiceScope = "forward" | "run" | "coordinate";
+export type Scope = ClientScope | ServiceScope;
 /** Every scope keygen.ts mints and parseKeyRecords accepts, in the order the docs list them. */
-export const SCOPES: readonly Scope[] = Object.freeze(["read", "write", "capture", "forward"]);
+export const SCOPES: readonly Scope[] = Object.freeze(["read", "write", "capture", "forward", "run", "coordinate"]);
 /**
- * The scopes a caller may hold: every one but `forward`, which is no caller's
- * and is read in the REST core's forwarder slot alone (SMD-2284). What the core
- * servers admit.
+ * The scopes a caller may hold: every one but the services' (SERVICE_SCOPES).
+ * What the core servers admit.
  */
-export const CLIENT_SCOPES: readonly Scope[] = Object.freeze(["read", "write", "capture"]);
+export const CLIENT_SCOPES: readonly ClientScope[] = Object.freeze(["read", "write", "capture"]);
+/**
+ * The scopes no caller holds: `forward`, read in the REST core's forwarder
+ * slot alone (SMD-2284), and `run` and `coordinate`, which nothing reads yet
+ * (SMD-5499). The registry records each it is asked of with no scope (agents.ts, recordedScope).
+ */
+export const SERVICE_SCOPES: readonly ServiceScope[] = Object.freeze(["forward", "run", "coordinate"]);
+/** True for a scope a caller may hold, false for a service's. */
+export const isClientScope = (s: Scope): s is ClientScope => (CLIENT_SCOPES as readonly Scope[]).includes(s);
 /**
  * The scopes a consumer admits when it does not say: the two every consumer
  * knew before SMD-1298. A server that registers a tool group for a capture key
@@ -179,7 +201,7 @@ export function parseKeyRecords(spec: string): { keys: KeyRecord[]; problems: st
     }
     const [name, scope, sha] = parts.map((p) => p.trim());
     if (!name) problems.push(`an entry has no name`);
-    if (!isScope(scope)) problems.push(`key "${name}" has scope "${scope}" — expected read, write, capture or forward`);
+    if (!isScope(scope)) problems.push(`key "${name}" has scope "${scope}" — expected ${SCOPES.join(", ")}`);
     if (!SHA256_HEX.test(sha)) {
       problems.push(
         `key "${name}" does not carry a SHA-256 hex digest. Store the HASH, not the key — mint one with: bun keygen.ts --name ${name || "client"} --scope ${scope || "read"}`
@@ -293,7 +315,7 @@ export function canWrite(p: Principal): boolean {
   return p.scope === "write";
 }
 
-/** True when the principal may use the tools that read — every scope but capture. */
+/** True when the principal may use the tools that read — read and write scope; not capture, and no service's. */
 export function canRead(p: Principal): boolean {
   return p.scope === "read" || p.scope === "write";
 }
