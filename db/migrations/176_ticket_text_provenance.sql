@@ -46,6 +46,10 @@
 --        not revoked. Linear's history never says the text is the
 --        maintainer's: only this record does. It stands whatever any other
 --        record says: the maintainer read the text;
+--      * a writer's kind, here and below, is the lower of the kind stored on
+--        its record and the registry's kind now (ob1_text_writer_kind): a key
+--        reclassified up leaves its earlier records at the kind they were
+--        written under, as 073 leaves its thoughts' trust;
 --      * otherwise each open record is classed by its sources, and the text is
 --        `outside` if any record is (taint: text drawn from outside text is
 --        outside, and a second writer's word does not wash it), `trusted` when
@@ -107,7 +111,12 @@
 --        (PROVENANCE_UNATTRIBUTED), an envelope not stating `write`
 --        (READ_ONLY_KEY), an agent holding no key not revoked (NO_ACTIVE_KEY).
 --        Any kind of key may record, on any ticket: its kind decides the
---        record's class.
+--        record's class. A record of the copy's text (no hashes) is of the text
+--        board-sync last copied, which may lag Linear or hold an edit the
+--        writer never read: `text` gives the copy's copied_at and
+--        linear_updated_at, and a writer who read the text names it by its
+--        hashes, as a decider pins an approval. An operator's vouch is a
+--        record like any: of the text its hashes, or the copy, name.
 --      * withdraw_ticket_text(p_id, p_actor): jsonb {outcome: withdrawn |
 --        nothing_to_withdraw | refused, code, message, record}. An operator
 --        key withdraws any open record, any other key its own.
@@ -140,9 +149,13 @@
 --   stamping any writer. The server first calls them in SMD-5001's PR 2.
 --
 -- SAFETY
---   One new table, its indexes and two refusing triggers; ten new functions
---   (three calls, the guard, six helpers); two of 174's functions replaced,
---   carried whole with the check added. Nothing else changes. MINOR under
+--   One new table, its indexes and two refusing triggers; eleven new
+--   functions (three calls, the guard, seven helpers); two of 174's functions
+--   replaced, carried whole with the check added. No row changes, but every
+--   open approval a decider not of operator kind gave before this file reads
+--   not live (untrusted_text) once it is applied, its text having no record,
+--   until the text is recorded (by an operator's vouch, or a record citing
+--   trusted sources) or the operator approves it. MINOR under
 --   MAINTAINING.md's versioning. A note or a source is text on a ticket, never
 --   on a thought: forget_thought does not reach it. test-schema [160],
 --   test-upgrade [20dg].
@@ -325,6 +338,15 @@ BEGIN
     IF v_ref IS NULL THEN
       RAISE EXCEPTION USING MESSAGE = format('a source of kind %s names no ref', v_kind), ERRCODE = 'invalid_parameter_value';
     END IF;
+    -- One spelling per source of a known kind, so a source given two ways is
+    -- one: a commit's sha and a thought's id lower-cased, a ticket key upper-
+    -- cased, a pull request's bare `#` dropped (review pass 2).
+    v_ref := CASE
+      WHEN v_kind = 'commit' AND v_ref ~* '^[0-9a-f]{7,40}$' THEN lower(v_ref)
+      WHEN v_kind = 'thought' AND v_ref ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN lower(v_ref)
+      WHEN v_kind = 'ticket' AND v_ref ~ '^[A-Za-z][A-Za-z0-9]{1,15}-[1-9][0-9]{0,9}$' THEN upper(v_ref)
+      WHEN v_kind = 'pr' AND v_ref ~ '^#[1-9][0-9]{0,9}$' THEN substr(v_ref, 2)
+      ELSE v_ref END;
     v_item := jsonb_build_object('kind', v_kind, 'ref', v_ref);
     IF NOT v_out @> jsonb_build_array(v_item) THEN
       v_out := v_out || jsonb_build_array(v_item);
@@ -334,7 +356,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_text_sources(jsonb) IS
-  'A writer''s sources, cleaned: NULL as none; else a JSON array of at most 50 {kind, ref}, kind lower-cased and trimmed, a word of at most 30 letters and underscores, ref cleaned as 115 cleans a label and at most 200 characters, other keys dropped, a repeated source kept once where it first came. Raises 22023 on anything else. Migration 176 / SMD-5001.';
+  'A writer''s sources, cleaned: NULL as none; else a JSON array of at most 50 {kind, ref}, kind lower-cased and trimmed, a word of at most 30 letters and underscores, ref cleaned as 115 cleans a label and at most 200 characters and spelt one way for a known kind (a commit''s sha and a thought''s id lower-cased, a ticket key upper-cased, a pull request''s bare # dropped), other keys dropped, a repeated source kept once where it first came. Raises 22023 on anything else. Migration 176 / SMD-5001.';
 
 -- One source's class: {kind, ref, class: trusted | unchecked | outside, why,
 -- unchecked: the GitHub sources a cited ticket's text counts on}.
@@ -399,6 +421,25 @@ BEGIN
 END;
 $$;
 
+-- A writer's kind as a record counts it: the lower, on 073's ladder (operator
+-- above agent above ingested), of the kind the row stored when it was written
+-- and the registry's kind now. A key reclassified down counts at its new kind at
+-- once; one reclassified up leaves its earlier records where they were, as 073
+-- leaves a reclassified key's thoughts' trust (review pass 2). NULL when either
+-- is unknown: an unclassified writer's record is outside.
+CREATE OR REPLACE FUNCTION ob1_text_writer_kind(p_stored text, p_now text)
+RETURNS text
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  SELECT CASE WHEN p_stored IS NULL OR p_now IS NULL THEN NULL
+              WHEN 'ingested' IN (p_stored, p_now) THEN 'ingested'
+              WHEN 'agent' IN (p_stored, p_now) THEN 'agent'
+              WHEN p_stored = 'operator' AND p_now = 'operator' THEN 'operator' END
+$$;
+COMMENT ON FUNCTION ob1_text_writer_kind(text, text) IS
+  'A provenance record''s writer''s kind as the class counts it: the lower, operator above agent above ingested, of the kind stored on the row (p_stored) and the registry''s kind now (p_now); NULL when either is NULL or not one of the three. A key reclassified up leaves its earlier records at the kind they were written under, as 073 leaves its thoughts'' trust. Migration 176 / SMD-5001.';
+
 -- The class of one text of a ticket. p_depth is how many cited tickets deep
 -- the read goes: 1 from the top, so a cited ticket's text is classed by its
 -- own records, and a ticket that text cites in turn counts as outside. Each
@@ -424,12 +465,13 @@ DECLARE
   v_active    boolean;
   v_vouch     text;
 BEGIN
-  -- The operator's own word on the text, by a key of operator kind now whose
-  -- agent holds a key not revoked: it stands whatever another record says.
+  -- The operator's own word on the text, by a key of operator kind when it
+  -- wrote and now, whose agent holds a key not revoked: it stands whatever
+  -- another record says.
   SELECT p.writer_name INTO v_vouch FROM ticket_text_provenance p
    WHERE p.issue = p_issue AND p.title_sha256 = p_title_sha256 AND p.description_sha256 = p_description_sha256
      AND p.closed_at IS NULL AND jsonb_array_length(p.sources) = 0
-     AND ob1_registry_kind(p.writer_agent_id, NULL) = 'operator'
+     AND ob1_text_writer_kind(p.writer_kind, ob1_registry_kind(p.writer_agent_id, NULL)) = 'operator'
      AND EXISTS (SELECT 1 FROM ob1_agent_keys k WHERE k.canonical_agent_id = p.writer_agent_id AND k.revoked_at IS NULL)
    ORDER BY p.seq LIMIT 1;
   IF v_vouch IS NOT NULL THEN
@@ -442,7 +484,7 @@ BEGIN
        AND p.closed_at IS NULL
      ORDER BY p.seq
   LOOP
-    v_kind := ob1_registry_kind(r.writer_agent_id, NULL);
+    v_kind := ob1_text_writer_kind(r.writer_kind, ob1_registry_kind(r.writer_agent_id, NULL));
     v_active := EXISTS (SELECT 1 FROM ob1_agent_keys k WHERE k.canonical_agent_id = r.writer_agent_id AND k.revoked_at IS NULL);
     v_rout := '[]'::jsonb;
     v_runch := '[]'::jsonb;
@@ -610,7 +652,10 @@ BEGIN
     END IF;
     v_t := v_copy.title_sha256; v_d := v_copy.description_sha256; v_from := 'copy';
   END IF;
-  v_text := jsonb_build_object('title_sha256', v_t, 'description_sha256', v_d, 'from', v_from);
+  -- From the copy, when it was copied and the Linear time it held: the text a
+  -- writer vouches for is board-sync's copy, which may lag Linear (review pass 2).
+  v_text := jsonb_build_object('title_sha256', v_t, 'description_sha256', v_d, 'from', v_from,
+    'copied_at', CASE WHEN v_from = 'copy' THEN v_copy.copied_at END, 'linear_updated_at', CASE WHEN v_from = 'copy' THEN v_copy.linear_updated_at END);
   SELECT * INTO v_open FROM ticket_text_provenance p
    WHERE p.issue = v_issue AND p.title_sha256 = v_t AND p.description_sha256 = v_d
      AND p.writer_agent_id = v_who.agent_id AND p.closed_at IS NULL
@@ -633,7 +678,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION record_ticket_text(text, jsonb, text, text, text, jsonb) IS
-  'A key records where one text of a ticket came from: the sources it drew on and a note, stamped with the key from the envelope, the text named by its two hashes (both, as the writer wrote it) or read from board-sync''s copy (neither). Returns {outcome: recorded | unchanged | refused, code, message, record, replaced, text {title_sha256, description_sha256, from}, class: ob1_text_class''s}. Refused: a key with no agent id (PROVENANCE_UNATTRIBUTED), an envelope not stating the write scope (READ_ONLY_KEY), an agent holding no key not revoked (NO_ACTIVE_KEY), no hashes and no readable copy (NO_BOARD_COPY, with problem). The same record again is unchanged; another by the same writer of the same text replaces it. Raises on a malformed argument (22023), an envelope naming nobody (42501), above READ COMMITTED (0A000). Migration 176 / SMD-5001.';
+  'A key records where one text of a ticket came from: the sources it drew on and a note, stamped with the key from the envelope, the text named by its two hashes (both, as the writer wrote it) or read from board-sync''s copy (neither). Returns {outcome: recorded | unchanged | refused, code, message, record, replaced, text {title_sha256, description_sha256, from, copied_at, linear_updated_at: the copy''s, null for a text the writer named}, class: ob1_text_class''s}. Refused: a key with no agent id (PROVENANCE_UNATTRIBUTED), an envelope not stating the write scope (READ_ONLY_KEY), an agent holding no key not revoked (NO_ACTIVE_KEY), no hashes and no readable copy (NO_BOARD_COPY, with problem). The same record again is unchanged; another by the same writer of the same text replaces it. Raises on a malformed argument (22023), an envelope naming nobody (42501), above READ COMMITTED (0A000). Migration 176 / SMD-5001.';
 
 CREATE OR REPLACE FUNCTION withdraw_ticket_text(p_id uuid, p_actor jsonb DEFAULT NULL)
 RETURNS jsonb
@@ -703,7 +748,7 @@ BEGIN
   -- a writer may name any hashes, so open records of other texts grow without
   -- bound, and all of them in one jsonb would pass the type's size limit and
   -- fail every read of the ticket (174's review pass 4; 176's review pass 1).
-  SELECT COALESCE(jsonb_agg(ob1_text_record_json(a) || jsonb_build_object('this_text', a.title_sha256 = v_t AND a.description_sha256 = v_d) ORDER BY a.seq), '[]'::jsonb)
+  SELECT COALESCE(jsonb_agg(ob1_text_record_json(a) || jsonb_build_object('this_text', COALESCE(a.title_sha256 = v_t AND a.description_sha256 = v_d, false)) ORDER BY a.seq), '[]'::jsonb)
     INTO v_rows
     FROM (SELECT * FROM ticket_text_provenance o
            WHERE o.issue = v_issue AND o.closed_at IS NULL AND o.title_sha256 = v_t AND o.description_sha256 = v_d

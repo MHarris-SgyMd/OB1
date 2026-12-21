@@ -5319,7 +5319,7 @@ console.log("\n[159] Migration 175: a pending proposal set stale on request — 
   }
 }
 
-console.log("\n[160] Migration 176: ticket text provenance — the table commented naming 176, its two refusing triggers, ten new functions and 174's two carried naming 176; a record stamped from the envelope, its text read from board-sync's copy or named by the writer's two hashes; the sources cleaned (kinds folded, a repeat kept once, other keys dropped) and a malformed list raised; the class: unknown with no record, trusted by an operator's record citing nothing whatever another record says, by sources when every one is trusted (an operator-trust thought; a commit and a pull request listed unchecked; a cited ticket whose text is trusted, its unchecked carried), outside when any record is (an agent- or ingested-trust thought, a thought not found, a malformed sha or number, another kind, an agent citing nothing, an importer's or an unclassified writer, a cited ticket not trusted, no copy or past three deep); a writer holding no key not revoked not counted; the same record again unchanged, another replacing it; a withdrawal of the writer's own, an operator's of any, nothing to withdraw; the refusals and the raises; approve_ticket refusing an agent decider on text not trusted (UNTRUSTED_TEXT), an operator approving any, each outcome carrying the class; an agent's approval not live (untrusted_text) once its text's record is withdrawn and live again once it is recorded again, an operator's live; the read; append-only but for a window's close; a re-apply keeping every row (SMD-5001)");
+console.log("\n[160] Migration 176: ticket text provenance — the table commented naming 176, its two refusing triggers, eleven new functions and 174's two carried naming 176; a record stamped from the envelope, its text read from board-sync's copy or named by the writer's two hashes; the sources cleaned (kinds folded, a repeat kept once, other keys dropped) and a malformed list raised; the class: unknown with no record, trusted by an operator's record citing nothing whatever another record says, by sources when every one is trusted (an operator-trust thought; a commit and a pull request listed unchecked; a cited ticket whose text is trusted, its unchecked carried), outside when any record is (an agent- or ingested-trust thought, a thought not found, a malformed sha or number, another kind, an agent citing nothing, an importer's or an unclassified writer, a cited ticket not trusted, no copy, or one a cited ticket cites); a writer holding no key not revoked not counted; the same record again unchanged, another replacing it; a withdrawal of the writer's own, an operator's of any, nothing to withdraw; the refusals and the raises; approve_ticket refusing an agent decider on text not trusted (UNTRUSTED_TEXT), an operator approving any, each outcome carrying the class; an agent's approval not live (untrusted_text) once its text's record is withdrawn and live again once it is recorded again, an operator's live; the read; append-only but for a window's close; a re-apply keeping every row (SMD-5001)");
 {
   type J = Record<string, unknown>;
   type Src = { kind: string; ref: string };
@@ -5371,15 +5371,15 @@ console.log("\n[160] Migration 176: ticket text provenance — the table comment
     const read = async (issue: string, t: string | null = null, d: string | null = null) => (await db.query<{ r: Read }>(`SELECT ticket_text_provenance($1, $2, $3) AS r`, [issue, t, d])).rows[0].r;
     const approvalsOf = async (issue: string) => (await db.query<{ r: { approvals: (J & { live: boolean; not_live: string[] | null; text_class: string | null; text_unchecked: Src[] | null; decider: { name: string } })[] } }>(`SELECT ticket_approvals($1) AS r`, [issue])).rows[0].r.approvals;
 
-    // The shape: the table commented naming 176, its two refusing triggers, ten new functions and 174's two carried, each naming 176.
+    // The shape: the table commented naming 176, its two refusing triggers, eleven new functions and 174's two carried, each naming 176.
     const tableNote = (await db.query<{ c: string | null }>(`SELECT obj_description('ticket_text_provenance'::regclass, 'pg_class') AS c`)).rows[0].c ?? "";
     const triggers = (await db.query<{ n: string }>(`SELECT tgname AS n FROM pg_trigger WHERE tgrelid = 'ticket_text_provenance'::regclass AND NOT tgisinternal ORDER BY 1`)).rows.map((r) => r.n);
     const named = (await db.query<{ n: string }>(`SELECT p.proname AS n FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace
        WHERE s.nspname = 'public' AND obj_description(p.oid, 'pg_proc') ILIKE '%176 / SMD-5001%' ORDER BY 1`)).rows.map((r) => r.n);
     assert(/Migration 176 \/ SMD-5001/.test(tableNote)
         && J(triggers) === J(["ticket_text_provenance_append_only", "ticket_text_provenance_no_truncate"])
-        && J(named) === J(["approve_ticket", "ob1_approval_read", "ob1_text_class", "ob1_text_pins", "ob1_text_provenance_guard", "ob1_text_record_json", "ob1_text_source_class", "ob1_text_sources", "ob1_text_writer_named", "record_ticket_text", "ticket_text_provenance", "withdraw_ticket_text"]),
-      `the table commented naming 176, two refusing triggers, ten new functions and 174's two carried naming 176 (${triggers.join(", ")}; ${named.join(", ")})`);
+        && J(named) === J(["approve_ticket", "ob1_approval_read", "ob1_text_class", "ob1_text_pins", "ob1_text_provenance_guard", "ob1_text_record_json", "ob1_text_source_class", "ob1_text_sources", "ob1_text_writer_kind", "ob1_text_writer_named", "record_ticket_text", "ticket_text_provenance", "withdraw_ticket_text"]),
+      `the table commented naming 176, two refusing triggers, eleven new functions and 174's two carried naming 176 (${triggers.join(", ")}; ${named.join(", ")})`);
 
     const opThought = await thought("[160] the maintainer's note", OP);
     const botThought = await thought("[160] an agent's summary", BOT);
@@ -5458,7 +5458,7 @@ console.log("\n[160] Migration 176: ticket text provenance — the table comment
 
     // GitHub sources: trusted, listed unchecked for the runner; a malformed sha or number, and another kind, outside.
     const gh = await record(BOT, "SMD-9204", [{ kind: "pr", ref: "1167" }, { kind: "pr", ref: "owner/repo#12" }, { kind: "commit", ref: "605899F11" }, { kind: "thought", ref: opThought }]);
-    assert(gh.class!.class === "trusted" && S(gh.class!.unchecked) === J([{ kind: "pr", ref: "1167" }, { kind: "pr", ref: "owner/repo#12" }, { kind: "commit", ref: "605899F11" }])
+    assert(gh.class!.class === "trusted" && S(gh.class!.unchecked) === J([{ kind: "pr", ref: "1167" }, { kind: "pr", ref: "owner/repo#12" }, { kind: "commit", ref: "605899f11" }])
         && /the GitHub ones for the runner to check/.test(gh.class!.why),
       `pull requests and a commit count toward trusted, each listed unchecked (${J(gh.class?.unchecked)})`);
     const badGh = await record(BOT2, "SMD-9204", [{ kind: "pr", ref: "#0" }, { kind: "pr", ref: "owner/repo12" }, { kind: "commit", ref: "xyz1234" }, { kind: "url", ref: "https://example.com/x" }, { kind: "comment", ref: "pr 12, by someone" }]);
@@ -5550,6 +5550,37 @@ console.log("\n[160] Migration 176: ticket text provenance — the table comment
     const retiredTaint = await klass("SMD-9219");
     assert(retiredTaint.class === "outside" && retiredTaint.records === 2 && retiredTaint.outside[0].writer === GONE2.name,
       `a writer whose every key is revoked still taints the text with what it found outside (${retiredTaint.class}, ${retiredTaint.records})`);
+    // A key reclassified up leaves its earlier records at the kind they were written under, as 073 leaves its
+    // thoughts' trust: an agent's record citing nothing stays outside once the key is made an operator, and an
+    // unclassified key's record stays outside once the key is made an agent (review pass 2).
+    await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[160] promoted', 'agent'), ('[160] late', NULL)`);
+    for (const l of ["[160] promoted", "[160] late"]) await db.query(`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES ($1, $2::uuid)`, [hex(`[160] key ${l}`), await idOf(l)]);
+    const PROMOTED = await as("[160] promoted"), LATE = await as("[160] late");
+    await ticket("SMD-9221", "Recorded before its writer was promoted", "p");
+    await record(PROMOTED, "SMD-9221", []);
+    await ticket("SMD-9222", "Recorded before its writer was classified", "l");
+    await record(LATE, "SMD-9222", [{ kind: "thought", ref: opThought }]);
+    await db.query(`UPDATE ob1_agents SET kind = 'operator' WHERE canonical_agent_id = $1::uuid`, [PROMOTED.agent_id]);
+    await db.query(`UPDATE ob1_agents SET kind = 'agent' WHERE canonical_agent_id = $1::uuid`, [LATE.agent_id]);
+    const promoted = await klass("SMD-9221"), classified = await klass("SMD-9222");
+    const promotedAgain = await record(PROMOTED, "SMD-9221", [], { note: "vouched as an operator" });
+    assert(promoted.class === "outside" && promoted.outside[0].why === "an agent's text citing no source"
+        && classified.class === "outside" && classified.outside[0].why === "written by a key of no kind"
+        && promotedAgain.class!.class === "trusted" && promotedAgain.class!.by === "operator",
+      `a key reclassified up leaves its earlier records at the kind they were written under; its record written after counts at the new kind (${promoted.class}, ${classified.class}, ${promotedAgain.class?.by})`);
+    // A source given two ways is one: a ticket key's case, a sha's case, a pull request's bare #.
+    await ticket("SMD-9223", "Sources spelt two ways", "s");
+    const spelt = await record(BOT, "SMD-9223", [{ kind: "ticket", ref: "smd-9201" }, { kind: "ticket", ref: "SMD-9201" }, { kind: "commit", ref: "ABC1234" },
+      { kind: "commit", ref: "abc1234" }, { kind: "pr", ref: "#12" }, { kind: "pr", ref: "12" }, { kind: "thought", ref: opThought.toUpperCase() }, { kind: "thought", ref: opThought }]);
+    assert(S(spelt.record!.sources) === J([{ kind: "ticket", ref: "SMD-9201" }, { kind: "commit", ref: "abc1234" }, { kind: "pr", ref: "12" }, { kind: "thought", ref: opThought }])
+        && S(spelt.class!.unchecked) === J([{ kind: "commit", ref: "abc1234" }, { kind: "pr", ref: "12" }]),
+      `a source given two ways is kept once, spelt one way, and listed unchecked once (${S(spelt.record?.sources)})`);
+    // A record of the copy's text says when it was copied and the Linear time it held; one of a named text, neither.
+    const fromCopy = await record(BOT2, "SMD-9223", [{ kind: "thought", ref: opThought }]);
+    const namedText = await record(BOT2, "SMD-9223", [{ kind: "thought", ref: opThought }], { t: hex("named"), d: hex("") });
+    assert(typeof (fromCopy.text as J).copied_at === "string" && (fromCopy.text as J).linear_updated_at === "2026-12-19T10:00:00.000Z"
+        && (namedText.text as J).copied_at === null && (namedText.text as J).linear_updated_at === null,
+      `a record of the copy's text gives when it was copied and the Linear time it held; one of a named text gives neither (${J(fromCopy.text)})`);
     // An operator whose every key is revoked vouches no more.
     await ticket("SMD-9220", "Vouched by an operator since revoked", "q");
     const vouched3 = await record(OP3, "SMD-9220", []);
@@ -5598,6 +5629,7 @@ console.log("\n[160] Migration 176: ticket text provenance — the table comment
     for (let i = 0; i < 102; i++) await record(BOT, "SMD-9217", [], { t: hex(`a text ${i}`), d: hex("") });
     const bounded = await read("SMD-9217"), boundedPinned = await read("SMD-9217", hex("a text 0"), hex(""));
     assert(bounded.class === null && bounded.records.length === 100 && bounded.history_truncated === true && bounded.more === 2
+        && bounded.records.every((r) => r.this_text === false)
         && bounded.records[0].title_sha256 === hex("a text 2")
         && boundedPinned.records.length === 101 && boundedPinned.records[0].title_sha256 === hex("a text 0") && boundedPinned.records[0].this_text === true && boundedPinned.more === 1,
       `a ticket's read holds the text's open records whole and the newest 100 of the rest, counting those left out (${bounded.records.length}, ${bounded.more}; ${boundedPinned.records.length}, ${boundedPinned.more})`);

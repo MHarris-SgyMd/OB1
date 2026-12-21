@@ -3139,9 +3139,15 @@ operator kind now and holds a key not revoked, whatever any other record says
 (only this record, never Linear's history, says the text is the maintainer's);
 else `outside` if any open record is (a writer of neither operator nor agent
 kind now, an agent citing nothing, a source outside), `trusted` when at least
-one counts and none is outside, `unknown` when none counts. A writer whose
-every key is revoked can no longer make a text trusted, but its outside
-records still taint it. A thought source is trusted at operator trust (073's
+one counts and none is outside, `unknown` when none counts. A writer's kind is
+the lower of the kind its record stored and the kind now, so a key
+reclassified up leaves its earlier records where they were, as 073 leaves its
+thoughts' trust. A writer whose every key is revoked can no longer make a text
+trusted, but its outside records still taint it. Sources are spelt one way per
+known kind (a sha and a thought id lower-cased, a ticket key upper-cased, a
+pull request's bare `#` dropped), so one given two ways is one. A record of
+the copy's text says when the copy was made and the Linear time it held: a
+writer who read the text names it by its hashes. A thought source is trusted at operator trust (073's
 stamp), else outside; a commit and a pull request (`#` required after
 `owner/repo`) count toward trusted and are listed `unchecked`, for the runner
 to check (SMD-5001's PR 3); a cited ticket is trusted when its copied text is
@@ -3155,8 +3161,10 @@ outcomes carrying the class as `provenance`, and its approval is not live
 `text_class` and `text_unchecked`, the GitHub sources the runner must check.
 An operator's approval reads no provenance, as before. Append-only but for
 closing a window, by trigger. The claims group gains `SELECT, INSERT, UPDATE`
-on the table, carried as 174's grants are. Needs 008, 010, 046, 073, 115 and
-174; a re-apply keeps every row. test-schema [160], test-upgrade [20dg].
+on the table, carried as 174's grants are. Once 176 is applied, every agent
+approval given before it reads not live, its text having no record, until the
+operator vouches for the text or approves the ticket. Needs 008, 010, 046, 073,
+115 and 174; a re-apply keeps every row. test-schema [160], test-upgrade [20dg].
 
 Migration 157 has the agenda name a blocked item at or above its first row's
 level (SMD-4594's second PR). A blocks link takes the blocked item off the

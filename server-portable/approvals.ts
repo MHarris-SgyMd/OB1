@@ -30,7 +30,8 @@ export type TextClass = {
   class: TextClassWord;
   by: "operator" | "sources" | null;
   why: string;
-  outside: { kind: string | null; ref: string | null; writer: string | null; why: string }[];
+  /** Each: the record that made it outside (withdraw_ticket_text takes its id), its writer, and the source, when one did. */
+  outside: { record: string | null; kind: string | null; ref: string | null; writer: string | null; why: string }[];
   unchecked: TextSource[];
 };
 
@@ -175,7 +176,7 @@ export function normaliseTextClass(v: unknown, what: string): TextClass {
   if (!o || !CLASSES.has(o.class as string) || typeof o.why !== "string" || (o.by != null && o.by !== "operator" && o.by !== "sources") || !Array.isArray(o.outside)) return bad(what, "a text's class");
   return {
     class: o.class as TextClassWord, by: (o.by ?? null) as TextClass["by"], why: o.why,
-    outside: o.outside.map((x) => { const e = obj(x); return e && typeof e.why === "string" ? { kind: text(e.kind), ref: text(e.ref), writer: text(e.writer), why: e.why } : bad(what, "an outside source"); }),
+    outside: o.outside.map((x) => { const e = obj(x); return e && typeof e.why === "string" ? { record: text(e.record), kind: text(e.kind), ref: text(e.ref), writer: text(e.writer), why: e.why } : bad(what, "an outside source"); }),
     unchecked: sourcesOf(o.unchecked ?? [], what),
   };
 }

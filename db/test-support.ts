@@ -524,6 +524,7 @@ const FUNCTIONS = [
   "ob1_text_record_json(ticket_text_provenance)",
   "ob1_text_pins(text, text, text)",
   "ob1_text_writer_named(jsonb, text)",
+  "ob1_text_writer_kind(text, text)",
   "ob1_priority_projection_drift()",
   "ob1_rebuild_priority_projection()",
   "ob1_priority_assertions_guard()",

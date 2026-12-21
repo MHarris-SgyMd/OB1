@@ -110,6 +110,8 @@ const TOKEN = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 const EMBEDDING_ID = /^[@A-Za-z0-9][A-Za-z0-9._:\/@+-]{0,119}@[0-9]{1,6}$/;
 /** A key's name, as a claim's holder: printable, no space, bounded. */
 const HOLDER = /^[!-~]{1,200}$/;
+/** A provenance source's ref in a shape 176 checks: a sha, a pull request (`12`, `owner/repo#12`), a uuid, a ticket key. */
+const SOURCE_REF = /^(?:[0-9a-f]{7,40}|(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#)?[1-9][0-9]{0,9}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Z][A-Z0-9]{1,15}-[1-9][0-9]{0,9})$/;
 /**
  * A field named for a time holds a time; one named for a thought or a row holds a uuid; any other string an enum token.
  * The open items' refusals name their thought, item and proposal by its uuid alone (SMD-3785: held to a token, which
@@ -148,6 +150,13 @@ function guard(v: unknown, key = ""): unknown {
   // holder is, to printable ASCII with no space, 200 characters at most. An order takes its caller's name as given, so
   // any other name is nulled here; the text has it whole, in quotes.
   if (typeof v === "string" && (key === "orderedBy" || key === "caller")) return HOLDER.test(v) ? v : null;
+  // A provenance source's ref (176, SMD-5001): kept in the shapes 176 itself checks (a commit's sha, a pull request,
+  // a thought's uuid, a ticket key), which carry no sentence; any other ref (a URL, a comment) is nulled, the text
+  // quoting it. A record's writer is a key's name, held as a claim's holder is (review pass 2).
+  if (typeof v === "string" && key === "ref") return SOURCE_REF.test(v) ? v : null;
+  if (typeof v === "string" && key === "writer") return HOLDER.test(v) ? v : null;
+  // The record a source was found outside in: its uuid, which withdraw_ticket_text takes.
+  if (typeof v === "string" && key === "record") return UUID.test(v) ? v : null;
   // A priority item's key (SMD-3664): a uuid, which carries no sentence; a ticket's key is a token already.
   if (typeof v === "string" && key === "key" && UUID.test(v)) return v;
   // A work thread's key (SMD-3306 PR 7a-2a): a ticket's, a pull request's or a version's shape; a phrase's is nulled.
@@ -4925,7 +4934,8 @@ const approvalState = (a: Approval) =>
   a.closedAt ? `closed ${a.closedAt}, ${a.closeReason}${a.withdrawnBy ? ` by ${oneLine(snipText(a.withdrawnBy.name, 80))}` : ""}`
   : a.live === undefined ? "open"
   : a.live ? `live${a.matchesCopy === false ? ", but the brain's copy has changed since: approve the new text again" : ""}`
-  : `not live (${(a.notLive ?? []).join(", ")})`;
+    + `${a.textUnchecked?.length ? `, its text resting on ${a.textUnchecked.length} GitHub source${a.textUnchecked.length === 1 ? "" : "s"} the runner checks` : ""}`
+  : `not live (${(a.notLive ?? []).join(", ")})${a.textClass && a.textClass !== "trusted" ? `, its text ${a.textClass}` : ""}`;
 const approvalRefusal = (r: Refusal) =>
   r.code === "WRITE_SCOPE_REQUIRED" ? `Refused: ${oneLine(snipText(r.key, 80))} has no write scope; a ticket is approved, and an approval withdrawn, by a write key alone.`
   : r.code === "APPROVAL_UNATTRIBUTED"
@@ -4943,13 +4953,17 @@ const approvalRefusal = (r: Refusal) =>
       + "Read the ticket again, or wait for board-sync to copy the edit you read, then approve."
   : r.code === "REFUSED_APPROVAL_INPUT" ? `Refused: ${oneLine(snipText(r.message, 300))}`
   : r.code === "REFUSED_UNTRUSTED_TEXT"
-    ? `Refused: ${oneLine(snipText(r.ticket, 40))}'s text is ${r.textClass} (${oneLine(snipText(r.why, 200))}), and only an operator key approves text that is not trusted. `
-      + (r.textClass === "unknown" ? "Nothing records where its text came from: record it with its sources, or ask the operator to approve it."
-        : "Its provenance names a source outside: the operator approves it, or the record is withdrawn once the source is shown trusted.")
+    ? `Refused: ${oneLine(snipText(r.ticket, 40))}'s text is ${r.textClass}, and only an operator key approves text that is not trusted. `
+      + (r.textClass === "unknown"
+        ? "No record of where its text came from counts: there is none, or each was written by a key now revoked. "
+        : `Its records name what is outside, the first: ${quoted(r.why, 200)}`
+          + (r.outside.length > 1 ? `; ${r.outside.length - 1} more in the refusal's value` : "") + ". ")
+      + "Ask the operator to approve the ticket, or to vouch for its text."
   : `Refused (${r.code}).`;
 
 export const renderApproveTicket = (o: Outcome<ApproveTicketResult, ApproveTicketCode>): Reply => render(o, (v) =>
   `${v.outcome === "unchanged" ? "Already approved, unchanged" : v.replaced ? `Approved, replacing your earlier approval ${v.replaced}` : "Approved"}: ${approvalLine(v.approval)}. `
+  + (v.provenance ? `Its text is ${v.provenance.class}${v.provenance.unchecked.length ? `, resting on ${v.provenance.unchecked.length} GitHub source${v.provenance.unchecked.length === 1 ? "" : "s"} the runner checks before it takes the ticket` : ""}; the approval holds while the text stays trusted. ` : "")
   + "The runner takes it while the approval is live and the ticket's text in Linear still hashes the same; an edit to the title or description voids it, "
   + (v.approval.linearUpdatedAt
     ? "and so does one made before board-sync copied it: if the ticket's updatedAt in Linear is later than the one above, approve again once board-sync has copied it."
