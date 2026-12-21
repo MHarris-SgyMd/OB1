@@ -9,7 +9,7 @@
  */
 
 import { LinearRateLimited, type Gql, type GqlResult } from "../../db/linear-api.ts";
-import { BACKLOG, IN_PROGRESS, ISSUE_QUERY, comment, handBack, linearDown, linearRefused, markedLinear, moveToInProgress, ticketNow } from "./board.ts";
+import { BACKLOG, IN_PROGRESS, ISSUE_QUERY, comment, handBack, linearDown, linearRefused, markedLinear, moveToInProgress, setReadyLabel, ticketNow } from "./board.ts";
 import type { Config } from "./facts.ts";
 
 const CFG = { team: "SMD" } as unknown as Config;
@@ -89,6 +89,27 @@ export async function selfCheck(): Promise<number> {
     const mut = s.calls.find((c) => c.query.includes("issueUpdate"));
     ok(mut?.variables.id === "uuid-1", "the mutation targets the issue's uuid, not its identifier");
     ok(JSON.stringify(mutationInput(s.calls)) === JSON.stringify({ stateId: "st-ip" }), "a reply without the assignee: the input sets the In Progress state and nothing else (the assignee's cases are the next section)");
+  });
+
+  await section("setReadyLabel mirrors one ticket's approval onto agent-ready (SMD-5000 PR 2b)", async () => {
+    const on = stub({ issue: { id: "uuid-1", labelIds: ["other"] } });
+    const rOn = await setReadyLabel(on.gql, "SMD-9", READY, true);
+    ok(rOn.ok && rOn.changed === true && JSON.stringify(mutationInput(on.calls)) === JSON.stringify({ labelIds: ["other", READY] }) && on.calls.find((c) => c.query.includes("issueUpdate"))?.variables.id === "uuid-1", "on: one write of the whole set, the label added and the others kept, on the issue's uuid");
+    const off = stub({ issue: { id: "uuid-1", labelIds: [READY, "other"] } });
+    const rOff = await setReadyLabel(off.gql, "SMD-9", READY, false);
+    ok(rOff.ok && rOff.changed === true && JSON.stringify(mutationInput(off.calls)) === JSON.stringify({ labelIds: ["other"] }), "off: one write of the whole set, the label removed and the others kept");
+    const already = stub({ issue: { id: "uuid-1", labelIds: [READY] } });
+    const rAlready = await setReadyLabel(already.gql, "SMD-9", READY, true);
+    const none = stub({ issue: { id: "uuid-1", labelIds: ["other"] } });
+    const rNone = await setReadyLabel(none.gql, "SMD-9", READY, false);
+    ok(rAlready.ok && rAlready.changed === false && !already.calls.some((c) => c.query.includes("issueUpdate")) && rNone.ok && rNone.changed === false && !none.calls.some((c) => c.query.includes("issueUpdate")), "already as asked: no write, said unchanged");
+    const refused = stub({ issue: { id: "uuid-1", labelIds: [] }, updateSuccess: false });
+    const rRefused = await setReadyLabel(refused.gql, "SMD-9", READY, true);
+    const gone = stub({ issue: null });
+    const rGone = await setReadyLabel(gone.gql, "SMD-404", READY, true);
+    const errored = stub({ gqlError: "Linear is down" });
+    const rErrored = await setReadyLabel(errored.gql, "SMD-9", READY, false);
+    ok(!rRefused.ok && !rGone.ok && rGone.detail.includes("no issue SMD-404") && !rErrored.ok && rErrored.detail.startsWith("unlabelling SMD-9 failed"), "a refused write, a ticket Linear has no more, and Linear erroring: each a failure said, never a throw");
   });
 
   await section("moveToInProgress sets the assignee to no one only on an issue read as assigned to no one (SMD-5173)", async () => {

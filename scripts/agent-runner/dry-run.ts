@@ -72,7 +72,8 @@ import { FEEDBACK_QUERY, GRAPHQL_URL, mapFeedback, publishedRun, readFeedback, r
 import { narrowNeighbours, ownClaims, type IsOwn } from "./near.ts";
 import { briefNeighbours } from "./brief.ts";
 import { ownClaimsFrom } from "./near-records.ts";
-import { APPROVAL_PAGES, approvalOf, attemptEnd, lastRuns, readApprovalFacts, readApprovals } from "./approvals.ts";
+import { MIRROR_WRITES, mirrorPlan } from "./mirror.ts";
+import { APPROVAL_PAGES, approvalOf, attemptEnd, lastRuns, readApprovalFacts, readApprovals, readTicketApprovals } from "./approvals.ts";
 import {
   HIDDEN_TEXT,
   boardReasons,
@@ -524,6 +525,11 @@ export function render(r: DryRun, cfg: Config, on?: RunsOn): string {
     for (const note of v.notes ?? []) lines.push(`      note: ${shown(note, 300)}`);
   }
   lines.push(r.taken ? `A run would take ${shown(r.taken, 20)}.` : `A run would take nothing${r.approvalsNote ? ", since approvals can't be read" : r.claimsNote ? ", since claims can't be read" : r.tickets ? ": every ticket has a reason above" : ""}.`);
+  if (r.labelled !== undefined && !r.approvalsNote) {
+    // What a tick would mirror onto agent-ready (SMD-5000 PR 2b, mirror.ts): the dry run writes none of it.
+    const plan = mirrorPlan(r);
+    if (plan.add.length || plan.remove.length) lines.push(`A tick would mirror the approvals onto ${READY_LABEL} (the dry run writes nothing): ${plan.add.length ? `put it on ${plan.add.map((a) => shown(a.identifier, 20)).join(", ")}` : ""}${plan.add.length && plan.remove.length ? "; " : ""}${plan.remove.length ? `take it off ${plan.remove.slice(0, 30).map((id) => shown(id, 20)).join(", ")}, each once its own reads still find no approval that counts` : ""}, ${MIRROR_WRITES} writes a tick at most.`);
+  }
   if (r.labelled?.length) lines.push(`Labelled ${READY_LABEL} with no approval that counts, so not taken (the label approves nothing since SMD-5000; approve_ticket does): ${r.labelled.slice(0, 30).map((id) => shown(id, 20)).join(", ")}${r.labelled.length > 30 ? `, and ${r.labelled.length - 30} more` : ""}.`);
   if (on) lines.push(...runsOnLines(on));
   return lines.join("\n");
@@ -1410,6 +1416,16 @@ async function selfCheck(): Promise<number> {
       return json(page([row()], true, 1_000_000 - asked));
     };
     await ok(async () => (await why(endless)).includes(`more than ${APPROVAL_PAGES * 1000} open approvals`) && asked === APPROVAL_PAGES, `the listing stops at its page limit, read no further (${asked} pages)`);
+    const one = (answer: () => Response) => readTicketApprovals(async (u) => (u === `${BASE}/v1/approvals?ticket=SMD-1` ? answer() : json({}, 404)), cfg, KEY, "SMD-1");
+    await ok(async () => {
+      const open = await one(() => json({ ticket: "SMD-1", copy: null, approvals: [row(), row({ id: "gone", closedAt: T0 })], historyTruncated: false, closedMore: 0 }));
+      const listing = await one(() => json(page([row()])));
+      const refused = await one(() => json({}, 500));
+      const odd = await one(() => json({ ticket: "SMD-1", approvals: [row({ live: "yes" })] }));
+      const thrown = await readTicketApprovals(async () => { throw Object.assign(new Error("x"), { name: "TimeoutError" }); }, cfg, KEY, "SMD-1");
+      const noKey = await readTicketApprovals(async () => json({}), cfg, null, "SMD-1");
+      return Array.isArray(open) && open.length === 1 && open[0].id === "ap-1" && "unreadable" in listing && listing.unreadable.includes("shape") && "unreadable" in refused && refused.unreadable.includes("500") && "unreadable" in odd && "unreadable" in thrown && thrown.unreadable.includes("no answer in") && "unreadable" in noKey;
+    }, "one ticket's approvals read again (SMD-5000 PR 2b): its open ones alone, the closed left out; the listing's shape, a refusal, an approval it can't read, a request that throws, no key: each a reason, never a throw");
     await ok(() => approvalOf(row({ linearUpdatedAt: undefined, policy: undefined, reasons: undefined, notLive: undefined })) !== null && approvalOf(row({ decider: { name: "x", agentId: "y" } }))?.decider.kind === null, "absent optional fields read as none");
 
     const root = mkdtempSync(join(tmpdir(), "agent-runner-lastruns-"));
@@ -1623,6 +1639,7 @@ async function selfCheck(): Promise<number> {
     const listed = await dryRun(cfg, { own: NO_RECORDS, gql: labelledGql, run, fetch: fetchStub, keys: { brain: SENTINEL, github: GH_TOKEN }, listLabelled: true });
     const blindListed = await dryRun(noUrl, { own: NO_RECORDS, gql: labelledGql, run, fetch: fetchStub, keys: { brain: SENTINEL, github: GH_TOKEN }, listLabelled: true });
     await ok(() => blindListed.labelled === undefined && render(blindListed, noUrl).includes("No ticket was read: the approvals in the brain, which name the tickets to read, can't be read.") && !render(blindListed, noUrl).includes("0 open ticket(s)") && LABELLED_QUERY.includes('state: { type: { eq: "backlog" } }'), "with approvals unread, no labelled list and no count of approved tickets: both unknown (review pass 2); the list holds Backlog tickets alone");
+    await ok(() => render(listed, cfg).includes("A tick would mirror the approvals onto agent-ready (the dry run writes nothing): take it off SMD-99, each once its own reads still find no approval that counts, 10 writes a tick at most.") && !render(result, cfg).includes("A tick would mirror"), "asked for the labelled list, the dry run says what a tick would mirror, writing nothing (SMD-5000 PR 2b); unasked, it says nothing of it");
     await ok(() => listed.labelled?.join() === "SMD-99" && render(listed, cfg).includes("Labelled agent-ready with no approval that counts, so not taken (the label approves nothing since SMD-5000; approve_ticket does): SMD-99.") && result.labelled === undefined, "asked, the dry run lists the labelled tickets no approval counts for (an approved one not among them); unasked, it reads none");
     const noClaimOps = sent.length;
     const claimless = await dryRun(cfg, { own: NO_RECORDS, gql, run, fetch: (u, init) => (u.startsWith("http://127.0.0.1:8010/api/v1/claims?") ? Promise.resolve(json({}, 404)) : fetchStub(u, init)), keys: { brain: SENTINEL, github: GH_TOKEN } });

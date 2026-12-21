@@ -263,7 +263,8 @@ export type Board = { readyLabelId: string; handedBackLabelId: string; tickets: 
  * The two labels' ids, the open tickets in the initiative's projects among `approved` (the tickets the brain holds an
  * open approval for: SMD-5000 PR 2a; none asked, none read), and the initiative's id, which the rework board reads by
  * (SMD-5325) without asking for it again. A ticket of another team is not this board's, and is not asked. The ready
- * label is still resolved: the dry run lists the tickets carrying it (readLabelled), and PR 2b mirrors approvals onto it.
+ * label is still resolved: the dry run lists the tickets carrying it (readLabelled), and the tick mirrors approvals onto it
+ * (mirror.ts, SMD-5000 PR 2b).
  */
 export async function readBoard(gql: Gql, cfg: Config, approved: string[] = []): Promise<Board> {
   const initiatives = await strict<{ initiatives: { nodes: { id: string }[] } }>(gql, INITIATIVE_QUERY, { name: cfg.initiative });
