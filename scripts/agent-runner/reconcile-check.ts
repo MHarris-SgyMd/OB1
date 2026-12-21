@@ -2328,7 +2328,10 @@ export async function selfCheck(): Promise<number> {
       const acted = async (shape: (r: RunRecord) => void, fold: Fold | null) => {
         // The record's start is the one thing a world takes from the real clock: fixed here, so two worlds compare whole.
         const w = world((r) => { r.startedAt = "2026-12-01T00:00:00.000Z"; shape(r); });
-        const x = deps(w);
+        // With a GitHub, so a branch deleted on a difference is among what is compared (review pass 4: with none,
+        // `deletes` was always empty). The worlds hand step 0 no publish and no report's reads: an act through
+        // either would not show here.
+        const x = deps(w, {}, {}, [], {}, {});
         if (fold === null) delete x.d.fold;
         else x.d.fold = fold;
         const res = await reconcileOnce(x.d);

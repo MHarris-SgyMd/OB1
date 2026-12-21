@@ -224,8 +224,13 @@ export async function selfCheck(): Promise<number> {
   // script notes the start in a file, prints its argument and a word of its environment, and exits 7 (or ends itself
   // by a signal when asked); where the start it made of itself exited 7, it exits 70. It is started with a PATH that
   // holds no bun, so the start it makes is of this Bun by its own path.
-  const restartDir = mkdtempSync(join(tmpdir(), "obr-restart-"));
+  let restartDir: string | null = null;
   try {
+    restartDir = mkdtempSync(join(tmpdir(), "obr-restart-"));
+  } catch (e) {
+    ok(false, `a temp directory for the restart's script: none could be made (${String((e as Error)?.message ?? e).slice(0, 200)})`);
+  }
+  if (restartDir !== null) try {
     const script = join(restartDir, "restart.ts");
     const starts = join(restartDir, "starts");
     writeFileSync(script, [
@@ -242,7 +247,7 @@ export async function selfCheck(): Promise<number> {
     const started = (arg: string, env: Record<string, string>): { code: number | null; out: string; err: string; starts: number } => {
       writeFileSync(starts, "");
       const r = Bun.spawnSync([process.execPath, script, arg, starts], { stdio: ["ignore", "pipe", "pipe"], timeout: CHILD_MS, env: { ...(process.env as Record<string, string>), PATH: "/nonexistent", OBR_RESTART_WORD: "a word", ...env } });
-      return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString(), starts: readFileSync(starts, "utf8").length };
+      return { code: r.exitCode, out: r.stdout.toString(), err: `${r.stderr.toString()}${r.exitedDueToTimeout ? ` (ended at this check's limit, ${CHILD_MS / 1000} s)` : ""}`, starts: readFileSync(starts, "utf8").length };
     };
     const bare = started("an argument", {});
     ok(bare.code === 70 && bare.out === "flagged, with an argument and a word, its mark its parent's: true\n" && bare.err === "flagged, and said on stderr\n" && bare.starts === 1, `a self-check started without the flags starts itself again with them, once, with its arguments, its environment and the mark that names it, its output and its errors where the first start's go, and gives that start's exit (exit ${bare.code}, ${bare.starts} start(s): ${(bare.out + bare.err).slice(0, 200)})`);

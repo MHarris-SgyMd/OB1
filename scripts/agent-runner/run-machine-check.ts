@@ -405,6 +405,13 @@ export async function selfCheck(): Promise<number> {
   const loaded = await load();
   ok(loaded.ok, `run-machine.ts and run-machine-graph.ts load through loadPackaged, in a process started with the runner's flags${loaded.ok ? "" : `: ${loaded.problem}`}`);
   if (!loaded.ok) return done();
+  // Every step record.ts lists is placed: one a run writes (`prepare`, then RUN_STEPS), or one of the five no run
+  // writes, which the fold refuses. A step added there and placed nowhere compiles; before this row one put after
+  // `publish` or before `prepare` passed every check, each record at it then a line in every tick's log (review pass
+  // 4 of PR 2).
+  const UNWRITTEN_STEPS: readonly Step[] = ["lock", "gates", "select", "claim", "end"];
+  const unplaced = STEPS.filter((step) => step !== "prepare" && !(RUN_STEPS as readonly Step[]).includes(step) && !UNWRITTEN_STEPS.includes(step));
+  ok(unplaced.length === 0 && STEPS.length === 1 + RUN_STEPS.length + UNWRITTEN_STEPS.length, `every step of record.ts's list is one a run writes or one of the five none does${unplaced.length ? `: not ${unplaced.join(", ")}` : ""}`);
   const { project, startSnapshot, take, stateOf, restingStates, STATE_NAMES } = loaded.machine;
 
   console.log("The events and the states, as lists");

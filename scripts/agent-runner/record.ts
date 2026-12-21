@@ -20,10 +20,12 @@ import type { Bound } from "./size.ts";
  * The steps a run passes through, in order. Cut 2b reaches `gate`; the claim, publish and end are cuts 2c and 3.
  *
  * The run's machine reads these lists (run-events.ts, run-machine.ts; SMD-5374): the steps a run writes, the
- * outcomes below, the kinds of owed step, and how a claim and a PR ended. A kind of owed step or an end added here
- * and not there fails the typecheck. A step or an outcome compiles: run-machine-check.ts is what fails, until the
- * machine has the events and the state that take it. Left so, the fold refuses each record that holds the new value,
- * and step 0 says so at every tick.
+ * outcomes below, the kinds of owed step, and how a claim and a PR ended. What a value added here and not there
+ * meets, each tried (review pass 4 of SMD-5374 PR 2): a kind of owed step, or an end, fails the typecheck. A step
+ * compiles, and run-machine-check.ts fails until it is placed among the steps a run writes or the ones none does;
+ * while it is among the second, the fold refuses each record at it, and step 0 says so at every tick. An outcome
+ * compiles and the machine takes it as it takes any; run-machine-check.ts fails until the design page's tables are
+ * made again.
  */
 export const STEPS = ["lock", "gates", "select", "claim", "prepare", "work", "review", "gate", "publish", "end"] as const;
 export type Step = (typeof STEPS)[number];
