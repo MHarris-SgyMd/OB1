@@ -3,19 +3,19 @@
  * and checks them.
  *
  * ROLE_GRANTS, by the role that needs each group, each row naming what
- * introduced the need; the advisory lock every grant takes; the groups' order
- * and the retired ones; the capture path's privilege pairs, which preflight
- * reads; and the readers of the list, with the SQL `migrate.ts --grant` issues
- * and verifies.
+ * introduced the need; the advisory lock `migrate.ts --grant` and login-role.ts
+ * take; the groups' order and the retired ones; the capture path's privilege
+ * pairs, which preflight reads; and the readers of the list, with the SQL
+ * `migrate.ts --grant` issues and verifies.
  *
- * Moved out of config.mjs (SMD-4745), which imports none of it back. It imports
- * quoteIdent from plan-config.mjs, so an image that copies it copies
- * plan-config.mjs beside it. Three images copy it, each for code that imports
- * it: the server's (server-portable/Dockerfile) for preflight and for the
- * coordinator's board-sync (sync-linear.ts imports priority-writers.ts), the
- * migrator's (db/Dockerfile) for migrate.ts and login-role.ts, and the
- * orchestration runner's (deploy/orchestration/runner.Dockerfile) for
- * priority-writers.ts.
+ * Moved out of config.mjs (SMD-4745), which imports none of it back.
+ * grants.mjs imports quoteIdent from plan-config.mjs, so an image that copies
+ * it copies plan-config.mjs beside it. Three images copy it, each for code
+ * that imports it: the server's (server-portable/Dockerfile) for preflight
+ * and for the coordinator's board-sync (sync-linear.ts imports
+ * priority-writers.ts), the migrator's (db/Dockerfile) for migrate.ts and
+ * login-role.ts, and the orchestration runner's
+ * (deploy/orchestration/runner.Dockerfile) for priority-writers.ts.
  */
 import { quoteIdent } from "./plan-config.mjs";
 
@@ -31,9 +31,9 @@ import { quoteIdent } from "./plan-config.mjs";
  *
  * One list, grouped by the role that needs each group, each row naming the
  * migration that introduced the requirement. This is the single spelling:
- * preflight's `write privileges` check reads CAPTURE_WRITES, `migrate.ts
- * --grant` issues every group but the opt-in ones through grantStatements(), and db/README.md's
- * "Grants for a capturing role" is rendered from the same groups — a
+ * preflight's `write privileges` check reads CAPTURE_WRITES, a plain
+ * `migrate.ts --grant` issues every group through grantStatements(), and
+ * db/README.md's "Grants for a capturing role" is kept to the same groups — a
  * check-consistency check asserts the README names each table.
  *
  * Privileges are the DML a group's functions actually run, no more: SELECT where
@@ -84,7 +84,7 @@ export const ROLE_GRANTS = Object.freeze({
     // edit that moves no vector touches the table only under the extractor's
     // recipe (run-it, third review pass; fourth) — so all four are hard here
     // (SMD-1731). The workers' passes write through the same table, and
-    // --grant issues every group but the opt-in ones.
+    // a plain --grant issues every group.
     Object.freeze({ table: "derivations",   privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "061" }),
     // 068's triggers run as the caller on every write of a row carrying an
     // issue key or a supersedes pointer, and reconcile the node_state
@@ -649,9 +649,9 @@ export function grantedObjects(groups = ROLE_GRANT_GROUPS) {
  * answer "is this object documented at all", this keeps an object's rows apart,
  * because db/README.md documents privileges per group and an object can appear
  * in more than one with a different set (`ob1_config`: SELECT in `server`,
- * SELECT/INSERT/UPDATE in `worker`; `thought_audit`: INSERT in `capture`, SELECT in
- * `server`, SELECT and INSERT in `community`). check-consistency's privilege comparison reads it
- * (SMD-1471).
+ * SELECT/INSERT/UPDATE in `worker`; `thought_audit`: SELECT and INSERT in
+ * `capture` and `community`, SELECT alone in `server`). check-consistency's
+ * privilege comparison reads it (SMD-1471).
  */
 export function grantRows(groups = ROLE_GRANT_GROUPS) {
   const out = [];
@@ -683,8 +683,8 @@ export function grantedFunctions(groups = ROLE_GRANT_GROUPS) {
  * sequences through to_regclass, functions through to_regprocedure (which takes
  * the argument types as the row spells them). The same text runs under Bun's
  * SQL (`migrate.ts --grant`) and test-schema [40]'s brain, so the two cannot
- * disagree on what "present" means. Names are ROLE_GRANTS' own literals, quoted as
- * SQL strings all the same.
+ * disagree on what "present" means. Names are ROLE_GRANTS' own literals,
+ * quoted as SQL strings all the same.
  */
 export function grantPresenceSql(objects) {
   const lit = (v) => `'${String(v).replace(/'/g, "''")}'`;
@@ -698,10 +698,9 @@ export function grantPresenceSql(objects) {
 /**
  * GRANT statements giving `role` exactly the privileges the given groups need
  * (default: ROLE_GRANT_GROUPS, what a plain `migrate.ts --grant` issues).
- * Pass `present` (a
- * Set of object names that exist — tables, views, sequences and functions alike, the
- * names as the rows spell them) to skip what a partially-migrated database or an
- * unapplied community schema lacks; omit it to emit everything. The role is
+ * Pass `present` (a Set of object names that exist — tables, views, sequences
+ * and functions alike, the names as the rows spell them) to skip what a
+ * partially-migrated database or an unapplied community schema lacks; omit it to emit everything. The role is
  * quoted; the schema USAGE grant is the caller's to add (a schema, not a
  * table). One GRANT per object, its privileges combined, in group/list order.
  */
@@ -721,8 +720,8 @@ export function grantStatements(role, { groups = ROLE_GRANT_GROUPS, present = nu
  * The groups' rows merged per object — [{ kind, name, privileges }] in
  * group/list order, privileges in a stable order. An object can appear in
  * more than one group with different privileges (ob1_config: SELECT in
- * `server`, SELECT/INSERT/UPDATE in `worker`; thought_audit: INSERT in `capture`,
- * SELECT and INSERT in `community`), so the role gets one GRANT combining
+ * `server`, SELECT/INSERT/UPDATE in `worker`; thought_audit: SELECT and INSERT
+ * in `capture`, SELECT in `server`), so the role gets one GRANT combining
  * them. `present` (object names) drops what a database lacks. Shared by
  * grantStatements and grantVerifySql so what is granted and what is checked
  * are one list (SMD-1796, third review pass).

@@ -30,11 +30,11 @@ FROM oven/bun:1.4.3-alpine
 ENV BUN_OPTIONS=--no-install
 WORKDIR /app
 # The runner and its two modules, the two contracts it shares with the
-# server, the role grants, the pass keys and the planner settings the first
-# imports, the reader of what `--reapply` leaves to a later migration, its flag
-# scanner, its connection module and the migrations — at the paths migrate.ts
-# and config.mjs read them (./migrate-plugins.ts, ./migrate-grant.ts,
-# ./config.mjs, ./grants.mjs, ./pass-keys.mjs, ./plan-config.mjs, ./version.mjs,
+# server, the pass keys and the planner settings the first imports, the role
+# grants, the reader of what `--reapply` leaves to a later migration, its flag
+# scanner, its connection module and the migrations — at the paths their
+# importers read them (./migrate-plugins.ts, ./migrate-grant.ts, ./config.mjs,
+# ./grants.mjs, ./pass-keys.mjs, ./plan-config.mjs, ./version.mjs,
 # ./sql-rules.mjs, ./cli.ts, ./connect.ts, ./migrations) — and login-role.ts,
 # which the orchestration profile's role step runs beside
 # `migrate.ts --grant` (SMD-2289).
