@@ -24,14 +24,19 @@
 // told was stored). The text is held by its fingerprint (016), which ignores
 // letter case and runs of white space, so two checkpoints that differ only
 // there name one thought.
+//
+// Its support record (SMD-3896 PR 3): the deliverable rests on its spec,
+// written after the deliverable is recorded (deliverableSupport, below).
 
 import type { Principal } from "../auth.ts";
 import type { DeliverableAnswer } from "../deliverables.ts";
+import { FALLEN_SOURCE_STATES, supportUnavailable, type SupportRead, type SupportRecordInput, type SupportWrite } from "../support.ts";
+import { readFailedLine } from "../sqlstate.ts";
 import type { Deliverable, DeliverableEvent, DeliverableRecord } from "../store.ts";
 import type { Ctx } from "./context.ts";
 import { ok, refuse, type Outcome, type RefusalCode } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
-import { actorOf, capture, type Captured } from "./writes.ts";
+import { actorOf, capture, writeSupport, type Captured } from "./writes.ts";
 
 /** The line a deliverable's text closes with: its checkpoint, so the thought's own fingerprint names it. */
 export const checkpointLine = (checkpoint: string) => `Checkpoint: ${checkpoint}`;
@@ -51,8 +56,14 @@ const summaryOf = (c: Captured): CaptureSummary => ({
 });
 
 type WriterCode = "WRITE_SCOPE_REQUIRED" | "NOT_FOUND";
-/** `capture` is null when this call captured nothing: its text was a thought already, answered by what that thought is. */
-export type CaptureDeliverableResult = { outcome: "captured" | "unchanged"; deliverable: Deliverable; event: DeliverableEvent | null; capture: CaptureSummary | null };
+/**
+ * `capture` is null when this call captured nothing: its text was a thought already, answered by what that thought is.
+ * `support` is the deliverable's support record's write (SMD-3896 PR 3): written, unchanged, left as it is (the record
+ * standing, read back), or why not, the deliverable standing either way.
+ */
+export type CaptureDeliverableResult = { outcome: "captured" | "unchanged"; deliverable: Deliverable; event: DeliverableEvent | null; capture: CaptureSummary | null; support: SupportWrite };
+/** What a deliverable's answer says before its support record is written. */
+type Answered = Omit<CaptureDeliverableResult, "support">;
 /** capture_thought's own refusals stand (the embedding provider refusing the call…; a refused egress lands the text without its vector), the spec's missing one renamed. */
 export type CaptureDeliverableCode = Exclude<RefusalCode, "DERIVED_FROM_MISSING"> | WriterCode | "SPEC_NOT_FOUND" | "SPEC_IS_SELF" | "ALREADY_A_DELIVERABLE" | "OUTPUT_EXISTS";
 export type VerifyDeliverableResult = { outcome: "changed"; deliverable: Deliverable; event: DeliverableEvent | null; from: string; to: string };
@@ -98,7 +109,7 @@ async function refusedBy(ctx: Ctx, a: DeliverableAnswer, principal: Principal, t
  * that did not land after a capture of the key's own — recorded now. Any other thought: OUTPUT_EXISTS, recording
  * nothing (the maintainer, 2026-11-12). `summary` is what this call's capture did, when it made one.
  */
-async function onExisting(ctx: Ctx, principal: Principal, thought: string, spec: string, named: string, checkpoint: string, summary: CaptureSummary | null): Promise<Outcome<CaptureDeliverableResult, CaptureDeliverableCode>> {
+async function onExisting(ctx: Ctx, principal: Principal, thought: string, spec: string, named: string, checkpoint: string, summary: CaptureSummary | null): Promise<Outcome<Answered, CaptureDeliverableCode>> {
   const store = await ctx.store();
   if (thought === spec) return refuse({ code: "SPEC_IS_SELF", retryable: false, id: thought });
   if ((await store.deliverableHistory(thought)).events.length === 0) {
@@ -110,6 +121,67 @@ async function onExisting(ctx: Ctx, principal: Principal, thought: string, spec:
   if ((a.outcome === "captured" || a.outcome === "unchanged") && a.deliverable) return ok({ outcome: a.outcome, deliverable: a.deliverable, event: a.event, capture: summary });
   if (a.outcome === "refused") return (await refusedBy(ctx, a, principal, thought, named)) as Outcome<never, CaptureDeliverableCode>;
   throw new Error("record_deliverable answered an outcome this server does not read");
+}
+
+/**
+ * The deliverable's support record (SMD-3896 PR 3): it rests on its spec, `derived_from` in set 1, coverage unknown —
+ * the spec is what it was built against, not all it rests on. Written once the deliverable is answered, through
+ * capture_thought's own path (writeSupport): a short write of its own after the deliverable's, an UNAVAILABLE value
+ * beside a deliverable that stands where the brain gives no answer this server reads, the spec cited. Its fingerprint
+ * is the deliverable's text, which the thought holds: an edit between the two writes refuses it THOUGHT_MOVED.
+ *
+ * A deliverable this call did not capture fresh (`fresh` false: its text was a thought already, or the capture landed
+ * on one) gets the record only where none stands (review pass 1): a record standing — this tool's from the first call,
+ * or a fuller one update_thought wrote since, whoever's — is left as it is, so the same call again never replaces a
+ * richer record with the spec alone. Its answer is the standing record read back, in record_support's unchanged shape
+ * (the closest to what a retry of a record already written answered: nothing written, a record stands, its state now)
+ * with `leftAsItIs` set, since the record standing may not be the spec's. A read that raises writes nothing (review
+ * pass 2: the write after it could replace a fuller record standing, pass 1's fault again): the answer is UNAVAILABLE
+ * beside the deliverable that stands, `readFailed` set, its reason the server's word for the raise (supportUnavailable)
+ * — a fault of the store's (the connection lost, a statement cancelled), retryable; an answer this server does not read
+ * (the server and the brain of different versions, review pass 3) or a brain before 173, with no support_of, each an
+ * operator's to mend — and the error in the server's log. A record that did not land, or was not read, is
+ * written by the same call again where none stands. Only a write key reaches here: capture_deliverable refuses every
+ * other first, so a key that cannot read (SMD-3896 PR 2's REFUSED_SUPPORT_SCOPE) never meets a record's refusal.
+ */
+async function deliverableSupport(ctx: Ctx, principal: Principal, answered: Outcome<Answered, CaptureDeliverableCode>, spec: string, text: string, fresh: boolean): Promise<Outcome<CaptureDeliverableResult, CaptureDeliverableCode>> {
+  if (!answered.ok) return answered;
+  const thought = answered.value.deliverable.thoughtId;
+  if (!fresh) {
+    const standing = await standingSupport(ctx, thought);
+    if (standing) return ok({ ...answered.value, support: standing });
+  }
+  const record: SupportRecordInput = { entries: [{ source_id: spec, relation: "derived_from", set: 1 }], coverage: "unknown" };
+  const { support, cites } = await writeSupport(ctx, principal, thought, record, "capture_deliverable", text);
+  await ctx.logActions(principal, cites);
+  return ok({ ...answered.value, support });
+}
+
+/**
+ * The support record standing on a thought, as record_support's unchanged answer says one, `leftAsItIs` set; null where
+ * none stands (deliverableSupport writes then); UNAVAILABLE where the read raises (deliverableSupport writes nothing).
+ * Its fallen sources are the entries in a set that no longer stands whose source fell, once each, in the record's
+ * order, a superseded one with its successor as record_support names it (review pass 2: supersededAmong, 068's rule,
+ * the newest successor; none where that best-effort read finds none). A source forgotten or gone since the record was
+ * written is listed too, as support_of reads it: record_support's own answer never lists one, since it refuses a
+ * missing source and holds every source standing through its write, but its shape names each state that falls.
+ */
+async function standingSupport(ctx: Ctx, thought: string): Promise<SupportWrite | null> {
+  const store = await ctx.store();
+  let r: SupportRead;
+  try {
+    r = await store.supportOf(thought);
+  } catch (e) {
+    console.error(readFailedLine(`capture_deliverable: the support record standing on thought ${thought} was not read, so none was written, the deliverable standing`, e));
+    return supportUnavailable(e, true);
+  }
+  if (!r.found || r.origin !== "support" || r.facetId === null || r.state === "unknown") return null;
+  const falls = new Set(r.sets.filter((x) => !x.standing).map((x) => x.set));
+  const fell = [...new Map(r.entries.filter((e) => e.set !== null && falls.has(e.set) && FALLEN_SOURCE_STATES.has(e.sourceState)).map((e) => [e.sourceId, e.sourceState])).entries()];
+  const superseded = fell.filter(([, state]) => state === "superseded").map(([id]) => id);
+  const successors = superseded.length ? await store.supersededAmong(superseded) : {};
+  const fallen = fell.map(([sourceId, sourceState]) => ({ sourceId, sourceState, ...(sourceState === "superseded" && successors[sourceId] ? { supersededBy: successors[sourceId] } : {}) }));
+  return { ok: true, unchanged: true, leftAsItIs: true, facetId: r.facetId, state: r.state, fallen, thoughtMoved: r.thoughtMoved === true };
 }
 
 export async function captureDeliverable(ctx: Ctx, principal: Principal, input: Input<"capture_deliverable">): Promise<Outcome<CaptureDeliverableResult, CaptureDeliverableCode>> {
@@ -125,7 +197,7 @@ export async function captureDeliverable(ctx: Ctx, principal: Principal, input: 
   // Text that is a thought already is never captured onto (review pass 1: a re-capture merged another key's tags into
   // a deliverable before its refusal): answered by what that thought is.
   const held = (await store.keyAtText(text))?.id;
-  if (held !== undefined) return onExisting(ctx, principal, held, spec, named, input.checkpoint, null);
+  if (held !== undefined) return deliverableSupport(ctx, principal, await onExisting(ctx, principal, held, spec, named, input.checkpoint, null), spec, text, false);
   const c = await capture(ctx, principal, { content: text, derived_from: [spec] });
   if (!c.ok) {
     // upsert_thought refuses a derived_from naming no thought before it writes: the spec, deleted since it was read.
@@ -135,9 +207,9 @@ export async function captureDeliverable(ctx: Ctx, principal: Principal, input: 
   const summary = summaryOf(c.value);
   // The capture landed on a thought that was there by then — another call's, written while this one's model calls
   // ran — so it is answered as the one found before would have been: never recorded onto blindly (review pass 2).
-  if (c.value.existed !== false) return onExisting(ctx, principal, c.value.id, spec, named, input.checkpoint, summary);
+  if (c.value.existed !== false) return deliverableSupport(ctx, principal, await onExisting(ctx, principal, c.value.id, spec, named, input.checkpoint, summary), spec, text, false);
   const a = await store.recordDeliverable({ thought: c.value.id, spec, checkpoint: input.checkpoint, actor: actorOf(ctx, principal) });
-  if ((a.outcome === "captured" || a.outcome === "unchanged") && a.deliverable) return ok({ outcome: a.outcome, deliverable: a.deliverable, event: a.event, capture: summary });
+  if ((a.outcome === "captured" || a.outcome === "unchanged") && a.deliverable) return deliverableSupport(ctx, principal, ok({ outcome: a.outcome, deliverable: a.deliverable, event: a.event, capture: summary }), spec, text, true);
   // A record refused after this call's own fresh capture leaves the thought, named: the same call again records it.
   if (a.outcome === "refused") return (await refusedBy(ctx, a, principal, c.value.id, named, c.value.id)) as Outcome<never, CaptureDeliverableCode>;
   throw new Error("record_deliverable answered an outcome this server does not read");

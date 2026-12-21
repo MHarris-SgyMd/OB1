@@ -15615,7 +15615,7 @@ console.log("\n[43] What is fit to act on, and the revalidation read (SMD-3900 P
     `seqMoved is null where no seq was compared; the reply says a later event with the text as held, a seq alone as held, and a fingerprint alone as held with no seq held (${pt.split("\n").slice(1).join(" | ")})`);
 }
 
-console.log("\n[44] Support records over the contract (SMD-3896 PR 2, migration 173): the `support` argument's shape refused by the schema before anything is written, each of the validator's rules; a capture-only key refused REFUSED_SUPPORT_SCOPE before the store is asked; update_thought with support alone accepted, the thought not written, if_unchanged_since read against it, a thought that is not there NOT_FOUND; the store asked under the key's envelope and its scope, the sources cited; record_support's answers read whole, a shape it does not name a fault; the reply's support line and value for written, replaced, unchanged and refused; thought_support and thought_dependents as values and words (found, derived_from, none, not found, forgotten; truncated by the row past the limit, and at the cap); review passes 1 to 3: a support write that raises beside a write that landed a value (UNAVAILABLE), the record's fingerprint where it names none, a source by its client_key and one named twice in a set refused REFUSED_INPUT, a capture's cites, each malformed answer a fault; the tools' scope, routes and read-only hints, and the refusals' statuses");
+console.log("\n[44] Support records over the contract (SMD-3896 PR 2, migration 173): the `support` argument's shape refused by the schema before anything is written, each of the validator's rules; a capture-only key refused REFUSED_SUPPORT_SCOPE before the store is asked; update_thought with support alone accepted, the thought not written, if_unchanged_since read against it, a thought that is not there NOT_FOUND; the store asked under the key's envelope and its scope, the sources cited; record_support's answers read whole, a shape it does not name a fault; the reply's support line and value for written, replaced, unchanged and refused; thought_support and thought_dependents as values and words (found, derived_from, none, not found, forgotten; truncated by the row past the limit, and at the cap); review passes 1 to 3: a support write that raises beside a write that landed a value (UNAVAILABLE), the record's fingerprint where it names none, a source by its client_key and one named twice in a set refused REFUSED_INPUT, a capture's cites, each malformed answer a fault; the tools' scope, routes and read-only hints, and the refusals' statuses; capture_deliverable's record (PR 3): its spec cited where the record is written, none where it is unchanged or left as it is; an unsupported one left as it is, answered with its fallen sources, a successor, a gone source and the text moved; a read that raises, or one whose answer this server does not read (answer_unread), writing nothing");
 {
   const { createCore } = await import("./core/index.ts");
   const { SPECS } = await import("./core/schemas.ts");
@@ -16028,6 +16028,91 @@ console.log("\n[44] Support records over the contract (SMD-3896 PR 2, migration 
   assert(JSON.stringify(capCites.cited()) === JSON.stringify([HX, B]) && capUnchanged.asked.length === 1 && capUnchanged.cited().length === 0
       && capRefused.asked.length === 1 && capRefused.cited().length === 0 && capRefusedOut.ok && capRefusedOut.value.support?.ok === false,
     `a capture's record written cites each source once, lower-cased; one unchanged cites none, nor one refused (${JSON.stringify([capCites.cited(), capUnchanged.cited(), capRefused.cited()])})`);
+
+  // capture_deliverable's record (SMD-3896 PR 3 review pass 1): its spec cited once under capture_deliverable/support
+  // where the record is written, none where it answers unchanged; a deliverable found recorded with no record standing
+  // writes one and cites the spec, one with a record standing writes none and cites none, record_support never asked.
+  const deliverableOver = (answer: Record<string, unknown>, opts: { held?: boolean; standing?: Record<string, unknown> | null; readThrows?: unknown; successors?: Record<string, string> } = {}) => {
+    const asked: Record<string, any>[] = [], logged: { tool: string; targetId: string }[] = [], successorsAsked: string[][] = [];
+    const deliverable = { thoughtId: T, specRef: A, checkpoint: "c1", status: "unverified", capturedBy: "writer", capturedAt: AT, verification: null, seq: 1 };
+    const store = {
+      textForgottenAt: async () => null,
+      thoughtsNamed: thoughtsNamed44({ [A]: A }),
+      keyAtText: async () => (opts.held ? { id: T, clientKey: null } : null),
+      captureThought: async () => ({ id: T, existed: false }),
+      deliverableHistory: async () => ({ events: [{ seq: 1 }] }),
+      recordDeliverable: async () => ({ outcome: opts.held ? "unchanged" : "captured", deliverable, event: null }),
+      supportOf: async () => { if (opts.readThrows !== undefined) throw opts.readThrows; return normaliseSupportOf(opts.standing === undefined ? null : opts.standing, "support_of"); },
+      supersededAmong: async (ids: string[]) => { successorsAsked.push(ids); return opts.successors ?? {}; },
+      recordSupport: async (o: Record<string, unknown>) => { asked.push(o); return normaliseSupportWrite(answer, "record_support"); },
+      logActions: async (rows: { tool: string; targetId: string }[]) => { logged.push(...rows); },
+    };
+    const core = createCore({ env: () => ({ OB1_LLM_BASE_URL: "http://embed.invalid/v1", OB1_QUERY_LOG: "on" }) as never, door: "test", store: async () => store as never });
+    return { core, asked, successorsAsked, cited: () => logged.filter((r) => r.tool.endsWith("/support")).map((r) => `${r.tool} ${r.targetId}`) };
+  };
+  const dlInput = { content: "[44] the output", spec: A, checkpoint: "c1" } as never;
+  const dlFresh = deliverableOver(written);
+  const dlFreshOut = await caught44(dlFresh.core.captureDeliverable(writer44, dlInput));
+  const dlUnchanged = deliverableOver(unchanged);
+  const dlUnchangedOut = await caught44(dlUnchanged.core.captureDeliverable(writer44, dlInput));
+  const dlHeldNone = deliverableOver(written, { held: true, standing: dbDerived });
+  const dlHeldNoneOut = await caught44(dlHeldNone.core.captureDeliverable(writer44, dlInput));
+  const dlHeldStanding = deliverableOver(written, { held: true, standing: dbSupport });
+  const dlHeldStandingOut = await caught44(dlHeldStanding.core.captureDeliverable(writer44, dlInput));
+  assert(dlFreshOut.ok && dlFresh.asked.length === 1 && JSON.stringify(dlFresh.cited()) === JSON.stringify([`capture_deliverable/support ${A}`])
+      && dlUnchangedOut.ok && dlUnchanged.asked.length === 1 && dlUnchanged.cited().length === 0
+      && dlHeldNoneOut.ok && dlHeldNone.asked.length === 1 && JSON.stringify(dlHeldNone.cited()) === JSON.stringify([`capture_deliverable/support ${A}`])
+      && dlHeldStandingOut.ok && dlHeldStanding.asked.length === 0 && dlHeldStanding.cited().length === 0
+      && dlHeldStandingOut.value.support.ok === true && dlHeldStandingOut.value.support.unchanged === true && dlHeldStandingOut.value.support.leftAsItIs === true && dlHeldStandingOut.value.support.facetId === dbSupport.facet_id,
+    `capture_deliverable's record written cites its spec once, as capture_deliverable/support; unchanged cites none; a deliverable found recorded with no record standing writes it and cites the spec, one with a record standing writes and cites nothing, the standing record answered, left as it is (${JSON.stringify([dlFreshOut.ok ? dlFresh.cited() : dlFreshOut.refusal.code, dlUnchangedOut.ok ? dlUnchanged.cited() : dlUnchangedOut.refusal.code, dlHeldNoneOut.ok ? dlHeldNone.cited() : dlHeldNoneOut.refusal.code, dlHeldStandingOut.ok ? dlHeldStandingOut.value.support : dlHeldStandingOut.refusal.code])})`);
+
+  // Review pass 2: a record standing that no longer reads supported is answered as record_support's unchanged answer
+  // would say it — its state, the text moved since, each source fallen in a set that falls once, in the record's
+  // order, a superseded one with its successor (supersededAmong, asked for the superseded alone) and a gone one; a
+  // standing source in a falling set, and a contradicting one in no set, not fallen. MCP's line says each.
+  const dbFallen = { ...dbSupport, state: "unsupported", thought_moved: true,
+    entries: [{ source_id: A, relation: "supports", set: 1, source_state: "superseded" }, { source_id: KEPT, relation: "supports", set: 1, source_state: "standing" },
+      { source_id: A, relation: "assumes", set: 2, source_state: "superseded" }, { source_id: HX, relation: "supports", set: 2, source_state: "gone" },
+      { source_id: B, relation: "contradicts", set: null, source_state: "superseded" }],
+    sets: [{ set: 1, standing: false, entries: 2 }, { set: 2, standing: false, entries: 2 }] };
+  const dlFallen = deliverableOver(written, { held: true, standing: dbFallen, successors: { [A]: SUCC } });
+  const dlFallenOut = await caught44(dlFallen.core.captureDeliverable(writer44, dlInput));
+  const dlFallenText = text44(say.renderCaptureDeliverable(dlFallenOut)).split("\n\n").at(-1);
+  assert(dlFallenOut.ok && dlFallen.asked.length === 0 && dlFallen.cited().length === 0 && JSON.stringify(dlFallen.successorsAsked) === JSON.stringify([[A]])
+      && JSON.stringify(dlFallenOut.value.support) === JSON.stringify({ ok: true, unchanged: true, leftAsItIs: true, facetId: F1, state: "unsupported", fallen: [{ sourceId: A, sourceState: "superseded", supersededBy: SUCC }, { sourceId: HX, sourceState: "gone" }], thoughtMoved: true })
+      && dlFallenText === `Support record left as it is (${F1}): a record stands already, which this call does not replace (thought_support reads it); it reads unsupported. Already fallen: ${A} superseded by ${SUCC}, ${HX} gone; the record keeps them, as what its writer used. The thought's text has moved since that record was written.`,
+    `a deliverable's standing record that reads unsupported is left as it is, answered with its state, the text moved since, and each fallen source once — the superseded one with its successor, the gone one — nothing written, and MCP says each (${JSON.stringify(dlFallenOut.ok ? dlFallenOut.value.support : dlFallenOut.refusal.code)} | ${dlFallenText} | asked ${JSON.stringify(dlFallen.successorsAsked)})`);
+
+  // Review pass 2: the standing record's read raising writes nothing — the write after it could replace a fuller
+  // record — and answers UNAVAILABLE beside the deliverable: a store's fault retryable, the same call named as the way to
+  // send it again; a brain with no support_of, 173 not applied. Review pass 3: the value says `readFailed` and the words
+  // a read that failed, not a write; the error goes to the server's log, the operator's one clue.
+  const dlReadDown = deliverableOver(written, { held: true, readThrows: new Error("connection closed") });
+  const dlReadLogged: string[] = [], dlRealError = console.error;
+  console.error = (...x: unknown[]) => { dlReadLogged.push(x.join(" ")); };
+  let dlReadDownOut: Awaited<ReturnType<typeof dlReadDown.core.captureDeliverable>>;
+  try { dlReadDownOut = await caught44(dlReadDown.core.captureDeliverable(writer44, dlInput)); } finally { console.error = dlRealError; }
+  const dlReadDownText = text44(say.renderCaptureDeliverable(dlReadDownOut)).split("\n\n").at(-1);
+  const dlNo173 = deliverableOver(written, { held: true, readThrows: Object.assign(new Error("function support_of(uuid) does not exist"), { errno: "42883" }) });
+  const dlNo173Out = await caught44(dlNo173.core.captureDeliverable(writer44, dlInput));
+  const dlNo173Text = text44(say.renderCaptureDeliverable(dlNo173Out)).split("\n\n").at(-1);
+  assert(dlReadDownOut.ok && dlReadDownOut.value.outcome === "unchanged" && dlReadDown.asked.length === 0 && dlReadDown.cited().length === 0
+      && JSON.stringify(dlReadDownOut.value.support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: true, reason: "store_fault", readFailed: true })
+      && dlReadDownText === "Support record not written — whether one stands was not read: the read failed; the server's log says why (UNAVAILABLE). The deliverable stands, recorded. Call capture_deliverable again with the same arguments: it writes the record where none stands, and leaves one standing as it is."
+      && dlReadLogged.length === 1 && dlReadLogged[0].startsWith(`capture_deliverable: the support record standing on thought ${T} was not read, so none was written, the deliverable standing (`) && dlReadLogged[0].endsWith("): connection closed")
+      && dlNo173Out.ok && dlNo173.asked.length === 0 && JSON.stringify(dlNo173Out.value.support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: false, reason: "no_record_support", readFailed: true })
+      && dlNo173Text === "Support record not written — whether one stands was not read: this brain has no support_of: migration 173 is not applied (UNAVAILABLE). The deliverable stands, recorded. An operator must apply migration 173 (db/migrations/173_support_records.sql); until then update_thought's `support` alone fails too.",
+    `a deliverable whose standing record cannot be read writes none: UNAVAILABLE beside it, readFailed, the words a read's, a store's fault retryable by the same call and its error in the server's log, a brain with no support_of 173 missing (${JSON.stringify([dlReadDownOut.ok ? dlReadDownOut.value.support : dlReadDownOut.refusal.code, dlReadDown.asked.length, dlNo173Out.ok ? dlNo173Out.value.support : dlNo173Out.refusal.code])} | ${dlReadDownText} | ${dlNo173Text} | logged ${JSON.stringify(dlReadLogged)})`);
+
+  // Review pass 3: a support_of answer this server does not read (the server and the brain of different versions) is
+  // answer_unread, not a store's fault: not retryable, nothing written, the words an operator's, the read named.
+  const dlUnread = deliverableOver(written, { held: true, standing: { ...dbSupport, state: "half-standing" } });
+  const dlUnreadOut = await caught44(dlUnread.core.captureDeliverable(writer44, dlInput));
+  const dlUnreadText = text44(say.renderCaptureDeliverable(dlUnreadOut)).split("\n\n").at(-1);
+  assert(dlUnreadOut.ok && dlUnread.asked.length === 0 && dlUnread.cited().length === 0
+      && JSON.stringify(dlUnreadOut.value.support) === JSON.stringify({ ok: false, error: "UNAVAILABLE", retryable: false, reason: "answer_unread", readFailed: true })
+      && dlUnreadText === "Support record not written — whether one stands was not read: the brain's answer was not one this server reads: the server and the brain are of different versions (UNAVAILABLE). The deliverable stands, recorded. An operator must bring the server and the brain to one version; until then the same call fails the same way. A record may stand on the deliverable: once the server and the brain are of one version, thought_support reads it, and the same call again writes one where none stands.",
+    `a support_of answer the server does not read is answer_unread beside the deliverable, not retryable, nothing written, an operator named (${JSON.stringify(dlUnreadOut.ok ? dlUnreadOut.value.support : dlUnreadOut.refusal.code)} | ${dlUnreadText})`);
 
   // An edit's supersedes beside support: both written, the pointer (set or cleared) by the edit and the record after it.
   const superseding = updateOver(written);

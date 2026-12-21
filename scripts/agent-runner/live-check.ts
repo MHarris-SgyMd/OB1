@@ -1179,7 +1179,7 @@ export async function selfCheck(): Promise<number> {
       failedInstall.record.notes = ["prepare failed: the install in db exited 1: error: lockfile had changes, but lockfile is frozen"];
       const failedBody = handbackComment(failedInstall);
       ok(failedBody.includes("Packages: the install stopped at `db` (it failed, or the prepare phase's time ran out), after `scripts`; the run's record says why.") && !failedBody.includes("lockfile had changes"), "a failed install names where it stopped and what came before, and not Bun's words");
-      ok(failedBody.includes("The base's packages couldn't be installed before the work started; the label is kept") && !failedBody.includes("did not answer"), "the closing sentence says the install failed, not that a step didn't answer");
+      ok(failedBody.includes("The base's packages couldn't be installed before the work started; the ticket is left for a later run, its approval standing") && !failedBody.includes("did not answer"), "the closing sentence says the install failed, not that a step didn't answer");
       const unread = fakeResult("env-failure");
       unread.record.packages = { ok: false, installed: [], failed: null };
       ok(handbackComment(unread).includes("Packages: the runner couldn't tell which directories to install, or refused one; the run's record says why."), "a failure before any install says so");
