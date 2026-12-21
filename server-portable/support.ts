@@ -9,6 +9,7 @@
 
 import { isoTimestamp } from "./store.ts";
 import { isRecord } from "./is-record.ts";
+import { missingFunction, sqlState } from "./sqlstate.ts";
 
 /** How a source bears on the thought it supports (173's validator). */
 export const SUPPORT_RELATIONS = ["supports", "assumes", "summarises", "contradicts", "derived_from"] as const;
@@ -28,6 +29,8 @@ export const DEPENDENTS_MAX = 1999;
 const SUPPORT_STATES = ["supported", "unsupported", "none", "unknown"] as const;
 /** A source's state: standing, moved and superseded_here count; superseded, forgotten and gone fall. */
 const SOURCE_STATES = ["standing", "moved", "superseded_here", "superseded", "forgotten", "gone"] as const;
+/** The source states that fall: a set holding one no longer stands. */
+export const FALLEN_SOURCE_STATES: ReadonlySet<string> = new Set<SourceState>(["superseded", "forgotten", "gone"]);
 /** Where a thought's support is read from: its record, its derived_from, or neither. */
 const SUPPORT_ORIGINS = ["support", "derived_from", "none"] as const;
 type SupportState = (typeof SUPPORT_STATES)[number];
@@ -49,11 +52,13 @@ type FallenSource = { sourceId: string; sourceState: SourceState; supersededBy?:
  * sets as stored. Unchanged: the same record stands, nothing written. Either way the record's state as support_of reads
  * it at once, the sources in a set that fell, and whether the thought's text moved while the record was written.
  * Refused: 173's code and what it named, or the server's UNAVAILABLE where the write gave no answer this server reads;
- * the thought standing as it was.
+ * the thought standing as it was. `leftAsItIs` is the server's, never 173's: a writer that writes only where no record
+ * stands (capture_deliverable's on a deliverable it did not capture fresh, SMD-3896 PR 3 review pass 1) found one and
+ * wrote nothing, the standing record read back, which may not be the one it would have written.
  */
 export type SupportWrite =
   | { ok: true; unchanged: false; facetId: string; replacedFacetId: string | null; entries: number; sets: number; state: SupportState; fallen: FallenSource[]; thoughtMoved: boolean }
-  | { ok: true; unchanged: true; facetId: string; state: SupportState; fallen: FallenSource[]; thoughtMoved: boolean }
+  | { ok: true; unchanged: true; leftAsItIs?: true; facetId: string; state: SupportState; fallen: FallenSource[]; thoughtMoved: boolean }
   | { ok: false; error: "BAD_RECORD"; reason: string }
   | { ok: false; error: "SELF_REFERENCE" | "THOUGHT_NOT_FOUND" | "CONCURRENT_RECORD" }
   | { ok: false; error: "FORGOTTEN"; forgottenAt: string | null }
@@ -64,9 +69,10 @@ export type SupportWrite =
    * The server's, not 173's (review pass 1): the write gave no answer this server reads. The thought's own write
    * stands; `reason` says why as one of the server's words (SupportFault), never the database's text. Retryable for
    * store_fault alone (review pass 2): the other three stay until an operator acts, and the record sent again meanwhile
-   * fails the same way.
+   * fails the same way. `readFailed` is the server's too, capture_deliverable's alone (SMD-3896 PR 3 review pass 3):
+   * its read of the record standing raised, so no write was tried.
    */
-  | { ok: false; error: "UNAVAILABLE"; retryable: boolean; reason: SupportFault };
+  | { ok: false; error: "UNAVAILABLE"; retryable: boolean; reason: SupportFault; readFailed?: true };
 
 /**
  * Why a support write raised, as a word a value carries (render.ts's guard keeps a token and nulls a sentence; the
@@ -74,6 +80,32 @@ export type SupportWrite =
  * (before 173), a role without the support grant group, or any other fault of the store's, its log saying which.
  */
 export type SupportFault = "answer_unread" | "no_record_support" | "no_support_grant" | "store_fault";
+
+/**
+ * Why a support write raised, as the server's word for it: never the database's text, which may quote the record.
+ * capture_deliverable reads the standing record before it writes one (SMD-3896 PR 3 review pass 2), so a brain with no
+ * support_of is read as one with no record_support: 173 is not applied; and a support_of answer this server does not
+ * read is answer_unread, as record_support's is (review pass 3: read as a store's fault, it was called retryable and
+ * failed the same way every time).
+ */
+function supportFault(e: unknown): SupportFault {
+  if (/^(record_support|support_of) answered/.test(String((e as Error)?.message ?? ""))) return "answer_unread";
+  if (missingFunction(e, "record_support") || missingFunction(e, "support_of")) return "no_record_support";
+  if (sqlState(e) === "42501") return "no_support_grant";
+  return "store_fault";
+}
+
+/**
+ * A support write that raised beside a write that landed, as the value UNAVAILABLE (review pass 1): its reason a word
+ * of the server's, retryable for a store's fault alone (review pass 2). The server's writeSupport and the db/ workers'
+ * writes (SMD-3896 PR 3) turn a raise into this; each says the error itself in its own log. `read` is
+ * capture_deliverable's read of the standing record raising, no write tried (review pass 3): the value says
+ * `readFailed`, so its words say a read failed.
+ */
+export function supportUnavailable(e: unknown, read = false): Extract<SupportWrite, { error: "UNAVAILABLE" }> {
+  const reason = supportFault(e);
+  return { ok: false, error: "UNAVAILABLE", retryable: reason === "store_fault", reason, ...(read ? { readFailed: true as const } : {}) };
+}
 
 /** Who wrote a record, as record_support stamped it from the key (a raw writer's is what it said: each field held to its type). */
 type SupportWriter = { name?: string; agentId?: string; kind?: string; trust?: string; scope?: string };
@@ -144,6 +176,30 @@ export function normaliseSupportWrite(r: unknown, what: string): SupportWrite {
     }
   }
   throw new Error(`${what} answered a refusal this server does not read`);
+}
+
+/**
+ * A support write as a db/ worker's log line says it (SMD-3896 PR 3): written (replacing a record or not) or unchanged,
+ * with the state it reads; or not written, with record_support's code, and a shape's rule beside BAD_RECORD or the
+ * sources beside SOURCE_NOT_FOUND and SOURCE_MOVED. A reply's words are render.ts's. A `leftAsItIs` answer is
+ * capture_deliverable's alone, which no db/ writer gets, so it is not said here (review pass 2).
+ */
+export function supportSaid(s: SupportWrite): string {
+  if (s.ok) {
+    const fallen = s.fallen.length ? `, ${s.fallen.length} of its sources fallen already` : "";
+    return `${s.unchanged ? "unchanged" : s.replacedFacetId ? `written, replacing ${s.replacedFacetId}` : "written"} (${s.facetId}); it reads ${s.state}${fallen}${s.thoughtMoved ? "; the thought's text moved while it was written" : ""}`;
+  }
+  const detail = s.error === "BAD_RECORD" ? `: ${s.reason}` : s.error === "SOURCE_NOT_FOUND" || s.error === "SOURCE_MOVED" ? `: ${s.sources.map((x) => x.sourceId).join(", ")}` : s.error === "UNAVAILABLE" ? `: ${s.reason}` : "";
+  return `not written (${s.error}${detail})`;
+}
+
+/**
+ * A support write as a db/ worker's tally counts it (SMD-3896 PR 3): `written`, `unchanged`, `refused <code>`
+ * (record_support's refusal, the record's own) or `not written <reason>` (a raise, UNAVAILABLE's reason). Board-sync's
+ * pass report and the importer's run count by it alike.
+ */
+export function supportCounted(s: SupportWrite): string {
+  return s.ok ? (s.unchanged ? "unchanged" : "written") : s.error === "UNAVAILABLE" ? `not written ${s.reason}` : `refused ${s.error}`;
 }
 
 /** A record's writer, each field kept where it is a string: a raw writer's object is what it said (173's header). */

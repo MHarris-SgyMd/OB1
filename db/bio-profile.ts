@@ -33,8 +33,11 @@
  *      `subject` in any case), rewritten through update_thought, else a new thought through upsert_thought, each with
  *      its vector (the core's embedder, gated; refused, the row is written without one and the run says so),
  *      `derived_from` its sources, trust agent (declared; capped at the key's kind, so null with no key or one never
- *      classified), the worker key as its actor. Then, on a brain that has `schemas/entity-extraction`'s
- *      `consolidation_log` (the maintainer's call, 2026-12-03), a row there too.
+ *      classified), the worker key as its actor. Then its support record (SMD-3896 PR 3, profileSupport), in a write
+ *      of its own once the profile's has committed: the sources it summarises and those it carries through the
+ *      previous profile (assumes), in one set, and the model and prompt version that wrote it; refused or failing, the
+ *      run says so and the profile stands. Then, on a brain that has `schemas/entity-extraction`'s `consolidation_log`
+ *      (the maintainer's call, 2026-12-03), a row there too.
  *
  * `--dry-run` reads, asks the model, and prints the profile; nothing is written.
  *
@@ -51,6 +54,7 @@ import { decideCalls, mayLeaveBox, type EgressSubject } from "../server-portable
 import { installBackgroundSlots } from "../server-portable/slots.ts";
 import { isoDay, type Actor } from "../server-portable/store.ts";
 import { SqlStore } from "../server-portable/store-sql.ts";
+import { SUPPORT_ENTRIES_MAX, supportSaid, supportUnavailable, type SupportRecordInput } from "../server-portable/support.ts";
 
 /** The tiers held back: restricted alone, as the recipe held back (the maintainer's call, 2026-12-03). */
 export const HELD_TIERS: readonly string[] = ["restricted"];
@@ -94,6 +98,61 @@ export const SYSTEM_PROMPT = [
   "Write in third person. Be specific and factual. Do not embellish.",
   'Start the output with "Canonical Profile:".',
 ].join("\n");
+/**
+ * The prompt's version, as a profile's support record names it beside the model (SMD-3896 PR 3): bumped by hand when
+ * what the model is asked changes — SYSTEM_PROMPT's words, or the envelopes and the source lines buildUserPrompt
+ * builds — so a profile says which prompt wrote it. Not for a change of which rows are read or of the limits.
+ */
+export const BIO_PROFILE_PROMPT_VERSION = "1";
+
+/**
+ * A profile's support record (SMD-3896 PR 3, docs/support-records.md). It summarises the sources the model was given
+ * this run (`sent`), all in one set: the profile rests on all of them, so a source superseded or gone makes it read
+ * unsupported — a source it rests on has been replaced. Running it again reads what the brain holds then, and the
+ * source selection does not leave a superseded row out, so a source superseded is read again and the record stays
+ * unsupported until that selection filters it. `carried` is null when the model was given no previous profile;
+ * otherwise the previous profile's derived_from, newest first by its thoughts' created_at (newestFirst), and each of its
+ * sources this run did not send is assumed, in the same set: the profile carries it through the previous profile's
+ * text, which the model did read. A source sent again this run is this run's, so it never competes among the carried.
+ * Coverage is complete only when the model read no previous profile and every source fits: a previous profile's text
+ * may carry what no listed source holds, even with a derived_from that is empty. Past 200 entries it is unknown, and
+ * 200 are kept: this run's first, in the order the model was given them, then the carried in the order given, the
+ * newest first (an undated one last), as many as fit (the maintainer, 2026-12-20: derived_from is stored sorted by
+ * id, 025's rule, so its order says nothing of age). The recipe names the model and the prompt's version.
+ */
+export function profileSupport(sent: readonly string[], carried: readonly string[] | null, model: string): SupportRecordInput {
+  const read = [...new Set(sent.map((id) => id.toLowerCase()))];
+  const assumed = [...new Set((carried ?? []).map((id) => id.toLowerCase()))].filter((id) => !read.includes(id));
+  const kept = read.slice(0, SUPPORT_ENTRIES_MAX);
+  const room = SUPPORT_ENTRIES_MAX - kept.length;
+  return {
+    entries: [
+      ...kept.map((source_id) => ({ source_id, relation: "summarises" as const, set: 1 })),
+      ...assumed.slice(0, room).map((source_id) => ({ source_id, relation: "assumes" as const, set: 1 })),
+    ],
+    coverage: carried === null && read.length <= SUPPORT_ENTRIES_MAX ? "complete" : "unknown",
+    recipe: { model, prompt_version: BIO_PROFILE_PROMPT_VERSION },
+  };
+}
+
+/**
+ * A profile's carried sources, newest first by their thoughts' created_at, the id breaking a tie (SMD-3896 PR 3, the
+ * maintainer's decision of 2026-12-20): the order profileSupport keeps them in past 200 entries. An undated source
+ * (created_at NULL) comes after every dated one, as the source selection puts it (SMD-3896 PR 3 review pass 3:
+ * Postgres sorts NULL first in a descending order, so undated sources counted as the newest and pushed the newest out
+ * at the cut). One statement, read after the profile's write; a raise is said as the record's UNAVAILABLE beside the
+ * profile that stands. A source gone before the run held the previous profile back (taintedSources), and one deleted
+ * while the model ran fails the profile's own write (derived_from names only thoughts that exist), so no record is
+ * written; one deleted after that write has no row here and is put last, and record_support refuses the record
+ * SOURCE_NOT_FOUND, said beside the profile that stands — unless the cut at 200 drops it, as it drops the oldest first
+ * (that pass again): then the record is written without it, its coverage unknown already.
+ */
+export async function newestFirst(sql: SQL, ids: readonly string[]): Promise<string[]> {
+  if (ids.length === 0) return [];
+  const rows = (await sql.unsafe(`SELECT id::text AS id FROM thoughts WHERE id = ANY($1::uuid[]) ORDER BY created_at DESC NULLS LAST, id DESC`, [sql.array([...ids], "TEXT")])) as { id: string }[];
+  const found = new Set(rows.map((r) => r.id));
+  return [...rows.map((r) => r.id), ...ids.filter((id) => !found.has(id))];
+}
 
 /**
  * An envelope's closing tag in the text softened (a zero-width space before the slash), so the text cannot close its
@@ -471,7 +530,8 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
   // Its sources: this run's, and, when the previous profile was sent, the ones it was written from, since its text
   // carries them still (review pass 4: a source that left the window was dropped, and a later restriction or forget of
   // it went unseen). A rewrite from the sources alone records the forget ledger's rows it left behind.
-  const derivedFrom = [...new Set([...(previousText !== null && previous ? uuidsOf(previous.derived_from) : []), ...sent.map((s) => s.id.toLowerCase())])];
+  const carried = previousText !== null && previous ? uuidsOf(previous.derived_from) : [];
+  const derivedFrom = [...new Set([...carried, ...sent.map((s) => s.id.toLowerCase())])];
   if (previous && previousText === null) {
     metadata.forgotten_cleared = [...new Set([...uuidsOf(previous.metadata?.forgotten_cleared), ...clearedRows])];
   }
@@ -480,6 +540,8 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
   let action: "created" | "updated" = "updated";
   let refusal: string | null = null;
   let stored = false;
+  /** What became of the profile's support record: said after the profile's own line, the profile standing either way. */
+  let supportNote: { ok: boolean; line: string } | null = null;
   try {
     // The write under a transaction lock on the subject, the profile looked up again inside it, so two runs at once
     // write one profile (review pass 2).
@@ -521,6 +583,17 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
         action = c.existed === true ? "updated" : "created";
       }
     });
+    // The profile's support record (SMD-3896 PR 3), once the profile's write has committed and the subject's lock is
+    // let go: a short write of its own, as the worker key, naming the profile's text. Refused or failing, it is said and
+    // the profile stands.
+    if (stored) {
+      try {
+        const s = await store.recordSupport({ thought: thoughtId, record: profileSupport(sent.map((x) => x.id), previousText !== null ? await newestFirst(sql, carried) : null, model), actor, scope: "write", textWritten: profile });
+        supportNote = { ok: s.ok, line: `its support record was ${supportSaid(s)}` };
+      } catch (e) {
+        supportNote = { ok: false, line: `its support record was ${supportSaid(supportUnavailable(e))}: ${(e as Error).message.split("\n")[0]}` };
+      }
+    }
   } catch (e) {
     // A write that throws (a source deleted while the model ran fails derived_from's check, say): rolled back, said in
     // a line (review pass 3). The store commits on its own connection: a failure after it (the lock's commit) is no
@@ -536,6 +609,8 @@ export async function run(sql: SQL, url: string, args: RunArgs): Promise<number>
     return 1;
   }
   console.log(`  ${action} the profile ${thoughtId}${embedded ? "" : ` WITHOUT a vector (${unembedded}; the vector mender fills it in once the provider answers and the gate allows it)`}`);
+  if (supportNote?.ok) console.log(`  ${supportNote.line}`);
+  else if (supportNote) console.error(`  ${supportNote.line}; the profile stands`);
 
   // The recipe's audit row, on a brain that has schemas/entity-extraction's table; the thought's own audit row is the
   // core's.
