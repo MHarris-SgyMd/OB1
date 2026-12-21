@@ -24,11 +24,9 @@
  * Exit codes: 0 all good, 1 something is wrong, 2 could not run the checks.
  */
 
-import { createStore, databaseUrl, DEFAULT_STORE, maskUrl, missingDatabaseUrl, POSTGREST_RETIRED, storeKind, type StoreEnv } from "./store.ts";
-import { parseKeyRecords } from "./auth.ts";
-import { DEFAULT_MAX_TOKENS } from "./chunk.ts";
-import { isRedirect, resolveEmbedConfig, resolveProviderEndpoints, shownBase, shownLocation, stringOr, type ProviderEndpoint } from "./embed.ts";
-import { EGRESS_UNITS, KEYED_UNITS, hostOf, localKnob, type EgressTerm, type EgressUnit } from "./egress.ts";
+import { createStore, type StoreEnv } from "./store.ts";
+import { isRedirect, shownBase, shownLocation, type ProviderEndpoint } from "./embed.ts";
+import { hostOf } from "./egress.ts";
 import { statusType, withProviderSpan } from "./spans.ts";
 import { modelCall } from "./model-call.ts";
 import { jevDecide, jevInfo, resolveDecideTier, resolveJevConfig, type JevConfig } from "./jev.ts";
@@ -37,11 +35,7 @@ import { consolidatePassKey, decideKeyModels, pairHoldsPartSql, PARTS_STORE_SQL,
 import { ago, budgetWords, deniedObject, heartbeatState, heldWords, holdWords, ledgerStatus, PRIORITY_GRANT_FIX, priorityFindingsRow, limitByWords, pad3, readDatabaseFacts, freshBeat, reembedKeyModel, reembedKeyUnfit, reembedRunner, retagKeyUnfit, RESTART_OVERDUE_S, secondsSince, settledPartsCheck, shellWord, SLEEP_STALLED_JOIN, handFollowersOf, sleepBeatOf, switchNow, TASK_OK, taskStates, threadsRow, type ReembedBackoff, type ReembedDown, type ReembedThoughtWait, type SleepHold, type WorkerHeartbeat } from "./brain-info.ts";
 import { pathFix, quoteIdent, searchPathSchemas } from "./search-path.ts";
 import { LATEST_MIGRATION } from "./version.ts";
-import { drainBoundFrom } from "./shutdown.ts";
-import { mendIntervalFrom } from "./core/mend.ts";
-import { inContainer, isLoopback, PROVIDER_PROBE_TIMEOUT_MS, reprobeIntervalFrom, startsDegraded, type ProbeKind } from "./provider-health.ts";
-import { configuredIn, edgeSettings, originProblem } from "./oauth-edge.ts";
-import { enabledHooks, hookSecrets, loadPlugins, pluginNames, pluginProblem } from "./core/plugins.ts";
+import { pluginNames, pluginProblem } from "./core/plugins.ts";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pluginForeignOwned, pluginIdents, pluginLoginUrl, SHARED_PLUGIN_LOGIN } from "../db/config.mjs";
@@ -49,11 +43,20 @@ import { migrationSha } from "../db/version.mjs";
 import { MIGRATION_EXIT, ROLE_GRANTS, restartCommand, startRefusalRemedy, tierProblem, trimmedEnv } from "../db/config.mjs"; // static: `env` below is built before the dynamic import of config.mjs further down resolves
 import { parseReembedKey, parseRetagKey, reembedKey, retagHoldWays, retagKey } from "../db/pass-keys.mjs"; // static: the re-embed and re-tag keys are read by several rows
 import type { PassCounts } from "../db/pass-keys.mjs";
-import { relayKeyProblem, slotsSettingFrom } from "./slots.ts";
+import { relayKeyProblem } from "./slots.ts";
 import { sqlState } from "./sqlstate.ts";
-
-type Status = "ok" | "fail" | "warn" | "skip";
-type Check = { name: string; status: Status; detail: string; fix?: string };
+import { newReport, resolveSettings, type Context, type Status } from "./preflight/context.ts";
+import { check as checkConfiguration } from "./preflight/configuration.ts";
+import { check as checkProvider } from "./preflight/provider.ts";
+// The typed-decision tier's rows (tierRows) read the local probe's helpers and egressRow beside the two checks.
+import { check as checkLocalEndpoint, hostnameOf, LOCAL_PROBE_SECONDS, LOCAL_PROBE_TIMEOUT_MS, probeFailure, proxyKnobFor, resolveFirst } from "./preflight/local-endpoint.ts";
+import { check as checkEgress, egressRow } from "./preflight/egress.ts";
+import { check as checkKnobs } from "./preflight/knobs.ts";
+import { check as checkAccessKeys } from "./preflight/access-keys.ts";
+import { check as checkPlugins } from "./preflight/plugins.ts";
+import { check as checkOrigin } from "./preflight/origin.ts";
+import { check as checkDatabaseUrl } from "./preflight/database-url.ts";
+import { check as checkVersionModule } from "./preflight/version-module.ts";
 
 const args = process.argv.slice(2);
 const deep = args.includes("--deep");
@@ -62,9 +65,8 @@ const PREFLIGHT_SERVICE = "open-brain-preflight";
 const PREFLIGHT_FLUSH_MS = 5_000;
 const asJson = args.includes("--json");
 
-const results: Check[] = [];
-const add = (name: string, status: Status, detail: string, fix?: string) =>
-  results.push({ name, status, detail, fix });
+/** The report: its rows, and the one way every check adds one (preflight/context.ts). */
+const { results, add } = newReport();
 
 /** A plugin's migrations directory, in the image's plugins/ as in a checkout (SMD-2310). */
 const pluginMigrationsDir = (name: string) => join(import.meta.dir, "..", "plugins", name, "migrations");
@@ -188,38 +190,21 @@ async function pluginTableProblems(sql: (strings: TemplateStringsArray, ...value
 // Trimmed once, as root.ts's initEnv trims the server's — the gate judges the
 // values the server will read (SMD-1843).
 const env = trimmedEnv(process.env as Record<string, string | undefined>);
-const store = storeKind(env);
-// Defaults come from db/config.mjs, not from copies. These four were hardcoded
-// here and went stale the moment the defaults changed, so preflight validated
-// openai/text-embedding-3-small @ 1536 while the server ran qwen3-embedding:4b @
-// 1024 — a gate checking a configuration that was never going to run. It was
-// invisible in the container only because compose sets every one of these
-// explicitly.
-const {
-  DEFAULT_EMBEDDING_MODEL: DEF_EMB,
-  DEFAULT_EMBEDDING_DIM: DEF_DIM,
-  isLocalHostname,
-  LOCAL_PROVIDER_SERVICES,
-  PUBLIC_THOUGHTS_EXISTS,
-} = await import("../db/config.mjs");
+/**
+ * The settings every check reads, resolved once from that environment (preflight/context.ts, SMD-4720), and the
+ * context each check module is handed. The names destructured below are the settings that the rows after the
+ * configuration checks read.
+ */
+const settings = resolveSettings(env);
+const ctx: Context = { ...settings, add, deep };
+const { embModel, embDim, resolvedEmbed, metaModel, judgeModel, embEndpoint, chatEndpoint, localEmbeddings, localChat } = settings;
+const { PUBLIC_THOUGHTS_EXISTS } = await import("../db/config.mjs");
 // From db/plan-config.mjs (SMD-4745): the migrator's re-run, as the remedies
 // print it, and 039's remedies, plan039's steps and the walk index row's.
 const { REAPPLY_COMMAND, plan039, walkRemedy } = await import("../db/plan-config.mjs");
 
-// The embedding model read as embed.ts's resolveEmbedConfig reads it, trimmed
-// the same way, so the gate judges the value the server will use.
-const embModel = stringOr(env.OB1_EMBEDDING_MODEL, DEF_EMB);
-const embDim = env.OB1_EMBEDDING_DIM ? Number(env.OB1_EMBEDDING_DIM) : DEF_DIM;
 /** Why this configuration forms no re-embed key the heartbeat rows carry — its width or its model name — or null: the sleep scheduler and a hand follower run none under it (SMD-3486). */
 const embUnfit = reembedKeyUnfit(embModel, embDim);
-/**
- * The two chat models by embed.ts's rule, the one the extractor and the judge
- * run by: the judge's is OB1_JUDGE_MODEL, else the metadata model (SMD-1901).
- * Resolved here rather than copied, so the row, the pass remedy and the --deep
- * probe cannot name a model the worker would not use.
- */
-const resolvedEmbed = resolveEmbedConfig(env);
-const { metadataModel: metaModel, judgeModel, egress } = resolvedEmbed;
 /** This tree's tag prompt version: the re-tag key's, with the metadata model (SMD-2298). */
 const { METADATA_PROMPT_VERSION: retagVersion } = await import("./metadata.ts");
 /**
@@ -241,14 +226,6 @@ const retagOnHere = !retagOffHere && retagUnfitHere === null;
  * (PR 4b-3 review pass 5). Where it takes re-tag, it refuses beside a re-tag follower by hand.
  */
 const sleepTakesRetag = (b: WorkerHeartbeat | undefined): boolean => b !== undefined && (freshBeat(b) ? b.retagJob !== undefined : retagOnHere);
-/**
- * The two endpoints, by embed.ts's rule — the one the server dials by — so the
- * rows below print what a capture will do, not a second opinion of it. Until
- * SMD-1902 there was one base and one key, resolved here a second time.
- */
-const { embeddings: embEndpoint, chat: chatEndpoint } = resolveProviderEndpoints(env);
-/** Whether the chat knobs name an endpoint of their own; the report then carries a provider and a credential row for it. */
-const chatIsOwn = Boolean(env.OB1_CHAT_BASE_URL || env.OB1_CHAT_API_KEY);
 
 
 /**
@@ -308,34 +285,6 @@ function priorityUngrantedWords(ungranted: readonly string[], hasOverrideStep = 
     + (skips ? "; set_priority and clear_priority quietly skip opening an override finding at once, which the scan still finds where its own role holds the grants (migration 172)" : "");
 }
 
-/**
- * Whether an endpoint's NAME is local: a loopback or private-network address,
- * the host aliases, the compose service name — Ollama, LM Studio, vLLM on the
- * same host or compose network. The egress row's hint for a local name not
- * declared reads it alone; the credential rule below reads it beside the
- * declaration.
- */
-function isLocalEndpoint(url: string): boolean {
-  try {
-    return isLocalHostname(new URL(url).hostname, [...LOCAL_PROVIDER_SERVICES]); // the compose service name, from the contract
-  } catch {
-    return false;
-  }
-}
-/**
- * Local for the credential rule, the model provider rows and the probe at
- * start: the name is local (isLocalEndpoint), or the operator declared the
- * endpoint local — its own `local`, as the egress gate reads it (OB1_LLM_LOCAL;
- * OB1_CHAT_LOCAL for a chat endpoint of its own, either knob at a shared base).
- * A union, not a replacement (SMD-2893): an undeclared loopback, host alias or
- * `ollama` reads as before, and a declared endpoint is local under any name — a
- * second Ollama container, a LAN host — so it needs no key and is probed at
- * start, where judging by the name alone failed it "not local" in the same run
- * whose egress row called it declared local. A local endpoint needs no
- * credential; anything else does, and a missing key there is a hard failure.
- */
-const localEmbeddings = embEndpoint.local || isLocalEndpoint(embEndpoint.base);
-const localChat = chatEndpoint.local || isLocalEndpoint(chatEndpoint.base);
 /** Migration 014's exposure and remedy, once for the checks below. */
 const EXPOSURE =
   "a filtered match_thoughts call — direct SQL or a community integration's metadata filter; the server's own search_thoughts sends no filter — silently returns fewer rows than match";
@@ -887,843 +836,20 @@ const PAYLOAD_CENSUS_BOUND = 2000;
 const REAPPLY = `The ledger records that migration but the schema installed is older — a body put there or removed from outside the migrations (an earlier migration re-applied by hand, a vendored schema's CREATE OR REPLACE or DROP; SMD-1250): re-apply the recorded migrations with the migrator — ${REAPPLY_COMMAND} — with the server and every worker stopped; a plain run skips a recorded file.`;
 
 // ── Configuration ────────────────────────────────────────────────────────────
+// Each section's rows are a module of preflight/ (SMD-4720), run in the report's order.
 
-// The SQL store is the only one (change 97 made it the default, SMD-1797;
-// SMD-3152 retired the PostgREST store and its Workers target). A PostgREST
-// selection is refused by name, as createStore refuses it.
-if (store === "postgrest") {
-  add("store selection", "fail", "OB1_STORE=postgrest — the PostgREST store, retired", POSTGREST_RETIRED);
-} else if (store !== "sql") {
-  add("store selection", "fail", `OB1_STORE="${store}" is not a known store`,
-      `Unset OB1_STORE: "${DEFAULT_STORE}" is the only store.`);
-} else {
-  add("store selection", "ok", env.OB1_STORE === undefined ? `OB1_STORE unset — ${DEFAULT_STORE}, the only store` : `OB1_STORE=${store}`);
-}
-
-// ── Model provider ──────────────────────────────────────────────────────────
-
-add("model provider", "ok",
-    `${shownBase(embEndpoint)} — embeddings${chatIsOwn ? "" : " and chat"}${localEmbeddings ? " (local — no credential needed)" : ""}`);
-if (chatIsOwn) {
-  // A second endpoint is a second row, so an operator reading the report sees
-  // where each of the two calls goes; unsplit, the one row says "and chat".
-  add("chat provider", "ok",
-      `${shownBase(chatEndpoint)} — chat${env.OB1_CHAT_BASE_URL ? " (OB1_CHAT_BASE_URL)" : ", the embeddings endpoint with its own credential (OB1_CHAT_API_KEY)"}${localChat ? " (local — no credential needed)" : ""}`);
-}
-{
-  const { resolveEmbeddingDimensions } = await import("../db/config.mjs");
-  const truncate = resolveEmbeddingDimensions(env.OB1_EMBEDDING_DIMENSIONS, embDim, embModel);
-  add("embedding model", "ok",
-      `${embModel} @ ${embDim} dimensions${truncate ? " (requesting truncation)" : ""}`);
-
-  // Fatal contradictions (asking to widen, a dim over the HNSW ceiling) and the
-  // non-fatal smell of truncating a model not trained for it. Both come from
-  // db/config.mjs so the migration runner and the server cannot disagree.
-  const { validateEmbeddingConfig, embeddingConfigWarnings } = await import("../db/config.mjs");
-  for (const p of validateEmbeddingConfig(embDim, embModel, truncate)) {
-    add("embedding config", "fail", p, "Fix OB1_EMBEDDING_DIM / OB1_EMBEDDING_MODEL / OB1_EMBEDDING_DIMENSIONS.");
-  }
-  for (const w of embeddingConfigWarnings(embDim, embModel, truncate)) {
-    add("embedding config", "warn", w, "Benchmark it on your own corpus — see evals/README.md.");
-  }
-}
-{
-  // The window a capture is split at, and where the number came from
-  // (SMD-1305). The rule is db/config.mjs's — the call embed.ts makes — so this
-  // prints what the server will do, not a second opinion of it. An explicit
-  // limit over the model's window is the one configuration that defeats the
-  // windows: a window that long is cut silently, which is what they exist to
-  // prevent.
-  const { resolveChunkTokens, MAX_WHOLE_TOKENS, DEFAULT_MODEL_WINDOW } = await import("../db/config.mjs");
-  const chunk = resolveChunkTokens(env.OB1_CHUNK_TOKENS, embModel, DEFAULT_MAX_TOKENS);
-  const windowText = chunk.window !== undefined
-    ? `${embModel}'s ${chunk.window}-token window`
-    : `${embModel}'s window, which db/config.mjs's KNOWN_MODEL_WINDOW does not list`;
-  const rule = `captures over ${chunk.threshold} tokens are windowed at ${chunk.tokens}`;
-  /** The most an explicit limit can be and keep the ratio the default keeps under this window. */
-  const headroom = chunk.window !== undefined ? Math.floor((chunk.window * DEFAULT_MAX_TOKENS) / DEFAULT_MODEL_WINDOW) : undefined;
-  if (chunk.from === "OB1_CHUNK_TOKENS" && chunk.window !== undefined && chunk.tokens > chunk.window) {
-    add("chunk window", "warn",
-        `OB1_CHUNK_TOKENS=${chunk.tokens} is over ${windowText} — a window that long is cut at ${chunk.window} tokens silently, which is the failure the windows exist to prevent`,
-        `Unset OB1_CHUNK_TOKENS to derive the rule from the window, or set it under ${chunk.window}.`);
-  } else if (chunk.from === "OB1_CHUNK_TOKENS" && headroom !== undefined && chunk.tokens > headroom) {
-    // Under the window but over the headroom the estimate needs: chunk.ts
-    // assembled a 1730-token window against a 1200 target on randomised prose
-    // before its post-condition, and the estimate itself is a guess — the
-    // ratio the constant fixes is the measured margin (second review pass).
-    add("chunk window", "warn",
-        `OB1_CHUNK_TOKENS=${chunk.tokens} leaves little headroom under ${windowText} — the token count is an estimate, and a window that overshoots is cut at ${chunk.window} tokens silently`,
-        `Set OB1_CHUNK_TOKENS at or under ${headroom}, the ratio the default keeps, or unset it.`);
-  } else if (chunk.from === "OB1_CHUNK_TOKENS") {
-    add("chunk window", "ok", `${rule}, from OB1_CHUNK_TOKENS (${windowText})`);
-  } else if (chunk.from === "window") {
-    add("chunk window", "ok",
-        `${rule}, derived from ${windowText}${chunk.capped ? ` — the threshold capped at ${MAX_WHOLE_TOKENS}, past which the whole vector alone was measured to lose recall, the window at the shipped size, which larger windows were measured not to beat (evals/README.md, SMD-1305)` : ""}`);
-  } else {
-    add("chunk window", "ok",
-        `${rule}, the default for ${windowText} — set OB1_CHUNK_TOKENS if the provider embeds fewer than ${DEFAULT_MODEL_WINDOW} tokens in one request`);
-  }
-}
-add("metadata model", "ok", metaModel);
-{
-  // The window db/extract-entities.ts extracts a long thought in, and where
-  // the number came from (SMD-1879): entities.ts's one sentence, the worker's
-  // banner verbatim. An explicit size whose text and answer would not fit the
-  // model's served context beside the rules is the one configuration that
-  // defeats the windows — the call is truncated or refused, which is what they
-  // exist to prevent — so it warns, naming the most that fits.
-  const { extractWindowThatFits, extractContextNeeded, EXTRACT_MIN_WINDOW_TOKENS } = await import("../db/config.mjs");
-  const { describeExtractWindow } = await import("./entities.ts");
-  // The one resolution of the environment this file makes (second review pass).
-  const extractCfg = resolvedEmbed;
-  // The resolver's own arithmetic (first review pass): a copy here omitted the
-  // answer floor and the part marker, and recommended a value that requested
-  // 280 tokens more than the context.
-  const fits = extractCfg.extractModelWindow !== undefined ? extractWindowThatFits(extractCfg.extractModelWindow) : undefined;
-  // A context that holds no window is a fact about the model whatever the
-  // knob says (third review pass: with the knob set, the branch below
-  // recommended a negative size). `unfit` is the resolver's answer for the
-  // derived path; the same arithmetic decides the explicit one.
-  if (fits !== undefined && fits < EXTRACT_MIN_WINDOW_TOKENS) {
-    add("extraction window", "warn",
-        `${metaModel}'s ${extractCfg.extractModelWindow}-token served context holds under ${EXTRACT_MIN_WINDOW_TOKENS} tokens of thought text beside the rules and an answer — no window fits it; ${extractCfg.extractChunkTokensUnfit ? `the default ${extractCfg.extractChunkTokens} is in force` : `OB1_EXTRACT_CHUNK_TOKENS=${extractCfg.extractChunkTokens} cannot fit either`} and every extraction call will be truncated or refused`,
-        `Serve the model with a larger context (a Modelfile's num_ctx, or the provider's setting), or set OB1_METADATA_MODEL to one that has it.`);
-  } else if (extractCfg.extractChunkTokensFrom === "OB1_EXTRACT_CHUNK_TOKENS" && extractCfg.extractChunkTokens < EXTRACT_MIN_WINDOW_TOKENS) {
-    // The explicit path had no floor (third review pass): a 1-token window is
-    // one model call per word.
-    add("extraction window", "warn",
-        `OB1_EXTRACT_CHUNK_TOKENS=${extractCfg.extractChunkTokens} is under ${EXTRACT_MIN_WINDOW_TOKENS} tokens — a window that small is one model call per few words of every thought`,
-        `Set OB1_EXTRACT_CHUNK_TOKENS at or above ${EXTRACT_MIN_WINDOW_TOKENS}, or unset it to derive the window from the model's context.`);
-  } else if (extractCfg.extractChunkTokensFrom === "OB1_EXTRACT_CHUNK_TOKENS" && fits !== undefined && extractCfg.extractChunkTokens > fits) {
-    add("extraction window", "warn",
-        `OB1_EXTRACT_CHUNK_TOKENS=${extractCfg.extractChunkTokens} — a window that long, its answer budget and the rules do not fit ${metaModel}'s ${extractCfg.extractModelWindow}-token served context; the call is truncated or refused`,
-        `Unset OB1_EXTRACT_CHUNK_TOKENS to derive the window from the context, or set it at or under ${fits}.`);
-  } else if (extractCfg.extractChunkTokensFrom === "default") {
-    add("extraction window", "ok",
-        `${describeExtractWindow(extractCfg)} — set OB1_EXTRACT_CHUNK_TOKENS if the model serves fewer than ${extractContextNeeded(extractCfg.extractChunkTokens)} tokens`);
-  } else {
-    add("extraction window", "ok", describeExtractWindow(extractCfg));
-  }
-}
-// The judge's own row, so a report says which model db/consolidate.ts will
-// pool under: the pass key carries the name, and a reader of the consolidate
-// pass row below can match the two.
-add("judge model", "ok", env.OB1_JUDGE_MODEL
-    ? `${judgeModel} (OB1_JUDGE_MODEL)${judgeModel === metaModel ? " — the same as the metadata model" : ""}`
-    : `${judgeModel} — the metadata model; OB1_JUDGE_MODEL gives the judge its own`);
-// Decide mode (SMD-3115): the tier's model gives the pass's verdict and the judge's model only writes proposals.
-// What it needs is said here; whether the tier answers, and with which model, is the decide tier row's when decide
-// mode has a tier of its own (OB1_CONSOLIDATE_DECIDER_URL, SMD-3326), the jev tier row's when it asks the shared one.
-// A warning, not a failure: the server never judges, and a pass's knob must not stop the server starting (the pass
-// refuses).
-if (resolvedEmbed.decider) {
-  const tier = resolveDecideTier(env);
-  if (!tier) add("consolidate decide mode", "warn", `OB1_CONSOLIDATE_DECIDER is ${resolvedEmbed.decider} and neither OB1_CONSOLIDATE_DECIDER_URL nor OB1_JEV_BASE_URL is set — db/consolidate.ts refuses to start; capture is unaffected`, `Point OB1_CONSOLIDATE_DECIDER_URL at the typed-decision tier serving ${resolvedEmbed.decider} (jev/h2o/README.md), or unset OB1_CONSOLIDATE_DECIDER for the judge.`);
-  else if (!tier.own && tier.cfg.model && tier.cfg.model !== resolvedEmbed.decider) add("consolidate decide mode", "warn", `OB1_JEV_MODEL is ${tier.cfg.model} and OB1_CONSOLIDATE_DECIDER is ${resolvedEmbed.decider} — db/consolidate.ts refuses to start; capture is unaffected`, "Give decide mode a tier of its own (OB1_CONSOLIDATE_DECIDER_URL), or set the two to the same model.");
-  else add("consolidate decide mode", "ok", `${resolvedEmbed.decider} gives each verdict through ${tier.own ? "its own tier (OB1_CONSOLIDATE_DECIDER_URL)" : "the shared tier (OB1_JEV_BASE_URL)"}; ${judgeModel} only names the settled parts of the pairs it calls outdates, and a whole-thought proposal where it says a thought falls whole (OB1_CONSOLIDATE_DECIDER, pass key ${consolidatePassKey(resolvedEmbed)})`);
-}
-
-/**
- * One credential row per endpoint. A hosted endpoint with no key and no
- * userinfo in its base is a hard failure naming the knob that sets one; a
- * local endpoint needs none, and a key sent to one is worth a warning, which
- * userinfo is not: it was put in that URL for that endpoint (SMD-2885). A key
- * beside userinfo is warned of too, since only the key is sent. `unshared`
- * names a key that IS set for the other endpoint and is not sent to this one
- * — embed.ts's rule that a different endpoint gets only its own credential,
- * said where an operator expecting the inherited key would look for it
- * (SMD-1902). `local` is the union above (localEmbeddings, localChat), and
- * `declareKnob` the knob that declares this endpoint local, named by the row
- * when it did (SMD-2893). The failure's remedy does not offer the declaration:
- * on a hosted base it would pass the row with no key and switch the egress
- * gate off for it; the egress row offers it, beside what it does (review).
- */
-function credentialRow(row: string, at: ProviderEndpoint, local: boolean, declareKnob: string, keyKnob: string, baseKnob: string, unshared?: string): void {
-  const aside = unshared ? ` — ${unshared} belongs to the other endpoint and is not sent here` : "";
-  // Userinfo in the base is a credential too, sent as Basic — unless a key
-  // takes the one Authorization header (embed.ts, SMD-2885).
-  if (at.userinfo && !at.key) {
-    add(row, "ok", `the user and password in ${baseKnob}, sent as Basic${aside}`);
-    return;
-  }
-  if (at.userinfo) {
-    const setKnob = keyKnob.split(" or ").find((k) => env[k]) ?? keyKnob;
-    add(row, "warn", `${setKnob} and a user and password in ${baseKnob} are both set — the key is sent as Bearer and the user and password are not sent`,
-        `Remove the user and password from ${baseKnob}, or unset ${setKnob} to send them as Basic.`);
-  }
-  if (!at.key) {
-    if (at.local) {
-      add(row, "ok", `not required for an endpoint declared local (${declareKnob})${aside}`);
-    } else if (local) {
-      add(row, "ok", `not required for a local endpoint${aside}`);
-    } else {
-      add(row, "fail", `no ${keyKnob}, and ${shownBase(at)} is not local${aside}`,
-          `Set ${keyKnob}, or point ${baseKnob} at a local provider.`);
-    }
-    return;
-  }
-  add(row, "ok", `set (${at.key.length} chars)`);
-  if (at.local) {
-    // A declaration left over from a local setup beside a hosted base and its
-    // key is the case worth the words: the gate does not judge what goes there.
-    add(row, "warn", `a key is set but the endpoint is declared local (${declareKnob}) — it will be sent anyway, and the egress gate does not judge what goes there`,
-        `Unset the key if this endpoint is on this machine or its private network and needs none; if it is not, unset ${declareKnob} so the gate judges it.`);
-  } else if (local) {
-    add(row, "warn", "a key is set but the endpoint is local — it will be sent anyway",
-        "Unset it to keep local traffic credential-free.");
-  }
-}
-/** The knob that declares this endpoint local (egress.ts's localKnob, over this run's two endpoints). */
-const knobFor = (which: "embeddings" | "chat") => localKnob({ embeddings: embEndpoint, chat: chatEndpoint }, which);
-credentialRow("provider credential", embEndpoint, localEmbeddings, knobFor("embeddings"), "OB1_LLM_API_KEY or OPENROUTER_API_KEY", "OB1_LLM_BASE_URL");
-if (chatIsOwn) {
-  // The same base spelled twice shares the embeddings key (embed.ts); only a
-  // chat endpoint that stands alone — a different base, or its own userinfo
-  // (SMD-2885) — leaves OB1_LLM_API_KEY behind, and only then is it named.
-  const unshared = embEndpoint.key && !chatEndpoint.key && chatEndpoint !== embEndpoint
-    ? (env.OB1_LLM_API_KEY ? "OB1_LLM_API_KEY" : "OPENROUTER_API_KEY")
-    : undefined;
-  if (chatEndpoint === embEndpoint) {
-    // The same base in both knobs and no credential of its own: the embeddings
-    // endpoint, whose row above is its credential — not OB1_CHAT_* knobs that
-    // are not set (second review pass).
-    add("chat credential", "ok", "the embeddings endpoint's — OB1_CHAT_BASE_URL names the same base, so the provider credential row is this one's too");
-  } else {
-    credentialRow("chat credential", chatEndpoint, localChat, knobFor("chat"), "OB1_CHAT_API_KEY", "OB1_CHAT_BASE_URL", unshared);
-  }
-}
-
-// ── Is the local endpoint there at all? (SMD-1875) ──────────────────────────
-
-/**
- * A local endpoint is dialled once, by default: one GET of `/models` with no
- * body and no credential, under a short timeout, and only the connection is
- * judged — any HTTP status is an endpoint that answers, a 5xx, 408 or 429 one
- * not ready yet (a warning, since SMD-2890's review pass 2); what it serves is
- * --deep's question. Until this row preflight's credential rule
- * (isLocalEndpoint, above) called an endpoint local by its hostname and
- * connected to nothing without --deep, so an address that reached nothing
- * — the container's own loopback (the code's default, inside a container), the
- * `ollama` service name with no profile, `host.docker.internal` where the
- * runtime does not provide it, a typo in the port — was `preflight OK`, and the
- * first capture failed in 7 ms with the server log ending at `Started server`
- * (measured 2026-09-21 on SMD-1843's baseline). Those still fail — the
- * name that does not resolve, in a container the loopback, a reset, an
- * untrusted certificate, anything unclassified, a failure through a proxy — but since
- * SMD-2890 a resolved name with nothing answering yet only warns, and the
- * server starts degraded (startsDegraded, provider-health.ts): a port typo
- * outside a container is now that warning. Local is the credential rule's
- * union since SMD-2893: a name local, or the endpoint declared local under any
- * name. A hosted endpoint is not dialled here: it costs a credential to prove
- * anything about, which is --deep.
- */
-const LOCAL_PROBE_TIMEOUT_MS = PROVIDER_PROBE_TIMEOUT_MS;
-const LOCAL_PROBE_SECONDS = `${LOCAL_PROBE_TIMEOUT_MS / 1000} s`;
-/** Read once: whether this preflight runs in a container, where the loopback is the container's (startsDegraded). */
-const IN_CONTAINER = inContainer();
-/** The three spellings an operator reaches for, in the remedy's own words: the two host aliases, and the stack's own service. */
-const HOST_ALIASES = "http://host.containers.internal:11434/v1 under podman or http://host.docker.internal:11434/v1 under Docker";
-const STACK_OWN = "http://ollama:11434/v1 with --profile local-models";
-const HOST_SPELLINGS = `an Ollama on the host is ${HOST_ALIASES}, and the stack's own is ${STACK_OWN}`;
-/**
- * What went wrong at the connection, in words, from Bun's error for it — and
- * what the first capture would have done there, which differs by kind: a
- * refusal or an unresolved name fails it in milliseconds; a silent endpoint
- * (a SYN dropped, a listener that never answers) holds it for the whole
- * request budget (first review pass). Resolution is judged by the syscall,
- * not one code: ENOTFOUND is the common case, and a resolver that answers
- * ETIMEOUT or EAI_AGAIN inside the probe's window is the same finding with
- * its code shown; a resolver stalled past the window reads as the timeout
- * kind, which is why that kind says "up to" — measured on Linux, Bun's fetch
- * reports a blackholed resolver as `getaddrinfo ETIMEOUT` at about 2.5 s
- * (second review pass). "Up to" is one request budget, the default path: with
- * OB1_CHUNK_CONTEXT=on a windowed capture spends a blurb budget first, then
- * the embedding's (third review pass).
- */
-function probeFailure(e: unknown): { kind: ProbeKind; why: string; then: string } {
-  const err = e as Error & { code?: string | number; syscall?: string };
-  const code = String(err.code ?? "");
-  const fast = "the first capture would fail on it in milliseconds";
-  if (err.name === "TimeoutError") return { kind: "silent", why: `no HTTP answer in ${LOCAL_PROBE_SECONDS}`, then: "the first capture would wait on it, up to the whole request timeout (OB1_LLM_TIMEOUT), and then fail" };
-  if (err.syscall === "getaddrinfo" || code === "ENOTFOUND") return { kind: "unresolved", why: `the name does not resolve${code && code !== "ENOTFOUND" ? ` (${code})` : ""}`, then: fast };
-  if (code === "ConnectionRefused" || code === "ECONNREFUSED") return { kind: "refused", why: "the connection was refused", then: fast };
-  // No route to it: a LAN box asleep or booting behind a router that says so
-  // at once (an on-link one is silent instead). The runtime's providerDown
-  // counts both an outage, so the start does too (review pass 1).
-  if (code === "EHOSTUNREACH" || code === "ENETUNREACH") return { kind: "unroutable", why: `there is no route to it (${code})`, then: fast };
-  // Accepted and closed with no HTTP: an https endpoint dialled as http, or a
-  // listener that is not HTTP at all. Bun's message ends in advice about its
-  // own `verbose` option, which is nothing to an operator (fifth review pass).
-  if (code === "ECONNRESET") return { kind: "reset", why: "the connection was accepted and closed with no HTTP answer, as an https endpoint dialled as http does", then: fast };
-  // Something answered and its certificate was refused; the server's own
-  // calls fail the same way, and pass under the same trust (fifth review pass).
-  if (/CERT|SSL|TLS/i.test(code) || /certificate/i.test(err.message)) return { kind: "tls", why: `its TLS certificate is not trusted (${code || err.message})`, then: "every capture would fail the same way" };
-  return { kind: "other", why: err.message.replace(/\.?\s*For more information.*$/s, ""), then: fast };
-}
-/** The hostname of a base URL, lower-cased as the URL parser leaves it; "" for a value that is not a URL (which isLocalEndpoint already calls not local). */
-function hostnameOf(base: string): string {
-  try { return new URL(base).hostname.toLowerCase(); } catch { return ""; }
-}
-/** The remedy for the hostname's kind: which of the three spellings this one is, and what it needs. */
-function probeRemedy(base: string, knob: string): string {
-  const host = hostnameOf(base);
-  if (LOCAL_PROVIDER_SERVICES.includes(host)) {
-    return `\`${host}\` is the local-models profile's service and exists only under it: start the stack with --profile local-models, or set ${knob} to an Ollama on the host (${HOST_ALIASES}) or to a hosted provider with a key.`;
-  }
-  if (isLoopback(host)) {
-    return `Inside a container ${host} is the container itself, not the host: ${HOST_SPELLINGS}. From a shell on the host, start the provider or fix the port in ${knob}.`;
-  }
-  if (host === "host.docker.internal" || host === "host.containers.internal") {
-    return `Nothing on the host answers at that port, or this runtime does not provide the name: podman writes both names; Docker Desktop only host.docker.internal; Docker on Linux neither unless extra_hosts host-gateway is set, and deploy/compose.yaml sets it for host.docker.internal. Start the provider on the host and name it in ${knob} (${HOST_ALIASES}), or use the stack's own (${STACK_OWN}). On Linux Docker the alias is the host's bridge address, so an Ollama there must listen on it, not only on 127.0.0.1 (OLLAMA_HOST; SETUP.md).`;
-  }
-  return `Start the provider at that address or fix the host and port in ${knob}; ${HOST_SPELLINGS}.`;
-}
-const TLS_REMEDY = "Serve it over http:// on the box, or trust its issuer for the server (NODE_EXTRA_CA_CERTS=<ca.pem>); NODE_TLS_REJECT_UNAUTHORIZED=0 disables the check for every call the server makes.";
-/**
- * Whether NO_PROXY / no_proxy exempts this base, by the rule Bun 1.4's fetch
- * applies (measured by SMD-2050's seventh review pass): `*` exempts every
- * host; an entry exempts its own host and every subdomain of it, with or
- * without a leading dot (`internal`, `.internal` and `b.internal` all exempt
- * `a.b.internal`); an entry with a port exempts only that port. Not matched,
- * as Bun does not: `*.internal`, CIDR ranges, `localhost` for 127.0.0.1.
- */
-function noProxyExempts(base: string): boolean {
-  let url: URL;
-  try { url = new URL(base); } catch { return false; }
-  const host = url.hostname.toLowerCase();
-  const port = url.port || (url.protocol === "https:" ? "443" : "80");
-  const entries = [process.env.NO_PROXY, process.env.no_proxy].flatMap((v) => (v ?? "").split(",")).map((e) => e.trim().toLowerCase()).filter(Boolean);
-  return entries.some((entry) => {
-    if (entry === "*") return true;
-    const at = entry.lastIndexOf(":");
-    const [name, wantPort] = at > 0 && /^\d+$/.test(entry.slice(at + 1)) ? [entry.slice(0, at), entry.slice(at + 1)] : [entry, null];
-    const bare = name.replace(/^\./, "");
-    return (host === bare || host.endsWith(`.${bare}`)) && (wantPort === null || wantPort === port);
-  });
-}
-/**
- * The proxy variable Bun's fetch reads for this base — HTTP_PROXY/http_proxy
- * for http, HTTPS_PROXY/https_proxy for https — or null, also when NO_PROXY
- * exempts the base (noProxyExempts). Loopback and private addresses go
- * through it too unless exempted, and so does every call the server makes, so
- * a failure here is the route's before it is the endpoint's; podman forwards
- * the host's proxy variables into containers by default (fifth review pass).
- */
-function proxyKnobFor(base: string): string | null {
-  if (noProxyExempts(base)) return null;
-  const names = base.startsWith("https:") ? ["HTTPS_PROXY", "https_proxy"] : ["HTTP_PROXY", "http_proxy"];
-  return names.find((n) => process.env[n]) ?? null;
-}
-/**
- * The name, resolved before anything is dialled, under the same bound as the
- * connection. Judged apart because on a GitHub runner the first run of PR #138
- * read the unknown `ollama` name as the TIMEOUT kind — the resolver took
- * longer than the probe's window to say NXDOMAIN, so the fetch aborted first —
- * and a resolver that never answers deserves its own words either way. An IP
- * literal resolves to itself. `Bun.dns.lookup` is the resolver the suite asks
- * too, so the two agree by construction (caught: CI, PR #138).
- */
-async function resolveFirst(host: string): Promise<{ why: string; then: string } | null> {
-  if (!host || /^[\d.]+$/.test(host) || host.startsWith("[")) return null;
-  const outcome = await Promise.race([
-    Bun.dns.lookup(host).then(() => null, (e) => (e as Error & { code?: string })),
-    Bun.sleep(LOCAL_PROBE_TIMEOUT_MS).then(() => "stall" as const),
-  ]);
-  if (outcome === null) return null;
-  if (outcome === "stall") return { why: `the name does not resolve within ${LOCAL_PROBE_SECONDS} — the resolver did not answer`, then: "the first capture would wait on the resolver, up to its request timeout (OB1_LLM_TIMEOUT), and then fail" };
-  const code = String(outcome.code ?? "").replace(/^DNS_/, "");
-  return { why: `the name does not resolve${code && code !== "ENOTFOUND" ? ` (${code})` : ""}`, then: "the first capture would fail on it in milliseconds" };
-}
-// The servers re-probe an embedding provider that does not answer (SMD-2890).
-const REPROBE = reprobeIntervalFrom(env.OB1_PROVIDER_REPROBE_INTERVAL);
-/**
- * What the server does while this endpoint does not answer, for a row that
- * warns rather than fails: a name that resolves with nothing answering is a
- * provider not up yet — Ollama on the host started after the stack, the
- * profile's container still starting — and the brain serves degraded meanwhile
- * (SMD-2888, SMD-2891) rather than restart-looping on a failed preflight
- * (SMD-2890). The embeddings row names the re-probe that ends it, and the
- * tags too when the chat calls share its base (no chat row of their own); the
- * chat row's state is per capture, so it ends when a capture's call is
- * answered. A silent endpoint costs each call its wait first (review pass 1).
- */
-const SILENT_WAIT = "each first waiting on it up to the request timeout (OB1_LLM_TIMEOUT)";
-const DEGRADED = {
-  embeddings: (silent: boolean) =>
-    `the server starts degraded — until it answers, a capture lands without its vector${chatIsOwn && chatEndpoint.base !== embEndpoint.base ? "" : " and untagged (no topics, no type)"} and a search answers by exact matches${silent ? `, ${SILENT_WAIT}` : ""}, and its keyed /health and brain_info say the provider is unreachable; ${REPROBE.intervalS > 0 ? `it re-probes every ${REPROBE.intervalS} s (OB1_PROVIDER_REPROBE_INTERVAL) and leaves degraded when it answers` : "OB1_PROVIDER_REPROBE_INTERVAL is off, so after its probe at start it leaves degraded on the first call that is answered"}`,
-  chat: (silent: boolean) =>
-    `the server starts — until it answers, a capture lands untagged (no topics, no type)${silent ? `, ${SILENT_WAIT}` : ""}; the first capture it answers is tagged again`,
-};
-async function probeLocal(row: string, at: ProviderEndpoint, knob: string, degraded: (silent: boolean) => string): Promise<void> {
-  const started = performance.now();
-  // Userinfo is not in the base (embed.ts takes it out, for the endpoint's
-  // Basic header when there is no key) and this probe sends no credential, so
-  // neither the request nor the log carries it; shownBase marks it `***@`,
-  // maskUrl's shape for the DATABASE_URL row (fifth review pass; SMD-2885).
-  const shown = shownBase(at);
-  const unresolved = await resolveFirst(hostnameOf(at.base));
-  if (unresolved) {
-    add(row, "fail", `nothing answers at ${shown} — ${unresolved.why} (GET /models, ${LOCAL_PROBE_SECONDS} timeout); ${unresolved.then}`, probeRemedy(at.base, knob));
-    return;
-  }
-  try {
-    // No redirects followed: a 3xx is an answer from THIS address, and
-    // following one would judge — and dial — wherever it points, off the box
-    // included, under a row that names the base (first review pass).
-    const r = await fetch(`${at.base}/models`, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(LOCAL_PROBE_TIMEOUT_MS) });
-    await r.body?.cancel();
-    const ms = Math.max(1, Math.round(performance.now() - started));
-    // A redirect is an answer from this address, but the brain's calls follow none (SMD-2908): if they are redirected
-    // too, each fails. A warning, not a failure: /models may redirect where the calls do not, which --deep tells.
-    if (isRedirect(r.status)) {
-      const to = r.headers.get("location");
-      add(row, "warn", `${shown} answers with a redirect — HTTP ${r.status} to GET /models${to ? `, to ${shownLocation(to, `${at.base}/models`)}` : ""}, in ${ms} ms; the brain's calls follow no redirect (SMD-2908), so if they are redirected too, each fails`,
-          `Set ${knob} to where it points, or run --deep to see whether the calls are redirected.`);
-      return;
-    }
-    // An outage's status (5xx, 408, 429) is the provider there and not ready — a
-    // server still loading, a proxy whose backend is down: the runtime's probe
-    // reads it as an outage, so the start does too (review pass 2).
-    if (r.status >= 500 || r.status === 408 || r.status === 429) {
-      add(row, "warn", `${shown} answers, but not yet — HTTP ${r.status} to GET /models in ${ms} ms; ${degraded(false)}`,
-          "Wait for it, or read its log for why it answers that; the server needs no restart.");
-      return;
-    }
-    add(row, "ok", `${shown} answers — HTTP ${r.status} to GET /models in ${ms} ms; what it serves is checked under --deep`);
-  } catch (e) {
-    const { kind, why, then } = probeFailure(e);
-    const proxy = proxyKnobFor(at.base);
-    const host = hostnameOf(at.base);
-    const lead = kind === "tls" ? `${shown} answers, but ${why}` : `nothing answers at ${shown} — ${why}`;
-    const route = proxy ? `; ${proxy} is set, so this call and every one the server makes go through that proxy unless NO_PROXY names ${host}` : "";
-    // Resolved, dialled, and nothing there yet: a provider not up yet, which
-    // the server outlasts degraded (SMD-2890); what is and is not, and why,
-    // is startsDegraded's. A name that does not resolve fails above.
-    // In a container the loopback is judged by what the name resolved to as well: an /etc/hosts alias for 127.0.0.1 is the container too (review pass 2).
-    const addresses = IN_CONTAINER ? await Bun.dns.lookup(host).then((rs) => rs.map((r) => r.address), () => [] as string[]) : [];
-    if (startsDegraded(kind, { host, proxy: proxy !== null, container: IN_CONTAINER, addresses })) {
-      add(row, "warn", `nothing answers at ${shown} yet — ${why} (GET /models, ${LOCAL_PROBE_SECONDS} timeout); ${degraded(kind === "silent")}`,
-          `Start the provider if it is not running; the server needs no restart. If it is running, or nothing is meant to answer there: ${probeRemedy(at.base, knob)}`);
-      return;
-    }
-    // Failed only for being in a container: the loopback there is the container's own, where nothing will start.
-    const ownLoopback = !proxy && startsDegraded(kind, { host, proxy: false, container: false });
-    const own = ownLoopback ? `; this is a container, and ${host} in it is the container itself, where nothing will start answering unless it shares another's network (a pod, network_mode)` : "";
-    add(row, "fail", `${lead} (GET /models, ${LOCAL_PROBE_SECONDS} timeout)${route}${own}; ${then}`,
-        (proxy ? `Add ${host} to NO_PROXY (and no_proxy) for the server, or unset ${proxy} for it. Otherwise: ` : "") + (kind === "tls" ? TLS_REMEDY : probeRemedy(at.base, knob)));
-  }
-}
-// Local is the credential rule's union (SMD-2893): a declared endpoint is
-// dialled under any name — a second Ollama container, a LAN host — so one not
-// up yet starts degraded as a loopback does, and the server's re-probe
-// (probeable, provider-health.ts) reads the same rule the row promises.
-if (localEmbeddings) await probeLocal("provider endpoint", embEndpoint, "OB1_LLM_BASE_URL", DEGRADED.embeddings);
-// A chat endpoint at the same base is the same socket: one probe, unless only
-// the chat endpoint is local there — its own key and OB1_CHAT_LOCAL beside an
-// undeclared embeddings endpoint under a name not local — when the chat row is
-// that socket's. Its own local base is its own row, so a down chat server
-// fails by its own name.
-if (chatIsOwn && localChat && (chatEndpoint.base !== embEndpoint.base || !localEmbeddings)) await probeLocal("chat endpoint", chatEndpoint, "OB1_CHAT_BASE_URL", DEGRADED.chat);
-
-// ── Egress: what may leave the box (SMD-1903) ───────────────────────────────
-
-/**
- * The gate's mode and terms, then per endpoint what a capture's text will do
- * — in words, before the first capture. A policy that did not parse FAILS:
- * the gate then refuses everything, and only this row says which line is
- * wrong. `off` is a warning, not a failure: the operator may choose it, and
- * this is where the choice is read back.
- */
-const showTerms = (ts: EgressTerm[]) => (ts.length ? `${ts.length} term(s): ${ts.map((t) => `${t.unit}:${t.value}`).join(", ")}` : "no terms");
-for (const problem of egress.problems) {
-  add("egress policy", "fail", `${problem} — the gate fails closed (deny) until this is fixed`,
-      `OB1_EGRESS_POLICY is deny, allow or off; OB1_EGRESS_ALLOW and OB1_EGRESS_DENY are comma-separated unit:value terms (units: ${EGRESS_UNITS.join(", ")}).`);
-}
-if (!egress.problems.length) {
-  if (egress.mode === "off") {
-    add("egress policy", "warn", "off — nothing decides what leaves the box; every model call carries the thought's full text to its endpoint",
-        "Set OB1_EGRESS_POLICY=deny and declare the endpoints on this box (OB1_LLM_LOCAL=1, OB1_CHAT_LOCAL=1), or allow with OB1_EGRESS_DENY terms for what must stay.");
-  } else if (egress.mode === "deny") {
-    add("egress policy", "ok", `deny${egress.configured === undefined ? " (the default)" : ""} — a thought's text reaches an endpoint not declared local only under an OB1_EGRESS_ALLOW term; ${showTerms(egress.allow)}`);
-  } else {
-    add("egress policy", "ok", `allow — a thought's text reaches an endpoint not declared local unless an OB1_EGRESS_DENY term matches; ${showTerms(egress.deny)}`);
-  }
-  // A `source:` term does NOT gate a capture_thought capture: its `source` is
-  // the caller's claim (SMD-1298), dodged by naming another label or none, so
-  // the handler keeps it off the subject and no term can match it (SMD-1941).
-  // It gates the row's OWN label — the value the server wrote — at an edit and
-  // at the re-embed and consolidation passes that read the row back (and at
-  // db/sync-linear.ts's captures, whose `source` is the server's). Who may
-  // capture is `actor:`, which the key proves. Said here, where a policy is
-  // read back (ninth review pass; SMD-1941).
-  const sourceTerms = [...egress.allow, ...egress.deny].filter((t) => t.unit === "source");
-  if (sourceTerms.length && egress.mode !== "off") {
-    add("egress policy", "warn", `${sourceTerms.length} source: term(s) (${sourceTerms.map((t) => `source:${t.value}`).join(", ")}) do NOT gate a capture_thought capture — its \`source\` is the caller's claim, kept off the gate (SMD-1941); they gate a row's stored label at an edit and the re-embed/consolidation passes, and db/sync-linear.ts's captures`,
-        "Gate who may capture with actor:<key name>; keep source: terms for what a row's label says, not for who may send.");
-  }
-  // A plugin: term names the plugin whose model call it gates. One naming no
-  // plugin OB1_PLUGINS enables matches nothing — a typo that lets out, or
-  // holds back, nothing it was written for (PR 3a's second review pass).
-  const enabled = new Set(pluginNames(env.OB1_PLUGINS).map((n) => n.toLowerCase()));
-  const strayPlugins = [...egress.allow, ...egress.deny].filter((t) => t.unit === "plugin" && !enabled.has(t.value.toLowerCase()));
-  if (strayPlugins.length && egress.mode !== "off") {
-    add("egress policy", "warn", `${strayPlugins.map((t) => `plugin:${t.value}`).join(", ")} name(s) no plugin OB1_PLUGINS enables (${[...enabled].join(", ") || "none"}) — such a term matches no call`,
-        "Name an enabled plugin, as plugins/registry.ts spells it, or drop the term.");
-  }
-  // Under allow, a plugin's model call is one subject — its key, its plugin, its
-  // text — though its text may hold rows other keys wrote: a row's deny term,
-  // or one naming another key, never holds it (PR 3a's fourth review pass; the
-  // gate judging each row it carries is SMD-4195). A chat endpoint declared
-  // local is never judged, so nothing is said of it (PR 3a's fifth pass).
-  const rowDeny = egress.deny.filter((t) => ["actor", "source", "type", "topic"].includes(t.unit));
-  if (egress.mode === "allow" && rowDeny.length && enabled.size && !chatEndpoint.local) {
-    add("egress policy", "warn", `${rowDeny.map((t) => `${t.unit}:${t.value}`).join(", ")} hold(s) no plugin's model call (ctx.model) whose text carries such a row — the gate sees the call's key, plugin and text, not whose rows the plugin read (SMD-4195); an actor: term holds that key's own calls alone`,
-        "Hold a plugin's calls with OB1_EGRESS_DENY=plugin:<name>, or a marker its text carries; or run under deny, where only an OB1_EGRESS_ALLOW plugin: term lets one out.");
-  }
-  // Terms in the knob the mode does not read decide nothing — a natural
-  // misreading (deny + OB1_EGRESS_DENY) that fails closed and silently
-  // (first review pass). Said, with the knob the mode reads.
-  const unread: [string, EgressTerm[]][] = egress.mode === "deny" ? [["OB1_EGRESS_DENY", egress.deny]] : egress.mode === "allow" ? [["OB1_EGRESS_ALLOW", egress.allow]] : [["OB1_EGRESS_ALLOW", egress.allow], ["OB1_EGRESS_DENY", egress.deny]];
-  for (const [knob, terms] of unread) {
-    if (!terms.length) continue;
-    add("egress policy", "warn", `${knob} has ${terms.length} term(s) but the mode is ${egress.mode}, which reads ${egress.mode === "deny" ? "OB1_EGRESS_ALLOW" : egress.mode === "allow" ? "OB1_EGRESS_DENY" : "neither knob"} — they decide nothing`,
-        egress.mode === "off" ? "Set OB1_EGRESS_POLICY to deny or allow for the terms to be read, or drop them." : `Move them to ${egress.mode === "deny" ? "OB1_EGRESS_ALLOW" : "OB1_EGRESS_DENY"}, or change OB1_EGRESS_POLICY.`);
-  }
-}
-/** What a refused call costs, per endpoint, for the rows below. */
-// What the servers do with such a capture depends on the mender's knob (SMD-2889).
-const MEND = mendIntervalFrom(env.OB1_VECTOR_MEND_INTERVAL);
-const EMB_REFUSED = MEND.intervalS > 0
-  ? "captures land without a vector, findable by exact text only, until the gate allows the call (a changed policy takes a restart) — the servers' vector mender then embeds them (SMD-2889)"
-  : "captures land without a vector, findable by exact text only — OB1_VECTOR_MEND_INTERVAL is off, so only a db/reembed.ts pass against an endpoint the gate allows embeds them";
-const CHAT_REFUSED = "captures land untagged (no topics, no type), the entity and consolidation passes fail every row they claim, and an enabled plugin's model call (ctx.model) is refused unless an OB1_EGRESS_ALLOW plugin: term names it";
-/**
- * One row per endpoint: declared local (the gate does not apply), or what
- * leaves and under what rule. An endpoint whose NAME is local (isLocalEndpoint)
- * but nothing declared so is the upgrade case — every stack from
- * before the gate — said with its one-line fix: the gate treats it as remote,
- * declared and not guessed, and under the default that refuses every call.
- * `chat`: the endpoint takes the chat calls, a plugin's model call among them.
- */
-function egressRow(row: string, at: ProviderEndpoint, knob: string, calls: string, refusedMeans: string, chat: boolean): void {
-  const host = hostOf(at.base);
-  // An allow term over a unit no capture or pass carries lets none of their
-  // calls out: a plugin: term reaches a plugin's model call alone, and that
-  // goes to the chat endpoint (PR 3a's second review pass — such a term read
-  // as "some capture might pass").
-  const keyed = egress.allow.filter((t) => (KEYED_UNITS as readonly EgressUnit[]).includes(t.unit));
-  const pluginOnly = egress.allow.filter((t) => t.unit === "plugin").map((t) => `plugin:${t.value}`).join(", ");
-  const pluginNote = pluginOnly && !keyed.length
-    ? chat
-      ? `; its only OB1_EGRESS_ALLOW terms (${pluginOnly}) let out those plugins' model calls (ctx.model) and nothing else`
-      : `; its only OB1_EGRESS_ALLOW terms (${pluginOnly}) reach a plugin's model call on the chat endpoint, never this one`
-    : "";
-  if (at.local) {
-    add(row, "ok", `${shownBase(at)} is declared local (${knob}) — the ${calls} text stays on the box; the gate does not apply`);
-    return;
-  }
-  if (isLocalEndpoint(at.base)) {
-    // The consequence follows the mode (first review pass): under deny with
-    // terms every call a term does not match is refused; under allow, any a
-    // deny term matches; under off nothing is, today.
-    const consequence = egress.problems.length
-      ? `, and while the policy does not parse every ${calls} call is refused: ${refusedMeans}`
-      : egress.mode === "deny"
-        ? keyed.length
-          ? `, and under deny every ${calls} call no OB1_EGRESS_ALLOW term matches is refused: ${refusedMeans}`
-          : pluginNote
-            ? `, and under deny with no allow term a capture or pass can match, every ${calls} call they make is refused${pluginNote}: ${refusedMeans}`
-            : `, and under deny with no allow term every ${calls} call is refused: ${refusedMeans}`
-        : egress.mode === "allow"
-          ? `, and under allow any ${calls} call an OB1_EGRESS_DENY term matches is refused`
-          : "; the gate is off, so nothing is refused today — a later deny would refuse every call";
-    add(row, "warn", `${shownBase(at)} looks local but is not declared so — the gate treats it as remote${consequence}`,
-        `Set ${knob}=1 if this endpoint is on this machine or its private network (declared, not guessed — SMD-1903).`);
-    return;
-  }
-  if (egress.problems.length) {
-    add(row, "warn", `every ${calls} call to ${host} is refused while the policy does not parse — ${refusedMeans}`);
-    return;
-  }
-  switch (egress.mode) {
-    case "off":
-      add(row, "ok", `the full text of every ${calls} call leaves to ${host} — the gate is off`);
-      return;
-    case "allow":
-      add(row, "ok", `the full text of every ${calls} call leaves to ${host}${egress.deny.length ? " unless an OB1_EGRESS_DENY term matches" : " — no OB1_EGRESS_DENY term holds any back"}`);
-      return;
-    case "deny":
-      if (keyed.length) add(row, "ok", `the ${calls} text leaves to ${host} only under an OB1_EGRESS_ALLOW term; otherwise ${refusedMeans}`);
-      else add(row, "warn", pluginNote
-                 ? `every ${calls} call a capture or pass makes to ${host} is refused — deny with no OB1_EGRESS_ALLOW term over ${KEYED_UNITS.join(", ")}${pluginNote} — so ${refusedMeans}`
-                 : `every ${calls} call to ${host} is refused — deny with no OB1_EGRESS_ALLOW term — so ${refusedMeans}`,
-               `Declare the endpoint local (${knob}=1) if it is, name what may leave in OB1_EGRESS_ALLOW (actor:<key name>, marker:<tag>, …), or set OB1_EGRESS_POLICY=allow or off — in words, in deploy/.env.`);
-  }
-}
-if (chatEndpoint === embEndpoint) {
-  // One endpoint, either knob declares it; the row names the one that did
-  // (the endpoint carries it), or OB1_LLM_LOCAL as the one to set.
-  egressRow("embeddings egress", embEndpoint, localKnob({ embeddings: embEndpoint, chat: chatEndpoint }, "embeddings"), "embeddings and chat", `${EMB_REFUSED}; ${CHAT_REFUSED}`, true);
-} else {
-  egressRow("embeddings egress", embEndpoint, "OB1_LLM_LOCAL", "embeddings", EMB_REFUSED, false);
-  egressRow("chat egress", chatEndpoint, localKnob({ embeddings: embEndpoint, chat: chatEndpoint }, "chat"), "chat", CHAT_REFUSED, true);
-}
-
-// ── Stop grace ───────────────────────────────────────────────────────────────
-
-// Only when set (SMD-2250, review pass 4). Compose appends `s` to it for the
-// server's stop_grace_period, so a value the server cannot read as whole
-// seconds makes the two disagree — `1m` a 1 ms kill while the server plans
-// 8 s of drain — and a container that refuses to start says so where a log
-// warning would not.
-if (env.OB1_STOP_GRACE) {
-  const grace = drainBoundFrom(env.OB1_STOP_GRACE);
-  if (grace.problem) {
-    add("stop grace", "fail", grace.problem, "Set OB1_STOP_GRACE to the platform's grace period in whole seconds, no unit (30, not 30s), or unset it for Docker's 10.");
-  } else {
-    add("stop grace", "ok", `${grace.graceS} s (OB1_STOP_GRACE) — a stop drains what is in flight for up to ${grace.drainBoundMs / 1000} s`);
-  }
-}
-
-// ── Vector mender ────────────────────────────────────────────────────────────
-
-// Only when set, as the stop grace is (SMD-2889): unset is every 60 s. A value
-// the servers cannot read is the default there, with a warning in their log
-// that an operator may never read — said here as well.
-if (env.OB1_VECTOR_MEND_INTERVAL !== undefined && env.OB1_VECTOR_MEND_INTERVAL !== "") {
-  if (MEND.problem) add("vector mender", "warn", MEND.problem, "Set OB1_VECTOR_MEND_INTERVAL to whole seconds from 1 to 86400, or off, or unset it for 60.");
-  else if (MEND.intervalS === 0) add("vector mender", "ok", "off (OB1_VECTOR_MEND_INTERVAL) — a thought saved without a vector keeps none until a db/reembed.ts pass gives it one");
-  else add("vector mender", "ok", `every ${MEND.intervalS} s (OB1_VECTOR_MEND_INTERVAL) — the servers embed the thoughts saved without a vector once the provider answers and the egress gate allows`);
-}
-// The same for the re-probe (SMD-2890): only when set.
-if (env.OB1_PROVIDER_REPROBE_INTERVAL !== undefined && env.OB1_PROVIDER_REPROBE_INTERVAL !== "") {
-  if (REPROBE.problem) add("provider re-probe", "warn", REPROBE.problem, "Set OB1_PROVIDER_REPROBE_INTERVAL to whole seconds from 1 to 3600, or off, or unset it for 15.");
-  else if (REPROBE.intervalS === 0) add("provider re-probe", "ok", "off (OB1_PROVIDER_REPROBE_INTERVAL) — the servers probe once at start, and a server serving degraded leaves it only when a call is answered (a capture's, an edit's, a search's, the vector mender's)");
-  else add("provider re-probe", "ok", `every ${REPROBE.intervalS} s (OB1_PROVIDER_REPROBE_INTERVAL) while a local embedding provider does not answer — the servers leave degraded when it does`);
-}
-
-// The background slots in force (SMD-3379 PR 2b-2a), on by default since PR 2b-2b: a local model server's chat and
-// embedding calls held to OB1_MODEL_SLOTS less one, the decide tier's to one, OB1_BACKGROUND_SLOTS' own shares over
-// them, holding every endpoint. A value the servers and the passes cannot read leaves the defaults, with a line in each
-// process's log an operator may never read; the host rule warns where a share leaves a model server no slot for live
-// calls, and where a decide share above one queues background calls at a tier that answers one request at a time.
-{
-  const st = slotsSettingFrom(env.OB1_BACKGROUND_SLOTS, env.OB1_MODEL_SLOTS);
-  const jevConfigured = resolveJevConfig(env);
-  // Whether a share's endpoint is local, by its type (a model's override by its prefix): what the defaults hold.
-  const endpointLocal = (k: string) => (k.startsWith("chat") ? chatEndpoint.local : k.startsWith("embed") ? embEndpoint.local : jevConfigured?.endpoint.local === true);
-  const listed = (m: ReadonlyMap<string, number>) => [...m].map(([k, v]) => `${k}=${v}`).join(", ");
-  const where = "background model calls held to these shares of each model's slots on its server (the decide tier's per server) across the brain's processes, a live call never; the workers' waits are on brain_info's Model calls row, the servers' in their metrics where a collector is named";
-  // The local endpoints the defaults hold: chat and embeddings, one endpoint or two, and the decide tier's.
-  const locals = [...new Set([embEndpoint.local ? (chatEndpoint === embEndpoint ? "embeddings and chat" : "embeddings") : "", chatEndpoint !== embEndpoint && chatEndpoint.local ? "chat" : "", jevConfigured?.endpoint.local ? "decide" : ""].filter(Boolean))];
-  // The host rule: a chat or embedding share as large as the local server's slots leaves live calls none — set, on a
-  // local endpoint, for OB1_MODEL_SLOTS speaks of the local server alone; by default, a server of one slot, where
-  // some endpoint is local (review pass 1). The decide tier answers one request at a time, so a share of it above one
-  // queues background calls ahead of a capture's live genre call.
-  const ownShares = [...(st.set ?? new Map<string, number>())];
-  const full = st.defaults === null ? [] : ownShares.filter(([k, v]) => !k.startsWith("decide") && endpointLocal(k) && v >= st.modelSlots).map(([k]) => k);
-  // OB1_MODEL_SLOTS reaches a held share only through a local chat or embedding endpoint: the decide tier's is one
-  // whatever it says (review pass 2).
-  const noReserve = st.defaults !== null && st.modelSlots === 1 && (chatEndpoint.local || embEndpoint.local);
-  const decideQueue = st.defaults === null || jevConfigured === null ? [] : ownShares.filter(([k, v]) => k === "decide" && v > 1).map(([, v]) => v);
-  if (st.defaults === null) add("background slots", "ok", `off (OB1_BACKGROUND_SLOTS) — background model calls are not held`);
-  else {
-    const own = st.set ? `; ${listed(st.set)} set (OB1_BACKGROUND_SLOTS), every endpoint's` : "";
-    // The defaults as they stand: a type the value's own share gives is its, everywhere (review pass 1); a type's
-    // default only where its endpoint is local, a remote one's calls not held (review pass 2); none said where no
-    // endpoint is local.
-    const shown = new Map([...st.defaults].filter(([k]) => !st.set?.has(k) && endpointLocal(k)));
-    const byDefault = !locals.length
-      ? "none by default: no endpoint is declared local (OB1_LLM_LOCAL, OB1_CHAT_LOCAL, OB1_JEV_LOCAL)"
-      : `${shown.size ? listed(shown) : "none"} by default on the local ${locals.join(", ")} endpoint(s)${chatEndpoint.local || embEndpoint.local ? ` (OB1_MODEL_SLOTS ${st.modelSlots}, ${st.modelSlots === 1 ? "none" : "one"} left for live calls)` : ""}`;
-    const detail = `${byDefault}${own} — ${where}`;
-    const problems = [...st.problems,
-      ...(full.length ? [`${full.join(", ")} take${full.length === 1 ? "s" : ""} every one of the local server's OB1_MODEL_SLOTS ${st.modelSlots}, leaving live calls none`] : []),
-      // One fault, one warning: a share of its own as large as a server of one slot is that fault already (review pass 3).
-      ...(noReserve && !full.length ? ["OB1_MODEL_SLOTS 1 leaves live calls no slot: background calls take the one"] : []),
-      ...(decideQueue.length ? [`decide=${decideQueue[0]} queues that many background calls ahead of a capture's live genre call at a tier that answers one request at a time`] : [])];
-    if (problems.length) add("background slots", "warn", `${problems.join("; ")} — in force: ${detail}`, "Correct the value as the line says: a chat or embedding share below OB1_MODEL_SLOTS, decide=1, OB1_MODEL_SLOTS the model server's parallel calls per model (its OLLAMA_NUM_PARALLEL) — a server of one slot leaves live calls none, so raise its OLLAMA_NUM_PARALLEL and OB1_MODEL_SLOTS together to 2 or more — or OB1_BACKGROUND_SLOTS=off.");
-    else add("background slots", "ok", detail);
-  }
-}
-
-// ── Access keys ──────────────────────────────────────────────────────────────
-
-// Parsed once; the `agent identity` row reads the same records (eighth review pass).
-const accessKeys: ReturnType<typeof parseKeyRecords> = env.MCP_ACCESS_KEYS ? parseKeyRecords(env.MCP_ACCESS_KEYS) : { keys: [], problems: [] };
-if (!env.MCP_ACCESS_KEYS && !env.MCP_ACCESS_KEY) {
-  add("access keys", "fail", "neither MCP_ACCESS_KEYS nor MCP_ACCESS_KEY is set",
-      "Mint one: bun keygen.ts --name laptop --scope write");
-} else if (env.MCP_ACCESS_KEYS) {
-  const { keys, problems } = accessKeys;
-  if (problems.length) {
-    for (const p of problems) add("access keys", "fail", p, "bun keygen.ts --name <client> --scope read|write|capture|forward");
-  } else {
-    // A capture-only key (SMD-1298) adds thoughts and reads nothing: it counts
-    // as a capturer here and as a writer for the "every key can write" warning,
-    // since either kind of leak can put a thought into the brain. A forwarder
-    // (SMD-2284) is no server's caller: it is neither, and a list of
-    // forwarders alone is a server no client can reach. The legacy single
-    // key, set beside the list, is one more client, with write scope.
-    const clients = keys.filter((k) => k.scope !== "forward");
-    const legacyClient = env.MCP_ACCESS_KEY ? 1 : 0;
-    const capturers = clients.filter((k) => k.scope !== "read").length + legacyClient;
-    add("access keys", "ok",
-        `${keys.length} key(s): ${keys.map((k) => `${k.name}(${k.scope})`).join(", ")}`);
-    if (clients.length + legacyClient === 0) {
-      add("access keys scope", "fail", "every key is a forwarder — a forward-scope key is no caller's, so no client can authenticate",
-          "Mint a client key: bun keygen.ts --name laptop --scope write");
-    } else if (capturers === 0) {
-      add("access keys scope", "warn", "every key is read-only — capture_thought will not be registered for anyone",
-          "Mint a write key (or a capture key for a hook) if you intend to capture thoughts.");
-    }
-    // Write keys alone here: a capture key can add a thought and nothing else,
-    // so a laptop's write key beside a hook's capture key is not "every key
-    // can write" (second review pass).
-    const writers = clients.filter((k) => k.scope === "write").length + legacyClient;
-    if (writers === clients.length + legacyClient && clients.length + legacyClient > 1) {
-      add("access keys scope", "warn", "every client key can write",
-          "Prefer --scope read for clients that only search, especially URL-embedded connectors.");
-    }
-  }
-} else {
-  // Legacy form: one raw key, full write access, stored in plaintext.
-  add("access keys", "warn",
-      "using the legacy single MCP_ACCESS_KEY — unhashed, unnamed, write scope, not individually revocable",
-      "Move to MCP_ACCESS_KEYS: bun keygen.ts --name laptop --scope write");
-}
-// The raw key authenticates whenever it is set, beside MCP_ACCESS_KEYS too
-// (auth.ts), so it is judged whenever it is set (SMD-2309 review: a short one
-// beside a hashed list passed silently).
-if (env.MCP_ACCESS_KEY && env.MCP_ACCESS_KEYS) {
-  add("legacy access key", "warn",
-      "MCP_ACCESS_KEY is set beside MCP_ACCESS_KEYS — it still authenticates, unhashed, with write scope",
-      "Remove MCP_ACCESS_KEY once every client uses a key from MCP_ACCESS_KEYS");
-}
-// Refused, not warned (SMD-2309): nothing limits guessing a key at /mcp, by
-// design (deploy/README.md, "No rate limits on `/mcp`"), so a short one is the
-// endpoint's whole defence. The one key the server sees in plain; a hashed
-// MCP_ACCESS_KEYS entry is only as strong as what was hashed.
-if (env.MCP_ACCESS_KEY && env.MCP_ACCESS_KEY.length < 32) {
-  add("access key strength", "fail",
-      `${env.MCP_ACCESS_KEY.length} chars — this key alone opens the endpoint with write scope, and nothing limits guessing it`,
-      "Generate 32 bytes: openssl rand -hex 32 (or move to MCP_ACCESS_KEYS with bun keygen.ts --name laptop --scope write, and unset MCP_ACCESS_KEY)");
-}
-
-// ── Plugins ──────────────────────────────────────────────────────────────────
-
-// The plugins OB1_PLUGINS enables (SMD-2310). A name that is no plugin in this
-// build, or a manifest the tree should not hold, is refused: the server would
-// not start on it (root.ts's plugins), so the gate says why first. Silent when
-// unset.
-{
-  const problem = pluginProblem(env.OB1_PLUGINS);
-  const names = pluginNames(env.OB1_PLUGINS);
-  if (problem) add("plugins", "fail", problem, "Name plugins from plugins/registry.ts in OB1_PLUGINS, comma-separated, or unset it");
-  else if (names.length) add("plugins", "ok", `${names.join(", ")} — enabled`);
-  // The webhooks (SMD-2310): OB1_HOOKS names enabled plugins with a webhook,
-  // OB1_HOOK_SECRETS is well formed — the server does not start otherwise —
-  // and a served plugin with no secret is said: its handler has nothing to
-  // verify a delivery against, and the example's refuses every one.
-  if (!problem && (env.OB1_HOOKS || env.OB1_HOOK_SECRETS)) {
-    const { secrets, problem: secretProblem } = hookSecrets(env.OB1_HOOK_SECRETS);
-    let hookProblem: string | null = secretProblem;
-    let served: string[] = [];
-    if (!hookProblem) {
-      try {
-        served = [...new Set(enabledHooks(loadPlugins(env.OB1_PLUGINS), env.OB1_HOOKS).map((h) => h.plugin))];
-      } catch (e) {
-        hookProblem = (e as Error).message;
-      }
-    }
-    if (hookProblem) add("plugin webhooks", "fail", hookProblem, "Name plugins enabled in OB1_PLUGINS that have webhooks in OB1_HOOKS, and give OB1_HOOK_SECRETS as plugin=secret pairs separated by spaces");
-    else {
-      const unsecret = served.filter((n) => !secrets.has(n));
-      const stray = [...secrets.keys()].filter((n) => !served.includes(n));
-      if (unsecret.length || stray.length)
-        add("plugin webhooks", "warn",
-            `${served.join(", ") || "none"} served${unsecret.length ? `; no secret for ${unsecret.join(", ")}` : ""}${stray.length ? `; a secret for ${stray.join(", ")}, which OB1_HOOKS does not serve` : ""}`,
-            "Give each served plugin a secret in OB1_HOOK_SECRETS (openssl rand -hex 32), and the sender the same one");
-      else add("plugin webhooks", "ok", `${served.join(", ")} served at /hooks/<plugin>/<name>, each with its secret — public only with deploy/compose.hooks-public.yaml`);
-    }
-  }
-}
-
-// ── Public origin ────────────────────────────────────────────────────────────
-
-// Configured (COMPOSE_PROFILES names auth) is ADR decision 16's switch; the
-// origin is what the server advertises OAuth at (oauth-edge.ts, SMD-2382). A
-// warning, not a failure: keys work in every state, and refusing to start
-// would take them down with OAuth. The authorization server refuses an unsound
-// origin itself (deploy/auth/config.ts). Silent on a stack with neither.
-if (configuredIn(env.COMPOSE_PROFILES)) {
-  const problem = originProblem(env.OB1_PUBLIC_ORIGIN);
-  if (problem) {
-    add("public origin", "warn",
-        `${problem}, and COMPOSE_PROFILES names auth — the MCP server advertises no OAuth, and the authorization server will not start`,
-        "Set OB1_PUBLIC_ORIGIN in deploy/.env to the origin clients reach the stack at, e.g. https://brain.example.com");
-  } else {
-    // The MCP server's, by name: the REST core's container runs this preflight
-    // on the same environment, and advertises nothing itself.
-    const { origin } = edgeSettings(env);
-    add("public origin", "ok",
-        `${origin} — configured for OAuth: the MCP server advertises ${origin}/mcp while it reaches the authorization server`);
-  }
-} else if (env.OB1_PUBLIC_ORIGIN) {
-  // Named through originProblem, which never echoes a value holding an `@`.
-  const problem = originProblem(env.OB1_PUBLIC_ORIGIN);
-  if (problem) {
-    add("public origin", "warn", `${problem} — unused while COMPOSE_PROFILES does not name auth (keys only); with it, the authorization server refuses to start`,
-        "Set OB1_PUBLIC_ORIGIN to the origin alone, e.g. https://brain.example.com, or unset it");
-  } else {
-    add("public origin", "ok", `${new URL(env.OB1_PUBLIC_ORIGIN).origin} — COMPOSE_PROFILES does not name auth, so keys only (no OAuth)`);
-  }
-}
-
-// The connection string, DATABASE_URL (store.ts:databaseUrl).
-// Read here once and reused by every direct-connection check below, so the
-// checks cannot dial a different database from the one the store was built on.
-const conn = store === "sql" ? databaseUrl(env) : null;
-if (store === "sql") {
-  if (!conn) {
-    const { problem, fix } = missingDatabaseUrl(env);
-    add("DATABASE_URL", "fail", problem, fix);
-  } else {
-    add("DATABASE_URL", "ok", maskUrl(conn));
-  }
-  // SUPABASE_SERVICE_ROLE_KEY's "unused" warns only once the connection string is in
-  // hand: with no DATABASE_URL the fail line above is the one to act on (first review pass).
-  if (conn && env.SUPABASE_SERVICE_ROLE_KEY) {
-    add("SUPABASE_SERVICE_ROLE_KEY", "warn", "set but unused with the SQL store",
-        "Remove SUPABASE_SERVICE_ROLE_KEY: it was the retired PostgREST store's (SMD-3152).");
-  }
-  // A postgres:// SUPABASE_URL was read in DATABASE_URL's place, the SQL shim's spelling, until the alias went with the
-  // shim (SMD-4739 part 2): one set now is read by none of the brain's servers, said so on an upgrade, DATABASE_URL set or
-  // not (review pass 1).
-  if (env.SUPABASE_URL) {
-    add("SUPABASE_URL", "warn", "set, and read by none of the brain's servers: their connection string is DATABASE_URL alone (SMD-4739)",
-        conn ? "Remove SUPABASE_URL, unless something else on this host reads it."
-             : "Set DATABASE_URL to the brain's postgres:// connection string, and remove SUPABASE_URL unless something else on this host reads it.");
-  }
-}
-
-// The generated version module against the tree it sits in (SMD-2041 review
-// pass 4). In a checkout db/migrations/ is beside the server, and a migration
-// added without `bun scripts/gen-version.ts` leaves version.ts naming the
-// previous tree: the brain the migrator just brought up would read as "ahead"
-// of this server. The image carries no db/migrations/, so there is nothing to
-// compare there and no row; check 17e holds the committed file in CI.
-{
-  const { latestMigration } = await import("../db/version.mjs");
-  const treeLast = latestMigration();
-  {
-    if (treeLast !== null && treeLast !== LATEST_MIGRATION)
-      add("version module", "warn",
-          `server-portable/version.ts says the tree ends at ${pad3(LATEST_MIGRATION)}, but db/migrations/ ends at ${pad3(treeLast)} — brain_info and the ledger rows would judge this brain against the wrong tree`,
-          "Regenerate it: bun scripts/gen-version.ts");
-    else if (treeLast !== null) add("version module", "ok", `server-portable/version.ts matches db/migrations/ (${pad3(treeLast)})`);
-  }
-}
+checkConfiguration(ctx);
+await checkProvider(ctx);
+await checkLocalEndpoint(ctx);
+checkEgress(ctx);
+checkKnobs(ctx);
+/** The access keys' records, parsed once: the `agent identity` row reads them too. */
+const accessKeys = checkAccessKeys(ctx);
+checkPlugins(ctx);
+checkOrigin(ctx);
+/** The connection string, read once: every direct-connection check below dials it. */
+const conn = checkDatabaseUrl(ctx);
+await checkVersionModule(ctx);
 
 const configFailed = results.some((r) => r.status === "fail");
 
@@ -7455,7 +6581,7 @@ async function tierRows(t: TierProbe): Promise<void> {
       add(TIER, t.down, `nothing answers at ${at} — ${why} (GET /info, ${LOCAL_PROBE_SECONDS} timeout)${route}`, viaProxy + (host === t.serviceHost ? t.notListening : t.start));
     }
   }
-  egressRow(`${t.row} egress`, t.cfg.endpoint, t.localKnob, "decision", t.refusedMeans, false);
+  egressRow(ctx, `${t.row} egress`, t.cfg.endpoint, t.localKnob, "decision", t.refusedMeans, false);
   if (!deep) {
     add(`${t.row} decision`, "skip", "not checked — pass --deep to make one decision");
   } else if (!results.some((r) => r.name === TIER && r.status === "ok")) {

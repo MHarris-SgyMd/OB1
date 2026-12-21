@@ -204,7 +204,7 @@ export const LABELLED_QUERY = `query($team: String!, $label: String!, $initiativ
     state: { type: { eq: "backlog" } }
   }) {
     pageInfo { hasNextPage endCursor }
-    nodes { identifier }
+    nodes { identifier state { name } labels(first: 50) { nodes { name } } }
   }
 }`;
 
@@ -263,7 +263,8 @@ export type Board = { readyLabelId: string; handedBackLabelId: string; tickets: 
  * The two labels' ids, the open tickets in the initiative's projects among `approved` (the tickets the brain holds an
  * open approval for: SMD-5000 PR 2a; none asked, none read), and the initiative's id, which the rework board reads by
  * (SMD-5325) without asking for it again. A ticket of another team is not this board's, and is not asked. The ready
- * label is still resolved: the dry run lists the tickets carrying it (readLabelled), and PR 2b mirrors approvals onto it.
+ * label is still resolved: the dry run lists the tickets carrying it (readLabelled), and the tick mirrors approvals onto it
+ * (mirror.ts, SMD-5000 PR 2b).
  */
 export async function readBoard(gql: Gql, cfg: Config, approved: string[] = []): Promise<Board> {
   const initiatives = await strict<{ initiatives: { nodes: { id: string }[] } }>(gql, INITIATIVE_QUERY, { name: cfg.initiative });
@@ -298,12 +299,18 @@ export async function readBoard(gql: Gql, cfg: Config, approved: string[] = []):
  * run names those no approval counts for, the maintainer's "no bridge" pick of 2026-12-17).
  */
 export async function readLabelled(gql: Gql, cfg: Config, initiative: string): Promise<string[]> {
+  type Node = { identifier: string; state?: { name?: string } | null; labels?: { nodes?: { name?: string }[] } | null };
+  type Page = { issues: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: Node[] } };
+  // The state named Backlog alone, as the selection's board check and the mirror read Backlog (SMD-5000 PR 2b review
+  // pass 1: a backlog-type state of another name was listed, and the mirror read it again every tick to no end). And
+  // none handed back to a person: the mirror leaves those alone, and listed they were read again every tick to no write
+  // (review pass 2).
+  const listed = (n: Node): boolean => n.state?.name === "Backlog" && !(n.labels?.nodes ?? []).some((l) => l.name === HANDED_BACK_LABEL);
   const out: string[] = [];
   let after: string | null = null;
   for (let page = 0; page < 20; page++) {
-    type Page = { issues: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: { identifier: string }[] } };
     const data: Page = await strict<Page>(gql, LABELLED_QUERY, { team: cfg.team, label: READY_LABEL, initiative, after });
-    out.push(...data.issues.nodes.map((n) => n.identifier));
+    out.push(...data.issues.nodes.filter(listed).map((n) => n.identifier));
     if (!data.issues.pageInfo.hasNextPage) return out;
     after = data.issues.pageInfo.endCursor;
   }

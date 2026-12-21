@@ -87,6 +87,8 @@ COPY --from=rest-client-deps /app/rest-client/node_modules /app/rest-client/node
 COPY server-portable/*.ts server-portable/package.json ./
 COPY server-portable/core ./core
 COPY server-portable/rest ./rest
+# preflight.ts's check modules (SMD-4720): the entrypoint runs preflight before the server.
+COPY server-portable/preflight ./preflight
 # The MCP server as a REST client (SMD-2287) and the client it calls the REST
 # core through, beside server-portable/, whose modules the MCP server imports
 # as ../server-portable/ (.dockerignore keeps the client's generator and the

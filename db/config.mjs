@@ -1314,7 +1314,7 @@ export function versionAtLeast(version, major, minor = 0, patch = 0) {
 
 /**
  * The compose service names a model endpoint may live at — the `ollama`
- * service deploy/compose.yaml's `local-models` profile adds. preflight.ts
+ * service deploy/compose.yaml's `local-models` profile adds. preflight
  * passes these to isLocalHostname (a service name is local: the compose
  * network), and check 14 of scripts/check-consistency.ts holds
  * compose.yaml's OB1_LLM_BASE_URL fallback to one of them — so the address
