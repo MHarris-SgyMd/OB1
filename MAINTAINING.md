@@ -557,9 +557,10 @@ the `orchestration` profile's n8n beside it, and times four shapes on the
 stack's own network: one and two brain calls through n8n, the caller straight
 to the REST core, and the same through a hop (`evals/n8n-round-trip.ts` has
 them, `.github/ci/n8n-round-trip.sh` the steps, and `evals/README.md` how to
-read a figure). Start it from the Actions page or with `gh workflow run
-n8n-round-trip.yml`; `--ref <branch>` times a branch's copy of the kit. No
-pull request's checks run it, and "Brain Checks passed" does not wait on it.
+read a figure). Start it from the Actions page or with
+`gh workflow run n8n-round-trip.yml`; `--ref <branch>` times a branch's copy
+of the kit. No pull request's checks run it, and "Brain Checks passed" does
+not wait on it.
 
 - **What it times is a stand-in for part of the bar's path.** No run is opened
   or closed and nothing is admitted. The built path has more to do, so a
@@ -580,9 +581,9 @@ pull request's checks run it, and "Brain Checks passed" does not wait on it.
 - **What a run says of itself:** its address, the machine's CPUs and image,
   how long n8n's image took to pull and n8n to be healthy from its start, how
   long after n8n's start and after its being healthy the timing began, and
-  the load before each turn. The row that reaches no n8n is a control one way
-  only: when it is slow the machine was, and when it is level the machine is
-  not thereby cleared.
+  the load before each turn. The row that reaches no n8n and no hop is a
+  control one way only: when it is slow the machine was, and when it is level
+  the machine is not thereby cleared.
 - **Before a figure goes into the record,** `evals/README.md` asks for at
   least two runs at the defaults, each a dispatch of its own, and one with
   `settle_seconds` at 1800. That is the brief of the kit's author for

@@ -66,7 +66,7 @@ jobs:
     runs-on: ubuntu-24.04
     # With these defaults the timing step took four to eight minutes on a Mac's
     # podman, on a stack just made and every image already there
-    # (2026-12-19). The stack's build and the images' pulls come on top, and a
+    # (2026-12-19), and 4 min 25 s on the one run on a runner (2026-12-20). The stack's build and the images' pulls come on top, and a
     # wait of 1800 s adds half an hour. The job's limit is the most check 48
     # allows. The timing step has a shorter one of its own, so a wait that
     # outlasts it ends that step and not the job, and the steps after it still
