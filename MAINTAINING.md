@@ -592,9 +592,10 @@ not wait on it.
   maintainer agreed that on 2026-12-21, for that day's runs. The timing
   step's limit leaves room for that wait. `docs/brain-coordinator.md` has
   the bar, which is read against the one-at-a-time p95, and since
-  2026-12-21 its form for SMD-5507's step (answer 7): the step fails on the
-  workflow's own run and reports the whole round trip against 100 ms. The
-  figure it fails on is the maintainer's to set.
+  2026-12-21 its form for SMD-5507's step (answer 7): the step fails on n8n's own
+  run of the one-step workflow, from its start to its end, and reports the
+  whole round trip against 100 ms. The figure it fails on is the
+  maintainer's to set.
 
 ---
 

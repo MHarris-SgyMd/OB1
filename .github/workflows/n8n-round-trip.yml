@@ -2,7 +2,7 @@
 #
 # docs/brain-coordinator.md sets a bar for the run path its step 2 builds: a
 # one-step workflow's round trip under 100 ms at p95, held by a CI step (since
-# 2026-12-21 a figure that step reports: the record's answer 7). Every
+# 2026-12-21 a figure that step reports: its answer 7). Every
 # figure behind that bar was taken on one Mac (2026-10-28 against a stub,
 # 2026-12-18 on the real REST core, SMD-5496), and CI had never started a real
 # n8n: its orchestration steps run against a fake one. (Since 2026-12-21 the
@@ -21,8 +21,9 @@
 # An n8n that takes calls and never answers leaves none either: each call
 # waits two minutes, so the timing step's limit ends the run first. A slow
 # figure does not fail it. SMD-5507 adds the step for the built run path;
-# since 2026-12-21 that step is to fail on the workflow's own run and report
-# the whole round trip against 100 ms (the record's answer 7). What this times
+# since 2026-12-21 that step is to fail on n8n's own run of the one-step
+# workflow and report the whole round trip against 100 ms
+# (docs/brain-coordinator.md, answer 7). What this times
 # stands in for part of that path: no run is opened or closed and nothing is
 # admitted.
 #
@@ -70,7 +71,8 @@ jobs:
     runs-on: ubuntu-24.04
     # With these defaults the timing step took four to eight minutes on a Mac's
     # podman, on a stack just made and every image already there
-    # (2026-12-19), and 4 min 25 s on the one run on a runner (2026-12-20). The stack's build and the images' pulls come on top, and a
+    # (2026-12-19), and 4 min 25 s on the run made on a runner before merging
+    # (2026-12-20). The stack's build and the images' pulls come on top, and a
     # wait of 1800 s adds half an hour. The job's limit is the most check 48
     # allows. The timing step has a shorter one of its own, so a wait that
     # outlasts it ends that step and not the job, and the steps after it still
