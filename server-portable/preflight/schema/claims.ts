@@ -1,10 +1,12 @@
 /**
- * preflight/schema/claims.ts — the work claims, the review list, priority, open items, deliverables, approvals, support, link words, validity, the subject repository and mentions (SMD-4720): rows of preflight's direct-connection
- * block, moved from preflight.ts as they were. preflight.ts runs the areas in order over one connection
+ * preflight/schema/claims.ts — the work claims, the review list, priority, open items, deliverables, approvals,
+ * support, link words, validity, the subject repository and mentions (SMD-4720): rows of preflight's direct-
+ * connection block, moved from preflight.ts as they were. preflight.ts runs the areas in order over one connection
  * (index.ts's run), so a throw here lands in its catch, which names the first of DIRECT_CHECKS not yet reported.
  */
 
 import { PRIORITY_GRANT_FIX } from "../../brain-info.ts";
+import { RELEASE_SHIPPED_RE } from "../../../db/plan-config.mjs";
 import { ROLE_GRANTS } from "../../../db/config.mjs";
 import type { Context } from "../context.ts";
 import type { Base } from "./state.ts";
@@ -151,9 +153,9 @@ const apply149 = (hasParts: boolean, hasPartsOn: boolean): string => (!hasParts 
  */
 type GrantsRow = { has_table: boolean; missing: string[]; ungranted: string[] | null };
 
-export async function check(ctx: Context, s: Base & Pick<CaptureOut, "RELEASE_SHIPPED_RE" | "SIG_SQL" | "ledger" | "ledgerPresent" | "ledgerRead" | "ledgerRemedy" | "whyUnread">): Promise<void> {
+export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" | "ledger" | "ledgerPresent" | "ledgerRead" | "ledgerRemedy" | "whyUnread">): Promise<void> {
   const { add } = ctx;
-  const { quiet, sql, RELEASE_SHIPPED_RE, SIG_SQL, ledger, ledgerPresent, ledgerRead, ledgerRemedy, whyUnread } = s;
+  const { quiet, sql, SIG_SQL, ledger, ledgerPresent, ledgerRead, ledgerRemedy, whyUnread } = s;
   /**
    * Migration 015's claim functions, and 031's (SMD-1250, fourth review
    * pass). Upstream's thought-work-claims schema defines release_thought

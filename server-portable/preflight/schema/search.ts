@@ -1,9 +1,11 @@
 /**
- * preflight/schema/search.ts — the keyword and hybrid searches, the stats summary, and provenance (SMD-4720): rows of preflight's direct-connection
- * block, moved from preflight.ts as they were. preflight.ts runs the areas in order over one connection
- * (index.ts's run), so a throw here lands in its catch, which names the first of DIRECT_CHECKS not yet reported.
+ * preflight/schema/search.ts — the keyword and hybrid searches, the stats summary, and provenance (SMD-4720): rows
+ * of preflight's direct-connection block, moved from preflight.ts as they were. preflight.ts runs the areas in
+ * order over one connection (index.ts's run), so a throw here lands in its catch, which names the first of
+ * DIRECT_CHECKS not yet reported.
  */
 
+import { THOUGHT_STATS_SHIPPED_RE } from "../../../db/plan-config.mjs";
 import type { Context } from "../context.ts";
 import type { Base } from "./state.ts";
 import type { Out as CaptureOut } from "./capture.ts";
@@ -11,9 +13,9 @@ import type { Out as CaptureOut } from "./capture.ts";
 /** The rows this area adds, in the order it first adds each: its part of DIRECT_CHECKS (index.ts). */
 export const CHECKS = ["keyword search", "hybrid search", "stats summary", "provenance"];
 
-export async function check(ctx: Context, s: Base & Pick<CaptureOut, "THOUGHT_STATS_SHIPPED_RE" | "ledgerRemedy">): Promise<void> {
+export async function check(ctx: Context, s: Base & Pick<CaptureOut, "ledgerRemedy">): Promise<void> {
   const { add } = ctx;
-  const { sql, THOUGHT_STATS_SHIPPED_RE, ledgerRemedy } = s;
+  const { sql, ledgerRemedy } = s;
   /**
    * Migration 012's function, checked because the tool that calls it is
    * registered unconditionally.
@@ -23,9 +25,9 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "THOUGHT_ST
    * call to it with `function search_thoughts_keyword(unknown) does not
    * exist`. Nothing else notices: the handshake succeeds, the liveness
    * probe passes, the other eight tools work. That is precisely the
-   * failure this file exists to convert into a startup message, and every
+   * failure preflight exists to convert into a startup message, and every
    * other migration that backs a registered feature is already checked
-   * here — 004, 008, 010, 011. This one was missed.
+   * by it — 004, 008, 010, 011. This one was missed.
    *
    * A failure rather than a warning, matching `atomic capture` and `audit
    * trail`: the absence does not degrade the tool, it breaks it. The

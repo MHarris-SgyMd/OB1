@@ -324,13 +324,12 @@ if (configFailed) {
     // Checks that ran and had nothing to say (the review list on a brain before migration 159, the claim place's
     // likewise): the catch below must not then call them unreached. One object, so a flag set before a throw holds.
     const quiet = { reviewList: false, claimPlace: false };
-    // Every schema check below reads the catalog over a direct connection.
+    // Every check under preflight/schema/ (index.ts's run) reads the catalog over this direct connection.
     if (conn) {
       try {
         const { SQL } = await import("bun");
         const sql = new SQL({ url: conn, max: 1 });
-        await runSchemaChecks(ctx, { SQL, sql, conn, results, quiet, accessKeys, embUnfit, retagVersion, retagWord, retagOffHere, retagUnfitHere, retagOnHere, sleepTakesRetag });
-
+        await runSchemaChecks(ctx, { sql, conn, results, quiet, accessKeys, embUnfit, retagVersion, retagWord, retagOffHere, retagUnfitHere, retagOnHere, sleepTakesRetag });
         await sql.close();
       } catch (e) {
         // The connection, or a read between two checks, failed: the first

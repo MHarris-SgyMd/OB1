@@ -422,9 +422,25 @@ if (want("4")) {
     return { a, added: [...new Set([...src.matchAll(/add\("([^"]+)"/g)].map((m) => m[1]))], CHECKS };
   }));
   const off = areas.filter((x) => JSON.stringify(x.added) !== JSON.stringify(x.CHECKS));
-  assert(off.length === 0, `each area's CHECKS names exactly the checks it adds, in the order it adds them (${off.map((x) => `${x.a}: ${x.added.join(", ")}`).join("; ") || `${areas.length} areas`})`);
+  assert(off.length === 0, `each area's CHECKS names exactly the checks it adds, in the order it first adds each (${off.map((x) => `${x.a}: ${x.added.join(", ")}`).join("; ") || `${areas.length} areas`})`);
   const listed = [...DIRECT_CHECKS];
   assert(JSON.stringify(listed) === JSON.stringify(areas.flatMap((x) => x.CHECKS)), `…and DIRECT_CHECKS is the areas' lists in AREAS' order (${listed.length} checks)`);
+  // A name two areas add would be listed twice, and the catch would write two rows for it (review pass 2).
+  assert(new Set(listed).size === listed.length, `…and no check is listed by two areas: a row's adds live in one area (${listed.filter((n, i) => listed.indexOf(n) !== i).join(", ") || "none twice"})`);
+  // An add() anywhere else in the block's try is in no list, so a throw before it would leave it silent: none in
+  // preflight.ts's try around run(), and none in a file under preflight/schema/ that AREAS does not name (review
+  // passes 1 and 2).
+  const pfSrc = readFileSync(join(HERE, "preflight.ts"), "utf8");
+  const runAt = pfSrc.indexOf("await runSchemaChecks(");
+  // The try that the `if (conn)` before run() opens, not the nearest one: an inner try between would hide the lines
+  // above it (review pass 3).
+  const tryFrom = pfSrc.indexOf("try {", pfSrc.lastIndexOf("if (conn) {", runAt)), tryTo = pfSrc.indexOf("} catch", runAt);
+  assert(runAt > 0 && tryFrom > 0 && tryFrom < runAt && tryTo > runAt, "…the try around run() is found in preflight.ts");
+  const elsewhere = [
+    ...[...pfSrc.slice(tryFrom, tryTo).matchAll(/add\("([^"]+)"/g)].map((m) => `preflight.ts's ${m[1]}`),
+    ...readdirSync(SCHEMA_DIR, { recursive: true }).map(String).filter((f) => f.endsWith(".ts") && !AREAS.includes(f.slice(0, -3)) && /add\("/.test(readFileSync(join(SCHEMA_DIR, f), "utf8"))),
+  ];
+  assert(elsewhere.length === 0, `…and no add() sits elsewhere in the block's try: not in preflight.ts around run(), nor in a file under preflight/schema/ AREAS does not name (${elsewhere.join(", ") || "none"})`);
   assert(listed.every((n) => r.out.includes(n)), `…and an unreachable database names every one of them (${listed.filter((n) => !r.out.includes(n)).join(", ") || "all named"})`);
   assert(/vector extension\s+.*could not verify/.test(r.out) && /atomic capture\s+.*not checked — the direct connection failed before it/.test(r.out),
          "…the first carrying the error and the later ones saying they were not reached");

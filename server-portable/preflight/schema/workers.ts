@@ -1,7 +1,8 @@
 /**
- * preflight/schema/workers.ts — the workers' heartbeats, sleep, the tasks and the slot relay (SMD-4720): rows of preflight's direct-connection
- * block, moved from preflight.ts as they were. preflight.ts runs the areas in order over one connection
- * (index.ts's run), so a throw here lands in its catch, which names the first of DIRECT_CHECKS not yet reported.
+ * preflight/schema/workers.ts — the workers' heartbeats, sleep, the tasks and the slot relay (SMD-4720): rows of
+ * preflight's direct-connection block, moved from preflight.ts as they were. preflight.ts runs the areas in order
+ * over one connection (index.ts's run), so a throw here lands in its catch, which names the first of DIRECT_CHECKS
+ * not yet reported.
  */
 
 import { MIGRATION_EXIT, restartCommand, startRefusalRemedy } from "../../../db/config.mjs";
@@ -102,7 +103,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "facts"> & 
   // scheduler's, at least every minute, its followers through it
   // (SMD-1794), is its own row below (SMD-2678). One older than three
   // of its own intervals is a stopped worker — board-sync was down four
-  // days (2026-09-27 to 10-01) while the tier row above passed. A fresh
+  // days (2026-09-27 to 10-01) while the tier row (ledger.ts) passed. A fresh
   // one whose last pass
   // failed, or whose last block of answers passed SMD-2266's malformed
   // alarm, warns too: a follower says the alarm only on stderr. A worker

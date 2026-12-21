@@ -1,7 +1,8 @@
 /**
- * preflight/schema/capture.ts — the vector type, the capture path's functions and privileges, and the fingerprint backfill (SMD-4720): rows of preflight's direct-connection
- * block, moved from preflight.ts as they were. preflight.ts runs the areas in order over one connection
- * (index.ts's run), so a throw here lands in its catch, which names the first of DIRECT_CHECKS not yet reported.
+ * preflight/schema/capture.ts — the vector type, the capture path's functions and privileges, and the fingerprint
+ * backfill (SMD-4720): rows of preflight's direct-connection block, moved from preflight.ts as they were.
+ * preflight.ts runs the areas in order over one connection (index.ts's run), so a throw here lands in its catch,
+ * which names the first of DIRECT_CHECKS not yet reported.
  */
 
 import { REAPPLY_COMMAND } from "../../../db/plan-config.mjs";
@@ -113,6 +114,7 @@ const THEN_080 = " Then apply db/migrations/080_recapture_keep.sql and db/migrat
  */
 const THEN_162 = " Then apply db/migrations/162_thought_mentions.sql — it last defines record_thought_entities (on 141's body), ob1_thought_events_in_order (on 095's) and ob1_audit_redacted_diff (on 139's), which 061, 060 and 139 also hold, so one of those applied alone puts back a writer that reads no mention role and gates no REST caller's names, an order that hands a fold the mentions events its projector refuses, or a redaction that leaves a mentions event's entity names";
 
+// 169's remedy sentence: claims.ts's docblock on APPLY_169 says why 042's, 079's and 134's remedies name it after them.
 const THEN_169 = " Then apply db/migrations/169_parent_of_link.sql — it last defines thought_facets_validate (on 134's body, so with every facet kind) and consolidation_tickets_linked, which 042, 079 and 134 also hold, so any of them applied alone puts back a validator that refuses every parent_of link a write states, and 042's every link, relation, subject and deliverable facet too, or a link rule with no parent_of, a parent and its child judged as unlinked";
 
 /**
@@ -142,8 +144,8 @@ export async function check(ctx: Context, s: Base) {
   // catalog read, not a `SELECT '[1]'::vector` cast: to_regtype returns
   // NULL rather than raising when the type is off the path, so an
   // off-path database reports cleanly here instead of raising into the
-  // catch below (which the schema-qualified reads that follow avoid for
-  // the same reason). First in DIRECT_CHECKS: a connection that fails
+  // catch preflight.ts puts around the areas (which the schema-qualified
+  // reads that follow avoid for the same reason). First in DIRECT_CHECKS: a connection that fails
   // outright raises here and this name carries the error.
   // The extension's schema resolved once, and whether this role can even
   // see into it: an off-path schema and a schema this role has no USAGE on
@@ -177,7 +179,7 @@ export async function check(ctx: Context, s: Base) {
   const vecPathFix = () => pathFix({ schemas: vecSchemas, extension: vec.schema, login: vec.login_ident, role: vec.role_ident, db: vec.db_ident, source: vecSource });
   // What the database says about itself, read ONCE through brain-info.ts —
   // the read brain_info and the keyed /health body make (SMD-2041) — so
-  // this row, `migration ledger` and `schema version` below report what
+  // this row and ledger.ts's `migration ledger` and `schema version` report what
   // the tool reports. After the probe above, which carries a refused
   // connection by this check's name.
   // No counts or size: preflight reads neither, and on a large brain
@@ -187,7 +189,7 @@ export async function check(ctx: Context, s: Base) {
     add("vector extension", "ok", `the vector type resolves${facts.pgvector ? ` (pgvector ${facts.pgvector.version} in schema ${facts.pgvector.schema})` : ""}`);
   } else if (!vec.schema) {
     // Not installed here at all — not this check's failure to raise:
-    // migration 001 runs CREATE EXTENSION, and the schema check below
+    // migration 001 runs CREATE EXTENSION, and preflight.ts's schema row
     // fails an un-migrated database with the migrate command. A skip, so
     // it does not double as an alarming FAIL on a database about to be built.
     add("vector extension", "skip", "pgvector is not installed in this database — migration 001 creates it, and the schema check covers an un-migrated database");
@@ -210,7 +212,7 @@ export async function check(ctx: Context, s: Base) {
   // One schema-qualified read of every form, signature and body; no name
   // or type resolved through the session's search_path (to_regprocedure
   // returns NULL where `vector` is out of the path on PG16, and raises
-  // on PG15 — into the catch below, taking every later check with it).
+  // on PG15 — into preflight.ts's catch, taking every later check with it).
   // The signature is built from pg_type's names, not regprocedure's
   // text: that text schema-qualifies `vector` when pgvector is off the
   // path (the shape the `vector extension` check above fails), and a
@@ -218,12 +220,12 @@ export async function check(ctx: Context, s: Base) {
   // review pass, SMD-1250).
   // Whether the 3-argument upsert_thought carries 035's sentinel — set by
   // the `atomic capture` check from the body it reads below, read by the
-  // `query log` check further down this block (cite rows, SMD-1719, are
+  // `query log` check in ledger.ts, which run() hands it (cite rows, SMD-1719, are
   // logged only when that body answers `existed`). One detector of 035,
   // not a second grep of the same body (seventh review pass); scoped to
-  // this block rather than the module (eighth). A boolean, not a
-  // tri-state: the assignment is unconditional once the forms are read,
-  // and a throw before it leaves this block through the catch below,
+  // the block rather than the module (eighth), and since SMD-4720 the capture
+  // area's. A boolean, not a tri-state: the assignment is unconditional once
+  // the forms are read, and a throw before it leaves the areas through preflight.ts's catch,
   // which reports the query-log check as not run (ninth).
   let threeArgIs035 = false;
   const forms = (await sql`
@@ -234,12 +236,12 @@ export async function check(ctx: Context, s: Base) {
           FROM pg_proc p
           JOIN pg_namespace n ON n.oid = p.pronamespace
           WHERE p.proname = 'upsert_thought' AND n.nspname = 'public'`) as { sig: string; src: string }[];
-  const { UPSERT_TWO_ARG_SHIPPED_RE, UPSERT_THREE_ARG_SHIPPED_RE, RELEASE_SHIPPED_RE, THOUGHT_STATS_SHIPPED_RE } = await import("../../../db/plan-config.mjs");
-  /** A function's signature from pg_type's names — the same text on every search_path (see `forms` below). */
+  const { UPSERT_TWO_ARG_SHIPPED_RE, UPSERT_THREE_ARG_SHIPPED_RE } = await import("../../../db/plan-config.mjs");
+  /** A function's signature from pg_type's names — the same text on every search_path (see `forms` above). */
   const SIG_SQL = `p.proname || '(' || COALESCE((SELECT string_agg(t.typname, ',' ORDER BY a.n) FROM unnest(p.proargtypes) WITH ORDINALITY AS a(o, n) JOIN pg_type t ON t.oid = a.o), '') || ')'`;
   // Which of the migrations that have a ledger-aware remedy the ledger
-  // records — read ONCE, in `facts` above, for every check below that
-  // asks (014, 019, 020 for the search functions; 023 for the fingerprint
+  // records — read ONCE, in `facts` above, for every check after it,
+  // here and in the later areas, that asks (014, 019, 020 for the search functions; 023 for the fingerprint
   // backfill). A role without SELECT on the ledger, or no ledger, reads
   // as none. Every recorded name, as its three-digit prefix: the ledger
   // holds a few dozen short rows, and a list of the migrations that have a
@@ -866,7 +868,7 @@ export async function check(ctx: Context, s: Base) {
   } catch (e) {
     add("fingerprint backfill", "warn", `could not verify: ${(e as Error).message}`, "The check reads thoughts, pg_proc and pg_class.");
   }
-  return { RELEASE_SHIPPED_RE, SIG_SQL, THOUGHT_STATS_SHIPPED_RE, facts, gateBehind, ident, laterFiles, ledger, ledgerPresent, ledgerRead, ledgerRemedy, ledgerUnread, threeArgIs035, whyUnread, writersRemedy };
+  return { SIG_SQL, facts, gateBehind, ident, laterFiles, ledger, ledgerPresent, ledgerRead, ledgerRemedy, ledgerUnread, threeArgIs035, whyUnread, writersRemedy };
 }
 
 /** What later areas read of this one's. */

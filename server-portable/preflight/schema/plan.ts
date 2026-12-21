@@ -1,6 +1,7 @@
 /**
- * preflight/schema/plan.ts — the function signatures, transaction isolation, the filtered search, the planner's memory, the walk and the thought indexes (SMD-4720): rows of preflight's direct-connection
- * block, moved from preflight.ts as they were. preflight.ts runs the areas in order over one connection
+ * preflight/schema/plan.ts — the function signatures, transaction isolation, the filtered search, the planner's
+ * memory, the walk, the chunk context column and the thought indexes (SMD-4720): rows of preflight's direct-
+ * connection block, moved from preflight.ts as they were. preflight.ts runs the areas in order over one connection
  * (index.ts's run), so a throw here lands in its catch, which names the first of DIRECT_CHECKS not yet reported.
  */
 
@@ -230,7 +231,8 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "ident" | "
    * Migration 020 changed both search functions' signatures — two
    * defaulted parameters, recency_weight and half_life_days — by DROPPING
    * the earlier forms, and the store sends all the arguments. Two states
-   * break every search and neither shows in the presence checks above:
+   * break every search and neither shows in the presence checks (search.ts's
+   * keyword and hybrid search rows):
    *
    *   * the functions predate 020 (the ledger stops at 019, or a hand
    *     re-apply of 007/014/019 or 017 replaced them): the call the

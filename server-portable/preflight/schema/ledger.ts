@@ -1,7 +1,8 @@
 /**
- * preflight/schema/ledger.ts — the migration ledger, plugin tables, the schema version, the query log and the tier (SMD-4720): rows of preflight's direct-connection
- * block, moved from preflight.ts as they were. preflight.ts runs the areas in order over one connection
- * (index.ts's run), so a throw here lands in its catch, which names the first of DIRECT_CHECKS not yet reported.
+ * preflight/schema/ledger.ts — the migration ledger, plugin tables, the schema version, the query log and the tier
+ * (SMD-4720): rows of preflight's direct-connection block, moved from preflight.ts as they were. preflight.ts runs
+ * the areas in order over one connection (index.ts's run), so a throw here lands in its catch, which names the
+ * first of DIRECT_CHECKS not yet reported.
  */
 
 import { LATEST_MIGRATION } from "../../version.ts";
@@ -158,7 +159,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "facts" | "
   // idempotent, in one transaction after its checks that the shell agrees
   // with the brain; a plain run there is refused (SMD-3425). An empty ledger beside it is a dry run's, or a by-hand
   // CREATE's, and says no more (review pass 3). Without, nothing has been
-  // migrated, as the schema row above says too (SMD-2237).
+  // migrated, as preflight.ts's schema row says too (SMD-2237).
   const schemaThere = async () =>
     ((await sql.unsafe(`SELECT ${PUBLIC_THOUGHTS_EXISTS} AS present`)) as { present: boolean }[])[0].present;
   const reapplyOver = `Re-apply the migrations over it with the migrator — ${REAPPLY_COMMAND} — with the server and every worker stopped: with nothing recorded it runs every file again over what is there, each idempotent, in one transaction after checking this shell agrees with the brain, and records each.` +
@@ -224,8 +225,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "facts" | "
   // named warning, never a refusal — a brain and a server at different
   // releases still serve; the operator decides whether that is intended.
   try {
-    // Dynamic import, as the config.mjs value reads above are: a static
-    // value import of a .mjs trips noImplicitAny (TS7016) under this tsconfig.
+    // A dynamic import, kept as preflight.ts had it before SMD-4720.
     const { BRAIN_VERSION, semverCompare, readReleases, highestReleasedMigration } = await import("../../../db/version.mjs");
     const highestApplied = facts.highestMigration;
     const highest = highestApplied === null ? "unknown" : pad3(highestApplied);
@@ -290,7 +290,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "facts" | "
       // brain at 034 without 035 the log records opens and never a cite,
       // and a utilization report would read that as callers never citing.
       // Whether the body is 035's is the atomic-capture check's verdict,
-      // read from the sentinel that body declares (threeArgIs035 above).
+      // read from the sentinel that body declares (threeArgIs035, the capture area's).
       const cites = threeArgIs035;
       add("query log", cites ? "ok" : "warn",
         `present; ${on ? "ON (OB1_QUERY_LOG=on) here" : "off by default — set OB1_QUERY_LOG=on to record"}. ` +

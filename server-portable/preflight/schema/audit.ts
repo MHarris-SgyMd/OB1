@@ -1,7 +1,8 @@
 /**
- * preflight/schema/audit.ts — the audit trail and its events, lineage, and agent identity (SMD-4720): rows of preflight's direct-connection
- * block, moved from preflight.ts as they were. preflight.ts runs the areas in order over one connection
- * (index.ts's run), so a throw here lands in its catch, which names the first of DIRECT_CHECKS not yet reported.
+ * preflight/schema/audit.ts — the audit trail and its events, lineage, and agent identity (SMD-4720): rows of
+ * preflight's direct-connection block, moved from preflight.ts as they were. preflight.ts runs the areas in order
+ * over one connection (index.ts's run), so a throw here lands in its catch, which names the first of DIRECT_CHECKS
+ * not yet reported.
  */
 
 import { type PartsStanding, consolidatePassKey, partsClaimsFor, partsStanding } from "../../consolidate-decide.ts";
@@ -80,6 +81,7 @@ const APPLY_067_PARTS = `${APPLY_067_CHAIN}${APPLY_067_WHY}and ${APPLY_067_COMME
 
 const APPLY_067_MARK = `${APPLY_067_CHAIN}, then db/migrations/165_partly_settled.sql${APPLY_067_WHY}${APPLY_067_COMMENTS}; and 165 last defines thought_validity, which 154 also defines, so 154 applied by hand leaves a validity read without the partly settled mark until 165 follows it${APPLY_067_RERUN}`;
 
+// shared.ts's docblock on PART_DECISIONS_FILE says why this sentence follows 151.
 const THEN_PART_DECISIONS = ` Then apply db/migrations/${PART_DECISIONS_FILE}: it last defines review_settled_part, under one more argument, and 151 applied by hand makes its six-argument form again beside that one, where a decision called with six arguments or fewer is refused as not unique.`;
 
 /** 067's by-hand remedy, by what the schema holds: the parts' table (151), 164's read of the parts standing on a thought, and the part decisions' form of the decision. */
@@ -739,7 +741,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "gateBehind
   } catch (e) {
     // A role that cannot read the table is the grant's fault, not the
     // check's: a skip naming the grant, as the audit census does (run-it,
-    // second review pass) — `write privileges` above has already failed
+    // second review pass) — `write privileges` (capture.ts) has already failed
     // the start with the same GRANT.
     const msg = (e as Error).message;
     const denied = /permission denied for table (\w+)/.exec(msg)?.[1];
@@ -808,7 +810,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "gateBehind
     // resolve_agent — a failure when such a key is configured, a warning
     // when none is (thirteenth review pass: a read-only mirror carrying
     // CHECK (scope IN ('read')) on purpose failed over keys it has none of).
-    // (one expression, no Set.add call: the suite reads every check-add in this block by its name)
+    // (one expression, no Set.add call: the suite reads every check-add in this area by its name)
     const configured = new Set<string>([...accessKeys.keys.map((k) => k.scope), ...(env.MCP_ACCESS_KEY ? ["write"] : [])]);
     const missing = ["read", "write"].filter((v) => valueLists.some((c) => !admits(c, v)));
     const lacking = valueLists.filter((c) => missing.some((v) => !admits(c, v)));

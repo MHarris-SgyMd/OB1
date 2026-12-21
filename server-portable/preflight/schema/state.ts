@@ -1,6 +1,7 @@
 /**
  * preflight/schema/state.ts — what preflight.ts hands the direct-connection block's areas (SMD-4720): the
- * connection, the report's rows, the flags its catch reads, and the settings it derived beside the context.
+ * connection and its string, the report's rows, the access keys' records, the flags its catch reads, and the
+ * settings it derived beside the context.
  */
 
 import type { SQL } from "bun";
@@ -13,7 +14,6 @@ export type Quiet = { reviewList: boolean; claimPlace: boolean };
 
 /** The base every area is handed, beside the context. */
 export type Base = {
-  SQL: typeof SQL;
   sql: SQL;
   conn: string;
   results: readonly Check[];

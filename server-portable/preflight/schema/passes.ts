@@ -1,15 +1,15 @@
 /**
- * preflight/schema/passes.ts — the re-embed, consolidate and retag passes, proposals, settled parts, priority findings and threads (SMD-4720): rows of preflight's direct-connection
- * block, moved from preflight.ts as they were. preflight.ts runs the areas in order over one connection
- * (index.ts's run), so a throw here lands in its catch, which names the first of DIRECT_CHECKS not yet reported.
+ * preflight/schema/passes.ts — the re-embed, consolidate and retag passes, proposals, settled parts, priority
+ * findings and threads (SMD-4720): rows of preflight's direct-connection block, moved from preflight.ts as they
+ * were. preflight.ts runs the areas in order over one connection (index.ts's run), so a throw here lands in its
+ * catch, which names the first of DIRECT_CHECKS not yet reported.
  */
 
 import { PARTS_STORE_SQL, type PartsStoreRow, consolidatePassKey, decideKeyModels, pairHoldsPartSql } from "../../consolidate-decide.ts";
 import { type PassCounts, parseReembedKey, reembedKey } from "../../../db/pass-keys.mjs";
 import { STALE_WHY } from "../../consolidate.ts";
 import { type SleepHold, type WorkerHeartbeat, ago, deniedObject, freshBeat, handFollowersOf, holdWords, priorityFindingsRow, reembedRunner, retagKeyUnfit, settledPartsCheck, shellWord, sleepBeatOf, threadsRow } from "../../brain-info.ts";
-import type { Status } from "../context.ts";
-import type { Context } from "../context.ts";
+import type { Context, Status } from "../context.ts";
 import type { Base } from "./state.ts";
 import type { Out as EmbeddingOut } from "./embedding.ts";
 import type { Out as CaptureOut } from "./capture.ts";
@@ -137,8 +137,8 @@ export async function check(ctx: Context, s: Base & Pick<EmbeddingOut, "columnWi
    * An unfinished re-embed pass (SMD-1024). `db/reembed.ts --switch-model`
    * records the new model in ob1_config before any row is re-embedded —
    * deliberately: that is what lets a server configured for the new model
-   * pass the check above and be switched while the pass runs. So the line
-   * above says "matching" for a pass that died at 5%, or was never re-run
+   * pass the embedding contract check (embedding.ts) and be switched while
+   * the pass runs. So that row says "matching" for a pass that died at 5%, or was never re-run
    * after --retry-failed, while most vectors are another model's and every
    * search ranks across the two. The claim table is the record of the
    * pass (migration 015's fourth principle) and reembed.ts writes the
@@ -153,7 +153,7 @@ export async function check(ctx: Context, s: Base & Pick<EmbeddingOut, "columnWi
    * with no row under a key are detail, not a signal: after a finished
    * switch every new capture is one.
    *
-   * A warning, as the model mismatch above is: the server answers, and
+   * A warning, as the embedding contract's model mismatch (embedding.ts) is: the server answers, and
    * ranks across the old and the new vectors until the pass is finished.
    * A row the provider refuses permanently is the operator's to accept
    * (`reembed.ts --accept-failed`), and a superseded key's record theirs
