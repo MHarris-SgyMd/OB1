@@ -166,8 +166,9 @@ export async function selfCheck(): Promise<number> {
     // What the stub runTaken answers, by ticket (a run that ran when not given).
     answers?: Record<string, Answer>;
   };
-  /** One tick over stubs: what it said, what it asked, what it spawned, and which tickets reached runTaken. */
+  /** What step 0 said of the run's machine over every tick `drive` makes: how often the fold's count, and each line with the machine's own words. The last row reads it. */
   const foldSaid = { counts: 0, machine: [] as string[] };
+  /** One tick over stubs: what it said, what it asked, what it spawned, and which tickets reached runTaken. */
   const drive = async (o: Drive = {}) => {
     const d = o.runner && o.state ? { runner: o.runner, state: o.state } : dirs();
     const out: string[] = [];
@@ -347,12 +348,17 @@ export async function selfCheck(): Promise<number> {
       const fine = await drive();
       ok(JSON.stringify(fine.awakeCalls) === JSON.stringify([["/usr/bin/caffeinate", "-i", "-w", "4242"]]) && fine.awakeKills === 1, "caffeinate held for the tick's pid, and let go when it ends");
       ok(fine.out.includes("step 0: no open run records"), "step 0 runs and says what it found");
-      // The run's machine beside step 0 (SMD-5374 PR 2): loaded once a tick, and said only where it differs.
+      // The run's machine beside step 0 (SMD-5374 PR 2): loaded once a tick, the fold's count said at every tick that
+      // loaded it, the machine's own words only where the two differ.
       ok(!fine.out.includes("the run's machine") && fine.out.includes(`step 0: no open run records\nstep 0: ${FOLD_READ} 0 record(s)\n`), "the run's machine loads, and the tick's log says the fold ran, on no record here, in a line with none of the machine's words");
       const unloaded = await drive({ loadMachine: async () => ({ ok: false, problem: "its packages don't hold (a stand-in)" }) });
       ok(unloaded.code === fine.code && unloaded.ran.length === fine.ran.length && unloaded.out.includes("step 0: no open run records\nstep 0: the run's machine isn't loaded this tick, so step 0 reads each record alone: its packages don't hold (a stand-in)"), "a machine that can't be loaded: said after step 0's own line, and the tick goes on as it would have");
-      const thrown = await drive({ loadMachine: async () => { throw new Error("the load broke\nits second line"); } });
-      ok(thrown.code === fine.code && thrown.ran.length === fine.ran.length && thrown.out.includes("step 0: no open run records\nstep 0: the run's machine isn't loaded this tick, so step 0 reads each record alone: loading it threw: the load broke\n"), "a load that throws: said in one line, and the tick goes on as it would have");
+      const thrown = await drive({ loadMachine: async () => { throw new Error(`the load broke${"!".repeat(400)}\nits second line`); } });
+      ok(thrown.code === fine.code && thrown.ran.length === fine.ran.length && thrown.out.includes(`step 0: no open run records\nstep 0: the run's machine isn't loaded this tick, so step 0 reads each record alone: loading it threw: the load broke${"!".repeat(286)}\n`), "a load that throws: said in one line, its words cut at 300, and the tick goes on as it would have");
+      const twoLines = await drive({ loadMachine: async () => { throw new Error("the load broke\nits second line"); } });
+      ok(twoLines.out.includes("step 0: the run's machine isn't loaded this tick, so step 0 reads each record alone: loading it threw: the load broke\n"), "and of words on two lines, the first alone is said");
+      const wordless = await drive({ loadMachine: async () => { throw Object.create(null); } });
+      ok(wordless.code === fine.code && wordless.ran.length === fine.ran.length && wordless.out.includes("step 0: no open run records\nstep 0: the run's machine isn't loaded this tick, so step 0 reads each record alone: loading it threw: a thrown value with no words of its own\n"), "a load that throws a value with no words of its own: said, and the tick goes on, where making words of it would have thrown out of step 0 (review pass 2)");
       let loads = 0;
       const counted: TickIo["loadMachine"] = async () => { loads++; return { ok: false, problem: "counted (a stand-in)" }; };
       await drive({ loadMachine: counted });
@@ -677,7 +683,7 @@ export async function selfCheck(): Promise<number> {
   // the machine's are the ones made on purpose (S70's, and the stand-ins for a machine that isn't loaded). A fixture
   // that drifts from what a run writes fails this row (review pass 1: no row held it).
   const unlooked = foldSaid.machine.filter((l) => !l.startsWith("step 0: S70 (SMD-70): the run's machine doesn't take its record") && !l.startsWith("step 0: the run's machine isn't loaded this tick, so step 0 reads each record alone: "));
-  ok(foldSaid.counts >= 50 && foldSaid.machine.length === 4 && unlooked.length === 0, `over this check's ticks the fold's count was said ${foldSaid.counts} times, and the run's machine had ${foldSaid.machine.length} lines, each made here on purpose${unlooked.length ? `: not ${unlooked.slice(0, 3).join(" | ").slice(0, 400)}` : ""} (SMD-5374 PR 2)`);
+  ok(foldSaid.counts >= 50 && foldSaid.machine.length === 6 && unlooked.length === 0, `over this check's ticks the fold's count was said ${foldSaid.counts} times, and the run's machine had ${foldSaid.machine.length} lines, where the rows above make 6 on purpose (S70's, and five stand-ins for a machine that isn't loaded: a row that adds one sets this number)${unlooked.length ? `: not made on purpose, ${unlooked.slice(0, 3).join(" | ").slice(0, 400)}` : ""} (SMD-5374 PR 2)`);
   console.log(`${passed} passed, ${failed} failed`);
   console.log(failed ? `${failed} failed` : "all passed");
   return failed ? 1 : 0;

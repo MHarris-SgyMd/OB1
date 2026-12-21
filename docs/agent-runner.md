@@ -598,7 +598,7 @@ The table is of what `classify` reads. The machine also refuses a record whose o
 
 **Beside step 0** (PR 2). Each tick that reaches step 0 loads the machine once, as the runner loads any file that imports a package (`install.ts` `loadPackaged`: from the install, only once its packages are read as put), after the brain has answered and before the reconcile. A tick whose lock is held, whose board can't be read or whose brain isn't ready loads nothing, and a run started by hand with `--execute` loads it as a tick does. Step 0 then folds each record it reads, finished ones too, just after `classify` has read it, from the same record and the same reading of the token path, and holds the kind of the state the fold gives to the kind `classify` gave (`run-events.ts` `besideClassify`). The tick's log gets the machine's lines after step 0's own, with their `step 0:` in front.
 
-The first is a count, at every tick that loaded the machine: `the fold beside it read <n> record(s), each as step 0 does`, or `the fold beside it read <n> record(s), <m> of them otherwise than step 0 does`. It holds none of the other lines' words. It is how a log shows that its ticks folded: without it, a tick whose machine agreed and a tick of an install from before this change would print the same.
+The first is a count, at every tick that loaded the machine. It has three forms: `the fold beside it read <n> record(s), each as step 0 does`; `the fold beside it read <n> record(s), <m> of them otherwise than step 0 does`; and, with no record to fold, `the fold beside it read 0 record(s)`. It holds none of the other lines' words. It is how a log shows that its ticks folded: without it, a tick whose machine agreed and a tick of an install from before this change would print the same.
 
 Then the lines for a difference, each with the words `the run's machine`, so one search of launchd's log finds them all. Four are of one record:
 
@@ -611,11 +611,16 @@ One is of the rest: `the run's machine reads <n> more record(s) otherwise than s
 
 And one stands in place of them all, count included: `the run's machine isn't loaded this tick, so step 0 reads each record alone: …`. From the install, that is its packages not holding, which refuses the tick's run too. From another checkout, by hand, it is the file or its package not being there, which refuses nothing.
 
-Nothing acts on a line. Step 0 goes by `classify` as it did, and does the same with a record whatever the machine made of it. A finished record is read at every tick, so its line comes at every tick, until the record or the machine changes. A record step 0 can't read is not folded, nor one whose mending before `classify` throws: each is said as it was before.
+Nothing acts on a line. Step 0 goes by `classify` as it did, and does the same with a record whatever the machine made of it. A finished record is read at every tick, so its line comes at every tick, until the record or the machine changes. A record step 0 can't read is not folded, nor one whose mending before `classify` throws, nor one `classify` itself throws on: each is said as it was before (the last two as `stopped on an error`), and is in no count of the fold's.
 
-To see that a week of ticks agreed, count two things over the same span of the log: the lines with `the run's machine`, where zero is looked for, and the lines with `the fold beside it read`, where about one for each tick that reached step 0 is. Where newsyslog rotates the log (the README, "The log"), a week is in the live file and an archive, and `bzgrep -c` reads the archive.
+To see that a week of ticks agreed, read two things over the same span of the log:
 
-The look, for a person to run, lists every run on disk, finished ones too, by its run, its ticket, the kind step 0 reads and the state the machine gives. A record the machine reads differently is marked `NO`, with the same words a tick's log would say; one that can't be read is marked `UNREAD`, with why. Then come the counts: by kind, how many differ, how many were unread.
+* the lines with `the run's machine`: none is looked for;
+* the lines with `the fold beside it read`: one for each tick that reached step 0. That is the count of `tick: started` lines, less the ticks whose own line says they ended before step 0 (the bare repository's lock held, the board unread, the brain not ready). Read their numbers too, since a tick that folded nothing says `0 record(s)`: `grep -o 'the fold beside it read [0-9]* record' | sort | uniq -c` gives each number with how often it came.
+
+A zero for the first means agreement only beside the second. Where newsyslog rotates the log (the README, "Rotating under the schedule"), a week is in the live file and an archive, and `bzgrep` reads the archive.
+
+The look, for a person to run, lists every run on disk, finished ones too, by its run, its ticket, the kind step 0 reads and the state the machine gives. A record the machine reads differently is marked `NO`, with the same words a tick's log would say; one that can't be read is marked `UNREAD`, with why. Then come the counts: by kind, how many differ, how many were unread. Only a line marked `NO` is a difference. The two words on an unmarked line are of two lists, and the states' table above says which kind each state reads as: a run in course when the look is started is `died` to step 0, which runs before any run and so finds only runs that stopped, and `running` to the machine, and the two agree.
 
 ```
 bun --no-env-file --config=/dev/null --no-install <install>/scripts/agent-runner/live-run.ts --states
@@ -623,13 +628,15 @@ bun --no-env-file --config=/dev/null --no-install <install>/scripts/agent-runner
 
 Start the install's own file ("Secrets and records" says where the install is). It reads the runner's records with the install's code, and loads the machine only once the install's packages are read as put, as a tick does. Started from another checkout it reads the same records with that checkout's code and that checkout's own `scripts/node_modules`, which nothing checks.
 
-It takes no other option; `--help` and `--self-check` are read before it. It reads the records and looks at each claim's token path; it reads no key and no config, makes no request, takes no lock and writes nothing. It reads a record as it is on disk: the two things step 0 mends before it reads a kind (a leftover token, an owed publish beside its recorded PR) are left, and neither changes the kind. It lists every difference, where a tick names ten. Its exits:
+It takes no other option; `--help` and `--self-check` are read before it. It reads the records and looks at each claim's token path; it reads no key and no config, makes no request, takes no lock and writes nothing. It reads a record as it is on disk: the two things step 0 mends before it reads a kind (a leftover token, an owed publish beside its recorded PR) are left, and neither changes the kind. For a record whose mending throws in step 0, the two say different things: step 0 stops on the error and folds nothing, and the look, which mends nothing, reads the record. It lists every difference, where a tick names ten. Its exits:
 
-* 0 when every record on disk was read and the machine reads each as step 0 does;
+* 0 when every record on disk was read and the machine reads each as step 0 does. With no record on disk it is 0 too (`no run records yet`, or `No run record was read.`), so read the count, `<n> run record(s)`, beside it;
 * 1 when it reads one differently, when a record or the runs directory couldn't be read, or when the machine can't be loaded;
 * 2 for a start it refuses: without the runner's three flags, with another option, or in a risky environment.
 
-The self-checks that drive step 0 (`reconcile-check.ts`, `tick-check.ts`, `live-run.ts --self-check`) load the machine for real, so each starts itself again with the runner's three flags when started without them, as `run-machine-check.ts` does (`install.ts` `startedAgainWithFlags`). Every record they make is folded, and the last row of each holds what the machine made of them: it reads each as step 0 does, but the few made on purpose as no run writes them. `reconcile-check.ts` has seven of those, each for a guard of step 0's, counted by the event refused, the state, and the kind step 0 read; the other two have one each. A record of theirs shaped at its publish has a gate that passed, as every real one has.
+Through a pipe a shell gives the reader's exit, not the look's.
+
+The self-checks that drive step 0 (`reconcile-check.ts`, `tick-check.ts`, `live-run.ts --self-check`) load the machine for real, so each starts itself again with the runner's three flags when started without them, as `run-machine-check.ts` does (`install.ts` `startedAgainWithFlags`, whose own rows are in `start-flags-check.ts`, a check that never makes that start). Every record they make is folded, and the last row of each holds what the machine made of them: it reads each as step 0 does, but the few made on purpose as no run writes them. `reconcile-check.ts` has seven of those, each for a guard of step 0's, counted by the event refused, the state, and the kind step 0 read; the other two have one each. A record of theirs shaped at its publish has a gate that passed, as every real one has.
 
 **The self-check** (`run-machine-check.ts --self-check`; CI runs it) holds the machine six ways:
 

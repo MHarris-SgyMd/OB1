@@ -947,7 +947,7 @@ export async function selfCheck(): Promise<number> {
     const again = await zeroDrive({ out: againOut });
     await ok(() => again.code === 2 && again.err.includes("no Anthropic key") && againOut.join("\n").includes("step 0: no open run records"), "a second run: step 0 finds nothing open, and says so");
     // The run's machine beside step 0 (SMD-5374 PR 2): loaded once a tick, each record folded beside step 0's own
-    // reading, and said only where the two differ.
+    // reading, the fold's count said at every tick that loaded it, the machine's own words only where the two differ.
     await ok(() => [zeroText, againOut.join("\n")].every((t) => t.includes(`\nstep 0: ${FOLD_READ} 1 record(s), each as step 0 does`) && !t.includes("the run's machine")), "the run's machine loads, and reads each record as step 0 does: each log says the fold ran, and has no line of the machine's");
     const unloadedOut: string[] = [];
     const unloaded = await zeroDrive({ out: unloadedOut, loadMachine: async () => ({ ok: false, problem: "its packages don't hold (a stand-in)" }) });
@@ -1189,21 +1189,23 @@ export async function selfCheck(): Promise<number> {
       // put under this drive's own runner directory first for the token path the look reads, then taken away.
       writeToken(claimsDir(runnerDir), { id: "claim-v", token: `wc_${"c".repeat(64)}`, ticket: "SMD-3", piece: null, lease_seconds: 86400 });
       const statesDrive = (o: Parameters<typeof liveDrive>[0] = {}) => liveDrive({ argv: ["--states"], stateDir: viewState, out: [], ...o });
-      // Everything under the state directory and the runner's own: each name with its size, its times, its inode and
-      // its mode, so a file made, a record written back with the same bytes, or a mode changed shows.
-      const under = (dir: string): string => (readdirSync(dir, { recursive: true }) as string[]).sort().map((n) => { const st = lstatSync(join(dir, n)); return `${n} ${st.size} ${st.mtimeMs} ${st.ctimeMs} ${st.ino} ${st.mode}`; }).join("\n");
+      // The state directory and the runner's own, and everything under them: each name with its size, its times, its
+      // inode and its mode, so a file made, a record written back with the same bytes, a mode changed, or something
+      // made in either directory and removed again (the directory's own times) shows.
+      const under = (dir: string): string => [".", ...(readdirSync(dir, { recursive: true }) as string[]).sort()].map((n) => { const st = lstatSync(join(dir, n)); return `${n} ${st.size} ${st.mtimeMs} ${st.ctimeMs} ${st.ino} ${st.mode}`; }).join("\n");
       const bytes = (): string => `${under(viewState)}\n--\n${under(runnerDir)}`;
       const was = bytes();
       const lookOut: string[] = [];
       const look = await statesDrive({ out: lookOut });
       const lookText = lookOut.join("\n");
-      await ok(() => look.code === 0 && look.err === "" && lookText.includes("  run-done (SMD-4): step 0 reads it finished, the run's machine finished") && lookText.includes("  run-held (SMD-3): step 0 reads it died, the run's machine running") && lookText.includes("2 run record(s), by step 0's reading: 1 died, 1 finished.") && lookText.includes("The run's machine reads each of them as step 0 does."), `each run on disk by its run, its ticket, step 0's kind and the machine's state, finished ones too, then the counts; exit 0 (${lookText.slice(0, 300)})`);
+      await ok(() => look.code === 0 && look.err === "" && lookText.includes("  run-done (SMD-4): step 0 reads it finished, the run's machine finished") && lookText.includes("  run-held (SMD-3): step 0 reads it died, the run's machine running") && lookText.indexOf("  run-held") < lookText.indexOf("  run-done") && lookText.includes("2 run record(s), by step 0's reading: 1 died, 1 finished.") && lookText.includes("The run's machine reads each of them as step 0 does."), `each run on disk by its run, its ticket, step 0's kind and the machine's state, finished ones too, the newest first as step 0 lists them, then the counts; exit 0 (${lookText.slice(0, 300)})`);
       await ok(() => look.sent.length === 0 && look.spawned.length === 0 && bytes() === was && lookText.endsWith("no key was read, no request made, no lock taken and nothing written."), "read-only: no request, nothing started, and nothing under the state directory or the runner's own made, written or changed (each file's size, times, inode and mode as they were), and it says so");
       // What it printed is waited for, once, after the list is out and before it returns.
       const waited: string[] = [];
       const waitOut: string[] = [];
-      const waitLook = await statesDrive({ out: waitOut, outDone: async () => { waited.push(`${waitOut.length} out`); } });
-      await ok(() => waitLook.code === 0 && waited.join() === "1 out", "the look waits for what it printed to leave, once, after the list is out (review pass 1)");
+      // The stand-in is done a turn later, so the look that only calls it, and doesn't wait, returns before it is.
+      const waitLook = await statesDrive({ out: waitOut, outDone: async () => { await new Promise((later) => setTimeout(later, 5)); waited.push(`${waitOut.length} out`); } });
+      await ok(() => waitLook.code === 0 && waited.join() === "1 out", "the look waits for what it printed to leave, once, after the list is out, and returns only when that is done (review passes 1 and 2)");
       rmSync(join(claimsDir(runnerDir), "claim-v.json"));
       const goneOut: string[] = [];
       await statesDrive({ out: goneOut });
@@ -1222,9 +1224,10 @@ export async function selfCheck(): Promise<number> {
       writeFileSync(join(onlyOdd, "runs", "run-odd", "record.json"), "not json");
       const oddOut: string[] = [];
       const oddLook = await statesDrive({ out: oddOut, stateDir: onlyOdd });
-      await ok(() => oddLook.code === 1 && oddOut.join("\n").includes("  UNREAD — run-odd: its record doesn't parse\nNo run record was read.\n1 record(s) couldn't be read"), "a runs directory with nothing that reads: no run record was read, said, exit 1");
-      const unloadedLook = await statesDrive({ loadMachine: async () => ({ ok: false, problem: "its packages don't hold (a stand-in)" }) });
-      await ok(() => unloadedLook.code === 1 && unloadedLook.err.includes("the run's machine can't be loaded, so there is nothing to hold step 0's reading to: its packages don't hold (a stand-in)"), "a machine that can't be loaded: exit 1, said, and no record listed as read alike");
+      await ok(() => oddLook.code === 1 && oddOut.join("\n").includes("  UNREAD — run-odd: its record can't be opened, or holds no record\nNo run record was read.\n1 record(s) couldn't be read"), "a runs directory with nothing that reads: no run record was read, said, exit 1");
+      const unloadedLookOut: string[] = [];
+      const unloadedLook = await statesDrive({ out: unloadedLookOut, loadMachine: async () => ({ ok: false, problem: "its packages don't hold (a stand-in)" }) });
+      await ok(() => unloadedLook.code === 1 && unloadedLookOut.length === 0 && unloadedLook.err.includes("the run's machine can't be loaded, so there is nothing to hold step 0's reading to: its packages don't hold (a stand-in)"), "a machine that can't be loaded: exit 1, said, and no record listed as read alike");
       // A step no run writes, and a record that can't be read.
       const strangeLook = startRecord(viewState, { run: "run-strange", ticket: "SMD-2\u001b]0;x\u0007", base: "b", branch: "agent/smd-2-x" });
       updateRecord(runDir(viewState, strangeLook.run), (r) => { r.step = "lock"; });
@@ -1238,7 +1241,7 @@ export async function selfCheck(): Promise<number> {
       const differ = await statesDrive({ out: differOut });
       const differText = differOut.join("\n");
       await ok(() => differ.code === 1 && /\n {2}NO — run-strange \(SMD-2[^\n\u001b\u0007]*\): the run's machine doesn't take its record, which step 0 reads unclaimed: /.test(`\n${differText}`) && differText.includes("The run's machine reads 1 of them otherwise than step 0 does, each marked NO above, and 2 as step 0 does.") && !/[\u001b\u0007]/.test(differText), `a record the machine doesn't take: marked NO with the difference, counted, exit 1, a record's words shown printable (${differText.slice(0, 300)})`);
-      await ok(() => differText.includes("  UNREAD — run-odd: its record doesn't parse\n") && differText.includes("  UNREAD — run-shape: it isn't a record the runner writes\n") && differText.includes("\n2 record(s) couldn't be read, each marked UNREAD above, and are in no count: this look is of fewer runs than are on disk.\n") && !differText.includes("  run-shape") && differText.includes("3 run record(s), by step 0's reading: 1 finished, 1 released, 1 unclaimed."), "a record that doesn't parse, and one of a shape step 0 doesn't take, are each marked UNREAD with why, and are in no count");
+      await ok(() => differText.includes("  UNREAD — run-odd: its record can't be opened, or holds no record\n") && differText.includes("  UNREAD — run-shape: it isn't a record the runner writes\n") && differText.includes("\n2 record(s) couldn't be read, each marked UNREAD above, and are in no count: this look is of fewer runs than are on disk.\n") && !differText.includes("  run-shape") && differText.includes("3 run record(s), by step 0's reading: 1 finished, 1 released, 1 unclaimed."), "a record that holds no record, and one of a shape step 0 doesn't take, are each marked UNREAD with why, and are in no count");
       // A stand-in machine that reads every record finished: the state it gives is said beside step 0's kind.
       const otherOut: string[] = [];
       const other = await statesDrive({ out: otherOut, loadMachine: async () => ({ ok: true, module: { project: () => ({ ok: true, state: { name: "finished", step: "work", outcome: "no-op", claim: null, token: "none", claimEnd: null, claimLost: false, pr: null, prEnd: null, owed: [], gate: null, workerSession: false, rework: null } }) } }) });
@@ -1268,14 +1271,51 @@ export async function selfCheck(): Promise<number> {
       const fileOut: string[] = [];
       const fileLook = await statesDrive({ out: fileOut, stateDir: fileState });
       await ok(() => fileLook.code === 1 && fileOut.join("\n") === "what is at the runs directory's path can't be read as a directory, so no run record was read", "a runs directory that is there and can't be read: said, exit 1, never taken for no records yet");
-      // streamEnded, the wait the real start gives: a script writes 400,000 bytes to a pipe and exits at once after it.
+      // The state directory itself a file: the look at the runs directory's path fails, and not for its absence.
+      writeFileSync(join(pubRoot, "state-is-a-file"), "no directory");
+      const underFileOut: string[] = [];
+      const underFile = await statesDrive({ out: underFileOut, stateDir: join(pubRoot, "state-is-a-file") });
+      await ok(() => underFile.code === 1 && underFileOut.join("\n") === "what is at the runs directory's path can't be read as a directory, so no run record was read", "a runs directory's path that can't be looked at for another cause than its absence: said the same, exit 1 (review pass 2)");
+      // A link to nothing at the runs directory's path: there, and no directory.
+      const linkState = join(pubRoot, "runs-is-a-link-state");
+      mkdirSync(linkState, { recursive: true });
+      symlinkSync(join(pubRoot, "nowhere-at-all"), join(linkState, "runs"));
+      const linkOut: string[] = [];
+      const linkLook = await statesDrive({ out: linkOut, stateDir: linkState });
+      await ok(() => linkLook.code === 1 && linkOut.join("\n") === "what is at the runs directory's path can't be read as a directory, so no run record was read", "a link to nothing at the runs directory's path: said the same, exit 1, the link itself looked at (review pass 2)");
+      // Names that hold a character a terminal acts on, on each kind of line: a record read, one of no runner's
+      // shape, and one that holds no record. Each is shown printable.
+      const ESC_NAME = "\u001b]0;x\u0007";
+      const escState = join(pubRoot, "esc-state");
+      const escFine = startRecord(escState, { run: `run-fine${ESC_NAME}`, ticket: "SMD-2", base: "b", branch: "agent/smd-2-x" });
+      updateRecord(runDir(escState, escFine.run), (r) => { r.outcome = "no-op"; r.endedAt = "t"; });
+      const escShape = startRecord(escState, { run: `run-shape${ESC_NAME}`, ticket: "SMD-2", base: "b", branch: "agent/smd-2-x" });
+      updateRecord(runDir(escState, escShape.run), (r) => { (r as { step: string }).step = "a newer runner's step"; });
+      mkdirSync(join(escState, "runs", `run-odd${ESC_NAME}`), { recursive: true });
+      writeFileSync(join(escState, "runs", `run-odd${ESC_NAME}`, "record.json"), "not json");
+      const escLong = startRecord(escState, { run: `run-long${"x".repeat(70)}`, ticket: `SMD-${"9".repeat(30)}`, base: "b", branch: "agent/smd-2-x" });
+      updateRecord(runDir(escState, escLong.run), (r) => { r.outcome = "no-op"; r.endedAt = "t"; });
+      const escOut: string[] = [];
+      await statesDrive({ out: escOut, stateDir: escState });
+      await ok(() => { const text = escOut.join("\n"); return text.includes("  run-long") && !text.includes("x".repeat(70)) && !text.includes("9".repeat(30)); }, "a very long name and a very long ticket are cut on the look's line");
+      await ok(() => { const text = escOut.join("\n"); return !/[\u001b\u0007]/.test(text) && /\n {2}run-fine[^\n]* \(SMD-2\): step 0 reads it finished/.test(`\n${text}`) && /\n {2}UNREAD — run-shape[^\n]*: it isn't a record the runner writes\n/.test(`\n${text}`) && /\n {2}UNREAD — run-odd[^\n]*: its record can't be opened, or holds no record\n/.test(`\n${text}`); }, "a run's name with a character a terminal acts on is shown printable on each kind of line: a record read, one of no runner's shape, one that holds no record (review pass 2)");
+      // The real start waits for the look's output: a script starts `main` with the real process's own Io
+      // (`processIo`), on directories made here, through a shell's pipe, as a person's `| grep` is. Into the pipes
+      // Bun.spawnSync itself makes nothing was lost with no wait at all (measured, review pass 1), so a row read that
+      // way would hold nothing. 1,500 records that hold no record make a list of some 250,000 bytes: without the
+      // wait it is cut at 131,072 on the Mac, its last lines lost.
       const endDir = mkdtempSync(join(tmpdir(), "obr-out-"));
       try {
-        writeFileSync(join(endDir, "out.ts"), [`import { streamEnded } from ${JSON.stringify(join(import.meta.dir, "live-run.ts"))};`, 'process.stdout.write(`${"x".repeat(400000)}\\n`);', "await streamEnded(process.stdout)();", "process.exit(3);"].join("\n"));
-        // Through a shell's pipe, as a person's `| grep` is: into the pipes Bun.spawnSync itself makes nothing was
-        // lost with no wait at all (measured, review pass 1), so a row read that way would hold nothing.
-        const piped = Bun.spawnSync(["/bin/sh", "-c", '"$0" "$@" | cat', process.execPath, ...START_FLAGS, join(endDir, "out.ts")], { stdio: ["ignore", "pipe", "pipe"] });
-        await ok(() => piped.stdout.length === 400001, `the real start's wait: 400,001 bytes written to a shell's pipe just before the exit all arrive (${piped.stdout.length} arrived: ${piped.stderr.toString().slice(0, 200)})`);
+        for (let i = 0; i < 1500; i++) {
+          const dir = join(endDir, "state", "runs", `run-${String(i).padStart(4, "0")}-${"n".repeat(90)}`);
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(join(dir, "record.json"), "no record");
+        }
+        mkdirSync(join(endDir, "runner"), { mode: 0o700 });
+        writeFileSync(join(endDir, "look.ts"), [`import { main, processIo } from ${JSON.stringify(join(import.meta.dir, "live-run.ts"))};`, 'process.exit(await main({ ...processIo(), argv: ["--states"], env: {}, stateDir: process.argv[2], runnerDir: process.argv[3] }));'].join("\n"));
+        const piped = Bun.spawnSync(["/bin/sh", "-c", '"$0" "$@" | /bin/cat', process.execPath, ...START_FLAGS, join(endDir, "look.ts"), join(endDir, "state"), join(endDir, "runner")], { stdio: ["ignore", "pipe", "pipe"] });
+        const got = piped.stdout.toString();
+        await ok(() => got.length > 200000 && got.includes("\n1500 record(s) couldn't be read, each marked UNREAD above") && got.endsWith("no lock taken and nothing written.\n"), `the real start waits for the look's output: a list of ${got.length} bytes through a shell's pipe arrives whole, its last line among it (it ends ${JSON.stringify(got.slice(-60))}: ${piped.stderr.toString().slice(0, 200)})`);
       } finally {
         rmSync(endDir, { recursive: true, force: true });
       }
@@ -1477,7 +1517,7 @@ export async function selfCheck(): Promise<number> {
   // lines of the machine's are the ones made on purpose (run-strange's, and the stand-in for a machine that isn't
   // loaded). A fixture that drifts from what a run writes fails this row (review pass 1: no row held it).
   const unlooked = foldSaid.machine.filter((l) => !l.startsWith("step 0: run-strange-") && !l.startsWith("step 0: the run's machine isn't loaded this tick, so step 0 reads each record alone: its packages don't hold (a stand-in)"));
-  await ok(() => foldSaid.counts >= 20 && foldSaid.machine.length === 3 && unlooked.length === 0, `over this check's drives the fold's count was said ${foldSaid.counts} times, and the run's machine had ${foldSaid.machine.length} lines in step 0, each made here on purpose${unlooked.length ? `: not ${unlooked.slice(0, 3).join(" | ").slice(0, 400)}` : ""} (SMD-5374 PR 2)`);
+  await ok(() => foldSaid.counts >= 20 && foldSaid.machine.length === 3 && unlooked.length === 0, `over this check's drives the fold's count was said ${foldSaid.counts} times, and the run's machine had ${foldSaid.machine.length} lines in step 0, where the rows above make 3 on purpose (run-strange's two, and one stand-in for a machine that isn't loaded: a row that adds one sets this number)${unlooked.length ? `: not made on purpose, ${unlooked.slice(0, 3).join(" | ").slice(0, 400)}` : ""} (SMD-5374 PR 2)`);
   console.log(`${passed} passed, ${failed} failed`);
   return failed ? 1 : 0;
 }

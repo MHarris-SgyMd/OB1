@@ -28,7 +28,12 @@ export type Step = (typeof STEPS)[number];
 export const OUTCOMES = ["published", "work-failure", "env-failure", "handed-over", "no-op", "passed"] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
-/** A step a run couldn't finish now (a release while stable is down, a `CLAIM_UNATTRIBUTED`, a retryable renew before publishing): step 0 retries it each tick (cut 3). */
+/**
+ * A step a run couldn't finish now (a release while stable is down, a `CLAIM_UNATTRIBUTED`, a retryable renew before
+ * publishing): step 0 retries it each tick (cut 3). The run's machine has its own list of the kinds, and of a
+ * record's steps, outcomes and ends (run-events.ts): a value added here goes there too, with the events and the
+ * state that take it, or the machine refuses each record that holds it and step 0 says so at every tick.
+ */
 export type OwedStep = {
   kind: "release" | "comment" | "label" | "move" | "capture" | "publish" | "branch";
   why: string;

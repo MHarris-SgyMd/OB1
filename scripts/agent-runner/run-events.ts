@@ -27,12 +27,15 @@ import type { Kind } from "./reconcile.ts";
 /** The kinds of step a run can owe (record.ts `OwedStep`). */
 export const OWED_KINDS = ["release", "comment", "label", "move", "capture", "publish", "branch"] as const satisfies readonly OwedStep["kind"][];
 export type OwedKind = (typeof OWED_KINDS)[number];
-// The list is the record's own, whole: a kind added to `OwedStep` and not here fails the typecheck.
+// The list is the record's own, whole: a kind added to `OwedStep` and not here fails the typecheck. The two lists
+// below are held the same way. From SMD-5374 PR 2 on it matters at every tick: a record with a value the machine's
+// lists lack is refused by the fold, and step 0 says so in the tick's log each time it reads it.
 void (null as unknown as OwedStep["kind"] satisfies OwedKind);
 
 /** How a claim ended, as a record says it (`claimEnd`). */
 export const CLAIM_ENDS = ["released", "ended", "gone", "lost"] as const satisfies readonly NonNullable<RunRecord["claimEnd"]>[];
 export type ClaimEnd = (typeof CLAIM_ENDS)[number];
+void (null as unknown as NonNullable<RunRecord["claimEnd"]> satisfies ClaimEnd);
 
 /** What is at a claim's token path (claims.ts `tokenState`). */
 export const TOKEN_AT = ["file", "none", "odd"] as const;
@@ -41,6 +44,7 @@ export type TokenAt = (typeof TOKEN_AT)[number];
 /** How a published run's PR ended for the runner (`prEnd.state`). */
 export const PR_ENDS = ["merged", "closed", "handed", "taken"] as const satisfies readonly NonNullable<RunRecord["prEnd"]>["state"][];
 export type PrEnd = (typeof PR_ENDS)[number];
+void (null as unknown as NonNullable<RunRecord["prEnd"]>["state"] satisfies PrEnd);
 
 /** The steps a run writes after its first, `prepare`, in order: the others of record.ts `STEPS` are written by no run. */
 export const RUN_STEPS = ["work", "review", "gate", "publish"] as const satisfies readonly Step[];

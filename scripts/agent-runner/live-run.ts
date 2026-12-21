@@ -315,8 +315,9 @@ export function openRunLines(state: string, runnerDir: string): string[] {
  * record, by its run, its ticket, its kind (reconcile.ts `classify`) and the state the machine's fold gives
  * (run-events.ts `besideClassify`, with `fold` the loaded machine's), finished ones too; a record the machine reads
  * otherwise is marked NO, with the difference as a tick's log would say it, and one that can't be read is marked
- * UNREAD, with why: one that doesn't parse, one that fails step 0's own test of a record's shape, and one `classify`
- * throws on (review pass 1: that one ended the whole look). Then the counts: by kind, how many differ, how many
+ * UNREAD, with why: one record.ts `listRuns` couldn't open or found no record in (it gives no reason, so the line
+ * says both), one that fails step 0's own test of a record's shape, and one `classify` throws on (review pass 1:
+ * that one ended the whole look). Then the counts: by kind, how many differ, how many
  * were unread. A runs directory that is there and can't be read is one unread, never taken for none. Read-only: the
  * records are read, each record's token path looked at, and nothing written. A record's words are shown printable.
  */
@@ -333,7 +334,9 @@ export function stateLines(state: string, runnerDir: string, fold: Fold): { line
     return there ? { lines: ["what is at the runs directory's path can't be read as a directory, so no run record was read"], differ: 0, unread: 1 } : { lines: ["no run records yet: there is no runs directory"], differ: 0, unread: 0 };
   }
   const dir = claimsDir(runnerDir);
-  const lines: string[] = listed.unreadable.map((name) => `  UNREAD — ${shownText(name, 120)}: its record doesn't parse`);
+  // listRuns gives no reason: its record couldn't be opened (a mode, a link, a directory in its place), or what it
+  // holds is no record (not JSON, or JSON that names no run).
+  const lines: string[] = listed.unreadable.map((name) => `  UNREAD — ${shownText(name, 120)}: its record can't be opened, or holds no record`);
   const kinds = new Map<Kind, number>();
   let unread = listed.unreadable.length;
   let read = 0;
@@ -1519,9 +1522,13 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
   return { kind: "ran", result };
 }
 
-if (import.meta.main) {
+/**
+ * What `main` takes of the real process: the start block's own, and a self-check's script that starts the look as the
+ * real start does, on directories of its own (review pass 2: no row held that the real start waits for its output).
+ */
+export function processIo(): Io {
   const { stdout, stderr } = process;
-  process.exit(await main({
+  return {
     argv: process.argv.slice(2),
     env: process.env,
     runnerDir: RUNNER_DIR,
@@ -1533,5 +1540,7 @@ if (import.meta.main) {
     out: (s) => stdout.write(`${s}\n`),
     outDone: streamEnded(stdout),
     err: (s) => stderr.write(`${s}\n`),
-  }));
+  };
 }
+
+if (import.meta.main) process.exit(await main(processIo()));

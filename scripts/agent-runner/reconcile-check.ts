@@ -8,7 +8,7 @@
  * report kept beside its record (SMD-4091 PR 2) has a section of its own: when it is written, and the read of GitHub for it.
  */
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claimsDir, hasToken, readToken, tokenState, writeToken } from "./claims.ts";
@@ -226,7 +226,13 @@ export async function selfCheck(): Promise<number> {
   // The run's machine, loaded as the runner loads a file that imports a package, for the fold step 0 makes beside
   // `classify`.
   const machine = await loadPackagedForCheck<{ project: Fold }>("run-machine.ts");
-  /** Every reconcile of this check is given the run's machine, and what it made of the records is kept: how many reconciles, how many records folded, and each difference by the reconcile it came in. */
+  /**
+   * Every reconcile of this check is given the run's machine, and what it made of the records is kept: how many
+   * reconciles, how many records folded, and each difference by the reconcile it came in. The last row holds the
+   * differences to the seven made on purpose. `reconcile` below is the counted one, which every row calls;
+   * `reconcileOnce` is the function itself, for a row that makes a difference on purpose and must stay out of that
+   * count (the section on the machine beside step 0 calls it, through `acted`).
+   */
   const beside = { reconciles: 0, folded: 0, differ: [] as string[] };
   const reconcile = async (d: ReconcileDeps): Promise<Awaited<ReturnType<typeof reconcileOnce>>> => {
     const res = await reconcileOnce(d);
@@ -2320,16 +2326,20 @@ export async function selfCheck(): Promise<number> {
       ok(machine.ok, `run-machine.ts loads through loadPackaged, in a process started with the runner's flags${machine.ok ? "" : `: ${machine.problem}`}`);
       // What step 0 did with a record, whatever fold it was given: the calls it made, in order, and the record it left.
       const acted = async (shape: (r: RunRecord) => void, fold: Fold | null) => {
-        const w = world(shape);
+        // The record's start is the one thing a world takes from the real clock: fixed here, so two worlds compare whole.
+        const w = world((r) => { r.startedAt = "2026-12-01T00:00:00.000Z"; shape(r); });
         const x = deps(w);
         if (fold === null) delete x.d.fold;
         else x.d.fold = fold;
         const res = await reconcileOnce(x.d);
-        // Everything step 0 left: its calls in order, its reports, the record whole (its start time aside), and every
-        // name under the run's directory and the runner's own; the world's own names put aside, so two worlds compare.
+        // Everything step 0 did and left: its calls in order, each request to the brain and to Linear with what it
+        // sent, its reports, what it said it couldn't read and what it ended, and every file under the state
+        // directory and the runner's own by its name, its mode and what it holds (review pass 2: the calls' names
+        // and two directories' names let a changed request, a changed token and a new file by). The world's own
+        // names are put aside, so two worlds compare.
         const aside = (text: string): string => [w.run, w.state, w.runnerDir].reduce((t, own) => t.split(own).join("·"), text);
-        const names = (dir: string): string[] => (readdirSync(dir, { recursive: true }) as string[]).sort();
-        return { w, res, did: aside(JSON.stringify([x.seq, res.reports.map((p) => [p.kind, p.did, p.owed]), { ...readRecord(w.dir), startedAt: "" }, names(w.dir), names(w.runnerDir)])) };
+        const files = (dir: string): string[] => (readdirSync(dir, { recursive: true }) as string[]).sort().map((n) => { const st = lstatSync(join(dir, n)); return `${n} ${st.mode.toString(8)} ${st.isFile() ? readFileSync(join(dir, n), "utf8") : ""}`; });
+        return { w, res, did: aside(JSON.stringify([x.seq, x.fetchCalls, x.gqlCalls, res.reports.map((p) => [p.kind, p.did, p.owed]), res.unreadable, res.ended, files(w.state), files(w.runnerDir)])) };
       };
       const real = machine.ok ? machine.module.project : null;
       const alone = await acted(work, null);
@@ -2356,6 +2366,16 @@ export async function selfCheck(): Promise<number> {
         const mended = given;
         await acted((r) => { settled("work-failure")(r); r.claimEnd = "released"; }, capturing);
         ok(mended.some((e) => e.type === "pr-opened") && !mended.some((e) => e.type === "step-owed" && e.kind === "publish") && given.some((e) => e.type === "token-seen" && e.at === "none") && !given.some((e) => e.type === "token-seen" && e.at === "file"), "the fold is given the record and the token path as `classify` was: after an owed publish beside its PR is taken off, and after a leftover token is deleted (review pass 1)");
+        // A run whose directory has a very long name: cut in the line too. A step no run writes, so the machine
+        // doesn't take it.
+        n++;
+        const longNamed = { state: join(root, `s${n}`), runnerDir: join(root, `r${n}`) };
+        mkdirSync(longNamed.runnerDir, { recursive: true, mode: 0o700 });
+        const longRun = startRecord(longNamed.state, { run: "L".repeat(120), ticket: "SMD-9", base: "base0", branch: "agent/smd-9-fix-it" });
+        updateRecord(runDir(longNamed.state, longRun.run), (r) => { r.step = "lock"; });
+        const lx = deps(longNamed);
+        const lres = await reconcileOnce(lx.d);
+        ok(lres.machine?.differ.length === 1 && lres.machine.differ[0].startsWith(`${"L".repeat(80)} (SMD-9): the run's machine doesn't take its record`), "a run with a very long name: the name is cut in the machine's line (review pass 2)");
         const finishedRec = world(settled("passed"), false);
         const fx = deps(finishedRec);
         const fres = await reconcileOnce(fx.d);
@@ -2382,10 +2402,12 @@ export async function selfCheck(): Promise<number> {
         const atFolds = folds;
         big.sessions.push(session(false));
         const past = besideClassify(counting, big, "none", "finished");
-        ok(impliedEvents(big, "none").length === FOLD_MAX_EVENTS + 1 && atFolds === 1 && at.differs === null && folds === 1 && past.state === null && past.differs === `the run's machine isn't asked of its record, which step 0 reads finished: the record implies ${FOLD_MAX_EVENTS + 1} events, and no more than ${FOLD_MAX_EVENTS} are folded`, `a record that implies ${FOLD_MAX_EVENTS} events is folded, and one that implies one more is said and not folded (review pass 1)`);
+        ok(FOLD_MAX_EVENTS === 2000 && impliedEvents(big, "none").length === FOLD_MAX_EVENTS + 1 && atFolds === 1 && at.differs === null && folds === 1 && past.state === null && past.differs === `the run's machine isn't asked of its record, which step 0 reads finished: the record implies ${FOLD_MAX_EVENTS + 1} events, and no more than ${FOLD_MAX_EVENTS} are folded`, `a record that implies ${FOLD_MAX_EVENTS} events is folded, and one that implies one more is said and not folded (review pass 1)`);
       }
       const thrown = await acted(work, () => { throw new Error(`the fold broke${"!".repeat(300)}\nits second line`); });
       ok(thrown.res.machine?.differ.length === 1 && thrown.res.machine.differ[0].endsWith(`the run's machine couldn't fold its record, which step 0 reads died: the fold broke${"!".repeat(186)}`) && thrown.did === alone.did, "a fold that throws: said in one line, its words cut at 200, and step 0 goes on");
+      const twoLines = await acted(work, () => { throw new Error("the fold broke\nits second line"); });
+      ok(twoLines.res.machine?.differ.length === 1 && twoLines.res.machine.differ[0].endsWith("the run's machine couldn't fold its record, which step 0 reads died: the fold broke"), "and of words on two lines, the first alone is said");
       let asked = 0;
       const shapeless = world(work);
       writeFileSync(recordFile(shapeless.dir), JSON.stringify({ run: shapeless.run, ticket: "SMD-9", outcome: null, claimId: "claim-1", pr: null, step: "work", sessions: [] }));
