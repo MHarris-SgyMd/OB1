@@ -233,7 +233,7 @@ What it says:
 - **n8n adds about 46 ms at p50 and 64 ms at p95 to a call with one brain call** (W1 − D1, saving on); with saving off, about 36 ms and 46 ms. Each further step adds 4–8 ms at p50. An earlier run gave 41 ms per call, so expect about ±10% between runs.
 - **The floor is n8n's own, not the VM's.** A call from inside the VM, container to container, took 38.7 ms against 40.7 ms from the host. n8n's own run record shows about 4 ms for W0. By the timestamps (not profiled), the rest goes to the webhook's handling, setting up the execution and the answer.
 - **n8n is one process, and calls queue inside it.** Eight at a time, it served about 30–50 calls a second, and p50 rose to 150–275 ms. No measured call failed, and its CPU was not saturated (21–51% on the main thread), so something inside it serialises them. SQLite writes are a guess, not measured.
-- **Rare stalls of about 68 s** hit 18 of 1,200 three-step calls in the run above, and 8 of 600 one-step calls in the earlier run. They are not n8n's. n8n's HTTP Request node opens a new connection per call, and podman's forwarding from the VM to the host on macOS stalls on some of them. The image's own Node, opening a fresh connection per call, stalled the same way, and with connections reused its worst call was 9.5 ms. In the stack, n8n reaches `api:8000` over the compose network, not through the host forwarder, so step 2 measures that path in CI before anything relies on it. (Measured on this Mac on 2026-12-18: no stall in 19,800 calls through n8n. Not yet in CI.)
+- **Rare stalls of about 68 s** hit 18 of 1,200 three-step calls in the run above, and 8 of 600 one-step calls in the earlier run. They are not n8n's. n8n's HTTP Request node opens a new connection per call, and podman's forwarding from the VM to the host on macOS stalls on some of them. The image's own Node, opening a fresh connection per call, stalled the same way, and with connections reused its worst call was 9.5 ms. In the stack, n8n reaches `api:8000` over the compose network, not through the host forwarder, so step 2 measures that path in CI before anything relies on it. (Measured on this Mac on 2026-12-18: no stall in 19,800 calls through n8n. Not yet in CI.) (Measured on GitHub-hosted runners on 2026-12-21, by a workflow started by hand and not by a pull request's checks: no stall in 12,000 timed calls through n8n, the longest 1,124 ms.)
 - **Memory:** about 500 MB for n8n under this load, against the profile's record of 369 MiB after its runs.
 
 Caveats: one machine, macOS with podman, a stub in place of the REST core and Postgres, and n8n on SQLite. The coordinator's hop and the MCP server's are not in the figures; each is a call on the stack's own network.
@@ -245,7 +245,7 @@ Caveats: one machine, macOS with podman, a stub in place of the REST core and Po
 - With the trigger sent an id alone and a node fetching the content, JSON that nodes carried was not found in n8n's store. It was there with progress saving on, and an `application/octet-stream` response was written to disk when the node was not told how to read it.
 - n8n's execution timeout answered the caller and did not end a request in flight. The node's own timeout did.
 - n8n's answer for a failed run named no node and carried no code of the brain's.
-- A one-step workflow was under the 100 ms bar at p95 in most timings and over it in some. Nothing was measured on a CI runner.
+- A one-step workflow was under the 100 ms bar at p95 in most timings and over it in some. Nothing was measured on a CI runner. (Measured on runners on 2026-12-21: "The round trip on GitHub-hosted runners", below.)
 - The maintainer decided on 2026-12-18 that a run's input goes by reference. The run path in this record is not yet rewritten to that (SMD-5535).
 
 Measured before any of step 2 is built, on a scratch stack of its own compose project, on the same Mac as the 2026-10-28 measurement.
@@ -393,9 +393,66 @@ What it says:
 - **None of the 25,800 timed calls failed**, 19,800 of them through n8n. The longest took 7.9 s, in the loaded run; in the other five, 0.65 s. Warm-up calls were not timed.
 - **Memory:** n8n held 408 MB at a quiet read and 473 MB after run 6.
 
-So **the 100 ms bar is not shown to hold.** One brain call met it on this Mac except under heavy load and once at a middling one. Two brain calls, the one-step workflow under the decision of 2026-12-18, met it in runs 4 and 5 and were at 98 and 102 ms in run 6: once under, once over. Nothing was measured on the CI runner the bar is set for. The bar is the maintainer's decision of 2026-10-28 and stands as decided; whether it moves for a one-step workflow that is now two brain calls is not decided.
+So **the 100 ms bar is not shown to hold.** One brain call met it on this Mac except under heavy load and once at a middling one. Two brain calls, the one-step workflow under the decision of 2026-12-18, met it in runs 4 and 5 and were at 98 and 102 ms in run 6: once under, once over. Nothing was measured on the CI runner the bar is set for. The bar is the maintainer's decision of 2026-10-28 and stands as decided; whether it moves for a one-step workflow that is now two brain calls is not decided. (2026-12-21, SMD-5545: a stand-in for this path was timed on GitHub-hosted runners, in the entry below. It was at or under the bar on some runners and over it on others, so this stands.)
 
-Not measured: a machine with its load under 6; a GitHub-hosted runner; the coordinator's real dispatch, which is not built (the helper forwards one request and holds no caps); the REST core's own work for a run (opening it, resolving it on each call, closing it), which is not built; the fetch of a run's input as the REST core will serve it (the two-call shape stands in for it with a second `list_thoughts`); the MCP server's hop.
+(Measured on 2026-12-21, in the entry below: GitHub-hosted runners, with a load under 1 as each timing began.) Not measured: a machine with its load under 6; a GitHub-hosted runner; the coordinator's real dispatch, which is not built (the helper forwards one request and holds no caps); the REST core's own work for a run (opening it, resolving it on each call, closing it), which is not built; the fetch of a run's input as the REST core will serve it (the two-call shape stands in for it with a second `list_thoughts`); the MCP server's hop.
+
+### The round trip on GitHub-hosted runners (2026-12-21 UTC, SMD-5545)
+
+**In short**, five runs of `.github/workflows/n8n-round-trip.yml` on main, each started by hand and each on a runner of its own; four at the kit's defaults and one with 1800 s from n8n healthy to the timing:
+
+- No call failed: 24,000 timed and 1,200 warming, 12,000 of the timed through n8n. No stall: the longest timed call through n8n took 1,124 ms, with eight in flight.
+- **One at a time, a workflow with one brain call was at or under 100 ms at p95 in three runs of five. With two brain calls, the one-step workflow under the decision of 2026-12-18, it was in four of five.** A shape is counted in a run only when each of its two turns is at or under the bar.
+- **The result went with the runner's processor.** On an AMD EPYC 9V74 (runs 1 and 2) one brain call was over the bar in both runs and two brain calls in one. On the three other processors both shapes were at or under it. The medians were close, 57 to 81 ms; the difference was the slow tail. No cause was read, and a job does not choose its runner's processor.
+- With eight in flight the same turns were 375 to 837 ms at p95.
+- **What was timed stands in for part of the run path**: no run is opened or closed and nothing is admitted, since that is not built. So these figures do not show the built path under the bar, and "not shown to hold" above stands. On these figures a step that fails above 100 ms at p95 would pass or fail by the runner it drew.
+
+**The runs.** The kit is `evals/n8n-round-trip.ts` and the script `.github/ci/n8n-round-trip.sh`, as SMD-5545's first pull request merged them; `evals/README.md` ("The n8n round trip, timed where CI runs") says what is timed and how a figure is read. Each turn is 30 warming calls, 300 timed one at a time and 300 timed with eight in flight, and each shape has a turn in each of two rounds, the second round in the reverse order. Beside the 2026-12-18 table this differs in more than the machine: four of that table's eight shapes; a new n8n every run, started about two minutes before the timing (half an hour in run 5); and the load is the runner's own. Every figure is in milliseconds. The samples are kept outside the repository; the change record says where.
+
+| | Run 1 | Run 2 | Run 3 | Run 4 | Run 5 |
+| --- | --- | --- | --- | --- | --- |
+| Run | 50835011676 | 50839112176 | 50847040576 | 50848196982 | 50849739857 |
+| Started | by hand, on main | by hand, on main | by hand, on main | by hand, on main | by hand, on main |
+| Main's commit | `0628f4e35` | `dd4f77436` | `dd4f77436` | `dd4f77436` | `dd4f77436` |
+| Timed at (UTC) | 15:35 | 15:56 | 16:35 | 16:41 | 17:17 |
+| Processor | AMD EPYC 9V74 | AMD EPYC 9V74 | Intel Xeon 6973P-C | AMD EPYC 7763 | Intel Xeon Platinum 8573C |
+| CPUs, memory | 4, 15.6 GiB | 4, 15.6 GiB | 4, 15.6 GiB | 4, 15.6 GiB | 4, 15.6 GiB |
+| Load as the timing began, and ended | 0.84, 4.23 | 0.40, 3.88 | 0.53, 3.90 | 0.55, 3.36 | 0.44, 3.14 |
+| n8n's image pulled in | 39 s | 47 s | 35 s | 43 s | 39 s |
+| n8n healthy from its start in | 10 s | 10 s | 8 s | 11 s | 10 s |
+| Wait asked for | 120 s | 120 s | 120 s | 120 s | 1800 s |
+| Timing began after n8n's start, healthy | 130 s, 121 s | 131 s, 121 s | 127 s, 120 s | 132 s, 121 s | 1810 s, 1801 s |
+| Failed calls, warming ones too | 0 | 0 | 0 | 0 | 0 |
+
+One at a time, p50 / p95, with the p95's interval for the two n8n shapes (the 277th to the 293rd of a turn's 300 sorted calls, which allows only for which calls were drawn). `one` and `two` are a workflow with one and with two brain calls, `core` is the caller straight to the REST core, and `hop-core` the same through the hop:
+
+| Shape | Run 1, round 1 | Run 1, round 2 | Run 2, round 1 | Run 2, round 2 | Run 3, round 1 | Run 3, round 2 | Run 4, round 1 | Run 4, round 2 | Run 5, round 1 | Run 5, round 2 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `one` | 61.2 / 148.6 (111.1 to 210.2) | 57.4 / 109.7 (85.9 to 141.6) | 64.2 / 132.6 (113.2 to 153.3) | 62.9 / 175.6 (151.4 to 236.0) | 58.9 / 70.4 (68.3 to 72.5) | 57.9 / 70.7 (68.6 to 75.4) | 75.2 / 94.3 (90.1 to 102.9) | 71.0 / 87.9 (85.3 to 91.4) | 73.5 / 89.5 (86.9 to 98.6) | 69.6 / 85.0 (84.0 to 87.2) |
+| `two` | 63.5 / 89.4 (81.8 to 106.8) | 62.8 / 85.6 (79.0 to 101.2) | 69.1 / 119.3 (89.2 to 163.8) | 71.0 / 190.8 (172.4 to 224.6) | 62.6 / 74.4 (72.0 to 78.0) | 58.3 / 71.4 (68.6 to 74.4) | 80.0 / 95.5 (93.2 to 101.4) | 78.1 / 96.0 (91.4 to 105.0) | 81.3 / 96.1 (93.8 to 100.9) | 76.4 / 94.3 (89.0 to 97.5) |
+| `core` | 1.6 / 1.9 | 1.6 / 1.9 | 1.7 / 2.2 | 1.7 / 2.3 | 1.8 / 2.4 | 1.7 / 1.9 | 2.2 / 3.3 | 2.1 / 2.6 | 2.1 / 2.5 | 2.0 / 2.4 |
+| `hop-core` | 1.7 / 2.2 | 1.7 / 2.1 | 1.9 / 2.7 | 1.9 / 3.5 | 1.8 / 2.4 | 1.7 / 2.2 | 2.3 / 3.6 | 2.2 / 2.8 | 2.2 / 2.8 | 2.2 / 2.8 |
+
+With eight in flight, p50 / p95:
+
+| Shape | Run 1, round 1 | Run 1, round 2 | Run 2, round 1 | Run 2, round 2 | Run 3, round 1 | Run 3, round 2 | Run 4, round 1 | Run 4, round 2 | Run 5, round 1 | Run 5, round 2 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `one` | 344.7 / 617.6 | 330.8 / 480.0 | 425.9 / 836.8 | 361.7 / 713.3 | 293.4 / 375.5 | 304.0 / 375.2 | 442.0 / 550.0 | 413.5 / 538.1 | 400.9 / 514.9 | 389.6 / 482.7 |
+| `two` | 355.4 / 488.1 | 356.6 / 545.1 | 472.2 / 794.3 | 398.3 / 754.6 | 313.9 / 396.3 | 306.2 / 376.2 | 456.7 / 573.5 | 453.4 / 567.9 | 418.7 / 513.6 | 411.1 / 525.1 |
+| `core` | 7.7 / 11.9 | 7.5 / 11.7 | 7.9 / 13.4 | 8.0 / 12.4 | 7.2 / 12.8 | 7.7 / 12.7 | 10.3 / 17.0 | 10.0 / 14.4 | 8.7 / 13.8 | 9.2 / 15.4 |
+| `hop-core` | 7.4 / 11.0 | 8.6 / 14.3 | 8.1 / 11.5 | 8.6 / 12.9 | 7.2 / 10.5 | 7.7 / 13.5 | 10.6 / 15.2 | 12.0 / 19.8 | 9.9 / 16.3 | 10.1 / 14.8 |
+
+What it says:
+
+- **The bar is read against the one-at-a-time p95.** The maintainer agreed that on 2026-12-21: the ceiling of 2026-10-28 rests on one-at-a-time figures, and the workflows timed that day were 199 to 434 ms at p95 eight at a time.
+- **The tail, not the median, decided each run.** Calls over 100 ms, of a turn's 300 one at a time: 8 to 29 in run 1 and 19 to 69 in run 2, the two on an AMD EPYC 9V74; 0 or 1 in run 3; 0 to 12 in run 4; 1 to 9 in run 5. In run 2 each shape's second turn was slower than its first, so the tail did not ease as n8n ran on.
+- **The slow calls were scattered.** A call's time went with the one before it by a correlation of 0.03 to 0.29 over the twenty n8n turns, where 300 independent calls would give within about 0.11 of none.
+- **The control did not move with it.** The caller straight to the REST core was 1.6 to 2.2 ms at p50 in every run, so neither the REST core nor a slow machine, as that row sees one, accounts for the tail.
+- **The long wait.** Run 5 timed an n8n started half an hour before, and was at or under the bar in every turn (85.0 to 96.1 ms at p95). It was slower than run 3, timed two minutes after a start (70.4 to 74.4). It drew a processor no other run had, so the wait is not told from the runner.
+- **One run was made before the workflow was on main**, on 2026-12-20, from a branch whose push started it: on an Intel Xeon 6975P-C, one brain call was 60.0 and 57.2 ms at p95 and two were 62.8 and 62.2. It is not one of the five; `evals/README.md` has it.
+- **n8n's image** took 35 to 47 s to pull on a runner, and n8n was healthy 8 to 11 s from its start.
+
+Not measured: the built run path, whose step SMD-5507 adds; a red run on a runner; why the tail is heavy on some runners; the same processor twice, with and without the long wait; a runner of another size or image.
 
 ## Failure and limits
 
@@ -465,7 +522,7 @@ The federated coordinator comes with SMD-3379's third PR, its slot service, and 
 4. **n8n: answered 2026-10-28, in every brain** (row 11), a default service rather than a profile.
 5. **The licence: answered 2026-10-27, accepted.** Extension features may depend on n8n's Sustainable Use License.
 6. **No run data in n8n: answered 2026-10-28, as recommended** (row 14). Neither successful nor failed plugin runs are saved. A failure is diagnosed from the run's row in the brain, which records the error's code, and the failing node's name where n8n's answer gives it. The declined alternative kept failed runs for n8n's 24-hour window, with brain content in them. **Measured 2026-12-18:** n8n 2.40.6 wrote its trigger's request to its store with saving on and with saving off in a workflow's settings, so a run's input sent to the trigger is saved. The maintainer decided that day that the input goes by reference; SMD-5535 rewrites the record to that. n8n's own answer for a failed run gave neither a code of the brain's nor a node's name; with a node set to pass its error on, the answer carried the brain's code, and still no node's name. How a failed run is diagnosed is not re-decided here.
-7. **The latency budget: answered 2026-10-28, as recommended.** Measured: about 36–46 ms per call at p50 and 46–64 ms at p95, plus 4–8 ms a step, one at a time. It is accepted for interactive tools, since an AI client's turn takes seconds, and CI holds the stack's own path (step 2) to a ceiling of 100 ms at p95 for a one-step workflow. **Measured again 2026-12-18**, on the real REST core and on this Mac alone: 42 to 48 ms at p50 and 55 to 66 at p95 at the lowest load, more at others, and 7 to 9 ms a further brain call. With a run's input by reference a one-step workflow is two brain calls, and the ceiling is not shown to hold ("The round trip on the real path"). Nothing was measured on a CI runner. The answer is not re-decided here.
+7. **The latency budget: answered 2026-10-28, as recommended.** Measured: about 36–46 ms per call at p50 and 46–64 ms at p95, plus 4–8 ms a step, one at a time. It is accepted for interactive tools, since an AI client's turn takes seconds, and CI holds the stack's own path (step 2) to a ceiling of 100 ms at p95 for a one-step workflow. **Measured again 2026-12-18**, on the real REST core and on this Mac alone: 42 to 48 ms at p50 and 55 to 66 at p95 at the lowest load, more at others, and 7 to 9 ms a further brain call. With a run's input by reference a one-step workflow is two brain calls, and the ceiling is not shown to hold ("The round trip on the real path"). Nothing was measured on a CI runner. **Measured on GitHub-hosted runners 2026-12-21** (SMD-5545), the stand-in for the stack's own path, one at a time: a one-step workflow as two brain calls was 71 to 191 ms at p95 over five runs' ten turns, at or under the ceiling in four runs of five, by the runner drawn ("The round trip on GitHub-hosted runners"). The maintainer agreed on 2026-12-21 that the ceiling is read against the one-at-a-time p95. The answer is not re-decided here.
 8. **The import template's schedule: answered 2026-10-28, as recommended.** It moves from n8n's Schedule trigger to a coordinator trigger after step 4, so the brain has one clock.
 
 ## Not decided here
@@ -476,8 +533,8 @@ The federated coordinator comes with SMD-3379's third PR, its slot service, and 
 - **Each port's details:** which of upstream's `user_id` columns survive, and which tables are adopted (SMD-2311's own decisions).
 - **What the measurement of 2026-12-18 left** (SMD-5496), in three kinds:
   - **For SMD-5535:** the decision that a run's input goes by reference is not yet written into this record. That ticket rewrites row 14, "An interactive tool call", "Credentials", "Identity", the lint's list and "Order" step 2, and holds the choices to make first: what the handle is and whether the fetch may repeat; what a reader of n8n's store can then do, and what becomes of the trigger key; which rules the lint gains; where the REST core keeps a run's input; and whether to look first for a way to keep n8n's store off disk or to stop the write at a run's start, which was the third option put and was not tried.
-  - **The maintainer's, with no ticket yet:** the 100 ms bar, now that a one-step workflow is two brain calls; how a failed run is diagnosed when n8n's own answer names no node; what the caps count for a call that outlasts n8n's answer; and whether compose gives n8n a stop grace.
-  - **Work not done:** the round trip on a GitHub-hosted runner, which SMD-5545 has (its workflow, started by hand, is `.github/workflows/n8n-round-trip.yml`); and, with no ticket yet, a look at the shipped on-demand import template, whose key n8n would write into its rows as it wrote the trigger key (inferred, not run).
+  - **The maintainer's, with no ticket yet:** the 100 ms bar, now that a one-step workflow is two brain calls (2026-12-21: agreed that it is read against the one-at-a-time p95 and stays at 100 ms for now; whether it moves is still not decided, with the runners' figures now in "Measured", and SMD-5507's Notes hold the question); how a failed run is diagnosed when n8n's own answer names no node; what the caps count for a call that outlasts n8n's answer; and whether compose gives n8n a stop grace.
+  - **Work not done:** the round trip on a GitHub-hosted runner, which SMD-5545 has (its workflow, started by hand, is `.github/workflows/n8n-round-trip.yml`; done on 2026-12-21, "Measured" has the runs); and, with no ticket yet, a look at the shipped on-demand import template, whose key n8n would write into its rows as it wrote the trigger key (inferred, not run).
 - **Provisioning as a service.** `provision.ts` runs from a checkout against n8n's loopback port today. Whether it becomes a one-shot service in the stack is not decided here.
 
 ## Related

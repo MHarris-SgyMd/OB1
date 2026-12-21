@@ -8343,8 +8343,7 @@ calls: of 300, the 285th value, kept to a tenth of a millisecond.
   turn.
 - **A shape is at or under the bar in a run** only when the run is not red and
   every one of the shape's turns has a p95 at or under 100. That is this
-  page's rule, and the one its brief below gives SMD-5545's second pull
-  request to count runs by.
+  page's rule, and the one the runs on main were counted by.
 - **A red run** is one with a failed call, a warming one too. Its summary
   opens by saying so. It is counted for neither shape, though the turns that
   had no failed call are still shown; a turn with one is marked "no timing".
@@ -8380,10 +8379,20 @@ and the stack then keeps the trigger key and the two workflows until it is
 removed, with n8n running and n8n's secrets and API key in its env file; the
 script will not run on that stack again.
 
-**One run on a runner so far, and none from main.** A workflow can be started
-by hand only once it is on the default branch, so the runs the record will
-quote come after this kit merges; SMD-5545's second pull request writes them
-into `docs/brain-coordinator.md`. Before merging, on 2026-12-20, one run was
+**The runs on main (2026-12-21).** Five runs were started by hand on main,
+four at the defaults and one with a wait of 1800 s, and
+`docs/brain-coordinator.md` has them ("The round trip on GitHub-hosted
+runners"). No call of 24,000 timed failed. By this page's rule `one` was at
+or under the bar in three runs of five and `two` in four of five, and the
+result went with the runner's processor: over the bar on an AMD EPYC 9V74,
+at or under it on the three others drawn. The medians were 57 to 81 ms; the
+difference was the slow tail. With 8 in flight the n8n turns were 375 to 837
+ms at p95. Each run's three files are kept outside the repository, and the
+second pull request's change record says where.
+
+**One run on a runner before the workflow was on main.** A workflow can be
+started by hand only once it is on the default branch. Before merging, on
+2026-12-20, one run was
 made from a scratch branch whose copy of the workflow also started on a push
 (run 50574055587, of commit `fbee4e3ae`). Since that run the script has gained
 the lines that register the masks when the workflows' load fails, the kit
@@ -8405,7 +8414,7 @@ interval:
   each turn's whole interval under; with 8 in flight the same turns were 331
   to 357 ms at p95. That is the stand-in's figure, and does not show the built
   path under the bar. It says nothing of the next run or the next runner,
-  which is why the runs below are still to make.
+  and the runs on main bore that out: two of the five were over the bar.
 - **The run.** No call of 4,800 timed failed. The runner had 4 CPUs (an Intel
   Xeon 6975P-C) and 15.3 GiB, with Docker 28.0.4 and Compose 2.38.2; its load
   average was 0.17 as the timing began and 3.35 as it ended. Its three files
@@ -8434,11 +8443,12 @@ interval:
   block, and no Markdown left showing. The page itself is the maintainer's
   to open.
 
-**The runs still to make** are started by hand on main, and the run above is
-not one of them. What follows began as the brief this kit's author left for
-them. On 2026-12-21 the maintainer was shown an answer to each of its open
-questions, drawn from the record and from how like questions had been
-settled before, and agreed them; each is marked below. The ticket itself
+**The brief the runs on main were made to,** kept as the way to make more.
+Runs are started by hand on main, and the run before merging is not one of
+them. What follows began as the brief this kit's author left for them. On
+2026-12-21 the maintainer was shown an answer to each of its open questions,
+drawn from the record and from how like questions had been settled before,
+and agreed them; each is marked below. The ticket itself
 asks for more than one run, each linked from it, a dated entry in the
 record's "Measured" beside SMD-5496's, and whether p95 was under 100 ms in
 every run. The runs are made of main and never of a branch: a run of a

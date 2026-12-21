@@ -4,7 +4,8 @@
 # one-step workflow's round trip under 100 ms at p95, held by a CI step. Every
 # figure behind that bar was taken on one Mac (2026-10-28 against a stub,
 # 2026-12-18 on the real REST core, SMD-5496), and CI had never started a real
-# n8n: its orchestration steps run against a fake one. This brings the compose
+# n8n: its orchestration steps run against a fake one. (Since 2026-12-21 the
+# record has five runs of this workflow on main.) This brings the compose
 # stack up as the full-stack jobs do, starts the `orchestration` profile's n8n
 # at its pinned digest beside it, and times four shapes on the stack's own
 # network: the caller straight to the REST core, the same through a hop, and
