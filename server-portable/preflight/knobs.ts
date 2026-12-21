@@ -1,6 +1,6 @@
 /**
- * preflight/knobs.ts — the knobs read only when set (SMD-4720): the stop grace, the vector mender, the
- * provider re-probe, and the background slots in force.
+ * preflight/knobs.ts — the knobs (SMD-4720): the stop grace, the vector mender and the provider re-probe,
+ * each said only when set, and the background slots in force, always said.
  */
 
 import { drainBoundFrom } from "../shutdown.ts";

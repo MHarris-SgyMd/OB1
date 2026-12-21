@@ -86,7 +86,7 @@ export async function check(ctx: Context): Promise<void> {
     // exist to prevent — so it warns, naming the most that fits.
     const { extractWindowThatFits, extractContextNeeded, EXTRACT_MIN_WINDOW_TOKENS } = await import("../../db/config.mjs");
     const { describeExtractWindow } = await import("../entities.ts");
-    // The one resolution of the environment the context makes (second review pass).
+    // embed.ts's resolved configuration, resolved once in the context (second review pass).
     const extractCfg = resolvedEmbed;
     // The resolver's own arithmetic (first review pass): a copy here omitted the
     // answer floor and the part marker, and recommended a value that requested

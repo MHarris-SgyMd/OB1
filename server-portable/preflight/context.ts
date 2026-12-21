@@ -4,22 +4,23 @@
  * environment the server will read.
  *
  * preflight.ts builds one context and hands it to each check module in the
- * report's order. A module reads only the context and its own imports, so a
- * suite can run one in-process over a context of its own (newReport,
- * resolveSettings).
+ * report's order. A module reads the context and its own imports, so a suite
+ * can run one in-process over a context of its own (newReport,
+ * resolveSettings). One exception: local-endpoint.ts reads the proxy variables
+ * from process.env, as Bun's fetch does, and whether it runs in a container.
  */
 
 import { storeKind } from "../store.ts";
-import { resolveEmbedConfig, resolveProviderEndpoints, stringOr } from "../embed.ts";
+import { resolveEmbedConfig } from "../embed.ts";
 import { mendIntervalFrom } from "../core/mend.ts";
 import { reprobeIntervalFrom } from "../provider-health.ts";
-import { DEFAULT_EMBEDDING_DIM, DEFAULT_EMBEDDING_MODEL, isLocalHostname, LOCAL_PROVIDER_SERVICES } from "../../db/config.mjs";
+import { isLocalHostname, LOCAL_PROVIDER_SERVICES, trimmedEnv } from "../../db/config.mjs";
 
 export type Status = "ok" | "fail" | "warn" | "skip";
 export type Check = { name: string; status: Status; detail: string; fix?: string };
 /** Adds one row to the report, in the order the rows are added. */
 export type Add = (name: string, status: Status, detail: string, fix?: string) => void;
-/** The environment as preflight reads it: trimmed, as the server trims its own (db/config.mjs's trimmedEnv). */
+/** An environment record. resolveSettings trims it, as the server trims its own (db/config.mjs's trimmedEnv). */
 export type Env = Record<string, string | undefined>;
 
 /** A report with no rows yet, and the one way to add one. */
@@ -51,34 +52,41 @@ export function isLocalEndpoint(url: string): boolean {
   }
 }
 
-/** The settings every check reads, from the trimmed environment. */
-export function resolveSettings(env: Env) {
+/**
+ * The settings every check reads, resolved once from an environment, trimmed
+ * here as the server trims its own (trimmedEnv; trimming twice changes nothing,
+ * so the environment preflight.ts trims reads the same).
+ */
+export function resolveSettings(raw: Env) {
+  const env = trimmedEnv(raw);
   const store = storeKind(env);
-  // Defaults come from db/config.mjs, not from copies. These four were hardcoded
-  // here and went stale the moment the defaults changed, so preflight validated
-  // openai/text-embedding-3-small @ 1536 while the server ran qwen3-embedding:4b @
-  // 1024 — a gate checking a configuration that was never going to run. It was
-  // invisible in the container only because compose sets every one of these
-  // explicitly.
-  //
-  // The embedding model read as embed.ts's resolveEmbedConfig reads it, trimmed
-  // the same way, so the gate judges the value the server will use.
-  const embModel = stringOr(env.OB1_EMBEDDING_MODEL, DEFAULT_EMBEDDING_MODEL);
-  const embDim = env.OB1_EMBEDDING_DIM ? Number(env.OB1_EMBEDDING_DIM) : DEFAULT_EMBEDDING_DIM;
   /**
-   * The two chat models by embed.ts's rule, the one the extractor and the judge
+   * embed.ts's resolved configuration, the one source of every setting below
+   * but the store and the two intervals. The two chat models by embed.ts's
+   * rule, the one the extractor and the judge
    * run by: the judge's is OB1_JUDGE_MODEL, else the metadata model (SMD-1901).
    * Resolved here rather than copied, so the row, the pass remedy and the --deep
    * probe cannot name a model the worker would not use.
    */
   const resolvedEmbed = resolveEmbedConfig(env);
   const { metadataModel: metaModel, judgeModel, egress } = resolvedEmbed;
+  // The embedding model and width as embed.ts's resolveEmbedConfig reads them,
+  // so the gate judges the values the server will use. preflight once
+  // hardcoded the defaults, and they went stale the moment the defaults
+  // changed: it validated openai/text-embedding-3-small @ 1536 while the server
+  // ran qwen3-embedding:4b @ 1024 — a gate checking a configuration that was
+  // never going to run. It was invisible in the container only because compose
+  // sets both explicitly. Until SMD-4720 preflight read them a second time.
+  const { embeddingModel: embModel, embeddingDim: embDim } = resolvedEmbed;
   /**
    * The two endpoints, by embed.ts's rule — the one the server dials by — so the
    * report's rows print what a capture will do, not a second opinion of it. Until
-   * SMD-1902 there was one base and one key, resolved here a second time.
+   * SMD-1902 there was one base and one key, which preflight.ts resolved a second time. Taken
+   * from the resolved configuration, not resolved again (SMD-4720): a shared
+   * endpoint is one object, so `chatEndpoint === embEndpoint` holds, and so does
+   * `resolvedEmbed.chat === chatEndpoint`.
    */
-  const { embeddings: embEndpoint, chat: chatEndpoint } = resolveProviderEndpoints(env);
+  const { embeddings: embEndpoint, chat: chatEndpoint } = resolvedEmbed;
   /** Whether the chat knobs name an endpoint of their own; the report then carries a provider and a credential row for it. */
   const chatIsOwn = Boolean(env.OB1_CHAT_BASE_URL || env.OB1_CHAT_API_KEY);
   /**

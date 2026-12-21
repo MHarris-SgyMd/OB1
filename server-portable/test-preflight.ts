@@ -7,8 +7,9 @@
  * misconfiguration that previously produced a server which started, answered the
  * MCP handshake, and failed only on the first real tool call.
  *
- * Runs preflight as a subprocess so real exit codes are observed. The connectivity
- * cases need DATABASE_URL; without one they are skipped, not silently passed.
+ * Runs preflight as a subprocess so real exit codes are observed; [1k] runs one
+ * check module in-process instead (SMD-4720). The connectivity cases need
+ * DATABASE_URL; without one they are skipped, not silently passed.
  *
  * OB1_PREFLIGHT_SHARD=first|rest runs one shard of the sections (SHARDS
  * below); unset, every section runs. CI runs the two at once (SMD-3468):
@@ -225,6 +226,21 @@ if (want("1k")) {
   const full = knobs({ OB1_LLM_LOCAL: "1", OB1_BACKGROUND_SLOTS: "chat=4", OB1_MODEL_SLOTS: "2" });
   assert(full.length === 1 && full[0].status === "warn" && /chat take[s]? every one of the local server's OB1_MODEL_SLOTS 2/.test(full[0].detail),
          `a chat share as large as a local server's slots warns, read from the context's endpoints (${full[0]?.detail.slice(0, 120)})`);
+  // Each endpoint read on its own (review pass 1): the chat share is judged by the chat endpoint's declaration, not
+  // the embeddings endpoint's.
+  const hosted = { OB1_BACKGROUND_SLOTS: "chat=4", OB1_MODEL_SLOTS: "2" };
+  const chatLocal = knobs({ ...hosted, OB1_LLM_BASE_URL: "https://api.example.invalid/v1", OB1_LLM_API_KEY: "k", OB1_CHAT_BASE_URL: "http://127.0.0.1:9/v1", OB1_CHAT_LOCAL: "1" });
+  const embLocal = knobs({ ...hosted, OB1_LLM_LOCAL: "1", OB1_CHAT_BASE_URL: "https://chat.example.invalid/v1", OB1_CHAT_API_KEY: "c" });
+  assert(chatLocal[0]?.status === "warn" && /chat takes every one/.test(chatLocal[0].detail) && embLocal[0]?.status === "ok" && !/takes every one/.test(embLocal[0].detail),
+         `…only where the chat endpoint is the local one: declared local alone it warns, beside a local embeddings endpoint it does not (${chatLocal[0]?.status}, ${embLocal[0]?.status})`);
+  // The context trims the environment as the server does, and a shared endpoint is one object in it, which rows
+  // compare by identity (review pass 2). The mender's row echoes the value it cannot read, so it shows the trim; the
+  // grace's and the slots' parsers trim on their own, so they would not (review pass 3).
+  const padded = knobs({ OB1_VECTOR_MEND_INTERVAL: " abc ", OB1_PROVIDER_REPROBE_INTERVAL: "  " });
+  const shared = resolveSettings({});
+  assert(padded.map((r) => `${r.name}: ${r.status}`).join(", ") === "vector mender: warn, background slots: ok" && /^OB1_VECTOR_MEND_INTERVAL="abc" is not/.test(padded[0].detail)
+         && shared.chatEndpoint === shared.embEndpoint && shared.resolvedEmbed.chat === shared.chatEndpoint,
+         `…the context trims: a padded mender value is echoed trimmed and a blank re-probe value reads as unset (no row); and one endpoint shared by chat and embeddings is one object (${JSON.stringify(padded.map((r) => r.detail.slice(0, 40)))})`);
 }
 
 if (want("2")) {

@@ -191,7 +191,8 @@ async function pluginTableProblems(sql: (strings: TemplateStringsArray, ...value
 const env = trimmedEnv(process.env as Record<string, string | undefined>);
 /**
  * The settings every check reads, resolved once from that environment (preflight/context.ts, SMD-4720), and the
- * context each check module is handed. The names below are the settings the rows after the configuration's read.
+ * context each check module is handed. The names destructured below are the settings that the rows after the
+ * configuration checks read.
  */
 const settings = resolveSettings(env);
 const ctx: Context = { ...settings, add, deep };
