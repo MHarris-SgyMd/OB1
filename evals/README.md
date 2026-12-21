@@ -8384,16 +8384,18 @@ four at the defaults and one with a wait of 1800 s, and
 `docs/brain-coordinator.md` has them ("The round trip on GitHub-hosted
 runners"). No call of 24,000 timed failed. By this page's rule `one` was at
 or under the bar in three runs of five and `two` in four of five, and the
-result went with the runner's processor: over the bar on an AMD EPYC 9V74,
-at or under it on the three others drawn. The medians were 57 to 81 ms; the
+result went with the runner's processor: on an AMD EPYC 9V74 one brain call
+was over the bar in both runs and two brain calls in one, and on the three
+other processors drawn, in these five runs, both were at or under it. The
+medians were 57 to 81 ms; the
 difference was the slow tail. A diagnostic on a branch found that tail to be
 the disk under n8n's data on the runner that showed it: on one AMD EPYC 9V74
 runner the tail was there with n8n's data on disk, gone with it in memory
-and back on disk, and steal was nil. A second diagnostic read n8n's own
-logs there: the slow calls' extra time was before the workflow starts, in
-n8n's database commits, each of which waits for its write-ahead log to be
-synced to disk; a run makes five of them with saving off. With 8 in flight the n8n turns were 375
-to 837 ms at p95. Each run's three files are kept outside the repository,
+and back on disk. A second diagnostic read n8n's own logs there: the slow
+calls' extra time was outside the workflow's own run, in n8n's database
+commits, each of which waits for its write-ahead log to be synced to disk;
+by a count on a throwaway stack, a run makes five of them with saving off.
+With 8 in flight the n8n turns were 375 to 837 ms at p95. Each run's three files are kept outside the repository,
 and the second pull request's change record says where.
 
 **One run on a runner before the workflow was on main.** A workflow can be
@@ -8528,16 +8530,19 @@ branch (`--ref`) is again a run of a commit that is not on main.
   own for each turn; a turn ended early when every warming call has failed;
   the wait held to the second; and a word on whether the self-check stays
   in `brain-checks.yml` once SMD-5507's step holds the built path. Added
-  2026-12-21, for the bar's form chosen that day: n8n's event log read for
-  each run's start and end, so the report parts a call into n8n's own time
-  and the rest (the second diagnostic's reducer is where it starts).
+  2026-12-21, for the proposal put that day on the bar's form: n8n's event
+  log read for each run's start and end, so the report gives the workflow's
+  own run beside the whole call (the second diagnostic's reducer, kept
+  outside the repository with that diagnostic's files, is where it starts).
 - **Before a run is linked.** Whoever makes the runs reads the first red
   run's log before linking it, since n8n's own log is printed there for the
   first time.
-- **Still the maintainer's:** whether the bar moves, as said above (chosen
-  later on 2026-12-21: SMD-5507's step fails on the path's own share of a
-  call and reports the whole round trip; `docs/brain-coordinator.md`, "Not
-  decided here"; the figure for that share is still to set); and a
+- **Still the maintainer's:** whether the bar moves, as said above (later
+  on 2026-12-21 the maintainer said yes to a proposal being written up on
+  SMD-5507: its step would fail on the workflow's own run and report the
+  whole round trip against 100 ms; whether that is the decision, and the
+  figure it would fail on, are still the maintainer's;
+  `docs/brain-coordinator.md`, "Not decided here"); and a
   look at a run's summary page, which needs a signed-in browser. Nothing
   here waits on the second: the artifact's `report.md` is the summary's
   text.
