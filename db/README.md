@@ -11050,16 +11050,14 @@ first assumed. See change 85 (SMD-1632) and MAINTAINING.md's known issues.
   `duplicate_of` the older twin rather than raising 23505. `reembed.ts
   --status` lists the same one group before and after. `test-upgrade.ts` [6]
   shows the doubling at 022 before applying 023 over it, then the merge.
-- **The windows stay while the label vouches for them** (migration 022). [7]
-  captures a thought at `old-model` with two windows through the 4-argument
-  form and finds it by its second window; re-captured with the same text
-  through the 3-argument form at the same model it keeps the windows and is
-  found by the window and by the new vector; at another model it has no
-  windows, is no longer found by the old window's axis and is found by the
-  new vector's; a re-capture with no vector keeps the windows with the vector
-  and its label. The found-by reads filter on a metadata key only that
-  thought carries, so `match_thoughts`'s exact branch answers them and no
-  HNSW walk decides (SMD-1574). The walk had missed live rows outright: over
+- **The windows stay while the label vouches for them** (migration 022) was
+  [7]'s until SMD-5600 removed it: `test-schema.ts` [23] holds the rule on
+  PostgreSQL 16, `server-portable/test-chunking.ts` [5b] finds the thought by
+  its windows through the server and no longer by the old window's after a
+  label change, and [30] drops the windows' row with them through Bun.sql.
+  [7]'s found-by reads had filtered on a metadata key only that thought
+  carried, so `match_thoughts`'s exact branch answered them and no HNSW walk
+  decided (SMD-1574). The walk had missed live rows outright: over
   the suite's tied unit-axis vectors pgvector's graph is not connected and a
   search cannot reach them, which [17] reproduces and `hnsw-graph.ts` reads
   from the index (SMD-1632); [4], [11] and [15] moved to the exact branch for
@@ -11362,8 +11360,9 @@ whose WASM build crashed on any chunk row written through the 4-argument
 `upsert_thought` (`received invalid response: 0` when the payload was bound as a
 parameter, `Out of bounds memory access` when it was inlined), so [14] read both
 functions' source and the round trip lived in `test-live.ts` [7] alone.
-SMD-5600 removed [7]: the server's own windowed writes through Bun.sql are
-`server-portable/test-chunking.ts`'s and `test-chunk-context.ts`'s.
+SMD-5600 removed [7]: through Bun.sql, the server's windowed captures are
+`server-portable/test-chunking.ts`'s and `test-chunk-context.ts`'s, and an edit
+carrying a window's context is `test-live.ts` [28]'s.
 
 ### The double-encoding trap
 

@@ -519,8 +519,8 @@ if (want("4")) {
   // Every row of this section also carries a shared fixture key, so the
   // ordering read below filters on it and takes match_thoughts' exact branch
   // (014/037: at most v_exact = 1,000 matching thoughts are scored by id, no
-  // HNSW walk) — the move [7]'s found-by reads made, for the same reason
-  // (SMD-5600 removed [7] once test-schema held it). Those reads flaked in CI
+  // HNSW walk) — the move the found-by reads of [7], a section SMD-5600
+  // removed, made for the same reason. Those reads flaked in CI
   // because a walk over the tied unit-axis corpus
   // returned live rows short (SMD-1632, MAINTAINING.md's known-issues entry); this
   // section's vectors are less degenerate, but it asserts an exact order over
@@ -16714,7 +16714,7 @@ if (want("11")) {
   // A shared fixture key on every row, so the hybrid reads below filter on it
   // and the vector arm — match_thoughts with the filter passed through (017/027)
   // — takes the exact branch rather than the HNSW walk over these tied unit
-  // axes (SMD-1632; the same move [7] makes). The keyword arm is filtered by
+  // axes (SMD-1632; the move [4] makes). The keyword arm is filtered by
   // the same key, which every row carries, so what the section tests — a
   // keyword hit outside the vector window, and the window-of-one probe — is
   // unchanged; only the walk is taken out of the vector arm.
@@ -17028,7 +17028,7 @@ if (want("15")) {
   // A shared fixture key on all three rows, so the reads filter on it and the
   // vector arm takes match_thoughts' exact branch (017/027 pass the filter
   // through) instead of the HNSW walk — this section runs after the suite's
-  // mass deletes, the shape that flaked [7] (SMD-1632). The relative cutoff is
+  // mass deletes, the shape that flaked a found-by read before (SMD-1632). The relative cutoff is
   // computed over whatever the vector arm returns, so filtering all three rows
   // in changes nothing it asserts; a key on ONE row would defeat the cutoff.
   const S = { s: "15" } as const;
@@ -23845,7 +23845,7 @@ if (want("17")) {
   const wideEnough = N >= 256;
   if (wideEnough)
     assert(before.miss >= before.S / 2,
-           `a search of a row's own axis misses it on most axes: ${before.miss} of ${before.S} — the walk over the tied corpus [7] met (decoder reports ${holed.unreachableVisible.length}/${holed.visible} unreachable) (SMD-1632)`);
+           `a search of a row's own axis misses it on most axes: ${before.miss} of ${before.S} — the walk over the tied corpus that flaked a found-by read (decoder reports ${holed.unreachableVisible.length}/${holed.visible} unreachable) (SMD-1632)`);
   else
     skip("a search of a row's own axis misses it on most axes", `OB1_EMBEDDING_DIM=${N} is below 256 — too few orthogonal axes to disconnect the graph past the ef beam`);
 
