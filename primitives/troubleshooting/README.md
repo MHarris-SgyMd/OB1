@@ -14,7 +14,7 @@ Solutions for issues that come up across Daemonic Brain's extensions, recipes an
 - Double-check that the `?key=` value in your Connection URL matches your MCP Access Key exactly
 - If using header-based auth (Claude Code): the vendored servers and the core server (`server-portable/`) accept `x-brain-key`, `x-access-key` or `Authorization: Bearer <key>`, and try every form you send
 - Do not use `mcp-remote` with `--header` for Cursor — use Cursor's native `url` field instead (see [Remote MCP Connection](../remote-mcp/))
-- An entry in `MCP_ACCESS_KEYS` that is not `name:read|write|capture|forward|run|coordinate:<64 hex characters>` is ignored silently — `bun preflight.ts` in `server-portable/` with the same value in its environment prints the parse problem
+- An entry in `MCP_ACCESS_KEYS` that is not `name:read|write|capture|forward|run|coordinate:<64 hex characters>` is ignored silently by a vendored server; the brain's `api` runs its preflight first and does not start (a release before SMD-5499 reads a `run` or `coordinate` line so too) — `bun preflight.ts` in `server-portable/` with the same value in its environment prints the parse problem
 - A key's scope is what you expect: a read-scoped key does not see the tools that write, and a server whose only tools write shows it nothing
 - Try minting a new key. For the brain's connector: Step 3 of [Getting Started](../../docs/01-getting-started.md), swapped in as [Remote MCP Connection](../remote-mcp/)'s "Keys and Scope" says, then update your Connection URL. For a vendored server: Step 3 of [Run a Vendored Server](../deploy-remote-mcp/), then restart it and give its callers the new key
 

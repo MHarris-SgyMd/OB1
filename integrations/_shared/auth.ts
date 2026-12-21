@@ -57,11 +57,13 @@
  *
  *   Two more are no caller's either, for the run path the coordinator's record
  *   draws (docs/brain-coordinator.md, "Credentials"; SMD-3477, SMD-5499): `run`,
- *   the key n8n holds, one per plugin (SMD-5535), which alone grants nothing and
- *   with an open run's id is that run's bounded caller; and `coordinate`, the coordinator's, which opens
- *   runs of declared tasks and reports a run's end. Nothing reads either yet:
- *   no server admits them, so each is refused like an unknown key everywhere,
- *   and the registry records each as it records a forwarder, with no scope.
+ *   the key n8n will hold, one per plugin (SMD-5535), which alone will grant
+ *   nothing and with an open run's id will be that run's bounded caller; and
+ *   `coordinate`, the coordinator's, which will open runs of declared tasks and
+ *   report a run's end. Nothing reads either yet: no server admits them, so
+ *   each is refused like an unknown key everywhere, and the registry, asked
+ *   only of an admitted key, holds no row for either. Once the run path admits
+ *   one, recordedScope sends its scope as none, as a forwarder's.
  *   SERVICE_SCOPES names the three.
  *
  *   Named keys, revocable independently. One per client, so retiring the key you
@@ -123,7 +125,7 @@ export const CLIENT_SCOPES: readonly ClientScope[] = Object.freeze(["read", "wri
 /**
  * The scopes no caller holds: `forward`, read in the REST core's forwarder
  * slot alone (SMD-2284), and `run` and `coordinate`, which nothing reads yet
- * (SMD-5499). The registry records each with no scope (agents.ts, recordedScope).
+ * (SMD-5499). The registry records each it is asked of with no scope (agents.ts, recordedScope).
  */
 export const SERVICE_SCOPES: readonly ServiceScope[] = Object.freeze(["forward", "run", "coordinate"]);
 /** True for a scope a caller may hold, false for a service's. */

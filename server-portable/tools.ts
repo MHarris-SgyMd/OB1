@@ -7,7 +7,7 @@
 
 import type { ClientScope, Scope } from "./auth.ts";
 
-/** A tool's scope is a key's scope: one literal union, so a fourth scope is added once (tenth review pass). */
+/** A tool's scope is a caller's key scope (auth.ts ClientScope): one literal union, so a new scope is added once (tenth review pass); a service's scope names no tool (SMD-5499). */
 export type ToolScope = ClientScope;
 
 export interface ToolEntry {

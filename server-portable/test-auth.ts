@@ -178,7 +178,7 @@ console.log("\n[4] Scopes");
 console.log("\n[4b] keygen.ts mints every scope, and says what each is for (SMD-5499)");
 {
   const keygen = (...args: string[]) => {
-    const r = Bun.spawnSync(["bun", new URL("./keygen.ts", import.meta.url).pathname, ...args], { stdout: "pipe", stderr: "pipe" });
+    const r = Bun.spawnSync([process.execPath, `${import.meta.dir}/keygen.ts`, ...args], { stdout: "pipe", stderr: "pipe" });
     return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
   };
   const notes: Record<string, RegExp> = {
@@ -188,8 +188,10 @@ console.log("\n[4b] keygen.ts mints every scope, and says what each is for (SMD-
   for (const scope of SCOPES) {
     const r = keygen("--name", `k-${scope}`, "--scope", scope);
     const line = r.out.match(new RegExp(`k-${scope}:${scope}:([0-9a-f]{64})`));
-    assert(r.code === 0 && line !== null && notes[scope].test(r.out) && (scope === "write" || !/Write scope:/.test(r.out)),
-      `keygen --scope ${scope}: a ${scope} line for MCP_ACCESS_KEYS, and the ${scope} note, not another scope's (exit ${r.code})`);
+    const others = Object.entries(notes).filter(([s, re]) => s !== scope && re.test(r.out)).map(([s]) => s);
+    assert(r.code === 0 && line !== null && notes[scope].test(r.out) && others.length === 0,
+      `keygen --scope ${scope}: a ${scope} line for MCP_ACCESS_KEYS, and the ${scope} note, no other scope's (exit ${r.code}${others.length ? `; also ${others.join(", ")}` : ""})`);
+    if (scope === "run" || scope === "coordinate") assert(/Do not list it yet/.test(r.out), `keygen --scope ${scope} says not to list the line yet: an older release would not start with it`);
   }
   const usage = keygen();
   assert(usage.code === 2 && usage.err.includes(`--scope ${SCOPES.join("|")}`), `keygen with no name: its usage line lists every scope (${usage.err.split("\n")[0]})`);

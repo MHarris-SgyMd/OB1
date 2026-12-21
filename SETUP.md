@@ -440,11 +440,15 @@ Nothing more. Give it to no client.
 Two more, `--scope run` and `--scope coordinate`, are no caller's either: they
 are for the run path the coordinator's record draws
 ([`docs/brain-coordinator.md`](docs/brain-coordinator.md), SMD-3477). n8n will
-hold a run key per plugin, which alone grants nothing and with an open run's id acts as
+hold a run key per plugin, which alone will grant nothing and with an open run's id will act as
 that run's caller, held to the run's bound; the coordinator will hold the
 coordinate key, which opens the runs of declared tasks and reports a run's end.
 Nothing reads either yet (SMD-5499): every server refuses each as it refuses an
-unknown key, so a stack needs neither until runs are built.
+unknown key, so a stack needs neither until runs are built. Add neither line to
+`MCP_ACCESS_KEYS` before then: a release before this one fails its preflight on
+either line, and its `api` does not start, so a rollback past this release, or a
+brain still on an older one, would be down. Take the lines out before rolling
+back.
 
 That matters because the key can travel in the URL (`?key=…`). Claude Desktop's
 custom connectors are URL-only, so Daemonic Brain keeps that form — but query
