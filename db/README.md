@@ -26,7 +26,7 @@ declares HNSW settings that older pgvector rejects.
   throwaway PostgreSQL 16, the stack's (`./with-postgres.sh bun test-schema.ts`).
   Each brain is a database it creates and drops on that server
   (`suite-database.ts`, which refuses any server that is not fresh); they ran on
-  PGlite, PostgreSQL 17 in WASM, until SMD-5549. Its sections are in parts in
+  PGlite, PostgreSQL 17 in WASM, until SMD-5549. test-schema's sections are in parts in
   `test-schema/`, each on a database of its own (SMD-4732); the file runs the
   parts in order, and `./with-postgres.sh bun test-schema/part-N.ts` runs one
   alone. A new migration's section goes at the end of the last part, as
@@ -9750,7 +9750,7 @@ path; without `--tier` the ingester stamps `stable`) — a real test of the
 re-embed path, not a cost.
 
 **`--replay` / `--diff`** are the *live* half of the replay gate (SMD-1295, whose
-`db/test-replay.ts` is the offline, model-free, fixture-vector half CI runs), and
+`db/test-replay.ts` is the model-free, fixture-vector half CI runs on a throwaway Postgres), and
 they reach the two brains over HTTP, never Postgres (SMD-2875). `--from` and
 `--to` are each brain's MCP URL or connector name, read with a key as
 `--compare` reads one (`--from-key`/`--to-key`, else a connector's own header or

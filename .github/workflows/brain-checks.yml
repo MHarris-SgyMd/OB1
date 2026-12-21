@@ -1229,8 +1229,8 @@ jobs:
       # without it a hang would run to the job's limit and print nothing (a
       # cancel still prints nothing). The limit, 480 s, leaves room in the job's
       # 10 minutes for the install before it and the steps after; on GitHub's
-      # runners the two take about 160 s together on PostgreSQL 16 (SMD-5549),
-      # where PGlite's took about 389.
+      # runners the two take 150 to 230 s together on PostgreSQL 16 (SMD-5549),
+      # where PGlite's took 250 to 400.
       - name: Apply migrations and assert the schema, at the default width and at 768
         working-directory: db
         run: |
@@ -1363,6 +1363,7 @@ jobs:
           bun-version: "1.4.3"
 
       - name: Install
+        id: install
         working-directory: db
         run: bun install --frozen-lockfile
 
@@ -1460,10 +1461,13 @@ jobs:
         working-directory: db
         run: bun test-parity-lanes.ts
 
-      # This job's suite counts, for publish-test-counts (SMD-3614): on a push
-      # to main alone, the one run that publishes them, and after a failed
-      # step too, so the page shows what ran.
+      # The replay's server, and the replay: last of the job's checks, so a
+      # server that never came up fails these alone, and run whether or not a
+      # no-database step above failed, so neither hides the other (review
+      # passes 1 and 2).
       - name: Wait for PostgreSQL 16
+        id: servers
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
           started() {
             local deadline=$((SECONDS + 180))
@@ -1487,20 +1491,22 @@ jobs:
           started
           ready postgres
 
-      # Last of the job's checks, after the steps that need no database, so a
-      # server that never came up fails this alone (review pass 1).
       # SMD-1295. Replays the committed, content-free fixture through the shipped
       # retrieval on the server above (a database of its own, created and
       # dropped: db/suite-database.ts) — no model, no key — and fails when
       # recall@5 drops past the fixture's floor. The live corpus stays out of CI;
       # the fixture is ids and vectors only (evals/build-replay-fixture.ts).
       - name: Replay the query fixture and hold the recall floor
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.servers.outcome == 'success' }}
         timeout-minutes: 3
         working-directory: db
         run: bun test-replay.ts
         env:
           DATABASE_URL: postgres://postgres:ob1test@127.0.0.1:5432/ob1test
 
+      # This job's suite counts, for publish-test-counts (SMD-3614): on a push
+      # to main alone, the one run that publishes them, and after a failed
+      # step too, so the page shows what ran.
       - name: Keep the suites' counts
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

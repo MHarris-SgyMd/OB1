@@ -962,8 +962,7 @@ main() {
   # Every other lane starts now, beside this one (SMD-3688): the six test-live
   # shards (live_rows), test-upgrade beside test-preflight's first shard
   # (pair_rows), its rest shard (rest_rows), test-replay and test-schema
-  # (schema_rows), and the
-  # database-free rows (free_rows). Until SMD-3639 test-live's rest shard's [2]
+  # (schema_rows), and the database-free rows (free_rows). Until SMD-3639 test-live's rest shard's [2]
   # appended a line to the tracked db/migrations/002 for a moment, which the
   # checker (17c hashes the frozen migrations), test-engines, test-schema,
   # test-upgrade and test-preflight read, so they waited for it; it edits a copy

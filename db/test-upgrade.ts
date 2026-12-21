@@ -8211,7 +8211,7 @@ console.log("\n[20cz] Migration 164: onto a populated brain at the file before i
   // small: 600 thoughts of 1,100 characters, written in no order of their ids, five accepted parts on every other
   // one, both tables analysed (the fourth code review's fixture; it measured PostgreSQL 17, and this leg runs 16).
   // Counted as Postgres counts it: the sequential scans this transaction started on `thoughts`, none for one holder
-  // and none for a page of ten. Here and not in test-schema: PGlite plans with enable_seqscan off. Rolled back.
+  // and none for a page of ten. Here and not in test-schema, which ran on PGlite (it plans with enable_seqscan off) when this was written. Rolled back.
   let planRead = "the seeded transaction did not run";
   try {
     await sql.begin(async (tx: SQL) => {

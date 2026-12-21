@@ -24394,8 +24394,8 @@ if (want("19")) {
   assert(held.outcome === "held" && held.heldBy === syncRow, `an identity another thought holds is 'held', naming it (${JSON.stringify(held)})`);
   assert((await sql`SELECT count(*)::int AS c FROM thoughts WHERE id = ${heldDoc.id}::uuid`)[0].c === 0, "…and no second row for the ticket: the identity is asked about before any write");
   // Items from a file (SMD-2136), through the CLI end to end against this
-  // server — the pipeline's write path is Bun SQL, which test-schema's PGlite
-  // cannot drive. A dry run counts and writes nothing; two items write two
+  // server — the pipeline's write path is Bun SQL, which test-schema's brains
+  // (node-postgres; PGlite until SMD-5549) do not drive. A dry run counts and writes nothing; two items write two
   // bare rows labelled with their system, two canonicals, one link and one
   // mention; the same file again writes nothing; a file with a bad third
   // line is refused whole, exit 2 naming the line and the field, zero rows;
@@ -26275,7 +26275,7 @@ await sql.close();
 
 if (want("25")) {
   console.log("\n[25] Migration 055's payload backfill under two connections: a second pass beside a held one skips what the first filled and counts only its own; the derivation of a capture whose update was stamped before it by an older transaction reads that update (SMD-2115)");
-  // PGlite is one connection, so test-schema [51] cannot hold what the
+  // A schema-suite brain is one connection, so test-schema [51] cannot hold what the
   // header promises of two passes at once — the fill's re-read under the row
   // lock (`NOT COALESCE(a.diff ? 'content', false)`) is what makes the second
   // pass skip rather than trip the gate's "nothing is filled" (run-it, first
