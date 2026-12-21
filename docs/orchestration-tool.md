@@ -57,10 +57,10 @@ decision 1, `operator-surface-tiers.md`):
 yet built, but for two key scopes, SMD-5499):
 - Decision 2 is reversed: n8n becomes a default service of every brain,
   not an opt-in profile, so a brain plus Claude Code runs it too.
-- Decision 4's REST-core boundary holds. A plugin workflow holds its
-  plugin's `run` key, which grants nothing alone; with an open run's id it acts as that
-  run's caller within the run's bound, writes included. A template still
-  holds no standing write key.
+- Decision 4's REST-core boundary holds. A plugin workflow holds
+  its plugin's `run` key, which grants nothing alone; with an open
+  run's id it acts as that run's caller within the run's bound, writes
+  included. A template still holds no standing write key.
 - Decision 5: OB1 still ships templates, now also each plugin's workflows
   (`plugins/<name>/workflows/`), and n8n becomes the runtime for plugin
   operations.
