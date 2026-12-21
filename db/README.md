@@ -2755,16 +2755,22 @@ citation and `derived_from` on a thought with no record (loose), and a lineage
 row whose artifact is another thought, which no producer writes today. It lists,
 without following: the open items raised from every thought it lists, any status;
 the root's judged relations and thread edges, either side, as context (the
-maintainer's decision, 2026-12-21); and each lineage row once, a legacy one said.
+maintainer's decision, 2026-12-21; related, evolves and duplicate, not a
+`distinct` verdict, which is a pair judged unrelated); and each lineage row
+once, a legacy one said.
 An exact entry's version reads `replaced` (it rests on the root at the
 fingerprint asked about), `current` or `earlier`. Depth is clamped 1..10 (5 by
 default), the rows 1..10000; a last row of class `walk` says the cut (`none`;
-`depth`, a thought at the bound has a dependent not yet seen; `work`), the depth
-reached, the thoughts visited and the kinds the role cannot read.
+`depth`, a thought at the bound has a dependent not yet seen; `work`, which
+outranks `depth`), the depth reached, the thoughts visited and the kinds the
+role cannot read. A thought already seen is left out by a hashed `NOT IN`, and
+each probe keeps one row more than the bound leaves room for; an index probe
+still reads every dependent of its frontier.
 `thought_impact(thought, fingerprint, max_depth, work_cap, after, limit)` is the
 report: every row ordered action-first (open and proposed items, settled items,
 thoughts, relations, artifacts; then depth and id), one page of `limit`
-(1..500, 100 by default) after the cursor `after`, which is an entry's key, and
+(1..500, 100 by default) after the cursor `after`, which is an entry's key
+(only its shape is checked: binding a cursor to its walk is PR 2's), and
 `next`; with `complete`, `cut`, counts by class and `unread`. Each page walks
 again, so no entry repeats while the rows stand still. A role that cannot read
 `thought_facets` gets no support, citation or relation rows (`derived_from`

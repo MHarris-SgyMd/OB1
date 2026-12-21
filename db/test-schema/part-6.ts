@@ -5367,7 +5367,27 @@ console.log("\n[161] Migration 177: what correcting a thought touches (SMD-3897)
     await one(`SELECT ob1_record_derivation('metadata', $1::uuid, ARRAY[$1::uuid], ARRAY[$2::text], '[161] metadata', '{"deterministic": true, "legacy": true}'::jsonb) AS r`, [R, fR]);
     const item = async (text: string, origin: string) => String((((await one<{ r: Record<string, unknown> }>(`SELECT open_item($1, NULL, NULL, $2::uuid, NULL, false, $3::jsonb) AS r`, [`[161] ${text}`, origin, J(OP)])).r).item as Record<string, unknown>).id);
     const itemR = await item("check the root again", R), itemDone = await item("the root's settled task", R), itemD = await item("the digest's follow-up", D);
+    const itemDropped = await item("the root's dropped task", R);
+    const itemProposed = String((((await one<{ r: Record<string, unknown> }>(`SELECT open_item($1, NULL, NULL, $2::uuid, NULL, true, $3::jsonb) AS r`, ["[161] a task the root suggests", R, J(OP)])).r).item as Record<string, unknown>).id);
     await db.query(`SELECT set_item_status($1, 'done', NULL, $2::jsonb)`, [itemDone, J(OP)]);
+    await db.query(`SELECT set_item_status($1, 'dropped', NULL, $2::jsonb)`, [itemDropped, J(OP)]);
+    // What no longer stands names R and is not reported: X's first record (replaced by one naming Q alone), a closed
+    // citation of C2's, a closed relation of N2's, and N3's distinct verdict (a pair judged unrelated, 102).
+    const X = await thought("a thought that once rested on the root"), C2 = await thought("a note whose citation of the root was withdrawn");
+    await support(X, [{ source_id: R, relation: "supports", set: 1 }]);
+    await support(X, [{ source_id: Q, relation: "supports", set: 1 }]);
+    const closedCitation = (await one<{ r: { id: string } }>(`SELECT record_citation($1::uuid, $2::uuid, 'once said', 'stated') AS r`, [C2, R])).r.id;
+    await db.query(`UPDATE thought_facets SET valid_until = now() WHERE id = $1::uuid`, [closedCitation]);
+    const N2 = await thought("a note once judged related to the root"), N3 = await thought("a note judged apart from the root");
+    const closedRelation = (await one<{ id: string }>(`INSERT INTO thought_facets (thought_id, kind, payload) VALUES ($1::uuid, 'relation', $2::jsonb) RETURNING id::text`, [N2, J({ relation: "related", target: R, judge_key: "[161]" })])).id;
+    await db.query(`UPDATE thought_facets SET valid_until = now() WHERE id = $1::uuid`, [closedRelation]);
+    await db.query(`INSERT INTO thought_facets (thought_id, kind, payload) VALUES ($1::uuid, 'relation', $2::jsonb)`, [N3, J({ relation: "distinct", target: R, judge_key: "[161]" })]);
+    // A lineage row whose artifact is another thought, L: a thought row, exact, followed.
+    const L = await thought("a thought a pass derived from the root");
+    await one(`SELECT ob1_record_derivation('section', $1::uuid, ARRAY[$2::uuid], ARRAY[$3::text], '[161] writer', '{"deterministic": false}'::jsonb) AS r`, [L, R, await fp(R)]);
+    // A lineage row fed by C and D, both at depth 1: listed once, at depth 2, on the lower of the two.
+    const twin = "00000000-0000-4000-8000-0000000b0161";
+    await one(`SELECT ob1_record_derivation('proposal', $1::uuid, ARRAY[$2::uuid, $3::uuid], ARRAY[$4::text, $5::text], '[161] consolidate', '{"deterministic": false}'::jsonb) AS r`, [twin, C, D, await fp(C), await fp(D)]);
     // A lineage row fed by R and by D, which the walk reaches at two levels: listed once, on R.
     const pair = "00000000-0000-4000-8000-0000000a0161";
     await one(`SELECT ob1_record_derivation('proposal', $1::uuid, ARRAY[$2::uuid, $3::uuid], ARRAY[$4::text, $5::text], '[161] consolidate', '{"deterministic": false}'::jsonb) AS r`, [pair, R, D, fR, await fp(D)]);
@@ -5377,32 +5397,36 @@ console.log("\n[161] Migration 177: what correcting a thought touches (SMD-3897)
     const classes = all.entries.map((e) => e.class);
     const firstOf = (c: string) => classes.indexOf(c), lastOf = (c: string) => classes.lastIndexOf(c);
     const byKey = [...all.entries].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)).map((e) => e.key);
-    assert(all.complete === true && all.cut === "none" && all.unread.length === 0 && all.next === null && all.rows === all.entries.length && all.reached_depth === 2 && all.visited === 5
+    assert(all.complete === true && all.cut === "none" && all.unread.length === 0 && all.next === null && all.rows === all.entries.length && all.reached_depth === 2 && all.visited === 6
         && all.fingerprint === fR && all.thought_id === R,
-      `the walk from the root is complete, uncut, nothing unread, one page, two levels deep, five thoughts visited with the root (${J({ complete: all.complete, cut: all.cut, unread: all.unread, rows: all.rows, reached: all.reached_depth, visited: all.visited })})`);
-    assert(J(all.entries.filter((e) => e.class === "item").map((e) => `${e.id}:${e.relation}:${e.depth}`)) === J([`${itemR}:open:1`, `${itemD}:open:2`, `${itemDone}:done:1`]),
-      `the items come first, live before settled: the root's open item, the digest's at the digest's depth plus one, then the root's settled one (${J(ids("item"))})`);
+      `the walk from the root is complete, uncut, nothing unread, one page, two levels deep, six thoughts visited with the root (${J({ complete: all.complete, cut: all.cut, unread: all.unread, rows: all.rows, reached: all.reached_depth, visited: all.visited })})`);
+    const byId = (a: string, b: string) => (a < b ? -1 : 1);
+    const expectItems = [...[`${itemR}:open:1`, `${itemProposed}:proposed:1`].sort(byId), `${itemD}:open:2`, ...[`${itemDone}:done:1`, `${itemDropped}:dropped:1`].sort(byId)];
+    assert(J(all.entries.filter((e) => e.class === "item").map((e) => `${e.id}:${e.relation}:${e.depth}`)) === J(expectItems),
+      `the items come first, live (open and proposed) before settled (done and dropped), each by depth then id: the root's two live items, the digest's at its depth plus one, then the root's settled two (${J(ids("item"))})`);
     const thoughts = all.entries.filter((e) => e.class === "thought");
-    const expectThoughts = [[C, "citation", 1], [D, "derived_from", 1], [S, "support", 1], [D2, "derived_from", 2]] as const;
+    const expectThoughts = [[C, "citation", 1], [D, "derived_from", 1], [S, "support", 1], [L, "section", 1], [D2, "derived_from", 2]] as const;
     assert(J(thoughts.map((e) => `${e.id}:${e.via}:${e.depth}`).sort()) === J(expectThoughts.map(([id, via, d]) => `${id}:${via}:${d}`).sort())
         && thoughts.every((e) => e.rests_on === (e.id === D2 ? D : R)) && !all.entries.some((e) => e.id === M) && !all.entries.some((e) => e.id === Q)
-        && thoughts.filter((e) => e.depth === 1).map((e) => e.id).join() === [C, D, S].sort().join(),
-      `the thoughts: C by its citation, D by derived_from and S by its support record alone (not again by its derived_from), at depth 1 in id order; D2 through D at depth 2; M, which names the root only in its text, and Q, a fellow source, not reported (${J(thoughts.map(line))})`);
-    const sE = thoughts.find((e) => e.id === S)!, cE = thoughts.find((e) => e.id === C)!, dE = thoughts.find((e) => e.id === D)!;
+        && thoughts.filter((e) => e.depth === 1).map((e) => e.id).join() === [C, D, S, L].sort().join() && ![X, C2].some((id) => all.entries.some((e) => e.id === id)),
+      `the thoughts: C by its citation, D by derived_from, S by its support record alone (not again by its derived_from) and L by a lineage row whose artifact it is, at depth 1 in id order; D2 through D at depth 2; M, which names the root only in its text, Q, a fellow source, X, whose record naming the root was replaced, and C2, whose citation was closed, not reported (${J(thoughts.map(line))})`);
+    const sE = thoughts.find((e) => e.id === S)!, cE = thoughts.find((e) => e.id === C)!, dE = thoughts.find((e) => e.id === D)!, lE = thoughts.find((e) => e.id === L)!;
     assert(sE.exact === true && sE.relation === "summarises" && sE.set === 1 && sE.fingerprint === fR && sE.version === "current" && cE.exact === false && cE.relation === "stated"
-        && cE.version === null && dE.exact === false && dE.fingerprint === null && dE.version === null,
-      `S's entry is exact, summarises in set 1, at the root's fingerprint, current; C's citation and D's derived_from are loose, with no version (${J([sE, cE, dE].map((e) => [e.via, e.exact, e.relation, e.set, e.version]))})`);
+        && cE.version === null && dE.exact === false && dE.fingerprint === null && dE.version === null
+        && lE.exact === true && lE.fingerprint === fR && lE.version === "current" && lE.produced_by === "[161] writer" && !!lE.record_id,
+      `S's entry is exact, summarises in set 1, at the root's fingerprint, current; L's lineage row exact and current, its pass and row named; C's citation and D's derived_from are loose, with no version (${J([sE, cE, dE].map((e) => [e.via, e.exact, e.relation, e.set, e.version]))})`);
     const rels = all.entries.filter((e) => e.class === "relation");
-    assert(J(rels.map((e) => `${e.id}:${e.via}:${e.relation}:${e.depth}`).sort()) === J([`${N}:related:newer:1`, `${O}:evolves:older:1`].sort()) && !all.entries.some((e) => e.class === "thought" && (e.id === N || e.id === O)),
-      `the root's two relations are listed at depth 1, N newer and related, O older and evolved from, and neither is walked (${J(rels.map(line))})`);
+    assert(J(rels.map((e) => `${e.id}:${e.via}:${e.relation}:${e.depth}`).sort()) === J([`${N}:related:newer:1`, `${O}:evolves:older:1`].sort()) && !all.entries.some((e) => e.class === "thought" && (e.id === N || e.id === O)) && ![N2, N3].some((id) => all.entries.some((e) => e.id === id)),
+      `the root's two relations are listed at depth 1, N newer and related, O older and evolved from, and neither is walked; N2's closed relation and N3's distinct verdict are not listed (${J(rels.map(line))})`);
     const arts = all.entries.filter((e) => e.class === "artifact");
     const chunks = arts.find((e) => e.via === "chunks" && e.id === R), meta = arts.find((e) => e.via === "metadata" && e.id === R && e.produced_by === "[161] metadata");
     assert(!!chunks && chunks.exact && chunks.version === "current" && chunks.legacy === false && chunks.produced_by === "[161] capture" && !!meta && meta.legacy === true
         && all.counts.legacy === arts.filter((e) => e.legacy).length && all.counts.legacy >= 1 && new Set(arts.map((e) => e.record_id)).size === arts.length
-        && J(arts.filter((e) => e.id === pair).map((e) => `${e.via}:${e.rests_on}:${e.depth}`)) === J([`proposal:${R}:1`]),
-      `the root's chunk set is listed exact and current, the backfilled metadata row legacy and counted apart, each lineage row once: the proposal fed by R and D on R alone, at depth 1 (${J(arts.map((e) => `${e.via}:${e.produced_by}:${e.legacy}`))})`);
+        && J(arts.filter((e) => e.id === pair).map((e) => `${e.via}:${e.rests_on}:${e.depth}`)) === J([`proposal:${R}:1`])
+        && J(arts.filter((e) => e.id === twin).map((e) => `${e.via}:${e.rests_on}:${e.depth}`)) === J([`proposal:${[C, D].sort()[0]}:2`]),
+      `the root's chunk set is listed exact and current, the backfilled metadata row legacy and counted apart, each lineage row once: the proposal fed by R and D on R alone, at depth 1, and the one fed by C and D, both at depth 1, on the lower of the two at depth 2 (${J(arts.map((e) => `${e.via}:${e.produced_by}:${e.legacy}`))})`);
     assert(lastOf("item") < firstOf("thought") && lastOf("thought") < firstOf("relation") && lastOf("relation") < firstOf("artifact") && J(all.entries.map((e) => e.key)) === J(byKey)
-        && J(Object.entries(all.counts).sort()) === J(Object.entries({ items: 3, live_items: 2, thoughts: 4, relations: 2, artifacts: arts.length, legacy: all.counts.legacy }).sort()),
+        && J(Object.entries(all.counts).sort()) === J(Object.entries({ items: 5, live_items: 3, thoughts: 5, relations: 2, artifacts: arts.length, legacy: all.counts.legacy }).sort()),
       `ordered action-first, items, thoughts, relations, artifacts, by key, and counted by class (${J(all.counts)})`);
 
     // A version asked about: the root's own fingerprint passed as the one replaced reads replaced; once the root is
@@ -5437,8 +5461,29 @@ console.log("\n[161] Migration 177: what correcting a thought touches (SMD-3897)
     // The work bound: three rows, the cut said; the rows emitted are the first three of the level's fixed order.
     const capped = await report(R, { cap: 3 });
     const walkRows = await q<{ c: string; id: string }>(`SELECT dependent_class AS c, dependent_id::text AS id FROM thought_impact_walk($1::uuid, NULL, 5, 3)`, [R]);
-    assert(capped.cut === "work" && capped.complete === false && capped.rows === 3 && capped.work_cap === 3 && walkRows.length === 4 && walkRows.slice(0, 3).every((r) => r.c === "thought") && walkRows[3].c === "walk",
-      `at a work bound of three rows the walk emits three, thoughts first, then its walk row, and the report says it was cut by the work bound (${J(walkRows.map((r) => r.c))})`);
+    assert(capped.cut === "work" && capped.complete === false && capped.rows === 3 && capped.work_cap === 3 && walkRows.length === 4 && walkRows.slice(0, 3).every((r) => r.c === "thought") && walkRows[3].c === "walk"
+        && capped.reached_depth === 1 && capped.visited === 1,
+      `at a work bound of three rows the walk emits three, thoughts first, then its walk row, and the report says it was cut by the work bound at depth 1, the root alone walked to a level's end (${J(walkRows.map((r) => r.c))})`);
+    // The bound's edges: exactly the rows is complete, one fewer is cut; a bound that level 1 fills exactly cuts at
+    // level 2 with nothing of it emitted, having reached depth 1.
+    const level1 = moved.entries.filter((e) => e.depth === 1).length;
+    const [exact, short, filled] = [await report(R, { cap: moved.rows }), await report(R, { cap: moved.rows - 1 }), await report(R, { cap: level1 })];
+    assert(exact.complete === true && exact.cut === "none" && exact.rows === moved.rows && short.cut === "work" && short.rows === moved.rows - 1
+        && filled.cut === "work" && filled.rows === level1 && filled.entries.every((e) => e.depth === 1) && filled.reached_depth === 1 && filled.visited === 1 + moved.entries.filter((e) => e.class === "thought" && e.depth === 1).length,
+      `a work bound of exactly the ${moved.rows} rows is complete, one fewer is cut; one that level 1's ${level1} rows fill is cut at level 2, depth 1 reached and its thoughts walked (${J([exact.cut, short.cut, filled.cut, filled.reached_depth, filled.visited])})`);
+
+    // One kind alone one row past the room: each probe keeps a row more than the room, so the cut is seen. P has two
+    // derived_from children and nothing else, P2 two open items and nothing else; at a bound of one row each is cut,
+    // and at two complete.
+    const P = await thought("a parent of two digests");
+    await thought("the first digest of the parent", { derived_from: [P] });
+    await thought("the second digest of the parent", { derived_from: [P] });
+    const P2 = await thought("a thought that raised two tasks");
+    await item("the first task", P2);
+    await item("the second task", P2);
+    const [p1, p2, q1, q2] = [await report(P, { cap: 1 }), await report(P, { cap: 2 }), await report(P2, { cap: 1 }), await report(P2, { cap: 2 })];
+    assert(p1.cut === "work" && p1.rows === 1 && p2.cut === "none" && p2.rows === 2 && q1.cut === "work" && q1.rows === 1 && q2.cut === "none" && q2.rows === 2,
+      `a level whose one kind is one row past the room is cut, the thoughts' probe and the items' alike, and complete with room for both (${J([p1.cut, p2.cut, q1.cut, q2.cut])})`);
 
     // A cycle: A rests on B and B on A (173 allows it). Each is listed once and the walk is complete; without the
     // seen set the pair would repeat to the depth bound.
@@ -5460,12 +5505,34 @@ console.log("\n[161] Migration 177: what correcting a thought touches (SMD-3897)
         narrow = (await tx.query<{ r: Report }>(`SELECT thought_impact($1::uuid) AS r`, [R])).rows[0].r;
       });
     } catch (e) { narrow = `raised: ${(e as Error).message.split("\n")[0]}`; }
+    // The same role on an id that is no thought: NULL, not a refusal by the forgotten ledger it cannot read.
+    let narrowGone: unknown = "unset";
+    try {
+      await db.transaction(async (tx) => {
+        await tx.exec(`SET LOCAL ROLE ${ROLE}`);
+        narrowGone = (await tx.query<{ r: unknown }>(`SELECT thought_impact('00000000-0000-4000-8000-0000000c0161'::uuid) AS r`)).rows[0].r;
+      });
+    } catch (e) { narrowGone = `raised: ${(e as Error).message.split("\n")[0]}`; }
+    assert(narrowGone === null, `a role that cannot read thought_forgotten asking about an id that is no thought is answered NULL (${J(narrowGone)})`);
     await db.exec(`DROP OWNED BY ${ROLE}; DROP ROLE ${ROLE}`);
+    // A role that reads everything but derivations: lineage named unread, no artifact and no lineage thought (L).
+    await db.exec(`DROP ROLE IF EXISTS ${ROLE}; CREATE ROLE ${ROLE}; GRANT SELECT ON thoughts, thought_facets, open_items, subject_repo_settings TO ${ROLE}`);
+    let noLineage: Report | string = "";
+    try {
+      await db.transaction(async (tx) => {
+        await tx.exec(`SET LOCAL ROLE ${ROLE}`);
+        noLineage = (await tx.query<{ r: Report }>(`SELECT thought_impact($1::uuid) AS r`, [R])).rows[0].r;
+      });
+    } catch (e) { noLineage = `raised: ${(e as Error).message.split("\n")[0]}`; }
+    await db.exec(`DROP OWNED BY ${ROLE}; DROP ROLE ${ROLE}`);
+    const nl = noLineage as unknown as Report;
+    assert(typeof noLineage !== "string" && J(nl.unread) === J(["lineage"]) && !nl.entries.some((e) => e.class === "artifact" || e.id === L) && nl.entries.some((e) => e.id === S && e.via === "support") && nl.counts.items === 5,
+      `a role reading all but derivations: lineage named unread, no artifact and no lineage thought, the support record and the items read (${typeof noLineage === "string" ? noLineage : J(nl.unread)})`);
     const nr = narrow as unknown as Report;
     assert(typeof narrow !== "string" && J(nr.unread) === J(["support", "citation", "relation", "item"]) && nr.complete === false && nr.cut === "none"
-        && J(nr.entries.filter((e) => e.class === "thought" && e.depth === 1).map((e) => `${e.id}:${e.via}`).sort()) === J([`${D}:derived_from`, `${S}:derived_from`].sort())
+        && J(nr.entries.filter((e) => e.class === "thought" && e.depth === 1).map((e) => `${e.id}:${e.via}`).sort()) === J([`${D}:derived_from`, `${S}:derived_from`, `${L}:section`].sort())
         && !nr.entries.some((e) => e.class === "item" || e.class === "relation") && nr.entries.some((e) => e.class === "artifact"),
-      `a role reading thoughts and derivations alone: support, citation, relation and item named unread, D and S listed by derived_from, no item or relation, the artifacts listed, incomplete (${typeof narrow === "string" ? narrow : J(nr.unread)})`);
+      `a role reading thoughts and derivations alone: support, citation, relation and item named unread, D and S listed by derived_from and L by its lineage row, no item or relation, the artifacts listed, incomplete (${typeof narrow === "string" ? narrow : J(nr.unread)})`);
 
     // As values: NULL for an id that is no thought and for NULL, {forgotten: true} for a forgotten one, BAD_CURSOR.
     const gone = "00000000-0000-4000-8000-000000000161";

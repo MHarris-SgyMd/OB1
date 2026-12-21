@@ -45,16 +45,19 @@
 --          lists, the deepest included, so the depth bound cuts thoughts
 --          alone.
 --        * relation: at the first level only, each active judged relation
---          (084) and thread edge (120) with the root on either side: the
---          relation's word, and whether the other thought is the newer or
---          the older; loose. Context, not dependency: never followed (the
---          maintainer, 2026-12-21). A relation's lineage row is not listed
---          again as an artifact.
+--          (084) and thread edge (120) with the root on either side, its word
+--          related, evolves or duplicate (a distinct verdict, 102, is a pair
+--          judged unrelated, and is left out), and whether the other thought
+--          is the newer or the older; loose. Context, not dependency: never
+--          followed (the maintainer, 2026-12-21). A relation's lineage row is
+--          never listed as an artifact, at any level: the root's are its
+--          relations, and a deeper thought's relations are not listed.
 --        * artifact: each lineage row a frontier thought fed whose artifact is
 --          not another thought — the thought's own vector, chunks, entities,
 --          metadata, subject; a proposal; a page section; a settled part —
---          once per row, on its first frontier input by id; exact, at that
---          input's fingerprint; legacy (061's backfill) said.
+--          once per row, on the lowest frontier input it can be listed on (a
+--          thought's own artifact on that thought); exact, at that input's
+--          fingerprint; legacy (061's backfill) said.
 --      An exact entry's version: replaced, when it rests on the root at
 --      p_fingerprint (the version a correction replaces); current, when its
 --      fingerprint is the thought's now; earlier otherwise. A loose entry has
@@ -64,10 +67,13 @@
 --      out thoughts first, then items, relations and artifacts, each in a
 --      fixed order, so a cap cuts the same way twice. The walk ends with one
 --      row of class `walk`: via its cut (none; depth, a thought at the depth
---      bound has a dependent not yet seen, found by walking one level more and
---      listing nothing from it; work, the work bound reached, rows may
---      follow), depth the deepest level a thought was found at, visited the
---      thoughts walked, the root included, and relation the record kinds the
+--      bound has a dependent not yet seen, found by probing one level more,
+--      where no thought is listed but the deepest thoughts' items and
+--      artifacts are; work, the work bound reached, rows may follow — it
+--      outranks depth, since a walk with more room would say the rest), depth
+--      the deepest level a thought was listed at, visited the thoughts walked
+--      to the end of a level, the root included (under a work cut, not the
+--      thoughts of the level cut short), and relation the record kinds the
 --      role cannot read, comma-joined.
 --   2. thought_impact(p_thought, p_fingerprint, p_max_depth, p_work_cap,
 --      p_after, p_limit) → jsonb: the report. It walks, orders every row
@@ -84,7 +90,9 @@
 --      class (items, the live items, thoughts, relations, artifacts, legacy
 --      rows) and unread. {forgotten: true} for a forgotten thought; NULL for
 --      an id that is no thought; {ok: false, error: BAD_CURSOR} for a cursor
---      that is not an entry's key.
+--      not shaped as an entry's key. A key from another walk (another thought,
+--      other bounds) is shaped as one and is paged after: binding a cursor to
+--      its walk is its caller's (SMD-3897 PR 2).
 --   3. Coverage. A read the role cannot make is left out and named in unread:
 --      support, citation and relation when it cannot read thought_facets
 --      (derived_from is then listed with no record's say), lineage when it
@@ -103,8 +111,14 @@
 --   Each level is a probe per record kind on the frontier, each by an index:
 --   173's GIN on support entries, 042's citation source index, 025's GIN on
 --   derived_from, 061's GIN on lineage inputs, 117's origin index, 084's
---   relation target index. A thought is expanded once. Every page walks again:
---   a page costs the walk, which the work bound caps.
+--   relation target index. A thought is expanded once, and a thought already
+--   seen is left out by a hashed NOT IN. The work bound caps the rows a walk
+--   emits, and so the thoughts it expands; each probe keeps, in the level's
+--   order, one row more than the bound leaves room for, and past the depth
+--   bound one row. A probe's index scan still reads every dependent of its
+--   frontier: a thought with 50,000 derived_from children costs about a
+--   fifth of a second at any bound (review pass 1, Postgres 16 on a laptop).
+--   Every page walks again, so a page costs a walk.
 --
 -- SAFETY
 --   Two new functions, STABLE, SECURITY INVOKER, PUBLIC's EXECUTE as every
@@ -195,7 +209,8 @@ DECLARE
   v_reached   int := 0;
   v_visited   int := 1;
   v_emitted   int := 0;
-  v_room      int;
+  v_room      int;      -- the rows the work bound leaves
+  v_take      int;      -- what a thought probe takes this level
   v_rows      int;
   v_cut       text := 'none';
   -- ob1:impact-walk-bounded — a CONTRACT SENTINEL (the 014 convention), read
@@ -212,126 +227,168 @@ BEGIN
 
   WHILE cardinality(v_frontier) > 0 LOOP
     v_depth := v_depth + 1;
+    -- Each probe below takes, in the order the level goes out, one row more
+    -- than the work bound leaves room for: enough to emit the room and to see
+    -- that more follow, so no level builds more than the bound can use (its
+    -- index probes still read every dependent of the frontier). Past the depth
+    -- bound a thought probe takes one row: it only says whether the walk was
+    -- cut there.
+    v_room := v_cap - v_emitted;
+    v_take := CASE WHEN v_depth > v_max_depth THEN 1 ELSE v_room + 1 END;
 
     -- Thoughts resting on the frontier, by each "rests on" edge. Each kind is
     -- its own statement, run only when the role reads its table: a privilege
     -- is checked for every table a statement names, its WHERE false or not.
-    -- A row names its dependent, what it rests on, and that one's fingerprint
-    -- now (pfp), from which its version is read below.
+    -- A thought already seen is left out by NOT IN over the seen set, which
+    -- Postgres hashes; `= ANY` scans the array for every row (review pass 1:
+    -- 85% of a dense level's time). The frontier is in the seen set, so no
+    -- thought rests on itself here.
     v_edges := '[]';
     IF v_facets THEN
       v_edges := v_edges || COALESCE((
-        SELECT jsonb_agg(jsonb_build_object('c', 'thought', 'id', s.thought_id, 'par', w.node, 'via', 'support',
-                                            'rel', x.value->>'relation',
-                                            'set', CASE WHEN jsonb_typeof(x.value->'set') = 'number' THEN (x.value->>'set')::int END,
-                                            'exact', true, 'fp', x.value->>'source_fingerprint', 'rec', s.id))
-          FROM unnest(v_frontier) AS w(node)
-          JOIN thought_facets s
-            ON s.kind = 'support'
-           AND s.payload->'entries' @> jsonb_build_array(jsonb_build_object('source_id', w.node::text))
-          CROSS JOIN LATERAL jsonb_array_elements(s.payload->'entries') x
-         WHERE x.value->>'source_id' = w.node::text
-           AND thought_facet_active(s)
-           AND s.thought_id <> w.node
-           AND NOT (s.thought_id = ANY(v_seen))), '[]');
+        SELECT jsonb_agg(q.o ORDER BY q.k1, q.k2, q.k3, q.k4) FROM (
+          SELECT jsonb_build_object('c', 'thought', 'id', s.thought_id, 'par', w.node, 'via', 'support',
+                                    'rel', x.value->>'relation', 'set', x.n, 'exact', true,
+                                    'fp', x.value->>'source_fingerprint', 'rec', s.id) AS o,
+                 s.thought_id AS k1, w.node AS k2, s.id AS k3, x.n AS k4
+            FROM unnest(v_frontier) AS w(node)
+            JOIN thought_facets s
+              ON s.kind = 'support'
+             AND s.payload->'entries' @> jsonb_build_array(jsonb_build_object('source_id', w.node::text))
+            CROSS JOIN LATERAL (SELECT e.value, CASE WHEN jsonb_typeof(e.value->'set') = 'number' THEN (e.value->>'set')::int END AS n
+                                  FROM jsonb_array_elements(s.payload->'entries') e) x
+           WHERE x.value->>'source_id' = w.node::text
+             AND thought_facet_active(s)
+             AND s.thought_id NOT IN (SELECT unnest(v_seen))
+           ORDER BY k1, k2, k3, k4 NULLS FIRST
+           LIMIT v_take) q), '[]');
       v_edges := v_edges || COALESCE((
-        SELECT jsonb_agg(jsonb_build_object('c', 'thought', 'id', c.thought_id, 'par', w.node, 'via', 'citation',
-                                            'rel', c.payload->>'stance', 'exact', false, 'rec', c.id))
-          FROM unnest(v_frontier) AS w(node)
-          JOIN thought_facets c ON c.kind = 'citation' AND c.payload->>'source_id' = w.node::text
-         WHERE thought_facet_active(c)
-           AND c.thought_id <> w.node
-           AND NOT (c.thought_id = ANY(v_seen))), '[]');
+        SELECT jsonb_agg(q.o ORDER BY q.k1, q.k2, q.k3) FROM (
+          SELECT jsonb_build_object('c', 'thought', 'id', c.thought_id, 'par', w.node, 'via', 'citation',
+                                    'rel', c.payload->>'stance', 'exact', false, 'rec', c.id) AS o,
+                 c.thought_id AS k1, w.node AS k2, c.id AS k3
+            FROM unnest(v_frontier) AS w(node)
+            JOIN thought_facets c ON c.kind = 'citation' AND c.payload->>'source_id' = w.node::text
+           WHERE thought_facet_active(c)
+             AND c.thought_id NOT IN (SELECT unnest(v_seen))
+           ORDER BY k1, k2, k3
+           LIMIT v_take) q), '[]');
       -- ob1:support-record-replaces-derived-from (173): a thought with an
       -- active support record rests on what its record names, alone.
       v_edges := v_edges || COALESCE((
-        SELECT jsonb_agg(jsonb_build_object('c', 'thought', 'id', t.id, 'par', w.node, 'via', 'derived_from', 'exact', false))
-          FROM unnest(v_frontier) AS w(node)
-          JOIN thoughts t ON t.derived_from @> jsonb_build_array(w.node::text)
-         WHERE t.id <> w.node
-           AND NOT (t.id = ANY(v_seen))
-           AND NOT EXISTS (SELECT 1 FROM thought_facets s WHERE s.thought_id = t.id AND s.kind = 'support' AND thought_facet_active(s))), '[]');
+        SELECT jsonb_agg(q.o ORDER BY q.k1, q.k2) FROM (
+          SELECT jsonb_build_object('c', 'thought', 'id', t.id, 'par', w.node, 'via', 'derived_from', 'exact', false) AS o,
+                 t.id AS k1, w.node AS k2
+            FROM unnest(v_frontier) AS w(node)
+            JOIN thoughts t ON t.derived_from @> jsonb_build_array(w.node::text)
+           WHERE t.id NOT IN (SELECT unnest(v_seen))
+             AND NOT EXISTS (SELECT 1 FROM thought_facets s WHERE s.thought_id = t.id AND s.kind = 'support' AND thought_facet_active(s))
+           ORDER BY k1, k2
+           LIMIT v_take) q), '[]');
     ELSE
       -- No record can be read, so derived_from is listed as it stands; unread
       -- names support.
       v_edges := v_edges || COALESCE((
-        SELECT jsonb_agg(jsonb_build_object('c', 'thought', 'id', t.id, 'par', w.node, 'via', 'derived_from', 'exact', false))
-          FROM unnest(v_frontier) AS w(node)
-          JOIN thoughts t ON t.derived_from @> jsonb_build_array(w.node::text)
-         WHERE t.id <> w.node
-           AND NOT (t.id = ANY(v_seen))), '[]');
+        SELECT jsonb_agg(q.o ORDER BY q.k1, q.k2) FROM (
+          SELECT jsonb_build_object('c', 'thought', 'id', t.id, 'par', w.node, 'via', 'derived_from', 'exact', false) AS o,
+                 t.id AS k1, w.node AS k2
+            FROM unnest(v_frontier) AS w(node)
+            JOIN thoughts t ON t.derived_from @> jsonb_build_array(w.node::text)
+           WHERE t.id NOT IN (SELECT unnest(v_seen))
+           ORDER BY k1, k2
+           LIMIT v_take) q), '[]');
     END IF;
     IF v_lineage THEN
       v_edges := v_edges || COALESCE((
-        SELECT jsonb_agg(jsonb_build_object('c', 'thought', 'id', d.artifact_id, 'par', w.node, 'via', d.artifact_kind,
-                                            'exact', true, 'fp', d.input_fingerprints[array_position(d.input_ids, w.node)],
-                                            'rec', d.id, 'legacy', COALESCE(d.recipe->>'legacy' = 'true', false), 'pass', d.produced_by))
-          FROM unnest(v_frontier) AS w(node)
-          JOIN derivations d ON d.input_ids @> ARRAY[w.node]
-         WHERE d.artifact_id <> w.node
-           AND NOT (d.artifact_id = ANY(v_seen))
-           AND EXISTS (SELECT 1 FROM thoughts a WHERE a.id = d.artifact_id)), '[]');
+        SELECT jsonb_agg(q.o ORDER BY q.k1, q.k2, q.k3, q.k4) FROM (
+          SELECT jsonb_build_object('c', 'thought', 'id', d.artifact_id, 'par', w.node, 'via', d.artifact_kind,
+                                    'exact', true, 'fp', d.input_fingerprints[array_position(d.input_ids, w.node)],
+                                    'rec', d.id, 'legacy', COALESCE(d.recipe->>'legacy' = 'true', false), 'pass', d.produced_by) AS o,
+                 d.artifact_id AS k1, w.node AS k2, d.artifact_kind AS k3, d.id AS k4
+            FROM unnest(v_frontier) AS w(node)
+            JOIN derivations d ON d.input_ids @> ARRAY[w.node]
+           WHERE d.artifact_id NOT IN (SELECT unnest(v_seen))
+             AND EXISTS (SELECT 1 FROM thoughts a WHERE a.id = d.artifact_id)
+           ORDER BY k1, k2, k3, k4
+           LIMIT v_take) q), '[]');
     END IF;
-    -- Past the depth bound the level lists no thought: it only says whether
-    -- the walk was cut there.
     IF v_depth > v_max_depth THEN
       IF jsonb_array_length(v_edges) > 0 THEN v_cut := 'depth'; END IF;
       v_edges := '[]';
     END IF;
     v_level := v_edges;
 
-    -- Open items raised from the frontier: any status, said.
+    -- Open items raised from the frontier: any status, said. Listed for the
+    -- thoughts past the depth bound too.
     IF v_items THEN
       v_level := v_level || COALESCE((
-        SELECT jsonb_agg(jsonb_build_object('c', 'item', 'id', i.item_id, 'par', i.origin_thought_id, 'via', 'origin',
-                                            'rel', i.status, 'exact', false, 'rec', i.item_id))
-          FROM open_items i
-         WHERE i.origin_thought_id = ANY(v_frontier)), '[]');
+        SELECT jsonb_agg(q.o ORDER BY q.k1, q.k2) FROM (
+          SELECT jsonb_build_object('c', 'item', 'id', i.item_id, 'par', i.origin_thought_id, 'via', 'origin',
+                                    'rel', i.status, 'exact', false, 'rec', i.item_id) AS o,
+                 i.item_id AS k1, i.origin_thought_id AS k2
+            FROM open_items i
+           WHERE i.origin_thought_id = ANY(v_frontier)
+           ORDER BY k1, k2
+           LIMIT v_room + 1) q), '[]');
     END IF;
 
     -- The root's judged relations and thread edges, either side: context, at
-    -- the first level, never followed. A target is cast under its pattern, so
-    -- a raw write's bad one is left out rather than raised.
+    -- the first level, never followed. related, evolves and duplicate alone:
+    -- distinct (102) is a pair judged unrelated (review pass 1). A target is
+    -- cast under its pattern, so a raw write's bad one is left out rather
+    -- than raised.
     IF v_depth = 1 AND v_facets THEN
       v_level := v_level || COALESCE((
-        SELECT jsonb_agg(r.o)
-          FROM (SELECT jsonb_build_object('c', 'relation', 'id', f.thought_id, 'par', p_thought, 'via', f.payload->>'relation',
-                                          'rel', 'newer', 'exact', false, 'rec', f.id) AS o
-                  FROM thought_facets f
-                 WHERE f.kind = 'relation' AND f.payload->>'target' = p_thought::text AND thought_facet_active(f)
-                   AND f.thought_id <> p_thought
-                UNION ALL
-                SELECT jsonb_build_object('c', 'relation', 'id', (f.payload->>'target')::uuid, 'par', p_thought, 'via', f.payload->>'relation',
-                                          'rel', 'older', 'exact', false, 'rec', f.id)
-                  FROM thought_facets f
-                 WHERE f.kind = 'relation' AND f.thought_id = p_thought AND thought_facet_active(f)
-                   AND CASE WHEN (f.payload->>'target') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-                            THEN (f.payload->>'target')::uuid <> p_thought ELSE false END) r), '[]');
+        SELECT jsonb_agg(q.o ORDER BY q.k1, q.k2, q.k3) FROM (
+          SELECT r.o, r.k1, r.k2, r.k3 FROM (
+            SELECT jsonb_build_object('c', 'relation', 'id', f.thought_id, 'par', p_thought, 'via', f.payload->>'relation',
+                                      'rel', 'newer', 'exact', false, 'rec', f.id) AS o,
+                   f.thought_id AS k1, f.payload->>'relation' AS k2, f.id AS k3
+              FROM thought_facets f
+             WHERE f.kind = 'relation' AND f.payload->>'target' = p_thought::text AND thought_facet_active(f)
+               AND f.payload->>'relation' IN ('related', 'evolves', 'duplicate')
+               AND f.thought_id <> p_thought
+            UNION ALL
+            SELECT jsonb_build_object('c', 'relation', 'id', (f.payload->>'target')::uuid, 'par', p_thought, 'via', f.payload->>'relation',
+                                      'rel', 'older', 'exact', false, 'rec', f.id),
+                   (f.payload->>'target')::uuid, f.payload->>'relation', f.id
+              FROM thought_facets f
+             WHERE f.kind = 'relation' AND f.thought_id = p_thought AND thought_facet_active(f)
+               AND f.payload->>'relation' IN ('related', 'evolves', 'duplicate')
+               AND CASE WHEN (f.payload->>'target') ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                        THEN (f.payload->>'target')::uuid <> p_thought ELSE false END) r
+           ORDER BY r.k1, r.k2, r.k3
+           LIMIT v_room + 1) q), '[]');
     END IF;
 
-    -- The frontier's mechanical artifacts: each lineage row once, on its first
-    -- frontier input by id; a relation's row is the relation above, and a row
-    -- whose artifact is another thought is a thought row.
+    -- The frontier's mechanical artifacts: each lineage row once, on the
+    -- lowest frontier input it can be listed on (a thought's own artifact on
+    -- the thought); a relation's row is the relation's (listed at the first
+    -- level alone), and a row whose artifact is another thought is a thought
+    -- row.
     IF v_lineage THEN
       v_level := v_level || COALESCE((
-        SELECT jsonb_agg(a.o)
-          FROM (SELECT DISTINCT ON (d.id)
-                       jsonb_build_object('c', 'artifact', 'id', d.artifact_id, 'par', w.node, 'via', d.artifact_kind,
-                                          'exact', true, 'fp', d.input_fingerprints[array_position(d.input_ids, w.node)],
-                                          'rec', d.id, 'legacy', COALESCE(d.recipe->>'legacy' = 'true', false), 'pass', d.produced_by) AS o
-                  FROM unnest(v_frontier) AS w(node)
-                  JOIN derivations d ON d.input_ids @> ARRAY[w.node]
-                 WHERE d.artifact_kind <> 'relation'
-                   AND NOT (d.id = ANY(v_rows_seen))
-                   AND (d.artifact_id = w.node OR NOT EXISTS (SELECT 1 FROM thoughts x WHERE x.id = d.artifact_id))
-                 ORDER BY d.id, w.node) a), '[]');
+        SELECT jsonb_agg(q.o ORDER BY q.k1, q.k2, q.k3, q.k4) FROM (
+          SELECT a.o, a.k1, a.k2, a.k3, a.k4 FROM (
+            SELECT DISTINCT ON (d.id)
+                   jsonb_build_object('c', 'artifact', 'id', d.artifact_id, 'par', w.node, 'via', d.artifact_kind,
+                                      'exact', true, 'fp', d.input_fingerprints[array_position(d.input_ids, w.node)],
+                                      'rec', d.id, 'legacy', COALESCE(d.recipe->>'legacy' = 'true', false), 'pass', d.produced_by) AS o,
+                   d.artifact_id AS k1, w.node AS k2, d.artifact_kind AS k3, d.id AS k4
+              FROM unnest(v_frontier) AS w(node)
+              JOIN derivations d ON d.input_ids @> ARRAY[w.node]
+             WHERE d.artifact_kind <> 'relation'
+               AND d.id NOT IN (SELECT unnest(v_rows_seen))
+               AND (d.artifact_id = w.node OR NOT EXISTS (SELECT 1 FROM thoughts x WHERE x.id = d.artifact_id))
+             ORDER BY d.id, w.node) a
+           ORDER BY a.k1, a.k2, a.k3, a.k4
+           LIMIT v_room + 1) q), '[]');
     END IF;
 
     -- Emit the level, as far as the work bound allows: thoughts, items,
     -- relations, artifacts, each by its dependent, what it rests on, the
     -- edge, the record and the set, so a cut is the same twice. An exact
     -- row's version is read against what it rests on as that stands now.
-    v_room := v_cap - v_emitted;
     RETURN QUERY
       SELECT r.c, v_depth, r.id, r.par, r.via, r.rel, r.set, r.exact, r.fp,
              CASE WHEN r.fp IS NULL THEN NULL
@@ -344,6 +401,9 @@ BEGIN
        LIMIT v_room;
     GET DIAGNOSTICS v_rows = ROW_COUNT;
     v_emitted := v_emitted + v_rows;
+    -- A cut by the work bound outranks one by the depth bound: the walk did
+    -- not reach the end of its last level, and a walk with more room would
+    -- say the rest.
     IF jsonb_array_length(v_level) > v_room THEN
       v_cut := 'work';
       -- Thoughts go out first, so one went out at this depth if there was room.
@@ -351,7 +411,8 @@ BEGIN
       EXIT;
     END IF;
 
-    -- The next frontier: the thoughts this level found, each once.
+    -- The next frontier: the thoughts this level found, each once. A level
+    -- that went out whole took no probe's last row, so none was cut short.
     SELECT array_agg(DISTINCT (e->>'id')::uuid) INTO v_next FROM jsonb_array_elements(v_edges) e;
     v_frontier := COALESCE(v_next, '{}');
     IF cardinality(v_frontier) > 0 THEN v_reached := v_depth; END IF;
@@ -366,7 +427,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION thought_impact_walk(uuid, text, int, int) IS
-  'What rests on a thought, walked down (SMD-3897): level by level from p_thought with a walk-global seen set (026''s shape: each thought expanded once, so a cycle ends there), one row per dependency found. dependent_class thought: a thought resting on one the walk holds, found once at its first level, through an active support record''s entry (via support, its relation and set_no; exact, at the source fingerprint recorded), an active citation (via citation, its stance; loose), derived_from on a thought with no active support record (via derived_from; loose) or a lineage row whose artifact is another thought (via its kind; exact) — the edges the walk follows; one found at p_max_depth is listed and not expanded. item: an open item raised from a thought the walk holds (via origin, relation its status; loose), for every thought listed. relation: at depth 1 only, each active judged relation or thread edge with p_thought on either side (via its word, relation newer or older: the other thought''s side; loose; never followed). artifact: each lineage row a thought the walk holds fed, but a relation''s and one whose artifact is another thought, once, on its first input by id (via its kind, produced_by, legacy; exact). version, for an exact row: replaced (it rests on p_thought at p_fingerprint), current (at the fingerprint that thought has now) or earlier. p_max_depth clamped 1..10 (default 5), p_work_cap (rows) 1..10000 (default 10000); rows go out level by level, each level thoughts, items, relations, artifacts, in a fixed order. Last, one row of class walk: via the cut (none; depth: a thought at the depth bound has a dependent not yet seen; work: the work bound reached), depth the deepest level a thought was found at, visited the thoughts walked with the root, relation the kinds the role cannot read, comma-joined (support, citation and relation without thought_facets — derived_from then listed as it stands —, lineage without derivations, item without open_items). Nothing for an id that is no thought. Sentinel ob1:impact-walk-bounded. STABLE. Migration 177 / SMD-3897.';
+  'What rests on a thought, walked down (SMD-3897): level by level from p_thought with a walk-global seen set (026''s shape: each thought expanded once, so a cycle ends there), one row per dependency found. dependent_class thought: a thought resting on one the walk holds, found once at its first level, through an active support record''s entry (via support, its relation and set_no; exact, at the source fingerprint recorded), an active citation (via citation, its stance; loose), derived_from on a thought with no active support record (via derived_from; loose) or a lineage row whose artifact is another thought (via its kind; exact) — the edges the walk follows; one found at p_max_depth is listed and not expanded. item: an open item raised from a thought the walk holds (via origin, relation its status; loose), for every thought listed. relation: at depth 1 only, each active judged relation or thread edge with p_thought on either side, its word related, evolves or duplicate (a distinct verdict is left out) (via its word, relation newer or older: the other thought''s side; loose; never followed). artifact: each lineage row a thought the walk holds fed, but a relation''s and one whose artifact is another thought, once, on the lowest frontier input it can be listed on (via its kind, produced_by, legacy; exact). version, for an exact row: replaced (it rests on p_thought at p_fingerprint), current (at the fingerprint that thought has now) or earlier. p_max_depth clamped 1..10 (default 5), p_work_cap (rows) 1..10000 (default 10000); rows go out level by level, each level thoughts, items, relations, artifacts, in a fixed order. Last, one row of class walk: via the cut (none; depth: a thought at the depth bound has a dependent not yet seen; work: the work bound reached, which outranks depth), depth the deepest level a thought was listed at, visited the thoughts walked to the end of a level with the root, relation the kinds the role cannot read, comma-joined (support, citation and relation without thought_facets — derived_from then listed as it stands —, lineage without derivations, item without open_items). Nothing for an id that is no thought. Sentinel ob1:impact-walk-bounded. STABLE. Migration 177 / SMD-3897.';
 
 -- ---------------------------------------------------------------------------
 -- 2. thought_impact — the report, ordered and paged
@@ -395,8 +456,13 @@ BEGIN
   END IF;
   SELECT COALESCE(t.content_fingerprint, content_fingerprint_of(t.content)) INTO v_fp FROM thoughts t WHERE t.id = p_thought;
   IF NOT FOUND THEN
-    IF has_table_privilege('thought_forgotten', 'SELECT') AND EXISTS (SELECT 1 FROM thought_forgotten f WHERE f.thought_id = p_thought) THEN
-      RETURN jsonb_build_object('forgotten', true);
+    -- Two statements: a privilege is checked for every table a statement
+    -- names, so one IF holding both would raise for a role without the
+    -- ledger (review pass 1).
+    IF has_table_privilege('thought_forgotten', 'SELECT') THEN
+      IF EXISTS (SELECT 1 FROM thought_forgotten f WHERE f.thought_id = p_thought) THEN
+        RETURN jsonb_build_object('forgotten', true);
+      END IF;
     END IF;
     RETURN NULL;
   END IF;
@@ -461,4 +527,4 @@ END;
 $$;
 
 COMMENT ON FUNCTION thought_impact(uuid, text, int, int, text, int) IS
-  'What correcting a thought touches (SMD-3897): thought_impact_walk''s rows, ordered action-first — items (open and proposed before done and dropped), then thoughts, relations and artifacts, each by depth, then dependent, what it rests on, edge, record and set — and one page of p_limit (1..500, default 100) after the cursor p_after: {thought_id, fingerprint (now), replaced (p_fingerprint), max_depth, work_cap (as clamped), complete (no cut and nothing unread), cut (none | depth | work), reached_depth, visited, rows, counts {items, live_items, thoughts, relations, artifacts, legacy}, unread [kinds], entries [{class, depth, id, rests_on, via, relation, set, exact, fingerprint, version, record_id, legacy, produced_by, key}], next (the key to pass as p_after for the next page; null on the last)}. Each page walks again and continues after the key, so no entry repeats while the rows stand still. Recorded dependencies only: a mention is none. {forgotten: true} for a forgotten thought, NULL for an id that is no thought, {ok: false, error: BAD_CURSOR} for a p_after that is not an entry''s key. STABLE. Migration 177 / SMD-3897.';
+  'What correcting a thought touches (SMD-3897): thought_impact_walk''s rows, ordered action-first — items (open and proposed before done and dropped), then thoughts, relations and artifacts, each by depth, then dependent, what it rests on, edge, record and set — and one page of p_limit (1..500, default 100) after the cursor p_after: {thought_id, fingerprint (now), replaced (p_fingerprint), max_depth, work_cap (as clamped), complete (no cut and nothing unread), cut (none | depth | work), reached_depth, visited, rows, counts {items, live_items, thoughts, relations, artifacts, legacy}, unread [kinds], entries [{class, depth, id, rests_on, via, relation, set, exact, fingerprint, version, record_id, legacy, produced_by, key}], next (the key to pass as p_after for the next page; null on the last)}. Each page walks again and continues after the key, so no entry repeats while the rows stand still. Recorded dependencies only: a mention is none. {forgotten: true} for a forgotten thought, NULL for an id that is no thought, {ok: false, error: BAD_CURSOR} for a p_after not shaped as an entry''s key (a key from another walk is paged after: binding a cursor to its walk is the caller''s). STABLE. Migration 177 / SMD-3897.';
