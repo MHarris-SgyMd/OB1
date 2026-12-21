@@ -167,7 +167,7 @@ async function shape(sql: SQL): Promise<{ columns: string; functions: string }> 
 /*
  * Helpers several sections share, each declared once (SMD-4305).
  * One that queries the database takes the section's connection first. The two that open a section's database,
- * schemaBefore and brainBefore at the block's end, reach it by URL_ instead: a section that starts from the file
+ * schemaBefore and brainBefore at the block's end, reach it by URL_ instead. A section that starts from the file
  * before a migration opens with `const sql = await brainBefore(stop)`, or `await schemaBefore(stop)` when it connects
  * later or not at all; one that needs every migration calls `resetSchema(URL_, OPTS)`.
  */
@@ -269,13 +269,10 @@ const lockWaitOf = async (sql: SQL, pid: number, answered: Promise<unknown>) => 
 const settledPart = async (sql: SQL, key: string, o: string, n: string, statement: string, shownBy: string) =>
   String(((await sql`SELECT record_settled_part(${o}::uuid, ${n}::uuid, 'older', ${statement}, ${shownBy}, 'updates', 'made up for the upgrade', ${key}, ${await fingerprintOfContent(sql, o)}, ${await fingerprintOfContent(sql, n)}, '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
 
-/**
- * test-support's resetSchema up to `stop`: drop the schema, then apply every migration whose file sorts before it,
- * the state a section's upgrade starts from. It and brainBefore reach the database by URL_, not by a connection.
- */
+/** test-support's resetSchema up to `stop`: drop the schema, then apply every migration whose file sorts before `stop`. */
 const schemaBefore = (stop: string) => resetSchema(URL_, { ...OPTS, only: (f) => f < stop });
 
-/** `schemaBefore(stop)`, then one connection to the database, by URL_; the section closes it. */
+/** `schemaBefore(stop)`, then one connection to the database; the section closes it. */
 const brainBefore = async (stop: string) => {
   await schemaBefore(stop);
   return new SQL({ url: URL_, max: 1 });
