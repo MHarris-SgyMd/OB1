@@ -54,13 +54,13 @@ decision 1, `operator-surface-tiers.md`):
   including each tool's own MCP client.
 
 **Amended by SMD-3215** (`brain-coordinator.md`, accepted 2026-10-28; not
-yet built):
+yet built, but for two key scopes, SMD-5499):
 - Decision 2 is reversed: n8n becomes a default service of every brain,
   not an opt-in profile, so a brain plus Claude Code runs it too.
-- Decision 4's REST-core boundary holds. A plugin workflow holds a `run`
-  key that grants nothing alone; with an open run's id it acts as that
-  run's caller within the run's bound, writes included. A template still
-  holds no standing write key.
+- Decision 4's REST-core boundary holds. A plugin workflow holds its
+  plugin's `run` key, which grants nothing alone; with an open run's id it
+  acts as that run's caller within the run's bound, writes included. A
+  template still holds no standing write key.
 - Decision 5: OB1 still ships templates, now also each plugin's workflows
   (`plugins/<name>/workflows/`), and n8n becomes the runtime for plugin
   operations.
@@ -70,13 +70,16 @@ yet built):
 - Gate 2: brain content passes through n8n's memory during a plugin run and
   is saved nowhere in n8n, since a plugin workflow saves no run. "Nothing
   holds a write key" becomes the `run` key's rule.
-  Measured on 2026-12-18 (`brain-coordinator.md`, "Measured"): the reason
+  Measured on 2026-12-18 (`brain-coordinator-measured.md`): the reason
   given does not hold. n8n 2.40.6 wrote its trigger's request to its store with
   saving on and with saving off in a workflow's settings. The maintainer
   decided that day that a run's input goes by reference. Measured that way,
   nothing was saved of JSON that nodes carried; an `application/octet-stream`
   response left to the node was, and so was a node's data with progress
-  saving on. Neither record is rewritten to the decision yet (SMD-5535).
+  saving on. Both records now follow the decision (SMD-5535, 2026-12-21):
+  the trigger gets a one-time handle, the workflow fetches the input from
+  the REST core, and the lint keeps a node's data out of n8n's store
+  (`brain-coordinator.md`, row 15 and "What n8n runs with").
 - Gate 1's reading holds. With decision 2 reversed, every brain runs
   software under the SUL, which the maintainer accepted.
 

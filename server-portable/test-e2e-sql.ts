@@ -3102,7 +3102,7 @@ console.log("\n[14] brain_info and the keyed /health body read the live database
 
     // A server role granted capture and server — no worker group — reads the
     // queue: the server group's SELECT on supersession_proposals (SMD-2680).
-    const { grantStatements } = await import("../db/config.mjs");
+    const { grantStatements } = await import("../db/grants.mjs");
     await sql.unsafe(`DROP ROLE IF EXISTS e2e_server_only`);
     await sql.unsafe(`CREATE ROLE e2e_server_only LOGIN PASSWORD 'server'`);
     await sql.unsafe(`GRANT USAGE ON SCHEMA public TO e2e_server_only`);
@@ -4960,7 +4960,7 @@ console.log("\n[27] plan_context's deadline over a provider that never answers (
 console.log("\n[28] thought_impact over MCP, backed by SQL (SMD-3897 PR 2, migration 177): the real server answers what correcting a thought touches, the open item raised from it first, its summary and citing note after, a note that only mentions it left out and the coverage line said; a server role granted capture and server alone, without the items group, answers the same walk with the item left out and named unread, the walk not complete");
 {
   const sql = new SQL({ url: URL_, max: 1 });
-  const { grantStatements } = await import("../db/config.mjs");
+  const { grantStatements } = await import("../db/grants.mjs");
   const ins = async (content: string, derived: string[] | null = null) =>
     String((await sql`INSERT INTO thoughts (content, metadata, derived_from) VALUES (${content}, '{}'::jsonb, ${derived}::jsonb) RETURNING id`)[0].id);
   const made: string[] = [];
