@@ -8,12 +8,36 @@
 import { isoTimestamp } from "./store.ts";
 import { isRecord } from "./is-record.ts";
 
-/** Why an approval is not live (174's ob1_approval_read): closed (replaced, withdrawn), or its agent no decider now or holding no key not revoked. */
-export const NOT_LIVE_REASONS = ["replaced", "withdrawn", "not_a_decider", "no_active_key"] as const;
+/**
+ * Why an approval is not live (174's ob1_approval_read): closed (replaced, withdrawn), or its agent no decider now or
+ * holding no key not revoked; since 176 (SMD-5001), a decider not of operator kind whose text is not trusted.
+ */
+export const NOT_LIVE_REASONS = ["replaced", "withdrawn", "not_a_decider", "no_active_key", "untrusted_text"] as const;
 export type NotLiveReason = (typeof NOT_LIVE_REASONS)[number];
 /** Why the brain holds no readable copy of a ticket's text (174's ob1_approval_copy problem_code). */
 export const COPY_PROBLEMS = ["no_copy", "media_type", "not_json", "shape"] as const;
 export type CopyProblem = (typeof COPY_PROBLEMS)[number];
+/** A ticket text's class (176's ob1_text_class, SMD-5001). */
+export const TEXT_CLASSES = ["trusted", "outside", "unknown"] as const;
+export type TextClassWord = (typeof TEXT_CLASSES)[number];
+/** A source as 176 names one: in `unchecked`, a commit or pull request the runner is to check (SMD-5001 PR 3). */
+export type TextSource = { kind: string; ref: string };
+/**
+ * One entry of a class's `outside`: the record that made the text outside (withdraw_ticket_text takes its id), its
+ * writer, and the source, when one did, with why.
+ */
+export type TextOutside = { record: string | null; kind: string | null; ref: string | null; writer: string | null; why: string };
+/**
+ * 176's class of a ticket's text: trusted, outside or unknown, by the operator's record or the sources cited, why, the
+ * first ten outside sources or records, and the commits and pull requests the runner is to check.
+ */
+export type TextClass = {
+  class: TextClassWord;
+  by: "operator" | "sources" | null;
+  why: string;
+  outside: TextOutside[];
+  unchecked: TextSource[];
+};
 
 /** The decider an approval names, stamped from the key that approved, never from an argument. */
 export type ApprovalDecider = { name: string; agentId: string; kind: string | null; declared: boolean };
@@ -45,6 +69,13 @@ export type Approval = {
   notLive?: NotLiveReason[] | null;
   /** Both hashes equal the brain's copy now; null when there is no copy. */
   matchesCopy?: boolean | null;
+  /**
+   * 176: the class of the text approved, and the commits and pull requests it rests on, for the runner to check; null
+   * when the approval is closed or its decider of operator kind (the lower of the kind stored on it and the kind now),
+   * whose approvals read no provenance.
+   */
+  textClass?: TextClassWord | null;
+  textUnchecked?: TextSource[] | null;
 };
 /** The brain's copy of a ticket's text: its two hashes and when it was copied. */
 export type ApprovalCopy = { titleSha256: string; descriptionSha256: string; copiedAt: string; linearUpdatedAt: string | null };
@@ -52,7 +83,7 @@ export type ApprovalCopy = { titleSha256: string; descriptionSha256: string; cop
 export type CopyProblemOf = { problem: string; problemCode: CopyProblem };
 
 /** The refusal codes 174's writers answer with. */
-export const APPROVAL_REFUSAL_CODES = ["APPROVAL_UNATTRIBUTED", "READ_ONLY_KEY", "NOT_A_DECIDER", "NO_ACTIVE_KEY", "NO_BOARD_COPY", "TEXT_DIFFERS"] as const;
+export const APPROVAL_REFUSAL_CODES = ["APPROVAL_UNATTRIBUTED", "READ_ONLY_KEY", "NOT_A_DECIDER", "NO_ACTIVE_KEY", "NO_BOARD_COPY", "TEXT_DIFFERS", "UNTRUSTED_TEXT"] as const;
 export type ApprovalRefusalCode = (typeof APPROVAL_REFUSAL_CODES)[number];
 
 /** approve_ticket's jsonb, read: approved, unchanged (nothing written) or refused with its code and that code's facts. */
@@ -72,6 +103,11 @@ export type ApproveAnswer = {
   /** NOT_A_DECIDER: the key's registry kind (null: unclassified) and agent id. */
   kind: string | null;
   agentId: string | null;
+  /**
+   * 176: the text's class, for a decider not of operator kind (an approval, an unchanged one, UNTRUSTED_TEXT); null for
+   * an operator's.
+   */
+  provenance: TextClass | null;
 };
 /** withdraw_ticket_approval's jsonb, read. */
 export type WithdrawAnswer = {
@@ -92,6 +128,7 @@ export type ApprovalsRead =
 const CODES = new Set<string>(APPROVAL_REFUSAL_CODES);
 const NOT_LIVE = new Set<string>(NOT_LIVE_REASONS);
 const PROBLEMS = new Set<string>(COPY_PROBLEMS);
+const CLASSES = new Set<string>(TEXT_CLASSES);
 const HEX = /^[0-9a-f]{64}$/;
 const obj = (v: unknown): Record<string, unknown> | undefined => (isRecord(v) ? v : undefined);
 const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
@@ -100,7 +137,7 @@ const seqOf = (v: unknown): number | null => (typeof v === "number" && Number.is
 const bad = (what: string, thing: string): never => { throw new Error(`${what} answered ${thing} this server cannot read`); };
 const noEnvelope = (what: string): never => { throw new Error(`${what} answered no envelope this server reads`); };
 
-/** One approval from 174's ob1_approval_json, with the read's three fields where it carries them. */
+/** One approval from 174's ob1_approval_json, with the read's fields where it carries them (176's two among them). */
 export function normaliseApproval(r: unknown, what: string): Approval {
   const o = obj(r);
   const d = obj(o?.decider);
@@ -128,8 +165,28 @@ export function normaliseApproval(r: unknown, what: string): Approval {
     out.live = o.live;
     out.notLive = nl as NotLiveReason[] | null;
     out.matchesCopy = typeof o.matches_copy === "boolean" ? o.matches_copy : null;
+    // 176's two fields, absent from a brain before it (null then).
+    if (o.text_class != null && !CLASSES.has(o.text_class as string)) return bad(what, "an approval's text_class");
+    out.textClass = (o.text_class ?? null) as TextClassWord | null;
+    out.textUnchecked = o.text_unchecked == null ? null : sourcesOf(o.text_unchecked, what);
   }
   return out;
+}
+
+function sourcesOf(v: unknown, what: string): TextSource[] {
+  if (!Array.isArray(v)) return bad(what, "a list of sources");
+  return v.map((s) => { const o = obj(s); return o && typeof o.kind === "string" && typeof o.ref === "string" ? { kind: o.kind, ref: o.ref } : bad(what, "a source"); });
+}
+
+/** 176's ob1_text_class answer, read. */
+export function normaliseTextClass(v: unknown, what: string): TextClass {
+  const o = obj(v);
+  if (!o || !CLASSES.has(o.class as string) || typeof o.why !== "string" || (o.by != null && o.by !== "operator" && o.by !== "sources") || !Array.isArray(o.outside)) return bad(what, "a text's class");
+  return {
+    class: o.class as TextClassWord, by: (o.by ?? null) as TextClass["by"], why: o.why,
+    outside: o.outside.map((x) => { const e = obj(x); return e && typeof e.why === "string" ? { record: text(e.record), kind: text(e.kind), ref: text(e.ref), writer: text(e.writer), why: e.why } : bad(what, "an outside source"); }),
+    unchecked: sourcesOf(o.unchecked ?? [], what),
+  };
 }
 
 /** The copy's block: its hashes and time, or (on a read) why there is none. */
@@ -163,6 +220,7 @@ export function normaliseApproveAnswer(r: unknown, what: string): ApproveAnswer 
     replaced: text(o.replaced), copy: copy as ApprovalCopy | null,
     differs: (differs ?? null) as ApproveAnswer["differs"], problem: (o.problem ?? null) as CopyProblem | null,
     kind: text(o.kind), agentId: text(o.agent_id),
+    provenance: o.provenance == null ? null : normaliseTextClass(o.provenance, what),
   };
 }
 
