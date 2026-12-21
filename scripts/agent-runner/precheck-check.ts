@@ -14,7 +14,7 @@ import { join } from "node:path";
 import type { Gql } from "../../db/linear-api.ts";
 import { sha256Text, type Config, type Fetch, type Runner } from "./facts.ts";
 import { DEFAULT_LIMITS } from "./gates.ts";
-import { REASON_CAP, REASONS_SAID, entityNotFound, prePublishCheck, sayReasons, ticketReasons, withoutOwnWork, workReasonsFor, type Briefed, type LeftIn, type OwnWork } from "./precheck.ts";
+import { REASON_CAP, REASONS_SAID, REWORK_ADDED_AGAIN, entityNotFound, prePublishCheck, preRoundPushCheck, roundLabelsOf, roundTicketReasons, roundWorkReasons, sayReasons, ticketReasons, withoutOwnWork, withoutRoundWork, workReasonsFor, type Briefed, type LeftIn, type OwnWork, type RoundLabelIds, type RoundLabels, type RoundPrecheckDeps, type RoundWork } from "./precheck.ts";
 import { RUN_RECORDS_LIMIT, type BranchPrs, type Claim, type ClaimsRead, type Facts, type Rules, type Ticket } from "./select.ts";
 
 const MAINTAINER = "11111111-2222-3333-4444-555555555555";
@@ -157,7 +157,8 @@ export async function selfCheck(): Promise<number> {
       if (over.textFails && query.includes("issue(id:")) return { data: { issue: null }, errors: [{ message: over.textFails === "transport" ? "fetch failed: timeout" : "Entity not found: Issue" }] };
       return { data, errors: [] };
     }) as unknown as Gql;
-    const run: Runner = async (cmd) => ({ code: 0, stderr: "", stdout: cmd.includes("ls-remote") ? (over.branches ?? "a1a1\trefs/heads/main\n") : cmd.includes("worktree") ? "worktree /home/x/src/repo\nHEAD a1a1\nbranch refs/heads/main\n" : "a1a1 main\n" });
+    const runs: string[] = [];
+    const run: Runner = async (cmd) => (runs.push(cmd.join(" ")), { code: 0, stderr: "", stdout: cmd.includes("ls-remote") ? (over.branches ?? "a1a1\trefs/heads/main\n") : cmd.includes("worktree") ? "worktree /home/x/src/repo\nHEAD a1a1\nbranch refs/heads/main\n" : "a1a1 main\n" });
     const fetch: Fetch = async (u, init) => {
       sent.push({ url: u, init });
       if (u === "http://127.0.0.1:8010/api/v1/brain") return json({ tier: over.tier ?? "stable" });
@@ -171,7 +172,7 @@ export async function selfCheck(): Promise<number> {
     };
     const deps = { gql, run, fetch, brainKey: "bk", githubToken: null, cfg };
     const check = () => prePublishCheck({ briefed: BRIEFED, leftIn: "In Progress", own: over.own ?? OWN_WORK }, deps);
-    return { check, deps, queries, sent };
+    return { check, deps, queries, sent, runs };
   };
   await ok(async () => { const w = world(); const r = await w.check(); return r.ok && w.queries.every((q) => !/^\s*mutation\b/.test(q)) && w.sent.every((s) => (s.init?.method ?? "GET") === "GET"); }, "a ticket as the runner left it publishes, and the check writes nothing: queries and GETs alone");
   await ok(async () => { const r = await world({ nodes: [] }).check(); return !r.ok && r.reason.includes("no longer on the board") && !("closed" in r); }, "a ticket gone from the board is handed to a person");
@@ -287,6 +288,212 @@ export async function selfCheck(): Promise<number> {
   await ok(() => threw(world({ claims: json({}, 500) }), "claims couldn't be read"), "claims the brain won't answer throw: the publish is left owed, not handed over");
   await ok(() => threw(world({ tier: "canary" }), "approvals couldn't be read"), "a brain that won't answer as stable throws at the approvals, read first: the publish is left owed (SMD-5000 PR 2a)");
   await ok(() => threw(world({ claims: json({ message: "boom" }, 500) }), "list_claims answered 500"), "a claims read that fails throws too");
+
+  console.log("a rework round's step 8: its own work exact, its ticket as when the round was taken (SMD-5327 PR 2b)");
+  // The ready label's add, as the history the rework board reads holds it: the fixture adds it as the maintainer, while
+  // in real use the runner's own key puts it on, by the label mirror while the ticket is in Backlog (mirror.ts, through
+  // board.ts setReadyLabel, SMD-5000 PR 2b) or by its move to In Progress (board.ts moveToInProgress, SMD-5000 PR 2a),
+  // which a row below holds. The rework rule reads the labels' adds for their order alone, never agent-ready's adder.
+  const LABELLED = { createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z", actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, titleChanged: false };
+  const READY_NODE = { createdAt: LABELLED.createdAt, updatedAt: LABELLED.updatedAt, actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, toTitle: null };
+  const IDS: RoundLabelIds = { reworkLabelId: "L-rework", readyLabelId: "L-ready", handedBackLabelId: "L-back", maintainerId: MAINTAINER };
+  const REWORK_ADD = { ...LABELLED, createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z", addedLabelIds: ["L-rework"] };
+  /** The CI failure's relabel, step 0's (agent-handed-back on), before agent-rework's last add. */
+  const BACK_ADD = { ...LABELLED, createdAt: "2026-11-15T00:00:00.000Z", updatedAt: "2026-11-15T00:00:00.000Z", addedLabelIds: ["L-back"] };
+  /** An add, by the maintainer, of `label` at `at`, after the round was taken. */
+  const addOf = (label: string, at: string) => ({ ...LABELLED, createdAt: at, updatedAt: at, addedLabelIds: [label] });
+  const rrow = (over: Partial<Ticket> = {}): Ticket => row({ labelIds: ["L-ready", "L-rework"], history: [LABELLED, REWORK_ADD], historyComplete: true, ...over });
+  /** The labels the round was taken with: agent-ready, or the CI failure's relabel, each with its last add and agent-rework's as they were then. */
+  const READY: RoundLabels = { pair: "ready", reworkAt: Date.parse(REWORK_ADD.createdAt), pairAt: Date.parse(LABELLED.createdAt), reworkWrittenAt: Date.parse(REWORK_ADD.updatedAt), pairWrittenAt: Date.parse(LABELLED.updatedAt) };
+  const BACK: RoundLabels = { pair: "handed-back", reworkAt: Date.parse(REWORK_ADD.createdAt), pairAt: Date.parse(BACK_ADD.createdAt), reworkWrittenAt: Date.parse(REWORK_ADD.updatedAt), pairWrittenAt: Date.parse(BACK_ADD.updatedAt) };
+  const RW: RoundWork = { claimId: OWN, branch: BRANCH, pr: 901, startHead: HEAD, bot: BOT, since: "2026-12-10T00:00:00.000Z" };
+  const ownPr = { number: 901, title: "[agent] Fix the thing (SMD-9)", body: "", head: BRANCH, author: BOT };
+  const rfacts = (over: Partial<Facts> = {}, claims: ClaimsRead = { claims: [claim()], truncated: false }, endedAt: string[] = ["2026-10-01T00:00:00Z"]): Facts => facts({ branches: [{ name: BRANCH, sha: HEAD }], openPrs: [ownPr], ...over }, claims, { [BRANCH]: { open: true, merged: false, closedHeads: [], ended: endedAt.map((at) => ended(BOT, at)) } });
+  const roundReasons = (over: { labels?: RoundLabels; row?: Ticket; fresh?: { title: string; description: string } | null; facts?: Facts; pr?: { state: "open" | "merged" | "closed"; head: string } } = {}): string[] => [
+    ...roundTicketReasons({ briefed: BRIEFED, labels: over.labels ?? READY, row: over.row ?? rrow(), fresh: over.fresh === undefined ? { title: BRIEFED.title, description: BRIEFED.description } : over.fresh, ids: IDS }),
+    ...roundWorkReasons("SMD-9", over.facts ?? rfacts(), RW, over.pr ?? { state: "open", head: HEAD }),
+  ];
+  await ok(() => roundReasons().length === 0, "the round's own work (the published run's claim, its open PR at the start head, its branch there) is no reason, though the PR was opened before the round");
+  await ok(() => says(roundReasons({ facts: rfacts({}, { claims: [claim(), claim({ id: "claim-other", holder: "codex", label: "codex@laptop michaelharris/smd-9-x" })], truncated: false }) }), "not nobody's work: a live claim by codex") && says(roundReasons({ facts: rfacts({ branches: [{ name: BRANCH, sha: HEAD }, { name: "michaelharris/smd-9-wip", sha: "abc" }] }) }), "branch michaelharris/smd-9-wip") && says(roundReasons({ facts: rfacts({ openPrs: [ownPr, { number: 5, title: "[core] SMD-9 by hand", body: "", head: "x", author: "someone" }] }) }), "open PR 5 by someone"), "another claim, another branch, or another open PR on the work is a reason");
+  await ok(() => says(roundReasons({ facts: rfacts({ openPrs: [ownPr, { ...ownPr, number: 902 }] }) }), "open PR 902") && says(roundReasons({ facts: rfacts({ openPrs: [{ ...ownPr, author: "someone" }] }) }), "open PR 901 by someone") && says(roundReasons({ facts: rfacts({ worktrees: [{ path: "/home/x/src/repo-draft", branch: BRANCH, sha: HEAD }] }) }), "worktree /home/x/src/repo-draft"), "own work is exact: the App's PR by another number, the PR's number by anyone else, and a worktree on the branch, at any commit, are reasons");
+  await ok(() => says(roundReasons({ pr: { state: "open", head: "d".repeat(40) } }), "someone pushed to its branch since") && says(roundReasons({ pr: { state: "merged", head: HEAD } }), "its PR #901 was merged") && says(roundReasons({ pr: { state: "closed", head: HEAD } }), "was closed"), "a PR whose head moved off the start head, or that merged or closed, is a reason");
+  await ok(() => says(roundReasons({ facts: rfacts({ branches: [{ name: BRANCH, sha: "d".repeat(40) }] }) }), `a branch named ${BRANCH}, on GitHub or in the main checkout, is at dddddddddddd, not cccccccccccc where the round started`) && says(roundReasons({ facts: rfacts({ branches: [] }) }), `its branch ${BRANCH} is gone`), "the branch moved off the start head, or gone, is a reason");
+  await ok(() => {
+    // GitHub's branch at the start head, and a local branch of the same name in the main checkout elsewhere: the facts can't tell which is which.
+    const local = roundReasons({ facts: rfacts({ branches: [{ name: BRANCH, sha: HEAD }, { name: BRANCH, sha: "e".repeat(40) }] }) });
+    return says(local, `a branch named ${BRANCH}, on GitHub or in the main checkout, is at eeeeeeeeeeee`) && !says(local, "someone pushed");
+  }, "a branch of the run's name off the start head names both places it can be, and says no one pushed: a local branch in the main checkout reads alike (review pass 2)");
+  await ok(() => says(roundReasons({ row: rrow({ labelIds: ["L-back", "L-rework"] }) }), "relabelled since the round was taken") && says(roundReasons({ labels: BACK }), "relabelled since the round was taken") && says(roundReasons({ row: rrow({ labelIds: ["L-ready", "L-back", "L-rework"] }) }), "both agent-ready and agent-handed-back") && roundReasons({ labels: BACK, row: rrow({ labelIds: ["L-back", "L-rework"], history: [LABELLED, BACK_ADD, REWORK_ADD] }) }).length === 0, "the label pair changed since the round was taken, either way, is a reason; the CI failure's relabel kept as it was is none");
+  await ok(() => {
+    const again = roundReasons({ row: rrow({ history: [LABELLED, REWORK_ADD, addOf("L-rework", "2026-12-12T00:00:00.000Z")] }) });
+    const readded = roundReasons({ row: rrow({ history: [LABELLED, REWORK_ADD, addOf("L-ready", "2026-12-12T00:00:00.000Z")] }) });
+    const backReadded = roundReasons({ labels: BACK, row: rrow({ labelIds: ["L-back", "L-rework"], history: [LABELLED, BACK_ADD, REWORK_ADD, addOf("L-back", "2026-12-12T00:00:00.000Z")] }) });
+    return says(again, "agent-rework was added again since the round was taken") && !says(again, "added after agent-rework")
+      && says(readded, "agent-ready was added after agent-rework") && says(backReadded, "agent-handed-back was added after agent-rework");
+  }, "agent-rework added again mid-round is a reason; the pair's label taken off and put back after it is one, by rework.ts's order (pairOrderReasons)");
+  await ok(() => {
+    // The round was taken when agent-ready's last add was another: the label was taken off and put back, still before agent-rework's add.
+    const moved = roundReasons({ labels: { ...READY, pairAt: Date.parse("2026-10-15T00:00:00.000Z") } });
+    return says(moved, "agent-ready was taken off and added again since the round was taken") && !says(moved, "added after agent-rework") && !says(moved, "agent-rework was added again");
+  }, "the pair's label added again since the round was taken is a reason even where its order against agent-rework still holds");
+  await ok(() => {
+    // An older add of agent-rework, before the one the round was taken on, written again since (review pass 4): every
+    // add entry written at or after the last add counts toward the latest write, not only the last add's own.
+    const older = { ...addOf("L-rework", "2026-11-20T00:00:00.000Z"), updatedAt: "2026-12-12T00:00:00.000Z" };
+    return says(roundReasons({ row: rrow({ history: [LABELLED, older, REWORK_ADD] }) }), "agent-rework was added again since the round was taken") && roundReasons({ row: rrow({ history: [LABELLED, addOf("L-rework", "2026-11-20T00:00:00.000Z"), REWORK_ADD] }) }).length === 0;
+  }, "an older add of agent-rework whose entry was written after the round was taken reads as added again; one left as it was is none (review pass 4)");
+  await ok(() => {
+    // Linear wrote a later change into the add's own entry: its createdAt kept, its updatedAt moved (review pass 2).
+    const folded = roundReasons({ row: rrow({ history: [LABELLED, { ...REWORK_ADD, updatedAt: "2026-12-12T00:00:00.000Z" }] }) });
+    const pairFolded = roundReasons({ row: rrow({ history: [{ ...LABELLED, updatedAt: "2026-11-20T00:00:00.000Z" }, REWORK_ADD] }) });
+    return JSON.stringify(folded) === JSON.stringify([REWORK_ADDED_AGAIN]) && says(pairFolded, "agent-ready was taken off and added again since the round was taken") && !says(pairFolded, "agent-rework was added again");
+  }, "an add's history entry written again since the round was taken (its updatedAt moved, its createdAt kept) reads as that label added again: for agent-rework the re-add reason alone, for the pair's label its own");
+  await ok(() => {
+    // A round taken on a ticket whose agent-ready came after agent-rework (the rule that takes a round refuses it): step 8 reads the same rule.
+    const late = { ...LABELLED, createdAt: "2026-12-05T00:00:00.000Z", updatedAt: "2026-12-05T00:00:00.000Z" };
+    const r = roundReasons({ labels: { ...READY, pairAt: Date.parse(late.createdAt), pairWrittenAt: Date.parse(late.updatedAt) }, row: rrow({ history: [REWORK_ADD, late] }) });
+    const noBack = roundReasons({ labels: BACK, row: rrow({ labelIds: ["L-back", "L-rework"] }) });
+    return says(r, "agent-ready was added after agent-rework") && !says(r, "added again since") && says(noBack, "when agent-handed-back was added can't be read");
+  }, "step 8 holds the pair's label to rework.ts's order, as the rule that takes a round does: agent-ready added after agent-rework, or agent-handed-back with no add read, is a reason");
+  await ok(() => JSON.stringify(roundLabelsOf(rrow(), "ready", IDS)) === JSON.stringify(READY) && roundLabelsOf(rrow({ history: [LABELLED, { ...REWORK_ADD, updatedAt: "2026-12-03T00:00:00.000Z" }] }), "ready", IDS)?.reworkWrittenAt === Date.parse("2026-12-03T00:00:00.000Z") && JSON.stringify(roundLabelsOf(rrow({ labelIds: ["L-back", "L-rework"], history: [LABELLED, BACK_ADD, REWORK_ADD] }), "handed-back", IDS)) === JSON.stringify(BACK) && roundLabelsOf(rrow({ history: [LABELLED] }), "ready", IDS) === null && roundLabelsOf(rrow(), "handed-back", IDS) === null, "roundLabelsOf records the pair and both last adds as the round is taken, or null where either can't be read");
+  await ok(() => says(roundReasons({ row: rrow({ labelIds: ["L-ready"] }) }), "not labelled agent-rework") && says(roundReasons({ row: rrow({ history: [LABELLED, { ...REWORK_ADD, actorId: "someone-else" }] }) }), "agent-rework was added by someone-else") && says(roundReasons({ row: rrow({ history: [LABELLED, REWORK_ADD, { ...REWORK_ADD, createdAt: "2026-12-02T00:00:00.000Z", updatedAt: "2026-12-02T00:00:00.000Z", addedLabelIds: [], updatedDescription: true }] }) }), "description changed in the entry of agent-rework's last add"), "agent-rework taken off, added by anyone but the maintainer, or the text edited since its add, is a reason (rework.ts labelProof)");
+  await ok(() => {
+    // The runner's own add of agent-ready, as the label mirror (board.ts setReadyLabel) or its move to In Progress
+    // (board.ts moveToInProgress) makes it: by its own user, or through an app, and agent-rework added by the maintainer
+    // after it (review pass 11).
+    const byRunner = [{ ...LABELLED, actorId: "U-runner" }, { ...LABELLED, actorId: null, botActor: "agent-runner" }];
+    return byRunner.every((ready) => {
+      const r = rrow({ history: [ready, REWORK_ADD] });
+      return roundTicketReasons({ briefed: BRIEFED, labels: READY, row: r, fresh: { title: BRIEFED.title, description: BRIEFED.description }, ids: IDS }).length === 0 && JSON.stringify(roundLabelsOf(r, "ready", IDS)) === JSON.stringify(READY);
+    });
+  }, "agent-ready added by the runner, its own user or an app, then agent-rework by the maintainer, is no reason, and roundLabelsOf gives the pair: agent-ready's adder is never held to the maintainer (review pass 11)");
+  await ok(() => says(roundReasons({ row: rrow({ stateType: "backlog", stateName: "Backlog" }) }), "not In Progress") && says(roundReasons({ row: rrow({ assigneeId: "u1" }) }), "assigned") && says(roundReasons({ row: rrow({ delegateId: "a1" }) }), "delegated") && says(roundReasons({ row: rrow({ blockers: [{ identifier: "SMD-8", stateType: "started" }] }) }), "blocked by SMD-8"), "moved out of In Progress, assigned, delegated or blocked is a reason");
+  await ok(() => says(roundReasons({ fresh: { title: "Fix another thing", description: BRIEFED.description } }), "title is not") && says(roundReasons({ fresh: { title: BRIEFED.title, description: "rewritten" } }), "description is not") && says(roundReasons({ fresh: null }), "couldn't be read again"), "a title or description that isn't the brief's text, or can't be read again, is a reason");
+  await ok(() => { const f = withoutRoundWork(rfacts({ openPrs: [ownPr] }), { ...RW, bot: null }); return f.openPrs.length === 1 && f.branches.length === 0; }, "with no App configured, no PR is taken for the round's own");
+  await ok(() => {
+    const since = roundReasons({ facts: rfacts({}, undefined, ["2026-10-01T00:00:00Z", "2026-12-11T00:00:00Z"]) });
+    const odd = roundReasons({ facts: rfacts({}, undefined, ["not a time"]) });
+    return says(since, `a PR from the run's branch ${BRANCH}, opened since the round began, was merged or closed`) && since[0].includes("opened since the round began") && says(odd, "opened since the round began");
+  }, "a PR from the run's branch opened since the round began that merged or closed is a reason, said first; one opened before the round (the published run's time) is none, and a time that can't be read counts (workReasonsFor's rule)");
+  const roundWorld = (over: { briefed?: Briefed; reworkNodes?: unknown[]; reworkLabels?: unknown[]; pr?: Awaited<ReturnType<RoundPrecheckDeps["pr"]>>; reviews?: Awaited<ReturnType<RoundPrecheckDeps["changesRequested"]>>; branches?: string; claims?: Response; openPrs?: unknown[]; text?: { identifier: string; title: string; description: string | null; state?: { name: string; type: string } } | null } = {}) => {
+    const base = world({ branches: over.branches ?? `a1a1\trefs/heads/main\n${HEAD}\trefs/heads/${BRANCH}\n`, openPrs: over.openPrs ?? [{ number: 901, title: ownPr.title, body: "", head: { ref: BRANCH }, user: { login: BOT } }], ...(over.claims ? { claims: over.claims } : {}), ...(over.text !== undefined ? { text: over.text } : {}) });
+    const gql = (async (query: string, variables?: Record<string, unknown>) => {
+      if (query.includes("issueLabels(first: 50")) return { data: { issueLabels: { pageInfo: { hasNextPage: false }, nodes: over.reworkLabels ?? [{ id: "L-rework", name: "agent-rework", team: { key: "SMD" } }] } }, errors: [] };
+      if (variables?.label === "agent-rework") return { data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: over.reworkNodes ?? [reworkNode()] } }, errors: [] };
+      return (base.deps.gql as unknown as (q: string, v?: Record<string, unknown>) => Promise<unknown>)(query, variables);
+    }) as unknown as Gql;
+    const prReads: string[] = [];
+    const reviewReads: number[] = [];
+    const deps: RoundPrecheckDeps = { ...base.deps, gql, pr: async (n, branch) => { prReads.push(`${n} ${branch}`); return over.pr ?? { ok: true, state: "open", head: HEAD }; }, changesRequested: async (n) => { reviewReads.push(n); return over.reviews ?? { ok: true, by: [] }; } };
+    return { check: () => preRoundPushCheck({ briefed: over.briefed ?? BRIEFED, labels: READY, own: RW }, deps), sent: base.sent, runs: base.runs, prReads, reviewReads };
+  };
+  /** The ticket as the rework board reads it: agent-ready, then agent-rework added by the maintainer. */
+  const reworkNode = (over: Record<string, unknown> = {}) => node({ labelIds: ["L-ready", "L-rework"], history: { pageInfo: { hasNextPage: false }, nodes: [READY_NODE, { ...READY_NODE, createdAt: REWORK_ADD.createdAt, updatedAt: REWORK_ADD.updatedAt, addedLabelIds: ["L-rework"] }] }, ...over });
+  await ok(async () => { const w = roundWorld(); const r = await w.check(); return r.ok && w.prReads.join() === `901 ${BRANCH}` && w.reviewReads.join() === "901"; }, "end to end: a round's ticket and work as it took them passes, its PR read by number and branch, and its reviews by number");
+  await ok(async () => {
+    const reworkAdd = { ...READY_NODE, createdAt: REWORK_ADD.createdAt, updatedAt: REWORK_ADD.updatedAt, addedLabelIds: ["L-rework"] };
+    const runnerAdds = [{ ...READY_NODE, actorId: "U-runner" }, { ...READY_NODE, actorId: null, botActor: { name: "agent-runner", type: "application" } }];
+    const answers = await Promise.all(runnerAdds.map((ready) => roundWorld({ reworkNodes: [reworkNode({ history: { pageInfo: { hasNextPage: false }, nodes: [ready, reworkAdd] } })] }).check()));
+    return answers.every((r) => r.ok);
+  }, "end to end: agent-ready added by the runner (the label mirror or its move; its own user, or an app), then agent-rework by the maintainer, passes step 8 (review pass 11)");
+  // Review pass 5: step 8 reads the title by the rework rule (rework.ts reworkBoardReasons, text.ts hiddenInTicket since
+  // review pass 9), so an emoji the brief took passes; a selector, a joiner or a line break is a hand-over.
+  await ok(async () => {
+    const titled = (title: string) => roundWorld({ briefed: { ...BRIEFED, title }, reworkNodes: [reworkNode({ title })], text: { identifier: "SMD-9", title, description: BRIEFED.description } }).check();
+    const emoji = await titled("Fix the \u{1F6A7} banner for \u{1F469}\u{1F3FD}");
+    const joiner = await titled("Fix the \u{1F468}\u{200D}\u{1F4BB} banner");
+    const broken = await titled("Fix the\nbanner");
+    // Review pass 9 (the maintainer's call): a text character's selector is refused, as the brief refuses it.
+    const selected = await titled("Fix the \u{26A0}\u{FE0F} banner");
+    return emoji.ok && [joiner, broken, selected].every((r) => !r.ok && "acted" in r && r.reason.includes("its title holds characters that don't show"));
+  }, "end to end: a title with an emoji shown as one by default and a skin tone passes step 8; one with a ZWJ sequence, a text character's selector (review pass 9) or a newline is `acted`");
+  // Review pass 3: step 8 reads who still requests changes, as step 0 does (github.ts changesRequested).
+  await ok(async () => {
+    const r = await roundWorld({ reviews: { ok: true, by: ["someone"] } }).check();
+    return !r.ok && "acted" in r && r.acted === true && !("again" in r) && r.reason.includes("a review requests changes on its PR #901 (someone)");
+  }, "end to end: a reviewer still requesting changes on the PR is someone's act, handed over (review pass 3)");
+  await ok(async () => { try { await roundWorld({ reviews: { ok: false, detail: "GitHub answered 502" } }).check(); return false; } catch (e) { return String((e as Error).message).includes("reviews couldn't be read"); } }, "end to end: reviews that can't be read throw, so the step is left to try again (review pass 3)");
+  await ok(async () => { const w = roundWorld({ reworkNodes: [reworkNode({ assignee: { id: "u1" } })] }); await w.check(); return w.reviewReads.length === 0; }, "end to end: a reason the ticket gives at once reads no reviews either");
+  await ok(async () => { const r = await roundWorld({ pr: { ok: true, state: "open", head: "d".repeat(40) } }).check(); return !r.ok && "acted" in r && r.acted === true && r.reason.includes("someone pushed to its branch since"); }, "end to end: a PR head moved off the start head is someone's act");
+  await ok(async () => { const r = await roundWorld({ reworkNodes: [] }).check(); return !r.ok && "acted" in r && r.reason.includes("no longer labelled agent-rework"); }, "end to end: a ticket gone from the rework board (the label taken off) is someone's act");
+  await ok(async () => { const r = await roundWorld({ branches: `a1a1\trefs/heads/main\n${HEAD}\trefs/heads/${BRANCH}\nb2b2\trefs/heads/michaelharris/smd-9-by-hand\n` }).check(); return !r.ok && "acted" in r && r.reason.includes("smd-9-by-hand"); }, "end to end: another branch on the work is someone's act");
+  /** Whether a world read no work: no PR read, no claim or GitHub request, and no git (the branches' ls-remote among it). */
+  const readNoWork = (w: { prReads: string[]; sent: { url: string }[]; runs: string[] }): boolean => w.prReads.length === 0 && !w.sent.some((x) => x.url.includes("/v1/claims") || x.url.includes("api.github.com")) && w.runs.length === 0;
+  await ok(async () => {
+    const assigned = roundWorld({ reworkNodes: [reworkNode({ assignee: { id: "u1" } })] });
+    const relabelled = roundWorld({ reworkNodes: [reworkNode({ labelIds: ["L-back", "L-rework"] })] });
+    const r = await assigned.check();
+    const rl = await relabelled.check();
+    const clean = roundWorld();
+    await clean.check();
+    return !r.ok && "acted" in r && r.acted === true && r.reason.includes("assigned") && readNoWork(assigned)
+      && !rl.ok && "acted" in rl && rl.acted === true && rl.reason.includes("relabelled since the round was taken") && readNoWork(relabelled)
+      && clean.runs.some((c) => c.includes("ls-remote"));
+  }, "end to end: a ticket assigned or relabelled mid-round, its work clean, is someone's act, answered at once: no PR, claim, GitHub or git read (a clean world's run does ls-remote, so the harness sees it)");
+  /** A history entry of the rework board's, by the maintainer: agent-rework added at `at`, written last at `written`. */
+  const reworkAddNode = (at: string, written = at) => ({ ...READY_NODE, createdAt: at, updatedAt: written, addedLabelIds: ["L-rework"] });
+  /** The rework board's node with agent-rework added again mid-round, after the add the round was taken on. */
+  const readded = (over: Record<string, unknown> = {}) => [reworkNode({ history: { pageInfo: { hasNextPage: false }, nodes: [READY_NODE, reworkAddNode(REWORK_ADD.createdAt), reworkAddNode("2026-12-12T00:00:00.000Z")] }, ...over })];
+  await ok(async () => {
+    const w = roundWorld({ reworkNodes: readded() });
+    const r = await w.check();
+    return !r.ok && "again" in r && r.again === true && !("acted" in r) && !("closed" in r) && r.reason.includes("agent-rework was added again") && w.prReads.join() === `901 ${BRANCH}` && w.reviewReads.join() === "901" && w.runs.some((c) => c.includes("ls-remote"));
+  }, "end to end: agent-rework added again mid-round, nothing else changed in the ticket or its work, answers `again`, never `acted`: the round ends short with the label kept, no hand-over; its PR, work and reviews are read first (the maintainer's call, review pass 2; review pass 3)");
+  // Review pass 3: a re-add never hides another person's act on the work.
+  await ok(async () => {
+    const r = await roundWorld({ reworkNodes: readded(), branches: `a1a1\trefs/heads/main\n${HEAD}\trefs/heads/${BRANCH}\nb2b2\trefs/heads/michaelharris/smd-9-by-hand\n` }).check();
+    return !r.ok && "acted" in r && r.acted === true && !("again" in r) && r.reason.includes("smd-9-by-hand") && r.reason.includes("agent-rework was added again");
+  }, "end to end: a re-add beside another branch on the work is `acted`, a hand-over (review pass 3)");
+  await ok(async () => {
+    const r = await roundWorld({ reworkNodes: readded(), pr: { ok: true, state: "open", head: "d".repeat(40) } }).check();
+    return !r.ok && "acted" in r && r.acted === true && !("again" in r) && r.reason.includes("someone pushed to its branch since");
+  }, "end to end: a re-add beside the PR's head moved off the start head is `acted` (review pass 3)");
+  await ok(async () => {
+    const merged = { ok: true as const, state: "merged" as const, head: HEAD };
+    const r = await roundWorld({ reworkNodes: readded(), pr: merged }).check();
+    const plain = await roundWorld({ pr: merged }).check();
+    const shape = (x: typeof r) => JSON.stringify(Object.keys(x).filter((k) => k !== "reason").sort());
+    return !r.ok && !plain.ok && "acted" in r && !("again" in r) && shape(r) === shape(plain) && r.reason.includes("its PR #901 was merged") && plain.reason.includes("its PR #901 was merged");
+  }, "end to end: a re-add beside the PR merged answers as the merge does without it, `acted` (review pass 3)");
+  await ok(async () => {
+    const r = await roundWorld({ reworkNodes: readded(), reviews: { ok: true, by: ["someone"] } }).check();
+    return !r.ok && "acted" in r && !("again" in r) && r.reason.includes("a review requests changes");
+  }, "end to end: a re-add beside a review requesting changes is `acted` (review pass 3)");
+  await ok(async () => { try { await roundWorld({ reworkNodes: readded(), pr: { ok: false, detail: "GitHub answered 502" } }).check(); return false; } catch (e) { return String((e as Error).message).includes("couldn't be read"); } }, "end to end: with a re-add, a PR that can't be read still throws (review pass 3)");
+  await ok(async () => {
+    const r = await roundWorld({ reworkNodes: [reworkNode({ history: { pageInfo: { hasNextPage: false }, nodes: [READY_NODE, reworkAddNode(REWORK_ADD.createdAt, "2026-12-12T00:00:00.000Z")] } })] }).check();
+    const unread = await roundWorld({ text: null, reworkNodes: [reworkNode({ history: { pageInfo: { hasNextPage: false }, nodes: [READY_NODE, reworkAddNode(REWORK_ADD.createdAt), reworkAddNode("2026-12-12T00:00:00.000Z")] } })] }).check();
+    return !r.ok && "again" in r && r.again === true && !unread.ok && "again" in unread && unread.reason.includes("couldn't be read again");
+  }, "end to end: the add's entry written again (its updatedAt moved) answers `again` too, and so does a re-add beside a read limit alone (the text not read again)");
+  await ok(async () => {
+    const r = await roundWorld({ reworkNodes: readded(), claims: json({ claims: [claim()], truncated: true }) }).check();
+    return !r.ok && "again" in r && r.again === true && !("acted" in r);
+  }, "end to end: a re-add beside a read limit on the work alone (the claims list cut short) answers `again` (review pass 4)");
+  await ok(async () => {
+    const w = roundWorld({ pr: { ok: true, state: "merged", head: HEAD }, reviews: { ok: false, detail: "GitHub answered 502" } });
+    const r = await w.check();
+    return !r.ok && "acted" in r && r.reason.includes("its PR #901 was merged") && w.reviewReads.length === 0;
+  }, "end to end: a PR merged answers so with no reviews read, so a failing reviews read can't delay it (review pass 4)");
+  await ok(async () => {
+    const merged = { ok: true as const, state: "merged" as const, head: HEAD };
+    const outage = roundWorld({ pr: merged, claims: json({}, 500) });
+    const readable = roundWorld({ pr: merged });
+    const r = await outage.check();
+    const plain = await readable.check();
+    return !r.ok && "acted" in r && r.acted === true && !("again" in r) && r.reason.includes("its PR #901 was merged") && JSON.stringify(r) === JSON.stringify(plain) && !outage.sent.some((x) => x.url.includes("/v1/claims"));
+  }, "end to end: a PR merged answers `acted` at once, its claims unread, so a brain answering 500 can't delay it; with claims readable the answer is the same (review pass 11)");
+  await ok(async () => {
+    const readdedAssigned = await roundWorld({ reworkNodes: [reworkNode({ assignee: { id: "u1" }, history: { pageInfo: { hasNextPage: false }, nodes: [READY_NODE, reworkAddNode(REWORK_ADD.createdAt), reworkAddNode("2026-12-12T00:00:00.000Z")] } })] }).check();
+    const readdedPair = await roundWorld({ reworkNodes: [reworkNode({ history: { pageInfo: { hasNextPage: false }, nodes: [READY_NODE, reworkAddNode(REWORK_ADD.createdAt), { ...READY_NODE, createdAt: "2026-12-11T00:00:00.000Z", updatedAt: "2026-12-11T00:00:00.000Z" }, reworkAddNode("2026-12-12T00:00:00.000Z")] } })] }).check();
+    return !readdedAssigned.ok && "acted" in readdedAssigned && !("again" in readdedAssigned) && readdedAssigned.reason.includes("assigned")
+      && !readdedPair.ok && "acted" in readdedPair && !("again" in readdedPair) && readdedPair.reason.includes("agent-ready was taken off and added again");
+  }, "end to end: a re-add beside another act (the ticket assigned, the pair's label taken off and put back) is still `acted`, a hand-over");
+  await ok(async () => {
+    const r = await roundWorld({ text: { identifier: "SMD-9", title: BRIEFED.title, description: BRIEFED.description, state: { name: "Done", type: "completed" } } }).check();
+    return !r.ok && "closed" in r && r.closed === true && r.reason.includes("was closed (Done)") && !("acted" in r);
+  }, "end to end: a ticket whose text read answers a completed state is said closed, as prePublishCheck says it");
+  await ok(async () => { try { await roundWorld({ pr: { ok: false, detail: "GitHub answered 502" } }).check(); return false; } catch (e) { return String((e as Error).message).includes("couldn't be read"); } }, "end to end: a PR that can't be read throws, so the step is left to try again");
+  await ok(async () => { try { await roundWorld({ reworkLabels: [] }).check(); return false; } catch (e) { return String((e as Error).message).includes("agent-rework"); } }, "end to end: a rework label that can't be found throws");
 
   console.log(`${passed} passed, ${failed} failed`);
   console.log(failed ? `${failed} failed` : "all passed");
