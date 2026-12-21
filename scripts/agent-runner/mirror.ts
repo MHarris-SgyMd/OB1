@@ -2,9 +2,10 @@
  * mirror.ts — the approvals mirrored onto `agent-ready` (SMD-5000 PR 2b; docs/agent-runner.md, "Choosing a ticket" and
  * "Decided by the maintainer, 2026-12-20", decision 2). The label approves nothing since PR 2a: it is put on a Backlog
  * ticket with an approval the runner counts, and taken off a Backlog ticket with none, so a person reading the board
- * sees which tickets are approved for the runner (whether a run would take one is the selection's other checks too). A ticket in another state is a person's or the runner's own (its move to In
- * Progress puts the label on, board.ts `moveToInProgress`, and its hand-back takes it off), and one handed back to a
- * person is the person's: neither is touched.
+ * sees which tickets are approved for the runner (whether a run would take one is the selection's other checks too). A
+ * ticket in another state is a person's or the runner's own (its move to In Progress puts the label on, board.ts
+ * `moveToInProgress`, and its hand-back takes it off), and one handed back to a person is the person's: neither is
+ * touched.
  *
  * `mirrorPlan` is pure, over the selection's own reads (dry-run.ts `dryRun`): the dry run prints it, the tick applies
  * it (`mirrorLabels`). A label is taken off only after that ticket's own reads, its row and its approvals read again,
