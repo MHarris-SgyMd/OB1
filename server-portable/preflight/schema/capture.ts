@@ -1,8 +1,8 @@
 /**
  * preflight/schema/capture.ts — the vector type, the capture path's functions and privileges, and the fingerprint
- * backfill (SMD-4720): rows of preflight's direct-connection block, moved from preflight.ts as they were.
- * preflight.ts runs the areas in order over one connection (index.ts's run), so a throw here lands in its catch,
- * which names the first of DIRECT_CHECKS not yet reported.
+ * backfill (SMD-4720): rows of preflight's direct-connection block, moved from preflight.ts. index.ts's run() calls
+ * the areas in order over one connection inside preflight.ts's try, so a throw here lands in its catch: the first of
+ * DIRECT_CHECKS not yet reported warns with the error, and each later one is skipped as not reached.
  */
 
 import { REAPPLY_COMMAND } from "../../../db/plan-config.mjs";
@@ -145,8 +145,9 @@ export async function check(ctx: Context, s: Base) {
   // NULL rather than raising when the type is off the path, so an
   // off-path database reports cleanly here instead of raising into the
   // catch preflight.ts puts around the areas (which the schema-qualified
-  // reads that follow avoid for the same reason). First in DIRECT_CHECKS: a connection that fails
-  // outright raises here and this name carries the error.
+  // reads that follow avoid for the same reason). First in DIRECT_CHECKS:
+  // a connection that fails outright raises here and this name carries
+  // the error.
   // The extension's schema resolved once, and whether this role can even
   // see into it: an off-path schema and a schema this role has no USAGE on
   // both make the bare type unresolvable, but only the first is fixed by
@@ -223,10 +224,11 @@ export async function check(ctx: Context, s: Base) {
   // `query log` check in ledger.ts, which run() hands it (cite rows, SMD-1719, are
   // logged only when that body answers `existed`). One detector of 035,
   // not a second grep of the same body (seventh review pass); scoped to
-  // the block rather than the module (eighth), and since SMD-4720 the capture
-  // area's. A boolean, not a tri-state: the assignment is unconditional once
-  // the forms are read, and a throw before it leaves the areas through preflight.ts's catch,
-  // which reports the query-log check as not run (ninth).
+  // the block rather than the module (eighth), and since SMD-4720 to the
+  // capture area. A boolean, not a tri-state: the assignment is
+  // unconditional once the forms are read, and a throw before it leaves
+  // the areas through preflight.ts's catch, which reports the query-log
+  // check as not run (ninth).
   let threeArgIs035 = false;
   const forms = (await sql`
           SELECT p.proname || '(' || COALESCE((SELECT string_agg(t.typname, ',' ORDER BY a.n)
@@ -240,8 +242,8 @@ export async function check(ctx: Context, s: Base) {
   /** A function's signature from pg_type's names — the same text on every search_path (see `forms` above). */
   const SIG_SQL = `p.proname || '(' || COALESCE((SELECT string_agg(t.typname, ',' ORDER BY a.n) FROM unnest(p.proargtypes) WITH ORDINALITY AS a(o, n) JOIN pg_type t ON t.oid = a.o), '') || ')'`;
   // Which of the migrations that have a ledger-aware remedy the ledger
-  // records — read ONCE, in `facts` above, for every check after it,
-  // here and in the later areas, that asks (014, 019, 020 for the search functions; 023 for the fingerprint
+  // records — read ONCE, in `facts` above, for every later check that asks
+  // (014, 019, 020 for the search functions; 023 for the fingerprint
   // backfill). A role without SELECT on the ledger, or no ledger, reads
   // as none. Every recorded name, as its three-digit prefix: the ledger
   // holds a few dozen short rows, and a list of the migrations that have a
@@ -871,5 +873,5 @@ export async function check(ctx: Context, s: Base) {
   return { SIG_SQL, facts, gateBehind, ident, laterFiles, ledger, ledgerPresent, ledgerRead, ledgerRemedy, ledgerUnread, threeArgIs035, whyUnread, writersRemedy };
 }
 
-/** What later areas read of this one's. */
+/** What later areas read of this one's: check()'s return, which index.ts's run() spreads over the base. */
 export type Out = Awaited<ReturnType<typeof check>>;

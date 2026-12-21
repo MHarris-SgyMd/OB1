@@ -796,7 +796,7 @@ console.log("\n[64] Migration 070: a proposal standing on a lineage pair is visi
   // reader one SQL function (fourth review pass, cold read).
   const PREDICATE = "COALESCE(n.derived_from @> jsonb_build_array(o.id::text), false) OR COALESCE(o.derived_from @> jsonb_build_array(n.id::text), false)";
   const spelled = (file: string) => readFileSync(join(HERE, file), "utf8").split(PREDICATE).length - 1;
-  // preflight's: preflight.ts and every module under preflight/ (SMD-4720), so a second copy in another file counts.
+  // preflight's spellings, summed over preflight.ts and every module under preflight/ (SMD-4720): a second copy counts.
   const PREFLIGHT = join(HERE, "..", "server-portable");
   const spelledInPreflight = () => ["preflight.ts", ...readdirSync(join(PREFLIGHT, "preflight"), { recursive: true }).map(String).filter((f) => f.endsWith(".ts")).map((f) => join("preflight", f))]
     .reduce((n, f) => n + readFileSync(join(PREFLIGHT, f), "utf8").split(PREDICATE).length - 1, 0);

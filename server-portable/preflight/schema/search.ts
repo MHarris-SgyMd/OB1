@@ -1,8 +1,8 @@
 /**
  * preflight/schema/search.ts — the keyword and hybrid searches, the stats summary, and provenance (SMD-4720): rows
- * of preflight's direct-connection block, moved from preflight.ts as they were. preflight.ts runs the areas in
- * order over one connection (index.ts's run), so a throw here lands in its catch, which names the first of
- * DIRECT_CHECKS not yet reported.
+ * of preflight's direct-connection block, moved from preflight.ts. index.ts's run() calls the areas in order over
+ * one connection inside preflight.ts's try, so a throw here lands in its catch: the first of DIRECT_CHECKS not yet
+ * reported warns with the error, and each later one is skipped as not reached.
  */
 
 import { THOUGHT_STATS_SHIPPED_RE } from "../../../db/plan-config.mjs";

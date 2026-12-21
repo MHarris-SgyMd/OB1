@@ -321,8 +321,9 @@ if (configFailed) {
             : "Check credentials and network reachability to the database.");
     }
 
-    // Checks that ran and had nothing to say (the review list on a brain before migration 159, the claim place's
-    // likewise): the catch below must not then call them unreached. One object, so a flag set before a throw holds.
+    // Checks that ran and had nothing to say (the review list on a brain before migration 159, the claim place on one
+    // before 167; claims.ts sets them): the catch below must not then call them unreached. One object, handed to the
+    // areas by reference, so a flag an area set before a throw is still set in the catch.
     const quiet = { reviewList: false, claimPlace: false };
     // Every check under preflight/schema/ (index.ts's run) reads the catalog over this direct connection.
     if (conn) {

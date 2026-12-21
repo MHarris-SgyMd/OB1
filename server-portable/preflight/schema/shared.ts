@@ -1,6 +1,7 @@
 /**
  * preflight/schema/shared.ts — what more than one area of the direct-connection block reads (SMD-4720): the
- * remedies' sentences and the words the pass and worker rows share. Each moved from preflight.ts as it was.
+ * remedies' sentences, 046's key rule (keyRuleHolds), and the words the pass and worker rows share. Each moved from
+ * preflight.ts as it was.
  */
 
 import { REAPPLY_COMMAND } from "../../../db/plan-config.mjs";

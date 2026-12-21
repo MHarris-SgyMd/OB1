@@ -1,8 +1,8 @@
 /**
  * preflight/schema/forget.ts — the forget definer, and what a forgotten thought leaves (SMD-4720): rows of
- * preflight's direct-connection block, moved from preflight.ts as they were. preflight.ts runs the areas in order
- * over one connection (index.ts's run), so a throw here lands in its catch, which names the first of DIRECT_CHECKS
- * not yet reported.
+ * preflight's direct-connection block, moved from preflight.ts. index.ts's run() calls the areas in order over one
+ * connection inside preflight.ts's try, so a throw here lands in its catch: the first of DIRECT_CHECKS not yet
+ * reported warns with the error, and each later one is skipped as not reached.
  */
 
 import { sqlState } from "../../sqlstate.ts";

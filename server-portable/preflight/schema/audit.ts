@@ -1,8 +1,8 @@
 /**
  * preflight/schema/audit.ts — the audit trail and its events, lineage, and agent identity (SMD-4720): rows of
- * preflight's direct-connection block, moved from preflight.ts as they were. preflight.ts runs the areas in order
- * over one connection (index.ts's run), so a throw here lands in its catch, which names the first of DIRECT_CHECKS
- * not yet reported.
+ * preflight's direct-connection block, moved from preflight.ts. index.ts's run() calls the areas in order over one
+ * connection inside preflight.ts's try, so a throw here lands in its catch: the first of DIRECT_CHECKS not yet
+ * reported warns with the error, and each later one is skipped as not reached.
  */
 
 import { type PartsStanding, consolidatePassKey, partsClaimsFor, partsStanding } from "../../consolidate-decide.ts";
@@ -810,7 +810,8 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "gateBehind
     // resolve_agent — a failure when such a key is configured, a warning
     // when none is (thirteenth review pass: a read-only mirror carrying
     // CHECK (scope IN ('read')) on purpose failed over keys it has none of).
-    // (one expression, no Set.add call: the suite reads every check-add in this area by its name)
+    // One expression, with no Set.add call: test-preflight [4] reads every
+    // add call with a quoted first argument in this area as a check's name.
     const configured = new Set<string>([...accessKeys.keys.map((k) => k.scope), ...(env.MCP_ACCESS_KEY ? ["write"] : [])]);
     const missing = ["read", "write"].filter((v) => valueLists.some((c) => !admits(c, v)));
     const lacking = valueLists.filter((c) => missing.some((v) => !admits(c, v)));

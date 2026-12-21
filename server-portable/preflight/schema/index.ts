@@ -2,10 +2,14 @@
  * preflight/schema/index.ts — the direct-connection block's areas, in the order they run (SMD-4720). preflight.ts
  * opens the one connection and calls run() inside its try; its catch reads DIRECT_CHECKS.
  *
- * A new check: its add() goes in the area that owns its migration, and its name in that area's CHECKS where the
- * source first adds it. A value an earlier area found is read through the area's Pick<…Out, …>, and that area
- * returns it. A new area is a file here, named in AREAS, called in run() in that order and spread into
- * DIRECT_CHECKS. test-preflight [4] fails until these agree.
+ * A new check: its add() calls go in the area whose rows it sits among (each file's header names them), and its name
+ * in that area's CHECKS at the place of its first add(). A value an earlier area found is read through the reading
+ * area's Pick<…Out, …>, and the earlier area returns it; run() spreads capture's and embedding's returns over the
+ * base for the areas after them, so a value from another area needs run() to spread that area's return too, or tsc
+ * fails. A check that can run and add no row needs a flag in state.ts's Quiet that preflight.ts's catch reads, as
+ * the review list's does, or a later throw has the catch call it unreached. A new area is a file here, named in
+ * AREAS, called in run() in that order and spread into DIRECT_CHECKS. test-preflight [4] fails until AREAS, run(),
+ * each CHECKS and the add() calls agree.
  */
 
 import type { Context } from "../context.ts";

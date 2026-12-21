@@ -432,8 +432,8 @@ if (want("4")) {
   // passes 1 and 2).
   const pfSrc = readFileSync(join(HERE, "preflight.ts"), "utf8");
   const runAt = pfSrc.indexOf("await runSchemaChecks(");
-  // The try that the `if (conn)` before run() opens, not the nearest one: an inner try between would hide the lines
-  // above it (review pass 3).
+  // The try the `if (conn)` before run() opens, not the nearest `try {` above run(): an inner try between them would
+  // hide the lines above it from the search (review pass 3).
   const tryFrom = pfSrc.indexOf("try {", pfSrc.lastIndexOf("if (conn) {", runAt)), tryTo = pfSrc.indexOf("} catch", runAt);
   assert(runAt > 0 && tryFrom > 0 && tryFrom < runAt && tryTo > runAt, "…the try around run() is found in preflight.ts");
   const elsewhere = [

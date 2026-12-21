@@ -1,8 +1,9 @@
 /**
  * preflight/schema/claims.ts — the work claims, the review list, priority, open items, deliverables, approvals,
- * support, link words, validity, the subject repository and mentions (SMD-4720): rows of preflight's direct-
- * connection block, moved from preflight.ts as they were. preflight.ts runs the areas in order over one connection
- * (index.ts's run), so a throw here lands in its catch, which names the first of DIRECT_CHECKS not yet reported.
+ * support, link words, validity, the subject repository and mentions (SMD-4720): rows of preflight's
+ * direct-connection block, moved from preflight.ts. index.ts's run() calls the areas in order over one connection
+ * inside preflight.ts's try, so a throw here lands in its catch: the first of DIRECT_CHECKS not yet reported warns
+ * with the error, and each later one is skipped as not reached.
  */
 
 import { PRIORITY_GRANT_FIX } from "../../brain-info.ts";
@@ -210,7 +211,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
    * Migration 158's stamps (SMD-4596): where work_claim_waits is there, the role's SELECT and INSERT on it,
    * soft as the group is (158's header, WHO READS: a role granted the group by a tool from before 158 holds
    * work_claims alone). Before 158 there is no such table and the row says nothing of it. 158 redefines none of
-   * 115's functions, so it adds no file to the by-hand remedies above.
+   * 115's functions, so it adds no file to the by-hand remedies (capture.ts's THEN_ chains).
    */
   {
     // Constants of this file, spelled into the statement: Bun's unsafe binds a JS array as no text[].

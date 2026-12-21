@@ -1,8 +1,8 @@
 /**
  * preflight/schema/ledger.ts — the migration ledger, plugin tables, the schema version, the query log and the tier
- * (SMD-4720): rows of preflight's direct-connection block, moved from preflight.ts as they were. preflight.ts runs
- * the areas in order over one connection (index.ts's run), so a throw here lands in its catch, which names the
- * first of DIRECT_CHECKS not yet reported.
+ * (SMD-4720): rows of preflight's direct-connection block, moved from preflight.ts. index.ts's run() calls the areas
+ * in order over one connection inside preflight.ts's try, so a throw here lands in its catch: the first of
+ * DIRECT_CHECKS not yet reported warns with the error, and each later one is skipped as not reached.
  */
 
 import { LATEST_MIGRATION } from "../../version.ts";
@@ -290,7 +290,8 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "facts" | "
       // brain at 034 without 035 the log records opens and never a cite,
       // and a utilization report would read that as callers never citing.
       // Whether the body is 035's is the atomic-capture check's verdict,
-      // read from the sentinel that body declares (threeArgIs035, the capture area's).
+      // read from the sentinel that body declares (threeArgIs035, the
+      // capture area's).
       const cites = threeArgIs035;
       add("query log", cites ? "ok" : "warn",
         `present; ${on ? "ON (OB1_QUERY_LOG=on) here" : "off by default — set OB1_QUERY_LOG=on to record"}. ` +

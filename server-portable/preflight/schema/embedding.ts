@@ -1,8 +1,8 @@
 /**
  * preflight/schema/embedding.ts — the embedding contract, the vector models, and the updated_at trigger (SMD-4720):
- * rows of preflight's direct-connection block, moved from preflight.ts as they were. preflight.ts runs the areas in
- * order over one connection (index.ts's run), so a throw here lands in its catch, which names the first of
- * DIRECT_CHECKS not yet reported.
+ * rows of preflight's direct-connection block, moved from preflight.ts. index.ts's run() calls the areas in order
+ * over one connection inside preflight.ts's try, so a throw here lands in its catch: the first of DIRECT_CHECKS not
+ * yet reported warns with the error, and each later one is skipped as not reached.
  */
 
 import { freshBeat, reembedRunner, shellWord, sleepBeatOf } from "../../brain-info.ts";
@@ -67,7 +67,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "facts" | "
 
   /**
    * The rows themselves (migration 021, SMD-1068). ob1_config records the
-   * model the corpus is MEANT to be at and the claim table (passes.ts's re-embed pass row) says
+   * model the corpus is MEANT to be at and the claim table (passes.ts) says
    * how far a pass got; neither is a fact about a row, and the claim rows
    * vanish when an operator clears them. Since 021 every vector carries
    * the model that produced it, written by the same statement — so this
@@ -211,5 +211,5 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "facts" | "
   return { columnWidth, haveLabel, recorded };
 }
 
-/** What later areas read of this one's. */
+/** What later areas read of this one's: check()'s return, which index.ts's run() spreads over the base. */
 export type Out = Awaited<ReturnType<typeof check>>;
