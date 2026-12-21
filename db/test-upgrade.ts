@@ -3,12 +3,12 @@
  * test-upgrade.ts — migrations applied INCREMENTALLY, onto a database with data
  * already in it.
  *
- * Every other suite calls `resetSchema`, which drops everything and applies all
- * ten from scratch against an empty database. That is the one situation a real
- * deployment is never in. A migration that silently only works on an empty
- * table — an ADD COLUMN with a NOT NULL and no default, an ALTER that a trigger
- * refuses, a CREATE OR REPLACE that reverts an earlier one — passes the entire
- * gate and fails the first time somebody upgrades.
+ * Every other suite calls `resetSchema`, which drops everything and applies
+ * every migration from scratch against an empty database. That is the one
+ * situation a real deployment is never in. A migration that silently only works
+ * on an empty table — an ADD COLUMN with a NOT NULL and no default, an ALTER
+ * that a trigger refuses, a CREATE OR REPLACE that reverts an earlier one —
+ * passes the entire gate and fails the first time somebody upgrades.
  *
  * Migration 010 made that gap concrete: it adds a column to `thought_audit`,
  * which is append-only and enforced by a trigger, and its header claims the
@@ -166,7 +166,10 @@ async function shape(sql: SQL): Promise<{ columns: string; functions: string }> 
 
 /*
  * Helpers several sections share, each declared once (SMD-4305).
- * One that queries the database takes the section's connection first.
+ * One that queries the database takes the section's connection first. The two that open a section's database,
+ * schemaBefore and brainBefore at the block's end, reach it by URL_ instead: a section that starts from the file
+ * before a migration opens with `const sql = await brainBefore(stop)`, or `await schemaBefore(stop)` when it connects
+ * later or not at all; one that needs every migration calls `resetSchema(URL_, OPTS)`.
  */
 
 /**
@@ -272,7 +275,7 @@ const settledPart = async (sql: SQL, key: string, o: string, n: string, statemen
  */
 const schemaBefore = (stop: string) => resetSchema(URL_, { ...OPTS, only: (f) => f < stop });
 
-/** `schemaBefore(stop)`, then one connection on it, which the section closes. */
+/** `schemaBefore(stop)`, then one connection to the database, by URL_; the section closes it. */
 const brainBefore = async (stop: string) => {
   await schemaBefore(stop);
   return new SQL({ url: URL_, max: 1 });
