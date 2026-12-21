@@ -2461,7 +2461,7 @@ it, each over REST and MCP alike:
 
 | Tool | REST | Group | Answers |
 | --- | --- | --- | --- |
-| `capture_deliverable` | `POST /v1/deliverables` | write | `{outcome: captured\|unchanged, deliverable, event, capture}`; `capture` null when nothing was captured |
+| `capture_deliverable` | `POST /v1/deliverables` | write | `{outcome: captured\|unchanged, deliverable, event, capture, support}`; `capture` null when nothing was captured; `support` the support record's write (SMD-3896 PR 3) |
 | `verify_deliverable` | `POST /v1/deliverables/{id}/verifications` | write | `{outcome: changed, deliverable, event, from, to}` |
 | `deliverable_history` | `GET /v1/deliverables/{id}` | read | `{deliverable, events}`; `deliverable` null when its thought was deleted |
 
@@ -2487,6 +2487,29 @@ it, each over REST and MCP alike:
   `SPEC_NOT_FOUND` names it (`left`), and a failed record leaves it for the same call to
   record again. A text is matched by the thought's fingerprint, which ignores letter case
   and runs of white space: two checkpoints that differ only there name one deliverable.
+- **Its support record** (SMD-3896 PR 3, `docs/support-records.md`). Once the
+  deliverable is recorded, its thought's support record is written: the spec, relation
+  `derived_from`, in set 1, coverage `unknown` — the spec is what the output was built
+  against, not all it rests on. It goes through `capture_thought`'s own path: a short
+  write of its own after the deliverable's, as the key, its fingerprint the deliverable's
+  text, the spec cited `capture_deliverable/support` in the query log when written.
+  `support` in the reply is that write's answer as `capture_thought`'s `support` gives it
+  (written, unchanged, a refusal, or `UNAVAILABLE` with its reason), the same value
+  through both doors, and MCP's text one line after the deliverable's. The deliverable
+  stands whichever it is. A deliverable found recorded already (the same call again)
+  gets the record only where none stands, so a record that did not land is written by
+  the same call again; a record standing, any writer's — one `update_thought` made fuller,
+  say — is left as it is (review pass 1), and `support` is that record read back in the
+  unchanged shape with `leftAsItIs: true`, MCP's line "Support record left as it is": its
+  state, each source fallen in a set that falls (a superseded one with its successor, as
+  record_support names it), and whether the text moved since. Unlike record_support's own
+  answer, which refuses a missing source, it can list a source `forgotten` or `gone`
+  since the record was written. A read of the standing record that raises writes
+  nothing, since the write could replace a fuller record (review pass 2): `support` is
+  `UNAVAILABLE` with `readFailed: true`, its words saying the read failed (review pass
+  3), the deliverable standing: a store's fault retryable, by the same call again; an
+  answer the server does not read `answer_unread`, an operator's to mend, as the write's
+  is. Only a write key calls it, so a key that cannot read never meets a record's refusal.
 - **What remains for SMD-4248:**
   - another key capturing the same text while this call's model calls run has its row
     merged into by this call's capture, before this call is refused;
@@ -2542,7 +2565,7 @@ reach it, each over REST and MCP alike:
 
 | Tool | REST | Group | Answers |
 | --- | --- | --- | --- |
-| `approve_ticket` | `POST /v1/approvals/{ticket}` | write | `{outcome: approved\|unchanged, approval, replaced, copy}` |
+| `approve_ticket` | `POST /v1/approvals/{ticket}` | write | `{outcome: approved\|unchanged, approval, replaced, copy, provenance}` |
 | `withdraw_ticket_approval` | `DELETE /v1/approvals/{ticket}` | write | `{outcome: withdrawn\|nothing_to_withdraw, withdrawn}` |
 | `ticket_approvals` | `GET /v1/approvals?ticket=…&before_seq=…` | read | with `ticket`: `{ticket, copy, approvals, historyTruncated, closedMore}`; without: `{ticket: null, approvals, truncated, nextBeforeSeq}` |
 
@@ -2571,6 +2594,17 @@ reach it, each over REST and MCP alike:
   its hashes match the brain's copy now (`matchesCopy`). A withdrawn declaration, or an
   agent's last key revoked, suspends its approvals until it is declared again or holds a
   key again.
+- **Provenance (migration 176, SMD-5001).** A decider not of operator kind approves only
+  text whose provenance is trusted: refused `REFUSED_UNTRUSTED_TEXT` otherwise, and its
+  approval's answer carries the class as `provenance`. In the read, such an approval is
+  not live (`untrusted_text`) while its text is not trusted, and shows `textClass` and
+  `textUnchecked`, the commits and pull requests the class rests on, which the runner
+  is to check before it takes the ticket (SMD-5001 PR 3; nothing checks them yet). An
+  operator's approval reads no provenance. Applying 176 leaves every agent approval given
+  before it not live, its text having no record, until a record makes the text trusted
+  (the operator's vouch, or a record citing trusted sources); the operator's own approval
+  of the ticket is live meanwhile. In the read, a decider's kind is the lower of the kind
+  stored on the approval and the kind now.
 
 Their refusals:
 
@@ -2582,6 +2616,7 @@ Their refusals:
 | `REFUSED_NO_ACTIVE_KEY` | 403 | The key's agent holds no key that is not revoked, so its approval would not be live. |
 | `APPROVAL_NO_BOARD_COPY` | 422 | The brain holds no readable copy of the ticket: `problem` `no_copy` (board-sync has not copied it yet, or never will: a board it does not read), or `media_type`, `not_json` or `shape` for a malformed copy. Not retryable. |
 | `APPROVAL_TEXT_DIFFERS` | 409 | A pinned hash the copy does not match: `differs` names which, `copy` gives the copy's hashes and when it was copied. |
+| `REFUSED_UNTRUSTED_TEXT` | 403 | Migration 176 (SMD-5001): a decider not of operator kind approving text whose provenance is not trusted. `textClass` is `outside` or `unknown` (no record of where the text came from counts), with `why`, the records and sources found `outside` (each with its `record` id) and the `unchecked` GitHub ones. Over MCP the value keeps each entry's `record` id, `kind`, `writer` and a `ref` in a shape 176 checks (a sha, a pull request, a uuid, a ticket key); any other ref and every reason are nulled there, and the text quotes the first three entries whole. |
 | `REFUSED_APPROVAL_INPUT` | 400 | A malformed argument, `problem` naming it (`ticket`, `policy`, `reasons`, `pin`, `cursor`, or `other` for words of 174's this server does not name), the database's words in the MCP text; a cursor given with a ticket among them. |
 
 A NUL in the ticket, `policy` or `reasons` is refused `REFUSED_INPUT` (400) by the

@@ -12,6 +12,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claimsDir, writeToken } from "./claims.ts";
+import { sha256Text } from "./facts.ts";
 import { START_FLAGS, startFlagsProblem } from "./dry-run.ts";
 import { startedAgainWithFlags } from "./install.ts";
 import { KILL_SWITCH, OUTAGES_FILE, OUTAGE_TICKS, lockTick, readOutages } from "./gates.ts";
@@ -38,7 +39,7 @@ const stream = (text: string): ReadableStream<Uint8Array> => new Response(text).
 
 /** A labelled ticket as the board query answers it, the maintainer's own add of the label its history. */
 const issue = (identifier: string, createdAt = T0) => ({
-  identifier, title: `Fix ${identifier}`, priority: 2, createdAt, state: { name: "Backlog", type: "backlog" }, assignee: null, delegate: null, labelIds: ["L-ready"],
+  identifier, title: `Fix ${identifier}`, description: "", priority: 2, createdAt, state: { name: "Backlog", type: "backlog" }, assignee: null, delegate: null, labelIds: ["L-ready"],
   inverseRelations: { pageInfo: { hasNextPage: false }, nodes: [] },
   history: { pageInfo: { hasNextPage: false }, nodes: [{ createdAt, updatedAt: createdAt, actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, toTitle: null }] },
 });
@@ -116,6 +117,9 @@ export async function selfCheck(): Promise<number> {
     // The brain: its tier, and its claims route missing (a 404).
     brain?: string;
     claimsMissing?: boolean;
+    // The brain's approvals (SMD-5000 PR 2a): an operator's of every ticket on the boards, unless its route is missing
+    // (a brain before PR 1b: 404 NO_ROUTE).
+    approvalsMissing?: boolean;
     // SMD-5415: the brain's claimed_neighbours answers, by ticket (a ticket not given is unrouted; with `near` given,
     // /v1/brain says board-sync is current, so the read runs), and its claims answers, by ticket (none when not given).
     near?: Record<string, unknown[]>;
@@ -207,6 +211,12 @@ export async function selfCheck(): Promise<number> {
       fetch: async (u, init) => {
         sent.push(u);
         if (u === `${REST}/v1/brain`) return json({ tier: o.brain ?? "stable", ...(o.near ? { database: { workers: { heartbeats: [{ worker: "board-sync", stale: false, ended: false, outcome: "ok" }] } } } : {}) });
+        if (u === `${REST}/v1/whoami`) return json({ agentId: "runner-agent" });
+        if (u === `${REST}/v1/approvals`) {
+          if (o.approvalsMissing) return json({ code: "NO_ROUTE" }, 404);
+          const ids = [...new Set([...tickets, ...(o.boards ?? []).flat()].map((t) => t.identifier))];
+          return json({ ticket: null, approvals: ids.map((id, i) => ({ id: `ap-${i}`, seq: i + 1, ticket: id, titleSha256: sha256Text(`Fix ${id}`), descriptionSha256: sha256Text(""), linearUpdatedAt: T0, policy: null, reasons: null, decider: { name: "maintainer-operator", agentId: "op", kind: "operator", declared: false }, approvedAt: T0, closedAt: null, live: true, notLive: null })), truncated: false, nextBeforeSeq: null });
+        }
         const nearOf = u.startsWith(`${REST}/v1/claims/neighbours?ticket=`) ? decodeURIComponent(u.slice(`${REST}/v1/claims/neighbours?ticket=`.length)) : null;
         if (nearOf !== null && o.near?.[nearOf]) return json({ ticket: nearOf, known: true, neighbours: o.near[nearOf], waitingRead: true });
         if (u.startsWith(`${REST}/v1/claims?`)) {
@@ -498,6 +508,8 @@ export async function selfCheck(): Promise<number> {
       ok(prs.code === 1 && prs.err.includes("the selection failed") && !existsSync(join(state, OUTAGES_FILE)), "a selection read failing after GitHub's own check answered: exit 1, said, not counted");
       const blind = await drive({ runner, state, claimsMissing: true });
       ok(blind.code === 0 && blind.out.includes("no run: claims can't be read") && !existsSync(join(state, OUTAGES_FILE)), "the brain's claims unreadable: no run, said, not counted");
+      const unapproved = await drive({ runner, state, approvalsMissing: true });
+      ok(unapproved.code === 0 && unapproved.out.includes("no run: approvals can't be read") && unapproved.out.includes("no ticket_approvals route") && unapproved.ran.length === 0 && !unapproved.queries.some((q) => q.includes("number: { in: $numbers }")) && !existsSync(join(state, OUTAGES_FILE)), "a brain with no approvals route (before SMD-5000 PR 1b): no ticket read, no run, said, not counted");
       // GitHub's rate limit, or its refusal: a person's, exit 1.
       const { runner: rl, state: sl } = dirs();
       const limited = await drive({ runner: rl, state: sl, githubStatus: SPENT });
@@ -609,8 +621,11 @@ export async function selfCheck(): Promise<number> {
       const unbriefable = await drive({ unbriefable: "SMD-9" });
       ok(unbriefable.code === 0 && ranIds(unbriefable) === "SMD-10" && unbriefable.out.includes("SMD-9:") && unbriefable.out.includes("can't be briefed"), "a candidate takeTicket refuses (a brief that doesn't read): said, and the next candidate runs");
       // A ticket labelled after the tick's first board read, before step 0's end: taken from the board read after it.
-      const later = await drive({ boards: [[issue("SMD-9")], [issue("SMD-9"), issue("SMD-10", "2026-11-02T00:00:00.000Z")]], answers: { "SMD-9": { stage: "claim", block: "other-key" } } });
-      ok(ranIds(later) === "SMD-9, SMD-10" && !later.out.includes("is not on the board"), "a candidate the boards before the selection didn't hold is taken from the selection's own board read");
+      // The read before step 0 resolves the labels alone: it reads no ticket (SMD-5000 PR 2a: the approved tickets are
+      // the selection's to read), so the board a tick's candidates come from is the selection's, its one read of them.
+      const later = await drive({ boards: [[issue("SMD-9"), issue("SMD-10", "2026-11-02T00:00:00.000Z")]], answers: { "SMD-9": { stage: "claim", block: "other-key" } } });
+      const ticketReads = later.queries.filter((q) => q.includes("number: { in: $numbers }")).length;
+      ok(ranIds(later) === "SMD-9, SMD-10" && !later.out.includes("is not on the board") && ticketReads === 1, `the candidates are taken from the selection's own board read, the tick's one read of its tickets (${ticketReads})`);
     });
 
     await section("a publishing tick: one git home, made before step 0, for the reads and the push", async () => {

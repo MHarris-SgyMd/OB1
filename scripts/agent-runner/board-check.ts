@@ -80,7 +80,7 @@ export async function selfCheck(): Promise<number> {
 
   await section("moveToInProgress sets the state on the issue's uuid", async () => {
     const s = stub({ issue: { id: "uuid-1", labelIds: [READY] } });
-    const r = await moveToInProgress(s.gql, CFG, "SMD-9");
+    const r = await moveToInProgress(s.gql, CFG, "SMD-9", READY);
     ok(r.ok === true, `the move succeeds${r.ok ? "" : `: ${r.detail}`}`);
     const statesCall = s.calls.find((c) => c.query.includes("workflowStates"));
     ok(statesCall?.variables.team === "SMD" && statesCall?.variables.name === "In Progress", "the state is resolved by the config's team and the In Progress name");
@@ -94,15 +94,19 @@ export async function selfCheck(): Promise<number> {
   await section("moveToInProgress sets the assignee to no one only on an issue read as assigned to no one (SMD-5173)", async () => {
     ok(/assignee \{ id \}/.test(ISSUE_QUERY), "the issue's read asks for its assignee");
     const none = stub({ issue: { id: "uuid-1", labelIds: [READY], assignee: null } });
-    const rNone = await moveToInProgress(none.gql, CFG, "SMD-9");
+    const rNone = await moveToInProgress(none.gql, CFG, "SMD-9", READY);
     const noneInput = mutationInput(none.calls) ?? {};
     ok(rNone.ok === true && JSON.stringify(noneInput) === JSON.stringify({ stateId: "st-ip", assigneeId: null }) && none.calls.filter((c) => c.query.includes("issueUpdate")).length === 1, "assigned to no one: one write sets In Progress and the assignee to no one, so Linear doesn't assign the issue to the key that moved it");
     const someone = stub({ issue: { id: "uuid-1", labelIds: [READY], assignee: { id: "u-ada" } } });
-    const rSome = await moveToInProgress(someone.gql, CFG, "SMD-9");
+    const rSome = await moveToInProgress(someone.gql, CFG, "SMD-9", READY);
     ok(rSome.ok === true && JSON.stringify(mutationInput(someone.calls)) === JSON.stringify({ stateId: "st-ip" }), "assigned to someone: moved by state alone, the person's assignment never cleared");
     const unsaid = stub({ issue: { id: "uuid-1", labelIds: [READY] } });
-    await moveToInProgress(unsaid.gql, CFG, "SMD-9");
+    await moveToInProgress(unsaid.gql, CFG, "SMD-9", READY);
     ok(JSON.stringify(mutationInput(unsaid.calls)) === JSON.stringify({ stateId: "st-ip" }), "a reply without the assignee says nothing of it: moved by state alone");
+    // SMD-5000 PR 2a review pass 2: a ticket taken on an approval alone is labelled agent-ready in the move's write.
+    const bare = stub({ issue: { id: "uuid-1", labelIds: ["other"], assignee: null } });
+    await moveToInProgress(bare.gql, CFG, "SMD-9", READY);
+    ok(JSON.stringify(mutationInput(bare.calls)) === JSON.stringify({ stateId: "st-ip", assigneeId: null, labelIds: ["other", READY] }) && bare.calls.filter((c) => c.query.includes("issueUpdate")).length === 1, "a ticket not labelled agent-ready gets it in the move's one write, its other labels kept (SMD-5000 PR 2a)");
     const back = stub({ issue: { id: "uuid-1", labelIds: [READY], assignee: null } });
     await handBack(back.gql, CFG, { identifier: "SMD-9", kind: "work", readyLabelId: READY, handedBackLabelId: HANDED });
     ok(!("assigneeId" in (mutationInput(back.calls) ?? {})), "a hand-back never touches the assignee");
@@ -145,7 +149,7 @@ export async function selfCheck(): Promise<number> {
 
   await section("a state that isn't exactly one is refused, and no mutation runs", async () => {
     const none = stub({ states: [] });
-    const rNone = await moveToInProgress(none.gql, CFG, "SMD-9");
+    const rNone = await moveToInProgress(none.gql, CFG, "SMD-9", READY);
     ok(rNone.ok === false && !none.calls.some((c) => c.query.includes("issueUpdate")), "no In Progress state: refused, nothing updated");
     const two = stub({ states: [{ id: "a", name: "Backlog", type: "backlog" }, { id: "b", name: "Backlog", type: "backlog" }] });
     const rTwo = await handBack(two.gql, CFG, { identifier: "SMD-9", kind: "env", readyLabelId: READY, handedBackLabelId: HANDED });
@@ -157,10 +161,10 @@ export async function selfCheck(): Promise<number> {
 
   await section("a missing issue, a refused update, and a Linear outage are results, not throws", async () => {
     const noIssue = stub({ issue: null });
-    const rNo = await moveToInProgress(noIssue.gql, CFG, "SMD-404");
+    const rNo = await moveToInProgress(noIssue.gql, CFG, "SMD-404", READY);
     ok(rNo.ok === false && !noIssue.calls.some((c) => c.query.includes("issueUpdate")), "a missing issue is refused, nothing updated");
     const refused = stub({ issue: { id: "uuid-1", labelIds: [] }, updateSuccess: false });
-    const rRef = await moveToInProgress(refused.gql, CFG, "SMD-9");
+    const rRef = await moveToInProgress(refused.gql, CFG, "SMD-9", READY);
     ok(rRef.ok === false, "issueUpdate success=false is a failed move");
     const outage = stub({ gqlError: "rate limited" });
     const rOut = await handBack(outage.gql, CFG, { identifier: "SMD-9", kind: "work", readyLabelId: READY, handedBackLabelId: HANDED });

@@ -2,17 +2,19 @@
 /**
  * test-schema.ts — apply db/migrations/*.sql to a real Postgres and assert the result.
  *
- * Uses PGlite: actual PostgreSQL 17 compiled to WASM, running in-process with real
- * pgvector. No daemon, no container, no network — so this runs in CI as easily as
- * it does locally, and it is the same query planner and the same operators that a
- * managed Postgres would use.
+ * On a throwaway PostgreSQL 16 with pgvector, the stack's server: each part on a
+ * database it creates and drops there (db/suite-database.ts, which refuses any
+ * server that is not fresh). It ran on PGlite, PostgreSQL 17 in WASM, until
+ * SMD-5549 found 17 passing what 16 refuses and PGlite's faults hiding coverage.
  *
  * What it protects: the core schema currently exists as prose inside
  * docs/01-getting-started.md, where nothing can execute it and nothing can check
  * it. These migrations are that DDL made applicable, and this file proves they
  * apply, are idempotent, and behave the way the guide describes.
  *
- * Run: bun db/test-schema.ts
+ * Run, from the repository's root, on a throwaway server of its own:
+ *   db/with-postgres.sh bun db/test-schema.ts
+ * A part alone the same way: db/with-postgres.sh bun db/test-schema/part-N.ts
  *
  * The sections are in parts (SMD-4732): db/test-schema/part-N.ts, each on a
  * database of its own, the helpers they share in db/test-schema/support.ts. This
@@ -45,7 +47,7 @@
  * - The open tail moves to part N: its docblock says so, as part N-1's did, and
  *   part N-1's names its range in its place; the comment above part N-1's
  *   import here drops "the open tail", and this header's "today" names part N.
- * - Run the new part alone (`bun test-schema/part-N.ts`) and the whole suite.
+ * - Run the new part alone (`./with-postgres.sh bun test-schema/part-N.ts` from db/) and the whole suite.
  * - Citations of a section elsewhere (`test-schema [N]`, `db/test-schema.ts [N]`)
  *   name the suite and stay: this file runs every part, and the log names
  *   each part's file above its sections.
@@ -79,4 +81,4 @@ await import("./test-schema/part-6.ts");
 // main (SMD-3614), where db/README.md quoted it and a [doc] check held it to
 // the run's (SMD-1805). suiteEnds first fails a row for any part that did not
 // run to its end (SMD-4732).
-suiteEnds(`width ${EMBEDDING_DIM}`);
+await suiteEnds(`width ${EMBEDDING_DIM}`);

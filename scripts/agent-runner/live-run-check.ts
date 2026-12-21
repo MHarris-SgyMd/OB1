@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_LIMITS, isDefaultLimits, limitsText } from "./gates.ts";
 import { installDir, BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, claimFactsFor, RUNNER_MADE, RUN_LIMITS, STATE_DIR, runInputFor, runLimitsOf, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, outcomeWords, gitDown, gitRunner, heldAfterStepZero, installCommit, runnerFor, sessionLimitsFor, hostNamesOf, hostPathsFor, liveDepsFor, runDepsFor, withMainNow, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
-import { GIT_SAFE, type Config, type Runner } from "./facts.ts";
+import { GIT_SAFE, sha256Text, type Config, type Runner } from "./facts.ts";
 import { APP_KEY_FILE } from "./github.ts";
 import { START_FLAGS, startFlagsProblem } from "./dry-run.ts";
 import { prepareClone } from "./clone.ts";
@@ -26,7 +26,7 @@ import { PACKAGES_RECORD } from "./install-packages.ts";
 import { pathsProblem } from "./profile.ts";
 import { LinearRateLimited, type Gql, type GqlResult } from "../../db/linear-api.ts";
 import type { GitRun } from "./gate.ts";
-import type { Ticket } from "./select.ts";
+import type { ApprovalFacts, Ticket, TicketApproval } from "./select.ts";
 import { FOLD_READ, type ProcessDeps } from "./reconcile.ts";
 import { readRecord, runDir, startRecord, updateRecord } from "./record.ts";
 import { claimsDir, writeToken } from "./claims.ts";
@@ -777,7 +777,7 @@ export async function selfCheck(): Promise<number> {
     // ls-remote. Every case here stops before the lock, so the runner's own state directory is never touched.
     const T0 = "2026-11-01T00:00:00.000Z";
     const boardIssue = {
-      identifier: "SMD-9", title: "Fix it", priority: 2, createdAt: T0, state: { name: "Backlog", type: "backlog" }, assignee: null, delegate: null, labelIds: ["L-ready"],
+      identifier: "SMD-9", title: "Fix it", description: "## Verify\n- it works", priority: 2, createdAt: T0, state: { name: "Backlog", type: "backlog" }, assignee: null, delegate: null, labelIds: ["L-ready"],
       inverseRelations: { pageInfo: { hasNextPage: false }, nodes: [] },
       history: { pageInfo: { hasNextPage: false }, nodes: [{ createdAt: T0, updatedAt: T0, actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, toTitle: null }] },
     };
@@ -794,7 +794,11 @@ export async function selfCheck(): Promise<number> {
         ...(o.loadMachine ? { loadMachine: o.loadMachine } : {}),
         fetch: async (u, init) => {
           sent.push(u);
-          if (u.endsWith("/v1/brain") && o.brain !== undefined) return json(o.brain);
+          if (u.endsWith("/v1/brain")) return json(o.brain ?? { tier: "stable" });
+          // The stable brain's approval of SMD-9's text (SMD-5000 PR 2a), made as the request is: after every record a
+          // case wrote before it, so it is fresh for each run of the ticket.
+          if (u.endsWith("/v1/whoami")) return json({ agentId: "runner-agent" });
+          if (u.endsWith("/v1/approvals")) return json({ ticket: null, approvals: [{ id: "ap-9", seq: 1, ticket: "SMD-9", titleSha256: sha256Text("Fix it"), descriptionSha256: sha256Text("## Verify\n- it works"), linearUpdatedAt: T0, policy: null, reasons: null, decider: { name: "maintainer-operator", agentId: "op", kind: "operator", declared: false }, approvedAt: new Date(Date.now() + 3_600_000).toISOString(), closedAt: null, live: true, notLive: null }], truncated: false, nextBeforeSeq: null });
           if (u !== "https://api.linear.app/graphql") return json({ message: "the stub doesn't know this URL" }, 404);
           const q = String(JSON.parse(String(init?.body)).query);
           if (q.includes("initiatives(")) return json({ data: { initiatives: { nodes: [{ id: "i", name: "I" }] } } });
@@ -826,15 +830,17 @@ export async function selfCheck(): Promise<number> {
       };
       return { code: await main(io), err: errs.join("\n"), sent, spawned, made, home };
     };
+    /** Whether a drive asked only Linear, and the brain only for its approvals (SMD-5000 PR 2a): nothing claimed. */
+    const noClaim = (sent: string[]): boolean => sent.every((u) => u.startsWith("https://api.linear.app/") || /\/v1\/(brain|whoami|approvals)$/.test(u)) && !sent.some((u) => u.includes("/v1/claims"));
     const there2 = await liveDrive({ lsRemote: `${SHA}\trefs/heads/${BRANCH}\n` });
-    await ok(() => there2.code === 2 && there2.err.includes(BRANCH) && there2.err.includes(SHA) && there2.sent.every((u) => u.startsWith("https://api.linear.app/")), "the run's branch already on GitHub: refused, naming it, with no claim asked of the brain");
+    await ok(() => there2.code === 2 && there2.err.includes(BRANCH) && there2.err.includes(SHA) && noClaim(there2.sent), "the run's branch already on GitHub: refused, naming it, with no claim asked of the brain");
     await ok(() => there2.spawned.length === 1 && there2.spawned[0].includes("ls-remote") && there2.spawned[0].at(-1) === "https://github.com/MHarris-SgyMd/OB1.git" && there2.made, "the branches are read with ls-remote, in an empty HOME main made for git");
     const both = await liveDrive({ lsRemote: `${SHA}\trefs/heads/${BRANCH}\n`, rules: [rule("start", "In Review")] });
     await ok(() => both.code === 2 && both.err.includes(BRANCH) && both.err.includes("start → In Review"), "both in the way: both said at once, not one per try");
     const moved2 = await liveDrive({ rules: [rule("draft", "In Review")] });
-    await ok(() => moved2.code === 2 && moved2.err.includes("draft → In Review") && moved2.sent.every((u) => u.startsWith("https://api.linear.app/")), "a Linear rule that moves the ticket when its draft PR opens: refused before the claim");
+    await ok(() => moved2.code === 2 && moved2.err.includes("draft → In Review") && noClaim(moved2.sent), "a Linear rule that moves the ticket when its draft PR opens: refused before the claim");
     const failed2 = await liveDrive({ lsCode: 128 });
-    await ok(() => failed2.code === 1 && failed2.err.includes("a read before the claim failed") && failed2.sent.every((u) => u.startsWith("https://api.linear.app/")), "a read before the claim that fails: exit 1, no claim");
+    await ok(() => failed2.code === 1 && failed2.err.includes("a read before the claim failed") && noClaim(failed2.sent), "a read before the claim that fails: exit 1, no claim");
     await ok(() => there2.home !== "" && !existsSync(there2.home) && !existsSync(failed2.home), "main removes the HOME it made for git, refused or failed");
     const ghToken = `ghp_${"h".repeat(36)}`;
     writeFileSync(join(runnerDir, "github.token"), `${ghToken}\n`, { mode: 0o600 });
@@ -907,7 +913,7 @@ export async function selfCheck(): Promise<number> {
     const scan = (t: string): string[] => (t.includes("x") ? ["x"] : []);
     const lp = livePublishFor({ app, pem }, { run: none.run, fetch: async () => json({}, 500), brainKey: "ab".repeat(32), githubToken: null, gql: readsGql, cfg: full }, "/nonexistent/repo.git", "/nonexistent/home", scan);
     await ok(() => lp.baseBranch === "main" && lp.botLogin === "ob1-agent-runner[bot]" && lp.scanSecrets === scan, "into main, as the App's bot, with the hook's scanner");
-    await ok(async () => { try { await lp.precheck({ briefed: { identifier: "SMD-9", title: "t", description: "" }, leftIn: "In Progress", own: { claimId: "c", branch: BRANCH, head: SHA, bot: app.botLogin, since: T0 } }); return false; } catch (e) { return pubReads.gql === 1 && (e as Error).message.includes("board is down"); } }, "its check is precheck.ts's, over the readers main gives it (Linear here)");
+    await ok(async () => { try { await lp.precheck({ briefed: { identifier: "SMD-9", title: "t", description: "" }, leftIn: "In Progress", own: { claimId: "c", branch: BRANCH, head: SHA, bot: app.botLogin, since: T0, dir: "/nonexistent/state/runs/r" } }); return false; } catch (e) { return pubReads.gql === 0 && (e as Error).message.includes("approvals couldn't be read"); } }, "its check is precheck.ts's, over the readers main gives it (the brain's fetch here, the approvals read first: SMD-5000 PR 2a)");
     await ok(async () => { const r = await lp.github.pushBranch({ branch: BRANCH, commit: "abc" }); return !r.ok && r.final === true && r.detail.includes("full commit id"); }, "its client is the App's (github.ts appClient), which refuses a commit that isn't a full id before any request");
     // A key that signs, so the client gets as far as asking GitHub for a token, through the fetch main gave it.
     const asked: { url: string; body: string }[] = [];
@@ -930,7 +936,7 @@ export async function selfCheck(): Promise<number> {
     const leftover = startRecord(zeroState, { run: "run-zero", ticket: "SMD-7", base: "base0", branch: "agent/smd-7-left" });
     const downOut: string[] = [];
     const down = await zeroDrive({ out: downOut, brain: { tier: "canary" } });
-    await ok(() => down.code === 1 && down.err.includes("the brain isn't ready, so neither step 0 nor a run starts") && down.err.includes("not stable") && !downOut.join("\n").includes("step 0:") && readRecord(runDir(zeroState, leftover.run)).outcome === null, "a brain that isn't stable's: exit 1, step 0 not run, the leftover record untouched");
+    await ok(() => down.code === 1 && down.err.includes("the approvals can't be read") && down.err.includes("not stable") && !downOut.join("\n").includes("step 0:") && readRecord(runDir(zeroState, leftover.run)).outcome === null, "a brain that isn't stable's: exit 1 at the approvals read, before the lock (SMD-5000 PR 2a), step 0 not run, the leftover record untouched");
     const zeroOut: string[] = [];
     // The table step 0 reads is this one, and while it reads it the bare repository's lock is held: another taker is
     // refused.
@@ -991,7 +997,7 @@ export async function selfCheck(): Promise<number> {
     await ok(() => sameOn.code === 2 && sameOn.err.includes("no Anthropic key") && sameOn.sent.filter((u) => u === "https://api.linear.app/graphql").length > again.sent.filter((u) => u === "https://api.linear.app/graphql").length, "an earlier run of the same ticket that step 0 reported, the ticket read again still labelled agent-ready: the run goes on to its own checks");
     sameRec("run-same-2");
     const handed = await zeroDrive({ now: { state: { name: "Backlog", type: "backlog" }, labelIds: ["L-back"] } });
-    await ok(() => handed.code === 2 && handed.err.includes("step 0 reported an earlier run of SMD-9") && handed.err.includes("no longer labelled agent-ready") && !handed.sent.some((u) => u.endsWith("/v1/claims")) && !handed.err.includes("Anthropic key"), "the ticket read again handed back, no longer labelled agent-ready: refused, nothing claimed (review pass 1)");
+    await ok(() => handed.code === 2 && handed.err.includes("step 0 reported an earlier run of SMD-9") && handed.err.includes("it is labelled for a person") && !handed.sent.some((u) => u.endsWith("/v1/claims")) && !handed.err.includes("Anthropic key"), "the ticket read again handed back, labelled for a person: refused, nothing claimed (review pass 1)");
     sameRec("run-same-3");
     const closedNow = await zeroDrive({ now: { state: { name: "Done", type: "completed" }, labelIds: ["L-ready"] } });
     await ok(() => closedNow.code === 2 && closedNow.err.includes("it is Done now"), "the ticket read again closed: refused");
@@ -1001,7 +1007,7 @@ export async function selfCheck(): Promise<number> {
     // A finished earlier run whose leftover token step 0 deletes holds nothing: no read again (here it would fail), the
     // run goes on.
     const doneRec = sameRec("run-same-done");
-    updateRecord(runDir(zeroState, doneRec.run), (r) => { r.outcome = "no-op"; r.endedAt = "t"; r.claimId = "claim-done"; r.claimEnd = "released"; });
+    updateRecord(runDir(zeroState, doneRec.run), (r) => { r.outcome = "no-op"; r.endedAt = new Date().toISOString(); r.claimId = "claim-done"; r.claimEnd = "released"; });
     writeToken(claimsDir(runnerDir), { id: "claim-done", token: `wc_${"d".repeat(64)}`, ticket: "SMD-9", piece: null, lease_seconds: 86400 });
     const doneRun = await zeroDrive({ now: "fail" });
     await ok(() => doneRun.code === 2 && doneRun.err.includes("no Anthropic key"), "a finished earlier run, its leftover token deleted by step 0: not read again, the run goes on (review pass 2)");
@@ -1014,22 +1020,22 @@ export async function selfCheck(): Promise<number> {
     updateRecord(runDir(zeroState, heldRec.run), (r) => { r.step = "publish"; r.gate = PASSED_GATE; r.pr = 40; r.claimId = "claim-same"; });
     writeToken(claimsDir(runnerDir), { id: "claim-same", token: `wc_${"s".repeat(64)}`, ticket: "SMD-9", piece: null, lease_seconds: 604800 });
     const heldRun = await zeroDrive();
-    await ok(() => heldRun.code === 2 && heldRun.err.includes("still keeps a claim token on SMD-9 from an earlier run (claim claim-same)") && !heldRun.sent.some((u) => u.endsWith("/v1/claims")), "a published run's claim the runner still keeps on the ticket: refused, nothing claimed (review pass 2)");
+    await ok(() => heldRun.code === 2 && heldRun.err.includes("is published and its draft PR open: the ticket is the runner's until the PR ends") && !heldRun.sent.some((u) => u.endsWith("/v1/claims")), "a published run's claim the runner still keeps on the ticket: refused, nothing claimed (review pass 2); since SMD-5000 PR 2a review pass 3 the approval check refuses it first, its PR open");
     writeFileSync(join(runDir(zeroState, heldRec.run), "record.json"), "torn");
     const tornRun = await zeroDrive();
-    await ok(() => tornRun.code === 2 && tornRun.err.includes("still keeps a claim token on SMD-9"), "and with that run's record unreadable, its token still refuses the ticket (review pass 2)");
+    await ok(() => tornRun.code === 2 && tornRun.err.includes("run records can't say whether it ran SMD-9"), "and with that run's record unreadable, the ticket is refused before its token is read: a record that can't be read holds the approval check (SMD-5000 PR 2a)");
     rmSync(runDir(zeroState, heldRec.run), { recursive: true, force: true });
     rmSync(join(claimsDir(runnerDir), "claim-same.json"), { force: true });
     // An owed comment alone, its claim released: once a person has put the ticket back, it holds nothing.
     const commentRec = sameRec("run-same-comment");
-    updateRecord(runDir(zeroState, commentRec.run), (r) => { r.outcome = "work-failure"; r.endedAt = "t"; r.claimId = "claim-gone"; r.claimEnd = "released"; r.owed = [{ kind: "comment", why: "c", at: "t" }]; });
+    updateRecord(runDir(zeroState, commentRec.run), (r) => { r.outcome = "work-failure"; r.endedAt = new Date().toISOString(); r.claimId = "claim-gone"; r.claimEnd = "released"; r.owed = [{ kind: "comment", why: "c", at: "t" }]; });
     const commentRun = await zeroDrive();
     await ok(() => commentRun.code === 2 && commentRun.err.includes("no Anthropic key"), "an earlier run owing a comment alone, the ticket labelled agent-ready again: the run goes on (review pass 2)");
     rmSync(runDir(zeroState, commentRec.run), { recursive: true, force: true });
     // A hand-back whose write didn't land (its claim released): its move and relabel still owed hold the ticket, which the
     // next tick's step 0 would otherwise move under a new run (review pass 3).
     const owesRec = sameRec("run-same-owes");
-    updateRecord(runDir(zeroState, owesRec.run), (r) => { r.outcome = "work-failure"; r.endedAt = "t"; r.claimId = "claim-gone2"; r.claimEnd = "released"; r.owed = [{ kind: "move", why: "m", at: "t", to: "Backlog" }, { kind: "label", why: "l", at: "t" }]; });
+    updateRecord(runDir(zeroState, owesRec.run), (r) => { r.outcome = "work-failure"; r.endedAt = new Date().toISOString(); r.claimId = "claim-gone2"; r.claimEnd = "released"; r.owed = [{ kind: "move", why: "m", at: "t", to: "Backlog" }, { kind: "label", why: "l", at: "t" }]; });
     const owesRun = await zeroDrive({ now: { state: { name: "In Progress", type: "started" }, labelIds: ["L-ready"] } });
     await ok(() => owesRun.code === 2 && owesRun.err.includes("still owes move, label") && !owesRun.sent.some((u) => u.endsWith("/v1/claims")), "an earlier run still owing its hand-back's move and relabel: refused, nothing claimed (review pass 3)");
     rmSync(runDir(zeroState, owesRec.run), { recursive: true, force: true });
@@ -1042,7 +1048,7 @@ export async function selfCheck(): Promise<number> {
     const keepRun = await zeroDrive();
     rmSync(join(claimsDir(runnerDir), "claim-odd.json"), { force: true });
     rmSync(runDir(zeroState, keepRec.run), { recursive: true, force: true });
-    await ok(() => keepRun.code === 2 && keepRun.err.includes("still keeps its claim's token file"), "an earlier run whose record names a claim token file still there: refused, whatever ticket the file names (review pass 3)");
+    await ok(() => keepRun.code === 2 && (keepRun.err.includes("still keeps its claim's token file") || keepRun.err.includes("is published and its draft PR open: the ticket is the runner's until the PR ends")), "an earlier run whose record names a claim token file still there: refused, whatever ticket the file names (review pass 3)");
     writeFileSync(join(claimsDir(runnerDir), "garbled.json"), "not json", { mode: 0o600 });
     const garbledRun = await zeroDrive();
     rmSync(join(claimsDir(runnerDir), "garbled.json"));
@@ -1060,7 +1066,7 @@ export async function selfCheck(): Promise<number> {
     updateRecord(runDir(zeroState, noGitHubRec.run), (r) => { r.step = "publish"; r.gate = PASSED_GATE; r.pr = 41; r.claimId = "claim-m"; });
     writeToken(claimsDir(runnerDir), { id: "claim-m", token: `wc_${"m".repeat(64)}`, ticket: "SMD-9", piece: null, lease_seconds: 604800 });
     const noGitHubRun = await zeroDrive();
-    await ok(() => noGitHubRun.code === 2 && noGitHubRun.err.includes("still keeps a claim token on SMD-9"), "a published run held without GitHub: its token refuses the ticket");
+    await ok(() => noGitHubRun.code === 2 && (noGitHubRun.err.includes("still keeps a claim token on SMD-9") || noGitHubRun.err.includes("is published and its draft PR open: the ticket is the runner's until the PR ends")), "a published run held without GitHub: its token refuses the ticket");
     rmSync(join(claimsDir(runnerDir), "claim-m.json"));
     rmSync(runDir(zeroState, noGitHubRec.run), { recursive: true, force: true });
     // An earlier run whose claim someone else ended (its token gone, no outcome): step 0 settles it, and the ticket is
@@ -1120,7 +1126,7 @@ export async function selfCheck(): Promise<number> {
     }
     await ok(() => heldAfterStepZero(heldState, heldRunner, "SMD-9", zeroOf("died")) === null && heldAfterStepZero(heldState, heldRunner, "SMD-10", zeroOf("published")) === null, "a died run's report is left to the ticket's read again; another ticket's report holds nothing");
     const capRec = startRecord(heldState, { run: "run-cap", ticket: "SMD-9", base: "b", branch: "agent/smd-9-x" });
-    updateRecord(runDir(heldState, capRec.run), (r) => { r.outcome = "work-failure"; r.endedAt = "t"; r.owed = [{ kind: "capture" as never, why: "c", at: "t" }, { kind: "comment", why: "c", at: "t" }]; });
+    updateRecord(runDir(heldState, capRec.run), (r) => { r.outcome = "work-failure"; r.endedAt = new Date().toISOString(); r.owed = [{ kind: "capture" as never, why: "c", at: "t" }, { kind: "comment", why: "c", at: "t" }]; });
     await ok(() => heldAfterStepZero(heldState, heldRunner, "SMD-9", nothingReported) === null, "an owed step outside the four that hold (a comment, a kind step 0 doesn't retry) holds nothing (review pass 4)");
     writeToken(claimsDir(heldRunner), { id: "claim-h", token: `wc_${"h".repeat(64)}`, ticket: "SMD-11", piece: null, lease_seconds: 86400 });
     writeFileSync(join(claimsDir(heldRunner), "claim-h copy.json"), readFileSync(join(claimsDir(heldRunner), "claim-h.json")), { mode: 0o600 });
@@ -1160,7 +1166,7 @@ export async function selfCheck(): Promise<number> {
     updateRecord(runDir(viewState, held.run), (r) => { r.claimId = "claim-v"; });
     writeToken(claimsDir(viewRunner), { id: "claim-v", token: `wc_${"c".repeat(64)}`, ticket: "SMD-3", piece: null, lease_seconds: 86400 });
     const done = startRecord(viewState, { run: "run-done", ticket: "SMD-4", base: "b", branch: "agent/smd-4-x" });
-    updateRecord(runDir(viewState, done.run), (r) => { r.outcome = "no-op"; r.endedAt = "t"; });
+    updateRecord(runDir(viewState, done.run), (r) => { r.outcome = "no-op"; r.endedAt = new Date().toISOString(); });
     mkdirSync(join(viewState, "runs", "run-odd"), { recursive: true });
     writeFileSync(join(viewState, "runs", "run-odd", "record.json"), "not json");
     writeToken(claimsDir(viewRunner), { id: "claim-o", token: `wc_${"o".repeat(64)}`, ticket: "SMD-5", piece: null, lease_seconds: 86400 });
@@ -1181,7 +1187,7 @@ export async function selfCheck(): Promise<number> {
     rmSync(join(claimsDir(viewRunner), "bad2.json"));
     await ok(() => readView.includes("a claim token no record names (SMD-5, claim claim-o)") && !readView.includes("held:") && readView.includes("(a claim token that can't be read:"), "once every record reads, the orphan token is one step 0 releases, a token file that can't be read beside it not holding that release (review pass 3)");
     const leftRec = startRecord(viewState, { run: "run-left", ticket: "SMD-12", base: "b", branch: "agent/smd-12-x" });
-    updateRecord(runDir(viewState, leftRec.run), (r) => { r.outcome = "no-op"; r.endedAt = "t"; r.claimId = "claim-left"; r.claimEnd = "released"; });
+    updateRecord(runDir(viewState, leftRec.run), (r) => { r.outcome = "no-op"; r.endedAt = new Date().toISOString(); r.claimId = "claim-left"; r.claimEnd = "released"; });
     writeToken(claimsDir(viewRunner), { id: "claim-left", token: `wc_${"l".repeat(64)}`, ticket: "SMD-12", piece: null, lease_seconds: 86400 });
     const leftoverView = openRunLines(viewState, viewRunner).join("\n");
     rmSync(join(claimsDir(viewRunner), "claim-left.json"));
@@ -1382,30 +1388,35 @@ export async function selfCheck(): Promise<number> {
       await ok(() => inits.length === 1 && inits[0]?.redirect === "manual", "its fetch follows no redirect, which would carry a key wherever it points (review pass 2)");
 
       if (loadedOk.ok) {
-        const board: Board = { readyLabelId: "L-ready", handedBackLabelId: "L-back", initiativeId: "i", tickets: [{ identifier: "SMD-9", title: "Fix it", labelIds: [] } as unknown as Ticket, { identifier: "SMD-10", title: "Fix it", labelIds: ["L-ready"] } as unknown as Ticket] };
+        const board: Board = { readyLabelId: "L-ready", handedBackLabelId: "L-back", initiativeId: "i", tickets: [{ identifier: "SMD-9", title: "Fix it", labelIds: [], titleSha256: sha256Text("Fix it"), descriptionSha256: sha256Text("") } as unknown as Ticket, { identifier: "SMD-10", title: "Fix it", labelIds: [], titleSha256: sha256Text("Fix it"), descriptionSha256: sha256Text("") } as unknown as Ticket] };
+        // SMD-10 approved by an operator, of its text as the board read it; SMD-9 not (SMD-5000 PR 2a).
+        const approvalOf10: TicketApproval = { id: "ap-10", seq: 1, ticket: "SMD-10", titleSha256: sha256Text("Fix it"), descriptionSha256: sha256Text(""), linearUpdatedAt: null, policy: "pilot", reasons: null, decider: { name: "maintainer-operator", agentId: "op", kind: "operator" }, approvedAt: "2026-11-01T00:00:00.000Z", live: true, notLive: null, matchesCopy: null };
+        const approvals: ApprovalFacts = { read: { ownAgentId: "runner", tickets: ["SMD-10"], of: (id) => (id === "SMD-10" ? [approvalOf10] : []) }, lastRun: () => null };
         // takeTicket's arguments over the plain load, and a Linear that answers one issue.
-        const plainWith = (gql: Gql) => ({ loaded: { ...loadedOk.loaded, gql }, board, makeGitRun: null });
+        const plainWith = (gql: Gql) => ({ loaded: { ...loadedOk.loaded, gql }, board, approvals, makeGitRun: null });
         const ticketGql = (identifier: string, title = "Fix it", description = "ok"): Gql => stubGql({ identifier, title, description });
         const absent = await takeTicket(plainWith(stubGql(null)), "SMD-77", "execute");
         await ok(() => !absent.ok && absent.code === 2 && absent.message.includes("is not on the board"), "takeTicket: a ticket not on the board is refused, code 2");
-        const unlabelled = await takeTicket(plainWith(ticketGql("SMD-9")), "SMD-9", "execute");
-        await ok(() => !unlabelled.ok && unlabelled.code === 2 && unlabelled.message.includes("is not labelled agent-ready"), "to execute, one not labelled agent-ready is refused, code 2");
+        const unapproved = await takeTicket(plainWith(ticketGql("SMD-9")), "SMD-9", "execute");
+        await ok(() => !unapproved.ok && unapproved.code === 2 && unapproved.message.includes("SMD-9 has no approval the runner counts") && unapproved.message.includes("no approval in the brain"), "to execute, one with no approval the runner counts is refused, code 2, saying why (SMD-5000 PR 2a)");
         const planned = await takeTicket(plainWith(ticketGql("SMD-9")), "SMD-9", "plan");
-        await ok(() => planned.ok && !planned.taken.agentReady && planned.taken.branch === "agent/smd-9-fix-it", "to plan, it is taken all the same, said not agent-ready");
+        await ok(() => planned.ok && planned.taken.approved.approval === null && planned.taken.approved.reasons.join().includes("no approval in the brain") && planned.taken.branch === "agent/smd-9-fix-it", "to plan, it is taken all the same, said not approved, and why");
+        const unreadApprovals = await takeTicket({ ...plainWith(ticketGql("SMD-10")), approvals: { read: { unreadable: "no route" }, lastRun: () => null } }, "SMD-10", "execute");
+        await ok(() => !unreadApprovals.ok && unreadApprovals.code === 1 && unreadApprovals.scope === "run" && unreadApprovals.message.includes("the approvals can't be read: no route"), "approvals that can't be read refuse an execute as a read that failed (code 1), about every run");
         const keyInError = await takeTicket(plainWith(stubGql(null, [{ message: `bad key ${sharedLinearKey}` }])), "SMD-10", "execute");
         await ok(() => !keyInError.ok && keyInError.message.includes("Linear errored reading SMD-10") && !keyInError.message.includes(sharedLinearKey), "a Linear error quoting the key is refused, the key masked (review pass 2)");
         const hidden = await takeTicket(plainWith(ticketGql("SMD-10", "Fix\u200bit")), "SMD-10", "execute");
         await ok(() => !hidden.ok && hidden.code === 2 && hidden.message.includes("doesn't show"), "a ticket whose brief doesn't read (a character that doesn't show) is refused, code 2");
         const taken = await takeTicket(plainWith(ticketGql("SMD-10", "Fix it", "## Verify\n- it works")), "SMD-10", "execute");
-        await ok(() => taken.ok && taken.taken.agentReady && taken.taken.built.verify.length === 1 && taken.taken.publishLines.length === 0 && taken.taken.mode === "execute" && !taken.taken.publishReads, "a labelled ticket that briefs is taken to execute, no publish's reads without a publish");
+        await ok(() => taken.ok && taken.taken.approved.approval?.id === "ap-10" && taken.taken.built.verify.length === 1 && taken.taken.publishLines.length === 0 && taken.taken.mode === "execute" && !taken.taken.publishReads, "an approved ticket that briefs is taken to execute, its approval named, no publish's reads without a publish");
         // A publishing load, its App stood in for: the reads before the claim need git, made only once they are
         // reached. `made` counts the git homes a case makes.
         const publishing = { ...loadedOk.loaded, setup: { ok: true as const, setup: { app: { appId: "1", installationId: "2", repo: "MHarris-SgyMd/OB1", botLogin: "app[bot]" }, pem: "x" } } };
-        const publishingWith = (gql: Gql, makeGitRun: (() => Runner) | null) => ({ loaded: { ...publishing, gql }, board, makeGitRun });
+        const publishingWith = (gql: Gql, makeGitRun: (() => Runner) | null) => ({ loaded: { ...publishing, gql }, board, approvals, makeGitRun });
         let made = 0;
         const countingGit = (): Runner => { made++; return async () => ({ code: 128, stdout: "", stderr: "no network" }); };
         const refusedFirst = await takeTicket(publishingWith(ticketGql("SMD-9"), countingGit), "SMD-9", "execute");
-        await ok(() => !refusedFirst.ok && made === 0, "a ticket refused before a publish's reads (not agent-ready) makes no git home (review pass 1)");
+        await ok(() => !refusedFirst.ok && made === 0, "a ticket refused before a publish's reads (not approved) makes no git home (review pass 1)");
         const readFailed = await takeTicket(publishingWith(ticketGql("SMD-10"), countingGit), "SMD-10", "execute");
         await ok(() => !readFailed.ok && readFailed.code === 1 && readFailed.message.includes("a read before the claim failed") && made === 1, "one that reaches them makes it, once; a read that fails is code 1");
         const noGit = await takeTicket(publishingWith(ticketGql("SMD-10"), null), "SMD-10", "execute");
