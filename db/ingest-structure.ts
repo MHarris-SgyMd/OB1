@@ -19,6 +19,16 @@ import type { SQL } from "bun";
 import { createHash } from "node:crypto";
 import type { Identity, Ingested, Link } from "./ingest-contract.ts";
 import { structuredRecipe } from "../server-portable/lineage.ts";
+import type { SupportRecordInput } from "../server-portable/support.ts";
+
+/**
+ * A part's support record (SMD-3896 PR 3, docs/support-records.md): a ticket's dated section rests on the ticket's
+ * row alone — derived_from it, in set 1, coverage complete, no recipe (no model wrote the section). Both of a part's
+ * writers send it, the board sync and the importer, after the part's own write and never inside it: record_support
+ * takes the supersession advisory lock before the rows, the reverse of a thought write's order. The same record again
+ * writes nothing.
+ */
+export const partSupport = (parentId: string): SupportRecordInput => ({ entries: [{ source_id: parentId, relation: "derived_from", set: 1 }], coverage: "complete" });
 
 /**
  * A record's identity as migration 139's ledger keeps it (SMD-1723): the
