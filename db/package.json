@@ -8,11 +8,14 @@
     "test:replay": "bun test-replay.ts",
     "migrate": "bun migrate.ts"
   },
-  "comment": "PGlite is real PostgreSQL 17 in WASM with pgvector, so the schema tests need no daemon or container. Pinned to 0.3.10 — the ./vector export was removed in 0.5.x.",
+  "comment": "PGlite is real PostgreSQL 17 in WASM with pgvector, so the schema tests need no daemon or container. Pinned to 0.3.10 — the ./vector export was removed in 0.5.x. pg (node-postgres) is how the same suites reach a real server under OB1_SCHEMA_ENGINE=postgres (suite-database.ts says why not Bun.sql); postgres-array parses that server's arrays as PGlite does, but for a NULL element (SMD-5549).",
   "devDependencies": {
     "@electric-sql/pglite": "0.3.10",
     "@types/bun": "1.4.0",
     "@types/node": "26.6.2",
+    "@types/pg": "8.23.1",
+    "pg": "8.23.1",
+    "postgres-array": "2.0.0",
     "typescript": "5.9.3"
   }
 }

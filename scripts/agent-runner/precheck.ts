@@ -4,8 +4,9 @@
  * ticket and its work again, as the selection read them:
  *
  *   - the ticket is still in the state the runner left it in (In Progress, or either In Progress or Backlog when the
- *     move's reply was lost), still labelled for the runner by the maintainer, unassigned and undelegated, with no
- *     open blocker, and its title and description are the text the brief carried;
+ *     move's reply was lost), still approved (an approval the runner counts, matching its text: SMD-5000 PR 2a, the
+ *     run's own record aside) and not handed back, unassigned and undelegated, with no open blocker, and its title and
+ *     description are the text the brief carried;
  *   - no PR from the run's branch opened since the run began was merged or closed, and "nobody's work" (CLAUDE.md
  *     step 1) holds, counting none of the run's own work (its claim, its branch and a worktree on it at the gated
  *     commit, the App's open PR from it).
@@ -17,13 +18,15 @@
  * the same way: `readWorkFacts` is the selection's own gathering (dry-run.ts calls it too).
  */
 
+import { basename, dirname } from "node:path";
 import { strict, type Gql } from "../../db/linear-api.ts";
+import { readApprovalFacts } from "./approvals.ts";
 import { readBoard, readBranchPrs, readBranches, readClaims, readOpenPrs, type Config, type Fetch, type Runner } from "./facts.ts";
 import { BACKLOG, IN_PROGRESS, entityNotFound } from "./board.ts";
 import { botLogin, scrubToken } from "./github.ts";
 import { shownText } from "./guard.ts";
 import { maskTokens } from "./text.ts";
-import { HIDDEN_TEXT, SETTLED_STATE_TYPES, branchOfLabel, labelReasons, mentionsTicket, workReasons, type BranchPrs, type ClaimsRead, type Facts, type Rules, type Ticket } from "./select.ts";
+import { HIDDEN_TEXT, RUN_RECORDS_LIMIT, SETTLED_STATE_TYPES, approvalVerdict, branchOfLabel, handedBackReasons, mentionsTicket, workReasons, type BranchPrs, type ClaimsRead, type Facts, type Rules, type Ticket } from "./select.ts";
 
 /** What the "nobody's work" reads need: git, the hermetic fetch, the runner's brain key and its optional GitHub read token. */
 export type WorkReadDeps = { run: Runner; fetch: Fetch; brainKey: string | null; githubToken: string | null };
@@ -86,9 +89,10 @@ const LEFT_IN: Record<LeftIn, { name: string; type: string }[]> = { [IN_PROGRESS
  * The run's own work, which "nobody's work" leaves out: its claim, its branch as the runner pushes it (at the gated
  * commit), and the draft PR the App opened from that branch since the run began (`since`, the record's `startedAt`).
  * An owed publish runs the reads again before it retries, after its push or its PR may have landed; without this it
- * would find its own branch or PR and hand itself over.
+ * would find its own branch or PR and hand itself over. `dir` is the run's directory (record.ts `runDir`): the
+ * approval check reads the records beside it, its own aside, since a run is no reason to approve its ticket again.
  */
-export type OwnWork = { claimId: string; branch: string; head: string; bot: string | null; since: string };
+export type OwnWork = { claimId: string; branch: string; head: string; bot: string | null; since: string; dir: string };
 
 /**
  * The facts with the run's own work taken out (OwnWork): its claim, by id; its branch, and a worktree on it, only while
@@ -120,21 +124,21 @@ export const NOT_READ_AGAIN = "its title and description couldn't be read again"
  * act: selection refuses such a ticket, so they were added during the run.
  */
 export function readLimit(reason: string): boolean {
-  return reason === NOT_READ_AGAIN || reason.startsWith("its history runs past what") || reason.startsWith("its history holds a time") || reason.startsWith("not nobody's work: its claim list was cut at");
+  return reason === NOT_READ_AGAIN || reason.startsWith(RUN_RECORDS_LIMIT) || reason.startsWith("not nobody's work: its claim list was cut at");
 }
 
-/** The off-the-board reason: the ticket is unlabelled, or out of the initiative (a closed, deleted or archived one is said `closed` instead). */
-const offBoard = (id: string): string => `${id} is no longer on the board: unlabelled, or moved out of the initiative`;
+/** The off-the-board reason: the ticket is out of the initiative (a closed, deleted or archived one is said `closed` instead). */
+const offBoard = (id: string): string => `${id} is no longer on the board: moved out of the initiative, or to another team`;
 
 /** The reasons the ticket itself gives, from the board row and its text as the brief carried it and as it reads now. */
-export function ticketReasons(input: { briefed: Briefed; leftIn: LeftIn; row: Ticket; fresh: { title: string; description: string } | null; rules: Rules }): string[] {
+export function ticketReasons(input: { briefed: Briefed; leftIn: LeftIn; row: Ticket; fresh: { title: string; description: string } | null; rules: Rules; approved: string[] }): string[] {
   const { briefed, row } = input;
   const out: string[] = [];
   const states = LEFT_IN[input.leftIn];
   if (!states.some((st) => row.stateName === st.name && row.stateType === st.type)) out.push(`it is in ${row.stateName} (${row.stateType}), not ${states.map((st) => st.name).join(" or ")}, where the runner left it`);
-  // The label's own checks, as the selection makes them: still labelled, not handed back, its history whole, and no add
-  // by anyone but the maintainer or edit of the text since the label's last add.
-  out.push(...labelReasons(row, input.rules));
+  // The hand-back and approval checks, as the selection makes them (SMD-5000 PR 2a): not handed back, and an approval
+  // the runner counts still matching the text, the run's own record aside.
+  out.push(...handedBackReasons(row, input.rules), ...input.approved);
   if (row.assigneeId) out.push("it was assigned to someone");
   if (row.delegateId) out.push("it was delegated to an agent");
   if (!row.blockersComplete) out.push(MORE_RELATIONS);
@@ -229,8 +233,12 @@ export type PrecheckDeps = WorkReadDeps & { gql: Gql; cfg: Config };
  */
 export async function prePublishCheck(input: { briefed: Briefed; leftIn: LeftIn; own: OwnWork }, deps: PrecheckDeps): Promise<PrecheckAnswer> {
   const id = input.briefed.identifier;
-  const board = await readBoard(deps.gql, deps.cfg);
-  const rules: Rules = { readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, maintainerId: deps.cfg.maintainerLinearId };
+  // The approvals first: ones that can't be read are the brain's outage, not someone's act, so the publish is left owed.
+  // The run's own record is left out of the last runs (OwnWork `dir`: runs/<run> under the state).
+  const approvals = await readApprovalFacts(deps.fetch, deps.cfg, deps.brainKey, dirname(dirname(input.own.dir)), basename(input.own.dir));
+  if ("unreadable" in approvals.read) throw new Error(`the ticket's approvals couldn't be read: ${approvals.read.unreadable}`);
+  const board = await readBoard(deps.gql, deps.cfg, [id]);
+  const rules: Rules = { handedBackLabelId: board.handedBackLabelId };
   const row = board.tickets.find((t) => t.identifier === id) ?? null;
   let text: IssueText | null = null;
   try {
@@ -251,7 +259,7 @@ export async function prePublishCheck(input: { briefed: Briefed; leftIn: LeftIn;
   if (issue?.archivedAt) return { ok: false, reason: sayReasons([`${id} was archived`]), closed: true };
   if (row === null) return { ok: false, reason: sayReasons([offBoard(id)]), acted: true };
   const fresh = issue ? { title: issue.title, description: issue.description ?? "" } : null;
-  const ticket = ticketReasons({ briefed: input.briefed, leftIn: input.leftIn, row, fresh, rules });
+  const ticket = ticketReasons({ briefed: input.briefed, leftIn: input.leftIn, row, fresh, rules, approved: approvalVerdict(row, approvals).reasons });
   // A reason that is someone's act answers at once. One that is only a limit of the runner's reads the work as well,
   // since another holder's claim there is an act the limit mustn't hide.
   if (ticket.some((r) => !readLimit(r))) return { ok: false, reason: sayReasons(ticket), acted: true };
