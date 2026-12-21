@@ -30,7 +30,8 @@ import { sqlState } from "./sqlstate.ts";
 import { FINDING_INPUT_ERRORS, isFindingKind, isFindingStatus, isOverrideStep, PRIORITY_KINDS, type FindingInputError, type FindingKind, type FindingStatus, type OverrideStep, type PriorityKind } from "./priority-kinds.ts";
 import type { ItemAnswer, ItemListRow, ItemRecord, ItemStatus } from "./open-items.ts";
 import type { DeliverableAnswer, DeliverableRecord, VerifyStatus } from "./deliverables.ts";
-import type { ApprovalsRead, ApproveAnswer, WithdrawAnswer } from "./approvals.ts";
+import type { ApprovalsRead, ApproveAnswer, TextSource, WithdrawAnswer } from "./approvals.ts";
+import type { ProvenanceRead, RecordTextAnswer, WithdrawTextAnswer } from "./provenance.ts";
 import type { ValidityAnswer } from "./validity.ts";
 import type { SupportDependent, SupportRead, SupportRecordInput, SupportWrite } from "./support.ts";
 
@@ -1950,7 +1951,8 @@ export { PRIORITY_KINDS };
 // a value re-exported both ways was an import cycle).
 export type { ItemAnswer, ItemListRow, ItemProposal, ItemRecord, ItemStatus, OpenItem, OpenItemEvent } from "./open-items.ts";
 export type { Deliverable, DeliverableAnswer, DeliverableEvent, DeliverableRecord, DeliverableStatus, DeliverableVerification, VerifyStatus } from "./deliverables.ts";
-export type { Approval, ApprovalCopy, ApprovalDecider, ApprovalsRead, ApproveAnswer, CopyProblem, CopyProblemOf, NotLiveReason, WithdrawAnswer } from "./approvals.ts";
+export type { Approval, ApprovalCopy, ApprovalDecider, ApprovalsRead, ApproveAnswer, CopyProblem, CopyProblemOf, NotLiveReason, TextClass, TextOutside, TextSource, WithdrawAnswer } from "./approvals.ts";
+export type { ProvenanceRead, ProvenanceRecord, ProvenanceWriter, RecordedText, RecordTextAnswer, TextFrom, WithdrawTextAnswer } from "./provenance.ts";
 /**
  * One priority assertion as 116's ob1_priority_json answers it (SMD-3664): the
  * item, the level and times, the reason (the maker's free text, data), the
@@ -4050,6 +4052,17 @@ export interface ThoughtStore {
   /** One ticket's approvals (with `ticket`), or a page of every ticket's open ones (without; `beforeSeq` the cursor). */
   ticketApprovals(opts: { ticket?: string; beforeSeq?: number }): Promise<ApprovalsRead>;
   /**
+   * Ticket text provenance (SMD-5001 PR 2, migration 176): record_ticket_text and withdraw_ticket_text, one statement
+   * each, the actor as the writer's envelope with the write scope stated (176 reads the key through 174's
+   * ob1_approval_actor and refuses any other, READ_ONLY_KEY), and ticket_text_provenance, which takes no actor. The
+   * database decides every rule and answers refusals as values; a malformed argument's raise (22023) is
+   * ProvenanceInputRefused, any other raise the store's fault. A database before 176 throws.
+   */
+  recordTicketText(opts: { ticket: string; sources?: TextSource[]; note?: string; titleSha256?: string; descriptionSha256?: string; actor?: Actor }): Promise<RecordTextAnswer>;
+  withdrawTicketText(opts: { id: string; actor?: Actor }): Promise<WithdrawTextAnswer>;
+  /** One ticket's records and the class of a text: the one its two hashes name, or with neither board-sync's copy. */
+  ticketTextProvenance(opts: { ticket: string; titleSha256?: string; descriptionSha256?: string }): Promise<ProvenanceRead>;
+  /**
    * Thoughts on three axes (149's thought_validity, SMD-3887), in one statement: the ids as given, the database
    * de-duplicating, capping and answering in their order. A brain before 149 throws.
    */
@@ -4495,7 +4508,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   matchThoughts: true, keywordThoughts: true, hybridThoughts: true, literalFacts: true, textThoughts: true, getThought: true, listThoughts: true, countThoughts: true,
   listThoughtIds: true, listVectorless: true, mendLock: false, listLoggedSearches: true, workerStatus: true, heartbeats: true, retryFailed: true, releaseStaleLeases: true, dryRunClaim: true,
   statsSummary: true, databaseFacts: true, pageThoughtMeta: true, captureThought: true, updateThought: true, deleteThought: true, forgetThought: true, textForgottenAt: true, thoughtsKeyed: true, clientKeyOf: true,
-  resetCaptureStamp: true, recordThoughtMentions: true, reviewProposal: true, reviewSettledPart: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, approveTicket: true, withdrawTicketApproval: true, ticketApprovals: true, thoughtValidity: true, thoughtVersions: true, recordSupport: true, thoughtVersion: true, supportOf: true, supportDependents: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
+  resetCaptureStamp: true, recordThoughtMentions: true, reviewProposal: true, reviewSettledPart: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, approveTicket: true, withdrawTicketApproval: true, ticketApprovals: true, recordTicketText: true, withdrawTicketText: true, ticketTextProvenance: true, thoughtValidity: true, thoughtVersions: true, recordSupport: true, thoughtVersion: true, supportOf: true, supportDependents: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
   prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, pendingMarksOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, thoughtEntities: true, findEntities: true, entityPage: true, listEntities: true, entityCounts: true, entityPath: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, registryKind: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
 };

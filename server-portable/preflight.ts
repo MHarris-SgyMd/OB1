@@ -3925,6 +3925,44 @@ if (configFailed) {
         }
 
         /**
+         * Migration 176's ticket text provenance (SMD-5001 PR 2): the functions the provenance tools call, under 176's
+         * signatures, and the server role's grants on ticket_text_provenance — the claims group's, which 176 carries to
+         * every role holding INSERT on work_claims, as 174 does its own. Soft, as 174's row is: a role without them is
+         * refused the provenance calls, and an approval read through 176's class, alone, naming the table. Nothing to read
+         * before 176: a skip.
+         */
+        {
+          const PROVENANCE_FNS = ["record_ticket_text(text,jsonb,text,text,text,jsonb)", "withdraw_ticket_text(uuid,jsonb)", "ticket_text_provenance(text,text,text)"];
+          const PROVENANCE_GRANTS = ROLE_GRANTS.claims.filter((g) => g.table === "ticket_text_provenance").flatMap((g) => g.privileges.map((p) => [g.table as string, p] as const));
+          const pRows = await sql.unsafe(`
+            SELECT to_regclass('public.ticket_text_provenance') IS NOT NULL AS has_table,
+                   ARRAY(SELECT f FROM unnest(ARRAY[${PROVENANCE_FNS.map((f) => `'${f}'`).join(", ")}]) f WHERE to_regprocedure('public.' || f) IS NULL) AS missing,
+                   CASE WHEN to_regclass('public.ticket_text_provenance') IS NULL THEN NULL
+                        ELSE ARRAY(SELECT g.o || ' ' || g.p FROM (VALUES ${PROVENANCE_GRANTS.map(([o, p]) => `('${o}', '${p}')`).join(", ")}) g(o, p)
+                                    WHERE NOT has_table_privilege('public.' || g.o, g.p)) END AS ungranted`)
+            .then((r) => r as GrantsRow[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+          const pv = Array.isArray(pRows) ? pRows[0] : null;
+          if (!pv) {
+            add("provenance", "warn", `could not verify: ${(pRows as Error).message}`, "The check reads ticket_text_provenance and 176's functions in public; the message says why it failed.");
+          } else if (!pv.has_table) {
+            add("provenance", "skip", "not checked — ticket_text_provenance does not exist (migration 176 not applied)");
+          } else if (pv.missing.length) {
+            add("provenance", "fail", `migration 176's ${pv.missing.join(", ")} missing under 176's signature; the provenance tools call them`,
+                ledgerRemedy("176", "Apply db/migrations/176_ticket_text_provenance.sql."));
+          } else if (pv.ungranted?.length) {
+            // What each grant breaks: SELECT every provenance tool, and an approval by a decider not of operator kind
+            // (approve_ticket classes its text, ticket_approvals reads that class); UPDATE both writers (a record is
+            // read FOR UPDATE, and a withdrawal closes one); INSERT record_ticket_text alone.
+            const fails = pv.ungranted.some((g) => g.endsWith(" SELECT")) ? "every provenance tool, and approve_ticket and ticket_approvals on a decider not of operator kind, fail"
+              : pv.ungranted.some((g) => g.endsWith(" UPDATE")) ? "record_ticket_text and withdraw_ticket_text fail" : "record_ticket_text fails";
+            add("provenance", "warn", `the server's role holds no ${pv.ungranted.join(", ")}: ${fails} naming the table, and nothing else does`,
+                "Grant the claims group (SMD-5001): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups claims (db/README.md, Grants for a capturing role).");
+          } else {
+            add("provenance", "ok", "record_ticket_text, withdraw_ticket_text and ticket_text_provenance present; the server's role holds the claims group's grants on ticket_text_provenance");
+          }
+        }
+
+        /**
          * Migration 173's support records (SMD-3896 PR 2): the functions capture_thought's and update_thought's
          * `support` and the thought_support and thought_dependents tools call, under 173's signatures, and the server
          * role's `support` grant — soft, as the deliverables group is (173's PRIVILEGES): a role without it is refused

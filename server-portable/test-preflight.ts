@@ -853,6 +853,15 @@ else {
       // 174's approvals (SMD-5000 PR 1b): on the whole brain the three functions and the claims group's grants on its two tables.
       assert(/✓  approvals\s+approve_ticket, withdraw_ticket_approval and ticket_approvals present; the server's role holds the claims group's grants on ticket_approvals and approval_deciders/.test(whole.out),
              `on a whole brain the approvals row is ok: 174's three functions and the claims group's grants on its two tables (${whole.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim()})`);
+      // 176's provenance (SMD-5001 PR 2): the three functions and the claims group's grants on its table; one of them
+      // missing is a fail naming it and 176's file, the server not starting.
+      assert(/✓  provenance\s+record_ticket_text, withdraw_ticket_text and ticket_text_provenance present; the server's role holds the claims group's grants on ticket_text_provenance/.test(whole.out),
+             `on a whole brain the provenance row is ok: 176's three functions and the claims group's grants on its table (${whole.out.split("\n").find((l) => /\bprovenance\s/.test(l))?.trim()})`);
+      await ticket.unsafe("ALTER FUNCTION withdraw_ticket_text(uuid, jsonb) RENAME TO withdraw_ticket_text_away");
+      let noWithdraw: { code: number; out: string };
+      try { noWithdraw = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE }); } finally { await ticket.unsafe("ALTER FUNCTION withdraw_ticket_text_away(uuid, jsonb) RENAME TO withdraw_ticket_text"); }
+      assert(noWithdraw.code === 1 && /provenance\s+migration 176's withdraw_ticket_text\(uuid,jsonb\) missing under 176's signature; the provenance tools call them/.test(noWithdraw.out) && /176_ticket_text_provenance\.sql/.test(noWithdraw.out),
+             `withdraw_ticket_text missing under 176's signature: does not start, naming it and 176's file (exit ${noWithdraw.code}; ${noWithdraw.out.split("\n").find((l) => /\bprovenance\s/.test(l))?.trim().slice(0, 160)})`);
       // 143 redefined list_work_claims with the eight-argument keyset-cursor signature; its own, not 115's four, is what the check reads now.
       await ticket.unsafe("ALTER FUNCTION list_work_claims(text[], text, boolean, integer, text, text, timestamptz, uuid) RENAME TO list_work_claims_away");
       const missing = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
@@ -4292,10 +4301,23 @@ else {
              `…and the approval writes it lacks are a warning naming each, the two writers alone failing for it, with its own remedy (${missingBoth.out.split("\n").find((l) => /!  approvals\s/.test(l))?.trim().slice(0, 220)})`);
       // With UPDATE granted, INSERT alone missing breaks approve_ticket alone: a withdrawal only closes (review pass 1).
       let insertOnly: { out: string };
-      await claims.unsafe("GRANT UPDATE ON ticket_approvals TO ob1_pf_capture");
-      try { insertOnly = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("REVOKE UPDATE ON ticket_approvals FROM ob1_pf_capture"); }
+      await claims.unsafe("GRANT UPDATE ON ticket_approvals, ticket_text_provenance TO ob1_pf_capture");
+      try { insertOnly = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("REVOKE UPDATE ON ticket_approvals, ticket_text_provenance FROM ob1_pf_capture"); }
       assert(/!  approvals\s+the server's role holds no ticket_approvals INSERT: approve_ticket fails naming the table, and nothing else does/.test(insertOnly.out),
              `…and with UPDATE granted, INSERT alone missing breaks approve_ticket alone, the withdrawal not named failing (${insertOnly.out.split("\n").find((l) => /!  approvals\s/.test(l))?.trim().slice(0, 160)})`);
+      // 176's provenance (SMD-5001 PR 2): the same role lacks the claims group's writes on ticket_text_provenance, each
+      // named, the two writers failing (a record is read FOR UPDATE), the claims group the fix; with UPDATE granted,
+      // INSERT alone breaks record_ticket_text alone; and without SELECT every provenance tool fails, and an approval
+      // by a decider not of operator kind.
+      assert(/!  provenance\s+the server's role holds no ticket_text_provenance INSERT, ticket_text_provenance UPDATE: record_ticket_text and withdraw_ticket_text fail naming the table, and nothing else does/.test(missingBoth.out)
+             && /Grant the claims group \(SMD-5001\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups claims/.test(missingBoth.out)
+             && /!  provenance\s+the server's role holds no ticket_text_provenance INSERT: record_ticket_text fails naming the table, and nothing else does/.test(insertOnly.out),
+             `…and the provenance writes it lacks are a warning naming each, the two writers failing, with its own remedy; with UPDATE granted, INSERT alone breaks record_ticket_text alone (${[missingBoth, insertOnly].map((r) => r.out.split("\n").find((l) => /!  provenance\s/.test(l))?.trim().slice(0, 140)).join(" | ")})`);
+      let noTextSelect: { out: string };
+      await claims.unsafe("REVOKE SELECT ON ticket_text_provenance FROM ob1_pf_capture");
+      try { noTextSelect = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT SELECT ON ticket_text_provenance TO ob1_pf_capture"); }
+      assert(/!  provenance\s+the server's role holds no ticket_text_provenance SELECT, ticket_text_provenance INSERT, ticket_text_provenance UPDATE: every provenance tool, and approve_ticket and ticket_approvals on a decider not of operator kind, fail naming the table, and nothing else does/.test(noTextSelect.out),
+             `…and without SELECT every provenance tool fails, and an approval by a decider not of operator kind, said so (${noTextSelect.out.split("\n").find((l) => /!  provenance\s/.test(l))?.trim().slice(0, 200)})`);
       // 173's support group (SMD-3896 PR 2): soft too — the role reads every table and the view (its setup's SELECT ON
       // ALL TABLES), so the writes it lacks are named and the support write alone fails; the reads hold. thought_facets'
       // UPDATE is the capture group's too, so not "nothing else fails" (review pass 3): every delete fails.

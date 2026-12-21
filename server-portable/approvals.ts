@@ -34,6 +34,8 @@ export type TextOutside = { record: string | null; kind: string | null; ref: str
 export type TextClass = {
   class: TextClassWord;
   by: "operator" | "sources" | null;
+  /** How many records counted; null when the operator vouched (176 counts no further). */
+  records: number | null;
   why: string;
   outside: TextOutside[];
   unchecked: TextSource[];
@@ -129,13 +131,15 @@ const CODES = new Set<string>(APPROVAL_REFUSAL_CODES);
 const NOT_LIVE = new Set<string>(NOT_LIVE_REASONS);
 const PROBLEMS = new Set<string>(COPY_PROBLEMS);
 const CLASSES = new Set<string>(TEXT_CLASSES);
-const HEX = /^[0-9a-f]{64}$/;
-const obj = (v: unknown): Record<string, unknown> | undefined => (isRecord(v) ? v : undefined);
-const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
-const time = (v: unknown): string | null => (v === null || v === undefined ? null : isoTimestamp(v as string | Date));
-const seqOf = (v: unknown): number | null => (typeof v === "number" && Number.isSafeInteger(v) ? v : typeof v === "string" && /^\d+$/.test(v) ? Number(v) : null);
-const bad = (what: string, thing: string): never => { throw new Error(`${what} answered ${thing} this server cannot read`); };
-const noEnvelope = (what: string): never => { throw new Error(`${what} answered no envelope this server reads`); };
+// The readers' helpers, provenance.ts's too (SMD-5001 PR 2): a sha256, an object or undefined, a string or null, a time
+// as ISO, a whole number (a bigint as text too), and the two faults, naming the call and nothing of the answer.
+export const HEX = /^[0-9a-f]{64}$/;
+export const obj = (v: unknown): Record<string, unknown> | undefined => (isRecord(v) ? v : undefined);
+export const text = (v: unknown): string | null => (typeof v === "string" ? v : null);
+export const time = (v: unknown): string | null => (v === null || v === undefined ? null : isoTimestamp(v as string | Date));
+export const seqOf = (v: unknown): number | null => (typeof v === "number" && Number.isSafeInteger(v) ? v : typeof v === "string" && /^\d+$/.test(v) ? Number(v) : null);
+export const bad = (what: string, thing: string): never => { throw new Error(`${what} answered ${thing} this server cannot read`); };
+export const noEnvelope = (what: string): never => { throw new Error(`${what} answered no envelope this server reads`); };
 
 /** One approval from 174's ob1_approval_json, with the read's fields where it carries them (176's two among them). */
 export function normaliseApproval(r: unknown, what: string): Approval {
@@ -173,7 +177,8 @@ export function normaliseApproval(r: unknown, what: string): Approval {
   return out;
 }
 
-function sourcesOf(v: unknown, what: string): TextSource[] {
+/** A list of {kind, ref} sources (176's ob1_text_sources' shape); provenance.ts reads a record's with it too. */
+export function sourcesOf(v: unknown, what: string): TextSource[] {
   if (!Array.isArray(v)) return bad(what, "a list of sources");
   return v.map((s) => { const o = obj(s); return o && typeof o.kind === "string" && typeof o.ref === "string" ? { kind: o.kind, ref: o.ref } : bad(what, "a source"); });
 }
@@ -183,14 +188,15 @@ export function normaliseTextClass(v: unknown, what: string): TextClass {
   const o = obj(v);
   if (!o || !CLASSES.has(o.class as string) || typeof o.why !== "string" || (o.by != null && o.by !== "operator" && o.by !== "sources") || !Array.isArray(o.outside)) return bad(what, "a text's class");
   return {
-    class: o.class as TextClassWord, by: (o.by ?? null) as TextClass["by"], why: o.why,
+    class: o.class as TextClassWord, by: (o.by ?? null) as TextClass["by"],
+    records: typeof o.records === "number" && Number.isSafeInteger(o.records) ? o.records : null, why: o.why,
     outside: o.outside.map((x) => { const e = obj(x); return e && typeof e.why === "string" ? { record: text(e.record), kind: text(e.kind), ref: text(e.ref), writer: text(e.writer), why: e.why } : bad(what, "an outside source"); }),
     unchecked: sourcesOf(o.unchecked ?? [], what),
   };
 }
 
-/** The copy's block: its hashes and time, or (on a read) why there is none. */
-function copyOf(r: unknown, what: string): ApprovalCopy | CopyProblemOf | null {
+/** The copy's block: its hashes and time, or (on a read) why there is none. provenance.ts's read takes it too. */
+export function copyOf(r: unknown, what: string): ApprovalCopy | CopyProblemOf | null {
   const o = obj(r);
   if (!o) return null;
   if (typeof o.problem === "string") {

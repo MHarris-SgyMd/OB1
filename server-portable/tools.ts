@@ -59,6 +59,8 @@ export const TOOLS = [
   { name: "deliverable_history", scope: "read" },
   // Ticket approvals (SMD-5000 PR 1b, migration 174): the read is any key's; the writers below a write key's alone, as 174 refuses any other.
   { name: "ticket_approvals", scope: "read" },
+  // Ticket text provenance (SMD-5001 PR 2, migration 176): the read is any key's; the writers below a write key's alone, as 176 refuses any other.
+  { name: "ticket_text_provenance", scope: "read" },
   // The validity read (SMD-3887 PR 2b, migration 149): a thought's state on three axes, labels only.
   { name: "validity", scope: "read" },
   // The revalidation read (SMD-3900 PR 1): ids at the versions a client read them, moved or not, fit to act on or why not.
@@ -116,6 +118,8 @@ export const TOOLS = [
   { name: "verify_deliverable", scope: "write" },
   { name: "approve_ticket", scope: "write" },
   { name: "withdraw_ticket_approval", scope: "write" },
+  { name: "record_ticket_text", scope: "write" },
+  { name: "withdraw_ticket_text", scope: "write" },
   { name: "review_supersession_proposal", scope: "write" },
   // SMD-4446 PR 3b-2 (migration 171): a reviewer's decision on a settled part, open to any write key as a proposal's is.
   { name: "review_settled_part", scope: "write" },

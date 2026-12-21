@@ -414,6 +414,10 @@ const WORDS: Record<ToolName, Words> = {
   approve_ticket: { render: (o) => say.renderApproveTicket(o), fault: writeFault("approve_ticket failed: ") },
   withdraw_ticket_approval: { render: (o) => say.renderWithdrawTicketApproval(o), fault: writeFault("withdraw_ticket_approval failed: ") },
   ticket_approvals: { render: (o) => say.renderTicketApprovals(o), fault: readFault() },
+  // Ticket text provenance (SMD-5001 PR 2, migration 176).
+  record_ticket_text: { render: (o) => say.renderRecordTicketText(o), fault: writeFault("record_ticket_text failed: ") },
+  withdraw_ticket_text: { render: (o) => say.renderWithdrawTicketText(o), fault: writeFault("withdraw_ticket_text failed: ") },
+  ticket_text_provenance: { render: (o) => say.renderTicketTextProvenance(o), fault: readFault() },
   // The validity read (SMD-3887 PR 2b).
   validity: { render: (o) => say.renderValidity(o), fault: readFault() },
   // The revalidation read (SMD-3900 PR 1).

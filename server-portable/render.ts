@@ -49,7 +49,9 @@ import type { ItemProposal, OpenItem, OpenItemEvent } from "./open-items.ts";
 import type { CaptureDeliverableCode, CaptureDeliverableResult, CaptureSummary, DeliverableHistoryCode, DeliverableHistoryResult, VerifyDeliverableCode, VerifyDeliverableResult } from "./core/deliverables.ts";
 import type { Deliverable, DeliverableEvent, DeliverableVerification } from "./deliverables.ts";
 import type { ApproveTicketCode, ApproveTicketResult, TicketApprovalsCode, TicketApprovalsResult, WithdrawTicketApprovalCode, WithdrawTicketApprovalResult } from "./core/approvals.ts";
-import type { Approval } from "./approvals.ts";
+import type { Approval, TextClass } from "./approvals.ts";
+import type { ProvenanceRecord } from "./provenance.ts";
+import type { RecordTicketTextCode, RecordTicketTextResult, TicketTextProvenanceCode, TicketTextProvenanceResult, WithdrawTicketTextCode, WithdrawTicketTextResult } from "./core/provenance.ts";
 import type { ValidityCode, ValidityResult } from "./core/validity.ts";
 import type { HitVersion } from "./core/versions.ts";
 import type { RevalidateCode, RevalidateResult, RevalidatedThought } from "./core/revalidate.ts";
@@ -4997,7 +4999,7 @@ const approvalRefusal = (r: Refusal) =>
         ? "No record of where its text came from counts: there is none, or each was written by a key now revoked. "
         : `What is outside: ${r.outside.slice(0, 3).map((e) => quoted(`${e.ref ?? e.writer ?? "a record"}: ${e.why}`, 160)).join("; ")}`
           + (r.outside.length > 3 ? `; and ${r.outside.length - 3} more, each with its record id in the refusal's value` : "") + ". ")
-      + "Ask the operator to approve the ticket, or to vouch for its text."
+      + "Ask the operator to approve the ticket, or to vouch for its text (record_ticket_text citing no source, by an operator key)."
   : `Refused (${r.code}).`;
 
 export const renderApproveTicket = (o: Outcome<ApproveTicketResult, ApproveTicketCode>): Reply => render(o, (v) =>
@@ -5026,6 +5028,60 @@ export const renderTicketApprovals = (o: Outcome<TicketApprovalsResult, TicketAp
       ...v.approvals.map((a) => `- ${approvalLine(a)}; ${approvalState(a)}`),
     ].join("\n"),
   approvalRefusal, AS_JSON);
+
+// ── Ticket text provenance (SMD-5001 PR 2, migration 176) ──────────────────────
+// The value is the answer's JSON (AS_JSON), as the approvals' is: a runner and a filing session read record ids, hashes
+// and sources from it, and a guard that held each string to a token would null the refs and names they read. The text
+// quotes every word another key gave — a source's ref, a note, a writer's name — on one line, cut.
+const sourceText = (x: { kind: string; ref: string }) => `${oneLine(snipText(x.kind, 30))} ${quoted(x.ref, 80)}`;
+const sourcesText = (xs: { kind: string; ref: string }[]) =>
+  xs.length ? `citing ${xs.slice(0, 5).map(sourceText).join(", ")}${xs.length > 5 ? ` and ${xs.length - 5} more` : ""}` : "citing no source";
+const writerText = (w: ProvenanceRecord["writer"]) => `${oneLine(snipText(w.name, 80))}${w.kind ? ` (${oneLine(snipText(w.kind, 20))})` : " (of no kind)"}`;
+const recordLine = (r: ProvenanceRecord) =>
+  `record ${r.id} by ${writerText(r.writer)} at ${r.recordedAt}, ${sourcesText(r.sources)}${r.note ? `: ${quoted(r.note, 160)}` : ""}`
+  + ` (title ${r.titleSha256.slice(0, 12)}…, description ${r.descriptionSha256.slice(0, 12)}…, ${r.textFrom === "copy" ? "from board-sync's copy" : "as the writer named it"})`;
+const recordState = (r: ProvenanceRecord) =>
+  r.closedAt ? `closed ${r.closedAt}, ${r.closeReason}${r.closeReason === "replaced" && r.closedBy ? ` by ${r.closedBy}` : ""}${r.withdrawnBy ? ` by ${oneLine(snipText(r.withdrawnBy.name, 80))}` : ""}`
+  : r.thisText === false ? "open, of another text" : "open";
+/** A text's class in words: the class, by whom, why (the database's words, quoted), the first three outside, and what is still to check. */
+const classText = (c: TextClass) =>
+  `${c.class}${c.by === "operator" ? " (the operator vouched for it)" : c.by === "sources" ? ` (by the sources of ${c.records ?? 0} record${c.records === 1 ? "" : "s"})` : ""}: ${quoted(c.why, 200)}`
+  + (c.outside.length ? `; outside: ${c.outside.slice(0, 3).map((e) => quoted(`${e.ref ?? e.writer ?? "a record"}: ${e.why}`, 160)).join("; ")}${c.outside.length > 3 ? `; and ${c.outside.length - 3} more in the value` : ""}` : "")
+  + (c.unchecked.length ? `; resting on ${uncheckedSources(c.unchecked.length)}` : "");
+const provenanceRefusal = (r: Refusal) =>
+  r.code === "WRITE_SCOPE_REQUIRED" ? `Refused: ${oneLine(snipText(r.key, 80))} has no write scope; a ticket's text is recorded, and a record withdrawn, by a write key alone.`
+  : r.code === "PROVENANCE_UNATTRIBUTED"
+    ? r.retryable ? "Refused for now: the agent registry is away, and a record names an agent, never a name. Try again shortly."
+    : r.cause === "registry_unknown" ? "Refused: the registry gives your key no agent id, and a record names an agent, never a name. An operator registers the key (set_agent_kind, by psql)."
+    : "Refused: the agent registry cannot answer this server until an operator acts, and a record names an agent."
+  : r.code === "REFUSED_NO_ACTIVE_KEY" ? `Refused: ${oneLine(snipText(r.key, 80))}'s agent holds no key that is not revoked, so its record would not count.`
+  : r.code === "PROVENANCE_NO_BOARD_COPY"
+    ? r.problem === "no_copy" ? `Refused: you named no hashes, and the brain holds no copy of ${oneLine(snipText(r.ticket, 40))}'s text to record. Name the text you wrote by title_sha256 and description_sha256, or record once board-sync has copied the ticket.`
+    : `Refused: you named no hashes, and the brain's copy of ${oneLine(snipText(r.ticket, 40))} is not one a record can read (${r.problem}). Name the text you wrote by its two hashes, or wait for board-sync's next copy.`
+  : r.code === "REFUSED_PROVENANCE_INPUT" ? `Refused: ${oneLine(snipText(r.message, 300))}`
+  : `Refused (${r.code}).`;
+
+export const renderRecordTicketText = (o: Outcome<RecordTicketTextResult, RecordTicketTextCode>): Reply => render(o, (v) =>
+  `${v.outcome === "unchanged" ? "Already recorded, unchanged" : v.replaced ? `Recorded, replacing your earlier record ${v.replaced}` : "Recorded"}: ${v.record.ticket}'s ${recordLine(v.record)}. `
+  + (v.text.from === "copy" ? `The text is board-sync's copy of ${v.text.copiedAt}${v.text.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(v.text.linearUpdatedAt, 40)}` : ""}: if the ticket was edited since, this records the older text. ` : "")
+  + `With it counted, the text is ${classText(v.class)}.`,
+  provenanceRefusal, AS_JSON);
+
+export const renderWithdrawTicketText = (o: Outcome<WithdrawTicketTextResult, WithdrawTicketTextCode>): Reply => render(o, (v) =>
+  v.outcome === "nothing_to_withdraw" || !v.record ? "Nothing to withdraw: no open record by that id that your key may withdraw (its own, or, for an operator, any)."
+  : `Withdrew ${v.record.ticket}'s ${recordLine(v.record)}; it stays in the ticket's history, and its text's class no longer counts it.`,
+  provenanceRefusal, AS_JSON);
+
+export const renderTicketTextProvenance = (o: Outcome<TicketTextProvenanceResult, TicketTextProvenanceCode>): Reply => render(o, (v) =>
+  [
+    "problem" in v.copy ? `${v.ticket}: the brain holds no readable copy of its text (${v.copy.problemCode}).` : `${v.ticket}: its text as board-sync copied it at ${v.copy.copiedAt}${v.copy.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(v.copy.linearUpdatedAt, 40)}` : ""} (title ${v.copy.titleSha256.slice(0, 12)}…, description ${v.copy.descriptionSha256.slice(0, 12)}…).`,
+    v.text && v.class
+      ? `The ${v.text.from === "copy" ? "copy's text" : `text you named (title ${v.text.titleSha256.slice(0, 12)}…, description ${v.text.descriptionSha256.slice(0, 12)}…)`} is ${classText(v.class)}.`
+      : "No text to class: name one by title_sha256 and description_sha256.",
+    v.records.length ? `Records, oldest first (${v.records.length}${v.historyTruncated ? `; ${v.more} older ones not shown` : ""}):` : "No records.",
+    ...v.records.map((r) => `- ${recordLine(r)}; ${recordState(r)}`),
+  ].join("\n"),
+  provenanceRefusal, AS_JSON);
 
 // ── The validity read (SMD-3887 PR 2b, migration 149) ─────────────────────────
 // The value is the read's JSON (AS_JSON): each axis's records are data a client reads. The text gives each thought's
