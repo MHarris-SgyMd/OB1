@@ -1190,8 +1190,9 @@ console.log("\n[14] Migration 013 declares chunk context without disturbing anyt
   const bare = (await db.query<{ r: { id: string } }>(
     `SELECT upsert_thought('013: a second long capture', '{"metadata":{}}'::jsonb, $1::vector, $2::jsonb) AS r`,
     [unit(4), windows([{ content: "old-style window", at: 4 }])])).rows[0].r;
-  assert(JSON.stringify(await contexts(bare.id)) === "[null]",
-         "a chunk payload with no context key, as every client before 013 sends, is accepted and stored bare");
+  const bareContexts = JSON.stringify(await contexts(bare.id));
+  assert(bareContexts === "[null]",
+         `a chunk payload with no context key, as every client before 013 sends, is accepted and stored bare (${bareContexts})`);
   await db.exec(`DELETE FROM thoughts`);
 
   // 013 REPLACES those functions rather than adding overloads. A signature that
@@ -2544,11 +2545,13 @@ console.log("\n[23] Migration 022: a re-capture's windows stay while the label v
   // A window on the row as it stands: the same text, label and vector again, through the 4-argument form. Each
   // plant is checked, so a "removes the windows" below cannot pass on a window never written.
   let planted = 0;
+  const plants: string[] = [];
   const plant = async (id: string) => {
     const was = await one<{ content: string; model: string | null; vec: string }>(`SELECT content, embedding_model AS model, embedding::text AS vec FROM thoughts WHERE id = $1`, [id]);
     const payload = was.model === null ? { metadata: {} } : { metadata: {}, embedding_model: was.model };
     const r = (await db.query<{ r: { id: string; chunks: number } }>(`SELECT upsert_thought($1, $2::jsonb, $3::vector, $4::jsonb) AS r`, [was.content, JSON.stringify(payload), was.vec, WINDOW])).rows[0].r;
     const now = await rowOf(id);
+    plants.push(`${r.id === id ? "same row" : "another row"}/${r.chunks} chunk/${now.windows} window/${now.model === was.model ? "label kept" : now.model}/${now.vec === was.vec ? "vector kept" : "vector moved"}`);
     if (r.id === id && r.chunks === 1 && now.windows === 1 && now.model === was.model && now.vec === was.vec) planted++;
   };
 
@@ -2585,7 +2588,7 @@ console.log("\n[23] Migration 022: a re-capture's windows stay while the label v
   row = await rowOf(id);
   assert(row.windows === 1 && row.metadata.k === 2, "…as does a metadata-only 2-argument re-capture");
 
-  assert(planted === 3, `…each window planted for the cases above was written by the 4-argument form at the row's own label and vector (${planted} of 3)`);
+  assert(planted === 3, `…each window planted for the cases above was written by the 4-argument form at the row's own label and vector (${planted} of 3: ${plants.join("; ")})`);
 
   const fresh = await capture("a fresh capture", { metadata: {} }, unit(5));
   row = await rowOf(fresh);

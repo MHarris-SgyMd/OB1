@@ -3640,9 +3640,11 @@ console.log("\n[57] Migration 061: lineage for every derived artifact — one de
       `an edit with windows records its set under 'edit' at the new text (${JSON.stringify(eRow)})`);
     const bare = await editW(d.id, "061: a windowed capture, edited again, no windows", 4, 0);
     const windowsLeft = async (id: string) => (await one<{ c: number }>(`SELECT count(*)::int AS c FROM thought_chunks WHERE thought_id = $1::uuid`, [id])).c;
-    assert(bare.ok === true && (await rowOf(d.id, "chunks")) === undefined && (await windowsLeft(d.id)) === 0, "…an edit of the text without windows drops the windows and their row");
+    const dLeft = `${(await rowOf(d.id, "chunks"))?.by ?? "no row"}, ${await windowsLeft(d.id)} windows`;
+    assert(bare.ok === true && dLeft === "no row, 0 windows", `…an edit of the text without windows drops the windows and their row (${dLeft})`);
     await cap("061: a windowed capture, no recipe declared", 5, { embedding_model: "061-another-model" });
-    assert((await rowOf(u.id, "chunks")) === undefined && (await windowsLeft(u.id)) === 0, "…and so does a re-capture under another label, through the 3-argument form (022)");
+    const uLeft = `${(await rowOf(u.id, "chunks"))?.by ?? "no row"}, ${await windowsLeft(u.id)} windows`;
+    assert(uLeft === "no row, 0 windows", `…and so does a re-capture under another label, through the 3-argument form (022) (${uLeft})`);
     // The 4-argument form with an empty set, at the row's own label: the 3-argument body keeps the windows (022), and
     // the 4-argument form's own DELETEs take them and their row; a set with windows would replace the row whatever.
     const same = await capW("061: a windowed capture, no recipe declared", 6, 1, null);
@@ -3650,7 +3652,7 @@ console.log("\n[57] Migration 061: lineage for every derived artifact — one de
     const emptied = (await one<{ r: { chunks: number } }>(`SELECT upsert_thought($1::text, $2::jsonb, $3::vector, '[]'::jsonb) AS r`,
       ["061: a windowed capture, no recipe declared", JSON.stringify({ metadata: { source: "mcp" }, actor: ACTOR, embedding_model: MODEL }), unit(6)])).r;
     assert(before === "capture" && emptied.chunks === 0 && (await rowOf(same.id, "chunks")) === undefined && (await windowsLeft(same.id)) === 0,
-      `…and a 4-argument re-capture with no windows at the same label drops the windows and their row (${before}, ${emptied.chunks})`);
+      `…and a 4-argument re-capture with no windows at the same label drops the windows and their row (${before}, ${emptied.chunks} chunks; after: ${(await rowOf(same.id, "chunks"))?.by ?? "no row"}, ${await windowsLeft(same.id)} windows)`);
     await db.query(`DELETE FROM thoughts WHERE id = ANY($1::uuid[])`, [[d.id, u.id]]);
   }
   const trigs = (await q<{ n: string; d: string }>(`SELECT tgname AS n, pg_get_triggerdef(oid) AS d FROM pg_trigger WHERE tgrelid = 'thoughts'::regclass AND NOT tgisinternal AND tgname IN ('thoughts_record_vector_lineage', 'thoughts_drop_derivations') ORDER BY tgname`));
