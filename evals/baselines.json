@@ -287,6 +287,16 @@
         "unseen_errors": 0,
         "returned": 34,
         "chars": 2554
+      },
+      "default (eligible reader)": {
+        "survival": 0.667,
+        "catch": 0.556,
+        "coverage": 1,
+        "contested": 0,
+        "left_out": 5,
+        "unseen_errors": 0,
+        "returned": 26,
+        "chars": 1812
       }
     },
     "paired": {
@@ -329,6 +339,68 @@
         },
         "mixed_p": 1
       }
+    },
+    "eligible": {
+      "floor": {
+        "survival": {
+          "n": 18,
+          "of": 27
+        },
+        "catch": {
+          "n": 5,
+          "of": 9
+        },
+        "coverage": {
+          "n": 22,
+          "of": 22
+        },
+        "unseenErrors": 0,
+        "right": [
+          "cb1",
+          "cb2",
+          "cb3",
+          "gr1",
+          "gr2",
+          "gr3",
+          "hs1",
+          "hs2",
+          "ln1",
+          "ln2",
+          "ln3",
+          "ln4",
+          "mz2",
+          "mz3",
+          "mz4",
+          "mz6",
+          "mz7",
+          "ob1",
+          "ob2",
+          "qs3",
+          "tm1",
+          "tm2",
+          "zp2"
+        ]
+      },
+      "facts": {
+        "helped": 1,
+        "hurt": 0,
+        "p": 1
+      },
+      "errors": {
+        "helped": 0,
+        "hurt": 4,
+        "p": 0.125
+      },
+      "mixed_p": 0.375,
+      "helped": [
+        "zp2"
+      ],
+      "hurt": [
+        "md2",
+        "pw2",
+        "qs2",
+        "sf2"
+      ]
     }
   }
 }
