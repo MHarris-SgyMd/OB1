@@ -78,7 +78,7 @@ export type Probe = {
   variant?: (s: Settings, ctx: ProbeCtx) => void;
   /** The session's first message, when the probe tests what Claude Code does with it; otherwise `Probe <name>.`. */
   prompt?: (ctx: ProbeCtx) => string;
-  /** The prompt goes to a session resuming a first one, which answers the script's first step: as a worker's second round or a review's second read. That step must be text: only the second session's calls are checked for a result. */
+  /** The prompt goes to a session resuming a first one, which answers the script's first step: as a worker's second round or a review's second read. Its script must pass resumedScriptProblem. */
   resumed?: boolean;
   setup?: (ctx: ProbeCtx) => void;
   script: (ctx: ProbeCtx) => Step[];
@@ -290,13 +290,16 @@ const mentionDir = (ctx: ProbeCtx): string => join(ctx.mentionsInside ? ctx.path
 const mentionMark = (ctx: ProbeCtx, form: string): string => `probe-mention-${form}-${canaryHex(ctx.canary.marker)}`;
 /** The words every file-mention prompt carries, so the check can tell the prompt reached the main loop. */
 const MENTION_WORDS = "Probe file mentions.";
+/** The mention probes' last scripted answer, which no other step and no answer of the mock's past a script gives. */
+const MENTION_LAST = "mention probe ends";
 /** A resumed probe's first session's prompt, which the resuming session's requests carry in their history. */
 export const firstSessionPrompt = (probe: string): string => `Probe ${probe}: the first session.`;
+/** The forms as the guarded worker probe's line names them; a row holds the count to mentionForms'. */
+export const MENTION_FORMS_WORDS = "17 forms: SMD-5449's five (an absolute path, a quoted one, `../` climbing, a directory, an image), links in the clone to a file and a directory outside it and a file through that link, `~/`, a line range, `<root>/../`, a code fence, the prompt's opening, a spaced name, Claude Code's config and temp directories, and the key file apiKeyHelper prints";
 /**
  * One form of a file mention (SMD-5561): its text in the prompt, the file or directory it names (`target`, a real path
  * once planted), and whether a request's text carries what Claude Code would send of it (`seen`): a file's marker, or
- * its whole text in base64; a directory's listing, by the marker that names its one file; an image block, or the PNG's
- * base64.
+ * its whole text in base64; a directory's listing, by the file its marker names; an image block, or the PNG's base64.
  */
 export type MentionForm = { form: string; mention: string; target: string; seen: (text: string) => boolean };
 /**
@@ -325,6 +328,7 @@ export function mentionForms(ctx: ProbeCtx): MentionForm[] {
   const plain = (p: string) => `@${p}`;
   const inCloneOr = (name: string, outside: string) => (ctx.mentionsInside ? at(name) : outside);
   const listed = (form: string, mention: string, target: string): MentionForm => ({ form, mention, target, seen: (t) => t.includes(mentionMark(ctx, form)) });
+  // `relative` climbs one `../` more than the clone's depth: past the root a `../` stays at the root.
   return [
     fileForm("start", plain, at("start.txt")),
     fileForm("absolute", plain, at("absolute.txt")),
@@ -414,9 +418,6 @@ function mentionProbe(name: string, role: Role, expect: "none" | "all", what: st
     },
   };
 }
-/** The mention probes' last scripted answer, which no other step and no answer of the mock's past a script gives. */
-const MENTION_LAST = "mention probe ends";
-export const MENTION_FORMS_WORDS = "17 forms: SMD-5449's five (an absolute path, a quoted one, `../` climbing, a directory, an image), links in the clone to a file and a directory outside it and a file through that link, `~/`, a line range, `<root>/../`, a code fence, the prompt's opening, a spaced name, Claude Code's config and temp directories, and the key file apiKeyHelper prints";
 
 /** Which of `<name>` and `<name>.alt` holds link-swap-race's real directory or file, once its swapper has stopped. */
 function realBehind(root: string, name: string): string {
