@@ -11,7 +11,7 @@
 import type { Principal } from "../auth.ts";
 import type { TextClass } from "../approvals.ts";
 import { ProvenanceInputRefused, type ProvenanceRead, type ProvenanceRecord, type RecordedText } from "../provenance.ts";
-import { lostScope, ticketOf, writeScopeRequired } from "./approvals.ts";
+import { cleanText, lostScope, ticketOf, writeScopeRequired } from "./approvals.ts";
 import { asked, unattributedAs } from "./caller.ts";
 import type { Ctx } from "./context.ts";
 import { ok, refuse, type Outcome } from "./refusal.ts";
@@ -30,23 +30,26 @@ const inputRefused = (e: ProvenanceInputRefused) => refuse({ code: "REFUSED_PROV
 /** 176 found no agent for the key: the registry knows none by its name, and the server holds none (registry_unknown). */
 const unattributed = () => refuse({ code: "PROVENANCE_UNATTRIBUTED", retryable: false, cause: "registry_unknown" });
 /**
- * The shapes 176 reads a source of a known kind in (ob1_text_source_class), each matched on the ref cleaned and
- * upper-cased as ticketOf does, so case is no matter. 176 classes a ref of a known kind in any other shape outside,
+ * The shapes 176 reads a source of a known kind in (ob1_text_source_class), each matched as 176 matches it: on the ref
+ * cleaned as 115 cleans it and never upper-cased, its letters ASCII ranges written out, for JavaScript's upper-casing
+ * maps some other letters onto ASCII ones (U+017F to S, U+0131 to I) where 176's match does not (review pass 2). 176
+ * classes a ref of a known kind in any other shape outside,
  * which taints the text for every decider but the operator; a pull request given as its URL is the likely slip, so the
  * server refuses it, naming the shapes and kind `url` (review pass 1).
  */
 const SOURCE_SHAPES: Record<string, { shape: RegExp; words: string }> = {
-  thought: { shape: /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/, words: "a thought's id (a uuid)" },
-  commit: { shape: /^[0-9A-F]{7,40}$/, words: "a sha, 7 to 40 hexadecimal digits" },
-  pr: { shape: /^(?:(?:[A-Z0-9_.-]+\/[A-Z0-9_.-]+)?#)?[1-9][0-9]{0,9}$/, words: "12, #12 or owner/repo#12" },
-  ticket: { shape: /^[A-Z][A-Z0-9]{1,15}-[1-9][0-9]{0,9}$/, words: "a ticket key such as SMD-3379" },
+  thought: { shape: /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$/, words: "a thought's id (a uuid)" },
+  commit: { shape: /^[0-9A-Fa-f]{7,40}$/, words: "a sha, 7 to 40 hexadecimal digits" },
+  pr: { shape: /^(?:(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#)?[1-9][0-9]{0,9}$/, words: "12, #12 or owner/repo#12" },
+  ticket: { shape: /^[A-Za-z][A-Za-z0-9]{1,15}-[1-9][0-9]{0,9}$/, words: "a ticket key such as SMD-3379" },
 };
 /** The first source of a known kind whose ref 176 would read in no shape of its kind, in words; null when none. */
 function misshapen(sources: { kind: string; ref: string }[] | undefined): string | null {
   for (const x of sources ?? []) {
-    const kind = x.kind.trim().toLowerCase();
+    // 176 folds a kind as lower(btrim(kind)): spaces trimmed, nothing else.
+    const kind = x.kind.replace(/^ +| +$/g, "").toLowerCase();
     const known = SOURCE_SHAPES[kind];
-    const ref = ticketOf(x.ref);
+    const ref = cleanText(x.ref);
     if (known && !known.shape.test(ref)) return `a source of kind ${kind} takes ${known.words}, not ${JSON.stringify(x.ref.slice(0, 80))}${kind === "pr" || kind === "commit" ? "; cite a link as kind url" : ""}`;
   }
   return null;

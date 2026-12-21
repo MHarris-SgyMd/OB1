@@ -16559,14 +16559,16 @@ console.log("\n[47] Ticket text provenance in the core and the words (SMD-5001 P
   // spelling 176 reads passes, case and surrounding space aside.
   asked.length = 0;
   const shaped = (kind: string, ref: string) => caught(recordTicketText(core({ outcome: "recorded", code: null, record: recordJ(), replaced: null, text: textJ, class: classJ }) as never, P, { ticket: "SMD-7", sources: [{ kind, ref }] } as never));
-  const misshapen = await Promise.all([["pr", "https://github.com/o/r/pull/12"], ["PR", "owner/repo12"], ["commit", "abc12"], ["thought", "not-a-uuid"], ["ticket", "SMD-0"]].map(([k, r]) => shaped(k, r)));
+  // Review pass 2: letters JavaScript upper-cases onto ASCII (U+017F to S, U+0131 to I), which 176's match never reads as ASCII.
+  const misshapen = await Promise.all([["pr", "https://github.com/o/r/pull/12"], ["PR", "owner/repo12"], ["commit", "abc12"], ["thought", "not-a-uuid"], ["ticket", "SMD-0"],
+    ["ticket", "\u017Fmd-12"], ["ticket", "\u0131d-12"], ["pr", "\u017Fowner/repo#12"]].map(([k, r]) => shaped(k, r)));
   const askedAfterBad = asked.length;
   const wellShaped = await Promise.all([["pr", "12"], [" PR ", " #12 "], ["pr", "Owner/Repo.js#12"], ["commit", "ABCDEF1"], ["thought", ID.toUpperCase()], ["ticket", "smd-7"], ["url", "https://github.com/o/r/pull/12"]].map(([k, r]) => shaped(k, r)));
   const m0 = misshapen[0].ok ? null : misshapen[0].refusal as { code?: string; problem?: string; message?: string };
   assert(misshapen.every((o) => !o.ok && o.refusal.code === "REFUSED_PROVENANCE_INPUT" && (o.refusal as { problem?: string }).problem === "sources") && askedAfterBad === 0
       && m0?.message === 'a source of kind pr takes 12, #12 or owner/repo#12, not "https://github.com/o/r/pull/12"; cite a link as kind url'
       && wellShaped.every((o) => o.ok) && asked.length === wellShaped.length,
-    `a pull request as its URL, a repository without its #, a short sha, a thought that is no uuid and a ticket with a leading zero are refused naming the shapes, before the store; every spelling 176 reads, and a URL of kind url, passes (${misshapen.map((o) => (o.ok ? "ok" : o.refusal.code)).join(", ")}; ${m0?.message})`);
+    `a pull request as its URL, a repository without its #, a short sha, a thought that is no uuid, a ticket with a leading zero, and a ticket or repository whose letter only upper-cases onto ASCII are refused naming the shapes, before the store; every spelling 176 reads, and a URL of kind url, passes (${misshapen.map((o) => (o.ok ? "ok" : o.refusal.code)).join(", ")}; ${m0?.message})`);
 
   // The read: each record's matchesCopy, the server's own; with no text read no record is "of another text"; the
   // outside quoted with its record's id, and what changes the class said.
@@ -16581,8 +16583,8 @@ console.log("\n[47] Ticket text provenance in the core and the words (SMD-5001 P
       && mixedText[3].endsWith("; open") && mixedText[4].endsWith("; open, of another text; its hashes are not the copy's")
       && noCopyText[1] === "No text to class: name one by title_sha256 and description_sha256." && noCopyText[3]?.endsWith("; open")
       && mixedText[1].includes(`outside: record ${ID} ${JSON.stringify(`${INJECTED.replace("\n", " ")}: a source of kind url counts as outside`)}`)
-      && mixedText[1].endsWith("To change it: the agent that wrote an outside record, or the operator, withdraws it (withdraw_ticket_text, by the record's id); the operator's record citing no source vouches for the text whatever else is recorded.")
-      && unknownRead.includes("To change it: record where the text came from (record_ticket_text), or have the operator vouch for it")
+      && mixedText[1].endsWith("A record is withdrawn (withdraw_ticket_text, by its id, by its own agent or the operator) only when it was made in error: an outside source the text drew on stays, and the operator decides, approving the ticket or vouching for its text (record_ticket_text citing no source, by an operator key).")
+      && unknownRead.includes("The agent that wrote the text records what it drew on (record_ticket_text); or the operator approves the ticket, or vouches for its text")
       && namedReply.includes("You named the text by its hashes: once board-sync has copied the ticket, ticket_text_provenance says whether they are the copy's (matchesCopy)"),
     `the read marks each record matchesCopy against the copy, null with none; a record is "of another text" only when a text was read; each outside entry is quoted with its record's id, and an outside or unknown class says what changes it; a writer naming its hashes is told how to check them against the copy (${mixedText[4]?.slice(-70)} | ${noCopyText[3]?.slice(-20)})`);
   const recDesc = SPECS.record_ticket_text.description;

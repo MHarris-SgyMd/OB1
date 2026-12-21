@@ -4352,12 +4352,12 @@ else {
       assert(/!  text provenance\s+the server's role holds no ticket_text_provenance INSERT, ticket_text_provenance UPDATE: record_ticket_text and withdraw_ticket_text fail naming the table, and nothing else does/.test(missingBoth.out)
              && /Grant the claims group \(SMD-5001\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups claims/.test(missingBoth.out)
              && /!  text provenance\s+the server's role holds no ticket_text_provenance INSERT: record_ticket_text fails naming the table, and nothing else does/.test(insertOnly.out),
-             `…and the provenance writes it lacks are a warning naming each, the two writers failing, with its own remedy; with UPDATE granted, INSERT alone breaks record_ticket_text alone (${[missingBoth, insertOnly].map((r) => r.out.split("\n").find((l) => /!  provenance\s/.test(l))?.trim().slice(0, 140)).join(" | ")})`);
+             `…and the provenance writes it lacks are a warning naming each, the two writers failing, with its own remedy; with UPDATE granted, INSERT alone breaks record_ticket_text alone (${[missingBoth, insertOnly].map((r) => r.out.split("\n").find((l) => /!  text provenance\s/.test(l))?.trim().slice(0, 140)).join(" | ")})`);
       let noTextSelect: { out: string };
       await claims.unsafe("REVOKE SELECT ON ticket_text_provenance FROM ob1_pf_capture");
       try { noTextSelect = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT SELECT ON ticket_text_provenance TO ob1_pf_capture"); }
       assert(/!  text provenance\s+the server's role holds no ticket_text_provenance SELECT, ticket_text_provenance INSERT, ticket_text_provenance UPDATE: every provenance tool, approve_ticket by a decider not of operator kind, and ticket_approvals whole wherever such a decider's approval is open, fail naming the table, and nothing else does/.test(noTextSelect.out),
-             `…and without SELECT every provenance tool fails, and an approval by a decider not of operator kind, said so (${noTextSelect.out.split("\n").find((l) => /!  provenance\s/.test(l))?.trim().slice(0, 200)})`);
+             `…and without SELECT every provenance tool fails, and an approval by a decider not of operator kind, said so (${noTextSelect.out.split("\n").find((l) => /!  text provenance\s/.test(l))?.trim().slice(0, 200)})`);
       // 173's support group (SMD-3896 PR 2): soft too — the role reads every table and the view (its setup's SELECT ON
       // ALL TABLES), so the writes it lacks are named and the support write alone fails; the reads hold. thought_facets'
       // UPDATE is the capture group's too, so not "nothing else fails" (review pass 3): every delete fails.

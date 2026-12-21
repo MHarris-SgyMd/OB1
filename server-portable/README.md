@@ -2670,7 +2670,8 @@ and MCP alike (SMD-5001 PR 2):
   writer's kind is the lower of the kind stored on its record and its kind now, and a
   writer whose keys are all revoked counts only when its record is outside. So a text an
   agent wrote from a conversation, citing nothing, is outside: only the operator's vouch
-  makes it trusted, and the agent's record still says what it drew on (in `note`).
+  makes it trusted, and the agent's record still says what it drew on (in `note`). An
+  operator key vouches on its person's word, once they have read the exact text.
 - **Who may write.** A key with write scope whose agent holds a key not revoked; the
   envelope states the write scope as the approvals' does. The same record again is
   `unchanged`; another by the same agent (any of its keys) of the same text replaces its
@@ -2681,7 +2682,8 @@ and MCP alike (SMD-5001 PR 2):
   the rest; `thisText` marks a record of the text read, open or closed (the open ones are
   those its class counts). Over MCP the value is the answer's JSON whole, as the
   approvals' is (a filing session and the runner read record ids, sources and hashes
-  from it); the text quotes every ref, note and writer's name on one line, cut.
+  from it); the text quotes every ref and note on one line, cut, and prints a key's name
+  cleaned to one line, as the approvals print a decider's.
 
 Their refusals, beside `WRITE_SCOPE_REQUIRED` and `REFUSED_NO_ACTIVE_KEY` above:
 

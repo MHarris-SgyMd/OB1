@@ -8487,7 +8487,11 @@ console.log("\n[44] Ticket text provenance through both doors (SMD-5001 PR 2, mi
     ]);
     const prUrlMcp = await mcp("record_ticket_text", { ticket: T, sources: [{ kind: "pr", ref: "https://github.com/o/r/pull/12" }] }, KEYS.rival);
     const unchangedRead = await rest("GET", `/v1/provenance/${T}`);
+    const surrogateTicketMcp = await mcp("ticket_text_provenance", { ticket: "SMD-1\ud800" });
     assert(surrogate.status === 400 && surrogate.body.code === "REFUSED_INPUT" && /lone surrogate/.test(JSON.stringify(surrogate.body))
+        // The schema's rule, which the MCP SDK's input validation reads; without it the server's REST call fails building
+        // the URL instead, a fault ("holds a lone surrogate, which a URL cannot carry"): the words tell them apart.
+        && surrogateTicketMcp.isError && /^Input validation error: .*ticket: may not hold a lone surrogate/.test(surrogateTicketMcp.text)
         && prUrl.status === 400 && prUrl.body.code === "REFUSED_PROVENANCE_INPUT" && prUrl.body.problem === "sources"
         && prUrlMcp.isError && prUrlMcp.text.includes("a source of kind pr takes 12, #12 or owner/repo#12") && prUrlMcp.text.includes("cite a link as kind url")
         && (unchangedRead.body.records as Rec[]).length === 1 && (unchangedRead.body.records as { matchesCopy?: boolean | null }[])[0].matchesCopy === true

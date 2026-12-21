@@ -5032,7 +5032,8 @@ export const renderTicketApprovals = (o: Outcome<TicketApprovalsResult, TicketAp
 // ── Ticket text provenance (SMD-5001 PR 2, migration 176) ──────────────────────
 // The value is the answer's JSON (AS_JSON), as the approvals' is: a runner and a filing session read record ids, hashes
 // and sources from it, and a guard that held each string to a token would null the refs and names they read. The text
-// quotes every word another key gave — a source's ref, a note, a writer's name — on one line, cut.
+// quotes every word another key gave — a source's ref, a note — on one line, cut, and prints a key's name cleaned to one
+// line and cut, as the approvals print a decider's (review pass 2).
 const sourceText = (x: { kind: string; ref: string }) => `${oneLine(snipText(x.kind, 30))} ${quoted(x.ref, 80)}`;
 const sourcesText = (xs: { kind: string; ref: string }[]) =>
   xs.length ? `citing ${xs.slice(0, 5).map(sourceText).join(", ")}${xs.length > 5 ? ` and ${xs.length - 5} more` : ""}` : "citing no source";
@@ -5055,8 +5056,8 @@ const classText = (c: TextClass) =>
   + (c.unchecked.length ? `; resting on ${uncheckedSources(c.unchecked.length)}` : "");
 /** What changes a class that is not trusted, said once under the read's class (review pass 1). */
 const classRemedy = (c: TextClass) =>
-  c.class === "outside" ? "To change it: the agent that wrote an outside record, or the operator, withdraws it (withdraw_ticket_text, by the record's id); the operator's record citing no source vouches for the text whatever else is recorded."
-  : c.class === "unknown" ? "To change it: record where the text came from (record_ticket_text), or have the operator vouch for it (record_ticket_text citing no source, by an operator key)."
+  c.class === "outside" ? "A record is withdrawn (withdraw_ticket_text, by its id, by its own agent or the operator) only when it was made in error: an outside source the text drew on stays, and the operator decides, approving the ticket or vouching for its text (record_ticket_text citing no source, by an operator key)."
+  : c.class === "unknown" ? "The agent that wrote the text records what it drew on (record_ticket_text); or the operator approves the ticket, or vouches for its text (record_ticket_text citing no source, by an operator key)."
   : null;
 const provenanceRefusal = (r: Refusal) =>
   r.code === "WRITE_SCOPE_REQUIRED" ? `Refused: ${oneLine(snipText(r.key, 80))} has no write scope; a ticket's text is recorded, and a record withdrawn, by a write key alone.`

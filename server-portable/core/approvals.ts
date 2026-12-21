@@ -25,12 +25,14 @@ export type WithdrawTicketApprovalCode = "WRITE_SCOPE_REQUIRED" | "APPROVAL_UNAT
 export type TicketApprovalsResult = ApprovalsRead;
 export type TicketApprovalsCode = "REFUSED_APPROVAL_INPUT";
 
+/** 115's ob1_work_claim_text cleaning alone, no case changed: core/provenance.ts matches a source's ref on it. */
+export const cleanText = (s: string) => s.replace(/\p{Cc}/gu, " ").replace(/[\u00AD\u200B\u2060\uFEFF]/g, "").replace(/\s+/g, " ").trim();
 /**
  * A ticket key as a refusal names it when 174 answered none: the caller's own, cleaned as 174's ob1_work_claim_text
  * cleans it (a control character a space, the soft hyphen, zero-width space, word joiner and byte-order mark deleted,
  * white space folded and trimmed) and upper-cased, so the refusal names the ticket 174 read (review pass 1).
  */
-export const ticketOf = (s: string) => s.replace(/\p{Cc}/gu, " ").replace(/[\u00AD\u200B\u2060\uFEFF]/g, "").replace(/\s+/g, " ").trim().toUpperCase();
+export const ticketOf = (s: string) => cleanText(s).toUpperCase();
 /**
  * 174 answers READ_ONLY_KEY only when the envelope states no write scope, and every key reaching the store has it: the
  * envelope the store built lost it. A fault, never a caller told it has no write scope (review pass 1).
