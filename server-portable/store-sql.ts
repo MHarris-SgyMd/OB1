@@ -34,7 +34,8 @@ import { reviewPart, type PartReviewResult } from "./part-review.ts";
 import { partsAnswerChanged, partsFailure, partsOn, partsUnreadNow, type PartsRead, type PartsUnread } from "./parts-on.ts";
 import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, normaliseOpenItem, type ItemAnswer, type ItemListRow, type ItemRecord, type ItemStatus } from "./open-items.ts";
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
-import { APPROVAL_SERVER_RAISE, ApprovalInputRefused, approvalProblemOf, normaliseApprovalsRead, normaliseApproveAnswer, normaliseWithdrawAnswer, type ApprovalsRead, type ApproveAnswer, type WithdrawAnswer } from "./approvals.ts";
+import { normaliseProvenanceRead, normaliseRecordTextAnswer, normaliseWithdrawTextAnswer, ProvenanceInputRefused, provenanceProblemOf, type ProvenanceRead, type RecordTextAnswer, type WithdrawTextAnswer } from "./text-provenance.ts";
+import { APPROVAL_SERVER_RAISE, ApprovalInputRefused, approvalProblemOf, normaliseApprovalsRead, normaliseApproveAnswer, normaliseWithdrawAnswer, type ApprovalsRead, type ApproveAnswer, type TextSource, type WithdrawAnswer } from "./approvals.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
 import { normaliseSupportDependent, normaliseSupportOf, normaliseSupportWrite, type SupportDependent, type SupportRead, type SupportRecordInput, type SupportWrite } from "./support.ts";
 import { visibleIn } from "./one-line.ts";
@@ -117,17 +118,23 @@ async function claimCall<T>(what: string, run: () => Promise<Record<string, unkn
   return (read ?? normaliseClaimAnswer)(rows[0]?.r, what);
 }
 
+const approvalRefused = (message: string) => new ApprovalInputRefused(approvalProblemOf(message), message);
+/** 176's malformed argument (SMD-5001 PR 2), as approvalRefused is 174's. */
+const provenanceRefused = (message: string) => new ProvenanceInputRefused(provenanceProblemOf(message), message);
 /**
- * One of 174's calls, run and read (SMD-5000 PR 1b): its jsonb answer by `read`, a malformed argument (22023) as
- * ApprovalInputRefused naming it. 174's raises about the server's own envelope stay the store's fault, as any other.
+ * One of 174's calls (SMD-5000 PR 1b), or 176's (SMD-5001 PR 2), run and read: its jsonb answer by `read`, a malformed
+ * argument (22023) as `refused` makes it, ApprovalInputRefused or ProvenanceInputRefused naming it — required, so a
+ * call names the refusal its core catches (review pass 5: a default of 174's would turn a 176 call's bad argument into
+ * a fault). The raises about the server's own envelope (174's ob1_approval_actor's words, which 176 reads the key
+ * through) stay the store's fault, as any other.
  */
-async function approvalCall<T>(what: string, run: () => Promise<Record<string, unknown>[]>, read: (r: unknown, what: string) => T): Promise<T> {
+async function ticketCall<T>(what: string, run: () => Promise<Record<string, unknown>[]>, read: (r: unknown, what: string) => T, refused: (message: string) => Error): Promise<T> {
   let rows: Record<string, unknown>[];
   try {
     rows = await run();
   } catch (e) {
     const message = String((e as Error)?.message ?? "");
-    if (sqlState(e) === "22023" && !APPROVAL_SERVER_RAISE.test(message)) throw new ApprovalInputRefused(approvalProblemOf(message), message);
+    if (sqlState(e) === "22023" && !APPROVAL_SERVER_RAISE.test(message)) throw refused(message);
     throw e;
   }
   return read(rows[0]?.r, what);
@@ -2061,19 +2068,37 @@ export class SqlStore implements ThoughtStore {
   // capture key alone, and 174 refuses any but write, READ_ONLY_KEY: review pass 5 of PR 1a), every value a bind
   // parameter. The read takes no actor.
   async approveTicket(opts: { ticket: string; policy?: string; reasons?: string; titleSha256?: string; descriptionSha256?: string; actor?: Actor }): Promise<ApproveAnswer> {
-    return approvalCall("approve_ticket", () => this.sql`
+    return ticketCall("approve_ticket", () => this.sql`
       SELECT approve_ticket(${opts.ticket}::text, ${opts.policy ?? null}::text, ${opts.reasons ?? null}::text, ${opts.titleSha256 ?? null}::text,
-                            ${opts.descriptionSha256 ?? null}::text, ${itemEnvelope(opts.actor, "write", undefined)}::jsonb) AS r`, normaliseApproveAnswer);
+                            ${opts.descriptionSha256 ?? null}::text, ${itemEnvelope(opts.actor, "write", undefined)}::jsonb) AS r`, normaliseApproveAnswer, approvalRefused);
   }
 
   async withdrawTicketApproval(opts: { ticket: string; actor?: Actor }): Promise<WithdrawAnswer> {
-    return approvalCall("withdraw_ticket_approval", () => this.sql`
-      SELECT withdraw_ticket_approval(${opts.ticket}::text, ${itemEnvelope(opts.actor, "write", undefined)}::jsonb) AS r`, normaliseWithdrawAnswer);
+    return ticketCall("withdraw_ticket_approval", () => this.sql`
+      SELECT withdraw_ticket_approval(${opts.ticket}::text, ${itemEnvelope(opts.actor, "write", undefined)}::jsonb) AS r`, normaliseWithdrawAnswer, approvalRefused);
   }
 
   async ticketApprovals(opts: { ticket?: string; beforeSeq?: number }): Promise<ApprovalsRead> {
-    return approvalCall("ticket_approvals", () => this.sql`
-      SELECT ticket_approvals(${opts.ticket ?? null}::text, ${opts.beforeSeq ?? null}::bigint) AS r`, normaliseApprovalsRead);
+    return ticketCall("ticket_approvals", () => this.sql`
+      SELECT ticket_approvals(${opts.ticket ?? null}::text, ${opts.beforeSeq ?? null}::bigint) AS r`, normaliseApprovalsRead, approvalRefused);
+  }
+
+  // SMD-5001 PR 2: 176's writers, the envelope stating the write scope as 174's do, every value a bind parameter (the
+  // sources as JSON text, cast). The read takes no actor.
+  async recordTicketText(opts: { ticket: string; sources?: TextSource[]; note?: string; titleSha256?: string; descriptionSha256?: string; actor?: Actor }): Promise<RecordTextAnswer> {
+    return ticketCall("record_ticket_text", () => this.sql`
+      SELECT record_ticket_text(${opts.ticket}::text, (${opts.sources === undefined ? null : JSON.stringify(opts.sources)}::text)::jsonb, ${opts.note ?? null}::text,
+                                ${opts.titleSha256 ?? null}::text, ${opts.descriptionSha256 ?? null}::text, ${itemEnvelope(opts.actor, "write", undefined)}::jsonb) AS r`, normaliseRecordTextAnswer, provenanceRefused);
+  }
+
+  async withdrawTicketText(opts: { id: string; actor?: Actor }): Promise<WithdrawTextAnswer> {
+    return ticketCall("withdraw_ticket_text", () => this.sql`
+      SELECT withdraw_ticket_text(${opts.id}::uuid, ${itemEnvelope(opts.actor, "write", undefined)}::jsonb) AS r`, normaliseWithdrawTextAnswer, provenanceRefused);
+  }
+
+  async ticketTextProvenance(opts: { ticket: string; titleSha256?: string; descriptionSha256?: string }): Promise<ProvenanceRead> {
+    return ticketCall("ticket_text_provenance", () => this.sql`
+      SELECT ticket_text_provenance(${opts.ticket}::text, ${opts.titleSha256 ?? null}::text, ${opts.descriptionSha256 ?? null}::text) AS r`, normaliseProvenanceRead, provenanceRefused);
   }
 
   async thoughtValidity(ids: string[]): Promise<ValidityAnswer> {
