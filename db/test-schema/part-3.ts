@@ -2,7 +2,7 @@
  * part-3.ts — db/test-schema.ts's sections [60]–[94] (SMD-4732).
  *
  * db/test-schema.ts runs the parts in order, each on a database of its own, and reports one total;
- * `bun test-schema/part-3.ts` from db/ runs this part alone and reports it as its own variant.
+ * `./with-postgres.sh bun test-schema/part-3.ts` from db/ runs this part alone and reports it as its own variant.
  * Its database is partBrain()'s: every migration applied once, as [1] leaves one.
  * support.ts has the helpers the sections share.
  */
@@ -4495,6 +4495,24 @@ console.log("\n[86] Migration 096: pg_stat_statements where the server offers it
   const installed = async () => (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM pg_extension WHERE extname = 'pg_stat_statements'`)).rows[0].n;
   const offered = avail.rows[0].n === 1;
   assert((await installed()) === (offered ? 1 : 0), `096 created pg_stat_statements exactly where pg_available_extensions lists it (offered here: ${offered})`);
+  // What 096 grants, where it created the extension: the two views and the two functions to pg_monitor, and nothing of
+  // them to PUBLIC. PGlite offers no pg_stat_statements, so no row held this until the suite ran on PostgreSQL 16, the
+  // stack's server, which offers it (SMD-5549 review pass 2). On PGlite the row holds with nothing to read.
+  const granted = (await db.query<{ name: string; monitor: boolean; public: boolean }>(`
+    WITH ns AS (SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_stat_statements'),
+    obj AS (
+      SELECT o.kind, o.name,
+             CASE WHEN o.kind = 'f' THEN to_regprocedure(format('%I.%s', ns.nspname, o.name))::oid ELSE to_regclass(format('%I.%I', ns.nspname, o.name))::oid END AS oid
+      FROM ns, (VALUES ('f', 'pg_stat_statements(boolean)'), ('f', 'pg_stat_statements_info()'), ('v', 'pg_stat_statements'), ('v', 'pg_stat_statements_info')) AS o(kind, name))
+    SELECT obj.name,
+           CASE WHEN obj.kind = 'f' THEN has_function_privilege('pg_monitor', obj.oid, 'EXECUTE') ELSE has_table_privilege('pg_monitor', obj.oid, 'SELECT') END AS monitor,
+           CASE WHEN obj.kind = 'f'
+                THEN EXISTS (SELECT 1 FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a WHERE p.oid = obj.oid AND a.grantee = 0)
+                ELSE EXISTS (SELECT 1 FROM pg_class c, aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) a WHERE c.oid = obj.oid AND a.grantee = 0) END AS public
+    FROM obj ORDER BY 1`)).rows;
+  const wrong = granted.filter((g) => !g.monitor || g.public).map((g) => `${g.name}: pg_monitor ${g.monitor}, PUBLIC ${g.public}`);
+  assert(granted.length === (offered ? 4 : 0) && wrong.length === 0,
+    `where it created it, 096 grants pg_monitor the two views and the two functions and leaves PUBLIC none of them (${granted.length} read; ${wrong.join("; ") || "none wrong"})`);
   let again: string;
   // By name, not number: main may take the number, and "092" would then re-apply its file (review pass 4).
   const file = files.find((f) => f.endsWith("_pg_stat_statements.sql")) ?? "no _pg_stat_statements.sql";

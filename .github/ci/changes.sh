@@ -86,6 +86,8 @@ scripts/check-consistency.ts	data-layer replay-gate:list
 .github/workflows/release.yml
 .github/workflows/release-steps.yml
 .github/workflows/ci-shift.yml
+.github/workflows/n8n-round-trip.yml
+.github/ci/n8n-round-trip.sh
 db/ci-parity.sh	replay-gate"
 
 # The lists the record of main's reads may skip a job by (PR 3b-2): a job's

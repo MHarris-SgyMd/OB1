@@ -1314,7 +1314,7 @@ export function versionAtLeast(version, major, minor = 0, patch = 0) {
 
 /**
  * The compose service names a model endpoint may live at — the `ollama`
- * service deploy/compose.yaml's `local-models` profile adds. preflight.ts
+ * service deploy/compose.yaml's `local-models` profile adds. preflight
  * passes these to isLocalHostname (a service name is local: the compose
  * network), and check 14 of scripts/check-consistency.ts holds
  * compose.yaml's OB1_LLM_BASE_URL fallback to one of them — so the address
@@ -1682,12 +1682,19 @@ export const ROLE_GRANTS = Object.freeze({
   // no server role can name a decider: declare_approval_decider is the
   // operator's, by psql. The copy is read from thought_sources and a key's
   // revocation from ob1_agent_keys, the server group's SELECTs.
+  // Ticket text provenance (176, SMD-5001): record_ticket_text adds a record
+  // and closes the writer's open one of the same text (INSERT, UPDATE: the
+  // trigger refuses any change but a window's close), withdraw_ticket_text
+  // closes one (UPDATE), and ticket_text_provenance, approve_ticket and
+  // ticket_approvals read them (SELECT). A cited thought's trust is read from
+  // thoughts, the server group's SELECT.
   claims: Object.freeze([
     Object.freeze({ table: "work_claims", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "115" }),
     Object.freeze({ table: "work_claim_cap_settings", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "140" }),
     Object.freeze({ table: "work_claim_waits", privileges: Object.freeze(["SELECT", "INSERT"]), since: "158" }),
     Object.freeze({ table: "ticket_approvals", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "174" }),
     Object.freeze({ table: "approval_deciders", privileges: Object.freeze(["SELECT"]), since: "174" }),
+    Object.freeze({ table: "ticket_text_provenance", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "176" }),
   ]),
   // A closed ticket's claims (118, SMD-3600): board-sync's role ends every
   // unreleased claim on a ticket the brain records as settled, through
@@ -1785,10 +1792,13 @@ export const ROLE_GRANTS = Object.freeze({
   // group's. The server calls these since SMD-3896 PR 2 (the `support`
   // argument, thought_support and thought_dependents), and preflight's
   // `support` row checks the group. Soft: a role holding capture without it
-  // fails update_thought's support alone, naming the table; a capture's or an
-  // edit's record is not written, the thought standing (its reply's support
-  // UNAVAILABLE); nothing else fails, the two reads answering, as capture
-  // holds every table they read.
+  // (and neither structure nor deliverables, whose INSERT covers the record's
+  // write) fails update_thought's support alone, naming the table; a capture's
+  // or an edit's record is not written, the thought standing (its reply's
+  // support UNAVAILABLE); nothing else fails, the two reads answering, as
+  // capture holds every table they read. The db/ writers of SMD-3896 PR 3:
+  // board-sync's and the importer's roles hold structure, so they need it not;
+  // bio-profile's role does, unless it holds structure or deliverables.
   support: Object.freeze([
     Object.freeze({ table: "thought_facets",    privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "042" }),
     // 153 (SMD-3887) carries SELECT on the subject-key repository to every role reading or writing thought_facets.
@@ -2070,7 +2080,7 @@ export function grantedFunctions(groups = ROLE_GRANT_GROUPS) {
  * `public`, as rows { kind, name, present } in the order given — tables and
  * sequences through to_regclass, functions through to_regprocedure (which takes
  * the argument types as the row spells them). The same text runs under Bun's
- * SQL (`migrate.ts --grant`) and PGlite (test-schema [40]), so the two cannot
+ * SQL (`migrate.ts --grant`) and test-schema [40]'s brain, so the two cannot
  * disagree on what "present" means. Names are config's own literals, quoted as
  * SQL strings all the same.
  */

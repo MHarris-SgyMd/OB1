@@ -112,6 +112,8 @@ const TOKEN = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 const EMBEDDING_ID = /^[@A-Za-z0-9][A-Za-z0-9._:\/@+-]{0,119}@[0-9]{1,6}$/;
 /** A key's name, as a claim's holder: printable, no space, bounded. */
 const HOLDER = /^[!-~]{1,200}$/;
+/** A provenance source's ref in a shape 176 checks: a sha, a pull request (`12`, `owner/repo#12`, owner and repo within GitHub's 39 and 100 characters), a uuid, a ticket key (review pass 3). */
+const SOURCE_REF = /^(?:[0-9a-f]{7,40}|(?:[A-Za-z0-9_.-]{1,39}\/[A-Za-z0-9_.-]{1,100}#)?[1-9][0-9]{0,9}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Z][A-Z0-9]{1,15}-[1-9][0-9]{0,9})$/;
 /**
  * A field named for a time holds a time; one named for a thought or a row holds a uuid; any other string an enum token.
  * The open items' refusals name their thought, item and proposal by its uuid alone (SMD-3785: held to a token, which
@@ -150,6 +152,13 @@ function guard(v: unknown, key = ""): unknown {
   // holder is, to printable ASCII with no space, 200 characters at most. An order takes its caller's name as given, so
   // any other name is nulled here; the text has it whole, in quotes.
   if (typeof v === "string" && (key === "orderedBy" || key === "caller")) return HOLDER.test(v) ? v : null;
+  // A provenance source's ref (176, SMD-5001): kept in the shapes 176 itself checks (a commit's sha, a pull request,
+  // a thought's uuid, a ticket key), which carry no sentence; any other ref (a URL, a comment) is nulled, the text
+  // quoting it. A record's writer is a key's name, held as a claim's holder is (review pass 2).
+  if (typeof v === "string" && key === "ref") return SOURCE_REF.test(v) ? v : null;
+  if (typeof v === "string" && key === "writer") return HOLDER.test(v) ? v : null;
+  // The record a source was found outside in: its uuid, which withdraw_ticket_text takes.
+  if (typeof v === "string" && key === "record") return UUID.test(v) ? v : null;
   // A priority item's key (SMD-3664): a uuid, which carries no sentence; a ticket's key is a token already.
   if (typeof v === "string" && key === "key" && UUID.test(v)) return v;
   // A work thread's key (SMD-3306 PR 7a-2a): a ticket's, a pull request's or a version's shape; a phrase's is nulled.
@@ -2577,7 +2586,10 @@ function forgottenTextRefusal(r: Extract<Refusal, { code: "FORGOTTEN" }>, what: 
 // The `support` argument's write, said in one line after the capture's or the edit's own words, and the support reads.
 // The write's value keeps ids, counts and words; the fingerprints and a refused shape's reason ride the text alone.
 
-/** A support write's value, as capture's and update's values carry it: what the guard lets through, the rest in the text. */
+/**
+ * A support write's value, as capture's and update's values carry it: what the guard lets through, the rest in the
+ * text. Neither is ever `leftAsItIs` (capture_deliverable's alone, whose value is the result as REST gives it).
+ */
 function safeSupport(s: SupportWrite | null | undefined): object | null {
   if (!s) return null;
   if (s.ok) {
@@ -2610,6 +2622,22 @@ const SUPPORT_FAULT_NEXT: Record<SupportFault, string> = {
   no_support_grant: "An operator must grant the server's role the support group (cd db && bun migrate.ts --grant <role> --groups support; preflight's support row names it); until then update_thought's `support` alone fails too.",
   answer_unread: "An operator must bring the server and the brain to one version; until then update_thought's `support` alone fails too. The brain answered, so the record may stand: once the server and the brain are of one version, thought_support reads it.",
 };
+/** A deliverable's record after a store's fault: the same capture_deliverable again, which writes it where none stands. */
+const DELIVERABLE_FAULT_NEXT = "Call capture_deliverable again with the same arguments: it writes the record where none stands, and leaves one standing as it is.";
+/**
+ * capture_deliverable's read of the record standing that raised (SMD-3896 PR 3 review pass 3), no write tried: what
+ * failed, said as a read, where the write's words would say "the write failed" or name record_support.
+ */
+const SUPPORT_READ_FAULT_WORDS: Record<SupportFault, string> = {
+  ...SUPPORT_FAULT_WORDS,
+  no_record_support: "this brain has no support_of: migration 173 is not applied",
+  store_fault: "the read failed; the server's log says why",
+};
+/**
+ * After capture_deliverable's read whose answer this server does not read: nothing written, and a record may stand
+ * that the read did not show.
+ */
+const DELIVERABLE_UNREAD_NEXT = "An operator must bring the server and the brain to one version; until then the same call fails the same way. A record may stand on the deliverable: once the server and the brain are of one version, thought_support reads it, and the same call again writes one where none stands.";
 /** Why a support record was not written, by record_support's code: the record's own words quoted, bounded. */
 function supportRefusedWhy(s: Extract<SupportWrite, { ok: false }>): string {
   switch (s.error) {
@@ -2624,32 +2652,43 @@ function supportRefusedWhy(s: Extract<SupportWrite, { ok: false }>): string {
     }
     case "SOURCE_MOVED": return `${s.sources.map((x) => `${x.sourceId} (read at ${quoted(x.fingerprint, 80)}, now ${quoted(x.now, 80)})`).join(", ")} moved since the fingerprint given (SOURCE_MOVED): read ${s.sources.length === 1 ? "it" : "them"} again`;
     case "CONCURRENT_RECORD": return "another record of this thought was written beside it at the same moment (CONCURRENT_RECORD): send it again";
-    case "UNAVAILABLE": return `${s.reason === "answer_unread" ? "" : "the brain did not take it: "}${SUPPORT_FAULT_WORDS[s.reason]} (UNAVAILABLE)`;
+    case "UNAVAILABLE":
+      // capture_deliverable's read of the record standing (review pass 3): a read, no write tried.
+      if (s.readFailed) return `whether one stands was not read: ${SUPPORT_READ_FAULT_WORDS[s.reason]} (UNAVAILABLE)`;
+      return `${s.reason === "answer_unread" ? "" : "the brain did not take it: "}${SUPPORT_FAULT_WORDS[s.reason]} (UNAVAILABLE)`;
   }
 }
 
 /**
- * What the `support` argument did, as one line after a capture's or an edit's words: written, replaced or unchanged,
- * the record's state now, each source already fallen and whether the thought's text moved meanwhile; or why it was
- * not written, and that what else the call wrote stands — for a write with no answer this server reads (UNAVAILABLE),
- * how to send the record again without the thought, or what an operator must do first. Empty when the call sent no
- * record.
+ * What the `support` argument did, as one line after a capture's or an edit's words — or capture_deliverable's record,
+ * after the deliverable's (`deliverable`): written, replaced, unchanged or left as it is (a record standing, which
+ * capture_deliverable does not replace), the record's state now, each source already fallen and whether the thought's
+ * text moved meanwhile; or why it was not written (for a deliverable, a read of the record standing that failed among
+ * them), and that what else the call wrote stands — for a write with no answer this server reads (UNAVAILABLE), how to
+ * send the record again without the thought (for a deliverable, the same call again), or what an operator must do
+ * first. Empty when the call sent no record.
  */
-function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edit" | "alone"): string {
+function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edit" | "alone" | "deliverable"): string {
   if (!s) return "";
   if (!s.ok) {
-    const stands = after === "capture" ? "The thought stands, captured." : after === "edit" ? "The edit stands." : "Nothing was written.";
-    const again = s.error === "UNAVAILABLE" ? ` ${SUPPORT_FAULT_NEXT[s.reason]}` : "";
-    // An answer this server does not read came after the brain's write (review pass 2): the record may stand.
-    const head = s.error === "UNAVAILABLE" && s.reason === "answer_unread" ? "Support record unconfirmed" : "Support record not written";
+    const stands = after === "capture" ? "The thought stands, captured." : after === "edit" ? "The edit stands." : after === "deliverable" ? "The deliverable stands, recorded." : "Nothing was written.";
+    // A deliverable's record is sent again by the same call (SMD-3896 PR 3 review pass 2): it writes one only where
+    // none stands, where update_thought's `support` would replace a fuller record standing with the spec alone.
+    const again = s.error !== "UNAVAILABLE" ? "" : after === "deliverable" && s.reason === "store_fault" ? ` ${DELIVERABLE_FAULT_NEXT}`
+      : s.readFailed && s.reason === "answer_unread" ? ` ${DELIVERABLE_UNREAD_NEXT}` : ` ${SUPPORT_FAULT_NEXT[s.reason]}`;
+    // An answer this server does not read came after the brain's write (review pass 2): the record may stand. After
+    // capture_deliverable's read (review pass 3) no write was tried.
+    const head = s.error === "UNAVAILABLE" && s.reason === "answer_unread" && !s.readFailed ? "Support record unconfirmed" : "Support record not written";
     return `${head} — ${supportRefusedWhy(s)}. ${stands}${again}`;
   }
-  const what = s.unchanged ? `Support record unchanged (${s.facetId}): the same record stands`
+  // A record found standing where the writer writes only into none (capture_deliverable's, SMD-3896 PR 3 review pass 1).
+  const what = s.unchanged && s.leftAsItIs ? `Support record left as it is (${s.facetId}): a record stands already, which this call does not replace (thought_support reads it)`
+    : s.unchanged ? `Support record unchanged (${s.facetId}): the same record stands`
     : `Support record ${s.replacedFacetId ? `written as ${s.facetId}, replacing ${s.replacedFacetId}` : `written as ${s.facetId}`}: ${counted(s.entries, "entry", "entries")} in ${counted(s.sets, "set", "sets")}`;
   const fallen = s.fallen.length
     ? ` Already fallen: ${s.fallen.map((f) => (f.supersededBy ? `${f.sourceId} superseded by ${f.supersededBy}` : `${f.sourceId} ${f.sourceState}`)).join(", ")}; the record keeps ${s.fallen.length === 1 ? "it" : "them"}, as what its writer used.`
     : "";
-  const moved = s.thoughtMoved ? " The thought's text moved while the record was written: it names the version read first." : "";
+  const moved = !s.thoughtMoved ? "" : s.unchanged && s.leftAsItIs ? " The thought's text has moved since that record was written." : " The thought's text moved while the record was written: it names the version read first.";
   return `${what}; it reads ${s.state}.${fallen}${moved}`;
 }
 
@@ -4971,11 +5010,17 @@ const captureNote = (c: CaptureSummary | null) =>
   : c?.noVector === "provider_down" ? " Its thought was saved without a vector: the embedding provider did not answer; it is embedded once it does."
   : "";
 
-export const renderCaptureDeliverable = (o: Outcome<CaptureDeliverableResult, CaptureDeliverableCode>): Reply => render(o, (v) =>
-  v.outcome === "captured"
+/**
+ * capture_deliverable's reply: the deliverable, then its support record's write in capture_thought's words (SMD-3896
+ * PR 3). Its value is the result as REST gives it, `support` included: the record is the server's own (the spec's
+ * id), so no answer to it quotes a caller's text.
+ */
+export const renderCaptureDeliverable = (o: Outcome<CaptureDeliverableResult, CaptureDeliverableCode>): Reply => render(o, (v) => {
+  const said = v.outcome === "captured"
     ? `Recorded ${deliverableLine(v.deliverable)}. Another key verifies it (verify_deliverable).${captureNote(v.capture)}`
-    : `That deliverable is recorded already — ${deliverableLine(v.deliverable)} — so ${v.capture === null ? "nothing was written" : "nothing was recorded; this call's capture landed on its thought"}.`,
-  deliverableRefusal, AS_JSON);
+    : `That deliverable is recorded already — ${deliverableLine(v.deliverable)} — so ${v.capture === null ? "nothing was captured or recorded" : "nothing was recorded; this call's capture landed on its thought"}.`;
+  return `${said}\n\n${supportLine(v.support, "deliverable")}`;
+}, deliverableRefusal, AS_JSON);
 
 export const renderVerifyDeliverable = (o: Outcome<VerifyDeliverableResult, VerifyDeliverableCode>): Reply => render(o, (v) =>
   `Set it ${v.to} (it was ${v.from}): ${deliverableLine(v.deliverable)}${v.deliverable.verification ? `; ${verificationLine(v.deliverable.verification)}` : ""}.`,
@@ -4990,11 +5035,15 @@ const approvalLine = (a: Approval) =>
   + `${a.policy ? ` under ${quoted(a.policy, 80)}` : ""}${a.reasons ? `: ${quoted(a.reasons, 160)}` : ""}`
   + ` (title ${a.titleSha256.slice(0, 12)}…, description ${a.descriptionSha256.slice(0, 12)}…, as copied ${a.textCopiedAt}`
   + `${a.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(a.linearUpdatedAt, 40)}` : ""})`;
+/** The GitHub sources a text rests on, which nothing checks until SMD-5001 PR 3 gives the runner its check. */
+const uncheckedSources = (n: number) =>
+  `${n} GitHub source${n === 1 ? "" : "s"} the runner is to check before it takes the ticket (SMD-5001 PR 3; nothing checks them yet)`;
 const approvalState = (a: Approval) =>
   a.closedAt ? `closed ${a.closedAt}, ${a.closeReason}${a.withdrawnBy ? ` by ${oneLine(snipText(a.withdrawnBy.name, 80))}` : ""}`
   : a.live === undefined ? "open"
   : a.live ? `live${a.matchesCopy === false ? ", but the brain's copy has changed since: approve the new text again" : ""}`
-  : `not live (${(a.notLive ?? []).join(", ")})`;
+    + `${a.textUnchecked?.length ? `, its text resting on ${uncheckedSources(a.textUnchecked.length)}` : ""}`
+  : `not live (${(a.notLive ?? []).join(", ")})${a.textClass && a.textClass !== "trusted" ? `, its text ${a.textClass}` : ""}`;
 const approvalRefusal = (r: Refusal) =>
   r.code === "WRITE_SCOPE_REQUIRED" ? `Refused: ${oneLine(snipText(r.key, 80))} has no write scope; a ticket is approved, and an approval withdrawn, by a write key alone.`
   : r.code === "APPROVAL_UNATTRIBUTED"
@@ -5011,10 +5060,18 @@ const approvalRefusal = (r: Refusal) =>
     ? `Refused: the ${r.differs.join(" and the ")} you pinned ${r.differs.length > 1 ? "are" : "is"} not ${oneLine(snipText(r.ticket, 40))}'s text as board-sync copied it at ${r.copy.copiedAt}. `
       + "Read the ticket again, or wait for board-sync to copy the edit you read, then approve."
   : r.code === "REFUSED_APPROVAL_INPUT" ? `Refused: ${oneLine(snipText(r.message, 300))}`
+  : r.code === "REFUSED_UNTRUSTED_TEXT"
+    ? `Refused: ${oneLine(snipText(r.ticket, 40))}'s text is ${r.textClass}, and only an operator key approves text that is not trusted. `
+      + (r.textClass === "unknown"
+        ? "No record of where its text came from counts: there is none, or each was written by a key now revoked. "
+        : `What is outside: ${r.outside.slice(0, 3).map((e) => quoted(`${e.ref ?? e.writer ?? "a record"}: ${e.why}`, 160)).join("; ")}`
+          + (r.outside.length > 3 ? `; and ${r.outside.length - 3} more, each with its record id in the refusal's value` : "") + ". ")
+      + "Ask the operator to approve the ticket, or to vouch for its text."
   : `Refused (${r.code}).`;
 
 export const renderApproveTicket = (o: Outcome<ApproveTicketResult, ApproveTicketCode>): Reply => render(o, (v) =>
   `${v.outcome === "unchanged" ? "Already approved, unchanged" : v.replaced ? `Approved, replacing your earlier approval ${v.replaced}` : "Approved"}: ${approvalLine(v.approval)}. `
+  + (v.provenance ? `Its text is ${v.provenance.class}${v.provenance.unchecked.length ? `, resting on ${uncheckedSources(v.provenance.unchecked.length)}` : ""}; the approval holds while the text stays trusted. ` : "")
   + "The runner takes it while the approval is live and the ticket's text in Linear still hashes the same; an edit to the title or description voids it, "
   + (v.approval.linearUpdatedAt
     ? "and so does one made before board-sync copied it: if the ticket's updatedAt in Linear is later than the one above, approve again once board-sync has copied it."
