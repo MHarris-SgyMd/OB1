@@ -1360,6 +1360,10 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
   const install = env.install ?? installDir();
   const packagesProb = runPackagesProblem(io.git, state, install);
   if (packagesProb) return refuse(`the install's packages don't hold: ${packagesProb}`);
+  // Main's CLAUDE.md, the sessions' user memory (SMD-5562): one that imports a file refuses the run itself, before
+  // the claim. Read through the runner's git, before the checks below that are macOS's, so the self-check reaches it.
+  const claudeProb = baseClaudeProblem(io.git, bareRepo, base);
+  if (claudeProb) return refuse(claudeProb);
   const devGit = developerGit();
   if (devGit === null) return refuse("no git in the active developer directory (xcode-select -p)");
 
@@ -1370,8 +1374,6 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
   catch { return refuse(`no probe stamp at ${join(state, STAMP_FILE)}: run the mock probes on this Claude Code first (bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/probes.ts --claude ${claudePath} --sha256 ${sha256} --version ${version})`); }
   const stampProb = stampProblem(stamp, pinned, await hostStamp(process.execPath, devGit), install, profileHashes(install), PROBES.map((p) => p.name));
   if (stampProb) return refuse(`the probe stamp doesn't cover this run: ${stampProb}`);
-  const claudeProb = baseClaudeProblem(io.git, bareRepo, base);
-  if (claudeProb) return refuse(claudeProb);
 
   // The bot identity the sessions commit with (GIT_CONFIG_GLOBAL); prepareClone also sets the clone's own.
   const bot = runBot(cfg);

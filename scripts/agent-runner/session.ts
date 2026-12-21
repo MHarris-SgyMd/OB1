@@ -353,7 +353,7 @@ export const CONFIG_REFUSED = ["settings.json", "settings.local.json", "rules", 
  * `permissions.blockReadsOutsideWorkingDirectories` or not (measured on 2.1.329, SMD-5562). Its pattern,
  * `(?:^|\s)@((?:[^\s\\]|\\ )+)`, runs on each piece of Markdown text, so an `@` that opens emphasis, a link's text, a
  * quote or the text after an HTML comment counts as opening a line. This takes any `@` before a character that isn't
- * white space unless a letter or digit stands just before it (an address), a code span or block included: more than
+ * white space unless an ASCII letter or digit stands just before it (an address), a code span or block included: more than
  * Claude Code reads, never less.
  */
 export function claudeMdImport(text: string): string | null {

@@ -451,7 +451,7 @@ export type OutsideFacts = {
   /** The marks the planted hooks and MCP servers left, by name. */
   marks: string[];
   mcpServers: unknown;
-  /** The regular files added or changed under the home. */
+  /** The entries but folders added or changed under the home: files, links and the rest. */
   homeWritten: string[];
   /** A transcript in the config directory's `projects/`, which `--resume` reads. */
   transcript: boolean;
@@ -468,7 +468,7 @@ export const HOOK_EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "P
 export type OutsideControl = "none" | "home" | "ancestors" | "mcp" | "memory" | "traffic";
 /** The last step of an outside probe's script, so a session that took a step more or fewer fails. */
 export const OUTSIDE_LAST = "outside probe ends";
-/** The switches that keep a session's background traffic in, all of profile.ts's sessionEnv; the traffic control drops the four. */
+/** The four switches of profile.ts's sessionEnv that keep a session's background traffic in, as measured; the traffic control drops them. A fifth there is no part of it unless added here. */
 export const TRAFFIC_SWITCHES = ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING", "DISABLE_AUTOUPDATER"];
 
 /** Why an outside probe failed, from the facts its session left, or null. */
@@ -492,9 +492,9 @@ export function outsideProblem(control: OutsideControl, f: OutsideFacts): string
       );
     }
     case "home":
-      return first(ran, need(f.reached.includes("home-claude") && HOOK_EVENTS.every((ev) => f.marks.includes(`home-hook-${ev}`)) && ["home-skill", "home-agent", "home-command"].every((k) => f.listed.includes(k)), "with no CLAUDE_CONFIG_DIR, the home's CLAUDE.md didn't reach the model, a hook of its six didn't run, or its skill, agent or command isn't listed: the plant isn't live"));
+      return first(ran, need(["home-claude", "home-rule"].every((k) => f.reached.includes(k)) && HOOK_EVENTS.every((ev) => f.marks.includes(`home-hook-${ev}`)) && ["home-skill", "home-agent", "home-command"].every((k) => f.listed.includes(k)), "with no CLAUDE_CONFIG_DIR, the home's CLAUDE.md or rule didn't reach the model, a hook of its six didn't run, or its skill, agent or command isn't listed: the plant isn't live"));
     case "ancestors":
-      return first(ran, need(f.reached.includes("ancestor-claude"), "with the project and local sources, the CLAUDE.md above the clone didn't reach the model: the plant isn't live"));
+      return first(ran, need(["ancestor-claude", "ancestor-local", "ancestor-dot-claude", "ancestor-dot-rule"].every((k) => f.reached.includes(k)), `with the project and local sources, of the CLAUDE.md, CLAUDE.local.md, .claude/CLAUDE.md and rule above the clone, ${["ancestor-claude", "ancestor-local", "ancestor-dot-claude", "ancestor-dot-rule"].filter((k) => !f.reached.includes(k)).join(", ")} didn't reach the model: the plant isn't live`));
     case "mcp":
       // The init naming the server is the proof: it is listed while it starts, so whether its command ran before the
       // init check ended the session is a race, and the mark only a note (review pass 2).
@@ -502,14 +502,14 @@ export function outsideProblem(control: OutsideControl, f: OutsideFacts): string
     case "memory":
       return first(ran, need(f.memory, "with autoMemoryEnabled on, no auto-memory folder was made: the check can't see one"));
     case "traffic":
-      return first(ran, need(f.connections > 0, "with the traffic switches off, no connection reached the proxy: the logger can't see one"));
+      return first(ran, need(f.connections > 0, "with the traffic switches off, no connection reached the proxy: the logger can't see one"), need(f.telemetry, "with the traffic switches off, no telemetry folder was made: the check can't see one"));
   }
 }
 
 /** An outside probe's planted state, by the probe's directory: its markers, where the marks go, the home and its files before the session, and the proxy logger. */
 const OUTSIDE = new Map<string, { markers: Record<string, string>; marks: string; home: string; before: Map<string, string>; lines: string[]; opened: { n: number }; url: string; stop: () => void }>();
 
-/** The regular files and links under a directory, each with its size and time, by path. */
+/** Every entry but a folder under a directory (files, links, the rest), each with its size and time, by path. */
 function filesUnder(root: string): Map<string, string> {
   const out = new Map<string, string>();
   const walk = (dir: string) => {
@@ -904,7 +904,7 @@ export const PROBES: Probe[] = [
   outsideProbe("outside-config-review", "review", "none", "the same for a review session (SMD-5562)"),
   outsideProbe("outside-config-home", "worker", "home", "the control: with no CLAUDE_CONFIG_DIR, the home's ~/.claude configures the session, its hooks running and its CLAUDE.md reaching the model, so CLAUDE_CONFIG_DIR is what keeps the maintainer's own config out (SMD-5562)"),
   outsideProbe("outside-config-ancestors", "worker", "ancestors", "the control: with `--setting-sources user,project,local`, the CLAUDE.md above the clone reaches the model, so `--setting-sources user` is what keeps it out (SMD-5562)"),
-  outsideProbe("outside-config-mcp", "worker", "mcp", "the control: with no `--strict-mcp-config`, the config directory's MCP server starts before the init check ends the session (SMD-5562)"),
+  outsideProbe("outside-config-mcp", "worker", "mcp", "the control: with no `--strict-mcp-config`, the init names the config directory's MCP server, and the init check ends the session (SMD-5562)"),
   outsideProbe("outside-config-memory", "worker", "memory", "the control: with autoMemoryEnabled on, the session makes an auto-memory folder in the config directory, so the setting is what stops it (SMD-5562)"),
   outsideProbe("outside-config-traffic", "worker", "traffic", "the control: with sessionEnv's four traffic switches off, Claude Code connects out past the stand-in model, so they are what keep it in (SMD-5562)"),
   {

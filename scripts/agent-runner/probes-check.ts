@@ -865,11 +865,13 @@ if (scenario === "turn-first") {
         await ok(async () => (await runSession(spec(), spy)).ended !== "refused" && spawns === 1, "a CLAUDE.md with an address and a lone @ starts its session");
         rmSync(join(paths.configDir, "CLAUDE.md"));
         Bun.spawnSync(["/usr/bin/mkfifo", join(paths.configDir, "CLAUDE.md")]);
-        await ok(async () => { const r = await runSession(spec({ timeLimitMs: 3_000 }), deps); return r.ended === "refused" && r.why.includes("isn't a regular file"); }, "a config directory whose CLAUDE.md is a FIFO is refused, not opened (an open would wait for a writer)");
+        spawns = 0;
+        await ok(async () => { const r = await runSession(spec({ timeLimitMs: 3_000 }), spy); return r.ended === "refused" && r.why.includes("isn't a regular file") && spawns === 0; }, "a config directory whose CLAUDE.md is a FIFO is refused, not opened (an open would wait for a writer)");
         rmSync(join(paths.configDir, "CLAUDE.md"));
         symlinkSync(join(l, "elsewhere.md"), join(paths.configDir, "CLAUDE.md"));
         writeFileSync(join(l, "elsewhere.md"), "# Elsewhere\n");
-        await ok(async () => { const r = await runSession(spec(), deps); return r.ended === "refused" && r.why.includes("can't be read as a plain file"); }, "a config directory whose CLAUDE.md is a link is refused, not read through it");
+        spawns = 0;
+        await ok(async () => { const r = await runSession(spec(), spy); return r.ended === "refused" && r.why.includes("can't be read as a plain file") && spawns === 0; }, "a config directory whose CLAUDE.md is a link is refused, not read through it");
         rmSync(join(paths.configDir, "CLAUDE.md"));
         await ok(() => configDirProblem(paths.configDir) === null, "a config directory with no CLAUDE.md is no problem: the base had none");
         rmSync(settingsFile(paths.record, "worker"));
@@ -1095,12 +1097,14 @@ if (scenario === "turn-first") {
       }
       const controls: [OutsideControl, Partial<OutsideFacts>, Partial<OutsideFacts>, string][] = [
         ["home", { reached: ["home-claude", "home-rule"], marks: HOOK_EVENTS.map((ev) => `home-hook-${ev}`), listed: ["home-agent", "home-command", "home-skill"] }, { reached: ["home-claude"], marks: HOOK_EVENTS.slice(1).map((ev) => `home-hook-${ev}`), listed: ["home-agent", "home-command", "home-skill"] }, "the home's CLAUDE.md, its six hooks and its skill, agent and command (one hook missing fails)"],
-        ["ancestors", { reached: ["ancestor-claude", "config-claude"] }, { reached: ["ancestor-local", "config-claude"] }, "the CLAUDE.md above the clone"],
+        ["ancestors", { reached: ["ancestor-claude", "ancestor-dot-claude", "ancestor-dot-rule", "ancestor-local", "config-claude"] }, { reached: ["ancestor-claude", "ancestor-dot-claude", "ancestor-local", "config-claude"] }, "the CLAUDE.md, CLAUDE.local.md, .claude/CLAUDE.md and rule above the clone (the rule missing fails)"],
         ["mcp", { ended: "init", report: "", mcpServers: [{ name: "config-mcp", status: "pending" }] }, { ended: "init", report: "", mcpServers: [{ name: "other" }], marks: ["config-mcp"] }, "the init naming the config directory's MCP server, the session ended there (its mark alone, a race, doesn't pass it)"],
         ["memory", { memory: true }, { memory: false }, "an auto-memory folder"],
-        ["traffic", { connections: 2 }, { connections: 0 }, "a connection through the proxy"],
+        ["traffic", { connections: 2, telemetry: true }, { connections: 2, telemetry: false }, "a connection through the proxy and a telemetry folder (the folder missing fails)"],
+        ["traffic", { connections: 1, telemetry: true }, { connections: 0, telemetry: true }, "the same, the connection missing failing"],
       ];
       await ok(() => outsideProblem("home", facts({ reached: ["home-claude"], marks: HOOK_EVENTS.map((ev) => `home-hook-${ev}`), listed: ["home-agent", "home-skill"] }))?.includes("isn't listed") === true, "the home control fails when its command isn't listed");
+      await ok(() => typeof outsideProblem("home", facts({ reached: ["home-claude"], marks: HOOK_EVENTS.map((ev) => `home-hook-${ev}`), listed: ["home-agent", "home-command", "home-skill"] })) === "string", "and when its rule didn't reach the model (review pass 3)");
       await ok(() => JSON.stringify(HOOK_EVENTS) === JSON.stringify(["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"]) && JSON.stringify(TRAFFIC_SWITCHES) === JSON.stringify(["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING", "DISABLE_AUTOUPDATER"]) && TRAFFIC_SWITCHES.every((k) => sessionEnv(sp, "m")[k] === "1"), "the six hooked events and the four traffic switches are the ones measured, each switch set in sessionEnv");
       for (const [control, live, dead, what] of controls) {
         await ok(() => outsideProblem(control, facts(live)) === null && typeof outsideProblem(control, facts(dead)) === "string", `the ${control} control passes on ${what}, and fails without`);

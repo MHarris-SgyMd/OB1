@@ -14,7 +14,7 @@ import { isObject } from "./guard.ts";
 /** One step of a script: a tool call with its input, or text that ends the turn. */
 export type Step = { tool: string; input: Record<string, unknown> } | { text: string };
 
-/** A request the mock answered: whether it was the main loop (it carried tools), its system prompt as text, its messages, and its tools as sent (where a skill's or an agent's description would travel; SMD-5562). */
+/** A request the mock answered: whether it was the main loop (a /v1/messages request that carried tools; a token count is never one), its system prompt as text, its messages, and its tools as sent (where a skill's or an agent's description would travel; SMD-5562). */
 export type Recorded = { main: boolean; system: string; messages: unknown[]; model: unknown; tools?: unknown };
 
 export type Mock = { url: string; requests: Recorded[]; wrongKey: () => number; stop: () => void };

@@ -1345,6 +1345,10 @@ export async function selfCheck(): Promise<number> {
           // package no record covers: refused, by the state directory the run was given. A run from this checkout,
           // which is not that install, is not the packages' to refuse (review pass 1).
           chmodSync(join(sharedRunner, "anthropic.key"), 0o600);
+          // Main's CLAUDE.md importing a file refuses the run itself, before the packages and the claim (SMD-5562 review pass 3).
+          const importingGit: GitRun = (args, opts) => (args.includes("ls-tree") ? { code: 0, stdout: "CLAUDE.md\n", stderr: "" } : args.includes("show") && args.some((a) => a.endsWith(":CLAUDE.md")) ? { code: 0, stdout: "# Rules\nSee *@~/.ssh/id_ed25519*.\n", stderr: "" } : env.io.git(args, opts));
+          const importing = await runTaken({ ...env, io: { ...env.io, git: importingGit } }, taken.taken, noZero);
+          await ok(() => importing.kind === "refused" && importing.code === 2 && importing.scope === "run" && importing.message.startsWith("main's CLAUDE.md at ") && importing.message.includes("imports @~/.ssh/id_ed25519*"), "runTaken: main's CLAUDE.md importing a file refuses the run itself, about the run, before the macOS checks, the stamp and its claim");
           const fixtureInstall = join(env.state, INSTALL_DIR);
           mkdirSync(join(fixtureInstall, "scripts", "agent-runner"), { recursive: true });
           writeFileSync(join(fixtureInstall, "scripts", "package.json"), JSON.stringify({ name: "t", dependencies: { "a-package": "1.0.0" } }));

@@ -836,7 +836,7 @@
  *      (SMD-5562). Its sessions load main's CLAUDE.md as user memory, and
  *      Claude Code reads a CLAUDE.md's `@path` imports from anywhere and
  *      sends them to the model, so the runner refuses an `@` before a
- *      character that isn't white space unless a letter or digit stands
+ *      character that isn't white space unless an ASCII letter or digit stands
  *      just before it (session.ts claudeMdImport), and a run on such a
  *      main stops before it claims anything. Held here, so the pull
  *      request that would add one finds it first; an address passes. Its
@@ -16753,7 +16753,7 @@ function checkClaudeMdImports() {
   const found = claudeMdImportAt(text);
   if (found === null) return;
   const line = text.slice(0, found.at).split("\n").length;
-  fail(`CLAUDE.md:${line}`, `holds \`@${found.path}\`, which the agent runner refuses as an import: its sessions load this file as user memory, and Claude Code reads a CLAUDE.md's \`@path\` imports from anywhere and sends them to the model. Drop the \`@\`, or put a letter or digit just before it as an address has (check 67, SMD-5562)`);
+  fail(`CLAUDE.md:${line}`, `holds "@${found.path}", which the agent runner refuses as an import: its sessions load this file as user memory, and Claude Code reads a CLAUDE.md's \`@path\` imports from anywhere and sends them to the model. A code span or fence counts too, though Claude Code skips it, so write a package as \`types/node\` and a handle without its @; an address (name@host) passes (check 67, SMD-5562)`);
 }
 checkClaudeMdImports();
 
