@@ -158,9 +158,9 @@ export const FEEDBACK_PAGE = 100;
  * One PR's feedback: its number, state, opening, head and author; its comments, and its reviews, each with its line
  * comments. `lastEditedAt` is on all three kinds (confirmed by introspection, 2026-12-15); REST gives a review none.
  * Whether a comment is hidden (`isMinimized`), and which line comments sit in a resolved thread (`reviewThreads`, by
- * their ids): both are withdrawn (review pass 1). Each kind's `bodyText` too, the text GitHub renders from its body, which
- * is what a round's model reads (SMD-5327 PR 2b review pass 7, the maintainer's call (a)): `bodyText` is on the Comment
- * interface, which IssueComment, PullRequestReview and PullRequestReviewComment all implement.
+ * their ids): both are withdrawn (review pass 1). It asks each kind's `bodyText` too, the text GitHub renders from its
+ * body, which is what a round's model reads (SMD-5327 PR 2b review pass 7, the maintainer's call (a)): `bodyText` is on
+ * the Comment interface, which IssueComment, PullRequestReview and PullRequestReviewComment all implement.
  */
 export const FEEDBACK_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {

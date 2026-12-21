@@ -2,9 +2,9 @@
  * brief.ts — the sessions' first messages (SMD-4087 cut 2b-2a onward; docs/agent-runner.md, "The brief", "A run, step
  * by step" steps 5 and 6): the worker's brief (buildBrief), the review's brief (buildReviewBrief), the worker's
  * resume with the review's findings (buildResumeBrief), and the review's second read of what that resume changed
- * (buildSecondReviewBrief, SMD-4573); and a rework round's (SMD-5327 PR 2b): the worker's brief with the
- * maintainer's feedback (buildRoundBrief, feedbackSection, refused first by feedbackProblem) and the review's brief
- * that answers each item (buildRoundReviewBrief). The worker's brief carries the bar its work is held to (barSection, SMD-4091;
+ * (buildSecondReviewBrief, SMD-4573); and a rework round's (SMD-5327 PR 2b): the worker's brief with the maintainer's
+ * feedback (buildRoundBrief, feedbackSection, refused first by feedbackProblem) and the review's brief that answers
+ * each item (buildRoundReviewBrief). The worker's brief carries the bar its work is held to (barSection, SMD-4091;
  * docs, "The bar"). The runner builds each message from a template here and the run's fields, and session.ts
  * delivers it on the session's stdin (SessionSpec.prompt). It is pure string work: no git, no session, no I/O, so it
  * runs on fixtures.
@@ -171,8 +171,8 @@ export function limitsSection(limits: SessionBriefLimits, branch: string, checkp
 /**
  * The brief's section on what the sandbox can run (SMD-4973): what the runner installed, that nothing more can be
  * installed, the checks that run there, and the suites that can't, which CI runs, so the worker doesn't spend turns
- * on them. A rework round's install reads `main`'s tree, not the round's base ("Prepare"; SMD-5327 PR 2b review pass
- * 2), so its brief names `main`'s locked packages (`round`).
+ * on them. A rework round's install reads `main`'s tree, not the round's base ("Responding to review", "Prepare";
+ * SMD-5327 PR 2b review pass 2), so its brief names `main`'s locked packages (`round`).
  */
 function sandboxSection(installed: string[], round: boolean): string[] {
   const what = installed.length > 0
@@ -427,13 +427,14 @@ const DOLLAR_WHY = "which may open math the page draws from its source: any `$` 
 
 /**
  * Why the feedback can't be briefed, or null (SMD-5327 PR 2b). A model reads an item's rendered text alone
- * (`feedbackBlock`; review pass 7, the maintainer's call (a)), so an item is refused, its body not empty:
- *   - with no rendered text from GitHub (`text` absent or null): the read is incomplete, and the body is never read in
- *     its place; or with a blank one: the item holds nothing GitHub shows as text, an image alone say (review pass 8);
+ * (`feedbackBlock`; review pass 7, the maintainer's call (a)), so an item is refused:
+ *   - whose body is not empty, with no rendered text from GitHub (`text` absent or null): the read is incomplete, and
+ *     the body is never read in its place; or with a blank one: the item holds nothing GitHub shows as text, an image
+ *     alone say (review pass 8);
  *   - whose text or body, or a line comment's file, holds a character that doesn't show (text.ts `hiddenIn`, where
  *     ordinary emoji pass); whose body or file holds a text character's lone U+FE0F (`textSelectorIn`), which may
- *     show nothing, though not its text, where GitHub writes one for a shortcode the maintainer typed (`:warning:` as
- *     `⚠️`, review pass 10), so that one reaches the model; or whose file holds a tab or a line break, which the round's
+ *     show nothing (not its text, where GitHub writes one for a shortcode the maintainer typed, `:warning:` as `⚠️`,
+ *     so that one reaches the model; review pass 10); or whose file holds a tab or a line break, which the round's
  *     findings can't carry on their one line;
  *   - whose body holds raw HTML or a character reference (`markupIn`): `bodyText` is the rendered HTML's text nodes,
  *     so it holds what the browser hides;

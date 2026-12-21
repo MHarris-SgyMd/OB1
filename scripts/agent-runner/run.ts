@@ -103,7 +103,8 @@ export type RunDeps = {
   hostNames: string[];
   /**
    * `main` as GitHub has it now, fetched into the bare repository and kept there as github.ts GITHUB_MAIN_REF alone
-   * (SMD-5306, SMD-5327 PR 2b review pass 6; github.ts `fetchMain`): read once the gate has passed, so a commit whose workflow files differ from `main`'s is put on `main`
+   * (SMD-5306, SMD-5327 PR 2b review pass 6; github.ts `fetchMain`): read once the gate has passed, so a commit whose
+   * workflow files differ from `main`'s is put on `main`
    * and gated again (`ontoMain`) before the suites run and the publish pushes it. Given only to a run asked to publish
    * (live-run.ts); without it the gated commit is published as it is. `kept: false` (the ref's write failed; review
    * pass 7) changes nothing here but a note in the record naming its detail (review pass 8): step 7 reads the commit as
@@ -575,10 +576,10 @@ function openedWith(lead: string): string {
  * - `answered` says which findings had any answer: the run takes the resume only when every finding has one.
  * - `<code> new: ...` lists a new problem (`added`), but for an empty one or one saying there is none. An answer to a
  *   label past the last finding is listed as one too (`F<n>: ...`), so nothing the read says of the changes is lost.
- * `label` is the one answers are read by: `F` for a first run's findings, `R` for a rework round's feedback items
- * (SMD-5327 PR 2b, brief.ts buildRoundReviewBrief). A line answering by the other label is no answer. With `R`, an
- * answer to an item past the last one is not listed as a new problem: it answers feedback the maintainer never gave,
- * so it must not resume the worker (`roundResumeFindings`; review pass 1). New problems come by `new:`.
+ * - `label` is the one answers are read by: `F` for a first run's findings, `R` for a rework round's feedback items
+ *   (SMD-5327 PR 2b, brief.ts buildRoundReviewBrief). A line answering by the other label is no answer. With `R`, an
+ *   answer to an item past the last one is not listed as a new problem: it answers feedback the maintainer never
+ *   gave, so it must not resume the worker (`roundResumeFindings`; review pass 1). New problems come by `new:`.
  * - `stray` keeps those answers past the last item, `R<n>: ...` each, so the round's record and its PR comment can show
  *   what the review said of them (PR 2c, SMD-5328; review pass 2); `roundResumeFindings` doesn't read it. With `F` it
  *   is always empty, its answers past the last finding being in `added` as before.

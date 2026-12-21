@@ -22,7 +22,9 @@
  *     and CI's runs on a commit, made with the read token or none, never the App's;
  *   - a rework round's (SMD-5327 PR 2b): the PR's head fetched by its id from a local remote and FETCH_HEAD checked;
  *     the round's push leased on the head it started from, refused where the branch moved, was reset or deleted since,
- *     or where the head doesn't descend from it (that before any token); and where the branch is on GitHub.
+ *     or where the head doesn't descend from it (that before any token); and where the branch is on GitHub;
+ *   - fetchMain keeping GitHub's main as GITHUB_MAIN_REF (SMD-5327 PR 2b): a symbolic ref planted there replaced,
+ *     and the commit still given, marked not kept, when the ref's write fails or throws.
  *
  *   bun scripts/agent-runner/github-check.ts --self-check
  */

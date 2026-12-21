@@ -312,7 +312,7 @@ function firstHidden(text: string, besides: boolean): string | null {
  * The first hidden code point in a ticket's text as `<U+XXXX>`, or null if it has none: exactly the rule `main`'s
  * brief.ts read a ticket by, every code point of HIDDEN_TEXT but a tab, a newline or a carriage return, so an emoji's
  * U+FE0F, U+200D or tag character is refused wherever it stands (`⚠️`, `1️⃣`, `👨‍💻`, `🏳️‍🌈`), while U+1D159, U+16FE4
- * and a lone surrogate pass, as on `main` (HIDDEN_BESIDES is feedback's; SMD-5580 adds them for tickets). Tab, newline
+ * and a lone surrogate pass, as on `main` (HIDDEN_BESIDES is feedback's alone until SMD-5580). Tab, newline
  * and carriage return show, as spacing and line breaks, and are expected in a multi-line description. brief.ts
  * `ticketProblem` reads a ticket's fields by it, and rework.ts `reworkBoardReasons` a rework ticket's title, so a first
  * run reads its ticket exactly as on `main`, and a round takes no title its brief would refuse (SMD-5327 PR 2b review
@@ -332,7 +332,7 @@ export function hiddenInTicket(text: string): string | null {
  * make no sequence (`🟢‍🟢`, a bit per emoji a reader can't see), is refused, as is one after a letter or a selector at
  * the start. A sequence newer than Bun's Unicode data is refused too. A character shown as text by default with U+FE0F
  * alone (`©️`, `⚠️`, `❤️`) passes here, as the RGI emoji it is; brief.ts `feedbackProblem` refuses it in the Markdown
- * by `textSelectorIn` (review passes 9 and 10).
+ * and a line comment's file by `textSelectorIn` (review passes 9 and 10).
  */
 export function hiddenIn(text: string): string | null {
   return firstHidden(text.replace(RGI_EMOJI, ""), true);

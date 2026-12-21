@@ -531,14 +531,15 @@ export function lockBareRepo(bareRepo: string): { ok: true; release: () => void 
 
 /**
  * Delete every ref of the bare repository but `main`, the runner's own `agent/` branches and GitHub's `main` as the
- * runner last fetched it (BARE_REFS_KEPT), and a symbolic ref at any of those names (strayRefs, review pass 7), its
- * target missing or not (BARE_NAMES_KEPT, asked by name, review pass 8), then the objects only the deleted refs reached. Anything else that wrote a
- * ref (a `refs/replace/` or a note) goes the same way. A bare repository made before SMD-4574 was a `clone --bare` of
- * the main checkout, holding its every branch, the maintainer's unpushed work among them, and its tags. Such a
- * repository, told by the RUNNER_MADE file it lacks, keeps no ref at all: its `main` was the checkout's local main,
- * which may have carried unpushed commits, and an `agent/` branch there may be the checkout's. The fetch after the
- * sweep makes `main` again from the checkout's `origin/main` (a run's bundle is kept beside its record), and its
- * `remote.origin` is removed, so no fetch there can bring the checkout's branches back.
+ * runner last fetched it (BARE_REFS_KEPT), and a symbolic ref at any of those names (strayRefs, review pass 7), and
+ * one at `main` or GitHub's `main` even when its target is missing (BARE_NAMES_KEPT, asked by name, review pass 8;
+ * `for-each-ref` lists no such ref, so one under `agent/` stays), then the objects only the deleted refs reached.
+ * Anything else that wrote a ref (a `refs/replace/` or a note) goes the same way. A bare repository made before
+ * SMD-4574 was a `clone --bare` of the main checkout, holding its every branch, the maintainer's unpushed work among
+ * them, and its tags. Such a repository, told by the RUNNER_MADE file it lacks, keeps no ref at all: its `main` was
+ * the checkout's local main, which may have carried unpushed commits, and an `agent/` branch there may be the
+ * checkout's. The fetch after the sweep makes `main` again from the checkout's `origin/main` (a run's bundle is kept
+ * beside its record), and its `remote.origin` is removed, so no fetch there can bring the checkout's branches back.
  *
  * A marker (RUNNER_MADE, SWEEP_PENDING) that is there but no plain file (a link, a directory) is refused first, before
  * any ref is read: the runner writes its markers as plain files alone (SMD-4773).
@@ -567,8 +568,9 @@ export function sweepBareRepo(git: GitRun, bareRepo: string, apply = true, now =
     const refs = git(["-C", bareRepo, "for-each-ref", STRAY_FORMAT]);
     if (refs.code !== 0) return `listing the bare repo's refs failed: ${refs.stderr.trim()}`;
     const listed = made === "clone" ? refsOf(refs.stdout).map((r) => r.name) : strayRefs(refs.stdout);
-    // for-each-ref skips a symbolic ref whose target is missing, so each fixed name kept is asked directly (review pass 8):
-    // exit 0 is a symbolic ref, a stray; 1 is none (a plain ref, or no ref at all); anything else is a read that failed.
+    // for-each-ref skips a symbolic ref whose target is missing, so each fixed name kept is asked directly (review
+    // pass 8): exit 0 is a symbolic ref, a stray; 1 is none (a plain ref, or no ref at all); anything else is a read
+    // that failed.
     for (const name of BARE_NAMES_KEPT) {
       const sym = git(["-C", bareRepo, "symbolic-ref", "-q", name]);
       if (sym.code === 0 && !listed.includes(name)) listed.push(name);

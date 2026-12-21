@@ -307,7 +307,7 @@ export async function selfCheck(): Promise<number> {
       // The hashes of main d1adff5e0's buildBrief on the same inputs, before the round field was added.
       ok(sha(full) === "850ae033a391a4931240952e7d86a4d2f1de18f742f2a5117806a713dccc955d" && sha(bare) === "f8d37b489769d36b9fe077bf0afb251be6e645c83d67d484eada61a3042ce4b6", "with pacing and neighbours, and with neither, the brief hashes as main's did before rounds");
       // Review pass 8: a ticket holding code (spans, a fence, an indented block) and a text character with no selector,
-      // hashed by main 605899f11's buildBrief and buildReviewBrief: with no U+FE0F, nothing is cut or changed.
+      // hashed by main 605899f11's buildBrief and buildReviewBrief: nothing is cut or changed.
       const coded = cleanTicket({ title: "Print `\"stale\"` and \u{26A0} exactly", description: "Run:\n\n```sh\ncat <<EOF\n$HOME\nEOF\n```\n\nThen `Promise<void>` and\n\n    indented <code>\n\n- a `b` list", verify: ["`x` holds \u{2122}", "the suite passes"] });
       ok(sha(buildBrief({ ticket: coded, clonePath: "/c", branch: "agent/smd-9-x", base: "b", claimId: "cl", bundlePath: "/t/b.bundle", installed: [] })) === "5a26c3cef09c6d6dde58e70597da8749e569ab607b17b3527e9d08d34330ff41" && sha(buildReviewBrief({ ticket: coded, diff: "+x\n", reviewCheckout: "/r", code: "Rabc123def0" })) === "13d574a01a85c79653ceb5892349e96b36515004c5343d7b3b1abf36aa267f7a", "a ticket holding code and no U+FE0F hashes as main's did, in the worker's and the review's briefs (review pass 8)");
     });
@@ -322,7 +322,7 @@ export async function selfCheck(): Promise<number> {
       const misplaced: [string, string][] = [["A\u{FE0F}", "<U+FE0F>"], ["A\u{200D}B", "<U+200D>"], ["\u{200D}\u{1F4BB}", "<U+200D>"], ["\u{26A0}\u{FE0F}\u{FE0F}", "<U+FE0F>"], ["\u{1F468}\u{200D}\u{200D}\u{1F4BB}", "<U+200D>"], ["\u{26A0}\n\u{FE0F}", "<U+FE0F>"]];
       ok(misplaced.every(([body, h]) => feedbackProblem([{ ...ITEMS[0], ...both(body) }])?.includes(`R1 holds ${h} in its text`) === true), "a selector or joiner anywhere else is still refused: after a letter, at the start, twice in a row, or past a line break");
       ok(ticketProblem(cleanTicket({ title: "Fix the \u{1F3F3}\u{FE0F}\u{200D}\u{1F308} banner" }))?.includes("<U+FE0F>") === true && ticketProblem(cleanTicket({ title: "Fix\u{200D}it" }))?.includes("<U+200D>") === true, "a ticket's text is read as main read it, with no emoji allowance: the flag's selector is refused, as is a joiner after a letter (review pass 9, the maintainer's call)");
-      // Review pass 4: a keycap is a digit, # or *, the selector, then U+20E3; the selector passes there alone.
+      // Review pass 4: a keycap is a digit, # or *, the selector, then U+20E3: a digit's selector passes there alone.
       const keycaps = ["step 1\u{FE0F}\u{20E3} first", "the \u{23}\u{FE0F}\u{20E3} key", "a \u{2A}\u{FE0F}\u{20E3} note"];
       ok(keycaps.every((body) => feedbackProblem([{ ...ITEMS[0], ...both(body) }]) === null), "the three keycaps pass: 1️⃣, #️⃣ and *️⃣");
       const loneSelector: [string, string][] = [["step 1\u{FE0F} first", "<U+FE0F>"], ["1\u{FE0F}", "<U+FE0F>"], ["A\u{FE0F}\u{20E3}", "<U+FE0F>"], ["1\u{FE0F}\u{FE0F}\u{20E3}", "<U+FE0F>"]];
@@ -335,15 +335,16 @@ export async function selfCheck(): Promise<number> {
       ok(dangling.every((body) => feedbackProblem([{ ...ITEMS[0], ...both(body) }])?.includes("R1 holds <U+200D> in its text") === true) && ticketProblem(cleanTicket({ title: spelled }))?.includes("<U+200D>") === true, "a joiner between two emoji that make no sequence, or after an emoji (or ™) that no emoji follows, is refused: the reviewer's 16-bit probe among them, in feedback and a ticket alike");
       const rgi = ["1\u{FE0F}\u{20E3}", "#\u{FE0F}\u{20E3}", "*\u{FE0F}\u{20E3}", "\u{1F6A7}", "\u{1F468}\u{200D}\u{1F4BB}", "\u{1F469}\u{1F3FD}\u{200D}\u{1F4BB}", "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}", "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}", "\u{2764}\u{FE0F}\u{200D}\u{1F525}", "\u{1F7E2}\u{1F7E2}"];
       ok(rgi.every((body) => feedbackProblem([{ ...ITEMS[0], ...both(`see ${body} here`) }]) === null), "every RGI emoji but a text character's selector alone passes: the keycaps, 🚧, 👨‍💻, 👩🏽‍💻, 🏳️‍🌈, England's tag flag, ❤️‍🔥, and two emoji side by side");
-      // Review pass 6: two sequences holding hidden code points in one text, so each is taken out, not the first alone.
+      // Review pass 6: three sequences with hidden code points in one text: each is taken out, not the first alone.
       ok(feedbackProblem([{ ...ITEMS[0], ...both("as a \u{1F468}\u{200D}\u{1F4BB} under the \u{1F3F3}\u{FE0F}\u{200D}\u{1F308} flag, then \u{2764}\u{FE0F}\u{200D}\u{1F525}") }]) === null, "three ZWJ sequences in one text all pass: every sequence is taken out, not the first alone");
-      // Review pass 9 (the maintainer's call, replacing pass 7's strip): a character shown as text by default, with U+FE0F
-      // alone, is refused in feedback, since the selector may show nothing, and the ticket's rule refuses every U+FE0F.
+      // Review pass 9 (the maintainer's call, replacing pass 7's strip): a character shown as text by default, with
+      // U+FE0F alone, is refused in feedback's Markdown, since the selector may show nothing, and the ticket's rule
+      // refuses every U+FE0F.
       const textSelected = ["\u{2122}\u{FE0F}", "\u{A9}\u{FE0F}", "\u{AE}\u{FE0F}", "\u{2194}\u{FE0F}", "\u{203C}\u{FE0F}", "\u{26A0}\u{FE0F}", "\u{2764}\u{FE0F}", "\u{263A}\u{FE0F}"];
       ok(textSelected.every((e) => feedbackProblem([{ ...ITEMS[0], ...both(`see ${e} here`) }])?.includes(`R1 holds ${[...e].map((c) => `<U+${(c.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}>`).join("")} in its Markdown, a text character's selector`) === true && ticketProblem(cleanTicket({ title: `Fix the ${e} banner` }))?.includes("<U+FE0F>") === true), "a text character's selector alone is refused: ™️, ©️, ®️, ↔️, ‼️, ⚠️, ❤️ and ☺️, in feedback's Markdown and a ticket alike (review passes 9 and 10)");
       ok(["\u{2122}", "\u{A9}", "\u{26A0}", "\u{2764}", "\u{2194}"].every((e) => feedbackProblem([{ ...ITEMS[0], ...both(`see ${e} here`) }]) === null) && feedbackProblem([{ ...ITEMS[0], ...both("\u{1F600}\u{FE0F}") }])?.includes("<U+FE0F>") === true, "those characters pass with no selector, and an emoji character's selector, which no RGI sequence holds, is refused");
-      // Review pass 6: code points that show nothing and that HIDDEN_TEXT lets through, refused in feedback. Review pass
-      // 10 (the maintainer's call (a)): a ticket is read exactly as main read it, so they pass there; SMD-5580 refuses them.
+      // Review pass 6: code points that show nothing and that HIDDEN_TEXT lets through, refused in feedback. Review
+      // pass 10 (the maintainer's call (a)): a ticket is read exactly as main read it, they pass there until SMD-5580.
       const besides: [string, string][] = [["a\u{1D159}b", "<U+1D159>"], ["a\u{16FE4}b", "<U+16FE4>"], ["a\uD800b", "<U+D800>"], ["a\uDFFF", "<U+DFFF>"]];
       ok(besides.every(([body, h]) => feedbackProblem([{ ...ITEMS[0], ...both(body) }])?.includes(`R1 holds ${h} in its text`) === true && feedbackProblem([{ ...ITEMS[0], body, text: "fine" }])?.includes(`R1 holds ${h} in its Markdown`) === true && feedbackProblem([{ ...ITEMS[2], path: `docs/${body}.md` }])?.includes(`R1 holds ${h} in its file's name`) === true), "U+1D159 (a null notehead), U+16FE4 (a Khitan filler) and a lone surrogate, high or low, are refused in feedback's text, Markdown and file");
       ok(besides.every(([body]) => [cleanTicket({ title: body }), cleanTicket({ description: body }), cleanTicket({ verify: ["ok", body] })].every((tk) => ticketProblem(tk) === null)), "in a ticket's title, description or Verify item they pass, as on main (review pass 10)");

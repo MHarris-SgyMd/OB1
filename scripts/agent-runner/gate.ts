@@ -85,7 +85,7 @@ export type GateInput = {
    * record passes and a deleted one fails. Absent, the gate is the first run's, byte for byte.
    *
    * The gate checks for itself that it is the newest `main` the branch brought in (review pass 4, replacing pass 3's
-   * `ciMerge` from the caller): a full commit id, in the branch's history, in `main` as the bare repository holds it
+   * merge taken from the caller): a full commit id, in the branch's history, in `main` as the bare repository holds it
    * (review pass 5: the round's own merge, or any commit of the branch, is not), every merge in `ciBase..branch` of two
    * parents, its second in `ciBase`'s history, and those merges listed within size.ts's bounds. The bare repository
    * holds `main` twice (review pass 6): `refs/heads/main`, the main checkout's `origin/main` copied with no network
@@ -601,8 +601,9 @@ export function checkDiff(input: GateInput, commits: CommitInfo[]): { checks: Ch
  * branch doesn't (review pass 1). It must be in `main` too, as the bare repository holds it: a commit of the branch's
  * own would pass every other check and drop from the line a check the first run added (review pass 5). That is
  * GITHUB_MAIN_REF, GitHub's `main` as the runner last fetched it, or else `refs/heads/main`, the main checkout's
- * `origin/main`, which can lag GitHub's (review pass 6); a ref missing, by its exact name (review pass 8), or a symbolic
- * ref at its name (review pass 7), fails its alternative, and both failing is a read that failed. Nothing the branch holds above it may bring in a newer one (`newerMainIn`, review pass 4).
+ * `origin/main`, which can lag GitHub's (review pass 6); a ref missing (read by its exact name, review pass 8) or a
+ * symbolic ref at its name (review pass 7) fails its alternative, and both failing is a read that failed. Nothing the
+ * branch holds above it may bring in a newer one (`newerMainIn`, review pass 4).
  */
 function againstMain(input: GateInput, ciBase: string): { tree: Tree | null; net: DiffEntry[]; unread: string[] } {
   if (!OBJECT_ID.test(ciBase)) return { tree: null, net: [], unread: [`main's commit ${JSON.stringify(shown(ciBase, 80))}: not a full commit id`] };
@@ -621,7 +622,7 @@ function againstMain(input: GateInput, ciBase: string): { tree: Tree | null; net
   // with no merge above it, and would read the first run's changes as main's. Main is GitHub's as the runner last
   // fetched it (GITHUB_MAIN_REF), or the bare repository's `refs/heads/main`, which ensureBareRepo copies every run from
   // the main checkout's origin/main and which can lag GitHub's (review pass 6). The sweep keeps both (live-run.ts
-  // BARE_REFS_KEPT). Exit 0: in it; 1: not; anything else (a ref missing among it): that alternative fails too. The
+  // BARE_REFS_KEPT). Exit 0: in it; 1: not; anything else: that alternative fails too. The
   // runner writes neither as a symbolic ref, and one planted there would steer the read to any ref it names, the
   // round's own branch among them (review pass 7): `symbolic-ref -q` must exit 1, and the ancestry is read against the
   // commit id the ref resolves to, never the name. That id is read by the ref's exact name (`show-ref --verify`), never

@@ -235,14 +235,14 @@ export type PrecheckAnswer = { ok: true } | { ok: false; reason: string; closed?
 /**
  * A rework round's step 8 answers as a first run's (`PrecheckAnswer`), or `again`: agent-rework was added again while
  * the round worked, and neither the ticket nor its work, PR or reviews give another reason that is someone's act
- * (SMD-5327 PR 2b review pass 2, the maintainer's call, option a; review pass 3: the work is read for it too). The maintainer's new add asks for a round on the newer feedback, so it is no
- * hand-over and never `acted`. The caller (PR 2c's `run()`, PR 2d's `live-run --rework`) ends the round short before
- * its push, as a round that ends for an environment reason ends (docs/agent-runner.md, "What a round leaves"): it
- * releases nothing, moves nothing, keeps agent-rework and stamps nothing, the reason kept in the round's record, so a
- * later tick takes a fresh round, which reads the feedback again. A re-add beside any other reason that is someone's
- * act (the pair's label moved, the ticket assigned or edited; another branch, claim or PR on the work, the PR's head
- * moved, the PR merged or closed, a review requesting changes) is `acted`, as that reason alone would be; beside a read
- * limit alone it is still `again`.
+ * (SMD-5327 PR 2b review pass 2, the maintainer's call, option a; review pass 3: the work is read for it too). The
+ * maintainer's new add asks for a round on the newer feedback, so it is no hand-over and never `acted`. The caller
+ * (PR 2c's `run()`, PR 2d's `live-run --rework`) ends the round short before its push, as a round that ends for an
+ * environment reason ends (docs/agent-runner.md, "What a round leaves"): it releases nothing, moves nothing, keeps
+ * agent-rework and stamps nothing, the reason kept in the round's record, so a later tick takes a fresh round, which
+ * reads the feedback again. A re-add beside any other reason that is someone's act (the pair's label moved, the ticket
+ * assigned or edited; another branch, claim or PR on the work, the PR's head moved, the PR merged or closed, a review
+ * requesting changes) is `acted`, as that reason alone would be; beside a read limit alone it is still `again`.
  */
 export type RoundPrecheckAnswer = PrecheckAnswer | { ok: false; reason: string; again: true };
 

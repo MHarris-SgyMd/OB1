@@ -134,7 +134,7 @@ export const SESSION_UNENDED = "unknown";
  *     day's runs and spend, which read the round's own record (gates.ts `dayUse`). It ends before its push, so it
  *     writes no head; one that did is counted all the same, so its push is read. The next round's number must be past
  *     every entry's, counted or not, so this entry is never read in place of another's: `readRounds` `lastN`, not the
- *     count of rounds counted (rework-reads.ts `PublishedRun.rounds`), which an `again` round leaves behind. PR 2c
+ *     count of rounds counted (rework.ts `PublishedRun.rounds`), which an `again` round leaves behind. PR 2c
  *     numbers its round so (SMD-5327 PR 2b review pass 4).
  */
 export type ReworkRound = { n: number; run: string; readAt: string; sessionStarted: boolean; pushedHead: string | null; pushed?: "yes" | "maybe" | "no"; endedAt?: string; ended?: string; again?: true };

@@ -24,7 +24,8 @@
  *   - only a branch under the runner's prefix (`agent/smd-<n>-<slug>`) is pushed, by an explicit refspec, with no tags,
  *     no hooks and no force, so a branch already on GitHub at a commit this one doesn't descend from is a refusal,
  *     never an overwrite (one at an ancestor is fast-forwarded); a rework round's push (SMD-5327 PR 2b) is leased on
- *     the head the round read instead, and pushed only once its head is checked to descend from it (pushRoundCommand);
+ *     the head the round read instead (pushRoundCommand), and pushed only once its head is checked to descend from it
+ *     (`appClient` `pushRound`);
  *   - the token never sits in a URL or an argument: git reads it from its environment as an `http.extraheader`, scoped
  *     to `https://github.com/`, and every word that comes back is scrubbed of it before it is returned;
  *   - opening the PR is idempotent: an open PR from this branch, opened by the App, is answered as the PR.
@@ -406,7 +407,7 @@ export function fetchMainCommand(opts: { bareRepo: string; remote: string; token
 
 /**
  * The fetch of one commit, by its full id, as GitHub has it (SMD-5327 PR 2b; docs/agent-runner.md, "Responding to
- * review", "The base"): a rework round fetches the PR's head so, into the bare repository's FETCH_HEAD alone, as
+ * review", "The base"): a rework round fetches the PR's head into the bare repository's FETCH_HEAD alone, as
  * fetchMainCommand fetches `main`: the token in the environment, GIT_SAFE, hooks off, no tags, no submodules, no
  * maintenance or commit-graph write, and no ref written (the id is the one refspec, with no destination). An id that
  * isn't a full commit id is refused here, before any argv is made: a name would fetch whatever the remote calls so.
@@ -418,6 +419,7 @@ export function fetchMainCommand(opts: { bareRepo: string; remote: string; token
 export function fetchCommitCommand(opts: { bareRepo: string; remote: string; commit: string; token: string; home: string }): { argv: string[]; env: Record<string, string> } {
   if (!COMMIT_ID.test(opts.commit)) throw new Error("refusing to fetch: the commit to fetch isn't a full commit id");
   const main = fetchMainCommand(opts);
+  // fetchMainCommand's argv ends in `main`'s refspec: the id takes its place, the one refspec.
   return { argv: [...main.argv.slice(0, -1), opts.commit], env: main.env };
 }
 
@@ -461,8 +463,8 @@ export const WORKFLOW_REFUSAL = /^\[remote rejected\] \(refusing to allow a GitH
  * Read `git push --porcelain`'s line for the ref: pushed (`*` a new branch, ` ` a fast-forward) or already there (`=`).
  * A forced update (`+`) is final and marked `overwritten`, whatever git's exit: the branch on GitHub was overwritten
  * with a commit that doesn't descend from where it was. The runner never asks for one (no `--force`, no `+` refspec,
- * and a round's lease checked to descend first), so only a person can sort out what was overwritten (SMD-5327 PR 2b
- * review pass 1; before it, a `+` fell through to a failure to retry).
+ * and a round's head checked to descend from its lease first), so only a person can sort out what was overwritten
+ * (SMD-5327 PR 2b review pass 1; before it, a `+` fell through to a failure to retry).
  * A refusal (`!`) is final when git says `rejected` (the branch is on GitHub at a commit this push doesn't descend
  * from) or `remote rejected` (GitHub refused it: a ruleset, a workflow file the App may not write, a hook), which only a
  * person can sort out, unless GitHub's words say it was passing (an internal error, a timeout, "try again"). A `remote

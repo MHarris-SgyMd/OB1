@@ -60,8 +60,9 @@ export function lastAddOf(t: Ticket, labelId: string): number | null {
  * kept: a re-add, or an unrelated change (a priority, another actor's edit), so a move of this can't be told apart
  * from a re-add. A round's step 8 reads a move of it as the label added again (precheck.ts `roundLabelsOf`; SMD-5327
  * PR 2b review pass 2), and the rework rule holds a ticket whose maintainer feedback was written in the span from the
- * add to this write (`feedbackFor`'s `foldedTo`; review pass 4, the maintainer's call, replacing pass 3's). Every such
- * entry counts, not only the last add's own: an older add rewritten after the last one moves it too (review pass 4).
+ * add to this write (`feedbackFor`'s `foldedTo`; review pass 4, the maintainer's call, replacing pass 3's window to
+ * this write). Every such entry counts, not only the last add's own: an older add rewritten after the last one moves it
+ * too (review pass 4).
  */
 export function lastAddWrittenOf(t: Ticket, labelId: string): number | null {
   const at = lastAddOf(t, labelId);
@@ -106,7 +107,8 @@ export type FeedbackItem = {
   editedAt: string | null;
   /**
    * Its Markdown as written (GraphQL `body`): what the window, the empty-body test and FEEDBACK_BOUNDS count, and what
-   * brief.ts `feedbackProblem` reads for content a browser renders from source. No model reads it.
+   * brief.ts `feedbackProblem` reads for what the maintainer may not have seen (a character that doesn't show, a text
+   * character's selector, raw HTML, a character reference, content a browser renders from source). No model reads it.
    */
   body: string;
   /**
@@ -229,8 +231,8 @@ const TITLE_BREAK = /[\t\n\r]/;
 /**
  * The board checks for a rework ticket: In Progress, assigned to no one and delegated to no agent, every blocker
  * settled, a title with nothing hidden as the brief reads it (text.ts `hiddenInTicket`, exactly as on `main`: an
- * emoji's selector or joiner held, so a round takes no title its brief would refuse; SMD-5327 PR 2b review passes 4, 9
- * and 10) and no tab or line break, which `hiddenInTicket` lets through for a description but select.ts's board check
+ * emoji's selector or joiner refused, so a round takes no title its brief would refuse; SMD-5327 PR 2b review passes 4,
+ * 9 and 10) and no tab or line break, which `hiddenInTicket` lets through for a description but select.ts's board check
  * refuses in a title (review pass 5). Together they are `main`'s `HIDDEN_TEXT` read of the title, U+1D159, U+16FE4
  * and a lone surrogate taken as there (SMD-5580 holds them later). A round's step 8 reads it too.
  */

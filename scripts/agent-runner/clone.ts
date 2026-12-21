@@ -11,11 +11,13 @@
  * object either, and the gate later reads the branch from the untouched bare repository.
  *
  * The clone's git identity is set to the bot, with signing off, so the session's commits are the bot's and unsigned —
- * the two the gate checks (gate.ts checkBranch). A rework round's clone (SMD-5327 PR 2b) is made in two steps around the
- * install: `prepareRoundClone` leaves it detached at `main` with the PR's branch fetched, and `takeRoundBase` puts it on
- * the branch at the round's base. The runner then installs the base's packages in it (packages.ts,
+ * the two the gate checks (gate.ts checkBranch). The runner then installs the base's packages in it (packages.ts,
  * SMD-4973), writes the profiles and starts the session on it (run.ts). Pure over an injected git (gate.ts's GitRun), so
  * it runs on fixtures.
+ *
+ * A rework round's clone (SMD-5327 PR 2b) is made in two steps around the install, which reads `main`'s tree:
+ * `prepareRoundClone` leaves it detached at `main` with the PR's branch fetched, and `takeRoundBase` puts it on the
+ * branch at the round's base.
  */
 
 import { GitRun } from "./gate.ts";
@@ -85,8 +87,8 @@ function asBot(dest: string, bot: { name: string; email: string }, git: GitRun):
  * repository into the clone's own `refs/remotes/origin/<branch>`, no tags, the clone left detached at `main`. The
  * packages are then installed from `main`'s tree alone (packages.ts), so no file the first run's worker or a person put
  * on the branch (an `.npmrc`, a `bunfig.toml`) is read by an install outside the sandbox; `takeRoundBase` moves the
- * clone onto the round's base after. The round's base must be reachable from the bare repository's branch by then
- * (the caller sets the branch to it, the merge of `main` included). A branch outside the runner's own shape
+ * clone onto the round's base after. The round's base must be reachable from the bare repository's branch when it is
+ * fetched here (the caller sets the branch to it, the merge of `main` included). A branch outside the runner's own shape
  * (`agent/smd-<n>-<slug>`, github.ts PUSH_BRANCH) is refused before any git runs: a `*` in it would make the refspec a
  * glob, fetching every branch it matches (review pass 1).
  */
