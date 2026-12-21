@@ -8530,19 +8530,18 @@ branch (`--ref`) is again a run of a commit that is not on main.
   own for each turn; a turn ended early when every warming call has failed;
   the wait held to the second; and a word on whether the self-check stays
   in `brain-checks.yml` once SMD-5507's step holds the built path. Added
-  2026-12-21, for the proposal put that day on the bar's form: n8n's event
+  2026-12-21, for the bar's form decided that day: n8n's event
   log read for each run's start and end, so the report gives the workflow's
   own run beside the whole call (the second diagnostic's reducer, kept
   outside the repository with that diagnostic's files, is where it starts).
 - **Before a run is linked.** Whoever makes the runs reads the first red
   run's log before linking it, since n8n's own log is printed there for the
   first time.
-- **Still the maintainer's:** whether the bar moves, as said above (later
-  on 2026-12-21 the maintainer said yes to a proposal being written up on
-  SMD-5507: its step would fail on the workflow's own run and report the
-  whole round trip against 100 ms; whether that is the decision, and the
-  figure it would fail on, are still the maintainer's;
-  `docs/brain-coordinator.md`, "Not decided here"); and a
+- **Still the maintainer's:** whether the bar moves, as said above (decided
+  later on 2026-12-21: SMD-5507's step fails on the workflow's own run and
+  reports the whole round trip against 100 ms; the figure it fails on is
+  still the maintainer's; `docs/brain-coordinator.md`, "Not decided
+  here"); and a
   look at a run's summary page, which needs a signed-in browser. Nothing
   here waits on the second: the artifact's `report.md` is the summary's
   text.
