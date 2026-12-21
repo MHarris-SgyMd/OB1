@@ -424,7 +424,7 @@ thought_chunks` shows five columns since 013 added `context`.
 | `019_match_thoughts_plan_and_rows.sql` | `match_thoughts` redefined with `SET enable_seqscan = off` beside 014's scan mode, and `ROWS 10`; `search_thoughts_keyword` redefined with `ROWS 25`; both bodies carried verbatim. At the shipped width a vector is TOASTed and the planner's seq-scan estimate never counts the detoast reads, so wherever the heap is small — every brain up to some tens of thousands of thoughts, and the ceiling at every size — it chose a sequential scan of the chunk table and, above the default count, of `thoughts`: five to twenty times the buffers the index reads (upstream #469, measured by `bench-plan.ts` at 1,000 to 100,000 rows). The `ROWS` clauses give every composing query the estimate 017's JIT finding was priced without; they live in the defining statements because `CREATE OR REPLACE` resets them | Daemonic Brain |
 | `020_match_thoughts_recency.sql` | `match_thoughts(…, recency_weight float DEFAULT 0, half_life_days float DEFAULT 90)`: the rows are ordered by a new `score` column — `recency_score()`, `similarity · (1 − w) + 0.5^(age_days / half_life) · w`, equal to `similarity` at weight 0, then by id — computed over the candidates the HNSW scan already produced, with the threshold still on the raw similarity and the candidate window four times wider under a weight. The 4-argument function is **dropped**, not overloaded (a second form beside it would make every 4-argument call `function is not unique`); `search_thoughts_hybrid` likewise, redefined to pass the weight through and rank its vector arm on `score`. 019's clauses carried, and each old function's ACL replayed across the DROP. Measured on the corpus (`evals/eval-recency.ts`): a weight lowers MRR on a relevance task at every setting, so the default stays 0 and the ChatGPT `search` sends 0 | Daemonic Brain; upstream `schemas/recency-boosted-match-thoughts` for the formula |
 | `021_embedding_model_per_row.sql` | `thoughts.embedding_model` — the model that produced each vector, written by the same statement as the vector (the label follows the vector; NULL is unknown, and the only backfill is from evidence — a row a finished pass wrote and nothing wrote since is labelled from its claim). `upsert_thought` reads it from the payload envelope beside the actor; `update_thought` takes it as an eighth parameter, the 7-argument form **dropped** first (an overload beside it would make every 7-argument call `function is not unique`), the old ACL replayed. `reembed.ts` builds its pool from the rows not at the target under the model's own key (every thought under a `--job` backfill key) and returns a finished row whose thought moved; preflight's `vector models` reads the corpus by label and `edit signature` checks the form — see below | Daemonic Brain |
-| `022_capture_replaces_chunks.sql` | The 3-arg `upsert_thought` redefined (021's body; the row's label read and the row locked before the write, one block added): a re-capture's chunk rows stay while the label vouches for them — the row's vector labelled with a model and the arriving vector labelled with the same one — and go otherwise (a label unknown on either side, or another model); no vector arriving keeps them. Until then a thought captured with windows and re-captured through that form — the path every chunkless capture takes: both stores, the Edge Function server, any PostgREST caller — kept the windows of a vector it no longer had, and since 021 under a label that said it was at the new model. No column, no signature change, no backfill (a stale window cannot be told from a live one; a `--job` pass regenerates them — and a brain upgraded through 021 without a finished pass should run one first: an unlabelled row's windows go on its first chunkless re-capture, since nothing vouches for them). The DELETE runs as the calling role, which needs DELETE on `thought_chunks`; the row is locked `FOR NO KEY UPDATE`, ordered against `update_thought` and not against the foreign keys' `KEY SHARE`. The body carries the `ob1:vector-replaces-chunks` sentinel, which preflight's `atomic capture` warns without — 021 re-applied by hand puts 021's body back — and `write privileges` refuses a role missing any of the capture path's table privileges (`thought_chunks` DELETE among them; see [Grants for a capturing role](#grants-for-a-capturing-role)), printing the GRANT | Daemonic Brain |
+| `022_capture_replaces_chunks.sql` | The 3-arg `upsert_thought` redefined (021's body; the row's label read and the row locked before the write, one block added): a re-capture's chunk rows stay while the label vouches for them — the row's vector labelled with a model and the arriving vector labelled with the same one — and go otherwise (a label unknown on either side, or another model); no vector arriving keeps them. Until then a thought captured with windows and re-captured through that form — the path every chunkless capture takes: both stores, the Edge Function server, any PostgREST caller — kept the windows of a vector it no longer had, and since 021 under a label that said it was at the new model. No column, no signature change, no backfill (a stale window cannot be told from a live one; a `--job` pass regenerates them — and a brain upgraded through 021 without a finished pass should run one first: an unlabelled row's windows go on its first chunkless re-capture, since nothing vouches for them). The DELETE runs as the calling role, which needs DELETE on `thought_chunks`; the row is locked `FOR NO KEY UPDATE`, ordered against `update_thought` and not against the foreign keys' `KEY SHARE`. The body carries the `ob1:vector-replaces-chunks` sentinel, which preflight's `atomic capture` warns without — 021 re-applied by hand puts 021's body back — and `write privileges` refuses a role missing any of the capture path's table privileges (`thought_chunks` DELETE among them; see [Grants for a capturing role](#grants-for-a-capturing-role)), printing the GRANT. Held by `test-schema.ts` [23], by `server-portable/test-chunking.ts` [5b] through the server (found by the windows, and not by an old window's after a label change), and by `test-upgrade.ts` [5], which shows the defect at 021 before applying 022 over it | Daemonic Brain |
 | `023_content_fingerprint_backfill.sql` | 003's missing half. `backfill_content_fingerprints(p_limit integer DEFAULT NULL)`, called once by the file: every thought without a fingerprint whose normalised text no row holds takes it, and of each group sharing one text the oldest (`created_at`, then id) takes it while the rest stay NULL, the state 018 leaves after a pass — the pairs list marks the row holding the key; a row whose key another row holds — the same text under a fingerprint, or a stale key — stays NULL, and no existing key is touched. Until then a capture of a legacy row's text inserted a second row (`ON CONFLICT` cannot see a NULL), silently, on every brain from before 003 or loaded around `upsert_thought`. The function scans before the lock, then locks `thoughts` `IN EXCLUSIVE MODE` for its transaction (writers and `update_thought`'s row lock wait, readers do not; `lock_timeout` 10 s; READ COMMITTED, as 018's lock) and re-checks the rows it found by index — still NULL, still the text that was hashed, the key still free — which is what lets a capture waiting on it merge instead of doubling and an edit be told `duplicate_of` instead of raising 23505; stop both 015 consumers first (a re-embed pass, an entity-extraction worker), since every writer into a table referencing `thoughts` waits on the lock and would wait out its lease; it holds the `updated_at` trigger (the fingerprint is not an edit) and writes no audit row. The UPDATE is not HOT — the column is indexed — so every row written is entered into every index, the HNSW one included; measured, see the header. It returns the rows it found waiting, so a loop until 0 is exact; `p_limit` (at least 1) bounds a call — each call its own transaction, since the lock is held to commit — and the file's own call takes `{{BACKFILL_LIMIT}}`, NULL unless `OB1_BACKFILL_LIMIT` is in the migrator's environment at that invocation (validated in `config.mjs`, forwarded by the compose migrate service), which a brain with millions of legacy rows sets to take one batch at upgrade and the rest by hand. It adds `ob1_fp_backfill_idx`, a partial expression index over exactly the rows without a key, so the scan is an ordered walk that a batch's LIMIT stops early and preflight's probe on every start reads the index rather than the heap; on a fingerprinted brain it is empty. Run again after a load that inserted into `thoughts` directly, which preflight's `fingerprint backfill` says when | Daemonic Brain |
 
 Migrations 024 onward are described in `changes/`, one numbered change each
@@ -10951,13 +10951,14 @@ server runs on a managed database. It exists because of SMD-1632: over the
 suite's near-equidistant vectors (orthogonal unit axes, every pair at cosine
 distance 1.0) pgvector's neighbour-selection heuristic keeps few edges and the
 graph is not connected, so a search misses a live row its own vector matches —
-which is what flaked `test-live.ts` [7] before SMD-1574 moved its reads to the
-exact branch. `test-live.ts` [17] drives it: the walk misses most axes of an
-orthogonal corpus and none of a random one, and every row the decoder calls
-unreachable is one the walk misses. A random, production-shaped corpus is fully
-reachable; `REINDEX` does not clear the degenerate case (a rebuild of an
-equidistant graph is no more reachable), so it is not the remedy the finding
-first assumed. See change 85 (SMD-1632) and MAINTAINING.md's known issues.
+which is what flaked `test-live.ts` [7] (since removed, SMD-5600) before
+SMD-1574 moved its reads to the exact branch. `test-live.ts` [17] drives it: the
+walk misses most axes of an orthogonal corpus and none of a random one, and
+every row the decoder calls unreachable is one the walk misses. A random,
+production-shaped corpus is fully reachable; `REINDEX` does not clear the
+degenerate case (a rebuild of an equidistant graph is no more reachable), so it
+is not the remedy the finding first assumed. See change 85 (SMD-1632) and
+MAINTAINING.md's known issues.
 
 ### What only the live suite can catch
 
@@ -11107,21 +11108,6 @@ first assumed. See change 85 (SMD-1632) and MAINTAINING.md's known issues.
   `duplicate_of` the older twin rather than raising 23505. `reembed.ts
   --status` lists the same one group before and after. `test-upgrade.ts` [6]
   shows the doubling at 022 before applying 023 over it, then the merge.
-- **The windows stay while the label vouches for them** (migration 022). [7]
-  captures a thought at `old-model` with two windows through the 4-argument
-  form and finds it by its second window; re-captured with the same text
-  through the 3-argument form at the same model it keeps the windows and is
-  found by the window and by the new vector; at another model it has no
-  windows, is no longer found by the old window's axis and is found by the
-  new vector's; a re-capture with no vector keeps the windows with the vector
-  and its label. The found-by reads filter on a metadata key only that
-  thought carries, so `match_thoughts`'s exact branch answers them and no
-  HNSW walk decides (SMD-1574). The walk had missed live rows outright: over
-  the suite's tied unit-axis vectors pgvector's graph is not connected and a
-  search cannot reach them, which [17] reproduces and `hnsw-graph.ts` reads
-  from the index (SMD-1632); [4], [11] and [15] moved to the exact branch for
-  the same reason. `test-upgrade.ts` [5] shows the defect at 021
-  before applying 022 over it, then both halves of the rule.
 - **The re-embed, end to end.** [9] runs `reembed.ts` as a subprocess against a
   stub provider: refused without `--switch-model`, then two workers over
   thirty-eight rows including three chunked ones (one of whose whole-content
@@ -11418,8 +11404,10 @@ is asserted here, in [14], since SMD-5549. Until then the suite ran on PGlite,
 whose WASM build crashed on any chunk row written through the 4-argument
 `upsert_thought` (`received invalid response: 0` when the payload was bound as a
 parameter, `Out of bounds memory access` when it was inlined), so [14] read both
-functions' source and the round trip lived in `test-live.ts` [7] alone. [7]
-stays: it drives the same writes through Bun.sql, the server's driver.
+functions' source and the round trip lived in `test-live.ts` [7] alone.
+SMD-5600 removed [7]: through Bun.sql, the server's windowed captures are
+`server-portable/test-chunking.ts`'s and `test-chunk-context.ts`'s, and an edit
+carrying a window's context is `test-live.ts` [28]'s.
 
 ### The double-encoding trap
 
