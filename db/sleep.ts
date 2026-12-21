@@ -2042,19 +2042,20 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
   // A dry run writes nothing, so it reviews nothing, and says nothing of it (review pass 2: it said the role lacked grants).
   let reviews = reviewRead === "yes" && !opts.dryRun;
   if (reviewRead !== "yes" && !opts.dryRun) err(`  priority review: ${reviewRead === "missing" ? "ob1_priority_review is not on this brain (migration 142 not applied)" : "this role lacks what it takes (EXECUTE on ob1_priority_review, the priority group's grant on priority_findings, SELECT on thought_audit, thought_entities, thought_facets, open_items, ob1_ticket_head, priority_weight_settings, thought_sources and thoughts, TEMP on the database)"} — the periods propose no priority finding; a running scheduler takes it up once restarted`);
-  // The window pass's function (178, SMD-2011) and what it takes, read once as the sweep's is: EXECUTE on it, the
+  // The window pass's function (179, SMD-2011) and what it takes, read once as the sweep's is: EXECUTE on it, the
   // queue's rows, and the write it makes (an update event appended and projected). Without them the polls close no
   // window, said once.
   const windowRead = await atStart(async () => (await sql`
     SELECT CASE WHEN to_regprocedure('ob1_close_windows(integer)') IS NULL THEN 'missing'
                 WHEN has_function_privilege('ob1_close_windows(integer)', 'EXECUTE')
                  AND has_table_privilege('ob1_window_queue', 'SELECT') AND has_table_privilege('ob1_window_queue', 'INSERT')
-                 AND has_table_privilege('ob1_window_queue', 'DELETE') AND has_table_privilege('thoughts', 'UPDATE')
+                 AND has_table_privilege('ob1_window_queue', 'UPDATE') AND has_table_privilege('ob1_window_queue', 'DELETE')
+                 AND has_table_privilege('thoughts', 'UPDATE')
                  AND has_table_privilege('thought_audit', 'INSERT') THEN 'yes' ELSE 'denied' END AS s`)[0].s as "yes" | "missing" | "denied");
   if (windowRead === null) { err(STOPPED_EARLY); return 130; }
   /** Whether the polls run the window pass: off for this process once a call is refused its privilege. A dry run writes nothing. */
   let windows = windowRead === "yes" && !opts.dryRun;
-  if (windowRead === "denied" && !opts.dryRun) err("  window pass: this role lacks what it takes (EXECUTE on ob1_close_windows, the worker group's SELECT, INSERT and DELETE on ob1_window_queue, the capture group's UPDATE on thoughts and INSERT on thought_audit) — no supersession closes a window; a running scheduler takes it up once restarted");
+  if (windowRead === "denied" && !opts.dryRun) err("  window pass: this role lacks what it takes (EXECUTE on ob1_close_windows, the worker group's SELECT, INSERT, UPDATE and DELETE on ob1_window_queue, the capture group's UPDATE on thoughts and INSERT on thought_audit: cd db && bun migrate.ts --grant <role> --groups worker,capture) — no supersession closes a window; a running scheduler takes it up once restarted");
   /** When the window pass last failed, so a failing call is tried again only after WINDOW_RETRY_MS (0: never failed). */
   let windowFailedAt = 0;
   /**
@@ -2065,10 +2066,15 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
    * One statement a call on a connection of its own, held to a minute and its locks to half of one; the function
    * waits on no thought's row (SKIP LOCKED), only on 068's buckets. A courtesy, as the re-derive sweep is: a failure
    * is said and tried again after WINDOW_RETRY_MS; a call refused its privilege (42501) or a function gone (42883)
-   * ends the pass for this process. It speaks only when it moved a window.
+   * ends the pass for this process. It speaks only when it moved a window. An empty queue is read on the scheduler's
+   * own pool first, so an idle poll opens nothing.
    */
   const windowPass = async (): Promise<void> => {
     if (!windows || stopping || (windowFailedAt && Date.now() - windowFailedAt < WINDOW_RETRY_MS)) return;
+    // An empty queue — most polls — costs one read on the scheduler's own pool, not a connection and a write
+    // transaction (review pass 1). A read that fails goes on to the call, which says why.
+    const pending = await sql`SELECT EXISTS (SELECT 1 FROM ob1_window_queue) AS p`.then((r) => Boolean((r as { p: boolean }[])[0]?.p), () => true);
+    if (!pending) return;
     const client = openSql(url, { max: 1, session: { ...SESSION, statement_timeout: "60s", lock_timeout: "30s" } });
     const actor = JSON.stringify({ via: "db/sleep.ts", background: "windows" });
     const sum = { closed: 0, reopened: 0, moved: 0, held: 0, queued: 0 };
@@ -2090,7 +2096,7 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
       const code = (e as { errno?: string }).errno;
       if (code === "42501" || code === "42883") {
         windows = false;
-        err(`  window pass: ${(e as Error).message} — the window pass stops for this process`);
+        err(`  window pass: ${(e as Error).message} — the window pass stops for this process${code === "42501" ? "; grant the role the worker and capture groups (cd db && bun migrate.ts --grant <role> --groups worker,capture) and restart the scheduler" : ""}`);
       } else {
         windowFailedAt = Date.now();
         err(`  window pass: ${(e as Error).message} — tried again in ${WINDOW_RETRY_MS / 60_000} minutes`);

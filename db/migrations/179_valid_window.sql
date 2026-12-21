@@ -1,5 +1,5 @@
 -- =============================================================================
--- Migration 178: a thought's valid window on its row — valid_from and
+-- Migration 179: a thought's valid window on its row — valid_from and
 --                valid_until on thoughts, projected from the log; a
 --                supersession closes the older thought's window and a cleared
 --                pointer reopens it, by a queue and a pass (SMD-2011, PR 1)
@@ -50,7 +50,14 @@
 --      ob1_window_close_of differs from its valid_until, appends an update
 --      event whose diff is {valid_until: {before, after}} under the caller's
 --      ob1.actor and projects it. Returns what it did. sleep.ts runs it.
---   6. Every thought a pointer names is queued here: the backfill is the
+--      An event that moves the window alone leaves the row's updated_at
+--      where it was: a close is not an edit, and a client's
+--      if_unchanged_since must not read stale for it (the projector's rule).
+--   6. The grants carried to the roles that hold them: the queue's INSERT to
+--      every role inserting into thoughts (the trigger runs as the writer,
+--      and only a write that moves a window reaches its INSERT), the pass's
+--      SELECT, INSERT, UPDATE and DELETE to every role deleting work claims.
+--   7. Every thought a pointer names is queued here: the backfill is the
 --      pass's first run (decided 2026-12-21).
 --
 -- Why a pass and not the writers (decided 2026-12-21, SMD-2011's comment)
@@ -73,7 +80,7 @@
 --
 -- MINOR under the version rules: two nullable columns, a table, a trigger,
 -- two new functions and two carried whole, every existing read unchanged.
--- test-schema [161].
+-- test-schema [162].
 -- =============================================================================
 
 -- ---------------------------------------------------------------------------
@@ -93,9 +100,9 @@ END;
 $$;
 
 COMMENT ON COLUMN thoughts.valid_from IS
-  'When the thought began to hold, as far as the brain knows: NULL is unknown, read as created_at (SMD-2011, Work 6). Written only from the log (an event''s diff); no writer sets it before SMD-2011''s PR 3. Migration 178 / SMD-2011.';
+  'When the thought began to hold, as far as the brain knows: NULL is unknown, read as created_at (SMD-2011, Work 6). Written only from the log (an event''s diff); no writer sets it before SMD-2011''s PR 3. Migration 179 / SMD-2011.';
 COMMENT ON COLUMN thoughts.valid_until IS
-  'When the thought stopped holding: NULL is open. Set by ob1_close_windows when a supersedes pointer names the thought — the earliest start among the thoughts naming it (ob1_window_close_of) — and cleared when none does; an update event of its own, projected. Lags its pointer until the pass runs. Migration 178 / SMD-2011.';
+  'When the thought stopped holding: NULL is open. Set by ob1_close_windows when a supersedes pointer names the thought — the earliest start among the thoughts naming it (ob1_window_close_of) — and cleared when none does; an update event of its own, projected. Lags its pointer until the pass runs. Migration 179 / SMD-2011.';
 
 -- ---------------------------------------------------------------------------
 -- 2. The queue: thoughts whose window may have moved.
@@ -107,7 +114,7 @@ CREATE TABLE IF NOT EXISTS ob1_window_queue (
 );
 
 COMMENT ON TABLE ob1_window_queue IS
-  'The thoughts whose valid window may have moved (SMD-2011): a row per pointer set, moved, cleared or deleted onto the thought, or a move of a pointed-at thought''s start, written by the trigger thoughts_window_queue as the writer. No unique key, so a writer never waits on another''s row; repeats are one thought to the pass. ob1_close_windows takes rows FOR UPDATE SKIP LOCKED and deletes them as taken, queueing a thought again when its row is held. thought_id is not a foreign key: a thought deleted since is counted gone. Migration 178 / SMD-2011.';
+  'The thoughts whose valid window may have moved (SMD-2011): a row per pointer set, moved, cleared or deleted onto the thought, or a move of a pointed-at thought''s start, written by the trigger thoughts_window_queue as the writer. No unique key, so a writer never waits on another''s row; repeats are one thought to the pass. ob1_close_windows takes rows FOR UPDATE SKIP LOCKED and deletes them as taken, queueing a thought again when its row is held. thought_id is not a foreign key: a thought deleted since is counted gone. Migration 179 / SMD-2011.';
 
 CREATE OR REPLACE FUNCTION thoughts_queue_window()
 RETURNS trigger
@@ -118,7 +125,7 @@ DECLARE
   v_start boolean;
 BEGIN
   -- ob1:window-queued-on-pointer — a CONTRACT SENTINEL, not prose (the 014
-  -- convention); test-schema [161] reads it. The thought a pointer names,
+  -- convention); test-schema [162] reads it. The thought a pointer names,
   -- whenever the pointer is set, moved, cleared or its row deleted: the
   -- window to close or reopen is that thought's.
   IF TG_OP = 'INSERT' THEN
@@ -139,6 +146,13 @@ BEGIN
       v_ids := v_ids || NEW.id;
     END IF;
   END IF;
+  -- Nothing to queue — a capture or edit naming no pointer, a delete of a row
+  -- holding none — returns before the INSERT: Postgres checks a statement's
+  -- privilege when it starts, whatever rows it writes, so only a write that
+  -- moves a window needs INSERT on the queue (review pass 1).
+  IF NOT EXISTS (SELECT 1 FROM unnest(v_ids) AS x WHERE x IS NOT NULL) THEN
+    RETURN NULL;
+  END IF;
   INSERT INTO ob1_window_queue (thought_id)
   SELECT DISTINCT x FROM unnest(v_ids) AS x WHERE x IS NOT NULL;
   RETURN NULL;
@@ -146,7 +160,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION thoughts_queue_window() IS
-  'AFTER INSERT, UPDATE OF supersedes, valid_from, created_at, or DELETE on thoughts (thoughts_window_queue), as the writer: queues in ob1_window_queue the thought a pointer names when the pointer is set, moved (both ends), cleared or its row deleted, the named thought when the naming row''s start (valid_from, created_at) moves, and the row itself when its own start moves and a pointer names it. Every writer reaches it — the write functions through the projector, the lapse, raw writes, 025''s ON DELETE SET NULL, a fold. ob1_close_windows drains it. Migration 178 / SMD-2011.';
+  'AFTER INSERT, UPDATE OF supersedes, valid_from, created_at, or DELETE on thoughts (thoughts_window_queue), as the writer: queues in ob1_window_queue the thought a pointer names when the pointer is set, moved (both ends), cleared or its row deleted, the named thought when the naming row''s start (valid_from, created_at) moves, and the row itself when its own start moves and a pointer names it; a write that queues nothing returns before the INSERT, so only a write that moves a window needs INSERT on the queue. Every writer reaches it — the write functions through the projector, the lapse, raw writes, 025''s ON DELETE SET NULL, a fold. ob1_close_windows drains it. Migration 179 / SMD-2011.';
 
 DROP TRIGGER IF EXISTS thoughts_window_queue ON thoughts;
 CREATE TRIGGER thoughts_window_queue
@@ -175,7 +189,7 @@ AS $$
 $$;
 
 COMMENT ON FUNCTION ob1_window_close_of(uuid) IS
-  'Where a thought''s valid window closes (SMD-2011): the earliest start — valid_from, else created_at (Work 6) — among the thoughts whose supersedes names it, never before the thought''s own start; NULL (open) when none does or the thought is not there. The pass, ob1_close_windows, writes it as valid_until. Migration 178 / SMD-2011.';
+  'Where a thought''s valid window closes (SMD-2011): the earliest start — valid_from, else created_at (Work 6) — among the thoughts whose supersedes names it, never before the thought''s own start; NULL (open) when none does or the thought is not there. The pass, ob1_close_windows, writes it as valid_until. Migration 179 / SMD-2011.';
 
 -- ---------------------------------------------------------------------------
 -- 4. The pass.
@@ -215,7 +229,7 @@ BEGIN
 
   FOREACH v_id IN ARRAY COALESCE(v_ids, '{}'::uuid[]) LOOP
     -- ob1:window-pass-waits-on-no-row — a CONTRACT SENTINEL, not prose (the
-    -- 014 convention); test-schema [161] reads it. A row another transaction
+    -- 014 convention); test-schema [162] reads it. A row another transaction
     -- holds is queued again, never waited on: the pass holds 068's buckets
     -- from the thoughts it has projected, and a wait on a row while holding
     -- one is the deadlock 104 names.
@@ -266,7 +280,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION ob1_close_windows(integer) IS
-  'The window pass (SMD-2011): takes up to p_limit rows of ob1_window_queue (1 to 10000, default 500; FOR UPDATE SKIP LOCKED, deleted as taken), and for each thought named locks its row FOR NO KEY UPDATE SKIP LOCKED — one another transaction holds is queued again (held), one gone is counted (gone) — and, when ob1_window_close_of differs from its valid_until, appends an update event with diff {valid_until: {before, after}} under the caller''s ob1.actor and projects it. Returns {taken, thoughts, closed, reopened, moved, unchanged, gone, held, queued}: queued is what the queue holds after. Waits on no thought''s row. db/sleep.ts runs it with its writes marked background. Migration 178 / SMD-2011.';
+  'The window pass (SMD-2011): takes up to p_limit rows of ob1_window_queue (1 to 10000, default 500; FOR UPDATE SKIP LOCKED, deleted as taken), and for each thought named locks its row FOR NO KEY UPDATE SKIP LOCKED — one another transaction holds is queued again (held), one gone is counted (gone) — and, when ob1_window_close_of differs from its valid_until, appends an update event with diff {valid_until: {before, after}} under the caller''s ob1.actor and projects it. Returns {taken, thoughts, closed, reopened, moved, unchanged, gone, held, queued}: queued is what the queue holds after. Waits on no thought''s row. db/sleep.ts runs it with its writes marked background. Migration 179 / SMD-2011.';
 
 -- ---------------------------------------------------------------------------
 -- 5. The projector (060's, carried whole): the window from the diff.
@@ -388,7 +402,7 @@ BEGIN
       -- writer), else the write's clock; updated_at is the write's clock as
       -- 001's default makes it.
       COALESCE((e.diff->>'created_at')::timestamptz, e.created_at), e.created_at,
-      -- 178 (SMD-2011): the window a capture set, NULL (unknown, open) otherwise.
+      -- 179 (SMD-2011): the window a capture set, NULL (unknown, open) otherwise.
       (e.diff->>'valid_from')::timestamptz, (e.diff->>'valid_until')::timestamptz);
 
   ELSIF e.action = 'update' THEN
@@ -418,8 +432,8 @@ BEGIN
       supersedes          = CASE WHEN e.diff ? 'supersedes' THEN (e.diff->'supersedes'->>'after')::uuid ELSE t.supersedes END,
       derived_from        = CASE WHEN e.diff ? 'derived_from' THEN NULLIF(e.diff->'derived_from'->'after', 'null'::jsonb) ELSE t.derived_from END,
       -- ob1:valid-window-projected — a CONTRACT SENTINEL, not prose (the 014
-      -- convention); preflight's `window pass` row and test-schema [161] read
-      -- it. 178 (SMD-2011): the window, as a pointer is — a key the event moves.
+      -- convention); preflight's `window pass` row and test-schema [162] read
+      -- it. 179 (SMD-2011): the window, as a pointer is — a key the event moves.
       valid_from          = CASE WHEN e.diff ? 'valid_from' THEN (e.diff->'valid_from'->>'after')::timestamptz ELSE t.valid_from END,
       valid_until         = CASE WHEN e.diff ? 'valid_until' THEN (e.diff->'valid_until'->>'after')::timestamptz ELSE t.valid_until END,
       embedding           = CASE WHEN e.diff ? 'content' AND NOT p_replay THEN v_vec
@@ -436,7 +450,13 @@ BEGIN
                                  WHEN p_embedding IS NOT NULL THEN p_embedding_model
                                  WHEN (e.diff->>'embedding_present') = 'false' THEN NULL
                                  ELSE t.embedding_model END,
-      updated_at          = e.created_at
+      -- 179 (SMD-2011): an event that moves the window alone leaves updated_at
+      -- where it was. A close is the window pass's, not an edit: moving the
+      -- stamp would make a client's if_unchanged_since read stale (review
+      -- pass 1). An empty diff (046's declared event) moves it as before.
+      updated_at          = CASE WHEN e.diff <> '{}'::jsonb
+                                  AND NOT EXISTS (SELECT 1 FROM jsonb_object_keys(e.diff) k WHERE k NOT IN ('valid_from', 'valid_until'))
+                                 THEN t.updated_at ELSE e.created_at END
     WHERE t.id = e.thought_id;
     -- No row: nothing was projected and the check never ran. A fold that
     -- meets an update before its capture, or after a raw delete, must hear
@@ -479,7 +499,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION ob1_project_thought_event(uuid, vector, text, boolean) IS
-  'The projector (SMD-1997, step 2): applies one thought_audit event to the thoughts row — capture -> INSERT (the row''s created_at from the event when it carries one, else the event''s own), update -> UPDATE by the event''s afters (refused, SQLSTATE OB003, when no row stands: the event is out of order or the row went around the log), delete -> DELETE (a row already gone is nothing to refuse) — and returns the thought id. Live, the audit trigger holds the event to be the thought''s latest by seq (SQLSTATE OB002): a re-projection of an earlier event would roll the row back with no event. A replay (p_replay) is the table owner''s alone (insufficient_privilege otherwise), exempt from the live rules. A fold replays in the log''s order — seq since ob1_config.audit_seq_exact_since, (created_at, seq) before it (055''s rule; created_at is the transaction''s clock and inverts a row''s history). Faithful, not corrective: a key the event does not move stays, a vector the event does not flip stays unless (on a replay) ob1_embedding_snapshot holds one for the new text; live, the caller''s vector and label are written. Refuses a capture event without content (SQLSTATE OB003). Announces itself in ob1.projecting (the event id), ob1.projecting_thought and ob1.projecting_replay so the audit trigger checks instead of appending and 001''s stamp yields; runs 050''s stamp under ob1.actor_amend = ''backfill''; clears ob1.event; on a replay runs the citation guard in detach mode. Clears the three and restores ob1.actor_amend and ob1.cited_delete before returning. Called by upsert_thought, update_thought and delete_thought (live) and by the fold (SMD-2117, p_replay). Since 178 it writes valid_from and valid_until from the diff, a capture''s value or an update''s after (SMD-2011); ob1_close_windows calls it too. Migration 060 / SMD-2116; 178 / SMD-2011.';
+  'The projector (SMD-1997, step 2): applies one thought_audit event to the thoughts row — capture -> INSERT (the row''s created_at from the event when it carries one, else the event''s own), update -> UPDATE by the event''s afters (refused, SQLSTATE OB003, when no row stands: the event is out of order or the row went around the log), delete -> DELETE (a row already gone is nothing to refuse) — and returns the thought id. Live, the audit trigger holds the event to be the thought''s latest by seq (SQLSTATE OB002): a re-projection of an earlier event would roll the row back with no event. A replay (p_replay) is the table owner''s alone (insufficient_privilege otherwise), exempt from the live rules. A fold replays in the log''s order — seq since ob1_config.audit_seq_exact_since, (created_at, seq) before it (055''s rule; created_at is the transaction''s clock and inverts a row''s history). Faithful, not corrective: a key the event does not move stays, a vector the event does not flip stays unless (on a replay) ob1_embedding_snapshot holds one for the new text; live, the caller''s vector and label are written. Refuses a capture event without content (SQLSTATE OB003). Announces itself in ob1.projecting (the event id), ob1.projecting_thought and ob1.projecting_replay so the audit trigger checks instead of appending and 001''s stamp yields; runs 050''s stamp under ob1.actor_amend = ''backfill''; clears ob1.event; on a replay runs the citation guard in detach mode. Clears the three and restores ob1.actor_amend and ob1.cited_delete before returning. Called by upsert_thought, update_thought and delete_thought (live) and by the fold (SMD-2117, p_replay). Since 179 it writes valid_from and valid_until from the diff, a capture''s value or an update''s after, and an update moving them alone leaves updated_at as it was (SMD-2011); ob1_close_windows calls it too. Migration 060 / SMD-2116; 179 / SMD-2011.';
 
 -- ---------------------------------------------------------------------------
 -- 6. The audit trigger (060's, carried whole): the window in the diff it
@@ -525,8 +545,8 @@ BEGIN
     OLD.content_fingerprint, NEW.content_fingerprint,
     CASE WHEN TG_OP = 'INSERT' AND NEW.created_at IS DISTINCT FROM now() THEN NEW.created_at END);
   -- ob1:valid-window-in-the-diff — a CONTRACT SENTINEL, not prose (the 014
-  -- convention); preflight's `window pass` row and test-schema [161] read it.
-  -- 178 (SMD-2011): the valid window joins the diff as a pointer does — a
+  -- convention); preflight's `window pass` row and test-schema [162] read it.
+  -- 179 (SMD-2011): the valid window joins the diff as a pointer does — a
   -- capture's value when set, an update's {before, after} when it moved —
   -- so a raw write of it is an event, and the check below holds a
   -- projection to it. Here and not in ob1_thought_diff: the write
@@ -659,7 +679,7 @@ BEGIN
          OR (e.diff ? 'created_at' AND (e.diff->>'created_at')::timestamptz IS DISTINCT FROM NEW.created_at)
          OR NULLIF(e.diff->'derived_from', 'null'::jsonb) IS DISTINCT FROM NEW.derived_from
          OR (e.diff->>'supersedes')::uuid IS DISTINCT FROM NEW.supersedes
-         -- 178: the window the capture set, or none.
+         -- 179: the window the capture set, or none.
          OR (e.diff->>'valid_from')::timestamptz IS DISTINCT FROM NEW.valid_from
          OR (e.diff->>'valid_until')::timestamptz IS DISTINCT FROM NEW.valid_until THEN
         RAISE EXCEPTION USING ERRCODE = 'OB002',
@@ -697,7 +717,7 @@ BEGIN
          OR (e.diff ? 'supersedes' AND (e.diff->'supersedes'->>'after')::uuid IS DISTINCT FROM NEW.supersedes)
          OR (e.diff ? 'derived_from' AND NULLIF(e.diff->'derived_from'->'after', 'null'::jsonb) IS DISTINCT FROM NEW.derived_from)
          OR (e.diff ? 'content_fingerprint' AND (e.diff->'content_fingerprint'->>'after') IS DISTINCT FROM NEW.content_fingerprint)
-         -- 178: the window's afters.
+         -- 179: the window's afters.
          OR (e.diff ? 'valid_from' AND (e.diff->'valid_from'->>'after')::timestamptz IS DISTINCT FROM NEW.valid_from)
          OR (e.diff ? 'valid_until' AND (e.diff->'valid_until'->>'after')::timestamptz IS DISTINCT FROM NEW.valid_until) THEN
         RAISE EXCEPTION USING ERRCODE = 'OB002',
@@ -748,10 +768,39 @@ END;
 $$;
 
 COMMENT ON FUNCTION thoughts_write_audit() IS
-  'AFTER INSERT OR UPDATE OR DELETE on thoughts (thoughts_audit, 008). Since 060 two arms: under ob1.projecting = <event id> it is the CHECK — recomputes the diff from the row through ob1_thought_diff and raises SQLSTATE OB002 unless the row is the event''s AFTER image and moved only columns the event names (the vector''s presence held on a live write, not a replay; a row other than the event''s accepted as a bump or as a tombstone''s nulled successor pointer, which it appends live and skips on a replay); under ob1.projecting = ''vector'' it holds that only the vector moved. Without a setting — a raw write — it appends as 046/055 did: derives the event from OLD and NEW, holds 008''s no-op guard, reads and clears the ob1.event handoff once, and appends through ob1_append_thought_event. Since 178 the diff it derives carries the valid window (a capture''s valid_from / valid_until when set, an update''s {before, after} when moved), and the check holds a projection to it (SMD-2011). Migration 008 / 025 / 046 / 055 / 060 (SMD-2116) / 178 (SMD-2011).';
+  'AFTER INSERT OR UPDATE OR DELETE on thoughts (thoughts_audit, 008). Since 060 two arms: under ob1.projecting = <event id> it is the CHECK — recomputes the diff from the row through ob1_thought_diff and raises SQLSTATE OB002 unless the row is the event''s AFTER image and moved only columns the event names (the vector''s presence held on a live write, not a replay; a row other than the event''s accepted as a bump or as a tombstone''s nulled successor pointer, which it appends live and skips on a replay); under ob1.projecting = ''vector'' it holds that only the vector moved. Without a setting — a raw write — it appends as 046/055 did: derives the event from OLD and NEW, holds 008''s no-op guard, reads and clears the ob1.event handoff once, and appends through ob1_append_thought_event. Since 179 the diff it derives carries the valid window (a capture''s valid_from / valid_until when set, an update''s {before, after} when moved), and the check holds a projection to it (SMD-2011). Migration 008 / 025 / 046 / 055 / 060 (SMD-2116) / 179 (SMD-2011).';
 
 -- ---------------------------------------------------------------------------
--- 7. The backfill is the pass's first run: every thought a pointer names,
+-- 7. The grants, carried (as 140, 153, 174 and 176 carry theirs): the queue's
+--    INSERT to every role that inserts into thoughts (the capture group's
+--    mark), since the trigger runs as the writer; and the pass's SELECT,
+--    INSERT, UPDATE and DELETE (UPDATE for its FOR UPDATE SKIP LOCKED) to
+--    every role that deletes work claims (the worker group's). A role granted
+--    before 179 keeps every write it had.
+-- ---------------------------------------------------------------------------
+DO $grant$
+DECLARE
+  v_role text;
+BEGIN
+  FOR v_role IN
+    SELECT DISTINCT quote_ident(pg_get_userbyid(a.grantee))
+      FROM pg_class c, aclexplode(c.relacl) AS a
+     WHERE c.oid = 'thoughts'::regclass AND a.grantee <> c.relowner AND a.grantee <> 0 AND a.privilege_type = 'INSERT'
+  LOOP
+    EXECUTE format('GRANT INSERT ON ob1_window_queue TO %s', v_role);
+  END LOOP;
+  FOR v_role IN
+    SELECT DISTINCT quote_ident(pg_get_userbyid(a.grantee))
+      FROM pg_class c, aclexplode(c.relacl) AS a
+     WHERE c.oid = 'thought_work_claims'::regclass AND a.grantee <> c.relowner AND a.grantee <> 0 AND a.privilege_type = 'DELETE'
+  LOOP
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON ob1_window_queue TO %s', v_role);
+  END LOOP;
+END
+$grant$;
+
+-- ---------------------------------------------------------------------------
+-- 8. The backfill is the pass's first run: every thought a pointer names,
 --    queued. The pass closes each window as an event of its own under the
 --    actor it runs as; the migration writes no event.
 -- ---------------------------------------------------------------------------

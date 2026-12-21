@@ -14,7 +14,7 @@
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { createHash } from "node:crypto";
-import { EMBEDDING_MODEL, grantStatements } from "../config.mjs";
+import { EMBEDDING_MODEL, EXTRACTION_TRIGGER_WRITES, grantStatements } from "../config.mjs";
 import { stripSqlComments } from "../sql-rules.mjs";
 import { join } from "node:path";
 import { COLUMN_COMMENT_SQL, FUNCTION_COMMENT_SQL, TABLE_COMMENT_SQL } from "../test-support.ts";
@@ -5726,7 +5726,7 @@ console.log("\n[160] Migration 176: ticket text provenance — the table comment
   }
 }
 
-console.log("\n[161] Migration 178: a thought's valid window on its row — valid_from and valid_until on thoughts with their check, the queue, its trigger, the rule, the pass, and the audit trigger and the projector carried with the window, each commented naming 178 and holding its sentinel; a pointer set at capture, by update_thought, by a reviewer's accept and by a raw write queues the older thought and the pass closes its window at the earliest start naming it, never before its own; moved when the earliest goes, reopened when none is left — an unlink, the lapse of a capture-scoped pointer, a delete of the newer thought; the window lagging its pointer until the pass runs; each close an update event of its own whose diff is the window alone, under the caller's actor, the row's text untouched; a raw write of the window an event, a capture's window projected; a row another transaction holds queued again, never waited on; a thought deleted counted gone; the limit refused out of range; the migration queueing every thought a pointer names; a re-apply keeping every window (SMD-2011)");
+console.log("\n[162] Migration 179: a thought's valid window on its row — valid_from and valid_until on thoughts with their check, the queue, its trigger, the rule, the pass, and the audit trigger and the projector carried with the window, each commented naming 179 and holding its sentinel; a pointer set at capture, by update_thought, by a reviewer's accept and by a raw write queues the older thought and the pass closes its window at the earliest start naming it, never before its own; moved when the earliest goes, reopened when none is left — an unlink, the lapse of a capture-scoped pointer, a delete of the newer thought; the window lagging its pointer until the pass runs; each close an update event of its own whose diff is the window alone, under the caller's actor, the row's text untouched; a raw write of the window an event, a capture's window projected; a row another transaction holds queued again, never waited on; a thought deleted counted gone; the limit refused out of range; the migration queueing every thought a pointer names; a re-apply keeping every window (SMD-2011)");
 {
   type Pass = { taken: number; thoughts: number; closed: number; reopened: number; moved: number; unchanged: number; gone: number; held: number; queued: number };
   const file = files.find((f) => /^\d{3}_valid_window\.sql$/.test(f)) ?? "no NNN_valid_window.sql";
@@ -5770,9 +5770,9 @@ console.log("\n[161] Migration 178: a thought's valid window on its row — vali
     assert(J(cols) === J([{ c: "valid_from", t: "timestamp with time zone", n: "YES" }, { c: "valid_until", t: "timestamp with time zone", n: "YES" }])
         && /\(valid_from IS NULL\) OR \(valid_until IS NULL\) OR \(valid_from <= valid_until\)/.test(check)
         && /AFTER INSERT OR DELETE OR UPDATE OF supersedes, valid_from, created_at ON public\.thoughts FOR EACH ROW EXECUTE FUNCTION thoughts_queue_window\(\)/.test(trg)
-        && /178 \/ SMD-2011/.test(tableNote) && colNotes.length === 2 && colNotes.every((r) => /178 \/ SMD-2011/.test(r.c ?? ""))
-        && notes.every((n) => /178 (\/ |\()SMD-2011/.test(n)),
-      `two nullable timestamptz columns, the window's check, the queue trigger on INSERT, DELETE and UPDATE OF supersedes, valid_from, created_at, and the table, columns and five functions commented naming 178 (${J(cols)}; ${check}; ${trg}; ${sigs.filter((_, i) => !/178 (\/ |\()SMD-2011/.test(notes[i])).join(", ")})`);
+        && /179 \/ SMD-2011/.test(tableNote) && colNotes.length === 2 && colNotes.every((r) => /179 \/ SMD-2011/.test(r.c ?? ""))
+        && notes.every((n) => /179 (\/ |\()SMD-2011/.test(n)),
+      `two nullable timestamptz columns, the window's check, the queue trigger on INSERT, DELETE and UPDATE OF supersedes, valid_from, created_at, and the table, columns and five functions commented naming 179 (${J(cols)}; ${check}; ${trg}; ${sigs.filter((_, i) => !/179 (\/ |\()SMD-2011/.test(notes[i])).join(", ")})`);
     assert(/ob1:window-queued-on-pointer/.test(await src("thoughts_queue_window()")) && /ob1:window-pass-waits-on-no-row/.test(await src("ob1_close_windows(integer)"))
         && /ob1:valid-window-projected/.test(await src("ob1_project_thought_event(uuid, vector, text, boolean)")) && /ob1:valid-window-in-the-diff/.test(await src("thoughts_write_audit()"))
         && /ob1:projection-checked-against-its-event/.test(await src("thoughts_write_audit()")) && /ob1:capture-event-carries-content/.test(await src("thoughts_write_audit()")),
@@ -5783,8 +5783,8 @@ console.log("\n[161] Migration 178: a thought's valid window on its row — vali
     const REVIEWER = { name: "consolidate-161", via: "consolidate", session: "job-161" };
 
     // A capture's pointer: queued, the window open until the pass, then closed at the newer thought's start.
-    const A = await cap("[161] the deploy runs on Fridays", WRITER);
-    const B = await cap("[161] the deploy runs on Tuesdays now", WRITER, A);
+    const A = await cap("[162] the deploy runs on Fridays", WRITER);
+    const B = await cap("[162] the deploy runs on Tuesdays now", WRITER, A);
     const lagging = await until(A);
     const q1 = await queued(A);
     const p1 = await pass();
@@ -5794,13 +5794,13 @@ console.log("\n[161] Migration 178: a thought's valid window on its row — vali
     const ev = await lastEvent(A);
     const [{ content: aText }] = await q<{ content: string }>(`SELECT content FROM thoughts WHERE id = $1::uuid`, [A]);
     assert(ev.action === "update" && J(Object.keys(ev.diff)) === J(["valid_until"]) && (ev.diff.valid_until as { before: unknown }).before === null
-        && ev.actor_name === null && ev.ctx?.background === "windows" && aText === "[161] the deploy runs on Fridays",
+        && ev.actor_name === null && ev.ctx?.background === "windows" && aText === "[162] the deploy runs on Fridays",
       `…an update event of its own whose diff is the window alone, under the caller's actor (no key's name, marked background), the text untouched (${J(ev)})`);
     const again = await pass();
     assert(again.taken === 0 && again.closed + again.reopened + again.moved === 0, `a pass with nothing queued moves nothing (${J(again)})`);
 
     // update_thought: a later thought pointed at A leaves the close at the earliest; the earliest unlinked moves it; none left reopens it.
-    const D = await cap("[161] the deploy runs on Wednesdays", WRITER);
+    const D = await cap("[162] the deploy runs on Wednesdays", WRITER);
     await link(D, A, WRITER);
     const p2 = await pass();
     assert(p2.unchanged === 1 && await closedAt(A, B), `a later thought naming A too leaves the close at the earliest start (${J(p2)})`);
@@ -5814,10 +5814,10 @@ console.log("\n[161] Migration 178: a thought's valid window on its row — vali
       `no pointer left, the window reopens, its event's after null (${J(p4)})`);
 
     // A reviewer's accept, then the lapse: the hook's pointer onto its own thought closes it; a taking lapses the pointer, reopening it.
-    const W = await cap("[161] the writer's rota: weekly", WRITER);
-    const C = await cap("[161] the hook's rota: daily", HOOK);
-    const N = await cap("[161] the hook's next word on the rota", HOOK, C);
-    const propose = await one<{ id: string }>(`SELECT record_supersession_proposal($1::uuid, $2::uuid, 'newer_supersedes_older', 0.9, '[161]', 0.9, 'consolidate:stub@p161') AS id`, [W, C]);
+    const W = await cap("[162] the writer's rota: weekly", WRITER);
+    const C = await cap("[162] the hook's rota: daily", HOOK);
+    const N = await cap("[162] the hook's next word on the rota", HOOK, C);
+    const propose = await one<{ id: string }>(`SELECT record_supersession_proposal($1::uuid, $2::uuid, 'newer_supersedes_older', 0.9, '[162]', 0.9, 'consolidate:stub@p161') AS id`, [W, C]);
     const p5 = await pass();
     assert(p5.closed === 1 && await closedAt(C, N), `the hook's capture-scoped pointer closes C's window (${J(p5)})`);
     const accepted = await one<{ r: { ok: boolean } }>(`SELECT review_supersession_proposal($1::uuid, 'accept', NULL, NULL, $2::jsonb, false) AS r`, [propose.id, J(REVIEWER)]);
@@ -5827,16 +5827,16 @@ console.log("\n[161] Migration 178: a thought's valid window on its row — vali
       `the accept closes W's window at C's start, and the lapse of N's pointer reopens C's (${J(p6)}; N's pointer ${nPointer})`);
 
     // A raw pointer write queues too; a delete of the newer thought reopens; a pointer onto a newer thought closes at its own start.
-    const E = await cap("[161] the cache holds an hour", WRITER);
-    const F = await cap("[161] the cache holds a day", WRITER);
+    const E = await cap("[162] the cache holds an hour", WRITER);
+    const F = await cap("[162] the cache holds a day", WRITER);
     await db.query(`UPDATE thoughts SET supersedes = $1::uuid WHERE id = $2::uuid`, [E, F]);
     const p7 = await pass();
     assert(p7.closed === 1 && await closedAt(E, F), `a raw write of a pointer queues its thought, and the pass closes it (${J(p7)})`);
     await one(`SELECT delete_thought($1::uuid, $2::jsonb, false)`, [F, J(WRITER)]);
     const p8 = await pass();
     assert(p8.reopened === 1 && await until(E) === null, `a delete of the newer thought reopens the older one's window (${J(p8)})`);
-    const backOld = await cap("[161] an older note", WRITER);
-    const backNew = await cap("[161] a newer note", WRITER);
+    const backOld = await cap("[162] an older note", WRITER);
+    const backNew = await cap("[162] a newer note", WRITER);
     await link(backOld, backNew, WRITER);
     await pass();
     const clamp = await one<{ ok: boolean }>(`SELECT valid_until = created_at AS ok FROM thoughts WHERE id = $1::uuid`, [backNew]);
@@ -5847,7 +5847,7 @@ console.log("\n[161] Migration 178: a thought's valid window on its row — vali
     const rawEv = await lastEvent(backOld);
     assert(J(Object.keys(rawEv.diff)) === J(["valid_from"]) && (rawEv.diff.valid_from as { before: unknown }).before === null,
       `a raw write of valid_from is an update event naming it (${J(rawEv.diff)})`);
-    const rawEnd = await cap("[161] a thought whose end a raw write states", WRITER);
+    const rawEnd = await cap("[162] a thought whose end a raw write states", WRITER);
     await db.query(`UPDATE thoughts SET valid_until = created_at + interval '1 day' WHERE id = $1::uuid`, [rawEnd]);
     const rawEndEv = await lastEvent(rawEnd);
     assert(rawEndEv.action === "update" && J(Object.keys(rawEndEv.diff)) === J(["valid_until"]) && (rawEndEv.diff.valid_until as { before: unknown; after: unknown }).before === null
@@ -5858,40 +5858,125 @@ console.log("\n[161] Migration 178: a thought's valid window on its row — vali
         && (await one<{ ok: boolean }>(`SELECT valid_until = created_at AS ok FROM thoughts WHERE id = $1::uuid`, [backNew])).ok,
       `…and the naming row's start moving queues the thought it names, which the pass reads again: still closed at its own start (${J(p9)})`);
     const evId = (await one<{ id: string }>(`SELECT ob1_append_thought_event(gen_random_uuid(), 'capture', 'codex', $1::jsonb, NULL) AS id`,
-      [J({ content: "[161] a captured window", metadata: { source: "codex" }, valid_from: "2026-01-01T00:00:00Z", valid_until: "2026-06-01T00:00:00Z" })])).id;
+      [J({ content: "[162] a captured window", metadata: { source: "codex" }, valid_from: "2026-01-01T00:00:00Z", valid_until: "2026-06-01T00:00:00Z" })])).id;
     await one(`SELECT ob1_project_thought_event($1::uuid)`, [evId]);
     const projected = await one<{ f: string; u: string }>(`SELECT t.valid_from::text AS f, t.valid_until::text AS u FROM thoughts t JOIN thought_audit a ON a.thought_id = t.id WHERE a.id = $1::uuid`, [evId]);
     assert(/^2026-01-01/.test(projected.f) && /^2026-06-01/.test(projected.u), `a capture event's window is projected onto the row (${J(projected)})`);
     // The check holds a projection to its event's window: a row written under an event's id with another window is
     // refused, an update's after and a capture's value alike.
-    const X = await cap("[161] a thought a hand-set projection writes", WRITER);
+    const X = await cap("[162] a thought a hand-set projection writes", WRITER);
     const upEv = (await one<{ id: string }>(`SELECT ob1_append_thought_event($1::uuid, 'update', 'codex', $2::jsonb, NULL) AS id`,
       [X, J({ valid_until: { before: null, after: "2026-01-01T00:00:00Z" } })])).id;
     const diverged = await raised(`DO $$ BEGIN PERFORM set_config('ob1.projecting', '${upEv}', true); PERFORM set_config('ob1.projecting_thought', '${X}', true);
       UPDATE thoughts SET valid_until = '2027-01-01T00:00:00Z' WHERE id = '${X}'::uuid; END $$`);
     const capEv = (await one<{ id: string }>(`SELECT ob1_append_thought_event(gen_random_uuid(), 'capture', 'codex', $1::jsonb, NULL) AS id`,
-      [J({ content: "[161] a capture projected by hand", metadata: { source: "codex" }, valid_until: "2026-01-01T00:00:00Z" })])).id;
+      [J({ content: "[162] a capture projected by hand", metadata: { source: "codex" }, valid_until: "2026-01-01T00:00:00Z" })])).id;
     const capTid = (await one<{ t: string }>(`SELECT thought_id::text AS t FROM thought_audit WHERE id = $1::uuid`, [capEv])).t;
     const capDiverged = await raised(`DO $$ BEGIN PERFORM set_config('ob1.projecting', '${capEv}', true); PERFORM set_config('ob1.projecting_thought', '${capTid}', true);
-      INSERT INTO thoughts (id, content, content_fingerprint, metadata, valid_until) VALUES ('${capTid}'::uuid, '[161] a capture projected by hand', content_fingerprint_of('[161] a capture projected by hand'), '{"source": "codex"}'::jsonb, '2027-01-01T00:00:00Z'); END $$`);
+      INSERT INTO thoughts (id, content, content_fingerprint, metadata, valid_until) VALUES ('${capTid}'::uuid, '[162] a capture projected by hand', content_fingerprint_of('[162] a capture projected by hand'), '{"source": "codex"}'::jsonb, '2027-01-01T00:00:00Z'); END $$`);
     // The controls: the same hand projections, each writing its event's own window, go through.
     const upOk = (await one<{ id: string }>(`SELECT ob1_append_thought_event($1::uuid, 'update', 'codex', $2::jsonb, NULL) AS id`,
       [X, J({ valid_until: { before: null, after: "2026-01-01T00:00:00Z" } })])).id;
     const agreed = await raised(`DO $$ BEGIN PERFORM set_config('ob1.projecting', '${upOk}', true); PERFORM set_config('ob1.projecting_thought', '${X}', true);
       UPDATE thoughts SET valid_until = '2026-01-01T00:00:00Z' WHERE id = '${X}'::uuid; END $$`);
     const capOk = (await one<{ id: string }>(`SELECT ob1_append_thought_event(gen_random_uuid(), 'capture', 'codex', $1::jsonb, NULL) AS id`,
-      [J({ content: "[161] a capture projected by hand, agreeing", metadata: { source: "codex" }, valid_until: "2026-01-01T00:00:00Z" })])).id;
+      [J({ content: "[162] a capture projected by hand, agreeing", metadata: { source: "codex" }, valid_until: "2026-01-01T00:00:00Z" })])).id;
     const capOkTid = (await one<{ t: string }>(`SELECT thought_id::text AS t FROM thought_audit WHERE id = $1::uuid`, [capOk])).t;
     const capAgreed = await raised(`DO $$ BEGIN PERFORM set_config('ob1.projecting', '${capOk}', true); PERFORM set_config('ob1.projecting_thought', '${capOkTid}', true);
-      INSERT INTO thoughts (id, content, content_fingerprint, metadata, valid_until) VALUES ('${capOkTid}'::uuid, '[161] a capture projected by hand, agreeing', content_fingerprint_of('[161] a capture projected by hand, agreeing'), '{"source": "codex"}'::jsonb, '2026-01-01T00:00:00Z'); END $$`);
+      INSERT INTO thoughts (id, content, content_fingerprint, metadata, valid_until) VALUES ('${capOkTid}'::uuid, '[162] a capture projected by hand, agreeing', content_fingerprint_of('[162] a capture projected by hand, agreeing'), '{"source": "codex"}'::jsonb, '2026-01-01T00:00:00Z'); END $$`);
     assert(/diverges from its update event/.test(diverged) && /diverges from its capture event/.test(capDiverged) && agreed === "no raise" && capAgreed === "no raise",
       `a projection that writes another window than its event's is refused, an update and a capture alike, and one writing its event's own goes through (${diverged.slice(0, 120)} | ${capDiverged.slice(0, 120)} | ${agreed.slice(0, 120)} | ${capAgreed.slice(0, 120)})`);
     assert(/window does not|valid_window_check/.test(await raised(`UPDATE thoughts SET valid_until = valid_from - interval '1 day' WHERE id = (SELECT thought_id FROM thought_audit WHERE id = $1::uuid)`, [evId])),
       "a window that ends before it begins is refused by the check");
 
+    // Review pass 1's rows, each a mutant [162] missed: a re-point reopens the thought it left; a superseder's raw
+    // created_at move and its valid_from each move the close; the thought's own start moving queues it; a thought
+    // with no pointer and an open window queued is unchanged, no event; a close leaves updated_at; a replay of a
+    // window event writes the window.
+    const R3 = await cap("[162] a note about a different office", WRITER);
+    const R1 = await cap("[162] the old office is on Elm Street", WRITER);
+    const R2 = await cap("[162] the office moved to Oak Street", WRITER, R1);
+    await pass();
+    const r1Stamp = (await one<{ u: string }>(`SELECT updated_at::text AS u FROM thoughts WHERE id = $1::uuid`, [R1])).u;
+    await link(R2, R3, WRITER);
+    const pRe = await pass();
+    assert(pRe.reopened === 1 && pRe.closed === 1 && await until(R1) === null && await closedAt(R3, R2),
+      `a pointer re-pointed reopens the thought it left and closes the one it names (${J(pRe)})`);
+    const R4 = await cap("[162] the office is on Oak Street, says the lease", WRITER, R3);
+    await pass();
+    await db.query(`UPDATE thoughts SET created_at = (SELECT created_at FROM thoughts WHERE id = $2::uuid) + ((SELECT created_at FROM thoughts WHERE id = $3::uuid) - (SELECT created_at FROM thoughts WHERE id = $2::uuid)) / 2 WHERE id = $1::uuid`, [R4, R3, R2]);
+    const pCreated = await pass();
+    assert(pCreated.moved === 1 && await closedAt(R3, R4) && !(await closedAt(R3, R2)),
+      `a superseder's created_at moving before the earliest queues the thought it names, whose close moves to it (${J(pCreated)})`);
+    const T1 = await cap("[162] the policy holds", WRITER);
+    const T2 = await cap("[162] the policy changed", WRITER, T1);
+    await db.query(`UPDATE thoughts SET valid_from = (SELECT created_at FROM thoughts WHERE id = $2::uuid) + ((SELECT created_at FROM thoughts WHERE id = $1::uuid) - (SELECT created_at FROM thoughts WHERE id = $2::uuid)) / 2 WHERE id = $1::uuid`, [T2, T1]);
+    const pFrom = await pass();
+    assert(pFrom.closed === 1 && await closedAt(T1, T2)
+        && (await one<{ ok: boolean }>(`SELECT a.valid_until < b.created_at AS ok FROM thoughts a, thoughts b WHERE a.id = $1::uuid AND b.id = $2::uuid`, [T1, T2])).ok,
+      `a superseder's valid_from, set before its created_at, is where the window closes (${J(pFrom)})`);
+    const own = await cap("[162] a thought whose own start moves", WRITER);
+    const ownBy = await cap("[162] its successor", WRITER, own);
+    await pass();
+    await db.query(`UPDATE thoughts SET created_at = (SELECT created_at FROM thoughts WHERE id = $2::uuid) + interval '1 minute' WHERE id = $1::uuid`, [own, ownBy]);
+    const pOwn = await pass();
+    assert(pOwn.moved === 1 && (await one<{ ok: boolean }>(`SELECT valid_until = created_at AS ok FROM thoughts WHERE id = $1::uuid`, [own])).ok,
+      `a thought's own start moving past its close queues it, and the close follows its start (${J(pOwn)})`);
+    const lone = await cap("[162] a thought nothing supersedes", WRITER);
+    const loneEvents = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thought_audit WHERE thought_id = $1::uuid`, [lone])).n;
+    await db.query(`INSERT INTO ob1_window_queue (thought_id) VALUES ($1::uuid)`, [lone]);
+    const pLone = await pass();
+    assert(pLone.unchanged === 1 && pLone.closed + pLone.reopened + pLone.moved === 0
+        && (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thought_audit WHERE thought_id = $1::uuid`, [lone])).n === loneEvents,
+      `a queued thought with no pointer and an open window is unchanged, and no event is written (${J(pLone)})`);
+    const r1Now = (await one<{ u: string }>(`SELECT updated_at::text AS u FROM thoughts WHERE id = $1::uuid`, [R1])).u;
+    assert(r1Now === r1Stamp, `a window the pass moves leaves the row's updated_at where it was (${r1Stamp} → ${r1Now})`);
+    const closeEv = (await one<{ id: string; after: string }>(`SELECT id::text, diff->'valid_until'->>'after' AS after FROM thought_audit WHERE thought_id = $1::uuid AND diff ? 'valid_until' ORDER BY seq DESC LIMIT 1`, [T1]));
+    let replayed: string | null = "not run";
+    await db.transaction(async (tx) => {
+      await tx.query(`UPDATE thoughts SET valid_until = NULL WHERE id = $1::uuid`, [T1]);
+      await tx.query(`SELECT ob1_project_thought_event($1::uuid, NULL, NULL, true)`, [closeEv.id]);
+      replayed = (await tx.query<{ ok: boolean }>(`SELECT valid_until = $2::timestamptz AS ok FROM thoughts WHERE id = $1::uuid`, [T1, closeEv.after])).rows[0].ok ? "rebuilt" : "not rebuilt";
+      await tx.rollback();
+    });
+    assert(replayed === "rebuilt", `a replay of a window event writes the window back onto the row (${replayed})`);
+
+    // The grants: a capture naming no pointer needs no INSERT on the queue; 179 carries the queue's INSERT to a role
+    // inserting into thoughts, and the pass's four to a role deleting work claims.
+    const GROLE = "ob1_test_179_writer", WROLE = "ob1_test_179_worker";
+    await db.exec(`CREATE ROLE ${GROLE} NOLOGIN; CREATE ROLE ${WROLE} NOLOGIN`);
+    for (const st of [`GRANT USAGE ON SCHEMA public TO ${GROLE}`, ...grantStatements(GROLE, { groups: ["capture"] }), ...EXTRACTION_TRIGGER_WRITES.map((w) => `GRANT ${w.privilege} ON ${w.table} TO ${GROLE}`), `GRANT SELECT ON ob1_config TO ${GROLE}`, `REVOKE ALL ON ob1_window_queue FROM ${GROLE}`]) await db.exec(st);
+    let plain = "not run", pointed = "not run";
+    try {
+      await db.transaction(async (tx) => {
+        await tx.exec(`SET LOCAL ROLE ${GROLE}`);
+        await tx.query(`SELECT upsert_thought($1::text, $2::jsonb, NULL)`, ["[162] a capture by a role without the queue", J({ metadata: { source: "codex" } })]);
+        plain = "captured";
+      });
+    } catch (e) { plain = `raised: ${(e as Error).message.split("\n")[0]}`; }
+    try {
+      await db.transaction(async (tx) => {
+        await tx.exec(`SET LOCAL ROLE ${GROLE}`);
+        await tx.query(`SELECT upsert_thought($1::text, $2::jsonb, NULL)`, ["[162] a pointer by a role without the queue", J({ metadata: { source: "codex" }, supersedes: A })]);
+        pointed = "captured";
+      });
+    } catch (e) { pointed = `raised: ${(e as Error).message.split("\n")[0]}`; }
+    await db.exec(`GRANT DELETE ON thought_work_claims TO ${WROLE}`);
+    await reapply(file.slice(0, 3));
+    const privs = await one<{ wi: boolean; wu: boolean; ki: boolean; ku: boolean; ks: boolean; kd: boolean }>(`SELECT
+        has_table_privilege('${GROLE}', 'ob1_window_queue', 'INSERT') AS wi, has_table_privilege('${GROLE}', 'ob1_window_queue', 'UPDATE') AS wu,
+        has_table_privilege('${WROLE}', 'ob1_window_queue', 'INSERT') AS ki, has_table_privilege('${WROLE}', 'ob1_window_queue', 'UPDATE') AS ku,
+        has_table_privilege('${WROLE}', 'ob1_window_queue', 'SELECT') AS ks, has_table_privilege('${WROLE}', 'ob1_window_queue', 'DELETE') AS kd`);
+    await db.exec(`DROP OWNED BY ${GROLE}; DROP ROLE ${GROLE}; DROP OWNED BY ${WROLE}; DROP ROLE ${WROLE}`);
+    for (let i = 0; i < 20 && (await pass(10000)).queued > 0; i++);
+    assert(plain === "captured" && /permission denied for table ob1_window_queue/.test(pointed),
+      `a capture naming no pointer needs no INSERT on the queue; one naming a pointer does (${plain} | ${pointed})`);
+    assert(privs.wi && !privs.wu && privs.ki && privs.ku && privs.ks && privs.kd,
+      `179 carries the queue's INSERT to a role inserting into thoughts, and SELECT, INSERT, UPDATE and DELETE to one deleting work claims (${J(privs)})`);
+
     // A row another transaction holds is queued again, never waited on; a thought deleted is counted gone.
-    const H = await cap("[161] the held thought", WRITER);
-    const H2 = await cap("[161] the held thought's successor", WRITER, H);
+    const H = await cap("[162] the held thought", WRITER);
+    const H2 = await cap("[162] the held thought's successor", WRITER, H);
     const name = (await one<{ d: string }>(`SELECT current_database() AS d`)).d;
     const u = new URL(process.env.DATABASE_URL ?? ""); u.pathname = `/${name}`;
     const other = new pg.Client({ connectionString: u.toString() });

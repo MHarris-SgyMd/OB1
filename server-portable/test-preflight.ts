@@ -3480,7 +3480,7 @@ else {
   // 055 and 060, the writers' last definers, then 139 and 144 (SMD-5098: it
   // said 055 last defined the refusal trigger and named nothing after 060).
   const audit046Fix = fix(reapplied025.out, "audit events");
-  assert([...audit046Fix.matchAll(/db\/migrations\/(\d{3})_\w+\.sql/g)].map((m) => m[1]).join(" ") === "046 055 060 073 080 148 139 144 162 178"
+  assert([...audit046Fix.matchAll(/db\/migrations\/(\d{3})_\w+\.sql/g)].map((m) => m[1]).join(" ") === "046 055 060 073 080 148 139 144 162 179"
       && /Then apply db\/migrations\/055_capture_event_payload\.sql and db\/migrations\/060_append_then_project\.sql — 055 puts the payload arm in the amendment gate and 060 last defines the audit trigger, which 046 also holds, so 046 alone puts back a trigger that records no payload and a gate with no payload arm\. Then apply db\/migrations\/073_/.test(audit046Fix)
       && /— 139 last defines the refusal trigger [^\n]* so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks\. Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]* \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(audit046Fix)
       && !/055 last defines/.test(audit046Fix),
@@ -3501,7 +3501,7 @@ else {
   // hand put back a gate that refuses every forget).
   const namedFiles = (line: string) => [...line.matchAll(/db\/migrations\/(\d{3})_\w+\.sql/g)].map((m) => m[1]).join(" ");
   const audit055Fix = fix(pre055.out, "audit events");
-  assert(namedFiles(audit055Fix) === "055 060 073 080 148 139 144 162 178"
+  assert(namedFiles(audit055Fix) === "055 060 073 080 148 139 144 162 179"
       && /— 139 last defines the refusal trigger \(055's, with the arm under which a forget redacts a forgotten thought's audit rows\), which 008, 046 and 055 also hold, so any of them applied alone puts back a gate that refuses that redaction and every forget fails; and 144 last defines forget_thought and ob1_forgetting, which 139 also holds, so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks\. Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]* \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(audit055Fix)
       && /; and 073 last defines the three stamp functions 055 also holds, so 055 alone puts back stamps that write no trust\. Then apply/.test(audit055Fix)
       && audit055Fix.split("bun migrate.ts --reapply").length === 2,
@@ -3532,24 +3532,24 @@ else {
   };
   const no144 = await schemaHeld("ALTER FUNCTION ob1_forget_thought_body(uuid, jsonb, boolean) RENAME TO ob1_forget_thought_body_held", "ALTER FUNCTION ob1_forget_thought_body_held(uuid, jsonb, boolean) RENAME TO ob1_forget_thought_body");
   const no144Fix = fix(no144.out, "audit events");
-  assert(namedFiles(no144Fix) === "055 060 073 080 148 139 162 178" && /Then apply db\/migrations\/139_forget_thought\.sql — 139 last defines the refusal trigger [^\n]* and every forget fails\. Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]* \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(no144Fix),
+  assert(namedFiles(no144Fix) === "055 060 073 080 148 139 162 179" && /Then apply db\/migrations\/139_forget_thought\.sql — 139 last defines the refusal trigger [^\n]* and every forget fails\. Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]* \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(no144Fix),
     `…a brain without 144's renamed body is told 139 alone after the writers, then 162 (${no144Fix.trim().slice(0, 600)})`);
   const no139 = await schemaHeld("ALTER TABLE thought_forgotten RENAME TO thought_forgotten_held", "ALTER TABLE thought_forgotten_held RENAME TO thought_forgotten");
   const no139Fix = fix(no139.out, "audit events");
-  assert(namedFiles(no139Fix) === "055 060 073 080 148 162 178" && !/before 139/.test(row(no139.out, "audit events")),
+  assert(namedFiles(no139Fix) === "055 060 073 080 148 162 179" && !/before 139/.test(row(no139.out, "audit events")),
     `…and one without 139's table is told neither, the row saying nothing of the gate (${no139Fix.trim().slice(0, 400)})`);
   // Without 073's ob1_declared_trust, as on a brain at 053 whose ledger this
   // role cannot read, no 073, 080 or 148: 073's guard would refuse a hand
   // apply there (review pass 1).
   const no073 = await schemaHeld("ALTER FUNCTION ob1_declared_trust(jsonb, jsonb, jsonb) RENAME TO ob1_declared_trust_held", "ALTER FUNCTION ob1_declared_trust_held(jsonb, jsonb, jsonb) RENAME TO ob1_declared_trust");
   const no073Fix = fix(no073.out, "audit events");
-  assert(namedFiles(no073Fix) === "055 060 139 144 162 178",
+  assert(namedFiles(no073Fix) === "055 060 139 144 162 179",
     `…and one without 073's ob1_declared_trust is told no 073, 080 or 148 (${no073Fix.trim().slice(0, 400)})`);
   // Without 162's record_thought_mentions, as on a brain before 162 whose ledger this role cannot read: no 162,
   // whose guard would refuse a hand apply there, and which the migrator applies in its turn (review pass 4).
   const no162 = await schemaHeld("ALTER FUNCTION record_thought_mentions(uuid, text, jsonb, jsonb) RENAME TO record_thought_mentions_held", "ALTER FUNCTION record_thought_mentions_held(uuid, text, jsonb, jsonb) RENAME TO record_thought_mentions");
   const no162Fix = fix(no162.out, "audit events");
-  assert(namedFiles(no162Fix) === "055 060 073 080 148 139 144 178",
+  assert(namedFiles(no162Fix) === "055 060 073 080 148 139 144 179",
     `…and one without 162's record_thought_mentions is told no 162 (${no162Fix.trim().slice(0, 400)})`);
   // 046 re-applied over 060 puts 046's WRITERS back too: the row written first,
   // the trigger deriving the event after it. The capture pair, the edit and
@@ -3572,7 +3572,7 @@ else {
   // alone, and followed by hand left every forget failing.
   const pre060Fix = fix(pre060.out, "audit events");
   assert(/; and the refusal trigger's body is from before 139 \(055, 046 or an earlier file re-applied by hand\)[^\n]*every forget fails/.test(row(pre060.out, "audit events"))
-      && namedFiles(pre060Fix) === "060 073 080 148 139 144 162 178"
+      && namedFiles(pre060Fix) === "060 073 080 148 139 144 162 179"
       && /; and 073 last defines the three stamp functions 055 also holds, so 055 alone puts back stamps that write no trust\. Then apply db\/migrations\/139_/.test(pre060Fix),
     `…and 055's gate came back with it: the row says every forget fails, and 060's remedy names 139 and 144 after the writers, then 162, which last defines a function each of 060 and 139 holds (SMD-3339) (${pre060Fix.trim().slice(0, 400)})`);
   // Restored with 139 and 144 too: 055 re-applied put its gate back. And 141 and 162 after 060, 061 and 139: they last
@@ -4202,6 +4202,24 @@ else {
   const afterRemedy = await run(SQL_ENV);
   assert(pre046Files.length === 10 && /✓  audit events\s+046's event shape present/.test(afterRemedy.out) && /✓  window pass/.test(afterRemedy.out) && /ob1:audit-amend-redacts-forgotten-only/.test(gate) && definer === true,
     `…and the remedy's ${pre046Files.length} files, applied in its order, put the column and the trigger back (060's body over 055's over 046's — SMD-2115, SMD-2116), the refusal trigger 139's with the redact arm and forget_thought 144's, run as its owner (SMD-5098; gate ${/ob1:audit-amend-redacts-forgotten-only/.test(gate) ? "139's" : "not 139's"}, definer ${definer})`);
+  // SMD-2011 (179): the window queue's oldest row a day old says nothing drains it — a warning naming sleep and its
+  // groups; the same row fresh is ok, its age said; the queue empty reads empty.
+  {
+    // What earlier fixtures' pointer writes queued is drained by no sleep here: emptied first, so the row reads one state at a time.
+    await claims.unsafe(`DELETE FROM ob1_window_queue WHERE true`);
+    const fresh = await run(SQL_ENV);
+    await claims.unsafe(`INSERT INTO ob1_window_queue (thought_id, queued_at) VALUES (gen_random_uuid(), now() - interval '2 days')`);
+    let stale: Awaited<ReturnType<typeof run>>;
+    try { stale = await run(SQL_ENV); } finally { await claims.unsafe(`DELETE FROM ob1_window_queue WHERE queued_at < now() - interval '1 day'`); }
+    await claims.unsafe(`INSERT INTO ob1_window_queue (thought_id) VALUES (gen_random_uuid())`);
+    let young: Awaited<ReturnType<typeof run>>;
+    try { young = await run(SQL_ENV); } finally { await claims.unsafe(`DELETE FROM ob1_window_queue WHERE queued_at > now() - interval '1 hour'`); }
+    assert(/✓  window pass\s+the bodies stand and the queue is empty/.test(fresh.out)
+        && /!  window pass\s+the bodies stand, but 1 queued row\(s\) wait, the oldest 2 d old: nothing has run the window pass since/.test(stale.out)
+        && /Run the sleep scheduler, which runs the pass at each idle poll[^\n]*--groups worker,capture/.test(stale.out)
+        && /✓  window pass\s+the bodies stand; 1 queued row\(s\) for sleep's window pass, the oldest \d+ s old/.test(young.out),
+      `the window pass row: empty reads empty, a fresh row its age, a row two days old warns that nothing drains the queue, naming sleep and its groups (${row(fresh.out, "window pass").trim().slice(0, 120)} | ${row(stale.out, "window pass").trim().slice(0, 160)} | ${row(young.out, "window pass").trim().slice(0, 120)})`);
+  }
   // 055 re-applied, then what 060's remedy named before SMD-5098 — 060, 073,
   // 080 and 148: every body but the gate is shipped, and the row, which read
   // ok here before, warns that every forget fails, naming 139 then 144;
@@ -4335,13 +4353,13 @@ else {
              /INSERT, DELETE on thought_chunks; INSERT on thought_audit; UPDATE on thought_facets/.test(writeLine(missingBoth.out)) &&
              /GRANT INSERT, DELETE ON thought_chunks TO ob1_pf_capture;\s+GRANT INSERT ON thought_audit TO ob1_pf_capture;\s+GRANT UPDATE ON thought_facets TO ob1_pf_capture;/.test(missingBoth.out),
              `a role missing the chunk, audit and facet writes does not start, each named in order with its GRANT (exit ${missingBoth.code})`);
-      assert(/a windowed capture, an edit with content, or 008's audit trigger \(060's snapshot trigger writes ob1_embedding_snapshot as the caller on every capture or edit that carries a vector\) \(061's vector lineage trigger and the write functions record derivations as the caller on every capture and edit, and drop a replaced set's row\), and every delete of a thought \(042's citation guard reads and writes thought_facets as the caller\), and a write that sets, moves or clears a supersedes pointer, and a delete of a thought holding one \(178's queue trigger inserts into ob1_window_queue as the caller\) would fail/.test(writeLine(missingBoth.out)),
-             "…and says what each missing privilege breaks: the capture path for the chunk, audit, snapshot and lineage writes (060's and 061's triggers named), every delete for the facet one, every pointer write for the window queue's (178)");
+      assert(/a windowed capture, an edit with content, or 008's audit trigger \(060's snapshot trigger writes ob1_embedding_snapshot as the caller on every capture or edit that carries a vector\) \(061's vector lineage trigger and the write functions record derivations as the caller on every capture and edit, and drop a replaced set's row\), and every delete of a thought \(042's citation guard reads and writes thought_facets as the caller\), and a write that sets, moves or clears a supersedes pointer, and a delete of a thought that holds one or that one names \(179's queue trigger inserts into ob1_window_queue as the caller\) would fail/.test(writeLine(missingBoth.out)),
+             "…and says what each missing privilege breaks: the capture path for the chunk, audit, snapshot and lineage writes (060's and 061's triggers named), every delete for the facet one, every pointer write for the window queue's (179)");
       assert(/atomic capture\s+the 2- and 3-argument upsert_thought present, both shipped/.test(missingBoth.out), "…while atomic capture, a separate fact, is ok for it");
-      // 178's queue (SMD-2011): its INSERT is the capture set's, named with its GRANT and what it breaks.
+      // 179's queue (SMD-2011): its INSERT is the capture set's, named with its GRANT and what it breaks.
       assert(/INSERT on ob1_window_queue/.test(writeLine(missingBoth.out)) && /GRANT INSERT ON ob1_window_queue TO ob1_pf_capture;/.test(missingBoth.out)
-          && /a write that sets, moves or clears a supersedes pointer, and a delete of a thought holding one \(178's queue trigger inserts into ob1_window_queue as the caller\)/.test(missingBoth.out),
-        "…and the window queue's INSERT, named with its GRANT: every pointer write, and a delete of a thought holding one, would fail (SMD-2011)");
+          && /a write that sets, moves or clears a supersedes pointer, and a delete of a thought that holds one or that one names \(179's queue trigger inserts into ob1_window_queue as the caller\)/.test(missingBoth.out),
+        "…and the window queue's INSERT, named with its GRANT: every pointer write, and a delete of a thought that holds one or that one names, would fail (SMD-2011)");
       // 115's claims group (SMD-3598): soft — a warning naming the group, never the refusal the capture set's is.
       assert(/!  ticket claims\s+the server's role holds no INSERT, UPDATE on work_claims: claim_work, renew_claim and release_claim fail naming the table, and nothing else does/.test(missingBoth.out)
              && /--grant <role> --groups claims/.test(missingBoth.out),

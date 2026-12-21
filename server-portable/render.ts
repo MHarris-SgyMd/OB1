@@ -2320,6 +2320,10 @@ function renderChange(c: AuditChange, n: number): string {
     const bare = c.metadataKeys.length === 0;
     if (c.changed.includes("metadata") && (keys.length || bare)) parts.push(bare ? "metadata" : `metadata: ${keys.map((k) => snipText(k, 40)).join(", ")}`);
     if (c.changed.includes("embedding_present")) parts.push("embedding");
+    // 179 (SMD-2011): the valid window — the window pass closing, moving or reopening it as a supersedes pointer
+    // names the thought or stops naming it, or a raw write of either end.
+    const windowEnds = (["valid_from", "valid_until"] as const).filter((k) => c.changed.includes(k));
+    if (windowEnds.length) parts.push(`valid window (${windowEnds.join(", ")})`);
     if (parts.length) lines.push(`   ${parts.join("; ")}`);
     // 046: an unchanged edit that declared a stance, cites or a window is an
     // event with an empty diff — say so rather than print a bare header.
