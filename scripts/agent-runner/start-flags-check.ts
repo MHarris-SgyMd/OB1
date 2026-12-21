@@ -220,10 +220,10 @@ export async function selfCheck(): Promise<number> {
   console.log("A self-check that needs the flags starts itself again with them, once (install.ts startedAgainWithFlags)");
   // On a script of a few lines, so that a break in the helper can start no chain of checks; and in this check, which
   // never starts itself again: in one that does, a helper that lost its start's exit would turn these rows' own
-  // failure into a pass (review pass 2). Where it has the flags the
-  // script notes the start in a file, prints its argument and a word of its environment, and exits 7 (or ends itself
-  // by a signal when asked); where the start it made of itself exited 7, it exits 70. It is started with a PATH that
-  // holds no bun, so the start it makes is of this Bun by its own path.
+  // failure into a pass (review pass 2). Where it has the flags the script notes the start in a file, prints its
+  // argument, a word of its environment and whether its mark names its parent, says a line on stderr, and exits 7
+  // (or ends itself by a signal when asked); where the start it made of itself exited 7, it exits 70. It is started
+  // with a PATH that holds no bun, so the start it makes is of this Bun by its own path.
   let restartDir: string | null = null;
   try {
     restartDir = mkdtempSync(join(tmpdir(), "obr-restart-"));

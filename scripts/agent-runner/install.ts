@@ -392,8 +392,8 @@ export const CHECK_RESTARTED = "AGENT_RUNNER_CHECK_RESTARTED";
  * variable in a process's environment reaches everything started under it: deleting it from `process.env` does not
  * take it from what Bun starts with no `env` of its own (measured on Bun 1.4.3, review pass 1). A mark that only
  * said "started again" would so refuse a self-check that a row of the restarted check starts with no flag. One that
- * names another process than a start's parent refuses nothing. Its rows are in start-flags-check.ts, on a script of
- * their own: a check that makes this start can't hold it, since its own exit comes through it.
+ * names another process than a start's parent refuses nothing. This function's rows are in start-flags-check.ts, on a
+ * script of their own: a check that makes this start can't hold it, since its own exit comes through it.
  */
 export function startedAgainWithFlags(): number | null {
   const unflagged = startFlagsProblem(process.execArgv);

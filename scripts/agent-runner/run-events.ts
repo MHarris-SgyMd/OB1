@@ -28,9 +28,10 @@ import type { Kind } from "./reconcile.ts";
 export const OWED_KINDS = ["release", "comment", "label", "move", "capture", "publish", "branch"] as const satisfies readonly OwedStep["kind"][];
 export type OwedKind = (typeof OWED_KINDS)[number];
 // The list is the record's own, whole: a kind added to `OwedStep` and not here fails the typecheck. `CLAIM_ENDS`
-// and `PR_ENDS` below each have such a line too; a value added to either already failed it where `impliedEvents`
-// uses the list, and the line says so at the list. From SMD-5374 PR 2 on a list that lags matters at every tick: a
-// record with a value the machine doesn't take is refused by the fold, and step 0 says so each time it reads it.
+// and `PR_ENDS` below each have such a line too. Without it a value added to either fails the typecheck all the
+// same, where `impliedEvents` uses the list: the line says so at the list. From SMD-5374 PR 2 on, a list that lags
+// matters at every tick: a record with a value the machine doesn't take is refused by the fold, and step 0 says so
+// each time it reads it.
 void (null as unknown as OwedStep["kind"] satisfies OwedKind);
 
 /** How a claim ended, as a record says it (`claimEnd`). */

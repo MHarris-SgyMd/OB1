@@ -166,7 +166,10 @@ export async function selfCheck(): Promise<number> {
     // What the stub runTaken answers, by ticket (a run that ran when not given).
     answers?: Record<string, Answer>;
   };
-  /** What step 0 said of the run's machine over every tick `drive` makes: how often the fold's count, and each line with the machine's own words. The last row reads it. */
+  /**
+   * What step 0 said of the run's machine over every tick `drive` makes: how often the fold's count, and each line
+   * with the machine's own words. The last row reads it.
+   */
   const foldSaid = { counts: 0, machine: [] as string[] };
   /** One tick over stubs: what it said, what it asked, what it spawned, and which tickets reached runTaken. */
   const drive = async (o: Drive = {}) => {
@@ -261,7 +264,8 @@ export async function selfCheck(): Promise<number> {
       out: (m) => out.push(m), err: (m) => err.push(m),
     };
     const code = await tick(io);
-    // Every line of step 0's about the run's machine, over every tick of this check, for its last row.
+    // Each count line of step 0's, and every line of a tick's output that names the run's machine, over every tick
+    // of this check, for its last row.
     for (const l of out.join("\n").split("\n")) {
       if (l.startsWith(`step 0: ${FOLD_READ} `)) foldSaid.counts++;
       else if (l.includes("the run's machine")) foldSaid.machine.push(l);

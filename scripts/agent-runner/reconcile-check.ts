@@ -228,7 +228,7 @@ export async function selfCheck(): Promise<number> {
   const machine = await loadPackagedForCheck<{ project: Fold }>("run-machine.ts");
   /**
    * Every reconcile of this check is given the run's machine, and what it made of the records is kept: how many
-   * reconciles, how many records folded, and each difference by the reconcile it came in. The last row holds the
+   * reconciles, how many records folded, and each difference's line. The last row holds the
    * differences to the seven made on purpose. `reconcile` below is the counted one, which every row calls;
    * `reconcileOnce` is the function itself, for a row that makes a difference on purpose and must stay out of that
    * count (the section on the machine beside step 0 calls it, through `acted`).
@@ -2337,10 +2337,9 @@ export async function selfCheck(): Promise<number> {
         const res = await reconcileOnce(x.d);
         // Everything step 0 did and left: its calls in order, each request to the brain and to Linear with what it
         // sent, each signal it sent and each branch it deleted, its reports, what it said it couldn't read and what it
-        // ended, and every file under the state
-        // directory and the runner's own by its name, its mode and what it holds (review pass 2: the calls' names
-        // and two directories' names let a changed request, a changed token and a new file by). The world's own
-        // names are put aside, so two worlds compare.
+        // ended, and every file under the state directory and the runner's own by its name, its mode and what it holds
+        // (review pass 2: the calls' names and two directories' names let a changed request, a changed token and a new
+        // file by). The world's own names are put aside, so two worlds compare.
         const aside = (text: string): string => [w.run, w.state, w.runnerDir].reduce((t, own) => t.split(own).join("·"), text);
         const files = (dir: string): string[] => (readdirSync(dir, { recursive: true }) as string[]).sort().map((n) => { const st = lstatSync(join(dir, n)); return `${n} ${st.mode.toString(8)} ${st.isFile() ? readFileSync(join(dir, n), "utf8") : ""}`; });
         return { w, res, did: aside(JSON.stringify([x.seq, x.fetchCalls, x.gqlCalls, x.sent, x.deletes, res.reports.map((p) => [p.kind, p.did, p.owed]), res.unreadable, res.ended, files(w.state), files(w.runnerDir)])) };
@@ -2479,7 +2478,8 @@ export async function selfCheck(): Promise<number> {
 
   // Every reconcile above was given the run's machine. It reads each record this check makes as step 0 does, but the
   // few made on purpose as no run writes them, each for a guard of step 0's: counted here by the event the machine
-  // refused and the state the run was in, and the kind step 0 read, so a fixture that drifts from what a run writes fails this row.
+  // refused, the state the run was in and the kind step 0 read, so a fixture that drifts from what a run writes fails
+  // this row.
   //   - step-owed while publishing, read publishing, 4: a run stopped during its publish that owes its link's comment
   //     or its move with no PR recorded (the adopted PR's link owed once; a retried publish's link and move owed once);
   //   - settled while running, read owed, 1: a settled run that owes its publish, and a capture ("stays owed, for

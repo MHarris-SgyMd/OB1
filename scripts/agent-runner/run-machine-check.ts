@@ -24,10 +24,10 @@
  * without the runner's three flags: without `--no-install` Bun would ask the registry for a package it couldn't find.
  * Started without them, as every self-check is, this starts itself again with them and gives that start's exit, as
  * the self-checks that drive step 0 do (install.ts `startedAgainWithFlags`; that helper's own rows are in
- * start-flags-check.ts, which never starts itself again, so they speak by its own exit). The loader is given a made-up state
- * directory, so it checks nothing, even when this is started from the install, and loads the checkout's own
- * `scripts/node_modules`, which `bun install --frozen-lockfile` in `scripts/` puts there. What it has of the
- * runner's way of loading is the flags and the path.
+ * start-flags-check.ts, which never starts itself again, so they speak by its own exit). The loader is given a
+ * made-up state directory, so it checks nothing, even when this is started from the install, and loads the
+ * checkout's own `scripts/node_modules`, which `bun install --frozen-lockfile` in `scripts/` puts there. What it has
+ * of the runner's way of loading is the flags and the path.
  *
  *   bun scripts/agent-runner/run-machine-check.ts --self-check
  *   bun scripts/agent-runner/run-machine-check.ts --tables
@@ -407,9 +407,9 @@ export async function selfCheck(): Promise<number> {
   if (!loaded.ok) return done();
   // Every step record.ts lists is placed: one a run writes (`prepare`, then RUN_STEPS), or one of those no run
   // writes, which the fold refuses. run-events.ts names the same ones in the words of its reason "a step no run
-  // writes": a step added to this list goes into those words too, which no row reads. A step added there and placed nowhere compiles; before this row one put after
-  // `publish` or before `prepare` passed every check, each record at it then a line in every tick's log (review pass
-  // 4 of PR 2).
+  // writes": a step added to this list goes into those words too, which no row reads. A step added to record.ts's
+  // list and placed nowhere compiles; before this row one put after `publish` or before `prepare` passed every
+  // check, each record at it then a line in every tick's log (review pass 4 of PR 2).
   const UNWRITTEN_STEPS: readonly Step[] = ["lock", "gates", "select", "claim", "end"];
   const unplaced = STEPS.filter((step) => step !== "prepare" && !(RUN_STEPS as readonly Step[]).includes(step) && !UNWRITTEN_STEPS.includes(step));
   ok(unplaced.length === 0 && STEPS.length === 1 + RUN_STEPS.length + UNWRITTEN_STEPS.length, `every step of record.ts's list is one a run writes or one of the ${UNWRITTEN_STEPS.length} none does${unplaced.length ? `: not ${unplaced.join(", ")}` : ""}`);

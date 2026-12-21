@@ -33,6 +33,11 @@
  * An owed publish is retried through the live run's own publish (live.ts publishWith). It takes the claim client,
  * GitHub, Linear and the process table through injected deps, so its self-check (reconcile-check.ts) drives it
  * offline. Never throws.
+ *
+ * Beside its own reading of a record (`classify`), step 0 has the run's machine read it too, when the tick could
+ * load it, and says where the two differ (SMD-5374 PR 2; `ReconcileDeps.fold`, `machineLines`). Nothing above acts
+ * on that. The machine reads every record step 0 can read, the finished ones among them, which the settling above
+ * passes over.
  */
 
 import { existsSync, lstatSync, realpathSync } from "node:fs";
@@ -129,9 +134,9 @@ export type ReconcileDeps = {
   publish?: LivePublish;
   /**
    * The fold of the run's machine (run-machine.ts `project`), when the tick could load it (install.ts
-   * `loadPackaged`): each record step 0 reads is folded beside `classify`, and a difference is a line in the tick's
-   * log (`machineLines`). Nothing acts on it. Without it step 0 reads each record alone, as it always did (SMD-5374
-   * PR 2).
+   * `loadPackaged`): each record step 0 reads is folded beside `classify`, and the tick's log says how many were
+   * folded, then the differences (`machineLines`). Nothing acts on it. Without it step 0 reads each record alone, as
+   * it always did (SMD-5374 PR 2).
    */
   fold?: Fold;
   now?: () => Date;
@@ -495,7 +500,9 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
       const token = r.claimId === null ? "none" : tokenState(tokens, r.claimId);
       kind = classify(r, token);
       // The run's machine beside that reading, of the record and the token `classify` was given: a difference is
-      // said, and nothing below reads it (SMD-5374 PR 2).
+      // said, and nothing below reads it (SMD-5374 PR 2). The fold is made here alone, where `classify` is: after
+      // the two mends above, which `classify` reads too, and not after what step 0 writes below, which no `classify`
+      // reads until the next tick's, with that tick's fold beside it.
       if (d.fold) {
         machine.folded++;
         const beside = besideClassify(d.fold, r, token, kind);
@@ -1826,7 +1833,7 @@ export function reconcileLines(res: ReconcileResult): string[] {
   ];
 }
 
-/** How many records the run's machine read otherwise a tick's log names one by one: the rest are counted. */
+/** How many of the records the run's machine read otherwise a tick's log names one by one: the rest are counted. */
 export const MACHINE_LINES = 10;
 
 /**

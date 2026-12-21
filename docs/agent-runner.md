@@ -390,7 +390,7 @@ Records are pruned after 90 days.
 
 ## A run's states and events
 
-Decided by the maintainer 2026-12-15 (SMD-5373): a run gets a log of its events, a machine that folds the log into the run's state, and a stored state that is that fold. **Built so far** (SMD-5374): the events as a list, the machine, and the fold, held by a self-check to `classify` and to a reading of today's code (PR 1); and step 0 folding each record it reads beside `classify`, a difference said in the tick's log, with a read-only look at every run on disk (PR 2; "Beside step 0", below). Nothing is written or stored yet, and nothing acts on the machine's state: step 0 still goes by the kind `classify` gives a record ("Reconciling open runs"). The log and the stored state come after that (SMD-5373's later stages).
+Decided by the maintainer 2026-12-15 (SMD-5373): a run gets a log of its events, a machine that folds the log into the run's state, and a stored state that is that fold. **Built so far** (SMD-5374): the events as a list, the machine, and the fold, held by a self-check to `classify` and to a reading of today's code (PR 1); and step 0 folding each record it reads beside `classify`, a difference said in the tick's log, with a read-only look at every run on disk (PR 2; "Beside step 0", below). Nothing is written or stored yet, and nothing acts on the machine's state: step 0 still goes by the kind `classify` gives a record ("Reconciling open runs"). The log and the stored state are still to come (SMD-5373's later stages).
 
 **Why.** A run's state was worked out from a dozen fields of its record, by `classify` and by where each branch of step 0 happens to stand. Nobody had listed the states or the events, and SMD-4091's worst bug was a transition nobody had written down: a run that goes from published to finished inside one tick.
 
@@ -615,7 +615,7 @@ Nothing acts on a line. Step 0 goes by `classify` as it did, and does the same w
 
 To see that a week of ticks agreed, read two things over the same span of the log:
 
-* the lines with `the run's machine`: none is looked for;
+* the lines with `the run's machine`: there should be none;
 * the lines with `the fold beside it read`: one for each tick that reached step 0 and loaded the machine. That is the count of `tick: started` lines, less the ticks whose own line says they ended before step 0 (the bare repository's lock held or not to be taken, the board unread, the brain not ready, a publish with no wiring), less the ticks that say the machine isn't loaded, which are among the first search's lines, and less any tick that ended before step 0's lines with no line of its own: one that died on an error there, which prints a trace after `started`, or one a signal ended, which prints nothing more. Read their numbers too, since a tick that folded nothing says `0 record(s)`: `grep -o 'the fold beside it read [0-9]* record' | sort | uniq -c` gives each number with how often it came.
 
 A zero for the first means agreement only beside the second. Where newsyslog rotates the log (the README, "Rotating under the schedule"), a week is in the live file and an archive, and `bzgrep` reads the archive.

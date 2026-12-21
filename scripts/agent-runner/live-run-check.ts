@@ -922,10 +922,10 @@ export async function selfCheck(): Promise<number> {
     const EXEC = ["--ticket", "SMD-9", "--execute", ...PINNED];
     // An --execute on step 0's own state directory, with a stable brain, unless a case says otherwise.
     const zeroDrive = (o: Parameters<typeof liveDrive>[0] = {}) => liveDrive({ argv: EXEC, stateDir: zeroState, git: stubGit().git, out: [], brain: { tier: "stable" }, ...o });
-    // A run record that never named its claim: step 0 settles it with nothing written to Linear.
     // A run reaches its publish only after a gate that passed (run.ts): each record below shaped at its publish has
     // that verdict, so the run's machine, which step 0 folds beside its own reading, takes it as a record a run wrote.
     const PASSED_GATE = { pass: true, failed: [], ciCheckFiles: [] };
+    // A run record that never named its claim: step 0 settles it with nothing written to Linear.
     const leftover = startRecord(zeroState, { run: "run-zero", ticket: "SMD-7", base: "base0", branch: "agent/smd-7-left" });
     const downOut: string[] = [];
     const down = await zeroDrive({ out: downOut, brain: { tier: "canary" } });
@@ -1231,7 +1231,7 @@ export async function selfCheck(): Promise<number> {
       const unloadedLookOut: string[] = [];
       const unloadedLook = await statesDrive({ out: unloadedLookOut, loadMachine: async () => ({ ok: false, problem: "its packages don't hold (a stand-in)" }) });
       await ok(() => unloadedLook.code === 1 && unloadedLookOut.length === 0 && unloadedLook.err.includes("the run's machine can't be loaded, so there is nothing to hold step 0's reading to: its packages don't hold (a stand-in)"), "a machine that can't be loaded: exit 1, said, and no record listed as read alike");
-      // A step no run writes, and a record that can't be read.
+      // A step no run writes, and two records that can't be read: one that holds no record, one of no runner's shape.
       const strangeLook = startRecord(viewState, { run: "run-strange", ticket: "SMD-2\u001b]0;x\u0007", base: "b", branch: "agent/smd-2-x" });
       updateRecord(runDir(viewState, strangeLook.run), (r) => { r.step = "lock"; });
       const differOnly = await statesDrive();

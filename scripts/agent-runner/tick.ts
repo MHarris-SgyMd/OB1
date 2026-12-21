@@ -331,5 +331,5 @@ export async function githubAnswers(fetchImpl: Fetch, cfg: Config, token: string
   }
 }
 
-// The real process's Io is live-run.ts's own (`processIo`), which the tick's is.
+// The tick's real Io is live-run.ts's (`processIo`), with none of `TickIo`'s own. Its `outDone` is never called here.
 if (import.meta.main) process.exit(await tick(processIo()));
