@@ -25,7 +25,7 @@
  */
 
 import { createStore, databaseUrl, DEFAULT_STORE, maskUrl, missingDatabaseUrl, POSTGREST_RETIRED, storeKind, type StoreEnv } from "./store.ts";
-import { isClientScope, parseKeyRecords, SCOPES, SERVICE_SCOPES } from "./auth.ts";
+import { CLIENT_SCOPES, isClientScope, parseKeyRecords, SERVICE_SCOPES } from "./auth.ts";
 import { DEFAULT_MAX_TOKENS } from "./chunk.ts";
 import { isRedirect, resolveEmbedConfig, resolveProviderEndpoints, shownBase, shownLocation, stringOr, type ProviderEndpoint } from "./embed.ts";
 import { EGRESS_UNITS, KEYED_UNITS, hostOf, localKnob, type EgressTerm, type EgressUnit } from "./egress.ts";
@@ -1557,7 +1557,7 @@ if (!env.MCP_ACCESS_KEYS && !env.MCP_ACCESS_KEY) {
 } else if (env.MCP_ACCESS_KEYS) {
   const { keys, problems } = accessKeys;
   if (problems.length) {
-    for (const p of problems) add("access keys", "fail", p, `bun keygen.ts --name <client> --scope ${SCOPES.join("|")}`);
+    for (const p of problems) add("access keys", "fail", p, `bun keygen.ts --name <client> --scope ${CLIENT_SCOPES.join("|")}`);
   } else {
     // A capture-only key (SMD-1298) adds thoughts and reads nothing: it counts
     // as a capturer here and as a writer for the "every key can write" warning,

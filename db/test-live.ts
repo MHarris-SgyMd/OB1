@@ -40521,8 +40521,10 @@ if (want("51")) {
         ["ACCOUNT 12345678", "restricted", "bank_account"], ["dose 5 mg/kg", "standard", ""], ["on insulin now", "personal", "drug_name"],
         ["bp 120 over 80", "personal", "health_measurement"], ["paid $500", "personal", "financial_amount"],
         ["meet in room 404", "standard", ""], ["the token of appreciation", "standard", ""], ["the api key rotates monthly", "standard", ""], ["see SMD-3318 and PR 792", "standard", ""],
-        // A key list's line names a digest, not a key, for every scope keygen mints (SMD-5499: the run path's two).
-        ...["read", "write", "capture", "forward", "run", "coordinate"].map((s): [string, string, string] => [`MCP_ACCESS_KEYS=k:${s}:${"ab12".repeat(16)}`, "standard", ""]),
+        // A key list's line names a digest, not a key, for the four scopes a listed key has; a run or coordinate line
+        // stays flagged, since `dry:run:` or `task:run:` before a raw key would read the same (SMD-5499, review pass 3).
+        ...["read", "write", "capture", "forward"].map((s): [string, string, string] => [`MCP_ACCESS_KEYS=k:${s}:${"ab12".repeat(16)}`, "standard", ""]),
+        ...["k:run:", "k:coordinate:", "dry:run:"].map((s): [string, string, string] => [`${s}${"ab12".repeat(16)}`, "restricted", "64-hex token (a raw key, or a digest out of its context)"]),
       ];
       const misread = table.filter(([text, tier, label]) => { const r = sensitivityOf(text); return r.tier !== tier || (label !== "" && r.labels[0] !== label); });
       const ranks = [tierRank(undefined), tierRank(""), tierRank(" Standard "), tierRank("PERSONAL"), tierRank("restricted\n"), tierRank("secret"), tierRank(3)];

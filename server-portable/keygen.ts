@@ -38,7 +38,9 @@ const key = randomBytes(32).toString("hex");
 
 console.log(`\n  Key for "${name}" (${scope}) — shown once, not recoverable:\n`);
 console.log(`    ${key}\n`);
-console.log(`  Add this line to MCP_ACCESS_KEYS (the hash, never the key):\n`);
+console.log(minted === "run" || minted === "coordinate"
+  ? `  Its line for MCP_ACCESS_KEYS, once runs are built (the hash, never the key):\n`
+  : `  Add this line to MCP_ACCESS_KEYS (the hash, never the key):\n`);
 console.log(`    ${name}:${scope}:${hashKey(key)}\n`);
 if (minted === "read") {
   console.log(`  Read-only: the tools that write (capture_thought, update_thought,`);

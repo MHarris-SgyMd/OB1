@@ -16,7 +16,8 @@ import { authenticate, bearerOf, hashKey, headerKeys, KEY_HEADERS, parseKeyRecor
 import { actorPayload } from "./store.ts";
 import { createAssert, RuntimeUrl } from "../db/test-support.ts";
 import { mcpClient, serveMcp } from "./test-support.ts";
-import { mayCall, visibleToolNames, READ_TOOL_NAMES, UNLOCKS, WRITE_TOOL_NAMES, type ToolName } from "./tools.ts";
+import { mayCall, visibleToolNames, READ_TOOL_NAMES, UNLOCKS, WRITE_TOOL_NAMES, type ToolName, type ToolScope } from "./tools.ts";
+import { recordedScope } from "./agents.ts";
 
 const { assert, report } = createAssert();
 
@@ -161,6 +162,13 @@ console.log("\n[4] Scopes");
   const f = { name: "mcp-forwarder", scope: "forward", keyHash: hashKey(FORWARD_KEY) } as const;
   assert(!canWrite(f) && !canRead(f) && !canCapture(f), "forward scope may not write, read or capture — it is no caller's (SMD-2284)");
   assert(visibleToolNames({ scope: "forward" }).length === 0, "…and unlocks no tool");
+  // A tool's group is a caller's scope: tsc fails this file if a service's scope could name one (SMD-5499).
+  // @ts-expect-error a run scope names no tool
+  const notAGroup: ToolScope = "run";
+  void notAGroup;
+  // The registry is sent no scope for a service's key, a caller's as presented (agents.ts; test-agents runs it on Postgres).
+  assert(SCOPES.every((scope) => recordedScope({ name: "k", scope, keyHash: "h" }) === (isClientScope(scope) ? scope : undefined)),
+    `recordedScope: none for forward, run and coordinate, a caller's scope as presented (${SCOPES.map((scope) => `${scope}→${recordedScope({ name: "k", scope, keyHash: "h" }) ?? "none"}`).join(", ")})`);
   for (const scope of ["run", "coordinate"] as const) {
     const s = { name: `the-${scope}`, scope, keyHash: hashKey(scope) } as const;
     assert(!canWrite(s) && !canRead(s) && !canCapture(s) && visibleToolNames({ scope }).length === 0, `${scope} scope may not write, read or capture, and unlocks no tool — it is no caller's (SMD-5499)`);
@@ -191,7 +199,8 @@ console.log("\n[4b] keygen.ts mints every scope, and says what each is for (SMD-
     const others = Object.entries(notes).filter(([s, re]) => s !== scope && re.test(r.out)).map(([s]) => s);
     assert(r.code === 0 && line !== null && notes[scope].test(r.out) && others.length === 0,
       `keygen --scope ${scope}: a ${scope} line for MCP_ACCESS_KEYS, and the ${scope} note, no other scope's (exit ${r.code}${others.length ? `; also ${others.join(", ")}` : ""})`);
-    if (scope === "run" || scope === "coordinate") assert(/Do not list it yet/.test(r.out), `keygen --scope ${scope} says not to list the line yet: an older release would not start with it`);
+    if (scope === "run" || scope === "coordinate") assert(/Do not list it yet/.test(r.out) && /once runs are built/.test(r.out) && !/Add this line/.test(r.out), `keygen --scope ${scope} says not to list the line yet: an older release would not start with it`);
+    else assert(/Add this line to MCP_ACCESS_KEYS/.test(r.out), `keygen --scope ${scope} says to add its line`);
   }
   const usage = keygen();
   assert(usage.code === 2 && usage.err.includes(`--scope ${SCOPES.join("|")}`), `keygen with no name: its usage line lists every scope (${usage.err.split("\n")[0]})`);
