@@ -2764,15 +2764,19 @@ default), the rows 1..10000; a last row of class `walk` says the cut (`none`;
 `depth`, a thought at the bound has a dependent not yet seen; `work`, which
 outranks `depth`), the depth reached, the thoughts visited and the kinds the
 role cannot read. A thought already seen is left out by a hashed `NOT IN`, and
-each probe keeps one row more than the bound leaves room for; an index probe
-still reads every dependent of its frontier.
+each probe finds its rows by its index in a `MATERIALIZED` CTE before keeping
+one row more than the bound leaves room for (an `ORDER BY … LIMIT` over the
+probe itself had the planner walk a btree in id order: 56 s for a fan of 1000
+on 100,000 thoughts); a probe still reads every dependent of its frontier.
 `thought_impact(thought, fingerprint, max_depth, work_cap, after, limit)` is the
 report: every row ordered action-first (open and proposed items, settled items,
 thoughts, relations, artifacts; then depth and id), one page of `limit`
 (1..500, 100 by default) after the cursor `after`, which is an entry's key
 (only its shape is checked: binding a cursor to its walk is PR 2's), and
 `next`; with `complete`, `cut`, counts by class and `unread`. Each page walks
-again, so no entry repeats while the rows stand still. A role that cannot read
+again, so no entry repeats while the rows stand still; a row written between
+pages may be missed, or listed again once it moves in the order (an item set
+done between pages is listed open, then done). A role that cannot read
 `thought_facets` gets no support, citation or relation rows (`derived_from`
 listed as it stands), one without `derivations` no lineage, one without
 `open_items` no items, each named in `unread`; the capture group reads all but
