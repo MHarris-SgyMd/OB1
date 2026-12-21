@@ -170,7 +170,7 @@ export async function selfCheck(): Promise<number> {
    * What step 0 said of the run's machine over every tick `drive` makes: how often the fold's count, and each line
    * with the machine's own words. The last row reads it.
    */
-  const foldSaid = { counts: 0, machine: [] as string[] };
+  const foldSaid = { zeros: 0, counts: 0, machine: [] as string[] };
   /** One tick over stubs: what it said, what it asked, what it spawned, and which tickets reached runTaken. */
   const drive = async (o: Drive = {}) => {
     const d = o.runner && o.state ? { runner: o.runner, state: o.state } : dirs();
@@ -266,6 +266,7 @@ export async function selfCheck(): Promise<number> {
     const code = await tick(io);
     // Each count line of step 0's, and every line of a tick's output that names the run's machine, over every tick
     // of this check, for its last row.
+    foldSaid.zeros += out.filter((m) => m.startsWith("step 0: ")).length;
     for (const l of out.join("\n").split("\n")) {
       if (l.startsWith(`step 0: ${FOLD_READ} `)) foldSaid.counts++;
       else if (l.includes("the run's machine")) foldSaid.machine.push(l);
@@ -687,7 +688,10 @@ export async function selfCheck(): Promise<number> {
   // the machine's are the ones made on purpose (S70's, and the stand-ins for a machine that isn't loaded). A fixture
   // that drifts from what a run writes fails this row (review pass 1: no row held it).
   const unlooked = foldSaid.machine.filter((l) => !l.startsWith("step 0: S70 (SMD-70): the run's machine doesn't take its record") && !l.startsWith("step 0: the run's machine isn't loaded this tick, so step 0 reads each record alone: "));
-  ok(foldSaid.counts >= 50 && foldSaid.machine.length === 6 && unlooked.length === 0, `over this check's ticks the fold's count was said ${foldSaid.counts} times, and the run's machine had ${foldSaid.machine.length} lines, where the rows above make 6 on purpose (S70's, and five stand-ins for a machine that isn't loaded: a row that adds one sets this number)${unlooked.length ? `: not made on purpose, ${unlooked.slice(0, 3).join(" | ").slice(0, 400)}` : ""} (SMD-5374 PR 2)`);
+  // Step 0 prints once, in one call: each such call holds the count, or says the machine isn't loaded. A floor
+  // alone let a step 0 that loaded the machine and said no count by (the tidy's check reader, with a mutant).
+  const unloaded = foldSaid.machine.filter((l) => l.startsWith("step 0: the run's machine isn't loaded this tick")).length;
+  ok(foldSaid.counts >= 50 && foldSaid.counts + unloaded === foldSaid.zeros && foldSaid.machine.length === 6 && unlooked.length === 0, `over this check's ticks step 0 printed ${foldSaid.zeros} times, the fold's count was said ${foldSaid.counts} times and that the machine isn't loaded ${unloaded}, and the run's machine had ${foldSaid.machine.length} lines, where the rows above make 6 on purpose (S70's, and five stand-ins for a machine that isn't loaded: a row that adds one sets this number)${unlooked.length ? `: not made on purpose, ${unlooked.slice(0, 3).join(" | ").slice(0, 400)}` : ""} (SMD-5374 PR 2)`);
   console.log(`${passed} passed, ${failed} failed`);
   console.log(failed ? `${failed} failed` : "all passed");
   return failed ? 1 : 0;

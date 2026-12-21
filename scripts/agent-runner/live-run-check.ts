@@ -74,7 +74,7 @@ export async function selfCheck(): Promise<number> {
   // them, as CI starts it, this check starts itself again with them, and gives that start's exit.
   const restarted = startedAgainWithFlags();
   if (restarted !== null) return restarted;
-  const foldSaid = { counts: 0, machine: [] as string[] };
+  const foldSaid = { zeros: 0, counts: 0, machine: [] as string[] };
   let passed = 0;
   let failed = 0;
   const ok = async (check: () => unknown, what: string): Promise<void> => {
@@ -814,6 +814,7 @@ export async function selfCheck(): Promise<number> {
         },
         out: (m) => {
           o.out?.push(m);
+          if (m.startsWith("step 0: ")) foldSaid.zeros++;
           // Every line of step 0's about the run's machine, over every drive of this check, for its last row.
           for (const l of m.split("\n")) {
             if (l.startsWith(`step 0: ${FOLD_READ} `)) foldSaid.counts++;
@@ -1318,7 +1319,7 @@ export async function selfCheck(): Promise<number> {
         writeFileSync(join(endDir, "look.ts"), [`import { main, processIo } from ${JSON.stringify(join(import.meta.dir, "live-run.ts"))};`, "// Never without its two directories: with no state directory given, main reads the runner's own.", 'if (process.argv.length !== 4) process.exit(64);', 'process.exit(await main({ ...processIo(), argv: ["--states"], env: {}, stateDir: process.argv[2], runnerDir: process.argv[3] }));'].join("\n"));
         const piped = Bun.spawnSync(["/bin/sh", "-c", '"$0" "$@" | /bin/cat', process.execPath, ...START_FLAGS, join(endDir, "look.ts"), join(endDir, "state"), join(endDir, "runner")], { stdio: ["ignore", "pipe", "pipe"], timeout: 120_000 });
         const got = piped.stdout.toString();
-        await ok(() => got.length > 200000 && got.includes("\n1500 record(s) couldn't be read, each marked UNREAD above") && got.endsWith("no lock taken and nothing written.\n"), `the real start waits for the look's output: a list of ${got.length} bytes through a shell's pipe arrives whole, its last line among it (it ends ${JSON.stringify(got.slice(-60))}${piped.exitedDueToTimeout ? ", ended at the row's limit of 120 s" : ""}: ${piped.stderr.toString().slice(0, 200)})`);
+        await ok(() => !piped.exitedDueToTimeout && got.length > 200000 && got.includes("\n1500 record(s) couldn't be read, each marked UNREAD above") && got.endsWith("no lock taken and nothing written.\n"), `the real start waits for the look's output and returns: a list of ${got.length} characters through a shell's pipe arrives whole, its last line among it (it ends ${JSON.stringify(got.slice(-60))}${piped.exitedDueToTimeout ? ", ended at the row's limit of 120 s" : ""}: ${piped.stderr.toString().slice(0, 200)})`);
       } finally {
         rmSync(endDir, { recursive: true, force: true });
       }
@@ -1520,7 +1521,10 @@ export async function selfCheck(): Promise<number> {
   // lines of the machine's are the ones made on purpose (run-strange's, and the stand-in for a machine that isn't
   // loaded). A fixture that drifts from what a run writes fails this row (review pass 1: no row held it).
   const unlooked = foldSaid.machine.filter((l) => !l.startsWith("step 0: run-strange-") && !l.startsWith("step 0: the run's machine isn't loaded this tick, so step 0 reads each record alone: its packages don't hold (a stand-in)"));
-  await ok(() => foldSaid.counts >= 15 && foldSaid.machine.length === 3 && unlooked.length === 0, `over this check's drives the fold's count was said ${foldSaid.counts} times, and the run's machine had ${foldSaid.machine.length} lines in step 0, where the rows above make 3 on purpose (run-strange's two, and one stand-in for a machine that isn't loaded: a row that adds one sets this number)${unlooked.length ? `: not made on purpose, ${unlooked.slice(0, 3).join(" | ").slice(0, 400)}` : ""} (SMD-5374 PR 2)`);
+  // Step 0 prints once, in one call: each such call holds the count, or says the machine isn't loaded. A floor
+  // alone let a step 0 that loaded the machine and said no count by (the tidy's check reader, with a mutant).
+  const unloaded = foldSaid.machine.filter((l) => l.startsWith("step 0: the run's machine isn't loaded this tick")).length;
+  await ok(() => foldSaid.counts >= 15 && foldSaid.counts + unloaded === foldSaid.zeros && foldSaid.machine.length === 3 && unlooked.length === 0, `over this check's drives step 0 printed ${foldSaid.zeros} times, the fold's count was said ${foldSaid.counts} times and that the machine isn't loaded ${unloaded}, and the run's machine had ${foldSaid.machine.length} lines in step 0, where the rows above make 3 on purpose (run-strange's two, and one stand-in for a machine that isn't loaded: a row that adds one sets this number)${unlooked.length ? `: not made on purpose, ${unlooked.slice(0, 3).join(" | ").slice(0, 400)}` : ""} (SMD-5374 PR 2)`);
   console.log(`${passed} passed, ${failed} failed`);
   return failed ? 1 : 0;
 }

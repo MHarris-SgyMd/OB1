@@ -2325,13 +2325,13 @@ export async function selfCheck(): Promise<number> {
     await section("the run's machine beside step 0's reading: a difference is a line, and nothing acts on it (SMD-5374 PR 2)", async () => {
       ok(machine.ok, `run-machine.ts loads through loadPackaged, in a process started with the runner's flags${machine.ok ? "" : `: ${machine.problem}`}`);
       // What step 0 did with a record, whatever fold it was given: everything `did` holds, below.
-      const acted = async (shape: (r: RunRecord) => void, fold: Fold | null) => {
+      const acted = async (shape: (r: RunRecord) => void, fold: Fold | null, gs: GhScenario | null = {}) => {
         // The record's start is the one thing a world takes from the real clock: fixed here, so two worlds compare whole.
         const w = world((r) => { r.startedAt = "2026-12-01T00:00:00.000Z"; shape(r); });
-        // With a GitHub, so a branch deleted on a difference is among what is compared (review pass 4: with none,
-        // `deletes` was always empty). The worlds hand step 0 no publish and no report's reads: an act through
+        // With a GitHub unless the row gives none, so a branch deleted on a difference is among what is compared
+        // (review pass 4: with none, `deletes` was always empty). The worlds hand step 0 no publish and no report's reads: an act through
         // either would not show here.
-        const x = deps(w, {}, {}, [], {}, {});
+        const x = deps(w, {}, {}, [], {}, gs);
         if (fold === null) delete x.d.fold;
         else x.d.fold = fold;
         const res = await reconcileOnce(x.d);
@@ -2390,6 +2390,28 @@ export async function selfCheck(): Promise<number> {
       ok(other.res.machine?.differ.length === 1 && differLines(other.res)[0].endsWith("the run's machine reads its record otherwise: finished, which is step 0's finished, where step 0 reads it died") && other.did === alone.did, "a fold that gives a state of another kind: said, with the state and both kinds, and step 0 goes by its own reading");
       const unborn = await acted(work, () => (FINISHED.ok ? { ok: true, state: { ...FINISHED.state, name: "new" } } : FINISHED));
       ok(unborn.res.machine?.differ.length === 1 && differLines(unborn.res)[0].endsWith("the run's machine reads its record otherwise: new, which is no kind of step 0's, where step 0 reads it died") && unborn.did === alone.did, "a fold that gives the state before any event, which reads as no kind: said so");
+      // The same for every kind step 0 reads, in a world with a GitHub and in one with none, under a fold that gives
+      // another state and under one that refuses. The rows above have a difference on a run that died and on one
+      // stopped during its publish, each in a world with a GitHub, and on no other: an act on a difference of any
+      // other kind, or where GitHub can't be read, passed them (the tidy's check reader, with six mutants).
+      const NEW: Fold = () => (FINISHED.ok ? { ok: true, state: { ...FINISHED.state, name: "new" } } : FINISHED);
+      const REFUSES: Fold = () => ({ ok: false, at: 0, event: "started", in: "new", why: "a stand-in that takes nothing" });
+      const KINDS: [string, (r: RunRecord) => void][] = [
+        ["died", work],
+        ["publishing", (r) => { r.step = "publish"; r.owed = [{ kind: "comment", why: "link", at: "t" }]; }],
+        ["published", (r) => { r.step = "publish"; r.pr = 77; }],
+        ["unclaimed", (r) => { r.claimId = null; }],
+        ["released", (r) => { r.step = "work"; r.claimEnd = "released"; }],
+        ["stranded", settled("work-failure")],
+        ["owed", settled("work-failure", [{ kind: "move", why: "m", at: "t", to: "Backlog" }], (r) => { r.claimEnd = "released"; })],
+        ["finished", settled("work-failure", [], (r) => { r.claimEnd = "released"; })],
+        ["round", (r) => { r.claimId = null; r.round = { n: 1, published: "run-0", pr: 12, claimId: "claim-1", startHead: PR_HEAD, main: null, merged: null }; }],
+      ];
+      for (const gs of [{}, null]) for (const [kind, shape] of KINDS) {
+        const none = (await acted(shape, null, gs)).did;
+        const [state, refusal] = [await acted(shape, NEW, gs), await acted(shape, REFUSES, gs)];
+        ok(differLines(state.res).length === 1 && differLines(state.res)[0].endsWith(`where step 0 reads it ${kind}`) && differLines(refusal.res).length === 1 && differLines(refusal.res)[0].includes(`doesn't take its record, which step 0 reads ${kind}: `) && state.did === none && refusal.did === none, `a record step 0 reads ${kind}, in a world with ${gs ? "a" : "no"} GitHub: a fold that gives another state, and one that refuses, are each said, and step 0 does with the record what it does with no fold`);
+      }
       // A thrown value no words can be made of: said so, and never thrown on into step 0's own catch.
       const wordless = await acted(work, () => { throw Object.create(null); });
       ok(wordless.res.machine?.differ.length === 1 && differLines(wordless.res)[0].endsWith("the run's machine couldn't fold its record, which step 0 reads died: a thrown value with no words of its own") && wordless.did === alone.did, "a fold that throws a value with no words of its own: said, and step 0 goes on (review pass 1)");
@@ -2432,14 +2454,15 @@ export async function selfCheck(): Promise<number> {
       const odd = join(runsDir(w.state), "run-odd");
       mkdirSync(odd, { recursive: true });
       writeFileSync(recordFile(odd), JSON.stringify({ run: "run-odd", ticket: "SMD-9", outcome: "work-failure", claimId: "claim-1", pr: null, step: "work", sessions: [] }));
-      // The other two of the shape test's four: no sessions list, and a ticket that is no text.
-      for (const [name, rec] of [["run-sessionless", { ticket: "SMD-9", owed: [] }], ["run-ticketless", { ticket: 9, owed: [], sessions: [] }]] as const) {
+      // The other three of the shape test's four: no sessions list, a ticket that is no text, and a step that is
+      // none of the runner's.
+      for (const [name, rec] of [["run-sessionless", { ticket: "SMD-9", owed: [] }], ["run-ticketless", { ticket: 9, owed: [], sessions: [] }], ["run-stepless", { ticket: "SMD-9", owed: [], sessions: [], step: "a newer runner's step" }]] as const) {
         mkdirSync(join(runsDir(w.state), name), { recursive: true });
         writeFileSync(recordFile(join(runsDir(w.state), name)), JSON.stringify({ run: name, outcome: "work-failure", claimId: "claim-1", pr: null, step: "work", ...rec }));
       }
       const res = await reconcile(t.d);
       ok(res.reports.length === 0 && t.seq.length === 0, "a finished record is skipped");
-      ok(res.unreadable.some((u) => u.startsWith("run-sessionless")) && res.unreadable.some((u) => u.startsWith("run-ticketless")) && res.unreadable.length === 4, "and so is one with no sessions list, or whose ticket is no text: four records unread, each said (SMD-5374 PR 2)");
+      ok(res.unreadable.some((u) => u.startsWith("run-sessionless")) && res.unreadable.some((u) => u.startsWith("run-ticketless")) && res.unreadable.some((u) => u.startsWith("run-stepless")) && res.unreadable.length === 5, "and so is one with no sessions list, one whose ticket is no text, and one at a step that is none of the runner's: five records unread, each said (SMD-5374 PR 2)");
       ok(res.unreadable.some((u) => u.startsWith("run-garbled")) && res.unreadable.some((u) => u.startsWith("run-odd")), "a record that can't be read, or isn't one the runner writes (no owed list), is reported, not fatal");
       const lines = reconcileLines({ reports: [{ run: "r", ticket: "SMD-9", kind: "died", did: ["released its claim"], owed: 1 }], unreadable: ["x: bad"], ended: ["group 5"] });
       ok(lines.join("\n") === "a leftover session: group 5\na run record couldn't be read: x: bad\nr (SMD-9, died): released its claim; 1 step(s) still owed", "the tick's log lines");
