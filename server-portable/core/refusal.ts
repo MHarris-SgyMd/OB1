@@ -140,7 +140,7 @@ export type Refusal =
   | { code: "CONFIRM_NOT_YOURS"; retryable: false; item: string } // a capture-only key may dismiss a proposed item, never confirm it
   | { code: "READ_ONLY_KEY"; retryable: false; key: string }       // a key with neither write nor capture scope — 116's refusal, met by the core's own callers alone (the manifest gives a read key no writer)
   // Deliverables (134, SMD-1715 PR 2): the writers' refusals. NOT_FOUND above answers a thought deleted under a capture.
-  | { code: "WRITE_SCOPE_REQUIRED"; retryable: false; key: string } // a key without write scope reaching a deliverable writer, or deciding a priority finding (142's NOT_WRITE_SCOPE) — met by the core's own callers alone (the manifest gives no other key the writers)
+  | { code: "WRITE_SCOPE_REQUIRED"; retryable: false; key: string } // a key without write scope reaching a deliverable writer, an approval or provenance writer, or deciding a priority finding (142's NOT_WRITE_SCOPE) — met by the core's own callers alone (the manifest gives no other key the writers)
   | { code: "SPEC_NOT_FOUND"; retryable: false; spec: string; left?: string } // capture_deliverable: the spec names no thought; left: the thought a fresh capture wrote before the record found the spec gone, which stays, named by no deliverable
   | { code: "SPEC_IS_SELF"; retryable: false; id: string } // capture_deliverable: the content is the spec's own text, and a thought cannot be its own spec
   | { code: "ALREADY_A_DELIVERABLE"; retryable: false; id: string; recordedBy: string; spec: string; checkpoint: string } // the thought is a deliverable recorded by another key, or at another spec or checkpoint

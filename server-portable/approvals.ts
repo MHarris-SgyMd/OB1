@@ -131,7 +131,7 @@ const CODES = new Set<string>(APPROVAL_REFUSAL_CODES);
 const NOT_LIVE = new Set<string>(NOT_LIVE_REASONS);
 const PROBLEMS = new Set<string>(COPY_PROBLEMS);
 const CLASSES = new Set<string>(TEXT_CLASSES);
-// The readers' helpers, provenance.ts's too (SMD-5001 PR 2): a sha256, an object or undefined, a string or null, a time
+// The readers' helpers, text-provenance.ts's too (SMD-5001 PR 2): a sha256, an object or undefined, a string or null, a time
 // as ISO, a whole number (a bigint as text too), and the two faults, naming the call and nothing of the answer.
 export const HEX = /^[0-9a-f]{64}$/;
 export const obj = (v: unknown): Record<string, unknown> | undefined => (isRecord(v) ? v : undefined);
@@ -177,7 +177,7 @@ export function normaliseApproval(r: unknown, what: string): Approval {
   return out;
 }
 
-/** A list of {kind, ref} sources (176's ob1_text_sources' shape); provenance.ts reads a record's with it too. */
+/** A list of {kind, ref} sources (176's ob1_text_sources' shape); text-provenance.ts reads a record's with it too. */
 export function sourcesOf(v: unknown, what: string): TextSource[] {
   if (!Array.isArray(v)) return bad(what, "a list of sources");
   return v.map((s) => { const o = obj(s); return o && typeof o.kind === "string" && typeof o.ref === "string" ? { kind: o.kind, ref: o.ref } : bad(what, "a source"); });
@@ -189,13 +189,13 @@ export function normaliseTextClass(v: unknown, what: string): TextClass {
   if (!o || !CLASSES.has(o.class as string) || typeof o.why !== "string" || (o.by != null && o.by !== "operator" && o.by !== "sources") || !Array.isArray(o.outside)) return bad(what, "a text's class");
   return {
     class: o.class as TextClassWord, by: (o.by ?? null) as TextClass["by"],
-    records: typeof o.records === "number" && Number.isSafeInteger(o.records) ? o.records : null, why: o.why,
+    records: o.records == null ? null : seqOf(o.records) ?? bad(what, "a text's class"), why: o.why,
     outside: o.outside.map((x) => { const e = obj(x); return e && typeof e.why === "string" ? { record: text(e.record), kind: text(e.kind), ref: text(e.ref), writer: text(e.writer), why: e.why } : bad(what, "an outside source"); }),
     unchecked: sourcesOf(o.unchecked ?? [], what),
   };
 }
 
-/** The copy's block: its hashes and time, or (on a read) why there is none. provenance.ts's read takes it too. */
+/** The copy's block: its hashes and time, or (on a read) why there is none. text-provenance.ts's read takes it too. */
 export function copyOf(r: unknown, what: string): ApprovalCopy | CopyProblemOf | null {
   const o = obj(r);
   if (!o) return null;

@@ -31,7 +31,7 @@ import { FINDING_INPUT_ERRORS, isFindingKind, isFindingStatus, isOverrideStep, P
 import type { ItemAnswer, ItemListRow, ItemRecord, ItemStatus } from "./open-items.ts";
 import type { DeliverableAnswer, DeliverableRecord, VerifyStatus } from "./deliverables.ts";
 import type { ApprovalsRead, ApproveAnswer, TextSource, WithdrawAnswer } from "./approvals.ts";
-import type { ProvenanceRead, RecordTextAnswer, WithdrawTextAnswer } from "./provenance.ts";
+import type { ProvenanceRead, RecordTextAnswer, WithdrawTextAnswer } from "./text-provenance.ts";
 import type { ValidityAnswer } from "./validity.ts";
 import type { SupportDependent, SupportRead, SupportRecordInput, SupportWrite } from "./support.ts";
 
@@ -1952,7 +1952,7 @@ export { PRIORITY_KINDS };
 export type { ItemAnswer, ItemListRow, ItemProposal, ItemRecord, ItemStatus, OpenItem, OpenItemEvent } from "./open-items.ts";
 export type { Deliverable, DeliverableAnswer, DeliverableEvent, DeliverableRecord, DeliverableStatus, DeliverableVerification, VerifyStatus } from "./deliverables.ts";
 export type { Approval, ApprovalCopy, ApprovalDecider, ApprovalsRead, ApproveAnswer, CopyProblem, CopyProblemOf, NotLiveReason, TextClass, TextOutside, TextSource, WithdrawAnswer } from "./approvals.ts";
-export type { ProvenanceRead, ProvenanceRecord, ProvenanceWriter, RecordedText, RecordTextAnswer, TextFrom, WithdrawTextAnswer } from "./provenance.ts";
+export type { ProvenanceRead, ProvenanceRecord, ProvenanceWriter, RecordedText, RecordTextAnswer, TextFrom, WithdrawTextAnswer } from "./text-provenance.ts";
 /**
  * One priority assertion as 116's ob1_priority_json answers it (SMD-3664): the
  * item, the level and times, the reason (the maker's free text, data), the

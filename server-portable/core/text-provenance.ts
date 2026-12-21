@@ -10,7 +10,7 @@
 
 import type { Principal } from "../auth.ts";
 import type { TextClass } from "../approvals.ts";
-import { ProvenanceInputRefused, type ProvenanceRead, type ProvenanceRecord, type RecordedText } from "../provenance.ts";
+import { ProvenanceInputRefused, type ProvenanceRead, type ProvenanceRecord, type RecordedText } from "../text-provenance.ts";
 import { cleanText, lostScope, ticketOf, writeScopeRequired } from "./approvals.ts";
 import { asked, unattributedAs } from "./caller.ts";
 import type { Ctx } from "./context.ts";
@@ -33,9 +33,9 @@ const unattributed = () => refuse({ code: "PROVENANCE_UNATTRIBUTED", retryable: 
  * The shapes 176 reads a source of a known kind in (ob1_text_source_class), each matched as 176 matches it: on the ref
  * cleaned as 115 cleans it and never upper-cased, its letters ASCII ranges written out, for JavaScript's upper-casing
  * maps some other letters onto ASCII ones (U+017F to S, U+0131 to I) where 176's match does not (review pass 2). 176
- * classes a ref of a known kind in any other shape outside,
- * which taints the text for every decider but the operator; a pull request given as its URL is the likely slip, so the
- * server refuses it, naming the shapes and kind `url` (review pass 1).
+ * classes a ref of a known kind in any other shape outside, which taints the text for every decider but the operator; a
+ * pull request given as its URL is the likely slip, so the server refuses it, naming the shapes and kind `url` (review
+ * pass 1).
  */
 const SOURCE_SHAPES: Record<string, { shape: RegExp; words: string }> = {
   thought: { shape: /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$/, words: "a thought's id (a uuid)" },
@@ -48,8 +48,9 @@ const SOURCE_SHAPES: Record<string, { shape: RegExp; words: string }> = {
  * (`\u{200E}`), so a bidi mark, a non-breaking hyphen or a C1 control is seen rather than hidden or dropped by the
  * words' one-line cleaning (review pass 4).
  */
+// The backslash is String.fromCharCode(92): this file's editing tools turn a typed backslash-u into the character itself.
 const shown = (s: string, max: number) =>
-  JSON.stringify(s.slice(0, max)).replace(/[^\x20-\x7e]/g, (c) => `${String.fromCharCode(92)}u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`);
+  JSON.stringify(s.slice(0, max)).replace(/[^\x20-\x7e]/gu, (c) => `${String.fromCharCode(92)}u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`);
 /**
  * The first source the server refuses before 176, in words; null when none (review passes 1-4):
  * - a kind that is not ASCII letters and underscores once its spaces are trimmed (176 folds a kind as

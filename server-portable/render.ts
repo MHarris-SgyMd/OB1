@@ -50,8 +50,8 @@ import type { CaptureDeliverableCode, CaptureDeliverableResult, CaptureSummary, 
 import type { Deliverable, DeliverableEvent, DeliverableVerification } from "./deliverables.ts";
 import type { ApproveTicketCode, ApproveTicketResult, TicketApprovalsCode, TicketApprovalsResult, WithdrawTicketApprovalCode, WithdrawTicketApprovalResult } from "./core/approvals.ts";
 import type { Approval, TextClass } from "./approvals.ts";
-import type { ProvenanceRecord } from "./provenance.ts";
-import type { RecordTicketTextCode, RecordTicketTextResult, TicketTextProvenanceCode, TicketTextProvenanceResult, WithdrawTicketTextCode, WithdrawTicketTextResult } from "./core/provenance.ts";
+import type { ProvenanceRecord } from "./text-provenance.ts";
+import type { RecordTicketTextCode, RecordTicketTextResult, TicketTextProvenanceCode, TicketTextProvenanceResult, WithdrawTicketTextCode, WithdrawTicketTextResult } from "./core/text-provenance.ts";
 import type { ValidityCode, ValidityResult } from "./core/validity.ts";
 import type { HitVersion } from "./core/versions.ts";
 import type { LeftOut, ReasonCount } from "./core/eligible-read.ts";
@@ -5136,8 +5136,8 @@ const provenanceRefusal = (r: Refusal) =>
     : "Refused: the agent registry cannot answer this server until an operator acts, and a record names an agent."
   : r.code === "REFUSED_NO_ACTIVE_KEY" ? `Refused: ${oneLine(snipText(r.key, 80))}'s agent holds no key that is not revoked, so its record would not count.`
   : r.code === "PROVENANCE_NO_BOARD_COPY"
-    ? r.problem === "no_copy" ? `Refused: you named no hashes, and the brain holds no copy of ${oneLine(snipText(r.ticket, 40))}'s text to record. Name the text you wrote by title_sha256 and description_sha256, or record once board-sync has copied the ticket.`
-    : `Refused: you named no hashes, and the brain's copy of ${oneLine(snipText(r.ticket, 40))} is not one a record can read (${r.problem}). Name the text you wrote by its two hashes, or wait for board-sync's next copy.`
+    ? r.problem === "no_copy" ? `Refused: you named no hashes, and the brain holds no copy of ${oneLine(snipText(r.ticket, 40))}'s text to record. Name the text by title_sha256 and description_sha256, each of the text as Linear holds it, or record once board-sync has copied the ticket.`
+    : `Refused: you named no hashes, and the brain's copy of ${oneLine(snipText(r.ticket, 40))} is not one a record can read (${r.problem}). Name the text by its two hashes, of the text as Linear holds it, or wait for board-sync's next copy.`
   : r.code === "REFUSED_PROVENANCE_INPUT" ? `Refused: ${oneLine(snipText(r.message, 300))}`
   : `Refused (${r.code}).`;
 

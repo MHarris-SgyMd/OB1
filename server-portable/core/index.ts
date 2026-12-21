@@ -22,7 +22,7 @@ import * as graph from "./graph.ts";
 import * as items from "./items.ts";
 import * as deliverables from "./deliverables.ts";
 import * as approvals from "./approvals.ts";
-import * as provenance from "./provenance.ts";
+import * as provenance from "./text-provenance.ts";
 import * as validityRead from "./validity.ts";
 import * as revalidateRead from "./revalidate.ts";
 import * as supportRead from "./support.ts";
