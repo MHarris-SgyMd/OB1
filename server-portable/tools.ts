@@ -5,10 +5,10 @@
 // tools.json from this for deploy/smoke.sh (bash, no bun in the deploy job), and
 // check-consistency.ts round-trips the two so they cannot drift.
 
-import type { Scope } from "./auth.ts";
+import type { ClientScope, Scope } from "./auth.ts";
 
-/** A tool's scope is a key's scope: one literal union, so a fourth scope is added once (tenth review pass). */
-export type ToolScope = Scope;
+/** A tool's scope is a caller's key scope (auth.ts ClientScope): one literal union, so a new caller's scope is added once (tenth review pass); a service's scope names no tool (SMD-5499). */
+export type ToolScope = ClientScope;
 
 export interface ToolEntry {
   readonly name: string;
@@ -141,8 +141,11 @@ export const UNLOCKS: Readonly<Record<Scope, readonly ToolScope[]>> = {
   read: ["read"],
   capture: ["capture"],
   write: ["read", "capture", "write"],
-  // A forwarder's key reaches no tool (SMD-2284); no server admits it as a caller.
+  // A service's key reaches no tool: a forwarder's (SMD-2284), n8n's run key and the coordinator's (SMD-5499); no
+  // server admits one as a caller.
   forward: [],
+  run: [],
+  coordinate: [],
 };
 
 const SCOPE_OF: ReadonlyMap<ToolName, ToolScope> = new Map(TOOLS.map((t) => [t.name, t.scope]));

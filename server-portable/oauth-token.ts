@@ -48,7 +48,7 @@
 
 import { createHash } from "node:crypto";
 import { createLocalJWKSet, decodeJwt, errors as jose, jwtVerify, type JSONWebKeySet, type JWTVerifyGetKey } from "jose";
-import type { Principal, Scope } from "./auth.ts";
+import type { ClientScope, Principal } from "./auth.ts";
 import { edgeSettings, OAUTH_SCOPES } from "./oauth-edge.ts";
 
 /** The authorization server's key set by its mesh name, rooted as AUTH_HEALTH_URL is (oauth-edge.ts): oidc-provider's `/jwks` under the issuer's `/auth`. */
@@ -98,7 +98,7 @@ export function tokenSettings(env: { COMPOSE_PROFILES?: string; OB1_PUBLIC_ORIGI
  * (deploy/auth/layout.ts keyScopeOf) where a request names scopes afresh; a
  * token it narrowed to such a set still arrives here, and is refused.
  */
-export function keyScopeOf(scope: unknown): Exclude<Scope, "forward"> | null {
+export function keyScopeOf(scope: unknown): ClientScope | null {
   const held = new Set(typeof scope === "string" ? scope.split(" ").filter((s) => (OAUTH_SCOPES as readonly string[]).includes(s)) : []);
   if (held.has("brain:write")) return "write";
   if (held.size !== 1) return null;
