@@ -497,7 +497,9 @@ read tool, no update, no delete; `recipes/session-capture-hook`). The column is
 key would have landed without its agent id. Named by ticket for the same reason
 as 044 (SMD-1298). The fourth scope, `forward` (SMD-2284: no caller's; the MCP
 server's key when it forwards a client's to the REST core), is not added to the
-CHECK: `migrate.ts --reapply` runs 049 again, whose `ADD CONSTRAINT` would then
+CHECK, nor are the run path's two, `run` and `coordinate` (SMD-5499), which are
+sent as none the same way: `migrate.ts --reapply` runs 049 again, whose
+`ADD CONSTRAINT` would then
 fail on a `forward` row. `agents.ts` sends a forwarder's scope as none, so
 `resolve_agent()` records it NULL on first sight — which the CHECK admits — and
 the key gets its agent id and its revocation when the REST core's forwarder
