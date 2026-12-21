@@ -313,7 +313,7 @@ export function canWrite(p: Principal): boolean {
   return p.scope === "write";
 }
 
-/** True when the principal may use the tools that read — every scope but capture. */
+/** True when the principal may use the tools that read — read and write scope; not capture, and no service's. */
 export function canRead(p: Principal): boolean {
   return p.scope === "read" || p.scope === "write";
 }

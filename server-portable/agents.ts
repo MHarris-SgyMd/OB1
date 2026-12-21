@@ -169,7 +169,8 @@ function cacheKey(keyHash: string, label: string): string {
 
 /**
  * The scope resolve_agent records for a key: the one it presents, except a
- * forwarder's (SMD-2284), which is sent as none and recorded NULL. 049's CHECK
+ * service's — a forwarder's (SMD-2284), a run key's or a coordinate key's
+ * (SMD-5499) — which is sent as none and recorded NULL. 049's CHECK
  * names read, write and capture, and a migration widening it cannot help:
  * `migrate.ts --reapply` runs 049 again, whose ADD CONSTRAINT would then fail
  * on a `forward` row. NULL passes the CHECK, so a forwarder — resolved by the

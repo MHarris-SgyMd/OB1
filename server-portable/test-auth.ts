@@ -175,6 +175,28 @@ console.log("\n[4] Scopes");
   }
 }
 
+console.log("\n[4b] keygen.ts mints every scope, and says what each is for (SMD-5499)");
+{
+  const keygen = (...args: string[]) => {
+    const r = Bun.spawnSync(["bun", new URL("./keygen.ts", import.meta.url).pathname, ...args], { stdout: "pipe", stderr: "pipe" });
+    return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
+  };
+  const notes: Record<string, RegExp> = {
+    read: /Read-only:/, capture: /Capture-only:/, write: /Write scope:/, forward: /Forward: this key calls no tool/,
+    run: /Run: this key calls no tool[\s\S]*one\s+key per plugin/, coordinate: /Coordinate: this key calls no tool/,
+  };
+  for (const scope of SCOPES) {
+    const r = keygen("--name", `k-${scope}`, "--scope", scope);
+    const line = r.out.match(new RegExp(`k-${scope}:${scope}:([0-9a-f]{64})`));
+    assert(r.code === 0 && line !== null && notes[scope].test(r.out) && (scope === "write" || !/Write scope:/.test(r.out)),
+      `keygen --scope ${scope}: a ${scope} line for MCP_ACCESS_KEYS, and the ${scope} note, not another scope's (exit ${r.code})`);
+  }
+  const usage = keygen();
+  assert(usage.code === 2 && usage.err.includes(`--scope ${SCOPES.join("|")}`), `keygen with no name: its usage line lists every scope (${usage.err.split("\n")[0]})`);
+  const unknown = keygen("--name", "x", "--scope", "admin");
+  assert(unknown.code === 2 && unknown.err.includes(SCOPES.join(", ")), `keygen --scope admin is refused, naming every scope (${unknown.err.trim()})`);
+}
+
 console.log("\n[5] Independent revocation");
 {
   const remaining = [`chatgpt:read:${hashKey(READ_KEY)}`].join(",");

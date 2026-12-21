@@ -40521,6 +40521,8 @@ if (want("51")) {
         ["ACCOUNT 12345678", "restricted", "bank_account"], ["dose 5 mg/kg", "standard", ""], ["on insulin now", "personal", "drug_name"],
         ["bp 120 over 80", "personal", "health_measurement"], ["paid $500", "personal", "financial_amount"],
         ["meet in room 404", "standard", ""], ["the token of appreciation", "standard", ""], ["the api key rotates monthly", "standard", ""], ["see SMD-3318 and PR 792", "standard", ""],
+        // A key list's line names a digest, not a key, for every scope keygen mints (SMD-5499: the run path's two).
+        ...["read", "write", "capture", "forward", "run", "coordinate"].map((s): [string, string, string] => [`MCP_ACCESS_KEYS=k:${s}:${"ab12".repeat(16)}`, "standard", ""]),
       ];
       const misread = table.filter(([text, tier, label]) => { const r = sensitivityOf(text); return r.tier !== tier || (label !== "" && r.labels[0] !== label); });
       const ranks = [tierRank(undefined), tierRank(""), tierRank(" Standard "), tierRank("PERSONAL"), tierRank("restricted\n"), tierRank("secret"), tierRank(3)];

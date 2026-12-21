@@ -5,10 +5,10 @@
 // tools.json from this for deploy/smoke.sh (bash, no bun in the deploy job), and
 // check-consistency.ts round-trips the two so they cannot drift.
 
-import type { Scope } from "./auth.ts";
+import type { ClientScope, Scope } from "./auth.ts";
 
 /** A tool's scope is a key's scope: one literal union, so a fourth scope is added once (tenth review pass). */
-export type ToolScope = Scope;
+export type ToolScope = ClientScope;
 
 export interface ToolEntry {
   readonly name: string;
