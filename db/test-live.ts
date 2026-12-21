@@ -480,7 +480,7 @@ if (want("2")) {
   assert(gone.code === 2 && gone.stderr.includes(`${copy} is not a directory`) && !/\n\s+at /.test(gone.stderr), `a directory that is gone is refused by name, exit 2, with no stack (exit ${gone.code}: ${gone.stderr.trim().split("\n").pop()})`);
 }
 
-// ── 3. Driver-level binding — the class PGlite cannot reach ──────────────────
+// ── 3. Driver-level binding — Bun.sql's, which test-schema's driver is not ──
 
 if (want("3")) {
   console.log("\n[3] jsonb parameter binding through a real driver");
@@ -773,8 +773,8 @@ if (want("5d")) {
   // of ROUTE_SAMPLE_PAGES pages, skipping it when the sample puts the filter
   // at ten times the exact threshold on eight hits over three pages; 038 draws
   // those pages by TID range, one block per probe, so every draw reaches its
-  // pages. The skip needs a table past ten times the threshold, which PGlite's
-  // [8e] cannot hold; this section can. 15,000 rows at the configured width,
+  // pages. The skip needs a table past ten times the threshold, which
+  // test-schema's [8e] does not build (on PGlite it could not); this section does. 15,000 rows at the configured width,
   // generated on the server (a client round trip per row would be the slow
   // part), every row tagged broad and one in 250 also tagged thin. The HNSW
   // index is dropped for the load and put back on the emptied table at the
@@ -1440,8 +1440,8 @@ if (want("6")) {
 // ── 6b. Migration 018 — two legacy twins fingerprinted at the same moment ────
 //
 // db/test-schema.ts [19] holds the sequential half: the second twin is accepted
-// and told, not refused. This is the concurrent half, which PGlite's single
-// session cannot run. Connection A re-embeds the first twin and holds its
+// and told, not refused. This is the concurrent half, which test-schema's
+// brains, one connection each, cannot run. Connection A re-embeds the first twin and holds its
 // transaction open; connection B re-embeds the second. Without 018's advisory
 // lock B would pass the duplicate check (A's fingerprint is uncommitted), then
 // block on the unique index and raise 23505 when A commits. With it B waits on
@@ -2720,12 +2720,11 @@ if (want("7")) {
   await sql`DELETE FROM thoughts`;
 
   /**
-   * The behavioural half of migration 013, here rather than in test-schema.ts
-   * because PGlite cannot run it: writing chunk rows through the 4-argument
-   * upsert_thought crashes the WASM build in-process, with migrations 001-012
-   * applied and no 013, so it is the harness rather than the migration. This is
-   * the suite that talks to a real server, which is where the round trip
-   * belongs anyway.
+   * The behavioural half of migration 013, through Bun.sql, the server's
+   * driver: the chunk payload is a jsonb parameter, the binding class [3]
+   * holds. test-schema [14] drives the same writes through node-postgres since
+   * SMD-5549; until then this was the only place they ran, PGlite's WASM build
+   * crashing on any chunk row written through the 4-argument upsert_thought.
    */
   const chunkPayload = (specs: { content: string; at: number; context?: string }[]) =>
     specs.map((c) => ({
@@ -16991,8 +16990,8 @@ if (want("13")) {
   const recorded = (await sql`SELECT update_thought(${plain}::uuid, NULL, NULL, NULL, NULL, NULL, NULL, NULL, ${{ derived_from: [child] }}::jsonb) AS r`)[0].r as { ok: boolean };
   assert(recorded.ok === true && JSON.stringify((await sql`SELECT derived_from FROM thoughts WHERE id = ${plain}`)[0].derived_from) === JSON.stringify([child]), "…update_thought's envelope records it");
   // Through the 4-argument form — the one the servers call — `existed` rides
-  // beside `chunks` (013 appends to the inner return); on a real server, since
-  // PGlite aborts on a windowed capture through it (test-schema [35]'s note).
+  // beside `chunks` (013 appends to the inner return), here through Bun.sql (test-schema [35] drives it too, since
+  // SMD-5549: on PGlite a windowed capture through it aborted).
   const viaFour = (await sql`SELECT upsert_thought(${"provenance plain: a first-hand note"}, ${{ metadata: { type: "note" }, supersedes: child }}::jsonb, ${unit(6)}::vector, ${[{ content: "a window", embedding: unit(6) }]}::jsonb) AS r`)[0].r as { id: string; existed?: boolean; chunks?: number };
   assert(viaFour.id === plain && viaFour.existed === true && viaFour.chunks === 1 && (await sql`SELECT supersedes FROM thoughts WHERE id = ${plain}`)[0].supersedes === null,
          `…and through the 4-argument form existed rides beside chunks, the pointer named still not written (${JSON.stringify({ existed: viaFour.existed, chunks: viaFour.chunks })})`);
@@ -25826,7 +25825,7 @@ if (want("23b")) {
 // ── 24. Migration 054 — resolve_agent under a held key row ──────────────────
 //
 // db/test-schema.ts [49] holds the sequential half: which lookups write the
-// row. This is the concurrent half, which PGlite's single session cannot run.
+// row. This is the concurrent half, which test-schema's brains, one connection each, cannot run.
 // Each lookup runs on its own connection under a lock_timeout, as the server's
 // store runs it (250 ms, SMD-2072); a case that must wait for a commit sets it
 // to 5 s, which also bounds a lock that never released. The holder is a second
@@ -27487,7 +27486,7 @@ if (want("26")) {
 }
 
 if (want("28")) {
-  console.log("\n[28] Migration 060 on a real server: the windowed capture and an edit with windows append then project (PGlite cannot drive the chunk INSERT); two identical captures racing serialise on the fingerprint lock into one row and one event; a fold's replay on one connection beside a live capture on another; a delete racing the successor's edit (SMD-2116)");
+  console.log("\n[28] Migration 060 on a real server: the windowed capture and an edit with windows append then project, through Bun.sql (test-schema [56] drives them on node-postgres); two identical captures racing serialise on the fingerprint lock into one row and one event; a fold's replay on one connection beside a live capture on another; a delete racing the successor's edit (SMD-2116)");
   // Its own pool: the section before closes the shared one.
   const sql = new SQL({ url: URL_, max: 4 });
   await sql`DELETE FROM thoughts`;
@@ -28776,7 +28775,7 @@ if (want("29")) {
 }
 
 if (want("30")) {
-  console.log("\n[30] Migration 061 on a real server: the windowed capture's lineage (PGlite cannot drive the chunk INSERT) — the 4-argument form records the chunk set from the envelope's recipe, or the label alone marked undeclared; an edit with windows replaces the row under 'edit' at the new text, an edit without windows drops it, a re-capture under another label drops it with the windows (022); lineage.ts's recipe builder is the one spelling the server sends (SMD-1731)");
+  console.log("\n[30] Migration 061 on a real server: the windowed capture's lineage, through Bun.sql with lineage.ts's recipe (test-schema [57] drives the SQL) — the 4-argument form records the chunk set from the envelope's recipe, or the label alone marked undeclared; an edit with windows replaces the row under 'edit' at the new text, an edit without windows drops it, a re-capture under another label drops it with the windows (022); lineage.ts's recipe builder is the one spelling the server sends (SMD-1731)");
   // Its own pool, as [28] has: the sections before close the shared one.
   const sql = new SQL({ url: URL_, max: 2 });
   await sql`DELETE FROM thoughts`;
@@ -29436,29 +29435,8 @@ if (want("33")) {
       `a DELETE of a keyed row and a plain superseded one, paused between its firing and its cascade's, holds the plain row's pointer bucket already: a status write of a row sharing that bucket waits on it (class 22562) and both commit, no deadlock, no drift (${errors || "clean"})`);
   }
 
-  // One statement that deletes a thought and updates its successor — a
-  // writable CTE, and a MERGE — lists the successor twice on the UPDATE's
-  // side, once from the statement (moving it to G-5, where it must become the
-  // head) and once from the cascade that nulls its pointer (fourth review
-  // pass: a filter on each side dropped the pair that shows the move). The
-  // MERGE is here, on real PostgreSQL, because PGlite's 17.5 leaves the
-  // MERGE's own UPDATE rows out of the transition table when a cascade updates
-  // them too (16.15 and 17.8 do not).
-  const moved: string[] = [];
-  for (const shape of ["cte", "merge"]) {
-    const t = await row(`[33] ${shape} T, deleted`, { kind: "race2256", issue: `G-7-${shape}` });
-    const sRow = await row(`[33] ${shape} S, T's successor`, { kind: "race2256", issue: `G-2-${shape}` });
-    await db`UPDATE thoughts SET supersedes = ${t}::uuid WHERE id = ${sRow}::uuid`;
-    await row(`[33] ${shape} B, G-5's older row`, { kind: "race2256", issue: `G-5-${shape}`, status_type: "started", linear_updated_at: "2026-09-01" });
-    const patch = { issue: `G-5-${shape}`, status_type: "canceled", linear_updated_at: "2026-09-02" };
-    if (shape === "cte") await db`WITH d AS (DELETE FROM thoughts WHERE id = ${t}::uuid RETURNING id) UPDATE thoughts SET metadata = metadata || ${patch}::jsonb WHERE id = ${sRow}::uuid`;
-    else await db`MERGE INTO thoughts x USING (VALUES (${t}::uuid, 'delete'), (${sRow}::uuid, 'update')) v(id, op) ON x.id = v.id
-                  WHEN MATCHED AND v.op = 'delete' THEN DELETE WHEN MATCHED THEN UPDATE SET metadata = x.metadata || ${patch}::jsonb`;
-    const h = await head(`G-5-${shape}`);
-    moved.push(`${shape}: head ${h?.id === sRow ? "S" : h?.id}, drift ${await drift()}`);
-  }
-  assert(moved.every((m) => /head S, drift 0$/.test(m)),
-    `a writable CTE and a MERGE that delete a thought and update its successor into another ticket leave that ticket's head the successor and no drift (${moved.join("; ")})`);
+  // The statement that deletes a thought and updates its successor — a writable CTE, and a MERGE — is test-schema
+  // [62]'s since SMD-5549: one connection shows it, and PGlite's MERGE fault, which held it here, is gone.
 
   // A ticket write on a brain of twenty thousand thoughts, five thousand of
   // them superseding another, reads a handful of rows: its keys are index
@@ -29500,7 +29478,7 @@ if (want("33")) {
     `a ticket's status write and a pointer write on twenty thousand thoughts, five thousand of them pointers (${pointers}), scan neither thoughts nor the five thousand superseders and read a handful of rows (thoughts ${th.rows}, superseders ${sb.rows}, heads ${hd.rows}; scans ${th.scans}/${sb.scans}/${hd.scans}), and no drift`);
 
   await db`DELETE FROM thoughts WHERE metadata->>'kind' = 'race2256'`;
-  const [left] = await db`SELECT (SELECT count(*)::int FROM ob1_node_projection_drift()) AS drift, (SELECT count(*)::int FROM ob1_ticket_head WHERE issue IN ('R-1', 'A-1', 'D-1', 'M-1', 'M-2') OR issue LIKE 'G-%') AS heads`;
+  const [left] = await db`SELECT (SELECT count(*)::int FROM ob1_node_projection_drift()) AS drift, (SELECT count(*)::int FROM ob1_ticket_head WHERE issue IN ('R-1', 'A-1', 'D-1', 'M-1', 'M-2')) AS heads`;
   assert(suiteDrift === 0 && left.drift === 0 && left.heads === 0,
     `every section this run ran before this one left the projection exact (${suiteDrift}), and deleting this section's rows takes their heads with them (${left.heads} left, drift ${left.drift})`);
   await db.close();
@@ -39476,7 +39454,7 @@ if (want("48")) {
     // rows share a created_at. The greater id's thought and subject are written first, and the re-link's plan is held to
     // seq scans and a hash join, so the tied rows arrive in the order they lie in, the greater id's first, and only the
     // tie-break's id puts the lesser first. An index on the thought's id (a few subjects read through 111's unique
-    // index) hands them over in the tie-break's own order, as PGlite does always, so neither would see it dropped.
+    // index) hands them over in the tie-break's own order, as PGlite did always, so neither would see it dropped.
     const KT = "ticket:SMD-9484";
     const tieHi = "ffffffff-ffff-4fff-bfff-ffffffff9484", tieLo = "00000000-0000-4000-8000-000000009484";
     for (const [id, label] of [[tieHi, "tie-hi"], [tieLo, "tie-lo"]] as const) {

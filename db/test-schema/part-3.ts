@@ -446,9 +446,8 @@ console.log("\n[62] Migration 068: node_state reads a stored projection kept cur
           // lists the successor twice on the UPDATE's side, once from the
           // statement and once from the cascade (fourth review pass: a filter
           // on each side dropped the pair that shows the pointer move). A
-          // writable CTE here; the MERGE form is test-live [33]'s, on real
-          // PostgreSQL — PGlite's 17.5 leaves the MERGE's own UPDATE rows out
-          // of the transition table when a cascade updates them too.
+          // writable CTE here; the MERGE form, and this one again, are the
+          // pair after the sequences.
           kind = "delete and update, one CTE";
           const pairs = (await q<{ t: string; s: string }>(`SELECT supersedes::text AS t, id::text AS s FROM thoughts WHERE supersedes IS NOT NULL AND supersedes <> id ORDER BY id`));
           const [a, b] = pairs.length ? (({ t, s }) => [t, s])(pick(pairs)) : await some(2);
@@ -482,6 +481,30 @@ console.log("\n[62] Migration 068: node_state reads a stored projection kept cur
   const [shape] = await q<{ heads: number; sup: number }>(`SELECT (SELECT count(*)::int FROM ob1_ticket_head) AS heads, (SELECT count(*)::int FROM ob1_superseded_by) AS sup`);
   assert(failure === "" && kinds.size === 14 && shape.heads > 0 && shape.sup > 0,
     `after every statement of two seeded sequences of raw writes — each of fourteen kinds writing at least once: ${[...kinds].map(([k, n]) => `${k} ×${n}`).join(", ")} — drift() is empty and node_lifecycle() and superseded_by are 058's formulas' rows, both ways (${failure || `${shape.heads} heads, ${shape.sup} superseders at the end`})`);
+
+  // One statement that deletes a thought and updates its successor — a writable CTE, and a MERGE — lists the
+  // successor twice on the UPDATE's side, once from the statement (moving it to G-5, where it must become the head) and
+  // once from the cascade that nulls its pointer. The MERGE was test-live [33]'s until SMD-5549: PGlite's 17.5 left a
+  // MERGE's own UPDATE rows out of the transition table when a cascade updated them too (16.15 and 17.8 do not).
+  const moved: string[] = [];
+  const row = async (content: string, meta: Record<string, unknown>) =>
+    (await q<{ id: string }>(`INSERT INTO thoughts (content, metadata) VALUES ($1, $2::jsonb) RETURNING id::text AS id`, [content, JSON.stringify(meta)]))[0].id;
+  for (const shape of ["cte", "merge"]) {
+    const t = await row(`[62] pair ${shape}: T, deleted`, { issue: `G-7-${shape}` });
+    const sRow = await row(`[62] pair ${shape}: S, T's successor`, { issue: `G-2-${shape}` });
+    await db.query(`UPDATE thoughts SET supersedes = $1::uuid WHERE id = $2::uuid`, [t, sRow]);
+    await row(`[62] pair ${shape}: B, G-5's older row`, { issue: `G-5-${shape}`, status_type: "started", linear_updated_at: "2026-09-01" });
+    const patch = JSON.stringify({ issue: `G-5-${shape}`, status_type: "canceled", linear_updated_at: "2026-09-02" });
+    if (shape === "cte") await db.query(`WITH d AS (DELETE FROM thoughts WHERE id = $1::uuid RETURNING id) UPDATE thoughts SET metadata = metadata || $3::jsonb WHERE id = $2::uuid`, [t, sRow, patch]);
+    else await db.query(`MERGE INTO thoughts x USING (VALUES ($1::uuid, 'delete'), ($2::uuid, 'update')) v(id, op) ON x.id = v.id
+                         WHEN MATCHED AND v.op = 'delete' THEN DELETE WHEN MATCHED THEN UPDATE SET metadata = x.metadata || $3::jsonb`, [t, sRow, patch]);
+    const head = (await q<{ id: string }>(`SELECT head_id::text AS id FROM ob1_ticket_head WHERE issue = $1`, [`G-5-${shape}`]))[0]?.id;
+    const d = await diverged();
+    moved.push(`${shape}: head ${head === sRow ? "S" : head}, drift ${d.drift}, lifecycle ${d.life}, superseded_by ${d.sup}`);
+  }
+  await db.exec(`DELETE FROM thoughts WHERE content LIKE '[62] pair %'`);
+  assert(moved.every((m) => /head S, drift 0, lifecycle 0, superseded_by 0$/.test(m)),
+    `a writable CTE and a MERGE that delete a thought and update its successor into another ticket leave that ticket's head the successor, and the projection 058's formulas' rows (${moved.join("; ")})`);
 
   // The plan a caller gets: node_state pulled up, the dependency joins gone,
   // and primary-key probes from the caller's ids available.
@@ -592,7 +615,7 @@ console.log("\n[62] Migration 068: node_state reads a stored projection kept cur
   let held = -1;
   await db.transaction(async (tx) => {
     for (let k = 0; k < 600; k++) await tx.query(`INSERT INTO thoughts (content, metadata) VALUES ($1, $2::jsonb)`, [`[62] lock bound ${k}`, JSON.stringify({ issue: `LB-${k}` })]);
-    held = (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 2 AND classid BETWEEN 22560 AND 22562`)).rows[0].n;  // one session: PGlite's pg_locks does not carry pg_backend_pid()
+    held = (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND objsubid = 2 AND classid BETWEEN 22560 AND 22562`)).rows[0].n;
     await tx.rollback();
   });
   assert(held > 300 && held <= 513, `six hundred ticket writes with six hundred issue keys in one transaction hold ${held} of the projection's locks — more than one class's buckets, never more than 513`);
@@ -610,7 +633,7 @@ console.log("\n[62] Migration 068: node_state reads a stored projection kept cur
   let pruneBuckets = -1;
   await db.transaction(async (tx) => {
     await tx.query(`DELETE FROM thoughts WHERE id = ANY($1::uuid[])`, [[...prune, ticket.id]]);
-    pruneBuckets = (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 2 AND classid = 22562`)).rows[0].n;
+    pruneBuckets = (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND objsubid = 2 AND classid = 22562`)).rows[0].n;
     await tx.rollback();
   });
   await db.query(`DELETE FROM thoughts WHERE id = ANY($1::uuid[])`, [[...prune, ticket.id, kept.id]]);
@@ -657,9 +680,9 @@ console.log("[63] the durable async job registry: jobs + prune_jobs (069, SMD-23
   // Seed one live row, one terminal aged past an hour, one terminal fresh.
   await db.query(`INSERT INTO jobs (id, kind, owner_key_hash, actor, status) VALUES (gen_random_uuid(), 'scan', $1, 'a', 'running')`, [OWNER]);
   const [old] = await q<{ id: string }>(`INSERT INTO jobs (id, kind, owner_key_hash, actor, status, ended_at) VALUES (gen_random_uuid(), 'scan', $1, 'a', 'succeeded', now() - interval '2 hours') RETURNING id::text AS id`, [OWNER]);
-  // ended_at a second in the past, not now(): prune_jobs' compare is a strict `ended_at < now()`, and PGlite's
-  // WASM clock is millisecond-resolution, so a `fresh` seeded at now() and pruned by prune_jobs(0) in the same
-  // millisecond read equal now() and deleted nothing (flaked 2 of 6 runs). A second back keeps prune_jobs(60)
+  // ended_at a second in the past, not now(): prune_jobs' compare is a strict `ended_at < now()`, and two transactions'
+  // now() can tie — on PGlite's millisecond clock, where this suite ran until SMD-5549, a `fresh` seeded at now() and
+  // pruned by prune_jobs(0) in the same millisecond read equal now() and deleted nothing (flaked 2 of 6 runs). A second back keeps prune_jobs(60)
   // (within its window) and makes prune_jobs(0) delete it every time; a real terminal row ends before the scheduler's now() (SMD-2377).
   const [fresh] = await q<{ id: string }>(`INSERT INTO jobs (id, kind, owner_key_hash, actor, status, ended_at) VALUES (gen_random_uuid(), 'scan', $1, 'a', 'failed', now() - interval '1 second') RETURNING id::text AS id`, [OWNER]);
 
@@ -1145,7 +1168,7 @@ console.log("\n[65] Migration 071: node_state's dependency columns read the ids 
   await db.transaction(async (tx) => {
     const many = (await tx.query<{ id: string }>(`INSERT INTO thoughts (content, metadata) SELECT '[65] lock bound ' || g, '{}'::jsonb FROM generate_series(1, 600) g RETURNING id::text AS id`)).rows;
     for (const [k, m] of many.entries()) await tx.query(`SELECT record_thought_source($1::uuid, 'github', $2, 'x', 'text/plain')`, [m.id, `LB-${k}`]);
-    gateLocks = (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 2 AND classid = 22563`)).rows[0].n;  // one session: PGlite's pg_locks does not carry pg_backend_pid()
+    gateLocks = (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND objsubid = 2 AND classid = 22563`)).rows[0].n;
     await tx.rollback();
   });
   assert(gateLocks > 128 && gateLocks <= 256, `six hundred source rows written in one transaction hold ${gateLocks} of the gate's locks — buckets of the thought's id, never more than 256`);
@@ -2117,9 +2140,22 @@ console.log("\n[71] Migration 080: p_payload.recapture = 'keep' — a capture-on
   const two = await src(TWO), three = await src(THREE), four = await src(FOUR);
   assert([two, three, four].every((s) => /ob1:recapture-keep-leaves-the-row/.test(s)) && (await functionsNamed("upsert_thought")) === 3,
     `upsert_thought: the sentinel in all three forms, three overloads (its last definer ${lastDefinerOf("upsert_thought")})`);
-  assert(/p_payload->>'recapture' NOT IN \('keep', 'merge'\)/.test(two) && /p_payload->>'recapture' NOT IN \('keep', 'merge'\)/.test(three)
-      && four.indexOf("p_payload->>'recapture' = 'keep'") > 0 && four.indexOf("p_payload->>'recapture' = 'keep'") < four.indexOf("DELETE FROM thought_chunks"),
-    "the 2- and 3-argument forms refuse a word but 'keep' or 'merge'; the 4-argument form returns under 'keep' before it touches the windows");
+  assert(/p_payload->>'recapture' NOT IN \('keep', 'merge'\)/.test(two) && /p_payload->>'recapture' NOT IN \('keep', 'merge'\)/.test(three),
+    "the 2- and 3-argument forms refuse a word but 'keep' or 'merge'");
+  // The 4-argument form returns under 'keep' before it touches the windows: a windowed row re-captured under 'keep'
+  // with other windows keeps its own and their lineage row, and says it wrote none. (Read from the body's order
+  // until SMD-5549: PGlite crashed on a windowed capture.)
+  const windowed = async (payload: Record<string, unknown>, windows: string[]) =>
+    (await one<{ r: Cap & { chunks: number } }>(`SELECT upsert_thought('[71] a windowed thought', $1::jsonb, $2::vector, $3::jsonb) AS r`,
+      [JSON.stringify(payload), unit(2), JSON.stringify(windows.map((c, k) => ({ content: c, embedding: unit(k) })))])).r;
+  const windowsAndRow = async (id: string) => JSON.stringify(await one(`SELECT (SELECT string_agg(content, ',' ORDER BY chunk_index) FROM thought_chunks WHERE thought_id = $1::uuid) AS w,
+      (SELECT produced_by || ':' || (recipe->>'count') FROM derivations WHERE artifact_kind = 'chunks' AND artifact_id = $1::uuid) AS lin`, [id]));
+  const wFirst = await windowed({ metadata: {}, actor: WRITER, embedding_model: EMBEDDING_MODEL }, ["w0", "w1"]);
+  const wBefore = await windowsAndRow(wFirst.id);
+  const wKept = await windowed({ metadata: {}, actor: HOOK, embedding_model: EMBEDDING_MODEL, recapture: "keep" }, ["other"]);
+  assert(wBefore === '{"w":"w0,w1","lin":"capture:2"}' && wKept.id === wFirst.id && wKept.existed === true && wKept.chunks === 0 && (await windowsAndRow(wFirst.id)) === wBefore,
+    `the 4-argument form under 'keep' leaves a windowed row's windows and their lineage row, and says it wrote none (${wBefore} → ${await windowsAndRow(wFirst.id)}, ${wKept.chunks} chunks)`);
+  await db.query(`DELETE FROM thoughts WHERE id = $1::uuid`, [wFirst.id]);
   assert(/ob1:re-capture-writes-no-provenance/.test(three) && /ob1:write-stamps-trust/.test(three) && /ob1:derivation-recorded-with-its-artifact/.test(three) && /ob1:capture-appends-then-projects/.test(three),
     "…073's body carried: 035's, 060's, 061's and 073's sentinels in the 3-argument form");
   const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [THREE])).c ?? "";
@@ -4496,8 +4532,9 @@ console.log("\n[86] Migration 096: pg_stat_statements where the server offers it
   const offered = avail.rows[0].n === 1;
   assert((await installed()) === (offered ? 1 : 0), `096 created pg_stat_statements exactly where pg_available_extensions lists it (offered here: ${offered})`);
   // What 096 grants, where it created the extension: the two views and the two functions to pg_monitor, and nothing of
-  // them to PUBLIC. PGlite offers no pg_stat_statements, so no row held this until the suite ran on PostgreSQL 16, the
-  // stack's server, which offers it (SMD-5549 review pass 2). On PGlite the row holds with nothing to read.
+  // them to PUBLIC. PGlite offered no pg_stat_statements, so no row held this until the suite ran on PostgreSQL 16, the
+  // stack's server, which offers it (SMD-5549 review pass 2). Where a server does not offer it, the row holds with
+  // nothing to read.
   const granted = (await db.query<{ name: string; monitor: boolean; public: boolean }>(`
     WITH ns AS (SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'pg_stat_statements'),
     obj AS (
@@ -4720,15 +4757,14 @@ console.log("\n[89] Migration 099: an unlink takes the review lock — update_th
   // linked row, an unlink of an unlinked one — and not for an edit naming
   // none, a derived_from alone or a change of text (the fingerprint lock is
   // its own, not counted here). pg_locks keys a one-bigint advisory lock by
-  // its high 32 bits in classid and its low 32 in objid, objsubid 1;
-  // PGlite is one backend, whose
-  // pg_locks rows carry no pid. The mode is the exclusive one the accept
+  // its high 32 bits in classid and its low 32 in objid, objsubid 1, and
+  // the read is this connection's (pid). The mode is the exclusive one the accept
   // takes — a shared lock would let two re-points close a loop (review pass
   // 3) — and `after` counts the key in any mode once the transaction has
   // ended, which a session-level lock would outlive.
   const t = (await one<{ r: { id: string } }>(`SELECT upsert_thought('[89] the row edited', '{"metadata":{}}'::jsonb) AS r`)).r.id;
   const u = (await one<{ r: { id: string } }>(`SELECT upsert_thought('[89] the row it points at', '{"metadata":{}}'::jsonb) AS r`)).r.id;
-  const REVIEW_LOCK = `FROM pg_locks WHERE locktype = 'advisory' AND granted AND objsubid = 1 AND classid::bigint = ((hashtext('ob1:supersession-review')::bigint >> 32) & 4294967295) AND objid::bigint = (hashtext('ob1:supersession-review')::bigint & 4294967295)`;
+  const REVIEW_LOCK = `FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND granted AND objsubid = 1 AND classid::bigint = ((hashtext('ob1:supersession-review')::bigint >> 32) & 4294967295) AND objid::bigint = (hashtext('ob1:supersession-review')::bigint & 4294967295)`;
   const held = async (call: string, params: unknown[]) => {
     const inTx = await db.transaction(async (tx) => {
       const r = (await tx.query<{ r: { ok: boolean; error?: string } }>(`SELECT ${call} AS r`, params)).rows[0].r;
@@ -4829,12 +4865,14 @@ console.log("\n[90] Migration 100: the thoughts with no vector by an index of th
   try { aheadRun = await reapply(file); } catch (e) { aheadRun = `threw: ${(e as Error).message}`; }
   const both = (await db.query<{ s: string; d: string; c: string | null }>(`SELECT n.nspname AS s, pg_get_indexdef(c.oid) AS d, obj_description(c.oid, 'pg_class') AS c
       FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relname = 'thoughts_vectorless_idx' ORDER BY 1`)).rows;
-  // The suite's own path back, not RESET's: PGlite's session default is pg_catalog.
+  // The suite's own path back, read before the change, not RESET's: the session's default need not be it (PGlite's
+  // was pg_catalog).
   await db.query(`SELECT set_config('search_path', $1, false)`, [path]);
   await db.exec(`DROP SCHEMA tu_ahead CASCADE`);
   assert(aheadRun.endsWith("_vectorless_index.sql") && both.length === 2 && both[0].s === "public" && both[0].d === d && /Migration 100 \/ SMD-3056/.test(both[0].c ?? "") && both[1].s === "tu_ahead" && both[1].c === null,
     `another schema's index under the name, on the path behind public: 100 builds thoughts' own and comments it, the other left as it was (${aheadRun.slice(0, 60)}; ${JSON.stringify(both.map((r) => [r.s, r.c !== null]))})`);
-  // Last, and put back in place: a DROP after this catalog write fails inside PGlite.
+  // Last, and put back in place, so no section after meets the index INVALID (the order PGlite needed: a DROP after
+  // this catalog write failed inside it).
   await db.exec(`UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'thoughts_vectorless_idx'::regclass`);
   const invalid = await refusal();
   assert(/migration 100: thoughts_vectorless_idx exists but is INVALID — a CONCURRENTLY build or drop that did not finish, or a build still running/.test(invalid),
