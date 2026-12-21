@@ -15,7 +15,7 @@ import type { Out as CaptureOut } from "./capture.ts";
 import { REAPPLY } from "./shared.ts";
 
 /** The rows this area adds, in the order it first adds each: its part of DIRECT_CHECKS (index.ts). */
-export const CHECKS = ["worker claims", "ticket claims", "claim place", "review list", "priority", "open items", "deliverables", "approvals", "support", "link words", "validity", "subject repository", "thought mentions"];
+export const CHECKS = ["worker claims", "ticket claims", "claim place", "review list", "priority", "open items", "deliverables", "approvals", "text provenance", "support", "link words", "validity", "subject repository", "thought mentions"];
 
 /**
  * What a server role without some of the priority group's grants fails, in preflight's priority row (SMD-3664; 117's
@@ -535,6 +535,46 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
           "Grant the claims group (SMD-5000): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups claims (db/README.md, Grants for a capturing role).");
     } else {
       add("approvals", "ok", "approve_ticket, withdraw_ticket_approval and ticket_approvals present; the server's role holds the claims group's grants on ticket_approvals and approval_deciders");
+    }
+  }
+
+  /**
+   * Migration 176's ticket text provenance (SMD-5001 PR 2), the `text provenance` row (025's lineage row is
+   * `provenance`: review pass 1): the functions the provenance tools call, under 176's signatures, and the server
+   * role's grants on ticket_text_provenance — the claims group's, which 176 carries to every role holding INSERT on
+   * work_claims, as 174 does its own. Soft, as 174's row is: a role without them is refused the provenance calls,
+   * and an approval read through 176's class, alone, naming the table. Nothing to read before 176: a skip.
+   */
+  {
+    const PROVENANCE_FNS = ["record_ticket_text(text,jsonb,text,text,text,jsonb)", "withdraw_ticket_text(uuid,jsonb)", "ticket_text_provenance(text,text,text)"];
+    const PROVENANCE_GRANTS = ROLE_GRANTS.claims.filter((g) => g.table === "ticket_text_provenance").flatMap((g) => g.privileges.map((p) => [g.table as string, p] as const));
+    const pRows = await sql.unsafe(`
+      SELECT to_regclass('public.ticket_text_provenance') IS NOT NULL AS has_table,
+             ARRAY(SELECT f FROM unnest(ARRAY[${PROVENANCE_FNS.map((f) => `'${f}'`).join(", ")}]) f WHERE to_regprocedure('public.' || f) IS NULL) AS missing,
+             CASE WHEN to_regclass('public.ticket_text_provenance') IS NULL THEN NULL
+                  ELSE ARRAY(SELECT g.o || ' ' || g.p FROM (VALUES ${PROVENANCE_GRANTS.map(([o, p]) => `('${o}', '${p}')`).join(", ")}) g(o, p)
+                              WHERE NOT has_table_privilege('public.' || g.o, g.p)) END AS ungranted`)
+      .then((r) => r as GrantsRow[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+    const pv = Array.isArray(pRows) ? pRows[0] : null;
+    if (!pv) {
+      add("text provenance", "warn", `could not verify: ${(pRows as Error).message}`, "The check reads ticket_text_provenance and 176's functions in public; the message says why it failed.");
+    } else if (!pv.has_table) {
+      add("text provenance", "skip", "not checked — ticket_text_provenance does not exist (migration 176 not applied)");
+    } else if (pv.missing.length) {
+      add("text provenance", "fail", `migration 176's ${pv.missing.join(", ")} missing under 176's signature; the provenance tools call them`,
+          ledgerRemedy("176", "Apply db/migrations/176_ticket_text_provenance.sql."));
+    } else if (pv.ungranted?.length) {
+      // What each grant breaks: SELECT every provenance tool, and an approval by a decider not of operator kind
+      // (approve_ticket classes its text, ticket_approvals reads that class); UPDATE both writers (a record is
+      // read FOR UPDATE, and a withdrawal closes one); INSERT record_ticket_text alone. ticket_approvals reads
+      // every approval in one statement, so one by a decider not of operator kind fails the whole read (review
+      // pass 1).
+      const fails = pv.ungranted.some((g) => g.endsWith(" SELECT")) ? "every provenance tool, approve_ticket by a decider not of operator kind, and ticket_approvals whole wherever such a decider's approval is open, fail"
+        : pv.ungranted.some((g) => g.endsWith(" UPDATE")) ? "record_ticket_text and withdraw_ticket_text fail" : "record_ticket_text fails";
+      add("text provenance", "warn", `the server's role holds no ${pv.ungranted.join(", ")}: ${fails} naming the table, and nothing else does`,
+          "Grant the claims group (SMD-5001): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups claims (db/README.md, Grants for a capturing role).");
+    } else {
+      add("text provenance", "ok", "record_ticket_text, withdraw_ticket_text and ticket_text_provenance present; the server's role holds the claims group's grants on ticket_text_provenance");
     }
   }
 

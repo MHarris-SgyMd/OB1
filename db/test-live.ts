@@ -520,11 +520,12 @@ if (want("4")) {
   // Every row of this section also carries a shared fixture key, so the
   // ordering read below filters on it and takes match_thoughts' exact branch
   // (014/037: at most v_exact = 1,000 matching thoughts are scored by id, no
-  // HNSW walk) — the same move [7] makes, and for the same reason. [7]'s
-  // found-by reads flaked in CI because a walk over the tied unit-axis corpus
-  // returned live rows short (SMD-1632, MAINTAINING.md's known-issues entry); this
-  // section's vectors are less degenerate, but it asserts an exact order over
-  // three rows, so the walk is not what it means to test — [5b] holds that.
+  // HNSW walk) — the move the found-by reads of [7], a section SMD-5600
+  // removed, made for the same reason. Those reads flaked in CI because a walk
+  // over the tied unit-axis corpus returned live rows short (SMD-1632,
+  // MAINTAINING.md's known-issues entry); this section's vectors are less
+  // degenerate, but it asserts an exact order over three rows, so the walk is
+  // not what it means to test — [5b] holds that.
   const S = { s: "04" } as const;
   const [cap] = await sql`
     SELECT upsert_thought(${"exact"}, ${{ metadata: { kind: "a", ...S } }}::jsonb, ${unit(0)}::vector) AS r`;
@@ -2714,128 +2715,6 @@ if (want("6l")) {
     await connR.close();
     await sql`DELETE FROM thoughts WHERE content LIKE '[6l]%'`;
   }
-}
-
-if (want("7")) {
-  console.log("\n[7] Chunk context survives capture, edit and a payload without it");
-  await sql`DELETE FROM thoughts`;
-
-  /**
-   * The behavioural half of migration 013, through Bun.sql, the server's
-   * driver: the chunk payload is a jsonb parameter, the binding class [3]
-   * holds. test-schema [14] drives the same writes through node-postgres since
-   * SMD-5549; until then this was the only place they ran, PGlite's WASM build
-   * crashing on any chunk row written through the 4-argument upsert_thought.
-   */
-  const chunkPayload = (specs: { content: string; at: number; context?: string }[]) =>
-    specs.map((c) => ({
-      content: c.content,
-      embedding: unit(c.at),
-      ...(c.context !== undefined ? { context: c.context } : {}),
-    }));
-
-  const [cap] = await sql`
-    SELECT upsert_thought(
-      ${"a long capture"}, ${{ metadata: {} }}::jsonb, ${unit(0)}::vector,
-      ${chunkPayload([
-        { content: "first window", at: 1, context: "Notes on the payments rollout." },
-        { content: "second window", at: 2 },
-      ])}::jsonb
-    ) AS r`;
-  assert(cap.r?.chunks === 2, `both chunks written (got ${cap.r?.chunks})`);
-
-  const stored = await sql`SELECT chunk_index, context FROM thought_chunks ORDER BY chunk_index`;
-  assert(stored[0].context === "Notes on the payments rollout.", "the context sent with a chunk is stored");
-  assert(stored[1].context === null, "…and a chunk sent without the key is NULL, not an empty string");
-
-  /**
-   * The half that would otherwise rot silently. An edit replaces every chunk, so
-   * an update_thought that did not select `context` would strip it from a
-   * contextualized thought through ordinary use — embeddings intact, the record
-   * of what produced them gone, and nothing reporting it.
-   */
-  const [upd] = await sql`
-    SELECT update_thought(
-      ${cap.r.id}::uuid, ${"a longer capture, edited"}, NULL::jsonb, ${unit(3)}::vector,
-      ${chunkPayload([{ content: "rewritten window", at: 3, context: "Revised notes on the payments rollout." }])}::jsonb
-    ) AS r`;
-  assert(upd.r?.ok === true, `the edit succeeds (${JSON.stringify(upd.r)})`);
-  const after = await sql`SELECT context FROM thought_chunks ORDER BY chunk_index`;
-  assert(after.length === 1, `chunks replaced wholesale (got ${after.length})`);
-  assert(after[0].context === "Revised notes on the payments rollout.",
-         "…and update_thought carries context through rather than dropping it");
-
-  // A caller that has never heard of context — every client older than 013, and
-  // every capture with OB1_CHUNK_CONTEXT off — keeps working unchanged.
-  await sql`
-    SELECT upsert_thought(
-      ${"a second long capture"}, ${{ metadata: {} }}::jsonb, ${unit(4)}::vector,
-      ${chunkPayload([{ content: "old-style window", at: 4 }])}::jsonb
-    )`;
-  const [legacy] = await sql`
-    SELECT c.context FROM thought_chunks c JOIN thoughts t ON t.id = c.thought_id
-    WHERE t.content = ${"a second long capture"}`;
-  assert(legacy.context === null, "a chunk payload with no context key is accepted and stored bare");
-
-  /**
-   * 022: the windows stay while the label vouches for them. A long thought
-   * captured with two windows and re-captured with the same text through the
-   * form every caller uses when the capture made no windows — the Edge
-   * server, a window that grew — used to keep the windows of a vector it no
-   * longer had, and match_thoughts found it by them. At the same model the
-   * windows are still that model's vectors of this text, and stay. (Axes 0–4
-   * only, as the rest of this section: the suite's floor on the width.)
-   *
-   * The found-by reads are exact (SMD-1574). A metadata key only this thought
-   * carries sends match_thoughts down its filtered branch, where 014 scores
-   * the matching thoughts and their chunks BY ID, no index walk — so "found"
-   * is this thought's own vectors against the query and nothing else, and
-   * "not found" after the model change is the thought in the scored set with
-   * no vector that answers. Read unfiltered — an HNSW walk over the thoughts
-   * and chunk indexes — the same-model assertion below missed in five CI
-   * attempts on three trees that touched nothing here and in a local loop,
-   * where the dumps showed the thoughts index scan returning one or none of
-   * three live rows: SMD-1632, and MAINTAINING.md's known-issues entry for it, hold
-   * that. This section no longer exercises the walk at all; [5b] holds its
-   * recall on random vectors, [5c] its plan, and [4], [15], [11]'s hybrid
-   * reads and [5b]'s two walk reads still read it unfiltered.
-   *
-   * 035's re-capture merges metadata (`||`), so the key survives every
-   * re-capture below — the last assertion reads `k` beside it. The filter
-   * object is the one the first capture stores: `as const`, so a later edit
-   * cannot mutate it and part the filter from the stored metadata silently.
-   */
-  const RECAP = "a long capture, re-captured through the 3-argument form";
-  const ONLY_RECAP = { fixture: "022-recap" } as const;
-  const [long] = await sql`
-    SELECT upsert_thought(${RECAP}, ${{ metadata: ONLY_RECAP, embedding_model: "old-model" }}::jsonb, ${unit(0)}::vector,
-      ${chunkPayload([{ content: "first window", at: 1 }, { content: "second window", at: 2 }])}::jsonb) AS r`;
-  const longId = long.r.id as string;
-  const windows = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_chunks WHERE thought_id = ${longId}::uuid`)[0].c);
-  const foundAt = async (axis: number) =>
-    ((await sql`SELECT id FROM match_thoughts(${unit(axis)}::vector, 0.5, 10, ${ONLY_RECAP}::jsonb)`) as { id: string }[]).some((r) => r.id === longId);
-  const labelled = async () => (await sql`SELECT embedding_model AS m FROM thoughts WHERE id = ${longId}::uuid`)[0].m as string | null;
-  assert((await windows()) === 2 && (await foundAt(2)), "a thought at old-model with two windows, found by its second window");
-  await sql`SELECT upsert_thought(${RECAP}, ${{ metadata: {}, embedding_model: "old-model" }}::jsonb, ${unit(3)}::vector)`;
-  let n = await windows();
-  assert(n === 2 && (await foundAt(2)) && (await foundAt(3)), `a chunkless re-capture at the SAME model moves the vector and keeps the windows: found by the window and by the new vector (${n} windows)`);
-  await sql`SELECT upsert_thought(${RECAP}, ${{ metadata: {}, embedding_model: "new-model" }}::jsonb, ${unit(4)}::vector)`;
-  n = await windows();
-  const m = await labelled();
-  assert(n === 0 && m === "new-model", `…at ANOTHER model it moves the vector and label and leaves no windows under them (${n} windows, ${m})`);
-  assert(!(await foundAt(2)) && (await foundAt(4)), "…so the thought is no longer found by a window of the vector it no longer has, and is found by the one it has");
-  await sql`SELECT upsert_thought(${RECAP}, ${{ metadata: {}, embedding_model: "new-model" }}::jsonb, ${unit(4)}::vector, ${chunkPayload([{ content: "one window", at: 1 }])}::jsonb)`;
-  await sql`SELECT upsert_thought(${RECAP}, ${{ metadata: { k: 1 }, embedding_model: "other-model" }}::jsonb, NULL::vector)`;
-  n = await windows();
-  const [kept] = await sql`SELECT embedding_model AS m, metadata->>'k' AS k FROM thoughts WHERE id = ${longId}::uuid`;
-  assert(n === 1 && kept.m === "new-model" && kept.k === "1",
-         `a re-capture with no vector keeps the windows with the vector and its label, whatever label it names (${n} window, ${kept.m})`);
-
-  // Deleting still takes the chunks with it — the CASCADE from 007 is unaffected
-  // by the new column, and an orphaned vector would keep answering searches.
-  await sql`DELETE FROM thoughts`;
-  const [orphans] = await sql`SELECT count(*)::int AS c FROM thought_chunks`;
-  assert(orphans.c === 0, `no chunk rows survive their thought (got ${orphans.c})`);
 }
 
 // ── 8. thought_work_claims under real concurrency (migration 015) ────────────
@@ -16836,7 +16715,7 @@ if (want("11")) {
   // A shared fixture key on every row, so the hybrid reads below filter on it
   // and the vector arm — match_thoughts with the filter passed through (017/027)
   // — takes the exact branch rather than the HNSW walk over these tied unit
-  // axes (SMD-1632; the same move [7] makes). The keyword arm is filtered by
+  // axes (SMD-1632; the move [4] makes). The keyword arm is filtered by
   // the same key, which every row carries, so what the section tests — a
   // keyword hit outside the vector window, and the window-of-one probe — is
   // unchanged; only the walk is taken out of the vector arm.
@@ -16990,13 +16869,6 @@ if (want("13")) {
   // below) — recorded the one way there is now.
   const recorded = (await sql`SELECT update_thought(${plain}::uuid, NULL, NULL, NULL, NULL, NULL, NULL, NULL, ${{ derived_from: [child] }}::jsonb) AS r`)[0].r as { ok: boolean };
   assert(recorded.ok === true && JSON.stringify((await sql`SELECT derived_from FROM thoughts WHERE id = ${plain}`)[0].derived_from) === JSON.stringify([child]), "…update_thought's envelope records it");
-  // Through the 4-argument form — the one the servers call — `existed` rides
-  // beside `chunks` (013 appends to the inner return), here through Bun.sql (test-schema [35] drives it too, since
-  // SMD-5549: on PGlite a windowed capture through it aborted).
-  const viaFour = (await sql`SELECT upsert_thought(${"provenance plain: a first-hand note"}, ${{ metadata: { type: "note" }, supersedes: child }}::jsonb, ${unit(6)}::vector, ${[{ content: "a window", embedding: unit(6) }]}::jsonb) AS r`)[0].r as { id: string; existed?: boolean; chunks?: number };
-  assert(viaFour.id === plain && viaFour.existed === true && viaFour.chunks === 1 && (await sql`SELECT supersedes FROM thoughts WHERE id = ${plain}`)[0].supersedes === null,
-         `…and through the 4-argument form existed rides beside chunks, the pointer named still not written (${JSON.stringify({ existed: viaFour.existed, chunks: viaFour.chunks })})`);
-  await sql`DELETE FROM thought_chunks WHERE thought_id = ${plain}`;
 
   // trace UP: child(0) → parent(1) → grandparent(2), the whole chain.
   const up = await sql`SELECT thought_id, depth, parent_id, cycle FROM trace_provenance(${child}::uuid)`;
@@ -17157,9 +17029,10 @@ if (want("15")) {
   // A shared fixture key on all three rows, so the reads filter on it and the
   // vector arm takes match_thoughts' exact branch (017/027 pass the filter
   // through) instead of the HNSW walk — this section runs after the suite's
-  // mass deletes, the shape that flaked [7] (SMD-1632). The relative cutoff is
-  // computed over whatever the vector arm returns, so filtering all three rows
-  // in changes nothing it asserts; a key on ONE row would defeat the cutoff.
+  // mass deletes, the shape that flaked a found-by read before (SMD-1632). The
+  // relative cutoff is computed over whatever the vector arm returns, so
+  // filtering all three rows in changes nothing it asserts; a key on ONE row
+  // would defeat the cutoff.
   const S = { s: "15" } as const;
   const at = (wa: number, wb: number) => { const v = new Array(EMBEDDING_DIM).fill(0); v[0] = wa; v[1] = wb; return `[${v.join(",")}]`; };
   await sql`SELECT upsert_thought(${"top, still low"}, ${{ metadata: { ...S } }}::jsonb, ${at(0.30, 0.9539)}::vector)`;
@@ -23895,16 +23768,17 @@ if (want("16")) {
 
 if (want("17")) {
   console.log("\n[17] Over near-equidistant vectors the HNSW walk misses live rows an exact scan would find, and db/hnsw-graph.ts reads why from the index itself (SMD-1632)");
-  // Why [7]'s found-by reads flaked, reproduced deterministically. Over the
-  // suite's orthogonal unit axes (every pair at cosine distance 1.0) pgvector's
-  // HNSW graph is not connected, so a search from the entry point misses a live
-  // row its own vector matches — the mechanism db/hnsw-graph.ts and FORK change
-  // 83 explain, and the shape [4]/[11]/[15] share, which is why their reads
-  // moved to match_thoughts' exact branch. Two things are asserted here: the
-  // OBSERVABLE (a search of a row's own axis does not return it), robust at well
-  // over 100 of 120 misses whatever the build; and that the decoder is SOUND
-  // (every row it calls unreachable is one the walk misses). The hole's size
-  // varies build to build (0 to ~860 of 1024), so it is reported, not gated on.
+  // Why the found-by reads of [7] (a section SMD-5600 removed) flaked,
+  // reproduced deterministically. Over the suite's orthogonal unit axes (every
+  // pair at cosine distance 1.0) pgvector's HNSW graph is not connected, so a
+  // search from the entry point misses a live row its own vector matches — the
+  // mechanism db/hnsw-graph.ts and FORK change 83 explain, and the shape
+  // [4]/[11]/[15] share, which is why their reads moved to match_thoughts'
+  // exact branch. Two things are asserted here: the OBSERVABLE (a search of a
+  // row's own axis does not return it), robust at well over 100 of 120 misses
+  // whatever the build; and that the decoder is SOUND (every row it calls
+  // unreachable is one the walk misses). The hole's size varies build to build
+  // (0 to ~860 of 1024), so it is reported, not gated on.
   //
   // First, deterministic teeth for the reachability logic from a synthetic
   // graph: a search reaches a node through edges at the right level, so
@@ -23974,7 +23848,7 @@ if (want("17")) {
   const wideEnough = N >= 256;
   if (wideEnough)
     assert(before.miss >= before.S / 2,
-           `a search of a row's own axis misses it on most axes: ${before.miss} of ${before.S} — the walk over the tied corpus [7] met (decoder reports ${holed.unreachableVisible.length}/${holed.visible} unreachable) (SMD-1632)`);
+           `a search of a row's own axis misses it on most axes: ${before.miss} of ${before.S} — the walk over the tied corpus that flaked a found-by read (decoder reports ${holed.unreachableVisible.length}/${holed.visible} unreachable) (SMD-1632)`);
   else
     skip("a search of a row's own axis misses it on most axes", `OB1_EMBEDDING_DIM=${N} is below 256 — too few orthogonal axes to disconnect the graph past the ef beam`);
 

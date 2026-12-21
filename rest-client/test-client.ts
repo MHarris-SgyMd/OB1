@@ -177,6 +177,10 @@ console.log("\n[3] Every operation through the client: its input arrives as the 
     approve_ticket: { ticket: "SMD-3379", policy: "docs & tests", reasons: "small, clear & read whole?", title_sha256: "a".repeat(64), description_sha256: "B".repeat(64) },
     withdraw_ticket_approval: { ticket: "SMD-3379" },
     ticket_approvals: { before_seq: 42 },
+    // Ticket text provenance (SMD-5001 PR 2): the ticket in the path, the sources and note in the body with characters a query or path would mangle; the read's pins in the query; a record by its id in the path.
+    record_ticket_text: { ticket: "SMD-3379", sources: [{ kind: "pr", ref: "owner/repo#12" }, { kind: "url", ref: "https://example.com/a?b=c&d" }], note: "drew on #12 & more?", title_sha256: "a".repeat(64), description_sha256: "B".repeat(64) },
+    withdraw_ticket_text: { id: ID },
+    ticket_text_provenance: { ticket: "SMD-3379", title_sha256: "a".repeat(64), description_sha256: "b".repeat(64) },
     validity: { ids: [ID] },
     // The revalidation read (SMD-3900 PR 1): each id with the version held rides the body.
     revalidate: { thoughts: [{ id: ID, fingerprint: "a".repeat(64), seq: 7 }, { id: ID }] },
