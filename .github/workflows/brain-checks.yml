@@ -1030,6 +1030,18 @@ jobs:
         working-directory: evals
         run: bun eval-orchestration.ts --self-check
 
+      # SMD-5545: the kit that .github/workflows/n8n-round-trip.yml, started
+      # by hand, times n8n's round trip with. With no stack: its percentiles and
+      # their interval, the two workflows and their credentials (the brain's
+      # held to provisioning's own pin and scope rules), what the hop and each
+      # shape dial against a stand-in, how a batch and the rounds count their
+      # calls and failures, the report's lines beside the 100 ms bar, and the
+      # flags it refuses. Its rows on timing compare a batch with itself and
+      # hold on a stalled machine.
+      - name: The n8n round trip's timing kit
+        working-directory: evals
+        run: bun n8n-round-trip.ts --self-check
+
       # The authorization server's fetch guard, the POC's proxy route table and
       # resource policy, and the deploy's two layout settings (SMD-2285), with
       # no stack; the auth-poc job runs the stack. The guard's reading of an

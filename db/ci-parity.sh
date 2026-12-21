@@ -536,6 +536,7 @@ free_rows() {
   nodb evals              compaction-census.ts --self-check
   nodb deploy/orchestration   provision.ts --self-check
   nodb evals              eval-orchestration.ts --self-check
+  nodb evals              n8n-round-trip.ts --self-check
   nodb evals              eval-auth.ts --self-check
   nodb deploy/auth        store.ts --self-check
   nodb deploy/auth        limits.ts --self-check
