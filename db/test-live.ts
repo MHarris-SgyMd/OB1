@@ -759,7 +759,7 @@ if (want("5c")) {
     }
   }
 
-  // The estimates, on a real server (db/test-schema.ts [20] holds them under PGlite).
+  // The estimates, at a size that matters (db/test-schema.ts [20] holds them on its small brain).
   const [{ mt, kw }] = await sql`
     SELECT (SELECT prorows FROM pg_proc WHERE oid = ${MATCH_THOUGHTS_SIGNATURE}::regprocedure) AS mt,
            (SELECT prorows FROM pg_proc WHERE oid = ${SEARCH_THOUGHTS_KEYWORD_SIGNATURE}::regprocedure) AS kw`;
@@ -24044,7 +24044,7 @@ if (want("17")) {
 
 if (want("18")) {
   console.log("\n[18] Every schemas/*.sql, then every recipe schema, applies over TCP with no Supabase role present, and migrate.ts --grant makes a LOGIN role able to use them (SMD-1796, SMD-1810)");
-  // test-schema [40] and [50] are the PGlite halves of this; here is what PGlite cannot do:
+  // test-schema [40] and [50] are the in-suite halves of this; here is what they do not reach:
   // the migrator's --grant over TCP — its presence probe against a real
   // server's to_regclass/to_regprocedure, its "not yet present, skipped" list
   // before the files are applied and its full list after — and a role that
@@ -27429,7 +27429,7 @@ if (want("28")) {
 
 if (want("27")) {
   console.log("\n[27] search_thoughts_current against a hand oracle on real Postgres: ties in score go to the current row, then to the hybrid's order, whichever order the join hands the rows over in (migration 059, SMD-2255)");
-  // test-schema [55] holds the rule under PGlite, whose small plans hand the
+  // test-schema [55] holds the rule on a small brain, whose small plans hand the
   // window to the final sort in the hybrid's order, so a tie-break by that
   // order is invisible there (review pass 1: dropping it survived [55]). Here
   // the join order is PostgreSQL's own. The fixture ties on purpose: four far

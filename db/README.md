@@ -11236,7 +11236,7 @@ asserts 749 properties (at migration 032), including:
 - **`graph-centrality.ts` counts what it says it counts** (SMD-1938): over a
   graph built by `record_thought_entities` with every count known — a
   subject, three neighbours, a numeric-named `person`, a merged entity — the
-  script's exported SQL runs through PGlite: mentions, degree and support as
+  script's exported SQL runs on its brain: mentions, degree and support as
   the header defines them, the numeric entity in no list and no count and in
   every one when kept, the merged name resolving through `merged_from`, the
   ladder's five outcomes (id, exact, alias, fuzzy, none) and its stop for a
@@ -11256,12 +11256,13 @@ asserts 749 properties (at migration 032), including:
 
 One thing this suite deliberately does NOT assert: that a context survives a
 capture, an edit and a payload that omits it. Writing chunk rows through the
-4-argument `upsert_thought` crashes PGlite's WASM build in this process —
-`received invalid response: 0` when the payload is bound as a parameter, `Out of
-bounds memory access` when it is inlined — and it reproduces with migrations
-001-012 applied and no 013, at any position in the file, on a second instance as
-well as the shared one. So it is the harness rather than the migration, and the
-round trip is asserted in `test-live.ts` [7] against a real server instead.
+4-argument `upsert_thought` crashed PGlite's WASM build, which the suite ran on
+until SMD-5549 — `received invalid response: 0` when the payload was bound as a
+parameter, `Out of bounds memory access` when it was inlined — and it reproduced
+with migrations 001-012 applied and no 013, at any position in the file, on a
+second instance as well as the shared one. So it was the harness rather than the
+migration, and the round trip is asserted in `test-live.ts` [7] against a real
+server instead (SMD-5549's PR 3 is to bring it back here).
 
 ### The double-encoding trap
 

@@ -1229,10 +1229,8 @@ jobs:
       # without it a hang would run to the job's limit and print nothing (a
       # cancel still prints nothing). The limit, 480 s, leaves room in the job's
       # 10 minutes for the install before it and the steps after; on GitHub's
-      # runners the two took 253 s together on PostgreSQL 16 (SMD-5549), where
-      # PGlite's took about 389. After a failed install or a server that never
-      # came up each leg fails again for the same cause: check 34 refuses a
-      # collect step an outcome test (steps.<id>.outcome) could skip.
+      # runners the two take about 160 s together on PostgreSQL 16 (SMD-5549),
+      # where PGlite's took about 389.
       - name: Apply migrations and assert the schema, at the default width and at 768
         working-directory: db
         run: |
@@ -1368,42 +1366,6 @@ jobs:
         working-directory: db
         run: bun install --frozen-lockfile
 
-      - name: Wait for PostgreSQL 16
-        run: |
-          started() {
-            local deadline=$((SECONDS + 180))
-            until [ -s "$RUNNER_TEMP/postgres-start.rc" ]; do
-              [ "$SECONDS" -lt "$deadline" ] || { echo "PostgreSQL 16's pull and start did not end within 180 s:" >&2; cat "$RUNNER_TEMP/postgres-start.log" >&2; exit 1; }
-              sleep 0.2
-            done
-            [ "$(cat "$RUNNER_TEMP/postgres-start.rc")" = 0 ] || { echo "PostgreSQL 16's pull or start failed (exit $(cat "$RUNNER_TEMP/postgres-start.rc")):" >&2; cat "$RUNNER_TEMP/postgres-start.log" >&2; exit 1; }
-            failed=$(grep -c '^pull try [0-9] failed' "$RUNNER_TEMP/postgres-start.log" || true)
-            if [ "$failed" -gt 0 ]; then echo "::warning::pgvector's pull took $((failed + 1)) tries"; cat "$RUNNER_TEMP/postgres-start.log"; fi
-          }
-          ready() {
-            local deadline=$((SECONDS + 60)) why
-            until docker exec "$1" pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null; do
-              if [ "$(docker container inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = false ]; then why="exited"
-              elif [ "$SECONDS" -ge "$deadline" ]; then why="did not accept a TCP connection within 60 s"
-              else sleep 0.2; continue; fi
-              echo "PostgreSQL in container $1 $why" >&2; docker logs "$1" 2>&1 | tail -20 >&2; exit 1
-            done
-          }
-          started
-          ready postgres
-
-      # SMD-1295. Replays the committed, content-free fixture through the shipped
-      # retrieval on the server above (a database of its own, created and
-      # dropped: db/suite-database.ts) — no model, no key — and fails when
-      # recall@5 drops past the fixture's floor. The live corpus stays out of CI;
-      # the fixture is ids and vectors only (evals/build-replay-fixture.ts).
-      - name: Replay the query fixture and hold the recall floor
-        timeout-minutes: 3
-        working-directory: db
-        run: bun test-replay.ts
-        env:
-          DATABASE_URL: postgres://postgres:ob1test@127.0.0.1:5432/ob1test
-
       # SMD-2109. The cross-brain compare (db/brain-compare.ts) is a read client:
       # two fake brains (Bun.serve) answer a keyed /health and tools/call, so the
       # identity/freshness/retrieval diff, the verdict and the key-safety run with
@@ -1501,6 +1463,44 @@ jobs:
       # This job's suite counts, for publish-test-counts (SMD-3614): on a push
       # to main alone, the one run that publishes them, and after a failed
       # step too, so the page shows what ran.
+      - name: Wait for PostgreSQL 16
+        run: |
+          started() {
+            local deadline=$((SECONDS + 180))
+            until [ -s "$RUNNER_TEMP/postgres-start.rc" ]; do
+              [ "$SECONDS" -lt "$deadline" ] || { echo "PostgreSQL 16's pull and start did not end within 180 s:" >&2; cat "$RUNNER_TEMP/postgres-start.log" >&2; exit 1; }
+              sleep 0.2
+            done
+            [ "$(cat "$RUNNER_TEMP/postgres-start.rc")" = 0 ] || { echo "PostgreSQL 16's pull or start failed (exit $(cat "$RUNNER_TEMP/postgres-start.rc")):" >&2; cat "$RUNNER_TEMP/postgres-start.log" >&2; exit 1; }
+            failed=$(grep -c '^pull try [0-9] failed' "$RUNNER_TEMP/postgres-start.log" || true)
+            if [ "$failed" -gt 0 ]; then echo "::warning::pgvector's pull took $((failed + 1)) tries"; cat "$RUNNER_TEMP/postgres-start.log"; fi
+          }
+          ready() {
+            local deadline=$((SECONDS + 60)) why
+            until docker exec "$1" pg_isready -h 127.0.0.1 -U postgres -q 2>/dev/null; do
+              if [ "$(docker container inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = false ]; then why="exited"
+              elif [ "$SECONDS" -ge "$deadline" ]; then why="did not accept a TCP connection within 60 s"
+              else sleep 0.2; continue; fi
+              echo "PostgreSQL in container $1 $why" >&2; docker logs "$1" 2>&1 | tail -20 >&2; exit 1
+            done
+          }
+          started
+          ready postgres
+
+      # Last of the job's checks, after the steps that need no database, so a
+      # server that never came up fails this alone (review pass 1).
+      # SMD-1295. Replays the committed, content-free fixture through the shipped
+      # retrieval on the server above (a database of its own, created and
+      # dropped: db/suite-database.ts) — no model, no key — and fails when
+      # recall@5 drops past the fixture's floor. The live corpus stays out of CI;
+      # the fixture is ids and vectors only (evals/build-replay-fixture.ts).
+      - name: Replay the query fixture and hold the recall floor
+        timeout-minutes: 3
+        working-directory: db
+        run: bun test-replay.ts
+        env:
+          DATABASE_URL: postgres://postgres:ob1test@127.0.0.1:5432/ob1test
+
       - name: Keep the suites' counts
         if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

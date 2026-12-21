@@ -7439,7 +7439,7 @@ console.log("\n[20cq] Migration 154: onto a populated brain at the file before i
   const kept = await parts();
   const kindAfter = await partKind(N);
   const recordsAfter = await recordsOf(N);
-  // On a real Postgres, in one session ([139] runs on PGlite and reads the settle's order from its source): above
+  // On a real Postgres, in one session ([139] reads the settle's order from its source, as it did on PGlite): above
   // READ COMMITTED the settle is refused with its code; and inside its caller's transaction it holds the supersession
   // advisory lock and the part's row, has read the thoughts with no row of theirs locked, and leaves no advisory lock
   // once that transaction ends (review pass 5: no row on a real Postgres held a lock or the level).

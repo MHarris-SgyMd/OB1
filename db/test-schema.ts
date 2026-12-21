@@ -47,7 +47,7 @@
  * - The open tail moves to part N: its docblock says so, as part N-1's did, and
  *   part N-1's names its range in its place; the comment above part N-1's
  *   import here drops "the open tail", and this header's "today" names part N.
- * - Run the new part alone (`bun test-schema/part-N.ts`) and the whole suite.
+ * - Run the new part alone (`./with-postgres.sh bun test-schema/part-N.ts` from db/) and the whole suite.
  * - Citations of a section elsewhere (`test-schema [N]`, `db/test-schema.ts [N]`)
  *   name the suite and stay: this file runs every part, and the log names
  *   each part's file above its sections.

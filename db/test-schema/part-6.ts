@@ -6,7 +6,7 @@
  * how it reads a path from here, and when a part 7 starts after this one.
  *
  * db/test-schema.ts runs the parts in order, each on a database of its own, and reports one total;
- * `bun test-schema/part-6.ts` from db/ runs this part alone and reports it as its own variant.
+ * `./with-postgres.sh bun test-schema/part-6.ts` from db/ runs this part alone and reports it as its own variant.
  * Its database is partBrain()'s: every migration applied once, as [1] leaves one.
  * support.ts has the helpers the sections share.
  */

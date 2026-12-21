@@ -497,7 +497,7 @@ cd db && OB1_EMBEDDING_DIM=768 OB1_EMBEDDING_MODEL=nomic-embed-text ./with-postg
 ```
 
 Every section is in a part (SMD-4732), and a failure in one reproduces on that
-part alone, on a database of its own: `cd db && bun test-schema/part-N.ts`,
+part alone, on a database of its own: `cd db && ./with-postgres.sh bun test-schema/part-N.ts`,
 for the part the log names above the section: each part prints its file as
 it starts.
 
