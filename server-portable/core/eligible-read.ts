@@ -1,8 +1,8 @@
-// The eligible mode (SMD-3900 PR 3): an opt-in `eligible` on search_thoughts, list_thoughts and fetch that applies the
-// rule of what is fit to act on (core/eligible.ts, PR 1) to the read's own results. search_thoughts and list_thoughts
-// leave out what the rule leaves out and count it by reason; fetch returns its one thought with the verdict beside it
-// (the maintainer, 2026-12-20: chosen over refusing it, and over no mode on fetch). Labels stay the default read: none
-// of this runs, and no field of it is given, unless a call asks for it.
+// The eligible mode (SMD-3900 PR 3): an opt-in `eligible` on search_thoughts and list_thoughts that applies the rule of
+// what is fit to act on (core/eligible.ts, PR 1) to the read's own results: each leaves out what the rule leaves out and
+// counts it by reason. fetch and search take no mode: they keep ChatGPT's exact shapes (the maintainer, 2026-12-21),
+// and revalidate gives a thought's verdict. Labels stay the default read: none of this runs, and no field of it is
+// given, unless a call asks for it.
 //
 // The verdict is read from SMD-3887's thought_validity (migration 165), as revalidate reads it: in calls of at most
 // its cap, the ids distinct and lower-cased. A refusal of the call, or an id the read does not answer, is a fault, not

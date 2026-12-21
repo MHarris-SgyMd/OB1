@@ -1016,7 +1016,9 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
     labels = priorityOf(store, data, all.by, weights);
     priority = { weight: priority_weight, min: min_priority ?? null, window, read, kept: data.length, known: Object.values(prio).filter((p) => p.known).length, weights: weights ?? null, span: blends ? span : null };
   } else if (ranked) {
-    priority = { weight: priority_weight, min: min_priority ?? null, window, read: windowRead, kept: 0, known: 0, weights: weights ?? null, span: null };
+    // No priority was read: the window held none, or the mode left every one out (review pass 2: pass 1 gave the
+    // window's count here, and the note said none of them carried a known priority, of a read that never ran).
+    priority = { weight: priority_weight, min: min_priority ?? null, window, read: 0, kept: 0, known: 0, weights: weights ?? null, span: null };
   }
   const failed = r.vectorFailed ? { vectorFailed: r.vectorFailed } : {};
 

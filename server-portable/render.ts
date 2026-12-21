@@ -1358,7 +1358,7 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
     // Past the page the shown are the newest of the first rows the scan met, not of every holder (review pass 9).
     if (asText && head.needleCounts[0] > data.length) notes.push(head.needleCounts[0] > TEXT_PAGE
       ? `It is in ${thoughtCount(head.needleCounts[0])}; these ${data.length} are ${reranked ? `drawn from the newest the scan found and ordered by priority_weight` : `the newest of the first ${TEXT_PAGE + 1} the scan found`}, not of all — page with search_thoughts_keyword.`
-      : `It is in ${thoughtCount(head.needleCounts[0])}; these are ${reranked ? `${data.length} of the newest, ordered by priority_weight` : `the newest ${data.length}`} — raise limit or page with search_thoughts_keyword.`);
+      : `It is in ${thoughtCount(head.needleCounts[0])}; these are ${reranked ? `${data.length} of the newest, ordered by priority_weight` : `the newest ${data.length}`}${(v.leftOut?.total ?? 0) > 0 ? " fit to act on (the eligible mode left the rest out)" : ""} — raise limit or page with search_thoughts_keyword.`);
     if (asText && v.preferCurrent) notes.push(reranked ? "prefer_current does not rank a text match, and priority_weight orders these: a superseded one labelled." : "prefer_current does not rank a text match: these are in its order, a superseded one labelled.");
     if (absent.length) notes.push(`No thought contains: ${absent.join(", ")}.`);
     if (truncated.length) notes.push(`Outside the top ${data.length}${v.preferCurrent ? " (or demoted past it)" : ""}${v.priority?.min != null ? " (or below min_priority)" : ""}${reranked ? " (or ranked past it by priority)" : ""}${(v.leftOut?.total ?? 0) > 0 ? " (or left out as not fit to act on)" : ""}: ${truncated.map((n, ) => `${n} (in ${head.needleCounts[head.needles.indexOf(n)]} thought${head.needleCounts[head.needles.indexOf(n)] === 1 ? "" : "s"})`).join(", ")}${v.priority?.min != null ? " — lower min_priority, raise limit" : " — raise limit"} or use search_thoughts_keyword.`);
@@ -1378,7 +1378,8 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
     if (current) notes.push(current);
     // SMD-3668: how priority ranked or filtered the window.
     const prio = priorityNote(v.priority);
-    if (prio) notes.push(prio);
+    // SMD-3900 PR 3, review pass 2: under the mode the ranking's `read` is the window's, and only its fit were ranked.
+    if (prio) notes.push((v.leftOut?.total ?? 0) > 0 ? `${prio} Under the eligible mode only the ${v.leftOut!.kept} fit to act on among them were ranked.` : prio);
     // Without a vector there is no similarity to rank the rest by (SMD-2891).
     if (head.literalOnly && !literal) {
       notes.push(reranked
@@ -1468,7 +1469,8 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
     // SMD-3900 PR 3: under the eligible mode, what this page left out; a page it emptied still gives its cursor.
     const left = leftOutNote(v);
     const walkOn = cursor ? `\n\nMore follow. Cursor: ${cursor} — pass it as \`after\`${sort === "oldest" ? " with `sort: oldest` and" : " with"} the same filters for the next page.` : "";
-    if (!data.length) return left ? `No thoughts fit to act on in this page.\n${left}${walkOn}` : "No thoughts found.";
+    // Review pass 2: a page that read nothing is no page the mode emptied, so it says what the default read says.
+    if (!data.length) return left && (v.leftOut as { read?: unknown } | undefined)?.read !== 0 ? `No thoughts fit to act on in this page.\n${left}${walkOn}` : `No thoughts found.${walkOn}`;
     const onPage = new Map(data.map((t, i) => [t.id, `item ${i + 1}`]));
     const results = data.map(
       (t, i) => {

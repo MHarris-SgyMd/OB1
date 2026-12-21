@@ -16367,6 +16367,15 @@ console.log("\n[47] The eligible mode (SMD-3900 PR 3): the verdicts read from th
       && lOff.content[0].text === "No thoughts found.",
     `the pages: the mode's line and field only under it, an empty search saying what it left out, an emptied list page giving its cursor (${lEmpty.content[0].text.replace(/\n/g, " ⏎ ").slice(0, 160)})`);
 
+  // Review pass 2: under the mode the ranking's note says only the fit were ranked; a list page that read nothing says
+  // no thoughts were found.
+  const rankedNote = searchOf({ leftOut: { read: 40, kept: 30, total: 10, reasons: [{ axis: "validity", state: "superseded", count: 10 }] },
+    priority: { weight: 0.5, min: null, window: 40, read: 40, kept: 10, known: 5, weights: null, span: 5.8 } }).content[0].text;
+  const readNone = say.renderListThoughts({ ok: true, value: { thoughts: [], sort: "newest", cursor: null, leftOut: { read: 0, kept: 0, total: 0, reasons: [] } } } as never).content[0].text;
+  assert(rankedNote.includes("Under the eligible mode only the 30 fit to act on among them were ranked.") && !searchOf({ priority: { weight: 0.5, min: null, window: 40, read: 40, kept: 10, known: 5, weights: null, span: 5.8 } }).content[0].text.includes("Under the eligible mode")
+      && readNone === "No thoughts found.",
+    `under the mode the ranking's note says only the fit were ranked, and not without it; a list page that read nothing says no thoughts were found (${readNone})`);
+
   // fetch and search take no mode (the maintainer, 2026-12-21): ChatGPT's compatibility tools keep their exact input
   // shapes, `{id}` and `{query}`; search_thoughts and list_thoughts take it.
   const { SPECS } = await import("./core/schemas.ts");
