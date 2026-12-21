@@ -590,9 +590,11 @@ not wait on it.
   least two runs at the defaults, each a dispatch of its own, and one with
   `settle_seconds` at 1800 only if those disagree with each other. The
   maintainer agreed that on 2026-12-21, for that day's runs. The timing
-  step's limit leaves room
-  for that wait. `docs/brain-coordinator.md` has the bar, which is read
-  against the one-at-a-time p95; whether it moves is the maintainer's.
+  step's limit leaves room for that wait. `docs/brain-coordinator.md` has
+  the bar, which is read against the one-at-a-time p95, and since
+  2026-12-21 its form for SMD-5507's step (answer 7): the step fails on the
+  workflow's own run and reports the whole round trip against 100 ms. The
+  figure it fails on is the maintainer's to set.
 
 ---
 

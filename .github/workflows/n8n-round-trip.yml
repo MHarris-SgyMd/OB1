@@ -1,7 +1,8 @@
 # The n8n round trip, timed on a GitHub-hosted runner (SMD-5545).
 #
 # docs/brain-coordinator.md sets a bar for the run path its step 2 builds: a
-# one-step workflow's round trip under 100 ms at p95, held by a CI step. Every
+# one-step workflow's round trip under 100 ms at p95, held by a CI step (since
+# 2026-12-21 a figure that step reports: the record's answer 7). Every
 # figure behind that bar was taken on one Mac (2026-10-28 against a stub,
 # 2026-12-18 on the real REST core, SMD-5496), and CI had never started a real
 # n8n: its orchestration steps run against a fake one. (Since 2026-12-21 the
@@ -19,8 +20,9 @@
 # and a step that failed before the timing leaves no summary, only its log.
 # An n8n that takes calls and never answers leaves none either: each call
 # waits two minutes, so the timing step's limit ends the run first. A slow
-# figure does not fail it: what the bar should be is the maintainer's, and
-# SMD-5507 adds the step that holds the built run path to it. What this times
+# figure does not fail it. SMD-5507 adds the step for the built run path;
+# since 2026-12-21 that step is to fail on the workflow's own run and report
+# the whole round trip against 100 ms (the record's answer 7). What this times
 # stands in for part of that path: no run is opened or closed and nothing is
 # admitted.
 #

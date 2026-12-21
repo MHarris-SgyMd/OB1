@@ -8310,8 +8310,8 @@ network, four shapes:
   SMD-5496 read it and as the maintainer agreed on 2026-12-21. The record's
   bar does not say one at a time, but the measurement its ceiling rests on
   was made so (answer 7), and on that same day the workflows it timed were
-  199 to 434 ms at p95 with eight in flight: a ceiling of 100 ms could not
-  have been meant for them. With 8 in flight, every n8n turn of the ten
+  199 to 434 ms at p95 with eight in flight: by the author's reading a
+  ceiling of 100 ms could not have been meant for them. With 8 in flight, every n8n turn of the ten
   rehearsals below was 222 to 1,321 ms at p95.
 - **At the bar.** The record's step "fails above 100 ms", so a p95 of 100.0 is
   at the bar and not over it. The report says "at or under".
@@ -8456,7 +8456,7 @@ Runs are started by hand on main, and the run before merging is not one of
 them. What follows began as the brief this kit's author left for them. On
 2026-12-21 the maintainer was shown an answer to each of its open questions,
 drawn from the record and from how like questions had been settled before,
-and agreed them; each is marked below. The ticket itself
+and agreed them; each is marked where it applies. The ticket itself
 asks for more than one run, each linked from it, a dated entry in the
 record's "Measured" beside SMD-5496's, and whether p95 was under 100 ms in
 every run. The runs are made of main and never of a branch: a run of a
@@ -8500,14 +8500,16 @@ branch (`--ref`) is again a run of a commit that is not on main.
   held on the runner": the entry gives the counts and does not say "held".
 - **What the record then concludes** (agreed 2026-12-21). Its "not shown to
   hold" stays, since it is said of the built path, which SMD-5507's step
-  will hold to the bar. The entry adds, dated, what was measured on runners,
+  will hold to the bar (overtaken later that day in form: the last bullet
+  here). The entry adds, dated, what was measured on runners,
   and that the bar is reachable there for the stand-in if the counts say so.
   It takes back only "nothing was measured on a CI runner".
 - **The bar itself** is 100 ms at p95, as decided on 2026-10-28, and nothing
   here needs it decided again (agreed 2026-12-21). Whether it moves now that
   a one-step workflow is two brain calls is still the maintainer's, and
   SMD-5507 holds that question in its Notes, to be answered before its step
-  can fail a pull request.
+  can fail a pull request. (Overtaken later that day in form: the last
+  bullet here.)
 - **The ticket's own Verify.** Each run is linked from the ticket. If two
   brain calls are over the bar in a run, the ticket says so and names the
   bar for the maintainer.
@@ -8529,21 +8531,20 @@ branch (`--ref`) is again a run of a commit that is not on main.
   one-at-a-time p95 alone; a mode that lays runs side by side; a time of its
   own for each turn; a turn ended early when every warming call has failed;
   the wait held to the second; and a word on whether the self-check stays
-  in `brain-checks.yml` once SMD-5507's step holds the built path. Added
-  2026-12-21, for the bar's form decided that day: n8n's event
-  log read for each run's start and end, so the report gives the workflow's
+  in `brain-checks.yml` once SMD-5507's step times the built path. Added
+  2026-12-21, for the bar's form decided that day: n8n's event log read
+  for each run's start and end, so the report gives the workflow's
   own run beside the whole call (the second diagnostic's reducer, kept
   outside the repository with that diagnostic's files, is where it starts).
 - **Before a run is linked.** Whoever makes the runs reads the first red
   run's log before linking it, since n8n's own log is printed there for the
   first time.
-- **Still the maintainer's:** whether the bar moves, as said above (decided
-  later on 2026-12-21: SMD-5507's step fails on the workflow's own run and
-  reports the whole round trip against 100 ms; the figure it fails on is
-  still the maintainer's; `docs/brain-coordinator.md`, "Not decided
-  here"); and a
-  look at a run's summary page, which needs a signed-in browser. Nothing
-  here waits on the second: the artifact's `report.md` is the summary's
+- **Still the maintainer's:** the figure SMD-5507's step fails on, and how
+  it is read. The bar's form was decided later on 2026-12-21: that step
+  fails on the workflow's own run and reports the whole round trip against
+  100 ms without failing on it (`docs/brain-coordinator.md`, "Decided by
+  the maintainer on 2026-12-21"). And a look at a run's summary page, which needs a signed-in browser. Nothing
+  here waits on that look: the artifact's `report.md` is the summary's
   text.
 
 **Beside SMD-5496's table** (`docs/brain-coordinator.md`, "The round trip on
