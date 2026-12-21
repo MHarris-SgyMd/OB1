@@ -8321,7 +8321,8 @@ on embeddings), not the seal: the re-run above has the host quiet.
 `docs/brain-coordinator.md`, called the record below, sets a bar for the run
 path its step 2 builds: a one-step workflow's round trip under 100 ms at p95.
 SMD-5496 timed that round trip on one Mac, with scripts kept outside the
-repository, and the record's entry on it says the bar is not shown to hold and
+repository, and its write-up (`docs/brain-coordinator-measured.md`, moved
+out of the record on 2026-12-21) says the bar is not shown to hold and
 that nothing was timed on a CI runner. `n8n-round-trip.ts` is the smallest part
 of those scripts that times the shapes below, and
 `.github/workflows/n8n-round-trip.yml` runs it on a GitHub-hosted runner when
@@ -8508,8 +8509,9 @@ interval:
 **The runs still to make** are started by hand on main, and the run above is
 not one of them. What follows is the brief this kit's author leaves for them.
 The maintainer has decided none of it: the ticket asks for more than one run,
-each linked from it, a dated entry in the record's "Measured" beside
-SMD-5496's, and whether p95 was under 100 ms in every run. The runs are made
+each linked from it, a dated entry beside SMD-5496's in
+`docs/brain-coordinator-measured.md`, and whether p95 was under 100 ms in every
+run. The runs are made
 of main and never of a branch: a run of a branch (`--ref`) is again a run of
 a commit that is not on main.
 
@@ -8563,8 +8565,10 @@ a commit that is not on main.
   that is, is the maintainer's to say.
 - **What else the second pull request touches.** The record's lines that say
   nothing was measured on a runner, each by a dated addition and not a
-  rewrite: the 2026-12-18 entry's "In short", its closing paragraph and the
-  last of its "Not measured" lists; the note of the same date on stalls, in
+  rewrite: the 2026-12-18 entry's "In short" (in the record and in
+  `docs/brain-coordinator-measured.md`), its closing paragraph and the last of
+  its "Not measured" lists (on that page alone); the note of the same date on
+  stalls, in
   the section before that entry ("Not yet in CI"); answer 7, whose own
   closing stays; and "Not decided here". This section's "one run on a runner
   so far" and its rule's line on the second pull request. The workflow's
@@ -8582,8 +8586,8 @@ a commit that is not on main.
   run's log before linking it, since n8n's own log is printed there for the
   first time.
 
-**Beside SMD-5496's table** (`docs/brain-coordinator.md`, "The round trip on
-the real path"), a runner's table from this kit differs in more than the
+**Beside SMD-5496's table** (`docs/brain-coordinator-measured.md`, "The round
+trip on the real path"), a runner's table from this kit differs in more than the
 machine:
 
 - four of the earlier table's eight shapes, each timed twice a run, in two
