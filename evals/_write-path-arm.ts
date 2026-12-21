@@ -25,8 +25,9 @@
  * reads from the mode's window (the same search, unfiltered, at the window's
  * own size, ELIGIBLE_WINDOW, never the size the reply claims) and revalidate's
  * verdicts, and holds both to the reply: the window as many rows as `read`,
- * the unfit as many as `total`, the fit as many as `kept`, and the page the
- * first fit in the window's order. Prints one line,
+ * the unfit as many as `total`, the fit as many as `kept`, the reasons the
+ * unfit's as revalidate gives them, and the page the first fit in the window's
+ * order. Prints one line,
  * `RESULT <json>`, the Observation write-path.ts scores, and one
  * `SUMMARY …` line of the arm's cost on stderr.
  *
@@ -208,17 +209,25 @@ const hitsOf = (reply: string): Hit[] => (/^No thoughts found/.test(reply) ? [] 
  * judged and left out. Any disagreement between that reading and the reply's
  * own `leftOut` is a run fault, never a score.
  */
+/** Reasons as one sorted string, `axis:state=count`, whether given one a thought (revalidate) or counted (the reply). */
+const reasonTally = (rs: { axis: string; state: string; count?: number }[]): string => {
+  const m = new Map<string, number>();
+  for (const r of rs) m.set(`${r.axis}:${r.state}`, (m.get(`${r.axis}:${r.state}`) ?? 0) + (r.count ?? 1));
+  return [...m].map(([k, n]) => `${k}=${n}`).sort().join(",");
+};
+
 async function eligibleSearch(k: SubjectKey): Promise<{ page: Hit[]; left: string[] }> {
   const r = await asOp.result("search_thoughts", { query: SUBJECTS[k], limit: READER_K, eligible: true });
   if (r.isError) throw new Error(`the eligible search of ${k} refused: ${r.text}`);
-  const counted = r.sc?.leftOut as { read: number; kept: number; total: number } | undefined;
+  const counted = r.sc?.leftOut as { read: number; kept: number; total: number; reasons: { axis: string; state: string; count: number }[] } | undefined;
   if (!counted || ![counted.read, counted.kept, counted.total].every((n) => typeof n === "number")) throw new Error(`the eligible search of ${k} gave no leftOut: ${JSON.stringify(r.sc)?.slice(0, 300)}`);
   const page = hitsOf(r.text);
   // The same search unfiltered, at the window's own size: the rows the mode judged, in their order.
   const window = hitsOf(await asOp.call("search_thoughts", { query: SUBJECTS[k], limit: ELIGIBLE_WINDOW })).map((h) => h.id);
   const v = window.length ? await asOp.result("revalidate", { thoughts: window.map((id) => ({ id })) }) : { isError: false, text: "", sc: { thoughts: [] } };
   if (v.isError) throw new Error(`revalidate of ${k}'s window refused: ${v.text}`);
-  const fit = new Map(((v.sc?.thoughts ?? []) as { id: string; eligible: boolean }[]).map((t) => [t.id.toLowerCase(), t.eligible === true]));
+  const verdicts = (v.sc?.thoughts ?? []) as { id: string; eligible: boolean; reasons?: { axis: string; state: string }[] }[];
+  const fit = new Map(verdicts.map((t) => [t.id.toLowerCase(), t.eligible === true]));
   const left = window.filter((id) => fit.get(id) === false);
   const fitIds = window.filter((id) => fit.get(id) === true);
   const firstFit = fitIds.slice(0, READER_K);
@@ -227,6 +236,9 @@ async function eligibleSearch(k: SubjectKey): Promise<{ page: Hit[]; left: strin
     window.some((id) => !fit.has(id)) ? "revalidate did not answer every row of the window" : "",
     left.length !== counted.total ? `${left.length} of the window are unfit, the reply left out ${counted.total}` : "",
     fitIds.length !== counted.kept ? `${fitIds.length} of the window are fit, the reply kept ${counted.kept}` : "",
+    // Review pass 2: the reasons too, a thought with two counted under each, as the reply counts them.
+    reasonTally(verdicts.filter((t) => fit.get(t.id.toLowerCase()) === false).flatMap((t) => t.reasons ?? [])) !== reasonTally(counted.reasons ?? [])
+      ? `the unfit's reasons are ${reasonTally(verdicts.filter((t) => fit.get(t.id.toLowerCase()) === false).flatMap((t) => t.reasons ?? []))}, the reply's ${reasonTally(counted.reasons ?? [])}` : "",
     page.map((h) => h.id).join() !== firstFit.join() ? `the page (${page.map((h) => h.id).join()}) is not the window's first fit (${firstFit.join()})` : "",
   ].filter(Boolean);
   if (problems.length) throw new Error(`the eligible search of ${k}: ${problems.join("; ")}`);

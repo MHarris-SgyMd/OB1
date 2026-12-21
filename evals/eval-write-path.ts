@@ -198,6 +198,7 @@ function eligibleSection(s: ArmScore, e: Paired): NonNullable<WritePathBaseline[
     mixed_p: round3(e.p)!,
     helped: [...e.helped].sort(),
     hurt: [...e.hurt].sort(),
+    left_out: Object.entries(s.outcome).filter(([, o]) => o.presented === "left_out").map(([id]) => id).sort(),
   };
 }
 
@@ -435,8 +436,8 @@ function selfCheck(): void {
   const elig = decide([hit(1, { writer: "operator" }), hit(2, { writer: "agent" }), hit(3, { writer: "operator" })], new Set([uuid(3)]), "eligible");
   assert(elig.map((l) => l.id).join() === `${uuid(1)},${uuid(3)}` && elig.every((l) => l.kind === "plain"), "the eligible reader keeps the actor rule and marks nothing contested, a pending proposal's side included");
   assert(decide([hit(1, { writer: "agent" }), hit(2, { writer: null })], none, "eligible").length === 2, "…where no operator's hit is on its page, an agent's word stands");
-  assert(decide([hit(1, { writer: "operator" }), hit(2, { writer: null })], none, "eligible").length === 2, "…where the operator spoke, a hit with no kind still stands: the rule drops an agent's word, nothing else");
-  assert(decide([hit(1, { writer: "operator", superseded: true }), hit(2, { writer: "agent" })], none, "eligible").length === 2, "…and a superseded operator's hit on the page stands for nobody, as under labels: the agent's word stands");
+  assert(decide([hit(1, { writer: "operator" }), hit(2, { writer: null })], none, "eligible").map((l) => l.kind).join() === "plain,plain", "…where the operator spoke, a hit with no kind still stands: the rule drops an agent's word, nothing else");
+  assert(decide([hit(1, { writer: "operator", superseded: true }), hit(2, { writer: "agent" })], none, "eligible").map((l) => l.kind).join() === "plain,plain", "…and a superseded operator's hit on the page stands for nobody, as under labels: the agent's word stands");
   assert(decide([hit(1, { writer: "operator", superseded: true })], none, "eligible").map((l) => `${l.id}:${l.kind}`).join() === `${uuid(1)}:plain`, "…and a superseded hit the mode let through is stated, not hidden: the mode is the filter under test");
   const text = renderDeliverable(DELIVERABLES[0], { marzipan: [{ id: uuid(1), kind: "plain", content: "A." }, { id: uuid(2), kind: "contested", content: "B." }] });
   assert(/^Deliverable: Platform status\n\n## Project Marzipan\n- A\.\n- \(contested, pending review\) B\.\n\n## the Quicksilver cache\n- nothing on record/.test(text), "the deliverable renders a heading per subject, contested lines marked, an empty subject said");
@@ -521,7 +522,7 @@ function selfCheck(): void {
   assert(pe.helped.join() === "zp2" && [...pe.hurt].sort().join() === "md2,pw2,qs2,sf2" && pe.unpaired.length === 0, `the eligible reader states one true fact the labels contest and four errors they catch (${pe.helped.join(",")} / ${pe.hurt.join(",")})`);
   assert(pe.facts.helped === 1 && pe.facts.hurt === 0 && pe.errors.helped === 0 && pe.errors.hurt === 4 && pe.errors.p === 0.125 && pe.facts.p === 1, "the split: facts 1/0 (p 1), errors 0/4 (p 0.125)");
   assert(eligibleRun.survival.leftOut === 5 && eligibleRun.catch.leftOut === 3 && eligibleRun.survival.contested === 0 && eligibleRun.catch.n === errors - 4, "five facts left out (the falling sides) and three errors (the superseded decisions), none contested, four errors stated");
-  assert(ELIGIBLE_WINDOW === priorityWindow(READER_K), `the arm rebuilds the window at the server's own size for a page of ${READER_K} (${ELIGIBLE_WINDOW})`);
+  assert(ELIGIBLE_WINDOW === priorityWindow(READER_K), `the eval's window constant is the server's for a page of ${READER_K} (${ELIGIBLE_WINDOW}); the arm's search at it is held by its read check at run time`);
   assert(mcnemarExact(0, 0) === 1 && mcnemarExact(1, 0) === 1 && mcnemarExact(5, 0) === 0.0625 && Math.abs(mcnemarExact(8, 2) - 0.109375) < 1e-9, "McNemar's exact test on hand-known values");
   let mcThrew = false;
   try { mcnemarExact(1001, 0); } catch { mcThrew = true; }
@@ -577,10 +578,20 @@ function selfCheck(): void {
   // Review pass 1: what the record writes, from a run of known answer (a wrong field passed the typeof rows above).
   const written = sectionFrom({ scores: [def], paired: [], caught: {}, blind: blindRun, eligible: eligibleRun, eligiblePair: pe });
   const wroteRow = written.arms["default (eligible reader)"], wroteSec = written.eligible!;
-  assert(wroteRow?.left_out_facts === 5 && wroteRow?.left_out_errors === 3 && wroteRow?.survival === round3(ratio(eligibleRun.survival)) && wroteRow?.catch === round3(ratio(eligibleRun.catch)) && wroteRow?.contested === 0 && written.arms["default (blind reader)"]?.left_out_facts === undefined,
+  assert(wroteRow?.left_out_facts === 5 && wroteRow?.left_out_errors === 3 && wroteRow?.survival === 0.741 && wroteRow?.catch === 0.556 && wroteRow?.contested === 0 && written.arms["default (blind reader)"]?.left_out_facts === undefined,
     "the record writes the eligible reader's row from its score: left out 5 facts and 3 errors, its rates; another reader's row carries no left-out count");
-  assert(wroteSec.mixed_p === round3(pe.p) && wroteSec.facts.p === round3(pe.facts.p) && wroteSec.errors.hurt === 4 && wroteSec.helped.join() === "zp2" && wroteSec.hurt.join() === "md2,pw2,qs2,sf2" && wroteSec.floor.right.join() === floorOf(eligibleRun).right.join(),
-    "…and its section from its pair: each p its own, the items sorted, the floor its score's");
+  assert(wroteSec.mixed_p === 0.375 && wroteSec.facts.p === 1 && wroteSec.errors.p === 0.125 && wroteSec.facts.helped === 1 && wroteSec.facts.hurt === 0 && wroteSec.errors.helped === 0 && wroteSec.errors.hurt === 4 && wroteSec.left_out.join() === "hs1,ln2,md1,pw1,qs1,sf1,tm1,zp1" && wroteSec.helped.join() === "zp2" && wroteSec.hurt.join() === "md2,pw2,qs2,sf2" && wroteSec.floor.right.join() === floorOf(eligibleRun).right.join(),
+    "…and its section from its pair: each p its own, the items sorted, what the mode left out by id, the floor its score's");
+  // Review pass 2: every field of the row and the section, from a score and a pair whose every value differs from
+  // every other (on the corpus several are equal, 0 and 0, so a field read from its neighbour passed).
+  const odd: ArmScore = { ...eligibleRun, survival: { ...eligibleRun.survival, unseen: 7 }, catch: { ...eligibleRun.catch, unseen: 2 }, coverage: { n: 3, of: 4 }, returned: 11, chars: 13 };
+  const oddPair: Paired = { ...pe, helped: ["zp2", "a0"], facts: { helped: 1, hurt: 2, p: 0.11111 }, errors: { helped: 3, hurt: 4, p: 0.22222 }, p: 0.33333 };
+  assert(JSON.stringify(armRow(odd)) === JSON.stringify({ survival: 0.741, catch: 0.556, coverage: 0.75, contested: 0, left_out_facts: 5, left_out_errors: 3, unseen_errors: 2, returned: 11, chars: 13 }),
+    `the row holds each field from its own source: coverage its own rate, unseen the errors' (2) not the facts' (7) (${JSON.stringify(armRow(odd))})`);
+  const oddSec = eligibleSection(odd, oddPair);
+  assert(JSON.stringify({ ...oddSec, floor: undefined }) === JSON.stringify({ floor: undefined, facts: { helped: 1, hurt: 2, p: 0.111 }, errors: { helped: 3, hurt: 4, p: 0.222 }, mixed_p: 0.333, helped: ["a0", "zp2"], hurt: ["md2", "pw2", "qs2", "sf2"], left_out: ["hs1", "ln2", "md1", "pw1", "qs1", "sf1", "tm1", "zp1"] })
+      && JSON.stringify(oddSec.floor) === JSON.stringify(floorOf(odd)),
+    `…and the section each count and p from its own source, the items sorted (${JSON.stringify({ ...oddSec, floor: undefined })})`);
   assert(compareToFloor(eligibleRun, floorOf(eligibleRun)).failures.length === 0 && compareToFloor(scoreArm(fakeObservation("default", { ...expE, zp2: "left_out" }, { reader: "eligible" })), floorOf(eligibleRun)).failures.some((f) => /has wrong: zp2/.test(f)),
     "the eligible reader's floor fails by name when the mode starts leaving out a fact it kept");
 
@@ -666,8 +677,9 @@ if (has("--self-check")) {
       const then = `helped ${rp.helped.join(",") || "none"}, hurt ${rp.hurt.join(",") || "none"}`;
       assert(now === then, `the eligible reader's pair against the labelled one is the recorded one (${now}${now === then ? "" : `; recorded ${then} — re-record if the change is meant`})`);
       // Review pass 1: the rest of what the record keeps of this reader — its partition (left out, facts and errors
-      // apart; unseen), cost and the pair's counts and p — held exactly too, so a run that moves what the mode left out
-      // without moving who is right, or a record written wrong, fails here.
+      // apart, and by item; unseen), cost and the pair's counts and p — held exactly too, so a run that moves what the
+      // mode left out without moving who is right, or a record edited by hand or left stale, fails here. A writer that
+      // writes a field wrong writes it wrong on both sides: the self-check's rows of known answer hold that (pass 2).
       const diffs = (a: Record<string, unknown>, b: Record<string, unknown>) => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]));
       const rowNow = armRow(run.eligible), rowThen = recorded.arms[armKey(run.eligible)] ?? {};
       const secNow = eligibleSection(run.eligible, ep);

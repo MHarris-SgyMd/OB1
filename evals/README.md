@@ -6767,9 +6767,10 @@ size, the counts left out and kept, and the page.
 Retrieval is not the same set for the two readers. The labelled reader's is
 its top 5. The eligible reader's is its page plus every unfit row of its
 window, so an error ranked past 5 that the mode left out would be caught
-inside the rate. That is inert here, because the similarity threshold holds
-every window to seven rows or fewer, and the one subject with more than five
-items has nothing unfit.
+inside the rate. That is inert here: each window holds only its own
+subject's items (the labelled reader returns 34, each subject's item count
+capped at five), seven at most, and the one subject with more than five items
+has nothing unfit.
 
 ```
 arm            reader   survival            catch               coverage            contested  left f/e  unseen-err  returned  chars
@@ -6799,11 +6800,12 @@ items, not a sample.
   agent's pw2 contradicts the operator's pw1 with a number, so the judge
   proposes pw2 over it. The mode leaves out pw1 as the side that would fall,
   and the actor rule then sees no operator on the subject and states pw2.
-- **This corpus can show only the mode's cost.** Its three real corrections
-  carry `supersedes`, so the judge never pairs them. Every pair it does judge
-  has a wrong newer side, apart from the one false positive. So no case here
-  has the mode right where the labels are not, and its benefit is unmeasured
-  (SMD-5599 adds one).
+- **This corpus barely tests the mode's benefit.** Its three real
+  corrections carry `supersedes`, so the judge never pairs them, and four of
+  the five pairs it judges have a wrong newer side. The one benefit shown is
+  the false positive's newer side, zp2. A real correction captured without
+  `supersedes`, which the mode would settle rightly and the labels would
+  contest, is unmeasured (SMD-5599 adds one).
 - **So the mode stays opt-in,** the default action. Whether it would help on
   balance turns on how often a real judge's newer side is the right one: with
   the stub it is always the newer, by construction, and a real judge's rate is
@@ -6815,7 +6817,8 @@ items, not a sample.
 default arm's, and holds exactly its pair by item, its row (rates, what it left
 out, cost) and its section. A change to the rule or the mode that moves the
 number fails by name and is re-recorded on purpose. So does an improvement in
-either reader, since it moves the pair. The record is SMD-3900's record of
+either reader, since it moves the pair. The section names what the mode left
+out by item, and the arm holds the reply's reasons to `revalidate`'s. The record is SMD-3900's record of
 PR 4.
 
 ## Can the read model be rebuilt without re-embedding the world? The incremental replay, measured (SMD-1998)

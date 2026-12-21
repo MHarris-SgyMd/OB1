@@ -46,9 +46,10 @@
  * unfit row of its window, so an error ranked past READER_K that the mode left
  * out is caught inside the rate where the labelled reader never saw it, and a
  * fit item the page reaches past READER_K is the mode's. Inert on the committed
- * corpus: the threshold holds every window to seven rows or fewer, and the one
- * subject with more than READER_K items has nothing unfit (SMD-5599 adds both
- * cases).
+ * corpus: each window holds only its own subject's items (the labelled reader
+ * returns 34, each subject's item count capped at READER_K), seven at most,
+ * and the one subject with more than READER_K items has nothing unfit
+ * (SMD-5599 adds both cases).
  */
 
 import { DEFAULT_CANDIDATES } from "../server-portable/consolidate.ts";
@@ -280,9 +281,8 @@ export const READERS: ReaderPolicy[] = ["labels", "blind", "eligible"];
 /**
  * The window the eligible mode judges for a page of READER_K: the server's
  * priorityWindow, min(100, 4 × limit) (core/search-window.ts; the self-check
- * holds the two equal). The similarity threshold can cut it shorter, on both
- * searches alike: on the committed corpus no subject's window passes seven
- * rows.
+ * holds the two equal). A search can return fewer, on both searches alike: on
+ * the committed corpus each window is its subject's own items, seven at most.
  */
 export const ELIGIBLE_WINDOW = Math.min(100, 4 * READER_K);
 
@@ -578,9 +578,10 @@ export type WritePathBaseline = {
   /**
    * The eligible reader against the labelled one, on the default arm (SMD-3900
    * PR 4): its own floor, which the gate holds as it holds the default arm's,
-   * and the pair, by item, with a p per population.
+   * the pair, by item, with a p per population, and the items its mode left
+   * out, by id (review pass 2: counts alone passed a swap).
    */
-  eligible?: { floor: Floor; facts: McNemarCounts; errors: McNemarCounts; mixed_p: number; helped: string[]; hurt: string[] };
+  eligible?: { floor: Floor; facts: McNemarCounts; errors: McNemarCounts; mixed_p: number; helped: string[]; hurt: string[]; left_out: string[] };
 };
 
 export const round3 = (x: number | null): number | null => (x === null ? null : Math.round(x * 1000) / 1000);
