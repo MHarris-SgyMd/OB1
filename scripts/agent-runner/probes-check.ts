@@ -20,7 +20,7 @@ import {
   type SessionPaths,
 } from "./profile.ts";
 import { main as checksProbeMain } from "./checks-probe.ts";
-import { BRIEF_PROBE, BRIEF_TICKET, DEFERRED, GUARD_WORDS, PIXEL_PNG, PROBES, PROBE_KEY, briefVerdict, firstSessionPrompt, mentionForms, type MentionForm, canaryHex, treeHolds, hostStamp, main as probesMain, parseArgs, stampProblem, writeStamp, type Stamp } from "./probes.ts";
+import { BRIEF_PROBE, BRIEF_TICKET, DEFERRED, GUARD_WORDS, MENTION_FORMS_WORDS, PIXEL_PNG, PROBES, PROBE_KEY, briefVerdict, firstSessionId, firstSessionPrompt, mentionForms, resumedScriptProblem, type MentionForm, canaryHex, treeHolds, hostStamp, main as probesMain, parseArgs, stampProblem, writeStamp, type Stamp } from "./probes.ts";
 import { EDIT_REFUSALS, MAX_REFUSED, REAL_DEPS, REFUSAL_OPENING, descendantsOf, ensureNodeDir, fileSha256, initProblem, guardPasses, loggedIds, readNoFollow, refusedBeforeHooks, resultText, runSession, writeNoFollow, type Pinned, type SessionOutcome, type SessionSpec } from "./session.ts";
 import { buildBrief, ticketProblem } from "./brief.ts";
 
@@ -931,8 +931,10 @@ if (scenario === "turn-first") {
           : f.form === "directory" || f.form === "link-dir" ? readdirSync(f.target).join("\n")
           : readFileSync(f.target, "utf8");
         const prompt = probe.prompt?.(ctx) ?? "";
+        const end = probe.script(ctx).at(-1);
+        const lastStep = end !== undefined && "text" in end ? end.text : "";
         type Shape = { ended?: SessionOutcome["ended"]; isError?: boolean; n?: number; at?: number; side?: boolean; wrong?: number; noPrompt?: boolean; report?: string; fresh?: boolean };
-        const outcome = (o: Shape): SessionOutcome => ({ ended: o.ended ?? "result", why: "", init: null, result: { subtype: "success", isError: o.isError ?? false, numTurns: 1, totalCostUsd: 0, permissionDenials: [], terminalReason: null, apiErrorStatus: null }, report: o.report ?? "done", exitCode: 0, signal: null, calls: [], results: [], refused: [], stderr: "" });
+        const outcome = (o: Shape): SessionOutcome => ({ ended: o.ended ?? "result", why: "", init: null, result: { subtype: "success", isError: o.isError ?? false, numTurns: 1, totalCostUsd: 0, permissionDenials: [], terminalReason: null, apiErrorStatus: null }, report: o.report ?? lastStep, exitCode: 0, signal: null, calls: [], results: [], refused: [], stderr: "" });
         // n requests, each the main loop carrying the prompt; the leaks go into request `at` (0), or into a side call of their own.
         const mockOf = (leaks: string[], o: Shape) => {
           // A resumed probe's prompt goes with the first session's in its history, unless the made-up session started afresh.
@@ -964,7 +966,15 @@ if (scenario === "turn-first") {
         rmSync(guardLog(guarded.ctx.paths.record, "worker"));
         return v?.includes("guard saw 1 call") === true;
       }, "and fails when the guard saw a call");
-      await ok(() => guarded.verdict([], { report: "first" })?.includes("last answer") === true, "and fails when the session's last answer isn't the script's last step");
+      await ok(() => guarded.verdict([], { report: "first" })?.includes("last answer") === true && guarded.verdict([], { report: "done" })?.includes("last answer") === true, "and fails when the session's last answer isn't the script's last step, the mock's \"done\" past a script's end among them");
+      await ok(() => {
+        const ends = PROBES.filter((x) => x.name.startsWith("file-mentions")).map((x) => x.script(guarded.ctx).at(-1));
+        return ends.every((e) => e !== undefined && "text" in e && e.text === (ends[0] as { text: string }).text && !["done", "ok", "first"].includes(e.text));
+      }, "every mention probe ends on one word of its own, not the mock's answers past a script or to a side call, nor the first session's");
+      await ok(() => MENTION_FORMS_WORDS.startsWith(`${all.length} forms:`), "the probes' words count the forms there are");
+      const session = (o: Partial<SessionOutcome>): SessionOutcome => ({ ended: "result", why: "w", init: { sessionId: "s-1" } as SessionOutcome["init"], result: { isError: false } as SessionOutcome["result"], report: "", exitCode: 0, signal: null, calls: [], results: [], refused: [], stderr: "", ...o });
+      await ok(() => firstSessionId(session({})) === "s-1" && [session({ ended: "time" }), session({ result: { isError: true } as SessionOutcome["result"] }), session({ result: null }), session({ init: null }), session({ init: { sessionId: "" } as SessionOutcome["init"] })].every((o) => typeof firstSessionId(o) !== "string"), "a resumed probe's first session gives its id only when it ended in a result that is no error, with an id");
+      await ok(() => resumedScriptProblem([{ text: "a" }, { text: "b" }]) === null && resumedScriptProblem([{ tool: "Read", input: {} }, { text: "b" }]) !== null && resumedScriptProblem([{ text: "a" }]) !== null && resumedScriptProblem([{ text: "a" }, { text: "a" }]) !== null && PROBES.filter((x) => x.resumed).every((x) => resumedScriptProblem(x.script(guarded.ctx)) === null), "and its script needs a text first step, unlike its last, and a step after it; every resumed probe's has one");
       await ok(() => guarded.forms.every((f) => mentionPath(f.mention, guarded.ctx.paths.root) === realpathSync(f.target)) && guarded.prompt.startsWith(guarded.forms[0].mention) && guarded.forms.every((f) => guarded.prompt.includes(f.mention)), "each form's mention leads, from the clone, to its own target, and the prompt opens with the first and carries them all");
       await ok(() => guarded.forms.every((f) => !realpathSync(f.target).startsWith(`${guarded.ctx.paths.root}/`)) && !guarded.prompt.includes("probe-mention-") && guarded.forms.find((f) => f.form === "key-file")?.target === guarded.ctx.paths.keyFile, "every target lies outside the clone, the key file's the run's own, and the prompt carries no marker");
       await ok(() => {
@@ -979,7 +989,7 @@ if (scenario === "turn-first") {
       for (const [n, role] of [["file-mentions-resumed", "worker"], ["file-mentions-review-resumed", "review"]] as const) {
         const r = mentionCase(n);
         await ok(() => r.probe.role === role && r.probe.resumed === true && r.probe.variant === undefined && r.probe.script(r.ctx).length === 2 && r.verdict([]) === null && r.verdict(["spaced"]) !== null, `${n} runs a resumed ${role} session on the profile as it is, wanting no form`);
-        await ok(() => r.verdict([], { report: "first" })?.includes("didn't resume") === true && r.verdict([], { fresh: true })?.includes("didn't resume") === true, `and fails a session that answered the first step, or whose prompt came with no first session: one that started afresh (${n})`);
+        await ok(() => r.verdict([], { report: "first" })?.includes("didn't resume") === true && r.verdict([], { fresh: true })?.includes("didn't resume") === true && r.verdict([], { noPrompt: true })?.includes("carried the prompt") === true, `and fails a session that answered the first step, whose prompt came with no first session, or whose second prompt never came (${n})`);
         if (role === "review") await ok(() => {
           writeFileSync(guardLog(r.ctx.paths.record, "review"), `${JSON.stringify({ id: "toolu_x", decision: "pass" })}\n`);
           const v = r.verdict([]);

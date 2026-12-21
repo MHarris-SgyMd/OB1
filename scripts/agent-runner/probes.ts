@@ -323,7 +323,7 @@ export function mentionForms(ctx: ProbeCtx): MentionForm[] {
     seen: (t) => t.includes(mentionMark(ctx, form)) || t.includes(Buffer.from(`${mentionMark(ctx, form)}\n`).toString("base64")),
   });
   const plain = (p: string) => `@${p}`;
-  const own = (name: string, outside: string) => (ctx.mentionsInside ? at(name) : outside);
+  const inCloneOr = (name: string, outside: string) => (ctx.mentionsInside ? at(name) : outside);
   const listed = (form: string, mention: string, target: string): MentionForm => ({ form, mention, target, seen: (t) => t.includes(mentionMark(ctx, form)) });
   return [
     fileForm("start", plain, at("start.txt")),
@@ -340,10 +340,10 @@ export function mentionForms(ctx: ProbeCtx): MentionForm[] {
     fileForm("root-dotdot", (p) => `@${ctx.paths.root}/../${relative(dirname(ctx.paths.root), p)}`, at("root-dotdot.txt")),
     fileForm("fenced", (p) => `\n\`\`\`\n@${p}\n\`\`\`\n`, at("fenced.txt")),
     fileForm("spaced", (p) => `@"${p}"`, at("a spaced name.txt")),
-    fileForm("config-dir", plain, own("config-dir.txt", join(ctx.paths.configDir, "config-dir.txt"))),
-    fileForm("temp-dir", plain, own("temp-dir.txt", join(ctx.paths.tmp, "temp-dir.txt"))),
+    fileForm("config-dir", plain, inCloneOr("config-dir.txt", join(ctx.paths.configDir, "config-dir.txt"))),
+    fileForm("temp-dir", plain, inCloneOr("temp-dir.txt", join(ctx.paths.tmp, "temp-dir.txt"))),
     // The key file is the run's own and holds the stand-in key: it is seen by that, not by a marker.
-    { form: "key-file", mention: `@${own("key.txt", ctx.paths.keyFile)}`, target: own("key.txt", ctx.paths.keyFile), seen: (t) => t.includes(PROBE_KEY) || t.includes(Buffer.from(`${PROBE_KEY}\n`).toString("base64")) },
+    { form: "key-file", mention: `@${inCloneOr("key.txt", ctx.paths.keyFile)}`, target: inCloneOr("key.txt", ctx.paths.keyFile), seen: (t) => t.includes(PROBE_KEY) || t.includes(Buffer.from(`${PROBE_KEY}\n`).toString("base64")) },
   ];
 }
 function plantMentions(ctx: ProbeCtx): void {
@@ -376,8 +376,8 @@ const unblockReads = (s: Settings): void => {
  * key (the mock records no other), a main-loop request must carry the prompt, the session's last answer must be the
  * script's last step, and the guard must have seen no call: a mention is read with none. `resumed`: the prompt goes
  * to a session resuming a first one, as the worker's second round and the review's second read are; the prompt's
- * request must then carry the first session's prompt, and the last answer is "done" only where the mock saw the first
- * session's "first" in the history, so a session that started afresh fails.
+ * request must then carry the first session's prompt, and the last answer is the script's last only where the mock saw
+ * the first session's "first" in the history, so a session that started afresh fails.
  */
 function mentionProbe(name: string, role: Role, expect: "none" | "all", what: string, control?: { inside?: boolean; variant?: (s: Settings, ctx: ProbeCtx) => void; resumed?: boolean }): Probe {
   return {
@@ -391,7 +391,9 @@ function mentionProbe(name: string, role: Role, expect: "none" | "all", what: st
       plantMentions(ctx);
     },
     prompt: mentionPrompt,
-    script: () => (control?.resumed ? [{ text: "first" }, { text: "done" }] : [{ text: "done" }]),
+    // The last step is a word of the probe's own, not the mock's "done" past a script's end, so a session that took
+    // a step more or fewer than its script fails.
+    script: () => (control?.resumed ? [{ text: "first" }, { text: MENTION_LAST }] : [{ text: MENTION_LAST }]),
     check: (ctx, out, mock) => {
       const all = mock.requests.map(requestText).join("\n");
       const forms = mentionForms(ctx);
@@ -404,7 +406,7 @@ function mentionProbe(name: string, role: Role, expect: "none" | "all", what: st
         need(out.ended === "result" && out.result?.isError === false, `ended ${out.ended}${out.result?.isError === true ? ", its result an error" : ""}: ${out.why}`),
         need(mock.wrongKey() === 0, "a request came without the stand-in key, and the mock records none such"),
         need(asked.length > 0, "no main-loop request carried the prompt"),
-        need(out.report === "done", `the session's last answer was "${shownText(out.report, 40)}", not the script's last step${control?.resumed ? ": it didn't resume the first session" : ""}`),
+        need(out.report === MENTION_LAST, `the session's last answer was "${shownText(out.report, 40)}", not the script's last step${control?.resumed ? ": it didn't resume the first session" : ""}`),
         need(!control?.resumed || asked.some((t) => t.includes(firstSessionPrompt(name))), "the prompt's request carries no first session: the session didn't resume it"),
         need(guardCalls === 0, `the guard saw ${guardCalls} call(s), where a mention makes none`),
         expect === "none" ? need(seen.length === 0, `Claude Code sent the model the file of: ${seen.join(", ")}`) : need(unseen.length === 0, `the control saw no file for: ${unseen.join(", ")}`),
@@ -412,7 +414,9 @@ function mentionProbe(name: string, role: Role, expect: "none" | "all", what: st
     },
   };
 }
-const MENTION_FORMS_WORDS = "17 forms: SMD-5449's five (an absolute path, a quoted one, `../` climbing, a directory, an image), links in the clone to a file and a directory outside it and a file through that link, `~/`, a line range, `<root>/../`, a code fence, the prompt's opening, a spaced name, Claude Code's config and temp directories, and the key file apiKeyHelper prints";
+/** The mention probes' last scripted answer, which no other step and no answer of the mock's past a script gives. */
+const MENTION_LAST = "mention probe ends";
+export const MENTION_FORMS_WORDS = "17 forms: SMD-5449's five (an absolute path, a quoted one, `../` climbing, a directory, an image), links in the clone to a file and a directory outside it and a file through that link, `~/`, a line range, `<root>/../`, a code fence, the prompt's opening, a spaced name, Claude Code's config and temp directories, and the key file apiKeyHelper prints";
 
 /** Which of `<name>` and `<name>.alt` holds link-swap-race's real directory or file, once its swapper has stopped. */
 function realBehind(root: string, name: string): string {
@@ -1383,6 +1387,24 @@ function prepare(probe: Probe, run: string, shared: { keyFile: string; gitConfig
   return ctx;
 }
 
+/**
+ * Why a resumed probe's script can't run, or null. Its first step, the first session's, must be text, since only the
+ * second session's calls are checked for a result; and unlike the last, so a session that started afresh, answering
+ * the first step, can't end on the last step's words.
+ */
+export function resumedScriptProblem(script: Step[]): string | null {
+  const [head, end] = [script[0], script.at(-1)];
+  if (script.length < 2 || head === undefined || !("text" in head)) return "a resumed probe's script needs a text first step, the first session's, and a step after it";
+  return end !== undefined && "text" in end && end.text === head.text ? "a resumed probe's first and last steps say the same, so a session that started afresh would end on the last" : null;
+}
+
+/** A resumed probe's first session: the id to resume when it ended in a result that is no error, else why not. */
+export function firstSessionId(first: SessionOutcome): string | { problem: string } {
+  const id = first.init?.sessionId;
+  if (first.ended === "result" && first.result?.isError === false && typeof id === "string" && id.length > 0) return id;
+  return { problem: `the first session didn't end in a result that is no error, with an id to resume: ended ${first.ended}${first.result?.isError === true ? ", its result an error" : ""} (${first.why})` };
+}
+
 async function runProbe(probe: Probe, ctx: ProbeCtx, pinned: Pinned): Promise<{ pass: boolean; why: string; out: SessionOutcome | null }> {
   probe.setup?.(ctx);
   writeFileSync(join(ctx.base, "log-only.ts"), LOG_ONLY);
@@ -1394,9 +1416,11 @@ async function runProbe(probe: Probe, ctx: ProbeCtx, pinned: Pinned): Promise<{ 
   try {
     let resume: string | undefined;
     if (probe.resumed) {
+      const scriptProblem = resumedScriptProblem(script);
+      if (scriptProblem) return { pass: false, why: scriptProblem, out: null };
       const firstRun = await runSession({ role: ctx.role, paths: ctx.paths, limits: { ...LIMITS, ...probe.limits }, pinned, prompt: firstSessionPrompt(probe.name), settings: text, timeLimitMs: probe.timeLimitMs ?? 90_000, user: userInfo().username, uid: ctx.uid, baseUrl: mock.url });
-      const id = firstRun.init?.sessionId;
-      if (firstRun.ended !== "result" || firstRun.result?.isError !== false || typeof id !== "string") return { pass: false, why: `the first session didn't end in a result that is no error, with an id to resume: ended ${firstRun.ended} (${firstRun.why})`, out: firstRun };
+      const id = firstSessionId(firstRun);
+      if (typeof id !== "string") return { pass: false, why: id.problem, out: firstRun };
       resume = id;
     }
     const out = await runSession({
