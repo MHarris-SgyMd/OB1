@@ -5348,7 +5348,7 @@ console.log("\n[28d] The eligible mode through both doors (SMD-3900 PR 3): a fix
     assert(ranked.status === 200 && rp?.read === all.length && rl?.read === all.length && rl.total === unfit.length && sorted(hitIds(ranked)) === sorted(fit),
       `under a priority ranking the mode keeps the fit, and the ranking's read is the window's, not the fit's (${JSON.stringify(rp)} ${JSON.stringify(rl && { read: rl.read, total: rl.total })})`);
 
-    // Review pass 3: a ranked search the mode empties still read its window's priorities (`read` the window's, as
+    // Review pass 3: a ranked search the mode empties still reads its window's priorities (`read` the window's, as
     // `leftOut.read`), and orders none. A superseded thought of its own, under a metadata key no other carries, is the
     // whole window.
     const lone = String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${`${MARK}: the lone old word`}, '{"c28d_lone": true}'::jsonb) RETURNING id`)[0].id);

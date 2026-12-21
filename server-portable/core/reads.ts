@@ -976,13 +976,13 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
   const r = await runSearch(ctx, principal, { tool: "search_thoughts", arm: "hybrid", query, limit: window, threshold, recencyWeight: recency_weight, filter: f.filter, preferCurrent: prefer_current, minTrust: min_trust, unlogged: ranked || eligible });
   if (r.refusal) return refuse(r.refusal);
   let data = r.rows;
-  // The rule over the window, before the ranking and the cut to `limit`: what it leaves out is no candidate for either.
-  // A literal-only answer (the provider away) is judged alike: the verdict reads no vector.
   let leftOut: LeftOut | undefined;
   // What the window read, before the mode's filter. The priority ranking reads the priorities of all of it and orders
   // the fit, so its `read` and `known` are of one set, the window, whatever the mode left out (review pass 3: passes 1
   // and 2 gave `read` the window's and `known` the fit's, and an emptied window no read at all).
   const windowRows = data;
+  // The rule over the window, before the ranking and the cut to `limit`: what it leaves out is no candidate for either.
+  // A literal-only answer (the provider away) is judged alike: the verdict reads no vector.
   if (eligible && data.length) {
     const judged = keepEligible(data, await eligibilityAmong(await ctx.store(), data.map((t) => t.id)));
     data = judged.kept;

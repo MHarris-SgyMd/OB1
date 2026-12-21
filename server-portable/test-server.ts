@@ -16311,7 +16311,7 @@ console.log("\n[47] The eligible mode (SMD-3900 PR 3): the verdicts read from th
     validity: { state: validity, found: validity === "unknown" ? "unchallenged" : validity, records: [], settled: null }, review: { state: review, records: [] },
     freshness: { state: freshness, kinds: [], records: [] }, unread: [] });
 
-  // The read: distinct, lower-cased ids in calls of at most 100; each id's verdict by the rule.
+  // The read: distinct ids, trimmed and lower-cased, in calls of at most 100; each id's verdict by the rule.
   const asked: string[][] = [];
   const many = Array.from({ length: 150 }, (_, i) => id(i));
   const storeOf = (answer: (ids: string[]) => unknown) => ({ thoughtValidity: async (ids: string[]) => { asked.push(ids); return answer(ids); } }) as never;
@@ -16339,7 +16339,8 @@ console.log("\n[47] The eligible mode (SMD-3900 PR 3): the verdicts read from th
       && noVerdict.includes(id(99)),
     `the page keeps the fit in its order (legacy fresh); the rest counted by reason in the rule's order, a thought superseded and stale under each, unknown a reason; a row with no verdict a fault (${JSON.stringify(leftOut)})`);
 
-  // The line: none without the mode; none left out; some, by reason, the double count said; one of no shape.
+  // The line: none without the mode; none left out; some, by reason, the double count said and a higher limit said not
+  // to bring them back; one of no shape.
   const two = { read: 4, kept: 2, total: 2, reasons: [{ axis: "validity", state: "superseded", count: 2 }, { axis: "freshness", state: "stale", count: 1 }] };
   assert(say.leftOutNote({}) === null && say.leftOutNote({ leftOut: { read: 3, kept: 3, total: 0, reasons: [] } }) === "Eligible mode: only thoughts fit to act on; none of the 3 read was left out."
       && say.leftOutNote({ leftOut: two }) === "Eligible mode: only thoughts fit to act on; 2 of the 4 read left out (superseded 2, freshness stale 1; a thought with two reasons counted under each); a higher limit does not bring those back."
@@ -16369,8 +16370,8 @@ console.log("\n[47] The eligible mode (SMD-3900 PR 3): the verdicts read from th
       && lOff.content[0].text === "No thoughts found.",
     `the pages: the mode's line and field only under it, an empty search saying what it left out, an emptied list page giving its cursor (${lEmpty.content[0].text.replace(/\n/g, " ⏎ ").slice(0, 160)})`);
 
-  // Review pass 2: under the mode the ranking's note says only the fit were ranked; a list page that read nothing says
-  // no thoughts were found.
+  // Review pass 2: under the mode the ranking's note names the mode, and not without it; a list page that read nothing
+  // says no thoughts were found.
   const rankedNote = searchOf({ leftOut: { read: 40, kept: 30, total: 10, reasons: [{ axis: "validity", state: "superseded", count: 10 }] },
     priority: { weight: 0.5, min: null, window: 40, read: 40, kept: 10, known: 5, weights: null, span: 5.8 } }).content[0].text;
   const readNone = say.renderListThoughts({ ok: true, value: { thoughts: [], sort: "newest", cursor: null, leftOut: { read: 0, kept: 0, total: 0, reasons: [] } } } as never).content[0].text;

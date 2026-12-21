@@ -486,14 +486,18 @@ export function versionLine(h: { version?: unknown }): string | null {
   return `Version: fingerprint ${r.fingerprint}, seq ${r.seq === null ? "null (no event in its log)" : r.seq}`;
 }
 
-/** The rule's reasons as a reply reads them: an axis it knows and a state that is a word (eligible.ts's IneligibleReason). */
 const REASON_AXES = new Set(["thought", "validity", "review", "freshness"]);
+/**
+ * A reason of the rule's as a reply reads it (eligible.ts's IneligibleReason): an axis it knows, and a state that is a
+ * word of at most 20 lower-case letters or underscores.
+ */
 const isReason = (r: unknown): r is IneligibleReason =>
   r !== null && typeof r === "object" && REASON_AXES.has(String((r as { axis?: unknown }).axis)) && typeof (r as { state?: unknown }).state === "string" && /^[a-z_]{1,20}$/.test((r as { state: string }).state);
 const isCount = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
 /**
  * A page's `leftOut` as the reply reads it (SMD-3900 PR 3): undefined where the value carries none (the mode off, or a
- * REST core before it), null where it is of no such shape. One reading for the note and the field.
+ * REST core before it), null where it is of no such shape. One reading for the mode's line, the priority note's word,
+ * the field and an empty list page's reply.
  */
 function leftOutRead(v: { leftOut?: unknown }): LeftOut | null | undefined {
   if (v.leftOut === undefined) return undefined;
@@ -504,7 +508,8 @@ function leftOutRead(v: { leftOut?: unknown }): LeftOut | null | undefined {
 }
 /**
  * The priority note's word on the mode (review pass 3): the ranking read the whole window's priorities, and the mode
- * left the unfit out of its order or its floor. Nothing without the mode, or where it left none out.
+ * left the unfit out of its order or its floor. Nothing without the mode, where its value is of no shape, or where it
+ * left none out.
  */
 const modeBeforeRanking = (v: { leftOut?: unknown }): string => {
   const r = leftOutRead(v);
@@ -517,7 +522,8 @@ const leftOutField = (v: { leftOut?: unknown }): { leftOut?: LeftOut | null } =>
 };
 /**
  * The eligible mode's line: what it left out of what it read, by reason (a thought with two reasons counted under
- * each); none where the mode is off.
+ * each), and that a higher limit does not bring those back; a read of nothing said so, and a value of no shape said
+ * as not read; none where the mode is off.
  */
 export function leftOutNote(v: { leftOut?: unknown }): string | null {
   const r = leftOutRead(v);
@@ -526,7 +532,8 @@ export function leftOutNote(v: { leftOut?: unknown }): string | null {
   if (r.read === 0) return "Eligible mode: only thoughts fit to act on; nothing was read.";
   if (r.total === 0) return `Eligible mode: only thoughts fit to act on; none of the ${r.read} read was left out.`;
   const counted = r.reasons.reduce((n, x) => n + x.count, 0);
-  // Review pass 3: said here once, for every note that advises a higher limit (passes 1 and 2 put it in two of them).
+  // Review pass 3: that a higher limit does not bring those back is said here, once, for every note that advises
+  // raising limit (passes 1 and 2 put a qualifier in two of those notes).
   return `Eligible mode: only thoughts fit to act on; ${r.total} of the ${r.read} read left out (${r.reasons.map((x) => `${reasonWords(x)} ${x.count}`).join(", ")}${counted > r.total ? "; a thought with two reasons counted under each" : ""}); a higher limit does not bring those back.`;
 }
 
@@ -1380,15 +1387,16 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
     if (data.some((t) => t.relations === null)) notes.push(RELATIONS_UNREAD);
     notes.push(...settledNotes(data));
     if (anyStale(data)) notes.push(STALE_KEY);
-    // prefer_current's window rides the value once; the note reads it off the first row.
     // SMD-3900 PR 3: under the eligible mode, what it read and left out.
     const left = leftOutNote(v);
     if (left) notes.push(left);
+    // prefer_current's window rides the value once; the note reads it off the first row.
     const current = currentNote(data.map((t) => ({ demoted: t.demoted, window: v.window ?? undefined })), reranked);
     if (current) notes.push(current);
     // SMD-3668: how priority ranked or filtered the window.
     const prio = priorityNote(v.priority);
-    // SMD-3900 PR 3, review pass 2: under the mode the ranking's `read` is the window's, and only its fit were ranked.
+    // SMD-3900 PR 3, review pass 3: the ranking read the whole window's priorities and ordered its fit; under the mode
+    // the note says how many the mode left out of its order (modeBeforeRanking).
     if (prio) notes.push(`${prio}${modeBeforeRanking(v)}`);
     // Without a vector there is no similarity to rank the rest by (SMD-2891).
     if (head.literalOnly && !literal) {
