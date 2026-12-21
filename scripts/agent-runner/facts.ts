@@ -204,7 +204,7 @@ export const LABELLED_QUERY = `query($team: String!, $label: String!, $initiativ
     state: { type: { eq: "backlog" } }
   }) {
     pageInfo { hasNextPage endCursor }
-    nodes { identifier state { name } }
+    nodes { identifier state { name } labels(first: 50) { nodes { name } } }
   }
 }`;
 
@@ -302,11 +302,14 @@ export async function readLabelled(gql: Gql, cfg: Config, initiative: string): P
   const out: string[] = [];
   let after: string | null = null;
   for (let page = 0; page < 20; page++) {
-    type Page = { issues: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: { identifier: string; state?: { name?: string } | null }[] } };
+    type Page = { issues: { pageInfo: { hasNextPage: boolean; endCursor: string | null }; nodes: { identifier: string; state?: { name?: string } | null; labels?: { nodes?: { name?: string }[] } | null }[] } };
     const data: Page = await strict<Page>(gql, LABELLED_QUERY, { team: cfg.team, label: READY_LABEL, initiative, after });
     // The state named Backlog alone, as the selection's board check and the mirror read Backlog (SMD-5000 PR 2b review
     // pass 1: a backlog-type state of another name was listed, and the mirror read it again every tick to no end).
-    out.push(...data.issues.nodes.filter((n) => n.state?.name === "Backlog").map((n) => n.identifier));
+    // And none handed back to a person: the mirror leaves those alone, and listed they were read again every tick to no
+    // write (review pass 2).
+    const handedBack = (n: Page["issues"]["nodes"][number]): boolean => (n.labels?.nodes ?? []).some((l) => l.name === HANDED_BACK_LABEL);
+    out.push(...data.issues.nodes.filter((n) => n.state?.name === "Backlog" && !handedBack(n)).map((n) => n.identifier));
     if (!data.issues.pageInfo.hasNextPage) return out;
     after = data.issues.pageInfo.endCursor;
   }

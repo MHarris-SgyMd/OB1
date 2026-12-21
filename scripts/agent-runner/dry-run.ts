@@ -1378,9 +1378,9 @@ async function selfCheck(): Promise<number> {
     const labelled = await readLabelled(async <T>(q: string, v: Record<string, unknown> = {}) => {
       labelledVars.push(v);
       const first = v.after === null;
-      return { data: { issues: { pageInfo: { hasNextPage: first, endCursor: first ? "c1" : null }, nodes: first ? [{ identifier: "SMD-7", state: { name: "Backlog" } }, { identifier: "SMD-6", state: { name: "Icebox" } }] : [{ identifier: "SMD-8", state: { name: "Backlog" } }] } } as T, errors: [] };
+      return { data: { issues: { pageInfo: { hasNextPage: first, endCursor: first ? "c1" : null }, nodes: first ? [{ identifier: "SMD-7", state: { name: "Backlog" } }, { identifier: "SMD-6", state: { name: "Icebox" } }, { identifier: "SMD-5", state: { name: "Backlog" }, labels: { nodes: [{ name: "agent-ready" }, { name: "agent-handed-back" }] } }] : [{ identifier: "SMD-8", state: { name: "Backlog" }, labels: { nodes: [{ name: "agent-ready" }] } }] } } as T, errors: [] };
     }, cfg, "i0");
-    await ok(() => labelled.join() === "SMD-7,SMD-8" && LABELLED_QUERY.includes("state { name }") && labelledVars[0].label === "agent-ready" && labelledVars[0].initiative === "i0" && labelledVars[1].after === "c1", "the labelled tickets are read by the ready label in the initiative, every page");
+    await ok(() => labelled.join() === "SMD-7,SMD-8" && LABELLED_QUERY.includes("state { name }") && LABELLED_QUERY.includes("labels(first: 50) { nodes { name } }") && labelledVars[0].label === "agent-ready" && labelledVars[0].initiative === "i0" && labelledVars[1].after === "c1", "the labelled tickets are read by the ready label in the initiative, every page");
   });
 
   await section("the approvals as the brain answers them (SMD-5000 PR 2a)", async () => {

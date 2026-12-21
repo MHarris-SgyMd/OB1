@@ -41,7 +41,10 @@ const inBacklog = (t: Pick<Ticket, "stateType" | "stateName">): boolean => t.sta
  * The mirror's plan: label each Backlog ticket on the board whose verdict passed the approval check and doesn't carry the
  * label or the hand-back label; unlabel each Backlog ticket the selection read labelled with no approval that counts,
  * but one whose run records can't say (review pass 1: an unreadable record held every ticket, and the mirror took the
- * label off approved ones). With no labelled list read, nothing is unlabelled.
+ * label off approved ones), and one the runner holds: its last run not ended, or published with its draft PR open
+ * (review pass 2: a published ticket dragged back to Backlog, or one whose move to In Progress is owed, read as no
+ * approval, and the rework rule then read the label's absence, and step 0's put-back, as a person's act). With no
+ * labelled list read, nothing is unlabelled.
  */
 export function mirrorPlan(input: MirrorInput): MirrorPlan {
   const { readyLabelId, handedBackLabelId } = input.board;
@@ -52,11 +55,16 @@ export function mirrorPlan(input: MirrorInput): MirrorPlan {
       const a = verdictOf.get(t.identifier)?.approval;
       return a ? [{ identifier: t.identifier, by: a.decider.name }] : [];
     });
-  const recordsSay = (id: string): boolean => {
+  /**
+   * Whether the runner's records say the ticket is no run's of its own now: none, or its last one ended. A run's record
+   * keeps no outcome until it ends, a published one's until its PR does (approvals.ts `attemptEnd`), so an outcome is
+   * the end; review pass 2's mutant of a second test, of `endsAt`, could not be told from it.
+   */
+  const free = (id: string): boolean => {
     const last = input.approvals.lastRun(id);
-    return last === null || !("unreadable" in last);
+    return last === null || (!("unreadable" in last) && last.outcome !== null);
   };
-  return { add, remove: (input.labelled ?? []).filter(recordsSay) };
+  return { add, remove: (input.labelled ?? []).filter(free) };
 }
 
 /** What the mirror reads and writes through: Linear, the brain's fetch and key, and the config. */

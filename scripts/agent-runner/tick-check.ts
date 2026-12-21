@@ -726,6 +726,10 @@ export async function selfCheck(): Promise<number> {
       const blindWorld = world({ "SMD-7": { labelIds: ["L-ready"] } });
       const blindLines = await mirrorLabels(blindInput, { gql: blindWorld.gql, fetch: blindWorld.fetchM, brainKey: "bk", cfg: CFG_M });
       ok(mirrorPlan(blindInput).remove.length === 0 && blindLines.length === 0 && blindWorld.asked.length === 0 && blindWorld.writes.length === 0, "a ticket whose run records can't say keeps its label: no approval counting then says nothing of its approval (review pass 1)");
+      // Review pass 2: a ticket the runner holds keeps its label, its draft PR open or its run not ended; one whose run
+      // ended, its PR's end read, is the mirror's again.
+      const held = (last: ReturnType<MirrorInput["approvals"]["lastRun"]>): MirrorInput => ({ ...blind, approvals: { ...blind.approvals, lastRun: () => last } });
+      ok(mirrorPlan(held({ run: "r", startedAt: T0, outcome: null, endsAt: null })).remove.length === 0 && mirrorPlan(held({ run: "r", startedAt: T0, outcome: null, endsAt: T0 })).remove.length === 0 && mirrorPlan(held({ run: "r", startedAt: T0, outcome: "published", endsAt: "2026-11-05T00:00:00.000Z" })).remove.join() === "SMD-7" && mirrorPlan(held(null)).remove.join() === "SMD-7", "a ticket whose draft PR is open, or whose run hasn't ended, keeps its label; one whose run ended, or with none, is planned (review pass 2)");
 
       // A whole tick runs it: a ticket approved and unlabelled gets the mirror's line in the log, and the run goes on.
       const unlabelled = { ...issue("SMD-9"), labelIds: [] as string[] };

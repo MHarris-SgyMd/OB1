@@ -28,6 +28,9 @@ PR 2b of SMD-5000, the last of its code. PR 1a (OB1 PR 1147) added the approval 
 - Removals wait behind additions within the ten tickets. A board with more than ten tickets to change takes more than one tick to settle.
 - An approved ticket the runner won't take for another reason (assigned, delegated, blocked) carries the label: it says approved, not takeable.
 - A label added by hand to an unapproved Backlog ticket comes off at the next tick: the label is the mirror's, not a person's word.
+- Each label write moves the issue's Linear `updatedAt`, so board-sync copies the ticket again at its next pass (the text unchanged, the approval still matching). The `approve_ticket` advice to compare the copy's Linear time with Linear's may then wait one more pass.
+- The write reads the issue's labels and writes the whole set, as `moveToInProgress` and `handBack` do: a label a person changes in the milliseconds between is lost. Linear's add and remove fields would close it; they are not used, unverified here.
+- An add is written from the selection's listing, not read again: an approval withdrawn in between puts the label on for one tick.
 
 **Tests.** `tick-check.ts`: the mirror's own section (the plan, each write as one whole set, a removal refused when the ticket's own approvals give one that counts, a ticket handed back on its own read left, approvals unreadable on that read said, a refused write said, the cap) and two whole ticks (one labelling an approved ticket, one going to unlabel a labelled ticket with no approval). `board-check.ts`: `setReadyLabel` on, off, already as asked, and failing. `dry-run.ts`: `readTicketApprovals`' answers and the dry run's mirror line. Eight mutants of the mirror, the write cap, the one-ticket read and the tick's wiring are each caught (one, the tick reading no labelled list, survived the first rows: the second whole-tick row catches it).
 
@@ -39,4 +42,7 @@ PR 2b of SMD-5000, the last of its code. PR 1a (OB1 PR 1147) added the approval 
 | 1 | The docs said the label shows which tickets the runner would take; it shows which are approved (an approved ticket assigned or blocked carries it). They said each tick mirrors, where a tick with its gates closed doesn't. | cold-read | Said as the code does, the dry run's line naming a tick with its gates open. |
 | 1 | No row held the mirror's place (before the claims check and the candidates), the cap on removals, a records read that can't say, or a labelled read that fails. | cold-read | Rows for each; 14 mutants, each caught. |
 | 1 | A comment said the tick reads no labelled list. | cold-read | Said as it now is. |
+| 2 | A Backlog ticket the runner holds (its draft PR open, dragged back to Backlog by a person; or its move to In Progress owed) read as no approval, so the mirror took its label off; the rework rule then refused it as not labelled "as its publish left it", or read step 0's put-back as agent-ready added after agent-rework. | walkthrough | No removal from a ticket whose last run hasn't ended or whose PR is open; a row, a mutant caught. |
+| 2 | A labelled ticket also handed back was planned for removal every tick, read again and left, spending the budget for no write, and the dry run said it would take the label off. | walkthrough | The labelled read leaves out tickets carrying the hand-back label; a row, a mutant caught. |
+| 2 | Each label write moves Linear's `updatedAt`, and the whole-set write races a person's label edit; an add isn't read again. | walkthrough | Said in the limits above. |
 
