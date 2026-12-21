@@ -195,7 +195,7 @@ console.log("\n[5] The authorization ladder: a wrong key 401, a revoked one 401,
     }
   }
   assert(calls.length === 0, `…and no operation ran (${calls.length})`);
-  // In a caller's slot beside a caller's key, it is passed over, not taken for the caller.
+  // In a caller's slot beside a caller's key, a forwarder key is passed over, not taken for the caller.
   const beside = await json(await app.fetch(new Request("http://api/v1/whoami", { headers: { "x-brain-key": "fwd-raw", authorization: "Bearer read-raw" } })));
   assert(beside.status === 200 && beside.body.name === "r" && beside.body.scope === "read", `a forwarder key beside a read key: the read key is the caller (${beside.status} ${JSON.stringify(beside.body).slice(0, 60)})`);
   r = await json(await hit("/v1/stats", { key: "read-raw" }));

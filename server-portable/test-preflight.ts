@@ -261,13 +261,13 @@ if (want("2b")) {
   assert(scopeRows(services.out).some((l) => /✗/.test(l) && /every key is a service's/.test(l)), `a forwarder, a run key and a coordinate key alone fail: no client can authenticate (${scopeRows(services.out).join(" | ")})`);
   const malformed = await run({ ...base, MCP_ACCESS_KEYS: "laptop:admin:" + "a".repeat(64) });
   assert(scopeRows(malformed.out).concat(malformed.out.split("\n")).some((l) => l.includes("--scope read|write|capture") && !l.includes("run")),
-    `a malformed key line's remedy mints a client's key, naming the callers' scopes and no service's (${malformed.out.split("\n").filter((l) => /keygen/.test(l)).join(" | ").slice(0, 200)})`);
+    `a malformed key line's remedy mints a client's key, naming read|write|capture, and not run (${malformed.out.split("\n").filter((l) => /keygen/.test(l)).join(" | ").slice(0, 200)})`);
   const writersBeside = await run({ ...base, MCP_ACCESS_KEYS: [line("run-example", "run"), line("coordinator", "coordinate"), line("laptop", "write"), line("phone", "write")].join(",") });
   assert(scopeRows(writersBeside.out).some((l) => /every client key can write/.test(l)) && !scopeRows(writersBeside.out).some((l) => /every key is a service's/.test(l)),
     `a run key and a coordinate key beside two write keys: every CLIENT key can write, said so — the services' keys are no clients (${scopeRows(writersBeside.out).join(" | ")})`);
   assert(/keygen\.ts --name laptop --scope write/.test(fix(alone.out, "access keys scope")), "…with the command to mint a client's key");
   const legacy = await run({ ...base, MCP_ACCESS_KEYS: line("fwd", "forward"), MCP_ACCESS_KEY: "z".repeat(40) });
-  assert(!scopeRows(legacy.out).some((l) => /every key is a service's|every key is read-only/.test(l)), `…but not beside the legacy single key, which still authenticates, with write scope: neither "a forwarder" nor "read-only" (${scopeRows(legacy.out).join(" | ")})`);
+  assert(!scopeRows(legacy.out).some((l) => /every key is a service's|every key is read-only/.test(l)), `…but not beside the legacy single key, which still authenticates, with write scope: neither "a service's" nor "read-only" (${scopeRows(legacy.out).join(" | ")})`);
   const readLegacy = await run({ ...base, MCP_ACCESS_KEYS: line("chatgpt", "read"), MCP_ACCESS_KEY: "z".repeat(40) });
   assert(!scopeRows(readLegacy.out).some((l) => /every key is read-only/.test(l)), `a read key beside the legacy single key: capture_thought is registered for the legacy key, so not "read-only" (${scopeRows(readLegacy.out).join(" | ")})`);
   const reader = await run({ ...base, MCP_ACCESS_KEYS: [line("fwd", "forward"), line("chatgpt", "read")].join(",") });

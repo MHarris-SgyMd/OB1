@@ -123,12 +123,12 @@ console.log("\n[3] Authentication resolves a principal, or nothing");
   assert(authenticate(FORWARD_KEY, cfg) === null, "a forwarder key is NO principal to the vendored servers");
   assert(authenticate(FORWARD_KEY, cfg, { admit: CLIENT_SCOPES }) === null, "…nor to the core servers, which admit every caller's scope and not forward");
   assert(SCOPES.every((s) => isClientScope(s) !== SERVICE_SCOPES.includes(s as never)) && CLIENT_SCOPES.every((s) => SCOPES.includes(s)) && SERVICE_SCOPES.every((s) => SCOPES.includes(s)),
-    "every scope is a caller's or a service's, never both: CLIENT_SCOPES is every scope but forward, run and coordinate");
+    "every scope is a caller's or a service's, never both, and each list draws only on SCOPES");
   assert(SERVICE_SCOPES.join() === "forward,run,coordinate" && CLIENT_SCOPES.join() === "read,write,capture", "…the three services' scopes and the three callers'");
   const f = authenticate(FORWARD_KEY, cfg, { admit: ["forward"] });
   assert(f?.name === "mcp-forwarder" && f?.scope === "forward", "…and resolves to its principal only where forward is asked for by name");
   assert(authenticate(WRITE_KEY, cfg, { admit: ["forward"] }) === null, "a client's key is no forwarder: a write key is refused where only forward is admitted");
-  // The run path's two keys (SMD-5499): no caller's, as a forwarder's is not, and nothing admits either yet.
+  // The run path's two keys (SMD-5499): no caller's, like a forwarder's, and no server admits either yet.
   for (const [what, raw] of [["run", RUN_KEY], ["coordinate", COORDINATE_KEY]] as const) {
     assert(authenticate(raw, cfg) === null, `a ${what} key is NO principal to the vendored servers`);
     assert(authenticate(raw, cfg, { admit: CLIENT_SCOPES }) === null, `…nor to the core servers, which admit every caller's scope and not ${what}`);
@@ -199,7 +199,7 @@ console.log("\n[4b] keygen.ts mints every scope, and says what each is for (SMD-
     const others = Object.entries(notes).filter(([s, re]) => s !== scope && re.test(r.out)).map(([s]) => s);
     assert(r.code === 0 && line !== null && notes[scope].test(r.out) && others.length === 0,
       `keygen --scope ${scope}: a ${scope} line for MCP_ACCESS_KEYS, and the ${scope} note, no other scope's (exit ${r.code}${others.length ? `; also ${others.join(", ")}` : ""})`);
-    if (scope === "run" || scope === "coordinate") assert(/Do not list it yet/.test(r.out) && /once runs are built/.test(r.out) && !/Add this line/.test(r.out), `keygen --scope ${scope} says not to list the line yet: an older release would not start with it`);
+    if (scope === "run" || scope === "coordinate") assert(/Do not list it yet/.test(r.out) && /once runs are built/.test(r.out) && !/Add this line/.test(r.out), `keygen --scope ${scope} gives its line for once runs are built and says not to list it yet, never "Add this line"`);
     else assert(/Add this line to MCP_ACCESS_KEYS/.test(r.out), `keygen --scope ${scope} says to add its line`);
   }
   const usage = keygen();

@@ -24,7 +24,7 @@ import { sensitivityOf } from "../db/sensitivity.ts";
 export { z };
 export type { PluginSql, PriorityScale, ModelAnswer, ModelRefusal, ModelRequest };
 
-/** The scope an operation needs, as a core tool's group: read, capture, or write (a service's key is no caller). */
+/** The scope an operation needs, as a core tool's group: read, capture, or write (a service's key is no caller's). */
 export type PluginScope = ClientScope;
 
 /** An input or an output: a zod object's shape, each field its own schema — the form core/schemas.ts gives a tool's input. */

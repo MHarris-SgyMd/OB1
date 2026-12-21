@@ -1560,7 +1560,7 @@ if (!env.MCP_ACCESS_KEYS && !env.MCP_ACCESS_KEY) {
     for (const p of problems) add("access keys", "fail", p, `bun keygen.ts --name <client> --scope ${CLIENT_SCOPES.join("|")}`);
   } else {
     // A capture-only key (SMD-1298) adds thoughts and reads nothing: it counts
-    // as a capturer here and as a writer for the "every key can write" warning,
+    // as a capturer here and as a writer for the "every client key can write" warning,
     // since either kind of leak can put a thought into the brain. A service's
     // key (a forwarder's, SMD-2284; a run or coordinate key, SMD-5499) is no
     // server's caller: it is neither, and a list of services' keys alone is a
