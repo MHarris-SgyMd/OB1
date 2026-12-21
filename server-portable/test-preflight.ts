@@ -37,6 +37,7 @@ import { apply039, bytesText, MATCH_THOUGHTS_SIGNATURE, MATCH_THOUGHTS_SIGNATURE
 import { ACCEPTED_CAVEAT_PREFIX, retagKey } from "../db/pass-keys.mjs";
 import { newReport, resolveSettings } from "./preflight/context.ts";
 import { check as checkKnobs } from "./preflight/knobs.ts";
+import { AREAS, DIRECT_CHECKS } from "./preflight/schema/index.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const LIVE = process.env.DATABASE_URL;
@@ -403,19 +404,27 @@ if (want("4")) {
   assert(/schema/.test(r.out), "…and is reported against the schema check");
   // The direct-connection block's checks are one list, DIRECT_CHECKS: a
   // connection that fails before the first of them leaves each named — the
-  // first carrying the error, the rest as not reached — and the list is kept
-  // in step with the block's add() calls by reading the source, since nothing
-  // else would (a renamed or added check would otherwise be blamed or silent).
-  const src = readFileSync(join(HERE, "preflight.ts"), "utf8");
-  const listed = [...src.match(/const DIRECT_CHECKS = \[([\s\S]*?)\];/)![1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-  const from = src.indexOf("// Every schema check below reads the catalog over a direct connection.\n    if (conn) {"), to = src.indexOf("const missing = DIRECT_CHECKS.filter");
-  assert(from > 0 && to > from, "the block's two anchors are found in preflight.ts");
-  const block = src.slice(from, to);
-  // First appearance in the source is the order the block reports in, and the
-  // catch blames the FIRST listed name not yet reported — so the list must be
+  // first carrying the error, the rest as not reached. The block's areas are
+  // modules of preflight/schema/ (SMD-4720), each with its CHECKS, and the list
+  // is theirs in the order index.ts's run() calls them; each is kept in step
+  // with its area's add() calls by reading the source, since nothing else
+  // would (a renamed or added check would otherwise be blamed or silent).
+  const SCHEMA_DIR = join(HERE, "preflight", "schema");
+  const indexSrc = readFileSync(join(SCHEMA_DIR, "index.ts"), "utf8");
+  const runOrder = [...indexSrc.slice(indexSrc.indexOf("export async function run(")).matchAll(/await (\w+)\.check\(/g)].map((m) => m[1]);
+  assert(JSON.stringify(runOrder) === JSON.stringify(AREAS), `run() calls every area once, in AREAS' order (${runOrder.join(", ")})`);
+  // First appearance in an area's source is the order it reports in, and the
+  // catch blames the FIRST listed name not yet reported — so each list must be
   // in that order, not merely the same set.
-  const added = [...new Set([...block.matchAll(/add\("([^"]+)"/g)].map((m) => m[1]))];
-  assert(JSON.stringify(added) === JSON.stringify(listed), `DIRECT_CHECKS names exactly the checks the direct-connection block adds, in the order it adds them (block: ${added.join(", ")})`);
+  const areas = await Promise.all(AREAS.map(async (a) => {
+    const src = readFileSync(join(SCHEMA_DIR, `${a}.ts`), "utf8");
+    const { CHECKS } = (await import(`./preflight/schema/${a}.ts`)) as { CHECKS: string[] };
+    return { a, added: [...new Set([...src.matchAll(/add\("([^"]+)"/g)].map((m) => m[1]))], CHECKS };
+  }));
+  const off = areas.filter((x) => JSON.stringify(x.added) !== JSON.stringify(x.CHECKS));
+  assert(off.length === 0, `each area's CHECKS names exactly the checks it adds, in the order it adds them (${off.map((x) => `${x.a}: ${x.added.join(", ")}`).join("; ") || `${areas.length} areas`})`);
+  const listed = [...DIRECT_CHECKS];
+  assert(JSON.stringify(listed) === JSON.stringify(areas.flatMap((x) => x.CHECKS)), `…and DIRECT_CHECKS is the areas' lists in AREAS' order (${listed.length} checks)`);
   assert(listed.every((n) => r.out.includes(n)), `…and an unreachable database names every one of them (${listed.filter((n) => !r.out.includes(n)).join(", ") || "all named"})`);
   assert(/vector extension\s+.*could not verify/.test(r.out) && /atomic capture\s+.*not checked — the direct connection failed before it/.test(r.out),
          "…the first carrying the error and the later ones saying they were not reached");
