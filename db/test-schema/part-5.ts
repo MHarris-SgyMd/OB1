@@ -107,7 +107,7 @@ console.log("\n[123] Migration 136: a deleted item's priority statements close â
   // by its later one on the loser, restated; the agent's later word on the survivor stands over its earlier one on the loser;
   // a due reference from the loser to the survivor is dropped from the copy.
   const survivor = await entity("[123] Survivor"), loser = await entity("[123] Loser");
-  // Apart by a few milliseconds: a merge compares when each word was said, and PGlite's clock can give two calls one.
+  // Apart by a few milliseconds: a merge compares when each word was said, and a clock can give two calls one instant.
   const opOnS = await put("entity", survivor, 1, OP);
   await Bun.sleep(5);
   const botOnL = await put("entity", loser, 2, BOT);
@@ -159,7 +159,7 @@ console.log("\n[123] Migration 136: a deleted item's priority statements close â
   const loserByName = (await db.query<{ id: string }>(`INSERT INTO priority_assertions (item_kind, item_key, level, maker_name, maker_agent_id, maker_kind, maker_trust, maker_scope, maker_source, tier, asserted_at)
      VALUES ('entity', $1, 5, '[123] op', NULL, 'operator', 'operator', 'write', false, 1, now()) RETURNING id::text`, [lByName])).rows[0].id;
   await db.query(`SELECT * FROM ob1_rebuild_priority_projection()`);
-  await Bun.sleep(5);  // the times are what a merge compares, and PGlite's clock can give two calls one millisecond
+  await Bun.sleep(5);  // the times are what a merge compares, and a clock can give two calls one instant
   const onSId = await put("entity", sId, 2, OP);
   const mergedByName = (await db.query<{ r: { priorities_moved: number } }>(`SELECT merge_entities($1::uuid, $2::uuid) AS r`, [sId, lByName])).rows[0].r;
   assert(mergedByName.priorities_moved === 0 && (await row(loserByName)).close_reason === "replaced" && (await row(loserByName)).closed_by === onSId.id
@@ -179,7 +179,7 @@ console.log("\n[123] Migration 136: a deleted item's priority statements close â
   // A clear counts from when it was made: the maker stated on the survivor, then on the loser, then cleared the survivor â€”
   // the clear is its latest word, so the loser's is cleared too.
   const sLate = await entity("[123] Survivor cleared late"), lLate = await entity("[123] Loser before the clear");
-  // Apart by a few milliseconds: the times are what is compared, and PGlite's clock can give two calls one millisecond.
+  // Apart by a few milliseconds: the times are what is compared, and a clock can give two calls one instant.
   await put("entity", sLate, 3, OP);
   await Bun.sleep(5);
   const onLLate = await put("entity", lLate, 4, OP);
@@ -474,7 +474,7 @@ console.log("\n[125] Migration 138: a priority write names every statement it cl
   const clear = async (kind: string, key: string, actor: object) =>
     (await db.query<{ r: Answer }>(`SELECT clear_priority($1, $2, $3::jsonb) AS r`, [kind, key, JSON.stringify(actor)])).rows[0].r;
   // A key's statement written raw, as a by-name statement or a row recorded late leaves two open in one pool; spaced so
-  // each has its own instant (PGlite's clock can repeat a millisecond).
+  // each has its own instant whatever the clock's grain (PGlite's repeated a millisecond).
   const raw = async (kind: string, key: string, level: number, maker: string) => {
     await Bun.sleep(5);
     return (await db.query<{ id: string }>(`INSERT INTO priority_assertions (item_kind, item_key, level, maker_name, maker_agent_id, maker_kind, maker_trust, maker_scope, maker_source, tier, asserted_at)
@@ -905,7 +905,7 @@ console.log("\n[127] Migration 141: an entity's priority statements follow it â€
   // same maker's later statement on the loser, restated: priority_refs_moved counts what still stands, none.
   const S2 = await entity("[127] Survivor replaced"), L2 = await entity("[127] Loser later");
   const refOnS2 = await put("entity", S2, 1, OP, { ref: ["entity", L2] });
-  await Bun.sleep(5);  // the times are what the merge compares, and PGlite's clock can give two calls one millisecond
+  await Bun.sleep(5);  // the times are what the merge compares, and a clock can give two calls one instant
   const onL2 = await put("entity", L2, 5, OP);
   const m2 = await merge(S2, L2);
   const onS2 = await open("entity", S2);
@@ -963,7 +963,7 @@ console.log("\n[127] Migration 141: an entity's priority statements follow it â€
   // one standing (review pass 2: summed per merge, it said two).
   const target2 = await entity("WGT-1262", toType ?? "project"), asPerson = await entity("WGT-1262", "person");
   await put("entity", asPerson, 2, OP);
-  await Bun.sleep(5);  // the times are what the merge compares, and PGlite's clock can give two calls one millisecond
+  await Bun.sleep(5);  // the times are what the merge compares, and a clock can give two calls one instant
   const asPlace = await entity("WGT-1262", "place");
   await put("entity", asPlace, 5, OP);
   const gate2 = (await db.query<{ r: J }>(`SELECT apply_entity_type_gate() AS r`)).rows[0].r;
@@ -3841,11 +3841,11 @@ console.log("\n[138] Migration 153: a pr: or version: subject key names its repo
 
     // The locks: the door takes the repository lock shared, the setter exclusive, so neither interleaves with the other.
     type Tx = { query: <T>(s: string, p?: unknown[]) => Promise<{ rows: T[] }> };
-    // No pid filter: PGlite is one backend, and its pg_locks gives pid null against a pg_backend_pid() of 0.
+    // This connection's locks alone (pid), the transaction's.
     const repoLock = async (tx: Tx) => (await tx.query<{ m: string }>(`SELECT string_agg(l.mode, ',') AS m FROM pg_locks l
-        WHERE l.locktype = 'advisory' AND ((l.classid::bigint << 32) | l.objid::bigint) = hashtextextended('ob1:subject-repo', 0)`)).rows[0].m;
+        WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() AND ((l.classid::bigint << 32) | l.objid::bigint) = hashtextextended('ob1:subject-repo', 0)`)).rows[0].m;
     let doorMode: string | null = null, setterMode: string | null = null, ticketMode: string | null = "unread";
-    const t2fp = await fp(t2), t3fp = await fp(t3);  // read before: PGlite's one connection waits on the transaction for a read through db inside it
+    const t2fp = await fp(t2), t3fp = await fp(t3);  // read before: a brain's one connection waits on the transaction for a read through db inside it
     await db.transaction(async (tx) => {
       await tx.query(`SELECT record_thought_subjects($1::uuid, '{pr:12}'::text[], 'model', $2, NULL::uuid, $3, NULL::jsonb)`, [t2, K, t2fp]);
       doorMode = await repoLock(tx);
@@ -3894,7 +3894,7 @@ console.log("\n[138] Migration 153: a pr: or version: subject key names its repo
     // The setter takes every key it moves' thread lock before its commit, in key order (review pass 2): held inside the
     // transaction already, where the re-links' own locks would come only at the commit. None for a key it leaves.
     const threadLocks = async (tx: Tx, keys: string[]) => (await tx.query<{ k: string }>(`SELECT k FROM unnest($1::text[]) AS k
-        WHERE EXISTS (SELECT 1 FROM pg_locks l WHERE l.locktype = 'advisory' AND ((l.classid::bigint << 32) | l.objid::bigint) = hashtextextended('ob1:thread:' || k, 0)) ORDER BY k`, [keys])).rows.map((r) => r.k).join(",");
+        WHERE EXISTS (SELECT 1 FROM pg_locks l WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() AND ((l.classid::bigint << 32) | l.objid::bigint) = hashtextextended('ob1:thread:' || k, 0)) ORDER BY k`, [keys])).rows.map((r) => r.k).join(",");
     let back: Record<string, unknown> = {}, heldBefore = "unread";
     await db.transaction(async (tx) => {
       back = (await tx.query<{ r: Record<string, unknown> }>(`SELECT set_subject_repo('o/r', $1::jsonb) AS r`, [JSON.stringify(OP)])).rows[0].r;
@@ -4065,7 +4065,7 @@ console.log("\n[139] Migration 154: a settled part that is no longer a judgement
       `the settle's comment names ${NUM}; the validity read's keeps 149's and says what ${NUM} adds, STABLE and SECURITY INVOKER still; the three sentinels (${meta.d}/${meta.v})`);
     // The settle's order, from its source, since one connection cannot show which lock came first: the level check,
     // then the supersession advisory lock, then the row, then the two texts, and the delete last. (Review pass 5: the
-    // check's place was read by no row. What one session holds inside the call, a real Postgres shows: [20cq].)
+    // check's place was read by no row. What one session holds inside the call is test-upgrade [20cq]'s, which held it while this suite ran on PGlite.)
     const settleSrc = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [SETTLE])).s);
     const at = (needle: string) => settleSrc.indexOf(needle);
     assert(at("IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN") > 0 && at("IF current_setting('transaction_isolation')") < at("PERFORM pg_advisory_xact_lock(")

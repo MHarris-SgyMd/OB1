@@ -11356,15 +11356,13 @@ asserts 749 properties (at migration 032), including:
   filter and counted, the caveat carrying the freshness and the counts, and
   decay beside a filter refused (SMD-1994)
 
-One thing this suite deliberately does NOT assert: that a context survives a
-capture, an edit and a payload that omits it. Writing chunk rows through the
-4-argument `upsert_thought` crashed PGlite's WASM build, which the suite ran on
-until SMD-5549 — `received invalid response: 0` when the payload was bound as a
-parameter, `Out of bounds memory access` when it was inlined — and it reproduced
-with migrations 001-012 applied and no 013, at any position in the file, on a
-second instance as well as the shared one. So it was the harness rather than the
-migration, and the round trip is asserted in `test-live.ts` [7] against a real
-server instead (SMD-5549's PR 3 is to bring it back here).
+That a chunk's context survives a capture, an edit and a payload that omits it
+is asserted here, in [14], since SMD-5549. Until then the suite ran on PGlite,
+whose WASM build crashed on any chunk row written through the 4-argument
+`upsert_thought` (`received invalid response: 0` when the payload was bound as a
+parameter, `Out of bounds memory access` when it was inlined), so [14] read both
+functions' source and the round trip lived in `test-live.ts` [7] alone. [7]
+stays: it drives the same writes through Bun.sql, the server's driver.
 
 ### The double-encoding trap
 
@@ -11383,9 +11381,9 @@ default — are unaffected.
 
 ## Caveats
 
-- **Not yet run against a managed Postgres.** Verified against PGlite (PostgreSQL 17
-  in WASM) *and* a real `pgvector/pgvector:0.8.6-pg16` container, but neither is RDS or
-  Neon. Run `--dry-run` first against the real target.
+- **Not yet run against a managed Postgres.** Verified against a real
+  `pgvector/pgvector:0.8.6-pg16` container (and PGlite, PostgreSQL 17 in WASM, until
+  SMD-5549), but neither is RDS or Neon. Run `--dry-run` first against the real target.
 - **HNSW index build time is not represented.** On an empty table it is instant; on
   a populated one it is not. Build it after a bulk load, not before — and with
   `maintenance_work_mem` sized for the graph, which a parallel build keeps in
