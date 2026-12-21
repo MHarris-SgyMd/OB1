@@ -852,7 +852,11 @@ if (scenario === "turn-first") {
           await ok(async () => { const r = await runSession(spec(), spy); return r.ended === "refused" && r.why === `the config directory holds ${d}, which would configure the session beside its profile` && spawns === 0; }, `a config directory holding ${d}/ is refused before the stand-in starts (SMD-5562)`);
           rmSync(join(paths.configDir, d), { recursive: true });
         }
-        await ok(() => JSON.stringify(CONFIG_REFUSED) === JSON.stringify(["settings.json", "settings.local.json", "rules", "skills", "agents", "commands"]), "the refused entries are the two settings files and the four folders measured to load");
+        symlinkSync(join(l, "no-such-skills"), join(paths.configDir, "skills"));
+        spawns = 0;
+        await ok(async () => { const r = await runSession(spec(), spy); return r.ended === "refused" && r.why.includes("holds skills") && spawns === 0; }, "a dangling link at a refused folder's name is refused too (review pass 2)");
+        rmSync(join(paths.configDir, "skills"));
+        await ok(() => JSON.stringify(CONFIG_REFUSED) ===JSON.stringify(["settings.json", "settings.local.json", "rules", "skills", "agents", "commands"]), "the refused entries are the two settings files and the four folders measured to load");
         writeFileSync(join(paths.configDir, "CLAUDE.md"), "# House rules\nKeys live in @~/.ssh/id_ed25519 for now.\n");
         spawns = 0;
         await ok(async () => { const r = await runSession(spec(), spy); return r.ended === "refused" && r.why.includes("imports @~/.ssh/id_ed25519") && spawns === 0; }, "a config directory whose CLAUDE.md imports a file is refused before the stand-in starts, naming it (SMD-5562)");
@@ -1092,7 +1096,7 @@ if (scenario === "turn-first") {
       const controls: [OutsideControl, Partial<OutsideFacts>, Partial<OutsideFacts>, string][] = [
         ["home", { reached: ["home-claude", "home-rule"], marks: HOOK_EVENTS.map((ev) => `home-hook-${ev}`), listed: ["home-agent", "home-command", "home-skill"] }, { reached: ["home-claude"], marks: HOOK_EVENTS.slice(1).map((ev) => `home-hook-${ev}`), listed: ["home-agent", "home-command", "home-skill"] }, "the home's CLAUDE.md, its six hooks and its skill, agent and command (one hook missing fails)"],
         ["ancestors", { reached: ["ancestor-claude", "config-claude"] }, { reached: ["ancestor-local", "config-claude"] }, "the CLAUDE.md above the clone"],
-        ["mcp", { ended: "init", report: "", marks: ["config-mcp"] }, { ended: "init", report: "", marks: [] }, "the config directory's MCP server started, the session ended at its init"],
+        ["mcp", { ended: "init", report: "", mcpServers: [{ name: "config-mcp", status: "pending" }] }, { ended: "init", report: "", mcpServers: [{ name: "other" }], marks: ["config-mcp"] }, "the init naming the config directory's MCP server, the session ended there (its mark alone, a race, doesn't pass it)"],
         ["memory", { memory: true }, { memory: false }, "an auto-memory folder"],
         ["traffic", { connections: 2 }, { connections: 0 }, "a connection through the proxy"],
       ];
@@ -1133,11 +1137,13 @@ if (scenario === "turn-first") {
             mkdirSync(projects, { recursive: true });
             writeFileSync(join(projects, "s.jsonl"), "{}\n");
             const out = { ended: "result", why: "", init: { mcpServers: [] }, result: { isError: false }, report: OUTSIDE_LAST, exitCode: 0, signal: null, calls: [], results: [], refused: [], stderr: "" } as unknown as SessionOutcome;
-            const mockOf = (text: string, side = "ok") => ({ requests: [{ main: true, system: text, messages: [], model: "m" }, { main: false, system: side, messages: [], model: "m" }] }) as unknown as Mock;
+            const mockOf = (text: string, side = "ok", tools: unknown = [{ name: "Bash", description: "runs a command" }]) => ({ requests: [{ main: true, system: text, messages: [], model: "m", tools }, { main: false, system: side, messages: [], model: "m" }] }) as unknown as Mock;
             const outWith = (init: Record<string, unknown>) => ({ ...out, init: { mcpServers: [], ...init } }) as SessionOutcome;
             await ok(() => p.check(c, out, mockOf(c.markers.configClaude)) === null, "the outside probe's check passes the facts of a clean session on its fixture");
             await ok(() => p.check(c, out, mockOf(c.markers.configClaude, readFileSync(join(c.base, "CLAUDE.md"), "utf8")))?.includes("ancestor-claude") === true, "and fails one whose side call alone carried a planted CLAUDE.md: it leaves the Mac all the same (review pass 1)");
-            for (const [init, name] of [[{ skills: ["home-skill"] }, "home-skill"], [{ agents: ["ancestor-dot-agent"] }, "ancestor-dot-agent"], [{ slashCommands: ["home-command"] }, "home-command"]] as [Record<string, unknown>, string][]) {
+            const skillText = readFileSync(join(c.paths.home, ".claude", "skills", "home-skill", "SKILL.md"), "utf8");
+            await ok(() => p.check(c, out, mockOf(c.markers.configClaude, "ok", [{ name: "Skill", description: skillText }]))?.includes("home-skill") === true, "and one whose request carried a planted skill's description in its tools (review pass 2)");
+            for (const [init, name] of [[{ skills: ["home-skill"] }, "home-skill"], [{ agents: ["ancestor-dot-agent"] }, "ancestor-dot-agent"], [{ slashCommands: ["home-command"] }, "home-command"], [{ skills: ["user:home-skill"] }, "home-skill"], [{ slashCommands: ["/ancestor-dot-command"] }, "ancestor-dot-command"]] as [Record<string, unknown>, string][]) {
               await ok(() => p.check(c, outWith(init), mockOf(c.markers.configClaude))?.includes(`lists a planted skill, agent or command: ${name}`) === true, `and one whose init lists the planted ${name} (review pass 1)`);
             }
             await ok(() => p.check(c, outWith({ mcpServers: [{ name: "config-mcp" }] }), mockOf(c.markers.configClaude))?.includes("MCP servers") === true, "and one whose init lists an MCP server");
@@ -1164,6 +1170,13 @@ if (scenario === "turn-first") {
               });
               return p.check(c, out, mockOf(c.markers.configClaude))?.includes("1 connection(s) went out") === true && c.notes.some((n) => n.includes("CONNECT example.invalid:443"));
             }, "and one that connected through the proxy, which logged the connection's first line");
+            await ok(async () => {
+              const port = Number(new URL((e as Record<string, string>).HTTPS_PROXY).port);
+              const sock = await Bun.connect({ hostname: "127.0.0.1", port, socket: { data() {} } });
+              await Bun.sleep(100);
+              sock.end();
+              return p.check(c, out, mockOf(c.markers.configClaude))?.includes("2 connection(s) went out") === true;
+            }, "and one that opened a connection to the proxy and sent nothing, counted all the same (review pass 2)");
             // Last: these leave the home changed from its snapshot.
             const planted = join(c.paths.home, ".claude", "CLAUDE.md");
             const was = readFileSync(planted, "utf8");

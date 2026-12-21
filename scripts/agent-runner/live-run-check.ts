@@ -590,19 +590,39 @@ export async function selfCheck(): Promise<number> {
     }, "a dangling link at the config directory's CLAUDE.md is refused at the write, and the link's target stays unwritten");
     // SMD-5562: the base's CLAUDE.md read before the claim, so one that imports a file refuses the run, not each ticket.
     const base = "c".repeat(40);
-    const claudeGit = (text: string | null, showFails = false): { git: GitRun; asked: string[][] } => {
+    const claudeGit = (text: string | null, how: "ok" | "show-fails" | "bad-base" = "ok"): { git: GitRun; asked: string[][] } => {
       const asked: string[][] = [];
       const git: GitRun = (args) => {
         asked.push(args);
-        if (args.includes("cat-file")) return { code: text === null ? 128 : 0, stdout: "", stderr: "" };
-        return showFails || text === null ? { code: 128, stdout: "", stderr: "fatal: bad object\n" } : { code: 0, stdout: text, stderr: "" };
+        if (args.includes("ls-tree")) return how === "bad-base" ? { code: 128, stdout: "", stderr: "fatal: not a tree object\n" } : { code: 0, stdout: text === null ? "" : "CLAUDE.md\n", stderr: "" };
+        return how === "show-fails" || text === null ? { code: 128, stdout: "", stderr: "fatal: bad object\n" } : { code: 0, stdout: text, stderr: "" };
       };
       return { git, asked };
     };
-    await ok(() => { const g = claudeGit("# House rules\nMail bot@agent-runner.invalid.\n"); return baseClaudeProblem(g.git, "/x.git", base) === null && JSON.stringify(g.asked) === JSON.stringify([["-C", "/x.git", "cat-file", "-e", `${base}:CLAUDE.md`], ["-C", "/x.git", "show", `${base}:CLAUDE.md`]]); }, "a base CLAUDE.md that imports nothing is no problem, read from the bare repository at the base");
+    await ok(() => { const g = claudeGit("# House rules\nMail bot@agent-runner.invalid.\n"); return baseClaudeProblem(g.git, "/x.git", base) === null && JSON.stringify(g.asked) === JSON.stringify([["-C", "/x.git", "ls-tree", "--name-only", base, "--", "CLAUDE.md"], ["-C", "/x.git", "show", `${base}:CLAUDE.md`]]); }, "a base CLAUDE.md that imports nothing is no problem, read from the bare repository at the base");
     await ok(() => baseClaudeProblem(claudeGit(null).git, "/x.git", base) === null, "a base with no CLAUDE.md is none: the sessions get an empty one");
     await ok(() => baseClaudeProblem(claudeGit("# House rules\nAsk *@maintainer* first.\n").git, "/x.git", base)?.startsWith(`main's CLAUDE.md at ${base.slice(0, 9)} imports @maintainer*`) === true, "a base CLAUDE.md with an import-like @ is refused before the claim, naming it");
-    await ok(() => baseClaudeProblem(claudeGit("x", true).git, "/x.git", base)?.includes("git can't show the base's CLAUDE.md (fatal: bad object)") === true, "a CLAUDE.md git says is there but can't show is refused, not taken as none");
+    await ok(() => baseClaudeProblem(claudeGit("x", "show-fails").git, "/x.git", base)?.includes("git can't show the base's CLAUDE.md (fatal: bad object)") === true, "a CLAUDE.md git lists but can't show is refused, not taken as none");
+    await ok(() => { const g = claudeGit("# Keys at @~/.ssh/id_ed25519\n", "bad-base"); return baseClaudeProblem(g.git, "/x.git", base)?.includes("git can't list the base") === true && g.asked.length === 1; }, "a base git can't list is refused, not taken as one without a CLAUDE.md (review pass 2)");
+    // The same on real git, which CI's runners have: a commit with an importing CLAUDE.md, one without, and a base that isn't one.
+    await ok(() => {
+      const repo = join(filesRoot, "claude-repo");
+      const realGit: GitRun = (args) => {
+        const r = Bun.spawnSync(["git", ...args], { stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: filesRoot, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+        return { code: r.exitCode ?? -1, stdout: r.stdout.toString(), stderr: r.stderr.toString() };
+      };
+      const commit = (files: Record<string, string>): string => {
+        for (const [f, t] of Object.entries(files)) writeFileSync(join(repo, f), t);
+        realGit(["-C", repo, "add", "-A"]);
+        realGit(["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "-q", "-m", "t"]);
+        return realGit(["-C", repo, "rev-parse", "HEAD"]).stdout.trim();
+      };
+      mkdirSync(repo);
+      realGit(["init", "-q", repo]);
+      const without = commit({ "notes.txt": "r\n" });
+      const imports = commit({ "CLAUDE.md": "# Rules\nSee **@~/.ssh/id_ed25519**.\n" });
+      return baseClaudeProblem(realGit, repo, without) === null && baseClaudeProblem(realGit, repo, imports)?.includes("imports @~/.ssh/id_ed25519**") === true && baseClaudeProblem(realGit, repo, "0".repeat(40))?.includes("git can't list the base") === true;
+    }, "on real git: a base without CLAUDE.md is none, one whose CLAUDE.md imports a file is refused, and a commit that isn't there can't be listed (review pass 2)");
   } finally {
     rmSync(filesRoot, { recursive: true, force: true });
   }
@@ -885,6 +905,7 @@ export async function selfCheck(): Promise<number> {
     await ok(() => highPlan.code === 0 && highOut.join("\n").includes("limits:   high: limits.runsPerDay is 40, ten times its default (3) or more"), "a limit past ten times its default: the plan warns of it, and plans all the same");
     await ok(() => existsSync(join(planState, "repo.git.lock")) && planText.includes(`no probe stamp at ${join(planState, "probe-stamp.json")}`), "the plan took the lock, and read the stamp, of the self-check's own state directory, not the runner's");
     await ok(() => planText.includes("  packages: not read here: this checkout (") && planText.includes(`is not the runner's install, and the record is of the install's packages alone. There is no install at ${join(planState, INSTALL_DIR)} yet: \`setup.ts checkout\` makes one.`) && planText.includes("loads this checkout's own node_modules, which nothing checks") && !planText.includes("  packages: NO"), "the plan's line for the install's packages: from this checkout, which is not the state directory's install, it says they are not read here, that the state directory the plan was given has no install yet, and what a run from here would load (SMD-5376)");
+    await ok(() => /\n {2}CLAUDE\.md: (imports no file: the sessions may load it|NO — .+)\n/.test(`${planText}\n`), "the plan says what an execute will make of main's CLAUDE.md, before the claim (SMD-5562 review pass 2)");
     // The plan from the install itself: the state directory's install is made a link to this checkout, which pins a
     // package no record there covers, and a git that finds nothing changed under its scripts/.
     symlinkSync(installDir(), join(planState, INSTALL_DIR));

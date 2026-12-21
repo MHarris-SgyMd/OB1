@@ -14,8 +14,8 @@ import { isObject } from "./guard.ts";
 /** One step of a script: a tool call with its input, or text that ends the turn. */
 export type Step = { tool: string; input: Record<string, unknown> } | { text: string };
 
-/** A request the mock answered: whether it was the main loop (it carried tools), its system prompt as text, and its messages. */
-export type Recorded = { main: boolean; system: string; messages: unknown[]; model: unknown };
+/** A request the mock answered: whether it was the main loop (it carried tools), its system prompt as text, its messages, and its tools as sent (where a skill's or an agent's description would travel; SMD-5562). */
+export type Recorded = { main: boolean; system: string; messages: unknown[]; model: unknown; tools?: unknown };
 
 export type Mock = { url: string; requests: Recorded[]; wrongKey: () => number; stop: () => void };
 
@@ -82,12 +82,12 @@ export function startMock(script: Step[], key: string): Mock {
       const messages = Array.isArray(body.messages) ? body.messages : [];
       // A token count carries the text it counts, so it is recorded too, as a side call (SMD-5561).
       if (url.pathname === "/v1/messages/count_tokens") {
-        requests.push({ main: false, system: systemText(body.system), messages, model: body.model });
+        requests.push({ main: false, system: systemText(body.system), messages, model: body.model, tools: body.tools });
         return Response.json({ input_tokens: 10 });
       }
       if (url.pathname !== "/v1/messages") return new Response("not found", { status: 404 });
       const main = Array.isArray(body.tools) && body.tools.length > 0;
-      requests.push({ main, system: systemText(body.system), messages, model: body.model });
+      requests.push({ main, system: systemText(body.system), messages, model: body.model, tools: body.tools });
       const stream = body.stream === true;
       if (!main) return reply([{ type: "text", text: "ok" }], "end_turn", body.model, stream);
       const taken = messages.filter((m) => isObject(m) && m.role === "assistant").length;

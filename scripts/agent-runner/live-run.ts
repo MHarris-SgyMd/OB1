@@ -845,8 +845,10 @@ export function ensureConfigDir(ctx: Pick<ExecCtx, "runnerGit" | "bareRepo" | "b
  * as a work failure. A base with no CLAUDE.md is none: ensureConfigDir writes an empty one.
  */
 export function baseClaudeProblem(git: GitRun, bareRepo: string, base: string): string | null {
-  const has = git(["-C", bareRepo, "cat-file", "-e", `${base}:CLAUDE.md`]);
-  if (has.code !== 0) return null;
+  // ls-tree tells a base without the file (no output) from one git can't read (an error); `cat-file -e` fails alike for both.
+  const has = git(["-C", bareRepo, "ls-tree", "--name-only", base, "--", "CLAUDE.md"]);
+  if (has.code !== 0) return `git can't list the base ${shownText(base, 40)} (${shownText(has.stderr.trim(), 160)}), so whether it holds a CLAUDE.md the sessions would load is unknown`;
+  if (has.stdout.trim() === "") return null;
   const show = git(["-C", bareRepo, "show", `${base}:CLAUDE.md`]);
   if (show.code !== 0) return `git can't show the base's CLAUDE.md (${shownText(show.stderr.trim(), 160)}), which the sessions load as their user memory`;
   const imported = claudeMdImport(show.stdout);
@@ -1091,6 +1093,8 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
         // What the probe stamp makes of its binary, its install and the host, said before --execute is tried (SMD-4491).
         ...stampReport(state, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),
         ((held) => `  packages: ${held.ok ? "" : "NO — "}${held.text}`)(packagesLine(io.git, state, installDir())),
+        // Main's CLAUDE.md, which an execute reads before its claim (SMD-5562 review pass 2).
+        ((said) => `  CLAUDE.md: ${said === null ? "imports no file: the sessions may load it" : `NO — ${said}`}`)(baseClaudeProblem(io.git, bareRepo, bare.base)),
         // Every gated run runs the container suites: a podman missing or down is said here, before a PR body says it.
         `  suites:   ${suitesLine}`,
         ...publishLines,

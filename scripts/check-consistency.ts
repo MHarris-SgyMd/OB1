@@ -832,6 +832,15 @@
  *      another the list names: it is a module of the runner's directory,
  *      loaded through install.ts loadPackaged alone, which asks a run's
  *      check of the install's packages first
+ *  67. CLAUDE.md holds no `@` the agent runner refuses as an import
+ *      (SMD-5562). Its sessions load main's CLAUDE.md as user memory, and
+ *      Claude Code reads a CLAUDE.md's `@path` imports from anywhere and
+ *      sends them to the model, so the runner refuses an `@` before a
+ *      character that isn't white space unless a letter or digit stands
+ *      just before it (session.ts claudeMdImport), and a run on such a
+ *      main stops before it claims anything. Held here, so the pull
+ *      request that would add one finds it first; an address passes. Its
+ *      probes pin the reader it shares with the runner
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -852,6 +861,7 @@ import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_
 import { BRAIN_VERSION, REPO_URL, migrationSha, readReleases, schemaVersionValue, semverCompare } from "../db/version.mjs";
 import { RECORD_HEADINGS, REVIEW_TABLES_BEFORE, REVIEW_TABLE_ENTRIES, fragmentProblems, fragmentRecord, parseFragment, recordTitle, reviewTableProblems, reviewTables, tablePrint } from "./fragments.ts";
 import { MECHANISMS } from "./commit-grammar.ts";
+import { claudeMdImport, claudeMdImportAt } from "./agent-runner/session.ts";
 import commitlintConfig from "./commitlint.config.ts";
 import { DEFAULT_WORKFLOWS, DEFAULT_WORKFLOW_PATHS } from "./ci-step-times.ts";
 import { ASSETS, renderNotes } from "./release-artifacts.ts";
@@ -16725,6 +16735,27 @@ function checkRunnerPackages() {
   }
 }
 checkRunnerPackages();
+
+// ── 67: CLAUDE.md holds no @ the agent runner refuses as an import ──────────
+//
+// SMD-5562. The runner's sessions load main's CLAUDE.md as user memory, and Claude Code reads its `@path` imports from
+// anywhere. The runner refuses an import-like `@` before a run claims anything; this finds it at the pull request.
+function checkClaudeMdImports() {
+  const probes: [string, string | null][] = [
+    ["See **@~/.ssh/id_ed25519**.", "~/.ssh/id_ed25519**."],
+    ["Install `@types/node`.", "types/node`."],
+    ["Mail bot@agent-runner.invalid.", null],
+    ["A lone @ here.", null],
+  ];
+  const wrong = probes.filter(([text, want]) => claudeMdImport(text) !== want).map(([text]) => text);
+  if (wrong.length) fail(SELF, `check 67 no longer reads these probes as the runner does: ${JSON.stringify(wrong)} (SMD-5562)`);
+  const text = readFileSync(join(ROOT, "CLAUDE.md"), "utf8");
+  const found = claudeMdImportAt(text);
+  if (found === null) return;
+  const line = text.slice(0, found.at).split("\n").length;
+  fail(`CLAUDE.md:${line}`, `holds \`@${found.path}\`, which the agent runner refuses as an import: its sessions load this file as user memory, and Claude Code reads a CLAUDE.md's \`@path\` imports from anywhere and sends them to the model. Drop the \`@\`, or put a letter or digit just before it as an address has (check 67, SMD-5562)`);
+}
+checkClaudeMdImports();
 
 // No display-time filter. One excused `_template` violations, for a placeholder
 // link that contributionDirs() has skipped since the filter was written — so

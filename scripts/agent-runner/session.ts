@@ -24,7 +24,7 @@
  */
 
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
-import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeSync } from "node:fs";
 import { REAL_FS, TOOLS, appendLog, decide, isObject, shownText, type Fs, type Role } from "./guard.ts";
 import { guardLog, pathsProblem, sessionArgs, sessionEnv, settingsFile, type SessionLimits, type SessionPaths } from "./profile.ts";
 
@@ -357,24 +357,34 @@ export const CONFIG_REFUSED = ["settings.json", "settings.local.json", "rules", 
  * Claude Code reads, never less.
  */
 export function claudeMdImport(text: string): string | null {
-  return /(?<![A-Za-z0-9])@(\S+)/.exec(text)?.[1] ?? null;
+  return claudeMdImportAt(text)?.path ?? null;
+}
+
+/** The same, with the index of its `@` in the text: check-consistency's check 67 names the line. */
+export function claudeMdImportAt(text: string): { path: string; at: number } | null {
+  const m = /(?<![A-Za-z0-9])@(\S+)/.exec(text);
+  return m ? { path: m[1] as string, at: m.index } : null;
 }
 
 /** Why the config directory can't start a session, or null: an entry it must not hold, or a CLAUDE.md that imports a file or can't be read as a plain file. */
 export function configDirProblem(configDir: string): string | null {
-  const stray = CONFIG_REFUSED.find((f) => existsSync(`${configDir}/${f}`));
+  // lstat, so a link there counts, dangling or not.
+  const stray = CONFIG_REFUSED.find((f) => lstatSync(`${configDir}/${f}`, { throwIfNoEntry: false }) !== undefined);
   if (stray) return `the config directory holds ${stray}, which would configure the session beside its profile`;
   const claude = `${configDir}/CLAUDE.md`;
   let text: string;
+  let fd: number | null = null;
   try {
-    // A regular file alone: a FIFO there would hold the open, and a link is refused by the read.
-    const st = lstatSync(claude, { throwIfNoEntry: false });
-    if (st === undefined) return null;
-    if (!st.isFile() && !st.isSymbolicLink()) return "the config directory's CLAUDE.md can't be read as a plain file (it isn't a regular file)";
-    text = readNoFollow(claude);
+    // Opened without following a link and without waiting (a FIFO's open would wait for a writer), then a regular
+    // file alone is read: what was opened is what is checked, so nothing swapped in after a check is read.
+    fd = openSync(claude, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (!fstatSync(fd).isFile()) return "the config directory's CLAUDE.md can't be read as a plain file (it isn't a regular file)";
+    text = readFileSync(fd, "utf8");
   } catch (e) {
     if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
     return `the config directory's CLAUDE.md can't be read as a plain file (${shownText((e as Error)?.message ?? e)})`;
+  } finally {
+    if (fd !== null) closeSync(fd);
   }
   const imported = claudeMdImport(text);
   return imported === null ? null : `the config directory's CLAUDE.md imports @${shownText(imported, 80)}: Claude Code would read that file and send it to the model, from outside the clone too, whatever the profile says`;

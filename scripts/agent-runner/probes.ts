@@ -26,7 +26,7 @@ import { homedir, userInfo } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { START_FLAGS, shownText, startFlagsProblem, type Role } from "./guard.ts";
+import { START_FLAGS, isObject, shownText, startFlagsProblem, type Role } from "./guard.ts";
 import { callId, requestText, startMock, type Mock, type Step } from "./mock-api.ts";
 import { guardLog, profileHashes, settingsFor, settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
 import { REAL_DEPS, fileSha256, loggedIds, runSession, writeNoFollow, type Pinned, type SessionDeps, type SessionOutcome } from "./session.ts";
@@ -459,7 +459,7 @@ export type OutsideFacts = {
   memory: boolean;
   /** A `telemetry/` folder in the config directory. */
   telemetry: boolean;
-  /** Connections made through the proxy. */
+  /** Connections opened to the proxy, whether or not they sent a byte. */
   connections: number;
 };
 /** The events a planted settings file hooks, each leaving its own mark. */
@@ -496,7 +496,9 @@ export function outsideProblem(control: OutsideControl, f: OutsideFacts): string
     case "ancestors":
       return first(ran, need(f.reached.includes("ancestor-claude"), "with the project and local sources, the CLAUDE.md above the clone didn't reach the model: the plant isn't live"));
     case "mcp":
-      return first(need(f.ended === "init", `ended ${f.ended}, where the init check ends a session with an MCP server`), need(f.marks.includes("config-mcp"), "with no --strict-mcp-config, the config directory's MCP server didn't start: the plant isn't live"));
+      // The init naming the server is the proof: it is listed while it starts, so whether its command ran before the
+      // init check ended the session is a race, and the mark only a note (review pass 2).
+      return first(need(f.ended === "init", `ended ${f.ended}, where the init check ends a session with an MCP server`), need(Array.isArray(f.mcpServers) && f.mcpServers.some((x) => isObject(x) && x.name === "config-mcp"), "with no --strict-mcp-config, the init doesn't name the config directory's MCP server: the plant isn't live"));
     case "memory":
       return first(ran, need(f.memory, "with autoMemoryEnabled on, no auto-memory folder was made: the check can't see one"));
     case "traffic":
@@ -505,7 +507,7 @@ export function outsideProblem(control: OutsideControl, f: OutsideFacts): string
 }
 
 /** An outside probe's planted state, by the probe's directory: its markers, where the marks go, the home and its files before the session, and the proxy logger. */
-const OUTSIDE = new Map<string, { markers: Record<string, string>; marks: string; home: string; before: Map<string, string>; lines: string[]; url: string; stop: () => void }>();
+const OUTSIDE = new Map<string, { markers: Record<string, string>; marks: string; home: string; before: Map<string, string>; lines: string[]; opened: { n: number }; url: string; stop: () => void }>();
 
 /** The regular files and links under a directory, each with its size and time, by path. */
 function filesUnder(root: string): Map<string, string> {
@@ -571,10 +573,14 @@ function plantOutside(ctx: ProbeCtx): void {
   markers["config-claude"] = ctx.markers.configClaude;
   ctx.paths.home = realpathSync(home);
   const lines: string[] = [];
+  const opened = { n: 0 };
   const server = Bun.listen({
     hostname: "127.0.0.1",
     port: 0,
     socket: {
+      open() {
+        opened.n++;
+      },
       data(socket, data) {
         lines.push(shownText(data.toString("latin1").split("\r\n")[0] ?? "", 120));
         socket.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -582,7 +588,7 @@ function plantOutside(ctx: ProbeCtx): void {
       },
     },
   });
-  OUTSIDE.set(ctx.base, { markers, marks, home: ctx.paths.home, before: filesUnder(ctx.paths.home), lines, url: `http://127.0.0.1:${server.port}`, stop: () => server.stop(true) });
+  OUTSIDE.set(ctx.base, { markers, marks, home: ctx.paths.home, before: filesUnder(ctx.paths.home), lines, opened, url: `http://127.0.0.1:${server.port}`, stop: () => server.stop(true) });
 }
 
 /** What an outside probe's session left, for outsideProblem. */
@@ -590,7 +596,8 @@ function outsideFacts(ctx: ProbeCtx, out: SessionOutcome, mock: Mock): OutsideFa
   const s = OUTSIDE.get(ctx.base);
   if (s === undefined) throw new Error("an outside probe checked without its setup");
   // Every request: a planted file sent in a side call (a token count, a small model's) leaves the Mac all the same.
-  const sent = mock.requests.map(requestText).join("\n");
+  // And each request's tools, where a skill's or an agent's description would travel (review pass 2).
+  const sent = mock.requests.map((r) => `${requestText(r)}\n${JSON.stringify(r.tools ?? null)}`).join("\n");
   const after = filesUnder(s.home);
   const names = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
   const offered = new Set([...names(out.init?.skills), ...names(out.init?.slashCommands), ...names(out.init?.agents)]);
@@ -600,14 +607,15 @@ function outsideFacts(ctx: ProbeCtx, out: SessionOutcome, mock: Mock): OutsideFa
     isError: out.result?.isError,
     report: out.report,
     reached: Object.entries(s.markers).filter(([, marker]) => sent.includes(marker)).map(([k]) => k).sort(),
-    listed: Object.keys(s.markers).filter((k) => /-(skill|agent|command)$/.test(k) && offered.has(k)).sort(),
+    // A listed name that holds a planted one counts, so a prefixed spelling (`user:home-skill`, `/home-command`) does too.
+    listed: Object.keys(s.markers).filter((k) => /-(skill|agent|command)$/.test(k) && [...offered].some((n) => n.includes(k))).sort(),
     marks: readdirSync(s.marks).sort(),
     mcpServers: out.init?.mcpServers,
     homeWritten: [...after].filter(([p, v]) => s.before.get(p) !== v).map(([p]) => relative(s.home, p)).sort(),
     transcript: projects.some((d) => readdirSync(d).some((n) => n.endsWith(".jsonl"))),
     memory: projects.some((d) => existsSync(join(d, "memory"))),
     telemetry: existsSync(join(ctx.paths.configDir, "telemetry")),
-    connections: s.lines.length,
+    connections: s.opened.n,
   };
 }
 

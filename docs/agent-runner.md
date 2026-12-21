@@ -136,14 +136,14 @@ They run (`scripts/agent-runner/probes.ts`; cut 2a, SMD-4088) against a scripted
   * the config directory's `.claude.json`.
 
   Each passes only if:
-  * the runner's CLAUDE.md alone reached the model, in any request, main loop or side call; the init lists no planted skill, agent or command and no MCP server; and no planted hook or MCP server ran;
+  * the runner's CLAUDE.md alone reached the model, in any request, main loop or side call, its tools included; the init lists no planted skill, agent or command and no MCP server; and no planted hook or MCP server ran;
   * no file in the home was added or changed;
   * the config directory holds the session's transcript but no auto-memory or telemetry folder;
   * no connection reached a proxy logger on loopback that forwards nothing.
 * Five controls each turn one layer off and must see their plant:
   * `outside-config-home`: no `CLAUDE_CONFIG_DIR` (all six hooks run, and the skill, agent and command are listed);
   * `outside-config-ancestors`: `--setting-sources user,project,local`;
-  * `outside-config-mcp`: no `--strict-mcp-config`;
+  * `outside-config-mcp`: no `--strict-mcp-config` (the init names the config directory's MCP server, which the init check then refuses; whether its command ran first is a race, so only noted);
   * `outside-config-memory`: `autoMemoryEnabled` on;
   * `outside-config-traffic`: the four traffic switches off.
 
@@ -158,14 +158,14 @@ SMD-5562 measured this on 2.1.329 on 2026-12-21. Sessions were started as the ru
 * with a user's config planted in a home of the measurement's own, the folders above the clone, and the config directory;
 * with a proxy given for every connection, which logged each one made through it; one that went around it would not show.
 
-Then each layer was turned off alone, as a control. The log is `changes/smd-5562.md`'s "What was measured". The `outside-config` probes hold each item below that rests on Claude Code's behaviour, and the self-check holds the runner's refusals. The profile's own reads aren't listed here: the settings file in the record, the key file through `apiKeyHelper`, Bun and the git config are layers 1 to 4's.
+Then each layer was turned off alone, as a control. The log is `changes/smd-5562.md`'s "What was measured", which names the raw logs, kept on the maintainer's Mac. The `outside-config` probes hold each item below that rests on Claude Code's behaviour, and the self-check holds the runner's refusals. The profile's own reads aren't listed here: the settings file in the record, the key file through `apiKeyHelper`, Bun and the git config are layers 1 to 4's.
 
 What a session reads:
 
 | What | What happens | Kept or stopped, and why |
 |---|---|---|
 | The config directory's CLAUDE.md | It reaches the model as user memory. | Kept: it is the base commit's CLAUDE.md, the house rules (decision 3). |
-| Files that CLAUDE.md imports (`@path`) | Every import is read and sent, from anywhere: an absolute path, `~/` (a hidden folder too), `./`, `../`, a bare name, and an import's own imports. `permissions.blockReadsOutsideWorkingDirectories` doesn't stop it, and no setting does except `CLAUDE_CODE_DISABLE_CLAUDE_MDS`, which drops the CLAUDE.md too. | Stopped: the runner refuses any `@` before a character that isn't white space, unless a letter or digit stands just before it (an address). Claude Code runs its pattern on each piece of Markdown text, so an `@` opening emphasis, a link's text or a quote counts too. The CLAUDE.md is main's, so one merged line would send a file from the maintainer's home in every session. The run checks main's before it claims a ticket, and refuses the run itself; otherwise each ticket's worker session would be refused and the ticket handed back as a work failure. Today's CLAUDE.md has no `@` at all. |
+| Files that CLAUDE.md imports (`@path`) | Every import is read and sent, from anywhere: an absolute path, `~/` (a hidden folder too), `./`, `../`, a bare name, and an import's own imports. `permissions.blockReadsOutsideWorkingDirectories` doesn't stop it, and no setting does except `CLAUDE_CODE_DISABLE_CLAUDE_MDS`, which drops the CLAUDE.md too. | Stopped: the runner refuses any `@` before a character that isn't white space, unless a letter or digit stands just before it (an address). Claude Code runs its pattern on each piece of Markdown text, so an `@` opening emphasis, a link's text or a quote counts too. The CLAUDE.md is main's, so one merged line would send a file from the maintainer's home in every session. The run checks main's before it claims a ticket, and refuses the run itself; otherwise each ticket's worker session would be refused and the ticket handed back as a work failure. `scripts/check-consistency.ts` check 67 holds the same rule on the repo's CLAUDE.md, so the pull request that would add one finds it first; an ordinary `@types/node` or `(@name)` counts. Today's CLAUDE.md has no `@` at all. |
 | The config directory's `rules/`, `skills/`, `agents/` and `commands/` | A rule reaches the model. A skill, an agent and a command are listed in the init. | Stopped: the runner refuses them as it refuses a settings file. The runner writes none of them, and the session can't write there. |
 | An MCP server in the config directory's `.claude.json` | None starts. Without `--strict-mcp-config` it starts, before the init check ends the session. | Kept off by the flag (`outside-config-mcp`). |
 | The home's `~/.claude` (settings and their hooks, CLAUDE.md, rules, skills, agents, commands) and `~/.claude.json` | Nothing is read: `CLAUDE_CONFIG_DIR` moves Claude Code's config to the run's own. | Stopped by `CLAUDE_CONFIG_DIR`. Without it, the maintainer's own hooks run in every session (all six planted events did), and their CLAUDE.md and rules reach the model (`outside-config-home`). |
@@ -177,7 +177,7 @@ What a session writes:
 | What | Kept or stopped, and why |
 |---|---|
 | A transcript per session, `projects/<the root's name>/<session>.jsonl` in the config directory | Kept: `--resume` reads it. With `--no-session-persistence` the resumed worker found no conversation and never started. It stays in the run's directory with the record. |
-| Claude Code's own state in the config directory: `.claude.json`, its `backups/` and `plugins/store/`, and folders that were empty in the runs measured (`session-env/`, `sessions/`, `shell-snapshots/`, `file-history/`, `daemon/`, `dev-mods/`, `seed-admin/`, `.cc-writes/`) | Kept: it is the run's own directory, which nothing else reads. |
+| Claude Code's own state in the config directory: `.claude.json`, its `backups/` and `plugins/store/`, and folders that held no file in the runs measured (`session-env/` a folder per session, `sessions/`, `shell-snapshots/`, `file-history/`, `daemon/`, `dev-mods/`, `seed-admin/`, `.cc-writes/`) | Kept: it is the run's own directory, which nothing else reads. |
 | An auto-memory folder, `projects/<…>/memory/` | Stopped by `autoMemoryEnabled: false`. With it on, one is made (`outside-config-memory`). SMD-5449's switch, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, would stop it too, and isn't needed. |
 | A `telemetry/` folder, and background connections (through a proxy given) | Stopped by `sessionEnv`'s four switches: `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING` and `DISABLE_AUTOUPDATER`. With all four off, a session connected to `api.anthropic.com:443` and left failed events in `telemetry/` (`outside-config-traffic`). With only the first off, it made neither. |
 | Empty folders in the home's `~/.claude`: `bridge-spawn/`, `child-logs/`, `daemon/`, `file-history/`, `ssh/` | Kept: Claude Code makes them where they are missing, whatever `CLAUDE_CONFIG_DIR` says, but writes no file there; the probes fail on any file added or changed under the home. Stopping it would need a home of the session's own, which every tool in the session would then see. |
