@@ -420,6 +420,11 @@ export async function selfCheck(): Promise<number> {
   const unsampled = RUN_EVENTS.filter((e) => !sampled.has(e.type)).map((e) => e.type);
   const notEvents = SAMPLES.map((e) => eventProblem(e)).filter((p) => p !== null);
   ok(unsampled.length === 0 && notEvents.length === 0, `each of the ${RUN_EVENTS.length} events of the list has a sample the walk uses, and each of the ${SAMPLES.length} samples is an event${unsampled.length ? `; none for ${unsampled.join(", ")}` : ""}${notEvents.length ? `; ${notEvents[0]}` : ""}`);
+  // The fold takes a round's number by record.ts `readRounds`' rule, whole and from 1, and leaves any other entry out
+  // (SMD-5327 PR 2b review pass 12, settled at the merge of main dd4f77436).
+  const roundEntry = (n: number) => ({ n, run: `r${n}`, readAt: "t", sessionStarted: true, pushedHead: null });
+  const foldRounds = impliedEvents({ ...recordOf({ round: false, settled: false, owed: [], claimed: true, token: "file", claimEnded: false, pr: true, step: "publish" }), rounds: [roundEntry(1), roundEntry(1.5), roundEntry(0), roundEntry(-3)] }, "file").flatMap((e) => (e.type === "round-began" ? [e.n] : []));
+  ok(JSON.stringify(foldRounds) === "[1]", `the fold begins a round only for a number readRounds takes, whole and from 1: 1.5, 0 and -3 are left out (${JSON.stringify(foldRounds)})`);
   const notOnes: [unknown, string][] = [
     [null, "it is no object"],
     [[{ type: "started" }], "it is no object"],

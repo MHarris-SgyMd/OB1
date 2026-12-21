@@ -577,11 +577,12 @@ export type RoundGitHub = {
  * mints its own token and revokes it when the step is done, so no token outlives its step. No call throws, and nothing
  * any returns carries the token.
  *
- * `fetchMain` and `fetchCommit` must never run at once on one bare repository (SMD-5327 PR 2b review pass 12): both
- * fetch into its one FETCH_HEAD, and while `fetchCommit` checks FETCH_HEAD is the commit it asked for, `fetchMain`
- * can't check which fetch wrote it, and keeps whatever it names as GITHUB_MAIN_REF, the ref the gate proves `main` by.
- * The bare repository's lock (live-run.ts lockBareRepo), held by a run, and a run's calls one after another keep them
- * apart today.
+ * No other fetch into the bare repository may run while `fetchMain` does (SMD-5327 PR 2b review pass 12; widened by its
+ * second tidy): every fetch there writes its one FETCH_HEAD, `fetchCommit`'s, a session's bundle imported (bundle.ts),
+ * `ensureBareRepo`'s (live-run.ts) and the resume's (run.ts) alike, and while `fetchCommit` checks FETCH_HEAD is the
+ * commit it asked for, `fetchMain` can't check which fetch wrote it, and keeps whatever it names as GITHUB_MAIN_REF,
+ * the ref the gate proves `main` by. The bare repository's lock (live-run.ts lockBareRepo), held by a run, and a run's
+ * calls one after another keep them apart today.
  */
 export function appClient(d: AppClientDeps): GitHubClient & Pick<PublishedGitHub, "deleteBranch"> & RoundGitHub {
   const now = d.now ?? Date.now;

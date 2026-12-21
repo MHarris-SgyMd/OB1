@@ -395,7 +395,7 @@ export async function selfCheck(): Promise<number> {
     const runnerAdds = [{ ...READY_NODE, actorId: "U-runner" }, { ...READY_NODE, actorId: null, botActor: { name: "agent-runner", type: "application" } }];
     const answers = await Promise.all(runnerAdds.map((ready) => roundWorld({ reworkNodes: [reworkNode({ history: { pageInfo: { hasNextPage: false }, nodes: [ready, reworkAdd] } })] }).check()));
     return answers.every((r) => r.ok);
-  }, "end to end: agent-ready added by the runner's move (its own user, or an app), then agent-rework by the maintainer, passes step 8 (review pass 11)");
+  }, "end to end: agent-ready added by the runner (the label mirror or its move; its own user, or an app), then agent-rework by the maintainer, passes step 8 (review pass 11)");
   // Review pass 5: step 8 reads the title by the rework rule (rework.ts reworkBoardReasons, text.ts hiddenInTicket since
   // review pass 9), so an emoji the brief took passes; a selector, a joiner or a line break is a hand-over.
   await ok(async () => {

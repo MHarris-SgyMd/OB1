@@ -306,6 +306,9 @@ export async function selfCheck(): Promise<number> {
       ok(!capHeld(withAgain) && capHeld(publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), round(2, "2026-12-16T10:00:00Z", true, null)] }), "file", true)), "so a second round that ended `again` leaves the cap of 2 open, where the same round without it reaches the cap");
       const againHead = publishedRun(rec({ rounds: [{ ...again, pushedHead: P2, pushed: "no" }] }), "file", true);
       ok(againHead.rounds === 1, "a round marked `again` that wrote a head is counted all the same, so its push is read");
+      // An entry that isn't an object (null, a string) makes them unreadable too, never skipped (the second tidy).
+      const notObject = [null, "x"].map((x) => publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), x] as never }), "file", true));
+      ok(notObject.every((p) => p.pushedHead === "" && reworkFirstReasons(ticketFor(), [p], { ...RULES, rounds: 5 }).reasons.some((r) => r.includes("a round's entry unreadable"))), `an entry that isn't an object, null or a string, makes the rounds unreadable and holds the ticket (${JSON.stringify(notObject.map((p) => p.pushedHead))})`);
       // Review pass 4: the next round's number is past every entry's, counted or not.
       ok(withAgain.lastN === 2 && withAgain.rounds === 1 && publishedRun(rec({ rounds: [round(3, "2026-12-16T10:00:00Z", false, null)] }), "file", true).lastN === 3, `the highest entry's number is kept apart from the rounds counted, an \`again\` round's and one never started included (${JSON.stringify(withAgain)})`);
       // Review pass 12: an entry whose number isn't a whole number from 1 within 2^53 makes the rounds unreadable, never
