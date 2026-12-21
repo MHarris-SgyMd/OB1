@@ -520,9 +520,9 @@ if (want("4")) {
   // ordering read below filters on it and takes match_thoughts' exact branch
   // (014/037: at most v_exact = 1,000 matching thoughts are scored by id, no
   // HNSW walk) — the move the found-by reads of [7], a section SMD-5600
-  // removed, made for the same reason. Those reads flaked in CI
-  // because a walk over the tied unit-axis corpus
-  // returned live rows short (SMD-1632, MAINTAINING.md's known-issues entry); this
+  // removed, made for the same reason. Those reads flaked in CI because a walk
+  // over the tied unit-axis corpus returned live rows short (SMD-1632,
+  // MAINTAINING.md's known-issues entry); this
   // section's vectors are less degenerate, but it asserts an exact order over
   // three rows, so the walk is not what it means to test — [5b] holds that.
   const S = { s: "04" } as const;
@@ -23766,7 +23766,8 @@ if (want("16")) {
 
 if (want("17")) {
   console.log("\n[17] Over near-equidistant vectors the HNSW walk misses live rows an exact scan would find, and db/hnsw-graph.ts reads why from the index itself (SMD-1632)");
-  // Why the found-by reads of [7] (a section SMD-5600 removed) flaked, reproduced deterministically. Over the
+  // Why the found-by reads of [7] (a section SMD-5600 removed) flaked,
+  // reproduced deterministically. Over the
   // suite's orthogonal unit axes (every pair at cosine distance 1.0) pgvector's
   // HNSW graph is not connected, so a search from the entry point misses a live
   // row its own vector matches — the mechanism db/hnsw-graph.ts and FORK change

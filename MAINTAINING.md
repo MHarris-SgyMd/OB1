@@ -786,8 +786,8 @@ Deliberate. Recorded so nobody assumes they were missed.
   vector matches — the flake behind `test-live.ts` [7] (a section SMD-5600
   removed), reproduced with no vacuum. `db/hnsw-graph.ts` reads it from the
   index and [17] drives it; [4], [11] and [15]'s reads take `match_thoughts`'
-  exact branch, which does not walk. A **random, production-shaped corpus is fully reachable**, so this is
-  the test corpus's problem (and quantised or binary vectors', SMD-1501) rather
+  exact branch, which does not walk. A **random, production-shaped corpus is
+  fully reachable**, so this is the test corpus's problem (and quantised or binary vectors', SMD-1501) rather
   than a live brain's; no production check or capture-path verification is built
   for it, and `REINDEX` is not a remedy (a rebuild of an equidistant graph is no
   more connected). See change 85 (SMD-1632) for the measurements and the

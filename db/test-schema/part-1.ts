@@ -4112,12 +4112,13 @@ console.log("\n[35] Migration 035: a re-capture writes no provenance — the env
   const windowed = async (vec: number, payload: Record<string, unknown> = { metadata: {} }) =>
     (await db.query<{ r: R }>(`SELECT upsert_thought('035 a windowed note', $1::jsonb, $2::vector, $3::jsonb) AS r`,
       [JSON.stringify(payload), unit(vec), JSON.stringify([{ content: "w", embedding: unit(vec) }])])).rows[0].r;
-  // The re-capture names a pointer, as the servers' calls can: through the 4-argument form, as through the 3-argument
-  // one above, it writes none and returns the row's (test-live [13] held this through Bun.sql until SMD-5600).
-  const w1 = await windowed(0), w2 = await windowed(1, { metadata: {}, supersedes: c.id });
+  // The re-capture names another pointer, as the servers' calls can: through the 4-argument form, as through the
+  // 3-argument one above, it writes none and returns the row's own (test-live [13] held this through Bun.sql until
+  // SMD-5600).
+  const w1 = await windowed(0, { metadata: {}, supersedes: a.id }), w2 = await windowed(1, { metadata: {}, supersedes: c.id });
   const w1Pointer = (await prov(w1.id)).s;
-  assert(w1.existed === false && w1.chunks === 1 && w2.id === w1.id && w2.existed === true && w2.chunks === 1 && w2.supersedes === null && w1Pointer === null,
-    `the 4-argument form says existed beside chunks — false on a first capture, true on a re-capture — and a re-capture naming supersedes writes no pointer (${JSON.stringify([w1.existed, w1.chunks, w2.existed, w2.chunks, w2.supersedes, w1Pointer])})`);
+  assert(w1.existed === false && w1.chunks === 1 && w2.id === w1.id && w2.existed === true && w2.chunks === 1 && w2.supersedes === a.id && w1Pointer === a.id,
+    `the 4-argument form says existed beside chunks — false on a first capture, true on a re-capture — and a re-capture naming another supersedes writes none and returns the row's own (${JSON.stringify([w1.existed, w1.chunks, w2.existed, w2.chunks, w2.supersedes, w1Pointer])})`);
   // Validation still runs on a dedup: the envelope is checked before the
   // write is known to be one.
   let raised = "";
