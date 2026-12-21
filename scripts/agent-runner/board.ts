@@ -88,6 +88,24 @@ export async function moveToInProgress(gql: Gql, cfg: Config, identifier: string
 }
 
 /**
+ * Put the ready label on a ticket, or take it off (SMD-5000 PR 2b, the mirror of approvals onto the board): the issue's
+ * labels read, then one write of the whole set with the label added or removed, its other labels kept; no write when it
+ * is already as asked (`changed` false). Never throws: a failure is `{ ok: false }`, said by the caller.
+ */
+export async function setReadyLabel(gql: Gql, identifier: string, readyLabelId: string, on: boolean): Promise<MoveResult & { changed?: boolean }> {
+  try {
+    const issue = await issueFacts(gql, identifier);
+    if (!issue.ok) return issue;
+    if (issue.labelIds.includes(readyLabelId) === on) return { ok: true, changed: false };
+    const labelIds = on ? [...issue.labelIds, readyLabelId] : issue.labelIds.filter((l) => l !== readyLabelId);
+    const r = await update(gql, issue.uuid, { labelIds });
+    return r.ok ? { ok: true, changed: true } : r;
+  } catch (e) {
+    return { ok: false, detail: `${on ? "labelling" : "unlabelling"} ${identifier} failed: ${oneLine(e)}` };
+  }
+}
+
+/**
  * Hand a ticket back (docs, "On a failure"; decision 12). A work failure moves it to Backlog, takes the runner's
  * `agent-ready` off and puts `agent-handed-back` on, so a person takes it next and the runner won't; an environment
  * failure keeps the label and moves only the state, so a later tick can take it. A hand-over (`label`, cut 3b-2b: a
