@@ -58,7 +58,7 @@ import { IN_PROGRESS, linearDown, markedLinear, ticketNow } from "./board.ts";
 import { prePublishCheck, type PrecheckDeps } from "./precheck.ts";
 import { shownText } from "./guard.ts";
 import { OBJECT_ID } from "./rebase.ts";
-import { REAL_DEPS, markerAt, runSession, writeNoFollow, type Pinned } from "./session.ts";
+import { REAL_DEPS, claudeMdImport, markerAt, runSession, writeNoFollow, type Pinned } from "./session.ts";
 import { profileHashes, settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
 import { CLAUDE_DIR, hostNow, packagesLine, runPackagesProblem, stampReport } from "./install.ts";
 import { pruneUnreached, unreachedObjects } from "./prune.ts";
@@ -839,6 +839,21 @@ export function ensureConfigDir(ctx: Pick<ExecCtx, "runnerGit" | "bareRepo" | "b
 }
 
 /**
+ * Why the base's CLAUDE.md can't be the sessions' user memory, or null: it imports a file, which the launcher refuses
+ * (session.ts configDirProblem, SMD-5562), or git can't say whether the base holds one. Read before the claim, so such
+ * a CLAUDE.md on main refuses the run, about the run, rather than each ticket the tick takes failing its worker session
+ * as a work failure. A base with no CLAUDE.md is none: ensureConfigDir writes an empty one.
+ */
+export function baseClaudeProblem(git: GitRun, bareRepo: string, base: string): string | null {
+  const has = git(["-C", bareRepo, "cat-file", "-e", `${base}:CLAUDE.md`]);
+  if (has.code !== 0) return null;
+  const show = git(["-C", bareRepo, "show", `${base}:CLAUDE.md`]);
+  if (show.code !== 0) return `git can't show the base's CLAUDE.md (${shownText(show.stderr.trim(), 160)}), which the sessions load as their user memory`;
+  const imported = claudeMdImport(show.stdout);
+  return imported === null ? null : `main's CLAUDE.md at ${base.slice(0, 9)} imports @${shownText(imported, 80)}: every session would read that file and send it to the model, so the launcher refuses the sessions and no ticket is taken until main's CLAUDE.md drops it`;
+}
+
+/**
  * The bot identity the sessions commit with (GIT_CONFIG_GLOBAL): a fixed file in the state directory, rewritten each
  * run never through a link (SMD-4773), readable by the sessions' git (0644). Its path, or a problem, not a throw.
  */
@@ -1351,6 +1366,8 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
   catch { return refuse(`no probe stamp at ${join(state, STAMP_FILE)}: run the mock probes on this Claude Code first (bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/probes.ts --claude ${claudePath} --sha256 ${sha256} --version ${version})`); }
   const stampProb = stampProblem(stamp, pinned, await hostStamp(process.execPath, devGit), install, profileHashes(install), PROBES.map((p) => p.name));
   if (stampProb) return refuse(`the probe stamp doesn't cover this run: ${stampProb}`);
+  const claudeProb = baseClaudeProblem(io.git, bareRepo, base);
+  if (claudeProb) return refuse(claudeProb);
 
   // The bot identity the sessions commit with (GIT_CONFIG_GLOBAL); prepareClone also sets the clone's own.
   const bot = runBot(cfg);

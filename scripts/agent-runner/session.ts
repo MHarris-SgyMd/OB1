@@ -2,8 +2,9 @@
  * session.ts — starts one runner session and watches it to its end (SMD-4088; docs/agent-runner.md, decision 3 and
  * layer 5). Before it starts the session it checks the pinned Claude Code against its recorded checksum, writes the
  * session's settings into the run's record and reads them back, and checks that Claude Code's config directory holds
- * no settings file or folder Claude Code would load, and a CLAUDE.md that imports no file (configDirProblem). It starts the binary in a process group of its own, with the environment and command line
- * profile.ts builds and the prompt on stdin, and reads the stream as it comes:
+ * no settings file or folder Claude Code was measured to load, and a CLAUDE.md that imports no file (configDirProblem).
+ * It starts the binary in a process group of its own, with the environment and command line profile.ts builds and the
+ * prompt on stdin, and reads the stream as it comes:
  *
  *   - the init event must show the pinned version, dontAsk, the key helper as the key's source (a settings file that
  *     fails validation can be ignored without a word, so this is how a profile that didn't load shows), exactly the
@@ -48,7 +49,7 @@ export type SessionSpec = {
   resume?: string;
 };
 
-export type InitSummary = { version: unknown; permissionMode: unknown; apiKeySource: unknown; tools: unknown; mcpServers: unknown; model: unknown; cwd: unknown; sessionId: unknown; skills: unknown; slashCommands: unknown };
+export type InitSummary = { version: unknown; permissionMode: unknown; apiKeySource: unknown; tools: unknown; mcpServers: unknown; model: unknown; cwd: unknown; sessionId: unknown; skills: unknown; slashCommands: unknown; agents: unknown };
 /** The result event's fields the run reads, as they came. `apiErrorStatus` is the HTTP status of the API error that ended the session, when one did (SMD-4490). */
 export type ResultSummary = { subtype: unknown; isError: unknown; numTurns: unknown; totalCostUsd: unknown; permissionDenials: unknown; terminalReason: unknown; apiErrorStatus: unknown };
 export type ToolCall = { id: string; name: string; input: unknown };
@@ -347,14 +348,16 @@ export function readNoFollow(path: string): string {
 export const CONFIG_REFUSED = ["settings.json", "settings.local.json", "rules", "skills", "agents", "commands"];
 
 /**
- * The first file a CLAUDE.md imports, or null. Claude Code reads every `@path` in a CLAUDE.md that starts a line or
- * follows white space, and sends that file to the model before it runs, from anywhere: an absolute path, `~/`, `../`
- * and an import's own imports alike, `permissions.blockReadsOutsideWorkingDirectories` or not (measured on 2.1.329,
- * SMD-5562). This finds one wherever it stands, a code span or block included, so it finds more than Claude Code
- * reads, never less.
+ * The first file a CLAUDE.md may import, or null. Claude Code reads a CLAUDE.md's `@path` imports and sends each file to
+ * the model before it runs, from anywhere: an absolute path, `~/`, `../` and an import's own imports alike,
+ * `permissions.blockReadsOutsideWorkingDirectories` or not (measured on 2.1.329, SMD-5562). Its pattern,
+ * `(?:^|\s)@((?:[^\s\\]|\\ )+)`, runs on each piece of Markdown text, so an `@` that opens emphasis, a link's text, a
+ * quote or the text after an HTML comment counts as opening a line. This takes any `@` before a character that isn't
+ * white space unless a letter or digit stands just before it (an address), a code span or block included: more than
+ * Claude Code reads, never less.
  */
 export function claudeMdImport(text: string): string | null {
-  return /(?:^|\s)@(\S+)/.exec(text)?.[1] ?? null;
+  return /(?<![A-Za-z0-9])@(\S+)/.exec(text)?.[1] ?? null;
 }
 
 /** Why the config directory can't start a session, or null: an entry it must not hold, or a CLAUDE.md that imports a file or can't be read as a plain file. */
@@ -364,6 +367,10 @@ export function configDirProblem(configDir: string): string | null {
   const claude = `${configDir}/CLAUDE.md`;
   let text: string;
   try {
+    // A regular file alone: a FIFO there would hold the open, and a link is refused by the read.
+    const st = lstatSync(claude, { throwIfNoEntry: false });
+    if (st === undefined) return null;
+    if (!st.isFile() && !st.isSymbolicLink()) return "the config directory's CLAUDE.md can't be read as a plain file (it isn't a regular file)";
     text = readNoFollow(claude);
   } catch (e) {
     if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
@@ -470,7 +477,7 @@ export async function runSession(spec: SessionSpec, deps: SessionDeps = REAL_DEP
     }
     if (!isObject(ev)) return;
     if (ev.type === "system" && ev.subtype === "init") {
-      outcome.init = { version: ev.claude_code_version, permissionMode: ev.permissionMode, apiKeySource: ev.apiKeySource, tools: ev.tools, mcpServers: ev.mcp_servers, model: ev.model, cwd: ev.cwd, sessionId: ev.session_id, skills: ev.skills, slashCommands: ev.slash_commands };
+      outcome.init = { version: ev.claude_code_version, permissionMode: ev.permissionMode, apiKeySource: ev.apiKeySource, tools: ev.tools, mcpServers: ev.mcp_servers, model: ev.model, cwd: ev.cwd, sessionId: ev.session_id, skills: ev.skills, slashCommands: ev.slash_commands, agents: ev.agents };
       const p = initProblem(ev, spec.role, spec.pinned, spec.limits, spec.paths.root);
       if (p) await end("init", p);
       return;

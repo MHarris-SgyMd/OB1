@@ -14,7 +14,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_LIMITS, isDefaultLimits, limitsText } from "./gates.ts";
-import { installDir, BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, claimFactsFor, RUNNER_MADE, RUN_LIMITS, STATE_DIR, runInputFor, runLimitsOf, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, outcomeWords, gitDown, gitRunner, heldAfterStepZero, installCommit, runnerFor, sessionLimitsFor, hostNamesOf, hostPathsFor, liveDepsFor, runDepsFor, withMainNow, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
+import { installDir, BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, claimFactsFor, RUNNER_MADE, RUN_LIMITS, STATE_DIR, runInputFor, runLimitsOf, SWEEP_PENDING, automationMoves, baseClaudeProblem, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, outcomeWords, gitDown, gitRunner, heldAfterStepZero, installCommit, runnerFor, sessionLimitsFor, hostNamesOf, hostPathsFor, liveDepsFor, runDepsFor, withMainNow, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
 import { GIT_SAFE, sha256Text, type Config, type Runner } from "./facts.ts";
 import { APP_KEY_FILE } from "./github.ts";
 import { START_FLAGS, startFlagsProblem } from "./dry-run.ts";
@@ -588,6 +588,21 @@ export async function selfCheck(): Promise<number> {
       try { ensureConfigDir({ runnerGit: git, bareRepo: "/x.git", base: "b".repeat(40) }, configDir); } catch (e) { threw = (e as Error).message; }
       return threw.includes("ELOOP") && !existsSync(target);
     }, "a dangling link at the config directory's CLAUDE.md is refused at the write, and the link's target stays unwritten");
+    // SMD-5562: the base's CLAUDE.md read before the claim, so one that imports a file refuses the run, not each ticket.
+    const base = "c".repeat(40);
+    const claudeGit = (text: string | null, showFails = false): { git: GitRun; asked: string[][] } => {
+      const asked: string[][] = [];
+      const git: GitRun = (args) => {
+        asked.push(args);
+        if (args.includes("cat-file")) return { code: text === null ? 128 : 0, stdout: "", stderr: "" };
+        return showFails || text === null ? { code: 128, stdout: "", stderr: "fatal: bad object\n" } : { code: 0, stdout: text, stderr: "" };
+      };
+      return { git, asked };
+    };
+    await ok(() => { const g = claudeGit("# House rules\nMail bot@agent-runner.invalid.\n"); return baseClaudeProblem(g.git, "/x.git", base) === null && JSON.stringify(g.asked) === JSON.stringify([["-C", "/x.git", "cat-file", "-e", `${base}:CLAUDE.md`], ["-C", "/x.git", "show", `${base}:CLAUDE.md`]]); }, "a base CLAUDE.md that imports nothing is no problem, read from the bare repository at the base");
+    await ok(() => baseClaudeProblem(claudeGit(null).git, "/x.git", base) === null, "a base with no CLAUDE.md is none: the sessions get an empty one");
+    await ok(() => baseClaudeProblem(claudeGit("# House rules\nAsk *@maintainer* first.\n").git, "/x.git", base)?.startsWith(`main's CLAUDE.md at ${base.slice(0, 9)} imports @maintainer*`) === true, "a base CLAUDE.md with an import-like @ is refused before the claim, naming it");
+    await ok(() => baseClaudeProblem(claudeGit("x", true).git, "/x.git", base)?.includes("git can't show the base's CLAUDE.md (fatal: bad object)") === true, "a CLAUDE.md git says is there but can't show is refused, not taken as none");
   } finally {
     rmSync(filesRoot, { recursive: true, force: true });
   }
