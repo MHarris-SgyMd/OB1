@@ -24,8 +24,15 @@
  *              Linear git automation moves a ticket off In Progress when its PR opens, or has a rule for `main` it
  *              can't read. With --plan, it says what those reads found, each refusal a NO line.
  *
+ * And a look that is no run (SMD-5374 PR 2):
+ *   --states   every run record on disk, as step 0 reads it (reconcile.ts `classify`) and as the run's machine does
+ *              (run-machine.ts), a record the two read differently marked NO and one that can't be read UNREAD. It
+ *              takes no ticket and no other option, reads no key and no config, makes no request, takes no lock and
+ *              writes nothing.
+ *
  *   bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --ticket SMD-NNNN \
  *     --claude <path> --sha256 <hex> --version <x.y.z> [--plan | --execute] [--publish]
+ *   bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --states
  *   bun scripts/agent-runner/live-run.ts --self-check     # the executor's logic on fixtures and stubs, offline
  *
  * It reuses dry-run.ts's loaders (the config, the keys, the hermetic fetch, the Linear client) and facts.ts's hermetic
@@ -46,13 +53,14 @@ import { isRateLimited, linearClient, strict, type Gql } from "../../db/linear-a
 import { ticketProblem, type BriefTicket } from "./brief.ts";
 import { SETTLED_STATE_TYPES, TICKET_ID, approvalVerdict, type ApprovalFacts, type Ticket, type TicketApproval } from "./select.ts";
 import { readApprovalFacts } from "./approvals.ts";
-import { STEPS, branchFor, listRuns, readRecord, runDir } from "./record.ts";
+import { branchFor, listRuns, readRecord, runDir, runsDir } from "./record.ts";
 import { isDefaultLimits, limitsText, limitsWarnings, usd } from "./gates.ts";
 import { RUN_LIMITS, parseOptions, runLimitsOf } from "./limits.ts";
 import { run, type RunDeps, type RunInput, type RunSession, type SessionRequest } from "./run.ts";
 import { liveRun, type LiveDeps, type LivePublish, type LiveResult } from "./live.ts";
 import { APP_KEY_FILE, GITHUB_MAIN_REF, PEM_SHAPE, appClient, canSign, botIdentity, botLogin, prReads, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
-import { REAL_PROCESSES, classify, reconcile, reconcileLines, type ProcessDeps, type ReconcileDeps, type ReconcileResult } from "./reconcile.ts";
+import { REAL_PROCESSES, classify, isRunnerRecord, machineLines, reconcile, reconcileLines, type Kind, type ProcessDeps, type ReconcileDeps, type ReconcileResult } from "./reconcile.ts";
+import { besideClassify, thrownWords, type Fold } from "./run-events.ts";
 import { brainReady, claimsDir, listTokens, tokenState } from "./claims.ts";
 import { IN_PROGRESS, linearDown, markedLinear, ticketNow } from "./board.ts";
 import { prePublishCheck, type PrecheckDeps } from "./precheck.ts";
@@ -60,7 +68,7 @@ import { shownText } from "./guard.ts";
 import { OBJECT_ID } from "./rebase.ts";
 import { REAL_DEPS, markerAt, runSession, writeNoFollow, type Pinned } from "./session.ts";
 import { profileHashes, settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
-import { CLAUDE_DIR, hostNow, packagesLine, runPackagesProblem, stampReport } from "./install.ts";
+import { CLAUDE_DIR, hostNow, loadPackaged, packagesLine, runPackagesProblem, stampReport } from "./install.ts";
 import { pruneUnreached, unreachedObjects } from "./prune.ts";
 import { lockFile } from "./lock.ts";
 import { CACHE_DIR, HOME_DIR, bunInstaller } from "./packages.ts";
@@ -188,16 +196,18 @@ export type StepZeroPublish = { setup: PublishSetup; live: LivePublish; githubTo
  * What step 0's reconcile is handed by --execute (cut 3b-3d; docs, "Reconciling open runs"):
  *   - the run records under `state`, and the claim tokens under `runnerDir`;
  *   - the pinned Claude Code's paths, one of which a leftover session's command line starts with (stepZeroClaudes);
- *   - the run's own brain and Linear readers, the board's two labels, and the process table.
+ *   - the run's own brain and Linear readers, the board's two labels, and the process table;
+ *   - the run's machine's fold, when the tick could load it (SMD-5374 PR 2): step 0 reads each record by it too.
  * With a publish, also GitHub's reads of a published run (github.ts `prReads`, with the read token or none, never the
  * App's), the App's branch deletion (`appClient`, from the bare repository as the push is), and the publish's own
  * wiring, for an owed publish's retry. Without one, a run that published, or stopped during its publish, is held, its
  * claim renewed and nothing written to its ticket, until a tick that reads GitHub (reconcile.ts, review pass 1).
  */
-export function stepZeroDeps(a: { state: string; runnerDir: string; claude: string | string[]; fetch: Fetch; brainKey: string; cfg: Config; gql: Gql; readyLabelId: string; handedBackLabelId: string; processes: ProcessDeps; publish?: StepZeroPublish }): ReconcileDeps {
+export function stepZeroDeps(a: { state: string; runnerDir: string; claude: string | string[]; fetch: Fetch; brainKey: string; cfg: Config; gql: Gql; readyLabelId: string; handedBackLabelId: string; processes: ProcessDeps; publish?: StepZeroPublish; fold?: Fold }): ReconcileDeps {
   const deps: ReconcileDeps = {
     state: a.state, runnerDir: a.runnerDir, claude: a.claude, fetch: a.fetch, brainKey: a.brainKey, cfg: a.cfg, gql: a.gql,
     readyLabelId: a.readyLabelId, handedBackLabelId: a.handedBackLabelId, processes: a.processes,
+    ...(a.fold ? { fold: a.fold } : {}),
   };
   if (!a.publish) return deps;
   const { setup, live, githubToken, bareRepo, home } = a.publish;
@@ -283,7 +293,7 @@ export function openRunLines(state: string, runnerDir: string): string[] {
   for (const run of listed.runs) {
     try {
       const r = readRecord(runDir(state, run));
-      if (!Array.isArray(r.owed) || !Array.isArray(r.sessions) || typeof r.ticket !== "string" || !(STEPS as readonly string[]).includes(r.step)) throw new Error("not a record the runner writes");
+      if (!isRunnerRecord(r)) throw new Error("not a record the runner writes");
       if (r.claimId !== null) named.add(r.claimId);
       const kept = r.claimId === null ? "none" : tokenState(dir, r.claimId);
       const kind = classify(r, kept);
@@ -301,6 +311,118 @@ export function openRunLines(state: string, runnerDir: string): string[] {
   }
   if (open.length === 0) return [listed.exists ? "  step 0:   no open run records" : "  step 0:   no run records yet"];
   return [`  step 0:   ${open.length} open run record(s) or token(s), which --execute reconciles before its run: ${open.slice(0, 10).join(", ")}${open.length > 10 ? ", …" : ""}`];
+}
+
+/**
+ * Every run on disk as step 0 reads it and as the run's machine does, for --states (SMD-5374 PR 2): a line for each
+ * record, by its run, its ticket, its kind (reconcile.ts `classify`) and the state the machine's fold gives
+ * (run-events.ts `besideClassify`, with `fold` the loaded machine's), finished ones too; a record the machine reads
+ * otherwise is marked NO, with the difference as a tick's log would say it, and one that can't be read is marked
+ * UNREAD, with why: one record.ts `listRuns` couldn't open or found no record in (it gives no reason, so the line
+ * says both), one that fails step 0's own test of a record's shape, and one `classify` throws on (review pass 1:
+ * that one ended the whole look). Then the counts: by kind, how many differ, how many were unread. A runs directory
+ * that is there and can't be read is one unread, never taken for none. Read-only: the records are read, each
+ * record's token path looked at, and nothing written. A record's words are shown printable and cut. No key is read,
+ * so none is masked: a key in a run's name would be printed, as far as the name's cut.
+ */
+function stateLines(state: string, runnerDir: string, fold: Fold): { lines: string[]; differ: number; unread: number } {
+  const listed = listRuns(state);
+  if (!listed.exists) {
+    // listRuns says the same of a directory that isn't there and one that can't be read: only the first is no records.
+    let there = true;
+    try {
+      lstatSync(runsDir(state));
+    } catch (e) {
+      there = (e as { code?: unknown } | null)?.code !== "ENOENT";
+    }
+    return there ? { lines: ["what is at the runs directory's path can't be read as a directory, so no run record was read"], differ: 0, unread: 1 } : { lines: ["no run records yet: there is no runs directory"], differ: 0, unread: 0 };
+  }
+  const dir = claimsDir(runnerDir);
+  // listRuns gives no reason: a run's record couldn't be opened (a mode, a link, a directory in its place), or what it
+  // holds is no record (not JSON, or JSON that names no run).
+  const lines: string[] = listed.unreadable.map((name) => `  UNREAD — ${shownText(name, 120)}: its record can't be opened, or holds no record`);
+  const kinds = new Map<Kind, number>();
+  let unread = listed.unreadable.length;
+  let read = 0;
+  let differ = 0;
+  for (const run of listed.runs) {
+    try {
+      const r = readRecord(runDir(state, run));
+      if (!isRunnerRecord(r)) throw new Error("it isn't a record the runner writes");
+      const token = r.claimId === null ? "none" : tokenState(dir, r.claimId);
+      const kind = classify(r, token);
+      const beside = besideClassify(fold, r, token, kind);
+      const name = `${shownText(run, 60)} (${shownText(r.ticket, 20)})`;
+      read++;
+      kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+      if (beside.differs === null) lines.push(`  ${name}: step 0 reads it ${kind}, the run's machine ${beside.state}`);
+      else {
+        differ++;
+        lines.push(`  NO — ${name}: ${shownText(beside.differs, 2000)}`);
+      }
+    } catch (e) {
+      unread++;
+      lines.push(`  UNREAD — ${shownText(run, 60)}: ${shownText(thrownWords(e, 200), 200)}`);
+    }
+  }
+  const byKind = [...kinds].sort((a, b) => a[0].localeCompare(b[0])).map(([k, n]) => `${n} ${k}`).join(", ");
+  lines.push(read === 0 ? "No run record was read." : `${read} run record(s), by step 0's reading: ${byKind}.`);
+  if (read > 0) lines.push(differ === 0 ? "The run's machine reads each of them as step 0 does." : `The run's machine reads ${differ} of them otherwise than step 0 does, each marked NO above, and ${read - differ} as step 0 does.`);
+  if (unread > 0) lines.push(`${unread} record(s) couldn't be read, each marked UNREAD above, and are in no count: this look is of fewer runs than are on disk.`);
+  lines.push("--states only: the records were read and each claim's token path looked at; no key was read, no request made, no lock taken and nothing written.");
+  return { lines, differ, unread };
+}
+
+/**
+ * The run's machine as step 0 and --states take it: its fold, by the module's own type. Only the type is named
+ * here: the file imports a package, and is loaded through install.ts `loadPackaged` alone.
+ */
+export type RunMachine = Pick<typeof import("./run-machine.ts"), "project">;
+
+/**
+ * `Io.outDone` for a real stream: the stream ended, and its end waited for. Ending it is what waits: measured on Bun
+ * 1.4.3 with 3,000 records into a pipe, a write's own callback came back with the list cut at 131,072 bytes, and
+ * the stream's end with all of it (review pass 1).
+ */
+const streamEnded = (stream: { end: (done: () => void) => unknown }): (() => Promise<void>) => () => new Promise<void>((done) => { stream.end(() => done()); });
+
+/**
+ * The run's machine, loaded for step 0's fold and for --states: install.ts `loadPackaged` of run-machine.ts from the
+ * checkout this file is in, which checks the install's packages first when that checkout is `state`'s install; or
+ * the self-check's stand-in (`Io.loadMachine`). Never throws: a load that does is a problem too, so no tick stops
+ * for a machine nothing acts on.
+ */
+async function loadMachine(io: Io, state: string): Promise<{ ok: true; module: RunMachine } | { ok: false; problem: string }> {
+  try {
+    return await (io.loadMachine ?? (() => loadPackaged<RunMachine>(io.git, state, installDir(), "run-machine.ts")))();
+  } catch (e) {
+    return { ok: false, problem: `loading it threw: ${thrownWords(e, 300)}` };
+  }
+}
+
+/**
+ * --states (SMD-5374 PR 2): every run on disk, as step 0 reads it and as the run's machine does (`stateLines`), for
+ * a person to run. It reads no key and no config, makes no request, takes no lock (a record is replaced whole, by
+ * rename) and writes nothing; of the runner's own directory it looks only at whether each claim's token file is
+ * there. It loads a package's code, so the environment is held to what a run's is. 0 when every record on disk
+ * was read and the machine reads each as step 0 does; 1 when it reads one otherwise, when a record or the runs
+ * directory couldn't be read, or when the machine can't be loaded; 2 for a refused start. What it printed is waited
+ * for before it returns (`Io.outDone`): the list grows with the records, and a process that exits with a pipe's
+ * buffer full loses the list's end, where the counts are (review pass 1).
+ */
+async function statesLook(io: Io, state: string): Promise<number> {
+  const refuse = (m: string): number => { io.err(`live-run: ${m}`); return 2; };
+  const risky = riskyEnv(io.env);
+  if (risky.length) return refuse(`the environment sets ${risky.join(", ")}: unset it for --states`);
+  const machine = await loadMachine(io, state);
+  if (!machine.ok) {
+    io.err(`live-run: the run's machine can't be loaded, so there is nothing to hold step 0's reading to: ${shownText(machine.problem, 2000)}`);
+    return 1;
+  }
+  const look = stateLines(state, io.runnerDir, machine.module.project);
+  io.out(look.lines.join("\n"));
+  await io.outDone?.();
+  return look.differ > 0 || look.unread > 0 ? 1 : 0;
 }
 
 /**
@@ -960,7 +1082,7 @@ function suitesPlanLine(): string {
 }
 
 /** `--name value` or `--name=value`; a flag takes none; anything not in `known` is refused (tick.ts passes its own). Mirrors probes.ts/dry-run.ts. */
-const KNOWN: Record<string, "value" | "flag"> = { "--ticket": "value", "--claude": "value", "--sha256": "value", "--version": "value", "--plan": "flag", "--execute": "flag", "--publish": "flag", "--self-check": "flag", "--help": "flag" };
+const KNOWN: Record<string, "value" | "flag"> = { "--ticket": "value", "--claude": "value", "--sha256": "value", "--version": "value", "--plan": "flag", "--execute": "flag", "--publish": "flag", "--states": "flag", "--self-check": "flag", "--help": "flag" };
 export function parseArgs(argv: string[], known: Record<string, "value" | "flag"> = KNOWN): Record<string, string | true> | { error: string } {
   return parseOptions(argv, known);
 }
@@ -982,6 +1104,10 @@ export type Io = {
   processes?: ProcessDeps;
   /** The plan's word on the container suites (suitesPlanLine, which asks podman, unless the self-check gives its own; SMD-4998). */
   suitesPlan?: () => string;
+  /** The run's machine, for step 0's fold and for --states (`loadMachine`: install.ts loadPackaged of run-machine.ts, unless the self-check gives its own; SMD-5374 PR 2). */
+  loadMachine?: () => Promise<{ ok: true; module: RunMachine } | { ok: false; problem: string }>;
+  /** Resolves once everything `out` was given has left the process: --states waits for it before the exit (a pipe's buffer; review pass 1). The real one ends stdout (`processIo`), so `out` is not called after it; `err` may be. */
+  outDone?: () => Promise<void>;
   out: (s: string) => void;
   err: (s: string) => void;
 };
@@ -998,6 +1124,8 @@ export type Io = {
  * team's Linear git automation read: the run's branch already there or a branch in its way, a rule that moves a ticket
  * off In Progress when its PR opens, or one it can't read, refuses --execute, every reason at once, and is a NO line in
  * the plan. 0 on a plan or a run that started, 1 on a read failure or a run that couldn't start, 2 for anything refused.
+ * --states is apart from all of that (`statesLook`, with its own exits): it is read after --self-check, --help and
+ * Bun's start, and before the config, the keys and the ticket.
  * Every temporary directory it made is removed when it returns.
  */
 export async function main(io: Io): Promise<number> {
@@ -1018,11 +1146,17 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
   if ("error" in opts) return refuse(String(opts.error));
   if (opts["--self-check"]) return (await import("./live-run-check.ts")).selfCheck();
   if (opts["--help"]) {
-    io.out("bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --ticket SMD-NNNN --claude <path> --sha256 <hex> --version <x.y.z> [--plan | --execute] [--publish]");
+    io.out("bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --ticket SMD-NNNN --claude <path> --sha256 <hex> --version <x.y.z> [--plan | --execute] [--publish]\nbun --no-env-file --config=/dev/null --no-install scripts/agent-runner/live-run.ts --states");
     return 0;
   }
   const flags = startFlagsProblem(io.execArgv);
   if (flags) return refuse(flags);
+  // --states is a look of its own, at the records alone: it takes no ticket, and no option of a run.
+  if (opts["--states"]) {
+    const others = Object.keys(opts).filter((k) => k !== "--states");
+    if (others.length) return refuse(`--states takes no other option (${others.join(", ")} given): it lists every run record as step 0 and the run's machine read it, and starts nothing`);
+    return statesLook(io, state);
+  }
   if (opts["--plan"] && opts["--execute"]) return refuse("--plan and --execute are exclusive");
   const mode = opts["--execute"] ? "execute" : "plan";
   const publishing = opts["--publish"] === true;
@@ -1304,6 +1438,8 @@ export async function execEnv(a: Omit<ExecEnv, "scanSecrets" | "publish">): Prom
  * runner's own open runs reconciled, before any run's own checks and its claim. Each run it settles or leaves owed is
  * said, shown printable (a run's directory, a record's ticket and Linear's state names reach these lines). A brain
  * that isn't ready starts neither step 0 nor a run, and neither does a publishing run without the publish's wiring.
+ * The run's machine is loaded once, before the reconcile, and reads each record beside it (SMD-5374 PR 2): its
+ * lines come after step 0's own (reconcile.ts `machineLines`), and one that can't be loaded is a line and no more.
  */
 export async function stepZero(env: ExecEnv): Promise<{ ok: true; zero: ReconcileResult } | { ok: false; message: string }> {
   const { io, state, bareRepo, loaded, board, claudePath, publish, gitHome } = env;
@@ -1314,13 +1450,22 @@ export async function stepZero(env: ExecEnv): Promise<{ ok: true; zero: Reconcil
   const ready = await brainReady(safeFetch, cfg, brainKey);
   if (!ready.ok) return { ok: false, message: `the brain isn't ready, so neither step 0 nor a run starts: ${mask(ready.detail)}` };
   const zeroPublish: StepZeroPublish | undefined = publish && setup?.ok && gitHome !== null ? { setup: setup.setup, live: publish, githubToken, bareRepo, home: gitHome } : undefined;
+  // The run's machine, asked for once a tick: step 0 folds each record it reads beside its own reading, and says how
+  // many it folded, then the differences. One that can't be loaded (the install's packages don't hold) is said too,
+  // and step 0 goes on alone.
+  const machine = await loadMachine(io, state);
   const zero = await reconcile(stepZeroDeps({
     state, runnerDir: io.runnerDir, claude: stepZeroClaudes(state, claudePath), fetch: safeFetch, brainKey, cfg, gql,
     readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, processes: io.processes ?? REAL_PROCESSES(),
     ...(zeroPublish ? { publish: zeroPublish } : {}),
+    ...(machine.ok ? { fold: machine.module.project } : {}),
   }));
+  // Step 0's own lines first, as they always were; the machine's after them, so no line of step 0's own is moved or
+  // left out for one of them. The machine's lines are handed the mask as well: they cut a run's name and its ticket,
+  // and a key that was cut is no key to the mask of the whole (reconcile.ts `differLines`).
   const zeroLines = reconcileLines(zero);
-  io.out(mask(zeroLines.length ? zeroLines.map((l) => `step 0: ${shownText(l, 2000)}`).join("\n") : "step 0: no open run records"));
+  const beside = machine.ok ? machineLines(zero, mask) : [`the run's machine isn't loaded this tick, so step 0 reads each record alone: ${machine.problem}`];
+  io.out(mask([...(zeroLines.length ? zeroLines : ["no open run records"]), ...beside].map((l) => `step 0: ${shownText(l, 2000)}`).join("\n")));
   return { ok: true, zero };
 }
 
@@ -1427,9 +1572,14 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
   return { kind: "ran", result };
 }
 
-if (import.meta.main) {
+/**
+ * The real process's `Io`, for three starts: this file's start block, tick.ts's, and a self-check's script that starts
+ * the look as the real start does, on directories of its own (review pass 2: no row held that the real start waits
+ * for its output). Its `outDone` ends stdout; only --states calls it, so a tick's stdout is never ended.
+ */
+export function processIo(): Io {
   const { stdout, stderr } = process;
-  process.exit(await main({
+  return {
     argv: process.argv.slice(2),
     env: process.env,
     runnerDir: RUNNER_DIR,
@@ -1439,6 +1589,9 @@ if (import.meta.main) {
     git: gitRunner(homedir()),
     spawnImpl: Bun.spawn as unknown as SpawnImpl,
     out: (s) => stdout.write(`${s}\n`),
+    outDone: streamEnded(stdout),
     err: (s) => stderr.write(`${s}\n`),
-  }));
+  };
 }
+
+if (import.meta.main) process.exit(await main(processIo()));

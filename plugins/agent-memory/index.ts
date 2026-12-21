@@ -272,7 +272,9 @@ const RecallInput = {
     project_only: z.boolean().default(true).describe("With a project_id, its memories alone"),
     include_unconfirmed: z.boolean().default(false).describe("Include memories still waiting for a person's confirmation, restricted ones among them"),
     include_stale: z.boolean().default(false).describe("Include stale, superseded, rejected and disputed memories"),
-  }).default({ project_only: true, include_unconfirmed: false, include_stale: false }),
+    // SMD-3900 PR 3: the core's eligible mode, passed on to search_thoughts.
+    eligible: z.boolean().default(false).describe("Only memories whose thought the brain reads as fit to act on: the core's eligible mode on its search (validity unchallenged or supported, freshness current, legacy or none, no axis unknown)"),
+  }).default({ project_only: true, include_unconfirmed: false, include_stale: false, eligible: false }),
   limits: z.object({
     max_items: z.number().int().min(1).max(50).default(10).describe("How many memories, 1 to 50"),
     max_tokens: z.number().int().min(256).max(20000).default(4000).describe("The runtime's token budget, kept on the trace"),
@@ -420,7 +422,8 @@ export default definePlugin({
       output: { schema_version: z.string(), request_id: z.string().nullable(), memories: z.array(Memory) },
       async handler(ctx, req) {
         // The old server read 4 candidates per memory asked for, at least 20; the core's search answers at most 100.
-        const found = await ctx.call("search_thoughts", { query: req.query, limit: Math.min(100, Math.max(req.limits.max_items * 4, 20)) });
+        // SMD-3900 PR 3: scope.eligible passes the core's eligible mode on, so the search leaves out a thought not fit to act on.
+        const found = await ctx.call("search_thoughts", { query: req.query, limit: Math.min(100, Math.max(req.limits.max_items * 4, 20)), eligible: req.scope.eligible });
         if (!found.ok) return coreRefused(found.refusal);
         // Without a vector the hits are exact matches alone: no memory would be found by meaning, so the runtime is told to retry.
         const failed = found.value.vectorFailed;
@@ -450,7 +453,7 @@ export default definePlugin({
             INSERT INTO recall_traces (workspace_id, project_id, runtime_name, runtime_version, task_id, flow_id, channel_kind, channel_id, query, schema_version, request_payload, response_policy)
             VALUES (${req.workspace_id}, ${req.project_id ?? null}, ${req.runtime.name}, ${req.runtime.version ?? null}, ${req.task_id ?? null}, ${req.flow_id ?? null},
                     ${req.channel.kind ?? null}, ${req.channel.id ?? null}, ${req.query}, ${req.schema_version}, (${json(req)}::text)::jsonb,
-                    (${json({ max_items: req.limits.max_items, include_unconfirmed: req.scope.include_unconfirmed })}::text)::jsonb)
+                    (${json({ max_items: req.limits.max_items, include_unconfirmed: req.scope.include_unconfirmed, eligible: req.scope.eligible })}::text)::jsonb)
             RETURNING id::text AS id, request_id::text AS request_id`;
           for (const [i, r] of ranked.entries()) {
             await sql`
