@@ -24,7 +24,7 @@ import {
   substituteMigration,
 } from "../config.mjs";
 import { createAssert, oneHot } from "../test-support.ts";
-import { closeEngine, engineName, engineVariant, openBrain, type Brain } from "../suite-database.ts";
+import { closeEngine, engineName, openBrain, type Brain } from "../suite-database.ts";
 
 /** db/, which the sections' paths are joined from. */
 export const HERE = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -142,11 +142,11 @@ export async function partEnds(db: Brain, meta: ImportMeta): Promise<void> {
     if (!refusedFiles.has(path)) {
       assert(false, `${path} called partEnds(), which only a part directly in db/test-schema/ does: a new migration's section goes at the end of the last part, as db/test-schema.ts's header says`);
     }
-    if (meta.main && path !== join(HERE, "test-schema.ts")) tally.report(engineVariant(`outside the parts, width ${EMBEDDING_DIM}`));
+    if (meta.main && path !== join(HERE, "test-schema.ts")) tally.report(`outside the parts, width ${EMBEDDING_DIM}`);
     return;
   }
   ended.add(name);
-  if (meta.main) tally.report(engineVariant(`part ${name.replace(/^part-|\.ts$/g, "")}, width ${EMBEDDING_DIM}`));
+  if (meta.main) tally.report(`part ${name.replace(/^part-|\.ts$/g, "")}, width ${EMBEDDING_DIM}`);
 }
 /**
  * The entry's last statement, `await suiteEnds(\`width ${EMBEDDING_DIM}\`)`: a failed row for each part that did not
@@ -163,7 +163,7 @@ export async function suiteEnds(variant: string): Promise<never> {
     assert(false, `db/test-schema/${f} ran to its end before the report: it opened and had not ended. A part ends with \`await partEnds(db, import.meta)\`, and the entry imports it with \`await\``);
   }
   await closeEngine();
-  return tally.report(engineVariant(variant));
+  return tally.report(variant);
 }
 
 /**

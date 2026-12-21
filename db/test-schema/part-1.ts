@@ -2,7 +2,7 @@
  * part-1.ts — db/test-schema.ts's sections [1]–[43] (SMD-4732).
  *
  * db/test-schema.ts runs the parts in order, each on a database of its own, and reports one total;
- * `bun test-schema/part-1.ts` from db/ runs this part alone and reports it as its own variant.
+ * `./with-postgres.sh bun test-schema/part-1.ts` from db/ runs this part alone and reports it as its own variant.
  * Its database is built by [1], which applies every migration and asserts each.
  * support.ts has the helpers the sections share.
  */

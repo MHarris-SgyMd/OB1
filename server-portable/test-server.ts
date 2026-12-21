@@ -7813,7 +7813,7 @@ console.log("\n[28] spans.ts, embed.ts, store.ts and jobs.ts reach no package, n
       for (const i of scanner.scan(readFileSync(file, "utf8")).imports) {
         if (i.kind === "dynamic-import") continue;
         if (i.path.startsWith(".")) walk(resolve(dirname(file), i.path));
-        // Through server-portable/'s own files alone: a db/ or evals/ file's own package (PGlite) is its directory's install.
+        // Through server-portable/'s own files alone: a db/ or evals/ file's own package (node-postgres, say) is its directory's install.
         else if (!i.path.startsWith("node:") && i.path !== "bun" && file.startsWith(import.meta.dir)) bare.add(`${file.slice(import.meta.dir.length + 1)} → ${i.path}`);
       }
     };

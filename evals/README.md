@@ -5377,9 +5377,9 @@ on to open. This loop captures it and gates PRs on it.
    recall@5 is unmoved. `reachable` reports how many relevant ids the current
    corpus still holds — a low count means the fixture is from a different brain,
    not a regression.
-4. **Gate** — `bun ../db/test-replay.ts` (CI job *Retrieval replay gate*). Offline:
-   real PostgreSQL 17 in WASM (PGlite), no service container, no model, no key,
-   ~0.5 s. It replays a committed, **content-free** fixture
+4. **Gate** — `../db/with-postgres.sh bun ../db/test-replay.ts` (CI job *Retrieval
+   replay gate*). On a throwaway PostgreSQL 16, the stack's (PGlite, PostgreSQL 17
+   in WASM, until SMD-5549), no model, no key, a few seconds. It replays a committed, **content-free** fixture
    (`fixtures/replay-fixture.json`, seeded synthetic vectors from
    `build-replay-fixture.ts`) through `match_thoughts` and fails when mean
    recall@5 drops past the fixture's floor. At HEAD every gold is rank 1 (recall
@@ -5425,7 +5425,7 @@ it comes out low, the lever is presentation (SMD-1735), not retrieval.
 **Why two fixtures.** The export fixture (query text + ids) drives the local,
 model-backed `eval-replay.ts` against your own brain — no vectors, because the
 live corpus supplies them. The gate fixture (ids + vectors, no text) drives the
-offline PGlite gate with no model. The two are not the same artifact: the gate
+gate on its throwaway Postgres with no model. The two are not the same artifact: the gate
 needs vectors the export does not carry. The gate fixture here is generated
 (seeded, synthetic) so the repo can gate itself; a deployment that wanted the
 gate over its own corpus would redact its thoughts to id+embedding.

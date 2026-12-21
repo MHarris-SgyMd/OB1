@@ -709,8 +709,8 @@ const FUNCTIONS = [
 
 /**
  * The two catalog reads a COMMENT-asserting section makes, as SQL text: both
- * clients take a string with positional parameters (PGlite's `db.query(text,
- * params)`, Bun's `sql.unsafe(text, params)`), so one spelling serves
+ * clients take a string with positional parameters (the schema suite brain's
+ * `db.query(text, params)`, Bun's `sql.unsafe(text, params)`), so one spelling serves
  * test-schema and test-upgrade without a query callback. `$1` is the table
  * (cast to regclass), `$2` the column; the row's one field is `c`. Dropped
  * columns keep a pg_attribute row under a mangled name and are excluded.
