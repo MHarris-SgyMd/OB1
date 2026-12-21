@@ -1,7 +1,8 @@
 // Ticket text provenance (SMD-5001 PR 2): migration 176's three calls' answers as the store's values. The database
 // decides every rule — who may record, which text a record names, the class of a text — and these readers hold its
 // jsonb to the shapes the server shows, an answer in any other shape a fault naming the call, never printed. Beside
-// approvals.ts, whose class reader (176's ob1_text_class) and copy reader (174's ob1_approval_copy) they share.
+// approvals.ts, whose class reader (176's ob1_text_class), copy reader (174's ob1_approval_copy), source reader and
+// small helpers they share.
 //
 // Snake case in, camel case out (title_sha256 → titleSha256, text_from → textFrom), as every value the server shows.
 
@@ -69,8 +70,8 @@ export type WithdrawTextAnswer = {
 };
 /**
  * ticket_text_provenance's jsonb, read: the copy or why there is none; the text read (named by its hashes, `pinned`,
- * or the copy's) and its class, both null with neither; the open records of that text whole and the newest 100 of the
- * rest, oldest first, `more` counting those left out.
+ * or the copy's) and its class, both null with no hashes and no copy; the open records of that text whole and the
+ * newest 100 of the rest, oldest first, `more` counting those left out.
  */
 export type ProvenanceRead = {
   ticket: string;

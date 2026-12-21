@@ -904,7 +904,7 @@ else {
       // 176's provenance (SMD-5001 PR 2): the three functions and the claims group's grants on its table; one of them
       // missing is a fail naming it and 176's file, the server not starting.
       assert(/✓  text provenance\s+record_ticket_text, withdraw_ticket_text and ticket_text_provenance present; the server's role holds the claims group's grants on ticket_text_provenance/.test(whole.out),
-             `on a whole brain the provenance row is ok: 176's three functions and the claims group's grants on its table (${whole.out.split("\n").find((l) => /\btext provenance\s/.test(l))?.trim()})`);
+             `on a whole brain the text provenance row is ok: 176's three functions and the claims group's grants on its table (${whole.out.split("\n").find((l) => /\btext provenance\s/.test(l))?.trim()})`);
       await ticket.unsafe("ALTER FUNCTION withdraw_ticket_text(uuid, jsonb) RENAME TO withdraw_ticket_text_away");
       let noWithdraw: { code: number; out: string };
       try { noWithdraw = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE }); } finally { await ticket.unsafe("ALTER FUNCTION withdraw_ticket_text_away(uuid, jsonb) RENAME TO withdraw_ticket_text"); }

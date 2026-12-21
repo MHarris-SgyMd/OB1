@@ -8608,15 +8608,15 @@ console.log("\n[44] Ticket text provenance through both doors (SMD-5001 PR 2, mi
         && prUrl.status === 400 && prUrl.body.code === "REFUSED_PROVENANCE_INPUT" && prUrl.body.problem === "sources"
         && prUrlMcp.isError && prUrlMcp.text.includes("a source of kind pr takes 12, #12 or owner/repo#12") && prUrlMcp.text.includes("cite a link as kind url")
         && (unchangedRead.body.records as Rec[]).length === 1 && (unchangedRead.body.records as { matchesCopy?: boolean | null }[])[0].matchesCopy === true
-        && (noneRead.body.records as { matchesCopy?: boolean | null; textFrom?: string }[])[0]?.matchesCopy === null && noneRead.body.text === null,
-      `a lone surrogate is 400 REFUSED_INPUT; a pull request as its URL 400 naming the shapes over both doors, nothing recorded; the copy's record matches it, and with no copy matchesCopy is null (${[surrogate, prUrl].map((a) => `${a.status} ${a.body.code}`).join(", ")}; ${(unchangedRead.body.records as Rec[]).length})`);
+        && (noneRead.body.records as { matchesCopy?: boolean | null }[])[0]?.matchesCopy === null && noneRead.body.text === null,
+      `a lone surrogate in a source is 400 REFUSED_INPUT, in the ticket over MCP the SDK's input validation error; a pull request as its URL 400 naming the shapes over both doors, nothing recorded; the copy's record matches it, and with no copy matchesCopy is null (${[surrogate, prUrl].map((a) => `${a.status} ${a.body.code}`).join(", ")}; ${(unchangedRead.body.records as Rec[]).length})`);
     assert(noCopy.status === 422 && noCopy.body.code === "PROVENANCE_NO_BOARD_COPY" && noCopy.body.problem === "no_copy" && noCopy.body.retryable === false && noCopy.body.ticket === NONE
         && named.status === 200 && named.body.outcome === "recorded" && (named.body.record as Rec).textFrom === "writer" && (named.body.class as Cls).class === "outside"
         && badSource.status === 400 && badSource.body.code === "REFUSED_PROVENANCE_INPUT" && badSource.body.problem === "sources"
         && oneHash.status === 400 && oneHash.body.problem === "pin" && badKey.status === 400 && badKey.body.problem === "ticket" && readOne.status === 400 && readOne.body.problem === "pin"
         && nulNote.status === 400 && nulNote.body.code === "REFUSED_INPUT" && badId.status === 400 && badId.body.code === "REFUSED_INPUT"
         && [reader, readerOut, hook, hookOut].every((a) => a.status === 403 && a.body.code === "FORBIDDEN") && /Tool withdraw_ticket_text not found/.test(hookMcp),
-      `no copy is 422, not retryable, unless the writer names the text, then recorded as the writer's; a malformed source, one hash alone (recording or reading) and a malformed key 400 naming each; a NUL and a malformed id 400; a read key and a capture key refused both writers, over both doors (${[noCopy, named, badSource, oneHash, badKey, readOne, nulNote, badId, reader, readerOut, hook, hookOut].map((a) => `${a.status} ${a.body.code ?? a.body.outcome}`).join(", ")})`);
+      `no copy is 422, not retryable, unless the writer names the text, then recorded as the writer's; a malformed source, one hash alone (recording or reading) and a malformed key 400 naming each; a NUL and a malformed id 400; a read key and a capture key refused both writers over REST, the capture key's withdrawal over MCP (${[noCopy, named, badSource, oneHash, badKey, readOne, nulNote, badId, reader, readerOut, hook, hookOut].map((a) => `${a.status} ${a.body.code ?? a.body.outcome}`).join(", ")})`);
 
     // The agent withdraws its record over MCP: the text is then unknown; again, nothing to withdraw.
     const out = await mcp("withdraw_ticket_text", { id: rec?.id ?? "" }, KEYS.rival);

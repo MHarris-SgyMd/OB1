@@ -123,10 +123,10 @@ const approvalRefused = (message: string) => new ApprovalInputRefused(approvalPr
 const provenanceRefused = (message: string) => new ProvenanceInputRefused(provenanceProblemOf(message), message);
 /**
  * One of 174's calls (SMD-5000 PR 1b), or 176's (SMD-5001 PR 2), run and read: its jsonb answer by `read`, a malformed
- * argument (22023) as `refused` makes it, ApprovalInputRefused or ProvenanceInputRefused naming it — required, so a call
- * names the refusal its core catches (review pass 5: a default of 174's turned a 176 call's bad argument into a fault).
- * The raises about the server's own envelope (174's ob1_approval_actor's words, which 176 reads the key through) stay the
- * store's fault, as any other.
+ * argument (22023) as `refused` makes it, ApprovalInputRefused or ProvenanceInputRefused naming it — required, so a
+ * call names the refusal its core catches (review pass 5: a default of 174's would turn a 176 call's bad argument into
+ * a fault). The raises about the server's own envelope (174's ob1_approval_actor's words, which 176 reads the key
+ * through) stay the store's fault, as any other.
  */
 async function ticketCall<T>(what: string, run: () => Promise<Record<string, unknown>[]>, read: (r: unknown, what: string) => T, refused: (message: string) => Error): Promise<T> {
   let rows: Record<string, unknown>[];

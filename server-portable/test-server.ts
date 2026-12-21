@@ -16515,7 +16515,7 @@ console.log("\n[47] The eligible mode (SMD-3900 PR 3): the verdicts read from th
     `fetch and search keep ChatGPT's exact shapes, {id} and {query}; search_thoughts and list_thoughts take the mode (${Object.keys(SPECS.fetch.inputSchema).join()} | ${Object.keys(SPECS.search.inputSchema).join()})`);
 }
 
-console.log("\n[48] Ticket text provenance in the core and the words (SMD-5001 PR 2, migration 176): 176's jsonb read into the contract's names, a shape not 176's thrown unprinted, a class's count read strictly; a 22023 named by its argument; record_ticket_text and withdraw_ticket_text refusing a key without write scope, or whose agent id is not to hand, before the store; each of 176's refusals its code and REST status, READ_ONLY_KEY a fault; the server's own refusals before 176 — a ref of a known kind in no shape 176 reads, a kind not of ASCII letters, a ticket citing itself — each in words that show a hidden character; the read's pins trimmed and lower-cased, each record's matchesCopy; the words quoting every ref and note another key gave on one line, and the value the answer's JSON");
+console.log("\n[48] Ticket text provenance in the core and the words (SMD-5001 PR 2, migration 176): 176's jsonb read into the contract's names, a shape not 176's thrown unprinted, a class's count read strictly; a 22023 named by its argument; record_ticket_text and withdraw_ticket_text refusing a key without write scope, or whose agent id is not to hand, before the store; each of 176's refusals its code and REST status, READ_ONLY_KEY a fault; the server's own refusals before 176 — a ref of a known kind in no shape 176 reads, a kind not of ASCII letters, a ticket citing itself — each in words that show a hidden character; the read's pins trimmed and lower-cased, each record's matchesCopy; the words quoting each ref they show and the note another key gave on one line, and the value the answer's JSON");
 {
   const { recordTicketText, withdrawTicketText, ticketTextProvenance } = await import("./core/text-provenance.ts");
   const { normaliseProvenanceRecord, normaliseRecordTextAnswer, normaliseWithdrawTextAnswer, normaliseProvenanceRead, ProvenanceInputRefused, provenanceProblemOf } = await import("./text-provenance.ts");
@@ -16563,7 +16563,7 @@ console.log("\n[48] Ticket text provenance in the core and the words (SMD-5001 P
       && /a text's class/.test(throws(() => normaliseProvenanceRead(readJ({ class: { ...classJ, records: "seven" } }), "t")))
       && normaliseProvenanceRead(readJ({ class: { ...classJ, records: null } }), "t").class?.records === null
       && !throws(() => normaliseProvenanceRead(readJ({ copy: { problem: "none", problem_code: "no_copy" }, text: null, class: null, records: [], history_truncated: false, more: 0 }), "t")),
-    `176's jsonb read into the contract's names, times as ISO, thisText only where the read gave it; a text_from, sources or hash not 176's, an outcome and code that don't pair, a withdrawal with no record, a class without a text thrown, naming the call and nothing of the answer (${written.recordedAt})`);
+    `176's jsonb read into the contract's names, times as ISO, thisText only where the read gave it; a text_from, sources or hash not 176's, an outcome and code that don't pair, a withdrawal with no record, a class without a text, a class's count not a whole number thrown, a null count kept; a read with no copy read (${written.recordedAt})`);
   assert(provenanceProblemOf("not a ticket key: 'x'") === "ticket" && provenanceProblemOf("sources must be a JSON array of {kind, ref}, not a object") === "sources"
       && provenanceProblemOf("at most 50 sources; these are 51") === "sources" && provenanceProblemOf("each source is an object with a string kind and a string ref") === "sources"
       && provenanceProblemOf("a source's kind is a word of at most 30 letters and underscores: 'x-y'") === "sources" && provenanceProblemOf("a source of kind pr names no ref") === "sources"
@@ -16625,9 +16625,9 @@ console.log("\n[48] Ticket text provenance in the core and the words (SMD-5001 P
   assert(/answered no envelope/.test(unread) && /answered no envelope/.test(noRecord) && withdrawn.ok && withdrawn.value.outcome === "withdrawn" && withdrawn.value.record?.closeReason === "withdrawn"
       && (asked[0] as { id?: string }).id === LETTERED && nothing.ok && nothing.value.outcome === "nothing_to_withdraw" && nothing.value.record === null
       && theRead.ok && theRead.value.records.length === 2 && (asked[2] as { titleSha256?: string }).titleSha256 === H && (asked[2] as { descriptionSha256?: string }).descriptionSha256 === D,
-    `a code 176's record_ticket_text never answers, or a record answered without its record, is a fault; a withdrawal sends the id lower-cased and answers the record closed, or nothing to withdraw; a read key reads, its pins trimmed and lower-cased (${JSON.stringify(asked.map((a) => Object.keys(a)))})`);
+    `a code 176's record_ticket_text never answers, or an outcome of recorded with no record, is a fault; a withdrawal sends the id lower-cased and answers the record closed, or nothing to withdraw; a read key reads, its pins trimmed and lower-cased (${JSON.stringify(asked.map((a) => Object.keys(a)))})`);
 
-  // The words: each record by its id, writer and time, every ref and note quoted on one line; the class with why; the value the answer.
+  // The words: each record by its id, writer and time, its first five sources and its note quoted on one line; the class with why; the value the answer.
   const recReply = say.renderRecordTicketText(recorded);
   const recText = text(recReply);
   const readReply = say.renderTicketTextProvenance(theRead);
@@ -16646,7 +16646,7 @@ console.log("\n[48] Ticket text provenance in the core and the words (SMD-5001 P
       && wText.startsWith(`Withdrew SMD-3379's record ${ID}`) && /stays in the ticket's history/.test(wText) && nText.startsWith("Nothing to withdraw:")
       && /you named no hashes, and the brain holds no copy of SMD-7's text to record\. Name the text by title_sha256 and description_sha256, each of the text as Linear holds it/.test(ncText)
       && bText === "Refused: a source of kind pr names no ref" && same(readReply.structuredContent.records, theRead.ok ? JSON.parse(JSON.stringify(theRead.value.records)) : null),
-    `the read's words: the copy, the class of the text read, each record on its own line with its state; a withdrawal and nothing to withdraw said; each refusal says what to do (${lines.map((l) => l.slice(0, 50)).join(" | ")})`);
+    `the read's words: the copy, the class of the text read, each record on its own line with its state; a withdrawal and nothing to withdraw said; the no-copy refusal says what to do, a malformed argument in its own words; the value the answer's records (${lines.map((l) => l.slice(0, 50)).join(" | ")})`);
   // The model told how a text's class is decided and that a record is the key's word: the description.
   const { SPECS } = await import("./core/schemas.ts");
   const desc = SPECS.record_ticket_text.description;
@@ -16677,13 +16677,13 @@ console.log("\n[48] Ticket text provenance in the core and the words (SMD-5001 P
   assert(misshapen.every((o) => !o.ok && o.refusal.code === "REFUSED_PROVENANCE_INPUT" && (o.refusal as { problem?: string }).problem === "sources") && askedAfterBad === 1 /* the malformed key's alone */
       && m0?.message === 'a source of kind pr takes 12, #12 or owner/repo#12, not "https://github.com/o/r/pull/12"; cite a link as kind url'
       && wellShaped.every((o) => o.ok) && asked.length === wellShaped.length + 1
-      && /a ticket's record never cites the ticket itself \(SMD-7\)/.test(String((misshapen.at(-1) as { refusal?: { message?: string } }).refusal?.message))
-      && /a source's kind is a word of ASCII letters and underscores/.test(String((misshapen.at(-3) as { refusal?: { message?: string } }).refusal?.message))
+      && /a ticket's record never cites the ticket itself \(SMD-7\)/.test(msgOf(misshapen.at(-1)))
+      && /a source's kind is a word of ASCII letters and underscores/.test(msgOf(misshapen.at(-3)))
       && msgOf(hidden) === 'a source\'s kind is a word of ASCII letters and underscores, not "ticket\\u{200E}"'
       && msgOf(shortSha) === 'a source of kind commit takes a sha, 7 to 40 hexadecimal digits, not "abc12"'
       && msgOf(emoji) === 'a source of kind commit takes a sha, 7 to 40 hexadecimal digits, not "abc\\u{1F600}"'
       && badKey.ok && askedForKey === 1,
-    `a pull request as its URL, a repository without its #, a short sha, a thought that is no uuid, a ticket with a leading zero, a ticket or repository whose letter only upper-cases onto ASCII, a kind not of ASCII letters (U+0130) and a ticket citing itself are refused before the store, naming the shapes, a hidden character written as its code point, kind url offered for a link alone; every spelling 176 reads, and a URL of kind url, passes; a malformed ticket key goes to 176 whatever its sources (${misshapen.map((o) => (o.ok ? "ok" : o.refusal.code)).join(", ")}; ${m0?.message})`);
+    `a pull request as its URL, a repository without its #, a short sha, a thought that is no uuid, a ticket with a leading zero, a ticket or repository whose letter only upper-cases onto ASCII, a kind not of ASCII letters (U+0130) and a ticket citing itself are refused before the store, naming the shapes, a hidden character written as its code point, kind url offered for a link alone; every spelling 176 reads, a URL of kind url, and a kind no shape is kept for (constructor and __proto__ among them) pass; a malformed ticket key goes to 176 whatever its sources (${misshapen.map((o) => (o.ok ? "ok" : o.refusal.code)).join(", ")}; ${m0?.message})`);
 
   // The read: each record's matchesCopy, the server's own; with no text read no record is "of another text"; the
   // outside quoted with its record's id, and what changes the class said.
@@ -16705,9 +16705,8 @@ console.log("\n[48] Ticket text provenance in the core and the words (SMD-5001 P
       && unknownRead.includes("The agent that wrote the text records what it drew on (record_ticket_text); or the operator approves the ticket, or vouches for its text")
       && namedReply.includes("You named the text by its hashes: once board-sync has copied the ticket, ticket_text_provenance says whether they are the copy's (matchesCopy)"),
     `the read marks each record matchesCopy against the copy, null with none; a record is "of another text" only when a text was read; each outside entry is quoted with its record's id, and an outside or unknown class says what changes it; a writer naming its hashes is told how to check them against the copy (${mixedText[4]?.slice(-70)} | ${noCopyText[3]?.slice(-20)})`);
-  const recDesc = SPECS.record_ticket_text.description;
-  assert(/read the ticket back from Linear and hash what it returns, never the text you sent/.test(recDesc) && /the operator's vouch for the old text does not carry over/.test(recDesc)
-      && /citing nothing, is outside: only the operator's vouch makes it trusted/.test(recDesc) && /any of its keys/.test(recDesc) && /never a URL/.test(recDesc)
+  assert(/read the ticket back from Linear and hash what it returns, never the text you sent/.test(desc) && /the operator's vouch for the old text does not carry over/.test(desc)
+      && /citing nothing, is outside: only the operator's vouch makes it trusted/.test(desc) && /any of its keys/.test(desc) && /never a URL/.test(desc)
       && /open or closed/.test(SPECS.ticket_text_provenance.description),
     "record_ticket_text's description says to hash the text Linear holds, that a class is of one exact text, that an agent's text citing nothing is outside, that a record is its agent's, and that a pull request is never a URL; the read's says thisText marks closed records too");
 }

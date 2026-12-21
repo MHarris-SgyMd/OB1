@@ -3052,11 +3052,10 @@ if (configFailed) {
 
         /**
          * Migration 176's ticket text provenance (SMD-5001 PR 2), the `text provenance` row (025's lineage row is
-         * `provenance`: review pass 1): the functions the provenance tools call, under 176's
-         * signatures, and the server role's grants on ticket_text_provenance — the claims group's, which 176 carries to
-         * every role holding INSERT on work_claims, as 174 does its own. Soft, as 174's row is: a role without them is
-         * refused the provenance calls, and an approval read through 176's class, alone, naming the table. Nothing to read
-         * before 176: a skip.
+         * `provenance`: review pass 1): the functions the provenance tools call, under 176's signatures, and the server
+         * role's grants on ticket_text_provenance — the claims group's, which 176 carries to every role holding INSERT on
+         * work_claims, as 174 does its own. Soft, as 174's row is: a role without them is refused the provenance calls,
+         * and an approval read through 176's class, alone, naming the table. Nothing to read before 176: a skip.
          */
         {
           const PROVENANCE_FNS = ["record_ticket_text(text,jsonb,text,text,text,jsonb)", "withdraw_ticket_text(uuid,jsonb)", "ticket_text_provenance(text,text,text)"];
@@ -3079,9 +3078,9 @@ if (configFailed) {
           } else if (pv.ungranted?.length) {
             // What each grant breaks: SELECT every provenance tool, and an approval by a decider not of operator kind
             // (approve_ticket classes its text, ticket_approvals reads that class); UPDATE both writers (a record is
-            // read FOR UPDATE, and a withdrawal closes one); INSERT record_ticket_text alone.
-            // ticket_approvals reads every approval in one statement, so one by a decider not of operator kind fails the
-            // whole read (review pass 1).
+            // read FOR UPDATE, and a withdrawal closes one); INSERT record_ticket_text alone. ticket_approvals reads
+            // every approval in one statement, so one by a decider not of operator kind fails the whole read (review
+            // pass 1).
             const fails = pv.ungranted.some((g) => g.endsWith(" SELECT")) ? "every provenance tool, approve_ticket by a decider not of operator kind, and ticket_approvals whole wherever such a decider's approval is open, fail"
               : pv.ungranted.some((g) => g.endsWith(" UPDATE")) ? "record_ticket_text and withdraw_ticket_text fail" : "record_ticket_text fails";
             add("text provenance", "warn", `the server's role holds no ${pv.ungranted.join(", ")}: ${fails} naming the table, and nothing else does`,

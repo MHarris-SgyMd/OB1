@@ -158,12 +158,13 @@ export type Refusal =
   | { code: "APPROVAL_TEXT_DIFFERS"; retryable: false; ticket: string; differs: ("title" | "description")[]; copy: { titleSha256: string; descriptionSha256: string; copiedAt: string; linearUpdatedAt: string | null } } // a pinned hash the brain's copy does not match
   | { code: "REFUSED_APPROVAL_INPUT"; retryable: false; problem: "ticket" | "policy" | "reasons" | "pin" | "cursor" | "other"; message: string } // an argument 174 refused (SQLSTATE 22023); message: the database's words
   | { code: "REFUSED_UNTRUSTED_TEXT"; retryable: false; ticket: string; textClass: TextClassWord; why: string; outside: TextOutside[]; unchecked: TextSource[] } // 176 (SMD-5001): a decider not of operator kind approving text whose provenance is not trusted (outside, or unknown: no record counts)
-  // Ticket text provenance (176, SMD-5001 PR 2): the two writers' refusals beside REFUSED_NO_ACTIVE_KEY above, and the
-  // read's REFUSED_PROVENANCE_INPUT. WRITE_SCOPE_REQUIRED answers a key without write scope, asked before the store.
+  // Ticket text provenance (176, SMD-5001 PR 2): the writers' refusals beside REFUSED_NO_ACTIVE_KEY above, and
+  // REFUSED_PROVENANCE_INPUT, record_ticket_text's and the read's. WRITE_SCOPE_REQUIRED answers a key without write
+  // scope, asked before the store.
   | { code: "PROVENANCE_UNATTRIBUTED"; retryable: true; cause: "registry_away" } // this key's agent id is not to hand while the registry may answer: a record names an agent, never a name
   | { code: "PROVENANCE_UNATTRIBUTED"; retryable: false; cause: "registry_misconfigured" | "registry_refused" | "registry_unknown" } // …the registry cannot answer until an operator acts, or knows no agent for the key (registry_unknown)
   | { code: "PROVENANCE_NO_BOARD_COPY"; retryable: false; ticket: string; problem: "no_copy" | "media_type" | "not_json" | "shape" } // no hashes named, and the brain holds no readable copy of the ticket's text to record
-  | { code: "REFUSED_PROVENANCE_INPUT"; retryable: false; problem: "ticket" | "sources" | "note" | "pin" | "other"; message: string } // an argument 176 refused (SQLSTATE 22023); message: the database's words
+  | { code: "REFUSED_PROVENANCE_INPUT"; retryable: false; problem: "ticket" | "sources" | "note" | "pin" | "other"; message: string } // an argument 176 refused (SQLSTATE 22023), or a source the server refuses before 176 (problem sources); message: the database's words, or the server's
   // The agenda (123, SMD-3669): holder mine reads work_claims, which a role without the claims group may not.
   | { code: "CLAIMS_UNREADABLE"; retryable: false } // the server's database role lacks the claims group, so it cannot read whose claims are whose
   | { code: "ORDER_UNAVAILABLE"; retryable: false } // order due on a brain before migration 129 (SMD-4192), whose agenda has the priority order alone

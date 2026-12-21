@@ -22,7 +22,7 @@ import * as graph from "./graph.ts";
 import * as items from "./items.ts";
 import * as deliverables from "./deliverables.ts";
 import * as approvals from "./approvals.ts";
-import * as provenance from "./text-provenance.ts";
+import * as textProvenance from "./text-provenance.ts";
 import * as validityRead from "./validity.ts";
 import * as revalidateRead from "./revalidate.ts";
 import * as supportRead from "./support.ts";
@@ -129,9 +129,9 @@ export function createCore(deps: CoreDeps) {
     approveTicket: bind(ctx, approvals.approveTicket),
     withdrawTicketApproval: bind(ctx, approvals.withdrawTicketApproval),
     ticketApprovals: bind(ctx, approvals.ticketApprovals),
-    recordTicketText: bind(ctx, provenance.recordTicketText),
-    withdrawTicketText: bind(ctx, provenance.withdrawTicketText),
-    ticketTextProvenance: bind(ctx, provenance.ticketTextProvenance),
+    recordTicketText: bind(ctx, textProvenance.recordTicketText),
+    withdrawTicketText: bind(ctx, textProvenance.withdrawTicketText),
+    ticketTextProvenance: bind(ctx, textProvenance.ticketTextProvenance),
     validity: bind(ctx, validityRead.validity),
     revalidate: bind(ctx, revalidateRead.revalidate),
     thoughtSupport: bind(ctx, supportRead.thoughtSupport),

@@ -49,8 +49,8 @@ import type { ItemProposal, OpenItem, OpenItemEvent } from "./open-items.ts";
 import type { CaptureDeliverableCode, CaptureDeliverableResult, CaptureSummary, DeliverableHistoryCode, DeliverableHistoryResult, VerifyDeliverableCode, VerifyDeliverableResult } from "./core/deliverables.ts";
 import type { Deliverable, DeliverableEvent, DeliverableVerification } from "./deliverables.ts";
 import type { ApproveTicketCode, ApproveTicketResult, TicketApprovalsCode, TicketApprovalsResult, WithdrawTicketApprovalCode, WithdrawTicketApprovalResult } from "./core/approvals.ts";
-import type { Approval, TextClass } from "./approvals.ts";
-import type { ProvenanceRecord } from "./text-provenance.ts";
+import type { Approval, TextClass, TextSource } from "./approvals.ts";
+import type { ProvenanceRecord, ProvenanceWriter } from "./text-provenance.ts";
 import type { RecordTicketTextCode, RecordTicketTextResult, TicketTextProvenanceCode, TicketTextProvenanceResult, WithdrawTicketTextCode, WithdrawTicketTextResult } from "./core/text-provenance.ts";
 import type { ValidityCode, ValidityResult } from "./core/validity.ts";
 import type { HitVersion } from "./core/versions.ts";
@@ -5101,18 +5101,19 @@ export const renderTicketApprovals = (o: Outcome<TicketApprovalsResult, TicketAp
 // ── Ticket text provenance (SMD-5001 PR 2, migration 176) ──────────────────────
 // The value is the answer's JSON (AS_JSON), as the approvals' is: a runner and a filing session read record ids, hashes
 // and sources from it, and a guard that held each string to a token would null the refs and names they read. The text
-// quotes every word another key gave — a source's ref, a note — on one line, cut, and prints a key's name cleaned to one
-// line and cut, as the approvals print a decider's (review pass 2).
-const sourceText = (x: { kind: string; ref: string }) => `${oneLine(snipText(x.kind, 30))} ${quoted(x.ref, 80)}`;
-const sourcesText = (xs: { kind: string; ref: string }[]) =>
+// quotes the words another key gave — the first five sources' refs, a note — on one line, cut, and prints a source's
+// kind and a key's name cleaned to one line and cut, as the approvals print a decider's (review passes 2 and 3).
+const sourceText = (x: TextSource) => `${oneLine(snipText(x.kind, 30))} ${quoted(x.ref, 80)}`;
+const sourcesText = (xs: TextSource[]) =>
   xs.length ? `citing ${xs.slice(0, 5).map(sourceText).join(", ")}${xs.length > 5 ? ` and ${xs.length - 5} more` : ""}` : "citing no source";
-const writerText = (w: ProvenanceRecord["writer"]) => `${oneLine(snipText(w.name, 80))}${w.kind ? ` (${oneLine(snipText(w.kind, 20))})` : " (of no kind)"}`;
+const writerText = (w: ProvenanceWriter) => `${oneLine(snipText(w.name, 80))}${w.kind ? ` (${oneLine(snipText(w.kind, 20))})` : " (of no kind)"}`;
 const recordLine = (r: ProvenanceRecord) =>
   `record ${r.id} by ${writerText(r.writer)} at ${r.recordedAt}, ${sourcesText(r.sources)}${r.note ? `: ${quoted(r.note, 160)}` : ""}`
   + ` (title ${r.titleSha256.slice(0, 12)}…, description ${r.descriptionSha256.slice(0, 12)}…, ${r.textFrom === "copy" ? "from board-sync's copy" : "as the writer named it"})`;
 /**
- * A record's state in the read: closed and why, or open; "of another text" only when the read named a text (176 answers
- * thisText false for every record when it named none: review pass 1); and whether its hashes are the copy's.
+ * A record's state in the read: closed and why, or open; "of another text" only when a text was read, named or the
+ * copy's (176 answers thisText false for every record when it read none: review pass 1); and whether its hashes are
+ * the copy's.
  */
 const recordState = (r: ProvenanceRecord, textRead: boolean) =>
   (r.closedAt ? `closed ${r.closedAt}, ${r.closeReason}${r.closeReason === "replaced" && r.closedBy ? ` by ${r.closedBy}` : ""}${r.withdrawnBy ? ` by ${oneLine(snipText(r.withdrawnBy.name, 80))}` : ""}`
@@ -5123,7 +5124,7 @@ const classText = (c: TextClass) =>
   `${c.class}${c.by === "operator" ? " (the operator vouched for it)" : c.by === "sources" ? ` (by the sources of ${c.records ?? 0} record${c.records === 1 ? "" : "s"})` : ""}: ${quoted(c.why, 200)}`
   + (c.outside.length ? `; outside: ${c.outside.slice(0, 3).map((e) => `${e.record ? `record ${e.record} ` : ""}${quoted(`${e.ref ?? e.writer ?? "a record"}: ${e.why}`, 160)}`).join("; ")}${c.outside.length > 3 ? `; and ${c.outside.length - 3} more in the value` : ""}` : "")
   + (c.unchecked.length ? `; resting on ${uncheckedSources(c.unchecked.length)}` : "");
-/** What changes a class that is not trusted, said once under the read's class (review pass 1). */
+/** What changes a class that is not trusted, said once under the read's class (review passes 1 and 2). */
 const classRemedy = (c: TextClass) =>
   c.class === "outside" ? "A record is withdrawn (withdraw_ticket_text, by its id, by its own agent or the operator) only when it was made in error: an outside source the text drew on stays, and the operator decides, approving the ticket or vouching for its text (record_ticket_text citing no source, by an operator key)."
   : c.class === "unknown" ? "The agent that wrote the text records what it drew on (record_ticket_text); or the operator approves the ticket, or vouches for its text (record_ticket_text citing no source, by an operator key)."

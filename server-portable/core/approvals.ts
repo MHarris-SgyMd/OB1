@@ -25,13 +25,14 @@ export type WithdrawTicketApprovalCode = "WRITE_SCOPE_REQUIRED" | "APPROVAL_UNAT
 export type TicketApprovalsResult = ApprovalsRead;
 export type TicketApprovalsCode = "REFUSED_APPROVAL_INPUT";
 
-/** 115's ob1_work_claim_text cleaning alone, no case changed: core/text-provenance.ts matches a source's ref on it. */
+/** 115's ob1_work_claim_text cleaning alone, no case changed: core/text-provenance.ts matches a ticket key and a source's ref on it. */
 export const cleanText = (s: string) => s.replace(/\p{Cc}/gu, " ").replace(/[\u00AD\u200B\u2060\uFEFF]/g, "").replace(/\s+/g, " ").trim();
-/** A ticket key as a refusal names it when 174 or 176 answered none: the caller's, cleanText's and upper-cased, the key they read. */
+/** A ticket key as a refusal names it when 174 or 176 answered none: the caller's, cleaned and upper-cased, the key they read. */
 export const ticketOf = (s: string) => cleanText(s).toUpperCase();
 /**
  * 174 answers READ_ONLY_KEY only when the envelope states no write scope, and every key reaching the store has it: the
- * envelope the store built lost it. A fault, never a caller told it has no write scope (review pass 1).
+ * envelope the store built lost it. A fault, never a caller told it has no write scope (review pass 1). 176's writers
+ * too, as 176 reads the key through 174's ob1_approval_actor.
  */
 export const lostScope = (what: string) => { throw new Error(`${what} answered READ_ONLY_KEY for a write key: the envelope the store sent states no write scope`); };
 export const writeScopeRequired = (principal: Principal) => refuse({ code: "WRITE_SCOPE_REQUIRED", retryable: false, key: principal.name });

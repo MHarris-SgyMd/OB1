@@ -4,12 +4,12 @@
 // and this file asks the two things the server knows first (the key's scope, and whether its agent id is to hand), has
 // the store send the envelope with the write scope stated, and turns 176's answers into values and refusals.
 //
-// As approvals.ts does (core/approvals.ts): the write scope is stated in the envelope, as 176 reads the key through
-// 174's ob1_approval_actor and refuses any but write (READ_ONLY_KEY); a key without it is refused here, before the
-// store. The read takes no actor: any key with the read tool reads every record, notes included.
+// As core/approvals.ts does: the write scope is stated in the envelope, as 176 reads the key through 174's
+// ob1_approval_actor and refuses any but write (READ_ONLY_KEY); a key without it is refused here, before the store.
+// The read takes no actor: any key with the read tool reads every record, notes included.
 
 import type { Principal } from "../auth.ts";
-import type { TextClass } from "../approvals.ts";
+import type { TextClass, TextSource } from "../approvals.ts";
 import { ProvenanceInputRefused, type ProvenanceRead, type ProvenanceRecord, type RecordedText } from "../text-provenance.ts";
 import { cleanText, lostScope, ticketOf, writeScopeRequired } from "./approvals.ts";
 import { asked, unattributedAs } from "./caller.ts";
@@ -62,7 +62,7 @@ const shown = (s: string, max: number) =>
  *   from the record citing it, one level down, where a cited ticket counts as outside.
  * A ticket key 115 would refuse is left to 176, which names it (`ticket`), before any source is read (review pass 4).
  */
-function misshapen(ticket: string, sources: { kind: string; ref: string }[] | undefined): string | null {
+function misshapen(ticket: string, sources: TextSource[] | undefined): string | null {
   const key = cleanText(ticket);
   if (!SOURCE_SHAPES.ticket.shape.test(key)) return null;
   for (const x of sources ?? []) {
@@ -76,7 +76,7 @@ function misshapen(ticket: string, sources: { kind: string; ref: string }[] | un
   }
   return null;
 }
-/** A hash as 176 compares it: trimmed and lower-cased (176 does the same; done here so the store sends one spelling). */
+/** A hash trimmed and lower-cased, as 176 compares it, so the store sends one spelling. */
 const pin = (h: string | undefined) => h?.trim().toLowerCase();
 
 export async function recordTicketText(ctx: Ctx, principal: Principal, input: Input<"record_ticket_text">): Promise<Outcome<RecordTicketTextResult, RecordTicketTextCode>> {
