@@ -30,15 +30,15 @@
  */
 
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RUNNER_DIR, START_FLAGS, dryRun, spawner, startFlagsProblem, type Deps, type DryRun, type SpawnImpl } from "./dry-run.ts";
+import { START_FLAGS, dryRun, spawner, startFlagsProblem, type Deps, type DryRun } from "./dry-run.ts";
 import { SAFE_REQUEST, TIME_LIMITS, readBoard, type Config, type Fetch, type Runner } from "./facts.ts";
 import { isRateLimited, type Gql } from "../../db/linear-api.ts";
 import { takenFirst } from "./select.ts";
 import { mirrorLabels } from "./mirror.ts";
 import { linearDown, linearRefused } from "./board.ts";
-import { STATE_DIR, ensureBareRepo, execEnv, exitOf, gitRunner, loadRunner, lockBareRepo, parseArgs, runTaken, stepZero, takeTicket, type Board, type Io } from "./live-run.ts";
+import { STATE_DIR, ensureBareRepo, execEnv, exitOf, loadRunner, lockBareRepo, parseArgs, processIo, runTaken, stepZero, takeTicket, type Board, type Io } from "./live-run.ts";
 import { checkGates, clearOutages, holdAwake, limitsWarnings, lockTick, noteOutage, writeKillSwitch, type AwakeSpawn } from "./gates.ts";
 
 /** What the tick takes from its process beyond live-run's `Io`: the clock, its pid, caffeinate's spawn, and `runTaken` (stood in for by the self-check, which never reaches a session). */
@@ -338,18 +338,5 @@ export async function githubAnswers(fetchImpl: Fetch, cfg: Config, token: string
   }
 }
 
-if (import.meta.main) {
-  const { stdout, stderr } = process;
-  process.exit(await tick({
-    argv: process.argv.slice(2),
-    env: process.env,
-    runnerDir: RUNNER_DIR,
-    execArgv: process.execArgv,
-    cwd: process.cwd(),
-    fetch: (url: string, init?: RequestInit) => globalThis.fetch(url, init),
-    git: gitRunner(homedir()),
-    spawnImpl: Bun.spawn as unknown as SpawnImpl,
-    out: (s) => stdout.write(`${s}\n`),
-    err: (s) => stderr.write(`${s}\n`),
-  }));
-}
+// The tick's real Io is live-run.ts's (`processIo`), with none of `TickIo`'s own. Its `outDone` is never called here.
+if (import.meta.main) process.exit(await tick(processIo()));

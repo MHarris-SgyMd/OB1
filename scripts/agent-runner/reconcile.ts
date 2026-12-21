@@ -33,6 +33,11 @@
  * An owed publish is retried through the live run's own publish (live.ts publishWith). It takes the claim client,
  * GitHub, Linear and the process table through injected deps, so its self-check (reconcile-check.ts) drives it
  * offline. Never throws.
+ *
+ * Beside its own reading of a record (`classify`), step 0 has the run's machine read it too, when the tick could
+ * load it, and says where the two differ (SMD-5374 PR 2; `ReconcileDeps.fold`, `machineLines`). Nothing above acts
+ * on that. The machine reads every record step 0 can read, the finished ones among them, which the settling above
+ * passes over.
  */
 
 import { existsSync, lstatSync, realpathSync } from "node:fs";
@@ -45,6 +50,7 @@ import { bundleFile, isFinished, isRound, lastPushedHead, listRuns, prBodyFile, 
 import { readReading } from "./reading.ts";
 import { keepReading, keptOf, RUN_MAX_MIN, type ReportGitHub } from "./report.ts";
 import { removeWorkTrees } from "./run.ts";
+import { besideClassify, type Fold } from "./run-events.ts";
 import { maskTokens } from "./text.ts";
 import type { Config, Fetch } from "./facts.ts";
 import type { Gql } from "../../db/linear-api.ts";
@@ -126,6 +132,13 @@ export type ReconcileDeps = {
    * publish is owed has only its claim renewed.
    */
   publish?: LivePublish;
+  /**
+   * The fold of the run's machine (run-machine.ts `project`), when the tick could load it (install.ts
+   * `loadPackaged`): each record step 0 reads is folded beside `classify`, and the tick's log says how many were
+   * folded, then the differences (`machineLines`). Nothing acts on it. Without it step 0 reads each record alone, as
+   * it always did (SMD-5374 PR 2).
+   */
+  fold?: Fold;
   now?: () => Date;
 };
 
@@ -171,8 +184,19 @@ export function classify(r: RunRecord, token: "file" | "none" | "odd"): Kind {
 /** What the reconcile did with one run, in the runner's words, for the tick's log. */
 export type RunReport = { run: string; ticket: string; kind: Kind | "orphan"; did: string[]; owed: number };
 
-/** The whole reconcile: each run's report, the records that couldn't be read, and the processes it ended or couldn't. */
-export type ReconcileResult = { reports: RunReport[]; unreadable: string[]; ended: string[] };
+/**
+ * The whole reconcile: each run's report, the records that couldn't be read, and the processes it ended or couldn't.
+ * With a fold (`ReconcileDeps.fold`), `machine` is how many records were folded beside `classify`, and each one the
+ * run's machine read otherwise, by its run, its ticket and the difference (run-events.ts `besideClassify`). The run's
+ * name and the ticket are kept whole here, as the record's own words: `differLines` masks and cuts them.
+ */
+export type ReconcileResult = { reports: RunReport[]; unreadable: string[]; ended: string[]; machine?: { folded: number; differ: { run: string; ticket: string; said: string }[] } };
+
+/**
+ * Whether a record that parsed is one the runner writes, as far as step 0 needs before it reads one: `classify`
+ * throws on a record with no `owed` list. --plan's lines and `live-run.ts --states` make the same test.
+ */
+export const isRunnerRecord = (r: RunRecord): boolean => Array.isArray(r.owed) && Array.isArray(r.sessions) && typeof r.ticket === "string" && (STEPS as readonly string[]).includes(r.step);
 
 /** A thrown value's message, masked of tokens and cut at `n` characters. */
 const errLine = (e: unknown, n: number): string => maskTokens(String((e as Error)?.message ?? e)).slice(0, n);
@@ -423,6 +447,7 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
   const reports: RunReport[] = [];
   const unreadable = [...listed.unreadable];
   const named = new Set<string>();
+  const machine: NonNullable<ReconcileResult["machine"]> = { folded: 0, differ: [] };
   // The brain is asked once, and only when a release is due.
   let base: Awaited<ReturnType<Brain>> | null = null;
   const brain: Brain = async () => (base ??= await brainReady(d.fetch, d.cfg, d.brainKey));
@@ -435,7 +460,7 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
     let r: RunRecord;
     try {
       r = readRecord(dir);
-      if (!Array.isArray(r.owed) || !Array.isArray(r.sessions) || typeof r.ticket !== "string" || !(STEPS as readonly string[]).includes(r.step)) throw new Error("its record isn't one the runner writes");
+      if (!isRunnerRecord(r)) throw new Error("its record isn't one the runner writes");
     } catch (e) {
       unreadable.push(`${run}: ${errLine(e, 200)}`);
       continue;
@@ -472,7 +497,17 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
         r = readRecord(dir);
         did.push(owedPublish ? `its owed publish is done: its PR #${n} is recorded` : `its PR #${n} is recorded: the move to In Progress owed`);
       }
-      kind = classify(r, r.claimId === null ? "none" : tokenState(tokens, r.claimId));
+      const token = r.claimId === null ? "none" : tokenState(tokens, r.claimId);
+      kind = classify(r, token);
+      // The run's machine beside that reading, of the record and the token `classify` was given: a difference is
+      // said, and nothing below reads it (SMD-5374 PR 2). The fold is made here alone, where `classify` is: after
+      // the two mends above, which `classify` reads too, and not after what step 0 writes below, which no `classify`
+      // reads until the next tick's, with that tick's fold beside it.
+      if (d.fold) {
+        machine.folded++;
+        const beside = besideClassify(d.fold, r, token, kind);
+        if (beside.differs !== null) machine.differ.push({ run, ticket: r.ticket, said: beside.differs });
+      }
       if (kind === "finished") {
         // A finished run is handled no further, but its kept report is made again when this tick did something
         // beside it (a leftover token deleted: kept as it was, the report went on saying the token was left; review
@@ -535,7 +570,7 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
   // A record that can't be read may name a claim (a published run's), so no token is taken for an orphan while one is,
   // nor while the runs directory itself can't be read or isn't there (a runner whose records live elsewhere).
   if (clear && listed.exists && unreadable.length === 0) reports.push(...(await orphans(d, tokens, named, brain)));
-  return { reports, unreadable, ended };
+  return { reports, unreadable, ended, ...(d.fold ? { machine } : {}) };
 }
 
 /** How long after it found a PR ended step 0 goes on asking GitHub for the run's report, when GitHub hasn't answered whole. */
@@ -1798,4 +1833,38 @@ export function reconcileLines(res: ReconcileResult): string[] {
     ...res.unreadable.map((u) => `a run record couldn't be read: ${u}`),
     ...res.reports.map((p) => `${p.run} (${p.ticket}, ${p.kind}): ${p.did.join("; ") || "nothing to do now"}${p.owed ? `; ${p.owed} step(s) still owed` : ""}`),
   ];
+}
+
+/** How many of the records the run's machine read otherwise a tick's log names one by one: the rest are counted. */
+export const MACHINE_LINES = 10;
+
+/**
+ * Each record the run's machine read otherwise, as a line: its run, its ticket, and the difference. The run's name
+ * and the ticket are a record's own words, so each is cut, and words of a record never push the line's own off its
+ * end (review pass 1). Each is masked first, by `mask`, the tick's own: cut first, a key in a name could lose its end
+ * to the cut and so be no key to the mask, its first characters printed (review pass 3).
+ */
+export function differLines(res: ReconcileResult, mask: (text: string) => string = (text) => text): string[] {
+  return (res.machine?.differ ?? []).map((x) => `${mask(x.run).slice(0, 80)} (${mask(x.ticket).slice(0, 40)}): ${x.said}`);
+}
+
+/** How the count line of `machineLines` begins: the words to search a log for to see that a tick folded its records. */
+export const FOLD_READ = "the fold beside it read";
+
+/**
+ * The tick log's lines for what the run's machine made of the records beside step 0 (SMD-5374 PR 2). None when the
+ * reconcile was given no fold. Else the count first, at every tick: how many records were folded, and that each read
+ * as step 0 reads it, or how many did not. It begins `FOLD_READ` and holds no other line's words, so a log shows
+ * that its ticks folded (review pass 1: with no such line, a tick that agreed and a tick with no machine printed the
+ * same). Then one line for each record read otherwise, the first `MACHINE_LINES` of them, and how many more there
+ * are (`differLines`, with the tick's `mask`). Each of those holds the words "the run's machine", so one search of
+ * a week's log finds them all. A finished record is read at every tick, so its line is said at every tick.
+ */
+export function machineLines(res: ReconcileResult, mask: (text: string) => string = (text) => text): string[] {
+  if (!res.machine) return [];
+  const { folded } = res.machine;
+  const differ = differLines(res, mask);
+  const more = differ.length - MACHINE_LINES;
+  const count = differ.length === 0 ? `${FOLD_READ} ${folded} record(s)${folded > 0 ? ", each as step 0 does" : ""}` : `${FOLD_READ} ${folded} record(s), ${differ.length} of them otherwise than step 0 does`;
+  return [count, ...differ.slice(0, MACHINE_LINES), ...(more > 0 ? [`the run's machine reads ${more} more record(s) otherwise than step 0 does: live-run.ts --states lists every one`] : [])];
 }

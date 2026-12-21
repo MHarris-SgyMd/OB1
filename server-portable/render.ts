@@ -54,6 +54,8 @@ import type { ProvenanceRecord } from "./provenance.ts";
 import type { RecordTicketTextCode, RecordTicketTextResult, TicketTextProvenanceCode, TicketTextProvenanceResult, WithdrawTicketTextCode, WithdrawTicketTextResult } from "./core/provenance.ts";
 import type { ValidityCode, ValidityResult } from "./core/validity.ts";
 import type { HitVersion } from "./core/versions.ts";
+import type { LeftOut, ReasonCount } from "./core/eligible-read.ts";
+import type { IneligibleReason } from "./core/eligible.ts";
 import type { RevalidateCode, RevalidateResult, RevalidatedThought } from "./core/revalidate.ts";
 import { reasonWords } from "./core/eligible.ts";
 import type { ThoughtDependentsCode, ThoughtDependentsResult, ThoughtSupportCode, ThoughtSupportResult } from "./core/support.ts";
@@ -495,6 +497,57 @@ export function versionLine(h: { version?: unknown }): string | null {
   return `Version: fingerprint ${r.fingerprint}, seq ${r.seq === null ? "null (no event in its log)" : r.seq}`;
 }
 
+const REASON_AXES = new Set(["thought", "validity", "review", "freshness"]);
+/**
+ * A reason of the rule's as a reply reads it (eligible.ts's IneligibleReason): an axis it knows, and a state that is a
+ * word of at most 20 lower-case letters or underscores.
+ */
+const isReason = (r: unknown): r is IneligibleReason =>
+  r !== null && typeof r === "object" && REASON_AXES.has(String((r as { axis?: unknown }).axis)) && typeof (r as { state?: unknown }).state === "string" && /^[a-z_]{1,20}$/.test((r as { state: string }).state);
+const isCount = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+/**
+ * A page's `leftOut` as the reply reads it (SMD-3900 PR 3): undefined where the value carries none (the mode off, or a
+ * REST core before it), null where it is of no such shape. One reading for the mode's line, the priority note's word,
+ * the field and an empty list page's reply.
+ */
+function leftOutRead(v: { leftOut?: unknown }): LeftOut | null | undefined {
+  if (v.leftOut === undefined) return undefined;
+  const l = v.leftOut as { read?: unknown; kept?: unknown; total?: unknown; reasons?: unknown } | null;
+  if (l === null || typeof l !== "object" || !isCount(l.read) || !isCount(l.kept) || !isCount(l.total) || !Array.isArray(l.reasons)) return null;
+  if (!l.reasons.every((r) => isReason(r) && isCount((r as { count?: unknown }).count))) return null;
+  return { read: l.read, kept: l.kept, total: l.total, reasons: (l.reasons as ReasonCount[]).map((r) => ({ axis: r.axis, state: r.state, count: r.count }) as ReasonCount) };
+}
+/**
+ * The priority note's word on the mode (review pass 3): the ranking read the whole window's priorities, and the mode
+ * left the unfit out of its order or its floor. Nothing without the mode, where its value is of no shape, or where it
+ * left none out.
+ */
+const modeBeforeRanking = (v: { leftOut?: unknown }): string => {
+  const r = leftOutRead(v);
+  return r && r.total > 0 ? ` The eligible mode left the ${r.total} not fit to act on out of its order.` : "";
+};
+/** A page's `leftOut` field: only under the mode, so a default read's value is as it was. */
+const leftOutField = (v: { leftOut?: unknown }): { leftOut?: LeftOut | null } => {
+  const r = leftOutRead(v);
+  return r === undefined ? {} : { leftOut: r };
+};
+/**
+ * The eligible mode's line: what it left out of what it read, by reason (a thought with two reasons counted under
+ * each), and that a higher limit does not bring those back; a read of nothing said so, and a value of no shape said
+ * as not read; none where the mode is off.
+ */
+export function leftOutNote(v: { leftOut?: unknown }): string | null {
+  const r = leftOutRead(v);
+  if (r === undefined) return null;
+  if (r === null) return "Eligible mode: only thoughts fit to act on; what it left out could not be read.";
+  if (r.read === 0) return "Eligible mode: only thoughts fit to act on; nothing was read.";
+  if (r.total === 0) return `Eligible mode: only thoughts fit to act on; none of the ${r.read} read was left out.`;
+  const counted = r.reasons.reduce((n, x) => n + x.count, 0);
+  // Review pass 3: that a higher limit does not bring those back is said here, once, for every note that advises
+  // raising limit (passes 1 and 2 put a qualifier in two of those notes).
+  return `Eligible mode: only thoughts fit to act on; ${r.total} of the ${r.read} read left out (${r.reasons.map((x) => `${reasonWords(x)} ${x.count}`).join(", ")}${counted > r.total ? "; a thought with two reasons counted under each" : ""}); a higher limit does not bring those back.`;
+}
+
 /** search_thoughts: per hit its id, date, scores, the newer thought that supersedes it, why it was demoted, its trust, its moved tickets, its claims and its version; the window prefer_current read. */
 const safeSearch = (f: MarkFacts): Safe<SearchThoughtsResult> => (v) => ({
   preferCurrent: v.preferCurrent,
@@ -509,6 +562,8 @@ const safeSearch = (f: MarkFacts): Safe<SearchThoughtsResult> => (v) => ({
   // SMD-3900 PR 2: each hit's version, which plan_context's hits (safeHit's other reader) do not carry.
   hits: v.hits.map((h) => ({ ...safeHit(h), ...versionField(h) })),
   ...unreviewedReadField(f),
+  // SMD-3900 PR 3: what the eligible mode left out, only under the mode.
+  ...leftOutField(v),
 });
 /** A search_thoughts hit's safe fields (and a plan_context knowledge hit's, SMD-2684): ids, times, scores, trust and its labels. */
 function safeHit(h: SearchHit) {
@@ -533,6 +588,7 @@ const safeList = (f: MarkFacts): Safe<ListThoughtsResult> => (v) => ({
   sort: v.sort,
   cursor: v.cursor,
   ...unreviewedReadField(f),
+  ...leftOutField(v),
 });
 /**
  * list_supersession_proposals: per proposal its ids, verdict, numbers, dates and the pass that judged it — the sides and the
@@ -1298,7 +1354,10 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
       }
       // SMD-3668: a floor that kept none of the window's matches.
       const prio = priorityNote(v.priority);
-      if (prio && v.priority!.read > 0) why.push(prio);
+      if (prio && v.priority!.read > 0) why.push(`${prio}${modeBeforeRanking(v)}`);
+      // SMD-3900 PR 3: under the eligible mode, what it read and left out.
+      const left = leftOutNote(v);
+      if (left) why.push(left);
       return `No thoughts found matching "${query}".${why.length ? ` ${why.join(" ")}` : ""}`;
     }
 
@@ -1339,12 +1398,17 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
     if (data.some((t) => t.relations === null)) notes.push(RELATIONS_UNREAD);
     notes.push(...settledNotes(data));
     if (anyStale(data)) notes.push(STALE_KEY);
+    // SMD-3900 PR 3: under the eligible mode, what it read and left out.
+    const left = leftOutNote(v);
+    if (left) notes.push(left);
     // prefer_current's window rides the value once; the note reads it off the first row.
     const current = currentNote(data.map((t) => ({ demoted: t.demoted, window: v.window ?? undefined })), reranked);
     if (current) notes.push(current);
     // SMD-3668: how priority ranked or filtered the window.
     const prio = priorityNote(v.priority);
-    if (prio) notes.push(prio);
+    // SMD-3900 PR 3, review pass 3: the ranking read the whole window's priorities and ordered its fit; under the mode
+    // the note says how many the mode left out of its order (modeBeforeRanking).
+    if (prio) notes.push(`${prio}${modeBeforeRanking(v)}`);
     // Without a vector there is no similarity to rank the rest by (SMD-2891).
     if (head.literalOnly && !literal) {
       notes.push(reranked
@@ -1429,8 +1493,13 @@ export function renderSearchThoughtsKeyword(o: Outcome<KeywordResult>): Reply {
 
 export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
   const marks = factsOfReply(o, (v) => v.thoughts);
-  return render(o, ({ thoughts: data, sort, cursor }) => {
-    if (!data.length) return "No thoughts found.";
+  return render(o, (v) => {
+    const { thoughts: data, sort, cursor } = v;
+    // SMD-3900 PR 3: under the eligible mode, what this page left out; a page it emptied still gives its cursor.
+    const left = leftOutNote(v);
+    const walkOn = cursor ? `\n\nMore follow. Cursor: ${cursor} — pass it as \`after\`${sort === "oldest" ? " with `sort: oldest` and" : " with"} the same filters for the next page.` : "";
+    // Review pass 2: a page that read nothing is no page the mode emptied, so it says what the default read says.
+    if (!data.length) return left && leftOutRead(v)?.read !== 0 ? `No thoughts fit to act on in this page.\n${left}${walkOn}` : `No thoughts found.${walkOn}`;
     const onPage = new Map(data.map((t, i) => [t.id, `item ${i + 1}`]));
     const results = data.map(
       (t, i) => {
@@ -1471,10 +1540,10 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
       }
     );
     // SMD-2995: the next page's cursor, last, when more follow — what a caller passes as `after`.
-    const more = cursor ? `\n\nMore follow. Cursor: ${cursor} — pass it as \`after\`${sort === "oldest" ? " with `sort: oldest` and" : " with"} the same filters for the next page.` : "";
+    const more = walkOn;
     // Newest first keeps main's header, which the old SvelteKit dashboard's parser read until SMD-3310 retired it;
     // oldest first says its order, since a page deep in the walk is not the oldest (review pass 3).
-    return `${data.length} ${sort === "oldest" ? "thought(s), oldest first" : "recent thought(s)"}:${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}${more}`;
+    return `${data.length} ${sort === "oldest" ? "thought(s), oldest first" : "recent thought(s)"}:${left ? `\n${left}` : ""}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}${more}`;
   }, (r) => r.code === "REFUSED_CURSOR"
     ? r.reason === "sort"
       ? `Refused: that cursor was made with \`sort: ${r.sort}\` — pass the same sort with it, or leave out \`after\` to start the list again.`

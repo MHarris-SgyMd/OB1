@@ -15,7 +15,8 @@
  * Nothing here is hashed into the probe stamp (profile.ts's PROFILE_FILES), and nothing hashed imports it.
  */
 
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { GitRun } from "./gate.ts";
 import { START_FLAGS, isObject, shownText, startFlagsProblem } from "./guard.ts";
@@ -372,6 +373,53 @@ export async function loadPackaged<T>(git: GitRun, state: string, here: string, 
     return { ok: true, module: (await import(join(here, PACKAGES_RUNNER_DIR, file))) as T };
   } catch (e) {
     return { ok: false, problem: `${file} couldn't be loaded: ${shownText(String((e as Error)?.message ?? e).split("\n")[0], 300)}` };
+  }
+}
+
+/** Set, to the pid of the start that made it, for the one start a self-check makes of itself with the runner's flags (`startedAgainWithFlags`), so that start never makes another. */
+export const CHECK_RESTARTED = "AGENT_RUNNER_CHECK_RESTARTED";
+
+/**
+ * For a self-check that needs a file loadPackaged loads: CI, and anyone, starts a self-check with no flag, and
+ * loadPackaged loads nothing in such a process. Called first in the self-check: in a process started with the
+ * runner's three flags it gives null, and the self-check goes on. In one started without them it starts the same
+ * file again with the three and the same arguments (any other flag of Bun's the first start had is not carried),
+ * its output going where the first start's goes, waits, and gives that start's exit code for the self-check to
+ * return, having run nothing itself. A start that a signal ended gives 1, and the signal is said.
+ *
+ * Once only: the start it makes carries a mark, the pid of the start that made it, and a start without the flags
+ * whose own parent the mark names is refused, 2, and starts nothing more. The mark names a process because a
+ * variable in a process's environment reaches everything started under it: deleting it from `process.env` does not
+ * take it from what Bun starts with no `env` of its own (measured on Bun 1.4.3, review pass 1). A mark that only
+ * said "started again" would so refuse a self-check that a row of the restarted check starts with no flag. One that
+ * names another process than a start's parent refuses nothing. This function's rows are in start-flags-check.ts, on a
+ * script of their own: a check that makes this start can't hold it, since its own exit comes through it.
+ */
+export function startedAgainWithFlags(): number | null {
+  const unflagged = startFlagsProblem(process.execArgv);
+  if (unflagged === null) return null;
+  if (process.env[CHECK_RESTARTED] === String(process.ppid)) {
+    console.error(`this self-check is started without the runner's flags, and ${CHECK_RESTARTED} is set to its parent's pid, which marks the one start a self-check makes of itself: it starts no other. ${unflagged}`);
+    return 2;
+  }
+  const child = Bun.spawnSync([process.execPath, ...START_FLAGS, ...process.argv.slice(1)], { stdio: ["ignore", "inherit", "inherit"], env: { ...process.env, [CHECK_RESTARTED]: String(process.pid) } });
+  if (child.exitCode === null) console.error(`the start this self-check made of itself with the runner's flags gave no exit: it was ended by ${child.signalCode ?? "a signal"}`);
+  return child.exitCode ?? 1;
+}
+
+/**
+ * For a self-check: `file` loaded as the runner loads it (loadPackaged), from the checkout this file is in. The state
+ * directory is made up for the call and removed after it, so no install is checked and git is never asked.
+ */
+export async function loadPackagedForCheck<T>(file: string): Promise<{ ok: true; module: T } | { ok: false; problem: string }> {
+  const state = mkdtempSync(join(tmpdir(), "obr-check-load-"));
+  try {
+    const git: GitRun = () => {
+      throw new Error("git was asked, though the made-up state directory holds no install");
+    };
+    return await loadPackaged<T>(git, state, realpathSync(join(import.meta.dir, "..", "..")), file);
+  } finally {
+    rmSync(state, { recursive: true, force: true });
   }
 }
 
