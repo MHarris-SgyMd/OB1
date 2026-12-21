@@ -2751,7 +2751,7 @@ fingerprint, max_depth, work_cap)` walks them level by level with a walk-global
 seen set (026's shape, sentinel `ob1:impact-walk-bounded`), so a cycle, which 173
 allows, ends there. It follows the edges a correction can break: an active
 support record's entry (exact, at the source fingerprint recorded), an active
-citation and `derived_from` on a thought with no record (loose), and a lineage
+citation, and `derived_from` where no active record stands (loose), and a lineage
 row whose artifact is another thought, which no producer writes today. It lists,
 without following: the open items raised from every thought it lists, any status;
 the root's judged relations and thread edges, either side, as context (the
@@ -2769,12 +2769,12 @@ outranks `depth`), the depth reached, the thoughts visited and the kinds the
 role cannot read. The thought and artifact probes run once per frontier
 thought, through a `LATERAL` subquery fenced by `OFFSET 0`, so each is one
 index probe (given the whole frontier, a plan made for its values read every
-support record and citation: 2 s for a fan of 100 on 104,000 thoughts). A thought already seen is
-left out by a hashed `NOT IN`, and each probe's rows go into a `MATERIALIZED`
-CTE, sorted and cut to one row more than the bound leaves room for (an
-`ORDER BY … LIMIT` over the probe itself had the planner walk a btree in id
-order: 56 s for a fan of 1000); a probe still reads every dependent of its
-frontier. Both functions run with `jit = off`, as 017's and 040's do: a
+support record and citation: 2 s for a fan of 100 on 104,000 thoughts). A
+thought already seen is left out by a hashed `NOT IN`, and each probe's rows go
+into a `MATERIALIZED` CTE, sorted and cut to one row more than the bound leaves
+room for (an `ORDER BY … LIMIT` over the probe itself had the planner walk a
+btree in id order: 56 s for a fan of 1,000); a probe still reads every dependent
+of its frontier. Both functions run with `jit = off`, as 017's and 040's do: a
 per-thought probe's estimate carried every statement past `jit_above_cost`.
 `thought_impact(thought, fingerprint, max_depth, work_cap, after, limit)` is the
 report: every row ordered action-first (open and proposed items, settled items,

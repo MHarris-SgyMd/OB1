@@ -95,10 +95,10 @@
 --      rows; rows, not distinct ids: a thought reached by two edges at its
 --      level counts twice) and unread. {forgotten: true} for a forgotten
 --      thought; NULL for an id that is no thought; {ok: false, error:
---      BAD_CURSOR} for a cursor
---      not shaped as an entry's key. A key from another walk (another thought,
---      other bounds) is shaped as one and is paged after: binding a cursor to
---      its walk is its caller's (SMD-3897 PR 2).
+--      BAD_CURSOR} for a cursor not shaped as an entry's key. A key from
+--      another walk (another thought, other bounds) is shaped as one and is
+--      paged after: binding a cursor to its walk is its caller's
+--      (SMD-3897 PR 2).
 --   3. Coverage. A read the role cannot make is left out and named in unread:
 --      support, citation and relation when it cannot read thought_facets
 --      (derived_from is then listed with no record's say), lineage when it
@@ -123,19 +123,19 @@
 --   brain instead (a fan of 100 on 104,000 thoughts: 2 s a walk for a
 --   session's first five calls, review pass 3). The items probe reads 117's
 --   origin index for the frontier at once; the relation probe reads the
---   root's facets, the newer side by 084's relation target index. A thought is expanded once, and a thought already
---   seen is left out by a hashed NOT IN. The work bound caps the rows a walk
---   emits, and so the thoughts it expands: each probe's rows go into a
---   MATERIALIZED CTE, which is sorted and keeps, in the level's order, one
---   row more than the bound leaves room for (past the depth bound a thought
---   probe keeps one row; the items and artifacts probes keep their room),
---   each row's object built after that cut. The fence matters: an ORDER BY
---   and LIMIT over the probe itself had the planner walk a btree in id order
---   (56 s for a fan of 1000, review pass 2). A probe still reads every
---   dependent of its frontier: a thought that 50,000 support records,
---   citations or lineage rows name costs a few tenths of a second at any
---   bound. Every page walks again, so a page costs a walk. Both functions run
---   with jit off, as 017's and 040's do: the per-thought probes' estimates
+--   root's facets, the newer side by 084's relation target index. A thought is
+--   expanded once, and a thought already seen is left out by a hashed NOT IN.
+--   The work bound caps the rows a walk emits, and so the thoughts it expands:
+--   each probe's rows go into a MATERIALIZED CTE, which is sorted and keeps,
+--   in the level's order, one row more than the bound leaves room for (past
+--   the depth bound a thought probe keeps one row; the items and artifacts
+--   probes keep their room), each row's object built after that cut. The fence
+--   matters: an ORDER BY and LIMIT over the probe itself had the planner walk
+--   a btree in id order (56 s for a fan of 1000, review pass 2). A probe still
+--   reads every dependent of its frontier: a thought that 50,000 support
+--   records, citations or lineage rows name costs a few tenths of a second at
+--   any bound. Every page walks again, so a page costs a walk. Both functions
+--   run with jit off, as 017's and 040's do: the per-thought probes' estimates
 --   (a thousand rows where one is found) carried every statement past
 --   jit_above_cost, about 100 ms of compiling each (review pass 3).
 --
@@ -211,14 +211,15 @@ STABLE
 -- JIT off (017's and 040's practice): a plan made for the frontier's values
 -- estimates each per-thought probe at a thousand rows where one is found, so
 -- every statement passed jit_above_cost and was compiled, about 100 ms each
--- against a few of work (review pass 3: a fan of 1000, 1.3 s a walk).
+-- against a few ms of work (review pass 3: a fan of 1000, 1.3 s a walk).
 SET jit = off
 AS $$
 #variable_conflict use_column
 DECLARE
   v_max_depth int := GREATEST(1, LEAST(COALESCE(p_max_depth, 5), 10));
   v_cap       int := GREATEST(1, LEAST(COALESCE(p_work_cap, 10000), 10000));
-  -- What the role can read: a read it cannot make is left out and named, never raised.
+  -- What the role can read: a read it cannot make is left out and named,
+  -- never raised.
   v_facets    boolean := has_table_privilege('thought_facets', 'SELECT');
   v_lineage   boolean := has_table_privilege('derivations', 'SELECT');
   v_items     boolean := has_table_privilege('open_items', 'SELECT');
@@ -253,20 +254,16 @@ BEGIN
     v_depth := v_depth + 1;
     -- Each thought probe, and the artifact probe, runs once per frontier
     -- thought, through a LATERAL subquery fenced by OFFSET 0, so each is one
-    -- index probe (the items probe reads the origin index for the frontier at
-    -- once, and the relation probe the root's facets): given the
-    -- whole frontier, a plan made for its values read every support record
-    -- and citation in the brain and tested each against each frontier thought
-    -- (a fan of 100 on 104,000 thoughts: 2 s a walk for a session's first five
-    -- calls, review pass 3). The rows found go into a MATERIALIZED CTE, which
-    -- is sorted in the level's order and keeps one row more than the work
-    -- bound leaves room for, enough to emit the room and to see that more
-    -- follow; an ORDER BY and LIMIT over the probe itself had the planner walk
-    -- a btree in id order (56 s for a fan of 1000, review pass 2). Each row's
-    -- object is built after the cut. Past the depth bound a thought probe
-    -- keeps one row: it only says whether the walk was cut there. Text keys
-    -- sort byte by byte (COLLATE "C") here and where the level goes out, so
-    -- both orders are one on every server.
+    -- index probe; the items probe reads the origin index for the frontier at
+    -- once, and the relation probe the root's facets. The rows found go into
+    -- a MATERIALIZED CTE, which is sorted in the level's order and keeps one
+    -- row more than the work bound leaves room for, enough to emit the room
+    -- and to see that more follow. Each row's object is built after the cut.
+    -- The header's COST note says what each fence prevents and what its
+    -- absence cost (review passes 2 and 3). Past the depth bound a thought
+    -- probe keeps one row: it only says whether the walk was cut there. Text
+    -- keys sort byte by byte (COLLATE "C") here and where the level goes out,
+    -- so both orders are one on every server.
     v_room := v_cap - v_emitted;
     v_take := CASE WHEN v_depth > v_max_depth THEN 1 ELSE v_room + 1 END;
 
@@ -363,8 +360,8 @@ BEGIN
     END IF;
     v_level := v_edges;
 
-    -- Open items raised from the frontier: any status, said. Listed for the
-    -- thoughts past the depth bound too.
+    -- Open items raised from the frontier: any status, said. Listed on the
+    -- level past the depth bound too, for the thoughts found at the bound.
     IF v_items THEN
       v_level := v_level || COALESCE((
         WITH c AS MATERIALIZED (
@@ -405,8 +402,9 @@ BEGIN
     -- lowest frontier input it can be listed on (a thought's own artifact on
     -- the thought); a relation's row is the relation's (listed at the first
     -- level alone), and a row whose artifact is another thought is a thought
-    -- row. That one is told by a LEFT JOIN on the thought's key: a NOT EXISTS
-    -- under the OR became a hashed scan of every thought (review pass 3).
+    -- row. That one is told by a LEFT JOIN on the thought's key, the frontier
+    -- thought's own artifact excepted: a NOT EXISTS ORed with that exception
+    -- became a hashed scan of every thought (review pass 3).
     IF v_lineage THEN
       v_level := v_level || COALESCE((
         WITH c AS MATERIALIZED (
@@ -517,8 +515,10 @@ BEGIN
        -- Action-first: items (open and proposed before done and dropped),
        -- thoughts, relations, artifacts; then depth, dependent, what it rests
        -- on, edge, record, set. The key is that order as one string, compared
-       -- byte by byte (COLLATE "C"): every field but the edge is fixed-width,
-       -- and '.' sorts below every character an edge's name holds.
+       -- byte by byte (COLLATE "C"): every field but the edge and the record
+       -- is fixed-width; a missing record is '-', which sorts below every hex
+       -- digit (first, as the walk sorts it); and '.' sorts below every
+       -- character an edge's name holds.
        e AS (
          SELECT w.*,
                 format('%s.%s.%s.%s.%s.%s.%s.%s',
