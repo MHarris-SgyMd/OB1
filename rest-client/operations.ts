@@ -40,6 +40,7 @@ export const OPERATIONS = {
   priority_history: { method: "GET", path: "/v1/priorities/{kind}/{key}" },
   propose_item_close: { method: "POST", path: "/v1/items/{id}/proposals" },
   record_thought_mentions: { method: "POST", path: "/v1/thoughts/{id}/mentions" },
+  record_ticket_text: { method: "POST", path: "/v1/provenance/{ticket}" },
   relations: { method: "GET", path: "/v1/relations" },
   release_claim: { method: "POST", path: "/v1/claims/{id}/release" },
   release_holder_claims: { method: "POST", path: "/v1/claims/release-holder" },
@@ -71,12 +72,14 @@ export const OPERATIONS = {
   thought_support: { method: "GET", path: "/v1/thoughts/{id}/support" },
   thread: { method: "GET", path: "/v1/thread" },
   ticket_approvals: { method: "GET", path: "/v1/approvals" },
+  ticket_text_provenance: { method: "GET", path: "/v1/provenance/{ticket}" },
   update_item: { method: "PATCH", path: "/v1/items/{id}" },
   update_thought: { method: "PATCH", path: "/v1/thoughts/{id}" },
   validity: { method: "GET", path: "/v1/validity" },
   verify_deliverable: { method: "POST", path: "/v1/deliverables/{id}/verifications" },
   whoami: { method: "GET", path: "/v1/whoami" },
   withdraw_ticket_approval: { method: "DELETE", path: "/v1/approvals/{ticket}" },
+  withdraw_ticket_text: { method: "DELETE", path: "/v1/provenance/records/{id}" },
   worker_status: { method: "GET", path: "/v1/workers" },
 } as const;
 

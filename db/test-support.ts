@@ -705,6 +705,9 @@ const FUNCTIONS = [
   "record_support(uuid, jsonb)",
   "support_of(uuid)",
   "support_dependents(uuid, integer)",
+  // 177 (SMD-3897): what correcting a thought touches — the walk and its paged report.
+  "thought_impact_walk(uuid, text, integer, integer)",
+  "thought_impact(uuid, text, integer, integer, text, integer)",
 ];
 
 /**

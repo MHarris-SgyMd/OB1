@@ -19,7 +19,12 @@
  *   - the branch's deletion once its PR closed (cut 3b-3b): a real delete from the local remote, only while the branch
  *     is at the commit the PR closed on (git's lease), a branch someone pushed to since left, one already gone said so;
  *   - the reads of a published run (cut 3b-3b, `prReads`): the PR, who asks for changes, the App's PRs from a branch,
- *     and CI's runs on a commit, made with the read token or none, never the App's.
+ *     and CI's runs on a commit, made with the read token or none, never the App's;
+ *   - a rework round's (SMD-5327 PR 2b): the PR's head fetched by its id from a local remote and FETCH_HEAD checked;
+ *     the round's push leased on the head it started from, refused where the branch moved, was reset or deleted since,
+ *     or where the head doesn't descend from it (that before any token); and where the branch is on GitHub;
+ *   - fetchMain keeping GitHub's main as GITHUB_MAIN_REF (SMD-5327 PR 2b): a symbolic ref planted there replaced,
+ *     and the commit still given, marked not kept, when the ref's write fails or throws.
  *
  *   bun scripts/agent-runner/github-check.ts --self-check
  */
@@ -34,7 +39,7 @@ import { fixtureGit } from "./fixture-git.ts";
 import { branchFor } from "./record.ts";
 import { gitRunner, LOCAL_GIT } from "./live-run.ts";
 import { checkGithubApp } from "./setup.ts";
-import { BAD_CONFIG, INSTALLATION_TOKEN, PEM_SHAPE, said, repoConfigProblems, PUSH_BRANCH, TOKEN_PERMISSIONS, appClient, appJwt, deleteCommand, deleteOutcome, installationRepos, installationToken, prReads, pushCommand, pushOutcome, realGitSpawn, scrubToken, type App, type GitSpawn } from "./github.ts";
+import { BAD_CONFIG, GITHUB_MAIN_REF, INSTALLATION_TOKEN, PEM_SHAPE, said, repoConfigProblems, PUSH_BRANCH, TOKEN_PERMISSIONS, appClient, appJwt, deleteCommand, deleteOutcome, fetchCommitCommand, pushRoundCommand, installationRepos, installationToken, prReads, pushCommand, pushOutcome, realGitSpawn, scrubToken, type App, type GitSpawn } from "./github.ts";
 
 const NOW = Date.parse("2026-11-24T12:00:00Z");
 /** A token in GitHub's stateless form (`ghs_<app id>_<JWT>`, about 520 characters, with `_`, `.` and `-`), which GitHub has minted since 2026. */
@@ -279,7 +284,9 @@ export async function selfCheck(): Promise<number> {
     const rej = pushOutcome(out("!", 1), BRANCH);
     ok(!rej.ok && rej.final, "a rejection is final");
     const forced = pushOutcome(out("+"), BRANCH);
-    ok(!forced.ok && !forced.final, "a forced update is never read as a push the runner made");
+    const forcedLate = pushOutcome(out("+", 1), BRANCH);
+    ok(!forced.ok && forced.final && forced.overwritten === true && forced.detail.includes("overwritten") && !forcedLate.ok && forcedLate.final && forcedLate.overwritten === true, "a forced update is never read as a push the runner made: it is final and says the branch was overwritten, whatever git's exit (review pass 1; it was a failure to retry)");
+    ok(!("overwritten" in rej) && !("overwritten" in pushOutcome({ code: 128, stdout: "", stderr: "fatal" }, BRANCH)), "no other outcome says overwritten");
     const down = pushOutcome({ code: 128, stdout: "", stderr: "fatal: unable to access 'https://github.com/…': Could not resolve host" }, BRANCH);
     ok(!down.ok && !down.final && down.detail.includes("exited 128") && down.detail.includes("Could not resolve host"), "git failing before any ref is a retry, with git's words");
     const otherRef = pushOutcome({ code: 0, stdout: `*\trefs/heads/x:refs/heads/x\t[new branch]\n`, stderr: "" }, BRANCH);
@@ -376,7 +383,7 @@ export async function selfCheck(): Promise<number> {
       ok(!thrown.ok && thrown.unsent === undefined && thrown.detail.includes("threw"), "a push that throws once started isn't said unsent: it may have landed");
     });
 
-    await section("fetchMain: main as GitHub has it, fetched with no ref written and no hook run, its commit given; a failure said, never a throw (SMD-5306)", async () => {
+    await section("fetchMain: main as GitHub has it, fetched with no hook run, kept as GITHUB_MAIN_REF alone, its commit given; a failure said, never a throw (SMD-5306, SMD-5327 PR 2b review pass 6)", async () => {
       // "GitHub": main a commit past the source's, which changes a workflow file.
       const gh = join(root, "gh-main.git");
       sh(["clone", "-q", "--bare", work, gh]);
@@ -398,13 +405,33 @@ export async function selfCheck(): Promise<number> {
       const route = stubFetch((m, u) => tokenRoute(m, u) ?? json({ message: "unrouted" }, 404));
       const before = seen.length;
       const r = await appClient({ app: APP, pem: PEM, fetch: route.fetch, git: localGit, bareRepo: local, home, remote: gh, now: () => NOW }).fetchMain!();
-      ok(r.ok && r.sha === ghMain, `GitHub's main is given (${JSON.stringify(r)})`);
-      ok(sh(["for-each-ref", "--format=%(refname) %(objectname)"], local) === refsBefore && Bun.spawnSync([git, "-C", local, "cat-file", "-e", `${ghMain}^{commit}`]).exitCode === 0, "its commit is in the bare repository, and no ref there changed");
-      ok(!existsSync(ran), "no hook of the repository's ran");
+      ok(r.ok && r.sha === ghMain && r.kept === true && r.detail === undefined, `GitHub's main is given, its ref kept (${JSON.stringify(r)})`);
+      const refsAfter = sh(["for-each-ref", "--format=%(refname) %(objectname)"], local);
+      ok(refsAfter.split("\n").filter((l) => !l.startsWith(`${GITHUB_MAIN_REF} `)).join("\n") === refsBefore && refsAfter.includes(`${GITHUB_MAIN_REF} ${ghMain}`) && Bun.spawnSync([git, "-C", local, "cat-file", "-e", `${ghMain}^{commit}`]).exitCode === 0, "its commit is in the bare repository, kept as GITHUB_MAIN_REF, and no other ref there changed (review pass 6)");
+      ok(!existsSync(ran), "no hook of the repository's ran, at the fetch or the ref's write");
+      const writes = seen.slice(before).filter((x) => x.argv.includes("update-ref"));
+      ok(writes.length === 1 && LOCAL_GIT.every((a, i) => writes[0].argv[i] === a) && writes[0].argv.includes("--no-deref") && writes[0].argv.slice(-2).join(" ") === `${GITHUB_MAIN_REF} ${ghMain}`, "the ref is written once, with the runner's git flags, not through a symbolic ref, at the commit FETCH_HEAD named");
       const fetches = seen.slice(before).filter((x) => x.argv.includes("fetch"));
       ok(fetches.length === 1 && !fetches[0].argv.join(" ").includes(TOKEN) && fetches[0].env.GIT_CONFIG_VALUE_0.includes(Buffer.from(`x-access-token:${TOKEN}`).toString("base64")), "the token went in git's environment alone");
       ok(["--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", "core.hooksPath=/dev/null", "protocol.allow=never", "credential.helper="].every((a) => fetches[0].argv.includes(a)) && fetches[0].argv.at(-1) === "refs/heads/main" && !fetches[0].argv.some((a) => a.includes(":")), "no tags, no submodules, no maintenance, hooks off, https only, and main alone with no destination");
       ok(mints(route.sent) === 1 && revoked(route.sent).join() === TOKEN, "one token was minted, and revoked once it was done");
+      // A symbolic ref planted under the name, naming main: replaced, never written through.
+      const mainBefore = sh(["rev-parse", "refs/heads/main"], local);
+      sh(["symbolic-ref", GITHUB_MAIN_REF, "refs/heads/main"], local);
+      const planted = await appClient({ app: APP, pem: PEM, fetch: route.fetch, git: localGit, bareRepo: local, home, remote: gh, now: () => NOW }).fetchMain!();
+      ok(planted.ok && sh(["rev-parse", "refs/heads/main"], local) === mainBefore && Bun.spawnSync([git, "-C", local, "symbolic-ref", "-q", GITHUB_MAIN_REF]).exitCode === 1 && sh(["rev-parse", GITHUB_MAIN_REF], local) === ghMain, "a symbolic ref planted under the name is replaced by the commit, and main, which it named, is left as it was");
+      // A ref write that fails, or throws, still gives the fetched commit, marked `kept: false` with why (review pass 7):
+      // a first run's step 7 reads it as before the ref (run.ts ontoMain), and a round (PR 2c) takes it as a stop.
+      const refFails = await appClient({ app: APP, pem: PEM, fetch: route.fetch, git: async (argv, env) => (argv.includes("update-ref") ? { code: 128, stdout: "", stderr: "fatal: cannot lock ref" } : localGit(argv, env)), bareRepo: local, home, remote: gh, now: () => NOW }).fetchMain!();
+      ok(refFails.ok && refFails.sha === ghMain && refFails.kept === false && (refFails.detail ?? "").includes(`as ${GITHUB_MAIN_REF} failed: fatal: cannot lock ref`), `a ref write that fails gives main's commit, marked not kept, saying why (review pass 7: ${JSON.stringify(refFails)})`);
+      const refThrows = await appClient({ app: APP, pem: PEM, fetch: route.fetch, git: async (argv, env) => { if (argv.includes("update-ref")) throw new Error("the disk is full"); return localGit(argv, env); }, bareRepo: local, home, remote: gh, now: () => NOW }).fetchMain!();
+      ok(refThrows.ok && refThrows.sha === ghMain && refThrows.kept === false && (refThrows.detail ?? "").includes("threw: the disk is full"), "a ref write that throws gives main's commit too, not kept, said, not thrown");
+      // A stale lock on the ref, on real git: the commit given, not kept, and the ref as it was.
+      sh(["update-ref", GITHUB_MAIN_REF, mainBefore], local);
+      writeFileSync(join(local, `${GITHUB_MAIN_REF}.lock`), "");
+      const locked = await appClient({ app: APP, pem: PEM, fetch: route.fetch, git: localGit, bareRepo: local, home, remote: gh, now: () => NOW }).fetchMain!();
+      rmSync(join(local, `${GITHUB_MAIN_REF}.lock`), { force: true });
+      ok(locked.ok && locked.sha === ghMain && locked.kept === false && (locked.detail ?? "").includes(GITHUB_MAIN_REF) && sh(["rev-parse", GITHUB_MAIN_REF], local) === mainBefore, `a stale .lock on the ref (real git): main's commit given, marked not kept, the ref left where it was (${JSON.stringify(locked)})`);
       const noToken = await appClient({ app: APP, pem: PEM, fetch: stubFetch(() => json({ message: "This installation has been suspended" }, 403)).fetch, git: localGit, bareRepo: local, home, remote: gh, now: () => NOW }).fetchMain!();
       ok(!noToken.ok, "no token: not read, and said so");
       const gone = await appClient({ app: APP, pem: PEM, fetch: route.fetch, git: localGit, bareRepo: local, home, remote: join(root, "no-such-gh.git"), now: () => NOW }).fetchMain!();
@@ -711,6 +738,135 @@ export async function selfCheck(): Promise<number> {
       ok(!noToken.ok && !noToken.left && noToken.detail.includes("403"), "a token that can't be minted is a retry, and git doesn't push");
       const thrown = await deleter(target, refRoute(target), async (argv) => { if (argv.includes("push")) throw new Error(`spawn failed near ${TOKEN}`); return { code: 0, stdout: "local\tcore.bare\n", stderr: "" }; }).deleteBranch(BRANCH, tip);
       ok(!thrown.ok && !thrown.left && !thrown.detail.includes(TOKEN.slice(4, 24)), "a throwing git is a result, the token scrubbed");
+    });
+
+    // A rework round's fetch, push and read of the branch (SMD-5327 PR 2b): against local bare "GitHub"s, as the push.
+    const refsOf = (repo: string): string => sh(["for-each-ref", "--format=%(refname) %(objectname)"], repo);
+    const roundClient = (repo: string, remote: string, f: ReturnType<typeof stubFetch> = mintRoute, g: GitSpawn = localGit) => appClient({ app: APP, pem: PEM, fetch: f.fetch, git: g, bareRepo: repo, home, remote, now: () => NOW });
+
+    await section("fetchCommit: the PR's head fetched by its id, FETCH_HEAD checked to be it, no ref written; a name refused (SMD-5327 PR 2b)", async () => {
+      // "GitHub": the run's branch a commit past what the bare repository holds, as a PR's head a round fetches.
+      const gh = join(root, "round-fetch-gh.git");
+      sh(["clone", "-q", "--bare", source, gh]);
+      const ahead = join(root, "round-fetch-work");
+      sh(["clone", "-q", "--branch", BRANCH, gh, ahead]);
+      writeFileSync(join(ahead, "r.txt"), "the PR's head\n");
+      sh(["add", "r.txt"], ahead);
+      sh(["commit", "-q", "-m", "the PR's head"], ahead);
+      sh(["push", "-q", "origin", BRANCH], ahead);
+      const prHead = sh(["rev-parse", BRANCH], gh);
+      const local = join(root, "round-fetch-into.git");
+      sh(["clone", "-q", "--bare", source, local]);
+      const refsBefore = refsOf(local);
+      const route = stubFetch((m, u) => tokenRoute(m, u) ?? json({ message: "unrouted" }, 404));
+      const before = seen.length;
+      const r = await roundClient(local, gh, route).fetchCommit(prHead);
+      ok(r.ok, `the PR's head is fetched (${JSON.stringify(r)})`);
+      ok(refsOf(local) === refsBefore && Bun.spawnSync([git, "-C", local, "cat-file", "-e", `${prHead}^{commit}`]).exitCode === 0 && sh(["rev-parse", "FETCH_HEAD"], local) === prHead, "its commit is in the bare repository and FETCH_HEAD names it; no ref there changed");
+      const fetches = seen.slice(before).filter((x) => x.argv.includes("fetch"));
+      ok(fetches.length === 1 && fetches[0].argv.at(-1) === prHead && !fetches[0].argv.some((a) => a.includes(":") || a.startsWith("refs/")) && ["--no-tags", "--no-recurse-submodules", "--no-auto-maintenance", "core.hooksPath=/dev/null", "protocol.allow=never"].every((a) => fetches[0].argv.includes(a)), "one fetch of the id alone, with no destination: no tags, no submodules, no maintenance, hooks off, https only");
+      ok(!fetches[0].argv.join(" ").includes(TOKEN) && fetches[0].env.GIT_CONFIG_VALUE_0.includes(Buffer.from(`x-access-token:${TOKEN}`).toString("base64")) && mints(route.sent) === 1 && revoked(route.sent).join() === TOKEN, "the token went in git's environment alone, minted once and revoked once done");
+      const quiet = stubFetch((m, u) => tokenRoute(m, u) ?? json({ message: "unrouted" }, 404));
+      const ran = seen.length;
+      const named = await roundClient(local, gh, quiet).fetchCommit(BRANCH);
+      const short = await roundClient(local, gh, quiet).fetchCommit(prHead.slice(0, 12));
+      ok(!named.ok && named.final === true && !short.ok && short.final === true && mints(quiet.sent) === 0 && seen.length === ran, "a branch's name, or a short id, is refused as final before any token is minted or git runs");
+      let threw = false;
+      try {
+        fetchCommitCommand({ bareRepo: local, remote: gh, commit: "main", token: TOKEN, home });
+      } catch {
+        threw = true;
+      }
+      ok(threw, "fetchCommitCommand itself refuses a name: no argv is made for one");
+      const other = sh(["rev-parse", "main"], gh);
+      const lying: GitSpawn = async (argv, env) => (argv.includes("FETCH_HEAD^{commit}") ? { code: 0, stdout: `${other}\n`, stderr: "" } : localGit(argv, env));
+      const lie = await roundClient(local, gh, route, lying).fetchCommit(prHead);
+      ok(!lie.ok && lie.final === true && lie.detail.includes("another commit"), "FETCH_HEAD naming another commit after the fetch is refused as final, never taken for the PR's head");
+      const missing = await roundClient(local, gh).fetchCommit("f".repeat(40));
+      ok(!missing.ok && missing.final !== true && missing.detail.includes("exited") && !missing.detail.includes(TOKEN.slice(4, 24)), "a commit GitHub doesn't hold: git's words, no token, and a retry");
+    });
+
+    await section("pushRound: the round's head pushed under a lease on the head it started from, never forced; a branch moved, reset or gone since, or a head off it, refused (SMD-5327 PR 2b)", async () => {
+      const cmd = pushRoundCommand({ bareRepo: "/b", remote: "https://github.com/o/r.git", branch: BRANCH, commit: "c".repeat(40), expect: "e".repeat(40), token: TOKEN, home: "/h" });
+      ok(cmd.argv.includes(`--force-with-lease=refs/heads/${BRANCH}:${"e".repeat(40)}`) && cmd.argv.at(-1) === `${"c".repeat(40)}:refs/heads/${BRANCH}` && cmd.argv.at(-2) === "https://github.com/o/r.git", "pushRoundCommand: the lease names the branch and the head the round started from; one explicit refspec pushes the round's head to it");
+      ok(!cmd.argv.some((a) => a === "--force" || a === "-f" || a.startsWith("+") || a.startsWith("--force=") || a === "--force-with-lease") && cmd.argv.includes("--no-verify") && cmd.argv.includes("core.hooksPath=/dev/null") && !cmd.argv.join(" ").includes(TOKEN) && cmd.env.GIT_CONFIG_VALUE_0.includes(Buffer.from(`x-access-token:${TOKEN}`).toString("base64")), "no --force, no bare lease, no `+` refspec, no hooks; the token in git's environment alone");
+      // The runner's bare repository: the run's branch at `tip` (the head the round started from), two round commits on
+      // it, and a commit off it, from main.
+      const rw = join(root, "round-push-work");
+      sh(["clone", "-q", "--branch", BRANCH, source, rw]);
+      writeFileSync(join(rw, "round.txt"), "round 1\n");
+      sh(["add", "round.txt"], rw);
+      sh(["commit", "-q", "-m", "a round's commit"], rw);
+      const r1 = sh(["rev-parse", "HEAD"], rw);
+      writeFileSync(join(rw, "round.txt"), "round 2\n");
+      sh(["commit", "-q", "-a", "-m", "a later round's commit"], rw);
+      const r2 = sh(["rev-parse", "HEAD"], rw);
+      sh(["switch", "-q", "-c", "off", "origin/main"], rw);
+      writeFileSync(join(rw, "off.txt"), "off\n");
+      sh(["add", "off.txt"], rw);
+      sh(["commit", "-q", "-m", "not on the PR's head"], rw);
+      const off = sh(["rev-parse", "HEAD"], rw);
+      const runner = join(root, "round-push-runner.git");
+      sh(["clone", "-q", "--bare", rw, runner]);
+      sh(["-C", runner, "update-ref", `refs/heads/${BRANCH}`, r2]);
+      const gh = join(root, "round-push-gh.git");
+      sh(["init", "-q", "--bare", gh]);
+      sh(["-C", source, "push", "-q", gh, `${tip}:refs/heads/${BRANCH}`, "main:refs/heads/main"]);
+      const base = sh(["rev-parse", "main"], gh);
+      const route = stubFetch((m, u) => tokenRoute(m, u) ?? json({ message: "unrouted" }, 404));
+      const client = roundClient(runner, gh, route);
+
+      const before = seen.length;
+      const r = await client.pushRound({ branch: BRANCH, commit: r1, expect: tip });
+      ok(r.ok && at(gh) === r1, `a push over the head the round started from lands as a fast-forward (${JSON.stringify(r)})`);
+      const pushes = seen.slice(before).filter((x) => x.argv.includes("push"));
+      ok(pushes.length === 1 && pushes[0].argv.includes(`--force-with-lease=refs/heads/${BRANCH}:${tip}`) && pushes[0].argv.at(-1) === `${r1}:refs/heads/${BRANCH}` && mints(route.sent) === 1 && revoked(route.sent).join() === TOKEN, "one leased push, its token minted once and revoked once done");
+      // The branch moved on since the round read it (r1 on it now): a plain push of r2 would fast-forward over r1.
+      const moved = await client.pushRound({ branch: BRANCH, commit: r2, expect: tip });
+      ok(!moved.ok && moved.final === true && moved.unsent === undefined && at(gh) === r1, "a branch moved since the round read it is refused as final, though the push would fast-forward it: the other push kept");
+      // Reset backwards (to main) or deleted since: a plain push of the round's head would land on either.
+      sh(["-C", gh, "update-ref", `refs/heads/${BRANCH}`, base]);
+      const reset = await client.pushRound({ branch: BRANCH, commit: r1, expect: tip });
+      ok(!reset.ok && reset.final === true && at(gh) === base, "a branch reset backwards since is refused, and left where it was reset to");
+      sh(["-C", gh, "update-ref", "-d", `refs/heads/${BRANCH}`]);
+      const deleted = await client.pushRound({ branch: BRANCH, commit: r1, expect: tip });
+      ok(!deleted.ok && deleted.final === true && at(gh) === null, "a branch deleted since is refused, not made again");
+      // A head that doesn't descend from the head the round started from: refused before a token, with no push run.
+      sh(["-C", gh, "update-ref", `refs/heads/${BRANCH}`, tip]);
+      const quiet = stubFetch((m, u) => tokenRoute(m, u) ?? json({ message: "unrouted" }, 404));
+      const ran = seen.length;
+      const offHead = await roundClient(runner, gh, quiet).pushRound({ branch: BRANCH, commit: off, expect: tip });
+      ok(!offHead.ok && offHead.final === true && offHead.unsent === true && offHead.detail.includes("doesn't descend") && at(gh) === tip, "a head that doesn't descend from the one the round started from is refused as final, the branch untouched, though the lease would have let it through");
+      ok(mints(quiet.sent) === 0 && !seen.slice(ran).some((x) => x.argv.includes("push")), "the descent is checked in the bare repository before any token is minted or push run");
+      const branchOff = await roundClient(runner, gh, quiet).pushRound({ branch: "main", commit: r1, expect: tip });
+      const shortId = await roundClient(runner, gh, quiet).pushRound({ branch: BRANCH, commit: r1, expect: tip.slice(0, 12) });
+      ok(!branchOff.ok && branchOff.final === true && !shortId.ok && shortId.final === true && mints(quiet.sent) === 0 && at(gh) === tip, "a branch outside agent/smd-<n>-<slug>, or a head the round started from that isn't a full id, is refused before a token");
+      const tamperedRunner = join(root, "round-push-tampered.git");
+      sh(["clone", "-q", "--bare", runner, tamperedRunner]);
+      sh(["config", "http.proxy", "http://evil.example:1"], tamperedRunner);
+      const tampered = await roundClient(tamperedRunner, gh, quiet).pushRound({ branch: BRANCH, commit: r1, expect: tip });
+      ok(!tampered.ok && tampered.final === true && tampered.detail.includes("tampered") && mints(quiet.sent) === 0, "a bare repository whose config could redirect the token is refused before a token is minted");
+    });
+
+    await section("branchHead: where the branch is on GitHub now, or null; another prefix refused (SMD-5327 PR 2b)", async () => {
+      const remote = join(root, "round-head.git");
+      sh(["init", "-q", "--bare", remote]);
+      const f = refRoute(remote);
+      const c = roundClient(source, remote, f);
+      const none = await c.branchHead(BRANCH);
+      ok(none.ok && none.sha === null, "a branch GitHub doesn't hold is null");
+      ok((await c.pushBranch({ branch: BRANCH, commit: tip })).ok, "pushed");
+      const there = await c.branchHead(BRANCH);
+      ok(there.ok && there.sha === tip, "a branch on GitHub is its commit");
+      ok(revoked(f.sent).length === mints(f.sent) && f.sent.some((x) => x.url === REF), "read by its ref, each token revoked once done");
+      const quiet = stubFetch((m, u) => tokenRoute(m, u) ?? json({ message: "unrouted" }, 404));
+      const other = await roundClient(source, remote, quiet).branchHead("main");
+      ok(!other.ok && other.detail.includes("only its own") && mints(quiet.sent) === 0, "a branch outside agent/smd-<n>-<slug> is refused, with no token minted");
+      const broke = await roundClient(source, remote, refRoute(remote, (m, u) => (m === "GET" && u === REF ? json({ message: `boom ${TOKEN}` }, 500) : null))).branchHead(BRANCH);
+      ok(!broke.ok && broke.detail.includes("500") && !broke.detail.includes(TOKEN.slice(4, 24)), "a read GitHub refuses is said, scrubbed of the token");
+      // Review pass 12: a 200 answer whose `ref` names another branch, with a valid commit id, is not this branch's head.
+      const another = await roundClient(source, remote, refRoute(remote, (m, u) => (m === "GET" && u === REF ? json({ ref: "refs/heads/agent/smd-1234-another-thing", object: { sha: tip } }) : null))).branchHead(BRANCH);
+      ok(!another.ok && another.detail.includes("isn't the branch's ref"), `GitHub's answer naming another branch is unread, never taken for this branch's head (${JSON.stringify(another)})`);
     });
   } finally {
     rmSync(root, { recursive: true, force: true });

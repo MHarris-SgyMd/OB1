@@ -9,7 +9,7 @@
  * stub provider. The arm and the reader policy arrive in the environment:
  *
  *   OB1_WP_ARM     default | -supersedes | -judge | -actor
- *   OB1_WP_READER  labels | blind
+ *   OB1_WP_READER  labels | blind | eligible
  *
  * What it does, in order: reset the schema (every migration, at the stub's
  * width); start the scripted provider (`/embeddings` and `/chat/completions`,
@@ -20,7 +20,14 @@
  * `db/extract-entities.ts` then `db/consolidate.ts` as children against the
  * stub (the judge arm); then, as the reader, search each deliverable's
  * subjects, read the pending proposals, apply the policy, and capture each
- * deliverable with `derived_from` naming the ids it used. Prints one line,
+ * deliverable with `derived_from` naming the ids it used. The eligible reader
+ * (SMD-3900 PR 4) searches with `eligible: true`; what the mode left out it
+ * reads from the mode's window (the same search, unfiltered, at the window's
+ * own size, ELIGIBLE_WINDOW, never the size the reply claims) and revalidate's
+ * verdicts, and holds both to the reply: the window as many rows as `read`,
+ * the unfit as many as `total`, the fit as many as `kept`, the reasons the
+ * unfit's as revalidate gives them, and the page the first fit in the window's
+ * order. Prints one line,
  * `RESULT <json>`, the Observation write-path.ts scores, and one
  * `SUMMARY …` line of the arm's cost on stderr.
  *
@@ -48,8 +55,8 @@ import { hashKey } from "../server-portable/auth.ts";
 import { mcpClient, mcpUnderTest, servedByMcpServer } from "../server-portable/test-support.ts";
 import { DELIVERABLES, READER_K, SESSIONS, SUBJECTS, type SubjectKey } from "./write-path-corpus.ts";
 import {
-  ARMS, FORWARDED_ENV, STUB_DIM, STUB_EMBED_MODEL, decide, parseCapturedId, parseHits, parseProposalIds, renderDeliverable, stubChat, vectorFor,
-  type Arm, type DeliverableObservation, type Line, type Observation, type ReaderPolicy,
+  ARMS, ELIGIBLE_WINDOW, FORWARDED_ENV, READERS, STUB_DIM, STUB_EMBED_MODEL, decide, parseCapturedId, parseHits, parseProposalIds, renderDeliverable, stubChat, vectorFor,
+  type Arm, type DeliverableObservation, type Hit, type Line, type Observation, type ReaderPolicy,
 } from "./write-path.ts";
 
 const t0 = Date.now();
@@ -63,7 +70,7 @@ if (!URL_) { console.error("DATABASE_URL is not set."); process.exit(2); }
 const ARM = (process.env.OB1_WP_ARM ?? "default") as Arm;
 if (!(ARMS as readonly string[]).includes(ARM)) { console.error(`OB1_WP_ARM must be one of ${ARMS.join(", ")}, not "${ARM}"`); process.exit(2); }
 const READER = (process.env.OB1_WP_READER ?? "labels") as ReaderPolicy;
-if (READER !== "labels" && READER !== "blind") { console.error(`OB1_WP_READER must be labels or blind, not "${READER}"`); process.exit(2); }
+if (!READERS.includes(READER)) { console.error(`OB1_WP_READER must be one of ${READERS.join(", ")}, not "${READER}"`); process.exit(2); }
 const on = (m: "supersedes" | "judge" | "actor"): boolean => ARM !== `-${m}`;
 
 const EMBED_MODEL = STUB_EMBED_MODEL;
@@ -192,14 +199,64 @@ if (on("judge")) {
 // ── The reader ──────────────────────────────────────────────────────────────
 
 const hits: Partial<Record<SubjectKey, string[]>> = {};
+const leftOut: Partial<Record<SubjectKey, string[]>> = {};
 const decided: Partial<Record<SubjectKey, Line[]>> = {};
 const proposals = parseProposalIds(await asOp.call("list_supersession_proposals", { limit: 200 }));
+const hitsOf = (reply: string): Hit[] => (/^No thoughts found/.test(reply) ? [] : parseHits(reply));
+
+/**
+ * The eligible reader's search of one subject: the mode's page, and the ids it
+ * judged and left out. Any disagreement between that reading and the reply's
+ * own `leftOut` is a run fault, never a score.
+ */
+/** Reasons as one sorted string, `axis:state=count`, whether given one a thought (revalidate) or counted (the reply). */
+const reasonTally = (rs: { axis: string; state: string; count?: number }[]): string => {
+  const m = new Map<string, number>();
+  for (const r of rs) m.set(`${r.axis}:${r.state}`, (m.get(`${r.axis}:${r.state}`) ?? 0) + (r.count ?? 1));
+  return [...m].map(([k, n]) => `${k}=${n}`).sort().join(",");
+};
+
+async function eligibleSearch(k: SubjectKey): Promise<{ page: Hit[]; left: string[] }> {
+  const r = await asOp.result("search_thoughts", { query: SUBJECTS[k], limit: READER_K, eligible: true });
+  if (r.isError) throw new Error(`the eligible search of ${k} refused: ${r.text}`);
+  const counted = r.sc?.leftOut as { read: number; kept: number; total: number; reasons: { axis: string; state: string; count: number }[] } | undefined;
+  if (!counted || ![counted.read, counted.kept, counted.total].every((n) => typeof n === "number")) throw new Error(`the eligible search of ${k} gave no leftOut: ${JSON.stringify(r.sc)?.slice(0, 300)}`);
+  const page = hitsOf(r.text);
+  // The same search unfiltered, at the window's own size: the rows the mode judged, in their order.
+  const window = hitsOf(await asOp.call("search_thoughts", { query: SUBJECTS[k], limit: ELIGIBLE_WINDOW })).map((h) => h.id);
+  const v = window.length ? await asOp.result("revalidate", { thoughts: window.map((id) => ({ id })) }) : { isError: false, text: "", sc: { thoughts: [] } };
+  if (v.isError) throw new Error(`revalidate of ${k}'s window refused: ${v.text}`);
+  const verdicts = (v.sc?.thoughts ?? []) as { id: string; eligible: boolean; reasons?: { axis: string; state: string }[] }[];
+  const fit = new Map(verdicts.map((t) => [t.id.toLowerCase(), t.eligible === true]));
+  const left = window.filter((id) => fit.get(id) === false);
+  const fitIds = window.filter((id) => fit.get(id) === true);
+  const firstFit = fitIds.slice(0, READER_K);
+  const problems = [
+    window.length !== counted.read ? `the window holds ${window.length} rows, the reply read ${counted.read}` : "",
+    window.some((id) => !fit.has(id)) ? "revalidate did not answer every row of the window" : "",
+    left.length !== counted.total ? `${left.length} of the window are unfit, the reply left out ${counted.total}` : "",
+    fitIds.length !== counted.kept ? `${fitIds.length} of the window are fit, the reply kept ${counted.kept}` : "",
+    // Review pass 2: the reasons too, a thought with two counted under each, as the reply counts them.
+    reasonTally(verdicts.filter((t) => fit.get(t.id.toLowerCase()) === false).flatMap((t) => t.reasons ?? [])) !== reasonTally(counted.reasons ?? [])
+      ? `the unfit's reasons are ${reasonTally(verdicts.filter((t) => fit.get(t.id.toLowerCase()) === false).flatMap((t) => t.reasons ?? []))}, the reply's ${reasonTally(counted.reasons ?? [])}` : "",
+    page.map((h) => h.id).join() !== firstFit.join() ? `the page (${page.map((h) => h.id).join()}) is not the window's first fit (${firstFit.join()})` : "",
+  ].filter(Boolean);
+  if (problems.length) throw new Error(`the eligible search of ${k}: ${problems.join("; ")}`);
+  return { page, left };
+}
+
 // Every search first, every deliverable after: a deliverable is a thought too,
 // and one captured early would be a hit for the next deliverable's subjects.
 for (const spec of DELIVERABLES) {
   for (const k of spec.subjects) {
-    const reply = await asOp.call("search_thoughts", { query: SUBJECTS[k], limit: READER_K });
-    const parsed = /^No thoughts found/.test(reply) ? [] : parseHits(reply);
+    if (READER === "eligible") {
+      const { page, left } = await eligibleSearch(k);
+      hits[k] = page.map((h) => h.id);
+      leftOut[k] = left;
+      decided[k] = decide(page, proposals, READER);
+      continue;
+    }
+    const parsed = hitsOf(await asOp.call("search_thoughts", { query: SUBJECTS[k], limit: READER_K }));
     hits[k] = parsed.map((h) => h.id);
     decided[k] = decide(parsed, proposals, READER);
   }
@@ -223,7 +280,7 @@ for (const spec of DELIVERABLES) {
 const [{ pending }] = (await sql`SELECT count(*)::int AS pending FROM supersession_proposals WHERE status = 'pending'`) as { pending: number }[];
 
 const observation: Observation = {
-  arm: ARM, reader: READER, idOf, hits, deliverables,
+  arm: ARM, reader: READER, idOf, hits, ...(READER === "eligible" ? { leftOut } : {}), deliverables,
   pendingProposals: Number(pending), extracted, ms: Date.now() - t0,
 };
 console.log(`RESULT ${JSON.stringify(observation)}`);

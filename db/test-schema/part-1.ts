@@ -1152,8 +1152,10 @@ console.log("\n[14] Migration 013 declares chunk context without disturbing anyt
    * a payload without it. Until SMD-5549 this suite ran on PGlite, whose WASM
    * build crashed on any chunk row written through the 4-argument
    * `upsert_thought`, so this section read both functions' source for the
-   * column and left the behaviour to `db/test-live.ts` [7]. That section
-   * stays: it drives the same writes through Bun.sql, the server's driver.
+   * column and left the behaviour to `db/test-live.ts` [7], which SMD-5600
+   * removed: through Bun.sql, the server's windowed captures are
+   * server-portable's test-chunking and test-chunk-context, and an edit
+   * carrying a window's context is test-live [28]'s.
    */
   await db.exec(`DELETE FROM thoughts`);
   const col = await db.query<{ data_type: string; is_nullable: string }>(
@@ -3393,7 +3395,10 @@ console.log("\n[31] A vendored schema applied to a migrated brain replaces no fu
     // SMD-4446 PR 3c-3: and the three its remedy for the read under the mark names (APPLY_MARK_READ: the parts'
     // listing file for the two helpers, then the read's own). The rows this cut had pinned them by went with the pins.
     "settled_parts_on", "ob1_part_quote_place", "ob1_quote_place"];
-  const preflightSrc = readFileSync(join(MIGRATIONS, "..", "..", "server-portable", "preflight.ts"), "utf8");
+  // preflight's text: preflight.ts and the modules under preflight/, where its remedies live since SMD-4720.
+  const PREFLIGHT_DIR = join(MIGRATIONS, "..", "..", "server-portable");
+  const preflightSrc = [join(PREFLIGHT_DIR, "preflight.ts"), ...readdirSync(join(PREFLIGHT_DIR, "preflight"), { recursive: true }).map(String).filter((f) => f.endsWith(".ts")).map((f) => join(PREFLIGHT_DIR, "preflight", f))]
+    .map((f) => readFileSync(f, "utf8")).join("\n");
   // Two readers of the files compared with each other and with preflight's text, never with a file name a row
   // states: lastDefinerOf's answer as a string, on purpose (SMD-4732).
   const remedyOff = REMEDIED.filter((f) => owned.get(f) !== String(lastDefinerOf(f)) || !preflightSrc.includes(String(lastDefinerOf(f))));
@@ -4107,12 +4112,16 @@ console.log("\n[35] Migration 035: a re-capture writes no provenance — the env
   // Through the 4-argument form `existed` passes beside `chunks`: it delegates
   // and appends to the inner return. (Read from its source until SMD-5549:
   // PGlite crashed on a windowed capture through that form.)
-  const windowed = async (vec: number) =>
-    (await db.query<{ r: R }>(`SELECT upsert_thought('035 a windowed note', '{"metadata":{}}'::jsonb, $1::vector, $2::jsonb) AS r`,
-      [unit(vec), JSON.stringify([{ content: "w", embedding: unit(vec) }])])).rows[0].r;
-  const w1 = await windowed(0), w2 = await windowed(1);
-  assert(w1.existed === false && w1.chunks === 1 && w2.id === w1.id && w2.existed === true && w2.chunks === 1,
-    `the 4-argument form says existed beside chunks: false on a first capture, true on a re-capture (${JSON.stringify([w1.existed, w1.chunks, w2.existed, w2.chunks])})`);
+  const windowed = async (vec: number, payload: Record<string, unknown> = { metadata: {} }) =>
+    (await db.query<{ r: R }>(`SELECT upsert_thought('035 a windowed note', $1::jsonb, $2::vector, $3::jsonb) AS r`,
+      [JSON.stringify(payload), unit(vec), JSON.stringify([{ content: "w", embedding: unit(vec) }])])).rows[0].r;
+  // The re-capture names another pointer, as the servers' calls can: through the 4-argument form, as through the
+  // 3-argument one above, it writes none and returns the row's own (test-live [13] held this through Bun.sql until
+  // SMD-5600).
+  const w1 = await windowed(0, { metadata: {}, supersedes: a.id }), w2 = await windowed(1, { metadata: {}, supersedes: c.id });
+  const w1Pointer = (await prov(w1.id)).s;
+  assert(w1.existed === false && w1.chunks === 1 && w2.id === w1.id && w2.existed === true && w2.chunks === 1 && w2.supersedes === a.id && w1Pointer === a.id,
+    `the 4-argument form says existed beside chunks — false on a first capture, true on a re-capture — and a re-capture naming another supersedes writes none and returns the row's own (${JSON.stringify([w1.existed, w1.chunks, w2.existed, w2.chunks, w2.supersedes, w1Pointer])})`);
   // Validation still runs on a dedup: the envelope is checked before the
   // write is known to be one.
   let raised = "";

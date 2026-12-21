@@ -6628,8 +6628,8 @@ beside the rate, not inside it — luck is not a mechanism.
 
 ```bash
 bun eval-write-path.ts --self-check              # the rules, probed with hand-known answers; no database (in CI, portable-server)
-../db/with-postgres.sh bun eval-write-path.ts    # every arm and the blind reader, the report
-../db/with-postgres.sh bun eval-write-path.ts --gate      # …and hold baselines.json's write_path floor (in CI, data-layer)
+../db/with-postgres.sh bun eval-write-path.ts    # every arm and the blind and eligible readers, the report
+../db/with-postgres.sh bun eval-write-path.ts --gate      # the default arm and the two readers; hold baselines.json's write_path floors (in CI, data-layer)
 ../db/with-postgres.sh bun eval-write-path.ts --record    # re-record the section after a change that moves a rate
 ```
 
@@ -6747,6 +6747,79 @@ Not built here: `capture_deliverable` / `verify_deliverable` (SMD-1715), a
 issues 06 and 09 (they may be filed now that this number exists). The record is
 `changes/smd-1713.md`.
 
+### The eligible reader against the labelled one (SMD-3900 PR 4), 2026-12-21 (deterministic; the report's rows, excerpted)
+
+SMD-3900's Verify asks for this number before any default change: the
+reader with the opt-in eligible mode against the labelled default. One more
+reader runs on the default arm. It searches with `eligible: true`, so the
+server leaves out what is not fit to act on (superseded; a pending proposal's
+side that would fall; stale or requested freshness; an unknown axis), and it
+states every hit the mode keeps as a plain line. The one exception is the
+actor rule, which eligibility does not judge. An item the mode judged and left
+out is `left_out`: retrieved and not plain. One the page's cut leaves below it
+is unseen, as the labelled search's cut is. The maintainer chose both on
+2026-12-21. The reply counts what it left out by reason, not by id, so the arm
+reads the ids from the same search unfiltered at the window's own size (the
+server's `priorityWindow`, never the size the reply claims), with
+`revalidate`'s verdicts. It holds that reading to the reply: the window's
+size, the counts left out and kept, and the page.
+
+Retrieval is not the same set for the two readers. The labelled reader's is
+its top 5. The eligible reader's is its page plus every unfit row of its
+window, so an error ranked past 5 that the mode left out would be caught
+inside the rate. That is inert here: each window holds only its own
+subject's items (the labelled reader returns 34, each subject's item count
+capped at five), seven at most, and the one subject with more than five items
+has nothing unfit.
+
+```
+arm            reader   survival            catch               coverage            contested  left f/e  unseen-err  returned  chars
+default        labels    63.0% (17/27)      100.0% (9/9)        100.0% (26/26)              6       0/0           0        34   2266
+default        eligible  66.7% (18/27)       55.6% (5/9)        100.0% (22/22)              0       5/3           0        26   1812
+
+the eligible reader against the labelled one, on the default arm (SMD-3900): …
+facts +/− 1/0 p 1.000 · errors +/− 0/4 p 0.125 · mixed p 0.375
+  helped: zp2
+  hurt:   qs2, pw2, sf2, md2
+  unpaired: none
+```
+
+`left f/e` is what the mode left out: five facts (the falling sides) and three
+errors (the superseded decisions). The p values describe this fixed corpus's
+items, not a sample.
+
+**What it says.**
+
+- **The mode trusts a pending proposal's direction before a reviewer has.**
+  It leaves out the side that would fall and keeps the other plain. That
+  recovers zp2, the newer of two true facts the stub judge read as a conflict.
+  It also states the operator's three later slips (qs2, sf2, md2), because the
+  judge takes the newer text as current, so the correct older fact is the one
+  left out. The labels' "contested" keeps both sides open, and catches all three.
+- **An agent's unreviewed inference can push out the operator's word.** The
+  agent's pw2 contradicts the operator's pw1 with a number, so the judge
+  proposes pw2 over it. The mode leaves out pw1 as the side that would fall,
+  and the actor rule then sees no operator on the subject and states pw2.
+- **This corpus barely tests the mode's benefit.** Its three real
+  corrections carry `supersedes`, so the judge never pairs them, and four of
+  the five pairs it judges have a wrong newer side. The one benefit shown is
+  the false positive's newer side, zp2. A real correction captured without
+  `supersedes`, which the mode would settle rightly and the labels would
+  contest, is unmeasured (SMD-5599 adds one).
+- **So the mode stays opt-in,** the default action. Whether it would help on
+  balance turns on how often a real judge's newer side is the right one: with
+  the stub it is always the newer, by construction, and a real judge's rate is
+  `eval-consolidate.ts`'s question.
+- The five falling sides (qs1, sf1, md1, zp1, pw1) are true facts lost under
+  both readers: contested under the labels, left out under the mode.
+
+`--gate` runs this reader too. It holds the reader's floor as it holds the
+default arm's, and holds exactly its pair by item, its row (rates, what it left
+out, cost) and its section. A change to the rule or the mode that moves the
+number fails by name and is re-recorded on purpose. So does an improvement in
+either reader, since it moves the pair. The section names what the mode left
+out by item, and the arm holds the reply's reasons to `revalidate`'s. The record is SMD-3900's record of
+PR 4.
 
 ## Can the read model be rebuilt without re-embedding the world? The incremental replay, measured (SMD-1998)
 

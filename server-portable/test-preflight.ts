@@ -37,6 +37,7 @@ import { apply039, bytesText, MATCH_THOUGHTS_SIGNATURE, MATCH_THOUGHTS_SIGNATURE
 import { ACCEPTED_CAVEAT_PREFIX, retagKey } from "../db/pass-keys.mjs";
 import { newReport, resolveSettings } from "./preflight/context.ts";
 import { check as checkKnobs } from "./preflight/knobs.ts";
+import { AREAS, DIRECT_CHECKS } from "./preflight/schema/index.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const LIVE = process.env.DATABASE_URL;
@@ -411,19 +412,43 @@ if (want("4")) {
   assert(/schema/.test(r.out), "…and is reported against the schema check");
   // The direct-connection block's checks are one list, DIRECT_CHECKS: a
   // connection that fails before the first of them leaves each named — the
-  // first carrying the error, the rest as not reached — and the list is kept
-  // in step with the block's add() calls by reading the source, since nothing
-  // else would (a renamed or added check would otherwise be blamed or silent).
-  const src = readFileSync(join(HERE, "preflight.ts"), "utf8");
-  const listed = [...src.match(/const DIRECT_CHECKS = \[([\s\S]*?)\];/)![1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-  const from = src.indexOf("// Every schema check below reads the catalog over a direct connection.\n    if (conn) {"), to = src.indexOf("const missing = DIRECT_CHECKS.filter");
-  assert(from > 0 && to > from, "the block's two anchors are found in preflight.ts");
-  const block = src.slice(from, to);
-  // First appearance in the source is the order the block reports in, and the
-  // catch blames the FIRST listed name not yet reported — so the list must be
+  // first carrying the error, the rest as not reached. The block's areas are
+  // modules of preflight/schema/ (SMD-4720), each with its CHECKS, and the list
+  // is theirs in the order index.ts's run() calls them; each is kept in step
+  // with its area's add() calls by reading the source, since nothing else
+  // would (a renamed or added check would otherwise be blamed or silent).
+  const SCHEMA_DIR = join(HERE, "preflight", "schema");
+  const indexSrc = readFileSync(join(SCHEMA_DIR, "index.ts"), "utf8");
+  const runOrder = [...indexSrc.slice(indexSrc.indexOf("export async function run(")).matchAll(/await (\w+)\.check\(/g)].map((m) => m[1]);
+  assert(JSON.stringify(runOrder) === JSON.stringify(AREAS), `run() calls every area once, in AREAS' order (${runOrder.join(", ")})`);
+  // First appearance in an area's source is the order it reports in, and the
+  // catch blames the FIRST listed name not yet reported — so each list must be
   // in that order, not merely the same set.
-  const added = [...new Set([...block.matchAll(/add\("([^"]+)"/g)].map((m) => m[1]))];
-  assert(JSON.stringify(added) === JSON.stringify(listed), `DIRECT_CHECKS names exactly the checks the direct-connection block adds, in the order it adds them (block: ${added.join(", ")})`);
+  const areas = await Promise.all(AREAS.map(async (a) => {
+    const src = readFileSync(join(SCHEMA_DIR, `${a}.ts`), "utf8");
+    const { CHECKS } = (await import(`./preflight/schema/${a}.ts`)) as { CHECKS: string[] };
+    return { a, added: [...new Set([...src.matchAll(/add\("([^"]+)"/g)].map((m) => m[1]))], CHECKS };
+  }));
+  const off = areas.filter((x) => JSON.stringify(x.added) !== JSON.stringify(x.CHECKS));
+  assert(off.length === 0, `each area's CHECKS names exactly the checks it adds, in the order it first adds each (${off.map((x) => `${x.a}: ${x.added.join(", ")}`).join("; ") || `${areas.length} areas`})`);
+  const listed = [...DIRECT_CHECKS];
+  assert(JSON.stringify(listed) === JSON.stringify(areas.flatMap((x) => x.CHECKS)), `…and DIRECT_CHECKS is the areas' lists in AREAS' order (${listed.length} checks)`);
+  // A name two areas add would be listed twice, and the catch would write two rows for it (review pass 2).
+  assert(new Set(listed).size === listed.length, `…and no check is listed by two areas: a row's adds live in one area (${listed.filter((n, i) => listed.indexOf(n) !== i).join(", ") || "none twice"})`);
+  // An add() anywhere else in the block's try is in no list, so a throw before it would leave it silent: none in
+  // preflight.ts's try around run(), and none in a file under preflight/schema/ that AREAS does not name (review
+  // passes 1 and 2).
+  const pfSrc = readFileSync(join(HERE, "preflight.ts"), "utf8");
+  const runAt = pfSrc.indexOf("await runSchemaChecks(");
+  // The try the `if (conn)` before run() opens, not the nearest `try {` above run(): an inner try between them would
+  // hide the lines above it from the search (review pass 3).
+  const tryFrom = pfSrc.indexOf("try {", pfSrc.lastIndexOf("if (conn) {", runAt)), tryTo = pfSrc.indexOf("} catch", runAt);
+  assert(runAt > 0 && tryFrom > 0 && tryFrom < runAt && tryTo > runAt, "…the try around run() is found in preflight.ts");
+  const elsewhere = [
+    ...[...pfSrc.slice(tryFrom, tryTo).matchAll(/add\("([^"]+)"/g)].map((m) => `preflight.ts's ${m[1]}`),
+    ...readdirSync(SCHEMA_DIR, { recursive: true }).map(String).filter((f) => f.endsWith(".ts") && !AREAS.includes(f.slice(0, -3)) && /add\("/.test(readFileSync(join(SCHEMA_DIR, f), "utf8"))),
+  ];
+  assert(elsewhere.length === 0, `…and no add() sits elsewhere in the block's try: not in preflight.ts around run(), nor in a file under preflight/schema/ AREAS does not name (${elsewhere.join(", ") || "none"})`);
   assert(listed.every((n) => r.out.includes(n)), `…and an unreachable database names every one of them (${listed.filter((n) => !r.out.includes(n)).join(", ") || "all named"})`);
   assert(/vector extension\s+.*could not verify/.test(r.out) && /atomic capture\s+.*not checked — the direct connection failed before it/.test(r.out),
          "…the first carrying the error and the later ones saying they were not reached");
@@ -901,6 +926,15 @@ else {
       // 174's approvals (SMD-5000 PR 1b): on the whole brain the three functions and the claims group's grants on its two tables.
       assert(/✓  approvals\s+approve_ticket, withdraw_ticket_approval and ticket_approvals present; the server's role holds the claims group's grants on ticket_approvals and approval_deciders/.test(whole.out),
              `on a whole brain the approvals row is ok: 174's three functions and the claims group's grants on its two tables (${whole.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim()})`);
+      // 176's provenance (SMD-5001 PR 2): the three functions and the claims group's grants on its table; one of them
+      // missing is a fail naming it and 176's file, the server not starting.
+      assert(/✓  text provenance\s+record_ticket_text, withdraw_ticket_text and ticket_text_provenance present; the server's role holds the claims group's grants on ticket_text_provenance/.test(whole.out),
+             `on a whole brain the text provenance row is ok: 176's three functions and the claims group's grants on its table (${whole.out.split("\n").find((l) => /\btext provenance\s/.test(l))?.trim()})`);
+      await ticket.unsafe("ALTER FUNCTION withdraw_ticket_text(uuid, jsonb) RENAME TO withdraw_ticket_text_away");
+      let noWithdraw: { code: number; out: string };
+      try { noWithdraw = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE }); } finally { await ticket.unsafe("ALTER FUNCTION withdraw_ticket_text_away(uuid, jsonb) RENAME TO withdraw_ticket_text"); }
+      assert(noWithdraw.code === 1 && /text provenance\s+migration 176's withdraw_ticket_text\(uuid,jsonb\) missing under 176's signature; the provenance tools call them/.test(noWithdraw.out) && /176_ticket_text_provenance\.sql/.test(noWithdraw.out),
+             `withdraw_ticket_text missing under 176's signature: does not start, naming it and 176's file (exit ${noWithdraw.code}; ${noWithdraw.out.split("\n").find((l) => /\btext provenance\s/.test(l))?.trim().slice(0, 160)})`);
       // 143 redefined list_work_claims with the eight-argument keyset-cursor signature; its own, not 115's four, is what the check reads now.
       await ticket.unsafe("ALTER FUNCTION list_work_claims(text[], text, boolean, integer, text, text, timestamptz, uuid) RENAME TO list_work_claims_away");
       const missing = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
@@ -4340,10 +4374,23 @@ else {
              `…and the approval writes it lacks are a warning naming each, the two writers alone failing for it, with its own remedy (${missingBoth.out.split("\n").find((l) => /!  approvals\s/.test(l))?.trim().slice(0, 220)})`);
       // With UPDATE granted, INSERT alone missing breaks approve_ticket alone: a withdrawal only closes (review pass 1).
       let insertOnly: { out: string };
-      await claims.unsafe("GRANT UPDATE ON ticket_approvals TO ob1_pf_capture");
-      try { insertOnly = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("REVOKE UPDATE ON ticket_approvals FROM ob1_pf_capture"); }
+      await claims.unsafe("GRANT UPDATE ON ticket_approvals, ticket_text_provenance TO ob1_pf_capture");
+      try { insertOnly = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("REVOKE UPDATE ON ticket_approvals, ticket_text_provenance FROM ob1_pf_capture"); }
       assert(/!  approvals\s+the server's role holds no ticket_approvals INSERT: approve_ticket fails naming the table, and nothing else does/.test(insertOnly.out),
              `…and with UPDATE granted, INSERT alone missing breaks approve_ticket alone, the withdrawal not named failing (${insertOnly.out.split("\n").find((l) => /!  approvals\s/.test(l))?.trim().slice(0, 160)})`);
+      // 176's provenance (SMD-5001 PR 2): the same role lacks the claims group's writes on ticket_text_provenance, each
+      // named, the two writers failing (a record is read FOR UPDATE), the claims group the fix; with UPDATE granted,
+      // INSERT alone breaks record_ticket_text alone; and without SELECT every provenance tool fails, and an approval
+      // by a decider not of operator kind.
+      assert(/!  text provenance\s+the server's role holds no ticket_text_provenance INSERT, ticket_text_provenance UPDATE: record_ticket_text and withdraw_ticket_text fail naming the table, and nothing else does/.test(missingBoth.out)
+             && /Grant the claims group \(SMD-5001\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups claims/.test(missingBoth.out)
+             && /!  text provenance\s+the server's role holds no ticket_text_provenance INSERT: record_ticket_text fails naming the table, and nothing else does/.test(insertOnly.out),
+             `…and the provenance writes it lacks are a warning naming each, the two writers failing, with its own remedy; with UPDATE granted, INSERT alone breaks record_ticket_text alone (${[missingBoth, insertOnly].map((r) => r.out.split("\n").find((l) => /!  text provenance\s/.test(l))?.trim().slice(0, 140)).join(" | ")})`);
+      let noTextSelect: { out: string };
+      await claims.unsafe("REVOKE SELECT ON ticket_text_provenance FROM ob1_pf_capture");
+      try { noTextSelect = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT SELECT ON ticket_text_provenance TO ob1_pf_capture"); }
+      assert(/!  text provenance\s+the server's role holds no ticket_text_provenance SELECT, ticket_text_provenance INSERT, ticket_text_provenance UPDATE: every provenance tool, approve_ticket by a decider not of operator kind, and ticket_approvals whole wherever such a decider's approval is open, fail naming the table, and nothing else does/.test(noTextSelect.out),
+             `…and without SELECT every provenance tool fails, and an approval by a decider not of operator kind, said so (${noTextSelect.out.split("\n").find((l) => /!  text provenance\s/.test(l))?.trim().slice(0, 200)})`);
       // 173's support group (SMD-3896 PR 2): soft too — the role reads every table and the view (its setup's SELECT ON
       // ALL TABLES), so the writes it lacks are named and the support write alone fails; the reads hold. thought_facets'
       // UPDATE is the capture group's too, so not "nothing else fails" (review pass 3): every delete fails.

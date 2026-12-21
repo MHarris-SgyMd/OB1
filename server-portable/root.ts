@@ -125,10 +125,10 @@ export type Env = {
   OB1_OTEL_TRUST_TRACEPARENT?: string;
   /**
    * The opt-in trigram index. The migrator builds it; in the server's process
-   * db/config.mjs reads it (TRGM_INDEX), which preflight.ts imports to tell the
-   * setting and the database apart. Declared here because this block is the
-   * one list of what the container's process reads — check 14 holds
-   * deploy/compose.yaml to it (SMD-1843).
+   * db/config.mjs reads it (TRGM_INDEX), which preflight/schema/plan.ts imports
+   * to tell the setting and the database apart. Declared here because this
+   * block is the one list of what the container's process reads — check 14
+   * holds deploy/compose.yaml to it (SMD-1843).
    */
   OB1_TRGM_INDEX?: string;
   /** Must match the width of thoughts.embedding — see db/config.mjs. */
