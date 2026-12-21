@@ -2954,10 +2954,11 @@ read, over REST and MCP alike:
   (10,000, the most, by default: past it the walk is cut). `complete` is true when neither cut the walk and every
   record kind was read; `cut` says which did; `unread` names the kinds the server's
   role cannot read, left out. `counts` count every row of the walk, not the page's.
-- **A fingerprint as the brain gave it.** `fingerprint` is taken in either case and
-  passed on as given, since 177 compares it exactly and a key stored in capitals is
-  stamped so into the records resting on it; the report's fingerprints are passed on as
-  stored. A lineage row's `producedBy` is a pass key, or null where its text is none.
+- **Fingerprints.** `fingerprint` is taken in either case and lowered, as every write of
+  the brain stores a key and as `revalidate` reads one; 177 compares it exactly, so a key
+  a write outside the brain's functions stored in capitals never reads `replaced`. A
+  fingerprint in the answer that is not 64 hex digits (the database checks a stored key
+  only as text) reads null, as a lineage row's `producedBy` that is no pass key does.
 - **Paged by a cursor bound to its walk.** `limit` entries a page, 1 to 500 (100 by
   default). The `cursor` carries 177's key with the walk it came from — the thought,
   the fingerprint and both bounds — so one passed under another walk is refused

@@ -22,12 +22,12 @@ const ITEM_STATUSES = ["open", "proposed", "done", "dropped"] as const;
 /** A word 177 names an edge, a kind or a status with: lower-case letters and underscores, as its key's shape holds `via`. */
 const WORD = /^[a-z_]{1,64}$/;
 /**
- * A fingerprint as the brain holds it: the server's writes store 016's 64 hex digits, but neither the thought's stored
- * key nor a support entry's `source_fingerprint` is checked by the database past being non-empty text, and a write
- * outside the brain's functions may store capitals or any other text (review pass 1). Held to one line of at most 200
- * characters and passed on as stored: one record's odd key must not fault the whole report.
+ * A fingerprint as the brain's writes store it (016): 64 hex digits. Neither the thought's stored key nor a support
+ * entry's `source_fingerprint` is checked by the database past being non-empty text, so a write outside the brain's
+ * functions may store any text: such a key reads null, as a pass that is no pass key does, rather than faulting the
+ * whole report or passing free text on in the value (review passes 1 and 2). A key in capitals is hex, and kept.
  */
-const FINGERPRINT = /^[^\u0000-\u001f\u007f]{1,200}$/;
+const FINGERPRINT = /^[0-9a-f]{64}$/i;
 /**
  * 177's sort key, which its p_after takes: class, settled, depth, dependent, what it rests on, edge, record (or `-`) and
  * set, dot-joined. thought_impact refuses any other shape BAD_CURSOR; the core asks this first, so it never does.
@@ -59,14 +59,14 @@ export type ImpactEntry = {
 /** The counts over every row of the walk, not the page's: rows, not distinct ids (a thought reached by two edges counts twice). */
 export type ImpactCounts = { items: number; liveItems: number; thoughts: number; relations: number; artifacts: number; legacy: number };
 /**
- * thought_impact's answer. Found: the root's fingerprint now, the version asked about (`replaced`, null for none), the
+ * thought_impact's answer. Found: the root's fingerprint now (null where its stored key is not 64 hex digits), the version asked about (`replaced`, null for none), the
  * bounds as clamped, whether the walk is complete (no cut and nothing unread), its cut, the deepest level a thought
  * was listed at, the thoughts walked, the rows in all and by class, the kinds left unread, the page, and 177's key for
  * the next (null on the last). Not found: an id that is no thought, `forgotten` where the brain forgot it.
  */
 export type ImpactRead =
   | {
-    found: true; thoughtId: string; fingerprint: string; replaced: string | null; maxDepth: number; workCap: number;
+    found: true; thoughtId: string; fingerprint: string | null; replaced: string | null; maxDepth: number; workCap: number;
     complete: boolean; cut: (typeof IMPACT_CUTS)[number]; reachedDepth: number; visited: number; rows: number;
     counts: ImpactCounts; unread: (typeof IMPACT_UNREAD)[number][]; entries: ImpactEntry[]; next: string | null;
   }
@@ -78,7 +78,7 @@ const oneOf = <T extends string>(v: unknown, words: readonly T[], what: string):
 const uuid = (v: unknown, what: string): string => (typeof v === "string" && UUID_RE.test(v) ? v.toLowerCase() : fail(what, "is no uuid"));
 const maybe = <T>(v: unknown, read: (x: unknown) => T): T | null => (v === null || v === undefined ? null : read(v));
 const word = (v: unknown, what: string): string => (typeof v === "string" && WORD.test(v) ? v : fail(what, "is no word"));
-const fingerprint = (v: unknown, what: string): string => (typeof v === "string" && FINGERPRINT.test(v) ? v : fail(what, "is no fingerprint"));
+const fingerprint = (v: unknown, what: string): string | null => (typeof v === "string" ? (FINGERPRINT.test(v) ? v : null) : fail(what, "is no text"));
 const flag = (v: unknown, what: string): boolean => (typeof v === "boolean" ? v : fail(what, "is no boolean"));
 
 function entry(e: unknown, i: number): ImpactEntry {
@@ -94,7 +94,7 @@ function entry(e: unknown, i: number): ImpactEntry {
   const producedBy = maybe(e.produced_by, (x) => (typeof x === "string" ? (PASS_KEY_CHARS.test(x) ? x : null) : fail(at("produced_by"), "is no pass")));
   return {
     class: cls, depth: count(e.depth, at("depth")), id: uuid(e.id, at("id")), restsOn: uuid(e.rests_on, at("rests_on")), via, relation, set,
-    exact: flag(e.exact, at("exact")), fingerprint: maybe(e.fingerprint, (x) => fingerprint(x, at("fingerprint"))),
+    exact: flag(e.exact, at("exact")), fingerprint: maybe(e.fingerprint, (x) => fingerprint(x, at("fingerprint"))) ?? null,
     version: maybe(e.version, (x) => oneOf(x, IMPACT_VERSIONS, at("version"))), recordId: maybe(e.record_id, (x) => uuid(x, at("record_id"))),
     legacy: maybe(e.legacy, (x) => flag(x, at("legacy"))), producedBy,
   };
@@ -111,7 +111,7 @@ export function normaliseImpact(r: unknown): ImpactRead {
   const next = maybe(r.next, (x) => (typeof x === "string" && IMPACT_KEY.test(x) ? x : fail("its next", "is no key")));
   return {
     found: true, thoughtId: uuid(r.thought_id, "its thought_id"), fingerprint: fingerprint(r.fingerprint, "its fingerprint"),
-    replaced: maybe(r.replaced, (x) => fingerprint(x, "its replaced")),
+    replaced: maybe(r.replaced, (x) => fingerprint(x, "its replaced")) ?? null,
     maxDepth: count(r.max_depth, "its max_depth"), workCap: count(r.work_cap, "its work_cap"), complete: flag(r.complete, "its complete"),
     cut: oneOf(r.cut, IMPACT_CUTS, "its cut"), reachedDepth: count(r.reached_depth, "its reached_depth"), visited: count(r.visited, "its visited"),
     rows: count(r.rows, "its rows"),

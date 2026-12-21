@@ -1574,9 +1574,10 @@ export const SPECS = {
     annotations: { readOnlyHint: true },
     inputSchema: {
       id: UUID_ARG.describe("The thought's id"),
-      // Kept as given, case and all (review pass 1): a key a write outside the brain's functions stored in capitals is
-      // stamped so into the records resting on it, and 177 compares it exactly.
-      fingerprint: z.string().trim().regex(/^[0-9a-fA-F]{64}$/, "64 hex digits").optional().describe("The version a correction replaces, as its content fingerprint, given as the brain gave it (a hit's or validity's `version.fingerprint`): an exact entry resting on it reads `replaced`"),
+      // Lower-cased, as revalidate's is and as every write of the brain's stores a key (016): 177 compares it exactly, so
+      // a client's upper-case hex would read every entry `earlier`, unsaid (review pass 2, undoing pass 1's keeping the
+      // case given). A key a write outside the brain's functions stored in capitals never reads `replaced`.
+      fingerprint: z.string().trim().toLowerCase().regex(/^[0-9a-f]{64}$/, "64 hex digits").optional().describe("The version a correction replaces, as its content fingerprint (a hit's or validity's `version.fingerprint`), in either case: an exact entry resting on it reads `replaced`"),
       max_depth: z.number().int().min(1).max(IMPACT_DEPTH_MAX).optional().default(IMPACT_DEPTH_DEFAULT).describe(`Levels to walk, 1 to ${IMPACT_DEPTH_MAX} (default ${IMPACT_DEPTH_DEFAULT})`),
       work_cap: z.number().int().min(1).max(IMPACT_WORK_MAX).optional().default(IMPACT_WORK_DEFAULT).describe(`Rows the walk may find, 1 to ${IMPACT_WORK_MAX} (default ${IMPACT_WORK_DEFAULT})`),
       after: z.string().max(600).optional().describe("The previous page's `cursor`, given with the same id, fingerprint and bounds"),

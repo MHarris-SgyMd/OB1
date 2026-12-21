@@ -8658,7 +8658,7 @@ console.log("\n[45] What correcting a thought touches, through both doors (SMD-3
   };
   const body = (a: { body: Record<string, unknown> }) => a.body as unknown as Report;
   const line = (e: Entry) => `${e.class}:${e.id}:${e.via}`;
-  let root = "", note = "", summary = "", deeper = "", mention = "", item = "";
+  let root = "", note = "", summary = "", deeper = "", mention = "", item = "", reading = "";
   try {
     root = await ins("[45] impact: the quarterly report");
     summary = await ins("[45] impact: its summary", [root]);
@@ -8727,9 +8727,23 @@ console.log("\n[45] What correcting a thought touches, through both doors (SMD-3
         && hook.status === 403 && ghost.rest.status === 200 && same(ghost.rest.body, { found: false, forgotten: false }) && same(ghost.mcp.sc, ghost.rest.body)
         && badFp.status === 400 && badFp.body.code === "REFUSED_INPUT" && deep.status === 400,
       `a cursor passed under other bounds or another thought is refused REFUSED_CURSOR, filters, through both doors; the same rows read twice give the same report; a capture key is refused 403; an id that is no thought answers found false; a bad fingerprint and a depth of 11 are refused 400 (${JSON.stringify([otherBounds.rest.status, otherBounds.rest.body.reason, otherThought.rest.body.reason, hook.status, ghost.rest.status, badFp.status, deep.status])})`);
+
+    // Review pass 2: a version a correction replaces, once it is an earlier one. A support record rests on the report at
+    // its fingerprint now; the report's text is then edited through REST. Asked about the old fingerprint, given in
+    // capitals, the record reads `replaced`; asked about none, `earlier`; the report's own fingerprint is the new one.
+    reading = await ins("[45] impact: a reading resting on the report");
+    const [{ r: recorded }] = await sql`SELECT record_support(${reading}::uuid, ${{ entries: [{ source_id: root, relation: "summarises", set: 1 }], coverage: "complete" }}::jsonb) AS r` as { r: { ok: boolean } }[];
+    const edited = await rest("PATCH", `/v1/thoughts/${root}`, { content: "[45] impact: the quarterly report, restated" });
+    const asked = await both(root, { fingerprint: rootFp.toUpperCase() });
+    const unasked = await both(root);
+    const readingIn = (r: Report) => r.entries.find((e) => e.id === reading && e.via === "support");
+    assert(recorded.ok === true && edited.status === 200
+        && readingIn(body(asked.rest))?.version === "replaced" && readingIn(body(unasked.rest))?.version === "earlier"
+        && asked.rest.body.fingerprint !== rootFp && asked.rest.body.replaced === rootFp && same(asked.mcp.sc, asked.rest.body),
+      `after the report is edited, the reading resting on its old text reads replaced when that fingerprint is asked about (in capitals, lowered) and earlier when none is; the report's fingerprint is its new one (${JSON.stringify([recorded, edited.status, readingIn(body(asked.rest))?.version, readingIn(body(unasked.rest))?.version])})`);
   } finally {
     // The citing note first: an active citation keeps its source from being deleted (042).
-    for (const id of [note, mention, deeper, summary, root]) if (id) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+    for (const id of [reading, note, mention, deeper, summary, root]) if (id) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
   }
 }
 
