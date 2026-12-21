@@ -28,7 +28,6 @@ import { relationsLabel, relationsOf, relationsResult } from "./relations.ts";
 import { settledLabel, settledOnFetch, settledOnPage, settledResult } from "./settled.ts";
 import { versionLabel, versionsOf } from "./versions.ts";
 import { eligibilityAmong, keepEligible, type LeftOut } from "./eligible-read.ts";
-import type { Eligibility } from "./eligible.ts";
 import { SCAN_DEFAULT, SCAN_MAX, type Input } from "./schemas.ts";
 import { weightsRefused } from "./weights.ts";
 import { itemKey, marksOn, type Markable, type MarkItem } from "./marks.ts";
@@ -306,18 +305,15 @@ export async function search(ctx: Ctx, principal: Principal, { query }: Input<"s
  * its text a later record settled, the words that show it and the thought they are from, null when not read; and its
  * `version`, the version it was read at (SMD-3900 PR 2), null when not given.
  */
-export type FetchedThought = { id: string; title: string; text: string; url: string; metadata: Record<string, unknown>; threads?: FetchedThread[] | null; eligibility?: Eligibility } & ReturnType<typeof versionLabel> & ReturnType<typeof claimedResult> & ReturnType<typeof relationsResult> & ReturnType<typeof priorityResult> & ReturnType<typeof settledResult>;
+export type FetchedThought = { id: string; title: string; text: string; url: string; metadata: Record<string, unknown>; threads?: FetchedThread[] | null } & ReturnType<typeof versionLabel> & ReturnType<typeof claimedResult> & ReturnType<typeof relationsResult> & ReturnType<typeof priorityResult> & ReturnType<typeof settledResult>;
 
-export async function fetchThought(ctx: Ctx, principal: Principal, { id, eligible }: Input<"fetch">): Promise<Outcome<FetchedThought>> {
+export async function fetchThought(ctx: Ctx, principal: Principal, { id }: Input<"fetch">): Promise<Outcome<FetchedThought>> {
   const store = await ctx.store();
   const thought = await store.getThought(id);
   if (!thought) return refuse({ code: "NOT_FOUND", retryable: false, id });
   // Click-through relevance (034): the caller opened this id after a
   // search. Only on a hit — a fetch of a missing id labels nothing.
   const [, claimed, threads, related, priority, settled, versions] = await Promise.all([ctx.logActions(principal, [{ tool: "fetch", targetId: id }]), claimedOf(store, principal, [thought]), fetchedThreads(store, thought.id), relationsOf(store, [thought], RELATIONS_FETCHED, true), priorityOf(store, [thought]), settledOnFetch(store, thought), versionsOf(store, [thought])]);
-  // SMD-3900 PR 3: under the eligible mode, the verdict beside the thought, which is returned either way (the
-  // maintainer, 2026-12-20). Read after the thought, as the version is: the verdict of the thought now.
-  const judged = eligible ? (await eligibilityAmong(store, [thought.id])).get(thought.id.toLowerCase()) : undefined;
   return ok({
     id: thought.id,
     title: thoughtTitle(thought.content, thought.created_at),
@@ -331,7 +327,6 @@ export async function fetchThought(ctx: Ctx, principal: Principal, { id, eligibl
     // SMD-3900 PR 2: the version it was read at, for revalidate; null where it was not read. Always given, so a client
     // holding versions finds the field on every fetch.
     ...versionLabel(versions, thought.id),
-    ...(judged ? { eligibility: judged } : {}),
     ...claimedResult(claimed, thought.id),
     // SMD-2726: its judged relations, only where it has some, as `claimed` rides.
     ...relationsResult(related, thought.id),
@@ -984,6 +979,9 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
   // The rule over the window, before the ranking and the cut to `limit`: what it leaves out is no candidate for either.
   // A literal-only answer (the provider away) is judged alike: the verdict reads no vector.
   let leftOut: LeftOut | undefined;
+  // What the window read, before the mode's filter: the priority ranking's `read`, whose note tells a full window by
+  // it (review pass 1: under the mode it counted the fit alone, and a full window read as one that was not).
+  const windowRead = data.length;
   if (eligible && data.length) {
     const judged = keepEligible(data, await eligibilityAmong(await ctx.store(), data.map((t) => t.id)));
     data = judged.kept;
@@ -1013,12 +1011,12 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
     if (spanRead.status === "rejected") throw spanRead.reason;
     const all = allRead.value, span = spanRead.value;
     const prio = prioritiesOf(all, data);
-    const read = data.length;
+    const read = windowRead;
     data = rankByPriority(data, prio, priority_weight, min_priority ?? null, limit, span);
     labels = priorityOf(store, data, all.by, weights);
     priority = { weight: priority_weight, min: min_priority ?? null, window, read, kept: data.length, known: Object.values(prio).filter((p) => p.known).length, weights: weights ?? null, span: blends ? span : null };
   } else if (ranked) {
-    priority = { weight: priority_weight, min: min_priority ?? null, window, read: 0, kept: 0, known: 0, weights: weights ?? null, span: null };
+    priority = { weight: priority_weight, min: min_priority ?? null, window, read: windowRead, kept: 0, known: 0, weights: weights ?? null, span: null };
   }
   const failed = r.vectorFailed ? { vectorFailed: r.vectorFailed } : {};
 

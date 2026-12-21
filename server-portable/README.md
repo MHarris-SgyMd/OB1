@@ -765,7 +765,7 @@ field. `plan_context`'s hits carry none (SMD-5233), nor do `search` and
 
 ### The eligible mode (SMD-3900 PR 3)
 
-`search_thoughts`, `list_thoughts` and `fetch` take `eligible` (default false).
+`search_thoughts` and `list_thoughts` take `eligible` (default false).
 Under it a result is judged by the rule `revalidate` applies, read from the
 validity read (165) in calls of at most 100 ids: fit to act on where its validity
 reads unchallenged or supported, its freshness current, legacy or none, and no
@@ -773,24 +773,26 @@ axis unknown (`docs/claim-validity.md`, "What is fit to act on").
 
 - **`search_thoughts`** reads a window of min(100, 4 × limit) hits, as
   `prefer_current` and the priority ranking do, leaves out what the rule leaves
-  out before the ranking and the cut to `limit`, and answers `leftOut`: `read`,
-  `kept`, `total` and `reasons`, each reason with how many it held for (a thought
-  with two reasons counted under each). A search under the mode is not logged,
+  out before the ranking and the cut to `limit`, and answers `leftOut`: `read`
+  (the window), `kept` (the window's fit, of which the page shows the first
+  `limit`), `total` (left out) and `reasons`, each reason with how many it held
+  for (a thought with two reasons counted under each). The priority ranking's
+  `read` is the window's too. A search under the mode is not logged,
   as a ranked one is not: a replay would run it without the rule. A literal-only
   answer, the provider away, is judged the same and says it is literal-only.
 - **`list_thoughts`** leaves out of each page what the rule leaves out, with the
   page's `leftOut`. The cursor is the page's as read, so a walk goes on past the
   thoughts it left out: a page may hold fewer than `limit`, or none, and still
   give a cursor.
-- **`fetch`** returns its thought either way, `eligibility` beside it
-  (`{eligible, reasons, othersMoved}`; the maintainer, 2026-12-20), and over MCP
-  the title starts `[not fit to act on: <reasons>]` where it is not.
+- **`fetch`** takes no mode, nor does `search`: they keep ChatGPT's exact input
+  shapes, `{id}` and `{query}` (the maintainer, 2026-12-21). `revalidate` gives
+  any thought's verdict.
 
 Over MCP a page says `Eligible mode: only thoughts fit to act on; N of the M read
 left out (<reason> <count>, …).` under its header, and the value carries
 `leftOut`. A refusal of the validity read is a fault, never a page filtered by
 nothing. Without `eligible` none of this runs and no field of it is given: labels
-stay the default read. `search` and `search_thoughts_keyword` take no mode. The
+stay the default read. `search_thoughts_keyword` takes no mode either. The
 agent-memory plugin's recall passes it on as `scope.eligible`.
 
 ## Steps

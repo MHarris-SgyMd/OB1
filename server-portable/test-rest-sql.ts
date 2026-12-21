@@ -3076,7 +3076,7 @@ console.log("\n[16b] Work threads, review pass 1 (SMD-3306 PR 7a-2a): a thread w
   const real = await db();
   const denied = new Proxy(real, { get: (t, k) => k === "threadPlaces" ? async () => { throw Object.assign(new Error("permission denied for table thought_facets"), { errno: "42501" }); } : Reflect.get(t, k, t) });
   const deniedCore = createCore({ env, store: async () => denied, door: "open-brain-direct" });
-  const deniedFetch = await deniedCore.fetch(writer!, { id: big[3] , eligible: false }) as { ok: boolean; value?: Record<string, unknown> };
+  const deniedFetch = await deniedCore.fetch(writer!, { id: big[3] }) as { ok: boolean; value?: Record<string, unknown> };
   assert(deniedFetch.ok && deniedFetch.value?.id === big[3] && "threads" in (deniedFetch.value ?? {}) && deniedFetch.value?.threads === null,
     `a fetch whose threads cannot be read answers, its threads null (${JSON.stringify(deniedFetch.value?.threads)})`);
 }
@@ -3660,7 +3660,7 @@ console.log("\n[18] Judged relations through both doors (SMD-2726; SMD-3306 PR 7
 
   // Not read: every read goes on, its relations null, and the text says so.
   const deniedCore = await relationsDeniedCore();
-  const dFetch = await deniedCore.fetch(writer!, { id: oa , eligible: false }) as { ok: boolean; value?: Record<string, unknown> };
+  const dFetch = await deniedCore.fetch(writer!, { id: oa }) as { ok: boolean; value?: Record<string, unknown> };
   const dList = await deniedCore.listThoughts(writer!, z.object(SPECS.list_thoughts.inputSchema as z.ZodRawShape).parse({ actor: "fresh", limit: 50 }) as never) as { ok: boolean; value?: { thoughts: Labelled[] } };
   const dListText = say.renderListThoughts(dList as never).content[0].text;
   assert(dFetch.ok && dFetch.value?.id === oa && "relations" in (dFetch.value ?? {}) && dFetch.value?.relations === null
@@ -3945,7 +3945,7 @@ console.log("\n[18b] Judged relations, review pass 1 (SMD-2726; SMD-3306 PR 7a-2
 
     // A superseding read that throws: fetch answers, its relations null.
     const supCore = await coreWhoseReadThrows("supersededAmong", "supersededAmong down", "XX000");
-    const supFetch = await supCore.fetch(writer!, { id: inside , eligible: false }) as { ok: boolean; value?: Record<string, unknown> };
+    const supFetch = await supCore.fetch(writer!, { id: inside }) as { ok: boolean; value?: Record<string, unknown> };
     assert(supFetch.ok && supFetch.value?.relations === null,
       `a superseding read that throws inside the label read gives relations: null, and fetch answers (${JSON.stringify(supFetch.value?.relations)})`);
   }
@@ -5263,7 +5263,7 @@ console.log("\n[28c] The version on each hit through both doors (SMD-3900 PR 2):
   }
 }
 
-console.log("\n[28d] The eligible mode through both doors (SMD-3900 PR 3): a fixture for each reason — superseded, a pending proposal's falling side, a standing side edited (stale), one an operator's rebuild marked (requested) — and thoughts fit to act on; the default read returns every one, labelled, with no leftOut; eligible: true leaves out what revalidate reads as not fit, counting it by reason, on list_thoughts (a walk by pages missing none), search_thoughts (its page filled from the window) and over MCP; fetch returns the thought either way, its verdict beside it");
+console.log("\n[28d] The eligible mode through both doors (SMD-3900 PR 3): a fixture for each reason — superseded, a pending proposal's falling side, a standing side edited (stale), one an operator's rebuild marked (requested) — and thoughts fit to act on; the default read returns every one, labelled, with no leftOut; eligible: true leaves out what revalidate reads as not fit, counting it by reason, on list_thoughts (a walk by pages missing none), search_thoughts (its page filled from the window) and over MCP; fetch takes no mode, keeping ChatGPT's exact shape");
 {
   const MARK = "[28d] eligible fixture";
   const ins = async (content: string) => String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${`${MARK}: ${content}`}, '{"c28d": true}'::jsonb) RETURNING id`)[0].id);
@@ -5341,22 +5341,26 @@ console.log("\n[28d] The eligible mode through both doors (SMD-3900 PR 3): a fix
         && two.status === 200 && hitIds(two).length === 2 && hitIds(two).every((id) => fit.includes(id)),
       `search_thoughts: the default read returns all ${all.length}, no leftOut; eligible the ${fit.length} fit, the rest counted by reason; a page of two filled from the window with fit ones (${JSON.stringify(sl)}; ${hitIds(two).length})`);
 
-    // fetch: the thought either way, its verdict beside it under the mode, nothing beside it by default.
-    const fetchOld = await rest("GET", `/v1/thoughts/${old}?eligible=true`, undefined, KEYS.reader);
-    const fetchOk = await rest("GET", `/v1/thoughts/${ok1}?eligible=true`, undefined, KEYS.reader);
-    const fetchPlain = await rest("GET", `/v1/thoughts/${old}`, undefined, KEYS.reader);
-    const eo = fetchOld.body.eligibility as { eligible: boolean; reasons: Reason[]; othersMoved: string[] } | undefined;
-    assert(fetchOld.status === 200 && fetchOld.body.id === old && eo?.eligible === false && eo.reasons.map((r) => `${r.axis}:${r.state}`).join("+") === why(old)
-        && fetchOk.status === 200 && (fetchOk.body.eligibility as { eligible?: boolean } | undefined)?.eligible === true && fetchPlain.status === 200 && !("eligibility" in fetchPlain.body),
-      `fetch returns the thought under the mode with its verdict beside it (superseded: not fit, its reasons as revalidate's; a fit one fit) and nothing beside it by default (${JSON.stringify(eo)})`);
+    // Review pass 1: under a priority ranking too, the ranking's `read` is the window's, before the mode's filter, as
+    // `leftOut.read` is; the page keeps the fit alone.
+    const ranked = await rest("POST", "/v1/search", { ...q, limit: 20, eligible: true, priority_weight: 0.5 }, KEYS.reader);
+    const rp = ranked.body.priority as { read: number; window: number } | null, rl = ranked.body.leftOut as LeftOut | undefined;
+    assert(ranked.status === 200 && rp?.read === all.length && rl?.read === all.length && rl.total === unfit.length && sorted(hitIds(ranked)) === sorted(fit),
+      `under a priority ranking the mode keeps the fit, and the ranking's read is the window's, not the fit's (${JSON.stringify(rp)} ${JSON.stringify(rl && { read: rl.read, total: rl.total })})`);
 
-    // Over MCP: the line and the value, the same count as REST's; fetch's title marked.
-    const viaMcp = await mcp("list_thoughts", { has_metadata: "c28d", limit: 50, eligible: true }, KEYS.reader);
+    // fetch takes no mode (the maintainer, 2026-12-21): it keeps ChatGPT's exact shape. REST refuses `eligible` by the
+    // input's own rule; MCP, whose tool lists `id` alone, drops an argument it does not list, and answers no verdict.
+    // revalidate gives a thought's verdict.
+    const fetchMode = await rest("GET", `/v1/thoughts/${old}?eligible=true`, undefined, KEYS.reader);
     const mcpFetch = await mcp("fetch", { id: old, eligible: true }, KEYS.reader);
-    const mcpTitle = String((mcpFetch.sc as { title?: unknown }).title ?? "");
-    assert(!viaMcp.isError && viaMcp.text.includes(`Eligible mode: only thoughts fit to act on; ${unfit.length} of the ${all.length} read left out (`) && JSON.stringify(viaMcp.sc.leftOut) === JSON.stringify(fl)
-        && !mcpFetch.isError && mcpTitle.startsWith("[not fit to act on: superseded] "),
-      `MCP: list_thoughts says what the mode left out, its value the REST count; fetch's title marks a thought not fit to act on (${viaMcp.text.split("\n").find((l) => l.startsWith("Eligible mode")) ?? "no line"} | ${mcpTitle.slice(0, 60)})`);
+    const mcpValue = JSON.parse(mcpFetch.text) as Record<string, unknown>;
+    assert(fetchMode.status === 400 && fetchMode.body.code === "REFUSED_INPUT" && !mcpFetch.isError && mcpValue.id === old && !("eligibility" in mcpValue) && !String(mcpValue.title).includes("fit to act on"),
+      `fetch keeps ChatGPT's exact shape: \`eligible\` refused over REST (400 REFUSED_INPUT), dropped over MCP with no verdict (${fetchMode.status} ${String(fetchMode.body.code)}, ${mcpFetch.isError} ${Object.keys(mcpValue).join(",")})`);
+
+    // Over MCP: the line and the value, the same count as REST's.
+    const viaMcp = await mcp("list_thoughts", { has_metadata: "c28d", limit: 50, eligible: true }, KEYS.reader);
+    assert(!viaMcp.isError && viaMcp.text.includes(`Eligible mode: only thoughts fit to act on; ${unfit.length} of the ${all.length} read left out (`) && JSON.stringify(viaMcp.sc.leftOut) === JSON.stringify(fl),
+      `MCP: list_thoughts says what the mode left out, its value the REST count (${viaMcp.text.split("\n").find((l) => l.startsWith("Eligible mode")) ?? "no line"})`);
   } finally {
     await sql`DELETE FROM thoughts WHERE content LIKE ${`${MARK}%`}`;
   }

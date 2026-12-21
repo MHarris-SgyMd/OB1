@@ -13384,7 +13384,7 @@ console.log("\n[38] Settled parts as a listing prints them (SMD-4446 PR 3a): the
   let many = null as Many, manyTitle = "";
   console.error = () => {};
   try {
-    many = await coreOf({ env: () => ({}) as never, store: async () => manyStore as never, door: "test" }).fetch({ name: "reader", scope: "read" } as never, { id: O , eligible: false }) as unknown as Many;
+    many = await coreOf({ env: () => ({}) as never, store: async () => manyStore as never, door: "test" }).fetch({ name: "reader", scope: "read" } as never, { id: O }) as unknown as Many;
     manyTitle = String((JSON.parse(renderFetch(many as never).content[0].text) as { title?: unknown }).title);
   } catch { /* said by the row below */ } finally { console.error = realError; }
   reads(() => many?.ok === true && fetchAsked.length === 1 && fetchAsked[0].ids.join() === O && fetchAsked[0].per === PARTS_ON_FETCH && many.value?.settled.length === 20
@@ -16299,12 +16299,14 @@ console.log("\n[46] Ticket approvals in the core and the words (SMD-5000 PR 1b, 
     `the words: an approval named by its ticket, decider and time, its reasons quoted on one line, and what voids it; each refusal says what to do (${approvedText.slice(0, 120)})`);
 }
 
-console.log("\n[47] The eligible mode (SMD-3900 PR 3): the verdicts read from thought_validity in calls of at most its cap, the ids distinct and lower-cased, a refusal or a row not answered a fault; the page kept in its order, what it left out counted by reason, a thought with two reasons under each, unknown a reason like any other; the reply's line and field only under the mode, an emptied list page still giving its cursor; fetch's verdict and title mark, read once, null for one of no such shape");
+console.log("\n[47] The eligible mode (SMD-3900 PR 3): the verdicts read from thought_validity in calls of at most its cap, the ids distinct and lower-cased, a refusal or a row not answered a fault; the page kept in its order, what it left out counted by reason, a thought with two reasons under each, unknown a reason like any other; the reply's line and field only under the mode, an emptied list page still giving its cursor; fetch and search keeping ChatGPT's exact shapes");
 {
   const { eligibilityAmong, keepEligible } = await import("./core/eligible-read.ts");
   const say = await import("./render.ts");
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-  const id = (n: number) => `46000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+  // Hex letters in each id, so the upper-cased copy below is another string (review pass 1: an id of digits alone made
+  // the case row unable to fail).
+  const id = (n: number) => `4600abcd-0000-4000-8000-${String(n).padStart(12, "0")}`;
   const row = (tid: string, validity: string, freshness = "current", review = "none") => ({ id: tid, found: true, version: { fingerprint: "a".repeat(64), seq: 1 },
     validity: { state: validity, found: validity === "unknown" ? "unchallenged" : validity, records: [], settled: null }, review: { state: review, records: [] },
     freshness: { state: freshness, kinds: [], records: [] }, unread: [] });
@@ -16313,7 +16315,9 @@ console.log("\n[47] The eligible mode (SMD-3900 PR 3): the verdicts read from th
   const asked: string[][] = [];
   const many = Array.from({ length: 150 }, (_, i) => id(i));
   const storeOf = (answer: (ids: string[]) => unknown) => ({ thoughtValidity: async (ids: string[]) => { asked.push(ids); return answer(ids); } }) as never;
-  const byAll = await eligibilityAmong(storeOf((ids) => ({ ok: true, cap: 100, thoughts: ids.map((t) => row(t, t.endsWith("7") ? "superseded" : "unchallenged")) })), [...many, many[3].toUpperCase(), ` ${many[4]} `]);
+  // A read that throws fails the row rather than ending the suite (review pass 1's case mutant).
+  const byAll = await eligibilityAmong(storeOf((ids) => ({ ok: true, cap: 100, thoughts: ids.map((t) => row(t, t.endsWith("7") ? "superseded" : "unchallenged")) })), [...many, many[3].toUpperCase(), ` ${many[4]} `])
+    .catch(() => new Map<string, never>());
   assert(asked.length === 2 && asked[0].length === 100 && asked[1].length === 50 && byAll.size === 150 && byAll.get(id(7))?.eligible === false && byAll.get(id(8))?.eligible === true
       && same(byAll.get(id(7))?.reasons, [{ axis: "validity", state: "superseded" }]),
     `the verdicts are read in calls of at most 100, each id once, lower-cased and trimmed, each judged by the rule (${asked.map((a) => a.length).join("+")}, ${byAll.size})`);
@@ -16363,13 +16367,12 @@ console.log("\n[47] The eligible mode (SMD-3900 PR 3): the verdicts read from th
       && lOff.content[0].text === "No thoughts found.",
     `the pages: the mode's line and field only under it, an empty search saying what it left out, an emptied list page giving its cursor (${lEmpty.content[0].text.replace(/\n/g, " ⏎ ").slice(0, 160)})`);
 
-  // fetch: the verdict carried by one reading, the title marked first among the marks where not fit; nothing without the mode.
-  const fetched = (eligibility?: unknown) => JSON.parse(say.renderFetch({ ok: true, value: { id: id(24), title: "A title", text: "x", url: "u", metadata: {}, ...(eligibility === undefined ? {} : { eligibility }) } } as never).content[0].text) as { title: string; eligibility?: unknown };
-  const unfit = { eligible: false, reasons: [{ axis: "validity", state: "superseded" }, { axis: "freshness", state: "stale" }], othersMoved: [] };
-  const fUnfit = fetched(unfit), fFit = fetched({ eligible: true, reasons: [], othersMoved: [id(25)] }), fNone = fetched(), fBad = fetched({ eligible: true, reasons: [{ axis: "validity", state: "superseded" }], othersMoved: [] });
-  assert(fUnfit.title === "[not fit to act on: superseded, freshness stale] A title" && same(fUnfit.eligibility, unfit) && fFit.title === "A title" && same(fFit.eligibility, { eligible: true, reasons: [], othersMoved: [id(25)] })
-      && fNone.title === "A title" && !("eligibility" in fNone) && fBad.eligibility === null && fBad.title === "[fit to act on not read] A title",
-    `fetch: not fit marked in the title with its reasons, fit unmarked, the verdict carried; none without the mode; a verdict that contradicts itself null and said not read (${fUnfit.title} | ${fBad.title})`);
+  // fetch and search take no mode (the maintainer, 2026-12-21): ChatGPT's compatibility tools keep their exact input
+  // shapes, `{id}` and `{query}`; search_thoughts and list_thoughts take it.
+  const { SPECS } = await import("./core/schemas.ts");
+  assert(Object.keys(SPECS.fetch.inputSchema).join() === "id" && Object.keys(SPECS.search.inputSchema).join() === "query"
+      && "eligible" in SPECS.search_thoughts.inputSchema && "eligible" in SPECS.list_thoughts.inputSchema,
+    `fetch and search keep ChatGPT's exact shapes, {id} and {query}; search_thoughts and list_thoughts take the mode (${Object.keys(SPECS.fetch.inputSchema).join()} | ${Object.keys(SPECS.search.inputSchema).join()})`);
 }
 
 report();

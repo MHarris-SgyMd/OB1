@@ -16,9 +16,10 @@ import { eligibilityOf, type Eligibility, type IneligibleReason } from "./eligib
 /** How many of the reasons' thoughts read each reason: a thought with two reasons counts under each. */
 export type ReasonCount = IneligibleReason & { count: number };
 /**
- * What the mode left out of a page: `read`, the results it judged; `kept`, those fit to act on; `total`, those left
- * out; `reasons`, each reason that held with how many it held for, in the rule's order (thought, validity, review,
- * freshness), then by state.
+ * What the mode left out of a page: `read`, the results it judged (search_thoughts' whole window, list_thoughts' page);
+ * `kept`, those of them fit to act on (search_thoughts shows the first `limit` of them, after any priority ranking);
+ * `total`, those left out; `reasons`, each reason that held with how many it held for, in the rule's order (thought,
+ * validity, review, freshness), then by state.
  */
 export type LeftOut = { read: number; kept: number; total: number; reasons: ReasonCount[] };
 
