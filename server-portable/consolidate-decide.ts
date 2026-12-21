@@ -1245,7 +1245,7 @@ export function decideKeyModels(key: string): { decider: string; writer: string;
 
 /**
  * Whether a brain has the parts' store, and whether the role asking may read it: `has`, `reads`. The server group and
- * the worker group hold SELECT on settled_parts since 151 (db/config.mjs); a role that reads the proposals through
+ * the worker group hold SELECT on settled_parts since 151 (db/grants.mjs); a role that reads the proposals through
  * another group does not, and a status that read the parts unasked would fail where it ran before.
  * And `lists`: whether the brain holds the parts' listing (163), by the six arguments the read calls it with
  * (part-listing.ts's listParts), which a status line asks before it names --parts. A column of this one statement,

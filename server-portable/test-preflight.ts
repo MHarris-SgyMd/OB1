@@ -3163,7 +3163,7 @@ else {
   // A board count refused — EXECUTE on 079's predicate revoked from PUBLIC —
   // under a role holding the capture and server groups: the row warns with
   // that grant and never shows the count as none (review pass 3).
-  const { grantStatements } = await import("../db/config.mjs");
+  const { grantStatements } = await import("../db/grants.mjs");
   await claims.unsafe("DROP ROLE IF EXISTS pf_board");
   await claims.unsafe("CREATE ROLE pf_board LOGIN PASSWORD 'board'");
   await claims.unsafe("GRANT USAGE ON SCHEMA public TO pf_board");
@@ -4302,7 +4302,7 @@ else {
   // thought_chunks or INSERT thought_audit, fails every windowed capture and the
   // audit trigger on every capture — so preflight refuses it, naming each
   // missing privilege with its GRANT. `migrate.ts --grant` then issues the whole
-  // documented set (db/config.mjs's ROLE_GRANTS, the one spelling); granted, the
+  // documented set (db/grants.mjs's ROLE_GRANTS, the one spelling); granted, the
   // role starts and a real windowed capture and an edit through it succeed. A
   // full apply first, onto the schema dropped above, so upsert_thought is the
   // shipped 4-argument form. A role is cluster-wide and dropSchema

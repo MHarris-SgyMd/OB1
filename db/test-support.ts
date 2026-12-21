@@ -14,7 +14,8 @@
  */
 
 import { SQL } from "bun";
-import { DEFAULT_CHUNK_CONTEXT, DEFAULT_TRGM_INDEX, grantedTables, migrationValues, substituteMigration } from "./config.mjs";
+import { DEFAULT_CHUNK_CONTEXT, DEFAULT_TRGM_INDEX, migrationValues, substituteMigration } from "./config.mjs";
+import { grantedTables } from "./grants.mjs";
 import { alignVectorSearchPath, HNSW_BOUNDS, MATCH_THOUGHTS_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE_7, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, SUPERSEDED_SIGNATURES, UPDATE_THOUGHT_SIGNATURE, quoteIdent } from "./plan-config.mjs";
 import { appendFileSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";

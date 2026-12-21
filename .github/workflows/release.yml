@@ -92,6 +92,8 @@ on:
       - "db/migrations/**"
       - "db/config.mjs"
       - "db/config.d.mts"
+      - "db/grants.mjs"
+      - "db/grants.d.mts"
       - "db/pass-keys.mjs"
       - "db/pass-keys.d.mts"
       - "db/plan-config.mjs"
