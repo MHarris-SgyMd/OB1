@@ -7,9 +7,7 @@
  * support.ts has the helpers the sections share.
  */
 
-import { PGlite } from "@electric-sql/pglite";
-import { vector } from "@electric-sql/pglite/vector";
-import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
+import { openBrain } from "../suite-database.ts";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import {
   EMBEDDING_DIM, EMBEDDING_MODEL, grantPresenceSql, grantStatements, grantVerifySql, mergedGrants, grantedFunctions,
@@ -1746,7 +1744,7 @@ console.log("\n[50] Every recipe schema applies to a migrated brain carrying the
   assert(contribFiles.every((f) => treeSql.includes(f)) && unlistedSql.every((f) => f.startsWith("recipes/") || f.startsWith("extensions/_template/plugin/")) && treeIsms.length === 0,
     `no .sql under extensions/ or recipes/ runs a Supabase-ism — the ${contribFiles.length} listed files and the ${unlistedSql.length} a brain does not apply as a schema, all of those under recipes/ or the extension template's plugin (${treeIsms.length}: ${treeIsms.slice(0, 4).join("; ") || "none"})`);
 
-  const xdb = new PGlite({ extensions: { vector, pg_trgm } });
+  const xdb = await openBrain();
   for (const f of files) await xdb.exec(subst(readFileSync(join(MIGRATIONS, f), "utf8")));
   const { roles: xRoles, authSchema } = (await xdb.query<{ roles: number; authSchema: boolean }>(
     `SELECT (SELECT count(*)::int FROM pg_roles WHERE rolname IN ('authenticated', 'anon', 'service_role')) AS roles, to_regnamespace('auth') IS NOT NULL AS "authSchema"`)).rows[0];
