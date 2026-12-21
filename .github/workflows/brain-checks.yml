@@ -326,6 +326,8 @@ jobs:
       # written down: no file of the runner's, nor its design page, writes the
       # two older flags without the third, and (PR 2b) each start of a refusing
       # command they write carries the three or is one the command takes bare.
+      # Its first rows are of the start a self-check makes of itself with the
+      # flags (SMD-5374 PR 2): held here, in a check that never makes it.
       - name: The agent runner's start flags keep Bun from fetching a package it can't find
         run: bun scripts/agent-runner/start-flags-check.ts --self-check
       # SMD-5376 PR 2a: the runner's install holds run-time packages, pinned in

@@ -317,11 +317,12 @@ export function openRunLines(state: string, runnerDir: string): string[] {
  * otherwise is marked NO, with the difference as a tick's log would say it, and one that can't be read is marked
  * UNREAD, with why: one record.ts `listRuns` couldn't open or found no record in (it gives no reason, so the line
  * says both), one that fails step 0's own test of a record's shape, and one `classify` throws on (review pass 1:
- * that one ended the whole look). Then the counts: by kind, how many differ, how many
- * were unread. A runs directory that is there and can't be read is one unread, never taken for none. Read-only: the
- * records are read, each record's token path looked at, and nothing written. A record's words are shown printable.
+ * that one ended the whole look). Then the counts: by kind, how many differ, how many were unread. A runs directory
+ * that is there and can't be read is one unread, never taken for none. Read-only: the records are read, each
+ * record's token path looked at, and nothing written. A record's words are shown printable and cut. No key is read,
+ * so none is masked: a name is printed as a listing of the directory would print it.
  */
-export function stateLines(state: string, runnerDir: string, fold: Fold): { lines: string[]; differ: number; unread: number } {
+function stateLines(state: string, runnerDir: string, fold: Fold): { lines: string[]; differ: number; unread: number } {
   const listed = listRuns(state);
   if (!listed.exists) {
     // listRuns says the same of a directory that isn't there and one that can't be read: only the first is no records.
@@ -348,7 +349,7 @@ export function stateLines(state: string, runnerDir: string, fold: Fold): { line
       const token = r.claimId === null ? "none" : tokenState(dir, r.claimId);
       const kind = classify(r, token);
       const beside = besideClassify(fold, r, token, kind);
-      const name = `${shownText(run, 60)} (${shownText(String(r.ticket), 20)})`;
+      const name = `${shownText(run, 60)} (${shownText(r.ticket, 20)})`;
       read++;
       kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
       if (beside.differs === null) lines.push(`  ${name}: step 0 reads it ${kind}, the run's machine ${beside.state}`);
@@ -380,7 +381,7 @@ export type RunMachine = Pick<typeof import("./run-machine.ts"), "project">;
  * 1.4.3 with 3,000 records into a pipe, a write's own callback came back with the list cut at 131,072 bytes, and
  * the stream's end with all of it (review pass 1).
  */
-export const streamEnded = (stream: { end: (done: () => void) => unknown }): (() => Promise<void>) => () => new Promise<void>((done) => { stream.end(() => done()); });
+const streamEnded = (stream: { end: (done: () => void) => unknown }): (() => Promise<void>) => () => new Promise<void>((done) => { stream.end(() => done()); });
 
 /**
  * The run's machine, loaded for step 0's fold and for --states: install.ts `loadPackaged` of run-machine.ts from the
@@ -1417,7 +1418,7 @@ export async function stepZero(env: ExecEnv): Promise<{ ok: true; zero: Reconcil
   // Step 0's own lines first, as they always were; the machine's after them, so no line of step 0's own is moved or
   // left out for one.
   const zeroLines = reconcileLines(zero);
-  const beside = machine.ok ? machineLines(zero) : [`the run's machine isn't loaded this tick, so step 0 reads each record alone: ${machine.problem}`];
+  const beside = machine.ok ? machineLines(zero, mask) : [`the run's machine isn't loaded this tick, so step 0 reads each record alone: ${machine.problem}`];
   io.out(mask([...(zeroLines.length ? zeroLines : ["no open run records"]), ...beside].map((l) => `step 0: ${shownText(l, 2000)}`).join("\n")));
   return { ok: true, zero };
 }

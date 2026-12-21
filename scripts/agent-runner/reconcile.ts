@@ -182,9 +182,10 @@ export type RunReport = { run: string; ticket: string; kind: Kind | "orphan"; di
 /**
  * The whole reconcile: each run's report, the records that couldn't be read, and the processes it ended or couldn't.
  * With a fold (`ReconcileDeps.fold`), `machine` is how many records were folded beside `classify`, and each one the
- * run's machine read otherwise, by its run, its ticket and the difference (run-events.ts `besideClassify`).
+ * run's machine read otherwise, by its run, its ticket and the difference (run-events.ts `besideClassify`). The run's
+ * name and the ticket are kept whole here, as the record's own words: `differLines` masks and cuts them.
  */
-export type ReconcileResult = { reports: RunReport[]; unreadable: string[]; ended: string[]; machine?: { folded: number; differ: string[] } };
+export type ReconcileResult = { reports: RunReport[]; unreadable: string[]; ended: string[]; machine?: { folded: number; differ: { run: string; ticket: string; said: string }[] } };
 
 /**
  * Whether a record that parsed is one the runner writes, as far as step 0 needs before it reads one: `classify`
@@ -441,7 +442,7 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
   const reports: RunReport[] = [];
   const unreadable = [...listed.unreadable];
   const named = new Set<string>();
-  const machine = { folded: 0, differ: [] as string[] };
+  const machine: NonNullable<ReconcileResult["machine"]> = { folded: 0, differ: [] };
   // The brain is asked once, and only when a release is due.
   let base: Awaited<ReturnType<Brain>> | null = null;
   const brain: Brain = async () => (base ??= await brainReady(d.fetch, d.cfg, d.brainKey));
@@ -498,8 +499,7 @@ export async function reconcile(d: ReconcileDeps): Promise<ReconcileResult> {
       if (d.fold) {
         machine.folded++;
         const beside = besideClassify(d.fold, r, token, kind);
-        // The run's name and the ticket are cut, so words of a record never push the line's own off its end.
-        if (beside.differs !== null) machine.differ.push(`${run.slice(0, 80)} (${r.ticket.slice(0, 40)}): ${beside.differs}`);
+        if (beside.differs !== null) machine.differ.push({ run, ticket: r.ticket, said: beside.differs });
       }
       if (kind === "finished") {
         // A finished run is handled no further, but its kept report is made again when this tick did something
@@ -1829,6 +1829,16 @@ export function reconcileLines(res: ReconcileResult): string[] {
 /** How many records the run's machine read otherwise a tick's log names one by one: the rest are counted. */
 export const MACHINE_LINES = 10;
 
+/**
+ * Each record the run's machine read otherwise, as a line: its run, its ticket, and the difference. The run's name
+ * and the ticket are a record's own words, so each is cut, and words of a record never push the line's own off its
+ * end (review pass 1). Each is masked first, by `mask`, the tick's own: cut first, a key in a name could lose its end
+ * to the cut and so be no key to the mask, its first characters printed (review pass 3).
+ */
+export function differLines(res: ReconcileResult, mask: (text: string) => string = (text) => text): string[] {
+  return (res.machine?.differ ?? []).map((x) => `${mask(x.run).slice(0, 80)} (${mask(x.ticket).slice(0, 40)}): ${x.said}`);
+}
+
 /** How the count line of `machineLines` begins: the words to search a log for to see that a tick folded its records. */
 export const FOLD_READ = "the fold beside it read";
 
@@ -1838,12 +1848,13 @@ export const FOLD_READ = "the fold beside it read";
  * as step 0 reads it, or how many did not. It begins `FOLD_READ` and holds no other line's words, so a log shows
  * that its ticks folded (review pass 1: with no such line, a tick that agreed and a tick with no machine printed the
  * same). Then one line for each record read otherwise, the first `MACHINE_LINES` of them, and how many more there
- * are. Each of those holds the words "the run's machine", so one search of a week's log finds them all. A finished
- * record is read at every tick, so its line is said at every tick.
+ * are (`differLines`, with the tick's `mask`). Each of those holds the words "the run's machine", so one search of
+ * a week's log finds them all. A finished record is read at every tick, so its line is said at every tick.
  */
-export function machineLines(res: ReconcileResult): string[] {
+export function machineLines(res: ReconcileResult, mask: (text: string) => string = (text) => text): string[] {
   if (!res.machine) return [];
-  const { folded, differ } = res.machine;
+  const { folded } = res.machine;
+  const differ = differLines(res, mask);
   const more = differ.length - MACHINE_LINES;
   const count = differ.length === 0 ? `${FOLD_READ} ${folded} record(s)${folded > 0 ? ", each as step 0 does" : ""}` : `${FOLD_READ} ${folded} record(s), ${differ.length} of them otherwise than step 0 does`;
   return [count, ...differ.slice(0, MACHINE_LINES), ...(more > 0 ? [`the run's machine reads ${more} more record(s) otherwise than step 0 does: live-run.ts --states lists every one`] : [])];

@@ -954,8 +954,10 @@ export async function selfCheck(): Promise<number> {
     await ok(() => unloaded.code === again.code && unloaded.err === again.err && unloadedOut.join("\n").includes("step 0: no open run records\nstep 0: the run's machine isn't loaded this tick, so step 0 reads each record alone: its packages don't hold (a stand-in)"), "a machine that can't be loaded: said after step 0's own line, and step 0 and the run's checks go on as they did");
     // A step no run writes: step 0 settles the record as one that never claimed, and the machine doesn't take it.
     // Its run's name carries the brain key and its ticket a character that doesn't show: the machine's line is masked
-    // and shown printable, as step 0's own lines are.
-    const strange = startRecord(zeroState, { run: `run-strange-${"ab".repeat(32)}`, ticket: "SMD-7\u001b]0;x\u0007", base: "base0", branch: "agent/smd-7-s" });
+    // and shown printable, as step 0's own lines are. The key ends past the eightieth character of the name, where
+    // the machine's line cuts it: masked before the cut, none of it is printed (review pass 3: cut first, the mask
+    // saw no whole key, and sixty of its characters were printed).
+    const strange = startRecord(zeroState, { run: `run-strange-further-${"ab".repeat(32)}`, ticket: "SMD-7\u001b]0;x\u0007", base: "base0", branch: "agent/smd-7-s" });
     updateRecord(runDir(zeroState, strange.run), (r) => { r.step = "lock"; });
     const strangeOut: string[] = [];
     const strangeRun = await zeroDrive({ out: strangeOut });
@@ -965,12 +967,12 @@ export async function selfCheck(): Promise<number> {
     rmSync(runDir(zeroState, strange.run), { recursive: true, force: true });
     await ok(() => {
       const text = strangeOut.join("\n");
-      const own = text.search(/^step 0: run-strange-<a key> \(SMD-7[^\n]*, unclaimed\): /m);
-      const beside = /^step 0: run-strange-<a key> \(SMD-7[^\n]*\): the run's machine doesn't take its record, which step 0 reads unclaimed: of the 2 event\(s\) the record implies, number 2 \(stepped\) came while the run was unclaimed: /m.exec(text);
+      const own = text.search(/^step 0: run-strange-further-<a key> \(SMD-7[^\n]*, unclaimed\): /m);
+      const beside = /^step 0: run-strange-further-<a key> \(SMD-7[^\n]*\): the run's machine doesn't take its record, which step 0 reads unclaimed: of the 2 event\(s\) the record implies, number 2 \(stepped\) came while the run was unclaimed: /m.exec(text);
       return own >= 0 && beside !== null && beside.index > own && strangeSettled === "no-op" && strangeRun.code === again.code && strangeRun.err === again.err;
     }, "a record the run's machine doesn't take: a line after step 0's own for it, with the event's place and name and the state, and step 0 settles it and the run's checks go on as they would have");
-    await ok(() => { const text = strangeOut.join("\n") + strangeAgainOut.join("\n"); return !text.includes("ab".repeat(32)) && !/[\u001b\u0007]/.test(text); }, "the machine's line masks a key the run's name carries and shows the ticket's words printable, as step 0's own lines do");
-    await ok(() => /^step 0: no open run records\nstep 0: the fold beside it read \d+ record\(s\), 1 of them otherwise than step 0 does\nstep 0: run-strange-<a key> \(SMD-7[^\n]*\): the run's machine doesn't take its record, which step 0 reads finished: /m.test(strangeAgainOut.join("\n")), "the next tick reads it finished, and says the count and the machine's line again: a finished record is folded at every tick");
+    await ok(() => { const text = strangeOut.join("\n") + strangeAgainOut.join("\n"); return !text.includes("ab".repeat(8)) && !/[\u001b\u0007]/.test(text); }, "the machine's line masks a key the run's name carries, one that ends past where the name is cut too, with no part of it printed, and shows the ticket's words printable, as step 0's own lines do");
+    await ok(() => /^step 0: no open run records\nstep 0: the fold beside it read \d+ record\(s\), 1 of them otherwise than step 0 does\nstep 0: run-strange-further-<a key> \(SMD-7[^\n]*\): the run's machine doesn't take its record, which step 0 reads finished: /m.test(strangeAgainOut.join("\n")), "the next tick reads it finished, and says the count and the machine's line again: a finished record is folded at every tick");
     // A record whose run's name carries the brain key: step 0's lines say it masked (cut 3c-2a review pass 3).
     const keyed = startRecord(zeroState, { run: `run-${"ab".repeat(32)}`, ticket: "SMD-8", base: "base0", branch: "agent/smd-8-x" });
     const keyedOut: string[] = [];
@@ -1312,7 +1314,7 @@ export async function selfCheck(): Promise<number> {
           writeFileSync(join(dir, "record.json"), "no record");
         }
         mkdirSync(join(endDir, "runner"), { mode: 0o700 });
-        writeFileSync(join(endDir, "look.ts"), [`import { main, processIo } from ${JSON.stringify(join(import.meta.dir, "live-run.ts"))};`, 'process.exit(await main({ ...processIo(), argv: ["--states"], env: {}, stateDir: process.argv[2], runnerDir: process.argv[3] }));'].join("\n"));
+        writeFileSync(join(endDir, "look.ts"), [`import { main, processIo } from ${JSON.stringify(join(import.meta.dir, "live-run.ts"))};`, "// Never without its two directories: with no state directory given, main reads the runner's own.", 'if (process.argv.length !== 4) process.exit(64);', 'process.exit(await main({ ...processIo(), argv: ["--states"], env: {}, stateDir: process.argv[2], runnerDir: process.argv[3] }));'].join("\n"));
         const piped = Bun.spawnSync(["/bin/sh", "-c", '"$0" "$@" | /bin/cat', process.execPath, ...START_FLAGS, join(endDir, "look.ts"), join(endDir, "state"), join(endDir, "runner")], { stdio: ["ignore", "pipe", "pipe"] });
         const got = piped.stdout.toString();
         await ok(() => got.length > 200000 && got.includes("\n1500 record(s) couldn't be read, each marked UNREAD above") && got.endsWith("no lock taken and nothing written.\n"), `the real start waits for the look's output: a list of ${got.length} bytes through a shell's pipe arrives whole, its last line among it (it ends ${JSON.stringify(got.slice(-60))}: ${piped.stderr.toString().slice(0, 200)})`);

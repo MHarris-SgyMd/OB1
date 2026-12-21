@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { claimsDir, hasToken, readToken, tokenState, writeToken } from "./claims.ts";
 import type { Config, Fetch } from "./facts.ts";
 import type { Gql, GqlResult } from "../../db/linear-api.ts";
-import { classify, commentFor, dirKind, diedComment, endStrays, parsePs, PUBLISH_STALL_GAP_HOURS, PUBLISH_STALL_HOURS, PUBLISH_TRIES, FOLD_READ, MACHINE_LINES, REPORT_READ_HOURS, machineLines, reconcile as reconcileOnce, reconcileLines, removeWorkTrees, strayProcesses, type Proc, type ProcessDeps, type PublishedGitHub, type ReconcileDeps } from "./reconcile.ts";
+import { classify, commentFor, dirKind, diedComment, endStrays, parsePs, PUBLISH_STALL_GAP_HOURS, PUBLISH_STALL_HOURS, PUBLISH_TRIES, FOLD_READ, MACHINE_LINES, REPORT_READ_HOURS, differLines, machineLines, reconcile as reconcileOnce, reconcileLines, removeWorkTrees, strayProcesses, type Proc, type ProcessDeps, type PublishedGitHub, type ReconcileDeps } from "./reconcile.ts";
 import type { LivePublish } from "./live.ts";
 import type { PublishInput, PublishResult } from "./publish.ts";
 import { ticketNow } from "./board.ts";
@@ -238,7 +238,7 @@ export async function selfCheck(): Promise<number> {
     const res = await reconcileOnce(d);
     beside.reconciles++;
     beside.folded += res.machine?.folded ?? 0;
-    beside.differ.push(...(res.machine?.differ ?? []));
+    beside.differ.push(...differLines(res));
     return res;
   };
   let passed = 0;
@@ -2324,7 +2324,7 @@ export async function selfCheck(): Promise<number> {
 
     await section("the run's machine beside step 0's reading: a difference is a line, and nothing acts on it (SMD-5374 PR 2)", async () => {
       ok(machine.ok, `run-machine.ts loads through loadPackaged, in a process started with the runner's flags${machine.ok ? "" : `: ${machine.problem}`}`);
-      // What step 0 did with a record, whatever fold it was given: the calls it made, in order, and the record it left.
+      // What step 0 did with a record, whatever fold it was given: everything `did` holds, below.
       const acted = async (shape: (r: RunRecord) => void, fold: Fold | null) => {
         // The record's start is the one thing a world takes from the real clock: fixed here, so two worlds compare whole.
         const w = world((r) => { r.startedAt = "2026-12-01T00:00:00.000Z"; shape(r); });
@@ -2333,13 +2333,14 @@ export async function selfCheck(): Promise<number> {
         else x.d.fold = fold;
         const res = await reconcileOnce(x.d);
         // Everything step 0 did and left: its calls in order, each request to the brain and to Linear with what it
-        // sent, its reports, what it said it couldn't read and what it ended, and every file under the state
+        // sent, each signal it sent and each branch it deleted, its reports, what it said it couldn't read and what it
+        // ended, and every file under the state
         // directory and the runner's own by its name, its mode and what it holds (review pass 2: the calls' names
         // and two directories' names let a changed request, a changed token and a new file by). The world's own
         // names are put aside, so two worlds compare.
         const aside = (text: string): string => [w.run, w.state, w.runnerDir].reduce((t, own) => t.split(own).join("·"), text);
         const files = (dir: string): string[] => (readdirSync(dir, { recursive: true }) as string[]).sort().map((n) => { const st = lstatSync(join(dir, n)); return `${n} ${st.mode.toString(8)} ${st.isFile() ? readFileSync(join(dir, n), "utf8") : ""}`; });
-        return { w, res, did: aside(JSON.stringify([x.seq, x.fetchCalls, x.gqlCalls, res.reports.map((p) => [p.kind, p.did, p.owed]), res.unreadable, res.ended, files(w.state), files(w.runnerDir)])) };
+        return { w, res, did: aside(JSON.stringify([x.seq, x.fetchCalls, x.gqlCalls, x.sent, x.deletes, res.reports.map((p) => [p.kind, p.did, p.owed]), res.unreadable, res.ended, files(w.state), files(w.runnerDir)])) };
       };
       const real = machine.ok ? machine.module.project : null;
       const alone = await acted(work, null);
@@ -2351,12 +2352,12 @@ export async function selfCheck(): Promise<number> {
         // IMPOSSIBLE_RECORDS; step 0 still guards for it).
         const odd = (r: RunRecord): void => { r.step = "publish"; r.owed = [{ kind: "comment", why: "link", at: "t" }]; };
         const refused = await acted(odd, real);
-        const line = refused.res.machine?.differ[0] ?? "";
+        const line = differLines(refused.res)[0] ?? "";
         ok(refused.res.machine?.differ.length === 1 && line === `${refused.w.run} (SMD-9): the run's machine doesn't take its record, which step 0 reads publishing: of the 9 event(s) the record implies, number 8 (step-owed) came while the run was publishing: a run that is publishing doesn't take it`, `a record the machine doesn't take: one line, by its run and its ticket, with step 0's kind, the event and the state (${line.slice(0, 200)})`);
-        ok(refused.did === (await acted(odd, null)).did && JSON.stringify(machineLines(refused.res)) === JSON.stringify([`${FOLD_READ} 1 record(s), 1 of them otherwise than step 0 does`, ...(refused.res.machine?.differ ?? [])]) && !reconcileLines(refused.res).some((l) => l.includes("the run's machine")), "and step 0 does with it what it does with no fold; the count says one read otherwise, then the line, among none of step 0's lines");
+        ok(refused.did === (await acted(odd, null)).did && JSON.stringify(machineLines(refused.res)) === JSON.stringify([`${FOLD_READ} 1 record(s), 1 of them otherwise than step 0 does`, ...differLines(refused.res)]) && !reconcileLines(refused.res).some((l) => l.includes("the run's machine")), "and step 0 does with it what it does with no fold; the count says one read otherwise, then the line, among none of step 0's lines");
         // A ticket of 2,500 characters: cut in the line, so the line's own words are never pushed off its end.
         const long = await acted((r) => { odd(r); r.ticket = "T".repeat(2500); }, real);
-        ok(long.res.machine?.differ.length === 1 && long.res.machine.differ[0].startsWith(`${long.w.run} (${"T".repeat(40)}): the run's machine doesn't take its record`), "a record with a very long ticket: the ticket is cut in the machine's line, and the line's own words follow it (review pass 1)");
+        ok(long.res.machine?.differ.length === 1 && differLines(long.res)[0].startsWith(`${long.w.run} (${"T".repeat(40)}): the run's machine doesn't take its record`), "a record with a very long ticket: the ticket is cut in the machine's line, and the line's own words follow it (review pass 1)");
         // The fold is given what `classify` was given: the record after step 0's mends before it reads a kind (an
         // owed publish beside its recorded PR taken off), and the token path as it is after them (a leftover token
         // deleted).
@@ -2375,7 +2376,7 @@ export async function selfCheck(): Promise<number> {
         updateRecord(runDir(longNamed.state, longRun.run), (r) => { r.step = "lock"; });
         const lx = deps(longNamed);
         const lres = await reconcileOnce(lx.d);
-        ok(lres.machine?.differ.length === 1 && lres.machine.differ[0].startsWith(`${"L".repeat(80)} (SMD-9): the run's machine doesn't take its record`), "a run with a very long name: the name is cut in the machine's line (review pass 2)");
+        ok(lres.machine?.differ.length === 1 && differLines(lres)[0].startsWith(`${"L".repeat(80)} (SMD-9): the run's machine doesn't take its record`), "a run with a very long name: the name is cut in the machine's line (review pass 2)");
         const finishedRec = world(settled("passed"), false);
         const fx = deps(finishedRec);
         const fres = await reconcileOnce(fx.d);
@@ -2384,12 +2385,12 @@ export async function selfCheck(): Promise<number> {
       // Stand-ins for the fold: one that reads every record finished, and one that throws.
       const FINISHED: ReturnType<Fold> = { ok: true, state: { name: "finished", step: "work", outcome: "no-op", claim: null, token: "none", claimEnd: null, claimLost: false, pr: null, prEnd: null, owed: [], gate: null, workerSession: false, rework: null } };
       const other = await acted(work, () => FINISHED);
-      ok(other.res.machine?.differ.length === 1 && other.res.machine.differ[0].endsWith("the run's machine reads its record otherwise: finished, which is step 0's finished, where step 0 reads it died") && other.did === alone.did, "a fold that gives a state of another kind: said, with the state and both kinds, and step 0 goes by its own reading");
+      ok(other.res.machine?.differ.length === 1 && differLines(other.res)[0].endsWith("the run's machine reads its record otherwise: finished, which is step 0's finished, where step 0 reads it died") && other.did === alone.did, "a fold that gives a state of another kind: said, with the state and both kinds, and step 0 goes by its own reading");
       const unborn = await acted(work, () => (FINISHED.ok ? { ok: true, state: { ...FINISHED.state, name: "new" } } : FINISHED));
-      ok(unborn.res.machine?.differ.length === 1 && unborn.res.machine.differ[0].endsWith("the run's machine reads its record otherwise: new, which is no kind of step 0's, where step 0 reads it died") && unborn.did === alone.did, "a fold that gives the state before any event, which reads as no kind: said so");
+      ok(unborn.res.machine?.differ.length === 1 && differLines(unborn.res)[0].endsWith("the run's machine reads its record otherwise: new, which is no kind of step 0's, where step 0 reads it died") && unborn.did === alone.did, "a fold that gives the state before any event, which reads as no kind: said so");
       // A thrown value no words can be made of: said so, and never thrown on into step 0's own catch.
       const wordless = await acted(work, () => { throw Object.create(null); });
-      ok(wordless.res.machine?.differ.length === 1 && wordless.res.machine.differ[0].endsWith("the run's machine couldn't fold its record, which step 0 reads died: a thrown value with no words of its own") && wordless.did === alone.did, "a fold that throws a value with no words of its own: said, and step 0 goes on (review pass 1)");
+      ok(wordless.res.machine?.differ.length === 1 && differLines(wordless.res)[0].endsWith("the run's machine couldn't fold its record, which step 0 reads died: a thrown value with no words of its own") && wordless.did === alone.did, "a fold that throws a value with no words of its own: said, and step 0 goes on (review pass 1)");
       // A record that implies more events than a fold is held to is not folded: at the bound it is, one past it not.
       {
         const big = readRecord(world(settled("passed"), false).dir);
@@ -2405,9 +2406,9 @@ export async function selfCheck(): Promise<number> {
         ok(FOLD_MAX_EVENTS === 2000 && impliedEvents(big, "none").length === FOLD_MAX_EVENTS + 1 && atFolds === 1 && at.differs === null && folds === 1 && past.state === null && past.differs === `the run's machine isn't asked of its record, which step 0 reads finished: the record implies ${FOLD_MAX_EVENTS + 1} events, and no more than ${FOLD_MAX_EVENTS} are folded`, `a record that implies ${FOLD_MAX_EVENTS} events is folded, and one that implies one more is said and not folded (review pass 1)`);
       }
       const thrown = await acted(work, () => { throw new Error(`the fold broke${"!".repeat(300)}\nits second line`); });
-      ok(thrown.res.machine?.differ.length === 1 && thrown.res.machine.differ[0].endsWith(`the run's machine couldn't fold its record, which step 0 reads died: the fold broke${"!".repeat(186)}`) && thrown.did === alone.did, "a fold that throws: said in one line, its words cut at 200, and step 0 goes on");
+      ok(thrown.res.machine?.differ.length === 1 && differLines(thrown.res)[0].endsWith(`the run's machine couldn't fold its record, which step 0 reads died: the fold broke${"!".repeat(186)}`) && thrown.did === alone.did, "a fold that throws: said in one line, its words cut at 200, and step 0 goes on");
       const twoLines = await acted(work, () => { throw new Error("the fold broke\nits second line"); });
-      ok(twoLines.res.machine?.differ.length === 1 && twoLines.res.machine.differ[0].endsWith("the run's machine couldn't fold its record, which step 0 reads died: the fold broke"), "and of words on two lines, the first alone is said");
+      ok(twoLines.res.machine?.differ.length === 1 && differLines(twoLines.res)[0].endsWith("the run's machine couldn't fold its record, which step 0 reads died: the fold broke"), "and of words on two lines, the first alone is said");
       let asked = 0;
       const shapeless = world(work);
       writeFileSync(recordFile(shapeless.dir), JSON.stringify({ run: shapeless.run, ticket: "SMD-9", outcome: null, claimId: "claim-1", pr: null, step: "work", sessions: [] }));
@@ -2415,7 +2416,7 @@ export async function selfCheck(): Promise<number> {
       sx.d.fold = () => { asked++; return FINISHED; };
       const sres = await reconcileOnce(sx.d);
       ok(asked === 0 && sres.machine?.folded === 0 && sres.unreadable.length === 1, "a record that isn't one the runner writes is never folded: `classify` would throw on it");
-      const many = (k: number): string[] => machineLines({ reports: [], unreadable: [], ended: [], machine: { folded: k + 5, differ: Array.from({ length: k }, (_, i) => `run-${i} (SMD-9): the run's machine reads its record otherwise`) } });
+      const many = (k: number): string[] => machineLines({ reports: [], unreadable: [], ended: [], machine: { folded: k + 5, differ: Array.from({ length: k }, (_, i) => ({ run: `run-${i}`, ticket: "SMD-9", said: "the run's machine reads its record otherwise" })) } });
       ok(MACHINE_LINES === 10 && many(MACHINE_LINES).length === MACHINE_LINES + 1 && many(MACHINE_LINES + 3).length === MACHINE_LINES + 2 && many(MACHINE_LINES + 3)[MACHINE_LINES + 1] === "the run's machine reads 3 more record(s) otherwise than step 0 does: live-run.ts --states lists every one" && many(MACHINE_LINES + 3)[MACHINE_LINES].startsWith(`run-${MACHINE_LINES - 1} `), `the tick's log names the first ${MACHINE_LINES} records read otherwise, and counts the rest`);
       ok(many(3)[0] === `${FOLD_READ} 8 record(s), 3 of them otherwise than step 0 does` && many(0).join() === `${FOLD_READ} 5 record(s), each as step 0 does` && machineLines({ reports: [], unreadable: [], ended: [], machine: { folded: 0, differ: [] } }).join() === `${FOLD_READ} 0 record(s)` && !many(0)[0].includes("the run's machine") && !FOLD_READ.includes("machine"), "the count line comes first, at every reconcile with a fold: how many were folded, and how many read otherwise; it holds none of the machine's lines' words, so a search for those finds differences alone (review pass 1)");
     });

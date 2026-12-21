@@ -616,7 +616,7 @@ Nothing acts on a line. Step 0 goes by `classify` as it did, and does the same w
 To see that a week of ticks agreed, read two things over the same span of the log:
 
 * the lines with `the run's machine`: none is looked for;
-* the lines with `the fold beside it read`: one for each tick that reached step 0. That is the count of `tick: started` lines, less the ticks whose own line says they ended before step 0 (the bare repository's lock held, the board unread, the brain not ready). Read their numbers too, since a tick that folded nothing says `0 record(s)`: `grep -o 'the fold beside it read [0-9]* record' | sort | uniq -c` gives each number with how often it came.
+* the lines with `the fold beside it read`: one for each tick that reached step 0 and loaded the machine. That is the count of `tick: started` lines, less the ticks whose own line says they ended before step 0 (the bare repository's lock held or not to be taken, the board unread, the brain not ready, a publish with no wiring), and less the ticks that say the machine isn't loaded, which are among the first search's lines. Read their numbers too, since a tick that folded nothing says `0 record(s)`: `grep -o 'the fold beside it read [0-9]* record' | sort | uniq -c` gives each number with how often it came.
 
 A zero for the first means agreement only beside the second. Where newsyslog rotates the log (the README, "Rotating under the schedule"), a week is in the live file and an archive, and `bzgrep` reads the archive.
 
