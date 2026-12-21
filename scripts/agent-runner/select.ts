@@ -1,7 +1,7 @@
 /**
  * select.ts — the agent runner's selection rule (SMD-4087 cut 1), pure: over facts the dry run gathers, which
  * ticket a run would take, and why each other one is skipped. docs/agent-runner.md, "Choosing a ticket", is the
- * rule; README.md beside this file holds the criteria SMD-4086's label attests.
+ * rule; README.md beside this file holds the criteria the approval vouches for (SMD-5000; SMD-4086's label did before).
  *
  * A ticket passes when every check below does, and the first that passes, in order of priority (urgent first,
  * none last) and then age, is the one a run takes. Nothing here reads the network or the disk: dry-run.ts gathers
@@ -227,9 +227,10 @@ export type ApprovalFacts = { read: ApprovalsRead; lastRun: (identifier: string)
 export const RUN_RECORDS_LIMIT = "the runner's run records can't say";
 
 /**
- * How much newer than a run's start an approval must be to count after it (review pass 1): the approval's time is the
- * brain's clock (Postgres, in the podman VM, which drifts after the Mac sleeps) and the run's the Mac's. An approval
- * within the margin of a run's start is read as given before it: a drift then holds a ticket, never passes one.
+ * How much newer than a run's attempt's end an approval must be to count after it (review passes 1 and 2): the
+ * approval's time is the brain's clock (Postgres, in the podman VM, which drifts after the Mac sleeps) and the run's
+ * the Mac's. An approval within the margin of that end is read as given before it: a drift then holds a ticket, never
+ * passes one.
  */
 export const APPROVAL_CLOCK_MARGIN_MS = 10 * 60_000;
 
@@ -246,9 +247,10 @@ export const approvalWords = (a: TicketApproval): string => `${a.decider.name}'s
  * The approval check (SMD-5000; docs/agent-runner.md, "Choosing a ticket"): an approval in the brain that counts, whose
  * hashes match the ticket's text as Linear answers it now. One counts when it is live (the brain's word: open, its
  * decider a decider now, holding a key not revoked), was made with an operator key (the maintainer's pick of 2026-12-20:
- * a declared agent decider's waits for SMD-5002) that is not the runner's own, and was given after the start of the
- * runner's last run on the ticket, unless that run ended in an environment failure (a ticket handed back needs a fresh
- * approval). Approvals that can't be read, or run records that can't say, hold the ticket. The answer names the
+ * a declared agent decider's waits for SMD-5002) that is not the runner's own, and was given after the runner's last
+ * attempt on the ticket ended, unless that run ended in an environment failure (a ticket handed back needs a fresh
+ * approval; approvals.ts `attemptEnd`: a published run's while its PR is open holds the ticket). Approvals that can't be
+ * read, or run records that can't say, hold the ticket. The answer names the
  * approval taken (the newest that counts and matches), or every reason none was.
  */
 export function approvalVerdict(t: Ticket, facts: ApprovalFacts): { reasons: string[]; approval: TicketApproval | null } {

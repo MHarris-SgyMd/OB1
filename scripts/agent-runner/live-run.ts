@@ -41,7 +41,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { KEY_FILES, RUNNER_DIR, approvalLine, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, spawner, startFlagsProblem, type SpawnImpl } from "./dry-run.ts";
-import { GIT_SAFE, TIME_LIMITS, gitEnv, readBoard, type Config, type Fetch, type Runner } from "./facts.ts";
+import { GIT_SAFE, TIME_LIMITS, gitEnv, readBoard, type Board, type Config, type Fetch, type Runner } from "./facts.ts";
 import { isRateLimited, linearClient, strict, type Gql } from "../../db/linear-api.ts";
 import { ticketProblem, type BriefTicket } from "./brief.ts";
 import { SETTLED_STATE_TYPES, TICKET_ID, approvalVerdict, type ApprovalFacts, type Ticket, type TicketApproval } from "./select.ts";
@@ -1106,8 +1106,8 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
 
 // ── The execute path, shared with the schedule's tick (cut 3c-2a) ───────────────────────────────────────────────
 
-/** The board as readBoard answers it: the two labels' ids, and the approved tickets it read (SMD-5000 PR 2a). */
-export type Board = Awaited<ReturnType<typeof readBoard>>;
+/** The board as readBoard answers it (facts.ts `Board`), for the modules that take it from here. */
+export type { Board };
 
 /** What a run loads before any request: the config, the keys, the App when it publishes, and the readers over them. */
 export type Loaded = {

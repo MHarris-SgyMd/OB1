@@ -107,9 +107,10 @@ export async function readApprovals(fetchImpl: Fetch, cfg: Config, key: string |
 }
 
 /**
- * Each ticket's last run that counts against its approvals (SMD-5000, the maintainer's pick of 2026-12-20): the one
- * started latest, an environment failure's aside (that keeps the ticket for a later tick, so its approval stands), and
- * `except`'s aside (a publish's own run). A run not yet ended counts. A record that can't be read holds its own ticket
+ * Each ticket's last attempt that counts against its approvals (SMD-5000, the maintainer's pick of 2026-12-20): the run
+ * whose attempt ended last over every record of the ticket (`attemptEnd`; one whose PR is open holds the ticket, and
+ * stays), an environment failure's aside (that keeps the ticket for a later tick, so its approval stands), and `except`'s
+ * aside (a publish's own run). A run not yet ended counts, ending at its start. A record that can't be read holds its own ticket
  * (`held`); one whose ticket can't be read either answers `unreadable`, which holds every ticket. No runs directory is no
  * runs. A record pruned after 90 days is no run, which leaves an approval older than it standing.
  */
