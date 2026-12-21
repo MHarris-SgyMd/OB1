@@ -394,8 +394,8 @@ guards against the accident (`plugins/README.md`).
 `./with-postgres.sh bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
 wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page has N as main's last run counted it (SMD-3614).
-Against a real database, `bun migrate.ts` reports one hundred and seventy-six (176) migrations applied, and
-`\d thoughts` shows ten columns and thirteen indexes — twelve of our own plus
+Against a real database, `bun migrate.ts` reports one hundred and seventy-seven (177) migrations applied, and
+`\d thoughts` shows twelve columns and thirteen indexes — twelve of our own plus
 the primary key, which `\d` also lists. Twelve with `OB1_TRGM_INDEX=off`. `\d
 thought_chunks` shows five columns since 013 added `context`.
 
@@ -435,7 +435,7 @@ Migrations 024 onward are described in `changes/`, one numbered change each
 045 SMD-1490, 046 SMD-1730, 047 SMD-1492, 048 SMD-1804, 049 SMD-1298, 050 SMD-1726,
 051 SMD-1804, 052 SMD-1296, 053 SMD-1867, 054 SMD-2090, 055 SMD-2115, 056 SMD-1935, 057 SMD-1804,
 058 SMD-2074, 059 SMD-2255, 060 SMD-2116, 061 SMD-1731, 062 SMD-1804, 063 SMD-1732, 064 SMD-1812, 065 SMD-2300, 066 SMD-2292, 067 SMD-2297,
-068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000, 175 SMD-4446, 176 SMD-5001).
+068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000, 175 SMD-4446, 176 SMD-5001, 178 SMD-2011).
 
 Migration 044 records `schema_version` in `ob1_config` — the version the brain was
 migrated under (`MAJOR.MINOR.PATCH`, plain from 2.0.0, SMD-3317; the releases before
@@ -3175,6 +3175,28 @@ citing trusted sources); the operator's own approval of the ticket is live
 meanwhile. Needs 008, 010, 046, 073, 115 and 174; a re-apply keeps every row.
 test-schema [160], test-upgrade [20dg].
 
+Migration 178 gives a thought a valid window on its row (SMD-2011's first PR).
+`thoughts` gains `valid_from` and `valid_until`, NULL by default: an unknown
+start is read as `created_at`, and an unset end is open. The log carries the
+window as it carries a pointer: an update event that moves either records
+`{before, after}` in its diff, so a raw write of it is an event, and the
+projector writes it back from the diff, so a fold rebuilds it. A
+`supersedes` pointer closes the older thought's window at the earliest start
+among the thoughts naming it (never before the thought's own start), and a
+cleared pointer reopens it, but not inside the write that moves the pointer:
+the row trigger `thoughts_window_queue` queues the older thought in
+`ob1_window_queue`, and `ob1_close_windows`, which `sleep.ts` runs at each
+idle poll and each period's start, closes or reopens each queued window as an
+update event of its own, marked background and carrying no key's name.
+Closing it in the writer would lock the older thought, and 104's lock order
+has a delete of the newer one and another key's edit of the older one wait on
+each other; the pass takes rows with `SKIP LOCKED` and waits on no thought.
+So a window lags its pointer until the pass runs. The migration queues every
+thought a pointer names: the pass's first run is the backfill. Preflight's
+`window pass` row reads that the bodies stand and what the queue holds. The
+reads that label a closed window, a valid-now flag and a `valid_at` read
+are SMD-2011's next PR.
+
 Migration 157 has the agenda name a blocked item at or above its first row's
 level (SMD-4594's second PR). A blocks link takes the blocked item off the
 default agenda, so a blocked High or Critical, the reason its blocker leads the
@@ -3710,6 +3732,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `thought_facets` (042) | `SELECT, UPDATE` — the delete guard reads the citations that name a thought and, detaching, writes them, on every delete |
 | | `subject_repo_settings` (153) | `SELECT` — the operator's subject-key repository (SMD-3887): `record_thought_subjects`, run as the caller, reads it to scope a bare `pr:` or `version:` key it writes, and the thread read resolves a bare key by it (SMD-3887 PR 3b-1). 153 carries it to every role reading or writing `thought_facets` |
 | | `ob1_agents` (046) | `SELECT` — the audit trigger reads the key's kind on every write that carries an actor (SMD-1730) |
+| | `ob1_window_queue` (178) | `INSERT` — the queue trigger runs as the caller on every write that sets, moves or clears a `supersedes` pointer, or deletes a row holding one, and queues the thought whose valid window may move (SMD-2011). Without it every such write fails in the trigger; a role granted before 178 needs `--grant` again |
 | | `ob1_embedding_snapshot` (060) | `SELECT, INSERT, UPDATE` — the snapshot trigger upserts the row's vector under its key on every write of a vector, a label or a key (SMD-2116). `ob1_project_thought_event` and `ob1_refresh_thought_vector` keep PUBLIC's EXECUTE, as the SECURITY INVOKER writers that call them require; the audit trigger holds what either may do, and a replay is the owner's |
 | | `derivations` (061) | `SELECT, INSERT, UPDATE, DELETE` — the vector lineage trigger upserts the vector's row (and deletes it when the vector is cleared) on every write; the write functions upsert the windows' and the tags' rows and delete a replaced set's; `record_thought_entities` and `record_supersession_proposal` write theirs as the caller too, so the workers' role reads the same row (SMD-1731) |
 | | `ob1_ticket_head` (068) | `SELECT, INSERT, UPDATE, DELETE` — 068's triggers reconcile the node_state projection as the writer on a write that moves an issue key, a ticket's status or watermark, or a `supersedes` pointer, and `node_lifecycle()` reads it (SMD-2256); a plain capture never touches it |
@@ -3731,6 +3754,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `ob1_config` (006) | `SELECT, INSERT, UPDATE` — the read too: reembed reads the model and its job keys, and a role given this group should not need the server group's key writes for it (SMD-2289) |
 | | `supersession_proposals` (029) | `SELECT, INSERT, UPDATE` |
 | | `settled_parts` (151) | `SELECT, INSERT, UPDATE, DELETE` — the pass's settled parts (SMD-4446; decide version 6 writes them): `record_settled_part` and `review_settled_part` run as the caller, and `rebuild_derived` sets a part stale as it does a proposal. `DELETE` is the write's, and a proposal's write has no need of it: an undecided part that is stale, or pending at other texts, is deleted when its statement is judged again, and the judgement recorded as another row. Since 154 it is the settle's too: where the pass calls it, `settle_stale_part` removes an undecided part that is no longer a judgement of its texts. 151 carries `SELECT, UPDATE` to every role holding both on `supersession_proposals`, and `INSERT, DELETE` to one holding `INSERT` there besides |
+| | `ob1_window_queue` (178) | `SELECT, INSERT, DELETE` — sleep's window pass (SMD-2011): `ob1_close_windows` takes queued rows and deletes them, and queues a thought again when another transaction holds its row. The event it appends and the row it projects are the capture group's writes |
 | | `ob1_embedding_snapshot` (063) | `DELETE` — `rebuild_derived`'s forget arm removes the snapshot rows at a leaving thought's fingerprints (SMD-1732); `rebuild.ts` and, later, SMD-1723's forget run it. Here and not in capture, so no server role granted before 063 fails preflight over it |
 | | `schema_migrations` (the migrator's ledger, before 001) | `SELECT` — `reembed.ts` reads it on every start to name the migration a brain lacks, and `sleep.ts` at its start and each poll for a migration (SMD-3379 PR 1c-1); without it every pass under a `--grant` role stopped at "permission denied" (SMD-2289, measured as the orchestration runner's role) |
 | **extraction** — the entity-extraction worker, a structured pass for its `source:` mentions, and since 162 the server's role, whose `record_thought_mentions` writes a caller's statement as a structured pass and prunes as the pass does, sparing an entity an open priority statement rests on by this group's `SELECT` on `priority_assertions` (SMD-3339; preflight's `thought mentions` row). Its re-queue of a withdrawn mention acts only while entity extraction is on, with the claims' grants the capture path then holds; a role holding the claims' `UPDATE` without their `SELECT` faults every withdrawal (SMD-5196), additionally | `ob1_entities` (016) | `SELECT, INSERT, UPDATE, DELETE` |

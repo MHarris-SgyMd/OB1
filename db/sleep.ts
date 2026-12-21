@@ -853,6 +853,12 @@ const MAX_POLL_S = 60;
 export const PRIORITY_REVIEW_EVERY_MS = 6 * 3600 * 1000;
 /** A failed review is tried again after this, not the whole interval (review pass 1). */
 const PRIORITY_REVIEW_RETRY_MS = 10 * 60 * 1000;
+/** The window pass's rows a call (SMD-2011): ob1_close_windows' own default. */
+const WINDOW_LIMIT = 500;
+/** The window pass's calls a poll at most: a backlog past WINDOW_LIMIT × WINDOW_ROUNDS is the next poll's. */
+const WINDOW_ROUNDS = 10;
+/** A failed window pass is tried again after this. */
+const WINDOW_RETRY_MS = 10 * 60 * 1000;
 /** A pass's statement_timeout: a statement past it is cancelled (57014), and the pass is held until a restart (N9). 0 is none. */
 const DEFAULT_STATEMENT_TIMEOUT_S = 300;
 /** A pass's work_mem: Postgres's own default, which a server SMD-1499 sizes up would otherwise hand the background passes too. */
@@ -2036,6 +2042,63 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
   // A dry run writes nothing, so it reviews nothing, and says nothing of it (review pass 2: it said the role lacked grants).
   let reviews = reviewRead === "yes" && !opts.dryRun;
   if (reviewRead !== "yes" && !opts.dryRun) err(`  priority review: ${reviewRead === "missing" ? "ob1_priority_review is not on this brain (migration 142 not applied)" : "this role lacks what it takes (EXECUTE on ob1_priority_review, the priority group's grant on priority_findings, SELECT on thought_audit, thought_entities, thought_facets, open_items, ob1_ticket_head, priority_weight_settings, thought_sources and thoughts, TEMP on the database)"} — the periods propose no priority finding; a running scheduler takes it up once restarted`);
+  // The window pass's function (178, SMD-2011) and what it takes, read once as the sweep's is: EXECUTE on it, the
+  // queue's rows, and the write it makes (an update event appended and projected). Without them the polls close no
+  // window, said once.
+  const windowRead = await atStart(async () => (await sql`
+    SELECT CASE WHEN to_regprocedure('ob1_close_windows(integer)') IS NULL THEN 'missing'
+                WHEN has_function_privilege('ob1_close_windows(integer)', 'EXECUTE')
+                 AND has_table_privilege('ob1_window_queue', 'SELECT') AND has_table_privilege('ob1_window_queue', 'INSERT')
+                 AND has_table_privilege('ob1_window_queue', 'DELETE') AND has_table_privilege('thoughts', 'UPDATE')
+                 AND has_table_privilege('thought_audit', 'INSERT') THEN 'yes' ELSE 'denied' END AS s`)[0].s as "yes" | "missing" | "denied");
+  if (windowRead === null) { err(STOPPED_EARLY); return 130; }
+  /** Whether the polls run the window pass: off for this process once a call is refused its privilege. A dry run writes nothing. */
+  let windows = windowRead === "yes" && !opts.dryRun;
+  if (windowRead === "denied" && !opts.dryRun) err("  window pass: this role lacks what it takes (EXECUTE on ob1_close_windows, the worker group's SELECT, INSERT and DELETE on ob1_window_queue, the capture group's UPDATE on thoughts and INSERT on thought_audit) — no supersession closes a window; a running scheduler takes it up once restarted");
+  /** When the window pass last failed, so a failing call is tried again only after WINDOW_RETRY_MS (0: never failed). */
+  let windowFailedAt = 0;
+  /**
+   * The window pass (SMD-2011): ob1_close_windows() over what the queue holds, at each idle poll and at a period's
+   * start, up to WINDOW_ROUNDS calls of WINDOW_LIMIT rows — a pointer set, moved or cleared closes or reopens the
+   * older thought's valid_until here, as an update event of its own. No model, no work claim; its events are marked
+   * background (actor_context.background), so they pause nothing, and carry no key's name (the pass is no key's).
+   * One statement a call on a connection of its own, held to a minute and its locks to half of one; the function
+   * waits on no thought's row (SKIP LOCKED), only on 068's buckets. A courtesy, as the re-derive sweep is: a failure
+   * is said and tried again after WINDOW_RETRY_MS; a call refused its privilege (42501) or a function gone (42883)
+   * ends the pass for this process. It speaks only when it moved a window.
+   */
+  const windowPass = async (): Promise<void> => {
+    if (!windows || stopping || (windowFailedAt && Date.now() - windowFailedAt < WINDOW_RETRY_MS)) return;
+    const client = openSql(url, { max: 1, session: { ...SESSION, statement_timeout: "60s", lock_timeout: "30s" } });
+    const actor = JSON.stringify({ via: "db/sleep.ts", background: "windows" });
+    const sum = { closed: 0, reopened: 0, moved: 0, held: 0, queued: 0 };
+    try {
+      for (let round = 0; round < WINDOW_ROUNDS && !stopping && !onStop.signal.aborted; round++) {
+        const [row] = await client.begin(async (tx) => {
+          await tx`SELECT set_config('ob1.actor', ${actor}, true)`;
+          return tx`SELECT ob1_close_windows(${WINDOW_LIMIT}::int) AS r`;
+        });
+        const r = row.r as { taken: number; closed: number; reopened: number; moved: number; held: number; queued: number };
+        sum.closed += r.closed; sum.reopened += r.reopened; sum.moved += r.moved; sum.held += r.held; sum.queued = r.queued;
+        if (r.taken < WINDOW_LIMIT || r.queued === 0) break;
+      }
+      windowFailedAt = 0;
+      if (sum.closed + sum.reopened + sum.moved > 0) {
+        out(`  [windows] ${sum.closed} closed, ${sum.reopened} reopened, ${sum.moved} moved${sum.held ? `; ${sum.held} held by a writer, queued again` : ""}; ${sum.queued} queued`);
+      }
+    } catch (e) {
+      const code = (e as { errno?: string }).errno;
+      if (code === "42501" || code === "42883") {
+        windows = false;
+        err(`  window pass: ${(e as Error).message} — the window pass stops for this process`);
+      } else {
+        windowFailedAt = Date.now();
+        err(`  window pass: ${(e as Error).message} — tried again in ${WINDOW_RETRY_MS / 60_000} minutes`);
+      }
+    } finally {
+      await client.close().catch(() => {});
+    }
+  };
   /** When the priority review last ran, or is next due after a failure (0: due now). */
   let reviewedAt = 0;
   const REVIEW_EVERY_MS = opts.priorityReviewEveryMs ?? PRIORITY_REVIEW_EVERY_MS;
@@ -3198,6 +3261,8 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
       if (await outsideNow()) return null;
       // The priority review, at most once an interval, whether or not a pass has work (SMD-3671).
       await priorityReview();
+      // The window pass, every poll: a pointer's window closes while the brain is idle (SMD-2011).
+      await windowPass();
       // A model switch's record put right while idle — a --switch-model run by hand, which writes no audited row —
       // read each poll, as a period reads it: the next read whole takes up re-embed's backlog.
       if (reembedAside !== null) {
@@ -3561,6 +3626,8 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     if (swept === "woken") return "woken";
     // The priority review after it, at most once an interval (SMD-3671); a stop during it starts no pass.
     await priorityReview();
+    // The window pass after it (SMD-2011); a stop during it starts no pass.
+    await windowPass();
     if (stopping) return stopped();
     // ── The pause (SMD-3379 PR 1c-3b) ──────────────────────────────────────
     // A live write closes this period's gate: the passes stay up and wait at it

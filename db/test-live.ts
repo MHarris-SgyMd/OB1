@@ -32191,6 +32191,33 @@ if (want("38")) {
     // extract is the one whose priorities go stale (review pass 1).
     assert(lines.some((l) => /^ {2}\[priority review\] \d+ found, \d+ still standing, \d+ moot, \d+ held back by a decision; \d+ pending$/.test(l)),
       `a one-shot run that finds no work still runs the priority review at its first read (${lines.filter((l) => /priority review/.test(l)).map((l) => l.trim()).join(" | ") || "no review line"})`);
+    // The window pass runs at an idle read too (SMD-2011): a pointer written queues the thought it names, and a
+    // one-shot's first read closes that thought's window, said in a [windows] line, its event marked background and
+    // carrying no key's name. The pointer is written and put back under a background actor, so it is no live write.
+    {
+      const background = async (text: string, a: string, b: string | null) => sql.begin(async (tx) => {
+        await tx`SELECT set_config('ob1.actor', ${JSON.stringify({ name: "op-sleep-windows", background: "test" })}, true)`;
+        await tx.unsafe(text, b === null ? [a] : [a, b]);
+      });
+      const [older, newer] = (await sql`SELECT id::text AS id FROM thoughts t
+          WHERE t.supersedes IS NULL AND NOT EXISTS (SELECT 1 FROM thoughts s WHERE s.supersedes = t.id) ORDER BY t.created_at, t.id LIMIT 2`) as { id: string }[];
+      await background(`UPDATE thoughts SET supersedes = $1::uuid WHERE id = $2::uuid`, older.id, newer.id);
+      lines.length = 0;
+      const acWin = new AbortController();
+      const winCode = await bounded(sleepRun({ ...ONE_SHOT, signal: acWin.signal }), acWin);
+      const [win] = (await sql`SELECT a.valid_until = b.created_at AS at_newer, e.actor_name, e.actor_context->>'background' AS bg
+          FROM thoughts a, thoughts b, LATERAL (SELECT actor_name, actor_context FROM thought_audit WHERE thought_id = a.id ORDER BY seq DESC LIMIT 1) e
+         WHERE a.id = ${older.id}::uuid AND b.id = ${newer.id}::uuid`) as { at_newer: boolean | null; actor_name: string | null; bg: string | null }[];
+      assert(winCode === 0 && lines.some((l) => /^ {2}\[windows\] [1-9]\d* closed, \d+ reopened, \d+ moved; 0 queued$/.test(l))
+          && win.at_newer === true && win.actor_name === null && win.bg === "windows",
+        `a one-shot run's first read closes the window a pointer queued, said in a [windows] line, its event background and no key's (exit ${winCode}; ${lines.filter((l) => /windows/.test(l)).map((l) => l.trim()).join(" | ") || "no windows line"}; ${JSON.stringify(win)})`);
+      // Put back, the window reopened, so the cases after this one read the brain they did.
+      await background(`UPDATE thoughts SET supersedes = NULL WHERE id = $1::uuid`, newer.id, null);
+      await sql.begin(async (tx) => {
+        await tx`SELECT set_config('ob1.actor', ${JSON.stringify({ background: "test" })}, true)`;
+        await tx`SELECT ob1_close_windows(10000)`;
+      });
+    }
     // A one-shot run whose work goes while the gate holds it — the claim another
     // process finishes — ends with 0 once a read finds none, the rescan's
     // included (review pass 1: past its first read, it idled on for ever).

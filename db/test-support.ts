@@ -106,6 +106,8 @@ const TABLES = [
   // record names its ticket by key and its writer by agent id. Its CASCADE
   // takes the helper taking its row type, and its triggers.
   "ticket_text_provenance",
+  // 178's window queue (SMD-2011): no foreign key either way — a thought deleted since is counted gone.
+  "ob1_window_queue",
   // 132's operator's weights (SMD-4193 PR 2): no foreign key either way; its CASCADE takes its triggers.
   "priority_weight_settings",
   // 142's priority findings (SMD-3671): no foreign key either way — a finding names its statements by id.
@@ -523,6 +525,10 @@ const FUNCTIONS = [
   "ob1_text_class(text, text, text, integer)",
   "ob1_text_record_json(ticket_text_provenance)",
   "ob1_text_pins(text, text, text)",
+  // 178 (SMD-2011): the window's queue trigger, its rule and its pass (the audit trigger and the projector are 060's names).
+  "thoughts_queue_window()",
+  "ob1_window_close_of(uuid)",
+  "ob1_close_windows(integer)",
   "ob1_text_writer_named(jsonb, text)",
   "ob1_text_writer_kind(text, text)",
   "ob1_priority_projection_drift()",

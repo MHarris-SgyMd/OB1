@@ -1396,6 +1396,12 @@ export const ROLE_GRANTS = Object.freeze({
     // (SMD-3887 PR 3b-1). Read only; the setter's writes are the structure
     // group's.
     Object.freeze({ table: "subject_repo_settings", privileges: Object.freeze(["SELECT"]),                        since: "153" }),
+    // 178's queue trigger (SMD-2011) runs as the caller on every write that
+    // sets, moves or clears a supersedes pointer, or deletes a row holding
+    // one: it inserts the thought whose window may move. A role without it
+    // can still capture, but every pointer write and such a delete fails in
+    // the trigger. INSERT alone: the pass, not the writer, reads and deletes.
+    Object.freeze({ table: "ob1_window_queue", privileges: Object.freeze(["INSERT"]),                             since: "178" }),
     // 046's audit trigger runs as the caller on EVERY write that carries an
     // actor: it reads the key's kind from ob1_agents (by id, else by name). A
     // role without SELECT there fails every capture, edit and delete inside the
@@ -1547,6 +1553,11 @@ export const ROLE_GRANTS = Object.freeze({
     // or pending at other texts and records the new judgement as another
     // row, where 063 rewrites a stale proposal in place.
     Object.freeze({ table: "settled_parts",          privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "151" }),
+    // 178's window pass (SMD-2011), which db/sleep.ts runs: ob1_close_windows
+    // takes queued rows and deletes them, and queues a thought again when
+    // another transaction holds its row. Its event and projection are the
+    // capture group's writes.
+    Object.freeze({ table: "ob1_window_queue",       privileges: Object.freeze(["SELECT", "INSERT", "DELETE"]),          since: "178" }),
     // 063's rebuild_derived (SMD-1732), run by db/rebuild.ts or by SMD-1723's
     // forget: the forget arm removes the snapshot rows at a leaving thought's
     // fingerprints — the one DELETE on 060's table, and this file's arm of the
