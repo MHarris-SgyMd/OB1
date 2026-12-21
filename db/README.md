@@ -3219,7 +3219,7 @@ for a decider not of operator kind alone: such a decider approving text that is
 not trusted is refused `UNTRUSTED_TEXT`, its outcomes carrying the class as
 `provenance`, and its approval is not live (`untrusted_text`) while its text is
 not trusted, the read showing `text_class` and `text_unchecked`, the GitHub
-sources the runner is to check (SMD-5001 PR 3; nothing checks them yet). The
+sources the runner is to check (SMD-5001 PR 3; the runner's dry run checks them; nothing gates on them until SMD-5002). The
 decider's kind there is the lower of the kind stored on the approval and the
 kind now, as a writer's is. An operator's approval reads no provenance, as
 before. Append-only but for closing a window, by trigger. The claims group gains

@@ -73,21 +73,22 @@ Every brain records who holds which work, so two agents never build one change (
 
 **Keys.** A claim belongs to the key that made it, and sessions should hold an agent-kind key: a reply on your own claim showing `holderKind` `operator` or `null` means tell the user, once. Don't change keys yourself: point the user to the reference's "Keys".
 
-### Record where a ticket's text came from
-
-An agent decider approves a ticket for the agent runner only when the brain holds its text as trusted (SMD-5001; `docs/agent-runner.md`, "Whose words a ticket holds"). So **when you file a Linear ticket, or edit its title or description, record what the text drew on**, through the stable `open-brain` connector's `record_ticket_text`, right after the save:
-
-1. **Sources:** each `{kind, ref}` you drew on — `thought` (a thought's id), `commit` (a sha on `main`), `pr` (`12` or `owner/repo#12`, never a URL), `ticket` (a key); any other kind (`url`, `comment`) is outside. Cite only what you drew on: text from a PR body, a comment or an issue someone else wrote is outside, and stays so.
-2. **Note:** what else it came from, in words (a conversation with the maintainer). A text an agent writes citing no source is outside, and only the maintainer's vouch makes it trusted; record it all the same.
-3. **The text:** `title_sha256` and `description_sha256`, sha256 of each as Linear holds it — read the issue back after the save and hash what it returns (UTF-8, nothing added; a missing description the empty string), never the text you sent, as Linear rewrites markdown. Without a way to hash, name neither, once board-sync has copied the ticket and only when the last edit in Linear is your own.
-
-An edit makes a new text: record again, with every source the whole text rests on. With another brain, or none, skip the call and say so. The maintainer vouches for a text by calling it with no sources from an operator key; a session never does.
-
 ### Quick checks
 
 - If another chat suddenly changed branches, both chats were probably in the same working directory.
 - If `git worktree add` says a branch is already checked out, create a new branch name or remove the old clean worktree.
 - If cleanup fails, inspect `git status --short` and preserve uncommitted work.
+
+## Record where a ticket's text came from
+
+An agent decider approves a ticket for the agent runner only when the stable brain holds its text as trusted (SMD-5001; `docs/agent-runner.md`, "Whose words a ticket holds"). So **when you file a Linear ticket, or edit its title or description, record what the text drew on**, with the stable `open-brain` connector's `record_ticket_text`, right after the save. With another brain or none, or no `record_ticket_text` on it, skip the call and tell the user which ticket's text is unrecorded.
+
+1. **Sources**, each `{kind, ref}`, only what you drew on: `thought` (a thought's id), `commit` (a sha on `main`), `pr` (a merged pull request of this repo: `12` or `owner/repo#12`, never a URL), `ticket` (another ticket's key, never this one's). Words someone else wrote — another's PR body or comment, a GitHub issue, a web page — are kind `url`, with their link: the text is then outside, and stays so.
+2. **Note**: what else it came from, in words (a conversation with the maintainer). A text you wrote citing no source is outside until the maintainer vouches for it; record it all the same.
+3. **The text**: `title_sha256` and `description_sha256` of the title and description as Linear holds them after the save. Read the issue back and hash what it returns (`printf '%s' "$text" | shasum -a 256`: UTF-8, nothing added, a missing description the empty string), never the text you sent, as Linear rewrites markdown. Without a way to hash, name neither, once board-sync has copied the ticket and only when the last edit in Linear is your own.
+4. **Check the reply.** A record citing no source whose `record.writer.kind` is `operator` is the maintainer's vouch, which a session never makes: withdraw it (`withdraw_ticket_text`, by the record's id) and tell the user, once. Once board-sync has copied the ticket, `ticket_text_provenance` gives your record's `matchesCopy`: false means your hashes named another text, so record again. On a refusal, read the tool's description: `PROVENANCE_UNATTRIBUTED` is retried, and `PROVENANCE_NO_BOARD_COPY` waits for board-sync's next pass.
+
+**An edit makes a new text.** First read `ticket_text_provenance` for the ticket, then record the new text citing every source of the old text's records that it still rests on, outside ones included, as well as your own.
 
 ## Guard Rails
 

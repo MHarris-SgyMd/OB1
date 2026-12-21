@@ -16650,7 +16650,7 @@ console.log("\n[48] Ticket text provenance in the core and the words (SMD-5001 P
   // The model told how a text's class is decided and that a record is the key's word: the description.
   const { SPECS } = await import("./core/schemas.ts");
   const desc = SPECS.record_ticket_text.description;
-  assert(/an operator key's open record cites no source \(the operator vouching for it\)/.test(desc) && /Record only what you drew on/.test(desc) && /nothing checks them yet/.test(desc)
+  assert(/an operator key's open record cites no source \(the operator vouching for it\)/.test(desc) && /Record only what you drew on/.test(desc) && /nothing gates on them until SMD-5002/.test(desc)
       && SPECS.record_ticket_text.annotations.idempotentHint === false && SPECS.withdraw_ticket_text.annotations.destructiveHint === true && SPECS.ticket_text_provenance.annotations.readOnlyHint === true,
     "record_ticket_text's description says how a text's class is decided, that a record is the key's word, and that GitHub sources go unchecked yet; the withdrawal is destructive, the read read-only");
 

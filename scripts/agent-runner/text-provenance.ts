@@ -3,11 +3,15 @@
  * the stable brain's class of a ticket's text (`ticket_text_provenance`, `GET /v1/provenance/{ticket}`, migration 176),
  * and the runner's own check of each GitHub source the class rests on unchecked, which the brain can't make (it reads
  * no GitHub; the maintainer's decision 3 of 2026-12-19):
- * - a pull request holds when it is on this repository (`cfg.repo`; a bare number names it), merged, and written by
- *   the maintainer (`cfg.maintainerGithubLogin`);
- * - a commit holds when it is on `main` (GitHub's compare of the commit with `main` says `ahead` or `identical`).
- * Any other answer fails, naming why; a read that can't say is `unknown`, never a pass. Reads only: GETs to the brain and
- * to GitHub, none following a redirect.
+ * - a pull request holds when it is on this repository (`cfg.repo`; a bare number names it), merged, and opened under
+ *   the maintainer's login (`cfg.maintainerGithubLogin`). Sessions open pull requests under that login too, so this
+ *   proves the pull request is this repository's own work, not whose words its body holds (SMD-5605);
+ * - a commit holds when it is on `main`, whoever wrote it (decision 2, as the maintainer ruled on 2026-12-21: about
+ *   620 commits on main are upstream contributors'). GitHub's compare of `main` with the commit answers `behind` or
+ *   `identical` for one on main, and then holds no files or commits to send.
+ * Any other answer fails, naming why; a read that can't say is `unknown`, never a pass. A spent rate limit or a request
+ * that fails stops the checks that follow (`Budget.stopped`), so a hung GitHub costs one time limit. Reads only: GETs
+ * to the brain and to GitHub, none following a redirect.
  *
  * The dry run's main asks for these (dry-run.ts `Deps.provenance`), the tick doesn't: the checks spend GitHub's limit,
  * and the runner counts an operator's approval alone until SMD-5002, whose approvals read no provenance. SMD-5002
@@ -22,7 +26,7 @@ import { DEFAULT_BRANCH } from "./select.ts";
 export type TextSource = { kind: string; ref: string };
 /** One entry of a class's `outside`: the record and source that made the text outside, and why. */
 export type OutsideEntry = { record: string | null; kind: string | null; ref: string | null; writer: string | null; why: string };
-/** 176's class of a ticket's text as board-sync last copied it (server-portable/text-provenance.ts, ProvenanceRead). */
+/** 176's class of one text of a ticket (server-portable/text-provenance.ts, ProvenanceRead's class). */
 export type TextProvenance = {
   class: "trusted" | "outside" | "unknown";
   by: "operator" | "sources" | null;
@@ -30,14 +34,28 @@ export type TextProvenance = {
   outside: OutsideEntry[];
   unchecked: TextSource[];
 };
-export type ProvenanceRead = TextProvenance | { unreadable: string };
+/**
+ * A read, or why it can't be: `final` when no later read of the same brain can do better (no route on it, or a request
+ * that failed or stalled), so the dry run stops asking.
+ */
+export type ProvenanceRead = TextProvenance | { unreadable: string; final?: true };
 /** One unchecked source, checked: `holds`, `fails` (with why) or `unknown` (the read couldn't say). */
 export type SourceCheck = TextSource & { verdict: "holds" | "fails" | "unknown"; why: string };
+/** A text named by its two hashes (an approval's), to class that text rather than board-sync's copy. */
+export type TextPins = { titleSha256: string; descriptionSha256: string };
 
-/** GitHub requests one dry run spends on sources at most; the rest are said, not checked. */
+/** Sources one dry run checks on GitHub at most with a token, and without one (GitHub's 60 an hour, shared with the tick). */
 export const SOURCE_CHECKS = 30;
-/** Tickets one dry run reads the provenance of at most, in the verdicts' order; the rest are counted, not read. */
+export const SOURCE_CHECKS_NO_TOKEN = 10;
+/** Tickets one dry run reads the provenance of at most, the one a run would take first; the rest are counted, not read. */
 export const PROVENANCE_TICKETS = 20;
+
+/**
+ * What a dry run's checks share: the sources left to check, each source's check once made (one cited by several
+ * tickets is checked once), and why the checks stopped, once they did.
+ */
+export type Budget = { left: number; seen: Map<string, SourceCheck>; stopped: string | null };
+export const newBudget = (token: string | null): Budget => ({ left: token ? SOURCE_CHECKS : SOURCE_CHECKS_NO_TOKEN, seen: new Map(), stopped: null });
 
 const isObject = (b: unknown): b is Record<string, unknown> => b !== NOT_JSON && b !== null && typeof b === "object" && !Array.isArray(b);
 const orNull = (x: unknown): string | null => (typeof x === "string" ? x : null);
@@ -66,29 +84,32 @@ function classOf(v: unknown): TextProvenance | null {
 }
 
 /**
- * One ticket's provenance class from the stable brain, or why it can't be read: no REST URL or key, a brain with no
- * provenance route (404 `NO_ROUTE` or 405: a release before SMD-5001 PR 2), any other status, or an answer in a shape
- * the runner doesn't read. A ticket the brain holds no copy of answers `unknown`, the copy's problem its why. The key
- * goes in the `x-brain-key` header, never the URL.
+ * One ticket's provenance class from the stable brain, of the text `pins` name (an approval's) or, with none, of
+ * board-sync's copy; or why it can't be read: no REST URL or key, a brain with no provenance route (404 `NO_ROUTE` or
+ * 405: a release before SMD-5001 PR 2), any other status, or an answer in a shape the runner doesn't read (176 always
+ * names the ticket it read and the copy, or why there is none). With no text to class (no pins, no copy) it answers
+ * `unknown`, the copy's problem its why. The key goes in the `x-brain-key` header, never the URL.
  */
-export async function readTextProvenance(fetchImpl: Fetch, cfg: Config, key: string | null, ticket: string): Promise<ProvenanceRead> {
-  if (!cfg.restUrl) return { unreadable: "the config names no REST URL for the stable brain" };
-  if (!key) return { unreadable: "there is no brain key in the runner's directory (SMD-4089)" };
+export async function readTextProvenance(fetchImpl: Fetch, cfg: Config, key: string | null, ticket: string, pins: TextPins | null = null): Promise<ProvenanceRead> {
+  if (!cfg.restUrl) return { unreadable: "the config names no REST URL for the stable brain", final: true };
+  if (!key) return { unreadable: "there is no brain key in the runner's directory (SMD-4089)", final: true };
   const base = cfg.restUrl.replace(/\/+$/, "");
+  const query = pins ? `?title_sha256=${encodeURIComponent(pins.titleSha256)}&description_sha256=${encodeURIComponent(pins.descriptionSha256)}` : "";
   try {
-    const res = await fetchImpl(`${base}/v1/provenance/${encodeURIComponent(ticket)}`, { ...SAFE_REQUEST, headers: { "x-brain-key": key, Accept: "application/json" }, signal: AbortSignal.timeout(TIME_LIMITS.request) });
+    const res = await fetchImpl(`${base}/v1/provenance/${encodeURIComponent(ticket)}${query}`, { ...SAFE_REQUEST, headers: { "x-brain-key": key, Accept: "application/json" }, signal: AbortSignal.timeout(TIME_LIMITS.request) });
     const body = await jsonOf(res);
-    if ((res.status === 404 && isObject(body) && body.code === "NO_ROUTE") || res.status === 405) return { unreadable: `${base} has no ticket_text_provenance route (a release before SMD-5001 PR 2)` };
+    if ((res.status === 404 && isObject(body) && body.code === "NO_ROUTE") || res.status === 405) return { unreadable: `${base} has no ticket_text_provenance route (a release before SMD-5001 PR 2)`, final: true };
     if (res.status !== 200) return { unreadable: `ticket_text_provenance answered ${res.status} for ${shownText(ticket, 20)}` };
-    if (!isObject(body)) return { unreadable: `ticket_text_provenance answered ${shownText(ticket, 20)} with ${body === NOT_JSON ? "a body that isn't JSON" : "JSON that isn't an object"}` };
+    if (!isObject(body) || typeof body.ticket !== "string" || body.ticket.toUpperCase() !== ticket.toUpperCase() || !isObject(body.copy)) {
+      return { unreadable: `ticket_text_provenance answered ${shownText(ticket, 20)} ${body === NOT_JSON ? "with a body that isn't JSON" : "in a shape the runner doesn't read"}` };
+    }
     if (body.class === null || body.class === undefined) {
-      const copy = isObject(body.copy) ? body.copy : null;
-      const problem = copy && typeof copy.problem === "string" ? copy.problem : "no text was read";
+      const problem = typeof body.copy.problem === "string" ? body.copy.problem : "no text was named";
       return { class: "unknown", by: null, why: `the brain holds no readable copy of its text: ${problem}`, outside: [], unchecked: [] };
     }
     return classOf(body.class) ?? { unreadable: `ticket_text_provenance answered ${shownText(ticket, 20)} in a shape the runner doesn't read` };
   } catch (e) {
-    return { unreadable: failed(e, base) };
+    return { unreadable: failed(e, base), final: true };
   }
 }
 
@@ -96,9 +117,26 @@ export async function readTextProvenance(fetchImpl: Fetch, cfg: Config, key: str
 const PR_REF = /^(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#|#)?([1-9][0-9]{0,9})$/;
 const SHA = /^[0-9a-f]{7,40}$/i;
 
-/** One source checked against GitHub (the module's header says the rule). */
-export async function checkSource(fetchImpl: Fetch, cfg: Config, token: string | null, s: TextSource): Promise<SourceCheck> {
+/** A source's identity for the shared cache: a pull request by its repository and number, a commit by its sha. */
+function sourceKey(cfg: Config, s: TextSource): string {
+  if (s.kind === "pr") {
+    const m = PR_REF.exec(s.ref);
+    if (m) return `pr ${(m[1] ?? cfg.repo).toLowerCase()}#${m[2]}`;
+  }
+  return `${s.kind} ${s.kind === "commit" ? s.ref.toLowerCase() : s.ref}`;
+}
+
+/**
+ * One source checked against GitHub (the module's header says the rule). `halt` says why no later check can do better
+ * (a spent rate limit, a request that failed or stalled), which stops the dry run's checks.
+ */
+export async function checkSource(fetchImpl: Fetch, cfg: Config, token: string | null, s: TextSource): Promise<SourceCheck & { halt?: string }> {
   const verdict = (v: SourceCheck["verdict"], why: string): SourceCheck => ({ kind: s.kind, ref: s.ref, verdict: v, why });
+  /** GitHub's refusal: a spent rate limit halts, any other status can't say. */
+  const refused = (res: Response, what: string): SourceCheck & { halt?: string } => {
+    const why = githubError(res, what).message;
+    return { ...verdict("unknown", why), ...(/rate limit is spent/.test(why) ? { halt: why } : {}) };
+  };
   try {
     if (s.kind === "pr") {
       const m = PR_REF.exec(s.ref);
@@ -107,52 +145,61 @@ export async function checkSource(fetchImpl: Fetch, cfg: Config, token: string |
       if (repo.toLowerCase() !== cfg.repo.toLowerCase()) return verdict("fails", `a pull request on ${shownText(repo, 140)}, not ${cfg.repo}: only this repository's count`);
       if (!cfg.maintainerGithubLogin) return verdict("unknown", "the config names no maintainerGithubLogin, so a pull request's author can't be matched");
       const res = await fetchImpl(`https://api.github.com/repos/${cfg.repo}/pulls/${m[2]}`, githubInit(token));
-      if (res.status === 404) return verdict("fails", `there is no pull request #${m[2]} on ${cfg.repo}`);
-      if (!res.ok) return verdict("unknown", githubError(res, `pull request #${m[2]}`).message);
+      if (res.status === 404) return verdict("fails", `GitHub shows no pull request #${m[2]} on ${cfg.repo} (there is none, or the token can't see it)`);
+      if (!res.ok) return refused(res, `pull request #${m[2]}`);
       const pr = await jsonOf(res);
       const user = isObject(pr) && isObject(pr.user) && typeof pr.user.login === "string" ? pr.user.login : null;
       if (!isObject(pr) || user === null) return verdict("unknown", `GitHub answered pull request #${m[2]} in a shape the runner doesn't read`);
       if (typeof pr.merged_at !== "string") return verdict("fails", `#${m[2]} is not merged (${typeof pr.state === "string" ? shownText(pr.state, 20) : "its state unread"})`);
-      if (user.toLowerCase() !== cfg.maintainerGithubLogin.toLowerCase()) return verdict("fails", `#${m[2]} was written by ${shownText(user, 40)}, not the maintainer (${cfg.maintainerGithubLogin})`);
-      return verdict("holds", `#${m[2]} merged, written by the maintainer`);
+      if (user.toLowerCase() !== cfg.maintainerGithubLogin.toLowerCase()) return verdict("fails", `#${m[2]} was opened by ${shownText(user, 40)}, not under the maintainer's login (${cfg.maintainerGithubLogin})`);
+      return verdict("holds", `#${m[2]} merged, opened under the maintainer's login`);
     }
     if (s.kind === "commit") {
       if (!SHA.test(s.ref)) return verdict("fails", "not a commit sha (7 to 40 hexadecimal digits)");
-      const res = await fetchImpl(`https://api.github.com/repos/${cfg.repo}/compare/${s.ref}...${DEFAULT_BRANCH}`, githubInit(token));
-      if (res.status === 404) return verdict("fails", `there is no commit ${s.ref} on ${cfg.repo}`);
-      if (!res.ok) return verdict("unknown", githubError(res, `commit ${s.ref}`).message);
+      // main as the base, the commit as the head: one on main is `behind` it (or `identical`, main's head), and then
+      // GitHub's answer holds no files or commits, however old the commit (review pass 1: the other way round sent
+      // every commit and diff since).
+      const res = await fetchImpl(`https://api.github.com/repos/${cfg.repo}/compare/${DEFAULT_BRANCH}...${s.ref}?per_page=1`, githubInit(token));
+      if (res.status === 404) return verdict("fails", `GitHub shows no commit ${s.ref} on ${cfg.repo} (there is none, or the token can't see it)`);
+      if (!res.ok) return refused(res, `commit ${s.ref}`);
       const cmp = await jsonOf(res);
       const status = isObject(cmp) && typeof cmp.status === "string" ? cmp.status : null;
       if (status === null) return verdict("unknown", `GitHub answered the compare of ${s.ref} in a shape the runner doesn't read`);
-      // Compared with `main` as the head: `ahead` (main has commits after it) or `identical` (it is main's head) puts
-      // the commit on main; `behind` or `diverged` doesn't.
-      if (status === "ahead" || status === "identical") return verdict("holds", `${s.ref} is on ${DEFAULT_BRANCH}`);
+      if (status === "behind" || status === "identical") return verdict("holds", `${s.ref} is on ${DEFAULT_BRANCH}`);
       return verdict("fails", `${s.ref} is not on ${DEFAULT_BRANCH} (${shownText(status, 20)})`);
     }
     return verdict("unknown", `a source of kind ${shownText(s.kind, 30)} is none the runner checks on GitHub`);
   } catch (e) {
-    return verdict("unknown", failed(e, "GitHub"));
+    const why = failed(e, "GitHub");
+    return { ...verdict("unknown", why), halt: why };
   }
 }
 
 /**
- * Each unchecked source checked once (176 lists each once; a repeat here is checked once all the same), in order, until
- * `budget.left` GitHub requests are spent: the rest answer `unknown`, said so. The budget is shared across a dry run's
- * tickets, so one with fifty sources can't spend GitHub's limit for the others.
+ * Each unchecked source checked, in order: one already checked for another ticket answers as it did; once the budget
+ * is spent, or a check halted (a spent rate limit, a request that failed), the rest answer `unknown`, said so.
  */
-export async function checkSources(fetchImpl: Fetch, cfg: Config, token: string | null, sources: TextSource[], budget: { left: number }): Promise<SourceCheck[]> {
-  const seen = new Set<string>();
+export async function checkSources(fetchImpl: Fetch, cfg: Config, token: string | null, sources: TextSource[], budget: Budget): Promise<SourceCheck[]> {
   const out: SourceCheck[] = [];
+  const here = new Set<string>();
   for (const s of sources) {
-    const k = `${s.kind}\u0000${s.ref}`;
-    if (seen.has(k)) continue;
-    seen.add(k);
-    if (budget.left <= 0) {
-      out.push({ ...s, verdict: "unknown", why: `not checked: the dry run checks ${SOURCE_CHECKS} GitHub sources at most` });
+    const k = sourceKey(cfg, s);
+    if (here.has(k)) continue;
+    here.add(k);
+    const known = budget.seen.get(k);
+    if (known) {
+      out.push({ ...known, kind: s.kind, ref: s.ref });
+      continue;
+    }
+    if (budget.stopped !== null || budget.left <= 0) {
+      out.push({ ...s, verdict: "unknown", why: budget.stopped !== null ? `not checked: the checks stopped, as ${budget.stopped}` : `not checked: the dry run checks ${token ? SOURCE_CHECKS : SOURCE_CHECKS_NO_TOKEN} sources at most${token ? "" : " without a GitHub token"}` });
       continue;
     }
     budget.left--;
-    out.push(await checkSource(fetchImpl, cfg, token, s));
+    const { halt, ...c } = await checkSource(fetchImpl, cfg, token, s);
+    if (halt) budget.stopped = halt;
+    else budget.seen.set(k, c);
+    out.push(c);
   }
   return out;
 }
@@ -164,6 +211,6 @@ export function provenanceLines(read: ProvenanceRead, checks: SourceCheck[]): st
   const lines = [`its text is ${read.class}${by}: ${shownText(read.why, 200)}`];
   for (const e of read.outside.slice(0, 3)) lines.push(`outside: ${shownText(e.ref ?? e.writer ?? "a record", 80)}: ${shownText(e.why, 160)}${e.record ? ` (record ${shownText(e.record, 40)})` : ""}`);
   if (read.outside.length > 3) lines.push(`and ${read.outside.length - 3} more outside`);
-  for (const c of checks) lines.push(`GitHub source ${shownText(c.kind, 20)} ${shownText(c.ref, 80)}: ${c.verdict === "holds" ? "holds" : c.verdict === "fails" ? "FAILS" : "can't say"}, ${shownText(c.why, 200)}`);
+  for (const c of checks) lines.push(`GitHub source ${shownText(c.kind, 20)} ${shownText(c.ref, 80)}: ${c.verdict === "holds" ? "holds" : c.verdict === "fails" ? "FAILS (an agent decider's approval of this text would not count, once SMD-5002 counts one)" : "can't say"}, ${shownText(c.why, 200)}`);
   return lines;
 }

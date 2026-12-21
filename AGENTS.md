@@ -62,6 +62,17 @@ Every brain records who holds which work, so two agents never build one change (
 - For the OB1 Agent Memory / OpenClaw launch work, the parent issue is `NAT-833`. Record architecture notes, implementation milestones, blockers, and verification results there.
 - Do not wait until the end to document decisions. If a decision changes schema, API contract, trust policy, user-facing workflow, or publishing path, capture it in Linear while it is still fresh.
 
+## Record where a ticket's text came from
+
+An agent decider approves a ticket for the agent runner only when the stable brain holds its text as trusted (SMD-5001; `docs/agent-runner.md`, "Whose words a ticket holds"). So **when you file a Linear ticket, or edit its title or description, record what the text drew on**, with the stable `open-brain` connector's `record_ticket_text`, right after the save. With another brain or none, or no `record_ticket_text` on it, skip the call and tell the user which ticket's text is unrecorded.
+
+1. **Sources**, each `{kind, ref}`, only what you drew on: `thought` (a thought's id), `commit` (a sha on `main`), `pr` (a merged pull request of this repo: `12` or `owner/repo#12`, never a URL), `ticket` (another ticket's key, never this one's). Words someone else wrote — another's PR body or comment, a GitHub issue, a web page — are kind `url`, with their link: the text is then outside, and stays so.
+2. **Note**: what else it came from, in words (a conversation with the maintainer). A text you wrote citing no source is outside until the maintainer vouches for it; record it all the same.
+3. **The text**: `title_sha256` and `description_sha256` of the title and description as Linear holds them after the save. Read the issue back and hash what it returns (`printf '%s' "$text" | shasum -a 256`: UTF-8, nothing added, a missing description the empty string), never the text you sent, as Linear rewrites markdown. Without a way to hash, name neither, once board-sync has copied the ticket and only when the last edit in Linear is your own.
+4. **Check the reply.** A record citing no source whose `record.writer.kind` is `operator` is the maintainer's vouch, which a session never makes: withdraw it (`withdraw_ticket_text`, by the record's id) and tell the user, once. Once board-sync has copied the ticket, `ticket_text_provenance` gives your record's `matchesCopy`: false means your hashes named another text, so record again. On a refusal, read the tool's description: `PROVENANCE_UNATTRIBUTED` is retried, and `PROVENANCE_NO_BOARD_COPY` waits for board-sync's next pass.
+
+**An edit makes a new text.** First read `ticket_text_provenance` for the ticket, then record the new text citing every source of the old text's records that it still rests on, outside ones included, as well as your own.
+
 ## Agent Memory Product Guardrails
 
 - Keep `OB1 Agent Memory` runtime-neutral. OpenClaw is the flagship launch runtime, not the product boundary.

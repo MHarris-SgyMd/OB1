@@ -5039,7 +5039,7 @@ const approvalLine = (a: Approval) =>
   + `${a.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(a.linearUpdatedAt, 40)}` : ""})`;
 /** The GitHub sources a text rests on, which nothing checks until SMD-5001 PR 3 gives the runner its check. */
 const uncheckedSources = (n: number) =>
-  `${n} GitHub source${n === 1 ? "" : "s"} the runner is to check before it takes the ticket (SMD-5001 PR 3; nothing checks them yet)`;
+  `${n} GitHub source${n === 1 ? "" : "s"} the runner is to check before it takes the ticket (SMD-5001 PR 3; the runner's dry run checks them; nothing gates on them until SMD-5002)`;
 const approvalState = (a: Approval) =>
   a.closedAt ? `closed ${a.closedAt}, ${a.closeReason}${a.withdrawnBy ? ` by ${oneLine(snipText(a.withdrawnBy.name, 80))}` : ""}`
   : a.live === undefined ? "open"

@@ -2634,7 +2634,7 @@ reach it, each over REST and MCP alike:
   approval's answer carries the class as `provenance`. In the read, such an approval is
   not live (`untrusted_text`) while its text is not trusted, and shows `textClass` and
   `textUnchecked`, the commits and pull requests the class rests on, which the runner
-  is to check before it takes the ticket (SMD-5001 PR 3; nothing checks them yet). An
+  is to check before it takes the ticket (SMD-5001 PR 3; the runner's dry run checks them; nothing gates on them until SMD-5002). An
   operator's approval reads no provenance. Applying 176 leaves every agent approval given
   before it not live, its text having no record, until a record makes the text trusted
   (`record_ticket_text`, below: the operator's vouch, or a record citing trusted sources);
@@ -2695,7 +2695,7 @@ and MCP alike (SMD-5001 PR 2):
   lower-cased, a ticket key upper-cased, a pull request's bare `#` dropped, so `#12` is
   `12`, and its `owner/repo` lower-cased; a control character in a ref a space). A
   `thought` counts when the thought is at operator trust; a `commit` or `pr` is recorded
-  unchecked, for the runner to check (SMD-5001 PR 3; nothing checks them yet); a `ticket`
+  unchecked, for the runner to check (SMD-5001 PR 3; the runner's dry run checks them; nothing gates on them until SMD-5002); a `ticket`
   counts when its own text is trusted, one level deep; any other kind is outside. 176
   classes a ref of one of these four kinds in another shape outside; the server refuses it
   instead (`REFUSED_PROVENANCE_INPUT`, `sources`), naming the shapes, so a pull request
