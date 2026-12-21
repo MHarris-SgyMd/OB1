@@ -29,11 +29,12 @@
 #   ROUND_TRIP_ENV_FILE   the stack's env file (on a runner: deploy/.env)
 #
 # It appends two lines to the env file, the trigger key it mints and the read
-# key under the name the workflows' credential reads, and `provision.ts --init`
-# adds n8n's secrets: on a runner the file is the job's own, written a step
-# earlier. A second run on one stack is refused, since the lines would be there
-# twice. Off a runner the stack keeps the lines, and its n8n the two workflows,
-# their triggers answering to that key, until the stack is removed.
+# key under the name the workflows' credential reads; `provision.ts --init`
+# adds n8n's secrets, and the load the API key it mints: on a runner the file
+# is the job's own, written a step earlier. A second run on one stack is
+# refused, since the two lines would be there twice. Off a runner the stack
+# keeps the lines, and its n8n the two workflows, their triggers answering to
+# the trigger key, until the stack is removed.
 #
 # The wait. SMD-5496 saw n8n healthy 12 to 44 s after a start, and two of its
 # slower timing runs began 53 s and 91 s after one, so the default leaves
@@ -42,8 +43,9 @@
 # What was asked for and what passed are both printed: the report gives the
 # seconds from n8n's start and from its first being seen healthy to the
 # timing's start, and facts.txt the pull, the start to healthy, and the quiet
-# from the seed's end to the timing. facts.txt is written before the wait, so
-# a run cut off in a long one still says what it had.
+# from the seed's end to the timing. facts.txt is written before the wait, but
+# for its last lines (what n8n did in the wait, and that quiet), so a run cut
+# off in a long wait still says what it had.
 set -eo pipefail
 cd "$(dirname "$0")/../../deploy"
 if [ -z "${GITHUB_ACTIONS:-}" ] && { [ -z "${ROUND_TRIP_PROJECT:-}" ] || [ -z "${ROUND_TRIP_ENV_FILE:-}" ]; }; then
@@ -83,8 +85,8 @@ compose() { docker compose ${ROUND_TRIP_PROJECT:+-p "$ROUND_TRIP_PROJECT"} --env
 # file it is given. On a runner the working directory holds deploy/.env, which
 # Bun would otherwise put into the environment of every run here.
 host_bun() { bun --no-install --no-env-file "$@"; }
-# A time as seconds since 1970, or a refusal: a start the engine printed in a form
-# that does not parse must not read as a start long ago.
+# A time as seconds since 1970, or a refusal: a start the engine printed in a
+# form that does not parse must not read as a start long ago.
 epoch() {
   local seconds
   seconds=$(host_bun -e 'console.log(Math.floor(Date.parse(process.argv[1]) / 1000))' "$1")
@@ -116,7 +118,8 @@ mask_n8n_secrets() {
   done < "$ENV_FILE"
 }
 export ROUND_TRIP_TRIGGER_KEY ROUND_TRIP_READ_KEY="$OB1_SMOKE_READ_KEY" ROUND_TRIP_SEED_KEY="$OB1_SMOKE_CAPTURE_KEY"
-# On a line of their own, whether or not the file ends in a newline.
+# The two lines, on lines of their own whether or not the file ends in a
+# newline.
 [ -z "$(tail -c 1 "$ENV_FILE")" ] || echo >> "$ENV_FILE"
 printf 'N8N_ROUND_TRIP_TRIGGER_KEY=%s\nN8N_ROUND_TRIP_READ_KEY=%s\n' "$ROUND_TRIP_TRIGGER_KEY" "$ROUND_TRIP_READ_KEY" >> "$ENV_FILE"
 
@@ -136,9 +139,10 @@ healthy_epoch=$(now)
 n8n_container=$(compose ps -q n8n)
 n8n_started=$(docker inspect -f '{{.State.StartedAt}}' "$n8n_container")
 started_epoch=$(epoch "$n8n_started")
-# When this up found n8n already running (a rehearsal's second run on one
-# stack), it returned at once and says nothing of when n8n was first healthy.
-# The stamp is the moment the wait counts from, so the two cannot disagree.
+# When this up found n8n already running (a rehearsal's stack that had its
+# n8n up), it returned at once and says nothing of when n8n was first healthy.
+# The healthy stamp is the moment the wait counts from, so the two cannot
+# disagree.
 if [ "$started_epoch" -ge "$((up_began - 1))" ]; then
   n8n_healthy=$(host_bun -e 'console.log(new Date(Number(process.argv[1]) * 1000).toISOString())' "$healthy_epoch")
   start_to_healthy="$((healthy_epoch - started_epoch)) s"
@@ -158,12 +162,12 @@ load_seconds=$(($(now) - t))
 mask_n8n_secrets
 [ "$load_code" -eq 0 ] || exit "$load_code"
 
-# The hop and the caller run the stack's own server image, which has the pinned
-# Bun, with this one file mounted: nothing more is pulled, and --no-install
-# keeps Bun from fetching anything. Each is on `egress` alone, where n8n and
-# the REST core are, so no call leaves the compose network. The image's own
-# health check is the server's and is left off: it would run a probe inside
-# the two containers the timing passes through.
+# The hop, the seed and the caller run the stack's own server image, which has
+# the pinned Bun, with the kit's one file mounted: nothing more is pulled, and
+# --no-install keeps Bun from fetching anything. Each is on `egress` alone,
+# where n8n and the REST core are, so no call leaves the compose network. The
+# image's own health check is the server's and is left off: it would run a
+# probe inside the two containers the timing passes through.
 config=$(compose config --format json)
 image=$(jq -r '.services.api.image // empty' <<<"$config")
 network=$(jq -r '.networks.egress.name // empty' <<<"$config")
@@ -207,9 +211,9 @@ cpu_model=$(awk -F': *' '/^model name/ { print $2; exit }' /proc/cpuinfo 2> /dev
 
 left=$((healthy_epoch + SETTLE - $(now)))
 if [ "$left" -gt 0 ]; then echo "waiting $left s more, so the timing starts $SETTLE s after this script saw n8n healthy"; sleep "$left"; fi
-# n8n's start again, now: its service restarts unless stopped, and a start
-# during the wait would make the seconds since its start, and since healthy,
-# those of a container that is gone.
+# n8n's start, read again now: its service restarts unless stopped, and a
+# start during the wait would make the seconds since its start, and since
+# healthy, those of a start that is gone.
 restarts=$(docker inspect -f '{{.RestartCount}}' "$n8n_container")
 started_now=$(docker inspect -f '{{.State.StartedAt}}' "$n8n_container")
 if [ "$started_now" != "$n8n_started" ]; then

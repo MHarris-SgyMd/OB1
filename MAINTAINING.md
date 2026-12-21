@@ -575,8 +575,8 @@ pull request's checks run it, and "Brain Checks passed" does not wait on it.
   artifact, which keeps every timed call's milliseconds. Each one-at-a-time
   p95 has an interval beside it, which allows only for which 300 calls one
   turn drew. It says nothing of another turn, run or runner, and the two
-  turns of a shape in one run have differed by far more. Read a run by its
-  turns side by side; no figure pools them.
+  turns of a shape in one run have differed by far more than it allows for.
+  Read a run by its turns side by side; no figure pools them.
 - **What a run says of itself:** its address, the machine's CPUs and image,
   how long n8n's image took to pull and n8n to be healthy from its start, how
   long after n8n's start and after its being healthy the timing began, and

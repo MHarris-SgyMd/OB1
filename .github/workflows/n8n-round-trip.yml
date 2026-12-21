@@ -16,19 +16,20 @@
 # and "Brain Checks passed" does not wait on it. It fails when a step fails or
 # a call does; when a call failed its summary opens by saying the run is red,
 # and a step that failed before the timing leaves no summary, only its log.
-# Nor does an n8n that takes calls and never answers: each call waits two
-# minutes, so the timing step's limit ends the run first. A slow figure does
-# not fail it: what the bar should be is the maintainer's, and SMD-5507 adds
-# the step that holds the built run path to it. What this times stands in for
-# part of that path: no run is opened or closed and nothing is admitted.
+# An n8n that takes calls and never answers leaves none either: each call
+# waits two minutes, so the timing step's limit ends the run first. A slow
+# figure does not fail it: what the bar should be is the maintainer's, and
+# SMD-5507 adds the step that holds the built run path to it. What this times
+# stands in for part of that path: no run is opened or closed and nothing is
+# admitted.
 #
 # The timings are on the run's summary page and in its `n8n-round-trip`
 # artifact (timings.json with every timed call's milliseconds, report.md,
 # facts.txt). A run says its own address, which runner it had and its CPU, how
 # long n8n's image took to pull and n8n to be healthy from its start, and how
 # long after n8n's start and after its being healthy the timing began. Each
-# one-at-a-time p95 has an interval beside it, which is the chance among that
-# turn's calls alone: evals/README.md says how to read one. Run it at least
+# one-at-a-time p95 has an interval beside it, which allows for chance among
+# that turn's calls alone: evals/README.md says how to read one. Run it at least
 # twice at the defaults, each a dispatch of its own, and once with
 # `settle_seconds` at 1800: on the Mac one timing run in six was slower than
 # its neighbours for a reason not found, and a recent start of n8n was not
@@ -67,9 +68,9 @@ jobs:
     # podman, on a stack just made and every image already there
     # (2026-12-19). The stack's build and the images' pulls come on top, and a
     # wait of 1800 s adds half an hour. The job's limit is the most check 48
-    # takes. The timing step has a shorter one of its own, so a wait that
+    # allows. The timing step has a shorter one of its own, so a wait that
     # outlasts it ends that step and not the job, and the steps after it still
-    # keep facts.txt, which is written before the wait.
+    # keep facts.txt, most of which is written before the wait.
     timeout-minutes: 60
     # The stack as shipped, as deploy-stack runs it: compose hands it the
     # background slots' defaults.

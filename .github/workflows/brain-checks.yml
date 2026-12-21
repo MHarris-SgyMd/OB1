@@ -1003,8 +1003,8 @@ jobs:
         working-directory: evals
         run: bun eval-orchestration.ts --self-check
 
-      # SMD-5545: the kit .github/workflows/n8n-round-trip.yml times n8n's
-      # round trip with, started by hand. With no stack: its percentiles and
+      # SMD-5545: the kit that .github/workflows/n8n-round-trip.yml, started
+      # by hand, times n8n's round trip with. With no stack: its percentiles and
       # their interval, the two workflows and their credentials (the brain's
       # held to provisioning's own pin and scope rules), what the hop and each
       # shape dial against a stand-in, how a batch and the rounds count their

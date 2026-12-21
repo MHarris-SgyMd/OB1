@@ -45,18 +45,18 @@
  * `two` stands in for a one-step workflow once a workflow run's input goes by reference (the maintainer's
  * decision of 2026-12-18): a fetch of the input, which is not built, then the step. An odd round times the four
  * in that order and an even round in the reverse, so with two rounds `one` is timed first and last and `two`
- * second and next to last: SMD-5496 saw a shape differ from itself by where in a run it was timed. It reads
+ * second and next to last: SMD-5496 saw a shape differ from itself by where in a run it was timed. --time reads
  * ROUND_TRIP_READ_KEY, and asks the REST core how many thoughts the brain holds (GET /v1/stats). It prints the
- * timings as JSON on stdout, each turn's own milliseconds among them, and a line a turn on stderr. It exits 1
+ * timings as JSON on stdout, every timed call's milliseconds among them, and a line a turn on stderr. It exits 1
  * if any call failed, a warming one too, or answered otherwise than with a list of thoughts: such a run is red,
  * and is counted for neither shape.
  *
- * What is timed is a stand-in for part of the path the bar is set for. The record's path has the REST core
- * check the caller, open a run, ask the coordinator, which admits it, and check and close the run; here no run
- * is opened or closed and nothing is admitted. The built path has more to do, so a figure over the bar here is
- * taken as over it there, and a figure under it here does not show the built path under it. The bar is read against the one-at-a-time p95,
- * as SMD-5496 read it; the record does not say one at a time. The record's step "fails above 100 ms", so a
- * p95 of 100.0 is at the bar and not over it.
+ * What is timed is a stand-in for part of the path the bar is set for. That path, in the record
+ * (docs/brain-coordinator.md), has the REST core check the caller, open a run, ask the coordinator, which admits
+ * it, and check and close the run; here no run is opened or closed and nothing is admitted. The built path has
+ * more to do, so a figure over the bar here is taken as over it there, and a figure under it here does not show
+ * the built path under it. The bar is read against the one-at-a-time p95, as SMD-5496 read it; the record does
+ * not say one at a time. The record's step "fails above 100 ms", so a p95 of 100.0 is at the bar and not over it.
  *
  * A p95 here is by nearest rank over one turn's calls, each made when the last had ended: of 300 calls, the
  * 285th value. Beside it goes the 95% interval from the calls' ranks, with at most 2.5% left on each side: of
@@ -66,12 +66,13 @@
  * side, and no figure here pools them.
  *
  * --report prints a timings file as Markdown: what ran, a table, and for `one` and `two` each turn's
- * one-at-a-time p95 with its interval beside the 100 ms. A turn with a failed call is marked and not counted,
- * and a run with one is said to be red. It says where each turn fell and decides nothing about the bar.
+ * one-at-a-time p95 with its interval beside the 100 ms bar. A turn with a failed call or no p95 is marked and
+ * not counted, and a run with a failed call is said to be red. The report says where each turn fell and decides
+ * nothing about the bar.
  *
  * --self-check needs no stack: the percentiles and their interval, the two workflows' and the credentials'
  * shape, what the hop sends and hands back, what each shape dials, how an answer is judged, how a batch, a
- * shape's turn and the rounds count their calls and their failures, the order of the rounds, the report's
+ * shape's turn and the rounds count their calls and their failures, the shapes' order in a round, the report's
  * lines and the flags' refusals and defaults.
  */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -96,13 +97,19 @@ const BAR_MS = 100;
 const TRIGGER_CREDENTIAL = { id: "ob1RoundTripTrig", name: "Round trip trigger key" };
 const READ_CREDENTIAL = { id: "ob1RoundTripRead", name: "Round trip brain read key" };
 
-/** The two credentials: the trigger's header, and the read key pinned to the REST core's host, as provisioning requires of a brain key. */
+/**
+ * The two credentials: the trigger's header, and the read key pinned to the REST core's host, as provisioning
+ * requires of a brain key.
+ */
 const credentials = () => [
   { ...TRIGGER_CREDENTIAL, type: "httpHeaderAuth", data: { name: TRIGGER_HEADER, value: "${N8N_ROUND_TRIP_TRIGGER_KEY}" } },
   { ...READ_CREDENTIAL, brainScope: "read", type: "httpHeaderAuth", data: { name: "x-brain-key", value: "${N8N_ROUND_TRIP_READ_KEY}", allowedHttpRequestDomains: "domains", allowedDomains: "api" } },
 ];
 
-/** Saving off, per workflow: the two settings that row 14 of docs/brain-coordinator.md's decision table names, and n8n's other two. */
+/**
+ * Saving off, per workflow: the two settings that row 14 of docs/brain-coordinator.md's decision table names, and
+ * n8n's other two.
+ */
 const SAVING_OFF = { executionOrder: "v1", saveDataSuccessExecution: "none", saveDataErrorExecution: "none", saveManualExecutions: false, saveExecutionProgress: false };
 
 const WORKFLOWS = { one: { path: "round-trip-one", brainCalls: 1 }, two: { path: "round-trip-two", brainCalls: 2 } } as const;
@@ -157,7 +164,10 @@ async function load(envFile: string, n8nBase: string | undefined): Promise<void>
 
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
-/** What the hop answers a request with: n8n's or the REST core's own status and body handed back, 599 when neither answered, 404 for another path. */
+/**
+ * What the hop answers a request with: n8n's or the REST core's own status and body handed back, 599 when neither
+ * answered, 404 for another path.
+ */
 function hopAnswerer(o: { trigger: string; read: string; fetch: Fetch }): (req: Request) => Promise<Response> {
   const passOn = async (r: Response) => new Response(await r.text(), { status: r.status, headers: { "content-type": r.headers.get("content-type") ?? "text/plain" } });
   return async (req) => {
@@ -240,7 +250,11 @@ type Summary = {
   /** The ends of p95's 95% interval; the upper is null when the calls are too few to bound it. */
   p95Low: number; p95High: number | null;
   p99: number; max: number; perSecond: number; failed: number; firstFailure: string | null;
-  /** Each answered call's milliseconds to a hundredth, in the order the calls ended. Every figure above but `perSecond` is taken from these, so each can be had again from the file; `perSecond` is from the batch's own seconds, which are not kept. */
+  /**
+   * Each answered call's milliseconds to a hundredth, in the order the calls ended. Every figure above but
+   * `perSecond` and `failed` is taken from these, so each can be had again from the file; `perSecond` is from the
+   * batch's own seconds, which are not kept.
+   */
   samples: number[];
 };
 function summarise(ms: number[], wallMs: number, failures: string[]): Summary {
@@ -255,7 +269,7 @@ function summarise(ms: number[], wallMs: number, failures: string[]): Summary {
   };
 }
 
-/** What is wrong with an answer, or null: a timed call must answer 2xx with a JSON list of thoughts. */
+/** What is wrong with an answer, or null: a call, warming or timed, must answer 2xx with a JSON list of thoughts. */
 function judge(status: number, text: string): string | null {
   let body: { thoughts?: unknown } | null = null;
   try { body = JSON.parse(text); } catch { /* not JSON: a failure, said below */ }
@@ -264,7 +278,10 @@ function judge(status: number, text: string): string | null {
 
 type Call = () => Promise<{ status: number; text: string }>;
 
-/** `n` calls with `inFlight` of them open at a time, each timed from its start to its whole answer; a failed call is counted and its time left out. */
+/**
+ * `n` calls with `inFlight` of them open at a time, each timed from its start to its whole answer; a failed call
+ * is counted and its time left out.
+ */
 async function batch(call: Call, n: number, inFlight: number): Promise<Summary> {
   const ms: number[] = [], bad: string[] = [];
   let next = 0;
@@ -309,7 +326,10 @@ function callsFor(o: { read: string; fetch: Fetch }): Record<Shape, Call> {
   };
 }
 
-/** The rounds: each shape's turn in its round's order, a timing a turn, with the load read after the warming and a line said a turn. */
+/**
+ * The rounds: each shape's turn in its round's order, a `Timing` a turn, with the load read after the warming and
+ * a line said a turn.
+ */
 async function runRounds(call: Record<Shape, Call>, o: { rounds: number; warm: number; calls: number; atATime: number }, load: () => string, say: (line: string) => void): Promise<Timing[]> {
   const timings: Timing[] = [];
   for (let round = 1; round <= o.rounds; round++) {
@@ -326,7 +346,7 @@ async function runRounds(call: Record<Shape, Call>, o: { rounds: number; warm: n
 
 type Timings = {
   ticket: "SMD-5545"; at: string; calls: number; warm: number; atATime: number; rounds: number;
-  /** What the caller of --time called this run: on a runner, the run's address and attempt. */
+  /** What the caller of --time called this run: on a runner, the run's address, attempt and commit. */
   run: string | null;
   /** The thoughts the brain held as the timing began, by the REST core's own count; null when that was not read. */
   thoughts: number | null;
@@ -387,11 +407,17 @@ async function time(o: TimeOptions): Promise<void> {
 
 // ── The report ──────────────────────────────────────────────────────────────
 
-/** A figure read back from JSON, where a number that was not one is null. */
+/** A figure read back from JSON, where a number that was not one (a NaN) is null. */
 const isFigure = (x: unknown): x is number => typeof x === "number" && Number.isFinite(x);
-/** Whether a shape's turn is a timing: every one of its calls answered, the warming ones and the ones in flight together too, and a p95 to show. */
+/**
+ * Whether a shape's turn is a timing: every one of its calls answered, the warming ones and the ones in flight
+ * together too, and a p95 to show.
+ */
 const isTiming = (x: Timing) => x.warmFailed === 0 && x.oneAtATime.failed === 0 && x.atATime.failed === 0 && isFigure(x.oneAtATime.p95);
-/** p95's interval as text. A file from before the interval was kept has none to give; a null upper end is one the calls were too few to bound. */
+/**
+ * p95's interval as text. A file from before the interval was kept has none to give; a null upper end is one the
+ * calls were too few to bound.
+ */
 const interval = (s: { p95Low?: number | null; p95High?: number | null }) => (!isFigure(s.p95Low) ? "not given" : `${s.p95Low} to ${isFigure(s.p95High) ? s.p95High : s.p95High === null ? "over the largest" : "not given"}`);
 
 function report(t: Timings): string {
@@ -477,7 +503,7 @@ function parseArgs(argv: string[]): { mode: (typeof MODES)[number]; flags: Recor
   return { mode, flags, rest };
 }
 
-/** A count from a flag: whole, at least `min`, or the reason it is refused. */
+/** A count from a flag: whole, of six digits at most and at least `min`, or the reason it is refused. */
 function count(flags: Record<string, string>, name: string, fallback: number, min: number): number | { refused: string } {
   const v = flags[name];
   if (v === undefined) return fallback;
@@ -528,7 +554,8 @@ async function selfCheck(): Promise<void> {
   const [trig, read] = credentials() as any[];
   expect("the trigger's credential is a header whose value the env file gives", trig.type === "httpHeaderAuth" && trig.data.name === TRIGGER_HEADER && trig.data.value === "${N8N_ROUND_TRIP_TRIGGER_KEY}" && !("brainScope" in trig));
   expect("the brain's credential is read scope and pinned to the REST core's host", read.brainScope === "read" && read.data.name === "x-brain-key" && read.data.value === "${N8N_ROUND_TRIP_READ_KEY}" && read.data.allowedHttpRequestDomains === "domains" && read.data.allowedDomains === "api");
-  // The shipped provisioning's own rules on these two, with no n8n: the pin it requires of a brain key, and its scope check against a key record.
+  // The shipped provisioning's own rules on the brain's credential, with no n8n: the pin it requires of a brain
+  // key, and its scope check against a key record.
   const { brainPinProblem, checkBrainKey } = await import(join(HERE, "../deploy/orchestration/provision.ts"));
   const { hashKey } = await import(join(HERE, "../server-portable/auth.ts"));
   const key = "k".repeat(64);
@@ -599,7 +626,8 @@ async function selfCheck(): Promise<void> {
   const part = (f: number): Summary => ({ ...summarise([1], 1, []), failed: f });
   expect("a run's failed calls are every turn's, warming and eight at a time among them", failuresIn([{ round: 1, shape: "one", what: "", loadBefore: "", warmFailed: 1, oneAtATime: part(20), atATime: part(300) }, { round: 1, shape: "two", what: "", loadBefore: "", warmFailed: 0, oneAtATime: part(0), atATime: part(4000) }]) === 4321 && failuresIn([]) === 0);
 
-  // The rounds, with a stand-in call a shape: two's first call fails, and core fails whenever another call is open beside it.
+  // The rounds, with a stand-in call a shape: two's first call fails, and core fails whenever another call is
+  // open beside it.
   const dialledShapes: Shape[] = [];
   let openNow = 0;
   const standIn = (shape: Shape): Call => async () => {
@@ -623,12 +651,12 @@ async function selfCheck(): Promise<void> {
   const since = sinceN8n(startedMs, { n8nStarted: "2026-12-19T00:00:00.078136778Z", n8nHealthy: "2026-12-19T00:00:30Z" });
   expect("the seconds to the timing's start are counted from n8n's start and from its being healthy, each from its own moment, and not at all from one not given", since.secondsSinceN8nStarted === 180 && since.secondsSinceN8nHealthy === 150 && sinceN8n(startedMs, { n8nStarted: null, n8nHealthy: null }).secondsSinceN8nHealthy === null && sinceN8n(startedMs, { n8nStarted: null, n8nHealthy: "2026-12-19T00:02:00Z" }).secondsSinceN8nStarted === null);
 
-  // The order of the rounds.
+  // The shapes' order in a round.
   expect("odd rounds time one, two, core, hop-core; even rounds the reverse", orderOf(1).join() === "one,two,core,hop-core" && orderOf(2).join() === "hop-core,core,two,one" && orderOf(3).join() === orderOf(1).join());
   const twoRounds = [...orderOf(1), ...orderOf(2)];
   expect("over two rounds neither n8n shape is timed twice back to back: one is first and last, two second and next to last", twoRounds.indexOf("one") === 0 && twoRounds.lastIndexOf("one") === 7 && twoRounds.indexOf("two") === 1 && twoRounds.lastIndexOf("two") === 6);
 
-  // The report. A crafted run: 300 samples a turn, 284 of them 40 ms and 16 at the turn's p95.
+  // The report. A crafted run: 300 samples a batch, 284 of them 40 ms and 16 at the batch's p95.
   const sum = (p95: number, o: Partial<Summary> = {}): Summary => ({ n: 300, p50: 40, p95, p95Low: p95 - 5, p95High: p95 + 7, p99: p95 + 9, max: p95 + 20, perSecond: 20, failed: 0, firstFailure: null, samples: Array.from({ length: 300 }, (_, i) => (i < 284 ? 40 : p95)), ...o });
   const crafted: Timings = {
     ticket: "SMD-5545", at: "2026-12-19T00:00:00.000Z", calls: 300, warm: 30, atATime: 8, rounds: 2, run: "https://example.test/runs/1 (attempt 1)", thoughts: 50,
@@ -662,15 +690,17 @@ async function selfCheck(): Promise<void> {
   const oneRound = report({ ...crafted, rounds: 1, timings: crafted.timings.filter((x) => x.round === 1) });
   expect("one round is one turn a shape and three rounds are three", lineOf(oneRound, "two") === `${TWO}p95 99.9 (94.9 to 106.9) ms over 1 turn(s). At or under the 100 ms bar in 1; the whole interval at or under it in 0, wholly over it in 0, across it in 1.` && lineOf(report(three), "two").includes("ms over 3 turn(s). At or under the 100 ms bar in 3;"));
   expect("with no failed call the report has no line about failures", !text.includes("failed, so") && !text.includes("no timing") && !text.includes("this run is red"));
-  // A run with failed calls, as JSON gives it back: a p95 that was not a number is null. Round 1 of two has none answered; round 2 has some.
+  // A run with failed calls, as JSON gives it back: a p95 that was not a number is null. In round 1 none of
+  // `two`'s one-at-a-time calls answered; in round 2 some did.
   const sad = report(asRead(withTwo((x) => (x.round === 1 ? { ...x, oneAtATime: sum(NaN, { n: 0, p50: NaN, p95Low: NaN, p95High: null, max: NaN, failed: 300, samples: [] }) } : { ...x, warmFailed: 2, oneAtATime: sum(12, { n: 10, failed: 290 }), atATime: sum(300, { p50: 200, perSecond: 41.5, failed: 5 }) }))));
   expect("a turn whose calls all failed, or some did, is no timing: its row keeps the calls answered and the failures and marks the rest", sad.includes("| 1 | caller → hop → n8n: trigger → two brain calls → answer | 0 | no timing | no timing | no timing | no timing | 300 | no timing | no timing | no timing | 300 | 0.1 0.4 0.3 |") && sad.includes("| 2 | caller → hop → n8n: trigger → two brain calls → answer | 10 | no timing | no timing | no timing | no timing | 300 | no timing | no timing | no timing | 297 | 0.2 0.4 0.3 |") && lineOf(sad, "two") === `${TWO}no turn of 2 was a timing.`);
   expect("a run with a failed call opens by saying how many, the warming ones among them, and that it is red and counted for neither shape", sad.includes("**597 call(s) failed, so this run is red: count it for neither shape.** A turn with a failed call, a warming one too, is no timing and is marked below.") && sad.indexOf("**597 call(s) failed") < sad.indexOf("- Timed at"));
   expect("the other shape's turns are still shown for what they are", lineOf(sad, "one") === lineOf(text, "one"));
-  // One round of a shape good and one failed: the good one alone is listed and counted.
+  // One turn of a shape good and one failed: the good one alone is listed and counted.
   const mixed = report(asRead(withTwo((x) => (x.round === 1 ? { ...x, oneAtATime: sum(12, { n: 10, p95Low: 5, p95High: 20, failed: 290 }) } : { ...x, oneAtATime: sum(120, { p95Low: 110, p95High: 130 }) }))));
   expect("a shape with one failed turn and one good turn lists and counts the good one alone, and says one is left out", lineOf(mixed, "two") === `${TWO}p95 120 (110 to 130) ms over 1 turn(s). At or under the 100 ms bar in 0; the whole interval at or under it in 0, wholly over it in 1, across it in 0. 1 more turn(s) had a failed call or no p95 and is not counted.`);
-  // Only the warming calls failed, or only the calls in flight together: the turn's figures stand in the JSON, and it is still no timing.
+  // Only the warming calls failed, or only the calls in flight together: the turn's figures stand in the JSON,
+  // and it is still no timing.
   const warmOnly = report(asRead(withTwo((x) => (x.round === 2 ? { ...x, warmFailed: 3 } : x))));
   const flightOnly = report(asRead(withTwo((x) => (x.round === 2 ? { ...x, atATime: sum(300, { p50: 200, perSecond: 41.5, failed: 1 }) } : x))));
   const lone = `${TWO}p95 99.9 (94.9 to 106.9) ms over 1 turn(s). At or under the 100 ms bar in 1; the whole interval at or under it in 0, wholly over it in 0, across it in 1. 1 more turn(s) had a failed call or no p95 and is not counted.`;
