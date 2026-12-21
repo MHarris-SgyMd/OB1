@@ -14,9 +14,9 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DEFAULT_LIMITS, isDefaultLimits, limitsText } from "./gates.ts";
-import { installDir, BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, claimFactsFor, RUNNER_MADE, RUN_LIMITS, STATE_DIR, runInputFor, runLimitsOf, SWEEP_PENDING, automationMoves, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, outcomeWords, gitDown, gitRunner, heldAfterStepZero, installCommit, runnerFor, sessionLimitsFor, hostNamesOf, hostPathsFor, liveDepsFor, runDepsFor, withMainNow, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
+import { installDir, BARE_REPO, PLACEHOLDER_BOT, PUBLISH_BASE, claimFactsFor, RUNNER_MADE, RUN_LIMITS, STATE_DIR, runInputFor, runLimitsOf, SWEEP_PENDING, automationMoves, baseClaudeProblem, classReadApart, ensureBareRepo, ensureConfigDir, execEnv, exitOf, outcomeWords, gitDown, gitRunner, heldAfterStepZero, installCommit, runnerFor, sessionLimitsFor, hostNamesOf, hostPathsFor, liveDepsFor, runDepsFor, withMainNow, livePublishFor, loadRunner, lockBareRepo, main, openRunLines, stepZero, stepZeroClaudes, stepZeroDeps, parseCommitlint, parseNamed, parseVerify, publishSetup, readAutomation, readsBeforeClaim, remoteBranch, runBot, runTaken, sessionPaths, strayRefs, sweepBareRepo, takeTicket, ticketFor, writeBotConfig, type AutomationRule, type Board, type ExecCtx, type ExecEnv, type Io } from "./live-run.ts";
 import { GIT_SAFE, sha256Text, type Config, type Runner } from "./facts.ts";
-import { APP_KEY_FILE } from "./github.ts";
+import { APP_KEY_FILE, GITHUB_MAIN_REF } from "./github.ts";
 import { START_FLAGS, startFlagsProblem } from "./dry-run.ts";
 import { prepareClone } from "./clone.ts";
 import { prepareReviewCheckout } from "./run.ts";
@@ -50,7 +50,7 @@ function throwingGql(e: Error): Gql {
 }
 
 /** A stub git: each call's reply by the subcommand it runs, so ensureBareRepo runs with no real git. */
-function stubGit(opts: { initCode?: number; fetchCode?: number; rev?: string; config?: string; refs?: string | string[]; gcCode?: number; fsck?: string } = {}): { git: GitRun; calls: string[][] } {
+function stubGit(opts: { initCode?: number; fetchCode?: number; rev?: string; config?: string; refs?: string | string[]; gcCode?: number; fsck?: string; symrefCode?: number } = {}): { git: GitRun; calls: string[][] } {
   const calls: string[][] = [];
   // A list of listings answers one per call, the last repeated.
   const listings = Array.isArray(opts.refs) ? [...opts.refs] : [opts.refs ?? "refs/heads/main\n"];
@@ -58,6 +58,8 @@ function stubGit(opts: { initCode?: number; fetchCode?: number; rev?: string; co
     calls.push(args);
     if (args.includes("init")) return { code: opts.initCode ?? 0, stdout: "", stderr: opts.initCode ? "init boom" : "" };
     if (args.includes("for-each-ref")) return { code: 0, stdout: listings.length > 1 ? (listings.shift() as string) : listings[0], stderr: "" };
+    // No symbolic ref at a kept name (review pass 8), or a read that fails (`symrefCode`, review pass 9).
+    if (args.includes("symbolic-ref") && args.includes("-q")) return { code: opts.symrefCode ?? 1, stdout: "", stderr: opts.symrefCode ? "symref boom" : "" };
     if (args.includes("--get")) return { code: 1, stdout: "", stderr: "" }; // no remote.origin: a repository the runner made
     if (args.includes("gc")) return { code: opts.gcCode ?? 0, stdout: "", stderr: opts.gcCode ? "gc boom" : "" };
     if (args.includes("fsck")) return { code: 0, stdout: opts.fsck ?? "", stderr: "" };
@@ -320,6 +322,13 @@ export async function selfCheck(): Promise<number> {
       const r = ensureBareRepo(git, made("l.git"), "/some/checkout");
       return !r.ok && r.problem.includes("fetch main") && r.problem.includes("the sweep deleted 1 stray ref(s)");
     }, "a fetch that fails after a sweep says what the sweep deleted, since that is not undone");
+    await ok(() => {
+      // SMD-5327 PR 2b review pass 9: `symbolic-ref -q` failing (128) at a kept name, beside a stray, is no answer.
+      const bare = made("m.git");
+      const { git, calls } = stubGit({ refs: "refs/heads/main\nrefs/heads/wip\n", symrefCode: 128 });
+      const r = sweepBareRepo(git, bare);
+      return !r.ok && r.problem === "reading whether the bare repo's refs/heads/main is a symbolic ref failed: symref boom" && !calls.some((c) => c.includes("update-ref") || c.includes("gc")) && !existsSync(join(bare, SWEEP_PENDING));
+    }, "a read of whether a kept name is a symbolic ref that fails stops the sweep, saying so, before any ref is deleted or a marker written (review pass 9)");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -361,7 +370,9 @@ export async function selfCheck(): Promise<number> {
   }
 
   console.log("the refs the bare repo may hold");
-  await ok(() => JSON.stringify(strayRefs("refs/heads/main\nrefs/heads/agent/smd-9-x\nrefs/heads/agent/smd-12-a-b\n")) === "[]", "main and the runner's agent/ branches are kept");
+  await ok(() => JSON.stringify(strayRefs(`refs/heads/main\nrefs/heads/agent/smd-9-x\nrefs/heads/agent/smd-12-a-b\n${GITHUB_MAIN_REF}\n`)) === "[]", "main, the runner's agent/ branches and GitHub's main as the runner fetched it are kept (SMD-5327 PR 2b review pass 6)");
+  await ok(() => JSON.stringify(strayRefs("refs/runner/github-mainx\nrefs/runner/github-main/x\nrefs/runner/other\nrefs/heads/runner/github-main\nrefs/runner\n")) === JSON.stringify(["refs/runner/github-mainx", "refs/runner/github-main/x", "refs/runner/other", "refs/heads/runner/github-main", "refs/runner"]), "any other name under refs/runner/, or one only like GitHub's main's, is a stray");
+  await ok(() => JSON.stringify(strayRefs(`refs/heads/main \n${GITHUB_MAIN_REF} refs/heads/agent/smd-9-x\nrefs/heads/agent/smd-9-x \nrefs/heads/agent/smd-9-y refs/heads/main\n`)) === JSON.stringify([GITHUB_MAIN_REF, "refs/heads/agent/smd-9-y"]) && JSON.stringify(strayRefs("refs/heads/main refs/heads/agent/smd-9-x\n")) === JSON.stringify(["refs/heads/main"]), "a symbolic ref at a kept name, as for-each-ref lists it with %(symref), is a stray: GitHub's main, an agent/ branch or main itself (SMD-5327 PR 2b review pass 7)");
   await ok(() => JSON.stringify(strayRefs("refs/heads/main\nrefs/heads/private-wip\nrefs/tags/v1\nrefs/replace/abc\nrefs/notes/commits\nrefs/remotes/origin/HEAD\nrefs/heads/mainx\nrefs/heads/agent\nrefs/heads/x/agent/y\nrefs/heads/main/x\n")) === JSON.stringify(["refs/heads/private-wip", "refs/tags/v1", "refs/replace/abc", "refs/notes/commits", "refs/remotes/origin/HEAD", "refs/heads/mainx", "refs/heads/agent", "refs/heads/x/agent/y", "refs/heads/main/x"]), "every other ref is a stray: a branch, a tag, a replace ref, a note, a remote, and a name that only starts or ends like a kept one");
 
   // A real main checkout: a remote with main, the checkout cloned from it, then a branch of unpushed work in the
@@ -486,6 +497,40 @@ export async function selfCheck(): Promise<number> {
       const r = ensureBareRepo(git, fresh, checkout);
       return r.ok && r.swept === 0 && !existsSync(join(fresh, SWEEP_PENDING)) && holds(fresh, inFlight) && JSON.stringify(refsOf(fresh)) === JSON.stringify(["refs/heads/agent/smd-9-x", "refs/heads/agent/smd-9-z", "refs/heads/main"]);
     }, "once that import's ref lands, the next run, with no stray left, finishes the pending sweep, keeps the import, and removes the marker");
+    // SMD-5327 PR 2b review pass 6: GitHub's main as the runner last fetched it (github.ts fetchMain), past the
+    // checkout's origin/main, is kept by the sweep with the days-old commit only it reaches; a stray beside it goes.
+    const githubMain = must(["-C", fresh, "commit-tree", "-p", originMain, "-m", "GitHub's main, past the checkout's", `${originMain}^{tree}`]);
+    utimesSync(objectFile(fresh, githubMain), days, days);
+    must(["-C", fresh, "update-ref", GITHUB_MAIN_REF, githubMain]);
+    must(["-C", fresh, "update-ref", "refs/runner/other", githubMain]);
+    await ok(() => {
+      const r = ensureBareRepo(git, fresh, checkout);
+      return r.ok && r.swept === 1 && r.base === originMain && holds(fresh, githubMain) && must(["-C", fresh, "rev-parse", GITHUB_MAIN_REF]) === githubMain
+        && JSON.stringify(refsOf(fresh)) === JSON.stringify(["refs/heads/agent/smd-9-x", "refs/heads/agent/smd-9-z", "refs/heads/main", GITHUB_MAIN_REF]);
+    }, "the sweep keeps GitHub's main as the runner fetched it, and the commit only it reaches, deleting the stray beside it; main is still the checkout's origin/main");
+    // Review pass 7: a symbolic ref planted at a kept name is a stray: --plan refuses, naming it, and the sweep deletes
+    // the symbolic ref itself, never the ref it names.
+    const agentAt = must(["-C", fresh, "rev-parse", "refs/heads/agent/smd-9-x"]);
+    // The commit the ref held stays reachable (a branch of its own), so the sweep's check after its prune reads clean.
+    must(["-C", fresh, "update-ref", "refs/heads/agent/smd-9-gh", githubMain]);
+    must(["-C", fresh, "symbolic-ref", GITHUB_MAIN_REF, "refs/heads/agent/smd-9-x"]);
+    await ok(() => {
+      const plan = sweepBareRepo(git, fresh, false);
+      const r = ensureBareRepo(git, fresh, checkout);
+      return !plan.ok && plan.problem.includes(`1 stray ref(s), ${GITHUB_MAIN_REF}`) && r.ok && r.swept === 1 && git(["-C", fresh, "rev-parse", "-q", "--verify", GITHUB_MAIN_REF]).code !== 0 && must(["-C", fresh, "rev-parse", "refs/heads/agent/smd-9-x"]) === agentAt
+        && JSON.stringify(refsOf(fresh)) === JSON.stringify(["refs/heads/agent/smd-9-gh", "refs/heads/agent/smd-9-x", "refs/heads/agent/smd-9-z", "refs/heads/main"]);
+    }, "a symbolic ref at GitHub's main's name is a stray: --plan refuses naming it, and the sweep deletes it, leaving the branch it named (review pass 7)");
+    // Review pass 8: a symbolic ref whose target is missing, which for-each-ref never lists, at each fixed kept name.
+    for (const name of [GITHUB_MAIN_REF, "refs/heads/main"]) {
+      must(["-C", fresh, "symbolic-ref", name, "refs/heads/ghost"]);
+      await ok(() => {
+        const listed = must(["-C", fresh, "for-each-ref", "--format=%(refname)"]).split("\n").includes(name);
+        const plan = sweepBareRepo(git, fresh, false);
+        const r = ensureBareRepo(git, fresh, checkout);
+        return !listed && !plan.ok && plan.problem.includes(`1 stray ref(s), ${name}`) && r.ok && r.swept === 1 && git(["-C", fresh, "symbolic-ref", "-q", name]).code === 1
+          && must(["-C", fresh, "rev-parse", "refs/heads/main"]) === originMain && git(["-C", fresh, "rev-parse", "-q", "--verify", GITHUB_MAIN_REF]).code !== 0;
+      }, `a symbolic ref at ${name} to a ref that doesn't exist, which for-each-ref doesn't list, is a stray all the same: --plan names it, and the sweep deletes it (review pass 8)`);
+    }
 
     // An object written in the sweep's own start second: git prunes what is not past the date it is given, so the date
     // must be a second before the start's, or this object goes. A stray branch makes the sweep due.
@@ -593,6 +638,41 @@ export async function selfCheck(): Promise<number> {
       try { ensureConfigDir({ runnerGit: git, bareRepo: "/x.git", base: "b".repeat(40) }, configDir); } catch (e) { threw = (e as Error).message; }
       return threw.includes("ELOOP") && !existsSync(target);
     }, "a dangling link at the config directory's CLAUDE.md is refused at the write, and the link's target stays unwritten");
+    // SMD-5562: the base's CLAUDE.md read before the claim, so one that imports a file refuses the run, not each ticket.
+    const base = "c".repeat(40);
+    const claudeGit = (text: string | null, how: "ok" | "show-fails" | "bad-base" = "ok"): { git: GitRun; asked: string[][] } => {
+      const asked: string[][] = [];
+      const git: GitRun = (args) => {
+        asked.push(args);
+        if (args.includes("ls-tree")) return how === "bad-base" ? { code: 128, stdout: "", stderr: "fatal: not a tree object\n" } : { code: 0, stdout: text === null ? "" : "CLAUDE.md\n", stderr: "" };
+        return how === "show-fails" || text === null ? { code: 128, stdout: "", stderr: "fatal: bad object\n" } : { code: 0, stdout: text, stderr: "" };
+      };
+      return { git, asked };
+    };
+    await ok(() => { const g = claudeGit("# House rules\nMail bot@agent-runner.invalid.\n"); return baseClaudeProblem(g.git, "/x.git", base) === null && JSON.stringify(g.asked) === JSON.stringify([["-C", "/x.git", "ls-tree", "--name-only", base, "--", "CLAUDE.md"], ["-C", "/x.git", "show", `${base}:CLAUDE.md`]]); }, "a base CLAUDE.md that imports nothing is no problem, read from the bare repository at the base");
+    await ok(() => baseClaudeProblem(claudeGit(null).git, "/x.git", base) === null, "a base with no CLAUDE.md is none: the sessions get an empty one");
+    await ok(() => baseClaudeProblem(claudeGit("# House rules\nAsk *@maintainer* first.\n").git, "/x.git", base)?.startsWith(`main's CLAUDE.md at ${base.slice(0, 9)} imports @maintainer*`) === true, "a base CLAUDE.md with an import-like @ is refused before the claim, naming it");
+    await ok(() => baseClaudeProblem(claudeGit("x", "show-fails").git, "/x.git", base)?.includes("git can't show the base's CLAUDE.md (fatal: bad object)") === true, "a CLAUDE.md git lists but can't show is refused, not taken as none");
+    await ok(() => { const g = claudeGit("# Keys at @~/.ssh/id_ed25519\n", "bad-base"); return baseClaudeProblem(g.git, "/x.git", base)?.includes("git can't list the base") === true && g.asked.length === 1; }, "a base git can't list is refused, not taken as one without a CLAUDE.md (review pass 2)");
+    // The same on real git, which CI's runners have: a commit with an importing CLAUDE.md, one without, and a base that isn't one.
+    await ok(() => {
+      const repo = join(filesRoot, "claude-repo");
+      const realGit: GitRun = (args) => {
+        const r = Bun.spawnSync(["git", ...args], { stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: filesRoot, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+        return { code: r.exitCode ?? -1, stdout: r.stdout.toString(), stderr: r.stderr.toString() };
+      };
+      const commit = (files: Record<string, string>): string => {
+        for (const [f, t] of Object.entries(files)) writeFileSync(join(repo, f), t);
+        realGit(["-C", repo, "add", "-A"]);
+        realGit(["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t.invalid", "commit", "-q", "-m", "t"]);
+        return realGit(["-C", repo, "rev-parse", "HEAD"]).stdout.trim();
+      };
+      mkdirSync(repo);
+      realGit(["init", "-q", repo]);
+      const without = commit({ "notes.txt": "r\n" });
+      const imports = commit({ "CLAUDE.md": "# Rules\nSee **@~/.ssh/id_ed25519**.\n" });
+      return baseClaudeProblem(realGit, repo, without) === null && baseClaudeProblem(realGit, repo, imports)?.includes("imports @~/.ssh/id_ed25519**") === true && baseClaudeProblem(realGit, repo, "0".repeat(40))?.includes("git can't list the base") === true;
+    }, "on real git: a base without CLAUDE.md is none, one whose CLAUDE.md imports a file is refused, and a commit that isn't there can't be listed (review pass 2)");
   } finally {
     rmSync(filesRoot, { recursive: true, force: true });
   }
@@ -886,6 +966,7 @@ export async function selfCheck(): Promise<number> {
     await ok(() => highPlan.code === 0 && highOut.join("\n").includes("limits:   high: limits.runsPerDay is 40, ten times its default (3) or more"), "a limit past ten times its default: the plan warns of it, and plans all the same");
     await ok(() => existsSync(join(planState, "repo.git.lock")) && planText.includes(`no probe stamp at ${join(planState, "probe-stamp.json")}`), "the plan took the lock, and read the stamp, of the self-check's own state directory, not the runner's");
     await ok(() => planText.includes("  packages: not read here: this checkout (") && planText.includes(`is not the runner's install, and the record is of the install's packages alone. There is no install at ${join(planState, INSTALL_DIR)} yet: \`setup.ts checkout\` makes one.`) && planText.includes("loads this checkout's own node_modules, which nothing checks") && !planText.includes("  packages: NO"), "the plan's line for the install's packages: from this checkout, which is not the state directory's install, it says they are not read here, that the state directory the plan was given has no install yet, and what a run from here would load (SMD-5376)");
+    await ok(() => /\n {2}CLAUDE\.md: (imports no file: the sessions may load it|NO — .+)\n/.test(`${planText}\n`), "the plan says what an execute will make of main's CLAUDE.md, before the claim (SMD-5562 review pass 2)");
     // The plan from the install itself: the state directory's install is made a link to this checkout, which pins a
     // package no record there covers, and a git that finds nothing changed under its scripts/.
     symlinkSync(installDir(), join(planState, INSTALL_DIR));
@@ -1492,10 +1573,15 @@ export async function selfCheck(): Promise<number> {
           chmodSync(join(sharedRunner, "anthropic.key"), 0o644);
           const openKey = await runTaken(env, taken.taken, noZero);
           await ok(() => openKey.kind === "refused" && openKey.message.includes("owner-only"), "an Anthropic key others can read is refused");
+          chmodSync(join(sharedRunner, "anthropic.key"), 0o600);
+          // Main's CLAUDE.md importing a file refuses the run itself, after the packages' check (which a run from this
+          // checkout passes) and before the macOS checks, the stamp and the claim (SMD-5562 review pass 3).
+          const importingGit: GitRun = (args, opts) => (args.includes("ls-tree") ? { code: 0, stdout: "CLAUDE.md\n", stderr: "" } : args.includes("show") && args.some((a) => a.endsWith(":CLAUDE.md")) ? { code: 0, stdout: "# Rules\nSee *@~/.ssh/id_ed25519*.\n", stderr: "" } : env.io.git(args, opts));
+          const importing = await runTaken({ ...env, io: { ...env.io, git: importingGit } }, taken.taken, noZero);
+          await ok(() => importing.kind === "refused" && importing.code === 2 && importing.scope === "run" && importing.message.startsWith("main's CLAUDE.md at ") && importing.message.includes("imports @~/.ssh/id_ed25519*"), "runTaken: main's CLAUDE.md importing a file refuses the run itself, about the run, before the macOS checks, the stamp and its claim");
           // The install's run-time packages (SMD-5376). A run from the state directory's install, one that pins a
           // package no record covers: refused, by the state directory the run was given. A run from this checkout,
           // which is not that install, is not the packages' to refuse (review pass 1).
-          chmodSync(join(sharedRunner, "anthropic.key"), 0o600);
           const fixtureInstall = join(env.state, INSTALL_DIR);
           mkdirSync(join(fixtureInstall, "scripts", "agent-runner"), { recursive: true });
           writeFileSync(join(fixtureInstall, "scripts", "package.json"), JSON.stringify({ name: "t", dependencies: { "a-package": "1.0.0" } }));
@@ -1512,9 +1598,10 @@ export async function selfCheck(): Promise<number> {
           const dirtyScripts = await runTaken({ ...env, install: fixtureInstall, io: { ...env.io, git: dirtyGit } }, taken.taken, noZero);
           const statusUnread = await runTaken({ ...env, install: fixtureInstall }, taken.taken, noZero);
           await ok(() => dirtyScripts.kind === "refused" && dirtyScripts.message.startsWith("the install's packages don't hold: the install has changes of its own under scripts/ (1 path(s): ?? scripts/agent-runner/package.json)") && statusUnread.kind === "refused" && statusUnread.message.includes("under scripts/ couldn't be read (no git"), "runTaken: from the install, a path git finds added under scripts/ refuses the run before the packages are read, the put node_modules no such path; and so does a status git can't give (review pass 2)");
-          // From this checkout the run goes on past the packages to the developer directory's check, which is macOS's:
-          // on Linux it throws for want of xcode-select (the reason no other case here goes past the packages). Either
-          // answer shows the packages did not refuse; a refusal that names them, and a throw from anything but that
+          // From this checkout the run goes on past the packages, to main's CLAUDE.md, which this fixture's base can't be
+          // listed for (SMD-5562), or past it to the developer directory's check, which is macOS's and on Linux throws for
+          // want of xcode-select (the reason no other case here goes past the packages). Each answer shows the packages did
+          // not refuse; a refusal that names them, and a throw from anything but that
           // step (the packages' own reading among them), is what this row forbids.
           const elsewhere = await runTaken(env, taken.taken, noZero).then((r) => (r.kind === "refused" ? r.message : `ran: ${r.kind}`), (e: unknown) => `threw past the packages: ${String((e as Error)?.message ?? e).slice(0, 120)}`);
           await ok(() => !elsewhere.includes("packages don't hold") && !elsewhere.startsWith("ran: ") && (!elsewhere.startsWith("threw past the packages") || elsewhere.includes("xcode-select")), `runTaken: from a checkout that is not the state directory's install, the packages are not what refuses: no record covers that checkout, and the checks after decide (${elsewhere.slice(0, 100)})`);
