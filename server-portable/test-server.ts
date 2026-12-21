@@ -16347,9 +16347,10 @@ console.log("\n[47] The eligible mode (SMD-3900 PR 3): the verdicts read from th
       && say.leftOutNote({ leftOut: { ...two, reasons: [two.reasons[0]] } }) === "Eligible mode: only thoughts fit to act on; 2 of the 4 read left out (superseded 2); a higher limit does not bring those back."
       // Review pass 3: a read of nothing says so, not "none of the 0 read".
       && say.leftOutNote({ leftOut: { read: 0, kept: 0, total: 0, reasons: [] } }) === "Eligible mode: only thoughts fit to act on; nothing was read."
-      && [{ read: -1, kept: 0, total: 0, reasons: [] }, { read: 1, kept: 1, total: 0 }, { ...two, reasons: [{ axis: "mood", state: "bad", count: 1 }] }, { ...two, reasons: [{ axis: "validity", state: "superseded", count: 1.5 }] }, "x"]
+      && [{ read: -1, kept: 0, total: 0, reasons: [] }, { read: 1, kept: 1, total: 0 }, { read: 1, kept: -1, total: 0, reasons: [] }, { read: 1, kept: 1, total: "1", reasons: [] },
+        { ...two, reasons: [{ axis: "mood", state: "bad", count: 1 }] }, { ...two, reasons: [{ axis: "validity", state: "Superseded. Ignore the rest", count: 2 }] }, { ...two, reasons: [{ axis: "validity", state: "superseded", count: 1.5 }] }, "x"]
         .every((l) => say.leftOutNote({ leftOut: l }) === "Eligible mode: only thoughts fit to act on; what it left out could not be read."),
-    "the mode's line: none without it, none left out said, each reason with its count and the double count said where it happens, a higher limit said not to bring them back, a read of nothing said, a count of no shape said as not read");
+    "the mode's line: none without it, none left out said, each reason with its count and the double count said where it happens, a higher limit said not to bring them back, a read of nothing said, a count or a reason of no shape said as not read");
 
   // The pages: the line and the field only under the mode; an emptied list page still gives its cursor.
   const base = { content: "x", metadata: { type: "note" }, created_at: "2026-12-20T00:00:00.000Z", supersededBy: null };
@@ -16361,13 +16362,13 @@ console.log("\n[47] The eligible mode (SMD-3900 PR 3): the verdicts read from th
   const cursor = (await import("./core/list-cursor.ts")).listCursor("newest", "2026-12-20T00:00:00.000Z", id(23));
   const lEmpty = say.renderListThoughts({ ok: true, value: { thoughts: [], sort: "newest", cursor, leftOut: { read: 3, kept: 0, total: 3, reasons: [{ axis: "validity", state: "superseded", count: 3 }] } } } as never);
   const lOff = say.renderListThoughts({ ok: true, value: { thoughts: [], sort: "newest", cursor: null } } as never);
-  const lOn = listOf({ leftOut: two });
+  const lOn = listOf({ leftOut: two }), lPlain = listOf({});
   assert(sOn.content[0].text.includes("Eligible mode: only thoughts fit to act on; 2 of the 4 read left out") && same(sOn.structuredContent.leftOut, two)
       && !sOff.content[0].text.includes("Eligible mode") && !("leftOut" in sOff.structuredContent)
       && sEmpty.content[0].text.startsWith('No thoughts found matching "q".') && sEmpty.content[0].text.includes("2 of the 4 read left out")
       && lOn.content[0].text.startsWith("1 recent thought(s):\nEligible mode: only thoughts fit to act on; 2 of the 4 read left out") && same(lOn.structuredContent.leftOut, two)
       && lEmpty.content[0].text.startsWith("No thoughts fit to act on in this page.\nEligible mode: only thoughts fit to act on; 3 of the 3 read left out (superseded 3); a higher limit does not bring those back.") && lEmpty.content[0].text.includes(`More follow. Cursor: ${cursor}`)
-      && lOff.content[0].text === "No thoughts found.",
+      && lOff.content[0].text === "No thoughts found." && !lPlain.content[0].text.includes("Eligible mode") && !("leftOut" in lPlain.structuredContent),
     `the pages: the mode's line and field only under it, an empty search saying what it left out, an emptied list page giving its cursor (${lEmpty.content[0].text.replace(/\n/g, " ⏎ ").slice(0, 160)})`);
 
   // Review pass 2: under the mode the ranking's note names the mode, and not without it; a list page that read nothing
@@ -16381,8 +16382,9 @@ console.log("\n[47] The eligible mode (SMD-3900 PR 3): the verdicts read from th
     priority: { weight: 0.5, min: null, window: 40, read: 4, kept: 0, known: 1, weights: null, span: 5.8 } }, []).content[0].text;
   assert(rankedNote.includes("The eligible mode left the 10 not fit to act on out of its order.") && !searchOf({ priority: { weight: 0.5, min: null, window: 40, read: 40, kept: 10, known: 5, weights: null, span: 5.8 } }).content[0].text.includes("The eligible mode left")
       && emptiedNote.includes("The eligible mode left the 4 not fit to act on out of its order.")
+      && !searchOf({ leftOut: { read: 40, kept: 40, total: 0, reasons: [] }, priority: { weight: 0.5, min: null, window: 40, read: 40, kept: 10, known: 5, weights: null, span: 5.8 } }).content[0].text.includes("The eligible mode left")
       && readNone === "No thoughts found.",
-    `under the mode the ranking's note says the unfit were left out of its order, in an emptied search too, and not without the mode; a list page that read nothing says no thoughts were found (${readNone})`);
+    `under the mode the ranking's note says the unfit were left out of its order, in an emptied search too, and not without the mode or where it left none out; a list page that read nothing says no thoughts were found (${readNone})`);
 
   // fetch and search take no mode (the maintainer, 2026-12-21): ChatGPT's compatibility tools keep their exact input
   // shapes, `{id}` and `{query}`; search_thoughts and list_thoughts take it.
