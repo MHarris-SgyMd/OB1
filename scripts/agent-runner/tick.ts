@@ -36,6 +36,7 @@ import { START_FLAGS, dryRun, spawner, startFlagsProblem, type Deps, type DryRun
 import { SAFE_REQUEST, TIME_LIMITS, readBoard, type Config, type Fetch, type Runner } from "./facts.ts";
 import { isRateLimited, type Gql } from "../../db/linear-api.ts";
 import { takenFirst } from "./select.ts";
+import { mirrorLabels } from "./mirror.ts";
 import { linearDown, linearRefused } from "./board.ts";
 import { STATE_DIR, ensureBareRepo, execEnv, exitOf, loadRunner, lockBareRepo, parseArgs, processIo, runTaken, stepZero, takeTicket, type Board, type Io } from "./live-run.ts";
 import { checkGates, clearOutages, holdAwake, limitsWarnings, lockTick, noteOutage, writeKillSwitch, type AwakeSpawn } from "./gates.ts";
@@ -59,10 +60,11 @@ const lineOf = (io: TickIo, m: string): string => `${clockOf(io).toISOString()} 
 
 /**
  * The selection's deps (dry-run.ts `dryRun`) as the tick gives them: its readers and keys, and the runner's records, so
- * its own claims next door hold nothing (SMD-5415, near.ts).
+ * its own claims next door hold nothing (SMD-5415, near.ts), and the labelled tickets, which the mirror takes the label
+ * off when no approval counts (SMD-5000 PR 2b, mirror.ts).
  */
 export function selectionDeps(a: { gql: Deps["gql"]; run: Runner; fetch: Fetch; brainKey: string | null; githubToken: string | null; state: string; runnerDir: string }): Deps {
-  return { gql: a.gql, run: a.run, fetch: a.fetch, keys: { brain: a.brainKey, github: a.githubToken }, own: { state: a.state, runnerDir: a.runnerDir } };
+  return { gql: a.gql, run: a.run, fetch: a.fetch, keys: { brain: a.brainKey, github: a.githubToken }, own: { state: a.state, runnerDir: a.runnerDir }, listLabelled: true };
 }
 
 /**
@@ -210,6 +212,10 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
     return fail(`the selection failed, GitHub and Linear having answered: ${mask((e as Error).message)}`);
   }
   if (picked.approvalsNote) { say(`no run: approvals can't be read: ${mask(picked.approvalsNote)}`); return 0; }
+  // The approvals mirrored onto agent-ready (SMD-5000 PR 2b), before any run: each line said, a failure left for the next
+  // tick, never this tick's end.
+  if (picked.labelledNote) say(`mirror: ${mask(picked.labelledNote)}, so no label is taken off this tick`);
+  for (const line of await mirrorLabels(picked, { gql, fetch: safeFetch, brainKey, cfg })) say(mask(line));
   if (picked.claimsNote) { say(`no run: claims can't be read: ${mask(picked.claimsNote)}`); return 0; }
   const candidates = candidatesOf(picked);
   if (candidates.length === 0) { say(`no run: no ticket to take (${picked.tickets} open ticket(s) with an open approval)`); return 0; }
