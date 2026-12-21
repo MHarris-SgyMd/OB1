@@ -58,7 +58,7 @@ import { isDefaultLimits, limitsText, limitsWarnings, usd } from "./gates.ts";
 import { RUN_LIMITS, parseOptions, runLimitsOf } from "./limits.ts";
 import { run, type RunDeps, type RunInput, type RunSession, type SessionRequest } from "./run.ts";
 import { liveRun, type LiveDeps, type LivePublish, type LiveResult } from "./live.ts";
-import { APP_KEY_FILE, PEM_SHAPE, appClient, canSign, botIdentity, botLogin, prReads, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
+import { APP_KEY_FILE, GITHUB_MAIN_REF, PEM_SHAPE, appClient, canSign, botIdentity, botLogin, prReads, realGitSpawn, repoConfigProblems, type App } from "./github.ts";
 import { REAL_PROCESSES, classify, isRunnerRecord, machineLines, reconcile, reconcileLines, type Kind, type ProcessDeps, type ReconcileDeps, type ReconcileResult } from "./reconcile.ts";
 import { besideClassify, thrownWords, type Fold } from "./run-events.ts";
 import { brainReady, claimsDir, listTokens, tokenState } from "./claims.ts";
@@ -590,12 +590,36 @@ export function gitRunner(home: string): GitRun {
   };
 }
 
-/** The refs the runner's bare repository may hold: `main`, and the run branches it imports (record.ts branchFor's `agent/` prefix). Any other is deleted at each run (sweepBareRepo). */
-export const BARE_REFS_KEPT = /^refs\/heads\/(main|agent\/.+)$/;
+/**
+ * The refs the runner's bare repository may hold: `main`, the run branches it imports (record.ts branchFor's `agent/`
+ * prefix), and `main` as GitHub had it when the runner last fetched it (github.ts GITHUB_MAIN_REF, written by
+ * `appClient` `fetchMain`; SMD-5327 PR 2b review pass 6), which a round's gate proves its `main` by. Any other is
+ * deleted at each run (sweepBareRepo).
+ */
+export const BARE_REFS_KEPT = /^refs\/(heads\/(main|agent\/.+)|runner\/github-main)$/;
 
-/** The refs in a `git for-each-ref --format=%(refname)` listing that the bare repository may not hold (BARE_REFS_KEPT). A ref name holds no white space, so a line is a name. */
+/**
+ * The fixed names BARE_REFS_KEPT keeps, each asked with `symbolic-ref -q` at a sweep (sweepBareRepo): `for-each-ref`
+ * lists no symbolic ref whose target is missing, so one there would never be listed, nor deleted (SMD-5327 PR 2b
+ * review pass 8).
+ */
+export const BARE_NAMES_KEPT = ["refs/heads/main", GITHUB_MAIN_REF] as const;
+
+/** The refs a `git for-each-ref` listing (STRAY_FORMAT) names: a ref name holds no white space, so a line is a name, then, for a symbolic ref, the ref it names. */
+export const STRAY_FORMAT = "--format=%(refname) %(symref)";
+const refsOf = (listing: string): { name: string; symref: string }[] =>
+  listing.split("\n").filter((l) => l.trim() !== "").map((l) => {
+    const at = l.indexOf(" ");
+    return at < 0 ? { name: l, symref: "" } : { name: l.slice(0, at), symref: l.slice(at + 1).trim() };
+  });
+
+/**
+ * The refs in a `git for-each-ref` listing (STRAY_FORMAT) that the bare repository may not hold: a name BARE_REFS_KEPT
+ * doesn't keep, and a symbolic ref at a name it keeps, which the runner never writes and which would steer a read of
+ * that name to the ref it names (SMD-5327 PR 2b review pass 7; gate.ts `againstMain` refuses one too).
+ */
 export function strayRefs(listing: string): string[] {
-  return listing.split("\n").filter((r) => r !== "" && !BARE_REFS_KEPT.test(r));
+  return refsOf(listing).filter((r) => r.symref !== "" || !BARE_REFS_KEPT.test(r.name)).map((r) => r.name);
 }
 
 /** The file in the bare repository that says a sweep began and has not finished: the next run finishes it, refs deleted or not (sweepBareRepo). */
@@ -629,14 +653,16 @@ export function lockBareRepo(bareRepo: string): { ok: true; release: () => void 
 }
 
 /**
- * Delete every ref of the bare repository but `main` and the runner's own `agent/` branches, then the objects only the
- * deleted refs reached. Anything else that wrote a ref (a `refs/replace/` or a note) goes the same way. A bare
- * repository made before SMD-4574 was a `clone --bare` of the main checkout, holding its every branch, the maintainer's
- * unpushed work among them, and its tags. Such a repository, told by the RUNNER_MADE file it lacks, keeps no ref at
- * all: its `main` was the checkout's local main, which may have carried unpushed commits, and an `agent/` branch there
- * may be the checkout's. The fetch after the sweep makes `main` again from the checkout's `origin/main` (a run's bundle
- * is kept beside its record), and its `remote.origin` is removed, so no fetch there can bring the checkout's branches
- * back.
+ * Delete every ref of the bare repository but `main`, the runner's own `agent/` branches and GitHub's `main` as the
+ * runner last fetched it (BARE_REFS_KEPT), and a symbolic ref at any of those names (strayRefs, review pass 7), and
+ * one at `main` or GitHub's `main` even when its target is missing (BARE_NAMES_KEPT, asked by name, review pass 8;
+ * `for-each-ref` lists no such ref, so one under `agent/` stays), then the objects only the deleted refs reached.
+ * Anything else that wrote a ref (a `refs/replace/` or a note) goes the same way. A bare repository made before
+ * SMD-4574 was a `clone --bare` of the main checkout, holding its every branch, the maintainer's unpushed work among
+ * them, and its tags. Such a repository, told by the RUNNER_MADE file it lacks, keeps no ref at all: its `main` was
+ * the checkout's local main, which may have carried unpushed commits, and an `agent/` branch there may be the
+ * checkout's. The fetch after the sweep makes `main` again from the checkout's `origin/main` (a run's bundle is kept
+ * beside its record), and its `remote.origin` is removed, so no fetch there can bring the checkout's branches back.
  *
  * A marker (RUNNER_MADE, SWEEP_PENDING) that is there but no plain file (a link, a directory) is refused first, before
  * any ref is read: the runner writes its markers as plain files alone (SMD-4773).
@@ -662,9 +688,18 @@ export function sweepBareRepo(git: GitRun, bareRepo: string, apply = true, now =
   if (odd.length) return { ok: false, problem: `the bare repo's ${odd.join(" and ")} is not a plain file: the runner writes its markers as plain files alone, so it was tampered with` };
   const made = madeAt === "file" ? "runner" : "clone";
   const strays = (): string[] | string => {
-    const refs = git(["-C", bareRepo, "for-each-ref", "--format=%(refname)"]);
+    const refs = git(["-C", bareRepo, "for-each-ref", STRAY_FORMAT]);
     if (refs.code !== 0) return `listing the bare repo's refs failed: ${refs.stderr.trim()}`;
-    return made === "clone" ? refs.stdout.split("\n").filter((r) => r !== "") : strayRefs(refs.stdout);
+    const listed = made === "clone" ? refsOf(refs.stdout).map((r) => r.name) : strayRefs(refs.stdout);
+    // for-each-ref skips a symbolic ref whose target is missing, so each fixed name kept is asked directly (review
+    // pass 8): exit 0 is a symbolic ref, a stray; 1 is none (a plain ref, or no ref at all); anything else is a read
+    // that failed.
+    for (const name of BARE_NAMES_KEPT) {
+      const sym = git(["-C", bareRepo, "symbolic-ref", "-q", name]);
+      if (sym.code === 0 && !listed.includes(name)) listed.push(name);
+      else if (sym.code !== 0 && sym.code !== 1) return `reading whether the bare repo's ${name} is a symbolic ref failed: ${sym.stderr.trim() || `exit ${sym.code}`}`;
+    }
+    return listed;
   };
   const found = strays();
   if (typeof found === "string") return { ok: false, problem: found };
@@ -714,7 +749,7 @@ function writeMark(path: string, text: string): string | null {
 /**
  * Provision the runner's bare repository and read the base the run builds on. First run: an empty bare repository,
  * HEAD at main, marked RUNNER_MADE. Every run: refuse a bare repository whose config holds a key outside github.ts's
- * allowlist, delete any ref but `main` and the run branches (sweepBareRepo), then fetch the checkout's `origin/main`
+ * allowlist, delete any ref but those BARE_REFS_KEPT names (sweepBareRepo), then fetch the checkout's `origin/main`
  * into `main` (a local path, no network), so the base is its current `origin/main` and no other branch of the checkout
  * comes in. With `sweep` false, as `--plan` calls it, it makes no bare repository and sweeps none: it refuses instead,
  * so its one write is the fetch. The caller holds lockBareRepo. Returns the base commit and how many refs the sweep

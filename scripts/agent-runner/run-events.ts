@@ -288,9 +288,11 @@ export function impliedEvents(r: RunRecord, token: TokenAt): RunEvent[] {
   if (!gateSaid && r.gate !== null && r.gate !== undefined) events.push({ type: "gate-read", pass: r.gate.pass });
   if (!settled) for (const kind of owed) if (kind === "publish") events.push({ type: "step-owed", kind });
   if (r.pr !== null) events.push({ type: "pr-opened", pr: r.pr });
-  // Each round once, by its number, from the list's last entry for it, as every reader takes them (record.ts `readRounds`).
+  // Each round once, by its number, from the list's last entry for it, as every reader takes them (record.ts
+  // `readRounds`), its number whole and from 1 (SMD-5327 PR 2b review pass 12). Any other entry is left out here, while
+  // `readRounds` then reads none of the rounds, so the fold and the readers differ only on a record no runner wrote.
   const rounds = new Map<number, NonNullable<RunRecord["rounds"]>[number]>();
-  for (const x of Array.isArray(r.rounds) ? r.rounds : []) if (typeof x === "object" && x !== null && Number.isFinite(x.n)) rounds.set(x.n, x);
+  for (const x of Array.isArray(r.rounds) ? r.rounds : []) if (typeof x === "object" && x !== null && Number.isSafeInteger(x.n) && x.n >= 1) rounds.set(x.n, x);
   for (const x of [...rounds.values()].sort((a, b) => a.n - b.n)) {
     events.push({ type: "round-began", n: x.n });
     if (typeof x.pushedHead === "string" && x.pushedHead !== "") events.push({ type: "round-head-written", n: x.n });

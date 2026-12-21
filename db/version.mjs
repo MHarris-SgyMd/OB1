@@ -19,7 +19,7 @@
  * section and are checked, not remembered (check-consistency).
  *
  * This module is node-only on purpose. It reads the filesystem and hashes files,
- * and it is imported by migrate.ts, preflight.ts and check-consistency.ts.
+ * and it is imported by migrate.ts, preflight's modules and check-consistency.ts.
  * The sha rule lives here rather than in config.mjs, which the server imports
  * through server-portable/embed.ts (a top-level `node:crypto` import there
  * broke the Cloudflare Workers build, retired in SMD-3152).

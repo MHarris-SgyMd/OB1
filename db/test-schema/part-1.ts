@@ -3395,7 +3395,10 @@ console.log("\n[31] A vendored schema applied to a migrated brain replaces no fu
     // SMD-4446 PR 3c-3: and the three its remedy for the read under the mark names (APPLY_MARK_READ: the parts'
     // listing file for the two helpers, then the read's own). The rows this cut had pinned them by went with the pins.
     "settled_parts_on", "ob1_part_quote_place", "ob1_quote_place"];
-  const preflightSrc = readFileSync(join(MIGRATIONS, "..", "..", "server-portable", "preflight.ts"), "utf8");
+  // preflight's text: preflight.ts and the modules under preflight/, where its remedies live since SMD-4720.
+  const PREFLIGHT_DIR = join(MIGRATIONS, "..", "..", "server-portable");
+  const preflightSrc = [join(PREFLIGHT_DIR, "preflight.ts"), ...readdirSync(join(PREFLIGHT_DIR, "preflight"), { recursive: true }).map(String).filter((f) => f.endsWith(".ts")).map((f) => join(PREFLIGHT_DIR, "preflight", f))]
+    .map((f) => readFileSync(f, "utf8")).join("\n");
   // Two readers of the files compared with each other and with preflight's text, never with a file name a row
   // states: lastDefinerOf's answer as a string, on purpose (SMD-4732).
   const remedyOff = REMEDIED.filter((f) => owned.get(f) !== String(lastDefinerOf(f)) || !preflightSrc.includes(String(lastDefinerOf(f))));
