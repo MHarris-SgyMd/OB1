@@ -128,14 +128,18 @@ function sourceKey(cfg: Config, s: TextSource): string {
 
 /**
  * One source checked against GitHub (the module's header says the rule). `halt` says why no later check can do better
- * (a spent rate limit, a request that failed or stalled), which stops the dry run's checks.
+ * (a spent rate limit, primary or secondary, a token GitHub refuses, GitHub failing, a request that failed or stalled),
+ * which stops the dry run's checks. `spend` is asked just before the one request a check sends, and a reason from it
+ * (the budget spent, the checks stopped) answers `unknown` without sending: a check that sends nothing spends nothing
+ * (review pass 2).
  */
-export async function checkSource(fetchImpl: Fetch, cfg: Config, token: string | null, s: TextSource): Promise<SourceCheck & { halt?: string }> {
+export async function checkSource(fetchImpl: Fetch, cfg: Config, token: string | null, s: TextSource, spend: () => string | null = () => null): Promise<SourceCheck & { halt?: string }> {
   const verdict = (v: SourceCheck["verdict"], why: string): SourceCheck => ({ kind: s.kind, ref: s.ref, verdict: v, why });
-  /** GitHub's refusal: a spent rate limit halts, any other status can't say. */
+  /** GitHub's refusal: one no later request would pass halts (review pass 2: a bad token and a secondary limit went on); any other status can't say. */
   const refused = (res: Response, what: string): SourceCheck & { halt?: string } => {
     const why = githubError(res, what).message;
-    return { ...verdict("unknown", why), ...(/rate limit is spent/.test(why) ? { halt: why } : {}) };
+    const halts = /rate limit is spent/.test(why) || res.status === 401 || ((res.status === 403 || res.status === 429) && res.headers.get("retry-after") !== null) || res.status >= 500;
+    return { ...verdict("unknown", why), ...(halts ? { halt: why } : {}) };
   };
   try {
     if (s.kind === "pr") {
@@ -144,6 +148,8 @@ export async function checkSource(fetchImpl: Fetch, cfg: Config, token: string |
       const repo = m[1] ?? cfg.repo;
       if (repo.toLowerCase() !== cfg.repo.toLowerCase()) return verdict("fails", `a pull request on ${shownText(repo, 140)}, not ${cfg.repo}: only this repository's count`);
       if (!cfg.maintainerGithubLogin) return verdict("unknown", "the config names no maintainerGithubLogin, so a pull request's author can't be matched");
+      const no = spend();
+      if (no) return verdict("unknown", no);
       const res = await fetchImpl(`https://api.github.com/repos/${cfg.repo}/pulls/${m[2]}`, githubInit(token));
       if (res.status === 404) return verdict("fails", `GitHub shows no pull request #${m[2]} on ${cfg.repo} (there is none, or the token can't see it)`);
       if (!res.ok) return refused(res, `pull request #${m[2]}`);
@@ -156,6 +162,8 @@ export async function checkSource(fetchImpl: Fetch, cfg: Config, token: string |
     }
     if (s.kind === "commit") {
       if (!SHA.test(s.ref)) return verdict("fails", "not a commit sha (7 to 40 hexadecimal digits)");
+      const no = spend();
+      if (no) return verdict("unknown", no);
       // main as the base, the commit as the head: one on main is `behind` it (or `identical`, main's head), and then
       // GitHub's answer holds no files or commits, however old the commit (review pass 1: the other way round sent
       // every commit and diff since).
@@ -165,7 +173,14 @@ export async function checkSource(fetchImpl: Fetch, cfg: Config, token: string |
       const cmp = await jsonOf(res);
       const status = isObject(cmp) && typeof cmp.status === "string" ? cmp.status : null;
       if (status === null) return verdict("unknown", `GitHub answered the compare of ${s.ref} in a shape the runner doesn't read`);
-      if (status === "behind" || status === "identical") return verdict("holds", `${s.ref} is on ${DEFAULT_BRANCH}`);
+      if (status === "behind" || status === "identical") {
+        // GitHub reads a short hex ref as a branch or tag of that name before a commit (review pass 2): one on main is
+        // its own merge base with main, so the base's sha must be the one cited.
+        const mb = isObject(cmp) && isObject(cmp.merge_base_commit) ? cmp.merge_base_commit : null;
+        const base = mb !== null && typeof mb.sha === "string" ? mb.sha.toLowerCase() : null;
+        if (base === null || !base.startsWith(s.ref.toLowerCase())) return verdict("unknown", `${s.ref} named ${base === null ? "something GitHub gave no merge base for" : `${shownText(base.slice(0, 12), 12)}, not that commit: a branch or tag of that name`}`);
+        return verdict("holds", `${s.ref} is on ${DEFAULT_BRANCH}`);
+      }
       return verdict("fails", `${s.ref} is not on ${DEFAULT_BRANCH} (${shownText(status, 20)})`);
     }
     return verdict("unknown", `a source of kind ${shownText(s.kind, 30)} is none the runner checks on GitHub`);
@@ -191,12 +206,13 @@ export async function checkSources(fetchImpl: Fetch, cfg: Config, token: string 
       out.push({ ...known, kind: s.kind, ref: s.ref });
       continue;
     }
-    if (budget.stopped !== null || budget.left <= 0) {
-      out.push({ ...s, verdict: "unknown", why: budget.stopped !== null ? `not checked: the checks stopped, as ${budget.stopped}` : `not checked: the dry run checks ${token ? SOURCE_CHECKS : SOURCE_CHECKS_NO_TOKEN} sources at most${token ? "" : " without a GitHub token"}` });
-      continue;
-    }
-    budget.left--;
-    const { halt, ...c } = await checkSource(fetchImpl, cfg, token, s);
+    const spend = (): string | null => {
+      if (budget.stopped !== null) return `not checked: the checks stopped, as ${budget.stopped}`;
+      if (budget.left <= 0) return `not checked: the dry run checks ${token ? SOURCE_CHECKS : SOURCE_CHECKS_NO_TOKEN} sources at most${token ? "" : " without a GitHub token"}`;
+      budget.left--;
+      return null;
+    };
+    const { halt, ...c } = await checkSource(fetchImpl, cfg, token, s, spend);
     if (halt) budget.stopped = halt;
     else budget.seen.set(k, c);
     out.push(c);
@@ -208,7 +224,12 @@ export async function checkSources(fetchImpl: Fetch, cfg: Config, token: string 
 export function provenanceLines(read: ProvenanceRead, checks: SourceCheck[]): string[] {
   if ("unreadable" in read) return [`its text's provenance can't be read: ${shownText(read.unreadable, 300)}`];
   const by = read.by === "operator" ? " (the operator vouched for it)" : read.by === "sources" ? " (by its records' sources)" : "";
-  const lines = [`its text is ${read.class}${by}: ${shownText(read.why, 200)}`];
+  // A trusted class rests on its GitHub sources: one that fails or can't say leaves it unconfirmed (review pass 2).
+  const failing = checks.filter((c) => c.verdict === "fails").length, unsaid = checks.filter((c) => c.verdict === "unknown").length;
+  const unconfirmed = read.class === "trusted" && failing + unsaid > 0
+    ? `; but of its ${checks.length} GitHub source${checks.length === 1 ? "" : "s"}, ${failing} fail${failing === 1 ? "s" : ""} and ${unsaid} can't be said, so an agent decider's approval of it would not count`
+    : "";
+  const lines = [`its text is ${read.class}${by}: ${shownText(read.why, 200)}${unconfirmed}`];
   for (const e of read.outside.slice(0, 3)) lines.push(`outside: ${shownText(e.ref ?? e.writer ?? "a record", 80)}: ${shownText(e.why, 160)}${e.record ? ` (record ${shownText(e.record, 40)})` : ""}`);
   if (read.outside.length > 3) lines.push(`and ${read.outside.length - 3} more outside`);
   for (const c of checks) lines.push(`GitHub source ${shownText(c.kind, 20)} ${shownText(c.ref, 80)}: ${c.verdict === "holds" ? "holds" : c.verdict === "fails" ? "FAILS (an agent decider's approval of this text would not count, once SMD-5002 counts one)" : "can't say"}, ${shownText(c.why, 200)}`);

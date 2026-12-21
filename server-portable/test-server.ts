@@ -16706,7 +16706,7 @@ console.log("\n[48] Ticket text provenance in the core and the words (SMD-5001 P
       && namedReply.includes("You named the text by its hashes: once board-sync has copied the ticket, ticket_text_provenance says whether they are the copy's (matchesCopy)"),
     `the read marks each record matchesCopy against the copy, null with none; a record is "of another text" only when a text was read; each outside entry is quoted with its record's id, and an outside or unknown class says what changes it; a writer naming its hashes is told how to check them against the copy (${mixedText[4]?.slice(-70)} | ${noCopyText[3]?.slice(-20)})`);
   assert(/read the ticket back from Linear and hash what it returns, never the text you sent/.test(desc) && /the operator's vouch for the old text does not carry over/.test(desc)
-      && /citing nothing, is outside: only the operator's vouch makes it trusted/.test(desc) && /any of its keys/.test(desc) && /never a URL/.test(desc)
+      && /a source of its own kind \(`conversation`, with who and when\), which is outside: only the operator's vouch makes such a text trusted/.test(desc) && /any of its keys/.test(desc) && /never a URL/.test(desc)
       && /open or closed/.test(SPECS.ticket_text_provenance.description),
     "record_ticket_text's description says to hash the text Linear holds, that a class is of one exact text, that an agent's text citing nothing is outside, that a record is its agent's, and that a pull request is never a URL; the read's says thisText marks closed records too");
 }

@@ -2709,9 +2709,11 @@ and MCP alike (SMD-5001 PR 2):
   `trusted` when at least one counts and none is outside, `unknown` when none counts. A
   writer's kind is the lower of the kind stored on its record and its kind now, and a
   writer whose keys are all revoked counts only when its record is outside. So a text an
-  agent wrote from a conversation, citing nothing, is outside: only the operator's vouch
-  makes it trusted, and the agent's record still says what it drew on (in `note`). An
-  operator key vouches on its person's word, once they have read the exact text.
+  agent wrote from a conversation cites it as a source of its own kind (`conversation`),
+  which is outside: only the operator's vouch makes it trusted. A `note` counts for
+  nothing, so a conversation named only there, beside a trusted source, would read
+  trusted. An operator key vouches on its person's word, once they have read the exact
+  text.
 - **Who may write.** A key with write scope; to record, its agent must hold a key not
   revoked (`REFUSED_NO_ACTIVE_KEY`), and a withdrawal asks no such thing. The envelope
   states the write scope as the approvals' does. The same record again is `unchanged`;
