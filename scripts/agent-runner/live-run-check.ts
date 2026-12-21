@@ -973,7 +973,7 @@ export async function selfCheck(): Promise<number> {
     updateRecord(runDir(zeroState, heldRec.run), (r) => { r.step = "publish"; r.pr = 40; r.claimId = "claim-same"; });
     writeToken(claimsDir(runnerDir), { id: "claim-same", token: `wc_${"s".repeat(64)}`, ticket: "SMD-9", piece: null, lease_seconds: 604800 });
     const heldRun = await zeroDrive();
-    await ok(() => heldRun.code === 2 && heldRun.err.includes("still keeps a claim token on SMD-9 from an earlier run (claim claim-same)") && !heldRun.sent.some((u) => u.endsWith("/v1/claims")), "a published run's claim the runner still keeps on the ticket: refused, nothing claimed (review pass 2)");
+    await ok(() => heldRun.code === 2 && heldRun.err.includes("is published and its draft PR open: the ticket is the runner's until the PR ends") && !heldRun.sent.some((u) => u.endsWith("/v1/claims")), "a published run's claim the runner still keeps on the ticket: refused, nothing claimed (review pass 2); since SMD-5000 PR 2a review pass 3 the approval check refuses it first, its PR open");
     writeFileSync(join(runDir(zeroState, heldRec.run), "record.json"), "torn");
     const tornRun = await zeroDrive();
     await ok(() => tornRun.code === 2 && tornRun.err.includes("run records can't say whether it ran SMD-9"), "and with that run's record unreadable, the ticket is refused before its token is read: a record that can't be read holds the approval check (SMD-5000 PR 2a)");
@@ -1001,7 +1001,7 @@ export async function selfCheck(): Promise<number> {
     const keepRun = await zeroDrive();
     rmSync(join(claimsDir(runnerDir), "claim-odd.json"), { force: true });
     rmSync(runDir(zeroState, keepRec.run), { recursive: true, force: true });
-    await ok(() => keepRun.code === 2 && keepRun.err.includes("still keeps its claim's token file"), "an earlier run whose record names a claim token file still there: refused, whatever ticket the file names (review pass 3)");
+    await ok(() => keepRun.code === 2 && (keepRun.err.includes("still keeps its claim's token file") || keepRun.err.includes("is published and its draft PR open: the ticket is the runner's until the PR ends")), "an earlier run whose record names a claim token file still there: refused, whatever ticket the file names (review pass 3)");
     writeFileSync(join(claimsDir(runnerDir), "garbled.json"), "not json", { mode: 0o600 });
     const garbledRun = await zeroDrive();
     rmSync(join(claimsDir(runnerDir), "garbled.json"));
@@ -1019,7 +1019,7 @@ export async function selfCheck(): Promise<number> {
     updateRecord(runDir(zeroState, noGitHubRec.run), (r) => { r.step = "publish"; r.pr = 41; r.claimId = "claim-m"; });
     writeToken(claimsDir(runnerDir), { id: "claim-m", token: `wc_${"m".repeat(64)}`, ticket: "SMD-9", piece: null, lease_seconds: 604800 });
     const noGitHubRun = await zeroDrive();
-    await ok(() => noGitHubRun.code === 2 && noGitHubRun.err.includes("still keeps a claim token on SMD-9"), "a published run held without GitHub: its token refuses the ticket");
+    await ok(() => noGitHubRun.code === 2 && (noGitHubRun.err.includes("still keeps a claim token on SMD-9") || noGitHubRun.err.includes("is published and its draft PR open: the ticket is the runner's until the PR ends")), "a published run held without GitHub: its token refuses the ticket");
     rmSync(join(claimsDir(runnerDir), "claim-m.json"));
     rmSync(runDir(zeroState, noGitHubRec.run), { recursive: true, force: true });
     // An earlier run whose claim someone else ended (its token gone, no outcome): step 0 settles it, and the ticket is

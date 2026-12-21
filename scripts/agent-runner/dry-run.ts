@@ -66,7 +66,7 @@ import { START_FLAGS, isObject, printable, shownText, startFlagsProblem } from "
 import { parseLimits } from "./gates.ts";
 import { readWorkFacts } from "./precheck.ts";
 import { feedbackFor } from "./rework.ts";
-import { DEFAULT_STATE, recordFile, runDir, startRecord, updateRecord, type RunRecord } from "./record.ts";
+import { DEFAULT_STATE, readRecord, recordFile, runDir, startRecord, updateRecord, type RunRecord } from "./record.ts";
 import { claimsDir, writeToken } from "./claims.ts";
 import { FEEDBACK_QUERY, GRAPHQL_URL, mapFeedback, publishedRun, readFeedback, readPublished, readRework, reworkRulesOf, runnerHolderOf, type ReworkRead } from "./rework-reads.ts";
 import { narrowNeighbours, ownClaims, type IsOwn } from "./near.ts";
@@ -959,7 +959,31 @@ async function selfCheck(): Promise<number> {
     const duringReview = v([approval({ approvedAt: T1 })], {}, () => ({ run: "r1", startedAt: T0, outcome: "published", endsAt: T2 }));
     await ok(() => duringReview.approval === null && says(duringReview, `ended (published, at ${T2})`), "an approval given while the run's PR was in review doesn't count after the PR ends: each approval is good for one attempt (review pass 2)");
     await ok(() => v([approval({ approvedAt: "2026-11-05T00:00:00.000Z" })], {}, () => ({ run: "r1", startedAt: T0, outcome: "published", endsAt: T2 })).approval !== null, "one given after the PR ended counts");
-    await ok(() => attemptEnd({ outcome: "published", endedAt: T0, startedAt: T0 }) === null && attemptEnd({ outcome: "published", endedAt: T0, startedAt: T0, prEnd: { state: "closed", at: T2 } }) === T2 && attemptEnd({ outcome: "work-failure", endedAt: T1, startedAt: T0 }) === T1 && attemptEnd({ outcome: null, endedAt: null, startedAt: T0 }) === T0, "an attempt's end: a published run's PR's end (none while open), else the run's end, else its start (a run that died, which step 0 settles)");
+    // Review pass 3: records as the runner writes them (record.ts startRecord, updateRecord), not shapes a fixture made
+    // up: pass 2's row read an open PR by an outcome of "published" that an open PR's record never has.
+    await ok(() => {
+      const root = mkdtempSync(join(tmpdir(), "agent-runner-attempt-"));
+      try {
+        const open = startRecord(root, { run: "2026-11-02T00-00-00-000Z", ticket: "SMD-100", base: "b", branch: "agent/smd-100-x" });
+        updateRecord(runDir(root, open.run), (r) => { r.startedAt = T0; r.pr = 40; r.claimId = "c1"; r.endedAt = T1; });
+        const openEnd = attemptEnd(readRecord(runDir(root, open.run)));
+        const round = startRecord(root, { run: "2026-11-05T00-00-00-000Z", ticket: "SMD-100", base: "b", branch: "agent/smd-100-x" });
+        updateRecord(runDir(root, round.run), (r) => { r.startedAt = "2026-11-05T00:00:00.000Z"; r.round = { n: 1, published: open.run, pr: 40, claimId: "c1", startHead: "h", main: null, merged: null }; r.outcome = "no-op"; r.endedAt = "2026-11-05T01:00:00.000Z"; });
+        const roundEnd = attemptEnd(readRecord(runDir(root, round.run)));
+        const whileOpen = lastRuns(root);
+        // Step 0 settles the PR's end as reconcile.ts settleAs writes it: the outcome, the PR's end and its time.
+        updateRecord(runDir(root, open.run), (r) => { r.outcome = "published"; r.endedAt = "2026-11-06T00:00:00.000Z"; r.prEnd = { state: "closed", at: "2026-11-06T00:00:00.000Z" }; });
+        const settled = lastRuns(root);
+        const died = startRecord(root, { run: "2026-11-01T00-00-00-000Z", ticket: "SMD-101", base: "b", branch: "agent/smd-101-x" });
+        updateRecord(runDir(root, died.run), (r) => { r.startedAt = T0; });
+        const diedEnd = attemptEnd(readRecord(runDir(root, died.run)));
+        return openEnd === null && roundEnd === "2026-11-05T01:00:00.000Z" && diedEnd === T0
+          && !("unreadable" in whileOpen) && whileOpen.last.get("SMD-100")?.endsAt === null
+          && !("unreadable" in settled) && settled.last.get("SMD-100")?.endsAt === "2026-11-06T00:00:00.000Z";
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }, "an attempt's end, on records the runner writes: a published run's PR open (a PR, no outcome) holds the ticket, a rework round after it doesn't hide that, and once step 0 settles the PR the attempt ends at the PR's end, the latest of the ticket's runs; a run that died ends at its start (review pass 3)");
     await ok(() => says(v([approval({ matchesCopy: true })], { title: "x" }), "board-sync hasn't copied the edit yet") && says(v([approval({ matchesCopy: false })], { title: "x" }), "the brain's copy has changed since: approve it again now") && says(v([approval({ matchesCopy: null })], { title: "x" }), "approve it again once board-sync has copied the ticket"), "a changed text says whether board-sync's copy still lags (wait) or has caught up (approve now), by the listing's matchesCopy (review pass 2)");
     await ok(() => says(v([approval()], {}, () => ({ run: "r1", startedAt: T0, outcome: null, endsAt: T0 })), "ended (unfinished, at"), "nor one given at the very time a run started, or before a run not yet ended");
     await ok(() => v([approval({ approvedAt: T1 })], {}, () => ({ run: "r1", startedAt: T0, outcome: "handed-over", endsAt: T0 })).approval !== null, "one given after the last run passes");

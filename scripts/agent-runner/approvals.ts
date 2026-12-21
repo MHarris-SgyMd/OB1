@@ -8,7 +8,7 @@
 import { lstatSync } from "node:fs";
 import { NOT_JSON, SAFE_REQUEST, TIME_LIMITS, type Config, type Fetch } from "./facts.ts";
 import { shownText } from "./guard.ts";
-import { listRuns, readNoFollow, readRecord, recordFile, runDir, runsDir, type RunRecord } from "./record.ts";
+import { isRound, listRuns, readNoFollow, readRecord, recordFile, runDir, runsDir, type RunRecord } from "./record.ts";
 import type { ApprovalFacts, ApprovalsRead, LastRunRead, TicketApproval } from "./select.ts";
 
 /** Pages of `ticket_approvals`' listing (1000 open approvals a page, server-portable/core/schemas.ts) read at most. */
@@ -116,12 +116,16 @@ export async function readApprovals(fetchImpl: Fetch, cfg: Config, key: string |
 export type LastRuns = { last: Map<string, { run: string; startedAt: string; outcome: string | null; endsAt: string | null }>; held: Map<string, string> } | { unreadable: string };
 
 /**
- * When a run's attempt ended, for the approval check (review pass 2): a published run's PR's end (null while it is
- * open: step 0 records `prEnd` when it reads the PR closed, merged or handed over), else the run's own end, or its start
- * where the record keeps no end (a run that died, which step 0 settles).
+ * When a run's attempt ended, for the approval check (review pass 2): null while its PR is open, which a published run's
+ * record says by a PR and no outcome (rework-reads.ts `isPublished`; step 0 writes the outcome, `endedAt` the PR's end,
+ * only when it reads the PR merged, closed or handed over: review pass 3, where pass 2 had looked for an outcome of
+ * `published` an open PR's record never has); else the run's own end, or its start where the record keeps no end (a
+ * run that died, which step 0 settles). A rework round's own record keeps no PR, so it ends with its round.
  */
-export function attemptEnd(r: Pick<RunRecord, "outcome" | "endedAt" | "startedAt" | "prEnd">): string | null {
-  if (r.outcome === "published") return typeof r.prEnd?.at === "string" ? r.prEnd.at : null;
+export function attemptEnd(r: Pick<RunRecord, "outcome" | "endedAt" | "startedAt" | "pr" | "round">): string | null {
+  // rework-reads.ts `isPublished`, written here: importing it would close a cycle (rework-reads imports precheck.ts,
+  // which imports this file).
+  if (!isRound(r) && r.pr !== null && r.outcome === null) return null;
   return typeof r.endedAt === "string" ? r.endedAt : r.startedAt;
 }
 
@@ -168,8 +172,14 @@ export function lastRuns(state: string, except: string | null = null): LastRuns 
     if (r.outcome === "env-failure") continue;
     const k = r.ticket.toUpperCase();
     const prev = last.get(k);
-    // A start time that can't be read wins and stays, so the rule holds the ticket (select.ts approvalVerdict).
-    if (!prev || (Number.isFinite(Date.parse(prev.startedAt)) && !(Date.parse(r.startedAt) <= Date.parse(prev.startedAt)))) last.set(k, { run: r.run, startedAt: r.startedAt, outcome: r.outcome, endsAt: attemptEnd(r) });
+    const end = attemptEnd(r);
+    // The ticket's attempt ends with the last of its runs to end, over every record (review pass 3: the latest-started
+    // alone let a rework round's own record, which keeps no PR, hide its published run's open PR). An open PR (null)
+    // holds and stays; a time that can't be read wins and stays, so the rule holds the ticket (select.ts approvalVerdict).
+    const keep = (e: string | null): number => (e === null ? Infinity : Number.isFinite(Date.parse(e)) ? Date.parse(e) : Infinity);
+    const prevAt = prev ? keep(prev.endsAt) : -Infinity;
+    const odd = !Number.isFinite(Date.parse(r.startedAt)) || (end !== null && !Number.isFinite(Date.parse(end)));
+    if (!prev || (prevAt !== Infinity && (odd || end === null || keep(end) > prevAt))) last.set(k, { run: r.run, startedAt: r.startedAt, outcome: r.outcome, endsAt: end });
   }
   return { last, held };
 }
