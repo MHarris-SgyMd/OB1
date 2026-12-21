@@ -8514,8 +8514,8 @@ branch (`--ref`) is again a run of a commit that is not on main.
   here needs it decided again (agreed 2026-12-21). Whether it moves now that
   a one-step workflow is two brain calls is still the maintainer's, and
   SMD-5507 holds that question in its Notes, to be answered before its step
-  can fail a pull request. (Answered later that day: "The bar's form",
-  below.)
+  can fail a pull request. (Answered in form later that day; the figure
+  remains: "The bar's form", below.)
 - **The ticket's own Verify.** Each run is linked from the ticket. If two
   brain calls are over the bar in a run, the ticket says so and names the
   bar for the maintainer.
