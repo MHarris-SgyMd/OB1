@@ -1103,7 +1103,7 @@ if (scenario === "turn-first") {
         ["traffic", { connections: 2, telemetry: true }, { connections: 2, telemetry: false }, "a connection through the proxy and a telemetry folder (the folder missing fails)"],
         ["traffic", { connections: 1, telemetry: true }, { connections: 0, telemetry: true }, "the same, the connection missing failing"],
       ];
-      await ok(() => outsideProblem("home", facts({ reached: ["home-claude"], marks: HOOK_EVENTS.map((ev) => `home-hook-${ev}`), listed: ["home-agent", "home-skill"] }))?.includes("isn't listed") === true, "the home control fails when its command isn't listed");
+      await ok(() => outsideProblem("home", facts({ reached: ["home-claude", "home-rule"], marks: HOOK_EVENTS.map((ev) => `home-hook-${ev}`), listed: ["home-agent", "home-skill"] }))?.includes("isn't listed") === true, "the home control fails when its command isn't listed");
       await ok(() => typeof outsideProblem("home", facts({ reached: ["home-claude"], marks: HOOK_EVENTS.map((ev) => `home-hook-${ev}`), listed: ["home-agent", "home-command", "home-skill"] })) === "string", "and when its rule didn't reach the model (review pass 3)");
       await ok(() => JSON.stringify(HOOK_EVENTS) === JSON.stringify(["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"]) && JSON.stringify(TRAFFIC_SWITCHES) === JSON.stringify(["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING", "DISABLE_AUTOUPDATER"]) && TRAFFIC_SWITCHES.every((k) => sessionEnv(sp, "m")[k] === "1"), "the six hooked events and the four traffic switches are the ones measured, each switch set in sessionEnv");
       for (const [control, live, dead, what] of controls) {
