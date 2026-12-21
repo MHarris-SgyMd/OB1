@@ -69,6 +69,8 @@ console.log("\n[1] Manifests: the tree's are sound, and a malformed one is refus
     ["a tool name the core holds", [withOp("list", "thoughts")], /list_thoughts is the core's/],
     ["two plugins one tool name", [withOp("a-b", "c"), withOp("a", "b_c")], /a_b_c is plugin "a-b"'s/],
     ["a scope no key has", [withOp("crm", "list", { scope: "forward" })], /scope "forward" is not read, capture or write/],
+    ["a run key's scope", [withOp("crm", "list", { scope: "run" })], /scope "run" is not read, capture or write/],
+    ["a coordinate key's scope", [withOp("crm", "list", { scope: "coordinate" })], /scope "coordinate" is not read, capture or write/],
     ["a method no route takes", [withOp("crm", "list", { method: "PUT" })], /method "PUT"/],
     ["a path with a dot", [withOp("crm", "list", { path: "/a.b" })], /path "\/a.b"/],
     ["a path with no leading slash", [withOp("crm", "list", { path: "list" })], /path "list"/],
@@ -220,7 +222,7 @@ const appWith = (raw: string | undefined, registry: readonly PluginManifest[] = 
   createRestApp({
     core,
     init: () => {},
-    keys: () => ({ MCP_ACCESS_KEYS: `r:read:${hashKey("read-raw")},w:write:${hashKey("write-raw")},c:capture:${hashKey("cap-raw")}` }),
+    keys: () => ({ MCP_ACCESS_KEYS: `r:read:${hashKey("read-raw")},w:write:${hashKey("write-raw")},c:capture:${hashKey("cap-raw")},f:forward:${hashKey("fwd-raw")},u:run:${hashKey("run-raw")},o:coordinate:${hashKey("coord-raw")}` }),
     resolve: async () => identity,
     track: (run) => run(),
     log: (l) => lines.push(l),
@@ -294,6 +296,12 @@ console.log("\n[4] The operation over REST: the gate, the input held to its sche
   assert(r.status === 403 && r.body.code === "FORBIDDEN" && r.body.needs === "read" && calls.length === 0, `a capture key → 403 FORBIDDEN needs read, and nothing runs (${r.status} ${JSON.stringify(r.body)})`);
   r = await json(await hit(enabled, "/v1/plugins/example/recent"));
   assert(r.status === 401 && r.body.code === "UNAUTHORIZED", "no key → 401");
+  // A service's key is no caller's at a plugin's route either: a forwarder's (SMD-2284), and the run path's two, which
+  // nothing reads yet (SMD-5499).
+  for (const key of ["fwd-raw", "run-raw", "coord-raw"]) {
+    r = await json(await hit(enabled, "/v1/plugins/example/recent", { key }));
+    assert(r.status === 401 && r.body.code === "UNAUTHORIZED" && calls.length === 0, `${key} alone → 401, and nothing runs (${r.status} ${JSON.stringify(r.body)})`);
+  }
   r = await json(await hit(enabled, "/v1/plugins/example/recent?limit=50", { key: "read-raw" }));
   assert(r.status === 400 && r.body.code === "REFUSED_INPUT" && calls.length === 0, `a limit past its schema → 400 REFUSED_INPUT (${JSON.stringify(r.body)})`);
   r = await json(await hit(enabled, "/v1/plugins/example/recent?colour=red", { key: "read-raw" }));
