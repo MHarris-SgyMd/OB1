@@ -180,7 +180,7 @@ export async function selfCheck(): Promise<number> {
     // body).
     ok(has(reasons(rewritten, facts({ feedback: pr([item(), item({ at: "2026-12-14T13:00:00Z", body: "at the write" })]) })), FOLDED), "a comment made exactly at the entry's latest write holds the ticket: the span's end is in it");
     // Review pass 12: the span's start is not in it. A comment made exactly at the add (12:00) is the window's, which
-    // ends at the add inclusive, and no fold.
+    // ends at the add inclusive, not the fold's.
     const atAdd = feedbackFor(pr([item({ at: "2026-12-14T12:00:00Z", body: "at the add" })]), RULES, Date.parse("2026-12-14T10:00:00Z"), Date.parse("2026-12-14T12:00:00Z"), Date.parse("2026-12-14T13:00:00Z"));
     ok(atAdd.reasons.length === 0 && atAdd.items.length === 1 && atAdd.items[0]!.body === "at the add" && reasons(rewritten, facts({ feedback: pr([item({ at: "2026-12-14T12:00:00Z", body: "at the add" })]) })).length === 0, `a comment made exactly at agent-rework's add is in the round's items, with no fold reason: the span's start is not in it (${JSON.stringify(atAdd.reasons)})`);
     ok(reasons(rewritten, facts({ feedback: pr([item(), item({ at: "2026-12-14T09:00:00Z", editedAt: "2026-12-14T12:30:00Z" })]) })).length === 0, "a comment made before the window's start (the PR's opening, 10:00) and edited in the span holds nothing: it is no round's, so its edits void nothing");

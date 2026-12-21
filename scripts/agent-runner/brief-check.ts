@@ -574,7 +574,8 @@ export async function selfCheck(): Promise<number> {
       prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: elsewhere, git });
       const stuck = takeRoundBase({ clone: elsewhere, branch: ROUND, base: roundBase, bot: BOT, git: lying });
       ok(!stuck.ok && stuck.problem?.includes("on no branch"), "a switch that says it worked but left HEAD elsewhere is refused: HEAD is read back");
-      // Review pass 11: HEAD at the base but on no branch, or on another, is refused too: the branch is read back, not the commit alone.
+      // Review pass 11: HEAD at the base but on no branch, or on another, is refused too: the branch is read back, not
+      // the commit alone.
       const landing = (to: string[]) => (args: string[]) => (args.includes("switch") ? git([...args.slice(0, args.indexOf("switch") + 1), "--quiet", ...to]) : git(args));
       const detached = join(fixture, "round-clone-8");
       const other = join(fixture, "round-clone-9");

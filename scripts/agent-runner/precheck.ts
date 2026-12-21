@@ -487,8 +487,8 @@ export async function preRoundPushCheck(input: { briefed: Briefed; labels: Round
   if (!again && ticket.some((r) => !readLimit(r))) return { ok: false, reason: sayReasons(ticket), acted: true };
   const pr = await deps.pr(input.own.pr, input.own.branch);
   if (!pr.ok) throw new Error(`its PR #${input.own.pr} couldn't be read: ${pr.detail}`);
-  // A PR merged or closed decides the answer, `acted`, a re-add beside it too: it answers at once, so neither its
-  // reviews' read (review pass 4) nor its claims' (review pass 11) can delay that answer by failing.
+  // A PR merged or closed decides the answer, `acted`, a re-add beside it too: it answers at once, so no failing read
+  // of its reviews (review pass 4) or of the work, its claims among them (review pass 11), can delay that answer.
   if (pr.state !== "open") return { ok: false, reason: sayReasons([...ticket, prEndedReason(input.own.pr, pr.state)]), acted: true };
   const facts = await readableWork(id, input.own.branch, deps);
   // Step 0 hands a PR over to a reviewer still requesting changes, and step 8 is the round's last read before its push
