@@ -32,6 +32,7 @@ import { SCAN_DEFAULT, SCAN_MAX, type Input } from "./schemas.ts";
 import { weightsRefused } from "./weights.ts";
 import { itemKey, marksOn, type Markable, type MarkItem } from "./marks.ts";
 import { faultCode, readFailedLine } from "../sqlstate.ts";
+import { priorityWindow } from "./search-window.ts";
 
 // ── The one search operation ─────────────────────────────────────────────────
 
@@ -532,8 +533,9 @@ export const claimedResult = (all: Record<string, ClaimedHit> | null, id: string
 
 // ── priority_weight and min_priority (SMD-3668) ─────────────────────────────
 
-/** The matches a priority-ranked search reads: prefer_current's window, min(100, 4 × limit) (077). */
-export const priorityWindow = (limit: number) => Math.min(100, 4 * limit);
+// The matches a priority-ranked or eligible search reads, min(100, 4 × limit): its own module, with no imports
+// (SMD-3900 PR 4), re-exported here for the callers that read it from this file.
+export { priorityWindow };
 
 /**
  * What a priority-ranked search did (SMD-3668): its weight and floor, how many matches it read, kept, and found a known
