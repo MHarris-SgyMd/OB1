@@ -27,7 +27,11 @@ declares HNSW settings that older pgvector rejects.
   `test-schema/`, each on a database of its own (SMD-4732); the file runs the
   parts in order, and `bun test-schema/part-N.ts` runs one alone. A new
   migration's section goes at the end of the last part, as `test-schema.ts`'s
-  header says.
+  header says. The same suite runs on the stack's PostgreSQL 16 too, as CI runs
+  it beside PGlite (SMD-5549): `./with-postgres.sh env OB1_SCHEMA_ENGINE=postgres
+  bun test-schema.ts`, each part on a database it creates and drops on that
+  throwaway server (`suite-database.ts`); `test-replay.ts` takes the same
+  setting.
 - To run `test-live.ts`: podman or docker, for a throwaway container, and
   `bun install` in `../server-portable` as well as here: its [9], like
   `test-search-path.ts`, runs `server-portable/preflight.ts` from that
@@ -10400,6 +10404,7 @@ page, which Brain Checks writes on every push to main (SMD-3614).
 
 ```bash
 bun test-schema.ts                          # PGlite, no container
+./with-postgres.sh env OB1_SCHEMA_ENGINE=postgres bun test-schema.ts   # the same suite on PostgreSQL 16, as CI runs it beside PGlite (SMD-5549)
 ./with-postgres.sh bun test-live.ts         # real server, throwaway container (fewer assertions when a group is skipped — PostgreSQL 18, JIT off)
 OB1_LIVE_SHARD=rest ./with-postgres.sh bun test-live.ts     # one shard, as its Brain Checks cell runs it — [1] and every section SHARDS does not list (SMD-3048)
 OB1_LIVE_SHARD=sleep ./with-postgres.sh bun test-live.ts    # the shards SHARDS lists in test-live.ts, each its own cell

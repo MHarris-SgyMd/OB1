@@ -264,26 +264,26 @@ try {
     writeFileSync(join(SCRATCH, "root", "db", "with-postgres.sh"), `#!/bin/sh\nexec "$@"\n`, { mode: 0o755 });
     writeFileSync(join(SCRATCH, "root", "db", "stand-in-parity.sh"), [
       "#!/bin/sh",
-      'case "$1" in --live) exit 10 ;; --pair) exit 11 ;; --preflight-rest) exit 12 ;; esac',
+      'case "$1" in --live) exit 10 ;; --pair) exit 11 ;; --preflight-rest) exit 12 ;; --schema-pg) exit 15 ;; esac',
       "exit 99",
       "",
     ].join("\n"), { mode: 0o755 });
     const r = bash(`PARITY_TMP="$SCRATCH" ROOT="$SCRATCH/root" LIVE_SHARDS="a b" FREE_IDS="1 2" LIVE_PIDS='' LANE_NAMES='' FREE_PIDS=''; ` +
       `schema_rows() { return 13; }; free_rows() { return 14; }; ` +
-      `f() { start_lanes; echo "LANES=$LANES"; for p in $LIVE_PIDS $PAIR_PID $REST_PID $SCHEMA_PID $FREE_PIDS; do wait "$p"; done; }; f`);
+      `f() { start_lanes; echo "LANES=$LANES"; for p in $LIVE_PIDS $PAIR_PID $REST_PID $SCHEMA_PID $SCHEMA_PG_PID $FREE_PIDS; do wait "$p"; done; }; f`);
     await ended(r);
     const out = read(r.out);
     const dir = /LANES=(\S+)/.exec(out)?.[1] ?? "";
     const status = (n: string) => read(join(dir, `${n}.status`)).trim();
-    const got = Object.fromEntries(["live-a", "live-b", "pair", "preflight-rest", "schema", "free-1", "free-2"].map((n) => [n, status(n)]));
-    assert(dir !== "" && JSON.stringify(got) === JSON.stringify({ "live-a": "10", "live-b": "10", pair: "11", "preflight-rest": "12", schema: "13", "free-1": "14", "free-2": "14" }),
-      "each lane, the live shards, the pair, the rest shard, test-schema and each database-free worker, records its own status", { out, got });
+    const got = Object.fromEntries(["live-a", "live-b", "pair", "preflight-rest", "schema", "schema-pg", "free-1", "free-2"].map((n) => [n, status(n)]));
+    assert(dir !== "" && JSON.stringify(got) === JSON.stringify({ "live-a": "10", "live-b": "10", pair: "11", "preflight-rest": "12", schema: "13", "schema-pg": "15", "free-1": "14", "free-2": "14" }),
+      "each lane, the live shards, the pair, the rest shard, test-schema on PGlite and on PostgreSQL 16 (SMD-5549) and each database-free worker, records its own status", { out, got });
   }
 
   // [8] and [9] stop one lane as main's Ctrl-C does (stop_lanes), with pgrep
   // shadowed by a function that does what pgrep does and, on the lane's
   // listings, holds the moment a case needs: no sleep could time it.
-  const stopEnv = (dir: string) => `LANES="$SCRATCH/${dir}" FREE_PIDS='' SCHEMA_PID='' REST_PID='' PAIR_PID='' LANE_NAMES=''; mkdir -p "$LANES";`;
+  const stopEnv = (dir: string) => `LANES="$SCRATCH/${dir}" FREE_PIDS='' SCHEMA_PID='' SCHEMA_PG_PID='' REST_PID='' PAIR_PID='' LANE_NAMES=''; mkdir -p "$LANES";`;
   const listings = (name: string, held: string) => [
     `pgrep() {`,
     `  local out; out=$(command pgrep "$@")`,
