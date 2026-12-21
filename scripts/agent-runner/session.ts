@@ -2,7 +2,7 @@
  * session.ts — starts one runner session and watches it to its end (SMD-4088; docs/agent-runner.md, decision 3 and
  * layer 5). Before it starts the session it checks the pinned Claude Code against its recorded checksum, writes the
  * session's settings into the run's record and reads them back, and checks that Claude Code's config directory holds
- * no settings file. It starts the binary in a process group of its own, with the environment and command line
+ * no settings file or folder Claude Code would load, and a CLAUDE.md that imports no file (configDirProblem). It starts the binary in a process group of its own, with the environment and command line
  * profile.ts builds and the prompt on stdin, and reads the stream as it comes:
  *
  *   - the init event must show the pinned version, dontAsk, the key helper as the key's source (a settings file that
@@ -338,8 +338,40 @@ export function readNoFollow(path: string): string {
   }
 }
 
-/** Claude Code's settings files, which the runner's config directory must not hold: only the profile configures a session. */
-export const CONFIG_SETTINGS = ["settings.json", "settings.local.json"];
+/**
+ * What the runner's config directory must not hold, since only the profile and the base commit's CLAUDE.md configure
+ * a session: Claude Code's settings files, and the folders it loads from its config directory whatever the profile
+ * says (measured on 2.1.329, SMD-5562): each file in `rules/` reaches the model as memory, and `skills/`, `agents/` and
+ * `commands/` are listed in the session's init. The runner writes none of them.
+ */
+export const CONFIG_REFUSED = ["settings.json", "settings.local.json", "rules", "skills", "agents", "commands"];
+
+/**
+ * The first file a CLAUDE.md imports, or null. Claude Code reads every `@path` in a CLAUDE.md that starts a line or
+ * follows white space, and sends that file to the model before it runs, from anywhere: an absolute path, `~/`, `../`
+ * and an import's own imports alike, `permissions.blockReadsOutsideWorkingDirectories` or not (measured on 2.1.329,
+ * SMD-5562). This finds one wherever it stands, a code span or block included, so it finds more than Claude Code
+ * reads, never less.
+ */
+export function claudeMdImport(text: string): string | null {
+  return /(?:^|\s)@(\S+)/.exec(text)?.[1] ?? null;
+}
+
+/** Why the config directory can't start a session, or null: an entry it must not hold, or a CLAUDE.md that imports a file or can't be read as a plain file. */
+export function configDirProblem(configDir: string): string | null {
+  const stray = CONFIG_REFUSED.find((f) => existsSync(`${configDir}/${f}`));
+  if (stray) return `the config directory holds ${stray}, which would configure the session beside its profile`;
+  const claude = `${configDir}/CLAUDE.md`;
+  let text: string;
+  try {
+    text = readNoFollow(claude);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    return `the config directory's CLAUDE.md can't be read as a plain file (${shownText((e as Error)?.message ?? e)})`;
+  }
+  const imported = claudeMdImport(text);
+  return imported === null ? null : `the config directory's CLAUDE.md imports @${shownText(imported, 80)}: Claude Code would read that file and send it to the model, from outside the clone too, whatever the profile says`;
+}
 
 /** What a result that came before any init says of itself: its subtype, its startup failure reason and its first error, each as untrusted text. */
 function startupWhy(ev: Record<string, unknown>): string {
@@ -365,8 +397,8 @@ export async function runSession(spec: SessionSpec, deps: SessionDeps = REAL_DEP
   } catch (e) {
     return refuse(`the settings file can't be written and read back (${shownText((e as Error)?.message ?? e)})`);
   }
-  const stray = CONFIG_SETTINGS.find((f) => existsSync(`${spec.paths.configDir}/${f}`));
-  if (stray) return refuse(`the config directory holds ${stray}, which would configure the session beside its profile`);
+  const configProblem = configDirProblem(spec.paths.configDir);
+  if (configProblem) return refuse(configProblem);
 
   const streamFile = `${spec.paths.record}/stream-${spec.role}.jsonl`;
   const log = guardLog(spec.paths.record, spec.role);
