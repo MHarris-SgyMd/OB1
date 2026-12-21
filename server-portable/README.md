@@ -2953,7 +2953,9 @@ read, over REST and MCP alike:
 - **Bounded, and said.** `max_depth` 1 to 10 (5 by default), `work_cap` 1 to 10,000 rows
   (10,000, the most, by default: past it the walk is cut). `complete` is true when neither cut the walk and every
   record kind was read; `cut` says which did; `unread` names the kinds the server's
-  role cannot read, left out. `counts` count every row of the walk, not the page's.
+  role cannot read, left out. A work cut is spent in the walk's order, thoughts before
+  items within a level, so the level it cut loses its open items first: `list_items`
+  with `origin_thought` reads a thought's items whole. `counts` count every row of the walk, not the page's.
 - **Fingerprints.** `fingerprint` is taken in either case and lowered, as every write of
   the brain stores a key and as `revalidate` reads one; 177 compares it exactly, so a key
   a write outside the brain's functions stored in capitals never reads `replaced`. A

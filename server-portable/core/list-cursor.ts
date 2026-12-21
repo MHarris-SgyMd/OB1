@@ -134,8 +134,8 @@ export type ImpactCursorAt = { thought: string; replaced: string | null; maxDept
 /**
  * thought_impact's cursor (SMD-3897 PR 2): 177's key bound to the walk it was read from, as base64url of
  * `["thought_impact", thought, replaced, maxDepth, workCap, key]`. 177 checks only a key's shape, and a key read from
- * another walk is shaped as one: carried with its walk, a cursor passed under another is refused. 600 characters at
- * most: a key's edge is a word of up to 64 letters, which takes the encoding past the 512 the others hold to.
+ * another walk is shaped as one: carried with its walk, a cursor passed under another is refused. The longest is about
+ * 430 characters (a 64-letter edge, every field at its widest), inside the 512 the others hold to.
  */
 export function impactCursor(c: ImpactCursorAt): string {
   return Buffer.from(JSON.stringify(["thought_impact", c.thought, c.replaced, c.maxDepth, c.workCap, c.key])).toString("base64url");
@@ -143,7 +143,7 @@ export function impactCursor(c: ImpactCursorAt): string {
 
 /** A thought_impact cursor read back, or null for anything that is not one: its key of 177's shape (IMPACT_KEY), its bounds whole numbers in 177's ranges. */
 export function parseImpactCursor(raw: string): ImpactCursorAt | null {
-  const v = decodeCursor(raw, 6, 600);
+  const v = decodeCursor(raw, 6);
   if (!v || v[0] !== "thought_impact") return null;
   const [, thought, replaced, maxDepth, workCap, key] = v;
   if (typeof thought !== "string" || !UUID_RE.test(thought)) return null;

@@ -16799,8 +16799,8 @@ console.log("\n[49] What correcting a thought touches in the core and the words 
   // Review pass 1: a bound already at its maximum is not offered to be raised (10001 is refused), and a depth cut names
   // the level past it where the deepest thoughts' items and artifacts are listed.
   const workAtMax = await said({ complete: false, cut: "work" }), depthAtMax = await said({ complete: false, cut: "depth", max_depth: 10 });
-  assert(work[1] === "Cut at the work bound (4 rows): rows may follow that no page lists. Raise `work_cap` (up to 10000), or read a listed thought's own impact (its id as `id`) for what lies under it."
-      && workAtMax[1] === "Cut at the work bound (10000 rows): rows may follow that no page lists. Read a listed thought's own impact (its id as `id`) for what lies under it."
+  assert(work[1] === "Cut at the work bound (4 rows): rows may follow that no page lists, open items among them, since within a level the walk takes thoughts before items. Raise `work_cap` (up to 10000); or list_items with `origin_thought` gives a thought's own items whole, and a listed thought's own impact (its id as `id`) what lies under it."
+      && workAtMax[1] === "Cut at the work bound (10000 rows): rows may follow that no page lists, open items among them, since within a level the walk takes thoughts before items. To read the rest, list_items with `origin_thought` gives a thought's own items whole, and a listed thought's own impact (its id as `id`) what lies under it."
       && depth[1] === "Cut at the depth bound (2): a thought at depth 2 has dependents not walked; its items and artifacts are listed, at depth 3. Raise `max_depth` (up to 10)."
       && depthAtMax[1] === "Cut at the depth bound (10): a thought at depth 10 has dependents not walked; its items and artifacts are listed, at depth 11. Read a thought at that depth on its own (its id as `id`) for what lies under it."
       && unread[1] === "Walked to its end." && unread[2] === "Not read, so left out: support, citation, relation, item (the server's role cannot read their records)."
@@ -16839,7 +16839,7 @@ console.log("\n[49] What correcting a thought touches in the core and the words 
   const schema = z.object(SPECS.thought_impact.inputSchema).strict();
   const defaults = schema.parse({ id: T }) as Record<string, unknown>;
   const lowered = schema.parse({ id: T, fingerprint: "A".repeat(64) }) as Record<string, unknown>;
-  const refused = [{ max_depth: 0 }, { max_depth: 11 }, { work_cap: 0 }, { work_cap: 10001 }, { limit: 0 }, { limit: 501 }, { fingerprint: "a".repeat(63) }, { fingerprint: "g".repeat(64) }, { after: "x".repeat(601) }, { depth: 3 }]
+  const refused = [{ max_depth: 0 }, { max_depth: 11 }, { work_cap: 0 }, { work_cap: 10001 }, { limit: 0 }, { limit: 501 }, { fingerprint: "a".repeat(63) }, { fingerprint: "g".repeat(64) }, { after: "x".repeat(513) }, { depth: 3 }]
     .filter((o) => schema.safeParse({ id: T, ...o }).success);
   assert(defaults.max_depth === 5 && defaults.work_cap === 10000 && defaults.limit === 100 && defaults.fingerprint === undefined && lowered.fingerprint === "a".repeat(64)
       && schema.safeParse({ id: T, max_depth: 10, work_cap: 10000, limit: 500 }).success && refused.length === 0
