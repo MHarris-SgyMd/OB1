@@ -10894,7 +10894,7 @@ server runs on a managed database. It exists because of SMD-1632: over the
 suite's near-equidistant vectors (orthogonal unit axes, every pair at cosine
 distance 1.0) pgvector's neighbour-selection heuristic keeps few edges and the
 graph is not connected, so a search misses a live row its own vector matches —
-which is what flaked `test-live.ts` [7] before SMD-1574 moved its reads to the
+which is what flaked `test-live.ts` [7] (since removed, SMD-5600) before SMD-1574 moved its reads to the
 exact branch. `test-live.ts` [17] drives it: the walk misses most axes of an
 orthogonal corpus and none of a random one, and every row the decoder calls
 unreachable is one the walk misses. A random, production-shaped corpus is fully
@@ -11361,8 +11361,9 @@ is asserted here, in [14], since SMD-5549. Until then the suite ran on PGlite,
 whose WASM build crashed on any chunk row written through the 4-argument
 `upsert_thought` (`received invalid response: 0` when the payload was bound as a
 parameter, `Out of bounds memory access` when it was inlined), so [14] read both
-functions' source and the round trip lived in `test-live.ts` [7] alone. [7]
-stays: it drives the same writes through Bun.sql, the server's driver.
+functions' source and the round trip lived in `test-live.ts` [7] alone.
+SMD-5600 removed [7]: the server's own windowed writes through Bun.sql are
+`server-portable/test-chunking.ts`'s and `test-chunk-context.ts`'s.
 
 ### The double-encoding trap
 

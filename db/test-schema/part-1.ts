@@ -1152,8 +1152,9 @@ console.log("\n[14] Migration 013 declares chunk context without disturbing anyt
    * a payload without it. Until SMD-5549 this suite ran on PGlite, whose WASM
    * build crashed on any chunk row written through the 4-argument
    * `upsert_thought`, so this section read both functions' source for the
-   * column and left the behaviour to `db/test-live.ts` [7]. That section
-   * stays: it drives the same writes through Bun.sql, the server's driver.
+   * column and left the behaviour to `db/test-live.ts` [7], which SMD-5600
+   * removed: the server's own windowed writes through Bun.sql are
+   * server-portable's test-chunking and test-chunk-context.
    */
   await db.exec(`DELETE FROM thoughts`);
   const col = await db.query<{ data_type: string; is_nullable: string }>(
