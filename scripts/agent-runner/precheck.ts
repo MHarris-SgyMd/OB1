@@ -415,6 +415,9 @@ export function withoutRoundWork(facts: Facts, own: RoundWork): Facts {
   };
 }
 
+/** The reason a round's step 8 gives for its PR merged or closed: someone's act, which `preRoundPushCheck` answers at once and `roundWorkReasons` lists. */
+const prEndedReason = (pr: number, state: "merged" | "closed"): string => `its PR #${pr} was ${state}`;
+
 /**
  * The reasons a round's work gives before its push (SMD-5327 PR 2b): a PR from the run's branch opened since the round
  * began that merged or closed (as `workReasonsFor` reads a first run's; the published PR, opened before the round, is
@@ -426,7 +429,7 @@ export function roundWorkReasons(identifier: string, facts: Facts, own: RoundWor
   const out: string[] = [];
   // The decisive reason goes first, so the reasons' cap never hides it (review pass 1: the first run's rule, kept).
   if (endedSince(facts, own.branch, own.since)) out.push(`a PR from the run's branch ${own.branch}, opened since the round began, was merged or closed`);
-  if (pr.state !== "open") out.push(`its PR #${own.pr} was ${pr.state}`);
+  if (pr.state !== "open") out.push(prEndedReason(own.pr, pr.state));
   if (pr.head !== own.startHead) out.push(`its PR #${own.pr}'s head is ${pr.head.slice(0, 12)}, not ${own.startHead.slice(0, 12)} where the round started: someone pushed to its branch since`);
   const branch = facts.branches.filter((b) => b.name === own.branch);
   if (branch.length === 0) out.push(`its branch ${own.branch} is gone`);
@@ -454,8 +457,9 @@ const changesRequestedReason = (pr: number, by: string[]): string => `a review r
 /**
  * Step 8 for a rework round (SMD-5327 PR 2b; docs, "Before the push"), answered as `prePublishCheck` answers: the board
  * and the rework board (for the labels' ids and the ticket's row), the ticket's text (closed, deleted or archived is
- * `closed`), the ticket's reasons (`roundTicketReasons`; one that is someone's act answers at once), then its PR, its
- * work (`roundWorkReasons`) and its reviews (a reviewer still requesting changes is a hand-over). agent-rework added
+ * `closed`), the ticket's reasons (`roundTicketReasons`; one that is someone's act answers at once), then its PR (merged
+ * or closed answers at once, `acted`, its work and reviews unread: review passes 4 and 11), its work
+ * (`roundWorkReasons`) and its reviews (a reviewer still requesting changes is a hand-over). agent-rework added
  * again answers `again` (`RoundPrecheckAnswer`) only when nothing else is found but read limits: the PR and the work are
  * read for it too, so another person's act there (another branch, claim or PR on the work, the PR's head moved, the PR
  * merged or closed, a review requesting changes) is still handed over, `acted` (SMD-5327 PR 2b review pass 3). A read
@@ -483,11 +487,13 @@ export async function preRoundPushCheck(input: { briefed: Briefed; labels: Round
   if (!again && ticket.some((r) => !readLimit(r))) return { ok: false, reason: sayReasons(ticket), acted: true };
   const pr = await deps.pr(input.own.pr, input.own.branch);
   if (!pr.ok) throw new Error(`its PR #${input.own.pr} couldn't be read: ${pr.detail}`);
+  // A PR merged or closed decides the answer, `acted`, a re-add beside it too: it answers at once, so neither its
+  // reviews' read (review pass 4) nor its claims' (review pass 11) can delay that answer by failing.
+  if (pr.state !== "open") return { ok: false, reason: sayReasons([...ticket, prEndedReason(input.own.pr, pr.state)]), acted: true };
   const facts = await readableWork(id, input.own.branch, deps);
   // Step 0 hands a PR over to a reviewer still requesting changes, and step 8 is the round's last read before its push
-  // (review pass 3). A read that fails leaves the step to try again. A PR merged or closed has decided the answer
-  // already, so its reviews are not read, and a failing read can't delay that answer (review pass 4).
-  const reviews = pr.state === "open" ? await deps.changesRequested(input.own.pr) : { ok: true as const, by: [] as string[] };
+  // (review pass 3). A read that fails leaves the step to try again.
+  const reviews = await deps.changesRequested(input.own.pr);
   if (!reviews.ok) throw new Error(`its PR #${input.own.pr}'s reviews couldn't be read: ${reviews.detail}`);
   const work = [...roundWorkReasons(id, facts, input.own, pr), ...(reviews.by.length ? [changesRequestedReason(input.own.pr, reviews.by)] : [])];
   if (again) return { ok: false, reason: sayReasons([...ticket, ...work]), ...(work.some((r) => !readLimit(r)) ? { acted: true as const } : { again: true as const }) };

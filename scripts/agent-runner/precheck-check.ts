@@ -290,8 +290,9 @@ export async function selfCheck(): Promise<number> {
   await ok(() => threw(world({ claims: json({ message: "boom" }, 500) }), "list_claims answered 500"), "a claims read that fails throws too");
 
   console.log("a rework round's step 8: its own work exact, its ticket as when the round was taken (SMD-5327 PR 2b)");
-  // The ready label's add by the maintainer, as the history the rework board reads holds it (main's fixtures dropped
-  // theirs when SMD-5000 PR 2a moved the ready rule onto approvals; the rework rule still reads the labels' adds).
+  // The ready label's add, as the history the rework board reads holds it: the fixture adds it as the maintainer, while
+  // in real use the runner's move to In Progress adds it (board.ts moveToInProgress, since SMD-5000 PR 2a), which a row
+  // below holds. The rework rule reads the labels' adds for their order alone, never agent-ready's adder.
   const LABELLED = { createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z", actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, titleChanged: false };
   const READY_NODE = { createdAt: LABELLED.createdAt, updatedAt: LABELLED.updatedAt, actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, toTitle: null };
   const IDS: RoundLabelIds = { reworkLabelId: "L-rework", readyLabelId: "L-ready", handedBackLabelId: "L-back", maintainerId: MAINTAINER };
@@ -355,6 +356,15 @@ export async function selfCheck(): Promise<number> {
   }, "step 8 holds the pair's label to rework.ts's order, as the rule that takes a round does: agent-ready added after agent-rework, or agent-handed-back with no add read, is a reason");
   await ok(() => JSON.stringify(roundLabelsOf(rrow(), "ready", IDS)) === JSON.stringify(READY) && roundLabelsOf(rrow({ history: [LABELLED, { ...REWORK_ADD, updatedAt: "2026-12-03T00:00:00.000Z" }] }), "ready", IDS)?.reworkWrittenAt === Date.parse("2026-12-03T00:00:00.000Z") && JSON.stringify(roundLabelsOf(rrow({ labelIds: ["L-back", "L-rework"], history: [LABELLED, BACK_ADD, REWORK_ADD] }), "handed-back", IDS)) === JSON.stringify(BACK) && roundLabelsOf(rrow({ history: [LABELLED] }), "ready", IDS) === null && roundLabelsOf(rrow(), "handed-back", IDS) === null, "roundLabelsOf records the pair and both last adds as the round is taken, or null where either can't be read");
   await ok(() => says(roundReasons({ row: rrow({ labelIds: ["L-ready"] }) }), "not labelled agent-rework") && says(roundReasons({ row: rrow({ history: [LABELLED, { ...REWORK_ADD, actorId: "someone-else" }] }) }), "agent-rework was added by someone-else") && says(roundReasons({ row: rrow({ history: [LABELLED, REWORK_ADD, { ...REWORK_ADD, createdAt: "2026-12-02T00:00:00.000Z", updatedAt: "2026-12-02T00:00:00.000Z", addedLabelIds: [], updatedDescription: true }] }) }), "description changed in the entry of agent-rework's last add"), "agent-rework taken off, added by anyone but the maintainer, or the text edited since its add, is a reason (rework.ts labelProof)");
+  await ok(() => {
+    // The runner's own add of agent-ready, as its move to In Progress makes it (board.ts moveToInProgress): by its own
+    // user, or through an app, and agent-rework added by the maintainer after it (review pass 11).
+    const byRunner = [{ ...LABELLED, actorId: "U-runner" }, { ...LABELLED, actorId: null, botActor: "agent-runner" }];
+    return byRunner.every((ready) => {
+      const r = rrow({ history: [ready, REWORK_ADD] });
+      return roundTicketReasons({ briefed: BRIEFED, labels: READY, row: r, fresh: { title: BRIEFED.title, description: BRIEFED.description }, ids: IDS }).length === 0 && JSON.stringify(roundLabelsOf(r, "ready", IDS)) === JSON.stringify(READY);
+    });
+  }, "agent-ready added by the runner, its own user or an app, then agent-rework by the maintainer, is no reason, and roundLabelsOf gives the pair: agent-ready's adder is never held to the maintainer (review pass 11)");
   await ok(() => says(roundReasons({ row: rrow({ stateType: "backlog", stateName: "Backlog" }) }), "not In Progress") && says(roundReasons({ row: rrow({ assigneeId: "u1" }) }), "assigned") && says(roundReasons({ row: rrow({ delegateId: "a1" }) }), "delegated") && says(roundReasons({ row: rrow({ blockers: [{ identifier: "SMD-8", stateType: "started" }] }) }), "blocked by SMD-8"), "moved out of In Progress, assigned, delegated or blocked is a reason");
   await ok(() => says(roundReasons({ fresh: { title: "Fix another thing", description: BRIEFED.description } }), "title is not") && says(roundReasons({ fresh: { title: BRIEFED.title, description: "rewritten" } }), "description is not") && says(roundReasons({ fresh: null }), "couldn't be read again"), "a title or description that isn't the brief's text, or can't be read again, is a reason");
   await ok(() => { const f = withoutRoundWork(rfacts({ openPrs: [ownPr] }), { ...RW, bot: null }); return f.openPrs.length === 1 && f.branches.length === 0; }, "with no App configured, no PR is taken for the round's own");
@@ -378,6 +388,12 @@ export async function selfCheck(): Promise<number> {
   /** The ticket as the rework board reads it: agent-ready, then agent-rework added by the maintainer. */
   const reworkNode = (over: Record<string, unknown> = {}) => node({ labelIds: ["L-ready", "L-rework"], history: { pageInfo: { hasNextPage: false }, nodes: [READY_NODE, { ...READY_NODE, createdAt: REWORK_ADD.createdAt, updatedAt: REWORK_ADD.updatedAt, addedLabelIds: ["L-rework"] }] }, ...over });
   await ok(async () => { const w = roundWorld(); const r = await w.check(); return r.ok && w.prReads.join() === `901 ${BRANCH}` && w.reviewReads.join() === "901"; }, "end to end: a round's ticket and work as it took them passes, its PR read by number and branch, and its reviews by number");
+  await ok(async () => {
+    const reworkAdd = { ...READY_NODE, createdAt: REWORK_ADD.createdAt, updatedAt: REWORK_ADD.updatedAt, addedLabelIds: ["L-rework"] };
+    const runnerAdds = [{ ...READY_NODE, actorId: "U-runner" }, { ...READY_NODE, actorId: null, botActor: { name: "agent-runner", type: "application" } }];
+    const answers = await Promise.all(runnerAdds.map((ready) => roundWorld({ reworkNodes: [reworkNode({ history: { pageInfo: { hasNextPage: false }, nodes: [ready, reworkAdd] } })] }).check()));
+    return answers.every((r) => r.ok);
+  }, "end to end: agent-ready added by the runner's move (its own user, or an app), then agent-rework by the maintainer, passes step 8 (review pass 11)");
   // Review pass 5: step 8 reads the title by the rework rule (rework.ts reworkBoardReasons, text.ts hiddenInTicket since
   // review pass 9), so an emoji the brief took passes; a selector, a joiner or a line break is a hand-over.
   await ok(async () => {
@@ -456,6 +472,14 @@ export async function selfCheck(): Promise<number> {
     const r = await w.check();
     return !r.ok && "acted" in r && r.reason.includes("its PR #901 was merged") && w.reviewReads.length === 0;
   }, "end to end: a PR merged answers so with no reviews read, so a failing reviews read can't delay it (review pass 4)");
+  await ok(async () => {
+    const merged = { ok: true as const, state: "merged" as const, head: HEAD };
+    const outage = roundWorld({ pr: merged, claims: json({}, 500) });
+    const readable = roundWorld({ pr: merged });
+    const r = await outage.check();
+    const plain = await readable.check();
+    return !r.ok && "acted" in r && r.acted === true && !("again" in r) && r.reason.includes("its PR #901 was merged") && JSON.stringify(r) === JSON.stringify(plain) && !outage.sent.some((x) => x.url.includes("/v1/claims"));
+  }, "end to end: a PR merged answers `acted` at once, its claims unread, so a brain answering 500 can't delay it; with claims readable the answer is the same (review pass 11)");
   await ok(async () => {
     const readdedAssigned = await roundWorld({ reworkNodes: [reworkNode({ assignee: { id: "u1" }, history: { pageInfo: { hasNextPage: false }, nodes: [READY_NODE, reworkAddNode(REWORK_ADD.createdAt), reworkAddNode("2026-12-12T00:00:00.000Z")] } })] }).check();
     const readdedPair = await roundWorld({ reworkNodes: [reworkNode({ history: { pageInfo: { hasNextPage: false }, nodes: [READY_NODE, reworkAddNode(REWORK_ADD.createdAt), { ...READY_NODE, createdAt: "2026-12-11T00:00:00.000Z", updatedAt: "2026-12-11T00:00:00.000Z" }, reworkAddNode("2026-12-12T00:00:00.000Z")] } })] }).check();

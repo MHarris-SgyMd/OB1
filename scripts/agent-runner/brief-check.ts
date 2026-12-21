@@ -573,6 +573,15 @@ export async function selfCheck(): Promise<number> {
       prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: elsewhere, git });
       const stuck = takeRoundBase({ clone: elsewhere, branch: ROUND, base: roundBase, bot: BOT, git: lying });
       ok(!stuck.ok && stuck.problem?.includes("on no branch"), "a switch that says it worked but left HEAD elsewhere is refused: HEAD is read back");
+      // Review pass 11: HEAD at the base but on no branch, or on another, is refused too: the branch is read back, not the commit alone.
+      const landing = (to: string[]) => (args: string[]) => (args.includes("switch") ? git([...args.slice(0, args.indexOf("switch") + 1), "--quiet", ...to]) : git(args));
+      const detached = join(fixture, "round-clone-8");
+      const other = join(fixture, "round-clone-9");
+      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: detached, git });
+      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: other, git });
+      const atBaseDetached = takeRoundBase({ clone: detached, branch: ROUND, base: roundBase, bot: BOT, git: landing(["--detach", roundBase]) });
+      const atBaseElsewhere = takeRoundBase({ clone: other, branch: ROUND, base: roundBase, bot: BOT, git: landing(["--force-create", "agent/smd-9-elsewhere", roundBase]) });
+      ok(!atBaseDetached.ok && atBaseDetached.problem?.includes(`on no branch, not ${roundBase.slice(0, 12)} on ${ROUND}`) === true && !atBaseElsewhere.ok && atBaseElsewhere.problem?.includes(`on refs/heads/agent/smd-9-elsewhere, not ${roundBase.slice(0, 12)} on ${ROUND}`) === true, `a switch that exits 0 but leaves HEAD at the base detached, or on another branch, is refused, naming where it is (review pass 11; ${atBaseDetached.problem}; ${atBaseElsewhere.problem})`);
       const missing = prepareRoundClone({ bareRepo: bare, branch: "agent/smd-9-none", dest: join(fixture, "round-clone-3"), git });
       ok(!missing.ok && missing.problem?.includes("fetch of agent/smd-9-none"), "a branch the bare repository doesn't hold fails at the fetch");
       const ran: string[][] = [];

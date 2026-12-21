@@ -119,6 +119,10 @@ export async function selfCheck(): Promise<number> {
     const after = { ...ciPair, history: [add("2026-12-10T09:00:00Z", ["L-ready"]), add("2026-12-14T12:00:00Z", ["L-rework"]), add("2026-12-14T13:00:00Z", ["L-handed"])] };
     ok(has(reasons(ticket("SMD-1", after), facts({ runs: [run({ ciFailed: true })] })), "added after agent-rework"), "a handed-back added after agent-rework is skipped");
     ok(has(reasons(ticket("SMD-1", { labelIds: ["L-ready", "L-rework", "L-handed"] })), "both agent-ready and agent-handed-back"), "both ready and handed-back is skipped");
+    // Since SMD-5000 PR 2a the runner's move to In Progress puts agent-ready on as the runner (board.ts
+    // moveToInProgress): its own user, or an app. Only its order before agent-rework is read (review pass 11).
+    const byRunner = [add("2026-12-10T09:00:00Z", ["L-ready"], "U-runner"), add("2026-12-10T09:00:00Z", ["L-ready"], null, { botActor: "agent-runner" })];
+    ok(byRunner.every((ready) => reasons(ticket("SMD-1", { history: [ready, add("2026-12-14T12:00:00Z", ["L-rework"])] })).length === 0), "agent-ready added by the runner, its own user or an app, then agent-rework by the maintainer, is taken");
   });
 
   await section("the board", () => {
