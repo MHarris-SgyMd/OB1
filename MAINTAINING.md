@@ -783,15 +783,15 @@ Deliberate. Recorded so nobody assumes they were missed.
   test suite's orthogonal unit axes (every pair at cosine distance 1.0)
   pgvector's neighbour-selection heuristic keeps few edges and the graph is not
   connected, so a search walking from the entry point misses a live row its own
-  vector matches — the flake behind `test-live.ts` [7], reproduced with no
-  vacuum. `db/hnsw-graph.ts` reads it from the index and [17] drives it; [4],
-  [7], [11] and [15]'s reads take `match_thoughts`' exact branch, which does not
-  walk. A **random, production-shaped corpus is fully reachable**, so this is
-  the test corpus's problem (and quantised or binary vectors', SMD-1501) rather
-  than a live brain's; no production check or capture-path verification is built
-  for it, and `REINDEX` is not a remedy (a rebuild of an equidistant graph is no
-  more connected). See change 85 (SMD-1632) for the measurements and the
-  decision.
+  vector matches — the flake behind `test-live.ts` [7] (a section SMD-5600
+  removed), reproduced with no vacuum. `db/hnsw-graph.ts` reads it from the
+  index and [17] drives it; [4], [11] and [15]'s reads take `match_thoughts`'
+  exact branch, which does not walk. A **random, production-shaped corpus is
+  fully reachable**, so this is the test corpus's problem (and quantised or
+  binary vectors', SMD-1501) rather than a live brain's; no production check or
+  capture-path verification is built for it, and `REINDEX` is not a remedy (a
+  rebuild of an equidistant graph is no more connected). See change 85
+  (SMD-1632) for the measurements and the decision.
 
 ## Before this touches anything sensitive
 
