@@ -136,7 +136,7 @@ The checks probe (`checks-probe.ts`, SMD-4973) runs apart from the sweep too, wi
 Each tick, after reconciling the runner's own runs (step 0, below), the runner takes the first ticket that passes every check, in order of priority and then age:
 
 * team SMD, in a project of the "Open Brain — self-hosted AI memory" initiative, in the state named Backlog, of the backlog type, assigned to no one and delegated to no agent, with no character in its title that doesn't show;
-* carries SMD-4086's label and not the label that hands a ticket to a person. Linear's history, read whole, shows that every add of the label at or after its last add is the maintainer's own, made directly: the maintainer as the user, and no bot. Any change to the description or the title at or after that add, the maintainer's own included, voids the label until the maintainer adds it again on its own. Other changes, such as the priority or a relation, leave it standing: the label vouches for the text;
+* **approved in the brain** (SMD-5000), and not carrying the label that hands a ticket to a person. The stable brain holds an open approval of the ticket (`ticket_approvals`, `GET /v1/approvals`, read whole by its cursor) that the runner counts: live (open, its decider a decider still and holding a key not revoked: the brain's word), made with an operator key and not the runner's own (`GET /v1/whoami` names the runner's; an agent key the operator declared a decider approves in the brain, but the runner counts it only once SMD-5002's policies say which agent may approve what: the maintainer's pick of 2026-12-20), and given more than ten minutes after the runner's last run on the ticket ended, unless that run ended in an environment failure (the runner's own run records say: a ticket the runner ran and handed back needs a fresh approval). A published run ends when its PR does (merged, closed or handed over, as step 0 records it), so while its draft PR is open no approval counts, and one given during review doesn't count after it; a run that died ends, for this, at its start. The margin is the brain's clock against the Mac's, which drift apart: a drift holds a ticket and never passes one. To approve a ticket again, the maintainer withdraws the approval (`withdraw_ticket_approval`) and approves anew: the same approval again answers `unchanged` and keeps its old time. And the approval's hashes match the ticket's text as Linear answers it at the tick: sha256 of the title and of the description (none as ""), as UTF-8. Any change to either voids it, whoever made it, and the dry run names which. Other changes, such as the priority or a relation, leave it standing: the approval binds the text. Approvals that can't be read, or run records that can't say, hold every ticket they touch. The `agent-ready` label approves nothing: a label with no approval is not taken, and the dry run lists such tickets in Backlog. The runner puts the label on in its move to In Progress, so a ticket it holds is marked for a person reading the board and for the rework rule, and the hand-back takes it off as before (SMD-5000 PR 2b mirrors approvals onto the label for the rest);
 * **unblocked:** every Linear blocker is Done, Canceled or a Duplicate, with the ticket's relations read whole. The brain's `node_state` is not read: the read `graph-centrality --startable` uses needs a database URL, and SMD-3669's agenda read (`GET /v1/agenda`, migration 123) now carries startability: open blockers, live claims and `not_before`.
 * **nobody's work** (CLAUDE.md step 1, from the branches on GitHub and in the main checkout):
   * no unmerged branch or worktree carries the ticket's id, matched as a whole id (`smd-408` is not `smd-4087`). A branch is done with once a PR from it merged or closed into `main` at the commit it points at now, with none open; one at another commit, or with no PR, may be work not merged or not pushed yet, and a stacked PR merged or closed into another branch frees nothing. This covers this repo's branches, the runner's App's `agent/` branches among them, and the main checkout's branches and worktrees. A PR is looked up in this repo owner's account alone, which is where the App's branches are;
@@ -146,9 +146,9 @@ Each tick, after reconciling the runner's own runs (step 0, below), the runner t
 
 A live claim whose PR merged or closed is stale. The runner skips its ticket and names the claim in its record for the maintainer (CLAUDE.md step 1). A neighbour's live claim that holds the ticket (see above for the two kinds that don't, SMD-5415) holds it whatever its PR's state: the runner doesn't look its PR up, and the claim ends with its lease, or when board-sync releases it as its ticket closes. A lapsed claim never released whose PR hasn't merged or closed is skipped, never taken: it may be work paused on another machine. A whole-ticket `claim_work` would close it as taken over (migration 115), with no one having decided the work is dead (CLAUDE.md step 1).
 
-The label proves less than it seems. Linear records an add made through the maintainer's personal API key just as it records the maintainer's own click, so any agent session with that key's write access can add the label. For the label to be the maintainer's own word, agent sessions hold only read access to Linear, or a key of their own (`scripts/agent-runner/README.md`, "What the label proves").
+An approval is the key's word, not Linear's. Until SMD-5000 the runner read the label's adds from Linear's history, and Linear records an add made through the maintainer's personal API key just as it records the maintainer's own click, so any session holding that key passed as the maintainer; and Linear logs nothing in an issue's first minutes, so a label added at creation could not be read at all. An approval names the key that made it (`approve_ticket`, an operator key over REST or MCP), its policy and reasons, and the text it binds by hash, as board-sync copied it. The brain's copy lags Linear by up to a board-sync pass, so an approval made just after an edit binds the older text, and the runner, hashing Linear's text, refuses it until the maintainer approves again (`scripts/agent-runner/README.md`, "What an approval proves").
 
-The agenda read has landed (SMD-3669, ranked by effective priority, SMD-3667). The runner is to read it, filtered by the label, for the order and for startability (blockers, live claims, `not_before`), beside its Linear checks: an agenda ticket carries its Linear status since migration 124 (SMD-4162), as board-sync last copied it, but no assignee, delegate, or history of its title or labels, so the rule's Backlog, unassigned, title and label checks stay Linear's.
+The agenda read has landed (SMD-3669, ranked by effective priority, SMD-3667). The runner is to read it, filtered by approval, for the order and for startability (blockers, live claims, `not_before`), beside its Linear checks: an agenda ticket carries its Linear status since migration 124 (SMD-4162), as board-sync last copied it, but no assignee, delegate, or history of its title or labels, so the rule's Backlog, unassigned, title and label checks stay Linear's.
 
 A ticket whose draft PR the runner opened, and which the maintainer labelled for rework, is taken by a rule of its own, ahead of these ("Responding to review").
 
@@ -352,7 +352,7 @@ Step 0 of every tick, under the lock and after the brain check, for every run wh
   * A record with no outcome whose claim's token is gone (its claim released, but how the run ended never written: a record write that failed) is settled (`passed` if it passed its gate there, else a work failure) with nothing written to Linear, since a hand-over, a closed ticket and a failure look alike there; the tick's log says the ticket may want a person's look. One whose record never named its claim (a stop between the record's making and its claim's writing) is settled `no-op`, its claim's token then an orphan's. A pass not asked to publish settles its own record (`passed`), so it reads finished.
 * **A claim's token no record names** (a runner that stopped between its claim and its record, or a closed ticket's release that didn't land) is released first; only if that release lands (or had, by its reason), or the brain has no such claim, is its ticket moved back to Backlog, its label kept, if it is still In Progress, with a comment only if that move lands. Its token is kept until the move is settled, so a Linear outage then is tried again next tick. None is taken for one while a record can't be read (it may name it), or while the runs directory can't be read or isn't there. A directory entry that isn't a run (a stray file, or a run directory with no record yet) doesn't count as unreadable.
 * **Owed steps:** retried, release first and the comment last, each Linear write guarded by the ticket as it is now, so a late retry never undoes what a person did meanwhile.
-  * **The guarded writes:** an owed move to Backlog and an owed relabel are one write, so a part can't land without the other: the move only while the ticket is still In Progress, where the run left it (that state's name and type), the relabel only while it is still labelled `agent-ready`. A move to In Progress (a published run's) is made only while the ticket hasn't started, is still labelled `agent-ready` and isn't labelled for a person. A ticket already where the hand-back puts it (in Backlog, labelled for a person) counts as handed back: the runner's own write landed just before a stop. A step the ticket's state makes moot is dropped, said in the record's notes, and one on a ticket Linear has no more (deleted, or moved to another team) is dropped too, an owed comment among them.
+  * **The guarded writes:** an owed move to Backlog and an owed relabel are one write, so a part can't land without the other: the move only while the ticket is still In Progress, where the run left it (that state's name and type), the relabel only while it isn't labelled for a person already. A move to In Progress (a published run's) is made only while the ticket hasn't started and isn't labelled for a person, and puts `agent-ready` on in the same write. Neither asks whether `agent-ready` is on (SMD-5000 PR 2a): a ticket is taken on an approval, labelled or not. A ticket already where the hand-back puts it (in Backlog, labelled for a person) counts as handed back: the runner's own write landed just before a stop. A step the ticket's state makes moot is dropped, said in the record's notes, and one on a ticket Linear has no more (deleted, or moved to another team) is dropped too, an owed comment among them.
   * **The release:** a token that can't be read, or holds another claim's, is never sent. A release the brain answers as already released is the runner's own when its row carries the runner's own reason (an earlier release whose answer was lost), and the hand-back goes on; with any other reason (board-sync after the ticket closed, an operator, a take-over after the claim lapsed) what is still owed of the hand-back is dropped, the ticket left as it is, since the work may be someone else's now. The live run reads its own release the same way. A claim the brain has no more (`CLAIM_NOT_FOUND`) is nothing to release.
   * **What waits on it:** while a release a retry may land (the brain unreachable, the key not yet attributed) is owed, and its hand-back doesn't stand, the Linear writes and comments wait for it, since whether the claim is still the runner's to hand back is known only once it lands. One only a person can mend (a refusal, an operator's `CLAIM_UNATTRIBUTED`, a token that can't be read) holds nothing back: it stays owed, retried each tick, and the guarded hand-back goes on; if the claim is then found ended (an operator's release, or a take-over: they can't be told apart), what is still owed of it is dropped, what landed stays.
   * **The token** is deleted only once the record says how the claim ended (`claimEnd`), by step 0 and the live run alike: a record write that failed first would read next tick as the runner's own release landing. A record that says how its claim ended is never taken for one whose hand-back hadn't begun, and a token left beside it is deleted. A token gone while its release is owed is read from the brain's row on the ticket: released with the runner's own reason, its release had landed (a record from before the token was kept); released otherwise, an ended claim; still held, a person's delete (`lost`), read as an ended claim.
@@ -387,6 +387,227 @@ Step 0 of every tick, under the lock and after the brain check, for every run wh
   * A report that can't be written is one line in the tick's log, and changes nothing of what step 0 did.
 
 Records are pruned after 90 days.
+
+## A run's states and events
+
+Decided by the maintainer 2026-12-15 (SMD-5373): a run gets a log of its events, a machine that folds the log into the run's state, and a stored state that is that fold. **Built so far** (SMD-5374 PR 1): the events as a list, the machine, and the fold, held by a self-check to `classify` and to a reading of today's code. Nothing is written or stored yet, and nothing acts on the machine's state: step 0 still reads a record's kind with `classify` ("Reconciling open runs"). Next, the same ticket's PR 2 folds each record step 0 reads beside `classify` and says a difference in the tick's log. The log and the stored state come after that (SMD-5373's later stages).
+
+**Why.** A run's state was worked out from a dozen fields of its record, by `classify` and by where each branch of step 0 happens to stand. Nobody had listed the states or the events, and SMD-4091's worst bug was a transition nobody had written down: a run that goes from published to finished inside one tick.
+
+**The machine** is `scripts/agent-runner/run-machine.ts`, written in XState 5, the runner's one run-time package (SMD-5376). It is used as a pure function: an event and a state give the next state, and nothing runs. No actor is made and no timer set. The fold gives no snapshot of XState's. A run's state is the runner's own shape (`run-events.ts` `RunState`): the state's name; the fields of the record step 0 chooses by (the step, the outcome, the claim, how the claim ended, whether a renewal said it is lost, the PR and how it ended, the kinds of step owed, the gate's verdict, whether the worker's session began, and the rework round in course); and what was last seen at the claim's token path. The file imports a package, so it is loaded through `install.ts` `loadPackaged` alone, and check 66 lists it.
+
+**The states.** Each has one name, and the table gives the kind step 0 reads a record in that state as today. Three pairs read as one kind each. `classify` can't tell a published run with a rework round in course from one without, or a round still in course from one that settled owing; and a round settled with nothing owed reads `finished`, as a first run does.
+
+<!-- run-machine:states:start — made by scripts/agent-runner/run-machine-check.ts --tables; do not edit by hand -->
+| State | What it is | Step 0 reads its record as |
+|---|---|---|
+| `new` | before its first event: there is no record yet | no record |
+| `unclaimed` | its record names no claim: a run that stopped before its claim's id was written, or one made without a claim, which goes through its steps as far as the gate | `unclaimed` |
+| `running` | claimed and in course, before its publish; step 0 runs under the lock and before any run, so a record it finds here is of a run that died | `died` |
+| `released` | in course by its record, but its claim is no longer held: its token is gone | `released` |
+| `publishing` | at its publish, with no PR recorded: its branch or its PR may be on GitHub | `publishing` |
+| `published` | its draft PR is open, as last read | `published` |
+| `reworking` | its draft PR is open and a rework round is in course on it | `published` |
+| `stranded` | settled, its claim still held, with no PR and no release owed: its hand-back hadn't begun | `stranded` |
+| `owed` | settled and not stranded, with steps still owed | `owed` |
+| `finished` | settled, with nothing owed | `finished` |
+| `round` | a rework round's own record, in course | `round` |
+| `round-owed` | a rework round's own record, settled with steps still owed | `round` |
+| `round-finished` | a rework round's own record, settled with nothing owed | `finished` |
+<!-- run-machine:states:end -->
+
+A run's course is five states that events drive (`unclaimed`, in course, `publishing`, `published`, settled), and a sixth for a rework round's own record. Three of them split by what the record holds besides, read again after each event:
+
+* in course: `running` while the claim is held, else `released`;
+* settled: `stranded` while the claim is held with no PR and no release owed, else `owed` while any step is, else `finished`;
+* a settled round: `round-owed` while any step is, else `round-finished`.
+
+A claim is held while the record names it, something is at its token path, and the record doesn't say how it ended. That is the runner's own side of it, as `classify` reads it: a claim a renewal said is lost (`claim-lost`) is still held by this reading, until the record says how the claim ended. In the fold, what is at the token path is what was last seen there: a file from the moment the claim is recorded, until a tick sees none or the runner deletes it.
+
+**The events** are made in two ways: by an act, and by a read. The runner makes an event by an act of its own: a change to the record today, but for the token's delete, which is a file's, and a renewal, which may change nothing the record keeps. A tick makes an event by what it read: what is at the token path, the PR on GitHub, a renewal's answer, the ticket, a bound passed. A settle's outcome and the steps written ahead with it are one event, as they are one write: as two, the run would pass through a state no record was ever in. Other writes are several events, a step owed or taken off being one each. A field is an id, a number, a yes or no, or words from a written list. No event has a field for free text, and a value with a field the list doesn't give it is no event. An id is short and holds no space; what keeps a model's text out of one is that the runner puts only the brain's own id there.
+
+<!-- run-machine:events:start — made by scripts/agent-runner/run-machine-check.ts --tables; do not edit by hand -->
+| Event | Made by | Fields | What it says | Where the code makes it today |
+|---|---|---|---|---|
+| `started` | the runner | none | the run's record was made, at its first step, `prepare` | run.ts `run` (record.ts `startRecord`) |
+| `round-started` | the runner | `n`: a number | a rework round's own record was made | nothing yet: SMD-5327 builds the round (record.ts `RoundOf`) |
+| `claim-recorded` | the runner | `claim`: an id | the record names the claim the run works under, just after it is made; the claim's token was written before it | run.ts `run` |
+| `stepped` | the runner | `to`: one of `work`, `review`, `gate`, `publish` | the run reached a later step: for a first run the next one, each in turn, and `publish` only after a gate that passed; a round's record takes any later step | run.ts `run`; for the step publish, live.ts `liveRunInner` and `settleEnd`, which writes it with the outcome in one write |
+| `session-began` | the runner | `role`: one of `worker`, `review` | a session's entry was written, just before the session starts | run.ts `run` |
+| `session-ended` | the runner | `role`: one of `worker`, `review` | a session ended, its turns and cost put in its entry | run.ts `run` |
+| `gate-read` | the runner | `pass`: yes or no | the gate's verdict on the run's commit | run.ts `run` and `ontoMain` |
+| `branch-pushed` | the runner | `landed`: one of `yes`, `maybe` | the run's branch reached GitHub, or may have, with no PR from it confirmed | live.ts `liveRunInner`; reconcile.ts `retryPublish` |
+| `publish-stopped` | the runner | `at`: one of `precheck`, `renew`, `push`, `pr`, `error` | a try of the publish stopped short of its PR, and the publish stays owed | live.ts `liveRunInner`; reconcile.ts `retryPublish` |
+| `pr-opened` | the runner | `pr`: a number | the record names the run's draft PR: the publish opened it, or step 0 found the App's PR from the run's branch on GitHub | publish.ts `publish`, or live.ts `liveRunInner` when that write failed; reconcile.ts `adopt` and `retryPublish` |
+| `settled` | the runner | `outcome`: one of `published`, `work-failure`, `env-failure`, `handed-over`, `no-op`, `passed`; `owes`: some of `release`, `comment`, `label`, `move`, `capture`, `publish`, `branch`; `pr` (where it applies): one of `merged`, `closed`, `handed`, `taken`; `claim` (where it applies): one of `lost`, `gone` | the record got its outcome, with the steps written ahead in the same write, for a published run how its PR ended, and how its claim ended when the settle itself found that (`lost`: its token gone; `gone`: the brain with no such claim) | run.ts `finish`; live.ts `settleEnd` and `liveRunInner`; reconcile.ts `settle`, `settleRound`, `retryPublish` and `readAndSettle` |
+| `step-owed` | the runner | `kind`: one of `release`, `comment`, `label`, `move`, `capture`, `publish`, `branch` | a step was written as owed, apart from a settle | live.ts `liveRunInner` (a hand-back begun after run()'s outcome, an owed publish, a PR's link and move); publish.ts `publish`; reconcile.ts `settle`, `adopt`, `oweMove`, `retryPublish` and `readAndSettle` |
+| `step-landed` | the runner | `kind`: one of `release`, `comment`, `label`, `move`, `capture`, `publish`, `branch` | an owed step landed and came off the record; a release never does so, since `claim-ended` takes it off | live.ts `doHandBack` and `liveRunInner`; publish.ts `publish`; reconcile.ts `retryOwed`, `retryPublish`, and `adopt` and `reconcile` for a publish done once its PR is recorded |
+| `step-dropped` | the runner | `kind`: one of `release`, `comment`, `label`, `move`, `capture`, `publish`, `branch` | an owed step was taken off the record undone: the ticket, the claim or the PR as they stand no longer want it | live.ts `doHandBack`; reconcile.ts `retryOwed` and `readAndSettle` |
+| `claim-ended` | the runner | `how`: one of `released`, `ended`, `gone`, `lost` | the answer to an owed release: the record says how the run's claim ended (`claimEnd`), and the release comes off in the same write | live.ts `doHandBack`; reconcile.ts `retryOwed` |
+| `claim-lost` | the runner | `closed`: yes or no | a renewal said the claim is no longer the runner's, kept in the record (`claimLost`); the claim is renewed no more | reconcile.ts `keepHeld` and `readAndSettle` |
+| `claim-renewed` | the runner | none | the claim was renewed, and the lease's new end kept when the brain gave it | publish.ts `publish`; reconcile.ts `keepHeld` and `readAndSettle` |
+| `token-deleted` | the runner | none | the runner deleted the claim's token: once the record said how the claim ended, or, for a run() that threw with its record unwritable (before its outcome or just after), after releasing the claim from memory | live.ts `doHandBack`, `liveRunInner` and `settleRelease`; reconcile.ts `reconcile`, `retryOwed` and `readAndSettle` |
+| `ci-said` | the runner | `passed`: yes or no | CI's result on the head the runner last pushed was kept in the record, its comment owed | reconcile.ts `readAndSettle` |
+| `round-began` | the runner | `n`: a number | a rework round's entry was added to its published run's record | nothing yet: SMD-5327 builds the round (record.ts `ReworkRound`) |
+| `round-head-written` | the runner | `n`: a number | the head a round would push was written to its entry, before the push | nothing yet: SMD-5327 builds the round |
+| `round-pushed` | the runner | `n`: a number; `landed`: one of `yes`, `maybe`, `no` | what came of a round's push was written to its entry: by the round, or by step 0 from the PR | reconcile.ts `settleRound` and `settleRoundPush` |
+| `round-ended` | the runner | `n`: a number | a round's entry in its published run's record ended | reconcile.ts `settleRound` |
+| `token-seen` | a tick | `at`: one of `file`, `none`, `odd` | what is at the claim's token path | reconcile.ts `reconcile`, `retryPublish` and `readAndSettle` (claims.ts `tokenState`) |
+| `pr-read` | a tick | `state`: one of `open`, `merged`, `closed`, `none`, `unread` | the run's PR as GitHub has it, or that its branch has none, or that GitHub didn't answer | reconcile.ts `adopt` and `readAndSettle`; report.ts for a kept report |
+| `renewal-answered` | a tick | `answer`: one of `held`, `retry`, `taken` | what the brain answered a renewal of the claim | publish.ts `renewVerdict`; reconcile.ts `renewalOf` |
+| `ticket-read` | a tick | `state`: one of `open`, `closed`, `gone`, `unread` | the ticket as Linear has it | publish.ts `publish` (through the check before a publish, precheck.ts); reconcile.ts `readAndSettle`, `retryPublish`, `handBackWrite` and `retryOwed` (board.ts `ticketNow`) |
+| `bound-passed` | a tick | `bound`: one of `publish-tries`, `publish-stall`, `lease`, `report-read`, `round-push` | the clock, or a count, passed one of the runner's bounds | reconcile.ts `retryPublish` (`PUBLISH_TRIES`, `PUBLISH_STALL_HOURS`), `readAndSettle` (the lease's end), `reportReadDue` and `settleRoundPush` |
+<!-- run-machine:events:end -->
+
+The list holds what the runner does to a run and what a tick reads of it. Eleven of the events change nothing the machine keeps (the reads but the token's, a renewal, a push, a stopped try, CI's result, a session's end, a round's head and its push): the machine takes each in the states where the code makes it, and says no more of it. The record keeps more than the events carry (a publish's tries and its stall, CI's result by head, what GitHub said for the report, the notes), and the stage that writes the log adds what it needs.
+
+**The transitions.** For each state, the events it takes and the states each can lead to. A row says that some run in that state takes the event, with some values of its fields: over half the rows hold only under a condition, on the event's fields (a step must be the next one) or on what the run holds (a settled run's token is deleted only once the claim's end is said). An event a state doesn't take is refused: the fold stops there and says which event, and in which state. Where an event leads to more than one state, its own fields and what the run holds decide. The machine holds what the code holds of a record's fields: the steps come in turn, a publish only after a gate that passed, a PR only at the publish, each state owes only what it can, a release comes off when the claim's end is said and is owed once, a hand-back begins with its release, and a first run is settled `published` only by its PR's end. It doesn't hold everything a run does: a list of events it takes is not thereby one a run could make. `released` and `finished` take almost nothing: step 0 settles a released run with nothing owed, and a finished one is read no further, but for its kept report, a token left beside it, and a rework round's entry ended or its push written after it.
+
+The table is the machine's, and some of its rows are made by no write in today's code. Nothing makes a round's own record or its entry yet (SMD-5327): step 0's settling of a round that died is the one writer its rows have. Of a first run's, four transitions have none:
+
+* `publishing` to `stranded`: every settle of a run at its publish writes its hand-back with it, or owes nothing with its token gone. A record from before the record kept how a claim ended (2026-12-01) is folded through it, settled at its publish with its release landed and its token deleted, since the fold takes the token to be there until a tick sees none;
+* `owed` to `stranded`, and `finished` to `stranded`, each on a token seen: a settled record that owes no release and never said how its claim ended reads so when something is at its token path, as `classify` reads it;
+* `stranded` to `owed`, on a token seen gone or deleted: it needs a stranded run that owes a step and no release, and every settle and hand-back in today's code owes the release first or says how the claim ended.
+
+The two on a token seen need no write: a read alone makes them, when a file is put back at a token path or the path can't be read, and step 0 acts on that reading today (SMD-5554). In a log of real events they would be taken, and worth a look. The other two would show only in the fold of a record from before 2026-12-01.
+
+One write passes through a state its record never held: the live run's settle of a publish it could not begin writes the step `publish` and the outcome together (`live.ts` `settleEnd`), which the fold takes as two events, `stepped` and then `settled`, through `publishing`.
+
+<!-- run-machine:transitions:start — made by scripts/agent-runner/run-machine-check.ts --tables; do not edit by hand -->
+| In the state | The event | Leads to |
+|---|---|---|
+| `new` | `started` | `unclaimed` |
+| `new` | `round-started` | `round` |
+| `unclaimed` | `claim-recorded` | `running` |
+| `unclaimed` | `stepped` | the same state |
+| `unclaimed` | `session-began` | the same state |
+| `unclaimed` | `session-ended` | the same state |
+| `unclaimed` | `gate-read` | the same state |
+| `unclaimed` | `settled` | `finished` |
+| `running` | `stepped` | `running`, `publishing` |
+| `running` | `session-began` | the same state |
+| `running` | `session-ended` | the same state |
+| `running` | `gate-read` | the same state |
+| `running` | `settled` | `stranded`, `owed` |
+| `running` | `token-deleted` | `released` |
+| `running` | `token-seen` | `running`, `released` |
+| `released` | `settled` | `finished` |
+| `released` | `token-seen` | `running`, `released` |
+| `publishing` | `branch-pushed` | the same state |
+| `publishing` | `publish-stopped` | the same state |
+| `publishing` | `pr-opened` | `published` |
+| `publishing` | `settled` | `stranded`, `owed`, `finished` |
+| `publishing` | `step-owed` | the same state |
+| `publishing` | `claim-lost` | the same state |
+| `publishing` | `claim-renewed` | the same state |
+| `publishing` | `token-seen` | the same state |
+| `publishing` | `pr-read` | the same state |
+| `publishing` | `renewal-answered` | the same state |
+| `publishing` | `ticket-read` | the same state |
+| `publishing` | `bound-passed` | the same state |
+| `published` | `settled` | `owed`, `finished` |
+| `published` | `step-owed` | the same state |
+| `published` | `step-landed` | the same state |
+| `published` | `step-dropped` | the same state |
+| `published` | `claim-lost` | the same state |
+| `published` | `claim-renewed` | the same state |
+| `published` | `ci-said` | the same state |
+| `published` | `round-began` | `reworking` |
+| `published` | `round-pushed` | the same state |
+| `published` | `token-seen` | the same state |
+| `published` | `pr-read` | the same state |
+| `published` | `renewal-answered` | the same state |
+| `published` | `ticket-read` | the same state |
+| `published` | `bound-passed` | the same state |
+| `reworking` | `settled` | `owed`, `finished` |
+| `reworking` | `step-owed` | the same state |
+| `reworking` | `step-landed` | the same state |
+| `reworking` | `step-dropped` | the same state |
+| `reworking` | `claim-lost` | the same state |
+| `reworking` | `claim-renewed` | the same state |
+| `reworking` | `ci-said` | the same state |
+| `reworking` | `round-began` | the same state |
+| `reworking` | `round-head-written` | the same state |
+| `reworking` | `round-pushed` | the same state |
+| `reworking` | `round-ended` | `published` |
+| `reworking` | `token-seen` | the same state |
+| `reworking` | `pr-read` | the same state |
+| `reworking` | `renewal-answered` | the same state |
+| `reworking` | `ticket-read` | the same state |
+| `reworking` | `bound-passed` | the same state |
+| `stranded` | `step-owed` | `owed` |
+| `stranded` | `token-deleted` | `owed`, `finished` |
+| `stranded` | `token-seen` | `stranded`, `owed`, `finished` |
+| `owed` | `step-owed` | the same state |
+| `owed` | `step-landed` | `owed`, `finished` |
+| `owed` | `step-dropped` | `owed`, `finished` |
+| `owed` | `claim-ended` | `owed`, `finished` |
+| `owed` | `token-deleted` | the same state |
+| `owed` | `round-pushed` | the same state |
+| `owed` | `round-ended` | the same state |
+| `owed` | `token-seen` | `stranded`, `owed` |
+| `owed` | `pr-read` | the same state |
+| `owed` | `ticket-read` | the same state |
+| `owed` | `bound-passed` | the same state |
+| `finished` | `token-deleted` | the same state |
+| `finished` | `round-pushed` | the same state |
+| `finished` | `round-ended` | the same state |
+| `finished` | `token-seen` | `stranded`, `finished` |
+| `finished` | `pr-read` | the same state |
+| `finished` | `bound-passed` | the same state |
+| `round` | `stepped` | the same state |
+| `round` | `session-began` | the same state |
+| `round` | `session-ended` | the same state |
+| `round` | `gate-read` | the same state |
+| `round` | `settled` | `round-owed`, `round-finished` |
+| `round` | `step-owed` | the same state |
+| `round-owed` | `step-owed` | the same state |
+| `round-owed` | `step-landed` | `round-owed`, `round-finished` |
+| `round-owed` | `step-dropped` | `round-owed`, `round-finished` |
+<!-- run-machine:transitions:end -->
+
+The table is made by walking the machine as a graph (`xstate/graph`, in `run-machine-graph.ts`) with a sample of each event. A state of the walk is a state's name with as much of what the run holds as the machine's conditions read, which the walk calls its key: a name is many states of the walk. The same walk holds that every state is reached from `new`, that each but `finished` and `round-finished` has a way on to one of the two, and that no state it reaches is one of the combinations named impossible below. `finished` is not the end of every reading. A finished record that names a claim and no PR, and never said how the claim ended, reads `stranded` if something is then seen at its token path: a file put back, or a path that can't be read. `classify` reads it so too.
+
+**The combinations no run reaches.** `classify` gives a kind to every combination of what it reads: whether the record is a round's, whether it has an outcome, what it owes, whether it names a claim, what is at the token path, whether it says how the claim ended, whether it names a PR, and its step. Most combinations can't happen. The machine refuses each of those, by whatever route, and each is one of these, with why:
+
+<!-- run-machine:impossible:start — made by scripts/agent-runner/run-machine-check.ts --tables; do not edit by hand -->
+| A record with | Why no run reaches it |
+|---|---|
+| a step no run writes | A record is made at `prepare`, and a run writes `work`, `review`, `gate` and `publish` after it. `lock`, `gates`, `select` and `claim` come before the record is made, and nothing writes `end`. |
+| a round with a claim, a token or a PR of its own | A rework round's own record keeps its `claimId` and its `pr` null (record.ts `RoundOf`): the published run's record holds both, so step 0 reads no token path for it and nothing writes how a claim of its ended. |
+| a round that owes a release or a publish | A round releases nothing and opens no PR: the published run's record goes on holding the claim, and the PR is already open (the design page, "Responding to review": nothing writes a round's record yet). |
+| no claim, and a token | Step 0 reads the token path of the claim a record names: for a record that names none it reads no path, and gives `classify` `none`. |
+| no claim, and at its publish | A run whose record names no claim went through run() alone, which ends at the gate: one whose write of the claim's id failed, one of run.ts's own check, or a live run from before the id was kept in the record (2026-11-29). The publish is the live run's, started with the claim's id and its token. |
+| no claim, and steps owed | A record that names no claim is never handed back. The claim's id is written just after the record is made, by a write that throws if it fails (run.ts `run`), so a record without it is of a run that stopped there, or of one made without a claim; step 0 settles it `no-op` with nothing owed. Steps were first written as owed on 2026-12-01, two days after the claim's id was first kept in the record (`git log -S` on each write). |
+| no claim, and how a claim ended | How a claim ended is written when an owed release is answered, or by a settle of a run at or past its publish; a record that names no claim owes no release and never reaches its publish. |
+| a PR before the publish | The PR's number is written with the step `publish`, in one write (publish.ts `publish`), or by step 0 on a record already at it (reconcile.ts `adopt`), and no run writes a later step. |
+| how a claim ended beside its release still owed, with no PR | A release comes off the record in the write that says how the claim ended. Only a settle of a published run writes the claim's end and still owes the release: one that finds the token gone when the PR has merged or closed, been handed to a person, or lost its claim or its ticket (reconcile.ts `readAndSettle`). Such a record names its PR. The release is answered after, from what the brain lists of the ticket's claims. |
+| a settled run that owes its publish | A publish is owed only while the run may still be published. Each settle of such a run takes it off in the same write (reconcile.ts `retryPublish`), and step 0 takes it off a record that names its PR before it reads the record's kind. |
+| a release owed with no outcome | A release is owed by a settle or a hand-back, and each is written with the run's outcome or after it. For a day (2026-12-01 to 12-02) a pass not asked to publish kept no outcome and owed what of its hand-back hadn't landed; step 0 has settled each such record at every tick since. |
+| how a claim ended, with no outcome | `claimEnd` is written when an owed release is answered, or by a settle that finds the token gone or the brain with no such claim, and each comes with the run's outcome or after it. A run with no outcome whose claim is no longer held is one whose token is gone. |
+| a publish owed before the step `publish` | The publish is written as owed by a try of it that stopped short, and the step `publish` is written before the first try. |
+| steps other than its publish owed with no outcome and no PR | Before its PR is recorded a run with no outcome owes nothing but its publish: every other step is owed by a settle, a hand-back, or an open PR, whose link's comment is written with its number (publish.ts `publish`, live.ts `liveRunInner`). Two older writes left such a record: for a day (2026-12-01 to 12-02) a pass not asked to publish kept no outcome and owed what of its hand-back hadn't landed, and until 2026-12-03 the live run could owe the link with no number, when publish.ts's own write failed. Step 0 still guards for the second (reconcile.ts `adopt`), and has settled or published each such record since. |
+| an open PR that owes a branch's deletion or a capture | An open PR owes its link's comment, its move to In Progress, CI's comment and label, and a publish its record hasn't yet taken off. A branch's deletion is owed by the settle of a PR that merged or closed (reconcile.ts `readAndSettle`), and nothing writes a capture. |
+<!-- run-machine:impossible:end -->
+
+The reasons are of the code as it stands, and of its history where a reason says so. The two of a round are of the design below ("Responding to review") and of step 0's reading: nothing writes a round's record yet (SMD-5327). A record on disk that meets one of the reasons would be a finding: PR 2's read-only look at the real records, and its line in the tick's log, are how one shows.
+
+The table is of what `classify` reads. The machine also refuses a record whose other fields are as no run writes them, in seven shapes the check names: a session's entry before its step, a gate's verdict before the gate, a publish with no gate that passed, an outcome `published` with no PR, a claim recorded lost on a round's record, a settle's own word of the claim's end that is neither `lost` nor `gone`, and a release owed twice. The fold says which event it refused, and in which state, for these as for the rest.
+
+**The comparison with `classify`** is made on events the record implies (`run-events.ts` `impliedEvents`): made up from its fields, in an order a run could have made them, since nothing writes events yet. They depend on the record's fields and what is at the token path: the seven fields `classify` reads, and its sessions, its gate's verdict, its rounds, a claim recorded lost and how its PR ended. That is for the comparison alone, until the events are written as they happen.
+
+**The self-check** (`run-machine-check.ts --self-check`; CI runs it) holds the machine six ways:
+
+* the lists are whole: every event has a sample, every state the machine can rest in has one name, and a value that is no event is refused, a sentence in any field among them;
+* every combination of what `classify` reads (seven fields of the record, and what is at the token path) gives the kind `classify` gives, or is one of the combinations above. One that maps to neither, or to both, fails, and the row counts them by state and by reason. What is owed is walked at ten lists: nothing, each kind alone, and two pairs. One record stands for each combination: the fields `classify` doesn't read are as a new record has them, but for a passed gate at the publish;
+* a run's course, written by hand from the code that makes each write, rests, after every event, in the state named, and the lists of events written there as ones no run could make are each refused at the event and in the state they go wrong;
+* records made at random over more fields than `classify` reads: wherever the machine takes one, its state holds the record's own fields, and each it refuses is refused for a cause written in the check;
+* the walk: every state is reached, each has a way on to a finished one, no state it makes is a combination named impossible, and what tells its states apart is sampled against what the machine's conditions read;
+* the four tables here are the ones the check makes, to the letter. `bun scripts/agent-runner/run-machine-check.ts --tables` prints them, each between its markers.
+
+What ties the machine to the runner's code, beyond `classify`, is a reading of that code: the courses, the lists refused, and where each event is said to be made. No row drives the runner's own code and folds the writes it makes in the order it makes them. A reviewer did that once, in a clone, over the runner's self-checks (review pass 2, in SMD-5374 PR 1's record), and the stage that writes the log will do it for good.
+
+The check loads the machine as the runner will, so it needs the runner's three start flags: started without them, it starts itself again with them.
 
 ## Responding to review
 
@@ -661,3 +882,11 @@ SMD-5327's round is built by hand in four PRs: 2a, the round's record and step 0
 2. **The review's open items and new problems resume the worker once:** each item answered `open` or left unanswered, and each new problem.
 3. **The push is a lease** (`--force-with-lease` on the head the round started from), after a check that the commit descends from that head: always a fast-forward, and only over the head the round read.
 4. **A round builds only on the head the runner last pushed,** as the rule that selects it holds: a PR head that differs, fetched at the round's start, is refused.
+
+## Decided by the maintainer, 2026-12-20
+
+SMD-5000's PR 2 moves the runner's rule from the `agent-ready` label to an approval in the brain ("Choosing a ticket"), in two PRs: 2a, the rule, its reads, the dry run, the take and the check before a publish; 2b, the label mirrored from approvals. The calls:
+
+1. **Operator keys alone count.** An approval made with an operator key is the runner's; one made with an agent key the operator declared a decider is shown in the dry run and not taken until SMD-5002 says which agent may approve what. The runner's own key never counts, whatever its kind.
+2. **The label mirrors approvals both ways, in PR 2b:** each tick adds `agent-ready` to a ticket with an approval the runner counts and takes it off one without, only after that ticket's own read. Until then the label is read only for the dry run's list. PR 2a's review pass 2 adds what the mirror must leave alone: the runner puts the label on in its move to In Progress (a published ticket carries it, as the rework rule reads it), and a ticket the runner holds (a run at work, or a draft PR open) counts no approval, so PR 2b keeps the label on such a ticket.
+3. **A ticket the runner ran needs a fresh approval.** The runner's key can't withdraw an operator's approval, so an approval given before the runner's last run on the ticket ended doesn't count, unless that run ended in an environment failure, which keeps the ticket for a later tick. (The pick named the run's start; PR 2a's review pass 2 moved it to the attempt's end, a published run's being its PR's, so an approval given while the draft PR is in review doesn't count after it.) It is read from the runner's own run records, the run publishing left out of its own check: each approval is good for one attempt. To approve again, the maintainer withdraws the old approval and approves anew (`approve_ticket` with the same text, policy and reasons answers `unchanged`, its time the old one's), more than ten minutes after the run ended (for a published run, after its PR ended).

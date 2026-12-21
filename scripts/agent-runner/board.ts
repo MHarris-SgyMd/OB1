@@ -69,15 +69,19 @@ async function update(gql: Gql, uuid: string, input: Record<string, unknown>): P
  * assigns an unassigned issue moved into a started state to whoever moves it, here the user of the runner's own key,
  * and every later check (the one before a publish, step 0's reading of a published run) reads any assignee as a
  * person's act. An issue read as assigned, or a reply without its assignee, is moved by state alone, so a person's
- * assignment is never cleared: only one made between the read and the write could be.
+ * assignment is never cleared: only one made between the read and the write could be. The ready label goes on in the
+ * same write when it isn't on (SMD-5000 PR 2a review pass 2): a ticket is taken on an approval, labelled or not, and
+ * the label marks the runner's ticket for a person reading the board and for the rework rule, which reads it as its
+ * publish left it (rework.ts `reworkLabelReasons`), as the hand-back takes it off.
  */
-export async function moveToInProgress(gql: Gql, cfg: Config, identifier: string): Promise<MoveResult> {
+export async function moveToInProgress(gql: Gql, cfg: Config, identifier: string, readyLabelId: string): Promise<MoveResult> {
   try {
     const state = await stateId(gql, cfg, IN_PROGRESS);
     if (!state.ok) return state;
     const issue = await issueFacts(gql, identifier);
     if (!issue.ok) return issue;
-    return await update(gql, issue.uuid, issue.unassigned ? { stateId: state.id, assigneeId: null } : { stateId: state.id });
+    const labels = issue.labelIds.includes(readyLabelId) ? {} : { labelIds: [...issue.labelIds, readyLabelId] };
+    return await update(gql, issue.uuid, issue.unassigned ? { stateId: state.id, assigneeId: null, ...labels } : { stateId: state.id, ...labels });
   } catch (e) {
     return { ok: false, detail: `moving ${identifier} to In Progress failed: ${oneLine(e)}` };
   }

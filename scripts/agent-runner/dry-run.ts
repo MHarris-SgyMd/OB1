@@ -32,18 +32,22 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { linearClient, type Gql } from "../../db/linear-api.ts";
 import {
+  APPROVED_QUERY,
   BOARD_QUERY,
   GIT_SAFE,
   INITIATIVE_QUERY,
+  LABELLED_QUERY,
   LABELS_QUERY,
   REWORK_LABEL_QUERY,
   SAFE_REQUEST,
+  READY_LABEL,
   TIME_LIMITS,
   gitEnv,
   parseLocalBranches,
   parseLsRemote,
   parseWorktrees,
   readBoard,
+  readLabelled,
   readBranchPrs,
   readBranches,
   readClaims,
@@ -52,6 +56,8 @@ import {
   readReworkBoard,
   boardSyncStale,
   toTicket,
+  sha256Text,
+  type Board,
   type Config,
   type Fetch,
   type Runner,
@@ -60,19 +66,24 @@ import { START_FLAGS, isObject, printable, shownText, startFlagsProblem } from "
 import { parseLimits } from "./gates.ts";
 import { readWorkFacts } from "./precheck.ts";
 import { feedbackFor } from "./rework.ts";
-import { DEFAULT_STATE, recordFile, runDir, startRecord, updateRecord, type RunRecord } from "./record.ts";
+import { DEFAULT_STATE, readRecord, recordFile, runDir, startRecord, updateRecord, type RunRecord } from "./record.ts";
 import { claimsDir, writeToken } from "./claims.ts";
 import { FEEDBACK_QUERY, GRAPHQL_URL, mapFeedback, publishedRun, readFeedback, readPublished, readRework, reworkRulesOf, runnerHolderOf, type ReworkRead } from "./rework-reads.ts";
 import { narrowNeighbours, ownClaims, type IsOwn } from "./near.ts";
 import { briefNeighbours } from "./brief.ts";
 import { ownClaimsFrom } from "./near-records.ts";
+import { APPROVAL_PAGES, approvalOf, attemptEnd, lastRuns, readApprovalFacts, readApprovals } from "./approvals.ts";
 import {
   HIDDEN_TEXT,
   boardReasons,
   branchOfLabel,
   byPriorityThenAge,
-  firstReasons,
-  labelReasons,
+  APPROVAL_CLOCK_MARGIN_MS,
+  APPROVE_AGAIN,
+  RUN_RECORDS_LIMIT,
+  firstVerdict,
+  approvalVerdict,
+  handedBackReasons,
   mentionsTicket,
   select,
   workReasons,
@@ -80,11 +91,12 @@ import {
   type Claim,
   type ClaimsRead,
   type Facts,
-  type HistoryEntry,
   type Neighbour,
   type NeighboursRead,
   type Rules,
   type Ticket,
+  type TicketApproval,
+  type ApprovalFacts,
   type Verdict,
 } from "./select.ts";
 
@@ -369,24 +381,34 @@ export type Deps = {
    * tick (review pass 4).
    */
   own: { state: string; runnerDir: string } | null;
+  /**
+   * Whether to list the tickets labelled `agent-ready` that no approval counts for (SMD-5000 PR 2a): the dry run's main
+   * asks, the tick doesn't (the list is for a person, and a read the tick needn't make).
+   */
+  listLabelled?: boolean;
 };
 /**
- * The dry run's answer: every verdict, why claims couldn't be read (when they couldn't), the ticket a run would take, and
- * the board its verdicts were read from (the tick takes its tickets from it, cut 3c-2b). `rework`, when it was read, is
- * the rework rule's verdicts (SMD-5325) apart from those: nothing else in the answer reads them.
+ * The dry run's answer: every verdict, why claims or approvals couldn't be read (when they couldn't), the ticket a run
+ * would take, the board its verdicts were read from and the approvals they were held to (the tick takes its tickets
+ * from them, cut 3c-2b; SMD-5000 PR 2a). `labelled`, when asked for, is the tickets labelled `agent-ready` that no
+ * approval counts for. `rework`, when it was read, is the rework rule's verdicts (SMD-5325) apart from those: nothing
+ * else in the answer reads them.
  */
-export type DryRun = { tickets: number; claimsNote: string | null; taken: string | null; verdicts: Verdict[]; board: Awaited<ReturnType<typeof readBoard>>; rework?: ReworkRead };
+export type DryRun = { tickets: number; claimsNote: string | null; approvalsNote: string | null; taken: string | null; verdicts: Verdict[]; board: Board; approvals: ApprovalFacts; labelled?: string[]; rework?: ReworkRead };
 
 /**
  * Gathers the facts and applies the rule. Reads only: every request is a GET or a GraphQL query, and none follows a
- * redirect. Claims and pull requests are read only for the tickets that pass the label and board checks, and a
- * branch's PRs and the claimed neighbours (SMD-5137) only once claims can be read, since a run takes nothing before
- * then and each lookup spends GitHub's limit.
+ * redirect. The approvals come first (SMD-5000 PR 2a), and the board is the tickets they name; with none readable, no
+ * ticket is read. Claims and pull requests are read only for the tickets that pass the hand-back, approval and board
+ * checks, and a branch's PRs and the claimed neighbours (SMD-5137) only once claims can be read, since a run takes
+ * nothing before then and each lookup spends GitHub's limit.
  */
 export async function dryRun(cfg: Config, deps: Deps): Promise<DryRun> {
-  const board = await readBoard(deps.gql, cfg);
-  const rules: Rules = { readyLabelId: board.readyLabelId, handedBackLabelId: board.handedBackLabelId, maintainerId: cfg.maintainerLinearId };
-  const candidates = board.tickets.filter((t) => firstReasons(t, rules).length === 0).map((t) => t.identifier);
+  const approvals = await readApprovalFacts(deps.fetch, cfg, deps.keys.brain, deps.own?.state ?? null);
+  const approvalsNote = "unreadable" in approvals.read ? approvals.read.unreadable : null;
+  const board = await readBoard(deps.gql, cfg, "unreadable" in approvals.read ? [] : approvals.read.tickets);
+  const rules: Rules = { handedBackLabelId: board.handedBackLabelId };
+  const candidates = board.tickets.filter((t) => firstVerdict(t, rules, approvals).reasons.length === 0).map((t) => t.identifier);
   const { facts: work, claimsNote } = await readWorkFacts(cfg, { run: deps.run, fetch: deps.fetch, brainKey: deps.keys.brain, githubToken: deps.keys.github }, candidates);
   // Only a ticket its own work leaves clear can be taken, so only those are asked (review pass 1). Claims that can't be
   // read hold every ticket, so then none is asked, and readNeighbours sends nothing for none.
@@ -396,7 +418,7 @@ export async function dryRun(cfg: Config, deps: Deps): Promise<DryRun> {
   // runner's own on a published run. The rule (select.ts) sees the read narrowed.
   const isOwn = deps.own ? await ownClaimsFrom(deps.own, [...near.values()], (keys) => readClaims(deps.fetch, cfg, deps.keys.brain, keys)) : () => false;
   const facts: Facts = { ...work, neighbours: (id) => narrowNeighbours(near.get(id) ?? { notRun: "the neighbours were not read" }, isOwn) };
-  const verdicts = select(board.tickets, facts, rules);
+  const verdicts = select(board.tickets, facts, rules, approvals);
   // The live claims next door that hold nothing, as notes in the brief's words, so the dry run's text and the tick's
   // log (for its candidates) show them, not the worker's brief alone (SMD-5415 review pass 2): five at most, the rest
   // counted. They come from the read before its narrowing, which takes them out.
@@ -406,7 +428,13 @@ export async function dryRun(cfg: Config, deps: Deps): Promise<DryRun> {
     if (passed.length === 0) continue;
     v.notes = [...(v.notes ?? []), ...passed.slice(0, 5).map((p) => `a live claim next door holds nothing (SMD-5415): ${p}`), ...(passed.length > 5 ? [`and ${passed.length - 5} more live claims next door that hold nothing`] : [])];
   }
-  const out: DryRun = { tickets: board.tickets.length, claimsNote, taken: verdicts.find((v) => v.take)?.identifier ?? null, verdicts, board };
+  const out: DryRun = { tickets: board.tickets.length, claimsNote, approvalsNote, taken: verdicts.find((v) => v.take)?.identifier ?? null, verdicts, board, approvals };
+  // With approvals unread, which labelled tickets no approval counts for is unknown, and the list would ask for an
+  // approval the brain may not take (review pass 2): none is read.
+  if (deps.listLabelled && approvalsNote === null) {
+    const approved = new Set(verdicts.filter((v) => v.approval).map((v) => v.identifier));
+    out.labelled = (await readLabelled(deps.gql, cfg, board.initiativeId)).filter((id) => !approved.has(id));
+  }
   if (!deps.rework) return out;
   // After the selection, on its own reads, and apart from its answer. A rework read that fails says so in one note:
   // the selection's verdicts above still print (SMD-5325).
@@ -418,7 +446,7 @@ export async function dryRun(cfg: Config, deps: Deps): Promise<DryRun> {
   return out;
 }
 
-/** The rework section (SMD-5325), ahead of the agent-ready verdicts: each rework ticket's verdict, its PR and its feedback counted, never quoted. */
+/** The rework section (SMD-5325), ahead of the approved tickets' verdicts: each rework ticket's verdict, its PR and its feedback counted, never quoted. */
 function reworkLines(w: ReworkRead, readyTaken: string | null): string[] {
   const lines = ["Rework (SMD-5325): the runner's published draft PRs labelled agent-rework. Rounds are not built yet (SMD-5327), and no tick takes one until SMD-5328: this says what a round would take."];
   if (w.note) lines.push(`  ${shown(w.note, 300)}.`);
@@ -429,7 +457,7 @@ function reworkLines(w: ReworkRead, readyTaken: string | null): string[] {
     for (const why of v.reasons) lines.push(`      - ${shown(why, 300)}`);
     for (const note of v.notes) lines.push(`      note: ${shown(note, 300)}`);
   }
-  if (w.taken) lines.push(`A rework round would take ${shown(w.taken, 20)}, ahead of ${readyTaken ? `${shown(readyTaken, 20)}, the agent-ready ticket a run would take below` : "any agent-ready ticket"}.`);
+  if (w.taken) lines.push(`A rework round would take ${shown(w.taken, 20)}, ahead of ${readyTaken ? `${shown(readyTaken, 20)}, the approved ticket a run would take below` : "any approved ticket"}.`);
   else if (!w.note) lines.push(`A rework round would take nothing${w.tickets ? ": every rework ticket has a reason above" : ""}.`);
   return lines;
 }
@@ -475,20 +503,28 @@ export function runsOnLines(r: RunsOn): string[] {
   return [`A run would run on ${install}, with ${claude}.`, ...r.notes.map((n) => `  note: ${shown(n, 300)}`)];
 }
 
+/** An approval a ticket passed on, in one line: who, with what kind of key, when, under what policy, and the copy's Linear time. */
+export function approvalLine(a: TicketApproval): string {
+  return `approved by ${shown(a.decider.name, 80)} (${shown(a.decider.kind ?? "no kind", 20)} key) at ${shown(a.approvedAt, 40)}, ${a.policy === null ? "under no policy" : `under the policy "${shown(a.policy, 100)}"`}${a.linearUpdatedAt ? `, of the text board-sync copied at Linear's ${shown(a.linearUpdatedAt, 40)}` : ""}`;
+}
+
 /** The dry run as text: a line per ticket, its reasons under it, and what a run would take, then what it would run on when read (`runsOn`). Untrusted text is shown on one line, made printable. */
 export function render(r: DryRun, cfg: Config, on?: RunsOn): string {
   const lines = [
     "Agent runner, dry run (SMD-4087 cut 1): reads only, claims nothing, writes nothing.",
     ...(r.rework ? reworkLines(r.rework, r.taken) : []),
-    `${r.tickets} open ticket(s) labelled agent-ready in ${shown(cfg.team, 40)}'s projects of the initiative "${shown(cfg.initiative, 120)}".`,
+    r.approvalsNote ? `No ticket was read: the approvals in the brain, which name the tickets to read, can't be read.` : `${r.tickets} open ticket(s) with an open approval in the brain, in ${shown(cfg.team, 40)}'s projects of the initiative "${shown(cfg.initiative, 120)}".`,
   ];
+  if (r.approvalsNote) lines.push(`Approvals can't be read: ${shown(r.approvalsNote, 300)}.`);
   if (r.claimsNote) lines.push(`Claims can't be read: ${shown(r.claimsNote, 300)}.`);
   for (const v of r.verdicts) {
     lines.push(`  ${shown(v.identifier, 20).padEnd(10)} ${v.take ? "take" : "skip"}  ${shown(v.title, 120)}`);
+    if (v.approval) lines.push(`      ${approvalLine(v.approval)}`);
     for (const why of v.reasons) lines.push(`      - ${shown(why, 300)}`);
     for (const note of v.notes ?? []) lines.push(`      note: ${shown(note, 300)}`);
   }
-  lines.push(r.taken ? `A run would take ${shown(r.taken, 20)}.` : `A run would take nothing${r.claimsNote ? ", since claims can't be read" : r.tickets ? ": every ticket has a reason above" : ""}.`);
+  lines.push(r.taken ? `A run would take ${shown(r.taken, 20)}.` : `A run would take nothing${r.approvalsNote ? ", since approvals can't be read" : r.claimsNote ? ", since claims can't be read" : r.tickets ? ": every ticket has a reason above" : ""}.`);
+  if (r.labelled?.length) lines.push(`Labelled ${READY_LABEL} with no approval that counts, so not taken (the label approves nothing since SMD-5000; approve_ticket does): ${r.labelled.slice(0, 30).map((id) => shown(id, 20)).join(", ")}${r.labelled.length > 30 ? `, and ${r.labelled.length - 30} more` : ""}.`);
   if (on) lines.push(...runsOnLines(on));
   return lines.join("\n");
 }
@@ -591,15 +627,17 @@ export async function main(io: Io): Promise<number> {
       if (hasAclEntry(ls.stdout)) return refuse("an access control list is on the runner's directory, config or a key, and one can grant what the mode doesn't: remove it (chmod -N)");
     }
     const safeFetch = noRedirect(io.fetch);
-    const result = await dryRun(cfg, { gql: linearClient(keys.linear, safeFetch, { timeoutMs: TIME_LIMITS.linear }), run, fetch: safeFetch, keys: { brain: keys.brain, github: keys.github }, rework: { state: DEFAULT_STATE(io.home), runnerDir: io.runnerDir }, own: { state: DEFAULT_STATE(io.home), runnerDir: io.runnerDir } });
-    // The board the verdicts were read from is for the tick (cut 3c-2b): neither --json nor the text prints it.
-    const { board: _board, ...shown } = result;
+    const result = await dryRun(cfg, { gql: linearClient(keys.linear, safeFetch, { timeoutMs: TIME_LIMITS.linear }), run, fetch: safeFetch, keys: { brain: keys.brain, github: keys.github }, rework: { state: DEFAULT_STATE(io.home), runnerDir: io.runnerDir }, own: { state: DEFAULT_STATE(io.home), runnerDir: io.runnerDir }, listLabelled: true });
+    // The board the verdicts were read from, and the approvals they were held to, are for the tick (cut 3c-2b, SMD-5000
+    // PR 2a): neither --json nor the text prints them. Each verdict carries the approval it passed on, and the approvals'
+    // functions would read as nothing in JSON (review pass 2).
+    const { board: _board, approvals: _approvals, ...shown } = result;
     // What a run would run on (SMD-5250). The stamp's name is probes.ts's, imported here alone: the tick, which imports
     // this module for dryRun, needs none of probes.ts.
     const { STAMP_FILE } = await import("./probes.ts");
     const on = await runsOn(run, realpathSync(fileURLToPath(new URL("../..", import.meta.url))), join(DEFAULT_STATE(io.home), STAMP_FILE));
-    const masked = JSON.parse(mask(JSON.stringify({ ...shown, runsOn: on }))) as Omit<DryRun, "board"> & { runsOn: RunsOn };
-    io.out(opts["--json"] ? safeJson(masked) : render({ ...masked, board: result.board }, cfg, masked.runsOn));
+    const masked = JSON.parse(mask(JSON.stringify({ ...shown, runsOn: on }))) as Omit<DryRun, "board" | "approvals"> & { runsOn: RunsOn };
+    io.out(opts["--json"] ? safeJson(masked) : render({ ...masked, board: result.board, approvals: result.approvals }, cfg, masked.runsOn));
     return 0;
   } catch (e) {
     io.err(`dry-run: a read failed: ${shown(mask((e as Error).message), 400)}`);
@@ -612,16 +650,33 @@ export async function main(io: Io): Promise<number> {
 // ── Self-check: every rule and reader on fixtures, offline ─────────────────────────────────────────────────────
 
 const MAINTAINER = "0f0e0d0c-0b0a-4908-8706-050403020100";
-const RULES: Rules = { readyLabelId: "L-ready", handedBackLabelId: "L-back", maintainerId: MAINTAINER };
+const RULES: Rules = { handedBackLabelId: "L-back" };
 const T0 = "2026-11-02T00:00:00.000Z";
-const at = (iso: string, over: Partial<HistoryEntry> = {}): HistoryEntry => ({
-  createdAt: iso, updatedAt: iso, actorId: MAINTAINER, botActor: null, addedLabelIds: [], updatedDescription: false, titleChanged: false, ...over,
+/** A ticket on the ready board; its text's hashes follow its title (and an empty description) unless given. */
+const ticket = (over: Partial<Ticket> = {}): Ticket => {
+  const t = {
+    identifier: "SMD-100", title: "A low-level ticket", priority: 3, createdAt: "2026-11-01T00:00:00.000Z", stateType: "backlog", stateName: "Backlog",
+    assigneeId: null, delegateId: null, labelIds: [], history: [], historyComplete: false, blockers: [], blockersComplete: true, ...over,
+  };
+  return { ...t, titleSha256: over.titleSha256 ?? sha256Text(t.title), descriptionSha256: over.descriptionSha256 !== undefined ? over.descriptionSha256 : sha256Text("") };
+};
+/** The runner's own key's agent id, as `/v1/whoami` names it, and an operator's. */
+const OWN_AGENT = "a0000000-0000-4000-8000-00000000000a";
+const OPERATOR_AGENT = "b0000000-0000-4000-8000-00000000000b";
+/** An open, live approval of SMD-100's text by an operator key, at T0 (SMD-5000). */
+const approval = (over: Partial<TicketApproval> = {}): TicketApproval => ({
+  id: "ap-1", seq: 1, ticket: "SMD-100", titleSha256: sha256Text("A low-level ticket"), descriptionSha256: sha256Text(""), linearUpdatedAt: T0, policy: null, reasons: null,
+  decider: { name: "maintainer-operator", agentId: OPERATOR_AGENT, kind: "operator" }, approvedAt: T0, live: true, notLive: null, matchesCopy: null, ...over,
 });
-const add = (iso = T0, over: Partial<HistoryEntry> = {}): HistoryEntry => at(iso, { addedLabelIds: ["L-ready"], ...over });
-const ticket = (over: Partial<Ticket> = {}): Ticket => ({
-  identifier: "SMD-100", title: "A low-level ticket", priority: 3, createdAt: "2026-11-01T00:00:00.000Z", stateType: "backlog", stateName: "Backlog",
-  assigneeId: null, delegateId: null, labelIds: ["L-ready"], history: [add()], historyComplete: true, blockers: [], blockersComplete: true, ...over,
+/** The approval facts: these approvals by ticket, and each ticket's last run (none, unless given). */
+const approvalsOf = (list: TicketApproval[], lastRun: ApprovalFacts["lastRun"] = () => null): ApprovalFacts => ({
+  read: { ownAgentId: OWN_AGENT, tickets: [...new Set(list.map((a) => a.ticket))], of: (id) => list.filter((a) => a.ticket.toUpperCase() === id.toUpperCase()) },
+  lastRun,
 });
+/** Every ticket given approved, by an operator, of its own text. */
+const approvedAll = (ts: Ticket[]): ApprovalFacts => approvalsOf(ts.map((t, i) => approval({ id: `ap-${i}`, seq: i + 1, ticket: t.identifier, titleSha256: t.titleSha256, descriptionSha256: t.descriptionSha256 ?? "" })));
+/** select over tickets every one of which is approved: the rule's other checks alone decide. */
+const sel = (ts: Ticket[], f: Facts): Verdict[] => select(ts, f, RULES, approvedAll(ts));
 const claim = (over: Partial<Claim> = {}): Claim => ({ id: "c1", issue: "SMD-100", piece: null, holder: "codex", label: "codex@laptop michaelharris/smd-100-x", state: "live", expiresAt: "2026-11-07T00:00:00.000Z", ...over });
 const facts = (over: Partial<Facts> = {}, claims: ClaimsRead = { claims: [], truncated: false }, prs: Record<string, BranchPrs> = {}): Facts => ({
   branches: [], worktrees: [], openPrs: [], trustedAuthors: ["mharris-sgymd"], claims: () => claims, prsOfBranch: (b) => prs[b] ?? null, ...over,
@@ -654,6 +709,14 @@ const QUERY_HASHES = {
 async function selfCheck(): Promise<number> {
   /** An empty board, for a DryRun built by hand to render. */
   const NO_BOARD: DryRun["board"] = { readyLabelId: "", handedBackLabelId: "", tickets: [], initiativeId: "" };
+  /** No approval at all, for a DryRun built by hand to render. */
+  const NO_APPROVALS: ApprovalFacts = approvalsOf([]);
+  /**
+   * A runner state with no runs and no claim tokens (SMD-5000 PR 2a): the approval check reads its last runs (none),
+   * and the neighbour rule finds none of the runner's own claims there, as with no records at all.
+   */
+  const noRecords = mkdtempSync(join(tmpdir(), "agent-runner-norecords-"));
+  const NO_RECORDS = { state: noRecords, runnerDir: noRecords };
   let passed = 0;
   let failed = 0;
   /** One case. Its check runs inside, so a throw fails this case by name and the cases after it still run. */
@@ -697,7 +760,25 @@ async function selfCheck(): Promise<number> {
       ? { initiatives: { nodes: [{ id: "i", name: "Initiative" }] } }
       : query.includes("issueLabels")
         ? { issueLabels: { nodes: [{ id: "L-ready", name: "agent-ready" }, { id: "L-back", name: "agent-handed-back" }] } }
-        : { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } };
+        : query === APPROVED_QUERY
+          ? { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: nodes.map((n) => ({ description: "", ...(n as object) })) } }
+          : { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } };
+
+  /**
+   * The stable brain's approvals for a whole dry run on stubs (SMD-5000 PR 2a): `/v1/whoami` names the runner's agent,
+   * and `/v1/approvals` holds an operator's approval of each node's text (its title, its description or none). Null for
+   * any other URL, so a stub goes on to its own routes.
+   */
+  const approvalsAnswer = (u: string, nodes: { identifier?: unknown; title?: unknown; description?: unknown }[]): Response | null => {
+    if (u === "http://127.0.0.1:8010/api/v1/whoami") return json({ name: "agent-runner", scope: "read", agentId: OWN_AGENT });
+    if (u !== "http://127.0.0.1:8010/api/v1/approvals") return null;
+    const rows = nodes.map((n, i) => ({
+      id: `ap-${i}`, seq: i + 1, ticket: String(n.identifier ?? "SMD-9"), titleSha256: sha256Text(String(n.title ?? "t")), descriptionSha256: sha256Text(typeof n.description === "string" ? n.description : ""),
+      textCopiedAt: T0, linearUpdatedAt: T0, policy: null, reasons: null, decider: { name: "maintainer-operator", agentId: OPERATOR_AGENT, kind: "operator", declared: false },
+      approvedAt: T0, closedAt: null, closeReason: null, closedBy: null, withdrawnBy: null, live: true, notLive: null, matchesCopy: true,
+    }));
+    return json({ ticket: null, approvals: rows, truncated: false, nextBeforeSeq: null });
+  };
 
   await section("options and config", async () => {
     await ok(() => parseArgs(["--config", "a.json", "--json"])["--config"] === "a.json" && parseArgs(["--config=b.json"])["--config"] === "b.json", "values by space and by =");
@@ -833,7 +914,7 @@ async function selfCheck(): Promise<number> {
     await ok(() => shown(`a${" ".repeat(61)}b`, 120) === "a b" && shown("a\t\n\r b", 120) === "a b" && shown("x".repeat(200), 120).length === 120 && shown("x".repeat(200), 120).endsWith("…") && [...shown("😀".repeat(200), 120)].length === 120, "shown closes whitespace runs and cuts long text by code points");
     const js = safeJson({ t: hostile });
     await ok(() => JSON.parse(js).t === hostile && hidden.filter((cp) => cp > 0x1f).every((cp) => !js.includes(chr(cp))) && !js.includes(esc) && js.includes(`${BACKSLASH}udb80${BACKSLASH}udc00`), "the JSON escapes every hidden code point, astral ones as surrogate pairs, and reads back the same");
-    const forged = render({ tickets: 1, board: NO_BOARD, claimsNote: `tier ${esc}[2J`, taken: null, verdicts: [{ identifier: "SMD-1", title: `t${" ".repeat(61)}  SMD-999    take  x\n  SMD-998    take  y`, take: false, reasons: [`r${esc}[1A`, `pad${chr(0x2800).repeat(70)}SMD-997 take z`] }] }, cfg);
+    const forged = render({ tickets: 1, board: NO_BOARD, approvalsNote: null, approvals: NO_APPROVALS, claimsNote: `tier ${esc}[2J`, taken: null, verdicts: [{ identifier: "SMD-1", title: `t${" ".repeat(61)}  SMD-999    take  x\n  SMD-998    take  y`, take: false, reasons: [`r${esc}[1A`, `pad${chr(0x2800).repeat(70)}SMD-997 take z`] }] }, cfg);
     await ok(() => !forged.split("\n").some((l) => /^\s*SMD-99[789]/.test(l)) && !forged.includes(esc) && !forged.includes(chr(0x2800)) && forged.includes("<U+001B>[2J"), "a title, reason or claims note can't forge a line, pad itself out to wrap into one, or reach the terminal raw");
     const masked = masker(["lin_api_" + "m".repeat(20), null, "ab".repeat(32)]);
     await ok(() => masked(`x lin_api_${"m".repeat(20)} y ${"ab".repeat(32)}${"ab".repeat(32)}`) === "x <a key> y <a key><a key>" && masker([null])("plain") === "plain", "a key's value, wherever it appears, is masked");
@@ -845,31 +926,75 @@ async function selfCheck(): Promise<number> {
     await ok(() => branchOfLabel("codex@laptop a/b michaelharris/smd-1-x", "SMD-1") === "michaelharris/smd-1-x" && branchOfLabel("codex@laptop michaelharris/smd-1-old michaelharris/smd-1-x", "SMD-1") === "michaelharris/smd-1-x" && branchOfLabel("codex@laptop michaelharris/smd-1-x (in ~/w/y)", "SMD-1") === "michaelharris/smd-1-x" && branchOfLabel("codex@laptop (michaelharris/smd-1-x),", "SMD-1") === "michaelharris/smd-1-x" && branchOfLabel("codex@laptop michaelharris/smd-2-x", "SMD-1") === null && branchOfLabel(null, "SMD-1") === null && branchOfLabel("no branch here", "SMD-1") === null, "a claim label's branch is its last word with a slash that names the ticket, without the punctuation around it");
   });
 
-  await section("the label rule", async () => {
-    const lr = (history: HistoryEntry[], over: Partial<Ticket> = {}) => labelReasons(ticket({ history, ...over }), RULES);
+  await section("the approval rule (SMD-5000)", async () => {
     const T1 = "2026-11-03T00:00:00.000Z";
+    const v = (list: TicketApproval[], over: Partial<Ticket> = {}, lastRun: ApprovalFacts["lastRun"] = () => null) => approvalVerdict(ticket(over), approvalsOf(list, lastRun));
+    const says = (r: { reasons: string[] }, has: string) => r.reasons.some((x) => x.includes(has));
+    const pass = v([approval()]);
+    await ok(() => pass.reasons.length === 0 && pass.approval?.id === "ap-1", "a live approval by an operator key, of the ticket's text as Linear has it now, passes, and is the one named");
+    await ok(() => { const r = v([]); return r.approval === null && r.reasons.join() === "no approval in the brain (approve_ticket): a label approves nothing"; }, "a ticket with no approval is refused");
+    await ok(() => { const r = v([], { labelIds: ["L-ready"] }); return r.approval === null && says(r, "a label approves nothing"); }, "Verify: a label with no approval record is not enough");
+    await ok(() => { const r = v([approval({ live: false, notLive: ["not_a_decider"] })]); return r.approval === null && says(r, "is not live (not_a_decider)"); }, "Verify: an approval whose decider is no decider now is refused, naming why");
+    await ok(() => says(v([approval({ live: false, notLive: ["no_active_key"] })]), "is not live (no_active_key)"), "Verify: one whose decider's keys were revoked since is refused");
+    await ok(() => says(v([approval({ live: false, notLive: null })]), "the brain doesn't say why"), "one not live for no reason given is refused all the same");
+    await ok(() => { const r = v([approval({ decider: { name: "runner", agentId: OWN_AGENT, kind: "operator" } })]); return r.approval === null && says(r, "the runner's own key, which never approves its own work"); }, "an approval made with the runner's own key never counts, whatever its kind");
+    await ok(() => { const r = v([approval({ decider: { name: "reviewer-bot", agentId: "c0", kind: "agent" } })]); return r.approval === null && says(r, "a key of kind agent: the runner counts an operator key's alone until SMD-5002"); }, "a declared agent decider's approval doesn't count yet (the maintainer's pick, 2026-12-20)");
+    await ok(() => says(v([approval({ decider: { name: "x", agentId: "c1", kind: null } })]), "kind none"), "a key of no kind doesn't count");
+    const title = v([approval()], { title: "A low-level ticket, renamed" });
+    await ok(() => title.approval === null && title.reasons.join() === `its title in Linear is not the text maintainer-operator's approval of ${T0} approved (board-sync's copy of ${T0}): approve it again once board-sync has copied the ticket`, "Verify: a ticket whose title changed after the approval is refused, naming the title");
+    await ok(() => says(v([approval()], { descriptionSha256: sha256Text("now with more") }), "its description in Linear is not the text"), "and one whose description changed, naming the description");
+    await ok(() => says(v([approval()], { title: "x", descriptionSha256: sha256Text("y") }), "its title and description in Linear are not the text"), "and both, naming both");
+    await ok(() => says(v([approval({ linearUpdatedAt: null })], { title: "x" }), "approved: approve it again"), "a copy with no Linear time is said without one");
+    const two = v([approval({ id: "old", seq: 1, descriptionSha256: sha256Text("older text") }), approval({ id: "new", seq: 2, decider: { name: "other-operator", agentId: "d0", kind: "operator" } })]);
+    await ok(() => two.reasons.length === 0 && two.approval?.id === "new", "of two operators' approvals, the one matching the text passes");
+    await ok(() => v([approval({ id: "a", seq: 3 }), approval({ id: "b", seq: 9 })]).approval?.id === "b", "of two that match, the newest is named");
+    await ok(() => { const r = v([approval()], {}, () => ({ run: "r1", startedAt: T1, outcome: "work-failure", endsAt: T1 })); return r.approval === null && says(r, `was given before the runner's run of ${T1} on it ended (work-failure, at ${T1}), or within 10 minutes after: a ticket the runner ran needs a fresh approval, given after its run ended: ${APPROVE_AGAIN}`) && APPROVE_AGAIN.startsWith("withdraw_ticket_approval, then approve_ticket"); }, "an approval older than the runner's last run on the ticket doesn't count (a hand-back needs a fresh one), and the reason says how to give one: withdraw, then approve (review pass 1: the same approval again answers unchanged, its time the old one's)");
+    const start = Date.parse(T1);
+    const after = (ms: number) => v([approval({ approvedAt: new Date(start + ms).toISOString() })], {}, () => ({ run: "r1", startedAt: T1, outcome: "work-failure", endsAt: T1 })).approval !== null;
+    await ok(() => !after(5 * 60_000) && !after(APPROVAL_CLOCK_MARGIN_MS) && after(APPROVAL_CLOCK_MARGIN_MS + 1), "an approval within ten minutes after a run's end reads as given before it: the brain's clock and the Mac's may drift apart, and a drift holds, never passes (review pass 1)");
+    // Review pass 2: an attempt ends when its run does, or for a published run when its PR does.
     const T2 = "2026-11-04T00:00:00.000Z";
-    await ok(() => lr([add()]).length === 0, "the label, added by the maintainer directly with nothing written since, passes");
-    await ok(() => lr([add()], { labelIds: [] }).includes("not labelled agent-ready") && lr([add()], { labelIds: ["L-other"] }).includes("not labelled agent-ready"), "a ticket without the label is refused, whatever its history");
-    await ok(() => lr([add(T0, { actorId: "someone" })]).some((r) => r.includes("added by someone, not the maintainer")), "a label someone else added is refused");
-    await ok(() => lr([add(T0, { actorId: null, botActor: "Linear" })]).some((r) => r.includes("integration or automation")) && lr([add(T0, { botActor: "an assistant" })]).some((r) => r.includes("through an assistant, not by the maintainer directly")), "a label an automation added, or a bot on the maintainer's behalf, is refused");
-    await ok(() => lr([add(), at(T1, { actorId: "someone", updatedDescription: true })]).some((r) => r.includes("description changed")), "a description edited after the label is refused");
-    await ok(() => lr([add(), at(T1, { updatedDescription: true })]).some((r) => r.includes("description changed")), "the maintainer's own later edit voids the label too");
-    await ok(() => lr([add(), at("2026-11-01T12:00:00.000Z", { updatedAt: T1, actorId: "someone", updatedDescription: true })]).some((r) => r.includes("description changed")), "an edit entry made before the label but updated after it is refused");
-    await ok(() => lr([add(T0, { updatedAt: T2 }), at(T1, { actorId: "someone", updatedDescription: true })]).some((r) => r.includes("description changed")), "an edit between an add's entry and Linear's later update of that entry still counts as after the add");
-    await ok(() => lr([add(), at(T1, { titleChanged: true })]).some((r) => r.includes("title changed")), "a title changed after the label is refused");
-    await ok(() => lr([add(T0, { updatedDescription: true })]).some((r) => r.includes("description changed in the entry of agent-ready's last add")) && lr([add(T0, { titleChanged: true })]).some((r) => r.includes("title changed")), "one entry that adds the label and changes the text is refused, the maintainer's own included");
-    await ok(() => lr([add(), at(T0, { updatedDescription: true })]).some((r) => r.includes("description changed")), "an edit at the very time of the add counts as after it");
-    await ok(() => lr([add(), at(T1, { actorId: "someone" }), at(T1, { actorId: null, botActor: "GitHub" })]).length === 0, "a later change to anything but the text and the label, by anyone, leaves the label standing");
-    await ok(() => lr([add("2026-11-02T00:02:00.000Z"), add("2026-11-02T00:00:00.000Z", { updatedAt: "2026-11-02T00:05:00.000Z", actorId: "someone" })]).some((r) => r.includes("not the maintainer")), "an older entry updated with someone else's add after the maintainer's is refused");
-    const tieA = add(T0, { actorId: "someone" });
-    const tieB = add(T0);
-    await ok(() => lr([tieA, tieB]).some((r) => r.includes("not the maintainer")) && lr([tieB, tieA]).some((r) => r.includes("not the maintainer")), "two adds at one time are both checked, whatever their order");
-    await ok(() => lr([add(), at(T1, { updatedDescription: true }), add(T2)]).length === 0, "the label added again after the edit passes");
-    await ok(() => lr([]).some((r) => r.includes("shows no one adding")) && lr([at(T0)]).some((r) => r.includes("shows no one adding")), "a label no history entry added is refused");
-    await ok(() => lr([add()], { historyComplete: false }).some((r) => r.includes("runs past")), "a history read only in part is refused");
-    await ok(() => lr([add(T0), at(T1, { createdAt: "not a time" })]).some((r) => r.includes("time the dry run can't read")) && lr([add(T0), at(T1, { updatedAt: "not a time" })]).some((r) => r.includes("time the dry run can't read")) && lr([add("not a time", { updatedAt: T0 })]).some((r) => r.includes("time the dry run can't read")), "a history time that can't be read is refused, created or updated, on an add or another entry");
-    await ok(() => lr([add()], { labelIds: ["L-ready", "L-back"] }).some((r) => r.includes("handed back")), "a ticket handed back to a person is refused");
+    const published = v([approval()], {}, () => ({ run: "r1", startedAt: T0, outcome: "published", endsAt: null }));
+    await ok(() => published.approval === null && published.reasons.join() === "the runner's run r1 on it is published and its draft PR open: the ticket is the runner's until the PR ends, and an approval given before then won't count after it" && !published.reasons.join().includes("withdraw_ticket_approval"), "a published run whose PR is open holds the ticket, and asks for no approval: one given now would be older than the PR's end (review pass 2)");
+    const duringReview = v([approval({ approvedAt: T1 })], {}, () => ({ run: "r1", startedAt: T0, outcome: "published", endsAt: T2 }));
+    await ok(() => duringReview.approval === null && says(duringReview, `ended (published, at ${T2})`), "an approval given while the run's PR was in review doesn't count after the PR ends: each approval is good for one attempt (review pass 2)");
+    await ok(() => v([approval({ approvedAt: "2026-11-05T00:00:00.000Z" })], {}, () => ({ run: "r1", startedAt: T0, outcome: "published", endsAt: T2 })).approval !== null, "one given after the PR ended counts");
+    // Review pass 3: records as the runner writes them (record.ts startRecord, updateRecord), not shapes a fixture made
+    // up: pass 2's row read an open PR by an outcome of "published" that an open PR's record never has.
+    await ok(() => {
+      const root = mkdtempSync(join(tmpdir(), "agent-runner-attempt-"));
+      try {
+        const open = startRecord(root, { run: "2026-11-02T00-00-00-000Z", ticket: "SMD-100", base: "b", branch: "agent/smd-100-x" });
+        updateRecord(runDir(root, open.run), (r) => { r.startedAt = T0; r.pr = 40; r.claimId = "c1"; r.endedAt = T1; });
+        const openEnd = attemptEnd(readRecord(runDir(root, open.run)));
+        const round = startRecord(root, { run: "2026-11-05T00-00-00-000Z", ticket: "SMD-100", base: "b", branch: "agent/smd-100-x" });
+        updateRecord(runDir(root, round.run), (r) => { r.startedAt = "2026-11-05T00:00:00.000Z"; r.round = { n: 1, published: open.run, pr: 40, claimId: "c1", startHead: "h", main: null, merged: null }; r.outcome = "no-op"; r.endedAt = "2026-11-05T01:00:00.000Z"; });
+        const roundEnd = attemptEnd(readRecord(runDir(root, round.run)));
+        const whileOpen = lastRuns(root);
+        // Step 0 settles the PR's end as reconcile.ts settleAs writes it: the outcome, the PR's end and its time.
+        updateRecord(runDir(root, open.run), (r) => { r.outcome = "published"; r.endedAt = "2026-11-06T00:00:00.000Z"; r.prEnd = { state: "closed", at: "2026-11-06T00:00:00.000Z" }; });
+        const settled = lastRuns(root);
+        const died = startRecord(root, { run: "2026-11-01T00-00-00-000Z", ticket: "SMD-101", base: "b", branch: "agent/smd-101-x" });
+        updateRecord(runDir(root, died.run), (r) => { r.startedAt = T0; });
+        const diedEnd = attemptEnd(readRecord(runDir(root, died.run)));
+        return openEnd === null && roundEnd === "2026-11-05T01:00:00.000Z" && diedEnd === T0
+          && !("unreadable" in whileOpen) && whileOpen.last.get("SMD-100")?.endsAt === null
+          && !("unreadable" in settled) && settled.last.get("SMD-100")?.endsAt === "2026-11-06T00:00:00.000Z";
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }, "an attempt's end, on records the runner writes: a published run's PR open (a PR, no outcome) holds the ticket, a rework round after it doesn't hide that, and once step 0 settles the PR the attempt ends at the PR's end, the latest of the ticket's runs; a run that died ends at its start (review pass 3)");
+    await ok(() => says(v([approval({ matchesCopy: true })], { title: "x" }), "board-sync hasn't copied the edit yet") && says(v([approval({ matchesCopy: false })], { title: "x" }), "the brain's copy has changed since: approve it again now") && says(v([approval({ matchesCopy: null })], { title: "x" }), "approve it again once board-sync has copied the ticket"), "a changed text says whether board-sync's copy still lags (wait) or has caught up (approve now), by the listing's matchesCopy (review pass 2)");
+    await ok(() => says(v([approval()], {}, () => ({ run: "r1", startedAt: T0, outcome: null, endsAt: T0 })), "ended (unfinished, at"), "nor one given at the very time a run started, or before a run not yet ended");
+    await ok(() => v([approval({ approvedAt: T1 })], {}, () => ({ run: "r1", startedAt: T0, outcome: "handed-over", endsAt: T0 })).approval !== null, "one given after the last run passes");
+    await ok(() => { const r = v([approval()], {}, () => ({ unreadable: "the run record x can't be read" })); return r.approval === null && r.reasons.join().startsWith(RUN_RECORDS_LIMIT) && r.reasons.join().includes("x can't be read"); }, "run records that can't say whether it ran since hold the ticket, as the runner's own limit");
+    await ok(() => v([approval()], {}, () => ({ run: "r1", startedAt: "not a time", outcome: null, endsAt: "not a time" })).reasons.join().startsWith(RUN_RECORDS_LIMIT), "a run whose start time can't be read holds it too");
+    await ok(() => { const r = approvalVerdict(ticket(), { read: { unreadable: "no route" }, lastRun: () => null }); return r.approval === null && r.reasons.join() === "its approvals can't be read: no route"; }, "approvals that can't be read hold the ticket");
+    await ok(() => says(v([approval({ approvedAt: "not a time" })]), "holds a time the rule can't read"), "an approval whose time can't be read doesn't count");
+    await ok(() => says(v([approval()], { descriptionSha256: null }), "description wasn't read"), "a ticket read without its description matches no approval");
+    await ok(() => v([approval({ ticket: "smd-100" })]).approval !== null, "the brain's key matches whatever its case");
+    await ok(() => handedBackReasons(ticket({ labelIds: ["L-back"] }), RULES).join().includes("handed back to a person") && handedBackReasons(ticket(), RULES).length === 0, "a ticket handed back to a person is refused, an approval or not");
+    await ok(() => { const r = firstVerdict(ticket({ labelIds: ["L-back"], assigneeId: "u" }), RULES, approvalsOf([])); return r.reasons.length === 3 && r.reasons[0].includes("handed back") && r.reasons[1].includes("no approval") && r.reasons[2] === "assigned to someone"; }, "the first checks say every reason: the hand-back's, the approval's and the board's");
   });
 
   await section("the board", async () => {
@@ -918,20 +1043,20 @@ async function selfCheck(): Promise<number> {
     const low = ticket({ identifier: "SMD-4", priority: 4, createdAt: "2026-11-06T00:00:00.000Z" });
     const odd = ticket({ identifier: "SMD-5", priority: 7, createdAt: "2026-08-01T00:00:00.000Z" });
     await ok(() => [none, low, ticket(), odd, older, urgent].sort(byPriorityThenAge).map((t) => t.identifier).join() === "SMD-2,SMD-1,SMD-100,SMD-4,SMD-5,SMD-3", "urgent first, low before none, an unknown priority as none, then the oldest first");
-    const picked = select([ticket(), older, urgent], facts(), RULES);
+    const picked = sel([ticket(), older, urgent], facts());
     await ok(() => picked.map((v) => `${v.identifier}:${v.take}`).join() === "SMD-2:true,SMD-1:false,SMD-100:false", "only the first ticket that passes is taken, and the verdicts come in the order a run considers them");
     await ok(() => picked.filter((v) => !v.take).every((v) => v.reasons.join() === "a run takes one ticket, and SMD-2 comes first"), "each later ticket that passes is skipped with that reason alone");
-    await ok(() => select([ticket()], facts({}, { unreadable: "x" }), RULES).every((v) => !v.take && v.reasons.join() === "claims can't be read: x"), "nothing is taken while claims can't be read");
-    const assigned = select([ticket({ assigneeId: "u" })], facts({}, { unreadable: "x" }), RULES)[0];
-    await ok(() => assigned.reasons.join() === "assigned to someone" && firstReasons(ticket(), RULES).length === 0, "a ticket failing the label or board checks is skipped for those alone");
-    await ok(() => select([ticket({ identifier: "SMD-7", title: "Seven" })], facts(), RULES)[0].title === "Seven", "a verdict carries its ticket's title");
+    await ok(() => sel([ticket()], facts({}, { unreadable: "x" })).every((v) => !v.take && v.reasons.join() === "claims can't be read: x"), "nothing is taken while claims can't be read");
+    const assigned = sel([ticket({ assigneeId: "u" })], facts({}, { unreadable: "x" }))[0];
+    await ok(() => assigned.reasons.join() === "assigned to someone" && firstVerdict(ticket(), RULES, approvedAll([ticket()])).reasons.length === 0, "a ticket failing the hand-back, approval or board checks is skipped for those alone");
+    await ok(() => sel([ticket({ identifier: "SMD-7", title: "Seven" })], facts())[0].title === "Seven", "a verdict carries its ticket's title");
   });
 
   await section("the neighbour check (SMD-5137)", async () => {
     const UNTIL = "2026-12-20T00:00:00.000Z";
     const near = (over: Partial<Neighbour> = {}): Neighbour => ({ key: "SMD-91", relation: "blocks", via: null, claims: [{ holder: "claude-code", piece: null, state: "live", expiresAt: UNTIL }], ...over });
     const read = (r: NeighboursRead) => facts({ neighbours: () => r });
-    const v = (r: NeighboursRead, t: Ticket = ticket()) => select([t], read(r), RULES)[0];
+    const v = (r: NeighboursRead, t: Ticket = ticket()) => sel([t], read(r))[0];
     const free = v({ known: true, neighbours: [] });
     await ok(() => free.take && free.reasons.length === 0 && free.notes?.length === 0, "a known ticket with no claimed neighbour is taken, with no note");
     const live = v({ known: true, neighbours: [near()] });
@@ -950,15 +1075,15 @@ async function selfCheck(): Promise<number> {
     await ok(() => !silent.take && silent.reasons.join().startsWith("the brain's neighbour answer doesn't say whether it holds the ticket"), "an answer that doesn't say whether the brain holds the ticket holds it (read as not known)");
     const notRun = v({ notRun: "claimed_neighbours answered 500" });
     await ok(() => notRun.take && notRun.reasons.length === 0 && notRun.notes?.join() === "the neighbour check did not run: claimed_neighbours answered 500", "a check that could not run holds nothing: the ticket is taken, and a note says so");
-    const unread = select([ticket()], facts(), RULES)[0];
+    const unread = sel([ticket()], facts())[0];
     await ok(() => unread.take && unread.notes?.join() === "the neighbour check did not run: the neighbours were not read", "facts with no neighbour read take the ticket, saying the check didn't run");
     const firstFails = v({ notRun: "x" }, ticket({ assigneeId: "u" }));
     await ok(() => firstFails.reasons.join() === "assigned to someone" && firstFails.notes?.length === 0, "a ticket failing the label or board checks is not held to the neighbour check, and carries no note");
     const asked: string[] = [];
-    const own = select([ticket()], facts({ neighbours: (id) => { asked.push(id); return { known: true, neighbours: [near()] }; } }, { claims: [claim()], truncated: false }), RULES)[0];
+    const own = sel([ticket()], facts({ neighbours: (id) => { asked.push(id); return { known: true, neighbours: [near()] }; } }, { claims: [claim()], truncated: false }))[0];
     await ok(() => own.reasons.length === 1 && own.reasons[0].startsWith("a live claim by codex") && own.notes?.length === 0 && asked.length === 0, "a ticket its own work holds is not held to the neighbour check, and carries no note (review pass 1)");
     const seen: string[] = [];
-    select([ticket({ identifier: "SMD-1" }), ticket({ identifier: "SMD-2", assigneeId: "u" })], facts({ neighbours: (id) => { seen.push(id); return { known: true, neighbours: [] }; } }), RULES);
+    sel([ticket({ identifier: "SMD-1" }), ticket({ identifier: "SMD-2", assigneeId: "u" })], facts({ neighbours: (id) => { seen.push(id); return { known: true, neighbours: [] }; } }));
     await ok(() => seen.join() === "SMD-1", "the neighbours are asked only for a ticket past the label and board checks");
   });
 
@@ -992,7 +1117,7 @@ async function selfCheck(): Promise<number> {
       "SMD-4779": { known: true, neighbours: [n("SMD-3716", through("SMD-5137"), [live("agent-runner")]), n("SMD-4645", through("SMD-5137"), [live("agent-runner")]), n("SMD-4446", null, [live("claude-code", "PR 3d-2")])] },
     };
     const pick = (narrow: boolean) => {
-      const vs = select([ticket({ identifier: "SMD-4655" }), ticket({ identifier: "SMD-4779", createdAt: "2026-11-02T00:00:00.000Z" })], facts({ neighbours: (id) => (narrow ? narrowNeighbours(day[id], none) : day[id]) }), RULES);
+      const vs = sel([ticket({ identifier: "SMD-4655" }), ticket({ identifier: "SMD-4779", createdAt: "2026-11-02T00:00:00.000Z" })], facts({ neighbours: (id) => (narrow ? narrowNeighbours(day[id], none) : day[id]) }));
       return (id: string) => vs.find((x) => x.identifier === id) as Verdict;
     };
     const now = pick(true);
@@ -1220,14 +1345,107 @@ async function selfCheck(): Promise<number> {
       const first = variables.after === null;
       return { data: { issues: { pageInfo: { hasNextPage: first, endCursor: first ? "cursor-1" : null }, nodes: [issue({ identifier: first ? "SMD-1" : "SMD-2" })] } } as T, errors };
     };
-    const two = await readBoard(boardGql(1), { ...cfg, team: "QA" }).catch(() => null);
+    const two = await readBoard(boardGql(1), { ...cfg, team: "QA" }, ["QA-2", "QA-1", "qa-1", "SMD-3", "QA-x", "QA-2"]).catch(() => null);
     await ok(() => two?.tickets.map((t) => t.identifier).join() === "SMD-1,SMD-2" && JSON.stringify(pages) === JSON.stringify([null, "cursor-1"]) && two.readyLabelId === "L-ready" && two.handedBackLabelId === "L-back", "the board reads every page, each from the last one's cursor, with both labels' ids");
     await ok(() => {
       const [ini, lab, firstPage] = vars;
-      return ini.query === "initiatives" && ini.name === "Initiative" && lab.query === "labels" && lab.team === "QA" && JSON.stringify(lab.names) === JSON.stringify(["agent-ready", "agent-handed-back"]) && firstPage.query === "board" && firstPage.team === "QA" && firstPage.label === "agent-ready" && firstPage.initiative === "i0";
-    }, "the queries ask for the configured initiative by name, both labels on the team, and the board by team, ready label and the initiative's id");
+      return ini.query === "initiatives" && ini.name === "Initiative" && lab.query === "labels" && lab.team === "QA" && JSON.stringify(lab.names) === JSON.stringify(["agent-ready", "agent-handed-back"]) && firstPage.query === "board" && firstPage.team === "QA" && JSON.stringify(firstPage.numbers) === "[1,2]" && !("label" in firstPage) && firstPage.initiative === "i0" && firstPage.after === null;
+    }, "the queries ask for the configured initiative by name, both labels on the team, and the board by team, the approved tickets' numbers (this team's alone, each once, any case) and the initiative's id");
+    vars.length = 0;
+    const none = await readBoard(boardGql(1), cfg, []);
+    await ok(() => none.tickets.length === 0 && none.readyLabelId === "L-ready" && !vars.some((v) => v.query === "board"), "no approved ticket asks no board: the labels and initiative alone are read");
+    vars.length = 0;
+    pages.length = 0;
+    await readBoard(boardGql(1), cfg, Array.from({ length: 150 }, (_, i) => `SMD-${i + 1}`));
+    await ok(() => { const asked = vars.filter((v) => v.query === "board" && v.after === null).map((v) => (v.numbers as number[]).length); return asked.join() === "100,50"; }, `the approved numbers are asked a hundred at a time (${vars.filter((v) => v.query === "board").length} reads)`);
     await ok(async () => (await throws(() => readBoard(boardGql(0), cfg), "0 initiatives")) && (await throws(() => readBoard(boardGql(2), cfg), "2 initiatives")) && (await throws(() => readBoard(boardGql(1, 2), cfg), "2 labels named agent-ready")), "no initiative, two of one name, or two labels of one name is an error");
-    await ok(() => throws(() => readBoard(boardGql(1, 1, [{ message: "assignee: not authorized" }]), cfg), "GraphQL error"), "a board answered with an error, partial data and all, is an error, not a board");
+    await ok(() => throws(() => readBoard(boardGql(1, 1, [{ message: "assignee: not authorized" }]), cfg, ["SMD-1"]), "GraphQL error"), "a board answered with an error, partial data and all, is an error, not a board");
+    await ok(() => APPROVED_QUERY.includes("number: { in: $numbers }") && APPROVED_QUERY.includes("description") && !APPROVED_QUERY.includes("history(") && !APPROVED_QUERY.includes("labels: { some"), "the ready board asks by number, with the description and no history, and not by label");
+    const labelledVars: Record<string, unknown>[] = [];
+    const labelled = await readLabelled(async <T>(q: string, v: Record<string, unknown> = {}) => {
+      labelledVars.push(v);
+      const first = v.after === null;
+      return { data: { issues: { pageInfo: { hasNextPage: first, endCursor: first ? "c1" : null }, nodes: [{ identifier: first ? "SMD-7" : "SMD-8" }] } } as T, errors: [] };
+    }, cfg, "i0");
+    await ok(() => labelled.join() === "SMD-7,SMD-8" && labelledVars[0].label === "agent-ready" && labelledVars[0].initiative === "i0" && labelledVars[1].after === "c1", "the labelled tickets are read by the ready label in the initiative, every page");
+  });
+
+  await section("the approvals as the brain answers them (SMD-5000 PR 2a)", async () => {
+    const BASE = "http://127.0.0.1:8010/api";
+    const row = (over: Record<string, unknown> = {}) => ({
+      id: "ap-1", seq: 5, ticket: "SMD-1", titleSha256: "a".repeat(64), descriptionSha256: "b".repeat(64), textCopiedAt: T0, linearUpdatedAt: T0, policy: "p", reasons: "r",
+      decider: { name: "op", agentId: OPERATOR_AGENT, kind: "operator", declared: false }, approvedAt: T0, closedAt: null, closeReason: null, closedBy: null, withdrawnBy: null,
+      live: true, notLive: null, matchesCopy: true, ...over,
+    });
+    const page = (rows: unknown[], truncated = false, nextBeforeSeq: number | null = null) => ({ ticket: null, approvals: rows, truncated, nextBeforeSeq });
+    const brainAt = (pages: Record<string, () => Response>, sent: { url: string; init?: RequestInit }[] = [], who: unknown = { agentId: OWN_AGENT }): Fetch => async (u, init) => {
+      sent.push({ url: u, init });
+      if (u === `${BASE}/v1/brain`) return json({ tier: "stable" });
+      if (u === `${BASE}/v1/whoami`) return json(who);
+      const at = u.slice(`${BASE}/v1/approvals`.length);
+      return pages[at]?.() ?? json({ code: "NO_ROUTE" }, 404);
+    };
+    const KEY = "k".repeat(64);
+    const sent: { url: string; init?: RequestInit }[] = [];
+    const read = await readApprovals(brainAt({ "": () => json(page([row(), row({ id: "ap-2", seq: 4, ticket: "smd-2" })], true, 4)), "?before_seq=4": () => json(page([row({ id: "ap-3", seq: 3 })])) }, sent), cfg, KEY);
+    await ok(() => !("unreadable" in read) && read.ownAgentId === OWN_AGENT && read.of("SMD-1").map((a) => a.id).join() === "ap-1,ap-3" && read.of("smd-2").length === 1 && read.of("SMD-2")[0].ticket === "smd-2" && read.tickets.sort().join() === "SMD-1,SMD-2", "the listing is read page by page by its cursor, every ticket's open approvals by its key in any case, and the runner's own agent id");
+    await ok(() => sent.every((x) => (x.init?.headers as Record<string, string>)["x-brain-key"] === KEY && !x.url.includes(KEY) && x.init?.redirect === "manual") && sent.map((x) => x.url.slice(BASE.length)).join() === "/v1/brain,/v1/whoami,/v1/approvals,/v1/approvals?before_seq=4", "the key goes in its header and no URL, no redirect is followed, and the stable tier, whoami and the listing are asked in order");
+    const a = !("unreadable" in read) ? read.of("SMD-1")[0] : null;
+    await ok(() => a !== null && a.policy === "p" && a.reasons === "r" && a.decider.kind === "operator" && a.decider.agentId === OPERATOR_AGENT && a.live && a.notLive === null && a.linearUpdatedAt === T0 && a.titleSha256 === "a".repeat(64), "an approval's fields are read as the brain gives them");
+    const why = async (f: Fetch, key: string | null = KEY, c = cfg) => { const r = await readApprovals(f, c, key); return "unreadable" in r ? r.unreadable : "read"; };
+    await ok(async () => (await why(brainAt({}), null)).includes("no brain key") && (await why(brainAt({}), KEY, { ...cfg, restUrl: null })).includes("no REST URL"), "no key, or no REST URL, is a reason, and nothing is asked");
+    await ok(async () => (await why(async (u) => (u.endsWith("/v1/brain") ? json({ tier: "canary" }) : json({})))).includes("not stable"), "a brain not of the stable tier is a reason");
+    await ok(async () => (await why(brainAt({}))).includes("no ticket_approvals route") && (await why(brainAt({ "": () => json({}, 405) }))).includes("no ticket_approvals route"), "a brain before PR 1b (404 NO_ROUTE, or 405) says so");
+    await ok(async () => (await why(brainAt({ "": () => json({ code: "OTHER" }, 404) }))) === "ticket_approvals answered 404" && (await why(brainAt({ "": () => json({}, 500) }))) === "ticket_approvals answered 500", "any other refusal names its status");
+    await ok(async () => (await why(brainAt({}, [], { name: "x" }))).includes("names no agent id") && (await why(async (u) => (u.endsWith("/v1/brain") ? json({ tier: "stable" }) : json({}, 401)))).includes("whoami answered 401"), "a key the brain names no agent id for, or a whoami refused, is a reason: its own approvals couldn't be told");
+    await ok(async () => (await why(brainAt({ "": () => json(page([row({ closedAt: T0 })])) }))).includes("shape") && (await why(brainAt({ "": () => json(page([row({ live: "yes" })])) }))).includes("shape") && (await why(brainAt({ "": () => json(page([row({ titleSha256: "A".repeat(64) })])) }))).includes("shape") && (await why(brainAt({ "": () => json(page([row({ decider: { name: "x" } })])) }))).includes("shape") && (await why(brainAt({ "": () => json(page([row({ notLive: "x" })])) }))).includes("shape") && (await why(brainAt({ "": () => json({ ticket: "SMD-1", approvals: [] }) }))).includes("shape"), "a closed approval, a live that isn't a boolean, a hash not in lower hex, a decider without its id, a not-live that isn't a list, or one ticket's read in place of the listing, is a shape the runner doesn't read");
+    await ok(async () => (await why(brainAt({ "": () => new Response("<html>", { status: 200 }) }))).includes("isn't JSON"), "a body that isn't JSON says so");
+    await ok(async () => (await why(brainAt({ "": () => json(page([row()], true, null)) }))).includes("no cursor") && (await why(brainAt({ "": () => json(page([row()], true, 4)), "?before_seq=4": () => json(page([row()], true, 4)) }))).includes("no cursor"), "a cut page with no cursor, or one that doesn't move down, is a reason: never read forever");
+    await ok(async () => (await why(async () => { throw Object.assign(new Error("x"), { name: "TimeoutError" }); })).includes("no answer in"), "a request that throws is a reason, naming a time limit");
+    let asked = 0;
+    const endless: Fetch = async (u) => {
+      if (u.endsWith("/v1/brain")) return json({ tier: "stable" });
+      if (u.endsWith("/v1/whoami")) return json({ agentId: OWN_AGENT });
+      asked++;
+      return json(page([row()], true, 1_000_000 - asked));
+    };
+    await ok(async () => (await why(endless)).includes(`more than ${APPROVAL_PAGES * 1000} open approvals`) && asked === APPROVAL_PAGES, `the listing stops at its page limit, read no further (${asked} pages)`);
+    await ok(() => approvalOf(row({ linearUpdatedAt: undefined, policy: undefined, reasons: undefined, notLive: undefined })) !== null && approvalOf(row({ decider: { name: "x", agentId: "y" } }))?.decider.kind === null, "absent optional fields read as none");
+
+    const root = mkdtempSync(join(tmpdir(), "agent-runner-lastruns-"));
+    try {
+      const write = (run: string, rec: Record<string, unknown> | string) => {
+        mkdirSync(join(root, "runs", run), { recursive: true });
+        writeFileSync(join(root, "runs", run, "record.json"), typeof rec === "string" ? rec : JSON.stringify(rec));
+      };
+      const rec = (ticket: string, startedAt: string, outcome: string | null) => ({ run: startedAt, ticket, startedAt, outcome, owed: [], steps: [] });
+      await ok(() => { const r = lastRuns(join(root, "absent")); return !("unreadable" in r) && r.last.size === 0; }, "no runs directory is no runs");
+      write("2026-11-01T00-00-00-000Z", rec("SMD-1", "2026-11-01T00:00:00.000Z", "work-failure"));
+      write("2026-11-02T00-00-00-000Z", rec("SMD-1", "2026-11-02T00:00:00.000Z", "env-failure"));
+      write("2026-11-03T00-00-00-000Z", rec("smd-2", "2026-11-03T00:00:00.000Z", null));
+      const r1 = lastRuns(root);
+      await ok(() => !("unreadable" in r1) && r1.last.get("SMD-1")?.startedAt === "2026-11-01T00:00:00.000Z" && r1.last.get("SMD-1")?.outcome === "work-failure" && r1.last.get("SMD-2")?.outcome === null, "each ticket's last run that counts: an env failure's aside, a run not yet ended counted, the ticket in any case");
+      const r2 = lastRuns(root, "2026-11-01T00-00-00-000Z");
+      await ok(() => !("unreadable" in r2) && !r2.last.has("SMD-1"), "a publish's own run is left out");
+      write("2026-11-04T00-00-00-000Z", "{ torn");
+      await ok(() => "unreadable" in lastRuns(root), "a record that can't be read, nor its ticket, holds every ticket");
+      write("2026-11-04T00-00-00-000Z", JSON.stringify({ ticket: "SMD-3", torn: true }));
+      const r3 = lastRuns(root);
+      await ok(() => !("unreadable" in r3) && r3.held.get("SMD-3")?.includes("can't be read") === true && r3.last.has("SMD-1"), "a record that isn't one the runner writes holds its own ticket alone");
+      write("2026-11-04T00-00-00-000Z", rec("SMD-3", "2026-11-04T00:00:00.000Z", null));
+      write("2026-11-05T00-00-00-000Z", JSON.stringify({ run: "2026-11-05T00-00-00-000Z", startedAt: "2026-11-05T00:00:00.000Z", outcome: null, owed: [], steps: [] }));
+      await ok(() => { try { const r = lastRuns(root); return "unreadable" in r && r.unreadable.includes("2026-11-05"); } catch { return false; } }, "a record that reads but names no ticket holds every ticket, and never throws out of the read (review pass 1)");
+      write("2026-11-05T00-00-00-000Z", JSON.stringify({ run: "2026-11-05T00-00-00-000Z", ticket: "SMD-4", outcome: null, owed: [], steps: [] }));
+      await ok(() => { const r = lastRuns(root); return !("unreadable" in r) && r.held.has("SMD-4") && !r.last.has("SMD-4"); }, "one that names its ticket and no start holds that ticket");
+      const facts = await readApprovalFacts(brainAt({ "": () => json(page([row()])) }), cfg, KEY, root);
+      await ok(() => { const l = facts.lastRun("SMD-1"); const h = facts.lastRun("smd-4"); return l !== null && !("unreadable" in l) && l.outcome === "work-failure" && h !== null && "unreadable" in h && facts.lastRun("SMD-9") === null; }, "the approval facts give each ticket its last run, a held one's reason, or none");
+      const blind = await readApprovalFacts(brainAt({ "": () => json(page([])) }), cfg, KEY, null);
+      await ok(() => { const l = blind.lastRun("SMD-1"); return l !== null && "unreadable" in l && l.unreadable.includes("no run records"); }, "no records given holds every ticket");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+    const hashed = toTicket(issue({ title: "Été 漢字", description: null }) as never);
+    await ok(() => hashed.titleSha256 === sha256Text("Été 漢字") && hashed.descriptionSha256 === sha256Text("") && sha256Text("") === "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" && toTicket(issue({ description: "d" }) as never).descriptionSha256 === sha256Text("d") && toTicket(issue() as never).descriptionSha256 === null, "a ticket's text is hashed as UTF-8, no description as \"\", and a read without one gives none");
   });
 
   await section("the claimed neighbours as the brain answers them (SMD-5137)", async () => {
@@ -1345,6 +1563,8 @@ async function selfCheck(): Promise<number> {
     const fullPage = Array.from({ length: 100 }, (_, i) => (i === 0 ? { number: 999, title: "work", body: "Closes SMD-16.", head: { ref: "feature" }, user: { login: "MHarris-SgyMd" } } : i === 1 ? { number: 1001, title: "bot work", body: "Fixes SMD-17.", head: { ref: "agent/fix" }, user: { login: "ob1-agent-runner[bot]" } } : { number: 1000 + i, title: "other", body: "Mentions SMD-10 in passing.", head: { ref: `other-${i}` }, user: { login: "someone" } }));
     const fetchStub: Fetch = async (u, init) => {
       sent.push({ url: u, init });
+      const approved = approvalsAnswer(u, boardNodes);
+      if (approved) return approved;
       if (u === `${GH}?state=open&per_page=100&page=1`) return json(fullPage);
       if (u === `${GH}?state=open&per_page=100&page=2`) return json([]);
       if (u === lookup("smd-12-merged")) return json([{ state: "closed", merged_at: "2026-11-01T00:00:00Z", head: { sha: "b12b" }, base: { ref: "main" } }]);
@@ -1363,7 +1583,7 @@ async function selfCheck(): Promise<number> {
       if (u.startsWith("http://127.0.0.1:8010/api/v1/claims?ticket=")) return json({ claims: u.includes("ticket=SMD-14&") ? [claim({ issue: "SMD-14", state: "lapsed", label: "codex@laptop michaelharris/smd-14-x" })] : u.includes("ticket=SMD-13&") ? [claim({ issue: "SMD-13", piece: "PR 2", state: "lapsed", label: "codex@laptop michaelharris/smd-13-piece" })] : [], truncated: false });
       return json({ message: "the stub doesn't know this URL" }, 404);
     };
-    const result = await dryRun(cfg, { own: null, gql, run, fetch: fetchStub, keys: { brain: SENTINEL, github: GH_TOKEN } });
+    const result = await dryRun(cfg, { own: NO_RECORDS, gql, run, fetch: fetchStub, keys: { brain: SENTINEL, github: GH_TOKEN } });
     const verdict = (id: string) => result.verdicts.find((v) => v.identifier === id) as Verdict;
     const hdr = (s: { init?: RequestInit }) => (s.init?.headers ?? {}) as Record<string, string>;
     await ok(() => result.taken === "SMD-10" && result.verdicts[0].identifier === "SMD-11" && verdict("SMD-11").reasons.join() === "worktree /r (on smd-11-wip: no PR)", "the dry run skips the urgent ticket a worktree holds, and takes the next");
@@ -1391,18 +1611,26 @@ async function selfCheck(): Promise<number> {
     await ok(() => commands.every((c) => c.cmd[0] === "git" && c.cmd.slice(1, 1 + GIT_SAFE.length).join(" ") === GIT_SAFE.join(" ")) && local("for-each-ref")?.cmd.slice(1 + GIT_SAFE.length).join(" ") === "-C /home/x/src/repo for-each-ref --format=%(objectname) %(refname:lstrip=2) refs/heads" && local("worktree")?.cmd.slice(1 + GIT_SAFE.length).join(" ") === "-C /home/x/src/repo worktree list --porcelain", "every git call starts with the safe arguments, and the main checkout's branches, named whole, and worktrees are read there");
     const text = render(result, cfg);
     await ok(() => text.includes("      - a run takes one ticket, and SMD-10 comes first\n      note: the neighbour check did not run: claimed_neighbours answered 500"), "the text gives each note under the verdict's reasons");
-    await ok(() => text.includes("A run would take SMD-10.") && text.includes("  SMD-13     skip  t\n      - branch smd-13-local (no PR)") && text.includes("reads only"), "the text names the ticket a run would take, and lists each skip with its reasons");
-    await ok(() => render({ tickets: 1, board: NO_BOARD, claimsNote: null, taken: null, verdicts: [{ identifier: "SMD-1", title: "t", take: false, reasons: ["x"] }] }, cfg).endsWith("A run would take nothing: every ticket has a reason above.") && render({ tickets: 0, board: NO_BOARD, claimsNote: null, taken: null, verdicts: [] }, cfg).endsWith("A run would take nothing."), "with nothing taken, the last line says why: every ticket has a reason, or there is none");
+    await ok(() => text.includes("A run would take SMD-10.") && text.includes(`  SMD-13     skip  t\n      approved by maintainer-operator (operator key) at ${T0}, under no policy, of the text board-sync copied at Linear's ${T0}\n      - branch smd-13-local (no PR)`) && text.includes("reads only"), "the text names the ticket a run would take, and lists each skip with its approval (who, what key, when, under what policy) and its reasons");
+    await ok(() => text.includes("10 open ticket(s) with an open approval in the brain") && !text.includes("Labelled agent-ready"), "the text counts the approved tickets, and lists no labelled ones unless asked");
+    await ok(() => render({ tickets: 1, board: NO_BOARD, approvalsNote: null, approvals: NO_APPROVALS, claimsNote: null, taken: null, verdicts: [{ identifier: "SMD-1", title: "t", take: false, reasons: ["x"] }] }, cfg).endsWith("A run would take nothing: every ticket has a reason above.") && render({ tickets: 0, board: NO_BOARD, approvalsNote: null, approvals: NO_APPROVALS, claimsNote: null, taken: null, verdicts: [] }, cfg).endsWith("A run would take nothing."), "with nothing taken, the last line says why: every ticket has a reason, or there is none");
     const before = sent.length;
-    const blind = await dryRun(noUrl, { own: null, gql, run, fetch: fetchStub, keys: { brain: SENTINEL, github: null } });
-    await ok(() => blind.taken === null && blind.claimsNote !== null && render(blind, noUrl).includes("would take nothing, since claims can't be read") && !sent.slice(before).some((s) => s.url.includes("pulls?state=all")), "with claims unreadable it takes nothing, says why, and looks up no branch's PRs");
+    const blind = await dryRun(noUrl, { own: NO_RECORDS, gql, run, fetch: fetchStub, keys: { brain: SENTINEL, github: null } });
+    await ok(() => blind.taken === null && blind.approvalsNote?.includes("no REST URL") === true && blind.tickets === 0 && render(blind, noUrl).includes("Approvals can't be read: the config names no REST URL") && render(blind, noUrl).includes("would take nothing, since approvals can't be read") && !sent.slice(before).some((s) => s.url.includes("pulls?state=all")), "with approvals unreadable it reads no ticket, takes nothing, says why, and looks up no branch's PRs");
     await ok(() => !sent.slice(before).some((s) => s.url.includes("/v1/claims/neighbours")), "with claims unreadable, no neighbours are asked: a run takes nothing then");
+    // SMD-5000 PR 2a: the labelled tickets no approval counts for, listed when asked (the dry run's main asks).
+    const labelledGql: Gql = async <T>(query: string) => (query === LABELLED_QUERY ? { data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ identifier: "SMD-10" }, { identifier: "SMD-99" }] } } as T, errors: [] } : gql<T>(query));
+    const listed = await dryRun(cfg, { own: NO_RECORDS, gql: labelledGql, run, fetch: fetchStub, keys: { brain: SENTINEL, github: GH_TOKEN }, listLabelled: true });
+    const blindListed = await dryRun(noUrl, { own: NO_RECORDS, gql: labelledGql, run, fetch: fetchStub, keys: { brain: SENTINEL, github: GH_TOKEN }, listLabelled: true });
+    await ok(() => blindListed.labelled === undefined && render(blindListed, noUrl).includes("No ticket was read: the approvals in the brain, which name the tickets to read, can't be read.") && !render(blindListed, noUrl).includes("0 open ticket(s)") && LABELLED_QUERY.includes('state: { type: { eq: "backlog" } }'), "with approvals unread, no labelled list and no count of approved tickets: both unknown (review pass 2); the list holds Backlog tickets alone");
+    await ok(() => listed.labelled?.join() === "SMD-99" && render(listed, cfg).includes("Labelled agent-ready with no approval that counts, so not taken (the label approves nothing since SMD-5000; approve_ticket does): SMD-99.") && result.labelled === undefined, "asked, the dry run lists the labelled tickets no approval counts for (an approved one not among them); unasked, it reads none");
     const noClaimOps = sent.length;
-    const claimless = await dryRun(cfg, { own: null, gql, run, fetch: (u, init) => (u.startsWith("http://127.0.0.1:8010/api/v1/claims?") ? Promise.resolve(json({}, 404)) : fetchStub(u, init)), keys: { brain: SENTINEL, github: GH_TOKEN } });
+    const claimless = await dryRun(cfg, { own: NO_RECORDS, gql, run, fetch: (u, init) => (u.startsWith("http://127.0.0.1:8010/api/v1/claims?") ? Promise.resolve(json({}, 404)) : fetchStub(u, init)), keys: { brain: SENTINEL, github: GH_TOKEN } });
     await ok(() => claimless.claimsNote !== null && claimless.taken === null && !sent.slice(noClaimOps).some((s) => s.url.includes("/v1/claims/neighbours")), "a brain with no claim operations, whose neighbours could be read, is not asked them: claims unreadable, a run takes nothing");
-    await ok(() => blind.verdicts.find((v) => v.identifier === "SMD-13")?.reasons.includes("branch smd-13-local (its PRs not looked up)") === true, "with claims unreadable, a branch's reason says its PRs weren't looked up, not that it is unmerged");
+    await ok(() => render(claimless, cfg).includes("would take nothing, since claims can't be read") && !sent.slice(noClaimOps).some((s) => s.url.includes("pulls?state=all")), "with claims unreadable it takes nothing, says why, and looks up no branch's PRs");
+    await ok(() => claimless.verdicts.find((v) => v.identifier === "SMD-13")?.reasons.includes("branch smd-13-local (its PRs not looked up)") === true, "with claims unreadable, a branch's reason says its PRs weren't looked up, not that it is unmerged");
     const quiet = sent.length;
-    const onlyAssigned = await dryRun(cfg, { own: null, gql: async <T>(query: string) => ({ data: linearData(query, boardNodes.filter((n) => n.identifier === "SMD-15")) as T, errors: [] }), run, fetch: fetchStub, keys: { brain: SENTINEL, github: GH_TOKEN } });
+    const onlyAssigned = await dryRun(cfg, { own: NO_RECORDS, gql: async <T>(query: string) => ({ data: linearData(query, boardNodes.filter((n) => n.identifier === "SMD-15")) as T, errors: [] }), run, fetch: fetchStub, keys: { brain: SENTINEL, github: GH_TOKEN } });
     await ok(() => onlyAssigned.taken === null && onlyAssigned.verdicts.length === 1 && !sent.slice(quiet).some((s) => s.url.startsWith("https://api.github.com/")), "with no ticket past the label and board checks, nothing is asked of GitHub");
     // SMD-5415: the same board, SMD-10's neighbour now holding a live claim. Through a settled ticket it holds nothing;
     // a link away it holds SMD-10, unless it is the runner's own on a published run whose token it keeps (the records
@@ -1414,15 +1642,15 @@ async function selfCheck(): Promise<number> {
       return fetchStub(u, init);
     };
     const liveOn90 = (via: unknown) => [{ key: "SMD-90", relation: "relates_to", via, claims: [{ holder: "agent-runner", piece: null, label: "x", state: "live", expiresAt: "2026-12-23T00:00:00.000Z", waiting: null }] }];
-    const throughSettled = await dryRun(cfg, { own: null, gql, run, fetch: nearOf10(liveOn90({ key: "SMD-5137", relation: "relates_to" })), keys: { brain: SENTINEL, github: GH_TOKEN } });
+    const throughSettled = await dryRun(cfg, { own: NO_RECORDS, gql, run, fetch: nearOf10(liveOn90({ key: "SMD-5137", relation: "relates_to" })), keys: { brain: SENTINEL, github: GH_TOKEN } });
     await ok(() => throughSettled.taken === "SMD-10", `the dry run takes a ticket whose only live claim next door is two links away through a settled ticket (SMD-5415; took ${throughSettled.taken})`);
     const note10 = (r: DryRun) => (r.verdicts.find((x) => x.identifier === "SMD-10")?.notes ?? []).join(" | ");
     await ok(() => note10(throughSettled).includes("a live claim next door holds nothing (SMD-5415): SMD-90 (related to SMD-5137, which is settled and related to it): a live claim by agent-runner, two links away through settled work"), `and its verdict notes the claim it passed over, so the dry run and the tick's log show it (review pass 2; ${note10(throughSettled)})`);
     const seven = Array.from({ length: 7 }, (_, i) => ({ key: `SMD-${91 + i}`, relation: "relates_to", via: { key: "SMD-5137", relation: "relates_to" }, claims: [{ holder: "codex", piece: null, label: "x", state: "live", expiresAt: "2026-12-23T00:00:00.000Z", waiting: null }] }));
-    const many = await dryRun(cfg, { own: null, gql, run, fetch: nearOf10(seven), keys: { brain: SENTINEL, github: GH_TOKEN } });
+    const many = await dryRun(cfg, { own: NO_RECORDS, gql, run, fetch: nearOf10(seven), keys: { brain: SENTINEL, github: GH_TOKEN } });
     const manyNotes = many.verdicts.find((x) => x.identifier === "SMD-10")?.notes ?? [];
     await ok(() => many.taken === "SMD-10" && manyNotes.filter((x) => x.startsWith("a live claim next door holds nothing (SMD-5415): ")).length === 5 && manyNotes.includes("and 2 more live claims next door that hold nothing"), `seven passed-over claims: five noted, the rest counted (review pass 3; ${manyNotes.length} notes)`);
-    const linkAway = await dryRun(cfg, { own: null, gql, run, fetch: nearOf10(liveOn90(null)), keys: { brain: SENTINEL, github: GH_TOKEN } });
+    const linkAway = await dryRun(cfg, { own: NO_RECORDS, gql, run, fetch: nearOf10(liveOn90(null)), keys: { brain: SENTINEL, github: GH_TOKEN } });
     await ok(() => linkAway.taken !== "SMD-10" && (linkAway.verdicts.find((x) => x.identifier === "SMD-10")?.reasons.join() ?? "").startsWith("a live claim on its neighbour SMD-90 (related to it) by agent-runner"), "and skips it for the same claim a link away, naming it, given no records");
     const ownRoot = mkdtempSync(join(tmpdir(), "agent-runner-own-"));
     try {
@@ -1627,7 +1855,7 @@ async function selfCheck(): Promise<number> {
       const gql: Gql = async <T>(query: string, vars?: Record<string, unknown>) => {
         queries.push(query);
         if (isRework(query, vars)) reworkReads++;
-        const data = query.includes("issueLabels") ? { issueLabels: { nodes: [{ id: "L-ready", name: "agent-ready" }, { id: "L-back", name: "agent-handed-back" }, { id: "L-rework", name: "agent-rework", team: { key: "SMD" } }], pageInfo: { hasNextPage: false } } } : query.includes("initiatives(") ? { initiatives: { nodes: [{ id: "i", name: "Initiative" }] } } : { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: isRework(query, vars) ? reworkBoard : readyBoard } };
+        const data = query.includes("issueLabels") ? { issueLabels: { nodes: [{ id: "L-ready", name: "agent-ready" }, { id: "L-back", name: "agent-handed-back" }, { id: "L-rework", name: "agent-rework", team: { key: "SMD" } }], pageInfo: { hasNextPage: false } } } : query.includes("initiatives(") ? { initiatives: { nodes: [{ id: "i", name: "Initiative" }] } } : { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: isRework(query, vars) ? reworkBoard : readyBoard.map((n) => ({ description: "", ...n })) } };
         return { data: data as T, errors: [] };
       };
       const gitCmds: string[][] = [];
@@ -1640,6 +1868,8 @@ async function selfCheck(): Promise<number> {
       let pr320 = "open";
       const fetchW: Fetch = async (u, init) => {
         sentW.push({ url: u, init });
+        const approved = approvalsAnswer(u, readyBoard);
+        if (approved) return approved;
         if (u === GRAPHQL_URL) return json({ data: { repository: { pullRequest: { number: 300, state: "OPEN", createdAt: "2026-12-14T10:00:00Z", headRefName: "agent/smd-31-x", headRefOid: H, author: { __typename: "Bot", login: "ob1-agent-runner" }, comments: conn([{ author: { __typename: "User", login: LOGIN }, createdAt: "2026-12-14T11:00:00Z", lastEditedAt: null, isMinimized: false, body: "please rename the flag" }]), reviewThreads: conn([]), reviews: conn([]) } } } });
         if (u === `${REPO}/pulls/300`) return json(prRow(300, "agent/smd-31-x"));
         if (u === `${REPO}/pulls/320`) return json({ ...prRow(320, "agent/smd-32-x"), state: pr320 });
@@ -1655,7 +1885,7 @@ async function selfCheck(): Promise<number> {
       const SENTINEL_KEY = "sentinel-brain-key";
       const reworkDeps = { state, runnerDir: runner };
       const initiativesBefore = queries.filter((q) => q === INITIATIVE_QUERY).length;
-      const withRework = await dryRun(rcfg, { own: null, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      const withRework = await dryRun(rcfg, { own: NO_RECORDS, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       await ok(() => queries.filter((q) => q === INITIATIVE_QUERY).length - initiativesBefore === 1 && withRework.board.initiativeId === "i", "the dry run asks for the initiative once: readBoard answers its id, and the rework board reads by it (review pass 1)");
       await ok(() => !sentW.some((s) => /\/pulls\/\d+$/.test(s.url)), "with no runner's claim next door, no PR is read for whether it is open: only rework.ts runnersOwn reads that (review pass 1)");
       const w = withRework.rework;
@@ -1663,7 +1893,7 @@ async function selfCheck(): Promise<number> {
       await ok(() => withRework.taken === "SMD-30" && w?.taken === "SMD-31" && v31?.take === true && v31.pr === 300 && JSON.stringify(v31.feedback) === JSON.stringify({ comments: 1, reviews: 0, lines: 0 }), "Verify: a fixture ticket with the label and the maintainer's feedback is taken by rework, its PR and its one comment counted");
       const text = render(withRework, rcfg);
       const at = (s: string) => text.indexOf(s);
-      await ok(() => at("Rework (SMD-5325)") > 0 && at("Rework (SMD-5325)") < at("open ticket(s) labelled agent-ready") && text.includes("Rounds are not built yet (SMD-5327)") && text.includes("A rework round would take SMD-31, ahead of SMD-30, the agent-ready ticket a run would take below.") && text.includes("A run would take SMD-30."), "Verify: the dry run shows it ahead of an agent-ready ticket of higher priority, the rework section first, saying rounds are not built yet");
+      await ok(() => at("Rework (SMD-5325)") > 0 && at("Rework (SMD-5325)") < at("open ticket(s) with an open approval") && text.includes("Rounds are not built yet (SMD-5327)") && text.includes("A rework round would take SMD-31, ahead of SMD-30, the approved ticket a run would take below.") && text.includes("A run would take SMD-30."), "Verify: the dry run shows it ahead of an approved ticket of higher priority, the rework section first, saying rounds are not built yet");
       await ok(() => text.includes("  SMD-31     take  t\n      PR 300; the feedback a round would be handed, counted: 1 comment(s), 0 review(s), 0 line comment(s)") && text.includes("  SMD-32     skip  t\n      PR 320") === false && text.includes("  SMD-32     skip  t\n      - assigned to someone"), "each rework ticket is named take or skip with its reasons, its PR and its feedback counted");
       await ok(() => !text.includes("please rename the flag") && !JSON.stringify(withRework).includes("please rename the flag"), "the feedback is counted, never quoted, in the text or the JSON");
       const posts = sentW.filter((s) => s.url === GRAPHQL_URL);
@@ -1674,36 +1904,36 @@ async function selfCheck(): Promise<number> {
       // SMD-31's neighbour SMD-32 holds a live claim of the runner's: its published run's PR is read, and only it.
       nearOf = (t) => (t === "SMD-31" ? [{ key: "SMD-32", relation: "blocks", via: null, claims: [{ holder: "agent-runner", piece: null, label: "x", state: "live", expiresAt: "2026-12-20T00:00:00.000Z", waiting: null }] }] : []);
       const nearFrom = sentW.length;
-      const runnerNear = await dryRun(rcfg, { own: null, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      const runnerNear = await dryRun(rcfg, { own: NO_RECORDS, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       await ok(() => runnerNear.rework?.taken === "SMD-31" && sentW.slice(nearFrom).filter((s) => /\/pulls\/\d+$/.test(s.url)).map((s) => s.url).join() === `${REPO}/pulls/320`, "a runner's live claim next door: that neighbour's PR alone is read, found open, and holds nothing (review pass 1)");
       // Only where rework.ts runnersOwn reads it: a neighbour whose token is gone, or with two published runs, is read for
       // nothing (review pass 5).
       rmSync(join(claimsDir(runner), "c-SMD-32.json"));
       const noToken32From = sentW.length;
-      const noToken32 = await dryRun(rcfg, { own: null, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      const noToken32 = await dryRun(rcfg, { own: NO_RECORDS, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       writeToken(claimsDir(runner), { id: "c-SMD-32", token: "wc_x", ticket: "SMD-32", piece: null, lease_seconds: 604800 });
       startRecord(state, { run: "R2b", ticket: "SMD-32", base: "b".repeat(40), branch: "agent/smd-32-y" });
       updateRecord(runDir(state, "R2b"), (r) => Object.assign(r, { head: H, claimId: "c-SMD-32b", pr: 321, step: "publish" }));
       const twoRunsFrom = sentW.length;
-      const twoRuns32 = await dryRun(rcfg, { own: null, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      const twoRuns32 = await dryRun(rcfg, { own: NO_RECORDS, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       rmSync(runDir(state, "R2b"), { recursive: true });
       const prReadsFrom = (n: number) => sentW.slice(n).filter((s) => /\/pulls\/\d+$/.test(s.url));
       await ok(() => prReadsFrom(noToken32From).length === 0 && prReadsFrom(twoRunsFrom).length === 0 && noToken32.rework?.taken === null && twoRuns32.rework?.taken === null, "a runner's claim next door whose published run lost its token, or whose ticket has two published runs, has no PR state read: the claim holds the ticket (review pass 5)");
       pr320 = "closed";
-      const closedNear = await dryRun(rcfg, { own: null, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      const closedNear = await dryRun(rcfg, { own: NO_RECORDS, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       await ok(() => closedNear.rework?.taken === null && closedNear.rework.verdicts.find((v) => v.identifier === "SMD-31")?.reasons.some((r) => r.includes("SMD-32")) === true, "the same claim with that PR closed holds the ticket");
       nearOf = () => [];
       pr320 = "open";
       const before = sentW.length;
       const reworkBoards = reworkReads;
-      const without = await dryRun(rcfg, { own: null, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT } });
+      const without = await dryRun(rcfg, { own: NO_RECORDS, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT } });
       const tickRead = (r: DryRun) => JSON.stringify({ tickets: r.tickets, claimsNote: r.claimsNote, taken: r.taken, verdicts: r.verdicts, board: r.board });
       await ok(() => without.rework === undefined && tickRead(without) === tickRead(withRework) && !sentW.slice(before).some((s) => s.url === GRAPHQL_URL || s.url.includes("/pulls/300")) && reworkReads === reworkBoards, "a rework take changes nothing the tick reads: with no rework deps (the tick's call) nothing of rework is read, and the selection's answer is the same with or without it");
-      const noToken = await dryRun(rcfg, { own: null, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: null }, rework: reworkDeps });
+      const noToken = await dryRun(rcfg, { own: NO_RECORDS, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: null }, rework: reworkDeps });
       await ok(() => noToken.rework?.taken === null && noToken.rework.verdicts.find((v) => v.identifier === "SMD-31")?.reasons.join() === "its PR 300's feedback can't be read: no read token: rework needs github.token", "with no read token, the rework ticket is skipped, saying rework needs github.token");
-      const noLabel = await dryRun(rcfg, { own: null, gql: async <T>(q: string) => ({ data: (q.includes("issueLabels") ? { issueLabels: { pageInfo: { hasNextPage: false }, nodes: [{ id: "L-ready", name: "agent-ready", team: { key: "SMD" } }, { id: "L-back", name: "agent-handed-back", team: { key: "SMD" } }] } } : linearData(q, readyBoard)) as T, errors: [] }), run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      const noLabel = await dryRun(rcfg, { own: NO_RECORDS, gql: async <T>(q: string) => ({ data: (q.includes("issueLabels") ? { issueLabels: { pageInfo: { hasNextPage: false }, nodes: [{ id: "L-ready", name: "agent-ready", team: { key: "SMD" } }, { id: "L-back", name: "agent-handed-back", team: { key: "SMD" } }] } } : linearData(q, readyBoard)) as T, errors: [] }), run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       await ok(() => noLabel.taken === "SMD-30" && noLabel.rework?.note?.includes("has a label named agent-rework yet") === true && render(noLabel, rcfg).includes("  neither team SMD nor the workspace has a label named agent-rework yet (the maintainer makes it), so no rework ticket is read.\n") && !render(noLabel, rcfg).includes("A rework round would take"), "without the label the dry run says so in one note, reads no rework ticket, and still takes the agent-ready one");
-      const broken = await dryRun(rcfg, { own: null, gql: async <T>(q: string, v?: Record<string, unknown>) => { if (isRework(q, v)) throw new Error("Linear answered 503"); return gql<T>(q, v); }, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      const broken = await dryRun(rcfg, { own: NO_RECORDS, gql: async <T>(q: string, v?: Record<string, unknown>) => { if (isRework(q, v)) throw new Error("Linear answered 503"); return gql<T>(q, v); }, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       await ok(() => broken.taken === "SMD-30" && broken.rework?.note === "the rework reads failed: Linear answered 503" && broken.rework.verdicts.length === 0, "a rework read that fails says so in one note, and the selection's verdicts stand");
       // The extra claims read failing (the brain's /v1/brain answering 500) is the extra ids' alone: a candidate's claims
       // are the selection's own read (review pass 4).
@@ -1720,17 +1950,17 @@ async function selfCheck(): Promise<number> {
       const gqlWider: Gql = async <T>(q: string, v?: Record<string, unknown>) => (isRework(q, v) ? { data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: wider } } as T, errors: [] } : gql<T>(q, v));
       mkdirSync(runDir(state, "R7"), { recursive: true });
       writeFileSync(recordFile(runDir(state, "R7")), JSON.stringify({ ticket: "SMD-35", owed: [null] }));
-      const widened = await dryRun(rcfg, { own: null, gql: gqlWider, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      const widened = await dryRun(rcfg, { own: NO_RECORDS, gql: gqlWider, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       rmSync(runDir(state, "R7"), { recursive: true });
       const wv = (id: string) => widened.rework?.verdicts.find((v) => v.identifier === id);
       await ok(() => wv("SMD-34")?.take === false && wv("SMD-34")?.reasons.includes("in Backlog, not In Progress") === true && render(widened, rcfg).includes("4 ticket(s) labelled agent-rework in an open state."), "a ticket labelled agent-rework in Backlog is read, every open state as the board's query reads them, and skipped for its state (review pass 5)");
       await ok(() => widened.rework?.taken === "SMD-31" && wv("SMD-35")?.reasons.join() === "the runner's records can't be read: the run record R7 can't be read", "a malformed record of SMD-35 holds SMD-35 alone, and SMD-31 is still taken (review pass 5)");
       rmSync(join(claimsDir(runner), "c-SMD-31.json"));
-      const lost = await dryRun(rcfg, { own: null, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      const lost = await dryRun(rcfg, { own: NO_RECORDS, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       await ok(() => lost.rework?.verdicts.find((v) => v.identifier === "SMD-31")?.reasons.join() === "its published run (R1) no longer keeps its claim's token", "the token looked for in the runner's claims directory: gone, the ticket is held");
       writeToken(claimsDir(runner), { id: "c-SMD-31", token: "wc_x", ticket: "SMD-31", piece: null, lease_seconds: 604800 });
       reviewTree = true;
-      const wip = await dryRun(rcfg, { own: null, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
+      const wip = await dryRun(rcfg, { own: NO_RECORDS, gql, run: gitRun, fetch: fetchW, keys: { brain: SENTINEL_KEY, github: GHT }, rework: reworkDeps });
       reviewTree = false;
       await ok(() => wip.rework?.taken === null && wip.rework.verdicts.find((v) => v.identifier === "SMD-31")?.reasons.some((r) => r.startsWith("worktree /w/review ")) === true && !gitCmds.some((c) => c.includes("status")), "a worktree on the run's branch at the PR's head holds the ticket, its reason naming it, and no git status is run: no worktree is the run's own (review pass 4, the maintainer's rule)");
     } finally {
@@ -1760,6 +1990,8 @@ async function selfCheck(): Promise<number> {
       let claimsFor20: Claim[] = [];
       const mainFetch: Fetch = async (u, init) => {
         mainSent.push({ url: u, init });
+        const approved = approvalsAnswer(u, [{ identifier: "SMD-20", title }]);
+        if (approved) return approved;
         if (u === "https://api.linear.app/graphql") {
           const q = String(JSON.parse(String(init?.body)).query);
           return json({ data: linearData(q, [issue({ identifier: "SMD-20", title })]) });
@@ -1840,7 +2072,7 @@ async function selfCheck(): Promise<number> {
       await ok(() => linearCall?.init?.redirect === "manual" && (linearCall?.init as { verbose?: boolean }).verbose === false && (linearCall?.init as { tls?: { rejectUnauthorized?: boolean } }).tls?.rejectUnauthorized === true && JSON.stringify(linearCall?.init?.headers).includes(linearKey) && linearCall?.init?.signal instanceof AbortSignal, "main hands Linear's client the no-redirect fetch, with the runner's own key and an abort signal");
       await ok(() => readdirSync(tmpRoot).length === 0, "main removes the temporary home git ran with");
       title = `Fix ${chr(0x202e)}gnp.exe`;
-      await ok(async () => (await main(io({ argv: ["--json"] }))) === 0 && JSON.parse(lines.at(-1) ?? "{}").verdicts?.[0]?.title === title && !(lines.at(-1) ?? "").includes(chr(0x202e)) && !("board" in JSON.parse(lines.at(-1) ?? "{}")), "--json prints the verdicts as JSON, a bidi character escaped, without the board they came from (cut 3c-2b)");
+      await ok(async () => (await main(io({ argv: ["--json"] }))) === 0 && JSON.parse(lines.at(-1) ?? "{}").verdicts?.[0]?.title === title && !(lines.at(-1) ?? "").includes(chr(0x202e)) && !("board" in JSON.parse(lines.at(-1) ?? "{}")) && !("approvals" in JSON.parse(lines.at(-1) ?? "{}")) && JSON.parse(lines.at(-1) ?? "{}").verdicts?.[0]?.approval?.decider?.kind === "operator", "--json prints the verdicts as JSON, a bidi character escaped, each with the approval it passed on, without the board or the approvals they came from (cut 3c-2b; SMD-5000 PR 2a review pass 2)");
       title = "t";
       mkdirSync(join(root, "alt"));
       writeFileSync(join(root, "alt", "conf.json"), configBody, { mode: 0o600 });
@@ -1901,6 +2133,7 @@ async function selfCheck(): Promise<number> {
     }
   });
 
+  rmSync(NO_RECORDS.state, { recursive: true, force: true });
   console.log(`${passed} passed, ${failed} failed`);
   console.log(failed ? `${failed} failed` : "all passed");
   return failed ? 1 : 0;
