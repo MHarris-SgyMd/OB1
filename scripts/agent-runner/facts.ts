@@ -403,7 +403,8 @@ export async function readBranches(run: Runner, cfg: Config): Promise<{ branches
   return { branches, worktrees };
 }
 
-const githubInit = (token: string | null): RequestInit => ({
+/** A GET to GitHub's REST API: JSON, the runner's user agent, the token when there is one, no redirect, the time limit. */
+export const githubInit = (token: string | null): RequestInit => ({
   ...SAFE_REQUEST,
   headers: { Accept: "application/vnd.github+json", "User-Agent": "agent-runner-dry-run", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
   signal: AbortSignal.timeout(TIME_LIMITS.request),
@@ -433,7 +434,7 @@ async function githubList(res: Response, what: string): Promise<unknown[]> {
 }
 
 /** GitHub's refusal as an error, naming a spent rate limit as what it is. */
-function githubError(res: Response, what: string): Error {
+export function githubError(res: Response, what: string): Error {
   if ((res.status === 403 || res.status === 429) && res.headers.get("x-ratelimit-remaining") === "0") {
     return new Error(`GitHub's rate limit is spent (${what}): a token in the runner's github.token raises it from 60 requests an hour`);
   }

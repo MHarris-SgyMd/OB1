@@ -73,6 +73,16 @@ Every brain records who holds which work, so two agents never build one change (
 
 **Keys.** A claim belongs to the key that made it, and sessions should hold an agent-kind key: a reply on your own claim showing `holderKind` `operator` or `null` means tell the user, once. Don't change keys yourself: point the user to the reference's "Keys".
 
+### Record where a ticket's text came from
+
+An agent decider approves a ticket for the agent runner only when the brain holds its text as trusted (SMD-5001; `docs/agent-runner.md`, "Whose words a ticket holds"). So **when you file a Linear ticket, or edit its title or description, record what the text drew on**, through the stable `open-brain` connector's `record_ticket_text`, right after the save:
+
+1. **Sources:** each `{kind, ref}` you drew on — `thought` (a thought's id), `commit` (a sha on `main`), `pr` (`12` or `owner/repo#12`, never a URL), `ticket` (a key); any other kind (`url`, `comment`) is outside. Cite only what you drew on: text from a PR body, a comment or an issue someone else wrote is outside, and stays so.
+2. **Note:** what else it came from, in words (a conversation with the maintainer). A text an agent writes citing no source is outside, and only the maintainer's vouch makes it trusted; record it all the same.
+3. **The text:** `title_sha256` and `description_sha256`, sha256 of each as Linear holds it — read the issue back after the save and hash what it returns (UTF-8, nothing added; a missing description the empty string), never the text you sent, as Linear rewrites markdown. Without a way to hash, name neither, once board-sync has copied the ticket and only when the last edit in Linear is your own.
+
+An edit makes a new text: record again, with every source the whole text rests on. With another brain, or none, skip the call and say so. The maintainer vouches for a text by calling it with no sources from an operator key; a session never does.
+
 ### Quick checks
 
 - If another chat suddenly changed branches, both chats were probably in the same working directory.

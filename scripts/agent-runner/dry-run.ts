@@ -74,6 +74,7 @@ import { briefNeighbours } from "./brief.ts";
 import { ownClaimsFrom } from "./near-records.ts";
 import { MIRROR_TICKETS, mirrorPlan } from "./mirror.ts";
 import { APPROVAL_PAGES, approvalOf, attemptEnd, lastRuns, readApprovalFacts, readApprovals, readTicketApprovals } from "./approvals.ts";
+import { checkSources, PROVENANCE_TICKETS, provenanceLines, readTextProvenance, SOURCE_CHECKS, type ProvenanceRead, type SourceCheck } from "./text-provenance.ts";
 import {
   HIDDEN_TEXT,
   boardReasons,
@@ -387,6 +388,13 @@ export type Deps = {
    * main asks, for a person, and so does the tick, whose mirror takes the label off them (PR 2b, mirror.ts).
    */
   listLabelled?: boolean;
+  /**
+   * Whether to read whose words each ticket holds (SMD-5001 PR 3, text-provenance.ts): its text's class from the
+   * brain, and a check of each GitHub source the class rests on unchecked. The dry run's main asks, for a person; the
+   * tick doesn't, since the checks spend GitHub's limit and the runner counts an operator's approval alone until
+   * SMD-5002, whose approvals read no provenance.
+   */
+  provenance?: boolean;
 };
 /**
  * The dry run's answer: every verdict, why claims or approvals couldn't be read (when they couldn't), the ticket a run
@@ -395,7 +403,7 @@ export type Deps = {
  * approval counts for. `rework`, when it was read, is the rework rule's verdicts (SMD-5325) apart from those: nothing
  * else in the answer reads them.
  */
-export type DryRun = { tickets: number; claimsNote: string | null; approvalsNote: string | null; taken: string | null; verdicts: Verdict[]; board: Board; approvals: ApprovalFacts; labelled?: string[]; labelledNote?: string; rework?: ReworkRead };
+export type DryRun = { tickets: number; claimsNote: string | null; approvalsNote: string | null; taken: string | null; verdicts: Verdict[]; board: Board; approvals: ApprovalFacts; labelled?: string[]; labelledNote?: string; rework?: ReworkRead; provenance?: Record<string, { read: ProvenanceRead; checks: SourceCheck[] }>; provenanceNote?: string };
 
 /**
  * Gathers the facts and applies the rule. Reads only: every request is a GET or a GraphQL query, and none follows a
@@ -441,6 +449,17 @@ export async function dryRun(cfg: Config, deps: Deps): Promise<DryRun> {
     } catch (e) {
       out.labelledNote = `the labelled tickets couldn't be read: ${String((e as Error)?.message ?? e).slice(0, 200)}`;
     }
+  }
+  // Whose words each ticket holds (SMD-5001 PR 3), when asked: read after the selection and apart from it, which
+  // reads none of it until SMD-5002. A read that fails is said under its ticket; GitHub's checks share one budget.
+  if (deps.provenance && approvalsNote === null) {
+    out.provenance = {};
+    const budget = { left: SOURCE_CHECKS };
+    for (const v of verdicts.slice(0, PROVENANCE_TICKETS)) {
+      const read = await readTextProvenance(deps.fetch, cfg, deps.keys.brain, v.identifier);
+      out.provenance[v.identifier] = { read, checks: "unreadable" in read ? [] : await checkSources(deps.fetch, cfg, deps.keys.github, read.unchecked, budget) };
+    }
+    if (verdicts.length > PROVENANCE_TICKETS) out.provenanceNote = `whose words a ticket holds was read for the first ${PROVENANCE_TICKETS} tickets alone, of ${verdicts.length}`;
   }
   if (!deps.rework) return out;
   // After the selection, on its own reads, and apart from its answer. A rework read that fails says so in one note:
@@ -529,7 +548,10 @@ export function render(r: DryRun, cfg: Config, on?: RunsOn): string {
     if (v.approval) lines.push(`      ${approvalLine(v.approval)}`);
     for (const why of v.reasons) lines.push(`      - ${shown(why, 300)}`);
     for (const note of v.notes ?? []) lines.push(`      note: ${shown(note, 300)}`);
+    const p = r.provenance?.[v.identifier];
+    if (p) for (const l of provenanceLines(p.read, p.checks)) lines.push(`      ${shown(l, 400)}`);
   }
+  if (r.provenanceNote) lines.push(`Provenance: ${shown(r.provenanceNote, 300)}.`);
   lines.push(r.taken ? `A run would take ${shown(r.taken, 20)}.` : `A run would take nothing${r.approvalsNote ? ", since approvals can't be read" : r.claimsNote ? ", since claims can't be read" : r.tickets ? ": every ticket has a reason above" : ""}.`);
   if (r.labelledNote) lines.push(`${shown(r.labelledNote, 300)}.`);
   if (r.labelled !== undefined && !r.approvalsNote) {
@@ -640,7 +662,7 @@ export async function main(io: Io): Promise<number> {
       if (hasAclEntry(ls.stdout)) return refuse("an access control list is on the runner's directory, config or a key, and one can grant what the mode doesn't: remove it (chmod -N)");
     }
     const safeFetch = noRedirect(io.fetch);
-    const result = await dryRun(cfg, { gql: linearClient(keys.linear, safeFetch, { timeoutMs: TIME_LIMITS.linear }), run, fetch: safeFetch, keys: { brain: keys.brain, github: keys.github }, rework: { state: DEFAULT_STATE(io.home), runnerDir: io.runnerDir }, own: { state: DEFAULT_STATE(io.home), runnerDir: io.runnerDir }, listLabelled: true });
+    const result = await dryRun(cfg, { gql: linearClient(keys.linear, safeFetch, { timeoutMs: TIME_LIMITS.linear }), run, fetch: safeFetch, keys: { brain: keys.brain, github: keys.github }, rework: { state: DEFAULT_STATE(io.home), runnerDir: io.runnerDir }, own: { state: DEFAULT_STATE(io.home), runnerDir: io.runnerDir }, listLabelled: true, provenance: true });
     // The board the verdicts were read from, and the approvals they were held to, are for the tick (cut 3c-2b, SMD-5000
     // PR 2a): neither --json nor the text prints them. Each verdict carries the approval it passed on, and the approvals'
     // functions would read as nothing in JSON (review pass 2).
@@ -1651,6 +1673,40 @@ async function selfCheck(): Promise<number> {
     const failingLabelled: Gql = async <T>(query: string) => (query === LABELLED_QUERY ? { data: null as T, errors: [{ message: "refused" }] } : gql<T>(query));
     const noList = await dryRun(cfg, { own: NO_RECORDS, gql: failingLabelled, run, fetch: fetchStub, keys: { brain: SENTINEL, github: GH_TOKEN }, listLabelled: true });
     await ok(() => noList.labelled === undefined && noList.labelledNote?.startsWith("the labelled tickets couldn't be read") === true && noList.taken === result.taken && render(noList, cfg).includes("the labelled tickets couldn't be read") && !render(noList, cfg).includes("would mirror"), "a labelled read that fails is a note: the verdicts stand, and no mirror is said (SMD-5000 PR 2b review pass 1)");
+    // SMD-5001 PR 3: whose words each ticket holds, read when asked (the dry run's main asks; the tick doesn't): the
+    // brain's class of each ticket's text, and the GitHub check of each source it rests on unchecked.
+    const provSent: string[] = [];
+    const provCfg = { ...cfg, maintainerGithubLogin: "the-maintainer" } as Config;
+    const provBody = (t: string, cls: unknown) => ({ ticket: t, copy: { title_sha256: "a".repeat(64), description_sha256: "b".repeat(64), copied_at: T0, linear_updated_at: null }, text: { titleSha256: "a".repeat(64), descriptionSha256: "b".repeat(64), from: "copy" }, class: cls, records: [], historyTruncated: false, more: 0 });
+    const provFetch: Fetch = (u, init) => {
+      if (u.startsWith("http://127.0.0.1:8010/api/v1/provenance/")) {
+        provSent.push(u);
+        const t = decodeURIComponent(u.slice(u.lastIndexOf("/") + 1));
+        if (t === "SMD-11") return Promise.resolve(json({ code: "NO_ROUTE" }, 404));
+        return Promise.resolve(json(provBody(t, t === "SMD-10"
+          ? { class: "trusted", by: "sources", records: 1, why: "every source trusted, the GitHub ones for the runner to check", outside: [], unchecked: [{ kind: "pr", ref: "12" }, { kind: "commit", ref: "abc1234" }] }
+          : { class: "unknown", by: null, records: 0, why: "no provenance record for this text", outside: [], unchecked: [] })));
+      }
+      if (u === "https://api.github.com/repos/MHarris-SgyMd/OB1/pulls/12") { provSent.push(u); return Promise.resolve(json({ number: 12, state: "closed", merged_at: T0, user: { login: "a-stranger" } })); }
+      if (u === "https://api.github.com/repos/MHarris-SgyMd/OB1/compare/abc1234...main") { provSent.push(u); return Promise.resolve(json({ status: "ahead" })); }
+      return fetchStub(u, init);
+    };
+    const withProv = await dryRun(provCfg, { own: NO_RECORDS, gql, run, fetch: provFetch, keys: { brain: SENTINEL, github: GH_TOKEN }, provenance: true });
+    const provText = render(withProv, provCfg);
+    const p10 = withProv.provenance?.["SMD-10"];
+    await ok(() => withProv.taken === result.taken && p10 !== undefined && !("unreadable" in p10.read) && p10.read.class === "trusted" && p10.checks.map((c) => c.verdict).join() === "fails,holds"
+      && provText.includes("A run would take SMD-10.")
+      && provText.includes("      its text is trusted (by its records' sources): every source trusted, the GitHub ones for the runner to check\n      GitHub source pr 12: FAILS, #12 was written by a-stranger, not the maintainer (the-maintainer)\n      GitHub source commit abc1234: holds, abc1234 is on main")
+      && provText.includes("      its text's provenance can't be read: http://127.0.0.1:8010/api has no ticket_text_provenance route (a release before SMD-5001 PR 2)")
+      && provText.includes("      its text is unknown: no provenance record for this text"),
+      "asked, the dry run gives each ticket's text class and each GitHub source's check under its verdict, a read that fails said there; the selection is the same");
+    await ok(() => provSent.filter((u) => u.includes("/v1/provenance/")).length === withProv.verdicts.length && provSent.filter((u) => u.startsWith("https://api.github.com/")).length === 2
+      && result.provenance === undefined && !sent.some((s) => s.url.includes("/v1/provenance/")) && !render(result, cfg).includes("its text is"),
+      "each ticket's provenance read once, and GitHub asked only of the sources a class rests on unchecked; not asked (as the tick doesn't), nothing is read or said");
+    await ok(() => withProv.verdicts.length <= PROVENANCE_TICKETS && withProv.provenanceNote === undefined
+      && render({ ...withProv, provenanceNote: `whose words a ticket holds was read for the first ${PROVENANCE_TICKETS} tickets alone, of 25` }, provCfg).includes(`Provenance: whose words a ticket holds was read for the first ${PROVENANCE_TICKETS} tickets alone, of 25.`)
+      && SOURCE_CHECKS === 30,
+      "within PROVENANCE_TICKETS no note; past it the note counting the rest is said");
     const noClaimOps = sent.length;
     const claimless = await dryRun(cfg, { own: NO_RECORDS, gql, run, fetch: (u, init) => (u.startsWith("http://127.0.0.1:8010/api/v1/claims?") ? Promise.resolve(json({}, 404)) : fetchStub(u, init)), keys: { brain: SENTINEL, github: GH_TOKEN } });
     await ok(() => claimless.claimsNote !== null && claimless.taken === null && !sent.slice(noClaimOps).some((s) => s.url.includes("/v1/claims/neighbours")), "a brain with no claim operations, whose neighbours could be read, is not asked them: claims unreadable, a run takes nothing");
