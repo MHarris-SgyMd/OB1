@@ -1,50 +1,50 @@
 /**
  * suite-database.ts — the database the schema suite and the replay gate open (SMD-5549).
  *
- * Both ran on PGlite alone: PostgreSQL 17.5 compiled to WASM, in-process. The stack runs
+ * Both ran on PGlite until SMD-5549: PostgreSQL 17.5 compiled to WASM, in-process. The stack runs
  * pgvector/pgvector:0.8.6-pg16, PostgreSQL 16.15, so a migration that needs 17 passed both, and PGlite's own faults
  * (a WASM out-of-bounds on the windowed capture, a MERGE that drops its own UPDATE rows from the transition table, a
- * millisecond clock) moved coverage out of them. OB1_SCHEMA_ENGINE picks the engine:
+ * millisecond clock) moved coverage out of them. PR 1 ran both suites on PostgreSQL 16 beside PGlite, and every row
+ * agreed but one, which PGlite could not meet; PR 2 took PGlite out (the maintainer's call, 2026-12-21). They run on
+ * the server at DATABASE_URL alone: a throwaway one, such as db/with-postgres.sh starts, which a run without one is
+ * told how to start.
  *
- *   unset, or `pglite`   PGlite, in-process, as before.
- *   `postgres`           the server at DATABASE_URL: a throwaway one, such as db/with-postgres.sh starts.
+ * Each brain is a database of its own on that server, created when it is opened and dropped when it is closed,
+ * reached through one node-postgres connection, so a brain is one session, as a PGlite was: a `SET` holds for the
+ * queries after it, and a transaction is that connection's. A brain's surface is the one the sections were written
+ * against, PGlite's (Brain, Results and Transaction below are its shapes), so no section changed when it went.
+ * node-postgres, not Bun's client, because its parameters are PGlite's: text the server reads by the parameter's
+ * type, so a string bound to `$1::jsonb` is the object it spells and a JS array bound to `$1::text[]` is that array.
+ * Bun's client binds the first as a JSON string and refuses the second (measured on 1.4.3), and the suites hold more
+ * than 700 such parameters. What Bun's binding does to a write is db/test-live.ts's to hold. So this is the one db/
+ * module with a client that is not connect.ts's openSql; the URL is still connect.ts's to read (databaseUrlIfAny),
+ * and never printed.
  *
- * On `postgres` each brain is a database of its own on that server, created when it is opened and dropped when it is
- * closed, reached through one node-postgres connection, so a brain is one session, as PGlite's is: a `SET` holds for
- * the queries after it, and a transaction is that connection's. node-postgres, not Bun's client, because its
- * parameters are PGlite's: text the server reads by the parameter's type, so a string bound to `$1::jsonb` is the
- * object it spells and a JS array bound to `$1::text[]` is that array. Bun's client binds the first as a JSON string
- * and refuses the second (measured on 1.4.3), and the suites hold more than 700 such parameters. What Bun's binding
- * does to a write is db/test-live.ts's to hold. So this is the one db/ module with a client that is not connect.ts's
- * openSql; the URL is still connect.ts's to read (databaseUrlIfAny), and never printed.
- *
- * What a row comes back as is PGlite's, read off its parser table (types.ts in @electric-sql/pglite 0.3.10): text,
+ * What a row comes back as is PGlite's, read off its parser table (types.ts in PGlite 0.3.10): text,
  * varchar and bpchar as strings; int2, int4, oid, float4 and float8 as numbers; int8 as a number while it is a safe
  * integer, else a bigint; json and jsonb parsed; bool as a boolean; date, timestamp and timestamptz as
  * `new Date(text)`; bytea as a Uint8Array; an array of any type that exists when the brain opens as an array of its
  * elements, each parsed as above; everything else (numeric, interval, uuid, vector, a type a migration creates, an
  * array of one) as the server's text. node-postgres's own parsers (an interval as an object, a date at local
- * midnight) are not used. Not PGlite's: an array holding a NULL reads `null` here, where PGlite's parser reads the
- * word (`"NULL"`, NaN for a number, a throw for json); no section reads one, and the difference would fail a row, not
- * pass one (review pass 1).
+ * midnight) are not used. An array holding a NULL reads `null`, where PGlite's parser read the word.
  *
- * What is sent is node-postgres's: each parameter as text, an array as an array literal, a Date in UTC (as PGlite's
- * `toISOString()`, set below). Not PGlite's: a JS array bound to a json parameter is sent as an array literal, which
- * the server refuses, where PGlite sends JSON. query() always takes the extended protocol, as PGlite's does, so the
- * server refuses several statements in one before it runs any (node-postgres would send one with no parameters as a
- * simple query, which runs and commits each, review pass 2); exec() sends a simple query, and runs several.
+ * What is sent is node-postgres's: each parameter as text, an array as an array literal (so not to a json
+ * parameter, which PGlite sent as JSON), a Date in UTC (as PGlite's `toISOString()`, set below). query() always takes
+ * the extended protocol, as PGlite's did, so the server refuses several statements in one before it runs any
+ * (node-postgres would send one with no parameters as a simple query, which runs and commits each, review pass 2);
+ * exec() sends a simple query, and runs several.
  *
  * Roles are the server's, not a database's. No migration creates one; a brain's sections create and drop them, the
  * grant groups among them. The guard below finds no role but the URL's user and the server's own `pg_` roles when the
  * run starts, so closing the last brain open drops every other role, then checks none is left (exit 2 if one is, or
- * if a DROP ROLE fails): each part starts from the roles a fresh server has, as each PGlite does, and the next run on
- * the server finds it fresh. No DROP ROLE meets a grant: by then every brain's database is gone, and with them the
- * grants. Not PGlite's: a second brain a part opens beside its own (part 1's [40], part 2's [50]) shares the part's
- * roles, where a second PGlite has none of them. A run that dies before its end (an uncaught throw, a kill) leaves
- * its brains and the roles it made, and the next run on that server is refused while a role is left: start a fresh
- * one, or drop them (review pass 1). One that dies before it made a role leaves only its brains' databases, which the
- * guard lets pass and nothing drops: a kept server gathers them until someone does (review pass 3). Two runs at
- * once on one server are not supported: each would drop the other's roles; CI and ci-parity give each its own.
+ * if a DROP ROLE fails): each part starts from the roles a fresh server has, and the next run on the server finds it
+ * fresh. No DROP ROLE meets a grant: by then every brain's database is gone, and with them the grants. A second
+ * brain a part opens beside its own (part 1's [40], part 2's [50]) shares the part's roles. A run that dies before
+ * its end (an uncaught throw, a kill) leaves its brains and the roles it made, and the next run on that server is
+ * refused while a role is left: start a fresh one, or drop them (review pass 1). One that dies before it made a role
+ * leaves only its brains' databases, which the guard lets pass and nothing drops: a kept server gathers them until
+ * someone does (review pass 3). Two runs at once on one server are not supported: each would drop the other's roles;
+ * CI and ci-parity give each its own.
  *
  * The server must be a fresh throwaway, such as with-postgres.sh and CI's containers start, read before a run creates
  * anything: connect.ts's rule, before connecting, for a command that drops a schema (resetRefusal: a loopback host,
@@ -55,53 +55,42 @@
  * groups fail the last two (review pass 1). A server a run left roles on is refused too: start a fresh one.
  */
 
-import { PGlite, type Results, type Transaction } from "@electric-sql/pglite";
-import { vector } from "@electric-sql/pglite/vector";
-// Migration 011 does CREATE EXTENSION pg_trgm. PGlite ships contrib extensions as separate bundles that have to be
-// handed in at construction — without this the migration does not merely skip the index, it raises.
-import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import pg from "pg";
 import { parse as parseArray } from "postgres-array";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { databaseUrlIfAny, resetRefusal } from "./connect.ts";
 
-// A Date parameter as UTC, as PGlite's serializer sends it (`toISOString()`), not node-postgres's local time with its
+// A Date parameter as UTC, as PGlite's serializer sent it (`toISOString()`), not node-postgres's local time with its
 // offset: a `timestamp` or `date` parameter would otherwise read the Mac's clock zone and CI's UTC apart.
 pg.defaults.parseInputDatesAsUTC = true;
 
-/** What a section calls on its brain: PGlite's surface, which the `postgres` engine answers as PGlite does. */
-export type Brain = Pick<PGlite, "query" | "exec" | "transaction" | "close">;
+/** A row as a section types it; every column the server's, parsed as the module's header says. */
+type Row = { [key: string]: any };
+/** What a statement answers: PGlite's Results, the shape the sections read. */
+export type Results<T = Row> = { rows: T[]; affectedRows?: number; fields: { name: string; dataTypeID: number }[] };
+/** What a transaction's callback is handed: PGlite's Transaction, without what no section calls. */
+export interface Transaction {
+  query<T>(query: string, params?: any[]): Promise<Results<T>>;
+  exec(query: string): Promise<Array<Results>>;
+  rollback(): Promise<void>;
+  readonly closed: boolean;
+}
+/** What a section calls on its brain: PGlite's surface, without what no section calls. */
+export interface Brain {
+  query<T>(query: string, params?: any[]): Promise<Results<T>>;
+  exec(query: string): Promise<Array<Results>>;
+  transaction<T>(callback: (tx: Transaction) => Promise<T>): Promise<T>;
+  close(): Promise<void>;
+}
 
-/** The engine OB1_SCHEMA_ENGINE names; anything else stops the run (exit 2), so a typo never falls back to PGlite. */
-const ENGINE: "pglite" | "postgres" = (() => {
-  const raw = (process.env.OB1_SCHEMA_ENGINE ?? "").trim();
-  if (raw === "" || raw === "pglite") return "pglite";
-  if (raw === "postgres") return "postgres";
-  console.error(`OB1_SCHEMA_ENGINE=${JSON.stringify(raw)} names no engine: unset or "pglite" for PGlite, "postgres" for the server at DATABASE_URL`);
-  process.exit(2);
-})();
-
-/** What a run's log says it ran on: printed at a suite's start, so a log shows which engine its counts are from. */
+/** What a run's log says it ran on, the server's version read when the first brain opened. */
 export function engineName(): string {
-  return ENGINE === "pglite" ? "PGlite (PostgreSQL 17.5 in WASM)" : `the PostgreSQL server at DATABASE_URL${serverVersion ? ` (${serverVersion})` : ""}`;
+  return `the PostgreSQL server at DATABASE_URL${serverVersion ? ` (${serverVersion})` : ""}`;
 }
 
-/**
- * A run's variant on the Test-counts page (SMD-3614): PGlite's as it was, the server's with `postgres` after it, so the
- * two engines' runs of one suite in one job are two rows, not one line the page reads as a repeat.
- */
-export function engineVariant(variant?: string): string | undefined {
-  if (ENGINE === "pglite") return variant;
-  return variant === undefined ? "postgres" : `${variant}, postgres`;
-}
-
-/**
- * A brain: an empty database with the extensions the migrations create available. PGlite's is a new instance; the
- * server's is a new database there.
- */
+/** A brain: an empty database on the server, with the extensions the migrations create available. */
 export async function openBrain(): Promise<Brain> {
-  if (ENGINE === "pglite") return new PGlite({ extensions: { vector, pg_trgm } });
   return await serverBrain();
 }
 
@@ -132,7 +121,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
  * named as Bun ran it (test-schema.ts, a part, test-replay.ts), so a pasted hint runs what was asked (review pass 3).
  */
 function freshServerHint(): string {
-  return `from the repository's root: db/with-postgres.sh env OB1_SCHEMA_ENGINE=postgres bun ${relative(ROOT, Bun.main)}`;
+  return `from the repository's root: db/with-postgres.sh bun ${relative(ROOT, Bun.main)}`;
 }
 /** Up to three names, and an ellipsis only when there are more. */
 const someOf = (names: string[]): string => `${names.slice(0, 3).join(", ")}${names.length > 3 ? ", …" : ""}`;
@@ -140,7 +129,7 @@ const someOf = (names: string[]): string => `${names.slice(0, 3).join(", ")}${na
 /** The connection that creates and drops the brains, opened once, after the server is found to be a throwaway. */
 function adminConnection(): Promise<Admin> {
   admin ??= (async () => {
-    const url = databaseUrlIfAny() ?? stop(`OB1_SCHEMA_ENGINE=postgres runs on the server at DATABASE_URL, which is not set or does not parse (nothing of it is printed). To start one for the run, ${freshServerHint()}`);
+    const url = databaseUrlIfAny() ?? stop(`the suite runs on the server at DATABASE_URL, which is not set or does not parse (nothing of it is printed). To start one for the run, ${freshServerHint()}`);
     const refusal = resetRefusal(url);
     if (refusal !== null) stop(`DATABASE_URL is not a throwaway server, and this run creates and drops databases and roles there: ${refusal}`);
     const client = new pg.Client({ connectionString: url });

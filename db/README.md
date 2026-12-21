@@ -22,16 +22,15 @@ declares HNSW settings that older pgvector rejects.
   refuses, changing nothing, where the path reaches a brain's ledger in another
   schema and `public` holds no brain, or `public` cannot come first
   (test-upgrade [23]).
-- To run `test-schema.ts`: nothing else. It uses PGlite, which is real PostgreSQL
-  17 compiled to WASM — no daemon, no container. Its sections are in parts in
+- To run `test-schema.ts` or `test-replay.ts`: podman or docker, for a
+  throwaway PostgreSQL 16, the stack's (`./with-postgres.sh bun test-schema.ts`).
+  Each brain is a database it creates and drops on that server
+  (`suite-database.ts`, which refuses any server that is not fresh); they ran on
+  PGlite, PostgreSQL 17 in WASM, until SMD-5549. test-schema's sections are in parts in
   `test-schema/`, each on a database of its own (SMD-4732); the file runs the
-  parts in order, and `bun test-schema/part-N.ts` runs one alone. A new
-  migration's section goes at the end of the last part, as `test-schema.ts`'s
-  header says. The same suite runs on the stack's PostgreSQL 16 too, as CI runs
-  it beside PGlite (SMD-5549): `./with-postgres.sh env OB1_SCHEMA_ENGINE=postgres
-  bun test-schema.ts`, each part on a database it creates and drops on that
-  throwaway server (`suite-database.ts`); `test-replay.ts` takes the same
-  setting.
+  parts in order, and `./with-postgres.sh bun test-schema/part-N.ts` runs one
+  alone. A new migration's section goes at the end of the last part, as
+  `test-schema.ts`'s header says.
 - To run `test-live.ts`: podman or docker, for a throwaway container, and
   `bun install` in `../server-portable` as well as here: its [9], like
   `test-search-path.ts`, runs `server-portable/preflight.ts` from that
@@ -392,10 +391,10 @@ guards against the accident (`plugins/README.md`).
 
 ## Expected outcome
 
-`bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
+`./with-postgres.sh bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
 wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page has N as main's last run counted it (SMD-3614).
-Against a real database, `bun migrate.ts` reports one hundred and seventy-five (175) migrations applied, and
+Against a real database, `bun migrate.ts` reports one hundred and seventy-six (176) migrations applied, and
 `\d thoughts` shows ten columns and thirteen indexes — twelve of our own plus
 the primary key, which `\d` also lists. Twelve with `OB1_TRGM_INDEX=off`. `\d
 thought_chunks` shows five columns since 013 added `context`.
@@ -436,7 +435,7 @@ Migrations 024 onward are described in `changes/`, one numbered change each
 045 SMD-1490, 046 SMD-1730, 047 SMD-1492, 048 SMD-1804, 049 SMD-1298, 050 SMD-1726,
 051 SMD-1804, 052 SMD-1296, 053 SMD-1867, 054 SMD-2090, 055 SMD-2115, 056 SMD-1935, 057 SMD-1804,
 058 SMD-2074, 059 SMD-2255, 060 SMD-2116, 061 SMD-1731, 062 SMD-1804, 063 SMD-1732, 064 SMD-1812, 065 SMD-2300, 066 SMD-2292, 067 SMD-2297,
-068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000, 175 SMD-4446).
+068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000, 175 SMD-4446, 176 SMD-5001).
 
 Migration 044 records `schema_version` in `ob1_config` — the version the brain was
 migrated under (`MAJOR.MINOR.PATCH`, plain from 2.0.0, SMD-3317; the releases before
@@ -3120,6 +3119,62 @@ nothing. The runner reads them in SMD-5000's PR 2, hashing Linear's text at each
 tick. Needs 008, 010, 046, 053, 061 and 115; a re-apply keeps every row and
 grant. test-schema [158], test-upgrade [20de].
 
+Migration 176 records where a ticket's text came from (SMD-5001's first PR).
+Since 174 an agent key the operator names a decider may approve a ticket for the
+agent runner, and this repo is public: an agent that files a ticket from a PR
+body or a comment someone else wrote, and then approves it, makes outside text
+the runner's instructions. Linear cannot say whose text it is, since a personal
+API key and a session filing through the Linear connector act as the maintainer.
+`ticket_text_provenance` holds a key's word on one text of a ticket, named by
+174's two hashes, read from board-sync's copy or given by the writer (so a
+session records a ticket it has just filed, before the copy): the sources it
+drew on (`{kind, ref}`, at most 50, cleaned), a note, and the writer stamped
+from the envelope (name, agent id, registry kind). `record_ticket_text` admits
+a key with an agent id whose envelope states `write` and whose agent holds a key
+not revoked (refused `PROVENANCE_UNATTRIBUTED`, `READ_ONLY_KEY`,
+`NO_ACTIVE_KEY`, and with no hashes and no copy `NO_BOARD_COPY`); the same
+record again is `unchanged`, another by the same writer of the same text
+replaces it. `withdraw_ticket_text(id)` closes one: an operator key any, any
+other key its own. `ticket_text_provenance(issue)` reads the class of the
+copied text (or of the text two hashes name) and the ticket's records: that
+text's open records whole, and the newest 100 of the rest, `more` counting
+those left out. The class, `ob1_text_class`, by the maintainer's rule of
+2026-12-19: `trusted` by an open record citing no source whose writer is of
+operator kind when it wrote and now, and holds a key not revoked, whatever any
+other record says (only this record, never Linear's history, says the text is
+the maintainer's); else `outside` if any open record is (a writer of neither
+operator nor agent kind, an agent citing nothing, a source outside), `trusted`
+when at least one counts and none is outside, `unknown` when none counts. A
+writer's kind is the lower of the kind its record stored and the kind now, so a
+key reclassified up leaves its earlier records where they were, as 073 leaves
+its thoughts' trust. A writer whose every key is revoked can no longer make a
+text trusted, but its outside records still taint it. Sources are spelt one way
+per known kind (a sha and a thought id lower-cased, a ticket key upper-cased, a
+pull request's bare `#` dropped and its `owner/repo` lower-cased), so one given
+two ways is one. The reply to a record of the copy's text says when the copy was
+made and the Linear time it held: a writer who read the text names it by its
+hashes. A thought source is trusted at operator trust (073's stamp), else
+outside; a commit and a pull request (`#` required after `owner/repo`) count
+toward trusted and are listed `unchecked`, for the runner to check (SMD-5001's
+PR 3); a cited ticket is trusted when its copied text is trusted by its own
+records, one level only, since each level reads up to 50 sources a record; any
+other kind is outside. The read stops at the tenth outside source. 176 carries
+174's `approve_ticket` and `ob1_approval_read` whole with one change each, read
+for a decider not of operator kind alone: such a decider approving text that is
+not trusted is refused `UNTRUSTED_TEXT`, its outcomes carrying the class as
+`provenance`, and its approval is not live (`untrusted_text`) while its text is
+not trusted, the read showing `text_class` and `text_unchecked`, the GitHub
+sources the runner is to check (SMD-5001 PR 3; nothing checks them yet). The
+decider's kind there is the lower of the kind stored on the approval and the
+kind now, as a writer's is. An operator's approval reads no provenance, as
+before. Append-only but for closing a window, by trigger. The claims group gains
+`SELECT, INSERT, UPDATE` on the table, carried as 174's grants are. Once 176 is
+applied, every agent approval given before it reads not live, its text having no
+record, until a record makes the text trusted (the operator's vouch, or a record
+citing trusted sources); the operator's own approval of the ticket is live
+meanwhile. Needs 008, 010, 046, 073, 115 and 174; a re-apply keeps every row.
+test-schema [160], test-upgrade [20dg].
+
 Migration 157 has the agenda name a blocked item at or above its first row's
 level (SMD-4594's second PR). A blocks link takes the blocked item off the
 default agenda, so a blocked High or Critical, the reason its blocker leads the
@@ -3699,6 +3754,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `work_claim_waits` (158, SMD-4596; the stamps of whose move a claim is, written through `set_work_claim_waiting` and read through `ob1_work_claim_waiting` — an UPDATE, a DELETE while the claim's row stands, and TRUNCATE refused by trigger, for the owner too; the identity `id` needs no sequence grant) | `SELECT, INSERT` |
 | | `ticket_approvals` (174, SMD-5000; a decider's approval of a ticket for the agent runner, written through `approve_ticket` and `withdraw_ticket_approval` and read through `ticket_approvals` — append-only but for closing a window: any other UPDATE, a DELETE and TRUNCATE refused by trigger, for the owner too; the identity `seq` needs no sequence grant. The copy of the ticket's text is read from `thought_sources` and a key's revocation from `ob1_agent_keys`, the **server** group's `SELECT`s) | `SELECT, INSERT, UPDATE` |
 | | `approval_deciders` (174; `SELECT` alone, so a server role cannot name a decider — `declare_approval_decider` is the operator's, as `set_agent_kind`) | `SELECT` |
+| | `ticket_text_provenance` (176, SMD-5001; a key's word on where one text of a ticket came from, written through `record_ticket_text` and `withdraw_ticket_text` and read through `ticket_text_provenance`, `approve_ticket` and `ticket_approvals` — append-only but for closing a window: any other UPDATE, a DELETE and TRUNCATE refused by trigger, for the owner too; the identity `seq` needs no sequence grant. A cited thought's trust is read from `thoughts`, the **server** group's `SELECT`) | `SELECT, INSERT, UPDATE` |
 | **closedclaims** — board-sync's role (SMD-3600): `sync-linear.ts` ends every unreleased claim on a ticket the brain records as settled through `release_closed_ticket_claims` (118), a core function whose EXECUTE is not PUBLIC's. It reads `ob1_ticket_head`, `thoughts` and `ob1_agents`, the **capture** group's `SELECT`s. Soft: without it board-sync says so once per run, and the claims stay until their holders release them | `release_closed_ticket_claims(text, boolean, jsonb)` (118) | `EXECUTE` |
 | | `work_claims` (115) | `SELECT, UPDATE` |
 | **priority** — priority assertions (116, SMD-3663): a role whose clients state priorities through `assert_priority` and `clear_priority`, or read them through `priority_of` and `priority_history` (SECURITY INVOKER; PUBLIC's EXECUTE); board-sync's role, which states Linear's priorities on the tickets, and an ingester's, which states its records' (SMD-3666). The maker's kind is read from `ob1_agents`, and a thought's and a ticket's existence from `thoughts` and `ob1_ticket_head`, the **capture** group's `SELECT`. Soft: a role without it gets a permission error (42501) naming the table on the calls, and nothing else | `priority_assertions` (116; append-only but for closing a window — any other UPDATE, a DELETE and TRUNCATE refused by trigger, for the owner too; the identity `seq` needs no sequence grant) | `SELECT, INSERT, UPDATE` |
@@ -5188,7 +5244,7 @@ guesses), 3 when the subject IS an entity — by id, name, alias or merged-in
 name — that the numeric rule excluded (`--keep-numeric` would rank it), 2 for a
 usage error, a brain without 016 or 058 (or whose 058 knows other status types
 than the script) or a query that failed — never 1 for a failure or an
-exclusion. `test-schema.ts` [44] runs the script's own SQL under PGlite over a
+exclusion. `test-schema.ts` [44] runs the script's own SQL on its brain over a
 graph whose every count is known by construction, and its edges-on and
 edges-off orders differ at every position; [54] holds 058's functions to the
 contract a second reader relies on.
@@ -7108,7 +7164,7 @@ it has no heartbeat to say otherwise.
 
 **Verified.** `test-schema.ts` [28] holds the candidate rule's every exclusion,
 the one write, the review path's states and refusals with the audit row, the
-queue and staleness against PGlite; `test-live.ts` [16] runs the worker end to
+queue and staleness on its brain; `test-live.ts` [16] runs the worker end to
 end against a stub judge — the audited accept under the key's name, the reject
 that clears, a cleared claim table not re-proposing a decided pair, the pool
 picking up a thought extracted since. `test-store-sql` [10] covers the tool's
@@ -9079,9 +9135,9 @@ the round trip swamps it — which is why the two are measured apart).
 OB1_BENCH_SCALES=1000000 ./with-postgres.sh bun bench-querylog.ts
 ```
 
-Without a container it does nothing (`requireDatabaseUrl`); PGlite's tiny tables
-would seq-scan whatever the index, which is why the prune teeth live here and not in
-`test-schema.ts` (which asserts only that the index exists).
+Without a container it does nothing (`requireDatabaseUrl`); `test-schema.ts`'s tiny
+tables would seq-scan whatever the index, which is why the prune teeth live here and
+not there (it asserts only that the index exists).
 
 ### bench-hnsw.ts
 
@@ -9777,7 +9833,7 @@ path; without `--tier` the ingester stamps `stable`) — a real test of the
 re-embed path, not a cost.
 
 **`--replay` / `--diff`** are the *live* half of the replay gate (SMD-1295, whose
-`db/test-replay.ts` is the offline, model-free, fixture-vector half CI runs), and
+`db/test-replay.ts` is the model-free, fixture-vector half CI runs on a throwaway Postgres), and
 they reach the two brains over HTTP, never Postgres (SMD-2875). `--from` and
 `--to` are each brain's MCP URL or connector name, read with a key as
 `--compare` reads one (`--from-key`/`--to-key`, else a connector's own header or
@@ -10405,8 +10461,7 @@ wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page, which Brain Checks writes on every push to main (SMD-3614).
 
 ```bash
-bun test-schema.ts                          # PGlite, no container
-./with-postgres.sh env OB1_SCHEMA_ENGINE=postgres bun test-schema.ts   # the same suite on PostgreSQL 16, as CI runs it beside PGlite (SMD-5549)
+./with-postgres.sh bun test-schema.ts       # the migrations section by section, on a throwaway PostgreSQL 16 (on PGlite until SMD-5549)
 ./with-postgres.sh bun test-live.ts         # real server, throwaway container (fewer assertions when a group is skipped — PostgreSQL 18, JIT off)
 OB1_LIVE_SHARD=rest ./with-postgres.sh bun test-live.ts     # one shard, as its Brain Checks cell runs it — [1] and every section SHARDS does not list (SMD-3048)
 OB1_LIVE_SHARD=sleep ./with-postgres.sh bun test-live.ts    # the shards SHARDS lists in test-live.ts, each its own cell
@@ -10852,11 +10907,13 @@ first assumed. See change 85 (SMD-1632) and MAINTAINING.md's known issues.
 ### What only the live suite can catch
 
 - **The migration runner.** `migrate.ts` talks to a server over TCP with `Bun.sql`.
-  PGlite is not a server, so the ledger, `--dry-run` and drift
+  `test-schema.ts` applies the files itself (and PGlite, which it ran on until
+  SMD-5549, was not a server), so the ledger, `--dry-run` and drift
   detection were untested until `test-live.ts` existed.
 - **Driver-level parameter binding.** The double-encoding bug below is invisible to
   a test that writes SQL literals. It only appears when a client binds a JS value
-  to a `jsonb` parameter.
+  to a `jsonb` parameter, as `Bun.sql` does; `test-schema.ts` binds through
+  node-postgres, which does not.
 - **The planner.** Whether HNSW is actually chosen, rather than merely present.
   [5] shows the index is reachable; [5c] shows it is chosen: the unfiltered
   branch's own statement, read from the catalog and run under the function's
@@ -10883,7 +10940,7 @@ first assumed. See change 85 (SMD-1632) and MAINTAINING.md's known issues.
   renewed deadline receives its rows on their second attempt. [9] then runs
   `reembed.ts` with 600 ms embeddings, sixteen per claim and a 6 s lease
   renewed every second — a batch near ten seconds, well past its lease — and no
-  row reaches a second worker. PGlite
+  row reaches a second worker. A schema-suite brain
   has one connection, so two sequential claims there are disjoint whether or
   not `SKIP LOCKED` does anything.
 - **Two legacy twins fingerprinted at once.** [6b] holds one connection's
@@ -11092,7 +11149,8 @@ first assumed. See change 85 (SMD-1632) and MAINTAINING.md's known issues.
 
 ### What test-schema.ts asserts
 
-`bun test-schema.ts` applies every migration to a real PostgreSQL 17 in-process and
+`test-schema.ts` applies every migration to a throwaway PostgreSQL 16 (to PostgreSQL 17 in-process,
+PGlite, until SMD-5549) and
 asserts 749 properties (at migration 032), including:
 
 - every migration applies, **and applies twice without error**
@@ -11282,7 +11340,7 @@ asserts 749 properties (at migration 032), including:
 - **`graph-centrality.ts` counts what it says it counts** (SMD-1938): over a
   graph built by `record_thought_entities` with every count known — a
   subject, three neighbours, a numeric-named `person`, a merged entity — the
-  script's exported SQL runs through PGlite: mentions, degree and support as
+  script's exported SQL runs on its brain: mentions, degree and support as
   the header defines them, the numeric entity in no list and no count and in
   every one when kept, the merged name resolving through `merged_from`, the
   ladder's five outcomes (id, exact, alias, fuzzy, none) and its stop for a
@@ -11302,12 +11360,13 @@ asserts 749 properties (at migration 032), including:
 
 One thing this suite deliberately does NOT assert: that a context survives a
 capture, an edit and a payload that omits it. Writing chunk rows through the
-4-argument `upsert_thought` crashes PGlite's WASM build in this process —
-`received invalid response: 0` when the payload is bound as a parameter, `Out of
-bounds memory access` when it is inlined — and it reproduces with migrations
-001-012 applied and no 013, at any position in the file, on a second instance as
-well as the shared one. So it is the harness rather than the migration, and the
-round trip is asserted in `test-live.ts` [7] against a real server instead.
+4-argument `upsert_thought` crashed PGlite's WASM build, which the suite ran on
+until SMD-5549 — `received invalid response: 0` when the payload was bound as a
+parameter, `Out of bounds memory access` when it was inlined — and it reproduced
+with migrations 001-012 applied and no 013, at any position in the file, on a
+second instance as well as the shared one. So it was the harness rather than the
+migration, and the round trip is asserted in `test-live.ts` [7] against a real
+server instead (SMD-5549's PR 3 is to bring it back here).
 
 ### The double-encoding trap
 

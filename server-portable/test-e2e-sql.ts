@@ -4554,6 +4554,41 @@ console.log("\n[23] A search the provider does not answer for is answered by the
   }
 }
 
+console.log("\n[23b] The eligible mode during a provider outage (SMD-3900 PR 3): search_thoughts with eligible: true answers by its exact matches alone and says so, and leaves out the fixtures it leaves out with the provider up: the superseded one, counted");
+{
+  const sql = new SQL({ url: URL_, max: 1 });
+  const MARK = "ELIG-3900";
+  const fit = String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${`[23b] ${MARK} the lease runs a week`}, '{}'::jsonb) RETURNING id`)[0].id);
+  const old = String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${`[23b] ${MARK} the lease runs a day`}, '{}'::jsonb) RETURNING id`)[0].id);
+  const newer = String((await sql`INSERT INTO thoughts (content, metadata, supersedes) VALUES (${`[23b] ${MARK} the lease runs a fortnight`}, '{}'::jsonb, ${old}::uuid) RETURNING id`)[0].id);
+  type LeftOut = { read: number; kept: number; total: number; reasons: { axis: string; state: string; count: number }[] };
+  const q = `what ${MARK} says`;
+  const ids = (r: { sc?: Record<string, unknown> }) => ((r.sc?.hits ?? []) as { id: string }[]).map((h) => h.id).filter((h) => [fit, old, newer].includes(h)).sort().join();
+  try {
+    const plain = await result("search_thoughts", { query: q });
+    const up = await result("search_thoughts", { query: q, eligible: true });
+    stubDown = "refused";
+    const down = await result("search_thoughts", { query: q, eligible: true });
+    stubDown = null;
+    // A search under the mode is not logged, as a ranked one is not: a replay would run it without the rule. The plain
+    // search of the same query is.
+    const [{ n: logged }] = await sql`SELECT count(*)::int AS n FROM query_log WHERE kind = 'search' AND tool = 'search_thoughts' AND query = ${q}` as { n: number }[];
+    assert(!plain.isError && logged === 1, `the plain search is logged and the two under the mode are not (${logged} row(s) for the query)`);
+    const lUp = up.sc?.leftOut as LeftOut | undefined, lDown = down.sc?.leftOut as LeftOut | undefined;
+    const why = (l: LeftOut | undefined) => (l?.reasons ?? []).map((r) => `${r.axis}:${r.state}=${r.count}`).join(",");
+    assert(!up.isError && !down.isError && /Semantic search is unavailable/.test(down.text) && down.sc?.vectorFailed === "provider_unreachable" && down.text.includes("Eligible mode: only thoughts fit to act on; 1 of the")
+        && ids(down) === [fit, newer].sort().join() && ids(up) === ids(down) && why(lDown) === "validity:superseded=1" && lDown?.total === 1 && lDown.read === 3
+        // With the provider up the search reaches other sections' thoughts by meaning too, so its count is its own;
+        // the fixtures it keeps and leaves out are the outage's.
+        && (lUp?.total ?? 0) >= 1 && why(lUp).includes("validity:superseded="),
+      `during an outage the eligible reply says it is literal-only, and leaves out the superseded thought as with the provider up (${why(lUp)} | ${why(lDown)}; ${/Eligible mode[^\n]*/.exec(down.text)?.[0] ?? "no line"})`);
+  } finally {
+    stubDown = null;
+    await sql`DELETE FROM thoughts WHERE id = ANY(${sql.array([newer, fit, old], "TEXT")}::uuid[])`;
+    await sql.close();
+  }
+}
+
 console.log("\n[24] A client_key names a thought on every brain: a keyed capture keeps it, the same key again returns that thought and writes nothing, a key equal to a thought's id names that thought; update_thought, delete_thought, supersedes and derived_from take the key where no id matches; metadata and a patch cannot set it; a capture-only key is refused it and its names stay ids; a text's row keeping another key keeps it; one thought per key (SMD-3314, migration 112)");
 {
   const sql = new SQL({ url: URL_, max: 1 });

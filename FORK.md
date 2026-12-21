@@ -338,7 +338,7 @@ git rebase -X ignore-space-change upstream/main   # every vendored server's head
 for d in rest-client mcp-server server-portable db; do (cd $d && bun install --frozen-lockfile); done
 cd server-portable && bun test-server.ts && bunx tsc --noEmit
 bun run test:sql && bun run test:e2e   # needs podman or docker
-cd ../db && bun test-schema.ts
+cd ../db && ./with-postgres.sh bun test-schema.ts   # needs podman or docker
 ./with-postgres.sh bun test-live.ts    # needs podman or docker
 cd .. && bun scripts/check-fork-consistency.ts   # CI runs it too (change 58)
 

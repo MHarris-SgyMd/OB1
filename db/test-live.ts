@@ -2,20 +2,24 @@
 /**
  * test-live.ts — verify the migrations against a REAL Postgres server.
  *
- * test-schema.ts covers schema semantics using PGlite, which is genuine
- * PostgreSQL but runs in-process over WASM. Three things it structurally cannot
- * reach, and all three have already hidden a defect:
+ * test-schema.ts covers schema semantics section by section, on a throwaway
+ * PostgreSQL 16 since SMD-5549 (on PGlite, PostgreSQL 17 in WASM, before), each
+ * part applying the migration files itself through node-postgres. Three things
+ * it does not reach, and all three have already hidden a defect:
  *
  *   1. The migration runner. migrate.ts speaks to a server over TCP with Bun.sql.
- *      PGlite is not a server, so the ledger, --dry-run and drift
- *      detection were entirely untested until this file existed.
+ *      test-schema applies the files itself (and PGlite was not a server), so the
+ *      ledger, --dry-run and drift detection were entirely untested until this
+ *      file existed.
  *
  *   2. Driver-level parameter binding. The double-encoding bug that migration 005
  *      now rejects is invisible to a test that writes SQL literals — it only
  *      appears when a client binds a JS value to a jsonb parameter. Bun.sql binds
  *      a JS string as jsonb_typeof = 'string', silently emptying metadata.
+ *      test-schema binds through node-postgres, which does not (suite-database.ts).
  *
- *   3. The real planner on a real index. Whether HNSW is actually chosen.
+ *   3. The real planner on a real index. Whether HNSW is actually chosen, at a
+ *      table's size test-schema's sections do not build.
  *
  * Requires DATABASE_URL pointing at a Postgres 15+ with pgvector 0.8+, on a
  * database this file may freely modify. It DROPS and recreates the schema, so
@@ -755,7 +759,7 @@ if (want("5c")) {
     }
   }
 
-  // The estimates, on a real server (db/test-schema.ts [20] holds them under PGlite).
+  // The estimates, at a size that matters (db/test-schema.ts [20] holds them on its small brain).
   const [{ mt, kw }] = await sql`
     SELECT (SELECT prorows FROM pg_proc WHERE oid = ${MATCH_THOUGHTS_SIGNATURE}::regprocedure) AS mt,
            (SELECT prorows FROM pg_proc WHERE oid = ${SEARCH_THOUGHTS_KEYWORD_SIGNATURE}::regprocedure) AS kw`;
@@ -24040,7 +24044,7 @@ if (want("17")) {
 
 if (want("18")) {
   console.log("\n[18] Every schemas/*.sql, then every recipe schema, applies over TCP with no Supabase role present, and migrate.ts --grant makes a LOGIN role able to use them (SMD-1796, SMD-1810)");
-  // test-schema [40] and [50] are the PGlite halves of this; here is what PGlite cannot do:
+  // test-schema [40] and [50] are the in-suite halves of this; here is what they do not reach:
   // the migrator's --grant over TCP — its presence probe against a real
   // server's to_regclass/to_regprocedure, its "not yet present, skipped" list
   // before the files are applied and its full list after — and a role that
@@ -24393,8 +24397,8 @@ if (want("19")) {
   assert(held.outcome === "held" && held.heldBy === syncRow, `an identity another thought holds is 'held', naming it (${JSON.stringify(held)})`);
   assert((await sql`SELECT count(*)::int AS c FROM thoughts WHERE id = ${heldDoc.id}::uuid`)[0].c === 0, "…and no second row for the ticket: the identity is asked about before any write");
   // Items from a file (SMD-2136), through the CLI end to end against this
-  // server — the pipeline's write path is Bun SQL, which test-schema's PGlite
-  // cannot drive. A dry run counts and writes nothing; two items write two
+  // server — the pipeline's write path is Bun SQL, which test-schema's brains
+  // (node-postgres; PGlite until SMD-5549) do not drive. A dry run counts and writes nothing; two items write two
   // bare rows labelled with their system, two canonicals, one link and one
   // mention; the same file again writes nothing; a file with a bad third
   // line is refused whole, exit 2 naming the line and the field, zero rows;
@@ -26525,7 +26529,7 @@ await sql.close();
 
 if (want("25")) {
   console.log("\n[25] Migration 055's payload backfill under two connections: a second pass beside a held one skips what the first filled and counts only its own; the derivation of a capture whose update was stamped before it by an older transaction reads that update (SMD-2115)");
-  // PGlite is one connection, so test-schema [51] cannot hold what the
+  // A schema-suite brain is one connection, so test-schema [51] cannot hold what the
   // header promises of two passes at once — the fill's re-read under the row
   // lock (`NOT COALESCE(a.diff ? 'content', false)`) is what makes the second
   // pass skip rather than trip the gate's "nothing is filled" (run-it, first
@@ -27679,7 +27683,7 @@ if (want("28")) {
 
 if (want("27")) {
   console.log("\n[27] search_thoughts_current against a hand oracle on real Postgres: ties in score go to the current row, then to the hybrid's order, whichever order the join hands the rows over in (migration 059, SMD-2255)");
-  // test-schema [55] holds the rule under PGlite, whose small plans hand the
+  // test-schema [55] holds the rule on a small brain, whose small plans hand the
   // window to the final sort in the hybrid's order, so a tie-break by that
   // order is invisible there (review pass 1: dropping it survived [55]). Here
   // the join order is PostgreSQL's own. The fixture ties on purpose: four far

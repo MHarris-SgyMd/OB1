@@ -7,8 +7,9 @@
  * misconfiguration that previously produced a server which started, answered the
  * MCP handshake, and failed only on the first real tool call.
  *
- * Runs preflight as a subprocess so real exit codes are observed. The connectivity
- * cases need DATABASE_URL; without one they are skipped, not silently passed.
+ * Runs preflight as a subprocess so real exit codes are observed; [1k] runs one
+ * check module in-process instead (SMD-4720). The connectivity cases need
+ * DATABASE_URL; without one they are skipped, not silently passed.
  *
  * OB1_PREFLIGHT_SHARD=first|rest runs one shard of the sections (SHARDS
  * below); unset, every section runs. CI runs the two at once (SMD-3468):
@@ -34,6 +35,8 @@ import { METADATA_PROMPT_VERSION } from "./metadata.ts";
 import { pathFix, searchPathSchemas, withPublic, withPublicInOptions } from "./search-path.ts";
 import { apply039, bytesText, MATCH_THOUGHTS_SIGNATURE, MATCH_THOUGHTS_SIGNATURE_6, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, UPDATE_THOUGHT_SIGNATURE } from "../db/plan-config.mjs";
 import { ACCEPTED_CAVEAT_PREFIX, retagKey } from "../db/pass-keys.mjs";
+import { newReport, resolveSettings } from "./preflight/context.ts";
+import { check as checkKnobs } from "./preflight/knobs.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const LIVE = process.env.DATABASE_URL;
@@ -201,6 +204,43 @@ if (want("1")) {
     assert(fix(m.out, "store selection").trim() === `→ ${POSTGREST_RETIRED}`, `…with store.ts's refusal as its fix line (${fix(m.out, "store selection").trim().slice(0, 80)})`);
     assert(/data layer\s+skipped — fix the configuration/.test(m.out) && !/hunter2/.test(m.out), "…the store never built, and no password printed");
   }
+}
+
+if (want("1k")) {
+  console.log("\n[1k] A check module runs in-process over a context of its own: the knobs (SMD-4720)");
+  // preflight.ts hands each check module one context (preflight/context.ts). A suite can build one from any
+  // environment and read the rows a module adds, with no subprocess and no database.
+  const knobs = (env: Record<string, string | undefined>) => {
+    const { results, add } = newReport();
+    checkKnobs({ ...resolveSettings(env), add, deep: false });
+    return results;
+  };
+  const unset = knobs({});
+  assert(unset.length === 1 && unset[0].name === "background slots" && unset[0].status === "ok" && /no endpoint is declared local/.test(unset[0].detail),
+         `nothing set: the background slots' row alone, its defaults holding no endpoint (${JSON.stringify(unset)})`);
+  const all = knobs({ OB1_STOP_GRACE: "1m", OB1_VECTOR_MEND_INTERVAL: "abc", OB1_PROVIDER_REPROBE_INTERVAL: "off", OB1_BACKGROUND_SLOTS: "off" });
+  assert(JSON.stringify(all.map((r) => [r.name, r.status])) === JSON.stringify([["stop grace", "fail"], ["vector mender", "warn"], ["provider re-probe", "ok"], ["background slots", "ok"]]),
+         `each knob set: one row each, in the report's order, a grace with a unit failed and a mender it cannot read warned (${JSON.stringify(all.map((r) => [r.name, r.status]))})`);
+  assert(/whole seconds, no unit/.test(all[0].fix ?? "") && /^off \(OB1_PROVIDER_REPROBE_INTERVAL\)/.test(all[2].detail) && /^off \(OB1_BACKGROUND_SLOTS\)/.test(all[3].detail),
+         "…the grace's fix asking for whole seconds, and the two set off said off");
+  const full = knobs({ OB1_LLM_LOCAL: "1", OB1_BACKGROUND_SLOTS: "chat=4", OB1_MODEL_SLOTS: "2" });
+  assert(full.length === 1 && full[0].status === "warn" && /chat take[s]? every one of the local server's OB1_MODEL_SLOTS 2/.test(full[0].detail),
+         `a chat share as large as a local server's slots warns, read from the context's endpoints (${full[0]?.detail.slice(0, 120)})`);
+  // Each endpoint read on its own (review pass 1): the chat share is judged by the chat endpoint's declaration, not
+  // the embeddings endpoint's.
+  const hosted = { OB1_BACKGROUND_SLOTS: "chat=4", OB1_MODEL_SLOTS: "2" };
+  const chatLocal = knobs({ ...hosted, OB1_LLM_BASE_URL: "https://api.example.invalid/v1", OB1_LLM_API_KEY: "k", OB1_CHAT_BASE_URL: "http://127.0.0.1:9/v1", OB1_CHAT_LOCAL: "1" });
+  const embLocal = knobs({ ...hosted, OB1_LLM_LOCAL: "1", OB1_CHAT_BASE_URL: "https://chat.example.invalid/v1", OB1_CHAT_API_KEY: "c" });
+  assert(chatLocal[0]?.status === "warn" && /chat takes every one/.test(chatLocal[0].detail) && embLocal[0]?.status === "ok" && !/takes every one/.test(embLocal[0].detail),
+         `…only where the chat endpoint is the local one: declared local alone it warns, beside a local embeddings endpoint it does not (${chatLocal[0]?.status}, ${embLocal[0]?.status})`);
+  // The context trims the environment as the server does, and a shared endpoint is one object in it, which rows
+  // compare by identity (review pass 2). The mender's row echoes the value it cannot read, so it shows the trim; the
+  // grace's and the slots' parsers trim on their own, so they would not (review pass 3).
+  const padded = knobs({ OB1_VECTOR_MEND_INTERVAL: " abc ", OB1_PROVIDER_REPROBE_INTERVAL: "  " });
+  const shared = resolveSettings({});
+  assert(padded.map((r) => `${r.name}: ${r.status}`).join(", ") === "vector mender: warn, background slots: ok" && /^OB1_VECTOR_MEND_INTERVAL="abc" is not/.test(padded[0].detail)
+         && shared.chatEndpoint === shared.embEndpoint && shared.resolvedEmbed.chat === shared.chatEndpoint,
+         `…the context trims: a padded mender value is echoed trimmed and a blank re-probe value reads as unset (no row); and one endpoint shared by chat and embeddings is one object (${JSON.stringify(padded.map((r) => r.detail.slice(0, 40)))})`);
 }
 
 if (want("2")) {
