@@ -5319,7 +5319,7 @@ console.log("\n[159] Migration 175: a pending proposal set stale on request — 
   }
 }
 
-console.log("\n[160] Migration 176: ticket text provenance — the table commented naming 176, its two refusing triggers, eleven new functions and 174's two carried naming 176; a record stamped from the envelope, its text read from board-sync's copy or named by the writer's two hashes; the sources cleaned (kinds folded, a repeat kept once, other keys dropped) and a malformed list raised; the class: unknown with no record, trusted by an operator's record citing nothing whatever another record says, by sources when every one is trusted (an operator-trust thought; a commit and a pull request listed unchecked; a cited ticket whose text is trusted, its unchecked carried), outside when any record is (an agent- or ingested-trust thought, a thought not found, a malformed sha or number, another kind, an agent citing nothing, an importer's or an unclassified writer, a cited ticket not trusted, no copy, or one a cited ticket cites); a writer holding no key not revoked not counted; the same record again unchanged, another replacing it; a withdrawal of the writer's own, an operator's of any, nothing to withdraw; the refusals and the raises; approve_ticket refusing an agent decider on text not trusted (UNTRUSTED_TEXT), an operator approving any, each outcome carrying the class; an agent's approval not live (untrusted_text) once its text's record is withdrawn and live again once it is recorded again, an operator's live; the read; append-only but for a window's close; a re-apply keeping every row (SMD-5001)");
+console.log("\n[160] Migration 176: ticket text provenance — the table commented naming 176, its two refusing triggers, eleven new functions and 174's two carried naming 176; a record stamped from the envelope, its text read from board-sync's copy or named by the writer's two hashes; the sources cleaned (kinds folded, a repeat kept once, other keys dropped) and a malformed list raised; the class: unknown with no record, trusted by an operator's record citing nothing whatever another record says, by sources when every one is trusted (an operator-trust thought; a commit and a pull request listed unchecked; a cited ticket whose text is trusted, its unchecked carried), outside when any record is (an agent- or ingested-trust thought, a thought not found, a malformed sha or number, another kind, an agent citing nothing, an importer's or an unclassified writer, a cited ticket not trusted, no copy, or one a cited ticket cites); a writer holding no key not revoked counted only when it finds the text outside; the same record again unchanged, another replacing it; a withdrawal of the writer's own, an operator's of any, nothing to withdraw; the refusals and the raises; approve_ticket refusing an agent decider on text not trusted (UNTRUSTED_TEXT), an operator approving any, an agent's outcomes carrying the class and an operator's none; an agent's approval not live (untrusted_text) once its text's record is withdrawn and live again once it is recorded again, an operator's live; the read; append-only but for a window's close; a re-apply keeping every row (SMD-5001)");
 {
   type J = Record<string, unknown>;
   type Src = { kind: string; ref: string };
@@ -5571,9 +5571,9 @@ console.log("\n[160] Migration 176: ticket text provenance — the table comment
     // A source given two ways is one: a ticket key's case, a sha's case, a pull request's bare #.
     await ticket("SMD-9223", "Sources spelt two ways", "s");
     const spelt = await record(BOT, "SMD-9223", [{ kind: "ticket", ref: "smd-9201" }, { kind: "ticket", ref: "SMD-9201" }, { kind: "commit", ref: "ABC1234" },
-      { kind: "commit", ref: "abc1234" }, { kind: "pr", ref: "#12" }, { kind: "pr", ref: "12" }, { kind: "thought", ref: opThought.toUpperCase() }, { kind: "thought", ref: opThought }]);
-    assert(S(spelt.record!.sources) === J([{ kind: "ticket", ref: "SMD-9201" }, { kind: "commit", ref: "abc1234" }, { kind: "pr", ref: "12" }, { kind: "thought", ref: opThought }])
-        && S(spelt.class!.unchecked) === J([{ kind: "commit", ref: "abc1234" }, { kind: "pr", ref: "12" }]),
+      { kind: "commit", ref: "abc1234" }, { kind: "pr", ref: "#12" }, { kind: "pr", ref: "12" }, { kind: "pr", ref: "Owner/Repo#7" }, { kind: "pr", ref: "owner/repo#7" }, { kind: "thought", ref: opThought.toUpperCase() }, { kind: "thought", ref: opThought }]);
+    assert(S(spelt.record!.sources) === J([{ kind: "ticket", ref: "SMD-9201" }, { kind: "commit", ref: "abc1234" }, { kind: "pr", ref: "12" }, { kind: "pr", ref: "owner/repo#7" }, { kind: "thought", ref: opThought }])
+        && S(spelt.class!.unchecked) === J([{ kind: "commit", ref: "abc1234" }, { kind: "pr", ref: "12" }, { kind: "pr", ref: "owner/repo#7" }]),
       `a source given two ways is kept once, spelt one way, and listed unchecked once (${S(spelt.record?.sources)})`);
     // A record of the copy's text says when it was copied and the Linear time it held; one of a named text, neither.
     const fromCopy = await record(BOT2, "SMD-9223", [{ kind: "thought", ref: opThought }]);
@@ -5581,6 +5581,25 @@ console.log("\n[160] Migration 176: ticket text provenance — the table comment
     assert(typeof (fromCopy.text as J).copied_at === "string" && (fromCopy.text as J).linear_updated_at === "2026-12-19T10:00:00.000Z"
         && (namedText.text as J).copied_at === null && (namedText.text as J).linear_updated_at === null,
       `a record of the copy's text gives when it was copied and the Linear time it held; one of a named text gives neither (${J(fromCopy.text)})`);
+    // A text named by its hashes on a session's first call: the record reads the copy on every path, since PL/pgSQL
+    // types an unassigned record's field when it plans the reply's expression (review pass 3).
+    await db.exec(`DISCARD PLANS`);
+    const firstPinned = await record(BOT2, "SMD-9223", [{ kind: "thought", ref: opThought }], { t: hex("planned afresh"), d: hex("") });
+    assert(firstPinned.outcome === "recorded" && (firstPinned.text as J).from === "writer",
+      `a record of a text named by its hashes lands as a session's first call, its plans discarded (${firstPinned.outcome})`);
+    // A decider reclassified up leaves the approvals it gave before held to provenance, as a writer's records are.
+    await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[160] riser', 'agent')`);
+    await db.query(`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES ($1, $2::uuid)`, [hex("[160] key [160] riser"), await idOf("[160] riser")]);
+    const RISER = await as("[160] riser");
+    await db.query(`SELECT declare_approval_decider('[160] riser')`);
+    await ticket("SMD-9224", "Approved by a decider since promoted", "u");
+    const riserRecord = await record(BOT, "SMD-9224", [{ kind: "thought", ref: opThought }]);
+    const riserApproved = await approve(RISER, "SMD-9224");
+    await db.query(`UPDATE ob1_agents SET kind = 'operator' WHERE canonical_agent_id = $1::uuid`, [RISER.agent_id]);
+    await withdraw(BOT, riserRecord.record!.id);
+    const riserRead = (await approvalsOf("SMD-9224")).find((a) => a.decider.name === RISER.name)!;
+    assert(riserApproved.outcome === "approved" && riserRead.live === false && J(riserRead.not_live) === J(["untrusted_text"]) && riserRead.text_class === "unknown",
+      `a decider reclassified up leaves the approval it gave as an agent held to provenance: its text's record withdrawn, it is not live (${J(riserRead.not_live)})`);
     // An operator whose every key is revoked vouches no more.
     await ticket("SMD-9220", "Vouched by an operator since revoked", "q");
     const vouched3 = await record(OP3, "SMD-9220", []);

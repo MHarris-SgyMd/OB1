@@ -2576,9 +2576,12 @@ reach it, each over REST and MCP alike:
   approval's answer carries the class as `provenance`. In the read, such an approval is
   not live (`untrusted_text`) while its text is not trusted, and shows `textClass` and
   `textUnchecked`, the commits and pull requests the class rests on, which the runner
-  checks before it takes the ticket. An operator's approval reads no provenance. Applying
+  is to check before it takes the ticket (SMD-5001 PR 3; nothing checks them yet). An
+  operator's approval reads no provenance. Applying
   176 leaves every agent approval given before it not live, its text having no record,
-  until the operator vouches for the text or approves the ticket.
+  until a record makes the text trusted (the operator's vouch, or a record citing trusted
+  sources); the operator's own approval of the ticket is live meanwhile. A decider's kind
+  there is the lower of the kind stored on the approval and the kind now.
 
 Their refusals:
 
@@ -2590,7 +2593,7 @@ Their refusals:
 | `REFUSED_NO_ACTIVE_KEY` | 403 | The key's agent holds no key that is not revoked, so its approval would not be live. |
 | `APPROVAL_NO_BOARD_COPY` | 422 | The brain holds no readable copy of the ticket: `problem` `no_copy` (board-sync has not copied it yet, or never will: a board it does not read), or `media_type`, `not_json` or `shape` for a malformed copy. Not retryable. |
 | `APPROVAL_TEXT_DIFFERS` | 409 | A pinned hash the copy does not match: `differs` names which, `copy` gives the copy's hashes and when it was copied. |
-| `REFUSED_UNTRUSTED_TEXT` | 403 | Migration 176 (SMD-5001): a decider not of operator kind approving text whose provenance is not trusted. `textClass` is `outside` or `unknown` (no record of where the text came from counts), with `why`, the records and sources found `outside` (each with its `record` id) and the `unchecked` GitHub ones. Over MCP, a ref outside the shapes 176 checks is nulled in the value and quoted in the text. |
+| `REFUSED_UNTRUSTED_TEXT` | 403 | Migration 176 (SMD-5001): a decider not of operator kind approving text whose provenance is not trusted. `textClass` is `outside` or `unknown` (no record of where the text came from counts), with `why`, the records and sources found `outside` (each with its `record` id) and the `unchecked` GitHub ones. Over MCP the value keeps each entry's `record` id, `kind`, `writer` and a `ref` in a shape 176 checks (a sha, a pull request, a uuid, a ticket key); any other ref and every reason are nulled there, and the text quotes the first three entries whole. |
 | `REFUSED_APPROVAL_INPUT` | 400 | A malformed argument, `problem` naming it (`ticket`, `policy`, `reasons`, `pin`, `cursor`, or `other` for words of 174's this server does not name), the database's words in the MCP text; a cursor given with a ticket among them. |
 
 A NUL in the ticket, `policy` or `reasons` is refused `REFUSED_INPUT` (400) by the

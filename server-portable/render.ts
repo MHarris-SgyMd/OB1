@@ -110,8 +110,8 @@ const TOKEN = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
 const EMBEDDING_ID = /^[@A-Za-z0-9][A-Za-z0-9._:\/@+-]{0,119}@[0-9]{1,6}$/;
 /** A key's name, as a claim's holder: printable, no space, bounded. */
 const HOLDER = /^[!-~]{1,200}$/;
-/** A provenance source's ref in a shape 176 checks: a sha, a pull request (`12`, `owner/repo#12`), a uuid, a ticket key. */
-const SOURCE_REF = /^(?:[0-9a-f]{7,40}|(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#)?[1-9][0-9]{0,9}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Z][A-Z0-9]{1,15}-[1-9][0-9]{0,9})$/;
+/** A provenance source's ref in a shape 176 checks: a sha, a pull request (`12`, `owner/repo#12`, owner and repo within GitHub's 39 and 100 characters), a uuid, a ticket key (review pass 3). */
+const SOURCE_REF = /^(?:[0-9a-f]{7,40}|(?:[A-Za-z0-9_.-]{1,39}\/[A-Za-z0-9_.-]{1,100}#)?[1-9][0-9]{0,9}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Z][A-Z0-9]{1,15}-[1-9][0-9]{0,9})$/;
 /**
  * A field named for a time holds a time; one named for a thought or a row holds a uuid; any other string an enum token.
  * The open items' refusals name their thought, item and proposal by its uuid alone (SMD-3785: held to a token, which
@@ -4934,7 +4934,7 @@ const approvalState = (a: Approval) =>
   a.closedAt ? `closed ${a.closedAt}, ${a.closeReason}${a.withdrawnBy ? ` by ${oneLine(snipText(a.withdrawnBy.name, 80))}` : ""}`
   : a.live === undefined ? "open"
   : a.live ? `live${a.matchesCopy === false ? ", but the brain's copy has changed since: approve the new text again" : ""}`
-    + `${a.textUnchecked?.length ? `, its text resting on ${a.textUnchecked.length} GitHub source${a.textUnchecked.length === 1 ? "" : "s"} the runner checks` : ""}`
+    + `${a.textUnchecked?.length ? `, its text resting on ${a.textUnchecked.length} GitHub source${a.textUnchecked.length === 1 ? "" : "s"} the runner is to check (SMD-5001 PR 3) and nothing checks yet` : ""}`
   : `not live (${(a.notLive ?? []).join(", ")})${a.textClass && a.textClass !== "trusted" ? `, its text ${a.textClass}` : ""}`;
 const approvalRefusal = (r: Refusal) =>
   r.code === "WRITE_SCOPE_REQUIRED" ? `Refused: ${oneLine(snipText(r.key, 80))} has no write scope; a ticket is approved, and an approval withdrawn, by a write key alone.`
@@ -4956,14 +4956,14 @@ const approvalRefusal = (r: Refusal) =>
     ? `Refused: ${oneLine(snipText(r.ticket, 40))}'s text is ${r.textClass}, and only an operator key approves text that is not trusted. `
       + (r.textClass === "unknown"
         ? "No record of where its text came from counts: there is none, or each was written by a key now revoked. "
-        : `Its records name what is outside, the first: ${quoted(r.why, 200)}`
-          + (r.outside.length > 1 ? `; ${r.outside.length - 1} more in the refusal's value` : "") + ". ")
+        : `What is outside: ${r.outside.slice(0, 3).map((e) => quoted(`${e.ref ?? e.writer ?? "a record"}: ${e.why}`, 160)).join("; ")}`
+          + (r.outside.length > 3 ? `; and ${r.outside.length - 3} more, each with its record id in the refusal's value` : "") + ". ")
       + "Ask the operator to approve the ticket, or to vouch for its text."
   : `Refused (${r.code}).`;
 
 export const renderApproveTicket = (o: Outcome<ApproveTicketResult, ApproveTicketCode>): Reply => render(o, (v) =>
   `${v.outcome === "unchanged" ? "Already approved, unchanged" : v.replaced ? `Approved, replacing your earlier approval ${v.replaced}` : "Approved"}: ${approvalLine(v.approval)}. `
-  + (v.provenance ? `Its text is ${v.provenance.class}${v.provenance.unchecked.length ? `, resting on ${v.provenance.unchecked.length} GitHub source${v.provenance.unchecked.length === 1 ? "" : "s"} the runner checks before it takes the ticket` : ""}; the approval holds while the text stays trusted. ` : "")
+  + (v.provenance ? `Its text is ${v.provenance.class}${v.provenance.unchecked.length ? `, resting on ${v.provenance.unchecked.length} GitHub source${v.provenance.unchecked.length === 1 ? "" : "s"} the runner is to check before it takes the ticket (SMD-5001 PR 3; nothing checks them yet)` : ""}; the approval holds while the text stays trusted. ` : "")
   + "The runner takes it while the approval is live and the ticket's text in Linear still hashes the same; an edit to the title or description voids it, "
   + (v.approval.linearUpdatedAt
     ? "and so does one made before board-sync copied it: if the ticket's updatedAt in Linear is later than the one above, approve again once board-sync has copied it."

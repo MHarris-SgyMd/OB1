@@ -20,11 +20,11 @@ export type CopyProblem = (typeof COPY_PROBLEMS)[number];
 /** A ticket text's class (176's ob1_text_class, SMD-5001). */
 export const TEXT_CLASSES = ["trusted", "outside", "unknown"] as const;
 export type TextClassWord = (typeof TEXT_CLASSES)[number];
-/** A source a class names: a GitHub one the runner must check, or one found outside, with why. */
+/** A source a class names: a GitHub one the runner is to check (SMD-5001 PR 3), or one found outside, with why. */
 export type TextSource = { kind: string; ref: string };
 /**
  * 176's class of a ticket's text: trusted, outside or unknown, by the operator's record or the sources cited, why, the
- * first ten outside sources or records, and the commits and pull requests the runner must check.
+ * first ten outside sources or records, and the commits and pull requests the runner is to check.
  */
 export type TextClass = {
   class: TextClassWord;

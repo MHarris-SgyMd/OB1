@@ -16309,13 +16309,14 @@ console.log("\n[46] Ticket approvals in the core and the words (SMD-5000 PR 1b, 
       && approved.ok && approved.value.provenance === null
       && readUntrusted.live === false && JSON.stringify(readUntrusted.notLive) === '["untrusted_text"]' && readUntrusted.textClass === "outside" && readUntrusted.textUnchecked?.[0]?.ref === "abc1234"
       && read.textClass === null && read.textUnchecked === null && /text_class/.test(badClass)
-      && untrustedText.startsWith("Refused: SMD-7's text is outside, and only an operator key approves text that is not trusted. Its records name what is outside, the first: ")
-      && untrustedText.includes(JSON.stringify(classJ.why)) && untrustedText.includes("1 more in the refusal's value") && untrustedText.endsWith("Ask the operator to approve the ticket, or to vouch for its text.")
+      && untrustedText.startsWith("Refused: SMD-7's text is outside, and only an operator key approves text that is not trusted. What is outside: ")
+      && untrustedText.includes(JSON.stringify(`${INJECTED}: a source of kind comment counts as outside`)) && untrustedText.includes(JSON.stringify("https://x: a source of kind url counts as outside"))
+      && !untrustedText.includes("more, each with its record id") && untrustedText.endsWith("Ask the operator to approve the ticket, or to vouch for its text.")
       && !/record it with its sources/.test(untrustedText)
       && sc.unchecked?.[0]?.ref === "12" && sc.unchecked[1]?.ref === "605899f11" && sc.outside?.[0]?.record === REC && sc.outside[0].writer === "claude-code@laptop"
       && sc.outside[0].ref === null && sc.outside[1]?.ref === null && sc.why === null
       && /No record of where its text came from counts/.test(unknownWords) && unknownWords.endsWith("Ask the operator to approve the ticket, or to vouch for its text."),
-    `176's UNTRUSTED_TEXT is REFUSED_UNTRUSTED_TEXT 403 with the class, why, the outside records and sources and the unchecked ones; its words quote the reason and send the decider to the operator; over MCP the value keeps a ref of a shape 176 checks and a writer's key name, and nulls any other ref and the reason; one without its facts a fault; an approval carries the class as provenance (null with none); the read's untrusted_text, text_class and text_unchecked read, a class not 176's a fault (${ut?.code}, ${APPROVAL_STATUS.REFUSED_UNTRUSTED_TEXT}, ${untrustedText.slice(0, 80)})`);
+    `176's UNTRUSTED_TEXT is REFUSED_UNTRUSTED_TEXT 403 with the class, why, the outside records and sources and the unchecked ones; its words quote each of the first three outside entries and send the decider to the operator; over MCP the value keeps a ref of a shape 176 checks and a writer's key name, and nulls any other ref and the reason; one without its facts a fault; an approval carries the class as provenance (null with none); the read's untrusted_text, text_class and text_unchecked read, a class not 176's a fault (${ut?.code}, ${APPROVAL_STATUS.REFUSED_UNTRUSTED_TEXT}, ${untrustedText.slice(0, 80)})`);
 
   // The words: what each says and asks, a reason quoted on one line.
   const approvedText = text(say.renderApproveTicket(approved));
