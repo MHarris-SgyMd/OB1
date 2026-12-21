@@ -156,9 +156,9 @@ export async function selfCheck(): Promise<number> {
       ok(/no network, and Bun's auto-install is off/.test(brief) && /fails by name/.test(brief), "says nothing more can be installed, and how a missing package fails");
       ok(brief.includes("`bunx tsc --noEmit`") && brief.includes("--self-check"), "names the typecheck and the self-checks as what runs there");
       const cant = brief.slice(brief.indexOf("- You can't run"));
-      ok(["db/test-live.ts", "server-portable/test-preflight.ts", "server-portable/test-thoughts.ts"].every((f) => cant.includes(f)) && /loopback included/.test(cant) && /CI runs those on the PR/.test(cant) && /Don't spend turns trying them/.test(cant), "names the suites that need a database server or a local server, left to CI, and not to be tried");
+      ok(["db/test-live.ts", "db/test-schema.ts", "db/test-replay.ts", "server-portable/test-preflight.ts", "server-portable/test-thoughts.ts"].every((f) => cant.includes(f)) && /loopback included/.test(cant) && /CI runs those on the PR/.test(cant) && /Don't spend turns trying them/.test(cant), "names the suites that need a database server or a local server, left to CI, and not to be tried");
       ok(/the runner runs the stub-server suites it knows itself after you, in a container with no network, and puts their results in the PR body/.test(cant), "and says the runner runs the stub-server suites itself after the worker (SMD-4998)");
-      ok(!cant.split("\n")[0].includes("db/test-schema.ts") && /`db\/test-schema.ts` among them: it runs Postgres in-process/.test(brief), "and counts db/test-schema.ts among those that run there (PGlite, measured in the sandbox), not among those that can't");
+      ok(cant.split("\n")[0].includes("db/test-schema.ts") && !/in-process|PGlite/.test(brief), "and counts db/test-schema.ts and db/test-replay.ts among those that can't, each on a Postgres server since SMD-5549, not as running there in-process");
       ok(/Enter a directory by its absolute path/.test(brief) && /a relative `cd` is refused/.test(brief), "says to enter a directory by its absolute path, since a relative cd is refused");
       ok(brief.indexOf("# What runs in your sandbox") > brief.indexOf("# What you may and may not do") && brief.indexOf("# What runs in your sandbox") < brief.indexOf("# The bar your work must pass") && /that your sandbox can run \(above\)/.test(brief), "the section comes before the checks it asks for, which point back to it");
       const none = at([]);
@@ -304,12 +304,13 @@ export async function selfCheck(): Promise<number> {
       const ticket = cleanTicket({ named: ["SMD-10"] });
       const full = buildBrief({ ticket, clonePath: "/runs/R1/clone", branch: "agent/smd-9-do-the-thing", base: "abc1234", claimId: "claim-xyz", bundlePath: "/private/tmp/obr-1/branch.bundle", installed: ["scripts"], neighbours: { lapsed: ["SMD-8 (blocks SMD-9): a lapsed claim by codex, never released"], notRun: false }, pacing: { limits: { timeMs: 1_800_000, turns: 200, budgetUsd: 5 }, checkpointPath: "/private/tmp/obr-1/checkpoint.bundle" } });
       const bare = buildBrief({ ticket, clonePath: "/runs/R1/clone", branch: "agent/smd-9-do-the-thing", base: "abc1234", claimId: "claim-xyz", bundlePath: "/private/tmp/obr-1/branch.bundle", installed: [] });
-      // The hashes of main d1adff5e0's buildBrief on the same inputs, before the round field was added.
-      ok(sha(full) === "850ae033a391a4931240952e7d86a4d2f1de18f742f2a5117806a713dccc955d" && sha(bare) === "f8d37b489769d36b9fe077bf0afb251be6e645c83d67d484eada61a3042ce4b6", "with pacing and neighbours, and with neither, the brief hashes as main's did before rounds");
+      // The hashes of main e8031e15a's buildBrief on the same inputs (main's brief has no round). Taken first on
+      // d1adff5e0, again at each merge that changed main's brief text, last for SMD-5549 PR 2's sandbox lines.
+      ok(sha(full) === "1cf356be76f8abb3d6925fb19b4d58016fee3c9d31d69de951c92a768fa011b4" && sha(bare) === "3c15f46c8cdc09ca20cd3e81b796df2dc0b37feed0dce9904ced1aa7ce3f1a28", "with pacing and neighbours, and with neither, the brief hashes as main's did before rounds");
       // Review pass 8: a ticket holding code (spans, a fence, an indented block) and a text character with no selector,
-      // hashed by main 605899f11's buildBrief and buildReviewBrief: nothing is cut or changed.
+      // hashed by main's buildBrief and buildReviewBrief (e8031e15a's, as above): nothing is cut or changed.
       const coded = cleanTicket({ title: "Print `\"stale\"` and \u{26A0} exactly", description: "Run:\n\n```sh\ncat <<EOF\n$HOME\nEOF\n```\n\nThen `Promise<void>` and\n\n    indented <code>\n\n- a `b` list", verify: ["`x` holds \u{2122}", "the suite passes"] });
-      ok(sha(buildBrief({ ticket: coded, clonePath: "/c", branch: "agent/smd-9-x", base: "b", claimId: "cl", bundlePath: "/t/b.bundle", installed: [] })) === "5a26c3cef09c6d6dde58e70597da8749e569ab607b17b3527e9d08d34330ff41" && sha(buildReviewBrief({ ticket: coded, diff: "+x\n", reviewCheckout: "/r", code: "Rabc123def0" })) === "13d574a01a85c79653ceb5892349e96b36515004c5343d7b3b1abf36aa267f7a", "a ticket holding code and no U+FE0F hashes as main's did, in the worker's and the review's briefs (review pass 8)");
+      ok(sha(buildBrief({ ticket: coded, clonePath: "/c", branch: "agent/smd-9-x", base: "b", claimId: "cl", bundlePath: "/t/b.bundle", installed: [] })) === "78c91d0c0c400d3e81b37024c13a25d1b832eec6ee6377bdbc5c7e9c37ac7799" && sha(buildReviewBrief({ ticket: coded, diff: "+x\n", reviewCheckout: "/r", code: "Rabc123def0" })) === "13d574a01a85c79653ceb5892349e96b36515004c5343d7b3b1abf36aa267f7a", "a ticket holding code and no U+FE0F hashes as main's did, in the worker's and the review's briefs (review pass 8)");
     });
 
     section("feedbackProblem refuses feedback with a character that doesn't show (SMD-5327 PR 2b)", () => {

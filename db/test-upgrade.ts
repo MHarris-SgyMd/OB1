@@ -4837,10 +4837,11 @@ console.log("\n[20bg] Migration 115: onto a populated brain at the file before i
   assert((await thoughtRowsWithCreated(sql)) === before && (await auditCount(sql)) === auditBefore && claimed.outcome === "claimed" && claimed.claim?.holder === "laptop" && other.outcome === "refused" && other.code === "WORK_CLAIMED",
     `applied, the file moves no thought nor audit row; a claim is taken under the envelope's key, and another holder's piece of it refused (${claimed.outcome}, ${other.code})`);
   const grants = grantStatements("ob1_upgrade_probe", { groups: ["claims"] });
-  assert(grants.length === 5 && /^GRANT SELECT, INSERT, UPDATE ON work_claims TO "ob1_upgrade_probe";$/.test(grants[0]) && /^GRANT SELECT, INSERT, UPDATE ON work_claim_cap_settings TO "ob1_upgrade_probe";$/.test(grants[1])
+  assert(grants.length === 6 && /^GRANT SELECT, INSERT, UPDATE ON work_claims TO "ob1_upgrade_probe";$/.test(grants[0]) && /^GRANT SELECT, INSERT, UPDATE ON work_claim_cap_settings TO "ob1_upgrade_probe";$/.test(grants[1])
       && /^GRANT SELECT, INSERT ON work_claim_waits TO "ob1_upgrade_probe";$/.test(grants[2])
-      && /^GRANT SELECT, INSERT, UPDATE ON ticket_approvals TO "ob1_upgrade_probe";$/.test(grants[3]) && /^GRANT SELECT ON approval_deciders TO "ob1_upgrade_probe";$/.test(grants[4]),
-    `--grant's claims group is SELECT, INSERT and UPDATE on work_claims, 140's work_claim_cap_settings and 174's ticket_approvals, SELECT and INSERT on 158's work_claim_waits, and SELECT alone on 174's approval_deciders, no DELETE (${grants.join("; ")})`);
+      && /^GRANT SELECT, INSERT, UPDATE ON ticket_approvals TO "ob1_upgrade_probe";$/.test(grants[3]) && /^GRANT SELECT ON approval_deciders TO "ob1_upgrade_probe";$/.test(grants[4])
+      && /^GRANT SELECT, INSERT, UPDATE ON ticket_text_provenance TO "ob1_upgrade_probe";$/.test(grants[5]),
+    `--grant's claims group is SELECT, INSERT and UPDATE on work_claims, 140's work_claim_cap_settings, 174's ticket_approvals and 176's ticket_text_provenance, SELECT and INSERT on 158's work_claim_waits, and SELECT alone on 174's approval_deciders, no DELETE (${grants.join("; ")})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the115 });
   const kept = Number((await sql`SELECT count(*)::int AS n FROM list_work_claims(ARRAY['SMD-9201'])`)[0].n);
   assert((await thoughtRowsWithCreated(sql)) === before && kept === 1, `a re-apply is a no-op: the thoughts as they were, the claim kept (${kept})`);
@@ -7206,7 +7207,7 @@ console.log("\n[20cq] Migration 154: onto a populated brain at the file before i
   const kept = await parts();
   const kindAfter = await partKind(N);
   const recordsAfter = await recordsOf(N);
-  // On a real Postgres, in one session ([139] runs on PGlite and reads the settle's order from its source): above
+  // On a real Postgres, in one session ([139] reads the settle's order from its source, as it did on PGlite): above
   // READ COMMITTED the settle is refused with its code; and inside its caller's transaction it holds the supersession
   // advisory lock and the part's row, has read the thoughts with no row of theirs locked, and leaves no advisory lock
   // once that transaction ends (review pass 5: no row on a real Postgres held a lock or the level).
@@ -7960,7 +7961,7 @@ console.log("\n[20cz] Migration 164: onto a populated brain at the file before i
   // small: 600 thoughts of 1,100 characters, written in no order of their ids, five accepted parts on every other
   // one, both tables analysed (the fourth code review's fixture; it measured PostgreSQL 17, and this leg runs 16).
   // Counted as Postgres counts it: the sequential scans this transaction started on `thoughts`, none for one holder
-  // and none for a page of ten. Here and not in test-schema: PGlite plans with enable_seqscan off. Rolled back.
+  // and none for a page of ten. Here and not in test-schema, which ran on PGlite (it plans with enable_seqscan off) when this was written. Rolled back.
   let planRead = "the seeded transaction did not run";
   try {
     await sql.begin(async (tx: SQL) => {
@@ -8658,8 +8659,12 @@ console.log("\n[20de] Migration 174: onto a populated brain at the file before i
 
     // A role holding the capture, server and claims groups approves, withdraws and reads on Postgres's own privileges, but
     // cannot name a decider; one without the claims group is refused naming the table.
-    for (const st of grantStatements(ROLES[0], { groups: ["capture", "server", "claims"] })) await sql.unsafe(st);
-    for (const st of grantStatements(ROLES[1], { groups: ["capture", "server"] })) await sql.unsafe(st);
+    // Granted as the brain stands at the file: an object a later file adds (176's ticket_text_provenance) is skipped,
+    // as migrate.ts --grant skips it.
+    const presentNow = new Set(((await sql.unsafe(grantPresenceSql(grantedObjects(["capture", "server", "claims"])))) as { name: string; present: boolean }[])
+      .filter((r) => r.present).map((r) => r.name));
+    for (const st of grantStatements(ROLES[0], { groups: ["capture", "server", "claims"], present: presentNow })) await sql.unsafe(st);
+    for (const st of grantStatements(ROLES[1], { groups: ["capture", "server"], present: presentNow })) await sql.unsafe(st);
     const asRole = async (role: string, call: string) => {
       try {
         let out = "";
@@ -8879,6 +8884,146 @@ console.log("\n[20df] Migration 175: onto a populated brain at the file before i
   assert(reapplied === "applied" && (await proposals()) === rowsNow && (await forms()) === 1 && (await statusComment()) === commentNow,
     `a re-apply is a no-op: every proposal as it was, one form, the comment unchanged (${reapplied})`);
   await sql.close();
+}
+
+console.log("\n[20dg] Migration 176: onto a populated brain at the file before it — refused by name without 174's ob1_approval_copy or its table, nothing made; then applied: an operator's approval given before the file stays live, and a declared agent's, given before the file on text no record speaks for, reads not live (untrusted_text) until the text is recorded; a role granted the claims group before the file holds the new table's grants after it and records, board-sync's kind of role gets nothing; an agent's approval sent while a record of the same ticket is uncommitted waits for its lock, then approves the text the record made trusted; a role holding the capture, server and claims groups records, reads a thought's trust and withdraws on Postgres's own privileges, one without the claims group refused at its first table; a re-apply keeps every row (SMD-5001)");
+{
+  const the176 = MIGRATIONS.find((f) => /^\d{3}_ticket_text_provenance\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const NUM = the176.slice(0, 3);
+  const sql = await brainBefore(the176);
+  const sqlA = new SQL({ url: URL_, max: 1 });
+  const ROLES = ["ob1_upgrade_provenance_claims", "ob1_upgrade_provenance_noclaims", "ob1_upgrade_provenance_before", "ob1_upgrade_provenance_closed"];
+  try {
+    const hex = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+    await sql`INSERT INTO ob1_agents (label, kind) VALUES ('provenance-op', 'operator'), ('provenance-bot', 'agent')`;
+    const idOf = async (label: string) => String((await sql`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = ${label}`)[0].id);
+    for (const l of ["provenance-op", "provenance-bot"]) await sql`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES (${hex(`${l} key`)}, ${await idOf(l)}::uuid)`;
+    const OP = JSON.stringify({ name: "provenance-op", agent_id: await idOf("provenance-op"), scope: "write" });
+    const BOT = JSON.stringify({ name: "provenance-bot", agent_id: await idOf("provenance-bot"), scope: "write" });
+    await sql`SELECT declare_approval_decider('provenance-bot')`;
+    // Before the file: board-sync's copies of two tickets, an operator's note, and both keys' approvals of the first.
+    const copy = async (key: string, title: string) => {
+      const t = String((await sql`INSERT INTO thoughts (content) VALUES (${`${key} — upgrade provenance: a ticket`}) RETURNING id`)[0].id);
+      await sql`SELECT record_thought_source(${t}::uuid, 'linear', ${key}, ${JSON.stringify({ identifier: key, title, description: "Body.", updatedAt: "2026-12-19T09:00:00.000Z" })}, 'application/vnd.linear.issue+json')`;
+    };
+    await copy("SMD-9401", "Approved before the file");
+    await copy("SMD-9402", "Approved after the file");
+    let note = "";
+    await sql.begin(async (tx) => {
+      await tx`SELECT set_config('ob1.actor', ${OP}, true)`;
+      note = String((await tx`INSERT INTO thoughts (content) VALUES ('upgrade provenance: the maintainer''s note') RETURNING id`)[0].id);
+    });
+    type Ans = { outcome: string; class?: { class: string }; provenance?: { class: string } };
+    const approve = async (db: SQL, actor: string, issue: string) => (await db`SELECT approve_ticket(${issue}, p_actor => (${actor}::text)::jsonb) AS r`)[0].r as Ans;
+    const opBefore = await approve(sql, OP, "SMD-9401"), botBefore = await approve(sql, BOT, "SMD-9401");
+    const apply176 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the176 }).then(() => "applied", (e: Error) => e.message);
+    for (const r of ROLES) await sql.unsafe(`CREATE ROLE ${r} NOLOGIN; GRANT USAGE ON SCHEMA public TO ${r}`);
+    const presentBefore = new Set(((await sql.unsafe(grantPresenceSql(grantedObjects(["capture", "server", "claims"])))) as { name: string; present: boolean }[])
+      .filter((r) => r.present).map((r) => r.name));
+    for (const st of grantStatements(ROLES[2], { groups: ["capture", "server", "claims"], present: presentBefore })) await sql.unsafe(st);
+    await sql.unsafe(`GRANT SELECT, UPDATE ON work_claims TO ${ROLES[3]}`);
+    const made = async () => String((await sql`SELECT to_regclass('ticket_text_provenance') IS NOT NULL AS m`)[0].m);
+
+    // Without 174's copy reader, or its table: refused by name, nothing made.
+    await sql`ALTER FUNCTION ob1_approval_copy(text) RENAME TO ob1_approval_copy_away`;
+    const noFn = await apply176();
+    const madeNoFn = await made();
+    await sql`ALTER FUNCTION ob1_approval_copy_away(text) RENAME TO ob1_approval_copy`;
+    await sql`ALTER TABLE ticket_approvals RENAME TO ticket_approvals_away`;
+    const noTable = await apply176();
+    const madeNoTable = await made();
+    await sql`ALTER TABLE ticket_approvals_away RENAME TO ticket_approvals`;
+    assert(opBefore.outcome === "approved" && botBefore.outcome === "approved"
+        && noFn.startsWith(`migration ${NUM} needs 174 (ob1_approval_copy); this schema lacks it`) && madeNoFn === "false"
+        && noTable.startsWith(`migration ${NUM} needs 174 (ticket_approvals); this schema lacks it`) && madeNoTable === "false",
+      `before the file an operator and a declared agent approve; without 174's ob1_approval_copy, or its table, the file is refused by name, nothing made (${noFn.slice(0, 80)} | ${noTable.slice(0, 80)})`);
+
+    // Applied: the operator's approval stays live; the agent's, on text no record speaks for, is not live until the text is recorded.
+    const applied = await apply176();
+    type Row = { decider: { name: string }; live: boolean; not_live: string[] | null; text_class: string | null };
+    const approvals = async () => ((await sql`SELECT ticket_approvals('SMD-9401') AS r`)[0].r as { approvals: Row[] }).approvals;
+    const after = await approvals();
+    const recorded = (await sql`SELECT record_ticket_text('SMD-9401', (${JSON.stringify([{ kind: "thought", ref: note }])}::text)::jsonb, p_actor => (${BOT}::text)::jsonb) AS r`)[0].r as Ans;
+    const afterRecord = await approvals();
+    const op = (rows: Row[]) => rows.find((a) => a.decider.name === "provenance-op")!, bot = (rows: Row[]) => rows.find((a) => a.decider.name === "provenance-bot")!;
+    assert(applied === "applied" && op(after).live === true && op(after).text_class === null
+        && bot(after).live === false && JSON.stringify(bot(after).not_live) === JSON.stringify(["untrusted_text"])
+        && recorded.outcome === "recorded" && recorded.class?.class === "trusted" && bot(afterRecord).live === true,
+      `applied: the operator's approval given before stays live, reading no class; the agent's reads not live (untrusted_text) until the text is recorded from the operator's note, then live (${JSON.stringify(bot(after).not_live)}, ${recorded.class?.class}, ${bot(afterRecord).live})`);
+
+    // The grant carried: the role granted the claims group before the file holds the table's grants and records; board-sync's kind of role nothing.
+    const held = async (role: string) => (await sql`SELECT has_table_privilege(${role}, 'ticket_text_provenance', 'SELECT') AS s, has_table_privilege(${role}, 'ticket_text_provenance', 'INSERT') AS i,
+        has_table_privilege(${role}, 'ticket_text_provenance', 'UPDATE') AS u, has_table_privilege(${role}, 'ticket_text_provenance', 'DELETE') AS d`)[0] as Record<string, boolean>;
+    const heldBefore = await held(ROLES[2]), heldClosed = await held(ROLES[3]);
+    let carried = "";
+    try {
+      await sql.begin(async (tx) => {
+        await tx.unsafe(`SET LOCAL ROLE ${ROLES[2]}`);
+        carried = String(((await tx`SELECT record_ticket_text('SMD-9402', (${JSON.stringify([{ kind: "pr", ref: "1" }])}::text)::jsonb, p_actor => (${OP}::text)::jsonb) AS r`)[0] as { r: Ans }).r.outcome);
+      });
+    } catch (e) { carried = `raised: ${(e as Error).message.split("\n")[0]}`; }
+    assert(heldBefore.s && heldBefore.i && heldBefore.u && !heldBefore.d && !heldClosed.s && !heldClosed.i && !heldClosed.u && carried === "recorded",
+      `a role granted the claims group before the file holds SELECT, INSERT and UPDATE on ticket_text_provenance after it, not DELETE, and records; a role holding SELECT and UPDATE on work_claims alone holds nothing there (${JSON.stringify(heldBefore)} ${JSON.stringify(heldClosed)} ${carried})`);
+
+    // An agent's approval sent while a record of the same ticket is uncommitted waits on the ticket's lock, then
+    // approves: the record it waited for made the text trusted.
+    await sql`SET statement_timeout = '10s'`;
+    await sql`SELECT withdraw_ticket_text((SELECT id FROM ticket_text_provenance WHERE issue = 'SMD-9402' AND closed_at IS NULL), (${OP}::text)::jsonb)`;
+    let waitedMs = -1;
+    let late = null as Ans | null;
+    await sqlA.begin(async (tx) => {
+      const rec = (await tx`SELECT record_ticket_text('SMD-9402', (${JSON.stringify([{ kind: "thought", ref: note }])}::text)::jsonb, p_actor => (${BOT}::text)::jsonb) AS r`)[0].r as Ans;
+      const t0 = Date.now();
+      void approve(sql, BOT, "SMD-9402").then((r) => { late = r; waitedMs = Date.now() - t0; });
+      await Bun.sleep(400);
+      if (rec.outcome !== "recorded") throw new Error(`A's record: ${rec.outcome}`);
+      // A commits as the callback returns; B's approval must still be waiting on the ticket's lock here.
+      if (late !== null) throw new Error("the approval answered while the record's lock was held");
+    });
+    for (let i = 0; i < 100 && late === null; i++) await Bun.sleep(50);
+    const lateAns = late as Ans | null;
+    assert(lateAns?.outcome === "approved" && lateAns.provenance?.class === "trusted" && waitedMs >= 350,
+      `an agent's approval sent while a record of the ticket is uncommitted waits for its lock (${waitedMs} ms), then approves the text the record made trusted (${lateAns?.outcome}, ${lateAns?.provenance?.class})`);
+
+    // A role holding the capture, server and claims groups records (reading a thought's trust), reads and withdraws on
+    // Postgres's own privileges; one without the claims group is refused naming the table.
+    // Granted as the brain stands at the file: an object a later file adds to a group is skipped, as --grant skips it.
+    const presentNow = new Set(((await sql.unsafe(grantPresenceSql(grantedObjects(["capture", "server", "claims"])))) as { name: string; present: boolean }[])
+      .filter((r) => r.present).map((r) => r.name));
+    for (const st of grantStatements(ROLES[0], { groups: ["capture", "server", "claims"], present: presentNow })) await sql.unsafe(st);
+    for (const st of grantStatements(ROLES[1], { groups: ["capture", "server"], present: presentNow })) await sql.unsafe(st);
+    const asRole = async (role: string, call: string, params: unknown[]) => {
+      try {
+        let out = "";
+        await sql.begin(async (tx) => {
+          await tx.unsafe(`SET LOCAL ROLE ${role}`);
+          out = JSON.stringify((await tx.unsafe(call, params))[0].r);
+        });
+        return out;
+      } catch (e) { return `raised: ${(e as Error).message.split("\n")[0]}`; }
+    };
+    const src = JSON.stringify([{ kind: "thought", ref: note }]);
+    const roleRecord = await asRole(ROLES[0], `SELECT record_ticket_text('SMD-9402', ($1::text)::jsonb, 'by the role', p_actor => ($2::text)::jsonb) AS r`, [src, OP]);
+    const roleRead = await asRole(ROLES[0], `SELECT ticket_text_provenance('SMD-9402') AS r, $1::text AS x`, ["-"]);
+    const rid = String((await sql`SELECT id::text FROM ticket_text_provenance WHERE issue = 'SMD-9402' AND writer_name = 'provenance-op' AND closed_at IS NULL`)[0]?.id ?? "");
+    const roleWithdraw = await asRole(ROLES[0], `SELECT withdraw_ticket_text($1::uuid, ($2::text)::jsonb) AS r`, [rid, OP]);
+    const noClaims = await asRole(ROLES[1], `SELECT record_ticket_text('SMD-9402', ($1::text)::jsonb, p_actor => ($2::text)::jsonb) AS r`, [src, OP]);
+    assert(/"outcome":"recorded"/.test(roleRecord) && /"class":\{[^}]*"class":"trusted"/.test(roleRead) && /"outcome":"withdrawn"/.test(roleWithdraw)
+        && /^raised: permission denied for table approval_deciders/.test(noClaims),
+      `a role holding the capture, server and claims groups records, reads the class and withdraws; one without the claims group is refused at the first of the group's tables the call reads, 174's approval_deciders (${roleRecord.slice(0, 60)} | ${roleRead.slice(0, 60)} | ${noClaims.slice(0, 70)})`);
+
+    // A re-apply keeps every row.
+    const snap = async () => JSON.stringify(await sql`SELECT * FROM ticket_text_provenance ORDER BY seq`);
+    const before = await snap();
+    const again = await apply176();
+    assert(again === "applied" && (await snap()) === before, `a re-apply keeps every record as it was (${again.slice(0, 80)})`);
+  } catch (e) {
+    assert(false, `[20dg] ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    for (const r of ROLES) await sql.unsafe(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${r}') THEN EXECUTE 'DROP OWNED BY ${r}'; EXECUTE 'DROP ROLE ${r}'; END IF; END $$`);
+    await sql.close();
+    await sqlA.close();
+  }
 }
 
 console.log("\n[21] test-support's schema reset leaves nothing of Daemonic Brain's in public — every table, function and type a migration creates is on its drop lists (SMD-1749)");
