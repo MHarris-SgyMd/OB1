@@ -8389,7 +8389,10 @@ at or under it on the three others drawn. The medians were 57 to 81 ms; the
 difference was the slow tail. A diagnostic on a branch found that tail to be
 the disk under n8n's data on the runner that showed it: on one AMD EPYC 9V74
 runner the tail was there with n8n's data on disk, gone with it in memory
-and back on disk, and steal was nil. With 8 in flight the n8n turns were 375
+and back on disk, and steal was nil. A second diagnostic read n8n's own
+logs there: the slow calls' extra time was before the workflow starts, in
+n8n's database commits, each of which waits for its write-ahead log to be
+synced to disk; a run makes five of them with saving off. With 8 in flight the n8n turns were 375
 to 837 ms at p95. Each run's three files are kept outside the repository,
 and the second pull request's change record says where.
 
