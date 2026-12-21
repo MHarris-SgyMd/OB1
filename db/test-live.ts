@@ -522,9 +522,9 @@ if (want("4")) {
   // HNSW walk) — the move the found-by reads of [7], a section SMD-5600
   // removed, made for the same reason. Those reads flaked in CI because a walk
   // over the tied unit-axis corpus returned live rows short (SMD-1632,
-  // MAINTAINING.md's known-issues entry); this
-  // section's vectors are less degenerate, but it asserts an exact order over
-  // three rows, so the walk is not what it means to test — [5b] holds that.
+  // MAINTAINING.md's known-issues entry); this section's vectors are less
+  // degenerate, but it asserts an exact order over three rows, so the walk is
+  // not what it means to test — [5b] holds that.
   const S = { s: "04" } as const;
   const [cap] = await sql`
     SELECT upsert_thought(${"exact"}, ${{ metadata: { kind: "a", ...S } }}::jsonb, ${unit(0)}::vector) AS r`;
@@ -17028,9 +17028,10 @@ if (want("15")) {
   // A shared fixture key on all three rows, so the reads filter on it and the
   // vector arm takes match_thoughts' exact branch (017/027 pass the filter
   // through) instead of the HNSW walk — this section runs after the suite's
-  // mass deletes, the shape that flaked a found-by read before (SMD-1632). The relative cutoff is
-  // computed over whatever the vector arm returns, so filtering all three rows
-  // in changes nothing it asserts; a key on ONE row would defeat the cutoff.
+  // mass deletes, the shape that flaked a found-by read before (SMD-1632). The
+  // relative cutoff is computed over whatever the vector arm returns, so
+  // filtering all three rows in changes nothing it asserts; a key on ONE row
+  // would defeat the cutoff.
   const S = { s: "15" } as const;
   const at = (wa: number, wb: number) => { const v = new Array(EMBEDDING_DIM).fill(0); v[0] = wa; v[1] = wb; return `[${v.join(",")}]`; };
   await sql`SELECT upsert_thought(${"top, still low"}, ${{ metadata: { ...S } }}::jsonb, ${at(0.30, 0.9539)}::vector)`;
@@ -23767,16 +23768,16 @@ if (want("16")) {
 if (want("17")) {
   console.log("\n[17] Over near-equidistant vectors the HNSW walk misses live rows an exact scan would find, and db/hnsw-graph.ts reads why from the index itself (SMD-1632)");
   // Why the found-by reads of [7] (a section SMD-5600 removed) flaked,
-  // reproduced deterministically. Over the
-  // suite's orthogonal unit axes (every pair at cosine distance 1.0) pgvector's
-  // HNSW graph is not connected, so a search from the entry point misses a live
-  // row its own vector matches — the mechanism db/hnsw-graph.ts and FORK change
-  // 83 explain, and the shape [4]/[11]/[15] share, which is why their reads
-  // moved to match_thoughts' exact branch. Two things are asserted here: the
-  // OBSERVABLE (a search of a row's own axis does not return it), robust at well
-  // over 100 of 120 misses whatever the build; and that the decoder is SOUND
-  // (every row it calls unreachable is one the walk misses). The hole's size
-  // varies build to build (0 to ~860 of 1024), so it is reported, not gated on.
+  // reproduced deterministically. Over the suite's orthogonal unit axes (every
+  // pair at cosine distance 1.0) pgvector's HNSW graph is not connected, so a
+  // search from the entry point misses a live row its own vector matches — the
+  // mechanism db/hnsw-graph.ts and FORK change 83 explain, and the shape
+  // [4]/[11]/[15] share, which is why their reads moved to match_thoughts'
+  // exact branch. Two things are asserted here: the OBSERVABLE (a search of a
+  // row's own axis does not return it), robust at well over 100 of 120 misses
+  // whatever the build; and that the decoder is SOUND (every row it calls
+  // unreachable is one the walk misses). The hole's size varies build to build
+  // (0 to ~860 of 1024), so it is reported, not gated on.
   //
   // First, deterministic teeth for the reachability logic from a synthetic
   // graph: a search reaches a node through edges at the right level, so

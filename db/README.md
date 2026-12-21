@@ -10897,12 +10897,13 @@ suite's near-equidistant vectors (orthogonal unit axes, every pair at cosine
 distance 1.0) pgvector's neighbour-selection heuristic keeps few edges and the
 graph is not connected, so a search misses a live row its own vector matches —
 which is what flaked `test-live.ts` [7] (since removed, SMD-5600) before
-SMD-1574 moved its reads to the exact branch. `test-live.ts` [17] drives it: the walk misses most axes of an
-orthogonal corpus and none of a random one, and every row the decoder calls
-unreachable is one the walk misses. A random, production-shaped corpus is fully
-reachable; `REINDEX` does not clear the degenerate case (a rebuild of an
-equidistant graph is no more reachable), so it is not the remedy the finding
-first assumed. See change 85 (SMD-1632) and MAINTAINING.md's known issues.
+SMD-1574 moved its reads to the exact branch. `test-live.ts` [17] drives it: the
+walk misses most axes of an orthogonal corpus and none of a random one, and
+every row the decoder calls unreachable is one the walk misses. A random,
+production-shaped corpus is fully reachable; `REINDEX` does not clear the
+degenerate case (a rebuild of an equidistant graph is no more reachable), so it
+is not the remedy the finding first assumed. See change 85 (SMD-1632) and
+MAINTAINING.md's known issues.
 
 ### What only the live suite can catch
 
