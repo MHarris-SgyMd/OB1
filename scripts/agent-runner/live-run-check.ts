@@ -938,8 +938,8 @@ export async function selfCheck(): Promise<number> {
     const planText = planOut.join("\n");
     await ok(() => planned.code === 0 && planText.includes("publish:  a draft PR into main as ob1-agent-runner[bot]") && planText.includes(`${BRANCH} is not on GitHub`) && planText.includes("linear:   NO —") && planText.includes("draft → In Review") && planText.includes("with --publish, it would be refused until what is marked NO above is put right") && !planText.includes("a run that passes the gate pushes"), "--plan --publish prints what the reads found, a refusal as NO, its last line saying a run would be refused, and refuses nothing for it");
     await ok(() => planText.includes("step 0:   no run records yet"), "the plan says what step 0 would find: here, no run records yet (cut 3b-3d)");
-    // What the plan printed is waited for, once, after it is out and before it returns (SMD-5579): its open runs and
-    // unreadable records grow with the records, as --states' list does. The stand-in is done a turn later, so a plan
+    // What the plan printed is waited for, once, after it is out and before it returns (SMD-5579): it prints the
+    // ticket's Verify items and named ids whole, with no bound on either. The stand-in is done a turn later, so a plan
     // that only calls it, and doesn't wait, returns before it is.
     const planWaited: string[] = [];
     const planWaitOut: string[] = [];

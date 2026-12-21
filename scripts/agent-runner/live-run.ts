@@ -1217,7 +1217,8 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
   const suitesLine = mode === "plan" ? (io.suitesPlan ?? suitesPlanLine)() : "";
 
   // Both modes hold the bare repository from here to their end (lockBareRepo): --execute for its whole run, --plan
-  // while it reads and fetches. Released when main returns; the kernel drops it if the process ends first.
+  // while it reads and fetches. Released when main returns, or by --plan before it waits for its output (SMD-5579);
+  // the kernel drops it if the process ends first.
   const lock = lockBareRepo(bareRepo);
   if (!lock.ok) return refuse(lock.problem);
   try {
@@ -1264,9 +1265,10 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
         "",
         `--plan only: no session, no claim, no Linear write, no spend, no sweep (the bare repo's one write is the fetch of main). --execute claims, runs the sessions (~${usd(cfg.limits.workerUsd + cfg.limits.reviewUsd)}) and hands back; ${publishing ? (publishLines.some((l) => l.includes(" NO — ")) ? "with --publish, it would be refused until what is marked NO above is put right." : "with --publish, a run that passes the gate pushes its branch and opens a draft PR instead, keeping its claim.") : "no PR (--publish publishes)."}`,
       ].join("\n")));
-      // The plan's open runs and unreadable records grow with the records, as --states' list does: its output is
-      // waited for before the exit (SMD-5579). The bare repository is let go first (a release is safe twice), so a
-      // reader that never reads holds the plan's exit, not a tick's run.
+      // The plan prints the ticket's Verify items and named ids whole, and neither their count nor their length has
+      // a bound: its output is waited for before the exit (SMD-5579). (Its open runs are one line of ten at most.)
+      // The bare repository is let go first (a release is safe twice), so a reader that never reads holds the
+      // plan's exit, not a tick's run.
       lock.release();
       await io.outDone?.();
       return 0;
