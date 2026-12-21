@@ -10,7 +10,7 @@
  *   bun keygen.ts --name chatgpt --scope read
  *   bun keygen.ts --name session-hook --scope capture   # may add a thought, and state a priority on its own (SMD-1298, SMD-3664)
  *   bun keygen.ts --name mcp-forwarder --scope forward  # no caller's; names who forwarded a client's key (SMD-2284)
- *   bun keygen.ts --name n8n-run --scope run            # no caller's; n8n's for the run path, read by nothing yet (SMD-5499)
+ *   bun keygen.ts --name run-example --scope run        # no caller's; n8n's for one plugin's runs, read by nothing yet (SMD-5499)
  *   bun keygen.ts --name coordinator --scope coordinate # no caller's; the coordinator's, read by nothing yet (SMD-5499)
  */
 
@@ -64,7 +64,8 @@ if (minted === "read") {
   console.log(`  Use a name no key has had: the registry reads a known name as a rotation.\n`);
 } else if (minted === "run") {
   console.log(`  Run: this key calls no tool — every server refuses it as a caller. It is for`);
-  console.log(`  n8n, on the run path the coordinator's record draws (SMD-3215, SMD-3477):`);
+  console.log(`  n8n, on the run path the coordinator's record draws (SMD-3215, SMD-3477), one`);
+  console.log(`  key per plugin, held by that plugin's workflows alone (SMD-5535):`);
   console.log(`  with an open run's id beside it, it will act as that run's caller, held to the`);
   console.log(`  run's bound, and alone it will grant nothing. Nothing reads it yet (SMD-5499):`);
   console.log(`  until runs are built it is refused wherever it is presented. Never a client's.`);

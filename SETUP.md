@@ -440,7 +440,7 @@ Nothing more. Give it to no client.
 Two more, `--scope run` and `--scope coordinate`, are no caller's either: they
 are for the run path the coordinator's record draws
 ([`docs/brain-coordinator.md`](docs/brain-coordinator.md), SMD-3477). n8n will
-hold the run key, which alone grants nothing and with an open run's id acts as
+hold a run key per plugin, which alone grants nothing and with an open run's id acts as
 that run's caller, held to the run's bound; the coordinator will hold the
 coordinate key, which opens the runs of declared tasks and reports a run's end.
 Nothing reads either yet (SMD-5499): every server refuses each as it refuses a

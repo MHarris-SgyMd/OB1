@@ -57,8 +57,8 @@
  *
  *   Two more are no caller's either, for the run path the coordinator's record
  *   draws (docs/brain-coordinator.md, "Credentials"; SMD-3477, SMD-5499): `run`,
- *   the key n8n holds, which alone grants nothing and with an open run's id is
- *   that run's bounded caller; and `coordinate`, the coordinator's, which opens
+ *   the key n8n holds, one per plugin (SMD-5535), which alone grants nothing and
+ *   with an open run's id is that run's bounded caller; and `coordinate`, the coordinator's, which opens
  *   runs of declared tasks and reports a run's end. Nothing reads either yet:
  *   no server admits them, so each is refused like an unknown key everywhere,
  *   and the registry records each as it records a forwarder, with no scope.
