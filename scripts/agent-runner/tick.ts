@@ -214,6 +214,7 @@ async function tickIn(io: TickIo, made: string[], releases: (() => void)[], row:
   if (picked.approvalsNote) { say(`no run: approvals can't be read: ${mask(picked.approvalsNote)}`); return 0; }
   // The approvals mirrored onto agent-ready (SMD-5000 PR 2b), before any run: each line said, a failure left for the next
   // tick, never this tick's end.
+  if (picked.labelledNote) say(`mirror: ${mask(picked.labelledNote)}, so no label is taken off this tick`);
   for (const line of await mirrorLabels(picked, { gql, fetch: safeFetch, brainKey, cfg })) say(mask(line));
   if (picked.claimsNote) { say(`no run: claims can't be read: ${mask(picked.claimsNote)}`); return 0; }
   const candidates = candidatesOf(picked);

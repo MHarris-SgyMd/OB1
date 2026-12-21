@@ -72,7 +72,7 @@ import { FEEDBACK_QUERY, GRAPHQL_URL, mapFeedback, publishedRun, readFeedback, r
 import { narrowNeighbours, ownClaims, type IsOwn } from "./near.ts";
 import { briefNeighbours } from "./brief.ts";
 import { ownClaimsFrom } from "./near-records.ts";
-import { MIRROR_WRITES, mirrorPlan } from "./mirror.ts";
+import { MIRROR_TICKETS, mirrorPlan } from "./mirror.ts";
 import { APPROVAL_PAGES, approvalOf, attemptEnd, lastRuns, readApprovalFacts, readApprovals, readTicketApprovals } from "./approvals.ts";
 import {
   HIDDEN_TEXT,
@@ -383,8 +383,8 @@ export type Deps = {
    */
   own: { state: string; runnerDir: string } | null;
   /**
-   * Whether to list the tickets labelled `agent-ready` that no approval counts for (SMD-5000 PR 2a): the dry run's main
-   * asks, the tick doesn't (the list is for a person, and a read the tick needn't make).
+   * Whether to list the Backlog tickets labelled `agent-ready` that no approval counts for (SMD-5000 PR 2a): the dry run's
+   * main asks, for a person, and so does the tick, whose mirror takes the label off them (PR 2b, mirror.ts).
    */
   listLabelled?: boolean;
 };
@@ -395,7 +395,7 @@ export type Deps = {
  * approval counts for. `rework`, when it was read, is the rework rule's verdicts (SMD-5325) apart from those: nothing
  * else in the answer reads them.
  */
-export type DryRun = { tickets: number; claimsNote: string | null; approvalsNote: string | null; taken: string | null; verdicts: Verdict[]; board: Board; approvals: ApprovalFacts; labelled?: string[]; rework?: ReworkRead };
+export type DryRun = { tickets: number; claimsNote: string | null; approvalsNote: string | null; taken: string | null; verdicts: Verdict[]; board: Board; approvals: ApprovalFacts; labelled?: string[]; labelledNote?: string; rework?: ReworkRead };
 
 /**
  * Gathers the facts and applies the rule. Reads only: every request is a GET or a GraphQL query, and none follows a
@@ -434,7 +434,13 @@ export async function dryRun(cfg: Config, deps: Deps): Promise<DryRun> {
   // approval the brain may not take (review pass 2): none is read.
   if (deps.listLabelled && approvalsNote === null) {
     const approved = new Set(verdicts.filter((v) => v.approval).map((v) => v.identifier));
-    out.labelled = (await readLabelled(deps.gql, cfg, board.initiativeId)).filter((id) => !approved.has(id));
+    // A read for the mirror and a person, never the selection's: one that fails is a note, the verdicts stand, and the
+    // mirror then takes no label off (SMD-5000 PR 2b review pass 1: it failed the tick's whole selection).
+    try {
+      out.labelled = (await readLabelled(deps.gql, cfg, board.initiativeId)).filter((id) => !approved.has(id));
+    } catch (e) {
+      out.labelledNote = `the labelled tickets couldn't be read: ${String((e as Error)?.message ?? e).slice(0, 200)}`;
+    }
   }
   if (!deps.rework) return out;
   // After the selection, on its own reads, and apart from its answer. A rework read that fails says so in one note:
@@ -525,10 +531,11 @@ export function render(r: DryRun, cfg: Config, on?: RunsOn): string {
     for (const note of v.notes ?? []) lines.push(`      note: ${shown(note, 300)}`);
   }
   lines.push(r.taken ? `A run would take ${shown(r.taken, 20)}.` : `A run would take nothing${r.approvalsNote ? ", since approvals can't be read" : r.claimsNote ? ", since claims can't be read" : r.tickets ? ": every ticket has a reason above" : ""}.`);
+  if (r.labelledNote) lines.push(`${shown(r.labelledNote, 300)}.`);
   if (r.labelled !== undefined && !r.approvalsNote) {
     // What a tick would mirror onto agent-ready (SMD-5000 PR 2b, mirror.ts): the dry run writes none of it.
     const plan = mirrorPlan(r);
-    if (plan.add.length || plan.remove.length) lines.push(`A tick would mirror the approvals onto ${READY_LABEL} (the dry run writes nothing): ${plan.add.length ? `put it on ${plan.add.map((a) => shown(a.identifier, 20)).join(", ")}` : ""}${plan.add.length && plan.remove.length ? "; " : ""}${plan.remove.length ? `take it off ${plan.remove.slice(0, 30).map((id) => shown(id, 20)).join(", ")}, each once its own reads still find no approval that counts` : ""}, ${MIRROR_WRITES} writes a tick at most.`);
+    if (plan.add.length || plan.remove.length) lines.push(`A tick with its gates open would mirror the approvals onto ${READY_LABEL} (the dry run writes nothing): ${plan.add.length ? `put it on ${plan.add.map((a) => shown(a.identifier, 20)).join(", ")}` : ""}${plan.add.length && plan.remove.length ? "; " : ""}${plan.remove.length ? `take it off ${plan.remove.slice(0, 30).map((id) => shown(id, 20)).join(", ")}, each once its own reads still find no approval that counts` : ""}, ${MIRROR_TICKETS} tickets a tick at most.`);
   }
   if (r.labelled?.length) lines.push(`Labelled ${READY_LABEL} with no approval that counts, so not taken (the label approves nothing since SMD-5000; approve_ticket does): ${r.labelled.slice(0, 30).map((id) => shown(id, 20)).join(", ")}${r.labelled.length > 30 ? `, and ${r.labelled.length - 30} more` : ""}.`);
   if (on) lines.push(...runsOnLines(on));
@@ -1371,9 +1378,9 @@ async function selfCheck(): Promise<number> {
     const labelled = await readLabelled(async <T>(q: string, v: Record<string, unknown> = {}) => {
       labelledVars.push(v);
       const first = v.after === null;
-      return { data: { issues: { pageInfo: { hasNextPage: first, endCursor: first ? "c1" : null }, nodes: [{ identifier: first ? "SMD-7" : "SMD-8" }] } } as T, errors: [] };
+      return { data: { issues: { pageInfo: { hasNextPage: first, endCursor: first ? "c1" : null }, nodes: first ? [{ identifier: "SMD-7", state: { name: "Backlog" } }, { identifier: "SMD-6", state: { name: "Icebox" } }] : [{ identifier: "SMD-8", state: { name: "Backlog" } }] } } as T, errors: [] };
     }, cfg, "i0");
-    await ok(() => labelled.join() === "SMD-7,SMD-8" && labelledVars[0].label === "agent-ready" && labelledVars[0].initiative === "i0" && labelledVars[1].after === "c1", "the labelled tickets are read by the ready label in the initiative, every page");
+    await ok(() => labelled.join() === "SMD-7,SMD-8" && LABELLED_QUERY.includes("state { name }") && labelledVars[0].label === "agent-ready" && labelledVars[0].initiative === "i0" && labelledVars[1].after === "c1", "the labelled tickets are read by the ready label in the initiative, every page");
   });
 
   await section("the approvals as the brain answers them (SMD-5000 PR 2a)", async () => {
@@ -1635,12 +1642,15 @@ async function selfCheck(): Promise<number> {
     await ok(() => blind.taken === null && blind.approvalsNote?.includes("no REST URL") === true && blind.tickets === 0 && render(blind, noUrl).includes("Approvals can't be read: the config names no REST URL") && render(blind, noUrl).includes("would take nothing, since approvals can't be read") && !sent.slice(before).some((s) => s.url.includes("pulls?state=all")), "with approvals unreadable it reads no ticket, takes nothing, says why, and looks up no branch's PRs");
     await ok(() => !sent.slice(before).some((s) => s.url.includes("/v1/claims/neighbours")), "with claims unreadable, no neighbours are asked: a run takes nothing then");
     // SMD-5000 PR 2a: the labelled tickets no approval counts for, listed when asked (the dry run's main asks).
-    const labelledGql: Gql = async <T>(query: string) => (query === LABELLED_QUERY ? { data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ identifier: "SMD-10" }, { identifier: "SMD-99" }] } } as T, errors: [] } : gql<T>(query));
+    const labelledGql: Gql = async <T>(query: string) => (query === LABELLED_QUERY ? { data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ identifier: "SMD-10", state: { name: "Backlog" } }, { identifier: "SMD-99", state: { name: "Backlog" } }] } } as T, errors: [] } : gql<T>(query));
     const listed = await dryRun(cfg, { own: NO_RECORDS, gql: labelledGql, run, fetch: fetchStub, keys: { brain: SENTINEL, github: GH_TOKEN }, listLabelled: true });
     const blindListed = await dryRun(noUrl, { own: NO_RECORDS, gql: labelledGql, run, fetch: fetchStub, keys: { brain: SENTINEL, github: GH_TOKEN }, listLabelled: true });
     await ok(() => blindListed.labelled === undefined && render(blindListed, noUrl).includes("No ticket was read: the approvals in the brain, which name the tickets to read, can't be read.") && !render(blindListed, noUrl).includes("0 open ticket(s)") && LABELLED_QUERY.includes('state: { type: { eq: "backlog" } }'), "with approvals unread, no labelled list and no count of approved tickets: both unknown (review pass 2); the list holds Backlog tickets alone");
-    await ok(() => render(listed, cfg).includes("A tick would mirror the approvals onto agent-ready (the dry run writes nothing): take it off SMD-99, each once its own reads still find no approval that counts, 10 writes a tick at most.") && !render(result, cfg).includes("A tick would mirror"), "asked for the labelled list, the dry run says what a tick would mirror, writing nothing (SMD-5000 PR 2b); unasked, it says nothing of it");
+    await ok(() => render(listed, cfg).includes("A tick with its gates open would mirror the approvals onto agent-ready (the dry run writes nothing): take it off SMD-99, each once its own reads still find no approval that counts, 10 tickets a tick at most.") && !render(result, cfg).includes("would mirror"), "asked for the labelled list, the dry run says what a tick would mirror, writing nothing (SMD-5000 PR 2b); unasked, it says nothing of it");
     await ok(() => listed.labelled?.join() === "SMD-99" && render(listed, cfg).includes("Labelled agent-ready with no approval that counts, so not taken (the label approves nothing since SMD-5000; approve_ticket does): SMD-99.") && result.labelled === undefined, "asked, the dry run lists the labelled tickets no approval counts for (an approved one not among them); unasked, it reads none");
+    const failingLabelled: Gql = async <T>(query: string) => (query === LABELLED_QUERY ? { data: null as T, errors: [{ message: "refused" }] } : gql<T>(query));
+    const noList = await dryRun(cfg, { own: NO_RECORDS, gql: failingLabelled, run, fetch: fetchStub, keys: { brain: SENTINEL, github: GH_TOKEN }, listLabelled: true });
+    await ok(() => noList.labelled === undefined && noList.labelledNote?.startsWith("the labelled tickets couldn't be read") === true && noList.taken === result.taken && render(noList, cfg).includes("the labelled tickets couldn't be read") && !render(noList, cfg).includes("would mirror"), "a labelled read that fails is a note: the verdicts stand, and no mirror is said (SMD-5000 PR 2b review pass 1)");
     const noClaimOps = sent.length;
     const claimless = await dryRun(cfg, { own: NO_RECORDS, gql, run, fetch: (u, init) => (u.startsWith("http://127.0.0.1:8010/api/v1/claims?") ? Promise.resolve(json({}, 404)) : fetchStub(u, init)), keys: { brain: SENTINEL, github: GH_TOKEN } });
     await ok(() => claimless.claimsNote !== null && claimless.taken === null && !sent.slice(noClaimOps).some((s) => s.url.includes("/v1/claims/neighbours")), "a brain with no claim operations, whose neighbours could be read, is not asked them: claims unreadable, a run takes nothing");
