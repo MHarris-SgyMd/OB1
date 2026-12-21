@@ -2757,23 +2757,32 @@ without following: the open items raised from every thought it lists, any status
 the root's judged relations and thread edges, either side, as context (the
 maintainer's decision, 2026-12-21; related, evolves and duplicate, not a
 `distinct` verdict, which is a pair judged unrelated); and each lineage row
-once, a legacy one said.
+whose artifact is not another thought once, a thought's own on that thought,
+another on the lowest input the walk reached first, a legacy one said (a row
+whose artifact is another thought is that thought's edge, listed where the
+thought is first found).
 An exact entry's version reads `replaced` (it rests on the root at the
 fingerprint asked about), `current` or `earlier`. Depth is clamped 1..10 (5 by
 default), the rows 1..10000; a last row of class `walk` says the cut (`none`;
 `depth`, a thought at the bound has a dependent not yet seen; `work`, which
 outranks `depth`), the depth reached, the thoughts visited and the kinds the
-role cannot read. A thought already seen is left out by a hashed `NOT IN`, and
-each probe finds its rows by its index in a `MATERIALIZED` CTE before keeping
-one row more than the bound leaves room for (an `ORDER BY … LIMIT` over the
-probe itself had the planner walk a btree in id order: 56 s for a fan of 1000
-on 100,000 thoughts); a probe still reads every dependent of its frontier.
+role cannot read. Each probe runs once per frontier thought, through a
+`LATERAL` subquery fenced by `OFFSET 0`, so each is one index probe (given the
+whole frontier, a plan made for its values read every support record and
+citation: 2 s for a fan of 100 on 100,000 thoughts). A thought already seen is
+left out by a hashed `NOT IN`, and each probe's rows go into a `MATERIALIZED`
+CTE, sorted and cut to one row more than the bound leaves room for (an
+`ORDER BY … LIMIT` over the probe itself had the planner walk a btree in id
+order: 56 s for a fan of 1000); a probe still reads every dependent of its
+frontier. Both functions run with `jit = off`, as 017's and 040's do: a
+per-thought probe's estimate carried every statement past `jit_above_cost`.
 `thought_impact(thought, fingerprint, max_depth, work_cap, after, limit)` is the
 report: every row ordered action-first (open and proposed items, settled items,
 thoughts, relations, artifacts; then depth and id), one page of `limit`
 (1..500, 100 by default) after the cursor `after`, which is an entry's key
 (only its shape is checked: binding a cursor to its walk is PR 2's), and
-`next`; with `complete`, `cut`, counts by class and `unread`. Each page walks
+`next`; with `complete`, `cut`, counts of rows by class (a thought reached by
+two edges at its level counts twice) and `unread`. Each page walks
 again, so no entry repeats while the rows stand still; a row written between
 pages may be missed, or listed again once it moves in the order (an item set
 done between pages is listed open, then done). A role that cannot read
