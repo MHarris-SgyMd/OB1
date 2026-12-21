@@ -205,7 +205,8 @@ jobs:
       # import ../db/config.mjs, ../db/grants.mjs, ../db/plan-config.mjs,
       # ../db/sql-rules.mjs and ../db/version.mjs through their .d.mts files, and
       # ../db/linear-api.ts, ../db/sensitivity.ts, ../deploy/edge/edge.ts (with the
-      # ../deploy/instance.ts it imports) and ../server-portable/tools.ts;
+      # ../deploy/instance.ts it imports), ../server-portable/tools.ts and the
+      # session-capture hook's module (recipes/session-capture-hook);
       # none of that needs a package installed, so this job installs only the types,
       # oxlint and jscpd for the steps after the typecheck, and the agent runner's one
       # run-time package, which scripts/package.json pins (SMD-5376) and the run's
@@ -2496,9 +2497,8 @@ jobs:
           # with the slot broker its relay row starts (SMD-3379 PR 3b-1), a file
           # of the federated project's, self-contained, and with db/test-support.ts,
           # whose createAssert it counts by (SMD-4719); the files that one
-          # imports, config.mjs (with pass-keys.mjs, which it imports),
-          # grants.mjs, plan-config.mjs, version.mjs and connect.ts, the image
-          # has.
+          # imports, config.mjs (with pass-keys.mjs, which it imports), grants.mjs,
+          # plan-config.mjs, version.mjs and connect.ts, the image has.
           docker compose -f compose.yaml run --rm --no-deps -T -v "$PWD/../db/test-coordinator.ts:/app/db/test-coordinator.ts:ro" -v "$PWD/../db/test-support.ts:/app/db/test-support.ts:ro" -v "$PWD/federated/broker.ts:/app/deploy/federated/broker.ts:ro" coordinator db/test-coordinator.ts --require-root
 
       # SMD-2678, SMD-3214, SMD-3476: the coordinator with OB1_PASSES=sleep,

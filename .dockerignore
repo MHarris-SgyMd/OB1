@@ -69,10 +69,9 @@ db/test-schema/
 # files and sql-rules.mjs, the flag scanner it imports (cli.ts, SMD-2134), its
 # connection module (connect.ts, SMD-2302), migrations/, and login-role.ts, the
 # orchestration runner's role step (SMD-2289). Both are built from this root,
-# so both stay
-# in the context; the tests, benches and the tests' package do not, nor do the
-# workers, but for those the import runner and the coordinator run, which the
-# lines below let back in.
+# so both stay in the context; the tests, benches and the tests' package do
+# not, nor do the workers, but for those the import runner and the coordinator
+# run, which the lines below let back in.
 db/*.ts
 !db/migrate.ts
 !db/migrate-plugins.ts

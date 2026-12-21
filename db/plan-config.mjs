@@ -12,11 +12,11 @@
  * body; and the settings that reach every role and the database's row of them.
  *
  * Moved out of config.mjs (SMD-4745), which imports six of these names back
- * for migrationValues; grants.mjs imports quoteIdent for grantStatements. It
- * imports nothing. Every image that copies config.mjs copies it beside it: the
- * server's
- * (server-portable/Dockerfile), the migrator's (db/Dockerfile) and the
- * orchestration runner's (deploy/orchestration/runner.Dockerfile).
+ * for migrationValues; grants.mjs imports quoteIdent for grantStatements.
+ * plan-config.mjs imports nothing. Every image that copies config.mjs copies
+ * it beside it: the server's (server-portable/Dockerfile), the migrator's
+ * (db/Dockerfile) and the orchestration runner's
+ * (deploy/orchestration/runner.Dockerfile).
  */
 
 /**

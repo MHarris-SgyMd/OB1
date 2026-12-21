@@ -1,7 +1,7 @@
 /**
  * grants.d.mts — types for grants.mjs.
  *
- * grants.mjs is plain JavaScript because it moved out of config.mjs unchanged
+ * grants.mjs is plain JavaScript, like the config.mjs it moved out of
  * (SMD-4745). A TypeScript consumer would see `any`, which `tsc --noEmit`
  * rejects under `noImplicitAny`; this file is the missing half. CI's typecheck
  * reads this file, not grants.mjs, so a name declared here and missing there

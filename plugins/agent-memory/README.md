@@ -159,7 +159,7 @@ COMMIT;
 
 - **Which memories.** All of them, each with its thought kept as the one its write-back captured (`metadata.written`): a key that can only capture is answered that thought when it sends the memory again. A memory whose thought was deleted (its `thought_id` null) is copied too, and listed, but never recalled: a recall finds memories through their thoughts.
 - **Left as it is.** A memory the plugin already holds, by id, or by workspace and idempotency key (a runtime that wrote the same memory back to the plugin first), is not copied, and nor are its sources, artifacts, relations, reviews or recall items. Its audit rows are copied without the memory's id.
-- **The old tables** stay, and nothing reads them once the server is stopped. Drop them by hand once the copy is checked; `db/grants.mjs` no longer grants them to a `--grant` role, and a grant made before stays until they are dropped.
+- **The old tables** stay, and nothing reads them once the server is stopped. Drop them by hand once the copy is checked; `ROLE_GRANTS` (`db/grants.mjs`) no longer grants them to a `--grant` role, and a grant made before stays until they are dropped.
 
 ## Troubleshooting
 

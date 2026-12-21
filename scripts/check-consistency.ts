@@ -3418,7 +3418,7 @@ await checkEmbeddingDefaults();
  * ROLE_GRANTS row must be documented with its privileges, and every documented
  * object (the backticked names at the head of a cell, before the parenthesis or
  * em dash that opens the prose) must be granted in that group (SMD-1298's third
- * review pass: a config row could be deleted with the docs still claiming it).
+ * review pass: a ROLE_GRANTS row could be deleted with the docs still claiming it).
  * Pure: the section's text and the grant rows in, the violation messages out,
  * so GRANTS_PROBES can run it on tables written for the purpose.
  */
@@ -3509,8 +3509,8 @@ const GRANTS_PROBES: [string, GrantRow[], number, string][] = [
   [GRANTS_TABLE, GRANTS_ROWS, 0, "a table that matches its rows is clean, a table named in a row's prose is not an object"],
   [GRANTS_TABLE, GRANTS_ROWS.filter((r) => !(r.group === "server" && r.name === "thought_audit")), 1, "a README row no group grants (the server thought_audit SELECT) is a violation — the reverse pass"],
   [GRANTS_TABLE, GRANTS_ROWS.filter((r) => r.kind !== "function"), 2, "a README function row no group grants is a violation too — both of them, the signature inside the backticks read whole"],
-  [GRANTS_TABLE, [...GRANTS_ROWS, { group: "worker", kind: "table", name: "ob1_config", privileges: ["INSERT"] }], 1, "a config row with no README row is a violation"],
-  [GRANTS_TABLE.replace("| | `thought_audit` (008) | `INSERT` |", "| | `thought_audit` (008) | `SELECT, INSERT` |"), GRANTS_ROWS, 1, "a privilege the README claims and the config does not grant is a violation"],
+  [GRANTS_TABLE, [...GRANTS_ROWS, { group: "worker", kind: "table", name: "ob1_config", privileges: ["INSERT"] }], 1, "a ROLE_GRANTS row with no README row is a violation"],
+  [GRANTS_TABLE.replace("| | `thought_audit` (008) | `INSERT` |", "| | `thought_audit` (008) | `SELECT, INSERT` |"), GRANTS_ROWS, 1, "a privilege the README claims and ROLE_GRANTS does not grant is a violation"],
   [GRANTS_TABLE, GRANTS_ROWS.filter((r) => r.name !== "ingestion_steps"), 1, "the SECOND table of a multi-table cell, each with its own parenthetical, is read by the reverse pass too"],
 ];
 for (const [table, rows, n, why] of GRANTS_PROBES) {

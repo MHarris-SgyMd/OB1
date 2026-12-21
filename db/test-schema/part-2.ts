@@ -3532,7 +3532,7 @@ console.log("\n[56] Migration 060: the write functions append then project — t
       return "";
     } catch (e) { return (e as Error).message === "rollback" ? "" : (e as Error).message; }
   };
-  assert((await asCapture()) === "", `the capture group as db/config.mjs states it (with the extraction trigger's reads beside) captures, edits and deletes through the projector (${await asCapture()})`);
+  assert((await asCapture()) === "", `the capture group as db/grants.mjs states it (with the extraction trigger's reads beside) captures, edits and deletes through the projector (${await asCapture()})`);
   await db.exec(`REVOKE INSERT, UPDATE ON ob1_embedding_snapshot FROM ob1_test_capture`);
   msg = await asCapture();
   assert(/permission denied for table ob1_embedding_snapshot/.test(msg), `without the snapshot writes the capture fails inside the trigger (${msg.slice(0, 80)})`);

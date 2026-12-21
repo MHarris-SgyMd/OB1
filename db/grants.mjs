@@ -11,9 +11,11 @@
  * Moved out of config.mjs (SMD-4745), which imports none of it back. It imports
  * quoteIdent from plan-config.mjs, so an image that copies it copies
  * plan-config.mjs beside it. Three images copy it, each for code that imports
- * it: the server's (server-portable/Dockerfile) for preflight, the migrator's
- * (db/Dockerfile) for migrate.ts and login-role.ts, and the orchestration
- * runner's (deploy/orchestration/runner.Dockerfile) for priority-writers.ts.
+ * it: the server's (server-portable/Dockerfile) for preflight and for the
+ * coordinator's board-sync (sync-linear.ts imports priority-writers.ts), the
+ * migrator's (db/Dockerfile) for migrate.ts and login-role.ts, and the
+ * orchestration runner's (deploy/orchestration/runner.Dockerfile) for
+ * priority-writers.ts.
  */
 import { quoteIdent } from "./plan-config.mjs";
 
@@ -681,7 +683,7 @@ export function grantedFunctions(groups = ROLE_GRANT_GROUPS) {
  * sequences through to_regclass, functions through to_regprocedure (which takes
  * the argument types as the row spells them). The same text runs under Bun's
  * SQL (`migrate.ts --grant`) and test-schema [40]'s brain, so the two cannot
- * disagree on what "present" means. Names are config's own literals, quoted as
+ * disagree on what "present" means. Names are ROLE_GRANTS' own literals, quoted as
  * SQL strings all the same.
  */
 export function grantPresenceSql(objects) {
