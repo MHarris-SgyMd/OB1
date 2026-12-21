@@ -256,7 +256,7 @@ export async function selfCheck(): Promise<number> {
     // Pid 0 is no process's parent, wherever this runs (a "1" here would be the parent itself in a container whose
     // first process this check is; review pass 2).
     const inherited = started("an argument", { [CHECK_RESTARTED]: "0" });
-    ok(inherited.code === 70 && inherited.starts === 1, `a mark that names another process, as one inherited from a restarted check above it, refuses nothing: the start is made (exit ${inherited.code}; review pass 1)`);
+    ok(inherited.code === 70 && inherited.starts === 1, `a mark that names another process, as one inherited from a restarted check above it, refuses nothing: the start is made (exit ${inherited.code}: ${inherited.err.slice(0, 160)}; review pass 1)`);
     const ended = started("a signal", {});
     ok(ended.code === 1 && ended.starts === 1 && ended.err.includes("SIGKILL"), `a start of itself that a signal ended gives a failing exit, and the signal is said (exit ${ended.code}: ${ended.err.slice(0, 160)})`);
   } finally {

@@ -1318,7 +1318,7 @@ export async function selfCheck(): Promise<number> {
         writeFileSync(join(endDir, "look.ts"), [`import { main, processIo } from ${JSON.stringify(join(import.meta.dir, "live-run.ts"))};`, "// Never without its two directories: with no state directory given, main reads the runner's own.", 'if (process.argv.length !== 4) process.exit(64);', 'process.exit(await main({ ...processIo(), argv: ["--states"], env: {}, stateDir: process.argv[2], runnerDir: process.argv[3] }));'].join("\n"));
         const piped = Bun.spawnSync(["/bin/sh", "-c", '"$0" "$@" | /bin/cat', process.execPath, ...START_FLAGS, join(endDir, "look.ts"), join(endDir, "state"), join(endDir, "runner")], { stdio: ["ignore", "pipe", "pipe"], timeout: 120_000 });
         const got = piped.stdout.toString();
-        await ok(() => got.length > 200000 && got.includes("\n1500 record(s) couldn't be read, each marked UNREAD above") && got.endsWith("no lock taken and nothing written.\n"), `the real start waits for the look's output: a list of ${got.length} bytes through a shell's pipe arrives whole, its last line among it (it ends ${JSON.stringify(got.slice(-60))}: ${piped.stderr.toString().slice(0, 200)})`);
+        await ok(() => got.length > 200000 && got.includes("\n1500 record(s) couldn't be read, each marked UNREAD above") && got.endsWith("no lock taken and nothing written.\n"), `the real start waits for the look's output: a list of ${got.length} bytes through a shell's pipe arrives whole, its last line among it (it ends ${JSON.stringify(got.slice(-60))}${piped.exitedDueToTimeout ? ", ended at the row's limit of 120 s" : ""}: ${piped.stderr.toString().slice(0, 200)})`);
       } finally {
         rmSync(endDir, { recursive: true, force: true });
       }
