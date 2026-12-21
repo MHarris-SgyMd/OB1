@@ -7206,7 +7206,7 @@ console.log("\n[20cq] Migration 154: onto a populated brain at the file before i
   const kept = await parts();
   const kindAfter = await partKind(N);
   const recordsAfter = await recordsOf(N);
-  // On a real Postgres, in one session ([139] runs on PGlite and reads the settle's order from its source): above
+  // On a real Postgres, in one session ([139] reads the settle's order from its source, as it did on PGlite): above
   // READ COMMITTED the settle is refused with its code; and inside its caller's transaction it holds the supersession
   // advisory lock and the part's row, has read the thoughts with no row of theirs locked, and leaves no advisory lock
   // once that transaction ends (review pass 5: no row on a real Postgres held a lock or the level).
@@ -7960,7 +7960,7 @@ console.log("\n[20cz] Migration 164: onto a populated brain at the file before i
   // small: 600 thoughts of 1,100 characters, written in no order of their ids, five accepted parts on every other
   // one, both tables analysed (the fourth code review's fixture; it measured PostgreSQL 17, and this leg runs 16).
   // Counted as Postgres counts it: the sequential scans this transaction started on `thoughts`, none for one holder
-  // and none for a page of ten. Here and not in test-schema: PGlite plans with enable_seqscan off. Rolled back.
+  // and none for a page of ten. Here and not in test-schema, which ran on PGlite (it plans with enable_seqscan off) when this was written. Rolled back.
   let planRead = "the seeded transaction did not run";
   try {
     await sql.begin(async (tx: SQL) => {
