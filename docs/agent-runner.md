@@ -141,7 +141,7 @@ They run (`scripts/agent-runner/probes.ts`; cut 2a, SMD-4088) against a scripted
   * the config directory holds the session's transcript but no auto-memory or telemetry folder;
   * no connection reached a proxy logger on loopback that forwards nothing.
 * Five controls each turn one layer off and must see their plant:
-  * `outside-config-home`: no `CLAUDE_CONFIG_DIR` (all six hooks run, and the skill, agent and command are listed);
+  * `outside-config-home`: no `CLAUDE_CONFIG_DIR` (its CLAUDE.md and rule reach the model, all six hooks run, and the skill, agent and command are listed);
   * `outside-config-ancestors`: `--setting-sources user,project,local`;
   * `outside-config-mcp`: no `--strict-mcp-config` (the init names the config directory's MCP server, which the init check then refuses; whether its command ran first is a race, so only noted);
   * `outside-config-memory`: `autoMemoryEnabled` on;

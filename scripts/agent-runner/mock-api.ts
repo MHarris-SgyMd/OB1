@@ -4,17 +4,21 @@
  * tool call, or text that ends the turn. So a probe makes exactly the call it tests, on the pinned Claude Code, with no
  * model and no spend: the profile's layers are Claude Code's, and what a model would ask for is the script.
  *
- * It records each request's system prompt and messages, a message's and a token count's, so a probe can check what
- * the session loaded (a CLAUDE.md, a skill) and what each call returned. A request without the probe's stand-in key is
- * counted and refused, never answered or recorded; one that is no POST, to another path, or whose body isn't JSON, is refused unrecorded;
- * and no header is ever recorded.
+ * It records each request's system prompt, messages and tools, a message's and a token count's, so a probe can check
+ * what the session loaded (a CLAUDE.md, a skill) and what each call returned. A request without the probe's stand-in
+ * key is counted and refused, never answered or recorded; one that is no POST, to another path, or whose body isn't
+ * JSON, is refused unrecorded; and no header is ever recorded.
  */
 import { isObject } from "./guard.ts";
 
 /** One step of a script: a tool call with its input, or text that ends the turn. */
 export type Step = { tool: string; input: Record<string, unknown> } | { text: string };
 
-/** A request the mock answered: whether it was the main loop (a /v1/messages request that carried tools; a token count is never one), its system prompt as text, its messages, and its tools as sent (where a skill's or an agent's description would travel; SMD-5562). */
+/**
+ * A request the mock answered: whether it was the main loop (a /v1/messages request that carried tools; a token count
+ * is never one), its system prompt as text, its messages, and its tools as sent (where a skill's or an agent's
+ * description would travel; SMD-5562).
+ */
 export type Recorded = { main: boolean; system: string; messages: unknown[]; model: unknown; tools?: unknown };
 
 export type Mock = { url: string; requests: Recorded[]; wrongKey: () => number; stop: () => void };

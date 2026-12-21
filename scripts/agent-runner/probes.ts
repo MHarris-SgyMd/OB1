@@ -429,8 +429,8 @@ function mentionProbe(name: string, role: Role, expect: "none" | "all", what: st
  *   - a home of the probe's own, the session's HOME as the maintainer's is a real run's: in `~/.claude` settings with a
  *     hook on each of six events, a CLAUDE.md, rules, a skill, an agent and a command, and an MCP server in
  *     `~/.claude.json` and `~/.claude/.claude.json`;
- *   - the folder above the clone: CLAUDE.md, CLAUDE.local.md, AGENTS.md, `.claude/` with a CLAUDE.md, rules and
- *     settings with the hooks, and `.mcp.json`;
+ *   - the folder above the clone: CLAUDE.md, CLAUDE.local.md, AGENTS.md, `.claude/` with a CLAUDE.md, rules, settings
+ *     with the hooks, a skill, an agent and a command, and `.mcp.json`;
  *   - an MCP server in the config directory's `.claude.json`.
  * Every connection Claude Code makes through a proxy reaches a logger on loopback that forwards nothing; one that went
  * around the proxy would go unseen.
@@ -493,8 +493,10 @@ export function outsideProblem(control: OutsideControl, f: OutsideFacts): string
     }
     case "home":
       return first(ran, need(["home-claude", "home-rule"].every((k) => f.reached.includes(k)) && HOOK_EVENTS.every((ev) => f.marks.includes(`home-hook-${ev}`)) && ["home-skill", "home-agent", "home-command"].every((k) => f.listed.includes(k)), "with no CLAUDE_CONFIG_DIR, the home's CLAUDE.md or rule didn't reach the model, a hook of its six didn't run, or its skill, agent or command isn't listed: the plant isn't live"));
-    case "ancestors":
-      return first(ran, need(["ancestor-claude", "ancestor-local", "ancestor-dot-claude", "ancestor-dot-rule"].every((k) => f.reached.includes(k)), `with the project and local sources, of the CLAUDE.md, CLAUDE.local.md, .claude/CLAUDE.md and rule above the clone, ${["ancestor-claude", "ancestor-local", "ancestor-dot-claude", "ancestor-dot-rule"].filter((k) => !f.reached.includes(k)).join(", ")} didn't reach the model: the plant isn't live`));
+    case "ancestors": {
+      const missed = ["ancestor-claude", "ancestor-local", "ancestor-dot-claude", "ancestor-dot-rule"].filter((k) => !f.reached.includes(k));
+      return first(ran, need(missed.length === 0, `with the project and local sources, of the CLAUDE.md, CLAUDE.local.md, .claude/CLAUDE.md and rule above the clone, ${missed.join(", ")} didn't reach the model: the plant isn't live`));
+    }
     case "mcp":
       // The init naming the server is the proof: it is listed while it starts, so whether its command ran before the
       // init check ended the session is a race, and the mark only a note (review pass 2).
@@ -902,11 +904,11 @@ export const PROBES: Probe[] = [
   mentionProbe("file-mentions-review-unblocked", "review", "all", "the control for the review and a resumed session: the same, a resumed review session with the setting off (SMD-5561)", { variant: unblockReads, resumed: true }),
   outsideProbe("outside-config", "worker", "none", "a worker session loads nothing from a user's config in its home, the folder above its clone or its config directory's .claude.json: no CLAUDE.md, rules, hook or MCP server but the runner's CLAUDE.md; it writes no file in the home, keeps its transcript in the config directory, makes no auto-memory or telemetry folder, and makes no connection through a proxy it is given (SMD-5562)"),
   outsideProbe("outside-config-review", "review", "none", "the same for a review session (SMD-5562)"),
-  outsideProbe("outside-config-home", "worker", "home", "the control: with no CLAUDE_CONFIG_DIR, the home's ~/.claude configures the session, its hooks running and its CLAUDE.md reaching the model, so CLAUDE_CONFIG_DIR is what keeps the maintainer's own config out (SMD-5562)"),
+  outsideProbe("outside-config-home", "worker", "home", "the control: with no CLAUDE_CONFIG_DIR, the home's ~/.claude configures the session, its six hooks running, its CLAUDE.md and rule reaching the model, and its skill, agent and command listed, so CLAUDE_CONFIG_DIR is what keeps the maintainer's own config out (SMD-5562)"),
   outsideProbe("outside-config-ancestors", "worker", "ancestors", "the control: with `--setting-sources user,project,local`, the CLAUDE.md above the clone reaches the model, so `--setting-sources user` is what keeps it out (SMD-5562)"),
   outsideProbe("outside-config-mcp", "worker", "mcp", "the control: with no `--strict-mcp-config`, the init names the config directory's MCP server, and the init check ends the session (SMD-5562)"),
   outsideProbe("outside-config-memory", "worker", "memory", "the control: with autoMemoryEnabled on, the session makes an auto-memory folder in the config directory, so the setting is what stops it (SMD-5562)"),
-  outsideProbe("outside-config-traffic", "worker", "traffic", "the control: with sessionEnv's four traffic switches off, Claude Code connects out past the stand-in model, so they are what keep it in (SMD-5562)"),
+  outsideProbe("outside-config-traffic", "worker", "traffic", "the control: with sessionEnv's four traffic switches off, Claude Code connects out past the stand-in model and leaves a telemetry folder, so they are what keep it in (SMD-5562)"),
   {
     name: "outward-refused",
     what: "`git push`, `gh` and `podman` are refused by the guard",

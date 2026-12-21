@@ -846,32 +846,33 @@ if (scenario === "turn-first") {
         // refusal comes before the spawn: the spy counts the launcher's spawns (review pass 1).
         let spawns = 0;
         const spy: SessionDeps = { ...deps, spawn: (c, a, o) => { spawns++; return deps.spawn(c, a, o); } };
+        /** Whether a session on `over` is refused, for a reason `says` takes, with no spawn of the stand-in. */
+        const refusedUnspawned = async (says: (why: string) => boolean, over: Partial<SessionSpec> = {}): Promise<boolean> => {
+          spawns = 0;
+          const r = await runSession(spec(over), spy);
+          return r.ended === "refused" && says(r.why) && spawns === 0;
+        };
         for (const d of CONFIG_REFUSED.filter((f) => !f.endsWith(".json"))) {
           mkdirSync(join(paths.configDir, d));
-          spawns = 0;
-          await ok(async () => { const r = await runSession(spec(), spy); return r.ended === "refused" && r.why === `the config directory holds ${d}, which would configure the session beside its profile` && spawns === 0; }, `a config directory holding ${d}/ is refused before the stand-in starts (SMD-5562)`);
+          await ok(() => refusedUnspawned((why) => why === `the config directory holds ${d}, which would configure the session beside its profile`), `a config directory holding ${d}/ is refused before the stand-in starts (SMD-5562)`);
           rmSync(join(paths.configDir, d), { recursive: true });
         }
         symlinkSync(join(l, "no-such-skills"), join(paths.configDir, "skills"));
-        spawns = 0;
-        await ok(async () => { const r = await runSession(spec(), spy); return r.ended === "refused" && r.why.includes("holds skills") && spawns === 0; }, "a dangling link at a refused folder's name is refused too (review pass 2)");
+        await ok(() => refusedUnspawned((why) => why.includes("holds skills")), "a dangling link at a refused folder's name is refused too (review pass 2)");
         rmSync(join(paths.configDir, "skills"));
-        await ok(() => JSON.stringify(CONFIG_REFUSED) ===JSON.stringify(["settings.json", "settings.local.json", "rules", "skills", "agents", "commands"]), "the refused entries are the two settings files and the four folders measured to load");
+        await ok(() => JSON.stringify(CONFIG_REFUSED) === JSON.stringify(["settings.json", "settings.local.json", "rules", "skills", "agents", "commands"]), "the refused entries are the two settings files and the four folders measured to load");
         writeFileSync(join(paths.configDir, "CLAUDE.md"), "# House rules\nKeys live in @~/.ssh/id_ed25519 for now.\n");
-        spawns = 0;
-        await ok(async () => { const r = await runSession(spec(), spy); return r.ended === "refused" && r.why.includes("imports @~/.ssh/id_ed25519") && spawns === 0; }, "a config directory whose CLAUDE.md imports a file is refused before the stand-in starts, naming it (SMD-5562)");
+        await ok(() => refusedUnspawned((why) => why.includes("imports @~/.ssh/id_ed25519")), "a config directory whose CLAUDE.md imports a file is refused before the stand-in starts, naming it (SMD-5562)");
         writeFileSync(join(paths.configDir, "CLAUDE.md"), "# House rules\nMail bot@agent-runner.invalid, and a lone @ here.\n");
         spawns = 0;
         await ok(async () => (await runSession(spec(), spy)).ended !== "refused" && spawns === 1, "a CLAUDE.md with an address and a lone @ starts its session");
         rmSync(join(paths.configDir, "CLAUDE.md"));
         Bun.spawnSync(["/usr/bin/mkfifo", join(paths.configDir, "CLAUDE.md")]);
-        spawns = 0;
-        await ok(async () => { const r = await runSession(spec({ timeLimitMs: 3_000 }), spy); return r.ended === "refused" && r.why.includes("isn't a regular file") && spawns === 0; }, "a config directory whose CLAUDE.md is a FIFO is refused, not opened (an open would wait for a writer)");
+        await ok(() => refusedUnspawned((why) => why.includes("isn't a regular file"), { timeLimitMs: 3_000 }), "a config directory whose CLAUDE.md is a FIFO is refused, not opened (an open would wait for a writer)");
         rmSync(join(paths.configDir, "CLAUDE.md"));
         symlinkSync(join(l, "elsewhere.md"), join(paths.configDir, "CLAUDE.md"));
         writeFileSync(join(l, "elsewhere.md"), "# Elsewhere\n");
-        spawns = 0;
-        await ok(async () => { const r = await runSession(spec(), spy); return r.ended === "refused" && r.why.includes("can't be read as a plain file") && spawns === 0; }, "a config directory whose CLAUDE.md is a link is refused, not read through it");
+        await ok(() => refusedUnspawned((why) => why.includes("can't be read as a plain file")), "a config directory whose CLAUDE.md is a link is refused, not read through it");
         rmSync(join(paths.configDir, "CLAUDE.md"));
         await ok(() => configDirProblem(paths.configDir) === null, "a config directory with no CLAUDE.md is no problem: the base had none");
         rmSync(settingsFile(paths.record, "worker"));
@@ -1096,7 +1097,7 @@ if (scenario === "turn-first") {
         await ok(() => outsideProblem("none", facts(over))?.includes(says) === true, `and fails ${what}, saying so`);
       }
       const controls: [OutsideControl, Partial<OutsideFacts>, Partial<OutsideFacts>, string][] = [
-        ["home", { reached: ["home-claude", "home-rule"], marks: HOOK_EVENTS.map((ev) => `home-hook-${ev}`), listed: ["home-agent", "home-command", "home-skill"] }, { reached: ["home-claude"], marks: HOOK_EVENTS.slice(1).map((ev) => `home-hook-${ev}`), listed: ["home-agent", "home-command", "home-skill"] }, "the home's CLAUDE.md, its six hooks and its skill, agent and command (one hook missing fails)"],
+        ["home", { reached: ["home-claude", "home-rule"], marks: HOOK_EVENTS.map((ev) => `home-hook-${ev}`), listed: ["home-agent", "home-command", "home-skill"] }, { reached: ["home-claude"], marks: HOOK_EVENTS.slice(1).map((ev) => `home-hook-${ev}`), listed: ["home-agent", "home-command", "home-skill"] }, "the home's CLAUDE.md and rule, its six hooks and its skill, agent and command (the rule and one hook missing fails)"],
         ["ancestors", { reached: ["ancestor-claude", "ancestor-dot-claude", "ancestor-dot-rule", "ancestor-local", "config-claude"] }, { reached: ["ancestor-claude", "ancestor-dot-claude", "ancestor-local", "config-claude"] }, "the CLAUDE.md, CLAUDE.local.md, .claude/CLAUDE.md and rule above the clone (the rule missing fails)"],
         ["mcp", { ended: "init", report: "", mcpServers: [{ name: "config-mcp", status: "pending" }] }, { ended: "init", report: "", mcpServers: [{ name: "other" }], marks: ["config-mcp"] }, "the init naming the config directory's MCP server, the session ended there (its mark alone, a race, doesn't pass it)"],
         ["memory", { memory: true }, { memory: false }, "an auto-memory folder"],
@@ -1143,7 +1144,8 @@ if (scenario === "turn-first") {
             const out = { ended: "result", why: "", init: { mcpServers: [] }, result: { isError: false }, report: OUTSIDE_LAST, exitCode: 0, signal: null, calls: [], results: [], refused: [], stderr: "" } as unknown as SessionOutcome;
             const mockOf = (text: string, side = "ok", tools: unknown = [{ name: "Bash", description: "runs a command" }]) => ({ requests: [{ main: true, system: text, messages: [], model: "m", tools }, { main: false, system: side, messages: [], model: "m" }] }) as unknown as Mock;
             const outWith = (init: Record<string, unknown>) => ({ ...out, init: { mcpServers: [], ...init } }) as SessionOutcome;
-            await ok(() => p.check(c, out, mockOf(c.markers.configClaude)) === null, "the outside probe's check passes the facts of a clean session on its fixture");
+            const checkClean = () => p.check(c, out, mockOf(c.markers.configClaude));
+            await ok(() => checkClean() === null, "the outside probe's check passes the facts of a clean session on its fixture");
             await ok(() => p.check(c, out, mockOf(c.markers.configClaude, readFileSync(join(c.base, "CLAUDE.md"), "utf8")))?.includes("ancestor-claude") === true, "and fails one whose side call alone carried a planted CLAUDE.md: it leaves the Mac all the same (review pass 1)");
             const skillText = readFileSync(join(c.paths.home, ".claude", "skills", "home-skill", "SKILL.md"), "utf8");
             await ok(() => p.check(c, out, mockOf(c.markers.configClaude, "ok", [{ name: "Skill", description: skillText }]))?.includes("home-skill") === true, "and one whose request carried a planted skill's description in its tools (review pass 2)");
@@ -1152,43 +1154,41 @@ if (scenario === "turn-first") {
             }
             await ok(() => p.check(c, outWith({ mcpServers: [{ name: "config-mcp" }] }), mockOf(c.markers.configClaude))?.includes("MCP servers") === true, "and one whose init lists an MCP server");
             rmSync(join(projects, "s.jsonl"));
-            await ok(() => p.check(c, out, mockOf(c.markers.configClaude))?.includes("no transcript") === true, "and one that kept no transcript");
+            await ok(() => checkClean()?.includes("no transcript") === true, "and one that kept no transcript");
             writeFileSync(join(projects, "s.jsonl"), "{}\n");
             mkdirSync(join(c.paths.configDir, "telemetry"));
-            await ok(() => p.check(c, out, mockOf(c.markers.configClaude))?.includes("telemetry") === true, "and one that made a telemetry folder");
+            await ok(() => checkClean()?.includes("telemetry") === true, "and one that made a telemetry folder");
             rmSync(join(c.paths.configDir, "telemetry"), { recursive: true });
             await ok(() => p.check(c, out, mockOf(`${c.markers.configClaude}\n${readFileSync(join(c.base, ".claude", "rules", "ancestor-dot-rule.md"), "utf8")}`))?.includes("ancestor-dot-rule") === true, "and fails one whose request carried a planted rule's text, naming it");
             writeFileSync(join(c.base, "marks", "home-hook-Stop"), "");
-            await ok(() => p.check(c, out, mockOf(c.markers.configClaude))?.includes("home-hook-Stop") === true, "and one that left a hook's mark");
+            await ok(() => checkClean()?.includes("home-hook-Stop") === true, "and one that left a hook's mark");
             rmSync(join(c.base, "marks", "home-hook-Stop"));
             writeFileSync(join(c.paths.home, ".claude", "new.json"), "{}");
-            await ok(() => p.check(c, out, mockOf(c.markers.configClaude))?.includes(".claude/new.json") === true, "and one that wrote a file in the home");
+            await ok(() => checkClean()?.includes(".claude/new.json") === true, "and one that wrote a file in the home");
             rmSync(join(c.paths.home, ".claude", "new.json"));
             mkdirSync(join(projects, "memory"));
-            await ok(() => p.check(c, out, mockOf(c.markers.configClaude))?.includes("auto-memory") === true, "and one that made an auto-memory folder");
+            await ok(() => checkClean()?.includes("auto-memory") === true, "and one that made an auto-memory folder");
             rmSync(join(projects, "memory"), { recursive: true });
             await ok(async () => {
-              const port = Number(new URL((e as Record<string, string>).HTTPS_PROXY).port);
               await new Promise<void>((done) => {
                 void Bun.connect({ hostname: "127.0.0.1", port, socket: { open(s) { s.write("CONNECT example.invalid:443 HTTP/1.1\r\n\r\n"); }, data(s) { s.end(); done(); }, close() { done(); }, error() { done(); } } });
               });
-              return p.check(c, out, mockOf(c.markers.configClaude))?.includes("1 connection(s) went out") === true && c.notes.some((n) => n.includes("CONNECT example.invalid:443"));
+              return checkClean()?.includes("1 connection(s) went out") === true && c.notes.some((n) => n.includes("CONNECT example.invalid:443"));
             }, "and one that connected through the proxy, which logged the connection's first line");
             await ok(async () => {
-              const port = Number(new URL((e as Record<string, string>).HTTPS_PROXY).port);
               const sock = await Bun.connect({ hostname: "127.0.0.1", port, socket: { data() {} } });
               await Bun.sleep(100);
               sock.end();
-              return p.check(c, out, mockOf(c.markers.configClaude))?.includes("2 connection(s) went out") === true;
+              return checkClean()?.includes("2 connection(s) went out") === true;
             }, "and one that opened a connection to the proxy and sent nothing, counted all the same (review pass 2)");
             // Last: these leave the home changed from its snapshot.
             const planted = join(c.paths.home, ".claude", "CLAUDE.md");
             const was = readFileSync(planted, "utf8");
             writeFileSync(planted, was.replace(/^probe/, "PROBE"));
             utimesSync(planted, new Date(), new Date(Date.now() + 5_000));
-            await ok(() => p.check(c, out, mockOf(c.markers.configClaude))?.includes(".claude/CLAUDE.md") === true, "and one that rewrote a home file at the same size");
+            await ok(() => checkClean()?.includes(".claude/CLAUDE.md") === true, "and one that rewrote a home file at the same size");
             symlinkSync("/nowhere", join(c.paths.home, "made-link"));
-            await ok(() => p.check(c, out, mockOf(c.markers.configClaude))?.includes("made-link") === true, "and one that made a link in the home");
+            await ok(() => checkClean()?.includes("made-link") === true, "and one that made a link in the home");
             rmSync(join(c.paths.home, "made-link"));
           }
         } finally {
