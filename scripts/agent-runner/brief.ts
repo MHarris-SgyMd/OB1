@@ -3,8 +3,9 @@
  * by step" steps 5 and 6): the worker's brief (buildBrief), the review's brief (buildReviewBrief), the worker's
  * resume with the review's findings (buildResumeBrief), and the review's second read of what that resume changed
  * (buildSecondReviewBrief, SMD-4573); and a rework round's (SMD-5327 PR 2b): the worker's brief with the maintainer's
- * feedback (buildRoundBrief, feedbackSection, refused first by feedbackProblem) and the review's brief that answers
- * each item (buildRoundReviewBrief). The worker's brief carries the bar its work is held to (barSection, SMD-4091;
+ * feedback (buildRoundBrief, feedbackSection, refused first by feedbackProblem; each item's text built from GitHub's
+ * HTML by feedback-html.ts, feedbackModelText, PR 2b-2) and the review's brief that answers each item
+ * (buildRoundReviewBrief). The worker's brief carries the bar its work is held to (barSection, SMD-4091;
  * docs, "The bar"). The runner builds each message from a template here and the run's fields, and session.ts
  * delivers it on the session's stdin (SessionSpec.prompt). It is pure string work: no git, no session, no I/O, so it
  * runs on fixtures.
@@ -27,6 +28,7 @@
 import { fragmentFor } from "./gate.ts";
 import { passedOver, type IsOwn } from "./near.ts";
 import { TICKET_ID, neighbourWords, type NeighboursRead } from "./select.ts";
+import { feedbackText } from "./feedback-html.ts";
 import { hiddenIn, hiddenInTicket, textSelectorIn } from "./text.ts";
 import type { FeedbackItem } from "./rework.ts";
 
@@ -336,132 +338,60 @@ function feedbackKind(item: FeedbackItem): string {
 }
 
 /**
- * One feedback item as data: for a line comment its file and line first, then its text. Fenced by the caller. The text
- * is GitHub's rendered text (`FeedbackItem.text`, `bodyText`), never the Markdown (SMD-5327 PR 2b review pass 7, the
- * maintainer's call (a)): what the maintainer saw on the PR, so nothing GitHub hides (an HTML comment, a tag, a link's
- * destination or title, an image's alt) reaches the model. The text and the file are carried as GitHub gives them
- * (review pass 9): `feedbackProblem` has refused an item with no text, and one holding what they could hide.
+ * The model's text of one feedback item (SMD-5327 PR 2b-2): what feedback-html.ts builds from GitHub's `bodyHTML`
+ * (`FeedbackItem.html`), never the Markdown, so nothing the page hides reaches the model and code, a link's target, a
+ * commit's full id and a suggestion's lines do. The brief's feedback (`feedbackBlock`) and the findings that resume the
+ * worker (run.ts `roundResumeFindings`) both read it. Call `feedbackProblem` first: this assumes the item passed, and
+ * gives an empty text for one that wouldn't.
+ */
+export function feedbackModelText(item: FeedbackItem): string {
+  const walked = feedbackText(item.html ?? "");
+  return walked.ok ? walked.text : "";
+}
+
+/**
+ * One feedback item as data: for a line comment its file and line first, then its text (`feedbackModelText`). Fenced
+ * by the caller. The file is carried as GitHub gives it: `feedbackProblem` has refused one holding what could hide.
  */
 function feedbackBlock(item: FeedbackItem): string {
-  const text = item.text ?? "";
+  const text = feedbackModelText(item);
   if (item.kind !== "line") return text;
   const where = typeof item.line === "number" ? `line ${item.line}` : "a line the diff has since changed (outdated)";
   return [`File: ${item.path ?? "(not given)"}`, `Line: ${where}`, "", text].join("\n");
 }
 
 /**
- * A fence GitHub's page draws in the browser from its source (SMD-5327 PR 2b review pass 7): a Mermaid diagram, a
- * GeoJSON or TopoJSON map, an STL model, or math. `bodyText` keeps such a block as its source, so text in it the drawing
- * never shows (a Mermaid comment, a map's property, TeX's `%` or `\phantom`) would reach the model unseen. A run of
- * three or more backticks or tildes anywhere in a line, its info string's first word one of those, in any case: read
- * over-wide, so such a fence quoted inside a longer one, or after a footnote's label (`[^1]: ```mermaid`), is refused
- * too (SMD-5327 PR 2b review pass 10).
- */
-const RENDERED_FENCE = /(?:`{3,}|~{3,})[ \t]*(mermaid|geojson|topojson|stl|math)(?![A-Za-z0-9_])/i;
-
-/**
- * A line that could open a fence, with its info string: a line holding a run of three or more backticks or tildes
- * anywhere, what follows its first such run read as the info string (SMD-5327 PR 2b review passes 9 and 10). A closing
- * fence's, one inside another block, one after a footnote's label and a code span of three backticks among them, read
- * over-wide: any later run in the line falls in the first run's info string, which then isn't plain.
- */
-const FENCE_LINE = /(?:`{3,}|~{3,})(.*)$/;
-/** An info string a fence may carry here: letters, digits, `_`, `+` and `-` (`ts`, `c++`, `objective-c`), or none. */
-const PLAIN_INFO = /^[A-Za-z0-9_+-]*$/;
-
-/**
- * An autolink as CommonMark reads one (`<https://…>`, `<mailto:…>`, `<user@host>`), holding no backtick: no tag, since
- * a tag's name holds no `:` or `@` (`markupIn`). The page shows an autolink as its own text (review pass 8).
- */
-const AUTOLINK = /<(?:[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>`\x00-\x1f\x7f]*|[A-Za-z0-9.!#$%&'*+/=?^_{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/g;
-/** Raw HTML as CommonMark starts it: `<` then a letter, `!` or `?`, or `</` then a letter. */
-const RAW_HTML = /<(?:[A-Za-z!?]|\/[A-Za-z])/;
-/** An HTML character reference: decimal, hexadecimal or named. */
-const CHAR_REF = /&(?:#[0-9]+|#[xX][0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]*);/;
-
-/**
- * Raw HTML or an HTML character reference anywhere in a Markdown text, code included, named, or null (SMD-5327 PR 2b
- * review passes 8 and 9, a stopgap until PR 2b-2 builds the model's text from GitHub's sanitised HTML). GitHub's
- * `bodyText` is the rendered HTML's text nodes, so it holds what the browser hides: a ruby's `<rp>`, a
- * `<pre lang="mermaid">` the page draws, a closed `<details>`, math or a fence's info string built from references
- * (`&#36;`, `&#x6D;ath`). Raw HTML is `<` then a letter, `!` or `?`, or `</` then a letter. Pass 8 looked for these
- * outside code alone, and every way it told code from prose broke (a span over lines, a table cell, a footnote's
- * indent: review pass 9), so they are looked for everywhere, and code holding `Promise<void>` or `&amp;` is refused
- * too: the maintainer can put it in words, or wait for PR 2b-2. An autolink (`<https://…>`, `<user@host>`) is no HTML:
- * the page shows it as its own text, so it is taken out first and passes; nothing it takes out can be a tag. A
- * reference is looked for before that, so one inside an autolink is found.
- */
-function markupIn(markdown: string): string | null {
-  if (CHAR_REF.test(markdown)) return "an HTML character reference";
-  if (RAW_HTML.test(markdown.replace(AUTOLINK, ""))) return "raw HTML";
-  return null;
-}
-
-/**
- * What GitHub's page draws in the browser from source, or may, in a feedback item's Markdown, or null (SMD-5327 PR 2b
- * review pass 7, the maintainer's call (a)). `bodyText` keeps such content as its source, so what the drawing hides
- * would reach the model while the maintainer never saw it. Refused, anywhere in the Markdown, code included (review
- * pass 9: no code is told from prose until PR 2b-2):
- *   - a Mermaid, GeoJSON, TopoJSON, STL or math fence (RENDERED_FENCE), anywhere in a line (review pass 10);
- *   - a fence whose info string holds more than letters, digits, `_`, `+` and `-` (FENCE_LINE, PLAIN_INFO), so no
- *     escape, reference or second word can name one of those (review pass 9);
- *   - and any `$` (U+0024; DOLLAR_WHY), which may open math (review pass 10, the maintainer's call (a), replacing pass 9's
- *     reading of display and inline math): GitHub reads an escaped `\$` as a math delimiter, a no-break, ideographic or
- *     em space beside a `$` is no space to it, and TeX's errors may hide text, so no reading of math is sure. A price
- *     or a shell variable is refused with it, in code too, until PR 2b-2. The fullwidth `＄` (U+FF04) and the small
- *     `﹩` (U+FE69) pass: GitHub's Markdown opens no math with them (`gh api markdown`, review pass 10).
- */
-export function browserRenderedIn(body: string): string | null {
-  const fence = RENDERED_FENCE.exec(body);
-  if (fence) return `a \`${fence[1].toLowerCase()}\` fence, which the page draws from its source`;
-  for (const line of body.split(/\r\n|\r|\n/)) {
-    const info = FENCE_LINE.exec(line)?.[1].replace(/^[ \t]+|[ \t]+$/g, "");
-    if (info !== undefined && !PLAIN_INFO.test(info)) return "a fence whose info string holds more than letters, digits, `_`, `+` and `-`, which may name what the page draws from its source";
-  }
-  if (body.includes("$")) return `a dollar sign (\`$\`), ${DOLLAR_WHY}`;
-  return null;
-}
-
-/** Why a `$` is refused (`browserRenderedIn` in the Markdown, `feedbackProblem` in the rendered text; review pass 10). */
-const DOLLAR_WHY = "which may open math the page draws from its source: any `$` is refused until PR 2b-2, a price or a shell variable too";
-
-/**
- * Why the feedback can't be briefed, or null (SMD-5327 PR 2b). A model reads an item's rendered text alone
- * (`feedbackBlock`; review pass 7, the maintainer's call (a)), so an item is refused:
- *   - whose body is not empty, with no rendered text from GitHub (`text` absent or null): the read is incomplete, and
- *     the body is never read in its place; or with a blank one: the item holds nothing GitHub shows as text, an image
- *     alone say (review pass 8);
- *   - whose text or body, or a line comment's file, holds a character that doesn't show (text.ts `hiddenIn`, where
- *     ordinary emoji pass); whose body or file holds a text character's lone U+FE0F (`textSelectorIn`), which may
- *     show nothing (not its text, where GitHub writes one for a shortcode the maintainer typed, `:warning:` as `⚠️`,
- *     so that one reaches the model; review pass 10); or whose file holds a tab or a line break, which the round's
- *     findings can't carry on their one line;
- *   - whose body holds raw HTML or a character reference (`markupIn`): `bodyText` is the rendered HTML's text nodes,
- *     so it holds what the browser hides;
- *   - whose body holds what the page draws in the browser from source, or may (`browserRenderedIn`), any `$` among it;
- *   - or whose text holds a `$` (review pass 10).
- * Each is looked for anywhere, code included: until PR 2b-2 reads the rendered HTML, with its real code markers, no
- * code is told from prose (review pass 9, the maintainer's call, replacing pass 8's code reading and pass 7's strip).
+ * Why the feedback can't be briefed, or null (SMD-5327 PR 2b, and PR 2b-2's walk in place of 2b's stopgap). A model
+ * reads an item's text as feedback-html.ts builds it from GitHub's `bodyHTML` (`feedbackModelText`), so an item is
+ * refused:
+ *   - whose body is not empty, with no HTML from GitHub (`html` absent or null): the read is incomplete, and the body
+ *     is never read in its place;
+ *   - whose HTML the walk refuses (`feedbackText`): an element off its whitelist, math or a block the page draws from
+ *     its source, a closed `<details>`, an attribute or class that hides text, HTML not read whole, a reference it
+ *     doesn't read, a code line, suggestion line or table row with a run of 40 spaces before more text, a text
+ *     character's lone U+FE0F in code, or a text that is blank or images alone ("Decided by the maintainer,
+ *     2026-12-21");
+ *   - whose walked text or Markdown, or a line comment's file, holds a character that doesn't show (text.ts
+ *     `hiddenIn`, where ordinary emoji pass); whose file holds a text character's lone U+FE0F (`textSelectorIn`),
+ *     which may show nothing, or a tab or a line break, which the round's findings can't carry on their one line.
  * The round ends before any of it reaches a brief.
  */
 export function feedbackProblem(items: FeedbackItem[]): string | null {
   for (const [i, item] of items.entries()) {
     const label = `the maintainer's feedback R${i + 1}`;
-    if (item.body.trim() !== "" && typeof item.text !== "string") return `${label} has no text as GitHub renders it (bodyText) though its Markdown isn't empty, so the read is incomplete`;
-    if (item.body.trim() !== "" && item.text?.trim() === "") return `${label} holds nothing GitHub shows as text (its bodyText is blank), an image alone say: the maintainer can say it in words`;
-    const where: [string, string][] = [["text", item.text ?? ""], ["Markdown", item.body], ...(item.path === undefined ? [] : [["file's name", item.path] as [string, string]])];
+    if (item.body.trim() !== "" && typeof item.html !== "string") return `${label} has no HTML as GitHub renders it (bodyHTML) though its Markdown isn't empty, so the read is incomplete`;
+    const walked = feedbackText(item.html ?? "");
+    if (!walked.ok) return `${label} holds ${walked.reason}`;
+    const where: [string, string][] = [["text", walked.text], ["Markdown", item.body], ...(item.path === undefined ? [] : [["file's name", item.path] as [string, string]])];
     for (const [name, t] of where) {
       const h = hiddenIn(t);
       if (h) return `${label} holds ${h} in its ${name}, a character that doesn't show`;
-      const s = name === "text" ? null : textSelectorIn(t);
-      if (s) return `${label} holds ${s} in its ${name}, a text character's selector, which may show nothing: the maintainer can drop it (until PR 2b-2)`;
     }
-    if (item.path !== undefined && /[\t\n\r]/.test(item.path)) return `${label} holds a tab or a line break in its file's name, which a finding can't carry on its one line`;
-    const k = markupIn(item.body);
-    if (k) return `${label} holds ${k}, which GitHub's rendered text (bodyText) can carry where the page hides it: the maintainer can rewrite it in plain Markdown, with no HTML or reference, in code too (until PR 2b-2)`;
-    const r = browserRenderedIn(item.body);
-    if (r) return `${label} holds ${r}, so the maintainer may not have seen all it says`;
-    if (item.text?.includes("$")) return `${label} holds a dollar sign (\`$\`) in its text, ${DOLLAR_WHY}`;
+    if (item.path !== undefined) {
+      const s = textSelectorIn(item.path);
+      if (s) return `${label} holds ${s} in its file's name, a text character's selector, which may show nothing: the maintainer can drop it`;
+      if (/[\t\n\r]/.test(item.path)) return `${label} holds a tab or a line break in its file's name, which a finding can't carry on its one line`;
+    }
   }
   return null;
 }

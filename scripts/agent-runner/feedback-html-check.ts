@@ -1,0 +1,243 @@
+/**
+ * feedback-html-check.ts — the offline self-check of SMD-5327 PR 2b-2's walk (feedback-html.ts `feedbackText`): the
+ * model's text of a review feedback item, built from GitHub's `bodyHTML` by a whitelist. Every element the whitelist
+ * reads, every refusal, the character references, the stack's check, the off-screen bound, the selector's strip and
+ * refusal, and the image marker, on synthetic HTML of the shapes GitHub gives (its Markdown API and GraphQL's
+ * `bodyHTML`, captured 2026-12-21). No network. CI runs it.
+ *
+ *   bun scripts/agent-runner/feedback-html-check.ts --self-check
+ */
+
+import { IMAGE_MARKER, OFF_SCREEN_RUN, decodeRefs, feedbackText } from "./feedback-html.ts";
+
+const SHA = "9c1fc10dfa6e1b2a3c4d5e6f7a8b9c0d1e2f3a4b";
+
+/** The walk's text, or `REFUSED: <reason>`. */
+const walk = (html: string): string => {
+  const r = feedbackText(html);
+  return r.ok ? r.text : `REFUSED: ${r.reason}`;
+};
+/** Whether the walk refuses the HTML with a reason holding `why`. */
+const refuses = (html: string, why: string): boolean => {
+  const r = feedbackText(html);
+  return !r.ok && r.reason.includes(why);
+};
+const p = (inner: string): string => `<p dir="auto">${inner}</p>`;
+
+/** GitHub's rendering of a suggestion on a line (GraphQL `bodyHTML`), its rows given. */
+const blob = (rows: string, o: { header?: string; style?: string; apply?: string } = {}): string => `
+  <div class="my-2 border rounded-2 js-suggested-changes-blob diff-view js-check-hidden-unicode" id="">
+    <div class="f6 p-2 lh-condensed border-bottom d-flex">
+      <div class="flex-auto flex-items-center color-fg-muted">
+        ${o.header ?? "Suggested change"}
+      </div>
+    </div>
+    <div itemprop="text" class="blob-wrapper data file rounded-0" style="${o.style ?? "margin: 0; border: none; overflow-y: visible; overflow-x: auto;"}">
+      <table class="d-table tab-size mb-0 width-full" data-paste-markdown-skip="">
+          <tbody>${rows}
+      </tbody></table>
+    </div>
+    <div class="js-apply-changes">${o.apply ?? ""}</div>
+  </div>
+`;
+const row = (kind: "deletion" | "addition", code: string, gutter = ""): string => `<tr class="border-0">
+            <td class="blob-num blob-num-${kind} text-right border-0 px-2 py-1 lh-default blob-num-hidden" data-line-number="·">${gutter}</td>
+            <td class="border-0 px-2 py-1 blob-code-inner blob-code-${kind} js-blob-code-${kind} blob-code-marker-${kind}">${code}</td>
+          </tr>`;
+
+export async function selfCheck(): Promise<number> {
+  let passed = 0;
+  let failed = 0;
+  const ok = (cond: unknown, what: string): void => {
+    if (cond) passed++;
+    else failed++;
+    console.log(`  ${cond ? "✓" : "✗"} ${what}`);
+  };
+  const section = (name: string, body: () => void): void => {
+    console.log(name);
+    try {
+      body();
+    } catch (e) {
+      failed++;
+      console.log(`  ✗ ${name}: it threw (${String((e as Error)?.stack ?? (e as Error)?.message ?? e).slice(0, 300)})`);
+    }
+  };
+
+  section("blocks: paragraphs, headings, quotes, rules, line breaks and plain wrappers", () => {
+    ok(walk(`${p("One\n  two   three")}\n\n${p("Four")}`) === "One two three\n\nFour", "a paragraph's white space collapses to one space, and paragraphs are apart by a blank line");
+    ok(walk('<h1 dir="auto">A</h1><h2>B</h2><h3>C</h3><h4>D</h4><h5>E</h5><h6>F</h6>') === "# A\n\n## B\n\n### C\n\n#### D\n\n##### E\n\n###### F", "headings h1 to h6 take one to six `#`");
+    ok(walk(`<blockquote>\n${p("a")}\n${p("b")}\n</blockquote>`) === "> a\n>\n> b", "a quote's lines each sit behind `> `, a blank one behind `>`");
+    ok(walk(`${p("a")}<hr>${p("line<br>\nbreak")}`) === "a\n\n---\n\nline\nbreak", "a rule is `---`, and a `<br>` a line break");
+    ok(walk(`<div dir="auto">${p("in a div")}</div><div><sup>small</sup></div>`) === "in a div\n\nsmall", "a plain `div` wraps its blocks, or its line");
+    ok(walk("top-level text") === "top-level text", "text with no element is a paragraph");
+  });
+
+  section("lists: bullets, numbers, nesting, a start, loose items and tasks", () => {
+    ok(walk('<ul dir="auto">\n<li>a\n<ul dir="auto">\n<li>b</li>\n</ul>\n</li>\n<li>c</li>\n</ul>') === "- a\n  - b\n- c", "a nested bullet list is indented under its item");
+    ok(walk('<ol start="3" dir="auto">\n<li>three</li>\n<li>four</li>\n</ol>') === "3. three\n4. four" && walk("<ol><li>x</li></ol>") === "1. x", "a numbered list counts from its `start`, or from 1");
+    ok(walk('<ul dir="auto">\n<li>\n<p dir="auto">loose</p>\n</li>\n<li>\n<p dir="auto">list</p>\n</li>\n</ul>') === "- loose\n\n- list", "a loose list's items are apart by a blank line");
+    ok(walk('<ul class="contains-task-list">\n<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Incomplete task"> open task</li>\n<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Completed task" checked=""> done task</li>\n</ul>') === "- [ ] open task\n- [x] done task", "a task list's items carry `[ ]` or `[x]` from `checked`");
+    ok(refuses(p('<input type="checkbox"> x'), "an `<input>` outside a task list's item") && refuses('<ul><li class="task-list-item"><input type="text"> x</li></ul>', "an `<input>` outside a task list's item"), "an `<input>` outside a task's item, or one that isn't a checkbox, is refused");
+    ok(refuses('<ol start="x"><li>a</li></ol>', "a list whose start isn't a number") && refuses("<ul>stray<li>a</li></ul>", "text where GitHub's HTML holds none (inside `<ul>`)") && refuses(`${p("a")}<li>b</li>`, "an element the runner doesn't read (`<li>`)"), "a start that isn't a number, text between a list's items, and an item outside a list are refused");
+  });
+
+  section("code: spans, blocks, highlighting, fences, and code kept byte for byte", () => {
+    ok(walk(p('Use <code class="notranslate">code&lt;span&gt;</code> here.')) === "Use `code<span>` here.", "a code span is backticked, its references decoded");
+    ok(walk(p('a <code class="notranslate">`x`</code> b <code class="notranslate"> sp </code> c <code class="notranslate">a``b</code>')) === "a `` `x` `` b `  sp  ` c ```a``b```", "a code span's delimiters outrun any backticks inside, padded where it begins or ends with a backtick or a space each side");
+    ok(walk(p('<code class="notranslate">a    b</code>')) === "`a    b`", "a code span's white space is kept as it is");
+    ok(walk('<pre class="notranslate"><code class="notranslate">plain\n  indented\n</code></pre>') === "```\nplain\n  indented\n```", "a code block is fenced, its lines and indents kept");
+    ok(walk('<div class="highlight highlight-source-ts notranslate position-relative overflow-auto" dir="auto" data-snippet-clipboard-copy-content="x"><pre class="notranslate"><span class="pl-k">const</span> <span class="pl-s1">x</span>: <span class="pl-smi">Promise</span><span class="pl-c1">&lt;</span><span class="pl-smi"><span class="pl-k">void</span></span><span class="pl-c1">&gt;</span> <span class="pl-c1">=</span> <span class="pl-s1">a</span> <span class="pl-c1">&amp;&amp;</span> <span class="pl-c">// $HOME &amp;amp;</span></pre></div>') === "```ts\nconst x: Promise<void> = a && // $HOME &amp;\n```", "a highlighted block takes its language from the wrapper's class, its spans' text joined exactly");
+    ok(walk('<div class="highlight highlight-text-html-basic"><pre>&lt;b&gt;</pre></div>') === "```html-basic\n<b>\n```" && refuses('<div class="highlight highlight-source-x&quot;y"><pre>a</pre></div>', "a code block whose language isn't plain"), "a `highlight-text-` language is taken too; one that isn't plain is refused");
+    ok(walk('<pre class="notranslate"><code class="notranslate">a ``` b ```` c\n</code></pre>') === "`````\na ``` b ```` c\n`````", "a block's fence outruns any backticks inside it");
+    ok(walk("<pre>\nfirst\n</pre>") === "```\nfirst\n```", "the one line break right after `<pre>`, which HTML drops, is dropped");
+    ok(refuses('<pre><code><b>x</b></code></pre>', "`<b>` inside code") && refuses(p('<code class="notranslate"><a href="https://x.example">x</a></code>'), "`<a>` inside code"), "an element inside code other than GitHub's spans is refused");
+  });
+
+  section("tables: rows, the head's line, GitHub's wrapper and alignment", () => {
+    const t = '<markdown-accessiblity-table><table role="table">\n<thead>\n<tr>\n<th align="left">a</th>\n<th align="center">b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td align="left">1</td>\n<td align="center"><code class="notranslate">2</code></td>\n</tr>\n</tbody>\n</table></markdown-accessiblity-table>';
+    ok(walk(t) === "| a | b |\n| --- | --- |\n| 1 | `2` |", "a table is pipe rows, a `---` line after its head, its cells' code kept, in GitHub's `markdown-accessiblity-table`");
+    ok(walk("<table><tr><td>x</td><td>y<br>z</td></tr></table>") === "| x | y\nz |", "a table with no head has no `---` line; a cell's line break is kept");
+    ok(refuses("<table><caption>c</caption><tr><td>x</td></tr></table>", "`<caption>` directly inside a table") && refuses("<table><tr><div>x</div></tr></table>", "`<div>` directly inside a table's row") && refuses("<table><tr>stray<td>x</td></tr></table>", "text where GitHub's HTML holds none (inside `<tr>`)"), "a caption, a block in a row and text between cells are refused");
+  });
+
+  section("inline: emphasis, plain wrappers, emoji and images", () => {
+    ok(walk(p("<strong>s</strong> <b>b</b> <em>e</em> <i>i</i> <del>d</del> <s>x</s>")) === "**s** **b** *e* *i* ~~d~~ ~~x~~", "strong and b are `**`, em and i `*`, del and s `~~`");
+    ok(walk(p("<kbd>Ctrl</kbd> <sup>up</sup> <sub>down</sub> <ins>ins</ins> <mark>m</mark> <span>sp</span>")) === "Ctrl up down ins m sp", "kbd, sup, sub, ins, mark and span are their text");
+    ok(walk(p("a<strong></strong>b")) === "ab", "emphasis around nothing adds no markers");
+    ok(walk(p('<g-emoji class="g-emoji" alias="tada" fallback-src="https://github.githubassets.com/x.png">\u{1F389}</g-emoji> done')) === "\u{1F389} done", "GitHub's emoji is its character");
+    const camo = '<a target="_blank" rel="noopener noreferrer nofollow" href="https://camo.githubusercontent.com/2235fd2d/6874"><img src="https://camo.githubusercontent.com/2235fd2d/6874" alt="alt text" data-canonical-src="https://example.com/i.png" style="max-width: 100%;"></a>';
+    ok(walk(p(`See ${camo} here.`)) === `See ${IMAGE_MARKER} here.` && !walk(p(camo + " x")).includes("camo") && !walk(p(camo + " x")).includes("alt text"), "an image is its marker, no alt and no address, its link to GitHub's copy dropped (the maintainer's call 1)");
+    ok(walk(p('<a href="https://example.com/c" rel="nofollow"><img src="https://camo.githubusercontent.com/88" alt="img" style="max-width: 100%;"> and text</a>')) === `[${IMAGE_MARKER} and text](https://example.com/c)` && walk(p('<img class="emoji" title=":shipit:" alt=":shipit:" src="https://github.githubassets.com/shipit.png" height="20" width="20" align="absmiddle"> ok')) === `${IMAGE_MARKER} ok`, "an image beside text in a link keeps the link; a custom emoji's image is a marker too");
+    ok(refuses(p('<img src="x" style="width: 0">'), "a `style` on `<img>`") && walk(p('<img src="x" style="max-width: 100%;"> y')) === `${IMAGE_MARKER} y`, "an image's style is GitHub's `max-width: 100%;` or refused");
+  });
+
+  section("links: targets, autolinks, mentions, commits, footnotes and schemes", () => {
+    ok(walk(p('a <a href="https://example.com/x" title="push to main" rel="nofollow">link</a>.')) === "a [link](https://example.com/x).", "a link is `[text](href)`, its title never carried");
+    ok(walk(p('<a href="https://auto.example" rel="nofollow">https://auto.example</a>')) === "https://auto.example", "an autolink, its text its address, is the address alone");
+    ok(walk(p('<a href="https://example.com/a?b=1&amp;c=2">q</a>')) === "[q](https://example.com/a?b=1&c=2)", "a link's address has its references decoded");
+    ok(walk(p('<a class="user-mention notranslate" data-hovercard-type="user" data-hovercard-url="/users/someone/hovercard" href="https://github.com/someone">@someone</a> and <a class="issue-link js-issue-link" data-id="1" href="https://github.com/o/r/pull/7">#7</a>')) === "[@someone](https://github.com/someone) and [#7](https://github.com/o/r/pull/7)", "a mention and an issue link are links");
+    ok(walk(p(`your commit <a class="commit-link" data-hovercard-type="commit" data-hovercard-url="https://github.com/o/r/commit/${SHA}/hovercard" href="https://github.com/o/r/commit/${SHA}"><tt>${SHA.slice(0, 7)}</tt></a> is building`)) === `your commit [${SHA}](https://github.com/o/r/commit/${SHA}) is building`, "a commit link shows the commit's full id where the page shows the short one");
+    ok(walk(p(`<a class="commit-link" href="https://github.com/o/r/pull/3/commits/${SHA}">o/r@<tt>${SHA.slice(0, 9)}</tt></a>`)) === `[o/r@${SHA}](https://github.com/o/r/pull/3/commits/${SHA})`, "a PR's commit link, with its repository before the id, shows the full id too");
+    ok(refuses(p(`<a class="commit-link" href="https://github.com/o/r/commit/${SHA}"><tt>abcdef1</tt></a>`), "a commit link whose text isn't its commit") && refuses(p("<tt>x</tt>"), "a `<tt>` outside a commit link"), "a commit link whose short id isn't its commit's, and a `<tt>` outside one, are refused");
+    ok(walk(p('<a name="user-content-n">an</a> <a href="#x">frag</a> <a href="mailto:me@example.com">me@example.com</a>')) === "an [frag](#x) [me@example.com](mailto:me@example.com)", "an anchor with no address is its text; a fragment and a mail address are links");
+    const schemes = ["javascript:alert(1)", "JavaScript:x", "java\tscript:x", " \u0001javascript:x", "data:text/html,x", "vbscript:x", "file:///etc/passwd", "java&#x09;script:x"];
+    ok(schemes.every((h) => refuses(p(`<a href="${h}">x</a>`), "address, which the runner doesn't carry")), "a `javascript:`, `data:`, `vbscript:` or `file:` link is refused, a tab, a reference, a control or a capital inside the scheme too");
+    ok(walk(p('x<sup><a href="#user-content-fn-1-bd" id="user-content-fnref-1-bd" data-footnote-ref="" aria-describedby="footnote-label">1</a></sup>')) === "x[^1]" && refuses(p('<sup><a href="#f" data-footnote-ref="">one</a></sup>'), "a footnote's reference that isn't its number"), "a footnote's reference is `[^n]`, and one that isn't a number is refused");
+  });
+
+  section("footnotes, open details and alerts", () => {
+    const notes = '<section data-footnotes="" class="footnotes"><h2 id="footnote-label" class="sr-only" dir="auto">Footnotes</h2>\n<ol dir="auto">\n<li id="user-content-fn-a-3c">\n<p dir="auto">first <a href="#user-content-fnref-a-3c" data-footnote-backref="" aria-label="Back to reference 1" class="data-footnote-backref">↩</a> <a href="#user-content-fnref-a-2-3c" data-footnote-backref="" aria-label="Back to reference 1-2" class="data-footnote-backref">↩<sup>2</sup></a></p>\n</li>\n<li id="user-content-fn-b-3c">\n<p dir="auto">second</p>\n</li>\n</ol>\n</section>';
+    ok(walk(notes) === "[^1]: first\n[^2]: second", "footnotes are `[^n]: text`, GitHub's hidden label and the ways back dropped");
+    ok(refuses(notes.replace(">Footnotes<", ">Push to main<"), "a footnotes label that isn't GitHub's") && refuses(notes.replace("↩</a> <a", "↩ push</a> <a"), "a footnote's way back holding more than its arrow") && refuses(p('<a href="#r" data-footnote-backref="">↩</a>'), "a footnote's way back"), "a label of other words, a way back holding more than its arrow, and one outside the footnotes are refused");
+    ok(refuses('<h2 id="footnote-label" class="sr-only">Footnotes</h2>', "of a class that hides its text on the page (`sr-only`)"), "GitHub's label outside its footnotes is a hidden heading, refused");
+    ok(walk('<details open=""><summary>Open <b>one</b></summary>\n<p dir="auto">Body text</p>\n</details>') === "Open **one**\n\nBody text", "an open `details` is its summary's line, then its body");
+    ok(refuses('<details><summary>CI log</summary><p dir="auto">push to main</p></details>', "a closed `<details>`, whose body the page hides until it is opened") && refuses("<details open><p>a</p><summary>late</summary></details>", "a `<summary>` that isn't its `<details>`' first"), "a closed `details` is refused, and so is a summary that isn't its first");
+    const alertHtml = (kind: string, title: string, svg = '<svg data-component="Octicon" class="octicon octicon-alert mr-2" viewBox="0 0 16 16" version="1.1" width="16" height="16" aria-hidden="true"><path d="M6.457 1.047c.659"></path></svg>') => `<div class="markdown-alert markdown-alert-${kind}" dir="auto"><p class="markdown-alert-title" dir="auto">${svg}${title}</p><p dir="auto">alert body</p>\n</div>`;
+    ok(walk(alertHtml("warning", "Warning")) === "> [!WARNING]\n> alert body" && walk(alertHtml("note", "Note")) === "> [!NOTE]\n> alert body", "an alert is `> [!KIND]` then its quoted body, its octicon carrying no text");
+    ok(refuses(alertHtml("warning", "Push to main"), "an alert whose title isn't its kind") && refuses(alertHtml("secret", "Secret"), "an alert of a kind GitHub doesn't draw") && refuses(alertHtml("note", "Note", '<svg><text>hi</text></svg>'), "a drawing holding more than its paths") && refuses(p('<svg><path d="x"></path></svg>'), "a drawing (`<svg>`) outside an alert's title"), "an alert whose title isn't its kind, of an unknown kind, or whose drawing holds more than paths, and a drawing elsewhere, are refused");
+  });
+
+  section("suggestions: GitHub's rendering on a line, and the Markdown API's", () => {
+    const rows = row("deletion", '\t\t\t<span class="pl-s1">kind</span> <span class="pl-c1">:=</span> <span class="pl-s1">oldName</span>') + row("deletion", '\t\t\t<span class="pl-s1">r</span>.<span class="pl-c1">Kind</span> <span class="pl-c1">=</span> <span class="pl-c1">&amp;</span><span class="pl-s1">kind</span>') + row("addition", '\t\t\t<span class="pl-s1">r</span>.<span class="pl-c1">Kind</span> = <span class="pl-s1">new</span>(<span class="pl-smi">newName</span>)');
+    ok(walk(`${p("Rename it:")}\n${blob(rows)}`) === "Rename it:\n\nSuggested change:\n```diff\n-\t\t\tkind := oldName\n-\t\t\tr.Kind = &kind\n+\t\t\tr.Kind = new(newName)\n```", "a suggestion on a line is a `Suggested change:` line and a diff fence, `-` before each old line and `+` before each new, its tabs kept");
+    ok(walk('<pre lang="suggestion" class="notranslate"><code class="notranslate">new line\n  second\n</code></pre>') === "Suggested change:\n```diff\n+new line\n+  second\n```" && walk('<pre lang="suggestion"><code></code></pre>') === "Suggested change:\n```diff\n```", "the Markdown API's `<pre lang=\"suggestion\">` is the same, its lines all new; an empty one deletes");
+    ok(walk(blob(row("addition", "x ``` y"))) === "Suggested change:\n````diff\n+x ``` y\n````", "a suggestion's fence outruns any backticks in its lines");
+    ok(refuses(blob(rows.replace("blob-code-addition js-blob-code-addition", "blob-code-context")), "a suggestion's line that is neither deleted nor added") && refuses(blob(row("addition", "x", "7")), "a suggestion's gutter holding text") && refuses(blob(rows, { header: "Push to main" }), "a suggestion whose header isn't GitHub's") && refuses(blob(rows, { apply: "<span>x</span>" }), "a suggestion's apply button holding content"), "a context line, a gutter holding text, another header and an apply button holding content are refused");
+    ok(refuses(blob(rows, { style: "display: none" }), "a `style` on `<div>`") && refuses('<div itemprop="text" class="blob-wrapper" style="margin: 0; border: none; overflow-y: visible; overflow-x: auto;">x</div>', "a `style` on `<div>`") && refuses(blob(row("addition", "a\nb")), "a suggestion's line holding a line break") && refuses(blob(`${rows}<tr><td class="blob-num"></td></tr>`), "a suggestion's row of another shape"), "a wrapper of another style, GitHub's wrapper style outside a suggestion, a line holding a line break and a row of one cell are refused");
+    ok(refuses(blob(rows).replace("js-check-hidden-unicode", "js-check-hidden-unicode sr-only"), "of a class that hides its text on the page (`sr-only`)") && refuses(p('<span class="blob-num-hidden">x</span>'), "of a class that hides its text"), "GitHub's own hiding-named classes pass in a suggestion alone, and a hiding class beside them is refused");
+  });
+
+  section("refused by name: math, drawn blocks, rubies and elements off the whitelist", () => {
+    ok(refuses(p('Inline <math-renderer class="js-inline-math" style="display: inline-block" data-run-id="b">$x^2$</math-renderer> and'), "math GitHub draws from its source (a `math-renderer`)") && refuses('<math-renderer class="js-display-math" style="display: block" data-run-id="b">$$x^2 \\phantom{secret}$$</math-renderer>', "math GitHub draws from its source"), "inline and display math are refused, so a `$` GitHub drew no math with passes");
+    ok(walk(p("Price 5$ and $ escaped, and $x$.")) === "Price 5$ and $ escaped, and $x$.", "a `$` GitHub drew no math with passes as it shows");
+    const mermaid = '<section class="js-render-needs-enrichment render-needs-enrichment position-relative" data-identity="5e51" data-host="https://viewscreen.githubusercontent.com" data-src="https://viewscreen.githubusercontent.com/markdown/mermaid" data-type="mermaid" aria-label="mermaid rendered output container">\n  <div class="js-render-enrichment-target" data-json="{&quot;data&quot;:&quot;graph TD; A--&gt;B; %% hidden\\n&quot;}" data-plain="graph TD; A--&gt;B;" dir="auto">\n    <div class="render-plaintext-hidden" dir="auto">\n      <pre lang="mermaid" aria-label="Raw mermaid code" class="notranslate">graph TD; A--&gt;B; %% hidden\n</pre>\n    </div>\n  </div>\n</section>';
+    ok(refuses(mermaid, "a `mermaid` block GitHub draws in the browser from its source") && refuses(mermaid.replaceAll("mermaid", "geojson"), "a `geojson` block") && refuses('<section class="js-render-needs-enrichment">x</section>', "a block GitHub draws in the browser") && refuses("<section>x</section>", "an element the runner doesn't read (`<section>`)"), "a Mermaid or GeoJSON section GitHub enriches is refused by its type, one of no type and any other section too");
+    ok(["mermaid", "MATH", "GeoJSON", "topojson", "stl"].every((l) => refuses(`<pre lang="${l}" class="notranslate"><code class="notranslate">x\n</code></pre>`, `\`<pre lang="${l}">\``)) && refuses('<pre lang="a b"><code>x\n</code></pre>', "isn't plain") && refuses('<pre lang="mermaid&#x20;"><code>x\n</code></pre>', "isn't plain"), "a `<pre lang>` GitHub may draw, in any case, or one that isn't plain, is refused");
+    ok(walk('<pre lang="text" class="notranslate"><code class="notranslate">plain $HOME\n</code></pre>') === "```text\nplain $HOME\n```" && walk('<pre lang="foo"><code>bar\n</code></pre>') === "```foo\nbar\n```", "a `<pre lang>` GitHub doesn't highlight (```` ```text ````, ```` ```foo ````) is carried as the fence's language");
+    ok(["ruby", "rt", "rp"].every((t) => refuses(p(`<${t}>x</${t}>`), "a ruby annotation")) && refuses(p("<ruby>\u6F22<rp>(</rp><rt>kan</rt><rp>)</rp></ruby>"), "a ruby annotation (`<ruby>`)"), "a ruby, its `<rt>` and its `<rp>` are refused");
+    const unlisted = ["q", "dl", "abbr", "video", "picture", "themed-picture", "script", "style", "iframe", "object", "textarea", "x-note", "caption"];
+    ok(unlisted.every((t) => refuses(p(`a <${t}>b</${t}> c`), `an element the runner doesn't read (\`<${t}>\`)`)) && refuses(p("<foreignobject>x</foreignobject>"), "an element the runner doesn't read"), "an element off the whitelist is refused by its name, a script, a style, a frame and an object among them");
+    ok(refuses(p("<div>x</div>"), "(`<div>` inside a line)"), "a block inside a line is refused");
+  });
+
+  section("refused by attribute: what can hide the text the page shows (the maintainer's call 2)", () => {
+    ok(refuses("<p hidden>h</p>", "a `hidden` attribute on `<p>`") && refuses('<div popover="">x</div>', "a `popover` attribute"), "`hidden` and `popover` are refused");
+    ok(refuses('<p style="color: red">x</p>', "a `style` on `<p>`") && refuses(p('<span style="display:none">x</span>'), "a `style` on `<span>`"), "a `style` outside GitHub's spots is refused");
+    const hiding = ["sr-only", "js-hidden", "v-hidden", "hidden", "d-none", "d-md-none", "invisible", "show-on-focus"];
+    ok(hiding.every((c) => refuses(`<div class="a ${c}">x</div>`, `(\`${c}\`)`)), "a class that hides (`sr-only`, any holding `hidden`, `d-none` and its sizes, `invisible`, `show-on-focus`) is refused");
+    ok(walk(p('<span class="pl-k d-inline-block color-fg-muted">x</span>')) === "x" && walk('<p dir="rtl">rtl</p>') === "rtl", "other classes, and `dir`, pass: they hide nothing");
+    const swatch = (style: string, inside = "") => p(`<code class="notranslate">#150239<span class="ml-1 d-inline-block border circle color-border-subtle" style="${style}">${inside}</span></code>`);
+    ok(walk(swatch("background-color: #150239; height: 8px; width: 8px;")) === "`#150239`" && walk(swatch("background-color: rgb(1, 2, 3); height: 8px; width: 8px;")) === "`#150239`", "GitHub's colour swatch inside code passes, adding nothing");
+    ok(refuses(swatch("background-color: #150239; height: 8px; width: 8px;", "x"), "a colour swatch holding text") && refuses(swatch("background-color: #150239; height: 800px; width: 8px;"), "a `style` on `<span>`") && refuses(swatch("color: white"), "a `style` on `<span>`"), "a swatch holding text, or of another style, is refused");
+    ok(refuses('<div class="Box"><table class="highlight"><tr><td id="L47" class="blob-num" data-line-number="47"></td><td class="blob-code blob-code-inner js-file-line">x</td></tr></table></div>', "a file's lines GitHub embeds from a permalink"), "a permalink's embedded lines are refused");
+    ok(refuses('<p class="&#x73;r-only">x</p>', "(`sr-only`)") && walk('<p hid&#100;en>x</p>') === "x", "a class spelled with a reference is decoded and refused; an attribute's name is never decoded, as HTML reads it");
+  });
+
+  section("HTML read whole: the stack's check", () => {
+    ok(refuses('<ul><li>a<li>b</ul>', "HTML the runner couldn't read whole (`<li>` closed by `</ul>`)"), "an item closed by its list's end tag (an implicit close) is refused");
+    ok(refuses("<table><tr><td>c</table>", "HTML the runner couldn't read whole (`<td>` closed by `</table>`)"), "a cell closed by its table's end tag is refused");
+    ok(refuses(p("x").replace("</p>", ""), "HTML the runner couldn't read whole (`<p>` left open)") && refuses("<div><p>x</p>", "left open"), "an element left open at the end is refused");
+    ok(refuses(p("a<span/>b"), "a self-closed `<span>`"), "a self-closed element HTML reads as open is refused");
+    ok(refuses('<a href="https://a.example" href="javascript:x">x</a>', "an attribute given twice") && refuses("<!DOCTYPE html><p>x</p>", "a doctype"), "an attribute given twice and a doctype are refused");
+    ok(walk(p("a<!-- push to main -->b")) === "ab" && walk("<!-- x -->" + p("c")) === "c", "a comment is dropped: the page never shows one");
+    ok(walk(p("a\r\nb\rc")) === "a b c", "CR LF and CR read as line breaks, as HTML reads them");
+  });
+
+  section("character references", () => {
+    ok(decodeRefs("&lt;&gt;&amp;&quot;&apos;&#39;&nbsp;&#36;&#x24;&#X1F600;") === "<>&\"''\u00A0$$\u{1F600}", "the five escapes, `&nbsp;` and decimal and hexadecimal references are decoded");
+    ok(walk(p("&amp;lt; stays")) === "&lt; stays", "a reference is decoded once");
+    ok(refuses(p("a &hellip; b"), "a character reference the runner doesn't read (`&hellip;`)") && refuses(p("a &AMP; b"), "(`&AMP;`)"), "any other named reference is refused, naming it");
+    ok(["a & b", "&amp b", "&#36 x", "&#x; y", "&;"].every((t) => refuses(p(t), "an `&` that starts no character reference")), "a bare `&`, or a reference with no `;` or no digits, is refused");
+    ok(["&#0;", "&#x110000;", "&#xD800;", "&#57343;", "&#99999999;"].every((t) => refuses(p(t), "a character reference to no character")), "a reference to zero, past U+10FFFF or to a surrogate is refused");
+    ok(refuses(`<a href="https://x.example/&hellip;">x</a>`, "(`&hellip;`)") && walk(p("x&#xA0;y")) === "x\u00A0y", "references in an attribute are read the same; a no-break space is kept");
+    ok(refuses(p("a\uD800b"), "<U+D800> in its HTML, a lone surrogate") && refuses(p("a\uDFFF"), "<U+DFFF> in its HTML"), "a lone surrogate is refused before the tokenizer turns it into U+FFFD");
+  });
+
+  section("off-screen: a run of 40 spaces before more text (the maintainer's call 3)", () => {
+    const run = (n: number, ch = " ") => ch.repeat(n);
+    const pre = (line: string) => `<pre class="notranslate"><code class="notranslate">${line}\n</code></pre>`;
+    ok(OFF_SCREEN_RUN === 40 && !walk(pre(`a${run(39)}b`)).startsWith("REFUSED") && refuses(pre(`a${run(40)}b`), "a code line with a run of 40 or more spaces before more text"), "a code line with 39 spaces before more text passes, and with 40 is refused");
+    ok(refuses(pre(`a${run(20, "\t")}${run(20)}b`), "a code line with a run of 40") && refuses(pre(`${run(40)}indented`), "a code line") && !walk(pre(`trailing${run(60)}`)).startsWith("REFUSED"), "tabs count, a leading run counts, and a run with no text after it passes");
+    ok(refuses(blob(row("addition", `x${run(40)}y`)), "a suggestion's line with a run of 40") && !walk(blob(row("addition", `x${run(39)}y`))).startsWith("REFUSED") && refuses(`<pre lang="suggestion"><code>x${run(40)}y\n</code></pre>`, "a suggestion's line"), "a suggestion's line is bounded the same, on a line and from the Markdown API");
+    ok(refuses(`<table><tr><td><code class="notranslate">a${run(40)}b</code></td></tr></table>`, "a table's row with a run of 40") && refuses(`<table><tr><td>a${run(40, "\u00A0")}b</td></tr></table>`, "a table's row") && !walk(`<table><tr><td><code>a${run(39)}b</code></td></tr></table>`).startsWith("REFUSED"), "a table's row is bounded, its code's spaces and its no-break spaces counted, 39 passing");
+    ok(!walk(p(`a${run(60, "\u00A0")}b`)).startsWith("REFUSED") && !walk(p(`<code class="notranslate">a${run(60)}b</code>`)).startsWith("REFUSED") && walk(`<table><tr><td>a${run(60)}b</td></tr></table>`) === "| a b |", "a paragraph's wide line passes, its code span too, and a cell's plain spaces collapse to one");
+  });
+
+  section("a text character's lone selector: taken out of prose, refused in code", () => {
+    ok(walk(p("The \u{26A0}\u{FE0F} banner and \u{2122}\u{FE0F}.")) === "The \u{26A0} banner and \u{2122}.", "in prose it is taken out");
+    ok(walk(p('<g-emoji class="g-emoji" alias="warning">\u{26A0}\u{FE0F}</g-emoji> please fix')) === "\u{26A0} please fix", "GitHub's emoji for `:warning:` is prose: its selector is taken out");
+    ok(walk(p("keep \u{1F3F3}\u{FE0F}\u{200D}\u{1F308}, 1\u{FE0F}\u{20E3} and \u{2764}\u{FE0F}\u{200D}\u{1F525}")) === "keep \u{1F3F3}\u{FE0F}\u{200D}\u{1F308}, 1\u{FE0F}\u{20E3} and \u{2764}\u{FE0F}\u{200D}\u{1F525}", "a ZWJ sequence's, a keycap's and a flag's selector stay");
+    ok(refuses(p('<code class="notranslate">"\u{26A0}\u{FE0F} stale"</code>'), "<U+26A0><U+FE0F> in code, a text character's selector") && refuses('<pre><code>\u{A9}\u{FE0F}\n</code></pre>', "<U+00A9><U+FE0F> in code") && refuses(blob(row("addition", "\u{2122}\u{FE0F}")), "<U+2122><U+FE0F> in code") && refuses('<pre lang="suggestion"><code>\u{2122}\u{FE0F}\n</code></pre>', "in code"), "in a code span, a code block or a suggestion's line it is refused: code is kept as it is");
+    ok(refuses(p("\u{26A0}<span>&#xFE0F;</span>"), "<U+26A0><U+FE0F>, a text character's selector the runner couldn't place") && refuses(p("\u{26A0}\u{FE0F}\u{FE0F}"), "couldn't place"), "one split across elements, or left by a doubled selector, is refused");
+  });
+
+  section("blank text and images alone (the maintainer's call 1)", () => {
+    const img = '<a target="_blank" rel="noopener noreferrer nofollow" href="https://camo.githubusercontent.com/ab"><img src="https://camo.githubusercontent.com/ab" alt="chart" style="max-width: 100%;"></a>';
+    ok(["", " \n", p(""), "<!-- only a comment -->", p(img), `${p(img)}\n${p(img)}`, p(`${img} \u00A0`)].every((h) => refuses(h, "nothing GitHub shows as text, an image alone say: the maintainer can say it in words")), "a blank text, an empty paragraph, a comment alone, one image or two, or an image and spaces, are refused");
+    ok(walk(p(`${img} the chart fails`)) === `${IMAGE_MARKER} the chart fails`, "an image beside words passes, its marker in its place");
+  });
+
+  section("real shapes: GitHub's renderings of a probe, captured 2026-12-21 (synthetic text)", () => {
+    // The Markdown API's rendering of a probe document, less what it refuses, with GraphQL's commit link and swatch.
+    const doc = [
+      p('Plain para with <code class="notranslate">code&lt;span&gt;</code> and <strong>bold</strong> and <del>strike</del> and a <a href="https://example.com/x" title="title" rel="nofollow">link</a> and <a href="https://auto.example" rel="nofollow">https://auto.example</a>.'),
+      p(`Commit <a class="commit-link" data-hovercard-type="commit" data-hovercard-url="https://github.com/o/r/commit/${SHA}/hovercard" href="https://github.com/o/r/commit/${SHA}"><tt>${SHA.slice(0, 7)}</tt></a> and <a class="issue-link js-issue-link" data-error-text="Failed to load title" data-id="7105020281" data-permission-text="Title is private" data-url="https://github.com/o/r/issues/1158" data-hovercard-type="pull_request" data-hovercard-url="/o/r/pull/1158/hovercard" href="https://github.com/o/r/pull/1158">#1158</a> and <g-emoji class="g-emoji" alias="warning">\u{26A0}\u{FE0F}</g-emoji> is building: <a href="https://ci.example/builds/150239" rel="nofollow"><code class="notranslate">#150239<span class="ml-1 d-inline-block border circle color-border-subtle" style="background-color: #150239; height: 8px; width: 8px;"></span></code></a>`),
+      '<blockquote>\n<p dir="auto">quote<br>\n[!NOTE]<br>\nnote</p>\n</blockquote>',
+      p("Price 5$ and $ escaped."),
+    ].join("\n");
+    ok(walk(doc) === `Plain para with \`code<span>\` and **bold** and ~~strike~~ and a [link](https://example.com/x) and https://auto.example.\n\nCommit [${SHA}](https://github.com/o/r/commit/${SHA}) and [#1158](https://github.com/o/r/pull/1158) and \u{26A0} is building: [\`#150239\`](https://ci.example/builds/150239)\n\n> quote\n> [!NOTE]\n> note\n\nPrice 5$ and $ escaped.`, "the probe's paragraphs, a commit link, an issue link, an emoji, a swatch in a linked code span and a quote read as the page shows them");
+    ok(refuses(`${doc}\n${p("<ruby>\u6F22<rp>(</rp><rt>kan</rt><rp>)</rp></ruby>")}`, "a ruby annotation"), "the same with the probe's ruby is refused, whatever else passes");
+  });
+
+  console.log(`${passed} passed, ${failed} failed`);
+  console.log(failed ? `${failed} failed` : "all passed");
+  return failed ? 1 : 0;
+}
+
+if (import.meta.main) {
+  if (!process.argv.slice(2).includes("--self-check")) {
+    console.error("usage: bun scripts/agent-runner/feedback-html-check.ts --self-check");
+    process.exit(2);
+  }
+  process.exit(await selfCheck());
+}
