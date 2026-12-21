@@ -2647,26 +2647,39 @@ and MCP alike (SMD-5001 PR 2):
   record (or the read) names the text the writer wrote; with neither, the text as
   board-sync last copied it, whose `copiedAt` and `linearUpdatedAt` the answer gives, as
   the copy may lag Linear by a pass. No hashes and no readable copy is
-  `PROVENANCE_NO_BOARD_COPY`.
+  `PROVENANCE_NO_BOARD_COPY`. A hash is of the text as Linear holds it: Linear rewrites
+  the markdown it is sent, so a writer hashes what it reads back, never what it sent, or
+  its record names a text no copy holds. The read says of each record whether its hashes
+  are the copy's (`matchesCopy`, the server's own comparison; null with no copy).
+- **One exact text.** A class is of one text: after an edit the new text is `unknown`
+  until it is recorded, and the operator's vouch for the old text does not carry over. A
+  writer's record of the old text stays open against the old hashes.
 - **Sources.** At most 50 `{kind, ref}`, each kept once in one spelling (a sha and a
   uuid lower-cased, a ticket key upper-cased, a pull request's `#` dropped and its
   `owner/repo` lower-cased; a control character in a ref a space). A `thought` counts when
   the thought is at operator trust; a `commit` or `pr` is recorded unchecked, for the
   runner to check (SMD-5001 PR 3; nothing checks them yet); a `ticket` counts when its own
-  text is trusted, one level deep; any other kind is outside.
+  text is trusted, one level deep; any other kind is outside. 176 classes a ref of one of
+  these four kinds in another shape outside; the server refuses it instead
+  (`REFUSED_PROVENANCE_INPUT`, `sources`), naming the shapes, so a pull request given as
+  its URL is said rather than tainting the text (a link is kind `url`).
 - **The class.** `trusted` by the operator when an operator key's open record cites no
   source, whatever any other record says; otherwise `outside` when any open record is (an
   outside source, an agent key's record citing nothing, a writer of neither kind),
   `trusted` when at least one counts and none is outside, `unknown` when none counts. A
   writer's kind is the lower of the kind stored on its record and its kind now, and a
-  writer whose keys are all revoked counts only when its record is outside.
+  writer whose keys are all revoked counts only when its record is outside. So a text an
+  agent wrote from a conversation, citing nothing, is outside: only the operator's vouch
+  makes it trusted, and the agent's record still says what it drew on (in `note`).
 - **Who may write.** A key with write scope whose agent holds a key not revoked; the
   envelope states the write scope as the approvals' does. The same record again is
-  `unchanged`; another by the same key of the same text replaces its open one. A
-  withdrawal closes one record: an operator key any, any other key its own.
+  `unchanged`; another by the same agent (any of its keys) of the same text replaces its
+  open one. A withdrawal closes one record: an operator key any, any other key its own
+  agent's.
 - **Reading.** The read takes no actor: any key with the read tool reads every record,
-  notes included. It gives the open records of the text read whole (`thisText` true) and
-  the newest 100 of the rest. Over MCP the value is the answer's JSON whole, as the
+  notes included. It gives the open records of the text read whole and the newest 100 of
+  the rest; `thisText` marks a record of the text read, open or closed (the open ones are
+  those its class counts). Over MCP the value is the answer's JSON whole, as the
   approvals' is (a filing session and the runner read record ids, sources and hashes
   from it); the text quotes every ref, note and writer's name on one line, cut.
 
@@ -2676,15 +2689,17 @@ Their refusals, beside `WRITE_SCOPE_REQUIRED` and `REFUSED_NO_ACTIVE_KEY` above:
 | --- | --- | --- |
 | `PROVENANCE_UNATTRIBUTED` | 503 | The key's agent id is not to hand: the registry is away (retryable), misconfigured, or knows no agent for the key (`registry_unknown`). |
 | `PROVENANCE_NO_BOARD_COPY` | 422 | No hashes named, and the brain holds no readable copy of the ticket: `problem` as `APPROVAL_NO_BOARD_COPY`'s. Not retryable. |
-| `REFUSED_PROVENANCE_INPUT` | 400 | A malformed argument, `problem` naming it (`ticket`, `sources`, `note`, `pin` for one hash alone or a malformed one, or `other`), the database's words in the MCP text. |
+| `REFUSED_PROVENANCE_INPUT` | 400 | A malformed argument, `problem` naming it (`ticket`, `sources` — a ref of a known kind in another shape among them, `note`, `pin` for one hash alone, or `other`), the database's or the server's words in the MCP text. |
 
-A NUL in the ticket, a source or the note is refused `REFUSED_INPUT` (400) by the
-operation's schema, as is an id that is no uuid. Each writer is one statement in its own
+A NUL or a lone surrogate in the ticket, a source or the note is refused
+`REFUSED_INPUT` (400) by the operation's schema, as are a hash that is not 64
+hexadecimal digits and an id that is no uuid. Each writer is one statement in its own
 READ COMMITTED transaction holding the ticket's lock (174's). A role without the claims
 group's grants on `ticket_text_provenance` has the provenance calls fail, naming the
-table, and an approval by a decider not of operator kind with them; 176 carries them to
-every role holding the claims group. Preflight's `provenance` row checks the functions
-and the grants.
+table, and with SELECT missing an approval by a decider not of operator kind, and
+`ticket_approvals` whole wherever such an approval is open; 176 carries them to every
+role holding the claims group. Preflight's `text provenance` row (025's lineage row is
+`provenance`) checks the functions and the grants.
 
 ### Validity (SMD-3887)
 

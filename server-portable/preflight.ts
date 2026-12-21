@@ -493,7 +493,7 @@ const FORGOTTEN_TIMEOUT_MS = 10_000;
 const DIRECT_CHECKS = [
   "vector extension",
   "atomic capture", "write privileges", "fingerprint backfill", "audit trail", "audit events", "lineage", "agent identity",
-  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "claim place", "review list", "priority", "open items", "deliverables", "approvals", "support", "link words", "validity", "subject repository", "thought mentions", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
+  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "claim place", "review list", "priority", "open items", "deliverables", "approvals", "text provenance", "support", "link words", "validity", "subject repository", "thought mentions", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
   "candidate scan", "walk index", "chunk context", "trigram index", "thought indexes", "embedding contract", "vector models",
   "updated_at trigger", "re-embed pass", "consolidate pass", "proposals", "settled parts", "retag pass", "priority findings", "threads", "migration ledger", "plugin tables", "schema version", "query log", "tier", "workers", "sleep", "tasks", "slot relay",
 ];
@@ -3051,7 +3051,8 @@ if (configFailed) {
         }
 
         /**
-         * Migration 176's ticket text provenance (SMD-5001 PR 2): the functions the provenance tools call, under 176's
+         * Migration 176's ticket text provenance (SMD-5001 PR 2), the `text provenance` row (025's lineage row is
+         * `provenance`: review pass 1): the functions the provenance tools call, under 176's
          * signatures, and the server role's grants on ticket_text_provenance — the claims group's, which 176 carries to
          * every role holding INSERT on work_claims, as 174 does its own. Soft, as 174's row is: a role without them is
          * refused the provenance calls, and an approval read through 176's class, alone, naming the table. Nothing to read
@@ -3069,22 +3070,24 @@ if (configFailed) {
             .then((r) => r as GrantsRow[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
           const pv = Array.isArray(pRows) ? pRows[0] : null;
           if (!pv) {
-            add("provenance", "warn", `could not verify: ${(pRows as Error).message}`, "The check reads ticket_text_provenance and 176's functions in public; the message says why it failed.");
+            add("text provenance", "warn", `could not verify: ${(pRows as Error).message}`, "The check reads ticket_text_provenance and 176's functions in public; the message says why it failed.");
           } else if (!pv.has_table) {
-            add("provenance", "skip", "not checked — ticket_text_provenance does not exist (migration 176 not applied)");
+            add("text provenance", "skip", "not checked — ticket_text_provenance does not exist (migration 176 not applied)");
           } else if (pv.missing.length) {
-            add("provenance", "fail", `migration 176's ${pv.missing.join(", ")} missing under 176's signature; the provenance tools call them`,
+            add("text provenance", "fail", `migration 176's ${pv.missing.join(", ")} missing under 176's signature; the provenance tools call them`,
                 ledgerRemedy("176", "Apply db/migrations/176_ticket_text_provenance.sql."));
           } else if (pv.ungranted?.length) {
             // What each grant breaks: SELECT every provenance tool, and an approval by a decider not of operator kind
             // (approve_ticket classes its text, ticket_approvals reads that class); UPDATE both writers (a record is
             // read FOR UPDATE, and a withdrawal closes one); INSERT record_ticket_text alone.
-            const fails = pv.ungranted.some((g) => g.endsWith(" SELECT")) ? "every provenance tool, and approve_ticket and ticket_approvals on a decider not of operator kind, fail"
+            // ticket_approvals reads every approval in one statement, so one by a decider not of operator kind fails the
+            // whole read (review pass 1).
+            const fails = pv.ungranted.some((g) => g.endsWith(" SELECT")) ? "every provenance tool, approve_ticket by a decider not of operator kind, and ticket_approvals whole wherever such a decider's approval is open, fail"
               : pv.ungranted.some((g) => g.endsWith(" UPDATE")) ? "record_ticket_text and withdraw_ticket_text fail" : "record_ticket_text fails";
-            add("provenance", "warn", `the server's role holds no ${pv.ungranted.join(", ")}: ${fails} naming the table, and nothing else does`,
+            add("text provenance", "warn", `the server's role holds no ${pv.ungranted.join(", ")}: ${fails} naming the table, and nothing else does`,
                 "Grant the claims group (SMD-5001): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups claims (db/README.md, Grants for a capturing role).");
           } else {
-            add("provenance", "ok", "record_ticket_text, withdraw_ticket_text and ticket_text_provenance present; the server's role holds the claims group's grants on ticket_text_provenance");
+            add("text provenance", "ok", "record_ticket_text, withdraw_ticket_text and ticket_text_provenance present; the server's role holds the claims group's grants on ticket_text_provenance");
           }
         }
 

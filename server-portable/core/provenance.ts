@@ -29,6 +29,28 @@ export type TicketTextProvenanceCode = "REFUSED_PROVENANCE_INPUT";
 const inputRefused = (e: ProvenanceInputRefused) => refuse({ code: "REFUSED_PROVENANCE_INPUT", retryable: false, problem: e.problem, message: e.message });
 /** 176 found no agent for the key: the registry knows none by its name, and the server holds none (registry_unknown). */
 const unattributed = () => refuse({ code: "PROVENANCE_UNATTRIBUTED", retryable: false, cause: "registry_unknown" });
+/**
+ * The shapes 176 reads a source of a known kind in (ob1_text_source_class), each matched on the ref cleaned and
+ * upper-cased as ticketOf does, so case is no matter. 176 classes a ref of a known kind in any other shape outside,
+ * which taints the text for every decider but the operator; a pull request given as its URL is the likely slip, so the
+ * server refuses it, naming the shapes and kind `url` (review pass 1).
+ */
+const SOURCE_SHAPES: Record<string, { shape: RegExp; words: string }> = {
+  thought: { shape: /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/, words: "a thought's id (a uuid)" },
+  commit: { shape: /^[0-9A-F]{7,40}$/, words: "a sha, 7 to 40 hexadecimal digits" },
+  pr: { shape: /^(?:(?:[A-Z0-9_.-]+\/[A-Z0-9_.-]+)?#)?[1-9][0-9]{0,9}$/, words: "12, #12 or owner/repo#12" },
+  ticket: { shape: /^[A-Z][A-Z0-9]{1,15}-[1-9][0-9]{0,9}$/, words: "a ticket key such as SMD-3379" },
+};
+/** The first source of a known kind whose ref 176 would read in no shape of its kind, in words; null when none. */
+function misshapen(sources: { kind: string; ref: string }[] | undefined): string | null {
+  for (const x of sources ?? []) {
+    const kind = x.kind.trim().toLowerCase();
+    const known = SOURCE_SHAPES[kind];
+    const ref = ticketOf(x.ref);
+    if (known && !known.shape.test(ref)) return `a source of kind ${kind} takes ${known.words}, not ${JSON.stringify(x.ref.slice(0, 80))}${kind === "pr" || kind === "commit" ? "; cite a link as kind url" : ""}`;
+  }
+  return null;
+}
 /** A hash as 176 compares it: trimmed and lower-cased (176 does the same; done here so the store sends one spelling). */
 const pin = (h: string | undefined) => h?.trim().toLowerCase();
 
@@ -36,6 +58,8 @@ export async function recordTicketText(ctx: Ctx, principal: Principal, input: In
   if (principal.scope !== "write") return writeScopeRequired(principal);
   const away = unattributedAs("PROVENANCE_UNATTRIBUTED", principal);
   if (away) return away;
+  const shape = misshapen(input.sources);
+  if (shape) return refuse({ code: "REFUSED_PROVENANCE_INPUT", retryable: false, problem: "sources", message: shape });
   const a = await asked(ProvenanceInputRefused, async () => (await ctx.store()).recordTicketText({
     ticket: input.ticket, sources: input.sources, note: input.note,
     titleSha256: pin(input.title_sha256), descriptionSha256: pin(input.description_sha256),

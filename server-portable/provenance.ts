@@ -31,8 +31,13 @@ export type ProvenanceRecord = {
   /** The record that replaced this one. */
   closedBy: string | null;
   withdrawnBy: { name: string; agentId: string | null } | null;
-  /** The read's: an open record of the text the read named. */
+  /** The read's: a record of the text the read named, open or closed (the open ones, closedAt null, are those its class counts). */
   thisText?: boolean;
+  /**
+   * The read's, the server's own: the record's hashes are the copy's now; null when the brain holds no readable copy. A
+   * writer hashing what it sent rather than what Linear holds names a text the copy never holds (review pass 1).
+   */
+  matchesCopy?: boolean | null;
 };
 /** The text a writer's call named: its two hashes, from the copy or the writer, and, from the copy, when it was copied. */
 export type RecordedText = { titleSha256: string; descriptionSha256: string; from: TextFrom; copiedAt: string | null; linearUpdatedAt: string | null };
@@ -166,7 +171,11 @@ export function normaliseProvenanceRead(r: unknown, what: string): ProvenanceRea
   if ((read === null) !== (o.class == null)) return bad(what, "a read's class");
   return {
     ticket: o.issue, copy, text: read, class: o.class == null ? null : normaliseTextClass(o.class, what),
-    records: (o.records as unknown[]).map((x) => normaliseProvenanceRecord(x, what)),
+    records: (o.records as unknown[]).map((x) => {
+      const rec = normaliseProvenanceRecord(x, what);
+      rec.matchesCopy = "titleSha256" in copy ? rec.titleSha256 === copy.titleSha256 && rec.descriptionSha256 === copy.descriptionSha256 : null;
+      return rec;
+    }),
     historyTruncated: o.history_truncated, more,
   };
 }

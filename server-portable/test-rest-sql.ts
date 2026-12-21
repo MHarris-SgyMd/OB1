@@ -8478,6 +8478,21 @@ console.log("\n[44] Ticket text provenance through both doors (SMD-5001 PR 2, mi
     ]);
     // A capture key's MCP session lists no writer: the call names a tool it does not hold.
     const hookMcp = await mcp("withdraw_ticket_text", { id: rec?.id ?? "" }, KEYS.hook).then(() => "", (e: Error) => e.message);
+    // Review pass 1: a lone surrogate in a source is the schema's 400, never jsonb's 500; a pull request given as its URL
+    // is refused naming the shapes, never recorded outside; the read says whether each record's hashes are the copy's.
+    const [surrogate, prUrl, noneRead] = await Promise.all([
+      rest("POST", `/v1/provenance/${T}`, { sources: [{ kind: "url", ref: "x\ud800" }] }, KEYS.rival),
+      rest("POST", `/v1/provenance/${T}`, { sources: [{ kind: "pr", ref: "https://github.com/o/r/pull/12" }] }, KEYS.rival),
+      rest("GET", `/v1/provenance/${NONE}`),
+    ]);
+    const prUrlMcp = await mcp("record_ticket_text", { ticket: T, sources: [{ kind: "pr", ref: "https://github.com/o/r/pull/12" }] }, KEYS.rival);
+    const unchangedRead = await rest("GET", `/v1/provenance/${T}`);
+    assert(surrogate.status === 400 && surrogate.body.code === "REFUSED_INPUT" && /lone surrogate/.test(JSON.stringify(surrogate.body))
+        && prUrl.status === 400 && prUrl.body.code === "REFUSED_PROVENANCE_INPUT" && prUrl.body.problem === "sources"
+        && prUrlMcp.isError && prUrlMcp.text.includes("a source of kind pr takes 12, #12 or owner/repo#12") && prUrlMcp.text.includes("cite a link as kind url")
+        && (unchangedRead.body.records as Rec[]).length === 1 && (unchangedRead.body.records as { matchesCopy?: boolean | null }[])[0].matchesCopy === true
+        && (noneRead.body.records as { matchesCopy?: boolean | null; textFrom?: string }[])[0]?.matchesCopy === null && noneRead.body.text === null,
+      `a lone surrogate is 400 REFUSED_INPUT; a pull request as its URL 400 naming the shapes over both doors, nothing recorded; the copy's record matches it, and with no copy matchesCopy is null (${[surrogate, prUrl].map((a) => `${a.status} ${a.body.code}`).join(", ")}; ${(unchangedRead.body.records as Rec[]).length})`);
     assert(noCopy.status === 422 && noCopy.body.code === "PROVENANCE_NO_BOARD_COPY" && noCopy.body.problem === "no_copy" && noCopy.body.retryable === false && noCopy.body.ticket === NONE
         && named.status === 200 && named.body.outcome === "recorded" && (named.body.record as Rec).textFrom === "writer" && (named.body.class as Cls).class === "outside"
         && badSource.status === 400 && badSource.body.code === "REFUSED_PROVENANCE_INPUT" && badSource.body.problem === "sources"

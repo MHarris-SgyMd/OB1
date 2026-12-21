@@ -16554,6 +16554,42 @@ console.log("\n[47] Ticket text provenance in the core and the words (SMD-5001 P
   assert(/an operator key's open record cites no source \(the operator vouching for it\)/.test(desc) && /Record only what you drew on/.test(desc) && /nothing checks them yet/.test(desc)
       && SPECS.record_ticket_text.annotations.idempotentHint === false && SPECS.withdraw_ticket_text.annotations.destructiveHint === true && SPECS.ticket_text_provenance.annotations.readOnlyHint === true,
     "record_ticket_text's description says how a text's class is decided, that a record is the key's word, and that GitHub sources go unchecked yet; the withdrawal is destructive, the read read-only");
+
+  // Review pass 1. A ref of a known kind in no shape of its kind is refused before the store, naming the shapes; any
+  // spelling 176 reads passes, case and surrounding space aside.
+  asked.length = 0;
+  const shaped = (kind: string, ref: string) => caught(recordTicketText(core({ outcome: "recorded", code: null, record: recordJ(), replaced: null, text: textJ, class: classJ }) as never, P, { ticket: "SMD-7", sources: [{ kind, ref }] } as never));
+  const misshapen = await Promise.all([["pr", "https://github.com/o/r/pull/12"], ["PR", "owner/repo12"], ["commit", "abc12"], ["thought", "not-a-uuid"], ["ticket", "SMD-0"]].map(([k, r]) => shaped(k, r)));
+  const askedAfterBad = asked.length;
+  const wellShaped = await Promise.all([["pr", "12"], [" PR ", " #12 "], ["pr", "Owner/Repo.js#12"], ["commit", "ABCDEF1"], ["thought", ID.toUpperCase()], ["ticket", "smd-7"], ["url", "https://github.com/o/r/pull/12"]].map(([k, r]) => shaped(k, r)));
+  const m0 = misshapen[0].ok ? null : misshapen[0].refusal as { code?: string; problem?: string; message?: string };
+  assert(misshapen.every((o) => !o.ok && o.refusal.code === "REFUSED_PROVENANCE_INPUT" && (o.refusal as { problem?: string }).problem === "sources") && askedAfterBad === 0
+      && m0?.message === 'a source of kind pr takes 12, #12 or owner/repo#12, not "https://github.com/o/r/pull/12"; cite a link as kind url'
+      && wellShaped.every((o) => o.ok) && asked.length === wellShaped.length,
+    `a pull request as its URL, a repository without its #, a short sha, a thought that is no uuid and a ticket with a leading zero are refused naming the shapes, before the store; every spelling 176 reads, and a URL of kind url, passes (${misshapen.map((o) => (o.ok ? "ok" : o.refusal.code)).join(", ")}; ${m0?.message})`);
+
+  // The read: each record's matchesCopy, the server's own; with no text read no record is "of another text"; the
+  // outside quoted with its record's id, and what changes the class said.
+  const other = "66666666-6666-4666-8666-666666666666";
+  const mixed = normaliseProvenanceRead(readJ({ records: [{ ...recordJ(), this_text: true }, { ...recordJ({ id: other, title_sha256: "c".repeat(64), text_from: "writer" }), this_text: false }] }), "t");
+  const noCopy = normaliseProvenanceRead(readJ({ copy: { problem: "none", problem_code: "no_copy" }, text: null, class: null, records: [{ ...recordJ(), this_text: false }], history_truncated: false, more: 0 }), "t");
+  const mixedText = text(say.renderTicketTextProvenance({ ok: true, value: mixed } as never)).split("\n");
+  const noCopyText = text(say.renderTicketTextProvenance({ ok: true, value: noCopy } as never)).split("\n");
+  const unknownRead = text(say.renderTicketTextProvenance({ ok: true, value: normaliseProvenanceRead(readJ({ class: { class: "unknown", by: null, records: 0, why: "no provenance record for this text", outside: [], unchecked: [] }, records: [] }), "t") } as never));
+  const namedReply = text(say.renderRecordTicketText({ ok: true, value: { ...(recorded.ok ? recorded.value : {}), text: { titleSha256: H, descriptionSha256: D, from: "writer", copiedAt: null, linearUpdatedAt: null } } } as never));
+  assert(mixed.records[0].matchesCopy === true && mixed.records[1].matchesCopy === false && noCopy.records[0].matchesCopy === null
+      && mixedText[3].endsWith("; open") && mixedText[4].endsWith("; open, of another text; its hashes are not the copy's")
+      && noCopyText[1] === "No text to class: name one by title_sha256 and description_sha256." && noCopyText[3]?.endsWith("; open")
+      && mixedText[1].includes(`outside: record ${ID} ${JSON.stringify(`${INJECTED.replace("\n", " ")}: a source of kind url counts as outside`)}`)
+      && mixedText[1].endsWith("To change it: the agent that wrote an outside record, or the operator, withdraws it (withdraw_ticket_text, by the record's id); the operator's record citing no source vouches for the text whatever else is recorded.")
+      && unknownRead.includes("To change it: record where the text came from (record_ticket_text), or have the operator vouch for it")
+      && namedReply.includes("You named the text by its hashes: once board-sync has copied the ticket, ticket_text_provenance says whether they are the copy's (matchesCopy)"),
+    `the read marks each record matchesCopy against the copy, null with none; a record is "of another text" only when a text was read; each outside entry is quoted with its record's id, and an outside or unknown class says what changes it; a writer naming its hashes is told how to check them against the copy (${mixedText[4]?.slice(-70)} | ${noCopyText[3]?.slice(-20)})`);
+  const recDesc = SPECS.record_ticket_text.description;
+  assert(/read the ticket back from Linear and hash what it returns, never the text you sent/.test(recDesc) && /the operator's vouch for the old text does not carry over/.test(recDesc)
+      && /citing nothing, is outside: only the operator's vouch makes it trusted/.test(recDesc) && /any of its keys/.test(recDesc) && /never a URL/.test(recDesc)
+      && /open or closed/.test(SPECS.ticket_text_provenance.description),
+    "record_ticket_text's description says to hash the text Linear holds, that a class is of one exact text, that an agent's text citing nothing is outside, that a record is its agent's, and that a pull request is never a URL; the read's says thisText marks closed records too");
 }
 
 report();
