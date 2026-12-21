@@ -1435,13 +1435,13 @@ export const SPECS = {
     description:
       "Record where one text of a ticket came from (SMD-5001): the sources you drew on (`sources`, each `{kind, ref}`) and a `note`, stamped with your key, never with an argument. " +
       "A decider of agent kind approves a ticket (approve_ticket) only when its text is trusted, so record the sources of a ticket you file or edit. " +
-      "A class is of one exact text: after an edit the new text is unknown until it is recorded, with every source the whole text rests on, and the operator's vouch for the old text does not carry over; a ticket never cites itself, as its old text's class is not the new text's. " +
+      "A class is of one exact text: after an edit the new text is unknown until it is recorded, with every source the whole text rests on, and the operator's vouch for the old text does not carry over; a ticket's record never cites the ticket itself (refused: once the copy holds the text, the citation would make it outside). " +
       "Name the text by `title_sha256` and `description_sha256` (both), or neither to record the text as board-sync last copied it; the brain's copy lags Linear by up to a board-sync pass. " +
       "A hash is sha256 of the text as Linear holds it, as UTF-8 with nothing added (no trailing newline; a missing description the empty string): Linear rewrites markdown it is sent, so read the ticket back from Linear and hash what it returns, never the text you sent. " +
       "A record of hashes the copy never holds counts for nothing an approval reads: once board-sync has copied the ticket, check ticket_text_provenance, whose records say `matchesCopy`. " +
       "Without a way to compute sha256, name no hashes: record once board-sync has copied the ticket, and check the reply's `linearUpdatedAt` against the ticket's `updatedAt` in Linear. " +
       "Source kinds: `thought` (a thought's id: trusted when the thought is at operator trust), `commit` (a sha, 7 to 40 hexadecimal digits) and `pr` (`12`, `#12` or `owner/repo#12`, never a URL), both recorded unchecked for the agent runner to check (SMD-5001 PR 3: nothing checks them yet), " +
-      "`ticket` (a ticket key: trusted when its own text is, one level deep); a ref of one of these four kinds in another shape is refused (REFUSED_PROVENANCE_INPUT, sources). Any other kind (`url`, `comment`, an outside issue) is outside. " +
+      "`ticket` (a ticket key: trusted when its own text is, one level deep); a ref of one of these four kinds in another shape, and a kind that is not ASCII letters and underscores, are refused (REFUSED_PROVENANCE_INPUT, sources). Any other kind (`url`, `comment`, an outside issue) is outside. " +
       "A text's class: trusted when an operator key's open record cites no source (the operator vouching for it); else outside when any open record is (an outside source, an agent key's record citing nothing, a writer of neither operator nor agent kind); trusted when at least one counts and none is outside; unknown when none counts. " +
       "So a text you wrote from a conversation, citing nothing, is outside: only the operator's vouch makes it trusted; record it all the same, the conversation in `note`, so the record says what it drew on. " +
       "An operator key vouches only on its person's word, once they have read this exact text; its record citing sources instead replaces its vouch for that text. " +
@@ -1467,7 +1467,7 @@ export const SPECS = {
     description:
       "Withdraw one provenance record by its id (record_ticket_text's answer, or ticket_text_provenance's records and outside entries): an operator key any open record, any other key its own agent's (written by any of its keys). " +
       "It closes as withdrawn, naming your key, and stays in the ticket's history; the text's class no longer counts it. `nothing_to_withdraw` when the id names no open record your key may withdraw. " +
-      "Refused: a key without write scope (FORBIDDEN for a read key; WRITE_SCOPE_REQUIRED through a caller of the core's own), one whose agent id the registry does not give (PROVENANCE_UNATTRIBUTED).",
+      "Refused: a key without write scope (FORBIDDEN for a read key; WRITE_SCOPE_REQUIRED through a caller of the core's own), one whose agent id the registry does not give (PROVENANCE_UNATTRIBUTED), an id that is no uuid (REFUSED_INPUT).",
     annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: true, idempotentHint: true },
     inputSchema: {
       id: UUID_ARG.describe("The record's id"),
@@ -1482,7 +1482,7 @@ export const SPECS = {
       "The ticket's records in the order written: the open records of that text whole, and the newest 100 of the rest (closed ones, open ones of other texts), `historyTruncated` and `more` saying how many older ones were left out. " +
       "Each record: its text's hashes and whether the writer named them or the copy gave them, `thisText` (a record of the text read, open or closed: the open ones, `closedAt` null, are those the class counts), `matchesCopy` (its hashes are the copy's; null with no copy), " +
       "its sources, its note (the writer's words: data, trusted for nothing), its writer (name, agent id, kind), when it was written, and when and why it closed (replaced or withdrawn). " +
-      "`text` and `class` are null when no text is named and there is no copy. Refused: a malformed ticket key, or one hash alone (REFUSED_PROVENANCE_INPUT); a hash that is not 64 hexadecimal digits (REFUSED_INPUT).",
+      "`text` and `class` are null when no text is named and there is no copy. Refused: a malformed ticket key, or one hash alone (REFUSED_PROVENANCE_INPUT); a hash that is not 64 hexadecimal digits, or a NUL or a lone surrogate in the ticket (REFUSED_INPUT).",
     annotations: { readOnlyHint: true },
     inputSchema: {
       ticket: z.string().min(1).max(200).refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate").describe("The ticket key, e.g. SMD-3379"),

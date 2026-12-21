@@ -8624,7 +8624,8 @@ console.log("\n[44] Ticket text provenance through both doors (SMD-5001 PR 2, mi
     const after = await rest("GET", `/v1/provenance/${T}`);
     assert(!out.isError && out.sc.outcome === "withdrawn" && (out.sc.record as Rec).closeReason === "withdrawn" && (out.sc.record as Rec).withdrawnBy?.name === "rival"
         && out.text.startsWith(`Withdrew ${T}'s record ${rec?.id}`) && outAgain.status === 200 && outAgain.body.outcome === "nothing_to_withdraw"
-        && (after.body.class as Cls).class === "unknown" && (after.body.records as Rec[])[0]?.closedAt !== null,
+        && (after.body.class as Cls).class === "unknown" && (after.body.records as Rec[]).length === 1
+        && typeof (after.body.records as Rec[])[0].closedAt === "string" && (after.body.records as Rec[])[0].closeReason === "withdrawn",
       `the agent withdraws its own record over MCP, said so; again nothing to withdraw; the text then unknown, the record kept as history (${out.sc.outcome}, ${outAgain.body.outcome}, ${(after.body.class as Cls | undefined)?.class})`);
 
     // The operator's record citing nothing vouches for the text over REST, an agent's outside record beside it

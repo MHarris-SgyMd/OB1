@@ -43,14 +43,25 @@ const SOURCE_SHAPES: Record<string, { shape: RegExp; words: string }> = {
   pr: { shape: /^(?:(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#)?[1-9][0-9]{0,9}$/, words: "12, #12 or owner/repo#12" },
   ticket: { shape: /^[A-Za-z][A-Za-z0-9]{1,15}-[1-9][0-9]{0,9}$/, words: "a ticket key such as SMD-3379" },
 };
-/** The first source of a known kind whose ref 176 would read in no shape of its kind, in words; null when none. */
-function misshapen(sources: { kind: string; ref: string }[] | undefined): string | null {
+/**
+ * The first source the server refuses before 176, in words; null when none (review passes 1-3):
+ * - a kind that is not ASCII letters and underscores once its spaces are trimmed (176 folds a kind as
+ *   lower(btrim(kind)), and Postgres's lower() maps some other letters onto ASCII ones where JavaScript's does not,
+ *   U+0130 to i: a kind folded apart here would pass this check and be classed outside there);
+ * - a ref of a known kind in no shape 176 reads for it (the table looked up by its own keys alone: `constructor` is
+ *   no kind of it);
+ * - a ticket citing itself, which 176 classes outside once the copy holds the text: the cited ticket's class is read
+ *   from the record citing it, one level down, where a cited ticket counts as outside.
+ */
+function misshapen(ticket: string, sources: { kind: string; ref: string }[] | undefined): string | null {
   for (const x of sources ?? []) {
-    // 176 folds a kind as lower(btrim(kind)): spaces trimmed, nothing else.
-    const kind = x.kind.replace(/^ +| +$/g, "").toLowerCase();
-    const known = SOURCE_SHAPES[kind];
+    const trimmed = x.kind.replace(/^ +| +$/g, "");
+    if (!/^[A-Za-z_]+$/.test(trimmed)) return `a source's kind is a word of ASCII letters and underscores, not ${JSON.stringify(x.kind.slice(0, 40))}`;
+    const kind = trimmed.toLowerCase();
+    const known = Object.hasOwn(SOURCE_SHAPES, kind) ? SOURCE_SHAPES[kind] : undefined;
     const ref = cleanText(x.ref);
     if (known && !known.shape.test(ref)) return `a source of kind ${kind} takes ${known.words}, not ${JSON.stringify(x.ref.slice(0, 80))}${kind === "pr" || kind === "commit" ? "; cite a link as kind url" : ""}`;
+    if (kind === "ticket" && ref.toUpperCase() === ticketOf(ticket)) return `a ticket's record never cites the ticket itself (${ticketOf(ticket)}): its text's class would rest on its own record, which counts it outside`;
   }
   return null;
 }
@@ -61,7 +72,7 @@ export async function recordTicketText(ctx: Ctx, principal: Principal, input: In
   if (principal.scope !== "write") return writeScopeRequired(principal);
   const away = unattributedAs("PROVENANCE_UNATTRIBUTED", principal);
   if (away) return away;
-  const shape = misshapen(input.sources);
+  const shape = misshapen(input.ticket, input.sources);
   if (shape) return refuse({ code: "REFUSED_PROVENANCE_INPUT", retryable: false, problem: "sources", message: shape });
   const a = await asked(ProvenanceInputRefused, async () => (await ctx.store()).recordTicketText({
     ticket: input.ticket, sources: input.sources, note: input.note,

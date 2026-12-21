@@ -2690,14 +2690,17 @@ and MCP alike (SMD-5001 PR 2):
   until it is recorded, and the operator's vouch for the old text does not carry over. A
   writer's record of the old text stays open against the old hashes.
 - **Sources.** At most 50 `{kind, ref}`, each kept once in one spelling (a sha and a
-  uuid lower-cased, a ticket key upper-cased, a pull request's `#` dropped and its
+  uuid lower-cased, a ticket key upper-cased, a pull request's bare `#` dropped (`#12` is `12`) and its
   `owner/repo` lower-cased; a control character in a ref a space). A `thought` counts when
   the thought is at operator trust; a `commit` or `pr` is recorded unchecked, for the
   runner to check (SMD-5001 PR 3; nothing checks them yet); a `ticket` counts when its own
   text is trusted, one level deep; any other kind is outside. 176 classes a ref of one of
   these four kinds in another shape outside; the server refuses it instead
   (`REFUSED_PROVENANCE_INPUT`, `sources`), naming the shapes, so a pull request given as
-  its URL is said rather than tainting the text (a link is kind `url`).
+  its URL is said rather than tainting the text (a link is kind `url`). It refuses as
+  well a kind that is not ASCII letters and underscores (Postgres's `lower()` folds some
+  other letters onto ASCII ones where JavaScript's does not), and a ticket citing itself,
+  which 176 classes outside once the copy holds the text.
 - **The class.** `trusted` by the operator when an operator key's open record cites no
   source, whatever any other record says; otherwise `outside` when any open record is (an
   outside source, an agent key's record citing nothing, a writer of neither kind),
@@ -2707,8 +2710,9 @@ and MCP alike (SMD-5001 PR 2):
   agent wrote from a conversation, citing nothing, is outside: only the operator's vouch
   makes it trusted, and the agent's record still says what it drew on (in `note`). An
   operator key vouches on its person's word, once they have read the exact text.
-- **Who may write.** A key with write scope whose agent holds a key not revoked; the
-  envelope states the write scope as the approvals' does. The same record again is
+- **Who may write.** A key with write scope; to record, its agent must hold a key not
+  revoked (`REFUSED_NO_ACTIVE_KEY`), and a withdrawal asks no such thing. The envelope
+  states the write scope as the approvals' does. The same record again is
   `unchanged`; another by the same agent (any of its keys) of the same text replaces its
   open one. A withdrawal closes one record: an operator key any, any other key its own
   agent's.
@@ -2717,8 +2721,8 @@ and MCP alike (SMD-5001 PR 2):
   the rest; `thisText` marks a record of the text read, open or closed (the open ones are
   those its class counts). Over MCP the value is the answer's JSON whole, as the
   approvals' is (a filing session and the runner read record ids, sources and hashes
-  from it); the text quotes every ref and note on one line, cut, and prints a key's name
-  cleaned to one line, as the approvals print a decider's.
+  from it); the text quotes a record's first five sources' refs and its note on one line,
+  cut, and prints a key's name cleaned to one line, as the approvals print a decider's.
 
 Their refusals, beside `WRITE_SCOPE_REQUIRED` and `REFUSED_NO_ACTIVE_KEY` above:
 
