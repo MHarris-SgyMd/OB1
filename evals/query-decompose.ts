@@ -69,7 +69,7 @@
 import { SQL } from "bun";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { loadEnv } from "./env.ts";
-import { EVAL_BASE, EVAL_HEADERS, applyPrompt, parseSpec } from "./lib.ts";
+import { EVAL_BASE, EVAL_HEADERS, embedMany, parseSpec, toVector } from "./lib.ts";
 import type { LmeQuestion } from "./lib.ts";
 type Question = Pick<LmeQuestion, "question_id" | "question_type" | "question" | "answer_session_ids" | "haystack_session_ids">;
 
@@ -104,21 +104,7 @@ const map = JSON.parse(readFileSync(MAP_PATH, "utf8")) as Record<string, string>
 const idToSids = new Map<string, string[]>();
 for (const [sid, id] of Object.entries(map)) idToSids.set(id, [...(idToSids.get(id) ?? []), sid]);
 
-const toVector = (v: number[]) => `[${v.join(",")}]`;
 const sql = new SQL({ url: URL_, max: 4 });
-
-async function embedMany(texts: string[], isQuery: boolean): Promise<number[][]> {
-  const out: number[][] = [];
-  for (let i = 0; i < texts.length; i += 32) {
-    const slice = texts.slice(i, i + 32).map((t) => applyPrompt(spec, t, isQuery));
-    const r = await fetch(`${EVAL_BASE}/embeddings`, { method: "POST", headers: EVAL_HEADERS,
-      body: JSON.stringify({ model: spec.name, input: slice, ...(spec.dims ? { dimensions: spec.dims } : {}) }) });
-    if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 200)}`);
-    const data = (await r.json()) as { data: { index: number; embedding: number[] }[] };
-    out.push(...[...data.data].sort((a, b) => a.index - b.index).map((d) => d.embedding));
-  }
-  return out;
-}
 
 /** strict recall_all@k over the distinct sessions a ranked id list resolves to. */
 function strictAt(ids: string[], q: Question, k: number): boolean {
@@ -250,7 +236,7 @@ console.log(`▸ ${questions.length} questions (${SLICES.join(" + ")}); pool=${P
 
 // One vector per question, embedded once; the baseline/oracle anchor + the
 // atomic path share it.
-const qvs = await embedMany(questions.map((q) => q.question), true);
+const qvs = await embedMany(spec, questions.map((q) => q.question), { isQuery: true });
 const basePools: Ranked[] = [];
 for (let i = 0; i < questions.length; i++) basePools.push(await poolFor(qvs[i], questions[i].question_id, POOL));
 
@@ -295,7 +281,7 @@ async function runDecomp(name: string, decompose: (q: string) => Promise<string[
   // questions' sub-queries are embedded — which is also the true added cost.
   const distinct = [...new Set(subsByQ.filter((s) => s.length > 1).flat())];
   const emb = new Map<string, number[]>();
-  const embs = await embedMany(distinct, true); embedCalls += distinct.length;
+  const embs = await embedMany(spec, distinct, { isQuery: true }); embedCalls += distinct.length;
   distinct.forEach((s, j) => emb.set(s, embs[j]));
 
   for (let i = 0; i < questions.length; i++) {

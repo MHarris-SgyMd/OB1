@@ -32,7 +32,7 @@
  *   BRAIN_URL           required: the brain's REST core (http://127.0.0.1:8000/api, opened by compose.api-public.yaml)
  *   BRAIN_KEY           required: a key of write scope (capture, delete and mentions)
  *   OPENROUTER_API_KEY  required for --provider=openrouter (the default)
- *   ANTHROPIC_API_KEY   required for --provider=anthropic (claude-cli is not offered for mail: an agent with tools)
+ *   ANTHROPIC_API_KEY   required for --provider=anthropic
  *   SELF_EMAILS         optional comma list of your own addresses, left out of each atom's correspondents
  */
 
@@ -396,9 +396,8 @@ export async function reAtomize(brain, { id = null, all = false, dryRun = false,
 export const exitCodeOf = (stats) => (stats.stopped ? 1 : stats.failed || stats.left_out || stats.refused ? 2 : stats.more ? 3 : 0);
 
 /**
- * The providers the re-atomizer offers mail to: the two HTTP APIs, which only generate text. `claude-cli` is not one:
- * `claude -p` is an agent with tools, run beside this run's keys, and a mail's text is untrusted (review pass 3; the
- * maintainer's choice of 2026-12-17). atomize-packs keeps it.
+ * The providers the re-atomizer offers mail to: the two HTTP APIs, which only generate text, as the shared atomizer
+ * offers no other (SMD-5449 removed `claude-cli`).
  */
 export const PROVIDERS = ["openrouter", "anthropic"];
 
@@ -419,7 +418,7 @@ const USAGE = `bun re-atomize-gmail-thought.mjs --id=<thought id> | --all [--lim
   --limit       --all asks the model of at most N mails a run (default ${DEFAULT_CAP})
   --min-words   a body shorter than this is not split (default ${MIN_WORDS})
   --retry-kept  --all asks again of mails an earlier model call left whole (marked ${KEPT_WHOLE}: one atom, over the cap, or failed)
-  --provider    openrouter (default) or anthropic; claude-cli is not offered for mail
+  --provider    openrouter (default) or anthropic
   Env: BRAIN_URL, BRAIN_KEY (write scope; read for --dry-run), OPENROUTER_API_KEY or ANTHROPIC_API_KEY, SELF_EMAILS (optional).
   Exit: 0 nothing left; 1 a setup fault (re-run once fixed); 2 a target failed, was left out or was refused (the lines above say which); 3 more follow past the cap (re-run).`;
 
@@ -435,7 +434,6 @@ export function parseArgs(argv) {
     else if (a === "--help" || a === "-h") args.help = true;
     else if (a.startsWith("--provider=")) {
       args.provider = a.slice("--provider=".length);
-      if (args.provider === "claude-cli") throw new Error("--provider=claude-cli is not offered for mail: claude -p is an agent with tools, run beside this run's keys, and a mail's text is untrusted; use openrouter or anthropic");
       if (!PROVIDERS.includes(args.provider)) throw new Error(`--provider takes ${PROVIDERS.join(" or ")}, not ${JSON.stringify(args.provider.slice(0, 20))}`);
     }
     else throw new Error(`unknown argument: ${a.slice(0, 40)}`);

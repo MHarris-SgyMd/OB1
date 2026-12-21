@@ -359,6 +359,8 @@ const FUNCTIONS = [
   // 067 (SMD-2297): the pass's settle of a stale proposal; rebuild_derived
   // keeps its signature and is named above.
   "settle_supersession_proposal(uuid, text, jsonb, text, text, text, jsonb, uuid)",
+  // 175 (SMD-4446 PR 4): a pending proposal set stale on request, for the next pass to judge its pair again.
+  "rejudge_supersession_proposal(uuid)",
   // 073 (SMD-1724): the stamp with the write's declared trust, and the fold
   // of a payload's metadata.trust into the event; the writers, the stamp
   // trigger, the 1-argument stamp and the backfill it redefines are above.
@@ -2155,6 +2157,18 @@ export function buffersOf(plan: string, node?: RegExp): number {
   const scope = node ? new RegExp(`${node.source}[^\\n]*\\n(?:[^\\n]*\\n)*?\\s*(Buffers: [^\\n]*)`).exec(plan.split(/\nPlanning:/)[0])?.[1] ?? "" : plan;
   const m = /Buffers: shared(?: hit=(\d+))?(?: read=(\d+))?/.exec(scope);
   return m ? Number(m[1] ?? 0) + Number(m[2] ?? 0) : 0;
+}
+
+/**
+ * A vector `dim` wide, 1 at `axis` and 0 elsewhere, in pgvector's text form;
+ * test-schema's and test-live's `unit` and test-upgrade's `vec` build theirs
+ * with it (SMD-4305). An axis that is not a whole number below `dim` throws,
+ * where the two `unit`s' own builders gave text pgvector refused, or the zero
+ * vector.
+ */
+export function oneHot(dim: number, axis: number): string {
+  if (!Number.isInteger(axis) || axis < 0 || axis >= dim) throw new RangeError(`oneHot: axis ${axis} is outside a vector ${dim} wide`);
+  return `[${Array.from({ length: dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
 }
 
 /**

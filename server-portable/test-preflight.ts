@@ -850,6 +850,9 @@ else {
       const whole = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
       assert(/✓  ticket claims\s+claim_work, renew_work_claim, release_work_claim and list_work_claims present; the server's role holds the claims group; the logging settings read print no bind value/.test(whole.out),
              `on a brain at 115 the four claim functions, the claims grant and no token-printing log: ok (${line(whole.out).trim()})`);
+      // 174's approvals (SMD-5000 PR 1b): on the whole brain the three functions and the claims group's grants on its two tables.
+      assert(/✓  approvals\s+approve_ticket, withdraw_ticket_approval and ticket_approvals present; the server's role holds the claims group's grants on ticket_approvals and approval_deciders/.test(whole.out),
+             `on a whole brain the approvals row is ok: 174's three functions and the claims group's grants on its two tables (${whole.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim()})`);
       // 143 redefined list_work_claims with the eight-argument keyset-cursor signature; its own, not 115's four, is what the check reads now.
       await ticket.unsafe("ALTER FUNCTION list_work_claims(text[], text, boolean, integer, text, text, timestamptz, uuid) RENAME TO list_work_claims_away");
       const missing = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
@@ -2951,7 +2954,7 @@ else {
   // the clause had no tooth). The proposals row's since SMD-2680.
   await claims`UPDATE supersession_proposals SET status = 'stale' WHERE older_id = ${ids[0]}::uuid AND newer_id = ${ids[1]}::uuid`;
   const consStale = await run(SQL_ENV);
-  assert(/^\s*✓\s+proposals\s+none pending; 1 stale \(a text moved under the verdict; the next pass replaces one it finds in conflict again and settles one it does not\) — the next pass settles them; to decide one sooner, cd db && bun consolidate\.ts --url \$DATABASE_URL --list stale shows each with its --accept --force or --reject\s*$/m.test(consStale.out) && /consolidate pass\s+none unfinished\s*$/m.test(consStale.out),
+  assert(/^\s*✓\s+proposals\s+none pending; 1 stale \(a text moved under the verdict, or a rejudge was asked; the next pass replaces one it finds in conflict again and settles one it does not\) — the next pass settles them; to decide one sooner, cd db && bun consolidate\.ts --url \$DATABASE_URL --list stale shows each with its --accept or --reject\s*$/m.test(consStale.out) && /consolidate pass\s+none unfinished\s*$/m.test(consStale.out),
          `a stale proposal alone is counted with the pass's rule (067), ok (${row(consStale.out, "proposals").slice(0, 240)})`);
   // SMD-4446 PR 2b-2, review pass 5: a judge-mode server's pass leaves a stale proposal on a pair that holds an
   // undecided settled part to a decide-mode pass: it neither judges the pair nor settles the proposal. The row says
@@ -2967,7 +2970,7 @@ else {
     RETURNING id::text AS id`)) as { id: string }[];
   const LEFT_WORDS = "on a pair that holds an undecided settled part: this server's judge-mode pass leaves those to a decide-mode pass";
   const NEXT_WORDS = "replaces one it finds in conflict again and settles one it does not";
-  const SOONER = "to decide one sooner, cd db && bun consolidate.ts --url $DATABASE_URL --list stale shows each with its --accept --force or --reject";
+  const SOONER = "to decide one sooner, cd db && bun consolidate.ts --url $DATABASE_URL --list stale shows each with its --accept or --reject";
   const leftAll = row((await run(SQL_ENV)).out, "proposals").trimEnd();
   const leftDecideMode = row((await run({ ...SQL_ENV, OB1_CONSOLIDATE_DECIDER: "h2o-z", OB1_JUDGE_MODEL: "other-judge" })).out, "proposals").trimEnd();
   // …a second stale proposal, on a pair that holds no part…
@@ -2979,10 +2982,10 @@ else {
   await claims.unsafe(`UPDATE settled_parts SET status = 'rejected', reviewed_at = now(), review_note = 'for this row' WHERE id = '${heldPart}'::uuid`);
   const leftDecided = row((await run(SQL_ENV)).out, "proposals").trimEnd();
   await claims.unsafe(`DELETE FROM settled_parts WHERE id = '${heldPart}'::uuid`);
-  assert(typeof heldPart === "string" && leftDecided.endsWith(`none pending; 1 stale (a text moved under the verdict; the next pass ${NEXT_WORDS}) — the next pass settles them; ${SOONER}`)
-      && leftAll.endsWith(`none pending; 1 stale (a text moved under the verdict, each ${LEFT_WORDS}, which ${NEXT_WORDS}) — a decide-mode pass settles them; ${SOONER}`)
-      && leftSome.endsWith(`none pending; 2 stale (a text moved under the verdict; the next pass ${NEXT_WORDS}, but for 1 ${LEFT_WORDS}) — the next pass settles the others, and a decide-mode pass those; ${SOONER}`)
-      && leftDecideMode.endsWith(`none pending; 1 stale (a text moved under the verdict; the next pass ${NEXT_WORDS}) — the next pass settles them; ${SOONER}`),
+  assert(typeof heldPart === "string" && leftDecided.endsWith(`none pending; 1 stale (a text moved under the verdict, or a rejudge was asked; the next pass ${NEXT_WORDS}) — the next pass settles them; ${SOONER}`)
+      && leftAll.endsWith(`none pending; 1 stale (a text moved under the verdict, or a rejudge was asked, each ${LEFT_WORDS}, which ${NEXT_WORDS}) — a decide-mode pass settles them; ${SOONER}`)
+      && leftSome.endsWith(`none pending; 2 stale (a text moved under the verdict, or a rejudge was asked; the next pass ${NEXT_WORDS}, but for 1 ${LEFT_WORDS}) — the next pass settles the others, and a decide-mode pass those; ${SOONER}`)
+      && leftDecideMode.endsWith(`none pending; 1 stale (a text moved under the verdict, or a rejudge was asked; the next pass ${NEXT_WORDS}) — the next pass settles them; ${SOONER}`),
     `a stale proposal on a pair that holds an undecided settled part is said to be a decide-mode pass's where this server's pass runs judge mode: the one, then one of two, and none on a decide-mode server or once the part is decided (${leftAll.slice(-330)} | ${leftSome.slice(-330)} | ${leftDecideMode.slice(-200)} | ${leftDecided.slice(-200)})`);
   // The settled parts row (SMD-4446 PR 3a-3, migration 151), from the record's own read: the pending counted with the
   // oldest pending part's age, the stale beside them, a decided part not counted, and the age the oldest PENDING
@@ -3027,7 +3030,7 @@ else {
   // The parts are gone again by this run, which no part is written before (review pass 2: a preflight run of its own
   // was spent on this line).
   assert(/^\s*✓\s+settled parts\s+none pending\s*$/m.test(consBoth.out), `…and with no part pending or stale the settled parts row says none (${row(consBoth.out, "settled parts").trim()})`);
-  assert(/^\s*✓\s+proposals\s+1 pending review, the oldest judged \d+ s ago; 1 stale \(a text moved under the verdict[^)]*\) — review with cd db && bun consolidate\.ts --url \$DATABASE_URL --list \(--list stale for the stale ones\), or the list_supersession_proposals tool/m.test(consBoth.out),
+  assert(/^\s*✓\s+proposals\s+1 pending review, the oldest judged \d+ s ago; 1 stale \(a text moved under the verdict, or a rejudge was asked[^)]*\) — review with cd db && bun consolidate\.ts --url \$DATABASE_URL --list \(--list stale for the stale ones\), or the list_supersession_proposals tool/m.test(consBoth.out),
          `…and pending beside stale reads as two clauses, the listing naming both (${row(consBoth.out, "proposals").slice(0, 240)})`);
   // The queue's age (SMD-2680): the oldest pending row past
   // OB1_PROPOSALS_WARN_DAYS (7 unset) warns — a backlog, never a failure —
@@ -4281,6 +4284,54 @@ else {
       assert(/!  deliverables\s+the server's role holds no deliverable_events INSERT, deliverable_events_seq_seq USAGE, thought_facets INSERT, thought_facets UPDATE: capture_deliverable and verify_deliverable fail naming the table, and nothing else does/.test(missingBoth.out)
              && /--grant <role> --groups deliverables/.test(missingBoth.out),
              `…and the deliverables group it lacks is a warning naming each write and the sequence, the two writers alone failing for it (${missingBoth.out.split("\n").find((l) => /!  deliverables\s/.test(l))?.trim().slice(0, 220)})`);
+      // 174's approvals (SMD-5000 PR 1b): soft too — this role reads every table, so the claims group's writes on
+      // ticket_approvals are what it lacks, each named, the two writers alone failing, and the claims group the fix.
+      assert(/!  approvals\s+the server's role holds no ticket_approvals INSERT, ticket_approvals UPDATE: approve_ticket and withdraw_ticket_approval fail naming the table, and nothing else does/.test(missingBoth.out)
+             // The row's own remedy, by its opening words: the ticket claims row prints the same --groups claims command.
+             && /Grant the claims group \(SMD-5000\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups claims/.test(missingBoth.out),
+             `…and the approval writes it lacks are a warning naming each, the two writers alone failing for it, with its own remedy (${missingBoth.out.split("\n").find((l) => /!  approvals\s/.test(l))?.trim().slice(0, 220)})`);
+      // With UPDATE granted, INSERT alone missing breaks approve_ticket alone: a withdrawal only closes (review pass 1).
+      let insertOnly: { out: string };
+      await claims.unsafe("GRANT UPDATE ON ticket_approvals TO ob1_pf_capture");
+      try { insertOnly = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("REVOKE UPDATE ON ticket_approvals FROM ob1_pf_capture"); }
+      assert(/!  approvals\s+the server's role holds no ticket_approvals INSERT: approve_ticket fails naming the table, and nothing else does/.test(insertOnly.out),
+             `…and with UPDATE granted, INSERT alone missing breaks approve_ticket alone, the withdrawal not named failing (${insertOnly.out.split("\n").find((l) => /!  approvals\s/.test(l))?.trim().slice(0, 160)})`);
+      // 173's support group (SMD-3896 PR 2): soft too — the role reads every table and the view (its setup's SELECT ON
+      // ALL TABLES), so the writes it lacks are named and the support write alone fails; the reads hold. thought_facets'
+      // UPDATE is the capture group's too, so not "nothing else fails" (review pass 3): every delete fails.
+      assert(/!  support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE: update_thought with support alone fails naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); every delete of a thought fails, as 042's citation guard and 084's close of relations read and write thought_facets as the caller \(the capture group's grants too: the write privileges row\)$/m.test(missingBoth.out)
+             && /Grant the support group \(SMD-3896\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups support/.test(fix(missingBoth.out, "support")),
+             `…and the support group it lacks is a warning naming each write, the support write alone failing for it, a capture's or an edit's record not written and every delete failing (${missingBoth.out.split("\n").find((l) => /!  support\s/.test(l))?.trim().slice(0, 260)})`);
+      // …and one short of a table the reads need too (review pass 1): thought_forgotten's SELECT taken away, the
+      // warning names thought_support failing as well, then the grant is put back.
+      const runWithout = async (table: string) => {
+        await claims.unsafe(`REVOKE SELECT ON ${table} FROM ob1_pf_capture`);
+        try { return await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe(`GRANT SELECT ON ${table} TO ob1_pf_capture`); }
+      };
+      const supportWarning = (out: string) => out.split("\n").find((l) => /!  support\s/.test(l))?.trim() ?? "(no support warning)";
+      const noForgotten = await runWithout("thought_forgotten");
+      const noForgottenLine = supportWarning(noForgotten.out);
+      // Review pass 2: thought_dependents reads neither the ledger nor the pointers, so it is not named; and the ledger's
+      // SELECT is the capture group's too, so "nothing else fails" is not said: every capture and change of text fails first.
+      assert(/^!\s+support\s+the server's role holds no thought_facets INSERT, thought_facets UPDATE, thought_forgotten SELECT: thought_support and update_thought with support alone fail naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); before them every capture and change of text fails, as ob1_text_forgotten_at reads thought_forgotten as the caller; every delete of a thought fails, as 042's citation guard and 084's close of relations read and write thought_facets as the caller \(the capture group's grants too: the write privileges row\)$/.test(noForgottenLine)
+             && /write privileges\s+this connection's role \(ob1_pf_capture\) is missing privileges[^\n]*SELECT on thought_forgotten/.test(noForgotten.out),
+             `…and short of thought_forgotten's SELECT too, the warning names thought_support, not thought_dependents, which reads neither, and says every capture and change of text fails first, as the write privileges row does (${noForgottenLine.slice(0, 400)})`);
+      // Review pass 3: one read grant at a time, the group's writes held. thought_facets' SELECT names both reads and the
+      // support write alone, and every delete, the capture group's grant too; ob1_superseded_by's names thought_support
+      // and the support write alone, not thought_dependents, and the write privileges row for what else fails; the
+      // view's alone fails no call of the server's.
+      const supportWithout = async (table: string) => supportWarning((await runWithout(table)).out);
+      await claims.unsafe("GRANT INSERT, UPDATE ON thought_facets TO ob1_pf_capture");
+      let noFacetsRead: string, noPointers: string, noView: string;
+      try {
+        noFacetsRead = await supportWithout("thought_facets");
+        noPointers = await supportWithout("ob1_superseded_by");
+        noView = await supportWithout("thought_support_entries");
+      } finally { await claims.unsafe("REVOKE INSERT, UPDATE ON thought_facets FROM ob1_pf_capture"); }
+      assert(/^!\s+support\s+the server's role holds no thought_facets SELECT: thought_support, thought_dependents and update_thought with support alone fail naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); every delete of a thought fails, as 042's citation guard and 084's close of relations read and write thought_facets as the caller \(the capture group's grants too: the write privileges row\)$/.test(noFacetsRead)
+             && /^!\s+support\s+the server's role holds no ob1_superseded_by SELECT: thought_support and update_thought with support alone fail naming the table, and a capture's or an edit's support record is not written \(its reply says UNAVAILABLE, the thought standing\); what else fails is the write privileges row's \(ob1_superseded_by's SELECT is a grant of the capture group's\)$/.test(noPointers)
+             && /^!\s+support\s+the server's role holds no thought_support_entries SELECT: no call of the server's fails, but the role is short of the support group$/.test(noView),
+             `…and short of one read grant alone: thought_facets' names both reads, the support write alone and every delete; the pointers' names thought_support and the support write alone, the rest the write privileges row's; the view's fails no call (${[noFacetsRead, noPointers, noView].map((l) => l.slice(0, 300)).join(" | ")})`);
       // 149's validity read (SMD-3887 PR 2b): a table it reads that the role may not SELECT is named, the axes resting on
       // it read unknown — not a failure; with every table readable, ok.
       const validityLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+validity\s/.test(l))?.trim() ?? "(no validity row)";
@@ -4433,7 +4484,7 @@ else {
       assert(/!  validity\s+the server's role cannot SELECT thought_audit: the validity read answers the axes resting on them unknown, naming them in unread/.test(noAudit.out)
              && heldParts && /!  validity\s+the server's role cannot SELECT settled_parts: the validity read answers the axes resting on them unknown, naming them in unread/.test(noParts.out)
              && /✓  validity\s+thought_validity present; the server's role reads every table it reads/.test(missingBoth.out)
-             && /✗  validity\s+migration 149's thought_validity\(uuid\[\]\) missing though the ledger records 149; the validity tool faults on every call/.test(noPartsUnrecorded.out)
+             && /✗  validity\s+migration 149's thought_validity\(uuid\[\]\) missing though the ledger records 149; the validity and revalidate tools fault on every call/.test(noPartsUnrecorded.out)
              // Review pass 3: the ledger records 149 there, so the remedy is the re-run, with no file to apply by hand.
              && /^\s*→ The ledger records that migration but the schema installed is older/.test(fix(noPartsUnrecorded.out, "validity")) && !fix(noPartsUnrecorded.out, "validity").includes("Apply db/migrations/")
              && /!  validity\s+thought_validity\(uuid\[\]\) missing, and .*so whether migration 149 is recorded is unknown/.test(noFnUnread.out)
@@ -5133,6 +5184,34 @@ else {
       // off by default with OB1_QUERY_LOG unset — reported, never a refusal.
       assert(/query log\s+present; off by default/.test(okRun.out),
              `…and the query log is named present and off by default (${(okRun.out.split("\n").find((l) => /query log/.test(l)) ?? "no query log line").trim().slice(0, 70)})`);
+      // 173's support group (SMD-3896 PR 2), granted: ok. Then 173's functions and view as the owner holds them, each
+      // renamed away and put back: one function gone is a failure naming it and 173's file; all four gone with no
+      // ledger, a skip (173 not applied); all four gone where the ledger records 173, a failure whose remedy is the
+      // re-run.
+      const supportLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+support\s{2,}\S/.test(l))?.trim() ?? "(no support row)";
+      const SUPPORT_OBJECTS = [["FUNCTION", "record_support", "(uuid, jsonb)"], ["FUNCTION", "support_of", "(uuid)"], ["FUNCTION", "support_dependents", "(uuid, integer)"], ["VIEW", "thought_support_entries", ""]] as const;
+      const away173 = async (which: readonly (typeof SUPPORT_OBJECTS)[number][], recorded: boolean) => {
+        const s = new SQL({ url: LIVE, max: 1 });
+        for (const [kind, name, args] of which) await s.unsafe(`ALTER ${kind} ${name}${args} RENAME TO ${name}_away173`);
+        if (recorded) await s.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()); INSERT INTO schema_migrations (name, sha256) VALUES ('173_support_records.sql', 'test')`);
+        try { return await run(SQL_ENV); } finally {
+          if (recorded) await s.unsafe("DROP TABLE schema_migrations");
+          for (const [kind, name, args] of which) await s.unsafe(`ALTER ${kind} ${name}_away173${args} RENAME TO ${name}`);
+          await s.close();
+        }
+      };
+      const oneAway = await away173([SUPPORT_OBJECTS[1]], false);
+      const allAway = await away173(SUPPORT_OBJECTS, false);
+      const allAwayRecorded = await away173(SUPPORT_OBJECTS, true);
+      const supportBack = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+      assert(/^✓\s+support\s+record_support, support_of, support_dependents and thought_support_entries present; the server's role holds the support group$/.test(supportLine(okRun.out))
+             && /^✗\s+support\s+migration 173's support_of\(uuid\) missing under 173's signature; capture_thought's and update_thought's support, thought_support and thought_dependents call them$/.test(supportLine(oneAway.out))
+             && /173_support_records\.sql/.test(fix(oneAway.out, "support"))
+             && /^·\s+support\s+not checked — record_support does not exist \(migration 173 not applied\)/.test(supportLine(allAway.out))
+             && /^✗\s+support\s+migration 173's record_support\(uuid,jsonb\), support_of\(uuid\), support_dependents\(uuid,integer\), the view thought_support_entries missing/.test(supportLine(allAwayRecorded.out))
+             && /The ledger records that migration but the schema installed is older/.test(fix(allAwayRecorded.out, "support"))
+             && /^✓\s+support\s/.test(supportLine(supportBack.out)),
+             `granted, the support row is ok; a function of 173's gone fails naming it and 173's file; all gone with no ledger is a skip; all gone where the ledger records 173 fails, the remedy the re-run; put back, ok again (${[okRun, oneAway, allAway, allAwayRecorded, supportBack].map((r) => supportLine(r.out).slice(0, 90)).join(" | ")})`);
 
       // The real proof: a windowed capture and an edit with content run through
       // the role. The 4-argument upsert_thought DELETEs then INSERTs

@@ -34,7 +34,9 @@ import { reviewPart, type PartReviewResult } from "./part-review.ts";
 import { partsAnswerChanged, partsFailure, partsOn, partsUnreadNow, type PartsRead, type PartsUnread } from "./parts-on.ts";
 import { ItemRefused, itemProblemOf, normaliseItemAnswer, normaliseItemRecord, normaliseOpenItem, type ItemAnswer, type ItemListRow, type ItemRecord, type ItemStatus } from "./open-items.ts";
 import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type DeliverableAnswer, type DeliverableRecord, type VerifyStatus } from "./deliverables.ts";
+import { APPROVAL_SERVER_RAISE, ApprovalInputRefused, approvalProblemOf, normaliseApprovalsRead, normaliseApproveAnswer, normaliseWithdrawAnswer, type ApprovalsRead, type ApproveAnswer, type WithdrawAnswer } from "./approvals.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
+import { normaliseSupportDependent, normaliseSupportOf, normaliseSupportWrite, type SupportDependent, type SupportRead, type SupportRecordInput, type SupportWrite } from "./support.ts";
 import { visibleIn } from "./one-line.ts";
 import { MENTION_ROLES, MENTION_TYPES } from "./mentions.ts";
 import { faultCode, missingFunction, readFailedLine, sqlState } from "./sqlstate.ts";
@@ -42,6 +44,8 @@ import { ClaimRefused, claimProblemOf, normaliseWaitingAnswer, normaliseAgenda, 
 import type {
   Actor,
   AgentResolution,
+  VersionAsk,
+  VersionsRead,
   ClaimAnswer,
   WaitingAnswer,
   WaitingUnread,
@@ -111,6 +115,22 @@ async function claimCall<T>(what: string, run: () => Promise<Record<string, unkn
     throw e;
   }
   return (read ?? normaliseClaimAnswer)(rows[0]?.r, what);
+}
+
+/**
+ * One of 174's calls, run and read (SMD-5000 PR 1b): its jsonb answer by `read`, a malformed argument (22023) as
+ * ApprovalInputRefused naming it. 174's raises about the server's own envelope stay the store's fault, as any other.
+ */
+async function approvalCall<T>(what: string, run: () => Promise<Record<string, unknown>[]>, read: (r: unknown, what: string) => T): Promise<T> {
+  let rows: Record<string, unknown>[];
+  try {
+    rows = await run();
+  } catch (e) {
+    const message = String((e as Error)?.message ?? "");
+    if (sqlState(e) === "22023" && !APPROVAL_SERVER_RAISE.test(message)) throw new ApprovalInputRefused(approvalProblemOf(message), message);
+    throw e;
+  }
+  return read(rows[0]?.r, what);
 }
 
 /** How long a store remembers that 158's state of a claim was readable, and that 164's read of a thought's parts was, before it asks the catalog again. */
@@ -2011,11 +2031,117 @@ export class SqlStore implements ThoughtStore {
     return normaliseDeliverableRecord(rows[0]?.r, "deliverable_history");
   }
 
+  // SMD-5000 PR 1b: 174's writers, the envelope stating the write scope (the server's own envelope states a scope for a
+  // capture key alone, and 174 refuses any but write, READ_ONLY_KEY: review pass 5 of PR 1a), every value a bind
+  // parameter. The read takes no actor.
+  async approveTicket(opts: { ticket: string; policy?: string; reasons?: string; titleSha256?: string; descriptionSha256?: string; actor?: Actor }): Promise<ApproveAnswer> {
+    return approvalCall("approve_ticket", () => this.sql`
+      SELECT approve_ticket(${opts.ticket}::text, ${opts.policy ?? null}::text, ${opts.reasons ?? null}::text, ${opts.titleSha256 ?? null}::text,
+                            ${opts.descriptionSha256 ?? null}::text, ${itemEnvelope(opts.actor, "write", undefined)}::jsonb) AS r`, normaliseApproveAnswer);
+  }
+
+  async withdrawTicketApproval(opts: { ticket: string; actor?: Actor }): Promise<WithdrawAnswer> {
+    return approvalCall("withdraw_ticket_approval", () => this.sql`
+      SELECT withdraw_ticket_approval(${opts.ticket}::text, ${itemEnvelope(opts.actor, "write", undefined)}::jsonb) AS r`, normaliseWithdrawAnswer);
+  }
+
+  async ticketApprovals(opts: { ticket?: string; beforeSeq?: number }): Promise<ApprovalsRead> {
+    return approvalCall("ticket_approvals", () => this.sql`
+      SELECT ticket_approvals(${opts.ticket ?? null}::text, ${opts.beforeSeq ?? null}::bigint) AS r`, normaliseApprovalsRead);
+  }
+
   async thoughtValidity(ids: string[]): Promise<ValidityAnswer> {
     // The ids as given: thought_validity de-duplicates, caps and keeps their order (149). Each is a UUID already (the
     // operation's schema), so the cast refuses nothing a caller could send.
     const rows = await this.sql`SELECT thought_validity(${this.sql.array(ids, "TEXT")}::uuid[]) AS r`;
     return normaliseValidity(rows[0]?.r, "thought_validity");
+  }
+
+  async thoughtVersions(rows: readonly VersionAsk[]): Promise<VersionsRead> {
+    // SMD-3900 PR 2: the version as 165's thought_validity reads it, the stored key else the text's and the log's
+    // highest seq, so what a hit carries is what revalidate compares. Only for a row whose text (by its SHA-256, as
+    // UTF-8) and metadata (as jsonb, a SQL NULL or a JSON null read as {}, as the store's rows read both) are still the
+    // read's: the read that returned it and this one are two statements, and a version taken after an edit or a stamp
+    // between them would let a client hold, as read, what it never saw.
+    const asked = rows.filter((r) => UUID_RE.test(r.id));
+    if (asked.length === 0) return { versions: {}, auditUnread: false };
+    const ids = this.sql.array(asked.map((r) => r.id.toLowerCase()), "TEXT");
+    const texts = this.sql.array(asked.map((r) => new Bun.CryptoHasher("sha256").update(r.content).digest("hex")), "TEXT");
+    const metas = this.sql.array(asked.map((r) => JSON.stringify(r.metadata ?? {})), "TEXT");
+    const read = (audit: boolean) => audit
+      ? this.sql`
+        SELECT t.id::text AS id, COALESCE(t.content_fingerprint, content_fingerprint_of(t.content)) AS fingerprint,
+               (SELECT max(a.seq) FROM thought_audit a WHERE a.thought_id = t.id) AS seq
+          FROM unnest(${ids}::uuid[], ${texts}::text[], ${metas}::text[]) AS u(id, text_key, meta)
+          JOIN thoughts t ON t.id = u.id
+         WHERE encode(sha256(convert_to(t.content, 'UTF8')), 'hex') = u.text_key AND COALESCE(NULLIF(t.metadata, 'null'::jsonb), '{}'::jsonb) = u.meta::jsonb`
+      : this.sql`
+        SELECT t.id::text AS id, COALESCE(t.content_fingerprint, content_fingerprint_of(t.content)) AS fingerprint, NULL::bigint AS seq
+          FROM unnest(${ids}::uuid[], ${texts}::text[], ${metas}::text[]) AS u(id, text_key, meta)
+          JOIN thoughts t ON t.id = u.id
+         WHERE encode(sha256(convert_to(t.content, 'UTF8')), 'hex') = u.text_key AND COALESCE(NULLIF(t.metadata, 'null'::jsonb), '{}'::jsonb) = u.meta::jsonb`;
+    let got: Record<string, unknown>[];
+    let auditUnread = false;
+    try {
+      got = await read(true);
+    } catch (e) {
+      // A role that may not read the audit log reads the fingerprints alone, as 165 does (its r_audit, by the same
+      // privilege). Any other refusal, of thoughts or of content_fingerprint_of, is the caller's to say.
+      if (sqlState(e) !== "42501") throw e;
+      const [p] = await this.sql`SELECT has_table_privilege('thought_audit', 'SELECT') AS audit`;
+      if ((p as { audit?: unknown } | undefined)?.audit !== false) throw e;
+      auditUnread = true;
+      got = await read(false);
+    }
+    const versions: VersionsRead["versions"] = {};
+    for (const r of got) {
+      const seq = r.seq === null || r.seq === undefined ? null : Number(r.seq);
+      if (typeof r.fingerprint !== "string" || (seq !== null && !Number.isSafeInteger(seq))) throw new Error(`thoughtVersions: a row of no version's shape for ${String(r.id)}`);
+      versions[String(r.id)] = { fingerprint: r.fingerprint, seq };
+    }
+    return { versions, auditUnread };
+  }
+
+  // SMD-3896 PR 2: 173's writer after the thought's write, in a short transaction of its own (the maintainer,
+  // 2026-12-18): a capture stays one statement, and the record's locks (the supersession advisory lock, then the rows)
+  // are never taken inside a thought's write, whose order is the other way. record_support stamps the writer from
+  // ob1.actor alone, so the key's envelope, its scope stated, is set for the transaction first; without it the
+  // record's writer would be {}.
+  // A record that names no fingerprint, where the call's own write gave a text (`textWritten`), names that text's
+  // (content_fingerprint_of, the hash record_support compares), so an edit between the two writes is refused
+  // THOUGHT_MOVED rather than stamped (review pass 1). Hashed here, beside the call: the text is the write's, not read.
+  async recordSupport(opts: { thought: string; record: SupportRecordInput; actor?: Actor; scope: "write" | "capture" | undefined; textWritten?: string }): Promise<SupportWrite> {
+    const envelope = itemEnvelope(opts.actor, opts.scope, undefined);
+    const text = opts.record.fingerprint === undefined && opts.textWritten !== undefined ? opts.textWritten : null;
+    const rows = await this.sql.begin(async (tx) => {
+      if (envelope) await tx`SELECT set_config('ob1.actor', ${JSON.stringify(envelope)}::text, true)`;
+      return await tx`
+        SELECT record_support(${opts.thought}::uuid, CASE WHEN ${text}::text IS NULL THEN ${opts.record}::jsonb
+                                                          ELSE ${opts.record}::jsonb || jsonb_build_object('fingerprint', content_fingerprint_of(${text}::text)) END) AS r`;
+    });
+    return normaliseSupportWrite(rows[0]?.r, "record_support");
+  }
+
+  async thoughtVersion(id: string): Promise<{ at: string | null; fingerprint: string } | null> {
+    if (!UUID_RE.test(id)) return null;
+    const rows = await this.sql`
+      SELECT COALESCE(updated_at, created_at) AS at, COALESCE(content_fingerprint, content_fingerprint_of(content)) AS fingerprint
+        FROM thoughts WHERE id = ${id}::uuid` as { at: unknown; fingerprint: unknown }[];
+    const r = rows[0];
+    if (!r) return null;
+    return { at: r.at == null ? null : isoTimestamp(r.at), fingerprint: String(r.fingerprint) };
+  }
+
+  async supportOf(thought: string): Promise<SupportRead> {
+    const rows = await this.sql`SELECT support_of(${thought}::uuid) AS r`;
+    return normaliseSupportOf(rows[0]?.r, "support_of");
+  }
+
+  async supportDependents(source: string, limit: number): Promise<SupportDependent[]> {
+    const rows = await this.sql`
+      SELECT thought_id::text AS thought_id, origin, relation, set_no, facet_id::text AS facet_id
+        FROM support_dependents(${source}::uuid, ${limit}::int)` as Record<string, unknown>[];
+    return rows.map((r) => normaliseSupportDependent(r, "support_dependents"));
   }
 
   async derivedFromOf(id: string): Promise<string[] | null> {

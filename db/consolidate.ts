@@ -40,8 +40,9 @@
  *   bun db/consolidate.ts --url … --list relations   # the judged relations standing (084): related, evolves, duplicate (a distinct, 102, is counted by --status, not listed)
  *   bun db/consolidate.ts --url … --list [<status>|relations] --key <judge key>   # one pass's alone: its judge key exactly, as each row names it (109, SMD-3248)
  *   bun db/consolidate.ts --url … --list <status> [--key <judge key>] --after <cursor>   # the next page: the line a capped page printed, its --list and --key with its cursor (110, SMD-3249)
- *   bun db/consolidate.ts --url … --accept <proposal-id> [--direction newer|older] [--note "…"] [--force]   # --force: a text edited since judged, a stale row, a lineage pair (070), or a WRITER flag (094)
+ *   bun db/consolidate.ts --url … --accept <proposal-id> [--direction newer|older] [--note "…"] [--force]   # --force: a text edited since judged (a pending row's or a stale one's), a lineage pair (070), or a WRITER flag (094)
  *   bun db/consolidate.ts --url … --reject <proposal-id> [--note "…"]
+ *   bun db/consolidate.ts --url … --rejudge <proposal-id>   # a pending proposal set stale (175, SMD-4446): the next run judges its pair again under this pass, then replaces or settles it
  *   bun db/consolidate.ts --url … --parts [pending|accepted|rejected|stale|all]   # the settled parts (151), oldest judged first, each with its two quotes in their thoughts' texts as they stand (163, SMD-4446)
  *   bun db/consolidate.ts --url … --parts [<status>] [--key <judge key>] --after <cursor>   # one pass's alone, and the next page: the line a capped page printed
  *   bun db/consolidate.ts --url … --accept-part <part-id> --was <status> [--was-at <time>] [--note "…"] [--force]   # decide a settled part (171, SMD-4446): --was its status as --parts showed it; --was-at, for an accepted or rejected part, its `decided at:` time
@@ -133,7 +134,17 @@
  * ── Stale proposals ─────────────────────────────────────────────────────────
  * A pending proposal whose text moved under the verdict is set `stale` by
  * migration 063's rebuild_derived (a text edit, a supersession, a forget) and
- * its newer thought requeued under the key that judged it. A stale row is
+ * its newer thought requeued under the key that judged it. --rejudge sets one
+ * pending proposal stale on request, moved texts or not (175, SMD-4446 PR 4):
+ * a pair that holds a proposal that is not stale is never a candidate, so a
+ * pass that judges otherwise than the one that wrote the row, as decide
+ * version 6 does in naming a pair's settled parts, reaches the pair no
+ * other way. It queues nothing: the re-pool below takes the row up. A pair
+ * the candidate rule no longer admits is not asked for: its row would be
+ * settled with no judgement (below), so the request is refused. A row
+ * the pass settles at the texts the row was judged at says in its note that
+ * it was judged again on request, and one at a moved text that a text
+ * moved. A stale row is
  * THIS pass's work, whatever key wrote it (migration 067, SMD-2297), but, for
  * a judge-mode pass, one on a pair that holds an undecided settled part,
  * which is a decide-mode pass's (below). Every
@@ -274,7 +285,7 @@ import { installBackgroundSlots } from "../server-portable/slots.ts";
 import { localKnob, ROW_UNITS } from "../server-portable/egress.ts";
 import { consolidatePassKey, decidePair, movedWords, partAnswer, partHeldSql, partJudged, PARTS_MAX, partUndecidedSql, partWaitsSql, partWriteError, partWriteFault, PutBacks, refusedWords, repooled, settleAnswer, settleRefusal, unsettledWords, type DecideNote } from "../server-portable/consolidate-decide.ts";
 import { DecisionRefused, resolveDecideTier, type DecideTier, type JevConfig, type JevEnv } from "../server-portable/jev.ts";
-import { blanketGate, classifyError, databaseUnavailable, egressDescription, egressRefusal, fault, followedPass, isOut, probeChat, ProbeRefused, probeRefusal, probeTier, ProviderDown, ProviderOutage, JUDGE_REQUEST_FIELDS, requestShapeRefused, SUSPECT_WINDOW, timedOut, Unreturned, waitOutProvider, type FollowerRefusal, type Probe, type StartResult } from "./worker-bootstrap.ts";
+import { blanketGate, classifyError, egressDescription, egressRefusal, fault, isOut, probeChat, ProbeRefused, probeRefusal, probeTier, ProviderDown, ProviderOutage, JUDGE_REQUEST_FIELDS, requestShapeRefused, SUSPECT_WINDOW, timedOut, Unreturned, waitOutProvider, type FollowerRefusal, type Probe, type StartResult } from "./worker-bootstrap.ts";
 import { actorKindOf, judgedRecipe, CONSOLIDATE_PROMPT_VERSION, VERDICTS, judgePair, passSettledNote, proposalConfidence, proposalVerdict, relationConfidence, relationVerdict, JUDGE_LOGPROBS, DEFAULT_CANDIDATES, DEFAULT_MIN_CONFIDENCE, DEFAULT_MIN_SIMILARITY, PASS_SETTLED_PREFIX, type Judgement } from "../server-portable/consolidate.ts";
 import { actorPayload, PROPOSAL_STATUS_WORDS } from "../server-portable/store.ts";
 import { proposalRecipe } from "../server-portable/lineage.ts";
@@ -283,13 +294,13 @@ import { isPartSelectionWord, PART_SELECTION_WORDS, PROPOSAL_SELECTION_WORDS, pa
 import { PART_STATUSES, type PartStatus } from "../server-portable/part-listing.ts";
 import { isoTime } from "../server-portable/core/since.ts";
 import { asPass, withCallWaits } from "../server-portable/model-call.ts";
-import { passDoor, reportLost, sleepUnless, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, idleWhile, inHandCalls, callWaitsFor, pausableTimeout, claimAfterWait, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
-import { chatStartRefusal, claimEnds, claimSizes, cliEnds, cliSizes, passStart, PassStops, startIdentity, startProbe, startWait, type ClaimEnds, type ClaimSizes } from "./claim-run.ts";
-import { passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
+import { passDoor, reportLost, STOPPED_EARLY, AdmitThrow, admitted, AbortedInHand, idleWhile, inHandCalls, callWaitsFor, pausableTimeout, claimAfterWait, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
+import { chatStartRefusal, claimEnds, claimSizes, cliEnds, cliSizes, failedRows, FollowedPasses, followerStamper, leftInPool, passStart, PassStops, passWorkers, rateProgress, startIdentity, startProbe, startWait, stoppedForDatabase, workersBanner, type ClaimEnds, type ClaimSizes } from "./claim-run.ts";
+import type { PassStamper } from "./pass-stamp.ts";
 import { commandLine, optionReader, type Writer } from "./cli.ts";
-import { claimWorker, passRun, printFailures, recordFailedAndStop, releaseFinished, setBackAborted, thoughtFault, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
+import { callFault, claimWorker, passRun, recordFailedAndStop, releaseFinished, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
 import { databaseUrl, type SessionSettings } from "./connect.ts";
-import { cliSelection, counts, has084, linkedTickets, NO_102, partsFlags, partsSelection, partsStore, printCounts, printQueue, printStatus, relationsOff, repoolForParts, repoolStale, review, selectionFlags, ticketCallsSaved, type Counts, type ReviewContext } from "./consolidate-review.ts";
+import { candidateRuleHas079, cliSelection, counts, has084, NO_102, notCandidateWhy, partsFlags, partsSelection, partsStore, printCounts, printQueue, printStatus, relationsOff, repoolForParts, repoolStale, review, selectionFlags, STALE_PAIR_TERMS_SQL, ticketCallsSaved, type Counts, type ReviewContext, type StalePairTerms } from "./consolidate-review.ts";
 // test-live.ts imports these two from consolidate.ts, where they were before SMD-4313.
 export { capNote, pendingByPassLine } from "./consolidate-review.ts";
 
@@ -304,7 +315,7 @@ export { capNote, pendingByPassLine } from "./consolidate-review.ts";
 const FLAGS = {
   url: "one", workers: "one", batch: "one", ttl: "one", heartbeat: "one", timeout: "one",
   k: "one", "min-sim": "one", "min-confidence": "one", limit: "one", follow: "optional", stale: "optional", dump: "one",
-  list: "optional", parts: "optional", key: "one", after: "one", accept: "one", reject: "one", direction: "one", note: "one", force: "none",
+  list: "optional", parts: "optional", key: "one", after: "one", accept: "one", reject: "one", rejudge: "one", direction: "one", note: "one", force: "none",
   "accept-part": "one", "reject-part": "one", was: "one", "was-at": "one",
   status: "none", "dry-run": "none", "retry-failed": "none",
 } as const;
@@ -316,7 +327,7 @@ const FLAGS = {
  * the selections that page, the core's own list (PROPOSAL_SELECTION_WORDS); it still typed the five.
  */
 const LIST_STATUSES: readonly string[] = [...PROPOSAL_STATUS_WORDS, "lineage", "all", "relations"];
-const HINTS = { url: "<postgres://…>", follow: "[SECONDS]", stale: "[DAYS]", dump: "<verdicts.jsonl>", list: `[${LIST_STATUSES.join("|")}]`, parts: `[${PART_SELECTION_WORDS.join("|")}]`, key: "<judge key> (with --list or --parts)", after: "<cursor> (with the --list or --parts, and the --key, of the page that printed it)", accept: "<proposal id>", reject: "<proposal id>", direction: "<newer|older>", note: "<text>", force: "(with --accept or --accept-part)",
+const HINTS = { url: "<postgres://…>", follow: "[SECONDS]", stale: "[DAYS]", dump: "<verdicts.jsonl>", list: `[${LIST_STATUSES.join("|")}]`, parts: `[${PART_SELECTION_WORDS.join("|")}]`, key: "<judge key> (with --list or --parts)", after: "<cursor> (with the --list or --parts, and the --key, of the page that printed it)", accept: "<proposal id>", reject: "<proposal id>", rejudge: "<proposal id> (a pending one: the next run judges its pair again)", direction: "<newer|older>", note: "<text>", force: "(with --accept or --accept-part)",
   "accept-part": "<part id>", "reject-part": "<part id>", was: `<${PART_STATUSES.join("|")}> (with --accept-part or --reject-part: the part's status as --parts showed it)`, "was-at": "<time> (with --was accepted or rejected: the part's `decided at:` time)" };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -409,6 +420,8 @@ export interface ConsolidateOptions {
   after?: string;
   accept?: string;
   reject?: string;
+  /** --rejudge <proposal id> (175, SMD-4446 PR 4): a pending proposal set stale, for the next run to judge its pair again. A request, not a decision: it takes no note. */
+  rejudge?: string;
   /** A settled part's decision (SMD-4446 PR 3b-3): the part's id, and the read the decision is made on. */
   acceptPart?: string;
   rejectPart?: string;
@@ -472,6 +485,8 @@ export interface ConsolidateOptions {
 
 /** What run() says when a caller's signal stopped a decision before it was written — a decision has no pass (review pass 2). */
 const DECISION_STOPPED = "\n  stopped before the decision was written: the caller's signal was aborted";
+/** …and a --rejudge request, which decides nothing (SMD-4446 PR 4). */
+const REQUEST_STOPPED = "\n  stopped before the request was written: the caller's signal was aborted";
 
 /** The run's numbers, each the option given or the CLI's default. */
 type Numbers = ClaimSizes<number> & ClaimEnds & { k: number; minSim: number; minConfidence: number; stale: number };
@@ -516,7 +531,7 @@ function numbers(opts: ConsolidateOptions): Numbers | string {
  * --list, --parts and --stale do combine with a decision: they only read,
  * after it is written.
  */
-export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | "key" | "after" | "accept" | "reject" | "acceptPart" | "rejectPart" | "was" | "wasAt" | "direction" | "force" | "note" | "limit" | "stale" | "status" | "dryRun" | "follow" | "retryFailed" | "dump">): string | null {
+export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | "key" | "after" | "accept" | "reject" | "rejudge" | "acceptPart" | "rejectPart" | "was" | "wasAt" | "direction" | "force" | "note" | "limit" | "stale" | "status" | "dryRun" | "follow" | "retryFailed" | "dump">): string | null {
   const { list, accept, reject, direction, note } = { list: opts.list ?? undefined, accept: opts.accept ?? undefined, reject: opts.reject ?? undefined, direction: opts.direction ?? undefined, note: opts.note ?? undefined };
   if (list !== undefined && !LIST_STATUSES.includes(list)) return `--list takes ${LIST_STATUSES.slice(0, -1).join(", ")} or ${LIST_STATUSES.at(-1)} (or nothing, for pending).`;
   // SMD-4446 PR 3a: the settled parts' listing, a listing of its own. Beside --list, one --key and one --after
@@ -563,6 +578,17 @@ export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | 
   }
   const partFlag = acceptPart !== undefined ? "--accept-part" : rejectPart !== undefined ? "--reject-part" : undefined;
   if ([accept, reject, acceptPart, rejectPart].filter((v) => v !== undefined).length > 1) return "--accept, --reject, --accept-part and --reject-part are one decision each; pass one.";
+  // SMD-4446 PR 4: a request that the pass judge a pending proposal's pair again. It decides nothing, so it stands
+  // beside no decision, and like one it takes the pass's place: the pass's own flags beside it would be dropped
+  // without a word (SMD-2015's kind).
+  const rejudge = opts.rejudge ?? undefined;
+  if (rejudge !== undefined && !UUID_RE.test(rejudge)) return "--rejudge needs a proposal id (a UUID from --list or the list_supersession_proposals tool).";
+  if (rejudge !== undefined) {
+    const decision = accept !== undefined ? "--accept" : reject !== undefined ? "--reject" : partFlag;
+    if (decision !== undefined) return `--rejudge asks the pass to judge a pending proposal's pair again, and ${decision} writes a decision; pass one.`;
+    const dropped = opts.limit != null ? "--limit" : opts.follow != null ? "--follow" : opts.retryFailed === true ? "--retry-failed" : opts.dump != null ? "--dump" : undefined;
+    if (dropped !== undefined) return `${dropped} goes with a run of the pass, and --rejudge takes the pass's place, so ${dropped} would be dropped without a word; pass one (the next run judges the pair).`;
+  }
   if (partFlag === undefined && (was !== undefined || wasAt !== undefined)) return `${was !== undefined ? "--was" : "--was-at"} goes with --accept-part or --reject-part: it is the part's read the decision is made on.`;
   if (partFlag !== undefined) {
     if (was === undefined) return `${partFlag} takes --was <status>: the part's status as --parts showed it (${PART_STATUSES.join(", ")}). The decision is refused if the part's is another by then.`;
@@ -578,6 +604,7 @@ export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | 
     return `${report} writes nothing, and ${accept !== undefined ? "--accept" : "--reject"} writes a decision; pass one (--list shows the proposal without deciding it).`;
   }
   if (report !== undefined && partFlag !== undefined) return `${report} writes nothing, and ${partFlag} writes a decision; pass one (--parts shows the part without deciding it).`;
+  if (report !== undefined && rejudge !== undefined) return `${report} writes nothing, and --rejudge sets a proposal stale; pass one (--list shows the proposal without moving it).`;
   // Review pass 1: the pass's own flags beside a part's decision, which takes the pass's place. Each was taken and
   // dropped without a word, the decision made (SMD-2015's kind; a proposal's decision still drops them, SMD-5308).
   if (partFlag !== undefined) {
@@ -591,7 +618,7 @@ export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | 
   if (direction !== undefined && (!accept || !["newer", "older"].includes(direction))) return "--direction takes newer or older, and only with --accept.";
   // A part's case first where the decision is a part's (review pass 1: --force beside --reject-part read four of a proposal's cases before the one sentence that was its own).
   if (opts.force === true && rejectPart !== undefined) return "--force goes with --accept-part: it accepts a settled part whose thought was edited since the part was judged, or one the accept refuses for who wrote the thought that shows it settled (a capture-only key's text, or of lower trust); a reject has no check to waive.";
-  if (opts.force === true && !accept && !acceptPart) return "--force goes with --accept: it accepts a proposal whose thought was edited after it was judged, one gone stale, one standing on a lineage pair (070), or one flagged WRITER (094). With --accept-part it accepts a settled part whose thought was edited since the part was judged, or one the accept refuses for who wrote the thought that shows it settled (a capture-only key's text, or of lower trust).";
+  if (opts.force === true && !accept && !acceptPart) return "--force goes with --accept: it accepts a proposal whose thought was edited after it was judged, pending or stale, one standing on a lineage pair (070), or one flagged WRITER (094). With --accept-part it accepts a settled part whose thought was edited since the part was judged, or one the accept refuses for who wrote the thought that shows it settled (a capture-only key's text, or of lower trust).";
   // The pass's thought cap: beside --list it would be dropped without a word (SMD-2015's kind) — the
   // listing prints up to 50 of a status and --status counts each status (adversarial re-run, third review pass), and,
   // since SMD-3248, the pending by pass.
@@ -610,13 +637,14 @@ export function reviewProblem(opts: Pick<ConsolidateOptions, "list" | "parts" | 
 }
 
 /**
- * Whether the options ask for a review in the pass's place: a listing (--list, --parts), a decision or --stale. One
- * rule for run()'s start and for its body (review pass 1: the body's named --parts and the start's did not, so a
- * --parts run was started as a writing run: it resolved the worker key and wrote the agent's row, refused a caller's
- * client beside the key, stopped under an aborted signal, and took `check` and `follow`, where --list only reads).
+ * Whether the options ask for a review in the pass's place: a listing (--list, --parts), a decision, a --rejudge
+ * request (SMD-4446 PR 4) or --stale. One rule for run()'s start and for its body (review pass 1: the body's named
+ * --parts and the start's did not, so a --parts run was started as a writing run: it resolved the worker key and
+ * wrote the agent's row, refused a caller's client beside the key, stopped under an aborted signal, and took
+ * `check` and `follow`, where --list only reads).
  */
-export function takesThePassPlace(opts: Pick<ConsolidateOptions, "list" | "parts" | "accept" | "reject" | "acceptPart" | "rejectPart">, staleDays: number): boolean {
-  return opts.list != null || opts.parts != null || opts.accept != null || opts.reject != null || opts.acceptPart != null || opts.rejectPart != null || staleDays > 0;
+export function takesThePassPlace(opts: Pick<ConsolidateOptions, "list" | "parts" | "accept" | "reject" | "rejudge" | "acceptPart" | "rejectPart">, staleDays: number): boolean {
+  return opts.list != null || opts.parts != null || opts.accept != null || opts.reject != null || opts.rejudge != null || opts.acceptPart != null || opts.rejectPart != null || staleDays > 0;
 }
 
 /**
@@ -634,29 +662,33 @@ export async function run(opts: ConsolidateOptions): Promise<number> {
 
 /** run's body, inside its pass's label: the start every claim pass makes (claim-loop.ts's passRun), then the pass. */
 async function runPass(opts: ConsolidateOptions): Promise<number> {
-  const deciding = opts.accept != null || opts.reject != null || opts.acceptPart != null || opts.rejectPart != null;
+  // A --rejudge request among them (SMD-4446 PR 4): it writes, and stops under an aborted signal as a decision does.
+  const deciding = opts.accept != null || opts.reject != null || opts.rejudge != null || opts.acceptPart != null || opts.rejectPart != null;
   /** Whether the options ask for a review in the pass's place: the one rule, takesThePassPlace. */
   const reviewing = (settled: Numbers): boolean => takesThePassPlace(opts, settled.stale);
   // A run and a decision write: they resolve the key, and stop under an
-  // aborted signal. --status, --dry-run, --list, --parts and --stale only read
-  // (review pass 2: the two rules had drifted apart for a decision beside
-  // --dry-run).
+  // aborted signal. A --rejudge request writes and stops so too, and resolves
+  // no key (SMD-4446 PR 4). --status, --dry-run, --list, --parts and --stale
+  // only read (review pass 2: the two rules had drifted apart for a decision
+  // beside --dry-run).
   const writes = (settled: Numbers): boolean => deciding || !(opts.status === true || opts.dryRun === true || reviewing(settled));
   return passRun(opts, {
     script: "consolidate.ts",
     worker: "consolidate",
     flags: FLAGS,
     hints: HINTS,
-    blank: { dump: opts.dump, list: opts.list, parts: opts.parts, accept: opts.accept, reject: opts.reject, direction: opts.direction, note: opts.note,
+    blank: { dump: opts.dump, list: opts.list, parts: opts.parts, accept: opts.accept, reject: opts.reject, rejudge: opts.rejudge, direction: opts.direction, note: opts.note,
       "accept-part": opts.acceptPart, "reject-part": opts.rejectPart, was: opts.was, "was-at": opts.wasAt },
     numbers: () => numbers(opts),
     // The review flags' rule, then check's: check is a follower run's start,
     // its probe included (SMD-2752).
     refusal: (settled) => reviewProblem(opts) ?? (opts.check && (!settled.follow || reviewing(settled) || opts.status === true || opts.dryRun === true) ? "consolidate.ts: check is a follower run's start — pass follow beside it, and no review, --status or --dry-run." : null),
     writes,
-    workerKey: true,
+    // A --rejudge request resolves no key (it records nobody), so a caller's client with no URL beside a key is not
+    // refused for it (review pass 2 of SMD-4446 PR 4); it still writes, and stops under an aborted signal.
+    workerKey: opts.rejudge == null,
     // A decision stops as a run does, in its own words: they name the decision, not a pass (review pass 1).
-    stopped: () => (deciding ? DECISION_STOPPED : STOPPED_EARLY),
+    stopped: () => (opts.rejudge != null ? REQUEST_STOPPED : deciding ? DECISION_STOPPED : STOPPED_EARLY),
     // None for a run that takes the pass's place (review pass 2): a listing, a decision or --stale beside `follow`
     // is no follower, and its refusal ended the follower's row all the same, a live follower's among them. The one
     // rule (takesThePassPlace) is asked here too.
@@ -686,23 +718,24 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   const PARTS_AFTER = opts.after == null || PARTS === undefined ? undefined : parsePartsCursor(opts.after) ?? undefined;
   const ACCEPT = opts.accept ?? undefined;
   const REJECT = opts.reject ?? undefined;
+  const REJUDGE = opts.rejudge ?? undefined;
   // A settled part's decision (SMD-4446 PR 3b-3). reviewProblem held --was to a part's status before this line.
   const ACCEPT_PART = opts.acceptPart ?? undefined;
   const REJECT_PART = opts.rejectPart ?? undefined;
   const WAS = (PART_STATUSES as readonly string[]).includes(opts.was ?? "") ? (opts.was as PartStatus) : undefined;
   const WAS_AT = opts.wasAt ?? undefined;
-  const DECIDING = ACCEPT !== undefined || REJECT !== undefined || ACCEPT_PART !== undefined || REJECT_PART !== undefined;
+  const DECIDING = ACCEPT !== undefined || REJECT !== undefined || REJUDGE !== undefined || ACCEPT_PART !== undefined || REJECT_PART !== undefined;
   const DIRECTION = opts.direction ?? undefined;
   const FORCE = opts.force === true;
   const NOTE = opts.note ?? undefined;
   const REVIEW_ONLY = takesThePassPlace(opts, STALE_DAYS);
   /**
    * The start's helpers (db/claim-run.ts's passStart). A stop before the pass comes before its next write — the
-   * agent's registration, the --retry-failed statement, the pool — and says a decision's line when it is one. A
+   * agent's registration, the --retry-failed statement, the pool — and says a decision's line when it is one, a request's for --rejudge. A
    * follower's start waits out a database outage; a read or review beside it does not (review pass 3). run() refused
    * the check beside anything but a follower run.
    */
-  const start = passStart(opts, { out, err }, { stopped: DECIDING ? DECISION_STOPPED : STOPPED_EARLY, waits: !!FOLLOW && !STATUS_ONLY && !DRY_RUN && !REVIEW_ONLY });
+  const start = passStart(opts, { out, err }, { stopped: REJUDGE !== undefined ? REQUEST_STOPPED : DECIDING ? DECISION_STOPPED : STOPPED_EARLY, waits: !!FOLLOW && !STATUS_ONLY && !DRY_RUN && !REVIEW_ONLY });
   const { stoppedEarly, atStart, stoppedWaiting, check: CHECK, say, summary: SUMMARY, admit: ADMIT, refused } = start;
 
   const cfg = resolveEmbedConfig(env as EmbedEnv);
@@ -828,7 +861,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       writer: { out, err },
       stamper,
     });
-    if (back === "answered") pollNow = true;
+    if (back === "answered") passes.pollNow = true;
     else if (back !== null) {
       configError = back.refused;
       refusedByTier = back.tier === true;
@@ -869,7 +902,9 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   /** The worker key's name when it RESOLVED — the egress gate's `actor:` unit; the audit label above is not an actor (third review pass). */
   let keyName: string | undefined;
   // A run, or a decision: both write and are attributed (run()'s `writes`, the one rule). --status, --dry-run, --list, --parts and --stale only read.
-  if (writes) {
+  // A --rejudge request writes and is attributed to nobody (175 records no one), so it resolves no key (review pass 1
+  // of SMD-4446 PR 4: it was warned that proposals would carry no agent id, and refused under a key that did not resolve).
+  if (writes && REJUDGE === undefined) {
     // A review is audited as the key's too, but sends no row to the provider, so it is not gated again.
     const id = await startIdentity(start, {
       env, follow: !!FOLLOW,
@@ -911,9 +946,9 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
    * that reads the parts. The mode is read off the decider's knob, as the pass key is (consolidatePassKey), and not
    * off the tier, which a review (--list) never resolves. One answer for every place the pass meets such a pair
    * (review pass 5: the thought in hand left the pair, and the pool step took the thought up again for the pair's
-   * stale proposal at every run): the candidates and the stale settle (processRow), the stale proposals' re-pool
-   * with its dry run and tickets line (staleRepoolSql), and where --status and --list stale place such a proposal
-   * (readStaleStandings). The last two are in db/consolidate-review.ts.
+   * stale proposal at every run): the candidates (processRow) and the stale settle (settleLeftStale), the stale
+   * proposals' re-pool with its dry run and tickets line (staleRepoolSql), and where --status and --list stale place
+   * such a proposal (readStaleStandings). The last two are in db/consolidate-review.ts.
    */
   const leavesParts = async (): Promise<boolean> => !cfg.decider && (await judgeReadsParts());
 
@@ -929,11 +964,11 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
    */
   const ctx: ReviewContext = { sql, job: JOB, out, err, cfg, jev, key: KEY, after: AFTER, partsAfter: PARTS_AFTER, k: K, minSim: MIN_SIM, minConfidence: MIN_CONFIDENCE, leavesParts };
 
-  // ── Review: --list, --parts, --accept, --reject, --accept-part, --reject-part, --stale ──
+  // ── Review: --list, --parts, --accept, --reject, --rejudge, --accept-part, --reject-part, --stale ──
 
   // The review (db/consolidate-review.ts): a decision first, then the listings, then the stale entities.
   if (REVIEW_ONLY) {
-    return review(ctx, { list: LIST, parts: PARTS, accept: ACCEPT, reject: REJECT, acceptPart: ACCEPT_PART, rejectPart: REJECT_PART, was: WAS, wasAt: WAS_AT, direction: DIRECTION, force: FORCE, note: NOTE, staleDays: STALE_DAYS, passActor, actorName, stoppedEarly });
+    return review(ctx, { list: LIST, parts: PARTS, accept: ACCEPT, reject: REJECT, rejudge: REJUDGE, acceptPart: ACCEPT_PART, rejectPart: REJECT_PART, was: WAS, wasAt: WAS_AT, direction: DIRECTION, force: FORCE, note: NOTE, staleDays: STALE_DAYS, passActor, actorName, stoppedEarly });
   }
 
   // ── Where the pass stands ───────────────────────────────────────────────────
@@ -952,9 +987,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
    * --status and --dry-run because the ticket asked that a run say how many
    * pairs it skipped (SMD-2448's second Work item).
    */
-  const has079 = await atStart(async () => ((await sql`
-    SELECT COALESCE((SELECT prosrc LIKE '%ob1:linked-tickets-not-paired%' FROM pg_proc WHERE oid = to_regprocedure('consolidation_candidates(uuid, int, float)')), false)
-           AND to_regprocedure('consolidation_linked_ticket_pairs_left_out(uuid, float)') IS NOT NULL AS has_079`) as { has_079: boolean }[])[0].has_079);
+  const has079 = await atStart(() => candidateRuleHas079(sql));
   if (has079 === null) return stoppedWaiting();
   const HAS_079 = has079;
   /**
@@ -1059,15 +1092,6 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
 
   /** The run's stop and the state it sets, read here as the run goes (db/claim-run.ts's PassStops). */
   const stops = new PassStops({ detach, ttl: TTL, err, errAside: (l) => errAside(l), release: () => releaseAll(), once: false, hardFirst: true });
-  /**
-   * Aborted when the pass ends for a reason of its own — the provider's
-   * refusal, a worker's throw — so a worker waiting at the admit gate wakes to
-   * it, as one pausing on a provider error wakes on `halt`. `gate`, the signal
-   * the gate waits on, is the first stop, `halt` and this, made new with each
-   * pass (SMD-3379 PR 1b-1, review pass 1).
-   */
-  let passEnds = new AbortController();
-  let gate: AbortSignal = stops.onStop.signal;
   let done = 0;
   let failed = 0;
   /** Of `done`, the thoughts that asked the judge at least once: the outage wait's count, with `failed` (SMD-2636 PR 2). */
@@ -1182,25 +1206,13 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   const activeWorkers = new Set<string>();
   const started = Date.now();
   let total = 0;
-  const lastReport = { at: 0 };
-
-  function progress(force = false): void {
-    const now = Date.now();
-    if (!force && now - lastReport.at < 3000) return;
-    lastReport.at = now;
-    const elapsed = (now - started) / 1000;
-    const rate = done / Math.max(elapsed, 0.001);
-    const remaining = Math.max((LIMIT ? Math.min(LIMIT, total) : total) - done - failed, 0);
-    const eta = rate > 0 ? Math.round(remaining / rate) : null;
-    out(
-      `  ${done + failed}/${LIMIT ? Math.min(LIMIT, total) : total}  ${rate.toFixed(2)}/s  ` +
-        `${totals.pairs} pairs judged, ${totals.proposed} proposed` +
-        // Decide version 6 (SMD-4446): a long run records parts while it proposes no whole thought.
-        (jev ? `, ${totals.partsRecorded} settled part(s) recorded` : "") +
-        (failed ? `  ${failed} failed` : "") +
-        (eta !== null ? `  ~${eta}s left` : "")
-    );
-  }
+  /** The run's progress line (db/claim-run.ts's rateProgress). */
+  const progress = rateProgress({
+    out, limit: LIMIT, started, tally: () => ({ done, failed, total }),
+    counts: () => `${totals.pairs} pairs judged, ${totals.proposed} proposed` +
+      // Decide version 6 (SMD-4446): a long run records parts while it proposes no whole thought.
+      (jev ? `, ${totals.partsRecorded} settled part(s) recorded` : ""),
+  });
 
   /** A thought as read for judging: the text and 016's hash of it, taken together, so the proposal records what the judge saw. */
   /** `metadata_hash`, `md5(metadata::text)`, is read for the thought a worker claims (claimAfterWait), not for an older side. */
@@ -1229,8 +1241,12 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     | { outcome: "moved"; putBack?: string }
     /** Its judge call in hand aborted by the pass's caller (abortInHand): set back in the queue, its proposals so far standing (SMD-3379 PR 1b-2); `gone`, found deleted or another's instead, and said so (reportLost). */
     | { outcome: "setBack"; gone?: "deleted" | "lost" };
-  /** 067: a stale proposal on the thought in hand (its newer side), with what the leftover rule needs of the older side. */
-  type StaleRow = { id: string; older_id: string; older_fingerprint: string; older_vectorless: boolean; newer_vectorless: boolean; similarity: number | null; shared: number; superseded: boolean; lineage_pair: boolean };
+  /**
+   * 067: a stale proposal on the thought in hand (its newer side), with what the leftover rule needs of the pair
+   * (StalePairTerms). `judged_older`, `judged_newer`: the fingerprint of each text at the row's last judgement, from
+   * its lineage row, or the row's own where it has none (SMD-4446 PR 4); null where neither is known.
+   */
+  type StaleRow = StalePairTerms & { id: string; older_id: string; older_fingerprint: string; judged_older: string | null; judged_newer: string | null };
 
   /** Decide version 6 (SMD-4446 PR 2b-2): a settled part of the thought in hand (its newer side) that waits, with what the pass needs of its pair. */
   type WaitingPart = { id: string; older_id: string; holder: "older" | "newer"; older_fingerprint: string; older_vectorless: boolean; newer_vectorless: boolean; held: boolean };
@@ -1308,6 +1324,21 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   };
 
   /**
+   * Why a stale row's pair was judged again, for the note of its settle (SMD-4446 PR 4). A text of this judgement
+   * that is not the one the row was last judged at: a text moved. Both the same: the row was set stale on request,
+   * by --rejudge (175) or a rebuild's force. Until this cut every settle said a text had moved.
+   *
+   * Review pass 1. The two texts are the ones this judgement was made of, the fingerprints the settle records, and
+   * not the texts as the thought's first read found them: an edit between that read and the judge's call was
+   * settled at the new text as asked for. The row's last judgement is read from its lineage row, not from the
+   * row's own two fingerprints, which a settle leaves as first proposed: a row settled at a moved text and reopened
+   * read against its first texts. Where the row has no lineage row its own two are read: it was never settled
+   * (review pass 2). A fingerprint that is not known counts as unmoved, as an accept reads one.
+   */
+  const judgedAgain = (s: StaleRow, olderFp: string, newerFp: string): string =>
+    ((s.judged_older !== null && s.judged_older !== olderFp) || (s.judged_newer !== null && s.judged_newer !== newerFp) ? "judged again after a text moved" : "judged again on request");
+
+  /**
    * 067: the pass settles a stale row — rejected with the marker note, its
    * lineage re-recorded at the texts judged under this key — through
    * settle_supersession_proposal. NOT_STALE and NOT_FOUND are facts about the
@@ -1336,6 +1367,431 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   }
 
   /**
+   * One pair the judge answered, as processRow's arms read it (SMD-4731): the thought in hand (`row`) and the
+   * pair's older side (`older`), each as read for the judge; the pair's candidate row (`c`: its similarity and
+   * shared entities); the judgement and its score; and the pair's stale proposal where it holds one.
+   */
+  type JudgedPair = { row: Row; c: Candidate; older: Row; j: Judgement; scored: ReturnType<typeof proposalConfidence>; staleRow: StaleRow | undefined };
+
+  /**
+   * What one attempt at a thought keeps across its pairs, which the arms add to (processRow declares each, and says
+   * what each is): the waiting parts dealt with, those a write recorded again, and why each part not removed was not.
+   * Passed by name, so no two of them can be passed in each other's place.
+   */
+  type AttemptState = { dealt: Set<string>; recordedAgain: Set<string>; unsettled: string[] };
+
+  /** What a judged pair's part writes came to (writeParts). */
+  type PartWrites = {
+    /** What each write came to, by the part's place in the writer's answer, for the dump. */
+    partResults: Map<number, { result: "recorded" | "replaced" | "stands" | "gone" | "moved" | "refused"; id?: string; status?: string }>;
+    /** Which text moved while the pair was judged, by the answer of the part's write that found so: none when null. */
+    textMoved: { older: boolean; newer: boolean } | null;
+    /** A thought of the pair was gone when a part's write read it. */
+    pairGone: boolean;
+    /** The thought gone was the thought in hand: nothing more of it is judged (review pass 2). */
+    newerGone: boolean;
+    /** The store's own words for each part of the pair it refused. */
+    refusals: string[];
+    /**
+     * The rows the pair's part writes made, met or took the place of, by id (PR 2b-2): a part that waited among them
+     * was named again.
+     */
+    partRowsMet: Set<string>;
+    /**
+     * The new rows alone of `partRowsMet`: made at the texts as the pass read them, so left at a moved text where a
+     * later write of this judgement finds one moved.
+     */
+    partRowsMade: string[];
+  };
+
+  /**
+   * Decide version 6 (SMD-4446): a judged pair's settled parts, each a write of its own (processRow says why they
+   * come first). It adds to the attempt's `recordedAgain`: the waiting parts a write recorded again. It writes the
+   * run's counts (`totals`) and, for a row a write took the place of, its end (`partEnds`), as each write answers.
+   */
+  async function writeParts({ row, c, older, j, scored }: JudgedPair, { recordedAgain }: AttemptState): Promise<PartWrites> {
+    // What the writes came to, returned whole at the end: PartWrites says what each is.
+    const partResults = new Map<number, { result: "recorded" | "replaced" | "stands" | "gone" | "moved" | "refused"; id?: string; status?: string }>();
+    let textMoved: { older: boolean; newer: boolean } | null = null;
+    let pairGone = false;
+    let newerGone = false;
+    const refusals: string[] = [];
+    const partRowsMet = new Set<string>();
+    const partRowsMade: string[] = [];
+    if (j.parts?.length) {
+      const judged = judgedRecipe(j, scored.source);
+      for (const [n, part] of j.parts.entries()) {
+        const rest = j.parts.slice(n);
+        let r: { id?: string; status?: string; replaced?: string | null; older_edited?: boolean; newer_edited?: boolean; newer_gone?: boolean } | null;
+        try {
+          [{ r }] = (await sql`
+            SELECT record_settled_part(${c.older_id}::uuid, ${row.id}::uuid, ${part.holder}::text, ${part.statement}::text, ${part.shown_by}::text,
+                                       ${part.word}::text, ${part.reason}::text, ${JOB}::text, ${older.fingerprint}::text, ${row.fingerprint}::text,
+                                       ${proposalRecipe(cfg, { similarity: c.similarity, candidates: K, minSimilarity: MIN_SIM }, partJudged(judged, part.index))}::jsonb,
+                                       ${agentId}::uuid) AS r`) as { r: typeof r }[];
+        } catch (e) {
+          const fault = partWriteFault(e);
+          // The store's own refusal names its function and echoes no argument (151): the part's, said once for the
+          // pair on the claim (processRow, from `refusals`), and the pair's other parts go on.
+          if (fault !== null && "refused" in fault) {
+            totals.partsRefused++;
+            partResults.set(part.index, { result: "refused" });
+            refusals.push(fault.refused);
+            continue;
+          }
+          // Any other throw ends the pair here: this part and those still to write are counted so, and the summary's
+          // line still adds up; the thought's error says what it was.
+          totals.partsThrew += rest.length;
+          // A data error that is not the store's own is Postgres's cast, which can quote the value it was given: a
+          // statement or a reason is the brain's text, so only its code goes on (151's note to a caller).
+          if (fault !== null) throw partWriteError(e, fault.sqlstate);
+          // Anything else is the worker's to classify, as any write's.
+          throw e;
+        }
+        // One of the store's four answers, or one this pass does not know, as a later store might give: an error
+        // word, an action, an answer that is no object, or none (partAnswer). An unknown one is the part's refusal,
+        // in the pass's own words, with the word the store gave. Not a throw (review pass 2): a bare error here was
+        // the provider's to a follower, as a data error's was, and left the summary's line short of its sum.
+        const told = partAnswer(r);
+        if ("unknown" in told) {
+          totals.partsRefused++;
+          partResults.set(part.index, { result: "refused" });
+          refusals.push(`record_settled_part answered ${told.unknown}, which this pass does not know`);
+          continue;
+        }
+        // A known answer is an object: its other keys are read from it.
+        const said = r as NonNullable<typeof r>;
+        if (typeof said.id === "string") partRowsMet.add(said.id);
+        if (typeof said.replaced === "string") {
+          partRowsMet.add(said.replaced);
+          recordedAgain.add(said.replaced);
+          // The row whose place was taken is gone from here on, whatever exit the pair or the thought then takes:
+          // it is named now, over whatever an earlier attempt of the run left it as. SMD-4446 PR 3b-4: such a row
+          // kept that attempt's outcome where the pair then ended on a refused part, so a row left where a write
+          // found the text moved, then recorded again by the next attempt, was still counted as left (run on
+          // Postgres: two parts counted where one waited). Review pass 1: the first fix named it at that one exit,
+          // and with it every waiting part the writes had met, replaced or not; the write's answer is where it is
+          // known, and it is known of the replaced row alone.
+          partEnds.set(said.replaced, "named");
+        }
+        if (told.known === "stands") {
+          totals.partsStood++;
+          // A statement a reviewer rejected, named again, stands as rejected: counted, so the summary says so.
+          if (said.status === "rejected") totals.partsStoodRejected++;
+          partResults.set(part.index, { result: "stands", id: said.id, status: said.status });
+          continue;
+        }
+        if (told.known === "recorded") {
+          totals.partsRecorded++;
+          if (said.replaced) totals.partsReplaced++;
+          partResults.set(part.index, { result: said.replaced ? "replaced" : "recorded", id: said.id, status: said.status });
+          if (typeof said.id === "string") partRowsMade.push(said.id);
+          continue;
+        }
+        // A thought of the pair is gone, or a text moved while the pair was judged: every part of the pair still to
+        // write would be answered the same, so none is sent.
+        if (told.known === "NOT_FOUND") { totals.partsGone += rest.length; pairGone = true; newerGone = said.newer_gone === true; }
+        else { totals.partsMoved += rest.length; textMoved = { older: said.older_edited === true, newer: said.newer_edited === true }; }
+        for (const p of rest) partResults.set(p.index, { result: told.known === "NOT_FOUND" ? "gone" : "moved" });
+        break;
+      }
+    }
+    return { partResults, textMoved, pairGone, newerGone, refusals, partRowsMet, partRowsMade };
+  }
+
+  /**
+   * PR 2b-2: the pair's parts that waited and that this judgement did not record again are removed, at the
+   * fingerprints of the texts it was made of. By id, not by statement: each write's answer names the row it made,
+   * met or replaced, and the pass's fold of a statement and the store's differ. A pair the writer was not asked
+   * on names no part, so its waiting parts go too.
+   *
+   * Not where the judgement is not recorded (processRow calls this only where `judgedAway` is false): the part waits
+   * for the judgement to come. Not where the answer was not read (review pass 1): the writer's, or the link step's,
+   * which caps the pair with no part asked for. And not a part whose statement the answer names again in an item
+   * that makes no row (review pass 4): one whose quotes fail the check or whose showing words are not read back,
+   * one that is no part by its shape, one past the twelve read. The writer still names the statement, the pass
+   * cannot record what it said of it, and a removal is for good.
+   * Each such item's statement is read back in its thought's own characters, as a recorded part's is (asidesOf:
+   * review pass 5; as typed, the same quote with its closing full stop read as another statement). Which part
+   * it names is then the store's to say, by the statement as it reads one (151's identity: 016's fold of case
+   * and white space): one read for the pair, of the parts' ids and the statements quoted. (Pass 3 had two
+   * rules for this one event. An item read whole whose quotes failed was "as good as not named", and its part
+   * was removed. An item that was no part, or past the twelve, kept EVERY waiting part of the pair, whatever
+   * it quoted: one that quoted nothing, or another statement, among them.)
+   * Where such an item quotes a statement that is in its thought and could not be read back, the pass cannot
+   * say which statement it names: every part of that thought not named again is kept. So too, for both
+   * thoughts, where the answer holds more items that are no part or past the twelve than the pass keeps the
+   * statements of.
+   * A part kept so waits on, and the claim fails saying so, as for a removal the store refuses: a claim that
+   * succeeded would have every later run ask the pair again. Nothing more of the pair's judgement is recorded
+   * either (review pass 2), as where a text moved: its stale proposal settled there closed the pair to the
+   * candidate rule, so the retry the failed claim asks for was never offered the pair, and the part was left
+   * beside a rejection of the pass's own (run: kept at the retry as held for a rebuild, which reopened
+   * nothing). So too where the store refuses a removal (review pass 4: the one kept part whose pair was still
+   * closed). The parts of that answer that were read stand as written.
+   *
+   * `waiting`: the pair's waiting parts; `notRead`: the writer's or the link step's answer was not read (processRow);
+   * `written`: what the pair's part writes came to. It adds to the attempt's `dealt` and `unsettled`, and writes
+   * each waiting part's end (`partEnds`) as it deals with it, which the summary's counts read. Returns
+   * whether nothing more of the judgement is recorded (`judgedAway`), and where a removal found a text moved, which
+   * (`textMoved`) and how many more of the pair's waiting parts are left with it (`alsoLeft`).
+   */
+  async function removeAfterJudgement(
+    { row, c, older, j }: JudgedPair,
+    { waiting, notRead, written: { partRowsMet, partRowsMade } }: { waiting: WaitingPart[]; notRead: boolean; written: PartWrites },
+    { dealt, unsettled }: AttemptState,
+  ): Promise<{ judgedAway: boolean; textMoved: { older: boolean; newer: boolean } | null; alsoLeft: number }> {
+    let judgedAway = false;
+    let textMoved: { older: boolean; newer: boolean } | null = null;
+    let alsoLeft = 0;
+    const unmet = waiting.filter((wp) => !partRowsMet.has(wp.id));
+    const aside = j.aside ?? [];
+    /** The parts not recorded again whose statement the answer names in an item that makes no row. */
+    const namedAside = new Set<string>();
+    if (!notRead && unmet.length > 0 && aside.length > 0) {
+      // The statements are runs of the brain's own text (asidesOf), sent as one JSON parameter and compared in
+      // the store.
+      const quoted = JSON.stringify(aside);
+      const rows = (await sql`
+        SELECT s.id FROM settled_parts s
+         WHERE s.id = ANY(${sql.array(unmet.map((wp) => wp.id), "TEXT")}::uuid[])
+           AND EXISTS (SELECT 1 FROM jsonb_to_recordset((${quoted}::text)::jsonb) AS q(holder text, statement text)
+                        WHERE q.holder = s.holder
+                          AND content_fingerprint_of(q.statement) = content_fingerprint_of(s.statement))`) as { id: string }[];
+      for (const r of rows) namedAside.add(r.id);
+    }
+    const more = j.asideMore ?? 0;
+    /** The thoughts in which an unrecorded item quotes a statement that is there and was not read back. */
+    const notReadBack = new Set(j.asideUnread ?? []);
+    for (const wp of waiting) {
+      dealt.add(wp.id);
+      if (partRowsMet.has(wp.id)) {
+        partEnds.set(wp.id, "named");
+        continue;
+      }
+      if (notRead || namedAside.has(wp.id) || more > 0 || notReadBack.has(wp.holder)) {
+        partEnds.set(wp.id, namedAside.has(wp.id) ? "aside" : notRead || more > 0 ? "unread" : "notBack");
+        unsettled.push(notRead ? `the answer for its pair with ${c.older_id} could not be read, and the part is kept`
+          : namedAside.has(wp.id) ? `the answer for its pair with ${c.older_id} names its statement again in an item that is not recorded (a quote that fails the check or is not read back, an item that is no part, or one after the ${PARTS_MAX} read), and the part is kept`
+          : more > 0 ? `the answer for its pair with ${c.older_id} was not read whole (${more} more item(s) of it quote a statement than the pass keeps), and the part is kept`
+          : `the answer for its pair with ${c.older_id} quotes a statement of the part's thought that was not read back in the thought's own characters, in an item that is not recorded: the pass cannot say which statement it names, and the part is kept`);
+        judgedAway = true;
+        continue;
+      }
+      const settled = await settleWaitingPart(wp.id, older.fingerprint, row.fingerprint, "removed");
+      if (settled === null) continue;
+      if ("refused" in settled) {
+        unsettled.push(settled.refused);
+        judgedAway = true;
+        continue;
+      }
+      // The store found a text moved since the pass read the pair (EDITED_SINCE): the judgement is of a text that
+      // is no longer there, and nothing more of it is recorded (review pass 2), as where a part's write finds
+      // so. And the thought is put back as that write puts it back (processRow, after this returns; review pass 3:
+      // the loop went on to the thought's other pairs and to the last loops at a text the store had just said was
+      // gone). Each other removal of the pair would be answered the same, so none is sent: those parts are left
+      // where the text moved too, but one this judgement recorded again (review pass 4: they kept no outcome).
+      textMoved = settled.moved;
+      judgedAway = true;
+      for (const other of waiting) {
+        if (dealt.has(other.id)) continue;
+        dealt.add(other.id);
+        if (partRowsMet.has(other.id)) partEnds.set(other.id, "named");
+        else {
+          partEnds.set(other.id, "moved");
+          alsoLeft++;
+        }
+      }
+      // …and so is each row this judgement's writes made, which is at the text as it was, as where a part's write
+      // finds the move (processRow marks the pair's parts and rows so, after writeParts). SMD-4446 PR 3b-4: they
+      // were marked there and not here, so where the move was found by a removal at every attempt, past the bound
+      // on put-backs, the summary was short by the row the last attempt made (run on Postgres: one part counted
+      // left where two waited). Where the thought is put back, the next attempt meets the row as a waiting part and
+      // gives it its end.
+      for (const made of partRowsMade) partEnds.set(made, "moved");
+      break;
+    }
+    return { judgedAway, textMoved, alsoLeft };
+  }
+
+  /**
+   * What a pair's proposal write came to, for the dump (writeProposal): null where the verdict proposes nothing and
+   * no stale proposal was settled, or where nothing more of the judgement is recorded (processRow's `judgedAway`).
+   */
+  type Recorded = "proposed" | "under-confidence" | "already" | "replaced" | "settled" | null;
+
+  /**
+   * A judged pair's proposal: none for a verdict that proposes nothing or is under the floor, and the pair's stale
+   * proposal, where it holds one, settled; else the proposal recorded, or the stale one replaced in place.
+   * processRow's reading of the judgement: `verdict`, the proposal's verdict (null where it proposes none); `gated`,
+   * the tier's outdates under the floor, asked no writer (decide version 3); `proposing`, either of those;
+   * `cappedBy`, the words for a pair the writer's link step capped (decide version 4), else empty.
+   * Returns the proposal's id, where one was recorded, and what the write came to, for the dump. processRow calls
+   * this only where `judgedAway` is false: a proposal written for a judgement of which nothing more is recorded would
+   * close the pair to the candidate rule with a part unrecorded.
+   */
+  async function writeProposal({ row, c, older, j, scored, staleRow }: JudgedPair, { verdict, proposing, gated, cappedBy }: { verdict: ReturnType<typeof proposalVerdict>; proposing: boolean; gated: boolean; cappedBy: string }): Promise<{ proposalId: string | null; recorded: Recorded }> {
+    let proposalId: string | null = null;
+    let recorded: Recorded = null;
+    if (verdict === null || scored.confidence < MIN_CONFIDENCE) {
+      if (proposing) {
+        totals.underConfidence++;
+        recorded = "under-confidence";
+      }
+      // 067: nothing proposed at the floor on a pair whose proposal is stale — the pass settles it, at the
+      // fingerprints the judge was sent. (The older's fingerprint from the read the judge was sent, not the stale
+      // read before the candidates — a move between the two would record a text the judge did not see; first
+      // review pass, cold read.)
+      if (staleRow && await settleStale(staleRow, !proposing ? `${judgedAgain(staleRow, older.fingerprint, row.fingerprint)} — ${j.verdict}${cappedBy}` : `${judgedAgain(staleRow, older.fingerprint, row.fingerprint)} — ${gated ? "outdates" : j.verdict} at confidence ${scored.confidence.toFixed(2)} (${scored.source === "token" ? "token probability" : "the number the model wrote"}), under the floor ${MIN_CONFIDENCE}${gated ? ", the writer not asked" : ""}${cappedBy}`, older.fingerprint, row.fingerprint, proposing ? "under-confidence" : j.verdict)) {
+        staleMet.settled.add(staleRow.id);
+        recorded = "settled";
+      }
+    } else {
+      // The fingerprints of the texts the judge was sent, not of the rows as they are at this write: an edit that
+      // landed during the call is then visible to the reviewer (review pass 4).
+      // 061: the judge's recipe — model, prompt version and hash, the candidate parameters this pair was found
+      // under — recorded in `derivations` with the proposal, beside both fingerprints (SMD-1731).
+      const [{ id }] = await sql`
+        SELECT record_supersession_proposal(${c.older_id}::uuid, ${row.id}::uuid, ${verdict}::text,
+                                            ${scored.confidence}::numeric, ${j.reason || null}::text, ${c.similarity}::float,
+                                            ${JOB}::text, ${agentId}::uuid, ${older.fingerprint}::text, ${row.fingerprint}::text,
+                                            ${proposalRecipe(cfg, { similarity: c.similarity, candidates: K, minSimilarity: MIN_SIM }, judgedRecipe(j, scored.source))}::jsonb) AS id`;
+      proposalId = (id as string | null) ?? null;
+      // 067: the same id back on a stale pair is 063's replacement in place.
+      if (proposalId && staleRow && proposalId === staleRow.id) { staleMet.replaced.add(staleRow.id); recorded = "replaced"; if (verdict === "conflict_undirected") totals.undirected++; }
+      else if (proposalId) { totals.proposed++; recorded = "proposed"; if (verdict === "conflict_undirected") totals.undirected++; }
+      else { totals.alreadyProposed++; recorded = "already"; }
+    }
+    return { proposalId, recorded };
+  }
+
+  /**
+   * 084 (SMD-1873 PR 2): a related, evolves or duplicate verdict at the floor is a relation on the newer thought, at
+   * the fingerprints the judge was sent, and since 102 an unrelated one is a distinct (SMD-3117); any other answer
+   * closes the pair's relation, so a re-judge that no longer sees one retracts it. Nothing when the pair has none and
+   * none is due — record_thought_relation answers "none".
+   *
+   * Where the brain stores no relations this run (RELATIONS_OFF), nothing is written: a relation verdict is counted
+   * as not stored, and the return is null. Else it returns the action the write answered, or "none" where nothing
+   * was written: the pair had no edge and none was due, a side was gone, the grant was revoked under the run, or a
+   * distinct the brain could not take left a standing distinct as it was. A refusal that shows the brain lost 102
+   * or the grant on relations sets that for the rest of the run (storesNow). processRow calls this only where
+   * `judgedAway` is false: no relation of a judgement of a text that is no longer there, and none closed on its word.
+   */
+  async function recordRelation({ row, c, older, j }: JudgedPair): Promise<string | null> {
+    const rv = relationVerdict(j);
+    if (RELATIONS_OFF !== null) {
+      if (rv !== null) totals[rv === "distinct" ? "distinctUnstored" : "relationsUnstored"]++;
+      return null;
+    }
+    const rs = relationConfidence(j);
+    // The floor on the mass of the three relation words (a distinct's on its own probability); the word's own
+    // probability is what the relation stores.
+    const due = rv !== null && rs.mass >= MIN_CONFIDENCE ? rv : null;
+    // A brain short of 102 refuses distinct: there the verdict closes the edge, as it did before 102, and is counted.
+    // The sentinel is read again before a distinct is given up, so 102 applied under a running pass — a
+    // one-shot run reads it nowhere else — is taken at the first pair that would lose one (review pass 3).
+    if (due === "distinct" && !HAS_102 && (await readHas102().catch(() => false))) storesNow(RELATIONS_OFF, true, "from this pair on");
+    let write = due === "distinct" && !HAS_102 ? null : due;
+    let apartLost = due === "distinct" && write === null;
+    const writeRelation = async (w: string | null) => ((await sql`
+        SELECT record_thought_relation(${row.id}::uuid, ${c.older_id}::uuid, ${w}::text, ${w === null ? null : rs.confidence}::numeric,
+                                       ${JOB}::text, ${agentId}::uuid, ${older.fingerprint}::text, ${row.fingerprint}::text,
+                                       ${proposalRecipe(cfg, { similarity: c.similarity, candidates: K, minSimilarity: MIN_SIM }, judgedRecipe(j, rs.source))}::jsonb) AS r`) as { r: { action: string } }[])[0].r;
+    // …unless the edge standing is a distinct, which the verdict agrees with: a brain that had 102 and lost the word
+    // to a hand re-apply of 084 keeps it, since the claim ends succeeded and re-applying 102 would not bring a closed
+    // one back (review pass 2). The sentinel was just read (above, or by the refusal below): a door that refuses
+    // distinct writes none, so none appears between this read and the close unless 102 lands in that instant.
+    const closeUnlessApart = async () => ((await sql`
+        SELECT EXISTS (SELECT 1 FROM thought_facets
+                        WHERE thought_id = ${row.id}::uuid AND kind = 'relation' AND valid_until IS NULL
+                          AND payload->>'target' = ${c.older_id}::uuid::text AND payload->>'relation' = 'distinct') AS apart`) as { apart: boolean }[])[0].apart
+      ? { action: "none", apartStands: true } : await writeRelation(null);
+    let r: { action: string; gone?: boolean; unstored?: boolean; apartStands?: boolean };
+    try {
+      try {
+        r = apartLost ? await closeUnlessApart() : await writeRelation(write);
+      } catch (e) {
+        // 084's door under a running pass (084 re-applied by hand since the sentinel was read): it refuses distinct
+        // by name. Read the sentinel again; where it is gone, distinct stops here and the pair's edge is closed, as
+        // before 102 — not a failed thought (review pass 1).
+        const code = (e as { code?: string; errno?: string }).errno ?? (e as { code?: string }).code;
+        if (!(write === "distinct" && code === "22023" && /relation must be related, evolves, duplicate or NULL/.test((e as Error).message))) throw e;
+        if (await readHas102().catch(() => true)) throw e;
+        storesNow(RELATIONS_OFF, false, "from this pair on");
+        write = null;
+        apartLost = true;
+        r = await closeUnlessApart();
+      }
+    } catch (e) {
+      // A side deleted between the judgement and this write (the target check, or the foreign key) is that pair's,
+      // not the thought's: the write answers nothing and the rest of the thought's pairs go on (review pass 1: a
+      // racing delete failed the newer thought). Only a side gone — the target check's message, or the foreign key;
+      // any other refusal is a defect to see, not a pair to skip (review pass 2).
+      const code = (e as { code?: string; errno?: string }).errno ?? (e as { code?: string }).code;
+      if (code === "42501") {
+        // A grant revoked while the pass runs: relations stop here, as the next poll would say, rather than every
+        // later thought failing on the write (review pass 4). A refusal relationsOff does not explain is the worker
+        // catch's: the end of a follower (SMD-2636 PR 4), the thought's in a one-shot run.
+        const off = await relationsOff(ctx).catch(() => null);
+        if (off === null) throw e;
+        storesNow(off, HAS_102, "from this pair on");
+        r = { action: "none", unstored: true };
+      } else if (code === "23503" || (code === "23514" && /is not a thought/.test((e as Error).message))) r = { action: "none", gone: true };
+      else throw e;
+    }
+    if (r.gone) totals.relationsGone++;
+    // A distinct counts apart from the three words: the summary names each (SMD-3117).
+    if (r.unstored && rv !== null) totals[rv === "distinct" ? "distinctUnstored" : "relationsUnstored"]++;
+    // One at the floor that a brain short of 102 could not take — not one under the floor, nor a pair a delete took
+    // (review pass 1).
+    else if (apartLost && !r.gone) {
+      totals.distinctNo102++;
+      if (r.apartStands) totals.distinctStands++;
+    }
+    // Each action counts the pair's one standing edge, and says how many of its writes were a distinct (review pass 1).
+    const apart = write === "distinct" ? 1 : 0;
+    if (r.action === "added") { totals.relationsAdded++; totals.distinctAdded += apart; }
+    else if (r.action === "kept") { totals.relationsKept++; totals.distinctKept += apart; }
+    else if (r.action === "replaced") { totals.relationsReplaced++; totals.distinctReplaced += apart; }
+    else if (r.action === "closed") totals.relationsClosed++;
+    return r.action;
+  }
+
+  /**
+   * 067: the stale rows no candidate reached — pairs the candidate rule no longer admits. A side without a vector is
+   * "not yet" (the reembed pool writes it; the run after that re-pools this thought); the rest — no shared entity,
+   * under the similarity floor, a side superseded — mean nothing to propose and are settled at the current texts. A
+   * pair whose call timed out, was refused by the egress gate or the tier, or drew a malformed answer is in
+   * processRow's `problems` and was reached (`reachedOlders`): its row stays stale, the thought is recorded failed,
+   * and --retry-failed revisits it. None is settled on a pair whose waiting part was kept (keptOut): it stays stale
+   * with the part, for the same retry. And none, in judge mode, on a pair that holds an undecided part
+   * (decideOnly): the pair is a decide-mode pass's, and is counted among the pairs left, whether a candidate reached
+   * it or not.
+   *
+   * Returns the attempt's outcome where the hard stop ends it here, null to go on.
+   */
+  async function settleLeftStale({ row, stale, reachedOlders, keptOut, decideOnly }: { row: Row; stale: StaleRow[]; reachedOlders: Set<string>; keptOut: Set<string>; decideOnly: Set<string> }): Promise<Outcome | null> {
+    for (const s of stale) {
+      if (stops.hardStopped) return { outcome: "abandoned" };
+      if (decideOnly.has(s.older_id)) {
+        leftPairs.add(`${s.older_id} ${row.id}`);
+        continue;
+      }
+      if (reachedOlders.has(s.older_id) || keptOut.has(s.older_id)) continue;
+      // (Both sides' vectors as the stale read saw them, one statement — not the newer's from the claim-time batch
+      // read; third review pass.)
+      if (s.newer_vectorless || s.older_vectorless) { staleMet.wait.add(s.id); continue; }
+      // The reason, from the rule's own terms: a side superseded, no shared entity, or under this run's similarity
+      // floor (a stricter --min-sim than the one the pair was proposed under settles it, for good until a text moves
+      // — the flag is the rule); the day rule and a raw change no write function makes are the remainder.
+      const why = await notCandidateWhy(ctx, s.older_id, row.id, s, HAS_079);
+      if (await settleStale(s, `no longer a candidate pair — ${why}`, s.older_fingerprint, row.fingerprint, "not-a-candidate", why)) staleMet.settledOut.add(s.id);
+    }
+    return null;
+  }
+
+  /**
    * One attempt at a thought. `asked`: the worker's last pass of the admit gate
    * for it, its row's read the first, kept across attempts and moved on by each
    * pair's pass (SMD-3379 PR 1c-3a): a closure since — one that opened again
@@ -1345,22 +1801,22 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   async function processRow(row: Row, workerId: string, asked: { at: number }): Promise<Outcome> {
     /** Pairs of this thought the judge answered, this attempt (a retry after a pause starts again): whether its finish got past the provider. */
     let answered = 0;
-    // 067: the stale rows on this thought — 063's rebuild set them stale when
-    // a text moved under the verdict, and this pass replaces or settles each
-    // (see the header). Read before the candidates so a stale pair the top-k
-    // leaves out is judged anyway when it still meets the candidate rule.
+    // 067: the stale rows on this thought — 063's rebuild set them stale when a text moved under the verdict, or
+    // 175's request did, and this pass replaces or settles each (see the header). Read before the candidates so a
+    // stale pair the top-k leaves out is judged anyway when it still meets the candidate rule.
     const stale = (await sql`
-      SELECT p.id, p.older_id, content_fingerprint_of(o.content) AS older_fingerprint, (o.embedding IS NULL) AS older_vectorless, (me.embedding IS NULL) AS newer_vectorless,
-             CASE WHEN o.embedding IS NOT NULL AND me.embedding IS NOT NULL THEN 1 - (o.embedding <=> me.embedding) END AS similarity,
-             -- The candidate rule's other terms, so a pair it no longer admits is settled with the reason named
-             -- (second review pass, cold read: the note listed three reasons with "or").
-             (SELECT count(DISTINCT a.entity_id)::int FROM thought_entities a JOIN thought_entities b ON b.entity_id = a.entity_id
-               WHERE a.thought_id = p.older_id AND b.thought_id = p.newer_id) AS shared,
-             (o.supersedes = p.newer_id OR me.supersedes = p.older_id
-              OR EXISTS (SELECT 1 FROM thoughts s WHERE s.supersedes IN (p.older_id, p.newer_id))) AS superseded,
-             -- 066 (SMD-2292): a derivation and its input are never paired — the rule's own predicate, NULL-safe.
-             (COALESCE(me.derived_from @> jsonb_build_array(o.id::text), false) OR COALESCE(o.derived_from @> jsonb_build_array(me.id::text), false)) AS lineage_pair
+      SELECT p.id, p.older_id, content_fingerprint_of(o.content) AS older_fingerprint,
+             -- The texts of the row's last judgement (SMD-4446 PR 4), for the settle's note: from its lineage row, as a rebuild
+             -- reads them, since a settle records the texts it judged there and leaves the row's own two as first proposed (067).
+             -- A row with no lineage row was never settled, and its own two are its last judgement's (review pass 2).
+             COALESCE(lin.input_fingerprints[array_position(lin.input_ids, p.older_id)], p.older_fingerprint) AS judged_older,
+             COALESCE(lin.input_fingerprints[array_position(lin.input_ids, p.newer_id)], p.newer_fingerprint) AS judged_newer,
+             -- Each side's vector and the candidate rule's terms (STALE_PAIR_TERMS_SQL), so a pair the rule no longer admits is
+             -- settled with the reason named (second review pass, cold read: the note listed three reasons with "or").
+             ${sql.unsafe(STALE_PAIR_TERMS_SQL)}
         FROM supersession_proposals p JOIN thoughts o ON o.id = p.older_id JOIN thoughts me ON me.id = p.newer_id
+        LEFT JOIN LATERAL (SELECT d.input_ids, d.input_fingerprints FROM derivations d
+                            WHERE d.artifact_kind = 'proposal' AND d.artifact_id = p.id ORDER BY d.produced_at DESC LIMIT 1) lin ON true
        WHERE p.newer_id = ${row.id}::uuid AND p.status = 'stale'`) as StaleRow[];
     const staleByOlder = new Map(stale.map((s) => [s.older_id, s]));
     // Decide version 6 (SMD-4446 PR 2b-2): the settled parts of this thought that wait. An undecided part that is no
@@ -1468,6 +1924,8 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     const dealt = new Set<string>();
     /** The waiting parts a write of this attempt recorded again: each row's place was taken, and the row is gone. */
     const recordedAgain = new Set<string>();
+    /** The three, by name, for the arms that add to them (AttemptState). */
+    const attempt: AttemptState = { dealt, recordedAgain, unsettled };
     /**
      * The attempt ends here for a moved text, the thought put back or its claim failed past the bound: each waiting
      * part it had not come to is left where a text moved, and counted so (review pass 4: such a part kept the outcome
@@ -1503,19 +1961,19 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
      * Returns the attempt's outcome where it ends here, null to go on.
      *
      * The removal is the one write here that compares the texts. Where one has moved since this attempt read it, the
-     * thought's own since its row was read with a batch's or kept across a provider's pause, it answers
-     * EDITED_SINCE, and the thought is put back within the bound, as where
-     * a part's write finds a text moved, to be judged at the texts as they stand, where the candidate rule is read
-     * again too. Past the bound the part is kept and the claim fails saying so, the reason first. Then, as in the
-     * pair loop: where it is the thought's own text the attempt ends, every other write of it being at a text known
-     * to be gone; where only the older thought's, that pair alone is left as it is, its stale proposal with it, and
-     * the rest of the thought goes on (review pass 4: the attempt ended there whichever text it was, so one busy
-     * older thought kept the thought's other parts from their removal). That costs the thought's pairs twice where
-     * it happens: they are asked in this attempt, whose claim fails for the kept part, and again by the retry the
-     * claim asks for (the fifth review measured 30 calls for 15 at five pairs; it takes three finds running of one
-     * older thought's text, each inside the few statements before the removal). A removal the store refuses
-     * leaves the pair's stale proposal too (review pass 4: it was settled, which closed the pair to the retry the
-     * failed claim asks for; after an edit that retry found the part held for a rebuild).
+     * thought's own since its row was read with a batch's or kept across a provider's pause, it answers EDITED_SINCE,
+     * and the thought is put back within the bound, as where a part's write finds a text moved, to be judged at the
+     * texts as they stand, where the candidate rule is read again too. Past the bound the part is kept and the claim
+     * fails saying so, the reason first. Then, as in the pair loop: where it is the thought's own text the attempt
+     * ends, every other write of it being at a text known to be gone; where only the older thought's, that pair alone
+     * is left as it is, its stale proposal with it, and the rest of the thought goes on (review pass 4: the attempt
+     * ended there whichever text it was, so one busy older thought kept the thought's other parts from their
+     * removal). That costs the thought's pairs twice where it happens: they are asked in this attempt, whose claim
+     * fails for the kept part, and again by the retry the claim asks for (the fifth review measured 30 calls for 15
+     * at five pairs; it takes three finds running of one older thought's text, each inside the few statements before
+     * the removal). A removal the store refuses leaves the pair's stale proposal too (review pass 4: it was settled,
+     * which closed the pair to the retry the failed claim asks for; after an edit that retry found the part held for
+     * a rebuild).
      * No pair of the thought has been asked when it runs: before the first, or, in the last loop, for a pair whose
      * older thought was deleted during the calls, where the part is gone with it.
      */
@@ -1554,12 +2012,11 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       // The removals come before the first pair, so none was asked: said, where the thought has any.
       return { outcome: "failed", error: candidates.length > 0 ? `${unsettledWords(unsettled)}; none of the thought's ${candidates.length} pair(s) was asked` : unsettledWords(unsettled) };
     };
-    // 067: every candidate the loop REACHED — judged, or attempted and left in
-    // `problems` (a timeout, an egress refusal, a malformed answer). A stale
-    // row on a reached pair is never a leftover: the leftover rule below reads
-    // "the candidate rule no longer admits the pair", and a pair the judge was
-    // asked about was admitted (first review pass, run-it: a stale pair whose
-    // call timed out was settled as "no longer a candidate").
+    // 067: every candidate the pair loop REACHED — judged, or attempted and left in `problems` (a timeout, an egress
+    // refusal, the tier's refusal, a malformed answer). A stale row on a reached pair is never a leftover: the
+    // leftover rule (settleLeftStale) reads "the candidate rule no longer admits the pair", and a pair the judge was
+    // asked about was admitted (first review pass, run-it: a stale pair whose call timed out was settled as "no
+    // longer a candidate").
     const reachedOlders = new Set<string>();
     // Decide version 6 (review pass 4): the waiting parts on pairs no candidate reaches are removed here, before
     // the first pair is asked. `candidates` is fixed above, so which pairs are not judged again is known before the
@@ -1568,11 +2025,12 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     // again, and at the third find failed its claim (run: 15, 30 and 45 model calls for no such edit, one, and one at
     // every attempt). Here a text found moved puts the thought back before a call is paid for, and one that moves
     // during the calls is an edit after the removal, as one made after the run is.
-    // A pair that holds a stale proposal too: its part goes here, and the proposal is settled in the last loop, as
-    // 067 has it, at the texts as this attempt read them. So the removal still comes before that settle (review
-    // pass 3: after it, a text found moved by the removal left the part beside a rejection at a text that was
-    // gone), and a part kept here keeps the proposal stale (keptOut). An edit of such a pair's text during the
-    // calls leaves the proposal settled at the text as it was read, as it does on a pair that holds no part.
+    // A pair that holds a stale proposal too: its part goes here, and the proposal is settled after the pair loop
+    // (settleLeftStale), as 067 has it, at the texts as this attempt read them. So the removal still comes before
+    // that settle (review pass 3: after it, a text found moved by the removal left the part beside a rejection at a
+    // text that was gone), and a part kept here keeps the proposal stale (keptOut). An edit of such a pair's text
+    // during the calls leaves the proposal settled at the text as it was read, as it does on a pair that holds no
+    // part.
     // A pair whose older thought is deleted during the calls is reached by no candidate either: its parts went
     // with the thought, and the last loop counts them gone.
     for (const wp of waitingParts) {
@@ -1598,7 +2056,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
         // first stop that follows it (review passes 3 and 4).
         if (call?.aborted) throw new AbortedInHand();
         try {
-          through = await idleWhile(call, admitted(ADMIT, gate, asked.at));
+          through = await idleWhile(call, admitted(ADMIT, passes.gate, asked.at));
         } catch (e) {
           throw new AdmitThrow(e);
         }
@@ -1613,11 +2071,10 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
           const claim = await claimAfterWait(sql, JOB, workerId, row.id, row.fingerprint, false, row.metadata_hash ?? null).catch(() => "ours" as const);
           if (claim === "deleted") return { outcome: "vanished" };
           if (claim === "lost" || claim === "requeued") return { outcome: "lost" };
-          // Still ours, its text moved (063 requeues a judged thought only
-          // through its proposals) or its metadata, which the egress gate reads
-          // (review pass 6): the worker puts it back in the pool. Its waiting parts that the attempt had not come
-          // to are left where a text moved, as where the read before a pair finds so (below; the fifth review: this
-          // exit alone counted none).
+          // Still ours, its text moved (063 requeues a judged thought only through its proposals) or its metadata,
+          // which the egress gate reads (review pass 6): the worker puts it back in the pool. Its waiting parts that
+          // the attempt had not come to are left where a text moved, as where the read before a pair finds so
+          // (below; the fifth review: this exit alone counted none).
           if (claim === "moved") {
             leftAtMove();
             return { outcome: "moved" };
@@ -1787,10 +2244,10 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       // endpoint returned one, else the number the model wrote.
       const scored = proposalConfidence(j);
       if (proposing) totals[scored.source === "token" ? "tokenScored" : "statedScored"]++;
-      // Decide version 6 (SMD-4446): the settled parts the writer named that stand, both quotes passed and read back in
-      // their thoughts' own characters, each a write of its own,
-      // at the fingerprints of the texts the writer was sent. 151's rule for a caller: no thought's or claim's row
-      // held when the write is called, and nothing awaited before it commits, as every write of this pass is made.
+      // Decide version 6 (SMD-4446): the settled parts the writer named that stand, both quotes passed and read back
+      // in their thoughts' own characters, each a write of its own (writeParts), at the fingerprints of the texts the
+      // writer was sent. 151's rule for a caller: no thought's or claim's row held when the write is called, and
+      // nothing awaited before it commits, as every write of this pass is made.
       // The parts are written BEFORE the pair's proposal, its stale row's settle and its relation (review pass 1): a
       // part's write is the one that reads both texts, so it is where the pass learns that a text moved while the
       // pair was judged (since the pass read the row: before the tier, the link step and the writer were asked, and
@@ -1799,107 +2256,20 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       // still a candidate when the thought is judged again. Written after them, the proposal had already closed
       // the pair to the candidate rule (5 of 5: no part, and never judged again), and a thought gone under a whole
       // failed the claim on the proposal's foreign key.
-      // What each write came to, by the part's place in the writer's answer, for the dump.
-      const partResults = new Map<number, { result: "recorded" | "replaced" | "stands" | "gone" | "moved" | "refused"; id?: string; status?: string }>();
+      const pair: JudgedPair = { row, c, older, j, scored, staleRow };
+      const written = await writeParts(pair, attempt);
+      const { partResults, pairGone, newerGone, refusals, partRowsMet, partRowsMade } = written;
       /** Which text moved while the pair was judged, by the answer of the write that found so, a part's or a waiting part's removal: none when null. */
-      let textMoved: { older: boolean; newer: boolean } | null = null;
+      let textMoved = written.textMoved;
       /** …and it was a removal that found so (PR 2b-2): the put-back's line says what was kept. */
       let movedAtRemoval = false;
       /** …and how many more of the pair's waiting parts are left with the one whose removal found so. */
       let alsoLeft = 0;
-      /** A thought of the pair was gone when a part's write read it. */
-      let pairGone = false;
-      /** …and it was the thought in hand: nothing more of it is judged (review pass 2). */
-      let newerGone = false;
-      /** The store's own words for each part of the pair it refused. */
-      const refusals: string[] = [];
-      /** The rows the pair's part writes made, met or took the place of, by id (PR 2b-2): a part that waited among them was named again. */
-      const partRowsMet = new Set<string>();
-      /** …and those they made, the new rows alone: at the texts as the pass read them, so left at a moved text where a later write of this judgement finds one moved. */
-      const partRowsMade: string[] = [];
-      if (j.parts?.length) {
-        const judged = judgedRecipe(j, scored.source);
-        for (const [n, part] of j.parts.entries()) {
-          const rest = j.parts.slice(n);
-          let r: { id?: string; status?: string; replaced?: string | null; older_edited?: boolean; newer_edited?: boolean; newer_gone?: boolean } | null;
-          try {
-            [{ r }] = (await sql`
-              SELECT record_settled_part(${c.older_id}::uuid, ${row.id}::uuid, ${part.holder}::text, ${part.statement}::text, ${part.shown_by}::text,
-                                         ${part.word}::text, ${part.reason}::text, ${JOB}::text, ${older.fingerprint}::text, ${row.fingerprint}::text,
-                                         ${proposalRecipe(cfg, { similarity: c.similarity, candidates: K, minSimilarity: MIN_SIM }, partJudged(judged, part.index))}::jsonb,
-                                         ${agentId}::uuid) AS r`) as { r: typeof r }[];
-          } catch (e) {
-            const fault = partWriteFault(e);
-            // The store's own refusal names its function and echoes no argument (151): the part's, said once for the
-            // pair on the claim (below), and the pair's other parts go on.
-            if (fault !== null && "refused" in fault) {
-              totals.partsRefused++;
-              partResults.set(part.index, { result: "refused" });
-              refusals.push(fault.refused);
-              continue;
-            }
-            // Any other throw ends the pair here: this part and those still to write are counted so, and the summary's
-            // line still adds up; the thought's error says what it was.
-            totals.partsThrew += rest.length;
-            // A data error that is not the store's own is Postgres's cast, which can quote the value it was given: a
-            // statement or a reason is the brain's text, so only its code goes on (151's note to a caller).
-            if (fault !== null) throw partWriteError(e, fault.sqlstate);
-            // Anything else is the worker's to classify, as any write's.
-            throw e;
-          }
-          // One of the store's four answers, or one this pass does not know, as a later store might give: an error
-          // word, an action, an answer that is no object, or none (partAnswer). An unknown one is the part's refusal,
-          // in the pass's own words, with the word the store gave. Not a throw (review pass 2): a bare error here was
-          // the provider's to a follower, as a data error's was, and left the summary's line short of its sum.
-          const told = partAnswer(r);
-          if ("unknown" in told) {
-            totals.partsRefused++;
-            partResults.set(part.index, { result: "refused" });
-            refusals.push(`record_settled_part answered ${told.unknown}, which this pass does not know`);
-            continue;
-          }
-          // A known answer is an object: its other keys are read from it.
-          const said = r as NonNullable<typeof r>;
-          if (typeof said.id === "string") partRowsMet.add(said.id);
-          if (typeof said.replaced === "string") {
-            partRowsMet.add(said.replaced);
-            recordedAgain.add(said.replaced);
-            // The row whose place was taken is gone from here on, whatever exit the pair or the thought then takes:
-            // it is named now, over whatever an earlier attempt of the run left it as. SMD-4446 PR 3b-4: such a row
-            // kept that attempt's outcome where the pair then ended on a refused part, so a row left where a write
-            // found the text moved, then recorded again by the next attempt, was still counted as left (run on
-            // Postgres: two parts counted where one waited). Review pass 1: the first fix named it at that one exit,
-            // and with it every waiting part the writes had met, replaced or not; the write's answer is where it is
-            // known, and it is known of the replaced row alone.
-            partEnds.set(said.replaced, "named");
-          }
-          if (told.known === "stands") {
-            totals.partsStood++;
-            // A statement a reviewer rejected, named again, stands as rejected: counted, so the summary says so.
-            if (said.status === "rejected") totals.partsStoodRejected++;
-            partResults.set(part.index, { result: "stands", id: said.id, status: said.status });
-            continue;
-          }
-          if (told.known === "recorded") {
-            totals.partsRecorded++;
-            if (said.replaced) totals.partsReplaced++;
-            partResults.set(part.index, { result: said.replaced ? "replaced" : "recorded", id: said.id, status: said.status });
-            if (typeof said.id === "string") partRowsMade.push(said.id);
-            continue;
-          }
-          // A thought of the pair is gone, or a text moved while the pair was judged: every part of the pair still to
-          // write would be answered the same, so none is sent.
-          if (told.known === "NOT_FOUND") { totals.partsGone += rest.length; pairGone = true; newerGone = said.newer_gone === true; }
-          else { totals.partsMoved += rest.length; textMoved = { older: said.older_edited === true, newer: said.newer_edited === true }; }
-          for (const p of rest) partResults.set(p.index, { result: told.known === "NOT_FOUND" ? "gone" : "moved" });
-          break;
-        }
-      }
-      // A write found a text moved: the pair's waiting parts are not tested below, and each is counted where this
-      // judgement left it. One an earlier write of it recorded again is named, its row gone. The others are left
-      // where a text moved, and so is each row those writes made, which is at the text as it was (the fifth review:
-      // the pair's parts kept no outcome here, and a part recorded again was then counted as left by the thought's
-      // other exits).
+      // A write found a text moved: the pair's waiting parts are not tested (removeAfterJudgement), and each is
+      // counted where this judgement left it. One an earlier write of it recorded again is named, its row gone. The
+      // others are left where a text moved, and so is each row those writes made, which is at the text as it was
+      // (the fifth review: the pair's parts kept no outcome here, and a part recorded again was then counted as left
+      // by the thought's other exits). removeAfterJudgement marks them the same way where a removal finds the move.
       if (textMoved !== null) {
         for (const wp of waitingByOlder.get(c.older_id) ?? []) {
           dealt.add(wp.id);
@@ -1916,236 +2286,28 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
        * Nothing more of the judgement is recorded: it is of a text that is no longer there or of a thought that is
        * gone, or the store refused a part of it. A proposal written now would close the pair to the candidate rule
        * with that part unrecorded, and a retry, once the refusal's cause is mended, would never be offered the pair
-       * (review pass 1: under a session default of REPEATABLE READ the parts were lost so). Set below too, where a
-       * part of the pair that waited is kept.
+       * (review pass 1: under a session default of REPEATABLE READ the parts were lost so). Set below too, from
+       * removeAfterJudgement, where a part of the pair that waited is kept.
        */
       let judgedAway = textMoved !== null || pairGone || refusals.length > 0;
-      // PR 2b-2: the pair's parts that waited and that this judgement did not record again are removed, at the
-      // fingerprints of the texts it was made of. By id, not by statement: each write's answer names the row it made,
-      // met or replaced, and the pass's fold of a statement and the store's differ. A pair the writer was not asked
-      // on names no part, so its waiting parts go too.
-      //
-      // Not where the judgement is not recorded (above): the part waits for the judgement to come. Not where the
-      // answer was not read (review pass 1): the writer's, or the link step's, which caps the pair with no part
-      // asked for. And not a part whose statement the answer names again in an item that makes no row (review
-      // pass 4): one whose quotes fail the check or whose showing words are not read back, one that is no part by
-      // its shape, one past the twelve read. The writer still names the statement, the pass cannot record what it
-      // said of it, and a removal is for good.
-      // Each such item's statement is read back in its thought's own characters, as a recorded part's is (asidesOf:
-      // review pass 5; as typed, the same quote with its closing full stop read as another statement). Which part
-      // it names is then the store's to say, by the statement as it reads one (151's identity: 016's fold of case
-      // and white space): one read for the pair, of the parts' ids and the statements quoted. (Pass 3 had two
-      // rules for this one event. An item read whole whose quotes failed was "as good as not named", and its part
-      // was removed. An item that was no part, or past the twelve, kept EVERY waiting part of the pair, whatever
-      // it quoted: one that quoted nothing, or another statement, among them.)
-      // Where such an item quotes a statement that is in its thought and could not be read back, the pass cannot
-      // say which statement it names: every part of that thought not named again is kept. So too, for both
-      // thoughts, where the answer holds more items that are no part or past the twelve than the pass keeps the
-      // statements of.
-      // A part kept so waits on, and the claim fails saying so, as for a removal the store refuses: a claim that
-      // succeeded would have every later run ask the pair again. Nothing more of the pair's judgement is recorded
-      // either (review pass 2), as where a text moved: its stale proposal settled there closed the pair to the
-      // candidate rule, so the retry the failed claim asks for was never offered the pair, and the part was left
-      // beside a rejection of the pass's own (run: kept at the retry as held for a rebuild, which reopened
-      // nothing). So too where the store refuses a removal (review pass 4: the one kept part whose pair was still
-      // closed). The parts of that answer that were read stand as written.
+      // PR 2b-2: the pair's parts that waited and that this judgement did not record again are removed
+      // (removeAfterJudgement), where nothing above keeps the judgement from being recorded.
       if (!judgedAway) {
         const notRead = writer?.falls === "unparsed" || link?.link === "unparsed";
-        const waiting = waitingByOlder.get(c.older_id) ?? [];
-        const unmet = waiting.filter((wp) => !partRowsMet.has(wp.id));
-        const aside = j.aside ?? [];
-        /** The parts not recorded again whose statement the answer names in an item that makes no row. */
-        const namedAside = new Set<string>();
-        if (!notRead && unmet.length > 0 && aside.length > 0) {
-          // The statements are runs of the brain's own text (asidesOf), sent as one JSON parameter and compared in
-          // the store.
-          const quoted = JSON.stringify(aside);
-          const rows = (await sql`
-            SELECT s.id FROM settled_parts s
-             WHERE s.id = ANY(${sql.array(unmet.map((wp) => wp.id), "TEXT")}::uuid[])
-               AND EXISTS (SELECT 1 FROM jsonb_to_recordset((${quoted}::text)::jsonb) AS q(holder text, statement text)
-                            WHERE q.holder = s.holder
-                              AND content_fingerprint_of(q.statement) = content_fingerprint_of(s.statement))`) as { id: string }[];
-          for (const r of rows) namedAside.add(r.id);
-        }
-        const more = j.asideMore ?? 0;
-        /** The thoughts in which an unrecorded item quotes a statement that is there and was not read back. */
-        const notReadBack = new Set(j.asideUnread ?? []);
-        for (const wp of waiting) {
-          dealt.add(wp.id);
-          if (partRowsMet.has(wp.id)) {
-            partEnds.set(wp.id, "named");
-            continue;
-          }
-          if (notRead || namedAside.has(wp.id) || more > 0 || notReadBack.has(wp.holder)) {
-            partEnds.set(wp.id, namedAside.has(wp.id) ? "aside" : notRead || more > 0 ? "unread" : "notBack");
-            unsettled.push(notRead ? `the answer for its pair with ${c.older_id} could not be read, and the part is kept`
-              : namedAside.has(wp.id) ? `the answer for its pair with ${c.older_id} names its statement again in an item that is not recorded (a quote that fails the check or is not read back, an item that is no part, or one after the ${PARTS_MAX} read), and the part is kept`
-              : more > 0 ? `the answer for its pair with ${c.older_id} was not read whole (${more} more item(s) of it quote a statement than the pass keeps), and the part is kept`
-              : `the answer for its pair with ${c.older_id} quotes a statement of the part's thought that was not read back in the thought's own characters, in an item that is not recorded: the pass cannot say which statement it names, and the part is kept`);
-            judgedAway = true;
-            continue;
-          }
-          const settled = await settleWaitingPart(wp.id, older.fingerprint, row.fingerprint, "removed");
-          if (settled === null) continue;
-          if ("refused" in settled) {
-            unsettled.push(settled.refused);
-            judgedAway = true;
-            continue;
-          }
-          // The store found a text moved since the pass read the pair (EDITED_SINCE): the judgement is of a text that
-          // is no longer there, and nothing more of it is recorded (review pass 2), as where a part's write finds
-          // so. And the thought is put back as that write puts it back, below (review pass 3: the loop went on to
-          // the thought's other pairs and to the last loops at a text the store had just said was gone). Each other
-          // removal of the pair would be answered the same, so none is sent: those parts are left where the text
-          // moved too, but one this judgement recorded again (review pass 4: they kept no outcome).
-          textMoved = settled.moved;
+        const after = await removeAfterJudgement(pair, { waiting: waitingByOlder.get(c.older_id) ?? [], notRead, written }, attempt);
+        judgedAway = after.judgedAway;
+        if (after.textMoved !== null) {
+          textMoved = after.textMoved;
           movedAtRemoval = true;
-          judgedAway = true;
-          for (const other of waiting) {
-            if (dealt.has(other.id)) continue;
-            dealt.add(other.id);
-            if (partRowsMet.has(other.id)) partEnds.set(other.id, "named");
-            else {
-              partEnds.set(other.id, "moved");
-              alsoLeft++;
-            }
-          }
-          // …and so is each row this judgement's writes made, which is at the text as it was, as where a write finds
-          // the move (above). SMD-4446 PR 3b-4: they were marked there and not here, so where the move was found by a
-          // removal at every attempt, past the bound on put-backs, the summary was short by the row the last attempt
-          // made (run on Postgres: one part counted left where two waited). Where the thought is put back, the next
-          // attempt meets the row as a waiting part and gives it its end.
-          for (const made of partRowsMade) partEnds.set(made, "moved");
-          break;
+          alsoLeft = after.alsoLeft;
         }
       }
-      let proposalId: string | null = null;
-      let recorded: "proposed" | "under-confidence" | "already" | "replaced" | "settled" | null = null;
-      if (judgedAway) {
-        // No proposal, and no settle of a stale row: the pair stays as it was for the judgement to come.
-      } else if (verdict === null || scored.confidence < MIN_CONFIDENCE) {
-        if (proposing) {
-          totals.underConfidence++;
-          recorded = "under-confidence";
-        }
-        // 067: nothing proposed at the floor on a pair whose proposal is stale — the
-        // pass settles it, at the fingerprints the judge was sent.
-        // (The older's fingerprint from the read the judge was sent, not the
-        // stale read before the candidates — a move between the two would
-        // record a text the judge did not see; first review pass, cold read.)
-        if (staleRow && await settleStale(staleRow, !proposing ? `judged again after a text moved — ${j.verdict}${cappedBy}` : `judged again after a text moved — ${gated ? "outdates" : j.verdict} at confidence ${scored.confidence.toFixed(2)} (${scored.source === "token" ? "token probability" : "the number the model wrote"}), under the floor ${MIN_CONFIDENCE}${gated ? ", the writer not asked" : ""}${cappedBy}`, older.fingerprint, row.fingerprint, proposing ? "under-confidence" : j.verdict)) {
-          staleMet.settled.add(staleRow.id);
-          recorded = "settled";
-        }
-      } else {
-        // The fingerprints of the texts the judge was sent, not of the rows as
-        // they are at this write: an edit that landed during the call is then
-        // visible to the reviewer (review pass 4).
-        // 061: the judge's recipe — model, prompt version and hash, the
-        // candidate parameters this pair was found under — recorded in
-        // `derivations` with the proposal, beside both fingerprints (SMD-1731).
-        const [{ id }] = await sql`
-          SELECT record_supersession_proposal(${c.older_id}::uuid, ${row.id}::uuid, ${verdict}::text,
-                                              ${scored.confidence}::numeric, ${j.reason || null}::text, ${c.similarity}::float,
-                                              ${JOB}::text, ${agentId}::uuid, ${older.fingerprint}::text, ${row.fingerprint}::text,
-                                              ${proposalRecipe(cfg, { similarity: c.similarity, candidates: K, minSimilarity: MIN_SIM }, judgedRecipe(j, scored.source))}::jsonb) AS id`;
-        proposalId = (id as string | null) ?? null;
-        // 067: the same id back on a stale pair is 063's replacement in place.
-        if (proposalId && staleRow && proposalId === staleRow.id) { staleMet.replaced.add(staleRow.id); recorded = "replaced"; if (verdict === "conflict_undirected") totals.undirected++; }
-        else if (proposalId) { totals.proposed++; recorded = "proposed"; if (verdict === "conflict_undirected") totals.undirected++; }
-        else { totals.alreadyProposed++; recorded = "already"; }
-      }
-      // 084 (SMD-1873 PR 2): a related, evolves or duplicate verdict at the
-      // floor is a relation on the newer thought, at the fingerprints the
-      // judge was sent, and since 102 an unrelated one is a distinct
-      // (SMD-3117); any other answer closes the pair's relation, so a
-      // re-judge that no longer sees one retracts it. Nothing when the pair
-      // has none and none is due — record_thought_relation answers "none".
-      let relation: string | null = null;
-      const rv = relationVerdict(j);
-      if (judgedAway) {
-        // No relation of a judgement of a text that is no longer there, and none closed on its word.
-      } else if (RELATIONS_OFF === null) {
-        const rs = relationConfidence(j);
-        // The floor on the mass of the three relation words (a distinct's on its own probability); the word's own probability is what the relation stores.
-        const due = rv !== null && rs.mass >= MIN_CONFIDENCE ? rv : null;
-        // A brain short of 102 refuses distinct: there the verdict closes the edge, as it did before 102, and is counted.
-        // The sentinel is read again before a distinct is given up, so 102 applied under a running pass — a
-        // one-shot run reads it nowhere else — is taken at the first pair that would lose one (review pass 3).
-        if (due === "distinct" && !HAS_102 && (await readHas102().catch(() => false))) storesNow(RELATIONS_OFF, true, "from this pair on");
-        let write = due === "distinct" && !HAS_102 ? null : due;
-        let apartLost = due === "distinct" && write === null;
-        const writeRelation = async (w: string | null) => ((await sql`
-            SELECT record_thought_relation(${row.id}::uuid, ${c.older_id}::uuid, ${w}::text, ${w === null ? null : rs.confidence}::numeric,
-                                           ${JOB}::text, ${agentId}::uuid, ${older.fingerprint}::text, ${row.fingerprint}::text,
-                                           ${proposalRecipe(cfg, { similarity: c.similarity, candidates: K, minSimilarity: MIN_SIM }, judgedRecipe(j, rs.source))}::jsonb) AS r`) as { r: { action: string } }[])[0].r;
-        // …unless the edge standing is a distinct, which the verdict agrees
-        // with: a brain that had 102 and lost the word to a hand re-apply of
-        // 084 keeps it, since the claim ends succeeded and re-applying 102
-        // would not bring a closed one back (review pass 2). The sentinel was
-        // just read (above, or by the refusal below): a door that refuses
-        // distinct writes none, so none appears between this read and the
-        // close unless 102 lands in that instant.
-        const closeUnlessApart = async () => ((await sql`
-            SELECT EXISTS (SELECT 1 FROM thought_facets
-                            WHERE thought_id = ${row.id}::uuid AND kind = 'relation' AND valid_until IS NULL
-                              AND payload->>'target' = ${c.older_id}::uuid::text AND payload->>'relation' = 'distinct') AS apart`) as { apart: boolean }[])[0].apart
-          ? { action: "none", apartStands: true } : await writeRelation(null);
-        let r: { action: string; gone?: boolean; unstored?: boolean; apartStands?: boolean };
-        try {
-          try {
-            r = apartLost ? await closeUnlessApart() : await writeRelation(write);
-          } catch (e) {
-            // 084's door under a running pass (084 re-applied by hand since the
-            // sentinel was read): it refuses distinct by name. Read the sentinel
-            // again; where it is gone, distinct stops here and the pair's edge is
-            // closed, as before 102 — not a failed thought (review pass 1).
-            const code = (e as { code?: string; errno?: string }).errno ?? (e as { code?: string }).code;
-            if (!(write === "distinct" && code === "22023" && /relation must be related, evolves, duplicate or NULL/.test((e as Error).message))) throw e;
-            if (await readHas102().catch(() => true)) throw e;
-            storesNow(RELATIONS_OFF, false, "from this pair on");
-            write = null;
-            apartLost = true;
-            r = await closeUnlessApart();
-          }
-        } catch (e) {
-          // A side deleted between the judgement and this write (the target
-          // check, or the foreign key) is that pair's, not the thought's: the
-          // write answers nothing and the rest of the thought's pairs go on
-          // (review pass 1: a racing delete failed the newer thought).
-          // Only a side gone — the target check's message, or the foreign key;
-          // any other refusal is a defect to see, not a pair to skip (review pass 2).
-          const code = (e as { code?: string; errno?: string }).errno ?? (e as { code?: string }).code;
-          if (code === "42501") {
-            // A grant revoked while the pass runs: relations stop here, as
-            // the next poll would say, rather than every later thought
-            // failing on the write (review pass 4). A refusal relationsOff
-            // does not explain is the worker catch's: the end of a follower
-            // (SMD-2636 PR 4), the thought's in a one-shot run.
-            const off = await relationsOff(ctx).catch(() => null);
-            if (off === null) throw e;
-            storesNow(off, HAS_102, "from this pair on");
-            r = { action: "none", unstored: true };
-          } else if (code === "23503" || (code === "23514" && /is not a thought/.test((e as Error).message))) r = { action: "none", gone: true };
-          else throw e;
-        }
-        if (r.gone) totals.relationsGone++;
-        // A distinct counts apart from the three words: the summary names each (SMD-3117).
-        if (r.unstored && rv !== null) totals[rv === "distinct" ? "distinctUnstored" : "relationsUnstored"]++;
-        // One at the floor that a brain short of 102 could not take — not one under the floor, nor a pair a delete took (review pass 1).
-        else if (apartLost && !r.gone) {
-          totals.distinctNo102++;
-          if (r.apartStands) totals.distinctStands++;
-        }
-        relation = r.action;
-        // Each action counts the pair's one standing edge, and says how many of its writes were a distinct (review pass 1).
-        const apart = write === "distinct" ? 1 : 0;
-        if (r.action === "added") { totals.relationsAdded++; totals.distinctAdded += apart; }
-        else if (r.action === "kept") { totals.relationsKept++; totals.distinctKept += apart; }
-        else if (r.action === "replaced") { totals.relationsReplaced++; totals.distinctReplaced += apart; }
-        else if (r.action === "closed") totals.relationsClosed++;
-      } else if (rv !== null) totals[rv === "distinct" ? "distinctUnstored" : "relationsUnstored"]++;
+      // The pair's proposal (writeProposal). None, and no settle of a stale row, where nothing more of the judgement is
+      // recorded: the pair stays as it was for the judgement to come.
+      const { proposalId, recorded } = judgedAway ? { proposalId: null, recorded: null } : await writeProposal(pair, { verdict, proposing, gated, cappedBy });
+      // 084: the pair's relation (recordRelation). None of a judgement of a text that is no longer there, and none
+      // closed on its word.
+      const relation = judgedAway ? null : await recordRelation(pair);
       if (DUMP) {
         // The judge's reason and quotes are the brain's text: a file this creates is the owner's alone (SMD-3203).
         appendFileSync(DUMP, JSON.stringify({
@@ -2177,14 +2339,14 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       // A text of this pair moved while the pair was judged (EDITED_SINCE, record_settled_part's or, for a waiting
       // part's removal, settle_stale_part's): the judgement is of a text that is no longer there, and nothing more of
       // it was recorded (above; a part written before the write that found so stands, pending at the text as it was,
-      // until a judgement that records its statement again takes its place, or one that names it in no item removes it). The
-      // thought goes back to the pool, and its pairs are judged again at the texts as they stand.
-      // Bounded: a thought the worker has put back PART_PUT_BACKS times running is not put back again, and its
-      // claim fails, naming the pair and the text that moved. Where that is the thought's own text it fails at once,
-      // and none of its other pairs is asked about a text known to have moved (review pass 1: the loop went on, five
+      // until a judgement that records its statement again takes its place, or one that names it in no item removes
+      // it). The thought goes back to the pool, and its pairs are judged again at the texts as they stand.
+      // Bounded: a thought the worker has put back PART_PUT_BACKS times running is not put back again, and its claim
+      // fails, naming the pair and the text that moved. Where that is the thought's own text it fails at once, and
+      // none of its other pairs is asked about a text known to have moved (review pass 1: the loop went on, five
       // writer calls for three): the claim's count holds them as not asked. So a fault that draws the answer every
-      // time ends there and not in a loop (the put-back resets the claim's own attempt count). The worker
-      // counts the put-backs (PutBacks).
+      // time ends there and not in a loop (the put-back resets the claim's own attempt count). The worker counts the
+      // put-backs (PutBacks).
       if (textMoved !== null) {
         const words = movedWords(textMoved, c.older_id);
         if (partPutBacks.may(row.id)) {
@@ -2231,43 +2393,9 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
       const ended = await removeOut(wp);
       if (ended !== null) return ended;
     }
-    // 067: the stale rows no candidate reached — pairs the candidate rule no
-    // longer admits. A side without a vector is "not yet" (the reembed pool
-    // writes it; the run after that re-pools this thought); the rest — no
-    // shared entity, under the similarity floor, a side superseded — mean
-    // nothing to propose and are settled at the current texts. A pair whose call timed
-    // out, was refused by the egress gate or drew a malformed answer is in
-    // `problems` above and was reached: its row stays stale, the thought is
-    // recorded failed, and --retry-failed revisits it. None is settled
-    // on a pair whose waiting part was kept (keptOut): it stays stale
-    // with the part, for the same retry. And none, in judge mode, on a
-    // pair that holds an undecided part (decideOnly): the pair is a
-    // decide-mode pass's, and is counted among the pairs left, whether
-    // a candidate reached it or not.
-    for (const s of stale) {
-      if (stops.hardStopped) return { outcome: "abandoned" };
-      if (decideOnly.has(s.older_id)) {
-        leftPairs.add(`${s.older_id} ${row.id}`);
-        continue;
-      }
-      if (reachedOlders.has(s.older_id) || keptOut.has(s.older_id)) continue;
-      // (Both sides' vectors as the stale read saw them, one statement — not
-      // the newer's from the claim-time batch read; third review pass.)
-      if (s.newer_vectorless || s.older_vectorless) { staleMet.wait.add(s.id); continue; }
-      // The reason, from the rule's own terms: a side superseded, no shared
-      // entity, or under this run's similarity floor (a stricter --min-sim
-      // than the one the pair was proposed under settles it, for good until
-      // a text moves — the flag is the rule); the day rule and a raw change
-      // no write function makes are the remainder.
-      const why = s.superseded ? "a side superseded"
-        : s.lineage_pair ? "a lineage pair — one side derived from the other (066's rule)"
-        // 079 (SMD-2448): read through its own predicate, only where 079 stands — the function exists nowhere else.
-        : HAS_079 && await linkedTickets(ctx, s.older_id, row.id) ? "two tickets Linear links — each its own record (079's rule)"
-        : s.shared === 0 ? "no shared entity"
-        : s.similarity !== null && s.similarity < MIN_SIM ? `under the similarity floor ${MIN_SIM} (cosine ${s.similarity.toFixed(3)})`
-        : "outside the candidate rule (the day rule, or a change no write function makes)";
-      if (await settleStale(s, `no longer a candidate pair — ${why}`, s.older_fingerprint, row.fingerprint, "not-a-candidate", why)) staleMet.settledOut.add(s.id);
-    }
+    // 067: the stale rows no candidate reached (settleLeftStale).
+    const staleEnded = await settleLeftStale({ row, stale, reachedOlders, keptOut, decideOnly });
+    if (staleEnded !== null) return staleEnded;
     if (problems.length || unsettled.length) return { outcome: "failed", error: failure() };
     return answered > 0 ? { outcome: "succeeded", called: true } : { outcome: "succeeded" };
   }
@@ -2344,7 +2472,7 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
         // whose tier probe was refused (SMD-2636 PR 3a).
         if ((e instanceof ProbeRefused && e.tier) || (jev && e instanceof ProviderError && /^(Decision|Info) request to /.test(e.message))) refusedByTier = true;
         stops.stopping = true;
-        passEnds.abort();
+        passes.ends.abort();
       },
       count: { providerStop: () => { providerStops++; }, failed: () => { failed++; }, lost: () => { lost++; }, vanished: () => { vanished++; } },
     };
@@ -2352,8 +2480,8 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     // thought's processing does with an error, and its release, are below.
     await claimWorker<Row>({
       sql, job: JOB, prefix: "consolidate", n, ttlS: TTL, heartbeatS: HEARTBEAT, batch: BATCH, limit: LIMIT, follow: !!FOLLOW, admit: ADMIT,
-      gate: () => gate, err, errAside, outage, taken, claiming, limitReached, activeWorkers, unreturned, inCall,
-      stopping: () => stops.stopping, hardStopped: () => stops.hardStopped, isolated: () => isolated, pollNow: () => { pollNow = true; },
+      gate: () => passes.gate, err, errAside, outage, taken, claiming, limitReached, activeWorkers, unreturned, inCall,
+      stopping: () => stops.stopping, hardStopped: () => stops.hardStopped, isolated: () => isolated, pollNow: () => { passes.pollNow = true; },
       count: { lost: () => { lost++; }, vanished: () => { vanished++; }, beats: (k) => { beats += k; } },
       readRows: async (ids) => (await sql`
           SELECT id, content, created_at, content_fingerprint_of(content) AS fingerprint, metadata, (embedding IS NOT NULL) AS has_vector, md5(metadata::text) AS metadata_hash
@@ -2389,19 +2517,11 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
               // thought to the back of the queue, its proposals so far standing, and
               // the worker goes on with its next claim; a set-back the database
               // refuses leaves the claim for the finally's release (SMD-3379 PR 1b-2).
-              if (e instanceof AbortedInHand) {
-                const back = await setBackAborted(faults, { id: b.thought_id, workerId, hb }, "judge call");
-                if (back === "stop") return "stop";
-                outcome = { outcome: "setBack", ...back };
-                continue;
-              }
-              // The database's and the provider's errors are read by claim-loop.ts's thoughtFault, for both engines (SMD-4308).
-              const turn = await thoughtFault(faults, { id: b.thought_id, workerId, attempt, streak, backFirst }, e);
-              if (turn.then === "stop") return "stop";
-              if (turn.then === "failed") {
-                outcome = { outcome: "failed", error: turn.error };
-                stopAfter = turn.stopAfter;
-              }
+              // Any other error, the database's or the provider's, is thoughtFault's
+              // (SMD-4308). claim-loop.ts's callFault takes both cases.
+              const turn = await callFault(faults, { id: b.thought_id, workerId, hb, attempt, streak, backFirst }, e, "judge call");
+              if (turn === "stop") return "stop";
+              if (turn !== null) ({ outcome, stopAfter } = turn);
             }
           }
           if (stops.hardStopped) return "stop";
@@ -2533,52 +2653,19 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   /** Workers whose leases could not be returned as they ended, returned at the start of the next pass (SMD-2599). */
   const unreturned = new Unreturned((w) => sql`SELECT release_claims_for_worker(${JOB}, ${w})`);
 
-  // A follower's heartbeat (db/pass-stamp.ts, SMD-2261): stamped after every
-  // pass and re-stamped while one runs. A one-shot run stamps nothing. A
-  // caller's stamper stands in for the row (sleep.ts's, SMD-1794).
-  const stamper = opts.stamper !== undefined ? (FOLLOW ? opts.stamper : null) : FOLLOW
-    ? passStamper({
-        sql, worker: "consolidate", job: JOB, intervalS: FOLLOW,
-        onError: (e) => err(`  heartbeat ${stampKey("consolidate", JOB)} not written: ${e.message.split("\n")[0]} — a role needs the worker grant group (INSERT, UPDATE on ob1_config); the follower goes on`),
-      })
-    : null;
-  // A pass that throws ends the run; its heartbeat says so first, as the
-  // worker's end. A pass is "failed" when a worker of it stopped on the
-  // provider still failing after its pauses — the provider down, not a
-  // document it cannot read (review pass 2: counting rows done against rows
-  // failed read a down judge as ok); a pass with work is "ok" otherwise, and a
-  // poll with nothing to do keeps the last pass's word.
-  let passOutcome: "ok" | "failed" = "ok";
-  const stampedPass = async () => {
-    const at = providerStops;
-    try {
-      const counted = await (stamper ? stamper.during(pass()) : pass());
-      if (providerStops > at) passOutcome = "failed";
-      else if (!lastPassIdle) passOutcome = "ok";
-      return counted;
-    } catch (e) {
-      // A database outage is no end under --follow: followedPass waits it out
-      // (SMD-2599), and an ended stamp would say so for every pass after it.
-      if (!(FOLLOW && databaseUnavailable(e))) await stamper?.end("failed");
-      throw e;
-    }
-  };
+  // A follower's heartbeat, and the passes it stamps and polls (db/claim-run.ts's followerStamper and FollowedPasses).
+  const stamper = followerStamper({ sql, worker: "consolidate", job: JOB, follow: FOLLOW, stamper: opts.stamper, err });
+  const passes = new FollowedPasses<Counts>({
+    stamper, own: opts.stamper === undefined, follow: FOLLOW, stops, sql, writer: { out, err }, pass, unreturned, outage, waitForProvider,
+    providerStops: () => providerStops, idle: () => lastPassIdle, admit: ADMIT, gateEachPass: !!ADMIT,
+    // The admit gate before the pass's pool, re-pool and counts (review pass 6). A stop while it waits ends the run
+    // with no pass: the summary's counts are read only for a summary.
+    atGate: async () => SUMMARY ? counts(ctx) : { pending: 0, claimed: 0, succeeded: 0, failed: 0, unpooled: 0, thoughts: 0, proposals: 0 },
+  });
 
   let firstPass = true;
+  /** A pass, after its own halt, the leases' return and the admit gate (FollowedPasses). */
   async function pass(): Promise<Counts> {
-    stops.halt = new AbortController();
-    if (ADMIT) {
-      passEnds = new AbortController();
-      gate = AbortSignal.any([stops.onStop.signal, stops.halt.signal, passEnds.signal]);
-    }
-    await unreturned.returnAll();
-    // After the leases a worker could not return, a small write and no new
-    // work (review pass 6): the admit gate before the pass's pool, re-pool and counts (SMD-3379 PR
-    // 1b). A stop while it waits ends the run with no pass: the summary's
-    // counts are read only for a summary.
-    if (ADMIT && !(await admitted(ADMIT, gate))) {
-      return SUMMARY ? counts(ctx) : { pending: 0, claimed: 0, succeeded: 0, failed: 0, unpooled: 0, thoughts: 0, proposals: 0 };
-    }
     // The pool rule, every pass, from migration 029's consolidation_pool (one
     // definition for this, --status and preflight). No trigger feeds it (see
     // the header), so a --follow poll re-runs the query — a scan of thoughts
@@ -2609,40 +2696,17 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
     isolated = !!FOLLOW && outage.isolating();
     if (lastPassIdle) return before;
     if (!FOLLOW || added > 0 || before.pending > 0) printCounts(ctx, before, "before");
-    if (isolated) err(`  retrying the last outage's ${outage.suspected} suspect thought(s) one at a time${WORKERS > 1 ? `, one worker, before the pass goes back to ${WORKERS}` : ""}; one that errs again alone is blamed only on a one-token call made at once`);
-    // A worker that throws — a Writer that throws, a follower's database error
-    // that ends it (SMD-2636 PR 4) — stops the rest after the thought in hand, and
-    // the pass rejects with its error once they have stopped, not while they
-    // still hold rows and the client.
-    const ends = await Promise.allSettled(Array.from({ length: isolated ? 1 : WORKERS }, (_, i) => worker(i).catch((e: unknown) => {
+    // The workers (db/claim-run.ts's passWorkers): one that throws stops the rest after the thought in hand.
+    await passWorkers({ workers: WORKERS, isolated, suspected: outage.suspected, err }, worker, () => {
       stops.stopping = true;
-      passEnds.abort();
-      throw e;
-    })));
-    const thrown = ends.find((r): r is PromiseRejectedResult => r.status === "rejected");
-    if (thrown) throw thrown.reason;
+      passes.ends.abort();
+    });
     progress(true);
     // A stopping pass's count is read only for the summary (SMD-2752), as extract-entities.ts's.
     return stops.stopping && !SUMMARY ? before : counts(ctx);
   }
 
-  say(`\n  ${WORKERS} worker(s), ${BATCH} per claim, ${TTL} s leases renewed every ${HEARTBEAT} s, ${TIMEOUT_S} s per model call${LIMIT ? `, stopping after ${LIMIT}` : ""}${FOLLOW ? `, then polling every ${FOLLOW} s` : ""}\n`);
-
-  /** A pass a database outage does not end (followedPass, SMD-2599): the counts, or null when a stop ended its wait. */
-  const followed = () => followedPass({
-    pass: stampedPass,
-    // A worker found the provider not answering and ended the pass (SMD-2599): the heartbeat says so, and stays a
-    // running follower's while it probes, so preflight reads it alive, not stale (SMD-2261).
-    afterPass: async () => {
-      if (outage.reason === null || stops.stopping) return;
-      await stamper?.stamp("failed");
-      await (stamper ? stamper.during(waitForProvider(stops.onStop.signal)) : waitForProvider(stops.onStop.signal));
-    },
-    follow: !!FOLLOW,
-    check: () => sql`SELECT 1`,
-    wake: stops.onStop.signal,
-    writer: { out, err },
-  });
+  say(workersBanner({ workers: WORKERS, batch: BATCH, ttl: TTL, heartbeat: HEARTBEAT, timeoutS: TIMEOUT_S, limit: LIMIT, follow: FOLLOW }));
 
   // A verdict counted but not stored is lost to this key — its claim ends
   // succeeded — so the run says so first, not only in its summary (review pass 3).
@@ -2650,28 +2714,19 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   // 102 (SMD-3117): the same for a distinct, whose verdict is lost to the key as well (review pass 1) — said
   // beside relations' note too, so fixing the role does not reveal the migration only then (review pass 3).
   if (saidMissing) out(RELATIONS_OFF ? `  distinct: not stored either — ${NO_102}` : `  distinct: not stored this run — ${NO_102}; a pair judged unrelated at the floor now has its edge closed, as before 102, unless that edge is a distinct, and gets no new distinct until its claim is cleared`);
-  /** The provider answered after a wait: the next pass runs at once, not after an interval (re-embed's rule, SMD-2636 PR 2). */
-  let pollNow = false;
-  let after = await followed();
+  let after = await passes.followed();
   if (FOLLOW) {
-    await stamper?.stamp(passOutcome);
-    while (!stops.stopping && !limitReached()) {
-      if (!pollNow) await sleepUnless(FOLLOW * 1000, stops.onStop.signal);
-      pollNow = false;
-      if (stops.stopping) break;
+    after = await passes.poll(after, {
+      limitReached,
       // A follower sees a migration or a grant applied while it runs — 102's sentinel too (SMD-3117),
       // both read before either is said (review pass 3). And the parts' store, which a judge-mode pass asks for
       // before it reads which pairs it leaves: asked again by this poll's first reader (judgeReadsParts).
-      storesNow(await relationsOff(ctx).catch(() => RELATIONS_OFF), await readHas102().catch(() => HAS_102), "from this poll on");
-      judgeParts = null;
-      after = await followed();
-      await stamper?.stamp(passOutcome);
-    }
-    // The follower ends — a signal, its --limit, or the provider refusing the
-    // request itself — and the row says so: its age then warns, as it should.
-    // The provider's refusal is named on its own row, as extract's is (SMD-3214).
-    if (configError && opts.stamper === undefined) stamper?.refused?.("provider");
-    await stamper?.end(configError ? "failed" : "stopped");
+      beforePass: async () => {
+        storesNow(await relationsOff(ctx).catch(() => RELATIONS_OFF), await readHas102().catch(() => HAS_102), "from this poll on");
+        judgeParts = null;
+      },
+    });
+    await passes.end(configError);
   }
 
   // Leases a worker could not return as it ended, returned before the run
@@ -2799,29 +2854,15 @@ async function consolidateWith(sql: SQL, opts: ConsolidateOptions, settled: Numb
   if (leftPairs.size > 0) {
     out(`  left to decide mode: ${leftPairs.size} pair(s), each holding an undecided settled part — a judge-mode pass asks for no part, so it neither judges such a pair nor settles its stale proposal; --status says what each such part and proposal waits for`);
   }
-  if (after === null) {
-    // A follower stopped while it waited for the database: the counts
-    // cannot be read, and are not guessed (SMD-2599).
-    if (SUMMARY) err(`\n  stopped while the database was not answering: the pool's counts and the queue are not read — --status reads them once it answers`);
-    if (configError) err(`\n  The provider refused the request itself: ${configError.slice(0, 300)}`);
-    return configError ? 2 : stops.hardStopped ? 130 : 0;
-  }
+  if (after === null) return stoppedForDatabase({ err, summary: SUMMARY, unread: "the queue", configError, hardStopped: stops.hardStopped });
   // The summary's queries are the run's report, not a pass the scheduler
   // drives: it waits for them at a wake (SMD-2752).
   if (SUMMARY) {
     printCounts(ctx, after, "after");
     await printQueue(ctx, { statusOnly: STATUS_ONLY, dryRun: DRY_RUN, has102: HAS_102 });
-    if (after.failed > 0) {
-      err(`\n  failed rows (${Math.min(after.failed, 10)} of ${after.failed}) — fix the cause and re-run with --retry-failed:`);
-      await printFailures(sql, JOB, err);
-    }
+    if (after.failed > 0) await failedRows({ sql, job: JOB, err }, after.failed);
   }
-  if (after.claimed > 0 && !stops.stopping) {
-    err(`\n  ${after.claimed} row(s) are still leased — by another process running this job, or left by a worker that failed. They return to the pool within ${TTL} s of the holder's last heartbeat; --status names each holder, and a dead one's rows return at once with SELECT release_claims_for_worker(job, worker_id).`);
-  }
-  if (after.pending > 0 && !stops.stopping && !limitReached()) {
-    err(`\n  ${after.pending} row(s) are still pending: every worker stopped before the pool was empty. Re-run.`);
-  }
+  leftInPool(after, { err, ttl: TTL, stopping: stops.stopping, limitReached, holders: true });
   if (configError) {
     err(
       `\n  The provider refused the request itself: ${configError.slice(0, 300)}\n` +
@@ -2861,7 +2902,7 @@ if (import.meta.main) {
   // The review flags' rules before the client, where the script refused them:
   // a URL Bun's client rejects then still meets a bad --list word first, as on
   // main (review pass 3). run() refuses through the same function.
-  const review = reviewProblem({ list, parts, key: cli.value("key"), after: cli.value("after"), accept: cli.value("accept"), reject: cli.value("reject"), acceptPart: cli.value("accept-part"), rejectPart: cli.value("reject-part"), was: cli.value("was"), wasAt: cli.value("was-at"), direction: cli.value("direction"), force: cli.has("force"), note: cli.value("note"), limit, stale, status: cli.has("status"), dryRun: cli.has("dry-run"),
+  const review = reviewProblem({ list, parts, key: cli.value("key"), after: cli.value("after"), accept: cli.value("accept"), reject: cli.value("reject"), rejudge: cli.value("rejudge"), acceptPart: cli.value("accept-part"), rejectPart: cli.value("reject-part"), was: cli.value("was"), wasAt: cli.value("was-at"), direction: cli.value("direction"), force: cli.has("force"), note: cli.value("note"), limit, stale, status: cli.has("status"), dryRun: cli.has("dry-run"),
     // Review pass 2: the pass's flags that a part's decision refuses. run() asks the rules with every option, so
     // without these the script named one refusal for a command with two problems and the run another.
     follow, retryFailed: cli.has("retry-failed"), dump: cli.value("dump") });
@@ -2881,6 +2922,7 @@ if (import.meta.main) {
       after: cli.value("after"),
       accept: cli.value("accept"),
       reject: cli.value("reject"),
+      rejudge: cli.value("rejudge"),
       acceptPart: cli.value("accept-part"),
       rejectPart: cli.value("reject-part"),
       was: cli.value("was"),

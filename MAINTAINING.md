@@ -327,9 +327,10 @@ which the waiting line names. A TERM, INT, QUIT or HUP sent to the holder
 alone is passed on as a TERM to its run's main process, which stops its lanes
 as a Ctrl-C does. `OB1_PARITY_LOCK=off` runs at once, as before,
 and its summary says it ran unlocked. A lane run by hand
-(`db/with-postgres.sh db/ci-parity.sh --pair`, `--preflight-rest` or `--live`)
-takes no lock: run one on a quiet machine. The summary gives the load
-average at the start and the end: quote it in a flake report.
+(`db/with-postgres.sh db/ci-parity.sh --pair`, `--preflight-rest`,
+`--schema-pg` or `--live`) takes no lock: run one on a quiet machine. The
+summary gives the load average at the start and the end: quote it in a flake
+report.
 Overlapping runs had pushed the load past 25 on 18 cores, and every such run
 failed a timing row that then passed alone.
 
@@ -494,7 +495,7 @@ both widths, one after the other. To reproduce a 768-only failure on its own:
 cd db && OB1_EMBEDDING_DIM=768 OB1_EMBEDDING_MODEL=nomic-embed-text bun test-schema.ts
 ```
 
-A failure in a section that has moved to a part (SMD-4732) reproduces on that
+Every section is in a part (SMD-4732), and a failure in one reproduces on that
 part alone, on a database of its own: `cd db && bun test-schema/part-N.ts`,
 for the part the log names above the section: each part prints its file as
 it starts.

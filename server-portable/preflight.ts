@@ -32,6 +32,7 @@ import { EGRESS_UNITS, KEYED_UNITS, hostOf, localKnob, type EgressTerm, type Egr
 import { statusType, withProviderSpan } from "./spans.ts";
 import { modelCall } from "./model-call.ts";
 import { jevDecide, jevInfo, resolveDecideTier, resolveJevConfig, type JevConfig } from "./jev.ts";
+import { STALE_WHY } from "./consolidate.ts";
 import { consolidatePassKey, decideKeyModels, pairHoldsPartSql, PARTS_STORE_SQL, partsClaimsFor, partsStanding, type PartsStanding, type PartsStoreRow } from "./consolidate-decide.ts";
 import { ago, budgetWords, deniedObject, heartbeatState, heldWords, holdWords, ledgerStatus, PRIORITY_GRANT_FIX, priorityFindingsRow, limitByWords, pad3, readDatabaseFacts, freshBeat, reembedKeyModel, reembedKeyUnfit, reembedRunner, retagKeyUnfit, RESTART_OVERDUE_S, secondsSince, settledPartsCheck, shellWord, SLEEP_STALLED_JOIN, handFollowersOf, sleepBeatOf, switchNow, TASK_OK, taskStates, threadsRow, type ReembedBackoff, type ReembedDown, type ReembedThoughtWait, type SleepHold, type WorkerHeartbeat } from "./brain-info.ts";
 import { pathFix, quoteIdent, searchPathSchemas } from "./search-path.ts";
@@ -543,7 +544,7 @@ const FORGOTTEN_TIMEOUT_MS = 10_000;
 const DIRECT_CHECKS = [
   "vector extension",
   "atomic capture", "write privileges", "fingerprint backfill", "audit trail", "audit events", "lineage", "agent identity",
-  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "claim place", "review list", "priority", "open items", "deliverables", "link words", "validity", "subject repository", "thought mentions", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
+  "keyword search", "hybrid search", "stats summary", "provenance", "worker claims", "ticket claims", "claim place", "review list", "priority", "open items", "deliverables", "approvals", "support", "link words", "validity", "subject repository", "thought mentions", "forget definer", "forgotten", "search signatures", "edit signature", "delete signature", "transaction isolation", "filtered search", "vector index memory", "filter bitmap memory",
   "candidate scan", "walk index", "chunk context", "trigram index", "thought indexes", "embedding contract", "vector models",
   "updated_at trigger", "re-embed pass", "consolidate pass", "proposals", "settled parts", "retag pass", "priority findings", "threads", "migration ledger", "plugin tables", "schema version", "query log", "tier", "workers", "sleep", "tasks", "slot relay",
 ];
@@ -3886,6 +3887,107 @@ if (configFailed) {
         }
 
         /**
+         * Migration 174's ticket approvals (SMD-5000 PR 1b): the functions the approval tools call, under 174's
+         * signatures, and the server role's grants on 174's two tables — the claims group's, which 174 carries to every
+         * role holding INSERT on work_claims; a role granted the group in pieces lacks them. Soft, as 174's PRIVILEGES
+         * says: a role without them is refused the approval calls alone, naming the table. Nothing to read before 174: a skip.
+         */
+        {
+          const APPROVAL_FNS = ["approve_ticket(text,text,text,text,text,jsonb)", "withdraw_ticket_approval(text,jsonb)", "ticket_approvals(text,bigint)"];
+          const APPROVAL_TABLES = new Set(["ticket_approvals", "approval_deciders"]);
+          const APPROVAL_GRANTS = ROLE_GRANTS.claims.filter((g) => g.table && APPROVAL_TABLES.has(g.table)).flatMap((g) => g.privileges.map((p) => [g.table as string, p] as const));
+          const aRows = await sql.unsafe(`
+            SELECT to_regclass('public.ticket_approvals') IS NOT NULL AS has_table,
+                   ARRAY(SELECT f FROM unnest(ARRAY[${APPROVAL_FNS.map((f) => `'${f}'`).join(", ")}]) f WHERE to_regprocedure('public.' || f) IS NULL) AS missing,
+                   CASE WHEN to_regclass('public.ticket_approvals') IS NULL THEN NULL
+                        ELSE ARRAY(SELECT g.o || ' ' || g.p FROM (VALUES ${APPROVAL_GRANTS.map(([o, p]) => `('${o}', '${p}')`).join(", ")}) g(o, p)
+                                    WHERE CASE WHEN to_regclass('public.' || g.o) IS NULL THEN true
+                                               ELSE NOT has_table_privilege('public.' || g.o, g.p) END) END AS ungranted`)
+            .then((r) => r as GrantsRow[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+          const ap = Array.isArray(aRows) ? aRows[0] : null;
+          if (!ap) {
+            add("approvals", "warn", `could not verify: ${(aRows as Error).message}`, "The check reads ticket_approvals and 174's functions in public; the message says why it failed.");
+          } else if (!ap.has_table) {
+            add("approvals", "skip", "not checked — ticket_approvals does not exist (migration 174 not applied)");
+          } else if (ap.missing.length) {
+            add("approvals", "fail", `migration 174's ${ap.missing.join(", ")} missing under 174's signature; the approval tools call them`,
+                ledgerRemedy("174", "Apply db/migrations/174_ticket_approvals.sql."));
+          } else if (ap.ungranted?.length) {
+            // What each grant breaks: a SELECT every tool (each reads the tables); UPDATE both writers (an approval
+            // closes the one it replaces, a withdrawal closes); INSERT approve_ticket alone (review pass 1).
+            const fails = ap.ungranted.some((g) => g.endsWith(" SELECT")) ? "every approval tool fails"
+              : ap.ungranted.some((g) => g.endsWith(" UPDATE")) ? "approve_ticket and withdraw_ticket_approval fail" : "approve_ticket fails";
+            add("approvals", "warn", `the server's role holds no ${ap.ungranted.join(", ")}: ${fails} naming the table, and nothing else does`,
+                "Grant the claims group (SMD-5000): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups claims (db/README.md, Grants for a capturing role).");
+          } else {
+            add("approvals", "ok", "approve_ticket, withdraw_ticket_approval and ticket_approvals present; the server's role holds the claims group's grants on ticket_approvals and approval_deciders");
+          }
+        }
+
+        /**
+         * Migration 173's support records (SMD-3896 PR 2): the functions capture_thought's and update_thought's
+         * `support` and the thought_support and thought_dependents tools call, under 173's signatures, and the server
+         * role's `support` grant — soft, as the deliverables group is (173's PRIVILEGES): a role without it is refused
+         * those calls, naming the table, and the warning below says which others fail. The group's tables and its view,
+         * each by has_table_privilege, which reads a view's privileges as a table's. Before 173 (no function, no view,
+         * and a ledger that does not record it) a skip; a function or the view missing where 173 stands, a failure.
+         */
+        {
+          const SUPPORT_FNS = ["record_support(uuid,jsonb)", "support_of(uuid)", "support_dependents(uuid,integer)"];
+          // The group's grants from ROLE_GRANTS: its tables' and its view's.
+          const SUPPORT_GRANTS = ROLE_GRANTS.support.flatMap((g) => g.privileges.map((p) => [(g.table ?? g.view) as string, p] as const));
+          const sRows = await sql.unsafe(`
+            SELECT to_regclass('public.thought_support_entries') IS NOT NULL AS has_view,
+                   ARRAY(SELECT f FROM unnest(ARRAY[${SUPPORT_FNS.map((f) => `'${f}'`).join(", ")}]) f WHERE to_regprocedure('public.' || f) IS NULL) AS missing,
+                   ARRAY(SELECT g.o || ' ' || g.p FROM (VALUES ${SUPPORT_GRANTS.map(([o, p]) => `('${o}', '${p}')`).join(", ")}) g(o, p)
+                          -- CASE, not OR, as the deliverables row's: the text form raises for an object not there.
+                          WHERE CASE WHEN to_regclass('public.' || g.o) IS NULL THEN true ELSE NOT has_table_privilege('public.' || g.o, g.p) END) AS ungranted`)
+            .then((r) => r as (GrantsRow & { has_view: boolean })[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+          const sp = Array.isArray(sRows) ? sRows[0] : null;
+          const missing = sp ? [...sp.missing, ...(sp.has_view ? [] : ["the view thought_support_entries"])] : [];
+          if (!sp) {
+            add("support", "warn", `could not verify: ${(sRows as Error).message}`, "The check reads 173's functions and thought_support_entries in public; the message says why it failed.");
+          } else if (missing.length === SUPPORT_FNS.length + 1 && !ledger.has("173")) {
+            add("support", "skip", "not checked — record_support does not exist (migration 173 not applied); until it is, update_thought with support alone, thought_support and thought_dependents fail, and a capture's or an edit's support record is not written (its reply says UNAVAILABLE, no_record_support, the thought standing)");
+          } else if (missing.length) {
+            add("support", "fail", `migration 173's ${missing.join(", ")} missing under 173's signature; capture_thought's and update_thought's support, thought_support and thought_dependents call them`,
+                ledgerRemedy("173", "Apply db/migrations/173_support_records.sql."));
+          } else if (sp.ungranted?.length) {
+            // support_dependents reads thought_facets and thoughts alone; support_of reads thought_facets, the
+            // supersession pointers and the forgotten ledger; record_support reads all three (support_of among them)
+            // and writes thought_facets. So each call is named by the grants it reads (review pass 2): a role short of
+            // the pointers or the ledger alone keeps thought_dependents. No call of the server's reads the view or the
+            // repository: a role short of those alone fails nothing, and is told so. Beside a capture or an edit the
+            // record's write is a value (review pass 1): the thought stands, the reply saying UNAVAILABLE; update_thought
+            // with support alone writes nothing else, and fails. The pointers' and the ledger's SELECT are the capture
+            // group's too, so "nothing else" is not said for them (review pass 2): without the ledger's, every capture
+            // and change of text fails first (144's ob1_text_forgotten_at reads it as the caller), and the write
+            // privileges row says so. So are thought_facets' SELECT and UPDATE (review pass 3): without either, every
+            // delete of a thought fails, as 042's citation guard and 084's close of relations, AFTER DELETE triggers
+            // on thoughts, read and write thought_facets as the caller.
+            const short = (g: string) => (sp.ungranted ?? []).includes(g);
+            const facetsRead = short("thought_facets SELECT");
+            const ledgerRead = short("ob1_superseded_by SELECT") || short("thought_forgotten SELECT");
+            const writes = short("thought_facets INSERT") || short("thought_facets UPDATE");
+            const failing = [...(facetsRead || ledgerRead ? ["thought_support"] : []), ...(facetsRead ? ["thought_dependents"] : []),
+              ...(facetsRead || ledgerRead || writes ? ["update_thought with support alone"] : [])];
+            const unwritten = "a capture's or an edit's support record is not written (its reply says UNAVAILABLE, the thought standing)";
+            const fail = failing.length === 1 ? `${failing[0]} fails` : `${failing.slice(0, -1).join(", ")} and ${failing[failing.length - 1]} fail`;
+            const captureFails = [
+              ...(short("thought_forgotten SELECT") ? ["before them every capture and change of text fails, as ob1_text_forgotten_at reads thought_forgotten as the caller"] : []),
+              ...(facetsRead || short("thought_facets UPDATE") ? ["every delete of a thought fails, as 042's citation guard and 084's close of relations read and write thought_facets as the caller"] : []),
+            ];
+            const rest = captureFails.length
+              ? `${captureFails.join("; ")} (the capture group's grants too: the write privileges row)`
+              : short("ob1_superseded_by SELECT") ? "what else fails is the write privileges row's (ob1_superseded_by's SELECT is a grant of the capture group's)" : "nothing else fails";
+            add("support", "warn", `the server's role holds no ${sp.ungranted.join(", ")}: ${failing.length ? `${fail} naming the table, and ${unwritten}; ${rest}` : "no call of the server's fails, but the role is short of the support group"}`,
+                "Grant the support group (SMD-3896): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups support (db/README.md, Grants for a capturing role).");
+          } else {
+            add("support", "ok", "record_support, support_of, support_dependents and thought_support_entries present; the server's role holds the support group");
+          }
+        }
+
+        /**
          * Migration 169's link words (SMD-5218 review passes 2 and 3): the three bodies that admit the `parent_of` link,
          * read themselves. Each earlier definer applied by hand puts back a body without it, and so does an older tree's
          * --reapply over a ledger that records 169, and no other row sees any of it. What goes wrong depends on which
@@ -3978,15 +4080,15 @@ if (configFailed) {
             // Recorded and not there (a --baseline adoption, a dropped function): the tool faults on every call (review pass 1).
             // The ledger records 149 here, so the remedy is the re-run, whatever the schema holds (review pass 3 of PR 3c-3:
             // the by-hand text was built here and never shown).
-            add("validity", "fail", "migration 149's thought_validity(uuid[]) missing though the ledger records 149; the validity tool faults on every call", REAPPLY);
+            add("validity", "fail", "migration 149's thought_validity(uuid[]) missing though the ledger records 149; the validity and revalidate tools fault on every call", REAPPLY);
           } else if (!vl.has_fn && ledgerPresent && !ledgerRead) {
             // Missing, and this role cannot read whether the ledger records 149: a warning, the remedy naming both.
-            add("validity", "warn", `thought_validity(uuid[]) missing, and ${whyUnread}, so whether migration 149 is recorded is unknown; the validity tool faults until it is there`,
+            add("validity", "warn", `thought_validity(uuid[]) missing, and ${whyUnread}, so whether migration 149 is recorded is unknown; the validity and revalidate tools fault until it is there`,
                 ledgerRemedy("149", apply149(vl.has_parts, vl.has_parts_on)));
           } else if (!vl.has_fn) {
-            add("validity", "skip", "not checked — thought_validity does not exist (migration 149 not applied); the validity tool faults until it is");
+            add("validity", "skip", "not checked — thought_validity does not exist (migration 149 not applied); the validity and revalidate tools fault until it is");
           } else if (vl.unreadable.includes("thoughts")) {
-            add("validity", "warn", "the server's role cannot SELECT thoughts: the validity tool faults", "Grant the server its read group (db/README.md, Grants).");
+            add("validity", "warn", "the server's role cannot SELECT thoughts: the validity and revalidate tools fault", "Grant the server its read group (db/README.md, Grants).");
           } else {
             // Two warnings that can hold at once, each said where it holds (review pass 4: the second stood behind
             // the first as an else, so it was never said for a role that reads less than every table of the read,
@@ -5912,9 +6014,9 @@ if (configFailed) {
             const NEXT_PASS = "replaces one it finds in conflict again and settles one it does not";
             const LEFT = "on a pair that holds an undecided settled part: this server's judge-mode pass leaves those to a decide-mode pass";
             const stale = !p.stale ? ""
-              : staleLeft === 0 ? `; ${p.stale} stale (a text moved under the verdict; the next pass ${NEXT_PASS})`
-              : staleLeft === p.stale ? `; ${p.stale} stale (a text moved under the verdict, each ${LEFT}, which ${NEXT_PASS})`
-              : `; ${p.stale} stale (a text moved under the verdict; the next pass ${NEXT_PASS}, but for ${staleLeft} ${LEFT})`;
+              : staleLeft === 0 ? `; ${p.stale} stale (${STALE_WHY}; the next pass ${NEXT_PASS})`
+              : staleLeft === p.stale ? `; ${p.stale} stale (${STALE_WHY}, each ${LEFT}, which ${NEXT_PASS})`
+              : `; ${p.stale} stale (${STALE_WHY}; the next pass ${NEXT_PASS}, but for ${staleLeft} ${LEFT})`;
             const settles = staleLeft === 0 ? "the next pass settles them" : staleLeft === p.stale ? "a decide-mode pass settles them" : "the next pass settles the others, and a decide-mode pass those";
             const words = p.pending === 0
               ? `none pending${stale}`
@@ -5932,7 +6034,7 @@ if (configFailed) {
             // Stale alone: the next pass settles them, or a decide-mode pass those this server's pass leaves
             // (`settles`), and --list stale shows each with the decision it takes (review pass 5).
             else add("proposals", "ok", p.pending > 0 ? `${words} — review with ${review}`
-              : p.stale > 0 ? `${words} — ${settles}; to decide one sooner, cd db && bun consolidate.ts --url $DATABASE_URL --list stale shows each with its --accept --force or --reject`
+              : p.stale > 0 ? `${words} — ${settles}; to decide one sooner, cd db && bun consolidate.ts --url $DATABASE_URL --list stale shows each with its --accept or --reject`
               : words);
           }
         }
