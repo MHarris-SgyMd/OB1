@@ -93,8 +93,9 @@
 --      the depth reached, the thoughts visited, the rows in all, counts by
 --      class (items, the live items, thoughts, relations, artifacts, legacy
 --      rows; rows, not distinct ids: a thought reached by two edges at its
---      level counts twice) and unread. {forgotten: true} for a forgotten thought; NULL for
---      an id that is no thought; {ok: false, error: BAD_CURSOR} for a cursor
+--      level counts twice) and unread. {forgotten: true} for a forgotten
+--      thought; NULL for an id that is no thought; {ok: false, error:
+--      BAD_CURSOR} for a cursor
 --      not shaped as an entry's key. A key from another walk (another thought,
 --      other bounds) is shaped as one and is paged after: binding a cursor to
 --      its walk is its caller's (SMD-3897 PR 2).
@@ -113,14 +114,16 @@
 --   unchanged.
 --
 -- COST
---   Each level is a probe per record kind, run once per frontier thought
---   through a LATERAL subquery fenced by OFFSET 0, each by an index: 173's
---   GIN on support entries, 042's citation source index, 025's GIN on
---   derived_from, 061's GIN on lineage inputs, 117's origin index, 084's
---   relation target index. Given the whole frontier, a plan made for its
---   values read every support record and citation in the brain instead (a
---   fan of 100 on 100,000 thoughts: 2 s a walk for a session's first five
---   calls, review pass 3). A thought is expanded once, and a thought already
+--   Each level is a probe per record kind. The support, citation,
+--   derived_from, lineage-thought and artifact probes run once per frontier
+--   thought through a LATERAL subquery fenced by OFFSET 0, each by an index:
+--   173's GIN on support entries, 042's citation source index, 025's GIN on
+--   derived_from, 061's GIN on lineage inputs. Given the whole frontier, a
+--   plan made for its values read every support record and citation in the
+--   brain instead (a fan of 100 on 104,000 thoughts: 2 s a walk for a
+--   session's first five calls, review pass 3). The items probe reads 117's
+--   origin index for the frontier at once; the relation probe reads the
+--   root's facets, the newer side by 084's relation target index. A thought is expanded once, and a thought already
 --   seen is left out by a hashed NOT IN. The work bound caps the rows a walk
 --   emits, and so the thoughts it expands: each probe's rows go into a
 --   MATERIALIZED CTE, which is sorted and keeps, in the level's order, one
@@ -248,11 +251,13 @@ BEGIN
 
   WHILE cardinality(v_frontier) > 0 LOOP
     v_depth := v_depth + 1;
-    -- Each probe below runs once per frontier thought, through a LATERAL
-    -- subquery fenced by OFFSET 0, so each is one index probe: given the
+    -- Each thought probe, and the artifact probe, runs once per frontier
+    -- thought, through a LATERAL subquery fenced by OFFSET 0, so each is one
+    -- index probe (the items probe reads the origin index for the frontier at
+    -- once, and the relation probe the root's facets): given the
     -- whole frontier, a plan made for its values read every support record
     -- and citation in the brain and tested each against each frontier thought
-    -- (a fan of 100 on 100,000 thoughts: 2 s a walk for a session's first five
+    -- (a fan of 100 on 104,000 thoughts: 2 s a walk for a session's first five
     -- calls, review pass 3). The rows found go into a MATERIALIZED CTE, which
     -- is sorted in the level's order and keeps one row more than the work
     -- bound leaves room for, enough to emit the room and to see that more

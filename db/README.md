@@ -2766,10 +2766,10 @@ fingerprint asked about), `current` or `earlier`. Depth is clamped 1..10 (5 by
 default), the rows 1..10000; a last row of class `walk` says the cut (`none`;
 `depth`, a thought at the bound has a dependent not yet seen; `work`, which
 outranks `depth`), the depth reached, the thoughts visited and the kinds the
-role cannot read. Each probe runs once per frontier thought, through a
-`LATERAL` subquery fenced by `OFFSET 0`, so each is one index probe (given the
-whole frontier, a plan made for its values read every support record and
-citation: 2 s for a fan of 100 on 100,000 thoughts). A thought already seen is
+role cannot read. The thought and artifact probes run once per frontier
+thought, through a `LATERAL` subquery fenced by `OFFSET 0`, so each is one
+index probe (given the whole frontier, a plan made for its values read every
+support record and citation: 2 s for a fan of 100 on 104,000 thoughts). A thought already seen is
 left out by a hashed `NOT IN`, and each probe's rows go into a `MATERIALIZED`
 CTE, sorted and cut to one row more than the bound leaves room for (an
 `ORDER BY … LIMIT` over the probe itself had the planner walk a btree in id
