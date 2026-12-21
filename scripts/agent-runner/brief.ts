@@ -342,11 +342,12 @@ function feedbackKind(item: FeedbackItem): string {
  * (`FeedbackItem.html`), never the Markdown, so nothing the page hides reaches the model and code, a link's target, a
  * commit's full id and a suggestion's lines do. The brief's feedback (`feedbackBlock`) and the findings that resume the
  * worker (run.ts `roundResumeFindings`) both read it. Call `feedbackProblem` first: this assumes the item passed, and
- * gives an empty text for one that wouldn't.
+ * throws, naming the walk's refusal, for one that wouldn't (review pass 1), so no caller briefs an empty text.
  */
 export function feedbackModelText(item: FeedbackItem): string {
   const walked = feedbackText(item.html ?? "");
-  return walked.ok ? walked.text : "";
+  if (!walked.ok) throw new Error(`feedbackModelText: the walk refuses this item (it holds ${walked.reason}); feedbackProblem must refuse it first`);
+  return walked.text;
 }
 
 /**
@@ -366,11 +367,10 @@ function feedbackBlock(item: FeedbackItem): string {
  * refused:
  *   - whose body is not empty, with no HTML from GitHub (`html` absent or null): the read is incomplete, and the body
  *     is never read in its place;
- *   - whose HTML the walk refuses (`feedbackText`): an element off its whitelist, math or a block the page draws from
- *     its source, a closed `<details>`, an attribute or class that hides text, HTML not read whole, a reference it
- *     doesn't read, a code line, suggestion line or table row with a run of 40 spaces before more text, a text
- *     character's lone U+FE0F in code, or a text that is blank or images alone ("Decided by the maintainer,
- *     2026-12-21");
+ *   - whose HTML the walk refuses (`feedbackText`): among others, an element off its whitelist, math or a block the
+ *     page draws from its source, a closed `<details>`, an attribute or class that hides text, HTML not read whole,
+ *     or a text that is blank or images alone; feedback-html.ts says each, at the function that refuses ("Decided
+ *     by the maintainer, 2026-12-21");
  *   - whose walked text or Markdown, or a line comment's file, holds a character that doesn't show (text.ts
  *     `hiddenIn`, where ordinary emoji pass); whose file holds a text character's lone U+FE0F (`textSelectorIn`),
  *     which may show nothing, or a tab or a line break, which the round's findings can't carry on their one line.
