@@ -2685,7 +2685,9 @@ and MCP alike (SMD-5001 PR 2):
   `PROVENANCE_NO_BOARD_COPY`. A hash is of the text as Linear holds it: Linear rewrites
   the markdown it is sent, so a writer hashes what it reads back, never what it sent, or
   its record names a text no copy holds. The read says of each record whether its hashes
-  are the copy's (`matchesCopy`, the server's own comparison; null with no copy).
+  are the copy's (`matchesCopy`, the server's own comparison; null with no copy). A record
+  without hashes is the writer's word on whatever board-sync copied, another's later edit
+  included, so a writer records that way only when the last edit in Linear is its own.
 - **One exact text.** A class is of one text: after an edit the new text is `unknown`
   until it is recorded, and the operator's vouch for the old text does not carry over. A
   writer's record of the old text stays open against the old hashes.

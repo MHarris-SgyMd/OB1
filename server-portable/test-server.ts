@@ -16660,15 +16660,26 @@ console.log("\n[48] Ticket text provenance in the core and the words (SMD-5001 P
     ["ticket", "\u017Fmd-12"], ["ticket", "\u0131d-12"], ["pr", "\u017Fowner/repo#12"],
     // Review pass 3: a kind Postgres's lower() folds onto ASCII where JavaScript's does not (U+0130), and a ticket citing itself.
     ["T\u0130CKET", "SMD-8"], ["comm\u0130t", "https://x"], ["ticket", " smd-7 "]].map(([k, r]) => shaped(k, r)));
+  // Review pass 4: a refusal writes a character outside printable ASCII as its code point, and offers kind url for a link
+  // alone; a malformed ticket key is left to 176, which names it, whatever its sources.
+  const [hidden, shortSha] = await Promise.all([shaped("ticket\u200E", "SMD-8"), shaped("commit", "abc12")]);
+  const beforeKey = asked.length;
+  const badKey = await caught(recordTicketText(core({ outcome: "recorded", code: null, record: recordJ(), replaced: null, text: textJ, class: classJ }) as never, P,
+    { ticket: "\u017FMD-7", sources: [{ kind: "ticket", ref: "SMD-7" }, { kind: "pr", ref: "https://x" }] } as never));
+  const askedForKey = asked.length - beforeKey;
+  const msgOf = (o: unknown) => String((o as { refusal?: { message?: string } }).refusal?.message);
   const askedAfterBad = asked.length;
   const wellShaped = await Promise.all([["pr", "12"], [" PR ", " #12 "], ["pr", "Owner/Repo.js#12"], ["commit", "ABCDEF1"], ["thought", ID.toUpperCase()], ["ticket", "smd-8"], ["url", "https://github.com/o/r/pull/12"], ["constructor", "x"], ["__proto__", "x"], ["to_string", "x"]].map(([k, r]) => shaped(k, r)));
   const m0 = misshapen[0].ok ? null : misshapen[0].refusal as { code?: string; problem?: string; message?: string };
-  assert(misshapen.every((o) => !o.ok && o.refusal.code === "REFUSED_PROVENANCE_INPUT" && (o.refusal as { problem?: string }).problem === "sources") && askedAfterBad === 0
+  assert(misshapen.every((o) => !o.ok && o.refusal.code === "REFUSED_PROVENANCE_INPUT" && (o.refusal as { problem?: string }).problem === "sources") && askedAfterBad === 1 /* the malformed key's alone */
       && m0?.message === 'a source of kind pr takes 12, #12 or owner/repo#12, not "https://github.com/o/r/pull/12"; cite a link as kind url'
-      && wellShaped.every((o) => o.ok) && asked.length === wellShaped.length
+      && wellShaped.every((o) => o.ok) && asked.length === wellShaped.length + 1
       && /a ticket's record never cites the ticket itself \(SMD-7\)/.test(String((misshapen.at(-1) as { refusal?: { message?: string } }).refusal?.message))
-      && /a source's kind is a word of ASCII letters and underscores/.test(String((misshapen.at(-3) as { refusal?: { message?: string } }).refusal?.message)),
-    `a pull request as its URL, a repository without its #, a short sha, a thought that is no uuid, a ticket with a leading zero, and a ticket or repository whose letter only upper-cases onto ASCII are refused naming the shapes, before the store; every spelling 176 reads, and a URL of kind url, passes (${misshapen.map((o) => (o.ok ? "ok" : o.refusal.code)).join(", ")}; ${m0?.message})`);
+      && /a source's kind is a word of ASCII letters and underscores/.test(String((misshapen.at(-3) as { refusal?: { message?: string } }).refusal?.message))
+      && msgOf(hidden) === 'a source\'s kind is a word of ASCII letters and underscores, not "ticket\\u{200E}"'
+      && msgOf(shortSha) === 'a source of kind commit takes a sha, 7 to 40 hexadecimal digits, not "abc12"'
+      && badKey.ok && askedForKey === 1,
+    `a pull request as its URL, a repository without its #, a short sha, a thought that is no uuid, a ticket with a leading zero, a ticket or repository whose letter only upper-cases onto ASCII, a kind not of ASCII letters (U+0130) and a ticket citing itself are refused before the store, naming the shapes, a hidden character written as its code point, kind url offered for a link alone; every spelling 176 reads, and a URL of kind url, passes; a malformed ticket key goes to 176 whatever its sources (${misshapen.map((o) => (o.ok ? "ok" : o.refusal.code)).join(", ")}; ${m0?.message})`);
 
   // The read: each record's matchesCopy, the server's own; with no text read no record is "of another text"; the
   // outside quoted with its record's id, and what changes the class said.

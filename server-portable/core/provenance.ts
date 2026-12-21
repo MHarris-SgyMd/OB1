@@ -44,7 +44,14 @@ const SOURCE_SHAPES: Record<string, { shape: RegExp; words: string }> = {
   ticket: { shape: /^[A-Za-z][A-Za-z0-9]{1,15}-[1-9][0-9]{0,9}$/, words: "a ticket key such as SMD-3379" },
 };
 /**
- * The first source the server refuses before 176, in words; null when none (review passes 1-3):
+ * A caller's text in a refusal: JSON-quoted, and every character outside printable ASCII written as its code point
+ * (`\u{200E}`), so a bidi mark, a non-breaking hyphen or a C1 control is seen rather than hidden or dropped by the
+ * words' one-line cleaning (review pass 4).
+ */
+const shown = (s: string, max: number) =>
+  JSON.stringify(s.slice(0, max)).replace(/[^\x20-\x7e]/g, (c) => `${String.fromCharCode(92)}u{${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}}`);
+/**
+ * The first source the server refuses before 176, in words; null when none (review passes 1-4):
  * - a kind that is not ASCII letters and underscores once its spaces are trimmed (176 folds a kind as
  *   lower(btrim(kind)), and Postgres's lower() maps some other letters onto ASCII ones where JavaScript's does not,
  *   U+0130 to i: a kind folded apart here would pass this check and be classed outside there);
@@ -52,16 +59,19 @@ const SOURCE_SHAPES: Record<string, { shape: RegExp; words: string }> = {
  *   no kind of it);
  * - a ticket citing itself, which 176 classes outside once the copy holds the text: the cited ticket's class is read
  *   from the record citing it, one level down, where a cited ticket counts as outside.
+ * A ticket key 115 would refuse is left to 176, which names it (`ticket`), before any source is read (review pass 4).
  */
 function misshapen(ticket: string, sources: { kind: string; ref: string }[] | undefined): string | null {
+  const key = cleanText(ticket);
+  if (!SOURCE_SHAPES.ticket.shape.test(key)) return null;
   for (const x of sources ?? []) {
     const trimmed = x.kind.replace(/^ +| +$/g, "");
-    if (!/^[A-Za-z_]+$/.test(trimmed)) return `a source's kind is a word of ASCII letters and underscores, not ${JSON.stringify(x.kind.slice(0, 40))}`;
+    if (!/^[A-Za-z_]+$/.test(trimmed)) return `a source's kind is a word of ASCII letters and underscores, not ${shown(x.kind, 40)}`;
     const kind = trimmed.toLowerCase();
     const known = Object.hasOwn(SOURCE_SHAPES, kind) ? SOURCE_SHAPES[kind] : undefined;
     const ref = cleanText(x.ref);
-    if (known && !known.shape.test(ref)) return `a source of kind ${kind} takes ${known.words}, not ${JSON.stringify(x.ref.slice(0, 80))}${kind === "pr" || kind === "commit" ? "; cite a link as kind url" : ""}`;
-    if (kind === "ticket" && ref.toUpperCase() === ticketOf(ticket)) return `a ticket's record never cites the ticket itself (${ticketOf(ticket)}): its text's class would rest on its own record, which counts it outside`;
+    if (known && !known.shape.test(ref)) return `a source of kind ${kind} takes ${known.words}, not ${shown(ref, 80)}${/:\/\/|^www\./i.test(ref) ? "; cite a link as kind url" : ""}`;
+    if (kind === "ticket" && ref.toUpperCase() === key.toUpperCase()) return `a ticket's record never cites the ticket itself (${key.toUpperCase()}): once the copy holds the text, its class would rest on this record, which counts it outside`;
   }
   return null;
 }
