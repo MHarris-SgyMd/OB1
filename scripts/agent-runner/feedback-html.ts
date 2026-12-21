@@ -12,8 +12,9 @@
  * The HTML is read with Bun's `HTMLRewriter` (lol-html), a streaming tokenizer, not a tree builder: it reports an
  * element that is never closed with no end tag, and an implicit close under the closer's name (a `<td>` closed by
  * `</table>` ends as `table`). So the walk keeps its own stack and refuses HTML whose end tags don't close what they
- * open, or that is left open at its end. Text and attribute values come raw: the character references are decoded
- * here, a short list of them, and any other refuses the item.
+ * open, or that is left open at its end, or that nests elements deeper than `MAX_DEPTH`, so the walk's recursion stays
+ * bounded. Text and attribute values come raw: the character references are decoded here, a short list of them, and
+ * any other refuses the item.
  */
 
 import { textSelectorIn, withoutTextSelectors } from "./text.ts";
@@ -25,9 +26,13 @@ export const IMAGE_MARKER = "[an image, not carried]";
  * The fewest columns of white space, in a code line, a suggestion's line or a table's row, before more text on the
  * same line, that refuse the item (the maintainer's call 3, 2026-12-21): GitHub scrolls such a line sideways, so its
  * end can sit out of view. Any white space but a line break counts, a no-break space among it; a tab runs to the next
- * multiple of 8 columns from the line's start, and a wide character takes 2 (`columns`).
+ * multiple of 8 columns from the line's start, and a character takes the columns `width` gives (`measure`). A table's
+ * row counts its borders and blank cells as white space too (`rowMeasure`, review pass 2).
  */
 export const OFF_SCREEN_RUN = 40;
+
+/** The most elements the walk reads open inside one another (review pass 2): deeper HTML is refused, not walked. */
+export const MAX_DEPTH = 200;
 
 /** The walk's answer: the model's text, or why the item can't be carried, worded to follow "holds". */
 export type FeedbackText = { ok: true; text: string } | { ok: false; reason: string };
@@ -54,10 +59,11 @@ const tagName = (tag: string): string => (/^[a-z][a-z0-9-]{0,40}$/.test(tag) ? `
 /**
  * The HTML as a tree, or a refusal. Each element is pushed when it opens and popped by its own end tag: an end tag of
  * another name (an implicit close), one that comes while another is open, or an element left open at the end refuses
- * it, as does a self-closed element HTML reads as open (`<span/>`), a doctype, and an attribute given twice. Comments
- * are dropped: the page never shows one. A text node's chunks are joined before its references are read.
+ * it, as does a self-closed element HTML reads as open (`<span/>`), a doctype, an attribute given twice, and an element
+ * opened inside `maxDepth` others (review pass 2: the walk recurses once or more for each, and 20,000 overflowed its
+ * stack). Comments are dropped: the page never shows one. A text node's chunks are joined before its references are read.
  */
-function parse(html: string): El {
+function parse(html: string, maxDepth: number): El {
   const root: El = { kind: "el", tag: "#root", attrs: new Map(), children: [], parent: null };
   const stack: El[] = [root];
   let problem: string | null = null;
@@ -83,6 +89,8 @@ function parse(html: string): El {
           fail(`HTML the runner couldn't read whole (a self-closed ${tagName(node.tag)}, which HTML reads as open), ${UNREAD}`);
           return;
         }
+        // The root is the stack's first: the new element would be open inside `stack.length - 1` others.
+        if (stack.length > maxDepth) fail(`HTML nested deeper than the ${maxDepth} elements the runner reads, ${UNREAD}`);
         stack.push(node);
         e.onEndTag((end) => {
           open = null;
@@ -158,8 +166,15 @@ export function decodeRefs(raw: string): string {
 /** A class GitHub's styles hide an element by (the maintainer's call 2): `sr-only`, any holding `hidden`, `d-none` and its sizes, `invisible`, `show-on-focus`. */
 const hidingClass = (c: string): boolean => c === "sr-only" || c.includes("hidden") || /^d(?:-[a-z]+)?-none$/.test(c) || c === "invisible" || c === "show-on-focus";
 
-/** The exceptions one element may take: a `style` value, and class tokens GitHub puts there that would read as hiding. */
-type Allow = { style?: (value: string) => boolean; classes?: readonly string[] };
+/**
+ * The exceptions one element may take: a `style` value, class tokens GitHub puts there that would read as hiding, and
+ * a suggestion's own `blob-…` classes (`lines`), which elsewhere mark a permalink's embedded lines.
+ */
+type Allow = { style?: (value: string) => boolean; classes?: readonly string[]; lines?: boolean };
+
+/** A table's parts, and the attributes on them that can widen a cell past the page's edge (review pass 2). */
+const TABLE_PARTS = new Set(["table", "thead", "tbody", "tr", "td", "th"]);
+const WIDENING = new Set(["width", "cellpadding", "cellspacing", "nowrap"]);
 
 const attr = (el: El, name: string): string | undefined => {
   const v = el.attrs.get(name);
@@ -177,7 +192,9 @@ const classes = (el: El): string[] => (attr(el, "class") ?? "").split(/[ \t\n\f\
  *
  * Refused too, on any element, for changing what the page shows from what the model reads (review pass 1): a `dir`
  * but `auto` or `ltr`, which reorders the line; and a list's own numbering, a `type` on a list or an item, an item's
- * `value` and a list's `reversed`.
+ * `value` and a list's `reversed`. And (review pass 2) a `width`, `cellpadding`, `cellspacing` or `nowrap` on a
+ * table's part, which can push a cell past the page's edge (GitHub's tables scroll sideways), and a `rowspan` or
+ * `colspan` but `1`, which places a cell where the model's pipe rows can't.
  */
 function checkAttrs(el: El, allow: Allow = {}): void {
   for (const name of el.attrs.keys()) {
@@ -186,11 +203,13 @@ function checkAttrs(el: El, allow: Allow = {}): void {
     if (name === "style" && !allow.style?.(value)) refuse(`a \`style\` on ${tagName(el.tag)}, which can hide text, ${UNSEEN}`);
     if (name === "dir" && !["auto", "ltr"].includes(value.trim().toLowerCase())) refuse(`a \`dir\` on ${tagName(el.tag)} that may reorder what the page shows, ${UNREAD}`);
     if (((name === "type" || name === "reversed") && (el.tag === "ol" || el.tag === "ul")) || ((name === "type" || name === "value") && el.tag === "li")) refuse(`a list's numbering set by its HTML (a \`${name}\` on ${tagName(el.tag)}), ${UNREAD}`);
+    if (WIDENING.has(name) && TABLE_PARTS.has(el.tag)) refuse(`a \`${name}\` on ${tagName(el.tag)}, which can push a cell out of view, ${UNSEEN}`);
+    if ((name === "rowspan" || name === "colspan") && value.trim() !== "1") refuse(`a cell spanning more than its own place (a \`${name}\` on ${tagName(el.tag)}), which the model's rows can't show, ${UNREAD}`);
   }
   for (const c of classes(el)) {
     if (allow.classes?.includes(c)) continue;
     if (hidingClass(c)) refuse(`${tagName(el.tag)} of a class that hides its text on the page (\`${/^[A-Za-z0-9_-]{1,40}$/.test(c) ? c : "…"}\`), ${UNSEEN}`);
-    if (c.startsWith("blob-")) refuse(`a file's lines GitHub embeds from a permalink, which the runner doesn't read: the maintainer can quote the lines in a code block`);
+    if (c.startsWith("blob-") && !allow.lines) refuse(`a file's lines GitHub embeds from a permalink, which the runner doesn't read: the maintainer can quote the lines in a code block`);
   }
 }
 
@@ -209,7 +228,10 @@ function onlyElements(el: El): El[] {
 /** A piece of a line: prose (its white space collapsed), text kept as it is (code, a marker), or a line break. */
 type Seg = { t: "text"; s: string } | { t: "raw"; s: string } | { t: "br" };
 
-/** Where the walk is: inside a task's item, a commit link (its full id, or a range's two), or a footnote. */
+/**
+ * Where the walk is: inside a task's item, a commit link (its full id, a range's two, or none where its address holds
+ * no full id, review pass 2), or a footnote.
+ */
 type Ctx = { task?: boolean; commit?: string[]; footnote?: boolean };
 
 /**
@@ -286,49 +308,71 @@ function codeSelector(code: string): void {
 }
 
 /**
- * Whether a character is East Asian Wide or Fullwidth, or shown as an emoji by default: 2 columns in a monospaced
- * line. A compact list of the ranges, U+303F (a half-width space) left out.
+ * A character's columns in a monospaced line, read a whole grapheme at a time (review pass 2, the maintainer's call:
+ * `Bun.stringWidth`, in place of a list of East Asian Wide ranges, which missed some): a wide or fullwidth character
+ * and an emoji 2, a joined emoji (`👨‍💻`, a flag, a keycap) 2 as the page draws it, a combining mark or a format
+ * character 0 within its grapheme, the rest 1. Exact widths matter before a tab, whose stop is fixed: a character
+ * counted too wide there would shorten the tab's run. A character newer than Bun's Unicode data may count 1.
  */
-const wide = (ch: string): boolean => {
-  const cp = ch.codePointAt(0)!;
-  return (
-    (cp >= 0x1100 && cp <= 0x115f) ||
-    cp === 0x3000 ||
-    (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f) ||
-    (cp >= 0xac00 && cp <= 0xd7a3) ||
-    (cp >= 0xf900 && cp <= 0xfaff) ||
-    (cp >= 0xfe30 && cp <= 0xfe4f) ||
-    (cp >= 0xff00 && cp <= 0xff60) ||
-    (cp >= 0xffe0 && cp <= 0xffe6) ||
-    (cp >= 0x20000 && cp <= 0x3fffd) ||
-    /\p{Emoji_Presentation}/u.test(ch)
-  );
-};
+const width = (grapheme: string): number => Bun.stringWidth(grapheme);
+/** A line's graphemes, so a joined emoji or a letter and its marks are measured as one. */
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** What a line spans, in columns: its widest run of white space before more text, its first and last text, and all of it. */
+type Measure = { run: number; start: number; end: number; width: number };
 
 /**
- * The widest run of white space (any but a line break) a line holds before more text on it, in display columns: a
- * tab runs to the next multiple of 8 from the line's start, a wide character (`wide`) takes 2, any other 1. A run with
- * no text after it is not counted: nothing sits past it.
+ * A line's measure in display columns: a tab runs to the next multiple of 8 from the line's start, any other
+ * character takes its `width`. White space is any but a line break. A run with no text after it is no run: nothing
+ * sits past it. `start` is where the first text begins (-1 for none), `end` where the last text ends.
  */
-function columns(line: string): number {
+function measure(line: string): Measure {
   let col = 0;
+  let from = -1;
+  let run = 0;
   let start = -1;
-  let widest = 0;
-  for (const ch of line) {
-    const white = /[^\S\n\r]/.test(ch);
-    if (white && start < 0) start = col;
-    if (!white && start >= 0) {
-      widest = Math.max(widest, col - start);
-      start = -1;
+  let end = 0;
+  for (const { segment: ch } of GRAPHEMES.segment(line)) {
+    const white = /^[^\S\n\r]+$/.test(ch);
+    const next = ch === "\t" ? (Math.floor(col / 8) + 1) * 8 : col + width(ch);
+    if (white && from < 0) from = col;
+    if (!white) {
+      if (from >= 0) run = Math.max(run, col - from);
+      from = -1;
+      if (start < 0) start = col;
+      end = next;
     }
-    col = ch === "\t" ? (Math.floor(col / 8) + 1) * 8 : col + (wide(ch) ? 2 : 1);
+    col = next;
   }
-  return widest;
+  return { run, start, end, width: col };
 }
 
 /** Refuses a line with a run of OFF_SCREEN_RUN columns of white space before more text (the maintainer's call 3). */
 function offScreen(line: string, what: string): void {
-  if (columns(line) >= OFF_SCREEN_RUN) refuse(`${what} with a run of ${OFF_SCREEN_RUN} or more columns of white space before more text, which the page may scroll out of view, ${UNSEEN}`);
+  if (measure(line).run >= OFF_SCREEN_RUN) refuse(`${what} with a run of ${OFF_SCREEN_RUN} or more columns of white space before more text, which the page may scroll out of view, ${UNSEEN}`);
+}
+
+/**
+ * A table's row as the bound measures it (review pass 2): each cell as one span of its widest line's columns, white
+ * where none of its lines holds text and between its text's first column and last, and each border between two cells
+ * as 3 columns of white space. So a run carries on across borders and blank cells, as the page lays them side by side,
+ * and a cell of a blank line between two of text counts its width. Each line of a cell is measured on its own first,
+ * from the cell's start.
+ */
+function rowMeasure(cells: string[]): void {
+  const spans = cells.map((text) => {
+    const lines = text.split("\n").map((l) => {
+      offScreen(l, "a table's row");
+      return measure(l);
+    });
+    const across = Math.max(0, ...lines.map((m) => m.width));
+    const shown = lines.filter((m) => m.start >= 0);
+    if (shown.length === 0) return " ".repeat(across);
+    const start = Math.min(...shown.map((m) => m.start));
+    const end = Math.max(...shown.map((m) => m.end));
+    return " ".repeat(start) + "x".repeat(end - start) + " ".repeat(across - end);
+  });
+  offScreen(`| ${spans.join("   ")} |`, "a table's row");
 }
 
 /** The plain text of an element and its children, for a check of what it says (a footnote's number, an alert's title). */
@@ -365,8 +409,10 @@ const COMPARE_HREF = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/
 /**
  * A link: `[text](href)`, or the address alone where the text is the address (an autolink). A link holding images
  * alone (GitHub wraps each image in a link to its copy) is the images' markers, its address dropped. A commit link
- * shows the full id where the page shows the short one, and a range's link both full ids. A footnote's reference is
- * `[^n]`; a footnote's way back is dropped, inside a footnote alone. A link with no `href` (an anchor) is its text.
+ * shows the full id where the page shows the short one, and a range's link both full ids. A commit link whose address
+ * holds no full id (a short id, a tag's or a branch's range, review pass 2) shows its text as the page does, beside
+ * its address. A footnote's reference is `[^n]`; a footnote's way back is dropped, inside a footnote alone. A link
+ * with no `href` (an anchor) is its text.
  */
 function link(el: El, ctx: Ctx): Seg[] {
   checkAttrs(el);
@@ -385,7 +431,8 @@ function link(el: El, ctx: Ctx): Seg[] {
   if (classes(el).includes("commit-link")) {
     const one = COMMIT_HREF.exec(href);
     const range = COMPARE_HREF.exec(href);
-    commit = one ? [one[1]] : range ? [range[1], range[2]] : undefined;
+    // None where the address holds no full id: its `<tt>` is carried as the page shows it.
+    commit = one ? [one[1]] : range ? [range[1], range[2]] : [];
   }
   const inner = inline(el.children, { ...ctx, commit });
   const text = flatten(inner);
@@ -395,11 +442,24 @@ function link(el: El, ctx: Ctx): Seg[] {
 }
 
 /** Emphasis: its markers around its content, none around nothing. */
-function wrap(el: El, mark: string, ctx: Ctx): Seg[] {
+function wrap(el: El, mark: string, ctx: Ctx, close = mark): Seg[] {
   checkAttrs(el);
   const inner = inline(el.children, ctx);
   if (flatten(inner) === "") return inner;
-  return [{ t: "raw", s: mark }, ...inner, { t: "raw", s: mark }];
+  return [{ t: "raw", s: mark }, ...inner, { t: "raw", s: close }];
+}
+
+/**
+ * A `<sup>` or a `<sub>`, written as it is around its content (review pass 2: `O(n<sup>2</sup>)` read as `O(n2)`),
+ * but a footnote's reference GitHub wraps in a `<sup>`, which is `[^n]` alone.
+ */
+function script(el: El, ctx: Ctx): Seg[] {
+  const shown = el.children.filter((c) => c.kind === "el" || /[^ \t\n\f\r]/.test(decodeRefs(c.raw)));
+  if (shown.length === 1 && shown[0].kind === "el" && shown[0].tag === "a" && shown[0].attrs.has("data-footnote-ref")) {
+    checkAttrs(el);
+    return inline(el.children, ctx);
+  }
+  return wrap(el, `<${el.tag}>`, ctx, `</${el.tag}>`);
 }
 
 /** Inline content as segments: prose has a text character's lone U+FE0F taken out (a shortcode's emoji among it). */
@@ -435,18 +495,23 @@ function inlineEl(el: El, ctx: Ctx): Seg[] {
       return [{ t: "raw", s: codeSpan(code) }];
     }
     case "tt": {
-      // A commit link's short id (GitHub's `<tt>`), shown as the full id the link names; a range's `a...b`, as both.
+      // A commit link's short id (GitHub's `<tt>`), shown as the full id the link names; a range's `a...b`, as both;
+      // as the page shows it where the link's address holds no full id (`v2.3.0...v2.4.0`, a short id).
       checkAttrs(el);
       if (ctx.commit === undefined) refuse(`a \`<tt>\` outside a commit link, ${UNREAD}`);
-      const shorts = plainText(el, []).split("...");
+      const shown = plainText(el, []);
+      if (ctx.commit!.length === 0) return [{ t: "raw", s: shown }];
+      const shorts = shown.split("...");
       if (shorts.length !== ctx.commit!.length || shorts.some((s, i) => !/^[0-9a-f]{7,40}$/.test(s) || !ctx.commit![i].startsWith(s))) refuse(`a commit link whose text isn't its commit, ${UNSEEN}`);
       return [{ t: "raw", s: ctx.commit!.join("...") }];
     }
     case "a":
       return link(el, ctx);
-    case "span":
     case "sup":
+      return script(el, ctx);
     case "sub":
+      return script(el, ctx);
+    case "span":
     case "kbd":
     case "ins":
     case "mark":
@@ -561,7 +626,8 @@ function block(el: El, ctx: Ctx, lang?: string): string {
 
 /**
  * A `div`: a suggestion (`js-suggested-changes-blob`), an alert (`markdown-alert`), the wrapper of a highlighted code
- * block (`highlight`, its `highlight-source-<lang>` the fence's language), or a plain wrapper of blocks.
+ * block (`highlight`, its `highlight-source-<lang>` the fence's language, none where it isn't plain, review pass 2),
+ * or a plain wrapper of blocks. A wrapper naming two languages refuses the item.
  */
 function div(el: El, ctx: Ctx): string {
   const cls = classes(el);
@@ -570,8 +636,8 @@ function div(el: El, ctx: Ctx): string {
   checkAttrs(el);
   if (cls.includes("highlight")) {
     const langs = cls.map((c) => /^highlight-(?:source|text)-(.+)$/.exec(c)?.[1]).filter((l): l is string => l !== undefined);
-    if (langs.length > 1 || (langs.length === 1 && !/^[a-z0-9_+.#-]{1,40}$/.test(langs[0]))) refuse(`a code block whose language isn't plain, ${UNREAD}`);
-    return blocks(el.children, ctx, langs[0]).join("\n\n");
+    if (langs.length > 1) refuse(`a code block GitHub marks with two languages, ${UNREAD}`);
+    return blocks(el.children, ctx, langs.length === 1 && PLAIN_LANG.test(langs[0]) ? langs[0] : undefined).join("\n\n");
   }
   return blocks(el.children, ctx).join("\n\n");
 }
@@ -586,14 +652,16 @@ const PLAIN_LANG = /^[A-Za-z0-9_+.#-]{1,40}$/;
  * line break after `<pre>`, which HTML drops, dropped too). A `<pre lang="suggestion">` is a suggestion as the Markdown
  * API gives it. GitHub gives any other `lang` to a fence in a language it doesn't highlight (```` ```text ````,
  * ```` ```foo ````), carried as the fence's language when it is plain (letters, digits, `_`, `+`, `.`, `#`, `-`:
- * `c#`, `foo.bar`); one it draws from its source (`DRAWN_LANGS`, by exact name in any case) or one that isn't plain
+ * `c#`, `foo.bar`); one that isn't plain (```` ```{r} ````, review pass 2) is a fence with no language, as GitHub shows
+ * plain code. One it draws from its source (`DRAWN_LANGS`, by exact name in any case, white space around it trimmed)
  * refuses the item. GitHub wraps a block it draws in a `section` the walk refuses too, so the name is a second guard,
  * not the first.
  */
 function codeBlock(el: El, lang?: string): string {
   checkAttrs(el);
   const given = attr(el, "lang");
-  if (given !== undefined && given !== "suggestion" && (!PLAIN_LANG.test(given) || DRAWN_LANGS.has(given.toLowerCase()))) refuse(`a code block GitHub marks with a language it may draw from its source, or one that isn't plain (\`<pre lang="${/^[A-Za-z0-9_+.#-]{1,30}$/.test(given) ? given : "…"}">\`), ${UNSEEN}`);
+  if (given !== undefined && DRAWN_LANGS.has(given.trim().toLowerCase())) refuse(`a code block GitHub marks with a language it draws from its source (\`<pre lang="${/^[A-Za-z0-9_+.#-]{1,30}$/.test(given) ? given : "…"}">\`), ${UNSEEN}`);
+  const named = given !== undefined && given !== "suggestion" && PLAIN_LANG.test(given) ? given : undefined;
   let code = codeText(el);
   if (el.children[0]?.kind === "text" && el.children[0].raw.startsWith("\n")) code = code.slice(1);
   codeSelector(code);
@@ -601,7 +669,7 @@ function codeBlock(el: El, lang?: string): string {
   if (given === "suggestion") return suggestion(code === "" ? [] : lines.map((l) => `+${l}`));
   for (const l of lines) offScreen(l, "a code line");
   const fence = fenceFor(code);
-  return `${fence}${lang ?? given ?? ""}\n${lines.join("\n")}\n${fence}`;
+  return `${fence}${lang ?? named ?? ""}\n${lines.join("\n")}\n${fence}`;
 }
 
 /** A suggestion as the model reads it: a line saying so, then its lines in a `diff` fence, `-` before each old and `+` before each new. */
@@ -616,9 +684,11 @@ const BLOB_STYLE = "margin: 0; border: none; overflow-y: visible; overflow-x: au
 
 /**
  * A suggestion on a line as GitHub renders it in `bodyHTML`: a header saying "Suggested change", a wrapper (GitHub's
- * style, exactly), a table of rows, each an empty line-number gutter (`blob-num`, its `blob-num-hidden` allowed) and
- * a cell of a deleted or an added line (`blob-code-deletion`, `blob-code-addition`), and an empty `js-apply-changes`.
- * Anything else in it refuses the item, as does a cell that is neither, or that holds a line break.
+ * style, exactly), a table of rows, each an empty line-number gutter (`blob-num`, its `blob-num-hidden` allowed, that
+ * class alone of the hiding ones, review pass 2) and a cell of a deleted or an added line (`blob-code-deletion`,
+ * `blob-code-addition`, no hiding class allowed), and an empty `js-apply-changes`. Their `blob-…` classes are the
+ * suggestion's own, not a permalink's. Anything else in it refuses the item, as does a cell that is neither, or that
+ * holds a line break.
  */
 function suggestionBlob(el: El): string {
   checkAttrs(el, { classes: ["js-check-hidden-unicode"] });
@@ -643,12 +713,12 @@ function suggestionBlob(el: El): string {
             const [gutter, cell] = cells;
             const gutterCls = classes(gutter);
             if (!gutterCls.includes("blob-num") || gutter.children.length !== 0) refuse(`a suggestion's gutter holding text, ${UNSEEN}`);
-            checkAttrs(gutter, { classes: gutterCls.filter((c) => c.startsWith("blob-num")) });
+            checkAttrs(gutter, { classes: ["blob-num-hidden"], lines: true });
             const cellCls = classes(cell);
             const del = cellCls.includes("blob-code-deletion");
             const add = cellCls.includes("blob-code-addition");
             if (del === add || !cellCls.includes("blob-code-inner")) refuse(`a suggestion's line that is neither deleted nor added, ${UNREAD}`);
-            checkAttrs(cell, { classes: cellCls.filter((c) => c.startsWith("blob-code")) });
+            checkAttrs(cell, { lines: true });
             const code = codeText(cell);
             if (/[\n\r]/.test(code)) refuse(`a suggestion's line holding a line break, ${UNREAD}`);
             codeSelector(code);
@@ -726,15 +796,16 @@ function list(el: El, ctx: Ctx): string {
 /**
  * A cell's content on its row: a `|` in it written `\|`, any backslashes right before it doubled, so a pipe the cell
  * holds is never read as the row's next cell (GitHub's Markdown escapes a pipe in a cell so, inside a code span too);
- * its lines joined by `<br>`, so a line in it is never read as the table's next row (review pass 1).
+ * its lines joined by `<br>`, so a line in it is never read as the table's next row (review pass 1). So a `<br>` the
+ * cell's text holds as words (`&lt;br&gt;`) reads the same as a line break in it.
  */
 const cellText = (text: string): string => text.replace(/(\\*)\|/g, (_, b: string) => `${b}${b}\\|`).replaceAll("\n", "<br>");
 
 /**
  * A table: a `| a | b |` line for each row, a `| --- |` line after the head's rows, each cell's content on its row
- * (`cellText`). A row with a run of white space before more text is refused (the maintainer's call 3): a wide table
- * scrolls sideways. A head that isn't the table's first part, or a second head, is refused: the page draws a head on
- * top, wherever the HTML puts it (review pass 1).
+ * (`cellText`). A row with a run of white space before more text is refused (the maintainer's call 3), its borders
+ * and blank cells counted as white space (`rowMeasure`): a wide table scrolls sideways. A head that isn't the table's
+ * first part, or a second head, is refused: the page draws a head on top, wherever the HTML puts it (review pass 1).
  */
 function table(el: El, ctx: Ctx): string {
   checkAttrs(el);
@@ -745,11 +816,10 @@ function table(el: El, ctx: Ctx): string {
     const cells = onlyElements(tr).map((cell) => {
       if (cell.tag !== "td" && cell.tag !== "th") refuse(`${tagName(cell.tag)} directly inside a table's row, ${UNREAD}`);
       checkAttrs(cell);
-      return cellText(blocks(cell.children, ctx).join("\n"));
+      return blocks(cell.children, ctx).join("\n");
     });
-    const row = `| ${cells.join(" | ")} |`;
-    offScreen(row, "a table's row");
-    lines.push(row);
+    rowMeasure(cells);
+    lines.push(`| ${cells.map(cellText).join(" | ")} |`);
   };
   onlyElements(el).forEach((part, i) => {
     // A second head is never the first part either.
@@ -764,7 +834,11 @@ function table(el: El, ctx: Ctx): string {
   return lines.join("\n");
 }
 
-/** An open `details`: its summary as a line, then its body. A closed one refuses the item: the page hides its body. */
+/**
+ * An open `details`: its summary as a line, then its body. A heading in the summary (GitHub's HTML for a Markdown
+ * heading written there, `<summary><h3>T</h3></summary>`, review pass 2) is its text on that line. A closed one
+ * refuses the item: the page hides its body.
+ */
 function details(el: El, ctx: Ctx): string {
   checkAttrs(el);
   if (!el.attrs.has("open")) refuse(`a closed \`<details>\`, whose body the page hides until it is opened, ${UNSEEN}`);
@@ -774,7 +848,12 @@ function details(el: El, ctx: Ctx): string {
   const head = el.children[first];
   if (head?.kind === "el" && head.tag === "summary") {
     checkAttrs(head);
-    const s = flatten(inline(head.children, ctx));
+    const line = head.children.flatMap((c): Node[] => {
+      if (c.kind !== "el" || !/^h[1-6]$/.test(c.tag)) return [c];
+      checkAttrs(c);
+      return c.children;
+    });
+    const s = flatten(inline(line, ctx));
     if (s !== "") parts.push(s);
     rest = el.children.slice(first + 1);
   }
@@ -784,7 +863,8 @@ function details(el: El, ctx: Ctx): string {
 }
 
 /**
- * A `section`: GitHub's footnotes (`data-footnotes`), each `[^n]: text`, its hidden label dropped; any other refuses
+ * A `section`: GitHub's footnotes (`data-footnotes`), each `[^n]: text`, its hidden label dropped, a `start` on its
+ * list refused; any other refuses
  * the item, one GitHub enriches in the browser (a Mermaid diagram, a map, a model) by its type.
  */
 function section(el: El, ctx: Ctx): string {
@@ -808,6 +888,8 @@ function section(el: El, ctx: Ctx): string {
     }
     if (part.tag !== "ol") refuse(`${tagName(part.tag)} in the footnotes, ${UNREAD}`);
     checkAttrs(part);
+    // The notes are numbered as `[^n]` from 1 (review pass 2): a `start` would number the page's otherwise.
+    if (part.attrs.has("start")) refuse(`footnotes numbered by their HTML (a \`start\` on their \`<ol>\`), ${UNREAD}`);
     onlyElements(part).forEach((li, i) => {
       if (li.tag !== "li") refuse(`${tagName(li.tag)} directly inside the footnotes, ${UNREAD}`);
       checkAttrs(li);
@@ -824,15 +906,17 @@ function section(el: El, ctx: Ctx): string {
  * The model's text of one feedback item's `bodyHTML`, or why it can't be carried (worded to follow "holds"). Line
  * breaks as HTML reads them (CR LF and CR as LF) first. The text then holds no text character's lone U+FE0F: one in
  * prose is taken out, one in code has refused the item, and one the walk couldn't place (split across elements)
- * refuses it. A text that is blank, or nothing but image markers, refuses it (the maintainer's call 1).
+ * refuses it. A text that is blank, or nothing but image markers, refuses it (the maintainer's call 1). A RangeError
+ * the walk hits (its stack, or a string past its limit) refuses the item too, a backstop to `MAX_DEPTH` (review
+ * pass 2). `maxDepth` is the self-check's alone, to reach that backstop.
  */
-export function feedbackText(html: string): FeedbackText {
+export function feedbackText(html: string, maxDepth = MAX_DEPTH): FeedbackText {
   try {
     // The tokenizer reads UTF-8, so it would turn a lone surrogate (which a string read from JSON can hold) into U+FFFD,
     // which shows: refused first, as feedbackProblem refuses one anywhere else (text.ts `hiddenIn`).
     const lone = /\p{Cs}/u.exec(html);
     if (lone) refuse(`<U+${lone[0].charCodeAt(0).toString(16).toUpperCase()}> in its HTML, a lone surrogate, a character that doesn't show`);
-    const root = parse(html.replace(/\r\n?/g, "\n"));
+    const root = parse(html.replace(/\r\n?/g, "\n"), maxDepth);
     const text = blocks(root.children, {}).join("\n\n");
     if (text.replaceAll(IMAGE_MARKER, "").trim() === "") refuse("nothing GitHub shows as text, an image alone say: the maintainer can say it in words");
     const s = textSelectorIn(text);
@@ -840,6 +924,7 @@ export function feedbackText(html: string): FeedbackText {
     return { ok: true, text };
   } catch (e) {
     if (e instanceof Refused) return { ok: false, reason: e.message };
+    if (e instanceof RangeError) return { ok: false, reason: `HTML too deep or too large for the runner to walk, ${UNREAD}` };
     throw e;
   }
 }
