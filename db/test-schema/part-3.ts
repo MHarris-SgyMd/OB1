@@ -487,9 +487,9 @@ console.log("\n[62] Migration 068: node_state reads a stored projection kept cur
   // once from the cascade that nulls its pointer. The MERGE was test-live [33]'s until SMD-5549: PGlite's 17.5 left a
   // MERGE's own UPDATE rows out of the transition table when a cascade updated them too (16.15 and 17.8 do not).
   const moved: string[] = [];
+  const row = async (content: string, meta: Record<string, unknown>) =>
+    (await q<{ id: string }>(`INSERT INTO thoughts (content, metadata) VALUES ($1, $2::jsonb) RETURNING id::text AS id`, [content, JSON.stringify(meta)]))[0].id;
   for (const shape of ["cte", "merge"]) {
-    const row = async (content: string, meta: Record<string, unknown>) =>
-      (await q<{ id: string }>(`INSERT INTO thoughts (content, metadata) VALUES ($1, $2::jsonb) RETURNING id::text AS id`, [content, JSON.stringify(meta)]))[0].id;
     const t = await row(`[62] pair ${shape}: T, deleted`, { issue: `G-7-${shape}` });
     const sRow = await row(`[62] pair ${shape}: S, T's successor`, { issue: `G-2-${shape}` });
     await db.query(`UPDATE thoughts SET supersedes = $1::uuid WHERE id = $2::uuid`, [t, sRow]);

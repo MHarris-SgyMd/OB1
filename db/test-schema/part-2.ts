@@ -3625,6 +3625,9 @@ console.log("\n[57] Migration 061: lineage for every derived artifact — one de
     const editW = async (id: string, content: string, at: number, n: number) =>
       (await one<{ r: EditR }>(`SELECT update_thought($1::uuid, $2::text, NULL::jsonb, $3::vector, $4::jsonb, NULL::timestamptz, $5::jsonb, $6::text) AS r`,
         [id, content, unit(at), n > 0 ? W(n) : null, JSON.stringify(ACTOR), MODEL])).r;
+    // What a drop leaves: the windows' row, by whom, and the windows.
+    const left = async (id: string) =>
+      `${(await rowOf(id, "chunks"))?.by ?? "no row"}, ${(await one<{ c: number }>(`SELECT count(*)::int AS c FROM thought_chunks WHERE thought_id = $1::uuid`, [id])).c} windows`;
     const RECIPE = { deterministic: true, params: { tokens: 300, overlap: 37 } };
     const d = await capW("061: a windowed capture, its recipe declared", 1, 2, RECIPE);
     const dRow = await rowOf(d.id, "chunks");
@@ -3639,20 +3642,19 @@ console.log("\n[57] Migration 061: lineage for every derived artifact — one de
     assert(e.ok === true && eRow?.by === "edit" && JSON.stringify(eRow.fps) === JSON.stringify([await fp("061: a windowed capture, its recipe declared, edited")]) && sameJson(eRow.recipe, { deterministic: true, declared: false, model: MODEL, count: 3 }),
       `an edit with windows records its set under 'edit' at the new text (${JSON.stringify(eRow)})`);
     const bare = await editW(d.id, "061: a windowed capture, edited again, no windows", 4, 0);
-    const windowsLeft = async (id: string) => (await one<{ c: number }>(`SELECT count(*)::int AS c FROM thought_chunks WHERE thought_id = $1::uuid`, [id])).c;
-    const dLeft = `${(await rowOf(d.id, "chunks"))?.by ?? "no row"}, ${await windowsLeft(d.id)} windows`;
+    const dLeft = await left(d.id);
     assert(bare.ok === true && dLeft === "no row, 0 windows", `…an edit of the text without windows drops the windows and their row (${dLeft})`);
     await cap("061: a windowed capture, no recipe declared", 5, { embedding_model: "061-another-model" });
-    const uLeft = `${(await rowOf(u.id, "chunks"))?.by ?? "no row"}, ${await windowsLeft(u.id)} windows`;
+    const uLeft = await left(u.id);
     assert(uLeft === "no row, 0 windows", `…and so does a re-capture under another label, through the 3-argument form (022) (${uLeft})`);
     // The 4-argument form with an empty set, at the row's own label: the 3-argument body keeps the windows (022), and
     // the 4-argument form's own DELETEs take them and their row; a set with windows would replace the row whatever.
     const same = await capW("061: a windowed capture, no recipe declared", 6, 1, null);
-    const before = (await rowOf(same.id, "chunks"))?.by;
-    const emptied = (await one<{ r: { chunks: number } }>(`SELECT upsert_thought($1::text, $2::jsonb, $3::vector, '[]'::jsonb) AS r`,
-      ["061: a windowed capture, no recipe declared", JSON.stringify({ metadata: { source: "mcp" }, actor: ACTOR, embedding_model: MODEL }), unit(6)])).r;
-    assert(before === "capture" && emptied.chunks === 0 && (await rowOf(same.id, "chunks")) === undefined && (await windowsLeft(same.id)) === 0,
-      `…and a 4-argument re-capture with no windows at the same label drops the windows and their row (${before}, ${emptied.chunks} chunks; after: ${(await rowOf(same.id, "chunks"))?.by ?? "no row"}, ${await windowsLeft(same.id)} windows)`);
+    const before = await left(same.id);
+    const emptied = await capW("061: a windowed capture, no recipe declared", 6, 0, null);
+    const sameLeft = await left(same.id);
+    assert(before === "capture, 1 windows" && emptied.chunks === 0 && sameLeft === "no row, 0 windows",
+      `…and a 4-argument re-capture with no windows at the same label drops the windows and their row (${before}; ${emptied.chunks} chunks written; then ${sameLeft})`);
     await db.query(`DELETE FROM thoughts WHERE id = ANY($1::uuid[])`, [[d.id, u.id]]);
   }
   const trigs = (await q<{ n: string; d: string }>(`SELECT tgname AS n, pg_get_triggerdef(oid) AS d FROM pg_trigger WHERE tgrelid = 'thoughts'::regclass AND NOT tgisinternal AND tgname IN ('thoughts_record_vector_lineage', 'thoughts_drop_derivations') ORDER BY tgname`));

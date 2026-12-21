@@ -2544,7 +2544,6 @@ console.log("\n[23] Migration 022: a re-capture's windows stay while the label v
   const WINDOW = JSON.stringify([{ content: "window", embedding: unit(1) }]);
   // A window on the row as it stands: the same text, label and vector again, through the 4-argument form. Each
   // plant is checked, so a "removes the windows" below cannot pass on a window never written.
-  let planted = 0;
   const plants: string[] = [];
   const plant = async (id: string) => {
     const was = await one<{ content: string; model: string | null; vec: string }>(`SELECT content, embedding_model AS model, embedding::text AS vec FROM thoughts WHERE id = $1`, [id]);
@@ -2552,7 +2551,6 @@ console.log("\n[23] Migration 022: a re-capture's windows stay while the label v
     const r = (await db.query<{ r: { id: string; chunks: number } }>(`SELECT upsert_thought($1, $2::jsonb, $3::vector, $4::jsonb) AS r`, [was.content, JSON.stringify(payload), was.vec, WINDOW])).rows[0].r;
     const now = await rowOf(id);
     plants.push(`${r.id === id ? "same row" : "another row"}/${r.chunks} chunk/${now.windows} window/${now.model === was.model ? "label kept" : now.model}/${now.vec === was.vec ? "vector kept" : "vector moved"}`);
-    if (r.id === id && r.chunks === 1 && now.windows === 1 && now.model === was.model && now.vec === was.vec) planted++;
   };
 
   const id = (await db.query<{ r: { id: string; chunks: number } }>(`SELECT upsert_thought('a long capture', $1::jsonb, $2::vector, $3::jsonb) AS r`,
@@ -2588,7 +2586,9 @@ console.log("\n[23] Migration 022: a re-capture's windows stay while the label v
   row = await rowOf(id);
   assert(row.windows === 1 && row.metadata.k === 2, "…as does a metadata-only 2-argument re-capture");
 
-  assert(planted === 3, `…each window planted for the cases above was written by the 4-argument form at the row's own label and vector (${planted} of 3: ${plants.join("; ")})`);
+  const PLANTED = "same row/1 chunk/1 window/label kept/vector kept";
+  assert(plants.length === 3 && plants.every((p) => p === PLANTED),
+         `…each window planted for the cases above was written by the 4-argument form at the row's own label and vector (${plants.join("; ")})`);
 
   const fresh = await capture("a fresh capture", { metadata: {} }, unit(5));
   row = await rowOf(fresh);
@@ -2596,14 +2596,14 @@ console.log("\n[23] Migration 022: a re-capture's windows stay while the label v
 
   // The 4-argument form delegates to this body, then replaces the windows with the caller's, at the same model and at
   // another alike.
-  const four = async (vec: number, model: string, contents: string[]) =>
+  const capture4 = async (vec: number, model: string, contents: string[]) =>
     (await db.query<{ r: { chunks: number } }>(`SELECT upsert_thought('a windowed capture', $1::jsonb, $2::vector, $3::jsonb) AS r`,
       [JSON.stringify({ metadata: {}, embedding_model: model }), unit(vec), JSON.stringify(contents.map((c, i) => ({ content: c, embedding: unit(i) })))])).rows[0].r.chunks;
   const windowsNamed = async () => (await q<{ c: string }>(`SELECT c.content AS c FROM thought_chunks c JOIN thoughts t ON t.id = c.thought_id WHERE t.content = 'a windowed capture' ORDER BY c.chunk_index`)).map((r) => r.c).join(",");
-  const firstFour = await four(0, "model-a", ["w0", "w1"]);
-  const sameModel = await four(1, "model-a", ["s0"]);
+  const firstFour = await capture4(0, "model-a", ["w0", "w1"]);
+  const sameModel = await capture4(1, "model-a", ["s0"]);
   const atSame = await windowsNamed();
-  const otherModel = await four(2, "model-b", ["o0", "o1", "o2"]);
+  const otherModel = await capture4(2, "model-b", ["o0", "o1", "o2"]);
   assert(firstFour === 2 && sameModel === 1 && atSame === "s0" && otherModel === 3 && (await windowsNamed()) === "o0,o1,o2",
          `the 4-argument form replaces the windows with the caller's, at the same model and at another (${firstFour}, ${sameModel}: ${atSame}; ${otherModel}: ${await windowsNamed()})`);
 
