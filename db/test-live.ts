@@ -2,20 +2,24 @@
 /**
  * test-live.ts — verify the migrations against a REAL Postgres server.
  *
- * test-schema.ts covers schema semantics using PGlite, which is genuine
- * PostgreSQL but runs in-process over WASM. Three things it structurally cannot
- * reach, and all three have already hidden a defect:
+ * test-schema.ts covers schema semantics section by section, on a throwaway
+ * PostgreSQL 16 since SMD-5549 (on PGlite, PostgreSQL 17 in WASM, before), each
+ * part applying the migration files itself through node-postgres. Three things
+ * it does not reach, and all three have already hidden a defect:
  *
  *   1. The migration runner. migrate.ts speaks to a server over TCP with Bun.sql.
- *      PGlite is not a server, so the ledger, --dry-run and drift
- *      detection were entirely untested until this file existed.
+ *      test-schema applies the files itself (and PGlite was not a server), so the
+ *      ledger, --dry-run and drift detection were entirely untested until this
+ *      file existed.
  *
  *   2. Driver-level parameter binding. The double-encoding bug that migration 005
  *      now rejects is invisible to a test that writes SQL literals — it only
  *      appears when a client binds a JS value to a jsonb parameter. Bun.sql binds
  *      a JS string as jsonb_typeof = 'string', silently emptying metadata.
+ *      test-schema binds through node-postgres, which does not (suite-database.ts).
  *
- *   3. The real planner on a real index. Whether HNSW is actually chosen.
+ *   3. The real planner on a real index. Whether HNSW is actually chosen, at a
+ *      table's size test-schema's sections do not build.
  *
  * Requires DATABASE_URL pointing at a Postgres 15+ with pgvector 0.8+, on a
  * database this file may freely modify. It DROPS and recreates the schema, so

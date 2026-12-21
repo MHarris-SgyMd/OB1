@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 /**
- * test-replay.ts — the CI replay gate (SMD-1295). Offline, by default: real PostgreSQL
- * 17 in WASM (PGlite) with pgvector, no service container, no model, no key, under a
- * minute. It replays a committed, content-free fixture through the shipped VECTOR
+ * test-replay.ts — the CI replay gate (SMD-1295). On a throwaway PostgreSQL 16 with
+ * pgvector, the stack's server, and no model, no key, under a minute (on PGlite until
+ * SMD-5549; db/suite-database.ts). It replays a committed, content-free fixture through the shipped VECTOR
  * arm — match_thoughts, the candidate scan the server's search sits on — and
  * fails when recall@5 drops past the fixture's floor, so a change that reorders
  * the candidate scan is caught by the searches people actually ran, not only by
@@ -26,9 +26,8 @@
  * arm and fail — the deliberate-regression check the ticket's Verify asks for,
  * self-contained rather than a git-revert.
  *
- * From the repository's root, on PGlite, then on PostgreSQL 16 (SMD-5549):
- *   bun db/test-replay.ts
- *   db/with-postgres.sh env OB1_SCHEMA_ENGINE=postgres bun db/test-replay.ts
+ * From the repository's root, on a throwaway server of its own:
+ *   db/with-postgres.sh bun db/test-replay.ts
  */
 
 import { readdirSync, readFileSync } from "node:fs";
@@ -36,7 +35,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { migrationValues, substituteMigration, DEFAULT_TRGM_INDEX } from "./config.mjs";
 import { createAssert, seededRandom } from "./test-support.ts";
-import { closeEngine, engineName, engineVariant, openBrain } from "./suite-database.ts";
+import { closeEngine, engineName, openBrain } from "./suite-database.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const { assert, report } = createAssert();
@@ -51,8 +50,8 @@ const fixture: Fixture = JSON.parse(readFileSync(join(HERE, "..", "evals", "fixt
 const { dim, recallFloor, thoughts, queries } = fixture;
 
 // Schema at the fixture's width (not the shipped default), so the committed
-// vectors bind. Everything else is the real migration set, on the engine
-// OB1_SCHEMA_ENGINE names (suite-database.ts; SMD-5549).
+// vectors bind. Everything else is the real migration set, on the server at
+// DATABASE_URL (suite-database.ts; SMD-5549).
 const db = await openBrain();
 console.log(`On ${engineName()}`);
 const MIGRATIONS = join(HERE, "migrations");
@@ -100,4 +99,4 @@ assert(randomMean < recallFloor, `an unrelated ranking fails the floor (${random
 
 await db.close();
 await closeEngine();
-report(engineVariant());
+report();

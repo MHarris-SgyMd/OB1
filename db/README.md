@@ -22,16 +22,15 @@ declares HNSW settings that older pgvector rejects.
   refuses, changing nothing, where the path reaches a brain's ledger in another
   schema and `public` holds no brain, or `public` cannot come first
   (test-upgrade [23]).
-- To run `test-schema.ts`: nothing else. It uses PGlite, which is real PostgreSQL
-  17 compiled to WASM — no daemon, no container. Its sections are in parts in
+- To run `test-schema.ts` or `test-replay.ts`: podman or docker, for a
+  throwaway PostgreSQL 16, the stack's (`./with-postgres.sh bun test-schema.ts`).
+  Each brain is a database it creates and drops on that server
+  (`suite-database.ts`, which refuses any server that is not fresh); they ran on
+  PGlite, PostgreSQL 17 in WASM, until SMD-5549. Its sections are in parts in
   `test-schema/`, each on a database of its own (SMD-4732); the file runs the
-  parts in order, and `bun test-schema/part-N.ts` runs one alone. A new
-  migration's section goes at the end of the last part, as `test-schema.ts`'s
-  header says. The same suite runs on the stack's PostgreSQL 16 too, as CI runs
-  it beside PGlite (SMD-5549): `./with-postgres.sh env OB1_SCHEMA_ENGINE=postgres
-  bun test-schema.ts`, each part on a database it creates and drops on that
-  throwaway server (`suite-database.ts`); `test-replay.ts` takes the same
-  setting.
+  parts in order, and `./with-postgres.sh bun test-schema/part-N.ts` runs one
+  alone. A new migration's section goes at the end of the last part, as
+  `test-schema.ts`'s header says.
 - To run `test-live.ts`: podman or docker, for a throwaway container, and
   `bun install` in `../server-portable` as well as here: its [9], like
   `test-search-path.ts`, runs `server-portable/preflight.ts` from that
@@ -392,7 +391,7 @@ guards against the accident (`plugins/README.md`).
 
 ## Expected outcome
 
-`bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
+`./with-postgres.sh bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
 wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page has N as main's last run counted it (SMD-3614).
 Against a real database, `bun migrate.ts` reports one hundred and seventy-five (175) migrations applied, and
@@ -5186,7 +5185,7 @@ guesses), 3 when the subject IS an entity — by id, name, alias or merged-in
 name — that the numeric rule excluded (`--keep-numeric` would rank it), 2 for a
 usage error, a brain without 016 or 058 (or whose 058 knows other status types
 than the script) or a query that failed — never 1 for a failure or an
-exclusion. `test-schema.ts` [44] runs the script's own SQL under PGlite over a
+exclusion. `test-schema.ts` [44] runs the script's own SQL on its brain over a
 graph whose every count is known by construction, and its edges-on and
 edges-off orders differ at every position; [54] holds 058's functions to the
 contract a second reader relies on.
@@ -7106,7 +7105,7 @@ it has no heartbeat to say otherwise.
 
 **Verified.** `test-schema.ts` [28] holds the candidate rule's every exclusion,
 the one write, the review path's states and refusals with the audit row, the
-queue and staleness against PGlite; `test-live.ts` [16] runs the worker end to
+queue and staleness on its brain; `test-live.ts` [16] runs the worker end to
 end against a stub judge — the audited accept under the key's name, the reject
 that clears, a cleared claim table not re-proposing a decided pair, the pool
 picking up a thought extracted since. `test-store-sql` [10] covers the tool's
@@ -9059,9 +9058,9 @@ the round trip swamps it — which is why the two are measured apart).
 OB1_BENCH_SCALES=1000000 ./with-postgres.sh bun bench-querylog.ts
 ```
 
-Without a container it does nothing (`requireDatabaseUrl`); PGlite's tiny tables
-would seq-scan whatever the index, which is why the prune teeth live here and not in
-`test-schema.ts` (which asserts only that the index exists).
+Without a container it does nothing (`requireDatabaseUrl`); `test-schema.ts`'s tiny
+tables would seq-scan whatever the index, which is why the prune teeth live here and
+not there (it asserts only that the index exists).
 
 ### bench-hnsw.ts
 
@@ -10358,8 +10357,7 @@ wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page, which Brain Checks writes on every push to main (SMD-3614).
 
 ```bash
-bun test-schema.ts                          # PGlite, no container
-./with-postgres.sh env OB1_SCHEMA_ENGINE=postgres bun test-schema.ts   # the same suite on PostgreSQL 16, as CI runs it beside PGlite (SMD-5549)
+./with-postgres.sh bun test-schema.ts       # the migrations section by section, on a throwaway PostgreSQL 16 (on PGlite until SMD-5549)
 ./with-postgres.sh bun test-live.ts         # real server, throwaway container (fewer assertions when a group is skipped — PostgreSQL 18, JIT off)
 OB1_LIVE_SHARD=rest ./with-postgres.sh bun test-live.ts     # one shard, as its Brain Checks cell runs it — [1] and every section SHARDS does not list (SMD-3048)
 OB1_LIVE_SHARD=sleep ./with-postgres.sh bun test-live.ts    # the shards SHARDS lists in test-live.ts, each its own cell
@@ -10805,11 +10803,13 @@ first assumed. See change 85 (SMD-1632) and MAINTAINING.md's known issues.
 ### What only the live suite can catch
 
 - **The migration runner.** `migrate.ts` talks to a server over TCP with `Bun.sql`.
-  PGlite is not a server, so the ledger, `--dry-run` and drift
+  `test-schema.ts` applies the files itself (and PGlite, which it ran on until
+  SMD-5549, was not a server), so the ledger, `--dry-run` and drift
   detection were untested until `test-live.ts` existed.
 - **Driver-level parameter binding.** The double-encoding bug below is invisible to
   a test that writes SQL literals. It only appears when a client binds a JS value
-  to a `jsonb` parameter.
+  to a `jsonb` parameter, as `Bun.sql` does; `test-schema.ts` binds through
+  node-postgres, which does not.
 - **The planner.** Whether HNSW is actually chosen, rather than merely present.
   [5] shows the index is reachable; [5c] shows it is chosen: the unfiltered
   branch's own statement, read from the catalog and run under the function's
@@ -10836,7 +10836,7 @@ first assumed. See change 85 (SMD-1632) and MAINTAINING.md's known issues.
   renewed deadline receives its rows on their second attempt. [9] then runs
   `reembed.ts` with 600 ms embeddings, sixteen per claim and a 6 s lease
   renewed every second — a batch near ten seconds, well past its lease — and no
-  row reaches a second worker. PGlite
+  row reaches a second worker. A schema-suite brain
   has one connection, so two sequential claims there are disjoint whether or
   not `SKIP LOCKED` does anything.
 - **Two legacy twins fingerprinted at once.** [6b] holds one connection's
@@ -11045,7 +11045,8 @@ first assumed. See change 85 (SMD-1632) and MAINTAINING.md's known issues.
 
 ### What test-schema.ts asserts
 
-`bun test-schema.ts` applies every migration to a real PostgreSQL 17 in-process and
+`test-schema.ts` applies every migration to a throwaway PostgreSQL 16 (to PostgreSQL 17 in-process,
+PGlite, until SMD-5549) and
 asserts 749 properties (at migration 032), including:
 
 - every migration applies, **and applies twice without error**

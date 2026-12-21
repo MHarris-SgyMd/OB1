@@ -2,20 +2,19 @@
 /**
  * test-schema.ts — apply db/migrations/*.sql to a real Postgres and assert the result.
  *
- * Uses PGlite by default: actual PostgreSQL 17 compiled to WASM, running
- * in-process with real pgvector. No daemon, no container, no network — so this
- * runs in CI as easily as it does locally, and it is the same query planner and
- * the same operators that a managed Postgres would use.
+ * On a throwaway PostgreSQL 16 with pgvector, the stack's server: each part on a
+ * database it creates and drops there (db/suite-database.ts, which refuses any
+ * server that is not fresh). It ran on PGlite, PostgreSQL 17 in WASM, until
+ * SMD-5549 found 17 passing what 16 refuses and PGlite's faults hiding coverage.
  *
  * What it protects: the core schema currently exists as prose inside
  * docs/01-getting-started.md, where nothing can execute it and nothing can check
  * it. These migrations are that DDL made applicable, and this file proves they
  * apply, are idempotent, and behave the way the guide describes.
  *
- * Run: bun db/test-schema.ts
- * On PostgreSQL 16, the stack's server, as CI's db-schema-pg job runs it (SMD-5549), from the repository's root:
- *   db/with-postgres.sh env OB1_SCHEMA_ENGINE=postgres bun db/test-schema.ts
- * db/suite-database.ts says what the engine setting does; a part alone takes it too.
+ * Run, from the repository's root, on a throwaway server of its own:
+ *   db/with-postgres.sh bun db/test-schema.ts
+ * A part alone the same way: db/with-postgres.sh bun db/test-schema/part-N.ts
  *
  * The sections are in parts (SMD-4732): db/test-schema/part-N.ts, each on a
  * database of its own, the helpers they share in db/test-schema/support.ts. This

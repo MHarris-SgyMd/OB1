@@ -2070,7 +2070,7 @@ export function grantedFunctions(groups = ROLE_GRANT_GROUPS) {
  * `public`, as rows { kind, name, present } in the order given — tables and
  * sequences through to_regclass, functions through to_regprocedure (which takes
  * the argument types as the row spells them). The same text runs under Bun's
- * SQL (`migrate.ts --grant`) and PGlite (test-schema [40]), so the two cannot
+ * SQL (`migrate.ts --grant`) and test-schema [40]'s brain, so the two cannot
  * disagree on what "present" means. Names are config's own literals, quoted as
  * SQL strings all the same.
  */

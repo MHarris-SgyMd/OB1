@@ -328,7 +328,7 @@ alone is passed on as a TERM to its run's main process, which stops its lanes
 as a Ctrl-C does. `OB1_PARITY_LOCK=off` runs at once, as before,
 and its summary says it ran unlocked. A lane run by hand
 (`db/with-postgres.sh db/ci-parity.sh --pair`, `--preflight-rest`,
-`--schema-pg` or `--live`) takes no lock: run one on a quiet machine. The
+`--schema` or `--live`) takes no lock: run one on a quiet machine. The
 summary gives the load average at the start and the end: quote it in a flake
 report.
 Overlapping runs had pushed the load past 25 on 18 cores, and every such run
@@ -477,8 +477,9 @@ Checks passed", until SMD-3765; `scripts/ci-step-times.ts` reads main's runs
 under either name, so a CI shift's window spans the rename.
 
 **"Schema migrations" runs `test-schema.ts` twice at once (SMD-2092).** One
-step runs the suite in the background at two widths, the default and 768. Each
-run is a leg with its own log, and the step waits on both. Nothing prints until
+step runs the suite in the background at two widths, the default and 768, each
+on a PostgreSQL 16 server of its own the job starts (SMD-5549; PGlite until
+then). Each run is a leg with its own log, and the step waits on both. Nothing prints until
 both have exited. A passing run's log is folded under its leg's name
 (`test-schema-default`, `test-schema-768`). A failing run's log is printed
 open, under an error annotation that names the leg. Read the two lines at the
@@ -492,7 +493,7 @@ script's header says how a leg runs and what it refuses. `db/ci-parity.sh` runs
 both widths, one after the other. To reproduce a 768-only failure on its own:
 
 ```bash
-cd db && OB1_EMBEDDING_DIM=768 OB1_EMBEDDING_MODEL=nomic-embed-text bun test-schema.ts
+cd db && OB1_EMBEDDING_DIM=768 OB1_EMBEDDING_MODEL=nomic-embed-text ./with-postgres.sh bun test-schema.ts
 ```
 
 Every section is in a part (SMD-4732), and a failure in one reproduces on that
