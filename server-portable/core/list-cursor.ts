@@ -147,7 +147,7 @@ export function parseImpactCursor(raw: string): ImpactCursorAt | null {
   if (!v || v[0] !== "thought_impact") return null;
   const [, thought, replaced, maxDepth, workCap, key] = v;
   if (typeof thought !== "string" || !UUID_RE.test(thought)) return null;
-  if (replaced !== null && (typeof replaced !== "string" || !/^[0-9a-f]{64}$/.test(replaced))) return null;
+  if (replaced !== null && (typeof replaced !== "string" || !/^[0-9a-fA-F]{64}$/.test(replaced))) return null;
   if (!Number.isSafeInteger(maxDepth) || (maxDepth as number) < 1 || (maxDepth as number) > IMPACT_DEPTH_MAX) return null;
   if (!Number.isSafeInteger(workCap) || (workCap as number) < 1 || (workCap as number) > IMPACT_WORK_MAX) return null;
   if (typeof key !== "string" || !IMPACT_KEY.test(key)) return null;

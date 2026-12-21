@@ -5,6 +5,7 @@
 // caller sees is core/list-cursor.ts's, which binds 177's key to its walk (core/impact.ts).
 
 import { isRecord } from "./is-record.ts";
+import { PASS_KEY_CHARS } from "./pass-key.ts";
 import { UUID_RE } from "./store.ts";
 
 /** What depends on the thought: an open item raised from a thought walked, a thought resting on one, a judged relation or thread edge of the root, a lineage row's artifact. */
@@ -20,8 +21,13 @@ export const IMPACT_VERSIONS = ["replaced", "current", "earlier"] as const;
 const ITEM_STATUSES = ["open", "proposed", "done", "dropped"] as const;
 /** A word 177 names an edge, a kind or a status with: lower-case letters and underscores, as its key's shape holds `via`. */
 const WORD = /^[a-z_]{1,64}$/;
-/** A content fingerprint (016): 64 hex digits. */
-const FINGERPRINT = /^[0-9a-f]{64}$/;
+/**
+ * A fingerprint as the brain holds it: the server's writes store 016's 64 hex digits, but neither the thought's stored
+ * key nor a support entry's `source_fingerprint` is checked by the database past being non-empty text, and a write
+ * outside the brain's functions may store capitals or any other text (review pass 1). Held to one line of at most 200
+ * characters and passed on as stored: one record's odd key must not fault the whole report.
+ */
+const FINGERPRINT = /^[^\u0000-\u001f\u007f]{1,200}$/;
 /**
  * 177's sort key, which its p_after takes: class, settled, depth, dependent, what it rests on, edge, record (or `-`) and
  * set, dot-joined. thought_impact refuses any other shape BAD_CURSOR; the core asks this first, so it never does.
@@ -83,7 +89,9 @@ function entry(e: unknown, i: number): ImpactEntry {
   // An item's relation is its status, read against 117's four; another class's is a word of its edge's.
   const relation = cls === "item" ? oneOf(e.relation, ITEM_STATUSES, at("relation")) : maybe(e.relation, (x) => word(x, at("relation")));
   const set = maybe(e.set, (x) => (Number.isSafeInteger(x) && (x as number) >= 1 ? x as number : fail(at("set"), "is no set number")));
-  const producedBy = maybe(e.produced_by, (x) => (typeof x === "string" && x !== "" ? x : fail(at("produced_by"), "is no pass")));
+  // The pass that wrote a lineage row: 061 holds it to non-empty text alone, so one a pass key's characters do not
+  // spell is left out (null) rather than passed on raw in the value (review pass 1).
+  const producedBy = maybe(e.produced_by, (x) => (typeof x === "string" ? (PASS_KEY_CHARS.test(x) ? x : null) : fail(at("produced_by"), "is no pass")));
   return {
     class: cls, depth: count(e.depth, at("depth")), id: uuid(e.id, at("id")), restsOn: uuid(e.rests_on, at("rests_on")), via, relation, set,
     exact: flag(e.exact, at("exact")), fingerprint: maybe(e.fingerprint, (x) => fingerprint(x, at("fingerprint"))),
@@ -103,7 +111,7 @@ export function normaliseImpact(r: unknown): ImpactRead {
   const next = maybe(r.next, (x) => (typeof x === "string" && IMPACT_KEY.test(x) ? x : fail("its next", "is no key")));
   return {
     found: true, thoughtId: uuid(r.thought_id, "its thought_id"), fingerprint: fingerprint(r.fingerprint, "its fingerprint"),
-    replaced: maybe(r.replaced, (x) => (typeof x === "string" ? x : fail("its replaced", "is no text"))),
+    replaced: maybe(r.replaced, (x) => fingerprint(x, "its replaced")),
     maxDepth: count(r.max_depth, "its max_depth"), workCap: count(r.work_cap, "its work_cap"), complete: flag(r.complete, "its complete"),
     cut: oneOf(r.cut, IMPACT_CUTS, "its cut"), reachedDepth: count(r.reached_depth, "its reached_depth"), visited: count(r.visited, "its visited"),
     rows: count(r.rows, "its rows"),

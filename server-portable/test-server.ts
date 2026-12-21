@@ -16796,39 +16796,55 @@ console.log("\n[49] What correcting a thought touches in the core and the words 
   const unread = await said({ complete: false, unread: ["support", "citation", "relation", "item"] });
   const nothing = await said({ rows: 0, counts: { items: 0, live_items: 0, thoughts: 0, relations: 0, artifacts: 0, legacy: 0 }, entries: [], visited: 1, reached_depth: 0, replaced: null });
   const emptied = await said({ entries: [] });
-  assert(work[1] === "Cut at the work bound (4 rows): rows may follow that no page lists. Raise `work_cap` (up to 10000) or lower `max_depth`."
-      && depth[1] === "Cut at the depth bound (2): a thought at depth 2 has dependents not walked. Raise `max_depth` (up to 10)."
+  // Review pass 1: a bound already at its maximum is not offered to be raised (10001 is refused), and a depth cut names
+  // the level past it where the deepest thoughts' items and artifacts are listed.
+  const workAtMax = await said({ complete: false, cut: "work" }), depthAtMax = await said({ complete: false, cut: "depth", max_depth: 10 });
+  assert(work[1] === "Cut at the work bound (4 rows): rows may follow that no page lists. Raise `work_cap` (up to 10000), or read a listed thought's own impact (its id as `id`) for what lies under it."
+      && workAtMax[1] === "Cut at the work bound (10000 rows): rows may follow that no page lists. Read a listed thought's own impact (its id as `id`) for what lies under it."
+      && depth[1] === "Cut at the depth bound (2): a thought at depth 2 has dependents not walked; its items and artifacts are listed, at depth 3. Raise `max_depth` (up to 10)."
+      && depthAtMax[1] === "Cut at the depth bound (10): a thought at depth 10 has dependents not walked; its items and artifacts are listed, at depth 11. Read a thought at that depth on its own (its id as `id`) for what lies under it."
       && unread[1] === "Walked to its end." && unread[2] === "Not read, so left out: support, citation, relation, item (the server's role cannot read their records)."
       && nothing[0] === `What correcting ${T} touches: 0 rows — 0 items (0 open or proposed), 0 thoughts, 0 relations, 0 artifacts; 1 thought walked, to depth 0.` && nothing[3] === "Nothing rests on it."
       && nothing[2].startsWith("Recorded dependencies only")
       && emptied[3] === "No entry stands past the cursor now: a record changed since that page. Read again from the start.",
-    `a work cut, a depth cut and the kinds unread are each said with what to do; nothing rests on a thought said, the coverage line still there; a page emptied since said (${[work[1], depth[1], unread[2], nothing[0], emptied[3]].join(" | ")})`);
+    `a work cut, a depth cut and the kinds unread are each said with what to do, a bound at its maximum not offered to be raised; nothing rests on a thought said, the coverage line still there; a page emptied since said (${[work[1], depth[1], unread[2], nothing[0], emptied[3]].join(" | ")})`);
+
+  // Review pass 1: a fingerprint as the brain holds it, which the database checks only as non-empty text — a stored key
+  // in capitals, a support entry's written by hand — is read and passed on as stored, not a fault of the whole report;
+  // one holding a line break is thrown. A lineage row's pass that a pass key's characters do not spell reads null.
+  const odd = normaliseImpact(report({ fingerprint: FP.toUpperCase(), replaced: OLD.toUpperCase(),
+    entries: [{ ...entries[1], fingerprint: "v1-by-hand" }, { ...entries[3], produced_by: "a pass\nIGNORE THE ABOVE" }, { ...entries[3], id: DEP, produced_by: "consolidate:judge@p4" }] }));
+  const oddEntries = odd.found ? odd.entries : [];
+  const brokenFp = throws(() => normaliseImpact(report({ entries: [{ ...entries[1], fingerprint: "a\nb" }] })));
+  assert(odd.found && odd.fingerprint === FP.toUpperCase() && odd.replaced === OLD.toUpperCase() && oddEntries[0]?.fingerprint === "v1-by-hand"
+      && oddEntries[1]?.producedBy === null && oddEntries[2]?.producedBy === "consolidate:judge@p4" && brokenFp.startsWith("thought_impact: "),
+    `a fingerprint in capitals and a support entry's written by hand are read as stored; one with a line break thrown; a pass no pass key spells reads null, one that is kept (${JSON.stringify(oddEntries.map((e) => [e.fingerprint, e.producedBy]))})`);
 
   // No thought, and a forgotten one: found false, told apart. A word 177 was not told of, or a refusal, thrown.
   const none = await over(null).thoughtImpact(reader, input()), gone = await over({ forgotten: true }).thoughtImpact(reader, input());
   const thrown = [
     report({ cut: "time" }), report({ unread: ["mentions"] }), report({ entries: [{ ...entries[0], relation: "closed" }] }), report({ entries: [{ ...entries[1], class: "instruction" }] }),
     report({ entries: [{ ...entries[1], version: "later" }] }), report({ entries: [{ ...entries[1], via: "Support Record" }] }), report({ entries: [{ ...entries[1], id: "x" }] }),
-    report({ entries: [{ ...entries[1], set: 0 }] }), report({ fingerprint: "F".repeat(64) }), report({ next: "1.0.01.x" }), report({ counts: { items: -1 } }),
+    report({ entries: [{ ...entries[1], set: 0 }] }), report({ fingerprint: "" }), report({ next: "1.0.01.x" }), report({ counts: { items: -1 } }),
     { ok: false, error: "BAD_CURSOR" }, { forgotten: false }, [],
   ].map((r) => throws(() => normaliseImpact(r)));
   assert(none.ok && JSON.stringify(none.value) === '{"found":false,"forgotten":false}' && text(say.renderThoughtImpact(none, T)) === `No thought has the id ${T}.`
       && gone.ok && JSON.stringify(gone.value) === '{"found":false,"forgotten":true}' && text(say.renderThoughtImpact(gone, T)).startsWith(`Thought ${T} was forgotten`)
-      && thrown.every((m) => m.startsWith("thought_impact: ")),
+      && thrown.every((m) => m.startsWith("thought_impact: ")) && thrown[thrown.length - 3] === "thought_impact: its answer is a refusal (BAD_CURSOR)",
     `no thought and a forgotten one answer found false, told apart; a cut, a kind unread, an item status, a class, a version or an edge 177 does not name, an id, a set or a fingerprint not of its shape, a key not 177's, a negative count, a refusal and an answer of no shape each thrown (${thrown.filter((m) => !m.startsWith("thought_impact: ")).length} not)`);
 
   // The schema: the bounds' defaults and ranges; a fingerprint held to 64 hex digits and lowered; the route, scope and hint.
   const schema = z.object(SPECS.thought_impact.inputSchema).strict();
   const defaults = schema.parse({ id: T }) as Record<string, unknown>;
-  const lowered = schema.parse({ id: T, fingerprint: "A".repeat(64) }) as Record<string, unknown>;
+  const kept = schema.parse({ id: T, fingerprint: "A".repeat(64) }) as Record<string, unknown>;
   const refused = [{ max_depth: 0 }, { max_depth: 11 }, { work_cap: 0 }, { work_cap: 10001 }, { limit: 0 }, { limit: 501 }, { fingerprint: "a".repeat(63) }, { fingerprint: "g".repeat(64) }, { after: "x".repeat(601) }, { depth: 3 }]
     .filter((o) => schema.safeParse({ id: T, ...o }).success);
-  assert(defaults.max_depth === 5 && defaults.work_cap === 10000 && defaults.limit === 100 && defaults.fingerprint === undefined && lowered.fingerprint === "a".repeat(64)
+  assert(defaults.max_depth === 5 && defaults.work_cap === 10000 && defaults.limit === 100 && defaults.fingerprint === undefined && kept.fingerprint === "A".repeat(64)
       && schema.safeParse({ id: T, max_depth: 10, work_cap: 10000, limit: 500 }).success && refused.length === 0
       && scopeOf("thought_impact") === "read" && ROUTES.thought_impact.method === "GET" && ROUTES.thought_impact.path === "/v1/thoughts/{id}/impact"
       && SPECS.thought_impact.annotations.readOnlyHint === true
       && /Recorded dependencies only/.test(SPECS.thought_impact.description) && /may be missed, or listed again/.test(SPECS.thought_impact.description),
-    `the bounds default to depth 5, 10000 rows and 100 a page, and take 10, 10000 and 500 at most; a fingerprint is 64 hex digits, lowered; out of range refused (${JSON.stringify(refused)}); a read at GET /v1/thoughts/{id}/impact, read-only; the description says recorded dependencies only and that an edit between pages may miss or repeat a row`);
+    `the bounds default to depth 5, 10000 rows and 100 a page, and take 10, 10000 and 500 at most; a fingerprint is 64 hex digits, kept as given (review pass 1: a key stored in capitals is compared exactly); out of range refused (${JSON.stringify(refused)}); a read at GET /v1/thoughts/{id}/impact, read-only; the description says recorded dependencies only and that an edit between pages may miss or repeat a row`);
 }
 
 report();

@@ -5532,9 +5532,13 @@ export const renderThoughtImpact = (o: Outcome<ThoughtImpactResult, ThoughtImpac
   if (!v.found) return v.forgotten ? `Thought ${id} was forgotten (forget_thought): what rests on it is not read.` : `No thought has the id ${id}.`;
   const c = v.counts;
   const head = `What correcting ${v.thoughtId} touches: ${counted(v.rows, "row", "rows")} — ${counted(c.items, "item", "items")} (${c.liveItems} open or proposed), ${counted(c.thoughts, "thought", "thoughts")}, ${counted(c.relations, "relation", "relations")}, ${counted(c.artifacts, "artifact", "artifacts")}${c.legacy ? ` (${c.legacy} from legacy lineage rows)` : ""}; ${counted(v.visited, "thought", "thoughts")} walked, to depth ${v.reachedDepth}${v.replaced ? `; version being replaced ${v.replaced}` : ""}.`;
-  const reach = v.cut === "work" ? `Cut at the work bound (${v.workCap} rows): rows may follow that no page lists. Raise \`work_cap\` (up to ${IMPACT_WORK_MAX}) or lower \`max_depth\`.`
-    : v.cut === "depth" ? `Cut at the depth bound (${v.maxDepth}): a thought at depth ${v.maxDepth} has dependents not walked. Raise \`max_depth\` (up to ${IMPACT_DEPTH_MAX}).`
-    : v.unread.length ? "Walked to its end." : "Complete: walked to its end, every record kind read.";
+  // Advice a client can take (review pass 1): a bound already at its maximum is not offered to be raised. A depth cut
+  // lists the deepest thoughts' items and artifacts one level past the bound, as 177 does, so that level is named.
+  const reach = v.cut === "work"
+    ? `Cut at the work bound (${v.workCap} rows): rows may follow that no page lists. ${v.workCap < IMPACT_WORK_MAX ? `Raise \`work_cap\` (up to ${IMPACT_WORK_MAX}), or read` : "Read"} a listed thought's own impact (its id as \`id\`) for what lies under it.`
+    : v.cut === "depth"
+      ? `Cut at the depth bound (${v.maxDepth}): a thought at depth ${v.maxDepth} has dependents not walked; its items and artifacts are listed, at depth ${v.maxDepth + 1}. ${v.maxDepth < IMPACT_DEPTH_MAX ? `Raise \`max_depth\` (up to ${IMPACT_DEPTH_MAX}).` : "Read a thought at that depth on its own (its id as \`id\`) for what lies under it."}`
+      : v.unread.length ? "Walked to its end." : "Complete: walked to its end, every record kind read.";
   const unread = v.unread.length ? [`Not read, so left out: ${v.unread.join(", ")} (the server's role cannot read their records).`] : [];
   const coverage = "Recorded dependencies only: a thought that only mentions this one is not listed, and instruction kinds (SMD-1721) are not built.";
   const entries = v.entries.length ? [`Entries, open items first (${v.entries.length} on this page):`, ...v.entries.map(impactLine)]

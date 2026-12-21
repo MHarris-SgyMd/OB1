@@ -2951,9 +2951,13 @@ read, over REST and MCP alike:
   whether it rests on the version given as `fingerprint` (`replaced`, the one a
   correction replaces), the current one, or an earlier one.
 - **Bounded, and said.** `max_depth` 1 to 10 (5 by default), `work_cap` 1 to 10,000 rows
-  (all of them by default). `complete` is true when neither cut the walk and every
+  (10,000, the most, by default: past it the walk is cut). `complete` is true when neither cut the walk and every
   record kind was read; `cut` says which did; `unread` names the kinds the server's
   role cannot read, left out. `counts` count every row of the walk, not the page's.
+- **A fingerprint as the brain gave it.** `fingerprint` is taken in either case and
+  passed on as given, since 177 compares it exactly and a key stored in capitals is
+  stamped so into the records resting on it; the report's fingerprints are passed on as
+  stored. A lineage row's `producedBy` is a pass key, or null where its text is none.
 - **Paged by a cursor bound to its walk.** `limit` entries a page, 1 to 500 (100 by
   default). The `cursor` carries 177's key with the walk it came from — the thought,
   the fingerprint and both bounds — so one passed under another walk is refused

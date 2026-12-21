@@ -12860,9 +12860,9 @@
             "in": "query",
             "required": false,
             "schema": {
-              "description": "The version a correction replaces, as its content fingerprint (a hit's or validity's `version.fingerprint`): an exact entry resting on it reads `replaced`",
+              "description": "The version a correction replaces, as its content fingerprint, given as the brain gave it (a hit's or validity's `version.fingerprint`): an exact entry resting on it reads `replaced`",
               "type": "string",
-              "pattern": "^[0-9a-f]{64}$"
+              "pattern": "^[0-9a-fA-F]{64}$"
             }
           },
           {

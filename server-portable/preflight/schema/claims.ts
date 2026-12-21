@@ -1,6 +1,6 @@
 /**
  * preflight/schema/claims.ts — the work claims, the review list, priority, open items, deliverables, approvals,
- * support, link words, validity, the subject repository and mentions (SMD-4720): rows of preflight's
+ * support, impact, link words, validity, the subject repository and mentions (SMD-4720): rows of preflight's
  * direct-connection block, moved from preflight.ts. index.ts's run() calls the areas in order over one connection
  * inside preflight.ts's try, so a throw here lands in its catch: the first of DIRECT_CHECKS not yet reported warns
  * with the error, and each later one is skipped as not reached.
@@ -647,7 +647,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
    * not leaves out the record kinds resting on it, named in each answer's `unread` (thought_facets: support,
    * citation and relation; derivations: lineage; open_items: item), and the walk still answers; thoughts itself
    * faults the tool. Before 177 a skip; a function missing where the ledger records 177, a failure, and where the
-   * role cannot read the ledger, a warning.
+   * role cannot read the ledger, a warning; one function there and the other not, a failure whatever the ledger.
    */
   {
     const IMPACT_FNS = ["thought_impact_walk(uuid,text,integer,integer)", "thought_impact(uuid,text,integer,integer,text,integer)"];
@@ -665,13 +665,14 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
       add("impact", "warn", `could not verify: ${(iRows as Error).message}`, "The check reads thought_impact and the tables it reads in public; the message says why it failed.");
     } else if (im.missing.length && ledger.has("177")) {
       add("impact", "fail", `migration 177's ${im.missing.join(" and ")} missing though the ledger records 177; the thought_impact tool faults on every call`, REAPPLY);
+    } else if (im.missing.length && im.missing.length < IMPACT_FNS.length) {
+      // One there and one not: 177 was applied, whatever the ledger says or whether it can be read (review pass 1).
+      add("impact", "fail", `migration 177's ${im.missing.join(" and ")} missing beside the other; the thought_impact tool faults on every call`, ledgerRemedy("177", APPLY_177));
     } else if (im.missing.length && ledgerPresent && !ledgerRead) {
       add("impact", "warn", `${im.missing.join(" and ")} missing, and ${whyUnread}, so whether migration 177 is recorded is unknown; the thought_impact tool faults until it is there`,
           ledgerRemedy("177", APPLY_177));
-    } else if (im.missing.length === IMPACT_FNS.length) {
-      add("impact", "skip", "not checked — thought_impact does not exist (migration 177 not applied); the thought_impact tool faults until it is");
     } else if (im.missing.length) {
-      add("impact", "fail", `migration 177's ${im.missing.join(" and ")} missing beside the other; the thought_impact tool faults on every call`, ledgerRemedy("177", APPLY_177));
+      add("impact", "skip", "not checked — thought_impact does not exist (migration 177 not applied); the thought_impact tool faults until it is");
     } else if (im.unreadable.includes("thoughts")) {
       add("impact", "warn", "the server's role cannot SELECT thoughts: the thought_impact tool faults", "Grant the server its read group (db/README.md, Grants).");
     } else if (im.unreadable.length) {

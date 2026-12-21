@@ -5314,11 +5314,11 @@ else {
       // without open_items: a warning naming the item dependents left out, never a failure.
       const impactLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+impact\s{2,}\S/.test(l))?.trim() ?? "(no impact row)";
       const IMPACT_FNS = [["thought_impact", "(uuid, text, integer, integer, text, integer)"], ["thought_impact_walk", "(uuid, text, integer, integer)"]] as const;
-      const away177 = async (which: readonly (typeof IMPACT_FNS)[number][], recorded: boolean) => {
+      const away177 = async (which: readonly (typeof IMPACT_FNS)[number][], recorded: boolean, env: Record<string, string> = SQL_ENV) => {
         const s = new SQL({ url: LIVE, max: 1 });
         for (const [name, args] of which) await s.unsafe(`ALTER FUNCTION ${name}${args} RENAME TO ${name}_away177`);
         if (recorded) await s.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()); INSERT INTO schema_migrations (name, sha256) VALUES ('177_thought_impact.sql', 'test')`);
-        try { return await run(SQL_ENV); } finally {
+        try { return await run(env); } finally {
           if (recorded) await s.unsafe("DROP TABLE schema_migrations");
           for (const [name, args] of which) await s.unsafe(`ALTER FUNCTION ${name}_away177${args} RENAME TO ${name}`);
           await s.close();
@@ -5327,6 +5327,9 @@ else {
       const walkAway = await away177([IMPACT_FNS[1]], false);
       const bothAway = await away177(IMPACT_FNS, false);
       const bothAwayRecorded = await away177(IMPACT_FNS, true);
+      // Review pass 1: one function there and the other not is 177 applied, a failure even where the role cannot read
+      // the ledger (made after the role's grant, so it holds no SELECT there), never the ledger-unread warning.
+      const walkAwayUnread = await away177([IMPACT_FNS[1]], true, { ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
       const readsItems = Boolean((await claims`SELECT has_table_privilege('ob1_pf_capture', 'open_items', 'SELECT') AS r`)[0].r);
       let noImpactItems: { out: string };
       await claims.unsafe("REVOKE SELECT ON open_items FROM ob1_pf_capture");
@@ -5334,12 +5337,13 @@ else {
       assert(readsItems && /^✓\s+impact\s+thought_impact and thought_impact_walk present; the server's role reads every table the walk reads$/.test(impactLine(okRun.out))
              && /^✗\s+impact\s+migration 177's thought_impact_walk\(uuid,text,integer,integer\) missing beside the other; the thought_impact tool faults on every call$/.test(impactLine(walkAway.out))
              && /177_thought_impact\.sql/.test(fix(walkAway.out, "impact"))
+             && /^✗\s+impact\s+migration 177's thought_impact_walk\(uuid,text,integer,integer\) missing beside the other/.test(impactLine(walkAwayUnread.out))
              && /^·\s+impact\s+not checked — thought_impact does not exist \(migration 177 not applied\)/.test(impactLine(bothAway.out))
              && /^✗\s+impact\s+migration 177's thought_impact_walk\(uuid,text,integer,integer\) and thought_impact\(uuid,text,integer,integer,text,integer\) missing though the ledger records 177/.test(impactLine(bothAwayRecorded.out))
              && /The ledger records that migration but the schema installed is older/.test(fix(bothAwayRecorded.out, "impact"))
              && /^!\s+impact\s+the server's role cannot SELECT open_items: thought_impact answers without the item dependents, naming them in unread, and never reads complete$/.test(impactLine(noImpactItems.out))
              && /open_items the items group's/.test(fix(noImpactItems.out, "impact")),
-             `granted every table, the impact row is ok; the walk gone fails naming it and 177's file; both gone with no ledger is a skip; both gone where the ledger records 177 fails, the remedy the re-run; open_items unreadable warns, naming the item dependents left out (${[okRun, walkAway, bothAway, bothAwayRecorded, noImpactItems].map((r) => impactLine(r.out).slice(0, 120)).join(" | ")})`);
+             `granted every table, the impact row is ok; the walk gone fails naming it and 177's file, under a role that cannot read the ledger too; both gone with no ledger is a skip; both gone where the ledger records 177 fails, the remedy the re-run; open_items unreadable warns, naming the item dependents left out (${[okRun, walkAway, walkAwayUnread, bothAway, bothAwayRecorded, noImpactItems].map((r) => impactLine(r.out).slice(0, 120)).join(" | ")})`);
       // The real proof: a windowed capture and an edit with content run through
       // the role. The 4-argument upsert_thought DELETEs then INSERTs
       // thought_chunks (both privileges, even the DELETE of zero rows), and the
