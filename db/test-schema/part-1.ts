@@ -201,7 +201,7 @@ console.log("\n[4b] The OB1_TRGM_INDEX flag gates the index in both directions")
   // and asserting otherwise would be asserting the planner is wrong.
   assert(typeof seqPlan === "string" && seqPlan.length > 0, "an ILIKE over content plans without error");
 
-  // try/finally, because PGlite is one long-lived connection: a throw between
+  // try/finally, because a brain is one long-lived connection: a throw between
   // the two SETs would leave enable_seqscan off for every section after this
   // one, and those would then fail for a reason that has nothing to do with them.
   let forced;
@@ -361,23 +361,16 @@ console.log("\n[8b] match_thoughts applies the metadata filter inside the candid
   }
   await db.query(`SELECT upsert_thought('the one b', '{"metadata":{"kind":"b"}}'::jsonb, $1::vector)`, [unit(1)]);
   // A second kind "b" row whose ONLY evidence is a chunk: no whole-content
-  // vector, so the direct CTE cannot see it and the chunk CTE must.
-  //
-  // The chunk is inserted directly rather than through upsert_thought's jsonb
-  // path. Observed, not explained: under PGlite a chunk stored through that
-  // path prints its vector correctly but returns NULL from every distance
-  // operator (`vector_norm`, `<=>`, `<->`), so the row is silently unrankable
-  // and the HNSW scan never yields it. Real Postgres does not do this — the
-  // live suite, test-chunking.ts and evals/eval-filtered.ts all store chunks
-  // through upsert_thought there and search them. This section is about
-  // match_thoughts, so it takes the path PGlite gets right.
-  const b2 = await db.query<{ r: { id: string } }>(
-    `SELECT upsert_thought('b via chunk', '{"metadata":{"kind":"b"}}'::jsonb, NULL::vector) AS r`
+  // vector, so the direct CTE cannot see it and the chunk CTE must. Its window
+  // is captured through the 4-argument upsert_thought, the path every caller
+  // takes. Until SMD-5549 this suite ran on PGlite, where a chunk stored that
+  // way returned NULL from every distance operator, so the row was inserted
+  // by hand.
+  const b2 = await db.query<{ r: { id: string; chunks: number } }>(
+    `SELECT upsert_thought('b via chunk', '{"metadata":{"kind":"b"}}'::jsonb, NULL::vector, $1::jsonb) AS r`,
+    [JSON.stringify([{ content: "window", embedding: unit(1) }])]
   );
-  await db.query(`INSERT INTO thought_chunks (thought_id, chunk_index, content, embedding) VALUES ($1, 0, 'window', $2::vector)`, [
-    b2.rows[0].r.id,
-    unit(1),
-  ]);
+  assert(b2.rows[0].r.chunks === 1, `the chunk-only row is captured with its one window (${JSON.stringify(b2.rows[0].r)})`);
 
   const f = await db.query<{ content: string }>(
     `SELECT content FROM match_thoughts($1::vector, -1.0, 10, '{"kind":"b"}'::jsonb)`,
@@ -495,9 +488,10 @@ console.log("\n[8b] match_thoughts applies the metadata filter inside the candid
   // A ROLE-level value is not a reason to skip the seed: it reaches one role,
   // sits ABOVE the database level in precedence (so the seed cannot undo it),
   // and the ninth-pass guard let it suppress the seed for every other role.
-  // Session-level SET stands in for ALTER ROLE here — PGlite has one role and
-  // one session, and both report a non-shared source — so: clear the database
-  // row, set the value in the session, re-apply, and the row must come back.
+  // Session-level SET stands in for ALTER ROLE here — both report a non-shared
+  // source, and a role's setting would reach every database on the server — so:
+  // clear the database row, set the value in the session, re-apply, and the row
+  // must come back.
   await db.exec((await db.query<{ q: string }>(`SELECT format('ALTER DATABASE %I RESET hnsw.max_scan_tuples', current_database()) AS q`)).rows[0].q);
   await db.exec(`SET hnsw.max_scan_tuples = 5000`);
   await reapply("014");
@@ -612,7 +606,7 @@ console.log("\n[8d] rows without a vector or chunks do not count towards the wal
 // draws those eight pages by TID range — one block per probe, eight page reads
 // whatever the heap holds, where 037's TABLESAMPLE SYSTEM decided page by page
 // over the whole heap — and counts the pages it drew, empty ones included.
-// PGlite holds the shape and what a small table can show: under the floor
+// This section holds the shape and what a small table can show: under the floor
 // nothing runs but 014's collection; with the floor lowered to zero the gate
 // runs on every filtered call, cannot skip — condition 1 needs a table past
 // ten times the threshold — and the answers are still exact. The skip itself
@@ -853,14 +847,14 @@ console.log("\n[9] updated_at trigger fires on update, created_at does not move"
   await db.query(`SELECT upsert_thought('trigger probe', '{}'::jsonb)`);
   const stamps = () => db.query<{ c: string; u: number }>(`SELECT created_at::text c, extract(epoch FROM updated_at)::float8 u FROM thoughts`);
   const before = await stamps();
-  // now() is read from a clock that under PGlite has millisecond grain
-  // (SMD-1498); adjacent statements share it 96 of 100 times, and the two
-  // stamps here are two statements apart. Without the sleep, review mutants
-  // (SMD-1514) had a `>=` compare pass with the trigger dropped and a `>`
-  // fail 1 run in 5. The row cannot be aged by an UPDATE while the trigger
-  // under test is armed, so a sleep: pg_sleep is a wall-clock lower bound and
-  // each statement its own transaction, so the UPDATE's now() is at least
-  // 2 ms past the capture's — past the millisecond boundary.
+  // Separate transactions do not promise distinct now(): on PGlite, where this
+  // suite ran until SMD-5549, the clock had millisecond grain (SMD-1498) and
+  // adjacent statements shared it 96 of 100 times, and review mutants
+  // (SMD-1514) had a `>=` compare pass with the trigger dropped. The row
+  // cannot be aged by an UPDATE while the trigger under test is armed, so a
+  // sleep: pg_sleep is a wall-clock lower bound and each statement its own
+  // transaction, so the UPDATE's now() is at least 2 ms past the capture's at
+  // any clock grain up to that.
   await db.exec(`SELECT pg_sleep(0.002)`);
   await db.exec(`UPDATE thoughts SET content = 'trigger probe edited'`);
   const after = await stamps();
@@ -1153,21 +1147,14 @@ console.log("\n[13] Migration 012 left upsert_thought and match_thoughts alone")
 console.log("\n[14] Migration 013 declares chunk context without disturbing anything");
 {
   /**
-   * Static assertions only. The behavioural half — that a context survives a
-   * capture, an edit and a bare payload — lives in `db/test-live.ts` [7],
-   * against real Postgres, because PGlite cannot run it: writing chunk rows
-   * through the 4-argument `upsert_thought` crashes the WASM build in this
-   * process, with "received invalid response: 0" when the payload is bound as
-   * a parameter and "Out of bounds memory access" when it is inlined or built
-   * server-side with array_fill.
-   *
-   * It reproduces with migrations 001-012 applied and no 013, at any position
-   * in this file, on the shared instance and on a second one — so it is the
-   * harness rather than the migration, and moving the assertions to the suite
-   * that runs against a real server is the fix rather than a workaround. The
-   * split is not a loss of coverage: the same functions are exercised through
-   * a container in test-live.ts [7] and in server-portable/test-chunking.ts.
+   * The column, then the behaviour: a context survives a capture, an edit and
+   * a payload without it. Until SMD-5549 this suite ran on PGlite, whose WASM
+   * build crashed on any chunk row written through the 4-argument
+   * `upsert_thought`, so this section read both functions' source for the
+   * column and left the behaviour to `db/test-live.ts` [7]. That section
+   * stays: it drives the same writes through Bun.sql, the server's driver.
    */
+  await db.exec(`DELETE FROM thoughts`);
   const col = await db.query<{ data_type: string; is_nullable: string }>(
     `SELECT data_type, is_nullable FROM information_schema.columns
      WHERE table_name = 'thought_chunks' AND column_name = 'context'`
@@ -1178,19 +1165,33 @@ console.log("\n[14] Migration 013 declares chunk context without disturbing anyt
          "…and nullable, so a window embedded bare is representable");
 
   /**
-   * Both writers, read out of pg_proc rather than out of the file. A migration
-   * that added the column and updated only `upsert_thought` would pass every
-   * capture test and silently strip context on the first edit — so the source
-   * of each function is checked for the column by name.
+   * Both writers, driven. A migration that added the column and updated only
+   * `upsert_thought` would pass every capture test and silently strip context
+   * on the first edit, so the edit is driven too.
    */
-  const src = await db.query<{ proname: string; prosrc: string }>(
-    `SELECT p.proname, p.prosrc FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
-     WHERE ns.nspname = 'public' AND p.proname IN ('upsert_thought', 'update_thought')`
-  );
-  const writes = src.rows.filter((r) => /INSERT INTO thought_chunks/i.test(r.prosrc));
-  assert(writes.length === 2, `two functions write chunk rows (got ${writes.length})`);
-  assert(writes.every((r) => /elem->>'context'/.test(r.prosrc)),
-         "…and both carry context through, so an edit cannot strip it");
+  const windows = (specs: { content: string; at: number; context?: string }[]) =>
+    JSON.stringify(specs.map((c) => ({ content: c.content, embedding: unit(c.at), ...(c.context !== undefined ? { context: c.context } : {}) })));
+  const contexts = async (id: string) =>
+    (await db.query<{ context: string | null }>(`SELECT context FROM thought_chunks WHERE thought_id = $1::uuid ORDER BY chunk_index`, [id])).rows.map((r) => r.context);
+  const captured = (await db.query<{ r: { id: string; chunks: number } }>(
+    `SELECT upsert_thought('013: a long capture', '{"metadata":{}}'::jsonb, $1::vector, $2::jsonb) AS r`,
+    [unit(0), windows([{ content: "first window", at: 1, context: "Notes on the payments rollout." }, { content: "second window", at: 2 }])])).rows[0].r;
+  const stored = await contexts(captured.id);
+  assert(captured.chunks === 2 && stored[0] === "Notes on the payments rollout.",
+         `a windowed capture stores the context sent with a chunk (${captured.chunks} chunks, ${JSON.stringify(stored)})`);
+  assert(stored[1] === null, "…and a chunk sent without the key stores NULL, not an empty string");
+  const edited = (await db.query<{ r: { ok: boolean } }>(
+    `SELECT update_thought($1::uuid, '013: a longer capture, edited', NULL::jsonb, $2::vector, $3::jsonb) AS r`,
+    [captured.id, unit(3), windows([{ content: "rewritten window", at: 3, context: "Revised notes on the payments rollout." }])])).rows[0].r;
+  const after = await contexts(captured.id);
+  assert(edited.ok === true && JSON.stringify(after) === JSON.stringify(["Revised notes on the payments rollout."]),
+         `an edit replaces the windows and update_thought carries their context through (${JSON.stringify(after)})`);
+  const bare = (await db.query<{ r: { id: string } }>(
+    `SELECT upsert_thought('013: a second long capture', '{"metadata":{}}'::jsonb, $1::vector, $2::jsonb) AS r`,
+    [unit(4), windows([{ content: "old-style window", at: 4 }])])).rows[0].r;
+  assert(JSON.stringify(await contexts(bare.id)) === "[null]",
+         "a chunk payload with no context key, as every client before 013 sends, is accepted and stored bare");
+  await db.exec(`DELETE FROM thoughts`);
 
   // 013 REPLACES those functions rather than adding overloads. A signature that
   // drifted by one default or one type would leave a fourth upsert_thought or a
@@ -1215,7 +1216,7 @@ console.log("\n[14] Migration 013 declares chunk context without disturbing anyt
 
 // ── 15. Migration 015 — thought_work_claims ──────────────────────────────────
 //
-// The pool, the lease and the release, on one connection. PGlite has one
+// The pool, the lease and the release, on one connection. A brain here is one
 // session, so nothing here can be concurrent: two claims made in a row are
 // disjoint whether or not FOR UPDATE SKIP LOCKED does anything, which is the
 // exact false pass the ticket's Verify section names. The concurrent proof —
@@ -1601,8 +1602,9 @@ console.log("\n[17] extract_search_needles picks literals and identifiers, not w
 console.log("\n[17b] search_thoughts_hybrid: exact hits, the vector arm, and the gate between them");
 {
   await db.exec(`DELETE FROM thoughts`);
-  // The index too, not only the table: PGlite never vacuums, so by now the
-  // HNSW index holds every row the sections before deleted — thousands of
+  // The index too, not only the table: nothing has vacuumed it (PGlite never
+  // did, and autovacuum need not have run), so by now the HNSW index can hold
+  // every row the sections before deleted — thousands of
   // dead elements the walk still traverses — around the three live rows below.
   // Once, in CI under 039's half-precision index, the default path returned
   // the two rows behind the exact match and not the exact match at cosine 1.0,
@@ -1751,11 +1753,10 @@ console.log("\n[18] Migration 017 left upsert_thought, match_thoughts and search
 // the second as DUPLICATE_CONTENT for ever. Here: the second is accepted, told
 // which row it duplicates, and left without a fingerprint so the partial index
 // is never violated — while editing a thought INTO another's text is still
-// refused. No chunks are passed in this file: writing chunk rows crashes the
-// WASM build (see [14]); chunk replacement through update_thought is held by
-// db/test-live.ts [9] and server-portable/test-update-delete.ts [4]. The
-// concurrent half — two twins fingerprinted at the same moment — is
-// db/test-live.ts [6b], which PGlite's single session cannot run.
+// refused. The second twin's re-embed carries its windows, as db/reembed.ts
+// sends them, and they replace the row's. The concurrent half — two twins
+// fingerprinted at the same moment — is db/test-live.ts [6b]: it needs two
+// connections, and a brain here is one.
 
 console.log("\n[19] Migration 018: an unchanged edit is never a duplicate, and names the pair");
 {
@@ -1774,10 +1775,13 @@ console.log("\n[19] Migration 018: an unchanged edit is never a duplicate, and n
       `SELECT content, content_fingerprint AS fp,
               array_position(embedding::real[], 1::real) - 1 AS axis, metadata
        FROM thoughts WHERE id = $1`, [id])).rows[0];
-  const update = async (...args: unknown[]) =>
+  const update = async (id: string, content: string | null, metadata: unknown, vec: string | null, since: string | null, chunks: unknown = null) =>
     (await db.query<{ r: { ok: boolean; error?: string; duplicate_of?: string } }>(
-      `SELECT update_thought($1::uuid, $2::text, $3::jsonb, $4::vector, NULL::jsonb, $5::timestamptz) AS r`,
-      args)).rows[0].r;
+      `SELECT update_thought($1::uuid, $2::text, $3::jsonb, $4::vector, $6::jsonb, $5::timestamptz) AS r`,
+      [id, content, metadata === null ? null : JSON.stringify(metadata), vec, since, chunks === null ? null : JSON.stringify(chunks)])).rows[0].r;
+  const windowsOf = async (id: string) =>
+    (await db.query<{ content: string; axis: number }>(
+      `SELECT content, array_position(embedding::real[], 1::real) - 1 AS axis FROM thought_chunks WHERE thought_id = $1::uuid ORDER BY chunk_index`, [id])).rows;
 
   // The first twin: its own text back, a new vector. It gains the fingerprint
   // 003 never backfilled.
@@ -1790,12 +1794,15 @@ console.log("\n[19] Migration 018: an unchanged edit is never a duplicate, and n
   // The second twin: the same normalised text, now held by a fingerprinted
   // row. 013 refused this; 018 accepts it, names the other row, and leaves
   // this row's fingerprint NULL.
-  const r2 = await update(twin2, "same   text", null, unit(4), null);
+  const r2 = await update(twin2, "same   text", null, unit(4), null, [{ content: "same", embedding: unit(4) }, { content: "text", embedding: unit(5) }]);
   assert(r2.ok === true, `re-embedding the second twin succeeds rather than DUPLICATE_CONTENT (${JSON.stringify(r2)})`);
   assert(r2.duplicate_of === twin1, `…and names the row it duplicates (${r2.duplicate_of})`);
   row = await rowOf(twin2);
   assert(row.fp === null, "…its fingerprint stays NULL, so the partial unique index is never violated");
   assert(row.axis === 4 && row.content === "same   text", `…the vector is replaced and the text is untouched (axis ${row.axis})`);
+  const twinWindows = await windowsOf(twin2);
+  assert(JSON.stringify(twinWindows) === JSON.stringify([{ content: "same", axis: 4 }, { content: "text", axis: 5 }]),
+         `…and the windows sent with it are written, as a re-embed sends them (${JSON.stringify(twinWindows)})`);
 
   // The check still works for what 009 wrote it for.
   const r3 = await update(other, "Same Text", null, unit(5), null);
@@ -2231,7 +2238,7 @@ console.log("\n[21] Migration 020: the recency blend — identical at weight 0, 
   assert(dated !== undefined && Math.abs(dated.score - dated.similarity * 0.5) < 1e-9, `a row with no created_at scores as infinitely old (${dated?.score} = ${dated?.similarity} * 0.5)`);
   // Infinite timestamps (the column accepts them): -infinity is infinitely old,
   // +infinity brand new — and at weight 0 the age is never computed, which is
-  // what keeps PostgreSQL 16 (the pinned server; PGlite here is 17) from
+  // what keeps PostgreSQL 16 (the pinned server, which this suite runs on) from
   // raising "cannot subtract infinite timestamps" on a call 019 answered fine.
   const [past, future] = (await db.query<{ id: string }>(
     `INSERT INTO thoughts (content, embedding, created_at) VALUES ('from -infinity', $1::vector, '-infinity'), ('from +infinity', $2::vector, 'infinity') RETURNING id`,
@@ -2516,8 +2523,9 @@ console.log("\n[22] Migration 021: the vector's model rides with the vector");
 // (the Edge server, a window that grew) was found by windows of a vector it no
 // longer had — and since 021 under a label that said it was at the new model.
 // The same re-capture at the SAME model leaves windows that are still that
-// model's vectors of this text, and 022 keeps those. The chunk row is planted
-// directly, as [8b] does: PGlite cannot run the 4-argument insert.
+// model's vectors of this text, and 022 keeps those. The windows are written
+// by a 4-argument re-capture at the row's own model and vector, as a capture
+// that made windows writes them.
 
 console.log("\n[23] Migration 022: a re-capture's windows stay while the label vouches for them, and go when it does not");
 {
@@ -2527,17 +2535,26 @@ console.log("\n[23] Migration 022: a re-capture's windows stay while the label v
   const capture = async (content: string, payload: Record<string, unknown>, vec: string | null) =>
     (await db.query<{ r: { id: string } }>(`SELECT upsert_thought($1, $2::jsonb, $3::vector) AS r`, [content, JSON.stringify(payload), vec])).rows[0].r.id;
   const rowOf = async (id: string) =>
-    (await db.query<{ model: string | null; axis: number | null; metadata: Record<string, unknown>; windows: number }>(
-      `SELECT embedding_model AS model, array_position(embedding::real[], 1::real) - 1 AS axis, metadata,
+    (await db.query<{ model: string | null; axis: number | null; metadata: Record<string, unknown>; windows: number; vec: string | null }>(
+      `SELECT embedding_model AS model, array_position(embedding::real[], 1::real) - 1 AS axis, metadata, embedding::text AS vec,
               (SELECT count(*)::int FROM thought_chunks c WHERE c.thought_id = t.id) AS windows
        FROM thoughts t WHERE id = $1`, [id])).rows[0];
-  const plant = (id: string) =>
-    db.query(`INSERT INTO thought_chunks (thought_id, chunk_index, content, embedding) VALUES ($1, 0, 'window', $2::vector)`, [id, unit(1)]);
+  const WINDOW = JSON.stringify([{ content: "window", embedding: unit(1) }]);
+  // A window on the row as it stands: the same text, label and vector again, through the 4-argument form. Each
+  // plant is checked, so a "removes the windows" below cannot pass on a window never written.
+  let planted = 0;
+  const plant = async (id: string) => {
+    const was = await one<{ content: string; model: string | null; vec: string }>(`SELECT content, embedding_model AS model, embedding::text AS vec FROM thoughts WHERE id = $1`, [id]);
+    const payload = was.model === null ? { metadata: {} } : { metadata: {}, embedding_model: was.model };
+    const r = (await db.query<{ r: { id: string; chunks: number } }>(`SELECT upsert_thought($1, $2::jsonb, $3::vector, $4::jsonb) AS r`, [was.content, JSON.stringify(payload), was.vec, WINDOW])).rows[0].r;
+    const now = await rowOf(id);
+    if (r.id === id && r.chunks === 1 && now.windows === 1 && now.model === was.model && now.vec === was.vec) planted++;
+  };
 
-  const id = await capture("a long capture", { metadata: {}, embedding_model: "model-a" }, unit(0));
-  await plant(id);
+  const id = (await db.query<{ r: { id: string; chunks: number } }>(`SELECT upsert_thought('a long capture', $1::jsonb, $2::vector, $3::jsonb) AS r`,
+    [JSON.stringify({ metadata: {}, embedding_model: "model-a" }), unit(0), WINDOW])).rows[0].r.id;
   let row = await rowOf(id);
-  assert(row.windows === 1 && row.model === "model-a" && row.axis === 0, `a thought at model-a with one window (${row.windows} window, ${row.model})`);
+  assert(row.windows === 1 && row.model === "model-a" && row.axis === 0, `a windowed capture: a thought at model-a with one window (${row.windows} window, ${row.model})`);
 
   await capture("a long capture", { metadata: {}, embedding_model: "model-a" }, unit(1));
   row = await rowOf(id);
@@ -2567,9 +2584,24 @@ console.log("\n[23] Migration 022: a re-capture's windows stay while the label v
   row = await rowOf(id);
   assert(row.windows === 1 && row.metadata.k === 2, "…as does a metadata-only 2-argument re-capture");
 
+  assert(planted === 3, `…each window planted for the cases above was written by the 4-argument form at the row's own label and vector (${planted} of 3)`);
+
   const fresh = await capture("a fresh capture", { metadata: {} }, unit(5));
   row = await rowOf(fresh);
   assert(row.windows === 0 && row.axis === 5, "a first capture with a vector has nothing to remove and stores as before");
+
+  // The 4-argument form delegates to this body, then replaces the windows with the caller's, at the same model and at
+  // another alike.
+  const four = async (vec: number, model: string, contents: string[]) =>
+    (await db.query<{ r: { chunks: number } }>(`SELECT upsert_thought('a windowed capture', $1::jsonb, $2::vector, $3::jsonb) AS r`,
+      [JSON.stringify({ metadata: {}, embedding_model: model }), unit(vec), JSON.stringify(contents.map((c, i) => ({ content: c, embedding: unit(i) })))])).rows[0].r.chunks;
+  const windowsNamed = async () => (await q<{ c: string }>(`SELECT c.content AS c FROM thought_chunks c JOIN thoughts t ON t.id = c.thought_id WHERE t.content = 'a windowed capture' ORDER BY c.chunk_index`)).map((r) => r.c).join(",");
+  const firstFour = await four(0, "model-a", ["w0", "w1"]);
+  const sameModel = await four(1, "model-a", ["s0"]);
+  const atSame = await windowsNamed();
+  const otherModel = await four(2, "model-b", ["o0", "o1", "o2"]);
+  assert(firstFour === 2 && sameModel === 1 && atSame === "s0" && otherModel === 3 && (await windowsNamed()) === "o0,o1,o2",
+         `the 4-argument form replaces the windows with the caller's, at the same model and at another (${firstFour}, ${sameModel}: ${atSame}; ${otherModel}: ${await windowsNamed()})`);
 
   // The body: 021's, plus the locked read and the block. The rule itself is
   // proved by the cases above; asserted here are the sentinel a successor must
@@ -2580,9 +2612,6 @@ console.log("\n[23] Migration 022: a re-capture's windows stay while the label v
   assert(/content_fingerprint = v_fingerprint FOR NO KEY UPDATE/.test(up) && !/WITH before AS/.test(up), "…and reads the row's label FOR NO KEY UPDATE — locked against update_thought, not against the foreign keys' KEY SHARE — not at the statement's snapshot");
   assert(/jsonb_typeof\(p_payload\) <> 'object'/.test(up) && /set_config\('ob1\.actor'/.test(up) && /p_payload->>'embedding_model'/.test(up) && /ob1_project_thought_event\(v_ev, p_embedding, v_label\)/.test(up) && /ob1_refresh_thought_vector\(v_id, p_embedding, v_label\)/.test(up),
          "…carrying 005's guard, 008's actor and 021's label, handed to the projector with the vector and to the refresh (060)");
-  const up4 = await bodyOf("upsert_thought(text, jsonb, vector, jsonb)");
-  assert(!/ob1:vector-replaces-chunks/.test(up4) && /elem->>'context'/.test(up4) && /DELETE FROM thought_chunks WHERE thought_id = v_id/.test(up4),
-         "the 4-argument form is 013's body (under 061, which adds the windows' lineage row): it delegates here and replaces the windows with the caller's");
   assert((await functionsNamed("upsert_thought")) === 3, "still exactly three upsert_thought overloads");
 
   // The trap: 021 re-applied by hand puts 021's 3-argument body back, and the
@@ -2615,8 +2644,8 @@ console.log("\n[23] Migration 022: a re-capture's windows stay while the label v
 // group takes it (created_at then id, NULL created_at last), a row whose key
 // another row holds — the same text under a fingerprint, or a stale key —
 // stays NULL. The concurrent half — a capture and an edit waiting on the
-// table lock — is db/test-live.ts [6c], which PGlite's single session
-// cannot run.
+// table lock — is db/test-live.ts [6c]: it needs two connections, and a
+// brain here is one.
 console.log("\n[24] Migration 023: every legacy singleton, and the oldest of each twin group, takes its fingerprint once");
 {
   await db.exec(`DELETE FROM thoughts`);
@@ -3467,9 +3496,9 @@ console.log("\n[32] Migration 032: update_thought takes provenance — set, clea
   // The update row one write added: the thought's audit ids before the write,
   // excluded after it; `audit` is undefined when the write added none. Not
   // `ORDER BY created_at DESC, id`: separate transactions do not promise
-  // distinct created_at — now() is read from a clock that under PGlite has
-  // millisecond grain (SMD-1498), so two edits a few statements apart can
-  // share it — and the tiebreak `id` is a uuid, a coin toss between them (two
+  // distinct created_at — on PGlite, where this suite ran until SMD-5549, the
+  // clock had millisecond grain (SMD-1498) and two edits a few statements apart
+  // shared it — and the tiebreak `id` is a uuid, a coin toss between them (two
   // rows sharing created_at: the read picked the older 51 of 100 times,
   // SMD-1514).
   const auditOfWrite = async <T>(id: string, write: () => Promise<T>): Promise<{ r: T; audit: Audit | undefined; added: number }> => {
@@ -3506,11 +3535,12 @@ console.log("\n[32] Migration 032: update_thought takes provenance — set, clea
   const c = await cap("a source note", 2);
   const before = await rowOf(b);
   const auditsBefore = await audits();
-  // The capture a few statements back can share the edit's now(): PGlite's
-  // clock has millisecond grain (SMD-1498), and adjacent statements read the
-  // same value 96 of 100 times — at this site, with a capture between, 0 of
-  // 20 runs did (SMD-1514's probes), so the sleep turns odds into a proof
-  // rather than closing a seen flake. The row cannot be aged by an UPDATE
+  // The capture a few statements back could share the edit's now() on PGlite,
+  // where this suite ran until SMD-5549: its clock had millisecond grain
+  // (SMD-1498), and adjacent statements read the same value 96 of 100 times —
+  // at this site, with a capture between, 0 of 20 runs did (SMD-1514's
+  // probes). The sleep turns odds into a proof at any clock's grain, rather
+  // than closing a seen flake. The row cannot be aged by an UPDATE
   // while 001's trigger is armed (it re-stamps updated_at = now()), and
   // disabling the trigger would disarm what [9] tests; so a sleep, the one
   // place it is honest here. pg_sleep is a wall-clock lower bound and each
@@ -3668,7 +3698,7 @@ console.log("\n[32] Migration 032: update_thought takes provenance — set, clea
 // 029/032's supersession lock first when the envelope names a pointer, hashes
 // through 016 and validates derived_from through 032. The concurrency itself
 // — a capture and an edit of one text serialised, the two races 022 named
-// closed — is db/test-live.ts [6e], which PGlite's single session cannot run.
+// closed — is db/test-live.ts [6e]: it needs two connections, and a brain here is one.
 // This section is the bodies, the behaviour that must not have moved, the
 // one addition (the 2-argument form attributes), the residue the header
 // states, and the trap.
@@ -3699,7 +3729,20 @@ console.log("\n[33] Migration 033: both capture forms take the fingerprint lock,
     "…the one fingerprint lock in the body, taken whenever content arrives rather than only when the row does not own the key");
   assert(/ob1:unchanged-edit-not-duplicate/.test(edit) && /v_existing\.content_fingerprint = v_fingerprint THEN/.test(edit), "…keeping 018's sentinel and its owns-the-key shortcut for the lookup");
   assert(/ob1:capture-takes-fingerprint-lock/.test(two) && /ob1:capture-takes-fingerprint-lock/.test(three), "…and both capture bodies carry the ob1:capture-takes-fingerprint-lock sentinel preflight reads");
-  assert(!/ob1:capture-takes-fingerprint-lock/.test(four) && !/pg_advisory_xact_lock/.test(four) && /elem->>'context'/.test(four), "the 4-argument form is 013's body (redefined by 061 for the windows' lineage row): it delegates to the 3-argument body and takes its lock there");
+  assert(!/ob1:capture-takes-fingerprint-lock/.test(four), "the 4-argument form carries no lock sentinel of its own: it delegates to the 3-argument body");
+  // …and takes its lock there, once: a windowed capture, held open, holds one advisory lock of the write path's, the
+  // fingerprint's (068's projection locks, the two-key form in classes 22560–22562, are left out, as [35] counts them).
+  // Read from the source until SMD-5549: PGlite crashed on a windowed capture.
+  let fourLocks = "unread";
+  await db.transaction(async (tx) => {
+    const r = (await tx.query<{ r: { fingerprint: string; chunks: number } }>(`SELECT upsert_thought('a windowed capture 33', '{"metadata":{}}'::jsonb, $1::vector, $2::jsonb) AS r`,
+      [unit(1), JSON.stringify([{ content: "w", embedding: unit(1) }])])).rows[0].r;
+    const held = (await tx.query<{ fp: boolean }>(`SELECT ((classid::bigint << 32) | objid::bigint) = hashtextextended($1, 0) AS fp FROM pg_locks
+        WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND NOT (objsubid = 2 AND classid BETWEEN 22560 AND 22562)`, [r.fingerprint])).rows;
+    fourLocks = `${r.chunks} chunk, ${held.length} lock${held.every((h) => h.fp) ? ", the fingerprint's" : ", not the fingerprint's"}`;
+    await tx.rollback();
+  });
+  assert(fourLocks === "1 chunk, 1 lock, the fingerprint's", `…and takes its lock there, once: a windowed capture holds the fingerprint's advisory lock and no other of the write path's (${fourLocks})`);
   // Order in the 3-argument body: fingerprint lock, the row read, the write
   // (since 060 the append and the projection) — by position in the source.
   // 033 took the supersession lock first when the envelope named supersedes;
@@ -3733,7 +3776,7 @@ console.log("\n[33] Migration 033: both capture forms take the fingerprint lock,
   assert(audit2?.actor_name === "fallback-caller", `a capture through the 2-argument form is attributed — the envelope's actor reaches the audit trigger (${audit2?.actor_name})`);
   // The locks are transaction-scoped: nothing is held once the call returns
   // (every call above ran as its own transaction).
-  const held = (await db.query<{ c: number }>(`SELECT count(*)::int AS c FROM pg_locks WHERE locktype = 'advisory'`)).rows[0].c;
+  const held = (await db.query<{ c: number }>(`SELECT count(*)::int AS c FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()`)).rows[0].c;
   assert(held === 0, `no advisory lock outlives the call (${held} held)`);
   // A capture naming supersedes and derived_from still validates and writes
   // them, and the refusals are validate_derived_from's.
@@ -3891,7 +3934,7 @@ console.log("\n[34] Migration 034: query_log shape + CHECKs, the export join, an
     `SELECT result_scores FROM query_log WHERE kind='search'`)).rows[0];
   // real is single-precision, so 0.42 comes back as its float4 rounding; a SQL
   // NULL element arrives as null, undefined or NaN depending on the driver
-  // (PGlite gives NaN, Bun's Postgres gives null) — all mean "no score for this
+  // (node-postgres and Bun's Postgres give null; PGlite gave NaN) — all mean "no score for this
   // returned id", which the export ignores anyway (it needs the ids, not scores).
   const s0 = scores.result_scores[0] as number;
   const s1 = scores.result_scores[1] as number | null | undefined;
@@ -3945,10 +3988,11 @@ console.log("\n[34] Migration 034: query_log shape + CHECKs, the export join, an
   const deletedFresh = (await db.query<{ n: number }>(`SELECT prune_query_log() AS n`)).rows[0].n;
   assert(deletedFresh === 0 && (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM query_log`)).rows[0].n === nBefore, "prune_query_log() with the default 30-day window deletes nothing fresh");
   // The bound is `logged_at < now()`, strict, and now() is the transaction's
-  // start, read from a clock that under PGlite has millisecond grain, so a row
-  // inserted a few statements earlier can share the prune's now() and survive
-  // prune_query_log(0) (flaked once, SMD-1498). Age the rows; the assumption
-  // was the flaw, not the function.
+  // start: separate transactions do not promise distinct values, and on PGlite,
+  // where this suite ran until SMD-5549, a row inserted a few statements
+  // earlier shared the prune's millisecond and survived prune_query_log(0)
+  // (flaked once, SMD-1498). Age the rows; the assumption was the flaw, not the
+  // function.
   await db.exec(`UPDATE query_log SET logged_at = logged_at - interval '1 hour'`);
   const wiped = (await db.query<{ n: number }>(`SELECT prune_query_log(0) AS n`)).rows[0].n;
   assert(Number(wiped) === nBefore && (await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM query_log`)).rows[0].n === 0, `prune_query_log(0) deletes every row older than now() (${wiped} of ${nBefore})`);
@@ -3998,7 +4042,6 @@ console.log("\n[35] Migration 035: a re-capture writes no provenance — the env
   await db.exec(`DELETE FROM thoughts`);
   const TWO = "upsert_thought(text, jsonb)";
   const THREE = "upsert_thought(text, jsonb, vector)";
-  const FOUR = "upsert_thought(text, jsonb, vector, jsonb)";
   const REVIEW = "review_supersession_proposal(uuid, text, text, text, jsonb, boolean)";
   const srcOf = async (sig: string) => String((await db.query<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [sig])).rows[0].s);
   const commentOf = async (sig: string) => (await db.query<{ c: string | null }>(FUNCTION_COMMENT_SQL, [sig])).rows[0]?.c ?? "";
@@ -4032,8 +4075,6 @@ console.log("\n[35] Migration 035: a re-capture writes no provenance — the env
   assert(!/IF p_embedding IS NOT NULL THEN\s+SELECT embedding_model/.test(three) && /FOR NO KEY UPDATE;\s+v_existed := FOUND;/.test(three) && /'existed', v_existed, 'supersedes', v_supersedes_now\)/.test(three) && /v_supersedes_now := v_old_sup;/.test(three),
     "…the row read runs for every capture and the return carries existed and the row's supersedes after the write (the pointer the locked read found)");
   assert(/IF p_embedding IS NOT NULL AND v_existed/.test(three), "…and the chunk DELETE keeps 022's condition — a vector arrived, a row was there");
-  const four = await srcOf(FOUR);
-  assert(/upsert_thought\(p_content, p_payload, p_embedding\)/.test(four) && /v_result \|\| jsonb_build_object/.test(four), "the 4-argument form still delegates and appends to the inner return, so existed passes through");
   const two = await srcOf(TWO);
   assert(/ob1:capture-takes-fingerprint-lock/.test(two) && /set_config\('ob1\.actor'/.test(two) && /jsonb_typeof\(p_payload\) <> 'object'/.test(two) && !/'existed'/.test(two), "the 2-argument body is 033's, carried: locked, attributed, guarded, no `existed` in its return (060 keeps a local of that name for its merge arm)");
 
@@ -4057,12 +4098,15 @@ console.log("\n[35] Migration 035: a re-capture writes no provenance — the env
   // A vectorless re-capture says existed too: the read runs without a vector.
   const aPlain = await cap("035 the earlier note", { metadata: {} }, null);
   assert(aPlain.id === a.id && aPlain.existed === true, "a vectorless re-capture says existed: true — the row read runs for every capture");
-  // Through the 4-argument form `existed` passes beside `chunks` — asserted
-  // from 013's source above and called on a real server in test-live [13],
-  // not here: PGlite aborts with a WASM out-of-bounds on a windowed capture
-  // through that form (at 033 as at 035 — a probe applying each and calling
-  // it twice crashed on the second call under both), while every Postgres
-  // suite that captures with windows passes.
+  // Through the 4-argument form `existed` passes beside `chunks`: it delegates
+  // and appends to the inner return. (Read from its source until SMD-5549:
+  // PGlite crashed on a windowed capture through that form.)
+  const windowed = async (vec: number) =>
+    (await db.query<{ r: R }>(`SELECT upsert_thought('035 a windowed note', '{"metadata":{}}'::jsonb, $1::vector, $2::jsonb) AS r`,
+      [unit(vec), JSON.stringify([{ content: "w", embedding: unit(vec) }])])).rows[0].r;
+  const w1 = await windowed(0), w2 = await windowed(1);
+  assert(w1.existed === false && w1.chunks === 1 && w2.id === w1.id && w2.existed === true && w2.chunks === 1,
+    `the 4-argument form says existed beside chunks: false on a first capture, true on a re-capture (${JSON.stringify([w1.existed, w1.chunks, w2.existed, w2.chunks])})`);
   // Validation still runs on a dedup: the envelope is checked before the
   // write is known to be one.
   let raised = "";
@@ -4101,13 +4145,13 @@ console.log("\n[35] Migration 035: a re-capture writes no provenance — the env
   await db.transaction(async (tx) => {
     await tx.query(`SELECT upsert_thought($1, $2::jsonb, $3::vector)`, ["035 a capture naming a pointer, held", JSON.stringify({ metadata: {}, supersedes: c.id }), unit(5)]);
     const held = (await tx.query<{ projection: boolean; c: number }>(
-      `SELECT (objsubid = 2 AND classid BETWEEN 22560 AND 22562) AS projection, count(*)::int AS c FROM pg_locks WHERE locktype = 'advisory' GROUP BY 1`)).rows;
+      `SELECT (objsubid = 2 AND classid BETWEEN 22560 AND 22562) AS projection, count(*)::int AS c FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() GROUP BY 1`)).rows;
     heldNaming = held.find((h) => !h.projection)?.c ?? 0;
     heldProjection = held.find((h) => h.projection)?.c ?? 0;
     await tx.rollback();
   });
   assert(heldNaming === 1 && heldProjection === 2, `a capture naming supersedes holds one advisory lock of the write path's while its transaction is open — the fingerprint's, not the supersession lock — and 068's two for the projection (${heldNaming}, ${heldProjection})`);
-  assert(Number((await db.query<{ c: number }>(`SELECT count(*)::int AS c FROM pg_locks WHERE locktype = 'advisory'`)).rows[0].c) === 0, "…and none once it ends");
+  assert(Number((await db.query<{ c: number }>(`SELECT count(*)::int AS c FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()`)).rows[0].c) === 0, "…and none once it ends");
 
   // The COMMENTs say so: the 3-argument form's states the rule and the
   // return; review_supersession_proposal's (032's, re-issued) no longer
@@ -4358,8 +4402,8 @@ console.log("\n[38] Migration 039: the walk's index is half precision — the sw
   // leaves — is dropped and a fresh one built, and an INVALID halfvec index
   // under the shipped name is rebuilt rather than kept. Both cases are
   // db/test-upgrade.ts [16]'s: they are made by flipping pg_index.indisvalid,
-  // and PGlite refuses the catalog write ("tuple concurrently updated") where
-  // a server does not.
+  // which PGlite refused ("tuple concurrently updated") while this suite ran
+  // on it, until SMD-5549.
   await db.exec(`DELETE FROM thoughts`);
 }
 
@@ -4569,7 +4613,7 @@ console.log("\n[39] Memory utilization over the query log: attribution, the cite
 
 console.log("\n[40] Every schemas/*.sql applies to a migrated brain with no Supabase role present, and --grant's community group is what makes it usable (SMD-1796)");
 {
-  // A second PGlite: the files add a trigger on `thoughts` (entity-extraction's
+  // A second brain: the files add a trigger on `thoughts` (entity-extraction's
   // queue) and columns to it (enhanced-thoughts), and the
   // sections above must not meet them. Fresh migrations, then every SQL file
   // under schemas/ in the order test-support's communitySchemaFiles gives —
@@ -4689,8 +4733,8 @@ console.log("\n[40] Every schemas/*.sql applies to a migrated brain with no Supa
   const listedFns = grantedFunctions(["community"]);
   const listedOids = new Set(await fnOids(listedFns));
   // pg_stat_statements_reset alone is left out: where the server offers pg_stat_statements, 096 creates it, and the
-  // extension's own script holds that one from PUBLIC; it is no file's REVOKE. PGlite offers no pg_stat_statements,
-  // so only PostgreSQL 16 meets it (SMD-5549).
+  // extension's own script holds that one from PUBLIC; it is no file's REVOKE. PGlite offered no pg_stat_statements,
+  // so this suite met it only on PostgreSQL 16 (SMD-5549).
   const definersWithoutPublic = (await cdb.query<{ sig: string; oid: number }>(
     `SELECT p.oid::regprocedure::text AS sig, p.oid FROM pg_proc p
      WHERE p.pronamespace = 'public'::regnamespace AND NOT has_function_privilege('ob1_community', p.oid, 'EXECUTE')
@@ -5247,12 +5291,13 @@ console.log("\n[43] Migration 046: the event shape at the write boundary — who
   ev = await last(two.id, "capture");
   assert(ev?.actor_kind === "operator" && ev?.origin === "postgrest-fallback" && ev?.stance === "stated", "the 2-argument form (PostgREST's fallback) stamps the event too");
   // 013's 4-argument form is not redefined: it delegates to the 3-argument
-  // body, so it inherits the event — read from its source rather than driven
-  // with windows, which PGlite's build has crashed on here (a WASM
-  // out-of-bounds in the chunk INSERT, not a Postgres error); test-live
-  // drives the windowed capture against a real server.
-  assert(/upsert_thought\(p_content, p_payload, p_embedding\)/.test(await src("upsert_thought(text, jsonb, vector, jsonb)")),
-    "…and the 4-argument form — 013's body under 061, which adds the windows' lineage row, and 080, which adds 'keep' — delegates to the 3-argument body and so inherits the event");
+  // body, so it inherits the event. Driven with windows (read from its source
+  // until SMD-5549: PGlite crashed on a windowed capture).
+  const four = (await one<{ r: { id: string; chunks: number } }>(`SELECT upsert_thought($1::text, $2::jsonb, $3::vector, $4::jsonb) AS r`,
+    ["046: through the 4-argument form", JSON.stringify({ metadata: {}, actor: { name: "op-key", agent_id: OP, via: "windowed-door" }, event: { stance: "stated" } }), unit(18), JSON.stringify([{ content: "w", embedding: unit(18) }])])).r;
+  ev = await last(four.id, "capture");
+  assert(four.chunks === 1 && (await rowsOf(four.id, "capture")).length === 1 && ev?.actor_kind === "operator" && ev?.origin === "windowed-door" && ev?.stance === "stated",
+    `…and the 4-argument form — 013's body under 061, which adds the windows' lineage row, and 080, which adds 'keep' — delegates to the 3-argument body: a windowed capture stamps one capture event, the event declared on it (${four.chunks} chunk, ${ev?.actor_kind}, ${ev?.origin}, ${ev?.stance})`);
   let e = await edit(paste.id, "046: a page the operator pasted, corrected", { name: "op-key", agent_id: OP, via: "edit-door" }, { stance: "stated", valid_until: "2026-09-01T00:00:00Z", trust: "ingested" });
   ev = await last(paste.id, "update");
   assert(e.ok === true && ev?.actor_kind === "operator" && ev?.trust === "ingested" && ev?.origin === "edit-door" && ev?.stance === "stated" && ev?.valid_from === null && ev?.valid_until?.startsWith("2026-09-01"),
@@ -5269,7 +5314,7 @@ console.log("\n[43] Migration 046: the event shape at the write boundary — who
   // …but a claim the key does NOT support is a fact about the caller: the
   // clamp is the record, and this row is the only place SMD-1724 can count it
   // (seventh review pass — the sixth had let identical over-claims leave no
-  // trace). Counted by its mark, not read as "the latest" (PGlite's now() ties).
+  // trace). Counted by its mark, not read as "the latest": two statements' now() can tie (PGlite's did).
   e = await edit(paste.id, "046: a page the operator pasted, corrected", { name: "bot-key" }, { trust: "operator" });
   const clampRows = await one<{ c: number }>(`SELECT count(*)::int AS c FROM thought_audit WHERE thought_id = $1::uuid AND action = 'update' AND diff = '{}'::jsonb AND trust = 'agent' AND actor_kind = 'agent' AND actor_context->'claimed'->>'trust' = 'operator'`, [paste.id]);
   assert(e.ok === true && (await rowsOf(paste.id, "update")).length === before + 2 && clampRows.c === 1,
@@ -5293,9 +5338,9 @@ console.log("\n[43] Migration 046: the event shape at the write boundary — who
   assert((await one<{ c: number }>(`SELECT count(*)::int AS c FROM pg_trigger WHERE tgrelid = 'thoughts'::regclass AND tgname = 'thoughts_delete_clears_event' AND NOT tgisinternal AND tgtype & 1 = 0 AND tgtype & 2 = 2 AND tgtype & 8 = 8`)).c === 1,
     "…by a statement-level BEFORE DELETE trigger on thoughts, once per statement, not per row");
   const restatedCap = await cap("046: a page the operator pasted, corrected", { metadata: {}, actor: { name: "op-key", agent_id: OP }, event: { stance: "inferred" } }, 3);
-  // Counted, not "the latest": PGlite's now() is millisecond-grained, so two
-  // statements can tie on created_at and "latest" is arbitrary (a mutant run
-  // found this arm flaky by that tie).
+  // Counted, not "the latest": two statements can tie on created_at, and then
+  // "latest" is arbitrary (on PGlite's millisecond clock a mutant run found
+  // this arm flaky by that tie).
   // (The earlier content-only edits left the row without a vector, so this
   // re-capture's vector is a change of its own: the diff says embedding_present
   // and the row would exist event or not — the event rides it.)

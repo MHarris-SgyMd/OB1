@@ -1061,8 +1061,8 @@ console.log("\n[147] Migration 162: a thought's entity mentions take a role, and
         ? (await db.query<{ m: boolean }>(`SELECT xmax::text::bigint >= pg_current_xact_id()::xid::text::bigint AS m FROM thoughts WHERE id = $1::uuid`, [t3])).rows[0].m
         : `the repeat wrote: ${JSON.stringify(again)}`;
       // Review pass 3: the supersession lock, which forget_thought and delete_thought take first, held too.
-      // One connection, so every advisory lock listed is this transaction's (PGlite lists them with no pid).
-      review = (await db.query<{ h: boolean }>(`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted
+      // This connection's (pid), and so this transaction's.
+      review = (await db.query<{ h: boolean }>(`SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND granted
                                                   AND objid::bigint = (hashtext('ob1:supersession-review')::bigint & 4294967295)) AS h`)).rows[0].h;
     } finally { await db.exec("ROLLBACK"); }
     assert(mine === true, `the writer locks the thought's row before it reads the set, as update_thought does: an identical repeat leaves the row marked by an id of its transaction's own, a subtransaction's (${mine})`);
@@ -1977,7 +1977,7 @@ console.log("\n[149] Migration 164: the settled parts that stand on a thought â€
     // one call written out, the literal 500. A body that answered and cost the same failed them, and a comment
     // naming a helper would have. Those are out: the cost is held by counting calls, below, and the answers by the
     // rows. What stays is what no row can see: the catalog's facts, the sentinels, and the two clauses a plan is
-    // read from, which PGlite's planner (it runs with enable_seqscan off) would not show.
+    // read from, which a plan over this section's few rows would not show.
     const meta = await one<{ d: boolean; v: string; cols: string; cfg: string | null }>(`SELECT p.prosecdef AS d, p.provolatile AS v, array_to_string(p.proconfig, ',') AS cfg,
         array_to_string(array(SELECT n FROM unnest(p.proargnames, p.proargmodes) AS u(n, m) WHERE m = 't'), ',') AS cols FROM pg_proc p WHERE p.oid = $1::regprocedure`, [SIG]);
     const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [SIG])).c ?? "";
@@ -3482,7 +3482,7 @@ console.log("\n[154] Migration 170: the entity listing's two indexes â€” ob1_ent
         && /migration 170: thought_entities_source_key_idx exists but is not .*: a relation of kind r\./.test(table)
         && JSON.stringify(await defs()) === JSON.stringify(d),
       `an index of another order, one without the predicate, and a table under a name: each refused, naming it and what to do; dropped, the file builds each again in its shape (${wrongOrder.slice(0, 100)} | ${noPredicate.slice(0, 100)} | ${table.slice(0, 100)})`);
-    // Last, and put back in place: a DROP after this catalog write fails inside PGlite.
+    // Last, and put back in place, so no section after meets the index INVALID (the order PGlite needed).
     await db.exec(`UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'thought_entities_source_key_idx'::regclass`);
     const invalid = await refusal();
     await db.exec(`UPDATE pg_index SET indisvalid = true WHERE indexrelid = 'thought_entities_source_key_idx'::regclass`);
@@ -4266,7 +4266,7 @@ console.log("\n[157] Migration 173: support records for derived thoughts (SMD-38
     // every success says whether the thought moved, read from the same support_of. A true thought_moved needs a content
     // edit committing while the write runs (KEY SHARE does not wait it out): an explicit old fingerprint is
     // THOUGHT_MOVED, and a record re-sent after an edit is a replacement at the new one. That race needs a second
-    // connection, which PGlite has not, so test-live [6l] holds it (review pass 4); here the field is asserted present
+    // connection, which a brain here has not, so test-live [6l] holds it (review pass 4); here the field is asserted present
     // and false, on a fresh write and an unchanged one.
     const onAgainst = await thought("a note a superseded source contradicts");
     const wAgainst = await rec(onAgainst, { entries: [{ source_id: sa, relation: "contradicts" }], coverage: "complete" });
