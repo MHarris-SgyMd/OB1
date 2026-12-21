@@ -15,7 +15,7 @@ import type { Out as CaptureOut } from "./capture.ts";
 import { REAPPLY } from "./shared.ts";
 
 /** The rows this area adds, in the order it first adds each: its part of DIRECT_CHECKS (index.ts). */
-export const CHECKS = ["worker claims", "ticket claims", "claim place", "review list", "priority", "open items", "deliverables", "approvals", "text provenance", "support", "link words", "validity", "subject repository", "thought mentions"];
+export const CHECKS = ["worker claims", "ticket claims", "claim place", "review list", "priority", "open items", "deliverables", "approvals", "text provenance", "support", "impact", "link words", "validity", "subject repository", "thought mentions"];
 
 /**
  * What a server role without some of the priority group's grants fails, in preflight's priority row (SMD-3664; 117's
@@ -638,6 +638,48 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
           "Grant the support group (SMD-3896): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups support (db/README.md, Grants for a capturing role).");
     } else {
       add("support", "ok", "record_support, support_of, support_dependents and thought_support_entries present; the server's role holds the support group");
+    }
+  }
+
+  /**
+   * Migration 177's impact read (SMD-3897 PR 2): thought_impact and the walk under it, under 177's signatures, which
+   * the thought_impact tool calls, and which of the tables the walk reads the server's role may SELECT. A table it may
+   * not leaves out the record kinds resting on it, named in each answer's `unread` (thought_facets: support,
+   * citation and relation; derivations: lineage; open_items: item), and the walk still answers; thoughts itself
+   * faults the tool. Before 177 a skip; a function missing where the ledger records 177, a failure, and where the
+   * role cannot read the ledger, a warning.
+   */
+  {
+    const IMPACT_FNS = ["thought_impact_walk(uuid,text,integer,integer)", "thought_impact(uuid,text,integer,integer,text,integer)"];
+    // Each table the walk reads but thoughts, and the kinds its answer leaves out without it (177's v_unread).
+    const IMPACT_TABLES: [string, string][] = [["thought_facets", "support, citation and relation"], ["derivations", "lineage"], ["open_items", "item"]];
+    const iRows = await sql.unsafe(`
+            SELECT ARRAY(SELECT f FROM unnest(ARRAY[${IMPACT_FNS.map((f) => `'${f}'`).join(", ")}]) f WHERE to_regprocedure('public.' || f) IS NULL) AS missing,
+                   -- CASE, not OR: the text form raises for a table not there.
+                   ARRAY(SELECT t FROM unnest(ARRAY['thoughts', ${IMPACT_TABLES.map(([t]) => `'${t}'`).join(", ")}]) t
+                          WHERE CASE WHEN to_regclass('public.' || t) IS NULL THEN false ELSE NOT has_table_privilege('public.' || t, 'SELECT') END) AS unreadable`)
+      .then((r) => r as { missing: string[]; unreadable: string[] }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+    const im = Array.isArray(iRows) ? iRows[0] : null;
+    const APPLY_177 = "Apply db/migrations/177_thought_impact.sql.";
+    if (!im) {
+      add("impact", "warn", `could not verify: ${(iRows as Error).message}`, "The check reads thought_impact and the tables it reads in public; the message says why it failed.");
+    } else if (im.missing.length && ledger.has("177")) {
+      add("impact", "fail", `migration 177's ${im.missing.join(" and ")} missing though the ledger records 177; the thought_impact tool faults on every call`, REAPPLY);
+    } else if (im.missing.length && ledgerPresent && !ledgerRead) {
+      add("impact", "warn", `${im.missing.join(" and ")} missing, and ${whyUnread}, so whether migration 177 is recorded is unknown; the thought_impact tool faults until it is there`,
+          ledgerRemedy("177", APPLY_177));
+    } else if (im.missing.length === IMPACT_FNS.length) {
+      add("impact", "skip", "not checked — thought_impact does not exist (migration 177 not applied); the thought_impact tool faults until it is");
+    } else if (im.missing.length) {
+      add("impact", "fail", `migration 177's ${im.missing.join(" and ")} missing beside the other; the thought_impact tool faults on every call`, ledgerRemedy("177", APPLY_177));
+    } else if (im.unreadable.includes("thoughts")) {
+      add("impact", "warn", "the server's role cannot SELECT thoughts: the thought_impact tool faults", "Grant the server its read group (db/README.md, Grants).");
+    } else if (im.unreadable.length) {
+      const left = IMPACT_TABLES.filter(([t]) => im.unreadable.includes(t));
+      add("impact", "warn", `the server's role cannot SELECT ${left.map(([t]) => t).join(", ")}: thought_impact answers without the ${left.map(([, k]) => k).join(", ")} dependents, naming them in unread, and never reads complete`,
+          "Grant the server's role SELECT on them, if the read should see those records: thought_facets and derivations are the capture group's, open_items the items group's (db/README.md, Grants).");
+    } else {
+      add("impact", "ok", "thought_impact and thought_impact_walk present; the server's role reads every table the walk reads");
     }
   }
 

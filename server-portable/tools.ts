@@ -68,6 +68,8 @@ export const TOOLS = [
   // Support records (SMD-3896 PR 2, migration 173): a thought's support and its dependents, one level deep.
   { name: "thought_support", scope: "read" },
   { name: "thought_dependents", scope: "read" },
+  // What correcting a thought touches (SMD-3897 PR 2, migration 177): every recorded dependency, walked down and paged.
+  { name: "thought_impact", scope: "read" },
   // The agenda (SMD-3669, migration 123): a read over every kind of open item, ranked by effective priority.
   { name: "agenda", scope: "read" },
   // plan_context (SMD-2684): what the brain holds for a request, in one read — knowledge, board, tools and gaps.

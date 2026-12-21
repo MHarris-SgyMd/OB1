@@ -37,6 +37,7 @@ import { normaliseDeliverableAnswer, normaliseDeliverableRecord, type Deliverabl
 import { normaliseProvenanceRead, normaliseRecordTextAnswer, normaliseWithdrawTextAnswer, ProvenanceInputRefused, provenanceProblemOf, type ProvenanceRead, type RecordTextAnswer, type WithdrawTextAnswer } from "./text-provenance.ts";
 import { APPROVAL_SERVER_RAISE, ApprovalInputRefused, approvalProblemOf, normaliseApprovalsRead, normaliseApproveAnswer, normaliseWithdrawAnswer, type ApprovalsRead, type ApproveAnswer, type TextSource, type WithdrawAnswer } from "./approvals.ts";
 import { normaliseValidity, type ValidityAnswer } from "./validity.ts";
+import { normaliseImpact, type ImpactRead } from "./impact.ts";
 import { normaliseSupportDependent, normaliseSupportOf, normaliseSupportWrite, type SupportDependent, type SupportRead, type SupportRecordInput, type SupportWrite } from "./support.ts";
 import { visibleIn } from "./one-line.ts";
 import { MENTION_ROLES, MENTION_TYPES } from "./mentions.ts";
@@ -2178,6 +2179,13 @@ export class SqlStore implements ThoughtStore {
       SELECT thought_id::text AS thought_id, origin, relation, set_no, facet_id::text AS facet_id
         FROM support_dependents(${source}::uuid, ${limit}::int)` as Record<string, unknown>[];
     return rows.map((r) => normaliseSupportDependent(r, "support_dependents"));
+  }
+
+  // SMD-3897 PR 2: 177's report, one statement; the walk runs again for every page (177's COST).
+  async thoughtImpact(thought: string, opts: { fingerprint: string | null; maxDepth: number; workCap: number; after: string | null; limit: number }): Promise<ImpactRead> {
+    const rows = await this.sql`
+      SELECT thought_impact(${thought}::uuid, ${opts.fingerprint}::text, ${opts.maxDepth}::int, ${opts.workCap}::int, ${opts.after}::text, ${opts.limit}::int) AS r`;
+    return normaliseImpact(rows[0]?.r);
   }
 
   async derivedFromOf(id: string): Promise<string[] | null> {

@@ -10,6 +10,7 @@ import { PART_STATUSES } from "../part-listing.ts";
 import { PROPOSAL_STATUS_WORDS, RELATION_WORDS, UUID_RE, type FindingPosition, type ListSort, type RelationWord } from "../store.ts";
 import { MENTION_ROLES, MENTION_TYPES } from "../mentions.ts";
 import { isFindingKind, isFindingStatus, type FindingKind, type FindingStatus } from "../priority-kinds.ts";
+import { IMPACT_DEPTH_MAX, IMPACT_KEY, IMPACT_WORK_MAX } from "../impact.ts";
 
 /**
  * A cursor's text read back to its JSON array of `length` values, or null for anything that is not one: trimmed, at most
@@ -122,6 +123,35 @@ export function parseThoughtEntitiesCursor(raw: string): ThoughtEntitiesCursorAt
   // numeric(3,2)'s text: 0.00 to 1.00, as 016's CHECK holds it.
   if (typeof confidence !== "string" || !/^(?:0\.[0-9]{2}|1\.00)$/.test(confidence)) return null;
   return { thought: thought.toLowerCase(), confidence, id: id.toLowerCase() };
+}
+
+/**
+ * What a thought_impact cursor was made under and where its page ended (SMD-3897 PR 2): the walk — the thought, the
+ * version asked about (null for none) and the bounds — and 177's key of the page's last entry.
+ */
+export type ImpactCursorAt = { thought: string; replaced: string | null; maxDepth: number; workCap: number; key: string };
+
+/**
+ * thought_impact's cursor (SMD-3897 PR 2): 177's key bound to the walk it was read from, as base64url of
+ * `["thought_impact", thought, replaced, maxDepth, workCap, key]`. 177 checks only a key's shape, and a key read from
+ * another walk is shaped as one: carried with its walk, a cursor passed under another is refused. 600 characters at
+ * most: a key's edge is a word of up to 64 letters, which takes the encoding past the 512 the others hold to.
+ */
+export function impactCursor(c: ImpactCursorAt): string {
+  return Buffer.from(JSON.stringify(["thought_impact", c.thought, c.replaced, c.maxDepth, c.workCap, c.key])).toString("base64url");
+}
+
+/** A thought_impact cursor read back, or null for anything that is not one: its key of 177's shape (IMPACT_KEY), its bounds whole numbers in 177's ranges. */
+export function parseImpactCursor(raw: string): ImpactCursorAt | null {
+  const v = decodeCursor(raw, 6, 600);
+  if (!v || v[0] !== "thought_impact") return null;
+  const [, thought, replaced, maxDepth, workCap, key] = v;
+  if (typeof thought !== "string" || !UUID_RE.test(thought)) return null;
+  if (replaced !== null && (typeof replaced !== "string" || !/^[0-9a-f]{64}$/.test(replaced))) return null;
+  if (!Number.isSafeInteger(maxDepth) || (maxDepth as number) < 1 || (maxDepth as number) > IMPACT_DEPTH_MAX) return null;
+  if (!Number.isSafeInteger(workCap) || (workCap as number) < 1 || (workCap as number) > IMPACT_WORK_MAX) return null;
+  if (typeof key !== "string" || !IMPACT_KEY.test(key)) return null;
+  return { thought: thought.toLowerCase(), replaced: replaced as string | null, maxDepth: maxDepth as number, workCap: workCap as number, key };
 }
 
 /** What an entity cursor was made under and where its page ended (SMD-2993 PR 1): the entity, its role and extraction-key filters (null for none), and the last thought's position (`at` null for an undated thought). */

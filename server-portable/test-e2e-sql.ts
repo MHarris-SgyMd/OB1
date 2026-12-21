@@ -4957,6 +4957,68 @@ console.log("\n[27] plan_context's deadline over a provider that never answers (
   }
 }
 
+console.log("\n[28] thought_impact over MCP, backed by SQL (SMD-3897 PR 2, migration 177): the real server answers what correcting a thought touches, the open item raised from it first, its summary and citing note after, a note that only mentions it left out and the coverage line said; a server role granted capture and server alone, without the items group, answers the same walk with the item left out and named unread, the walk not complete");
+{
+  const sql = new SQL({ url: URL_, max: 1 });
+  const { grantStatements } = await import("../db/config.mjs");
+  const ins = async (content: string, derived: string[] | null = null) =>
+    String((await sql`INSERT INTO thoughts (content, metadata, derived_from) VALUES (${content}, '{}'::jsonb, ${derived}::jsonb) RETURNING id`)[0].id);
+  const made: string[] = [];
+  let role = false;
+  try {
+    const root = await ins("[28] impact: the release plan");
+    const summary = await ins("[28] impact: the plan in brief", [root]);
+    const note = await ins("[28] impact: a note citing the plan");
+    const mention = await ins(`[28] impact: a note that names ${root} and nothing more`);
+    made.push(note, mention, summary, root);
+    await sql`SELECT record_citation(${note}::uuid, ${root}::uuid, 'per the plan', 'stated')`;
+    // Opened through the server, which passes its key as the item's maker.
+    await call("open_item", { text: "[28] impact: move the date", origin_thought: root });
+    const [{ id: item }] = await sql`SELECT item_id::text AS id FROM open_items WHERE origin_thought_id = ${root}::uuid` as { id: string }[];
+
+    // The real server over MCP: the item first, then the two thoughts; the mention left out; the coverage said.
+    const text = await call("thought_impact", { id: root });
+    const lines = text.split("\n");
+    const entries = lines.filter((l) => l.startsWith("- "));
+    assert(lines[0] === `What correcting ${root} touches: 3 rows — 1 item (1 open or proposed), 2 thoughts, 0 relations, 0 artifacts; 3 thoughts walked, to depth 1.`
+        && lines[1] === "Complete: walked to its end, every record kind read."
+        && lines[2].startsWith("Recorded dependencies only")
+        && entries[0] === `- item ${item} (open), raised from ${root} (depth 1)` && entries.length === 3
+        && entries.some((l) => l === `- thought ${summary} rests on ${root} by its derived_from (depth 1)`)
+        && entries.some((l) => l.startsWith(`- thought ${note} cites ${root} by citation `) && l.endsWith("(stated) (depth 1)"))
+        && !text.includes(`- thought ${mention}`),
+      `the real server lists the item first, then the summary and the citing note, and not the note that only names the thought; the coverage line is said (${lines.slice(0, 4).join(" | ")})`);
+
+    // A role holding the capture and server groups, not items: the walk answers, the item left out and named.
+    await sql.unsafe(`DROP ROLE IF EXISTS e2e_impact_server`);
+    await sql.unsafe(`CREATE ROLE e2e_impact_server LOGIN PASSWORD 'server'`);
+    role = true;
+    await sql.unsafe(`GRANT USAGE ON SCHEMA public TO e2e_impact_server`);
+    for (const st of grantStatements("e2e_impact_server", { groups: ["capture", "server"] })) await sql.unsafe(st);
+    const env: Record<string, string | undefined> = { ...process.env, DATABASE_URL: URL_.replace(/\/\/[^@]*@/, "//e2e_impact_server:server@") };
+    const store = await createStore(env as never);
+    try {
+      const core = createCore({ env: () => env as never, store: async () => store, door: "open-brain" });
+      const { z } = await import("zod");
+      const { SPECS } = await import("./core/schemas.ts");
+      const r = await core.thoughtImpact({ name: "e2e", scope: "read", keyHash: "h" } as never, z.object(SPECS.thought_impact.inputSchema).parse({ id: root }) as never);
+      const v = r.ok && r.value.found ? r.value : null;
+      assert(v !== null && v.complete === false && v.cut === "none" && JSON.stringify(v.unread) === '["item"]' && v.counts.items === 0 && v.counts.thoughts === 2
+          && !v.entries.some((e) => e.id === item),
+        `under a role without the items group the walk answers, the item left out, item named unread, not complete (${JSON.stringify(v && { unread: v.unread, counts: v.counts, complete: v.complete })})`);
+    } finally {
+      await store.close();
+    }
+  } finally {
+    for (const id of made) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+    if (role) {
+      await sql.unsafe(`DROP OWNED BY e2e_impact_server`);
+      await sql.unsafe(`DROP ROLE e2e_impact_server`);
+    }
+    await sql.close();
+  }
+}
+
 server.stop();
 globalThis.fetch = realFetch;
 
