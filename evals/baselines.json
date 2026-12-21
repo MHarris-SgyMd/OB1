@@ -293,7 +293,8 @@
         "catch": 0.556,
         "coverage": 1,
         "contested": 0,
-        "left_out": 5,
+        "left_out_facts": 5,
+        "left_out_errors": 3,
         "unseen_errors": 0,
         "returned": 26,
         "chars": 1812

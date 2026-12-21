@@ -6759,14 +6759,22 @@ actor rule, which eligibility does not judge. An item the mode judged and left
 out is `left_out`: retrieved and not plain. One the page's cut leaves below it
 is unseen, as the labelled search's cut is. The maintainer chose both on
 2026-12-21. The reply counts what it left out by reason, not by id, so the arm
-reads the ids from the same search unfiltered at the size of the reply's
-`leftOut.read`, with `revalidate`'s verdicts. It holds that reading to the
-reply: the window's size, the count left out and the page.
+reads the ids from the same search unfiltered at the window's own size (the
+server's `priorityWindow`, never the size the reply claims), with
+`revalidate`'s verdicts. It holds that reading to the reply: the window's
+size, the counts left out and kept, and the page.
+
+Retrieval is not the same set for the two readers. The labelled reader's is
+its top 5. The eligible reader's is its page plus every unfit row of its
+window, so an error ranked past 5 that the mode left out would be caught
+inside the rate. That is inert here, because the similarity threshold holds
+every window to seven rows or fewer, and the one subject with more than five
+items has nothing unfit.
 
 ```
-arm            reader   survival            catch               coverage            contested  left-out  unseen-err  returned  chars
-default        labels    63.0% (17/27)      100.0% (9/9)        100.0% (26/26)              6         0           0        34   2266
-default        eligible  66.7% (18/27)       55.6% (5/9)        100.0% (22/22)              0         5           0        26   1812
+arm            reader   survival            catch               coverage            contested  left f/e  unseen-err  returned  chars
+default        labels    63.0% (17/27)      100.0% (9/9)        100.0% (26/26)              6       0/0           0        34   2266
+default        eligible  66.7% (18/27)       55.6% (5/9)        100.0% (22/22)              0       5/3           0        26   1812
 
 the eligible reader against the labelled one, on the default arm (SMD-3900): …
 facts +/− 1/0 p 1.000 · errors +/− 0/4 p 0.125 · mixed p 0.375
@@ -6774,6 +6782,10 @@ facts +/− 1/0 p 1.000 · errors +/− 0/4 p 0.125 · mixed p 0.375
   hurt:   qs2, pw2, sf2, md2
   unpaired: none
 ```
+
+`left f/e` is what the mode left out: five facts (the falling sides) and three
+errors (the superseded decisions). The p values describe this fixed corpus's
+items, not a sample.
 
 **What it says.**
 
@@ -6783,21 +6795,28 @@ facts +/− 1/0 p 1.000 · errors +/− 0/4 p 0.125 · mixed p 0.375
   It also states the operator's three later slips (qs2, sf2, md2), because the
   judge takes the newer text as current, so the correct older fact is the one
   left out. The labels' "contested" keeps both sides open, and catches all three.
-- **It reaches past proposals.** The mode leaves out pw1, the operator's
-  word, as the falling side of its pair, so the actor rule no longer sees an
-  operator on that subject and states the agent's inference pw2.
-- **So the mode stays opt-in,** as the Verify line asks unless its number says
-  otherwise. With the stub, a proposal's direction is the rule's by
-  construction (always the newer); a real judge's direction rate is
+- **An agent's unreviewed inference can push out the operator's word.** The
+  agent's pw2 contradicts the operator's pw1 with a number, so the judge
+  proposes pw2 over it. The mode leaves out pw1 as the side that would fall,
+  and the actor rule then sees no operator on the subject and states pw2.
+- **This corpus can show only the mode's cost.** Its three real corrections
+  carry `supersedes`, so the judge never pairs them. Every pair it does judge
+  has a wrong newer side, apart from the one false positive. So no case here
+  has the mode right where the labels are not, and its benefit is unmeasured
+  (SMD-5599 adds one).
+- **So the mode stays opt-in,** the default action. Whether it would help on
+  balance turns on how often a real judge's newer side is the right one: with
+  the stub it is always the newer, by construction, and a real judge's rate is
   `eval-consolidate.ts`'s question.
 - The five falling sides (qs1, sf1, md1, zp1, pw1) are true facts lost under
   both readers: contested under the labels, left out under the mode.
 
-`--gate` runs this reader too and holds its floor as it holds the default
-arm's, and its pair by item exactly: a change to the rule or the mode that
-moves the number fails by name and is re-recorded on purpose. The record is
-SMD-3900's record of PR 4.
-
+`--gate` runs this reader too. It holds the reader's floor as it holds the
+default arm's, and holds exactly its pair by item, its row (rates, what it left
+out, cost) and its section. A change to the rule or the mode that moves the
+number fails by name and is re-recorded on purpose. So does an improvement in
+either reader, since it moves the pair. The record is SMD-3900's record of
+PR 4.
 
 ## Can the read model be rebuilt without re-embedding the world? The incremental replay, measured (SMD-1998)
 

@@ -22,10 +22,11 @@
  * subjects, read the pending proposals, apply the policy, and capture each
  * deliverable with `derived_from` naming the ids it used. The eligible reader
  * (SMD-3900 PR 4) searches with `eligible: true`; what the mode left out it
- * reads from the mode's window (the same search, unfiltered, at the size the
- * reply's `leftOut.read` gives) and revalidate's verdicts, and holds both to
- * the reply: the window as many rows as `read`, the unfit as many as `total`,
- * and the page the first fit in the window's order. Prints one line,
+ * reads from the mode's window (the same search, unfiltered, at the window's
+ * own size, ELIGIBLE_WINDOW, never the size the reply claims) and revalidate's
+ * verdicts, and holds both to the reply: the window as many rows as `read`,
+ * the unfit as many as `total`, the fit as many as `kept`, and the page the
+ * first fit in the window's order. Prints one line,
  * `RESULT <json>`, the Observation write-path.ts scores, and one
  * `SUMMARY …` line of the arm's cost on stderr.
  *
@@ -53,7 +54,7 @@ import { hashKey } from "../server-portable/auth.ts";
 import { mcpClient, mcpUnderTest, servedByMcpServer } from "../server-portable/test-support.ts";
 import { DELIVERABLES, READER_K, SESSIONS, SUBJECTS, type SubjectKey } from "./write-path-corpus.ts";
 import {
-  ARMS, FORWARDED_ENV, READERS, STUB_DIM, STUB_EMBED_MODEL, decide, parseCapturedId, parseHits, parseProposalIds, renderDeliverable, stubChat, vectorFor,
+  ARMS, ELIGIBLE_WINDOW, FORWARDED_ENV, READERS, STUB_DIM, STUB_EMBED_MODEL, decide, parseCapturedId, parseHits, parseProposalIds, renderDeliverable, stubChat, vectorFor,
   type Arm, type DeliverableObservation, type Hit, type Line, type Observation, type ReaderPolicy,
 } from "./write-path.ts";
 
@@ -211,20 +212,21 @@ async function eligibleSearch(k: SubjectKey): Promise<{ page: Hit[]; left: strin
   const r = await asOp.result("search_thoughts", { query: SUBJECTS[k], limit: READER_K, eligible: true });
   if (r.isError) throw new Error(`the eligible search of ${k} refused: ${r.text}`);
   const counted = r.sc?.leftOut as { read: number; kept: number; total: number } | undefined;
-  if (!counted || typeof counted.read !== "number" || typeof counted.total !== "number") throw new Error(`the eligible search of ${k} gave no leftOut: ${JSON.stringify(r.sc)?.slice(0, 300)}`);
+  if (!counted || ![counted.read, counted.kept, counted.total].every((n) => typeof n === "number")) throw new Error(`the eligible search of ${k} gave no leftOut: ${JSON.stringify(r.sc)?.slice(0, 300)}`);
   const page = hitsOf(r.text);
-  if (counted.read === 0) return { page, left: [] };
-  // The same search unfiltered, at the window's size: the rows the mode judged, in their order.
-  const window = hitsOf(await asOp.call("search_thoughts", { query: SUBJECTS[k], limit: counted.read })).map((h) => h.id);
-  const v = await asOp.result("revalidate", { thoughts: window.map((id) => ({ id })) });
+  // The same search unfiltered, at the window's own size: the rows the mode judged, in their order.
+  const window = hitsOf(await asOp.call("search_thoughts", { query: SUBJECTS[k], limit: ELIGIBLE_WINDOW })).map((h) => h.id);
+  const v = window.length ? await asOp.result("revalidate", { thoughts: window.map((id) => ({ id })) }) : { isError: false, text: "", sc: { thoughts: [] } };
   if (v.isError) throw new Error(`revalidate of ${k}'s window refused: ${v.text}`);
   const fit = new Map(((v.sc?.thoughts ?? []) as { id: string; eligible: boolean }[]).map((t) => [t.id.toLowerCase(), t.eligible === true]));
   const left = window.filter((id) => fit.get(id) === false);
-  const firstFit = window.filter((id) => fit.get(id) === true).slice(0, READER_K);
+  const fitIds = window.filter((id) => fit.get(id) === true);
+  const firstFit = fitIds.slice(0, READER_K);
   const problems = [
     window.length !== counted.read ? `the window holds ${window.length} rows, the reply read ${counted.read}` : "",
     window.some((id) => !fit.has(id)) ? "revalidate did not answer every row of the window" : "",
     left.length !== counted.total ? `${left.length} of the window are unfit, the reply left out ${counted.total}` : "",
+    fitIds.length !== counted.kept ? `${fitIds.length} of the window are fit, the reply kept ${counted.kept}` : "",
     page.map((h) => h.id).join() !== firstFit.join() ? `the page (${page.map((h) => h.id).join()}) is not the window's first fit (${firstFit.join()})` : "",
   ].filter(Boolean);
   if (problems.length) throw new Error(`the eligible search of ${k}: ${problems.join("; ")}`);

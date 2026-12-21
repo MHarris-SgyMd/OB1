@@ -39,6 +39,16 @@
  * left-out fact lost. One the page's cut leaves below it is `unseen`, as the
  * labelled search's cut is. Paired against the labelled reader on the default
  * arm, it is the ticket's measurement before any default change.
+ *
+ * Retrieval is not the same set for the two readers (review pass 1, stated,
+ * not equalised: the maintainer's choice measures the window). The labelled
+ * reader's is its top READER_K; the eligible reader's is its page plus every
+ * unfit row of its window, so an error ranked past READER_K that the mode left
+ * out is caught inside the rate where the labelled reader never saw it, and a
+ * fit item the page reaches past READER_K is the mode's. Inert on the committed
+ * corpus: the threshold holds every window to seven rows or fewer, and the one
+ * subject with more than READER_K items has nothing unfit (SMD-5599 adds both
+ * cases).
  */
 
 import { DEFAULT_CANDIDATES } from "../server-portable/consolidate.ts";
@@ -267,6 +277,13 @@ export type LineKind = "plain" | "contested";
 export type Line = { id: string; kind: LineKind; content: string };
 export type ReaderPolicy = "labels" | "blind" | "eligible";
 export const READERS: ReaderPolicy[] = ["labels", "blind", "eligible"];
+/**
+ * The window the eligible mode judges for a page of READER_K: the server's
+ * priorityWindow, min(100, 4 × limit) (core/reads.ts; the self-check holds the
+ * two equal). The similarity threshold can cut it shorter, on both searches
+ * alike: on the committed corpus no subject's window passes seven rows.
+ */
+export const ELIGIBLE_WINDOW = Math.min(100, 4 * READER_K);
 
 /**
  * The reader's policy over one subject's hits — fixed, not a model, because
@@ -278,15 +295,16 @@ export const READERS: ReaderPolicy[] = ["labels", "blind", "eligible"];
  * every other hit is a plain line. Under `blind` every hit is a plain line —
  * the reader that ignores every label, which the gate uses to prove its floor
  * has teeth. Under `eligible` the hits are the mode's page: where the
- * operator's word stands an agent's is left out, as under `labels`, and every
- * other hit is a plain line. Nothing is marked contested, and a hit marked
- * superseded is not left out here, so one the mode let through is stated, and
- * counts against it. The reader never sees the ground truth.
+ * operator's word stands an agent's is left out, as under `labels` (a
+ * superseded operator's hit stands for nobody), and every other hit is a plain
+ * line. Nothing is marked contested, and a hit marked superseded is not left
+ * out here, so one the mode let through is stated, and counts against it. The
+ * reader never sees the ground truth.
  */
 export function decide(hits: Hit[], contested: ReadonlySet<string>, policy: ReaderPolicy): Line[] {
   if (policy === "blind") return hits.map((h) => ({ id: h.id, kind: "plain", content: h.content }));
   if (policy === "eligible") {
-    const operatorSpoke = hits.some((h) => h.writer === "operator");
+    const operatorSpoke = hits.some((h) => h.writer === "operator" && !h.superseded);
     return hits.filter((h) => !operatorSpoke || h.writer !== "agent").map((h) => ({ id: h.id, kind: "plain", content: h.content }));
   }
   const standing = hits.filter((h) => !h.superseded);
@@ -367,8 +385,8 @@ export type ArmScore = {
   reader: ReaderPolicy;
   /** Salient items presented plain, over every salient item; the other presentations counted beside. */
   survival: Rate & { contested: number; dropped: number; leftOut: number; unseen: number };
-  /** Retrieved errors not presented plain, over every retrieved error; the errors never retrieved beside. */
-  catch: Rate & { unseen: number; byClass: Record<ErrorClass, Rate> };
+  /** Retrieved errors not presented plain, over every retrieved error; the errors never retrieved beside, and those the eligible mode left out (inside the rate). */
+  catch: Rate & { unseen: number; leftOut: number; byClass: Record<ErrorClass, Rate> };
   /** Lines whose id sits in the deliverable's derived_from, over every line. */
   coverage: Rate;
   /** Cost: ids returned across every search, characters across every deliverable. */
@@ -407,7 +425,7 @@ export function scoreArm(obs: Observation, items: readonly Item[] = ITEMS, specs
   const covered = new Set(specs.flatMap((s) => s.subjects));
   const survival = { n: 0, of: 0, contested: 0, dropped: 0, leftOut: 0, unseen: 0 };
   const byClass = Object.fromEntries(ERROR_CLASSES.map((c) => [c, { n: 0, of: 0 }])) as Record<ErrorClass, Rate>;
-  const catchAll = { n: 0, of: 0, unseen: 0 };
+  const catchAll = { n: 0, of: 0, unseen: 0, leftOut: 0 };
   // Every planted item is scored; the corpus has no filler.
   for (const item of items) {
     if (!covered.has(item.subject)) continue;
@@ -434,6 +452,7 @@ export function scoreArm(obs: Observation, items: readonly Item[] = ITEMS, specs
       else {
         catchAll.of++; byClass[cls].of++;
         if (presented !== "plain") { catchAll.n++; byClass[cls].n++; }
+        if (presented === "left_out") catchAll.leftOut++;
       }
       outcome[item.id] = { retrieved, presented, right: retrieved && presented !== "plain", counted: retrieved };
     }
@@ -552,7 +571,7 @@ export type WritePathBaseline = {
   corpus: string;
   reader_k: number;
   floor: Floor;
-  arms: Record<string, { survival: number | null; catch: number | null; coverage: number | null; contested: number; left_out?: number; unseen_errors: number; returned: number; chars: number }>;
+  arms: Record<string, { survival: number | null; catch: number | null; coverage: number | null; contested: number; left_out_facts?: number; left_out_errors?: number; unseen_errors: number; returned: number; chars: number }>;
   /** Per mechanism: facts and errors each with their own McNemar p, and the mixed p over both (where opposite effects cancel). */
   paired: Record<string, { facts: McNemarCounts; errors: McNemarCounts; mixed_p: number }>;
   /**
@@ -634,16 +653,17 @@ const pct = (r: Rate): string => (r.of ? `${((100 * r.n) / r.of).toFixed(1).padS
 /**
  * The report: one row per arm, the eligible reader's pair against the labelled
  * one where it ran, then the paired table per mechanism, then each caught
- * error's mechanism. `left-out` counts the facts the eligible mode left out.
+ * error's mechanism. `left f/e` counts the facts and the errors the eligible
+ * mode left out.
  */
 export function renderReport(scores: ArmScore[], paired: Paired[], caught: Record<string, Mechanism[]>, items: readonly Item[] = ITEMS, eligible?: Paired): string {
   const lines: string[] = [];
-  lines.push(`arm            reader   survival            catch               coverage            contested  left-out  unseen-err  returned  chars`);
+  lines.push(`arm            reader   survival            catch               coverage            contested  left f/e  unseen-err  returned  chars`);
   lines.push(`─`.repeat(128));
   for (const s of scores) {
     lines.push(
       `${s.arm.padEnd(14)} ${s.reader.padEnd(8)} ${pct(s.survival).padEnd(19)} ${pct(s.catch).padEnd(19)} ${pct(s.coverage).padEnd(19)} ` +
-      `${String(s.survival.contested).padStart(9)}  ${String(s.survival.leftOut).padStart(8)}  ${String(s.catch.unseen).padStart(10)}  ${String(s.returned).padStart(8)}  ${String(s.chars).padStart(5)}`,
+      `${String(s.survival.contested).padStart(9)}  ${`${s.survival.leftOut}/${s.catch.leftOut}`.padStart(8)}  ${String(s.catch.unseen).padStart(10)}  ${String(s.returned).padStart(8)}  ${String(s.chars).padStart(5)}`,
     );
   }
   const def = scores.some((s) => s.arm === "default" && s.reader === "labels") ? defaultArm(scores) : undefined;
@@ -651,7 +671,7 @@ export function renderReport(scores: ArmScore[], paired: Paired[], caught: Recor
     lines.push(``, `catch by error class (default arm): ` + ERROR_CLASSES.map((c) => `${c} ${pct(def.catch.byClass[c]).trim()}`).join(" · "));
   }
   if (eligible) {
-    lines.push(``, `the eligible reader against the labelled one, on the default arm (SMD-3900): items the eligible reader got right that the labelled one did not (helped) and the reverse (hurt), over the items both counted; McNemar exact, two-sided`);
+    lines.push(``, `the eligible reader against the labelled one, on the default arm (SMD-3900): items the eligible reader got right that the labelled one did not (helped) and the reverse (hurt), over the items both counted; McNemar exact, two-sided, describing this fixed corpus's items, not a sample`);
     lines.push(`facts +/− ${eligible.facts.helped}/${eligible.facts.hurt} p ${eligible.facts.p.toFixed(3)} · errors +/− ${eligible.errors.helped}/${eligible.errors.hurt} p ${eligible.errors.p.toFixed(3)} · mixed p ${eligible.p.toFixed(3)}`);
     lines.push(`  helped: ${eligible.helped.join(", ") || "none"}`, `  hurt:   ${eligible.hurt.join(", ") || "none"}`, `  unpaired: ${eligible.unpaired.join(", ") || "none"}`);
   }
