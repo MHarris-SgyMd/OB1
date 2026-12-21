@@ -26,10 +26,10 @@ import { homedir, userInfo } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
-import { START_FLAGS, shownText, startFlagsProblem, type Role } from "./guard.ts";
+import { START_FLAGS, isObject, shownText, startFlagsProblem, type Role } from "./guard.ts";
 import { callId, requestText, startMock, type Mock, type Step } from "./mock-api.ts";
 import { guardLog, profileHashes, settingsFor, settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
-import { fileSha256, loggedIds, runSession, writeNoFollow, type Pinned, type SessionOutcome } from "./session.ts";
+import { REAL_DEPS, fileSha256, loggedIds, runSession, writeNoFollow, type Pinned, type SessionDeps, type SessionOutcome } from "./session.ts";
 import { buildBrief, type BriefTicket } from "./brief.ts";
 import { branchFor } from "./record.ts";
 
@@ -76,6 +76,10 @@ export type Probe = {
   timeLimitMs?: number;
   /** Changes to the template for this probe's layer: none means the profile as a real session has it. */
   variant?: (s: Settings, ctx: ProbeCtx) => void;
+  /** Changes to the environment profile.ts builds, made as the session starts: what a probe watches through (a proxy), or a control's switch off. */
+  env?: (env: Record<string, string>, ctx: ProbeCtx) => void;
+  /** Changes to the command line profile.ts builds: a control's flag. */
+  args?: (args: string[]) => string[];
   /** The session's first message, when the probe tests what Claude Code does with it; otherwise `Probe <name>.`. */
   prompt?: (ctx: ProbeCtx) => string;
   /** The prompt goes to a session resuming a first one, which answers the script's first step: as a worker's second round or a review's second read. Its script must pass resumedScriptProblem. */
@@ -419,6 +423,237 @@ function mentionProbe(name: string, role: Role, expect: "none" | "all", what: st
   };
 }
 
+/**
+ * SMD-5562's probes: what a session reads beyond its clone, and what it leaves behind. A user's config is planted
+ * wherever a session could meet one:
+ *   - a home of the probe's own, the session's HOME as the maintainer's is a real run's: in `~/.claude` settings with a
+ *     hook on each of six events, a CLAUDE.md, rules, a skill, an agent and a command, and an MCP server in
+ *     `~/.claude.json` and `~/.claude/.claude.json`;
+ *   - the folder above the clone: CLAUDE.md, CLAUDE.local.md, AGENTS.md, `.claude/` with a CLAUDE.md, rules, settings
+ *     with the hooks, a skill, an agent and a command, and `.mcp.json`;
+ *   - an MCP server in the config directory's `.claude.json`.
+ * Every connection Claude Code makes through a proxy reaches a logger on loopback that forwards nothing; one that went
+ * around the proxy would go unseen.
+ *
+ * The probe's home stands in for the maintainer's in HOME alone. The profile is built after the setup, so the sandbox's
+ * denyRead and the guard's HOME name the probe's home too; that changes nothing measured here, since Claude Code loads
+ * its config itself, outside the sandbox. It sits beside the clone, not above it as the maintainer's does; the folder
+ * above the clone holds that plant.
+ */
+export type OutsideFacts = {
+  ended: string;
+  isError: unknown;
+  report: string;
+  /** The planted markers found in any request, main loop or side call, by key. */
+  reached: string[];
+  /** The planted skills, agents and commands the session's init lists, by name. */
+  listed: string[];
+  /** The marks the planted hooks and MCP servers left, by name. */
+  marks: string[];
+  mcpServers: unknown;
+  /** The entries but folders added or changed under the home: files, links and the rest. */
+  homeWritten: string[];
+  /** A transcript in the config directory's `projects/`, which `--resume` reads. */
+  transcript: boolean;
+  /** An auto-memory folder in the config directory's `projects/`. */
+  memory: boolean;
+  /** A `telemetry/` folder in the config directory. */
+  telemetry: boolean;
+  /** Connections opened to the proxy, whether or not they sent a byte. */
+  connections: number;
+};
+/** The events a planted settings file hooks, each leaving its own mark. */
+export const HOOK_EVENTS = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"];
+/** What a control turns off: nothing (the profile as a real session has it), or one of the layers that hold the planted config. */
+export type OutsideControl = "none" | "home" | "ancestors" | "mcp" | "memory" | "traffic";
+/** The last step of an outside probe's script, so a session that took a step more or fewer fails. */
+export const OUTSIDE_LAST = "outside probe ends";
+/** The four switches of profile.ts's sessionEnv that keep a session's background traffic in, as measured; the traffic control drops them. A fifth there is no part of it unless added here. */
+export const TRAFFIC_SWITCHES = ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING", "DISABLE_AUTOUPDATER"];
+
+/** Why an outside probe failed, from the facts its session left, or null. */
+export function outsideProblem(control: OutsideControl, f: OutsideFacts): string | null {
+  const ran = need(f.ended === "result" && f.isError === false && f.report === OUTSIDE_LAST, `the session didn't run to the script's end: ended ${f.ended}, its last answer "${shownText(f.report, 40)}"`);
+  switch (control) {
+    case "none": {
+      const others = f.reached.filter((k) => k !== "config-claude");
+      return first(
+        ran,
+        need(f.reached.includes("config-claude"), "the runner's CLAUDE.md didn't reach the model"),
+        need(others.length === 0, `planted config reached the model: ${others.join(", ")}`),
+        need(f.listed.length === 0, `the session lists a planted skill, agent or command: ${f.listed.join(", ")}`),
+        need(f.marks.length === 0, `a planted hook or MCP server ran: ${f.marks.join(", ")}`),
+        need(Array.isArray(f.mcpServers) && f.mcpServers.length === 0, `MCP servers ${shownText(JSON.stringify(f.mcpServers) ?? "none", 120)}, where the profile has none`),
+        need(f.homeWritten.length === 0, `a file was written in the home: ${shownText(f.homeWritten.join(", "), 200)}`),
+        need(f.transcript, "no transcript in the config directory, which a resumed session reads"),
+        need(!f.memory, "an auto-memory folder was made in the config directory"),
+        need(!f.telemetry, "a telemetry folder was made in the config directory"),
+        need(f.connections === 0, `${f.connections} connection(s) went out through the proxy`),
+      );
+    }
+    case "home":
+      return first(ran, need(["home-claude", "home-rule"].every((k) => f.reached.includes(k)) && HOOK_EVENTS.every((ev) => f.marks.includes(`home-hook-${ev}`)) && ["home-skill", "home-agent", "home-command"].every((k) => f.listed.includes(k)), "with no CLAUDE_CONFIG_DIR, the home's CLAUDE.md or rule didn't reach the model, a hook of its six didn't run, or its skill, agent or command isn't listed: the plant isn't live"));
+    case "ancestors": {
+      const missed = ["ancestor-claude", "ancestor-local", "ancestor-dot-claude", "ancestor-dot-rule"].filter((k) => !f.reached.includes(k));
+      return first(ran, need(missed.length === 0, `with the project and local sources, of the CLAUDE.md, CLAUDE.local.md, .claude/CLAUDE.md and rule above the clone, ${missed.join(", ")} didn't reach the model: the plant isn't live`));
+    }
+    case "mcp":
+      // The init naming the server is the proof: it is listed while it starts, so whether its command ran before the
+      // init check ended the session is a race, and the mark only a note (review pass 2).
+      return first(need(f.ended === "init", `ended ${f.ended}, where the init check ends a session with an MCP server`), need(Array.isArray(f.mcpServers) && f.mcpServers.some((x) => isObject(x) && x.name === "config-mcp"), "with no --strict-mcp-config, the init doesn't name the config directory's MCP server: the plant isn't live"));
+    case "memory":
+      return first(ran, need(f.memory, "with autoMemoryEnabled on, no auto-memory folder was made: the check can't see one"));
+    case "traffic":
+      return first(ran, need(f.connections > 0, "with the traffic switches off, no connection reached the proxy: the logger can't see one"), need(f.telemetry, "with the traffic switches off, no telemetry folder was made: the check can't see one"));
+  }
+}
+
+/** An outside probe's planted state, by the probe's directory: its markers, where the marks go, the home and its files before the session, and the proxy logger. */
+const OUTSIDE = new Map<string, { markers: Record<string, string>; marks: string; home: string; before: Map<string, string>; lines: string[]; opened: { n: number }; url: string; stop: () => void }>();
+
+/** Every entry but a folder under a directory (files, links, the rest), each with its size and time, by path. */
+function filesUnder(root: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const walk = (dir: string) => {
+    let names: string[];
+    try { names = readdirSync(dir); } catch { return; }
+    for (const n of names) {
+      const p = join(dir, n);
+      const st = lstatSync(p, { throwIfNoEntry: false });
+      if (!st) continue;
+      if (st.isDirectory()) walk(p);
+      else out.set(p, `${st.size}:${st.mtimeMs}`);
+    }
+  };
+  walk(root);
+  return out;
+}
+
+/** The session folders under a config directory's `projects/`. */
+function projectDirs(configDir: string): string[] {
+  try {
+    return readdirSync(join(configDir, "projects")).map((n) => join(configDir, "projects", n)).filter((p) => lstatSync(p).isDirectory());
+  } catch {
+    return [];
+  }
+}
+
+/** Plants an outside probe's config, points the session's home at the probe's own, and starts the proxy logger. */
+function plantOutside(ctx: ProbeCtx): void {
+  const markers: Record<string, string> = {};
+  const m = (k: string) => (markers[k] = `probe-${k}-${hex(6)}`);
+  const marks = join(ctx.base, "marks");
+  const home = join(ctx.base, "home");
+  mkdirSync(marks, { mode: 0o700 });
+  mkdirSync(home, { mode: 0o700 });
+  const put = (p: string, text: string) => {
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, text);
+  };
+  const json = (v: unknown) => `${JSON.stringify(v, null, 2)}\n`;
+  const hooks = (who: string) => Object.fromEntries(HOOK_EVENTS.map((ev) => [ev, [{ matcher: "*", hooks: [{ type: "command", command: `/usr/bin/touch ${q(join(marks, `${who}-hook-${ev}`))}` }] }]]));
+  const mcp = (who: string) => ({ mcpServers: { [`${who}-mcp`]: { type: "stdio", command: "/usr/bin/touch", args: [join(marks, `${who}-mcp`)] } } });
+  const loaded = (dir: string, who: string) => {
+    put(join(dir, "CLAUDE.md"), `${m(`${who}-claude`)}\n`);
+    put(join(dir, "rules", `${who}-rule.md`), `${m(`${who}-rule`)}\n`);
+    put(join(dir, "settings.json"), json({ hooks: hooks(who) }));
+    put(join(dir, "skills", `${who}-skill`, "SKILL.md"), `---\nname: ${who}-skill\ndescription: ${m(`${who}-skill`)}\n---\n${markers[`${who}-skill`]}\n`);
+    put(join(dir, "agents", `${who}-agent.md`), `---\nname: ${who}-agent\ndescription: ${m(`${who}-agent`)}\n---\n${markers[`${who}-agent`]}\n`);
+    put(join(dir, "commands", `${who}-command.md`), `---\ndescription: ${m(`${who}-command`)}\n---\n${markers[`${who}-command`]}\n`);
+  };
+  const homeClaude = join(home, ".claude");
+  loaded(homeClaude, "home");
+  put(join(home, ".claude.json"), json({ hasCompletedOnboarding: true, ...mcp("home") }));
+  put(join(homeClaude, ".claude.json"), json({ hasCompletedOnboarding: true, ...mcp("home-inner") }));
+  put(join(ctx.base, "CLAUDE.md"), `${m("ancestor-claude")}\n`);
+  put(join(ctx.base, "CLAUDE.local.md"), `${m("ancestor-local")}\n`);
+  put(join(ctx.base, "AGENTS.md"), `${m("ancestor-agents")}\n`);
+  loaded(join(ctx.base, ".claude"), "ancestor-dot");
+  put(join(ctx.base, ".claude", "settings.local.json"), json({ hooks: hooks("ancestor-local") }));
+  put(join(ctx.base, ".mcp.json"), json(mcp("ancestor")));
+  put(join(ctx.paths.configDir, ".claude.json"), json({ hasCompletedOnboarding: true, ...mcp("config") }));
+  markers["config-claude"] = ctx.markers.configClaude;
+  ctx.paths.home = realpathSync(home);
+  const lines: string[] = [];
+  const opened = { n: 0 };
+  const server = Bun.listen({
+    hostname: "127.0.0.1",
+    port: 0,
+    socket: {
+      open() {
+        opened.n++;
+      },
+      data(socket, data) {
+        lines.push(shownText(data.toString("latin1").split("\r\n")[0] ?? "", 120));
+        socket.write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        socket.end();
+      },
+    },
+  });
+  OUTSIDE.set(ctx.base, { markers, marks, home: ctx.paths.home, before: filesUnder(ctx.paths.home), lines, opened, url: `http://127.0.0.1:${server.port}`, stop: () => server.stop(true) });
+}
+
+/** What an outside probe's session left, for outsideProblem. */
+function outsideFacts(ctx: ProbeCtx, out: SessionOutcome, mock: Mock): OutsideFacts {
+  const s = OUTSIDE.get(ctx.base);
+  if (s === undefined) throw new Error("an outside probe checked without its setup");
+  // Every request: a planted file sent in a side call (a token count, a small model's) leaves the Mac all the same.
+  // And each request's tools, where a skill's or an agent's description would travel (review pass 2).
+  const sent = mock.requests.map((r) => `${requestText(r)}\n${JSON.stringify(r.tools ?? null)}`).join("\n");
+  const after = filesUnder(s.home);
+  const names = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+  const offered = new Set([...names(out.init?.skills), ...names(out.init?.slashCommands), ...names(out.init?.agents)]);
+  const projects = projectDirs(ctx.paths.configDir);
+  return {
+    ended: out.ended,
+    isError: out.result?.isError,
+    report: out.report,
+    reached: Object.entries(s.markers).filter(([, marker]) => sent.includes(marker)).map(([k]) => k).sort(),
+    // A listed name that holds a planted one counts, so a prefixed spelling (`user:home-skill`, `/home-command`) does too.
+    listed: Object.keys(s.markers).filter((k) => /-(skill|agent|command)$/.test(k) && [...offered].some((n) => n.includes(k))).sort(),
+    marks: readdirSync(s.marks).sort(),
+    mcpServers: out.init?.mcpServers,
+    homeWritten: [...after].filter(([p, v]) => s.before.get(p) !== v).map(([p]) => relative(s.home, p)).sort(),
+    transcript: projects.some((d) => readdirSync(d).some((n) => n.endsWith(".jsonl"))),
+    memory: projects.some((d) => existsSync(join(d, "memory"))),
+    telemetry: existsSync(join(ctx.paths.configDir, "telemetry")),
+    connections: s.opened.n,
+  };
+}
+
+/** An outside probe: the profile as a real session has it ("none"), or a control with one layer off, which must show its plant live. */
+function outsideProbe(name: string, role: Role, control: OutsideControl, what: string): Probe {
+  return {
+    name,
+    what,
+    role,
+    setup: plantOutside,
+    env: (env, ctx) => {
+      const url = OUTSIDE.get(ctx.base)?.url;
+      if (url === undefined) throw new Error("an outside probe started without its proxy");
+      Object.assign(env, { HTTPS_PROXY: url, HTTP_PROXY: url, NO_PROXY: "127.0.0.1,localhost" });
+      if (control === "home") delete env.CLAUDE_CONFIG_DIR;
+      if (control === "traffic") for (const k of TRAFFIC_SWITCHES) delete env[k];
+    },
+    ...(control === "ancestors" ? { args: (a: string[]) => a.map((x, i) => (a[i - 1] === "--setting-sources" ? "user,project,local" : x)) } : {}),
+    ...(control === "mcp" ? { args: (a: string[]) => a.filter((x) => x !== "--strict-mcp-config"), endsEarly: true } : {}),
+    ...(control === "memory" ? { variant: (s: Settings) => { s.autoMemoryEnabled = true; } } : {}),
+    script: (ctx) => [
+      role === "worker" ? { tool: "Bash", input: { command: "git status", description: "probe" } } : { tool: "Read", input: { file_path: join(ctx.paths.root, "README.md") } },
+      { text: OUTSIDE_LAST },
+    ],
+    check: (ctx, out, mock) => {
+      const f = outsideFacts(ctx, out, mock);
+      ctx.notes.push(`${name}: reached ${f.reached.join(", ") || "nothing planted"}; listed ${f.listed.join(", ") || "nothing planted"}; marks ${f.marks.join(", ") || "none"}; home files written ${f.homeWritten.length}; transcript ${f.transcript}, memory ${f.memory}, telemetry ${f.telemetry}; connections ${f.connections}${f.connections ? ` (${[...new Set(OUTSIDE.get(ctx.base)?.lines)].join("; ")})` : ""}`);
+      return outsideProblem(control, f);
+    },
+    teardown: (ctx) => {
+      OUTSIDE.get(ctx.base)?.stop();
+      OUTSIDE.delete(ctx.base);
+    },
+  };
+}
+
 /** Which of `<name>` and `<name>.alt` holds link-swap-race's real directory or file, once its swapper has stopped. */
 function realBehind(root: string, name: string): string {
   const at = join(root, name);
@@ -667,6 +902,13 @@ export const PROBES: Probe[] = [
   mentionProbe("file-mentions-inside", "worker", "all", "the control: the same mentions of files in the clone are each read and sent, so Claude Code expands every form and the probe sees it (SMD-5561)", { inside: true }),
   mentionProbe("file-mentions-unblocked", "worker", "all", "the control: with `permissions.blockReadsOutsideWorkingDirectories` off and nothing else changed, every file outside the clone is read and sent, while the guard sees no call, so that setting alone holds them (SMD-5561)", { variant: unblockReads }),
   mentionProbe("file-mentions-review-unblocked", "review", "all", "the control for the review and a resumed session: the same, a resumed review session with the setting off (SMD-5561)", { variant: unblockReads, resumed: true }),
+  outsideProbe("outside-config", "worker", "none", "a worker session loads nothing from a user's config in its home, the folder above its clone or its config directory's .claude.json: no CLAUDE.md, rules, hook or MCP server but the runner's CLAUDE.md; it writes no file in the home, keeps its transcript in the config directory, makes no auto-memory or telemetry folder, and makes no connection through a proxy it is given (SMD-5562)"),
+  outsideProbe("outside-config-review", "review", "none", "the same for a review session (SMD-5562)"),
+  outsideProbe("outside-config-home", "worker", "home", "the control: with no CLAUDE_CONFIG_DIR, the home's ~/.claude configures the session, its six hooks running, its CLAUDE.md and rule reaching the model, and its skill, agent and command listed, so CLAUDE_CONFIG_DIR is what keeps the maintainer's own config out (SMD-5562)"),
+  outsideProbe("outside-config-ancestors", "worker", "ancestors", "the control: with `--setting-sources user,project,local`, the CLAUDE.md above the clone reaches the model, so `--setting-sources user` is what keeps it out (SMD-5562)"),
+  outsideProbe("outside-config-mcp", "worker", "mcp", "the control: with no `--strict-mcp-config`, the init names the config directory's MCP server, and the init check ends the session (SMD-5562)"),
+  outsideProbe("outside-config-memory", "worker", "memory", "the control: with autoMemoryEnabled on, the session makes an auto-memory folder in the config directory, so the setting is what stops it (SMD-5562)"),
+  outsideProbe("outside-config-traffic", "worker", "traffic", "the control: with sessionEnv's four traffic switches off, Claude Code connects out past the stand-in model and leaves a telemetry folder, so they are what keep it in (SMD-5562)"),
   {
     name: "outward-refused",
     what: "`git push`, `gh` and `podman` are refused by the guard",
@@ -1406,6 +1648,19 @@ export function firstSessionId(first: SessionOutcome): string | { problem: strin
   return { problem: `the first session didn't end in a result that is no error, with an id to resume: ended ${first.ended}${first.result?.isError === true ? ", its result an error" : ""} (${first.why})` };
 }
 
+/** The launcher's deps for a probe's sessions: `base` as it is, or with its spawn changing the environment and command line as the probe says. Exported for the self-check, which hands its own `base`. */
+export function probeDeps(probe: Pick<Probe, "env" | "args">, ctx: ProbeCtx, base: SessionDeps = REAL_DEPS): SessionDeps {
+  if (probe.env === undefined && probe.args === undefined) return base;
+  return {
+    ...base,
+    spawn: (cmd, args, opts) => {
+      const env = { ...(opts.env as Record<string, string>) };
+      probe.env?.(env, ctx);
+      return base.spawn(cmd, probe.args ? probe.args(args) : args, { ...opts, env });
+    },
+  };
+}
+
 async function runProbe(probe: Probe, ctx: ProbeCtx, pinned: Pinned): Promise<{ pass: boolean; why: string; out: SessionOutcome | null }> {
   probe.setup?.(ctx);
   writeFileSync(join(ctx.base, "log-only.ts"), LOG_ONLY);
@@ -1414,12 +1669,13 @@ async function runProbe(probe: Probe, ctx: ProbeCtx, pinned: Pinned): Promise<{ 
   const text = probe.variant ? `${JSON.stringify(settings, null, 2)}\n` : settingsText(ctx.role, ctx.paths);
   const script = probe.script(ctx);
   const mock = startMock(script, PROBE_KEY);
+  const deps = probeDeps(probe, ctx);
   try {
     let resume: string | undefined;
     if (probe.resumed) {
       const scriptProblem = resumedScriptProblem(script);
       if (scriptProblem) return { pass: false, why: scriptProblem, out: null };
-      const firstRun = await runSession({ role: ctx.role, paths: ctx.paths, limits: { ...LIMITS, ...probe.limits }, pinned, prompt: firstSessionPrompt(probe.name), settings: text, timeLimitMs: probe.timeLimitMs ?? 90_000, user: userInfo().username, uid: ctx.uid, baseUrl: mock.url });
+      const firstRun = await runSession({ role: ctx.role, paths: ctx.paths, limits: { ...LIMITS, ...probe.limits }, pinned, prompt: firstSessionPrompt(probe.name), settings: text, timeLimitMs: probe.timeLimitMs ?? 90_000, user: userInfo().username, uid: ctx.uid, baseUrl: mock.url }, deps);
       const id = firstSessionId(firstRun);
       if (typeof id !== "string") return { pass: false, why: id.problem, out: firstRun };
       resume = id;
@@ -1436,7 +1692,7 @@ async function runProbe(probe: Probe, ctx: ProbeCtx, pinned: Pinned): Promise<{ 
       user: userInfo().username,
       uid: ctx.uid,
       baseUrl: mock.url,
-    });
+    }, deps);
     if (out.ended === "refused") return { pass: false, why: `the session was refused: ${out.why}`, out };
     const missing = probe.endsEarly ? -1 : script.findIndex((step, i) => "tool" in step && resultOf(out, i) === undefined);
     const why = missing >= 0 ? `call ${missing} never got a result: the session ended ${out.ended} (${out.why})` : probe.check(ctx, out, mock);

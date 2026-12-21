@@ -50,7 +50,7 @@ function outcome(p: { ended?: Ended; report?: string; cost?: number | null; turn
   const ended = p.ended ?? "result";
   const init: InitSummary | null = p.sessionId === null
     ? null
-    : { version: p.claude?.version ?? "x", permissionMode: "dontAsk", apiKeySource: "apiKeyHelper", tools: [], mcpServers: [], model: p.claude?.model ?? "m", cwd: "/", sessionId: p.sessionId ?? "sess-1", skills: [], slashCommands: [] };
+    : { version: p.claude?.version ?? "x", permissionMode: "dontAsk", apiKeySource: "apiKeyHelper", tools: [], mcpServers: [], model: p.claude?.model ?? "m", cwd: "/", sessionId: p.sessionId ?? "sess-1", skills: [], slashCommands: [], agents: [] };
   return {
     ended,
     why: ended === "result" ? "its result: success" : `ended ${ended}`,
@@ -360,7 +360,7 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("claudeCodeOf: a start event's version and model as the record keeps them (SMD-5250)", () => {
-      const init = (version: unknown, model: unknown): InitSummary => ({ version, permissionMode: "dontAsk", apiKeySource: "apiKeyHelper", tools: [], mcpServers: [], model, cwd: "/", sessionId: "s", skills: [], slashCommands: [] });
+      const init = (version: unknown, model: unknown): InitSummary => ({ version, permissionMode: "dontAsk", apiKeySource: "apiKeyHelper", tools: [], mcpServers: [], model, cwd: "/", sessionId: "s", skills: [], slashCommands: [], agents: [] });
       ok(claudeCodeOf(null) === null, "no start event: null");
       const plain = claudeCodeOf(init("2.1.329", "claude-opus-5-5"));
       ok(plain?.version === "2.1.329" && plain?.model === "claude-opus-5-5", "strings kept as they are");
