@@ -199,7 +199,7 @@ console.log("\n[4b] keygen.ts mints every scope, and says what each is for (SMD-
     const others = Object.entries(notes).filter(([s, re]) => s !== scope && re.test(r.out)).map(([s]) => s);
     assert(r.code === 0 && line !== null && notes[scope].test(r.out) && others.length === 0,
       `keygen --scope ${scope}: a ${scope} line for MCP_ACCESS_KEYS, and the ${scope} note, no other scope's (exit ${r.code}${others.length ? `; also ${others.join(", ")}` : ""})`);
-    if (scope === "run" || scope === "coordinate") assert(/Do not list it yet/.test(r.out) && /once runs are built/.test(r.out) && !/Add this line/.test(r.out), `keygen --scope ${scope} gives its line for once runs are built and says not to list it yet, never "Add this line"`);
+    if (scope === "run" || scope === "coordinate") assert(/Do not list it yet: a release before this one fails its preflight/.test(r.out) && /once runs are built/.test(r.out) && !/Add this line/.test(r.out), `keygen --scope ${scope} gives its line for once runs are built and says not to list it yet, since an older release would not start with it; never "Add this line"`);
     else assert(/Add this line to MCP_ACCESS_KEYS/.test(r.out), `keygen --scope ${scope} says to add its line`);
   }
   const usage = keygen();
