@@ -327,6 +327,9 @@ export async function selfCheck(): Promise<number> {
     // Review pass 5: hiddenInTicket lets a tab and line breaks through, for a description; a title holding one is held,
     // as select.ts's board check holds a first run's.
     ok(["Fix\tit", "Fix\nit", "Fix\rit"].every((title) => has(reasons(ticket("SMD-1", { title })), "don't show")), "a title with a tab, a newline or a carriage return holds it");
+    // Review pass 10 (the maintainer's call (a)): the title is read exactly as main read it, so U+1D159, U+16FE4 and a
+    // lone surrogate, which main's HIDDEN_TEXT lets through, are taken; SMD-5580 holds them later.
+    ok(["Fix\u{1D159}it", "Fix\u{16FE4}it", "Fix\uD800it", "Fix\uDFFF"].every((title) => reasons(ticket("SMD-1", { title })).length === 0), "a title with U+1D159, U+16FE4 or a lone surrogate is taken, as on main (review pass 10)");
   });
 
   await section("the order", () => {

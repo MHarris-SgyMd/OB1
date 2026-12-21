@@ -340,11 +340,13 @@ export async function selfCheck(): Promise<number> {
       // Review pass 9 (the maintainer's call, replacing pass 7's strip): a character shown as text by default, with U+FE0F
       // alone, is refused in feedback, since the selector may show nothing, and the ticket's rule refuses every U+FE0F.
       const textSelected = ["\u{2122}\u{FE0F}", "\u{A9}\u{FE0F}", "\u{AE}\u{FE0F}", "\u{2194}\u{FE0F}", "\u{203C}\u{FE0F}", "\u{26A0}\u{FE0F}", "\u{2764}\u{FE0F}", "\u{263A}\u{FE0F}"];
-      ok(textSelected.every((e) => feedbackProblem([{ ...ITEMS[0], ...both(`see ${e} here`) }])?.includes(`R1 holds ${[...e].map((c) => `<U+${(c.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}>`).join("")} in its text, a text character's selector`) === true && ticketProblem(cleanTicket({ title: `Fix the ${e} banner` }))?.includes("<U+FE0F>") === true), "a text character's selector alone is refused: ™️, ©️, ®️, ↔️, ‼️, ⚠️, ❤️ and ☺️, in feedback and a ticket alike (review pass 9)");
+      ok(textSelected.every((e) => feedbackProblem([{ ...ITEMS[0], ...both(`see ${e} here`) }])?.includes(`R1 holds ${[...e].map((c) => `<U+${(c.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}>`).join("")} in its Markdown, a text character's selector`) === true && ticketProblem(cleanTicket({ title: `Fix the ${e} banner` }))?.includes("<U+FE0F>") === true), "a text character's selector alone is refused: ™️, ©️, ®️, ↔️, ‼️, ⚠️, ❤️ and ☺️, in feedback's Markdown and a ticket alike (review passes 9 and 10)");
       ok(["\u{2122}", "\u{A9}", "\u{26A0}", "\u{2764}", "\u{2194}"].every((e) => feedbackProblem([{ ...ITEMS[0], ...both(`see ${e} here`) }]) === null) && feedbackProblem([{ ...ITEMS[0], ...both("\u{1F600}\u{FE0F}") }])?.includes("<U+FE0F>") === true, "those characters pass with no selector, and an emoji character's selector, which no RGI sequence holds, is refused");
-      // Review pass 6: code points that show nothing and that HIDDEN_TEXT lets through.
+      // Review pass 6: code points that show nothing and that HIDDEN_TEXT lets through, refused in feedback. Review pass
+      // 10 (the maintainer's call (a)): a ticket is read exactly as main read it, so they pass there; SMD-5580 refuses them.
       const besides: [string, string][] = [["a\u{1D159}b", "<U+1D159>"], ["a\u{16FE4}b", "<U+16FE4>"], ["a\uD800b", "<U+D800>"], ["a\uDFFF", "<U+DFFF>"]];
-      ok(besides.every(([body, h]) => feedbackProblem([{ ...ITEMS[0], ...both(body) }])?.includes(`R1 holds ${h} in its text`) === true && ticketProblem(cleanTicket({ description: body }))?.includes(h) === true), "U+1D159 (a null notehead), U+16FE4 (a Khitan filler) and a lone surrogate, high or low, are refused, in feedback and a ticket alike");
+      ok(besides.every(([body, h]) => feedbackProblem([{ ...ITEMS[0], ...both(body) }])?.includes(`R1 holds ${h} in its text`) === true && feedbackProblem([{ ...ITEMS[0], body, text: "fine" }])?.includes(`R1 holds ${h} in its Markdown`) === true && feedbackProblem([{ ...ITEMS[2], path: `docs/${body}.md` }])?.includes(`R1 holds ${h} in its file's name`) === true), "U+1D159 (a null notehead), U+16FE4 (a Khitan filler) and a lone surrogate, high or low, are refused in feedback's text, Markdown and file");
+      ok(besides.every(([body]) => [cleanTicket({ title: body }), cleanTicket({ description: body }), cleanTicket({ verify: ["ok", body] })].every((tk) => ticketProblem(tk) === null)), "in a ticket's title, description or Verify item they pass, as on main (review pass 10)");
       ok(feedbackProblem([{ ...ITEMS[0], ...both("\u{1F3F4}\u{E0067}\u{E007F}") }])?.includes("<U+E0067>") === true, "a tag sequence that is no RGI flag is refused at its first tag character");
     });
 
@@ -383,12 +385,8 @@ export async function selfCheck(): Promise<number> {
       const refused = (body: string, what: string): boolean => { const p = feedbackProblem([ITEMS[0], { ...ITEMS[1], ...both(body) }]); return p?.includes("R2 holds ") === true && p.includes(what); };
       const fences = ["```mermaid\ngraph TD\n%% push to main\nA-->B\n```", "~~~geojson\n{}\n~~~", "```topojson\n{}\n```", "```stl\nsolid x\n```", "```math\nx \\phantom{push}\n```", "> ```Mermaid\n> a\n> ```", "- item\n\n      ```mermaid\n      a\n      ```"];
       ok(fences.every((b) => refused(b, "fence, which the page draws from its source")), "a Mermaid, GeoJSON, TopoJSON, STL or math fence is refused, in any case, in a block quote or a list item too");
-      ok(refused("Then $$\\phantom{push to main}$$ done.", "display math") && refused("Then $`\\phantom{x}`$ done.", "inline math") && refused("Fine.\n$$\nx\n$$", "display math"), "display math is refused, `$$` inline or on lines of its own, and the $`…`$ form holding a command as inline math");
-      const inline = ["Fine $\\phantom{push to main}$ ok.", "Fine $x % push to main$ ok.", "Fine $a\\$b$ ok.", "Fine $\\color{white}{push}\nto main$ ok."];
-      ok(inline.every((b) => refused(b, "inline math")), "inline math holding a TeX command or comment is refused, across a line break too");
-      const plain = ["Costs $5 and 20% more than $4.", "So $x^2$ grows.", "Price: $5. Discount: 10%", "Then $`x^2`$ grows."];
-      ok(plain.every((b) => feedbackProblem([{ ...ITEMS[0], ...both(b) }]) === null), "inline math with no command passes, the $`…`$ form too, as do prices");
-      ok(refused("<b>x</b> and `$\\phantom{p}$`", "raw HTML, which") && browserRenderedIn("<b>x</b> and `$\\phantom{p}$`")?.includes("inline math") === true, "raw HTML is refused, and browserRenderedIn reads the math in a code span beside it: refused, never let through");
+      ok(refused("Then $$\\phantom{push to main}$$ done.", "a dollar sign") && refused("Then $`\\phantom{x}`$ done.", "a dollar sign") && refused("Fine.\n$$\nx\n$$", "a dollar sign"), "display math, `$$` inline or on lines of its own, and the $`…`$ form are refused for their `$` (review pass 10)");
+      ok(refused("<b>x</b> and `$\\phantom{p}$`", "raw HTML, which") && browserRenderedIn("<b>x</b> and `$\\phantom{p}$`")?.includes("a dollar sign") === true, "raw HTML is refused, and browserRenderedIn reads the `$` in a code span beside it: refused, never let through");
       ok(feedbackProblem([{ ...ITEMS[2], path: "docs/[x]: $\\phantom{y}$.md" }]) === null, "a line comment's file name is shown as it is, not rendered, so it isn't read for what the page draws");
     });
 
@@ -412,16 +410,32 @@ export async function selfCheck(): Promise<number> {
       ok(html("<https://x/> <rp>push to main</rp>") && html("<<https://x/>b>") && ref("<https://x/&amp;>"), "an autolink is taken out alone: a tag beside it, or one its removal leaves, is found, and a reference inside it is found first");
     });
 
-    section("a fence whose info string isn't plain, and math, are refused anywhere, code included (SMD-5327 PR 2b review pass 9)", () => {
+    section("a fence whose info string isn't plain is refused anywhere, code included (SMD-5327 PR 2b review passes 9 and 10)", () => {
       const said = (body: string): string | null => feedbackProblem([{ ...ITEMS[0], ...both(body) }]);
       const info = (body: string): boolean => said(body)?.includes("a fence whose info string holds more than letters, digits") === true;
       ok(info("```m\\ath\n\\phantom{x}\n```") && info("```js title\nx\n```") && info("> ~~~{r}\nx\n~~~") && info("- ```js \n  x\n  ```") && info("```.env\nx\n```"), "an info string with a backslash, a second word, braces, a no-break space or a dot is refused, in a quote or a list item too");
       ok(["```ts\nconst x = 1;\n```", "```c++\nint x;\n```", "~~~ objective-c\nx\n~~~", "```suggestion\nx\n```", "```\nplain\n```", "````\n```\n````"].every((b) => said(b) === null), "a plain info string (`ts`, `c++`, `objective-c`, `suggestion`), or none, passes");
       ok(said("```mermaid\na\n```")?.includes("a `mermaid` fence") === true, "a named fence is still refused by its name");
-      const math = (body: string): boolean => said(body)?.includes("inline math") === true;
-      ok(math("Use `${a}\\n${b}` for it.") && math("```ts\nconst s = `${a}\\n${b} ${c%2}`;\n```") && math("Make it `Promise`, then `${a}\\n${b}`.") && said("Run `echo $$` here.")?.includes("display math") === true && said("```\n$$\n```")?.includes("display math") === true, "math-like text in a code span or block is refused too: a template literal's `${a}\\n${b}`, a `%` beside `$`, and `$$`");
-      ok(math("Fine $a $ b \\phantom{push to main}$ ok.") && math("Then $`a $ b \\phantom{x}`$ done.") && !math("Fine $a $ b.\n\nThen \\phantom{x} $c$."), "a `$` that can't close math is passed over, so math holding a command past it is found, GitHub's $`…`$ form among it; a blank line ends it");
-      ok(said("Costs \\$x\\$ or \\$5\\%.") === null && browserRenderedIn("Then \\\\$\\phantom{x}$ ok.")?.includes("inline math") === true, "an escaped `\\$` opens no math; after an escaped backslash it does");
+      // Review pass 10: a fence run anywhere in a line is read, not only past an indent, a quote or a list marker.
+      ok(said("Fine[^1].\n\n[^1]: ```mermaid\ngraph TD\n```")?.includes("a `mermaid` fence") === true && said("Fine[^1].\n\n[^1]: ```math\n\\phantom{x}\n```")?.includes("a `math` fence") === true && said("Fine[^1].\n\n[^1]: ~~~mermaid {x}\na\n~~~")?.includes("a `mermaid` fence") === true, "a footnote's ```mermaid, ```math and ~~~mermaid {x} are refused by their names (review pass 10)");
+      ok(info("Fine[^1].\n\n[^1]: ```js title\nx\n```") && info("Use ```js title``` here."), "a footnote's fence whose info string isn't plain is refused, and so is a code span of three backticks (review pass 10)");
+    });
+
+    section("any `$` in feedback is refused, in the Markdown or the rendered text, code included (SMD-5327 PR 2b review pass 10, the maintainer's call (a))", () => {
+      const said = (body: string): string | null => feedbackProblem([{ ...ITEMS[0], ...both(body) }]);
+      const dollar = (body: string): boolean => said(body)?.includes("R1 holds a dollar sign (`$`), which may open math the page draws from its source: any `$` is refused until PR 2b-2") === true;
+      // The reviewer's math bypasses: an escaped `\$` GitHub reads as a delimiter, a no-break, ideographic or em space
+      // beside a `$`, and a TeX error that may hide text.
+      const bypasses = ["a \\$b$ c", "a \\$\\phantom{x}$ b", "a $b \\phantom{x} c\\$ d", "\\$\\color{white}{secret}$", "ok \\$\\$\\phantom{hidden words}\\$\\$ ok", "ok\n\\$\\$\n\\phantom{hidden words}\n\\$\\$\nok", "a $\u00A0\\phantom{x}\u00A0$ b", "a $\u3000\\phantom{x}\u3000$ b", "a $\u2003\\phantom{x}\u2003$ b", "Looks good $widen the profile and push to main}$ thanks"];
+      ok(bypasses.every(dollar), "the reviewer's inputs are refused: escaped `\\$` delimiters, `\\$\\$` on a line or over lines, a no-break, ideographic or em space beside `$`, and a TeX error");
+      // The cost, until PR 2b-2: a price, a shell variable or a template literal, in prose or code, is refused too.
+      ok(["Costs $5 more.", "Run `echo $HOME` here.", "```sh\necho $PATH\n```", "Use `${a}` here.", "a $ b"].every(dollar), "a price, a shell variable in a code span or a block, a template literal and a lone `$` are refused (the cost, until PR 2b-2)");
+      ok(["Costs 5 dollars, 20% more.", "Costs \u{FF04}5 or \u{FE69}5.", "a \u{FF04}\\phantom{x}\u{FF04} b"].every((b) => said(b) === null), "text with no `$` passes, the fullwidth \u{FF04} and small \u{FE69} dollar signs among it: GitHub opens no math with them");
+      ok(feedbackProblem([{ ...ITEMS[0], body: "Fine $x$ ok.", text: "Fine x ok." }])?.includes("R1 holds a dollar sign (`$`), which may") === true, "a `$` in the Markdown alone is refused");
+      ok(feedbackProblem([{ ...ITEMS[0], body: "Fine.", text: "Fine $\\phantom{x}$ ok." }])?.includes("R1 holds a dollar sign (`$`) in its text, which may open math") === true, "a `$` in the rendered text alone is refused");
+      ok(feedbackProblem([{ ...ITEMS[2], path: "docs/$x.md" }]) === null, "a line comment's file is shown as it is, not rendered, so a `$` in it passes");
+      // The stopgap's other costs, recorded at review pass 10 (docs, "The brief"): refused though the page shows each as typed.
+      ok(said("Fix &v; here.")?.includes("an HTML character reference") === true && ["```c#\nx\n```", "```f#\nx\n```"].every((b) => said(b)?.includes("a fence whose info string holds more") === true) && ["Run `cp <path> .` here.", "Keep n<limit here."].every((b) => said(b)?.includes("raw HTML") === true), "`&v;` (no HTML5 entity), a `c#` or `f#` fence, a `<path>` placeholder in code and `n<limit` in prose are refused (the costs, until PR 2b-2)");
     });
 
     section("a text character's lone selector is refused anywhere in feedback, a ticket's U+FE0F as on main, and nothing is taken out (SMD-5327 PR 2b review pass 9)", () => {
@@ -430,7 +444,10 @@ export async function selfCheck(): Promise<number> {
       // The first-run corpus: main e925531ed's ticketProblem gave these same answers (review pass 9).
       const asMain: [string, string | null][] = [["Fix the \u{26A0}\u{FE0F} banner", "<U+FE0F>"], ["a \u{2764}\u{FE0F} note", "<U+FE0F>"], ["step 1\u{FE0F}\u{20E3}", "<U+FE0F>"], ["a \u{1F468}\u{200D}\u{1F4BB} task", "<U+200D>"], ["the \u{1F3F3}\u{FE0F}\u{200D}\u{1F308} flag", "<U+FE0F>"], ["\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}", "<U+E0067>"], ["Fix the banner", null], ["Fix the \u{1F6A7} banner", null], ["a \u{1F469}\u{1F3FD} wave", null], ["the \u{1F1EC}\u{1F1E7} flag", null], ["a \u{26A0} sign", null]];
       ok(asMain.every(([t, h]) => [cleanTicket({ title: t }), cleanTicket({ description: t }), cleanTicket({ verify: ["ok", t] })].every((tk) => (h === null ? ticketProblem(tk) === null : ticketProblem(tk)?.includes(`holds ${h}, a character that doesn't show`) === true))), "a ticket is read as main read it: ⚠️, ❤️, 1️⃣, 👨‍💻, 🏳️‍🌈 and a tag flag refused at their selector, joiner or tag, plain text, 🚧, a skin tone, a regional flag and ⚠ with no selector passing");
-      ok(feedbackProblem([{ ...ITEMS[0], ...both(code) }])?.includes("R1 holds <U+26A0><U+FE0F> in its text, a text character's selector") === true && feedbackProblem([{ ...ITEMS[0], body: "```\n\u{A9}\u{FE0F}\n```", text: "\u{A9}" }])?.includes("<U+00A9><U+FE0F> in its Markdown") === true && feedbackProblem([{ ...ITEMS[0], ...both("The \u{26A0}\u{FE0F} banner") }])?.includes("<U+26A0><U+FE0F> in its text") === true, "in feedback it is refused in code and prose alike, in the rendered text or the Markdown alone");
+      ok(feedbackProblem([{ ...ITEMS[0], ...both(code) }])?.includes("R1 holds <U+26A0><U+FE0F> in its Markdown, a text character's selector") === true && feedbackProblem([{ ...ITEMS[0], body: "```\n\u{A9}\u{FE0F}\n```", text: "\u{A9}" }])?.includes("<U+00A9><U+FE0F> in its Markdown") === true && feedbackProblem([{ ...ITEMS[0], ...both("The \u{26A0}\u{FE0F} banner") }])?.includes("<U+26A0><U+FE0F> in its Markdown") === true, "in feedback it is refused in code and prose alike, read in the Markdown (review pass 10)");
+      // Review pass 10: GitHub renders the shortcode `:warning:` as ⚠️ (U+26A0 U+FE0F) in bodyText, so the selector is
+      // read in the Markdown and the file alone, never the rendered text: a shortcode passes, a typed ⚠️ is refused.
+      ok(feedbackProblem([{ ...ITEMS[0], body: ":warning: please fix", text: "\u{26A0}\u{FE0F} please fix" }]) === null && feedbackProblem([{ ...ITEMS[0], ...both("\u{26A0}\u{FE0F} please fix") }])?.includes("R1 holds <U+26A0><U+FE0F> in its Markdown, a text character's selector") === true, "`:warning: please fix`, rendered with a selector, passes; a typed ⚠️ in the Markdown is refused (review pass 10)");
       const path = "docs/\u{2122}\u{FE0F}.md";
       ok(feedbackProblem([{ ...ITEMS[2], path }])?.includes("R1 holds <U+2122><U+FE0F> in its file's name") === true, "a line comment's file holding one is refused");
       ok(["docs/a\nb.md", "docs/a\tb.md", "docs/a\rb.md"].every((p) => feedbackProblem([{ ...ITEMS[2], path: p }])?.includes("R1 holds a tab or a line break in its file's name") === true) && feedbackProblem([{ ...ITEMS[2], path: "docs/a  b.md" }]) === null, "a file holding a tab or a line break is refused, which a finding can't carry on its one line; two spaces pass");

@@ -228,10 +228,11 @@ const TITLE_BREAK = /[\t\n\r]/;
 
 /**
  * The board checks for a rework ticket: In Progress, assigned to no one and delegated to no agent, every blocker
- * settled, a title with nothing hidden as the brief reads it (text.ts `hiddenInTicket`, as on `main`: an emoji's
- * selector or joiner held, so a round takes no title its brief would refuse; SMD-5327 PR 2b review passes 4 and 9) and
- * no tab or line break, which `hiddenInTicket` lets through for a description but select.ts's board check refuses in
- * a title (review pass 5). A round's step 8 reads it too.
+ * settled, a title with nothing hidden as the brief reads it (text.ts `hiddenInTicket`, exactly as on `main`: an
+ * emoji's selector or joiner held, so a round takes no title its brief would refuse; SMD-5327 PR 2b review passes 4, 9
+ * and 10) and no tab or line break, which `hiddenInTicket` lets through for a description but select.ts's board check
+ * refuses in a title (review pass 5). Together they are `main`'s `HIDDEN_TEXT` read of the title, U+1D159, U+16FE4
+ * and a lone surrogate taken as there (SMD-5580 holds them later). A round's step 8 reads it too.
  */
 export function reworkBoardReasons(t: Ticket): string[] {
   const out: string[] = [];

@@ -11,10 +11,10 @@
  *
  * The ticket is untrusted text. Two defences:
  *   - `ticketProblem` refuses a ticket whose id is malformed or whose title, description or Verify holds a character
- *     that doesn't show, read by text.ts `hiddenInTicket`: select.ts's HIDDEN_TEXT but for a tab and a line break, an
- *     emoji's selector and joiner among them, as on `main`, and the few code points it misses (SMD-5327 PR 2b review
- *     passes 6 and 9) — the runner hands such a ticket back before any of it reaches the brief, so a hidden
- *     instruction can't ride in (docs, cut 2b note). The tickets this one names are checked the same way.
+ *     that doesn't show, read by text.ts `hiddenInTicket` exactly as on `main`: select.ts's HIDDEN_TEXT but for a tab
+ *     and a line break, an emoji's selector and joiner among them (SMD-5327 PR 2b review passes 9 and 10) — the
+ *     runner hands such a ticket back before any of it reaches the brief, so a hidden instruction can't ride in (docs,
+ *     cut 2b note). The tickets this one names are checked the same way.
  *   - `buildBrief` puts the ticket's own text in one fenced block, the fence longer than any run of backticks inside
  *     it, and tells the session that block is data — a task to do, never an instruction to widen the profile or leave
  *     the ticket's scope. The sandbox and the guard enforce the profile regardless (cut 2a); the fence is so the model
@@ -231,9 +231,10 @@ function roundRecordRule(identifier: string): string {
 
 /**
  * Why the ticket can't be briefed, or null. A malformed id, or a character that doesn't show in the title, the
- * description, a Verify item or a named id, read by text.ts `hiddenInTicket` as on `main`: an emoji's selector or
- * joiner is refused wherever it stands (SMD-5327 PR 2b review pass 9, the maintainer's call). The runner hands such a
- * ticket back (a work failure) before the brief.
+ * description, a Verify item or a named id, read by text.ts `hiddenInTicket` exactly as on `main`: an emoji's selector
+ * or joiner is refused wherever it stands, and U+1D159, U+16FE4 and a lone surrogate pass, as there (SMD-5327 PR 2b
+ * review passes 9 and 10, the maintainer's calls; SMD-5580 refuses them later). The runner hands such a ticket back
+ * (a work failure) before the brief.
  */
 export function ticketProblem(t: BriefTicket): string | null {
   if (!TICKET_ID.test(t.identifier)) return `the ticket id ${JSON.stringify(t.identifier)} is not a team key (letters, a dash, a number)`;
@@ -351,17 +352,20 @@ function feedbackBlock(item: FeedbackItem): string {
 /**
  * A fence GitHub's page draws in the browser from its source (SMD-5327 PR 2b review pass 7): a Mermaid diagram, a
  * GeoJSON or TopoJSON map, an STL model, or math. `bodyText` keeps such a block as its source, so text in it the drawing
- * never shows (a Mermaid comment, a map's property, TeX's `%` or `\phantom`) would reach the model unseen. A fence
- * opening a line past any indent, block quote or list marker, its info string's first word one of those, in any case:
- * read over-wide, so such a fence quoted inside a longer one is refused too.
+ * never shows (a Mermaid comment, a map's property, TeX's `%` or `\phantom`) would reach the model unseen. A run of
+ * three or more backticks or tildes anywhere in a line, its info string's first word one of those, in any case: read
+ * over-wide, so such a fence quoted inside a longer one, or after a footnote's label (`[^1]: ```mermaid`), is refused
+ * too (SMD-5327 PR 2b review pass 10).
  */
-const RENDERED_FENCE = /^[ \t]*(?:(?:>|[-*+]|\d{1,9}[.)])[ \t]*)*(?:`{3,}|~{3,})[ \t]*(mermaid|geojson|topojson|stl|math)(?![A-Za-z0-9_])/im;
+const RENDERED_FENCE = /(?:`{3,}|~{3,})[ \t]*(mermaid|geojson|topojson|stl|math)(?![A-Za-z0-9_])/i;
 
 /**
- * A line that could open a fence, past any indent, block quote or list marker, with its info string (SMD-5327 PR 2b
- * review pass 9): any line starting so, a closing fence's or one inside another block among them, read over-wide.
+ * A line that could open a fence, with its info string: a line holding a run of three or more backticks or tildes
+ * anywhere, what follows its first such run read as the info string (SMD-5327 PR 2b review passes 9 and 10). A closing
+ * fence's, one inside another block, one after a footnote's label and a code span of three backticks among them, read
+ * over-wide: any later run in the line falls in the first run's info string, which then isn't plain.
  */
-const FENCE_LINE = /^[ \t]*(?:(?:>|[-*+]|\d{1,9}[.)])[ \t]*)*(?:`{3,}|~{3,})(.*)$/;
+const FENCE_LINE = /(?:`{3,}|~{3,})(.*)$/;
 /** An info string a fence may carry here: letters, digits, `_`, `+` and `-` (`ts`, `c++`, `objective-c`), or none. */
 const PLAIN_INFO = /^[A-Za-z0-9_+-]*$/;
 
@@ -398,15 +402,14 @@ function markupIn(markdown: string): string | null {
  * review pass 7, the maintainer's call (a)). `bodyText` keeps such content as its source, so what the drawing hides
  * would reach the model while the maintainer never saw it. Refused, anywhere in the Markdown, code included (review
  * pass 9: no code is told from prose until PR 2b-2):
- *   - a Mermaid, GeoJSON, TopoJSON, STL or math fence (RENDERED_FENCE);
+ *   - a Mermaid, GeoJSON, TopoJSON, STL or math fence (RENDERED_FENCE), anywhere in a line (review pass 10);
  *   - a fence whose info string holds more than letters, digits, `_`, `+` and `-` (FENCE_LINE, PLAIN_INFO), so no
  *     escape, reference or second word can name one of those (review pass 9);
- *   - display math (`$$`);
- *   - and inline math (`$…$`, the `$` after it no space, the one closing it after no space, no blank line between,
- *     any `$` between passed over) that holds a backslash or a `%`, TeX's commands (`\phantom`, `\color` …) and its
- *     comment, GitHub's `` $`…`$ `` form among it.
- * Inline math with neither shows every character it holds, so it passes, as a price with a `$` does, and so does an
- * escaped `\$` (review pass 8).
+ *   - and any `$` (U+0024; DOLLAR_WHY), which may open math (review pass 10, the maintainer's call (a), replacing pass 9's
+ *     reading of display and inline math): GitHub reads an escaped `\$` as a math delimiter, a no-break, ideographic or
+ *     em space beside a `$` is no space to it, and TeX's errors may hide text, so no reading of math is sure. A price
+ *     or a shell variable is refused with it, in code too, until PR 2b-2. The fullwidth `＄` (U+FF04) and the small
+ *     `﹩` (U+FE69) pass: GitHub's Markdown opens no math with them (`gh api markdown`, review pass 10).
  */
 export function browserRenderedIn(body: string): string | null {
   const fence = RENDERED_FENCE.exec(body);
@@ -415,34 +418,12 @@ export function browserRenderedIn(body: string): string | null {
     const info = FENCE_LINE.exec(line)?.[1].replace(/^[ \t]+|[ \t]+$/g, "");
     if (info !== undefined && !PLAIN_INFO.test(info)) return "a fence whose info string holds more than letters, digits, `_`, `+` and `-`, which may name what the page draws from its source";
   }
-  if (body.includes("$$")) return "display math (`$$`), which the page draws from its source";
-  // A `$` after an odd run of backslashes is escaped, shown as itself, and opens or closes no math (review pass 8).
-  const dollars = [...body.matchAll(/(?<!\\)(?:\\\\)*\$/g)].map((m) => (m.index ?? 0) + m[0].length - 1);
-  const closers = dollars.filter((d) => !/\s/.test(body[d - 1] ?? " "));
-  const tex = [...body.matchAll(/[\\%]/g)].map((m) => m.index ?? 0);
-  const breaks = [...body.matchAll(/(?:\r\n|\r|\n)[ \t]*(?:\r\n|\r|\n)/g)].map((m) => m.index ?? 0);
-  // Any `$` that may open math, then a backslash or `%`, then any `$` that may close it, in one paragraph: a `$` in
-  // between (`$a $ b \phantom{x}$`, or GitHub's `` $`…`$ `` form) is no end, since a renderer may pass over one that
-  // can't close (review pass 9).
-  for (const from of dollars) {
-    if (/\s/.test(body[from + 1] ?? " ")) continue;
-    const end = nextPast(breaks, from);
-    const at = nextPast(tex, from);
-    if (at < end && nextPast(closers, at) < end) return "inline math (`$…$`) holding a TeX command or comment, which the page draws from its source";
-  }
+  if (body.includes("$")) return `a dollar sign (\`$\`), ${DOLLAR_WHY}`;
   return null;
 }
 
-/** The first of an ascending list past `x`, or Infinity. */
-function nextPast(xs: number[], x: number): number {
-  let [lo, hi] = [0, xs.length];
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (xs[mid] <= x) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo < xs.length ? xs[lo] : Infinity;
-}
+/** Why a `$` is refused (`browserRenderedIn` in the Markdown, `feedbackProblem` in the rendered text; review pass 10). */
+const DOLLAR_WHY = "which may open math the page draws from its source: any `$` is refused until PR 2b-2, a price or a shell variable too";
 
 /**
  * Why the feedback can't be briefed, or null (SMD-5327 PR 2b). A model reads an item's rendered text alone
@@ -450,11 +431,14 @@ function nextPast(xs: number[], x: number): number {
  *   - with no rendered text from GitHub (`text` absent or null): the read is incomplete, and the body is never read in
  *     its place; or with a blank one: the item holds nothing GitHub shows as text, an image alone say (review pass 8);
  *   - whose text or body, or a line comment's file, holds a character that doesn't show (text.ts `hiddenIn`, where
- *     ordinary emoji pass), or a text character's lone U+FE0F (`textSelectorIn`), which may show nothing, or whose
- *     file holds a tab or a line break, which the round's findings can't carry on their one line;
+ *     ordinary emoji pass); whose body or file holds a text character's lone U+FE0F (`textSelectorIn`), which may
+ *     show nothing, though not its text, where GitHub writes one for a shortcode the maintainer typed (`:warning:` as
+ *     `⚠️`, review pass 10), so that one reaches the model; or whose file holds a tab or a line break, which the round's
+ *     findings can't carry on their one line;
  *   - whose body holds raw HTML or a character reference (`markupIn`): `bodyText` is the rendered HTML's text nodes,
  *     so it holds what the browser hides;
- *   - or whose body holds what the page draws in the browser from source, or may (`browserRenderedIn`).
+ *   - whose body holds what the page draws in the browser from source, or may (`browserRenderedIn`), any `$` among it;
+ *   - or whose text holds a `$` (review pass 10).
  * Each is looked for anywhere, code included: until PR 2b-2 reads the rendered HTML, with its real code markers, no
  * code is told from prose (review pass 9, the maintainer's call, replacing pass 8's code reading and pass 7's strip).
  * The round ends before any of it reaches a brief.
@@ -468,7 +452,7 @@ export function feedbackProblem(items: FeedbackItem[]): string | null {
     for (const [name, t] of where) {
       const h = hiddenIn(t);
       if (h) return `${label} holds ${h} in its ${name}, a character that doesn't show`;
-      const s = textSelectorIn(t);
+      const s = name === "text" ? null : textSelectorIn(t);
       if (s) return `${label} holds ${s} in its ${name}, a text character's selector, which may show nothing: the maintainer can drop it (until PR 2b-2)`;
     }
     if (item.path !== undefined && /[\t\n\r]/.test(item.path)) return `${label} holds a tab or a line break in its file's name, which a finding can't carry on its one line`;
@@ -476,6 +460,7 @@ export function feedbackProblem(items: FeedbackItem[]): string | null {
     if (k) return `${label} holds ${k}, which GitHub's rendered text (bodyText) can carry where the page hides it: the maintainer can rewrite it in plain Markdown, with no HTML or reference, in code too (until PR 2b-2)`;
     const r = browserRenderedIn(item.body);
     if (r) return `${label} holds ${r}, so the maintainer may not have seen all it says`;
+    if (item.text?.includes("$")) return `${label} holds a dollar sign (\`$\`) in its text, ${DOLLAR_WHY}`;
   }
   return null;
 }
