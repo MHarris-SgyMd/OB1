@@ -8527,11 +8527,17 @@ branch (`--ref`) is again a run of a commit that is not on main.
   one-at-a-time p95 alone; a mode that lays runs side by side; a time of its
   own for each turn; a turn ended early when every warming call has failed;
   the wait held to the second; and a word on whether the self-check stays
-  in `brain-checks.yml` once SMD-5507's step holds the built path.
+  in `brain-checks.yml` once SMD-5507's step holds the built path. Added
+  2026-12-21, for the bar's form chosen that day: n8n's event log read for
+  each run's start and end, so the report parts a call into n8n's own time
+  and the rest (the second diagnostic's reducer is where it starts).
 - **Before a run is linked.** Whoever makes the runs reads the first red
   run's log before linking it, since n8n's own log is printed there for the
   first time.
-- **Still the maintainer's:** whether the bar moves, as said above; and a
+- **Still the maintainer's:** whether the bar moves, as said above (chosen
+  later on 2026-12-21: SMD-5507's step fails on the path's own share of a
+  call and reports the whole round trip; `docs/brain-coordinator.md`, "Not
+  decided here"; the figure for that share is still to set); and a
   look at a run's summary page, which needs a signed-in browser. Nothing
   here waits on the second: the artifact's `report.md` is the summary's
   text.
