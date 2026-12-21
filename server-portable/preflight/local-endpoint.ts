@@ -16,7 +16,7 @@ import type { Context } from "./context.ts";
  * judged — any HTTP status is an endpoint that answers, a 5xx, 408 or 429 one
  * not ready yet (a warning, since SMD-2890's review pass 2); what it serves is
  * --deep's question. Until this row preflight's credential rule
- * (isLocalEndpoint, now in context.ts) called an endpoint local by its hostname and
+ * (isLocalEndpoint, context.ts) called an endpoint local by its hostname and
  * connected to nothing without --deep, so an address that reached nothing
  * — the container's own loopback (the code's default, inside a container), the
  * `ollama` service name with no profile, `host.docker.internal` where the

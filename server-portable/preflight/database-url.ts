@@ -9,8 +9,9 @@ import type { Context } from "./context.ts";
 export function check(ctx: Context): string | null {
   const { add, env, store } = ctx;
   // The connection string, DATABASE_URL (store.ts:databaseUrl).
-  // Read here once and reused by every direct-connection check preflight.ts makes,
-  // so the checks cannot dial a different database from the one the store was built on.
+  // Read here once and reused by every direct-connection check preflight.ts
+  // makes, so those checks cannot dial a different database from the one the
+  // store was built on.
   const conn = store === "sql" ? databaseUrl(env) : null;
   if (store === "sql") {
     if (!conn) {

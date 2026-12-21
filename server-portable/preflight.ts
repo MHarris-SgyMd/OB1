@@ -48,6 +48,7 @@ import { sqlState } from "./sqlstate.ts";
 import { newReport, resolveSettings, type Context, type Status } from "./preflight/context.ts";
 import { check as checkConfiguration } from "./preflight/configuration.ts";
 import { check as checkProvider } from "./preflight/provider.ts";
+// The typed-decision tier's rows (tierRows) read the local probe's helpers and egressRow beside the two checks.
 import { check as checkLocalEndpoint, hostnameOf, LOCAL_PROBE_SECONDS, LOCAL_PROBE_TIMEOUT_MS, probeFailure, proxyKnobFor, resolveFirst } from "./preflight/local-endpoint.ts";
 import { check as checkEgress, egressRow } from "./preflight/egress.ts";
 import { check as checkKnobs } from "./preflight/knobs.ts";

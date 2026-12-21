@@ -4,10 +4,12 @@
  * environment the server will read.
  *
  * preflight.ts builds one context and hands it to each check module in the
- * report's order. A module reads the context and its own imports, so a suite
- * can run one in-process over a context of its own (newReport,
- * resolveSettings). One exception: local-endpoint.ts reads the proxy variables
- * from process.env, as Bun's fetch does, and whether it runs in a container.
+ * report's order. A check whose result later rows read returns it: the access
+ * keys' records (access-keys.ts), the connection string (database-url.ts). A
+ * module reads the context and its own imports, so a suite can run one
+ * in-process over a context of its own (newReport, resolveSettings). One
+ * exception: local-endpoint.ts reads the proxy variables from process.env, as
+ * Bun's fetch does, and whether it runs in a container.
  */
 
 import { storeKind } from "../store.ts";
@@ -61,9 +63,10 @@ export function resolveSettings(raw: Env) {
   const env = trimmedEnv(raw);
   const store = storeKind(env);
   /**
-   * embed.ts's resolved configuration, the one source of every setting below
-   * but the store and the two intervals. The two chat models by embed.ts's
-   * rule, the one the extractor and the judge
+   * embed.ts's resolved configuration: the source of the models, the width,
+   * the endpoints and the egress policy below.
+   *
+   * The two chat models by embed.ts's rule, the one the extractor and the judge
    * run by: the judge's is OB1_JUDGE_MODEL, else the metadata model (SMD-1901).
    * Resolved here rather than copied, so the row, the pass remedy and the --deep
    * probe cannot name a model the worker would not use.
@@ -81,10 +84,10 @@ export function resolveSettings(raw: Env) {
   /**
    * The two endpoints, by embed.ts's rule — the one the server dials by — so the
    * report's rows print what a capture will do, not a second opinion of it. Until
-   * SMD-1902 there was one base and one key, which preflight.ts resolved a second time. Taken
-   * from the resolved configuration, not resolved again (SMD-4720): a shared
-   * endpoint is one object, so `chatEndpoint === embEndpoint` holds, and so does
-   * `resolvedEmbed.chat === chatEndpoint`.
+   * SMD-1902 there was one base and one key, which preflight.ts resolved a
+   * second time. Taken from the resolved configuration, not resolved again
+   * (SMD-4720): a shared endpoint is one object — chatEndpoint is embEndpoint,
+   * and resolvedEmbed.chat is chatEndpoint — which rows compare by identity.
    */
   const { embeddings: embEndpoint, chat: chatEndpoint } = resolvedEmbed;
   /** Whether the chat knobs name an endpoint of their own; the report then carries a provider and a credential row for it. */
