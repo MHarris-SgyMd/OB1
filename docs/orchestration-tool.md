@@ -54,7 +54,7 @@ decision 1, `operator-surface-tiers.md`):
   including each tool's own MCP client.
 
 **Amended by SMD-3215** (`brain-coordinator.md`, accepted 2026-10-28; not
-yet built):
+yet built, but for two key scopes, SMD-5499):
 - Decision 2 is reversed: n8n becomes a default service of every brain,
   not an opt-in profile, so a brain plus Claude Code runs it too.
 - Decision 4's REST-core boundary holds. A plugin workflow holds its
