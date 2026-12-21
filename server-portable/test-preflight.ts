@@ -291,16 +291,24 @@ if (want("2a")) {
 }
 
 if (want("2b")) {
-  console.log("\n[2b] A forwarder key (SMD-2284) counts as no client: not a capturer, not a writer, and a list of forwarders alone fails");
+  console.log("\n[2b] A forwarder key (SMD-2284), and a run or coordinate key (SMD-5499), counts as no client: not a capturer, not a writer, and a list of services' keys alone fails");
   const base = { ...NO_DB, OB1_STORE: "sql", DATABASE_URL: "postgres://u:p@127.0.0.1:1/x", OPENROUTER_API_KEY: "k", MCP_ACCESS_KEY: undefined };
   const line = (name: string, scope: string) => `${name}:${scope}:${createHash("sha256").update(name.repeat(8)).digest("hex")}`;
   const scopeRows = (out: string) => out.split("\n").filter((l) => /^\s*[✓✗!·]\s+access keys scope\s/.test(l));
   const alone = await run({ ...base, MCP_ACCESS_KEYS: line("fwd", "forward") });
   assert(/✓\s+access keys\s.*fwd\(forward\)/.test(row(alone.out, "access keys")), `the forwarder is listed by name and scope: ${row(alone.out, "access keys")}`);
-  assert(scopeRows(alone.out).some((l) => /✗/.test(l) && /every key is a forwarder/.test(l)), `a list of forwarders alone fails: no client can authenticate (${scopeRows(alone.out).join(" | ")})`);
+  assert(scopeRows(alone.out).some((l) => /✗/.test(l) && /every key is a service's \(forward, run, coordinate\)/.test(l)), `a list of forwarders alone fails: no client can authenticate (${scopeRows(alone.out).join(" | ")})`);
+  const services = await run({ ...base, MCP_ACCESS_KEYS: [line("fwd", "forward"), line("n8n-run", "run"), line("coordinator", "coordinate")].join(",") });
+  assert(scopeRows(services.out).some((l) => /✗/.test(l) && /every key is a service's/.test(l)), `a forwarder, a run key and a coordinate key alone fail: no client can authenticate (${scopeRows(services.out).join(" | ")})`);
+  const malformed = await run({ ...base, MCP_ACCESS_KEYS: "laptop:admin:" + "a".repeat(64) });
+  assert(malformed.out.split("\n").some((l) => /--scope read\|write\|capture(?![|\w])/.test(l)),
+    `a malformed key line's remedy mints a client's key, naming the callers' scopes and no service's (${malformed.out.split("\n").filter((l) => /keygen/.test(l)).join(" | ").slice(0, 200)})`);
+  const writersBeside = await run({ ...base, MCP_ACCESS_KEYS: [line("run-example", "run"), line("coordinator", "coordinate"), line("laptop", "write"), line("phone", "write")].join(",") });
+  assert(scopeRows(writersBeside.out).some((l) => /every client key can write/.test(l)) && !scopeRows(writersBeside.out).some((l) => /every key is a service's/.test(l)),
+    `a run key and a coordinate key beside two write keys: every CLIENT key can write, said so — the services' keys are no clients (${scopeRows(writersBeside.out).join(" | ")})`);
   assert(/keygen\.ts --name laptop --scope write/.test(fix(alone.out, "access keys scope")), "…with the command to mint a client's key");
   const legacy = await run({ ...base, MCP_ACCESS_KEYS: line("fwd", "forward"), MCP_ACCESS_KEY: "z".repeat(40) });
-  assert(!scopeRows(legacy.out).some((l) => /every key is a forwarder|every key is read-only/.test(l)), `…but not beside the legacy single key, which still authenticates, with write scope: neither "a forwarder" nor "read-only" (${scopeRows(legacy.out).join(" | ")})`);
+  assert(!scopeRows(legacy.out).some((l) => /every key is a service's|every key is read-only/.test(l)), `…but not beside the legacy single key, which still authenticates, with write scope: neither "a service's" nor "read-only" (${scopeRows(legacy.out).join(" | ")})`);
   const readLegacy = await run({ ...base, MCP_ACCESS_KEYS: line("chatgpt", "read"), MCP_ACCESS_KEY: "z".repeat(40) });
   assert(!scopeRows(readLegacy.out).some((l) => /every key is read-only/.test(l)), `a read key beside the legacy single key: capture_thought is registered for the legacy key, so not "read-only" (${scopeRows(readLegacy.out).join(" | ")})`);
   const reader = await run({ ...base, MCP_ACCESS_KEYS: [line("fwd", "forward"), line("chatgpt", "read")].join(",") });

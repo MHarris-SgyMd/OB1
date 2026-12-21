@@ -24,7 +24,7 @@ import { isRedirect, ProviderError, providerDown, refuseRedirect, refusesLength,
 import { DecisionRefused, jevInfo, type JevConfig } from "../server-portable/jev.ts";
 import { modelCall } from "../server-portable/model-call.ts";
 // ProviderEndpoint's `headers` are what probeChat sends, as the workers' own calls do.
-import { CLIENT_SCOPES, hashKey, parseKeyRecords } from "../server-portable/auth.ts";
+import { hashKey, isClientScope, parseKeyRecords } from "../server-portable/auth.ts";
 import { SqlStore } from "../server-portable/store-sql.ts";
 import { sleepUnless } from "./lease.ts";
 
@@ -140,12 +140,13 @@ export async function workerIdentity(
   }
   const hash = hashKey(rawKey);
   // As the server picks (auth.ts authenticate): the first record of the digest
-  // whose scope it admits as a caller's. A forwarder is no caller's key and names
-  // who carried another key's request (SMD-2284): every server refuses it as a
-  // caller, and its scope is one the registry's CHECK does not hold (agents.ts,
-  // recordedScope).
+  // whose scope it admits as a caller's. A service's key is no caller's: a
+  // forwarder's names who carried another key's request (SMD-2284), and n8n's
+  // run key and the coordinator's are for the run path (SMD-5499). Every server
+  // refuses each as a caller, and its scope is one the registry's CHECK does not
+  // hold (agents.ts, recordedScope).
   const matching = parseKeyRecords(env.MCP_ACCESS_KEYS).keys.filter((k) => k.sha256 === hash);
-  const record = matching.find((k) => CLIENT_SCOPES.includes(k.scope));
+  const record = matching.find((k) => isClientScope(k.scope));
   if (!record && matching.length) {
     return { ok: false, message: `\n  OB1_WORKER_KEY is "${matching[0].name}", a ${matching[0].scope}-scope key — it is no caller's and names no worker; the server refuses it as a caller, and so does this. Give the worker a key of its own: cd server-portable && bun keygen.ts --name <worker> --scope capture (or write).` };
   }

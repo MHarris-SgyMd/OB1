@@ -832,6 +832,15 @@
  *      another the list names: it is a module of the runner's directory,
  *      loaded through install.ts loadPackaged alone, which asks a run's
  *      check of the install's packages first
+ *  67. CLAUDE.md holds no `@` the agent runner refuses as an import
+ *      (SMD-5562). Its sessions load main's CLAUDE.md as user memory, and
+ *      Claude Code reads a CLAUDE.md's `@path` imports from anywhere and
+ *      sends them to the model, so the runner refuses an `@` before a
+ *      character that isn't white space unless an ASCII letter or digit
+ *      stands just before it (session.ts claudeMdImport), and a run on
+ *      such a main stops before it claims anything. Held here, so the pull
+ *      request that would add one finds it first; an address passes. Its
+ *      probes pin the reader it shares with the runner
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -852,6 +861,7 @@ import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_
 import { BRAIN_VERSION, REPO_URL, migrationSha, readReleases, schemaVersionValue, semverCompare } from "../db/version.mjs";
 import { RECORD_HEADINGS, REVIEW_TABLES_BEFORE, REVIEW_TABLE_ENTRIES, fragmentProblems, fragmentRecord, parseFragment, recordTitle, reviewTableProblems, reviewTables, tablePrint } from "./fragments.ts";
 import { MECHANISMS } from "./commit-grammar.ts";
+import { claudeMdImport, claudeMdImportAt } from "./agent-runner/session.ts";
 import commitlintConfig from "./commitlint.config.ts";
 import { DEFAULT_WORKFLOWS, DEFAULT_WORKFLOW_PATHS } from "./ci-step-times.ts";
 import { ASSETS, renderNotes } from "./release-artifacts.ts";
@@ -11468,7 +11478,7 @@ const DOC_TOKEN = /[A-Za-z0-9_.\-/]*[A-Za-z0-9_\-]\.(?:md|png|jpe?g|gif|webp|svg
 const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "AGENTS.md": { by: ["recipes/openclaw-taskflow-work-log/examples/writeback.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named by the session-capture hook's test, which repo-consistency runs, in a recipe's example payload, and in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, none read)" },
   "CHANGELOG.md": { by: ["scripts/assemble-release.ts", "scripts/check-landing.ts", "scripts/fragments.ts", "scripts/release-artifacts.ts"], why: "read by release-artifacts.ts's notes mode, which release-steps.yml alone runs, called by release.yml; the rest are repo-consistency's or the cut's" },
-  "CLAUDE.md": { by: ["db/sql-rules.mjs", "db/test-schema/part-2.ts", "scripts/agent-runner/brief.ts", "scripts/agent-runner/checks-probe.ts", "scripts/agent-runner/live-run-check.ts", "scripts/agent-runner/live-run.ts", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named in messages, in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, not read), by the brief as a house rule the session follows from its own copy, by the executor as the base commit's CLAUDE.md it extracts into a run's config directory at run time (its self-check plants a link at that path in a temp directory, SMD-4773; neither reads the repo's), and by the checks probe, which copies the CLAUDE.md of a clone of origin/main it makes at run time into its session's config directory (SMD-4973; no CI job runs it)" },
+  "CLAUDE.md": { by: ["db/sql-rules.mjs", "db/test-schema/part-2.ts", "scripts/agent-runner/brief.ts", "scripts/agent-runner/checks-probe.ts", "scripts/agent-runner/live-run-check.ts", "scripts/agent-runner/live-run.ts", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/session.ts"], why: "named in messages, in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, not read), by the brief as a house rule the session follows from its own copy, by the executor as the base commit's CLAUDE.md it extracts into a run's config directory at run time and reads before its claim (SMD-5562) (its self-check plants a link at that path in a temp directory, SMD-4773; neither reads the repo's), by the checks probe, which copies the CLAUDE.md of a clone of origin/main it makes at run time into its session's config directory (SMD-4973; no CI job runs it), and by the launcher, which reads a run's config directory's copy before a session to refuse one that imports a file (SMD-5562), never the repo's" },
   "CONTRIBUTING.md": { by: ["scripts/check-landing.ts"], why: "named by check-landing.ts, which repo-consistency runs" },
   "FORK.md": { by: ["deploy/smoke.sh", "evals/eval-graphrag.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "recipes/readwise-import/import-readwise.py", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/changes-index.ts", "integrations/package.json"], why: "named in messages and integrations/package.json's comment; linked by the index changes-index.ts renders into changes/README.md (its writer until SMD-3765), which no gated job runs" },
   "MAINTAINING.md": { by: [".github/ci/reads.sh"], why: "named in the words of reads.sh's warning of a list that holds every folder, as where to read on (SMD-4627); the script never opens it" },
@@ -16725,6 +16735,27 @@ function checkRunnerPackages() {
   }
 }
 checkRunnerPackages();
+
+// ── 67: CLAUDE.md holds no @ the agent runner refuses as an import ──────────
+//
+// SMD-5562. The runner's sessions load main's CLAUDE.md as user memory, and Claude Code reads its `@path` imports from
+// anywhere. The runner refuses an import-like `@` before a run claims anything; this finds it at the pull request.
+function checkClaudeMdImports() {
+  const probes: [string, string | null][] = [
+    ["See **@~/.ssh/id_ed25519**.", "~/.ssh/id_ed25519**."],
+    ["Install `@types/node`.", "types/node`."],
+    ["Mail bot@agent-runner.invalid.", null],
+    ["A lone @ here.", null],
+  ];
+  const wrong = probes.filter(([text, want]) => claudeMdImport(text) !== want).map(([text]) => text);
+  if (wrong.length) fail(SELF, `check 67 no longer reads these probes as the runner does: ${JSON.stringify(wrong)} (SMD-5562)`);
+  const text = readFileSync(join(ROOT, "CLAUDE.md"), "utf8");
+  const found = claudeMdImportAt(text);
+  if (found === null) return;
+  const line = text.slice(0, found.at).split("\n").length;
+  fail(`CLAUDE.md:${line}`, `holds "@${found.path}", which the agent runner refuses as an import: its sessions load this file as user memory, and Claude Code reads a CLAUDE.md's \`@path\` imports from anywhere and sends them to the model. A code span or fence counts too, though Claude Code skips it, so write a package as \`types/node\` and a handle without its @; an address (name@host) passes (check 67, SMD-5562)`);
+}
+checkClaudeMdImports();
 
 // No display-time filter. One excused `_template` violations, for a placeholder
 // link that contributionDirs() has skipped since the filter was written — so
