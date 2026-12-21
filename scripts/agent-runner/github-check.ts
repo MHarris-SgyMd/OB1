@@ -864,6 +864,9 @@ export async function selfCheck(): Promise<number> {
       ok(!other.ok && other.detail.includes("only its own") && mints(quiet.sent) === 0, "a branch outside agent/smd-<n>-<slug> is refused, with no token minted");
       const broke = await roundClient(source, remote, refRoute(remote, (m, u) => (m === "GET" && u === REF ? json({ message: `boom ${TOKEN}` }, 500) : null))).branchHead(BRANCH);
       ok(!broke.ok && broke.detail.includes("500") && !broke.detail.includes(TOKEN.slice(4, 24)), "a read GitHub refuses is said, scrubbed of the token");
+      // Review pass 12: a 200 answer whose `ref` names another branch, with a valid commit id, is not this branch's head.
+      const another = await roundClient(source, remote, refRoute(remote, (m, u) => (m === "GET" && u === REF ? json({ ref: "refs/heads/agent/smd-1234-another-thing", object: { sha: tip } }) : null))).branchHead(BRANCH);
+      ok(!another.ok && another.detail.includes("isn't the branch's ref"), `GitHub's answer naming another branch is unread, never taken for this branch's head (${JSON.stringify(another)})`);
     });
   } finally {
     rmSync(root, { recursive: true, force: true });

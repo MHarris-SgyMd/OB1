@@ -119,8 +119,9 @@ export async function selfCheck(): Promise<number> {
     const after = { ...ciPair, history: [add("2026-12-10T09:00:00Z", ["L-ready"]), add("2026-12-14T12:00:00Z", ["L-rework"]), add("2026-12-14T13:00:00Z", ["L-handed"])] };
     ok(has(reasons(ticket("SMD-1", after), facts({ runs: [run({ ciFailed: true })] })), "added after agent-rework"), "a handed-back added after agent-rework is skipped");
     ok(has(reasons(ticket("SMD-1", { labelIds: ["L-ready", "L-rework", "L-handed"] })), "both agent-ready and agent-handed-back"), "both ready and handed-back is skipped");
-    // Since SMD-5000 PR 2a the runner's move to In Progress puts agent-ready on as the runner (board.ts
-    // moveToInProgress): its own user, or an app. Only its order before agent-rework is read (review pass 11).
+    // The runner's own key puts agent-ready on: by the label mirror while the ticket is in Backlog (mirror.ts, through
+    // board.ts setReadyLabel, SMD-5000 PR 2b), or by its move to In Progress (board.ts moveToInProgress, SMD-5000 PR 2a),
+    // as its own user or an app. Only its order before agent-rework is read (review pass 11).
     const byRunner = [add("2026-12-10T09:00:00Z", ["L-ready"], "U-runner"), add("2026-12-10T09:00:00Z", ["L-ready"], null, { botActor: "agent-runner" })];
     ok(byRunner.every((ready) => reasons(ticket("SMD-1", { history: [ready, add("2026-12-14T12:00:00Z", ["L-rework"])] })).length === 0), "agent-ready added by the runner, its own user or an app, then agent-rework by the maintainer, is taken");
   });
@@ -178,6 +179,10 @@ export async function selfCheck(): Promise<number> {
     // Review pass 5: the span's end is inclusive; only what the window would count holds (made after `since`, with a
     // body).
     ok(has(reasons(rewritten, facts({ feedback: pr([item(), item({ at: "2026-12-14T13:00:00Z", body: "at the write" })]) })), FOLDED), "a comment made exactly at the entry's latest write holds the ticket: the span's end is in it");
+    // Review pass 12: the span's start is not in it. A comment made exactly at the add (12:00) is the window's, which
+    // ends at the add inclusive, and no fold.
+    const atAdd = feedbackFor(pr([item({ at: "2026-12-14T12:00:00Z", body: "at the add" })]), RULES, Date.parse("2026-12-14T10:00:00Z"), Date.parse("2026-12-14T12:00:00Z"), Date.parse("2026-12-14T13:00:00Z"));
+    ok(atAdd.reasons.length === 0 && atAdd.items.length === 1 && atAdd.items[0]!.body === "at the add" && reasons(rewritten, facts({ feedback: pr([item({ at: "2026-12-14T12:00:00Z", body: "at the add" })]) })).length === 0, `a comment made exactly at agent-rework's add is in the round's items, with no fold reason: the span's start is not in it (${JSON.stringify(atAdd.reasons)})`);
     ok(reasons(rewritten, facts({ feedback: pr([item(), item({ at: "2026-12-14T09:00:00Z", editedAt: "2026-12-14T12:30:00Z" })]) })).length === 0, "a comment made before the window's start (the PR's opening, 10:00) and edited in the span holds nothing: it is no round's, so its edits void nothing");
     ok(reasons(rewritten, facts({ feedback: pr([item(), item({ kind: "review", body: "", reviewState: "APPROVED", at: "2026-12-14T12:30:00Z" })]) })).length === 0, "an approving review with an empty body in the span holds nothing, as the window counts no empty-bodied review");
     ok(has(reasons(rewritten, facts({ feedback: pr([item({ editedAt: "2026-12-14T12:30:00Z" })]) })), FOLDED), "and so does an edit made there");
@@ -300,7 +305,7 @@ export async function selfCheck(): Promise<number> {
     const byTree = reasons(ticket("SMD-1"), counted({ worktrees: [{ path: "/w/pr-100", branch: "agent/smd-1-x", sha: "a".repeat(40) }] }));
     ok(has(byTree, "worktree /w/pr-100") && feedbackReads === 0, "a ticket a worktree on its branch holds makes no feedback read (PR 2 review pass 7)");
     const noHead = reasons(ticket("SMD-1"), counted({}, [run({ pushedHead: "" })]));
-    ok(noHead.join() === "its published run's record (r1) names no pushed head, so whose push its PR's head is can't be told" && feedbackReads === 0, "a published record with no head is held for that, before any read (PR 2 review pass 7)");
+    ok(noHead.join() === "its published run's record (r1) names no pushed head it can read (none written, or a round's entry unreadable), so whose push its PR's head is can't be told" && feedbackReads === 0, "a published record with no head is held for that, before any read (PR 2 review pass 7)");
     const odd = reasons(ticket("SMD-1"), facts({ runs: [run({ tokenKept: false, tokenOdd: true })] }));
     ok(odd.join() === "its published run's (r1) claim's token can't be read: its path is there but isn't a file" && has(reasons(ticket("SMD-1"), facts({ runs: [run({ tokenKept: false })] })), "no longer keeps its claim's token"), "a token path that is there but isn't a file is said as unreadable, a gone one as gone (PR 2 review pass 8)");
     const during = facts({ runs: [run({ lastReadAt: "2026-12-14T11:30:00Z" })], feedback: pr([item({ at: "2026-12-14T11:45:00Z" })]) });

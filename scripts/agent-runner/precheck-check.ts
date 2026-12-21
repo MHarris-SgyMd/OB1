@@ -291,8 +291,9 @@ export async function selfCheck(): Promise<number> {
 
   console.log("a rework round's step 8: its own work exact, its ticket as when the round was taken (SMD-5327 PR 2b)");
   // The ready label's add, as the history the rework board reads holds it: the fixture adds it as the maintainer, while
-  // in real use the runner's move to In Progress adds it (board.ts moveToInProgress, since SMD-5000 PR 2a), which a row
-  // below holds. The rework rule reads the labels' adds for their order alone, never agent-ready's adder.
+  // in real use the runner's own key puts it on, by the label mirror while the ticket is in Backlog (mirror.ts, through
+  // board.ts setReadyLabel, SMD-5000 PR 2b) or by its move to In Progress (board.ts moveToInProgress, SMD-5000 PR 2a),
+  // which a row below holds. The rework rule reads the labels' adds for their order alone, never agent-ready's adder.
   const LABELLED = { createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z", actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, titleChanged: false };
   const READY_NODE = { createdAt: LABELLED.createdAt, updatedAt: LABELLED.updatedAt, actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, toTitle: null };
   const IDS: RoundLabelIds = { reworkLabelId: "L-rework", readyLabelId: "L-ready", handedBackLabelId: "L-back", maintainerId: MAINTAINER };
@@ -357,8 +358,9 @@ export async function selfCheck(): Promise<number> {
   await ok(() => JSON.stringify(roundLabelsOf(rrow(), "ready", IDS)) === JSON.stringify(READY) && roundLabelsOf(rrow({ history: [LABELLED, { ...REWORK_ADD, updatedAt: "2026-12-03T00:00:00.000Z" }] }), "ready", IDS)?.reworkWrittenAt === Date.parse("2026-12-03T00:00:00.000Z") && JSON.stringify(roundLabelsOf(rrow({ labelIds: ["L-back", "L-rework"], history: [LABELLED, BACK_ADD, REWORK_ADD] }), "handed-back", IDS)) === JSON.stringify(BACK) && roundLabelsOf(rrow({ history: [LABELLED] }), "ready", IDS) === null && roundLabelsOf(rrow(), "handed-back", IDS) === null, "roundLabelsOf records the pair and both last adds as the round is taken, or null where either can't be read");
   await ok(() => says(roundReasons({ row: rrow({ labelIds: ["L-ready"] }) }), "not labelled agent-rework") && says(roundReasons({ row: rrow({ history: [LABELLED, { ...REWORK_ADD, actorId: "someone-else" }] }) }), "agent-rework was added by someone-else") && says(roundReasons({ row: rrow({ history: [LABELLED, REWORK_ADD, { ...REWORK_ADD, createdAt: "2026-12-02T00:00:00.000Z", updatedAt: "2026-12-02T00:00:00.000Z", addedLabelIds: [], updatedDescription: true }] }) }), "description changed in the entry of agent-rework's last add"), "agent-rework taken off, added by anyone but the maintainer, or the text edited since its add, is a reason (rework.ts labelProof)");
   await ok(() => {
-    // The runner's own add of agent-ready, as its move to In Progress makes it (board.ts moveToInProgress): by its own
-    // user, or through an app, and agent-rework added by the maintainer after it (review pass 11).
+    // The runner's own add of agent-ready, as the label mirror (board.ts setReadyLabel) or its move to In Progress
+    // (board.ts moveToInProgress) makes it: by its own user, or through an app, and agent-rework added by the maintainer
+    // after it (review pass 11).
     const byRunner = [{ ...LABELLED, actorId: "U-runner" }, { ...LABELLED, actorId: null, botActor: "agent-runner" }];
     return byRunner.every((ready) => {
       const r = rrow({ history: [ready, REWORK_ADD] });

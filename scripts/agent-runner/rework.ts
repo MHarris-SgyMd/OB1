@@ -335,9 +335,9 @@ export function reworkFirstReasons(t: Ticket, runs: PublishedRun[] | { unreadabl
   if (!run.tokenKept) reasons.push(run.tokenOdd ? `its published run's (${run.run}) claim's token can't be read: its path is there but isn't a file` : `its published run (${run.run}) no longer keeps its claim's token`);
   if (run.pushUnsettled !== undefined) reasons.push(`its published run's round ${run.pushUnsettled} may or may not have pushed, so whose push its PR's head is can't be told until a read of GitHub settles it`);
   if (run.readUnreadable !== undefined) reasons.push(`its published run's round ${run.readUnreadable} pushed, but when it read its feedback can't be read, so which feedback its push answered can't be told`);
-  // A record with no head can't tell the runner's push from anyone's (PR 2 review pass 7); an unsettled push's empty
-  // head is said above.
-  if (run.pushUnsettled === undefined && run.pushedHead === "") reasons.push(`its published run's record (${run.run}) names no pushed head, so whose push its PR's head is can't be told`);
+  // A record with no head can't tell the runner's push from anyone's (PR 2 review pass 7), nor can one whose rounds
+  // can't be read (record.ts `readRounds`, SMD-5327 PR 2b review pass 12); an unsettled push's empty head is said above.
+  if (run.pushUnsettled === undefined && run.pushedHead === "") reasons.push(`its published run's record (${run.run}) names no pushed head it can read (none written, or a round's entry unreadable), so whose push its PR's head is can't be told`);
   // Step 0 relabels for a person on a CI failure; while that write is owed the ticket still reads agent-ready, and the
   // relabel could land under a round (review pass 2).
   if (run.relabelOwed) reasons.push(`its published run (${run.run}) still owes a relabel for a person, which step 0 retries: no round until it lands`);

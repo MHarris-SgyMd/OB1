@@ -558,7 +558,8 @@ async function branchAt(fetchImpl: Fetch, repo: string, token: string, branch: s
  *     NOT that GitHub holds it: a commit the bare repository already holds is "fetched" with GitHub never asked. The
  *     caller (PR 2c) takes the PR's head from GitHub (`branchHead`, or the PR's read) and compares it with the head
  *     the runner last pushed. No ref is written: until the caller holds the commit under a ref the sweep keeps
- *     (live-run.ts BARE_REFS_KEPT), the next sweep may remove it;
+ *     (live-run.ts BARE_REFS_KEPT), the next sweep may remove it. Never run at once with `fetchMain` on one bare
+ *     repository: both fetch into its one FETCH_HEAD (`appClient`);
  *   - `pushRound`: the round's head pushed under a lease on the head the round started from (pushRoundCommand), after
  *     a check in the bare repository that it descends from that head, made before any token is minted;
  *   - `branchHead`: where the branch is on GitHub now, or null when it isn't there.
@@ -575,6 +576,12 @@ export type RoundGitHub = {
  * closed (cut 3b-3b), and a rework round's fetch, push and read of the branch (`RoundGitHub`, SMD-5327 PR 2b). Each call
  * mints its own token and revokes it when the step is done, so no token outlives its step. No call throws, and nothing
  * any returns carries the token.
+ *
+ * `fetchMain` and `fetchCommit` must never run at once on one bare repository (SMD-5327 PR 2b review pass 12): both
+ * fetch into its one FETCH_HEAD, and while `fetchCommit` checks FETCH_HEAD is the commit it asked for, `fetchMain`
+ * can't check which fetch wrote it, and keeps whatever it names as GITHUB_MAIN_REF, the ref the gate proves `main` by.
+ * The bare repository's lock (live-run.ts lockBareRepo), held by a run, and a run's calls one after another keep them
+ * apart today.
  */
 export function appClient(d: AppClientDeps): GitHubClient & Pick<PublishedGitHub, "deleteBranch"> & RoundGitHub {
   const now = d.now ?? Date.now;

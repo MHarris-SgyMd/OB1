@@ -460,10 +460,10 @@ const changesRequestedReason = (pr: number, by: string[]): string => `a review r
  * `closed`), the ticket's reasons (`roundTicketReasons`; one that is someone's act answers at once), then its PR (merged
  * or closed answers at once, `acted`, its work and reviews unread: review passes 4 and 11), its work
  * (`roundWorkReasons`) and its reviews (a reviewer still requesting changes is a hand-over). agent-rework added
- * again answers `again` (`RoundPrecheckAnswer`) only when nothing else is found but read limits: the PR and the work are
- * read for it too, so another person's act there (another branch, claim or PR on the work, the PR's head moved, the PR
- * merged or closed, a review requesting changes) is still handed over, `acted` (SMD-5327 PR 2b review pass 3). A read
- * that fails throws, as there: the rework label not found among them.
+ * again answers `again` (`RoundPrecheckAnswer`) only when nothing else is found but read limits: the PR, and while it is
+ * open the work and the reviews, are read for it too, so another person's act there (another branch, claim or PR on
+ * the work, the PR's head moved, the PR merged or closed, a review requesting changes) is still handed over, `acted`
+ * (SMD-5327 PR 2b review pass 3). A read that fails throws, as there: the rework label not found among them.
  *
  * The maintainer's feedback on the PR is not read again here (an item edited or withdrawn while the round worked):
  * whether step 8 reads it again is PR 2c's to decide (SMD-5327 PR 2b review pass 1). Own work is exact at the start

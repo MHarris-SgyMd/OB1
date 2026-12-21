@@ -308,6 +308,13 @@ export async function selfCheck(): Promise<number> {
       ok(againHead.rounds === 1, "a round marked `again` that wrote a head is counted all the same, so its push is read");
       // Review pass 4: the next round's number is past every entry's, counted or not.
       ok(withAgain.lastN === 2 && withAgain.rounds === 1 && publishedRun(rec({ rounds: [round(3, "2026-12-16T10:00:00Z", false, null)] }), "file", true).lastN === 3, `the highest entry's number is kept apart from the rounds counted, an \`again\` round's and one never started included (${JSON.stringify(withAgain)})`);
+      // Review pass 12: an entry whose number isn't a whole number from 1 within 2^53 makes the rounds unreadable, never
+      // skipped: the head the runner last pushed is unknown, and the rule holds the ticket.
+      const malformed = [1.5, 0, -3, 1e308].map((n) => publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), round(n, "2026-12-16T10:00:00Z", true, P2)] }), "file", true));
+      const malformedHeld = malformed.map((p) => reworkFirstReasons(ticketFor(), [p], { ...RULES, rounds: 5 }).reasons);
+      ok(malformed.every((p) => p.pushedHead === "" && p.pushUnsettled === undefined && p.lastN === undefined) && malformedHeld.every((h) => h.length === 1 && h[0]!.includes("a round's entry unreadable")), `an entry numbered 1.5, 0, -3 or 1e308 makes the rounds unreadable and holds the ticket for that alone (${JSON.stringify(malformedHeld)})`);
+      const whole = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), round(2, "2026-12-16T10:00:00Z", true, P2)] }), "file", true);
+      ok(JSON.stringify(whole) === JSON.stringify(two) && whole.lastN === 2 && reworkFirstReasons(ticketFor(), [whole], { ...RULES, rounds: 5 }).reasons.length === 0, "entries of whole numbers from 1 read as before");
     });
 
   } catch (e) {

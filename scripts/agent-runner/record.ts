@@ -108,7 +108,7 @@ export const SESSION_UNENDED = "unknown";
 /**
  * One rework round of a published run, as the published run's record keeps it (`RunRecord.rounds`, SMD-5327). Each
  * round number is read once, from the list's last entry for it (review pass 3):
- *   - `n`, the round's number, from 1;
+ *   - `n`, the round's number, a whole number from 1 (any other makes the rounds unreadable: `readRounds`);
  *   - `run`, the round's own run id, whose record says the rest;
  *   - `readAt`, when the round read its feedback from the PR. Only a round whose push landed (`pushed` `yes`) moves the
  *     feedback's window to it, so feedback made after it is the next round's: a round that pushed nothing acted on
@@ -177,10 +177,17 @@ export const roundPushOf = (x: ReworkRound): ReworkRound["pushed"] => x.pushed ?
  *   - `lastN`, the highest number any entry holds, counted or not (0 when none): the next round's number is past it,
  *     never `counted.length` + 1, since an `again` round is an entry not counted (SMD-5327 PR 2b review pass 4; PR 2c
  *     numbers by it).
+ * An entry that isn't an object, or whose `n` isn't a whole number from 1 within `Number.MAX_SAFE_INTEGER` (past it,
+ * `n + 1` is `n`), makes the record's rounds unreadable, never skipped (review pass 12): nothing of them is read, so the
+ * head the runner last pushed is unknown (`pushedHead` "", none unsettled) and every reader holds or waits as for a
+ * record naming no head (rework.ts `reworkFirstReasons`, `lastPushedHead` null).
  */
 export function readRounds(r: Pick<RunRecord, "rounds" | "head">): { counted: ReworkRound[]; unsettled: number | null; pushedHead: string; lastLanded: ReworkRound | undefined; lastN: number } {
   const byN = new Map<number, ReworkRound>();
-  for (const x of Array.isArray(r.rounds) ? r.rounds : []) if (typeof x === "object" && x !== null && Number.isFinite(x.n)) byN.set(x.n, x);
+  for (const x of Array.isArray(r.rounds) ? r.rounds : []) {
+    if (typeof x !== "object" || x === null || !(Number.isSafeInteger(x.n) && x.n >= 1)) return { counted: [], unsettled: null, pushedHead: "", lastLanded: undefined, lastN: 0 };
+    byN.set(x.n, x);
+  }
   // A head written means the worker ran, whatever `sessionStarted` says (a round killed before its entry said so, or not
   // yet settled by step 0): counted, so its push is read (review pass 4).
   const wroteHead = (x: ReworkRound): boolean => typeof x.pushedHead === "string" && x.pushedHead !== "";
