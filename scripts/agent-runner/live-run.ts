@@ -66,7 +66,7 @@ import { IN_PROGRESS, linearDown, markedLinear, ticketNow } from "./board.ts";
 import { prePublishCheck, type PrecheckDeps } from "./precheck.ts";
 import { shownText } from "./guard.ts";
 import { OBJECT_ID } from "./rebase.ts";
-import { REAL_DEPS, markerAt, runSession, writeNoFollow, type Pinned } from "./session.ts";
+import { REAL_DEPS, claudeMdImport, markerAt, runSession, writeNoFollow, type Pinned } from "./session.ts";
 import { profileHashes, settingsText, type SessionLimits, type SessionPaths } from "./profile.ts";
 import { CLAUDE_DIR, hostNow, loadPackaged, packagesLine, runPackagesProblem, stampReport } from "./install.ts";
 import { pruneUnreached, unreachedObjects } from "./prune.ts";
@@ -961,6 +961,23 @@ export function ensureConfigDir(ctx: Pick<ExecCtx, "runnerGit" | "bareRepo" | "b
 }
 
 /**
+ * Why the base's CLAUDE.md can't be the sessions' user memory, or null: it imports a file, which the launcher refuses
+ * (session.ts configDirProblem, SMD-5562), or git can't say whether the base holds one. Read before the claim, so such
+ * a CLAUDE.md on main refuses the run, about the run, rather than each ticket the tick takes failing its worker session
+ * as a work failure. A base with no CLAUDE.md is none: ensureConfigDir writes an empty one.
+ */
+export function baseClaudeProblem(git: GitRun, bareRepo: string, base: string): string | null {
+  // ls-tree tells a base without the file (no output) from one git can't read (an error); `cat-file -e` fails alike for both.
+  const has = git(["-C", bareRepo, "ls-tree", "--name-only", base, "--", "CLAUDE.md"]);
+  if (has.code !== 0) return `git can't list the base ${shownText(base, 40)} (${shownText(has.stderr.trim(), 160)}), so whether it holds a CLAUDE.md the sessions would load is unknown`;
+  if (has.stdout.trim() === "") return null;
+  const show = git(["-C", bareRepo, "show", `${base}:CLAUDE.md`]);
+  if (show.code !== 0) return `git can't show the base's CLAUDE.md (${shownText(show.stderr.trim(), 160)}), which the sessions load as their user memory`;
+  const imported = claudeMdImport(show.stdout);
+  return imported === null ? null : `main's CLAUDE.md at ${base.slice(0, 9)} imports @${shownText(imported, 80)}: every session would read that file and send it to the model, so the launcher refuses the sessions and no ticket is taken until main's CLAUDE.md drops it`;
+}
+
+/**
  * The bot identity the sessions commit with (GIT_CONFIG_GLOBAL): a fixed file in the state directory, rewritten each
  * run never through a link (SMD-4773), readable by the sessions' git (0644). Its path, or a problem, not a throw.
  */
@@ -1210,6 +1227,8 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
         // What the probe stamp makes of its binary, its install and the host, said before --execute is tried (SMD-4491).
         ...stampReport(state, installDir(), await hostNow()).lines.map((l) => `  stamp:    ${l.ok ? "" : "NO — "}${l.text}`),
         ((held) => `  packages: ${held.ok ? "" : "NO — "}${held.text}`)(packagesLine(io.git, state, installDir())),
+        // Main's CLAUDE.md, which an execute reads before its claim (SMD-5562 review pass 2).
+        ((said) => `  CLAUDE.md: ${said === null ? "imports no file: the sessions may load it" : `NO — ${said}`}`)(baseClaudeProblem(io.git, bareRepo, bare.base)),
         // Every gated run runs the container suites: a podman missing or down is said here, before a PR body says it.
         `  suites:   ${suitesLine}`,
         ...publishLines,
@@ -1486,6 +1505,10 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
   const install = env.install ?? installDir();
   const packagesProb = runPackagesProblem(io.git, state, install);
   if (packagesProb) return refuse(`the install's packages don't hold: ${packagesProb}`);
+  // Main's CLAUDE.md, the sessions' user memory (SMD-5562): one that imports a file refuses the run itself, before
+  // the claim. Read through the runner's git, before the checks below that are macOS's, so the self-check reaches it.
+  const claudeProb = baseClaudeProblem(io.git, bareRepo, base);
+  if (claudeProb) return refuse(claudeProb);
   const devGit = developerGit();
   if (devGit === null) return refuse("no git in the active developer directory (xcode-select -p)");
 
