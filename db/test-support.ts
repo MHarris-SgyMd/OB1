@@ -102,6 +102,10 @@ const TABLES = [
   // first's CASCADE takes the helpers taking its row type, and its triggers.
   "ticket_approvals",
   "approval_deciders",
+  // 176's ticket text provenance (SMD-5001): no foreign key either way — a
+  // record names its ticket by key and its writer by agent id. Its CASCADE
+  // takes the helper taking its row type, and its triggers.
+  "ticket_text_provenance",
   // 132's operator's weights (SMD-4193 PR 2): no foreign key either way; its CASCADE takes its triggers.
   "priority_weight_settings",
   // 142's priority findings (SMD-3671): no foreign key either way — a finding names its statements by id.
@@ -507,6 +511,20 @@ const FUNCTIONS = [
   "ob1_approval_json(ticket_approvals)",
   "ob1_approval_read(ticket_approvals, text, text)",
   "ob1_approval_begin(text, text)",
+  // 176 (SMD-5001): ticket text provenance — the three calls, the triggers'
+  // function and the helpers (the one taking ticket_text_provenance's row
+  // type goes with its CASCADE, and is named anyway).
+  "record_ticket_text(text, jsonb, text, text, text, jsonb)",
+  "withdraw_ticket_text(uuid, jsonb)",
+  "ticket_text_provenance(text, text, text)",
+  "ob1_text_provenance_guard()",
+  "ob1_text_sources(jsonb)",
+  "ob1_text_source_class(text, text, integer)",
+  "ob1_text_class(text, text, text, integer)",
+  "ob1_text_record_json(ticket_text_provenance)",
+  "ob1_text_pins(text, text, text)",
+  "ob1_text_writer_named(jsonb, text)",
+  "ob1_text_writer_kind(text, text)",
   "ob1_priority_projection_drift()",
   "ob1_rebuild_priority_projection()",
   "ob1_priority_assertions_guard()",
@@ -691,8 +709,8 @@ const FUNCTIONS = [
 
 /**
  * The two catalog reads a COMMENT-asserting section makes, as SQL text: both
- * clients take a string with positional parameters (PGlite's `db.query(text,
- * params)`, Bun's `sql.unsafe(text, params)`), so one spelling serves
+ * clients take a string with positional parameters (the schema suite brain's
+ * `db.query(text, params)`, Bun's `sql.unsafe(text, params)`), so one spelling serves
  * test-schema and test-upgrade without a query callback. `$1` is the table
  * (cast to regclass), `$2` the column; the row's one field is `c`. Dropped
  * columns keep a pg_attribute row under a mangled name and are excluded.

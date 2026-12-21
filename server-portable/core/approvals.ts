@@ -10,15 +10,16 @@
 // actor: any key with the read tool reads every approval, reasons included.
 
 import type { Principal } from "../auth.ts";
-import { ApprovalInputRefused, type Approval, type ApprovalCopy, type ApprovalsRead } from "../approvals.ts";
+import { ApprovalInputRefused, type Approval, type ApprovalCopy, type ApprovalsRead, type TextClass } from "../approvals.ts";
 import { asked, unattributedAs } from "./caller.ts";
 import type { Ctx } from "./context.ts";
 import { ok, refuse, type Outcome } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
 import { actorOf } from "./writes.ts";
 
-export type ApproveTicketResult = { outcome: "approved" | "unchanged"; approval: Approval; replaced: string | null; copy: ApprovalCopy | null };
-export type ApproveTicketCode = "WRITE_SCOPE_REQUIRED" | "APPROVAL_UNATTRIBUTED" | "REFUSED_NOT_A_DECIDER" | "REFUSED_NO_ACTIVE_KEY" | "APPROVAL_NO_BOARD_COPY" | "APPROVAL_TEXT_DIFFERS" | "REFUSED_APPROVAL_INPUT";
+/** provenance: 176's class of the text approved, for a decider not of operator kind; null for an operator's. */
+export type ApproveTicketResult = { outcome: "approved" | "unchanged"; approval: Approval; replaced: string | null; copy: ApprovalCopy | null; provenance: TextClass | null };
+export type ApproveTicketCode = "WRITE_SCOPE_REQUIRED" | "APPROVAL_UNATTRIBUTED" | "REFUSED_NOT_A_DECIDER" | "REFUSED_NO_ACTIVE_KEY" | "APPROVAL_NO_BOARD_COPY" | "APPROVAL_TEXT_DIFFERS" | "REFUSED_UNTRUSTED_TEXT" | "REFUSED_APPROVAL_INPUT";
 export type WithdrawTicketApprovalResult = { outcome: "withdrawn" | "nothing_to_withdraw"; withdrawn: Approval[] };
 export type WithdrawTicketApprovalCode = "WRITE_SCOPE_REQUIRED" | "APPROVAL_UNATTRIBUTED" | "REFUSED_APPROVAL_INPUT";
 export type TicketApprovalsResult = ApprovalsRead;
@@ -51,7 +52,7 @@ export async function approveTicket(ctx: Ctx, principal: Principal, input: Input
   }));
   if (a instanceof ApprovalInputRefused) return inputRefused(a);
   if ((a.outcome === "approved" || a.outcome === "unchanged") && a.approval) {
-    return ok({ outcome: a.outcome, approval: a.approval, replaced: a.replaced, copy: a.copy });
+    return ok({ outcome: a.outcome, approval: a.approval, replaced: a.replaced, copy: a.copy, provenance: a.provenance });
   }
   const ticket = ticketOf(input.ticket);
   switch (a.code) {
@@ -66,6 +67,13 @@ export async function approveTicket(ctx: Ctx, principal: Principal, input: Input
     }
     case "TEXT_DIFFERS":
       if (a.differs && a.copy) return refuse({ code: "APPROVAL_TEXT_DIFFERS", retryable: false, ticket, differs: a.differs, copy: a.copy });
+      break;
+    // 176 (SMD-5001): a decider not of operator kind approves only trusted text.
+    case "UNTRUSTED_TEXT":
+      if (a.provenance) {
+        const p = a.provenance;
+        return refuse({ code: "REFUSED_UNTRUSTED_TEXT", retryable: false, ticket, textClass: p.class, why: p.why, outside: p.outside, unchecked: p.unchecked });
+      }
   }
   throw new Error("approve_ticket answered an outcome this server does not read");
 }

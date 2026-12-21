@@ -325,7 +325,7 @@ export function grantedViews(groups?: readonly string[]): string[];
 export function grantedSequences(groups?: readonly string[]): string[];
 /** Every function (with argument types) named across the given groups (default: all), in order, de-duplicated. */
 export function grantedFunctions(groups?: readonly string[]): string[];
-/** One SELECT returning { kind, name, present } for each object, in order — to_regclass for tables and sequences, to_regprocedure for functions; runs under Bun's SQL and PGlite alike. */
+/** One SELECT returning { kind, name, present } for each object, in order — to_regclass for tables and sequences, to_regprocedure for functions; runs under Bun's SQL and the schema suite's brain alike. */
 export function grantPresenceSql(objects: readonly GrantObject[]): string;
 /** GRANT statements giving `role` the privileges the given groups need; `present` (object names) skips absent objects; the role is quoted. */
 export function grantStatements(role: string, opts?: { groups?: readonly string[]; present?: Set<string> | null }): string[];

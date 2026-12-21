@@ -24,7 +24,7 @@ import {
   substituteMigration,
 } from "../config.mjs";
 import { createAssert, oneHot } from "../test-support.ts";
-import { closeEngine, engineName, engineVariant, openBrain, type Brain } from "../suite-database.ts";
+import { closeEngine, engineName, openBrain, type Brain } from "../suite-database.ts";
 
 /** db/, which the sections' paths are joined from. */
 export const HERE = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -142,11 +142,11 @@ export async function partEnds(db: Brain, meta: ImportMeta): Promise<void> {
     if (!refusedFiles.has(path)) {
       assert(false, `${path} called partEnds(), which only a part directly in db/test-schema/ does: a new migration's section goes at the end of the last part, as db/test-schema.ts's header says`);
     }
-    if (meta.main && path !== join(HERE, "test-schema.ts")) tally.report(engineVariant(`outside the parts, width ${EMBEDDING_DIM}`));
+    if (meta.main && path !== join(HERE, "test-schema.ts")) tally.report(`outside the parts, width ${EMBEDDING_DIM}`);
     return;
   }
   ended.add(name);
-  if (meta.main) tally.report(engineVariant(`part ${name.replace(/^part-|\.ts$/g, "")}, width ${EMBEDDING_DIM}`));
+  if (meta.main) tally.report(`part ${name.replace(/^part-|\.ts$/g, "")}, width ${EMBEDDING_DIM}`);
 }
 /**
  * The entry's last statement, `await suiteEnds(\`width ${EMBEDDING_DIM}\`)`: a failed row for each part that did not
@@ -163,7 +163,7 @@ export async function suiteEnds(variant: string): Promise<never> {
     assert(false, `db/test-schema/${f} ran to its end before the report: it opened and had not ended. A part ends with \`await partEnds(db, import.meta)\`, and the entry imports it with \`await\``);
   }
   await closeEngine();
-  return tally.report(engineVariant(variant));
+  return tally.report(variant);
 }
 
 /**
@@ -334,9 +334,11 @@ function _refusals(d: LastDefiner, r: Restored, file: string): void {
  * review_priority_finding, each with the override step or kind (SMD-5390),
  * and needs no entry: the one other function each file defines (138's
  * ob1_priority_closed_json, 142's ob1_priority_activity) only that file
- * holds, so no re-apply reverts it.
+ * holds, so no re-apply reverts it. 176 is 174's approve_ticket and
+ * ob1_approval_read, held to the text's class (SMD-5001), and carries 174: a
+ * restore of either re-runs 174, whose helpers 176's bodies call, then 176.
  */
-const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"] };
+const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"], "176": ["174"] };
 /** The text of the file that last defines `fn`: [20] reads its `requires:` header, as migrate.ts does. */
 export function lastDefinerText(fn: string): string {
   return readFileSync(join(MIGRATIONS, lastDefinerFile(fn)), "utf8");
