@@ -489,7 +489,8 @@ console.log("\n[8b] match_thoughts applies the metadata filter inside the candid
   // sits ABOVE the database level in precedence (so the seed cannot undo it),
   // and the ninth-pass guard let it suppress the seed for every other role.
   // Session-level SET stands in for ALTER ROLE here — both report a non-shared
-  // source, and a role's setting would reach every database on the server — so:
+  // source, and a role's setting applies at its next login, which a brain, one
+  // connection, never makes — so:
   // clear the database row, set the value in the session, re-apply, and the row
   // must come back.
   await db.exec((await db.query<{ q: string }>(`SELECT format('ALTER DATABASE %I RESET hnsw.max_scan_tuples', current_database()) AS q`)).rows[0].q);
@@ -2813,7 +2814,7 @@ console.log("\n[25] Migration 025: derived_from / supersedes, their constraints,
   // the successor survives, and the derived_from GIN row is left as-is (the
   // ancestor id lingers there deliberately — derived_from is a historical
   // record, not a live FK; only supersedes is enforced). Full delete behaviour
-  // (the audit row) is db/test-live.ts's, against a real Postgres.
+  // (the audit row) is db/test-live.ts's.
   await db.query(`DELETE FROM thoughts WHERE id = $1`, [parent]);
   const after = (await db.query<{ c: number; s: string | null }>(
     `SELECT count(*)::int AS c, max(supersedes::text) AS s FROM thoughts WHERE id = $1`, [child])).rows[0];
@@ -3729,8 +3730,8 @@ console.log("\n[33] Migration 033: both capture forms take the fingerprint lock,
     "…the one fingerprint lock in the body, taken whenever content arrives rather than only when the row does not own the key");
   assert(/ob1:unchanged-edit-not-duplicate/.test(edit) && /v_existing\.content_fingerprint = v_fingerprint THEN/.test(edit), "…keeping 018's sentinel and its owns-the-key shortcut for the lookup");
   assert(/ob1:capture-takes-fingerprint-lock/.test(two) && /ob1:capture-takes-fingerprint-lock/.test(three), "…and both capture bodies carry the ob1:capture-takes-fingerprint-lock sentinel preflight reads");
-  // Its source takes no lock of its own (pg_locks lists a lock once however often it is taken, so no read of them shows
-  // that)…
+  // Its source takes no lock of its own: the read below would see a lock on another key, but not the fingerprint's
+  // taken again (pg_locks lists a lock once however often it is taken) or one in the classes it leaves out…
   assert(!/ob1:capture-takes-fingerprint-lock/.test(four) && !/pg_advisory_xact_lock/.test(four), "the 4-argument form carries no lock sentinel and takes no lock of its own: it delegates to the 3-argument body");
   // …and the lock it holds is the 3-argument body's: a windowed capture, held open, holds one advisory lock of the
   // write path's, the fingerprint's (068's projection locks, the two-key form in classes 22560–22562, are left out, as
@@ -4024,8 +4025,8 @@ console.log("\n[34] Migration 034: query_log shape + CHECKs, the export join, an
   await db.exec(`DELETE FROM query_log WHERE query IN ('half a day past the window', 'half a day inside the window')`);
   // The same now(), on purpose: a row logged in the prune's own transaction is
   // kept — the strict bound the COMMENT states ("older than now()"). now() is
-  // the transaction's start on Postgres proper too; only the clock's grain
-  // differs, and strictness decides only this equality: a `<=` bound, or one
+  // the transaction's start, whatever the clock's grain, and strictness decides
+  // only this equality: a `<=` bound, or one
   // read from clock_timestamp(), fails this assertion and no other here.
   await db.transaction(async (tx) => {
     await tx.exec(`INSERT INTO query_log (kind, tool, query) VALUES ('search', 'search_thoughts', 'logged in the prune''s own transaction')`);

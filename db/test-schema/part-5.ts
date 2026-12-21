@@ -3841,7 +3841,7 @@ console.log("\n[138] Migration 153: a pr: or version: subject key names its repo
 
     // The locks: the door takes the repository lock shared, the setter exclusive, so neither interleaves with the other.
     type Tx = { query: <T>(s: string, p?: unknown[]) => Promise<{ rows: T[] }> };
-    // This connection's locks alone (pid): another run on the same server holds its own.
+    // This connection's locks alone (pid), the transaction's.
     const repoLock = async (tx: Tx) => (await tx.query<{ m: string }>(`SELECT string_agg(l.mode, ',') AS m FROM pg_locks l
         WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() AND ((l.classid::bigint << 32) | l.objid::bigint) = hashtextextended('ob1:subject-repo', 0)`)).rows[0].m;
     let doorMode: string | null = null, setterMode: string | null = null, ticketMode: string | null = "unread";
@@ -4065,7 +4065,7 @@ console.log("\n[139] Migration 154: a settled part that is no longer a judgement
       `the settle's comment names ${NUM}; the validity read's keeps 149's and says what ${NUM} adds, STABLE and SECURITY INVOKER still; the three sentinels (${meta.d}/${meta.v})`);
     // The settle's order, from its source, since one connection cannot show which lock came first: the level check,
     // then the supersession advisory lock, then the row, then the two texts, and the delete last. (Review pass 5: the
-    // check's place was read by no row. What one session holds inside the call, a real Postgres shows: [20cq].)
+    // check's place was read by no row. What one session holds inside the call is test-upgrade [20cq]'s, which held it while this suite ran on PGlite.)
     const settleSrc = String((await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = $1::regprocedure`, [SETTLE])).s);
     const at = (needle: string) => settleSrc.indexOf(needle);
     assert(at("IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN") > 0 && at("IF current_setting('transaction_isolation')") < at("PERFORM pg_advisory_xact_lock(")

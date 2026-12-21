@@ -2140,9 +2140,22 @@ console.log("\n[71] Migration 080: p_payload.recapture = 'keep' — a capture-on
   const two = await src(TWO), three = await src(THREE), four = await src(FOUR);
   assert([two, three, four].every((s) => /ob1:recapture-keep-leaves-the-row/.test(s)) && (await functionsNamed("upsert_thought")) === 3,
     `upsert_thought: the sentinel in all three forms, three overloads (its last definer ${lastDefinerOf("upsert_thought")})`);
-  assert(/p_payload->>'recapture' NOT IN \('keep', 'merge'\)/.test(two) && /p_payload->>'recapture' NOT IN \('keep', 'merge'\)/.test(three)
-      && four.indexOf("p_payload->>'recapture' = 'keep'") > 0 && four.indexOf("p_payload->>'recapture' = 'keep'") < four.indexOf("DELETE FROM thought_chunks"),
-    "the 2- and 3-argument forms refuse a word but 'keep' or 'merge'; the 4-argument form returns under 'keep' before it touches the windows");
+  assert(/p_payload->>'recapture' NOT IN \('keep', 'merge'\)/.test(two) && /p_payload->>'recapture' NOT IN \('keep', 'merge'\)/.test(three),
+    "the 2- and 3-argument forms refuse a word but 'keep' or 'merge'");
+  // The 4-argument form returns under 'keep' before it touches the windows: a windowed row re-captured under 'keep'
+  // with other windows keeps its own and their lineage row, and says it wrote none. (Read from the body's order
+  // until SMD-5549: PGlite crashed on a windowed capture.)
+  const windowed = async (payload: Record<string, unknown>, windows: string[]) =>
+    (await one<{ r: Cap & { chunks: number } }>(`SELECT upsert_thought('[71] a windowed thought', $1::jsonb, $2::vector, $3::jsonb) AS r`,
+      [JSON.stringify(payload), unit(2), JSON.stringify(windows.map((c, k) => ({ content: c, embedding: unit(k) })))])).r;
+  const windowsAndRow = async (id: string) => JSON.stringify(await one(`SELECT (SELECT string_agg(content, ',' ORDER BY chunk_index) FROM thought_chunks WHERE thought_id = $1::uuid) AS w,
+      (SELECT produced_by || ':' || (recipe->>'count') FROM derivations WHERE artifact_kind = 'chunks' AND artifact_id = $1::uuid) AS lin`, [id]));
+  const wFirst = await windowed({ metadata: {}, actor: WRITER, embedding_model: EMBEDDING_MODEL }, ["w0", "w1"]);
+  const wBefore = await windowsAndRow(wFirst.id);
+  const wKept = await windowed({ metadata: {}, actor: HOOK, embedding_model: EMBEDDING_MODEL, recapture: "keep" }, ["other"]);
+  assert(wBefore === '{"w":"w0,w1","lin":"capture:2"}' && wKept.id === wFirst.id && wKept.existed === true && wKept.chunks === 0 && (await windowsAndRow(wFirst.id)) === wBefore,
+    `the 4-argument form under 'keep' leaves a windowed row's windows and their lineage row, and says it wrote none (${wBefore} → ${await windowsAndRow(wFirst.id)}, ${wKept.chunks} chunks)`);
+  await db.query(`DELETE FROM thoughts WHERE id = $1::uuid`, [wFirst.id]);
   assert(/ob1:re-capture-writes-no-provenance/.test(three) && /ob1:write-stamps-trust/.test(three) && /ob1:derivation-recorded-with-its-artifact/.test(three) && /ob1:capture-appends-then-projects/.test(three),
     "…073's body carried: 035's, 060's, 061's and 073's sentinels in the 3-argument form");
   const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [THREE])).c ?? "";

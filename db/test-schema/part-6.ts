@@ -1977,7 +1977,7 @@ console.log("\n[149] Migration 164: the settled parts that stand on a thought â€
     // one call written out, the literal 500. A body that answered and cost the same failed them, and a comment
     // naming a helper would have. Those are out: the cost is held by counting calls, below, and the answers by the
     // rows. What stays is what no row can see: the catalog's facts, the sentinels, and the two clauses a plan is
-    // read from, kept as source while this suite ran on PGlite, whose planner (it ran with enable_seqscan off) would not show them.
+    // read from, which a brain this small plans with no index scan; test-upgrade [20cz] measures the plan on 600 thoughts.
     const meta = await one<{ d: boolean; v: string; cols: string; cfg: string | null }>(`SELECT p.prosecdef AS d, p.provolatile AS v, array_to_string(p.proconfig, ',') AS cfg,
         array_to_string(array(SELECT n FROM unnest(p.proargnames, p.proargmodes) AS u(n, m) WHERE m = 't'), ',') AS cols FROM pg_proc p WHERE p.oid = $1::regprocedure`, [SIG]);
     const comment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [SIG])).c ?? "";
