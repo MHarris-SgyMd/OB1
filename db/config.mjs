@@ -533,7 +533,7 @@ export function startRefusalRemedy(kind, worker) {
     // deny), after up -d coordinator for a change to deploy/.env (review pass 3, walkthrough: compose run reads
     // deploy/.env afresh, a running coordinator keeps its own).
     case "key": return "the extraction key is extract-entities.ts's to switch (bun db/extract-entities.ts --switch-key, deploy/README.md's \"Changing the model\"), or, where only the model differs and not the prompt version, set OB1_METADATA_MODEL back to the recorded key's model; a subject pool another run named is the sweep's to switch, which pools again, in the stack (podman compose -f deploy/compose.yaml run --rm --no-deps coordinator db/coordinator.ts run extract --subjects --switch-key --limit 1, with the -f files and -p the stack was started with, docker compose alike, after up -d coordinator for a change to deploy/.env; the scheduler's runs take the rest), or set OB1_SUBJECT_REASONING back to the named pool's in deploy/.env and recreate the coordinator (up -d coordinator) — the log names which";
-    case "identity": return "an unset OB1_WORKER_KEY needs a key minted (cd server-portable && bun keygen.ts --name workers --scope capture): its line in MCP_ACCESS_KEYS, the raw key in OB1_WORKER_KEY, then recreate the coordinator (up -d coordinator); OB1_WORKER_KEY set without MCP_ACCESS_KEYS needs both, as the server has them; a revoked, unlisted or forward-scope worker key needs a new one (cd server-portable && bun keygen.ts --name <worker> --scope capture): its hash in MCP_ACCESS_KEYS, the raw key in OB1_WORKER_KEY, then recreate the coordinator (up -d coordinator)";
+    case "identity": return "an unset OB1_WORKER_KEY needs a key minted (cd server-portable && bun keygen.ts --name workers --scope capture): its line in MCP_ACCESS_KEYS, the raw key in OB1_WORKER_KEY, then recreate the coordinator (up -d coordinator); OB1_WORKER_KEY set without MCP_ACCESS_KEYS needs both, as the server has them; a revoked or unlisted worker key, or a service's (forward, run or coordinate scope), needs a new one (cd server-portable && bun keygen.ts --name <worker> --scope capture): its hash in MCP_ACCESS_KEYS, the raw key in OB1_WORKER_KEY, then recreate the coordinator (up -d coordinator)";
     case "model": return "pull the model its log names, or set OB1_JUDGE_MODEL or OB1_EXTRACT_ESCALATE_MODEL to one the provider serves — OB1_METADATA_MODEL names the extraction key, so another one there is the key's switch too (bun db/extract-entities.ts --switch-key)";
     case "provider": return "the provider refused the chat request: check the chat endpoint's key and base URL (OB1_CHAT_API_KEY and OB1_CHAT_BASE_URL, else OB1_LLM_API_KEY and OB1_LLM_BASE_URL), and the account's credit where it answered 402";
     case "tables": return "apply the migrations as the tables' owner (cd db && bun migrate.ts --url <the owner's url>); or, the subject sweep's, grant the roles its log names what it names — its own the door's and the pool's grants, and before the first pool is named each capturing role the claims' (cd db && bun migrate.ts --url <the owner's url> --grant <role> --groups …)";
@@ -1314,7 +1314,7 @@ export function versionAtLeast(version, major, minor = 0, patch = 0) {
 
 /**
  * The compose service names a model endpoint may live at — the `ollama`
- * service deploy/compose.yaml's `local-models` profile adds. preflight.ts
+ * service deploy/compose.yaml's `local-models` profile adds. preflight
  * passes these to isLocalHostname (a service name is local: the compose
  * network), and check 14 of scripts/check-consistency.ts holds
  * compose.yaml's OB1_LLM_BASE_URL fallback to one of them — so the address
@@ -1682,12 +1682,19 @@ export const ROLE_GRANTS = Object.freeze({
   // no server role can name a decider: declare_approval_decider is the
   // operator's, by psql. The copy is read from thought_sources and a key's
   // revocation from ob1_agent_keys, the server group's SELECTs.
+  // Ticket text provenance (176, SMD-5001): record_ticket_text adds a record
+  // and closes the writer's open one of the same text (INSERT, UPDATE: the
+  // trigger refuses any change but a window's close), withdraw_ticket_text
+  // closes one (UPDATE), and ticket_text_provenance, approve_ticket and
+  // ticket_approvals read them (SELECT). A cited thought's trust is read from
+  // thoughts, the server group's SELECT.
   claims: Object.freeze([
     Object.freeze({ table: "work_claims", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "115" }),
     Object.freeze({ table: "work_claim_cap_settings", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "140" }),
     Object.freeze({ table: "work_claim_waits", privileges: Object.freeze(["SELECT", "INSERT"]), since: "158" }),
     Object.freeze({ table: "ticket_approvals", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "174" }),
     Object.freeze({ table: "approval_deciders", privileges: Object.freeze(["SELECT"]), since: "174" }),
+    Object.freeze({ table: "ticket_text_provenance", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE"]), since: "176" }),
   ]),
   // A closed ticket's claims (118, SMD-3600): board-sync's role ends every
   // unreleased claim on a ticket the brain records as settled, through
@@ -2073,7 +2080,7 @@ export function grantedFunctions(groups = ROLE_GRANT_GROUPS) {
  * `public`, as rows { kind, name, present } in the order given — tables and
  * sequences through to_regclass, functions through to_regprocedure (which takes
  * the argument types as the row spells them). The same text runs under Bun's
- * SQL (`migrate.ts --grant`) and PGlite (test-schema [40]), so the two cannot
+ * SQL (`migrate.ts --grant`) and test-schema [40]'s brain, so the two cannot
  * disagree on what "present" means. Names are config's own literals, quoted as
  * SQL strings all the same.
  */

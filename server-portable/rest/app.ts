@@ -9,7 +9,7 @@
 
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { authenticate, bearerOf, canRead, CLIENT_SCOPES, hashKey, headerKeys, parseKeyRecords, queryOf, type AuthConfig, type Principal } from "../auth.ts";
+import { authenticate, bearerOf, canRead, CLIENT_SCOPES, hashKey, headerKeys, isClientScope, parseKeyRecords, queryOf, type AuthConfig, type Principal } from "../auth.ts";
 import type { AgentOutcome } from "../agents.ts";
 import { HEALTH_DEADLINE_MS, SPECS, type Core } from "../core/index.ts";
 import { failure, refusalValue, RETRY_AFTER_SECONDS, type Refusal } from "../core/refusal.ts";
@@ -94,10 +94,10 @@ const STANDING_INPUT = z.object({
 
 /**
  * The digests of the keys a caller may present, as the key list holds them now: each listed key of a caller's scope,
- * and the old single key's. A forwarder's key is no caller's.
+ * and the old single key's. A service's key (a forwarder's, a run key, the coordinator's) is no caller's.
  */
 function callerDigests(cfg: AuthConfig): Set<string> {
-  const digests = new Set(cfg.MCP_ACCESS_KEYS ? parseKeyRecords(cfg.MCP_ACCESS_KEYS).keys.filter((k) => CLIENT_SCOPES.includes(k.scope)).map((k) => k.sha256) : []);
+  const digests = new Set(cfg.MCP_ACCESS_KEYS ? parseKeyRecords(cfg.MCP_ACCESS_KEYS).keys.filter((k) => isClientScope(k.scope)).map((k) => k.sha256) : []);
   if (cfg.MCP_ACCESS_KEY) digests.add(hashKey(cfg.MCP_ACCESS_KEY));
   return digests;
 }

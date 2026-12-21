@@ -832,6 +832,15 @@
  *      another the list names: it is a module of the runner's directory,
  *      loaded through install.ts loadPackaged alone, which asks a run's
  *      check of the install's packages first
+ *  67. CLAUDE.md holds no `@` the agent runner refuses as an import
+ *      (SMD-5562). Its sessions load main's CLAUDE.md as user memory, and
+ *      Claude Code reads a CLAUDE.md's `@path` imports from anywhere and
+ *      sends them to the model, so the runner refuses an `@` before a
+ *      character that isn't white space unless an ASCII letter or digit
+ *      stands just before it (session.ts claudeMdImport), and a run on
+ *      such a main stops before it claims anything. Held here, so the pull
+ *      request that would add one finds it first; an address passes. Its
+ *      probes pin the reader it shares with the runner
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -852,6 +861,7 @@ import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_
 import { BRAIN_VERSION, REPO_URL, migrationSha, readReleases, schemaVersionValue, semverCompare } from "../db/version.mjs";
 import { RECORD_HEADINGS, REVIEW_TABLES_BEFORE, REVIEW_TABLE_ENTRIES, fragmentProblems, fragmentRecord, parseFragment, recordTitle, reviewTableProblems, reviewTables, tablePrint } from "./fragments.ts";
 import { MECHANISMS } from "./commit-grammar.ts";
+import { claudeMdImport, claudeMdImportAt } from "./agent-runner/session.ts";
 import commitlintConfig from "./commitlint.config.ts";
 import { DEFAULT_WORKFLOWS, DEFAULT_WORKFLOW_PATHS } from "./ci-step-times.ts";
 import { ASSETS, renderNotes } from "./release-artifacts.ts";
@@ -5810,7 +5820,7 @@ const AGGREGATE_ENV_KEYS = ["NEEDS", "MAY_SKIP"];
  * skip it: publish-test-counts, on a push to main, where nothing is gated.
  */
 const CHANGES_JOB = "changes";
-const AGGREGATE_GATED = ["portable-server", "db-schema", "db-schema-pg", "replay-gate", "db-live", "data-layer", "preflight-rest", "deploy-stack", "deploy-stack-brains", "deploy-stack-auth", "deploy-stack-observability", "auth-poc"];
+const AGGREGATE_GATED = ["portable-server", "db-schema", "replay-gate", "db-live", "data-layer", "preflight-rest", "deploy-stack", "deploy-stack-brains", "deploy-stack-auth", "deploy-stack-observability", "auth-poc"];
 const gatedIf = (job: string): string =>
   `\${{ !cancelled() && (needs.${CHANGES_JOB}.result != 'success' || (needs.${CHANGES_JOB}.outputs.code != 'false' && !contains(format(' {0} ', needs.${CHANGES_JOB}.outputs.skip), ' ${job} '))) }}`;
 /**
@@ -11468,23 +11478,23 @@ const DOC_TOKEN = /[A-Za-z0-9_.\-/]*[A-Za-z0-9_\-]\.(?:md|png|jpe?g|gif|webp|svg
 const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "AGENTS.md": { by: ["recipes/openclaw-taskflow-work-log/examples/writeback.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named by the session-capture hook's test, which repo-consistency runs, in a recipe's example payload, and in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, none read)" },
   "CHANGELOG.md": { by: ["scripts/assemble-release.ts", "scripts/check-landing.ts", "scripts/fragments.ts", "scripts/release-artifacts.ts"], why: "read by release-artifacts.ts's notes mode, which release-steps.yml alone runs, called by release.yml; the rest are repo-consistency's or the cut's" },
-  "CLAUDE.md": { by: ["db/sql-rules.mjs", "db/test-schema/part-2.ts", "scripts/agent-runner/brief.ts", "scripts/agent-runner/checks-probe.ts", "scripts/agent-runner/live-run-check.ts", "scripts/agent-runner/live-run.ts", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named in messages, in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, not read), by the brief as a house rule the session follows from its own copy, by the executor as the base commit's CLAUDE.md it extracts into a run's config directory at run time (its self-check plants a link at that path in a temp directory, SMD-4773; neither reads the repo's), and by the checks probe, which copies the CLAUDE.md of a clone of origin/main it makes at run time into its session's config directory (SMD-4973; no CI job runs it)" },
+  "CLAUDE.md": { by: ["db/sql-rules.mjs", "db/test-schema/part-2.ts", "scripts/agent-runner/brief.ts", "scripts/agent-runner/checks-probe.ts", "scripts/agent-runner/live-run-check.ts", "scripts/agent-runner/live-run.ts", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/session.ts"], why: "named in messages, in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, not read), by the brief as a house rule the session follows from its own copy, by the executor as the base commit's CLAUDE.md it extracts into a run's config directory at run time and reads before its claim (SMD-5562) (its self-check plants a link at that path in a temp directory, SMD-4773; neither reads the repo's), by the checks probe, which copies the CLAUDE.md of a clone of origin/main it makes at run time into its session's config directory (SMD-4973; no CI job runs it), and by the launcher, which reads a run's config directory's copy before a session to refuse one that imports a file (SMD-5562), never the repo's" },
   "CONTRIBUTING.md": { by: ["scripts/check-landing.ts"], why: "named by check-landing.ts, which repo-consistency runs" },
   "FORK.md": { by: ["deploy/smoke.sh", "evals/eval-graphrag.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "recipes/readwise-import/import-readwise.py", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/changes-index.ts", "integrations/package.json"], why: "named in messages and integrations/package.json's comment; linked by the index changes-index.ts renders into changes/README.md (its writer until SMD-3765), which no gated job runs" },
   "MAINTAINING.md": { by: [".github/ci/reads.sh"], why: "named in the words of reads.sh's warning of a list that holds every folder, as where to read on (SMD-4627); the script never opens it" },
   "README.md": { by: ["db/ingest-records.ts", "integrations/openclaw-agent-memory/plugin/package.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/run-check.ts", "scripts/agent-runner/start-flags-check.ts", "scripts/changes-index.ts", "scripts/update-readme-contributions.ts"], why: "named in messages, by ingest-records.ts as the changes/ file it skips, in a plugin's npm files list, and by the agent-runner probe, gate, brief, bundle and run harnesses' \"README.md\" token (which resolves to the repo root's as well), not read; start-flags-check.ts's token is the runner's README, which it reads (that entry says why it may)" },
-  "SETUP.md": { by: ["recipes/session-capture-hook/test-session-capture.mjs", "server-portable/preflight.ts"], why: "named in preflight's messages and by the hook's test (repo-consistency)" },
-  "db/README.md": { by: ["db/bench-hnsw.ts", "db/ingest-records.ts", "db/test-schema/part-1.ts", "db/test-schema/part-2.ts", "deploy/tier.sh", "evals/eval-jev-gate.ts", "scripts/assemble-release.ts", "scripts/check-landing.ts", "server-portable/brain-info.ts", "server-portable/preflight.ts", "server-portable/render.ts", "server-portable/test-server.ts", "server-portable/test-thoughts.ts"], why: "named in messages and as test data; its suites' counts moved to the wiki (SMD-3614), and no [doc] section reads it" },
+  "SETUP.md": { by: ["recipes/session-capture-hook/test-session-capture.mjs", "server-portable/preflight/local-endpoint.ts"], why: "named in preflight's messages and by the hook's test (repo-consistency)" },
+  "db/README.md": { by: ["db/bench-hnsw.ts", "db/ingest-records.ts", "db/test-schema/part-1.ts", "db/test-schema/part-2.ts", "deploy/tier.sh", "evals/eval-jev-gate.ts", "scripts/assemble-release.ts", "scripts/check-landing.ts", "server-portable/brain-info.ts", "server-portable/preflight.ts", "server-portable/preflight/schema/audit.ts", "server-portable/preflight/schema/capture.ts", "server-portable/preflight/schema/claims.ts", "server-portable/preflight/schema/forget.ts", "server-portable/preflight/schema/ledger.ts", "server-portable/preflight/schema/passes.ts", "server-portable/preflight/schema/workers.ts", "server-portable/render.ts", "server-portable/test-server.ts", "server-portable/test-thoughts.ts"], why: "named in messages and as test data; its suites' counts moved to the wiki (SMD-3614), and no [doc] section reads it" },
   "docs/01-getting-started.md": { by: ["db/test-schema/part-1.ts", "recipes/entity-wiki/generate-wiki.mjs"], why: "named in test-schema [3]'s label (its columns hard-coded) and by scripts no job runs" },
   "docs/agent-runner.md": { by: ["scripts/agent-runner/probes-check.ts", "scripts/agent-runner/run-machine-check.ts", "scripts/agent-runner/start-flags-check.ts"], why: "probes-check.ts names it in its assertion text (the probe list matches the design) and in a refused-path case, and opens no file; start-flags-check.ts reads it for how the start flags are written, and run-machine-check.ts for its four tables of the run's machine (SMD-5374), each in a step repo-consistency runs" },
   "docs/claim-validity.md": { by: ["db/test-schema/part-6.ts"], why: "named in the comment lines of the partly settled mark's migration, which test-schema [150] holds as text against the file; the suite opens no document" },
   "docs/connector-taxonomy.md": { by: ["docs/connector-registry.json", "scripts/connector-registry.ts"], why: "read by connector-registry.ts, which the checker (repo-consistency) runs; the registry names it as its spec" },
   "docs/vendored-disposition.md": { by: ["scripts/connector-registry.ts"], why: "read by connector-registry.ts, which the checker (repo-consistency) runs" },
   "docs/work-claims.md": { by: ["recipes/session-capture-hook/test-session-capture.mjs", "server-portable/render.ts", "server-portable/test-rest-sql.ts", "server-portable/test-server.ts"], why: "named in the claim tools' reply text as the claim rule's reference, and in the suites' assertions of that text, the session hook's among them; none opens it (SMD-5061); the checker reads it, which repo-consistency runs" },
-  "evals/README.md": { by: ["db/config.mjs", "evals/eval-orchestration.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "scripts/check-landing.ts", "server-portable/entities.ts", "server-portable/preflight.ts", "server-portable/test-local-provider.ts", "server-portable/test-thoughts.ts", "evals/consolidate-labels.json"], why: "named in messages, assertion text and a label file's note" },
+  "evals/README.md": { by: ["db/config.mjs", "evals/eval-orchestration.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "scripts/check-landing.ts", "server-portable/entities.ts", "server-portable/preflight/provider.ts", "server-portable/test-local-provider.ts", "server-portable/test-thoughts.ts", "evals/consolidate-labels.json"], why: "named in messages, assertion text and a label file's note" },
   "integrations/openclaw-agent-memory/plugin/README.md": { by: ["integrations/openclaw-agent-memory/plugin/package.json"], why: "in the plugin's npm files list, which no job packs" },
   "jev/README.md": { by: ["db/consolidate.ts", "jev/test-jev.ts"], why: "named in messages" },
-  "jev/h2o/README.md": { by: ["db/consolidate.ts", "server-portable/preflight.ts"], why: "named in preflight's and decide mode's messages" },
+  "jev/h2o/README.md": { by: ["db/consolidate.ts", "server-portable/preflight.ts", "server-portable/preflight/provider.ts"], why: "named in preflight's and decide mode's messages" },
   "recipes/gmail-smart-pull/README.md": { by: ["recipes/gmail-smart-pull/scripts/pull-gmail.mjs"], why: "named by the recipe's own script, which no job runs" },
   "recipes/session-capture-hook/README.md": { by: ["recipes/session-capture-hook/test-session-capture.mjs"], why: "named by the hook's test, which repo-consistency runs" },
   "scripts/agent-runner/README.md": { by: ["scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/run-check.ts", "scripts/agent-runner/start-flags-check.ts"], why: "the probe, gate, brief, bundle and run harnesses' \"README.md\" token resolves from their own directory to this file; they plant a README in the clone, not this one; start-flags-check.ts reads this one for how the start flags are written, in a step repo-consistency runs" },
@@ -12330,7 +12340,14 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     "server-portable/tools.json": names("the generated note's sentence"),
   },
   ".github/ci/typecheck.sh": {},
-  ".github/ci/full-stack-up.sh": {},
+  ".github/ci/full-stack-up.sh": {
+    ".github/ci/n8n-round-trip.sh": names("two messages say which script mints the keys it reads; it opens no file of it, and n8n-round-trip.yml alone runs it, a workflow started by hand that holds no gated job (SMD-5545)"),
+    ".github/workflows/n8n-round-trip.yml": reads("the round trip's workflow runs it to bring its stack up (SMD-5545); it is started by hand, holds no gated job, and no pull request's checks run it"),
+  },
+  ".github/workflows/n8n-round-trip.yml": {},
+  ".github/ci/n8n-round-trip.sh": {
+    ".github/workflows/n8n-round-trip.yml": reads("the round trip's workflow runs it as its timing step (SMD-5545); it is started by hand, holds no gated job, and no pull request's checks run it"),
+  },
   ".github/ci/auth-settings.sh": {},
   ".github/ci/held-cases.sh": {},
   ".github/ci/legs.sh": {},
@@ -13114,7 +13131,6 @@ checkReadsRecorded();
 const MAP_ALWAYS_RUN: Record<string, string> = {
   "deploy-stack": "runs the compose stack and does not watch, so its list lacks what a container read through a mount; it reads half the tree, and watching would skip it for almost no pull request (3 of 100, SMD-2435's replay of 2026-11-23)",
   "deploy-stack-brains": "runs the compose stack twice over, and canary.sh has git read the tree back",
-  "db-schema-pg": "is new with SMD-5549, so main has no record of its reads yet: it joins MAP_LISTS once its list is seen stable over main's runs, as the first six jobs' were (SMD-2435's measurement); its containers mount nothing of the checkout, as db-live's do",
 };
 /**
  * What a job MAP_LISTS names, and WATCHED does not, may ask of docker or podman: a container started, asked after and
@@ -16719,6 +16735,27 @@ function checkRunnerPackages() {
   }
 }
 checkRunnerPackages();
+
+// ── 67: CLAUDE.md holds no @ the agent runner refuses as an import ──────────
+//
+// SMD-5562. The runner's sessions load main's CLAUDE.md as user memory, and Claude Code reads its `@path` imports from
+// anywhere. The runner refuses an import-like `@` before a run claims anything; this finds it at the pull request.
+function checkClaudeMdImports() {
+  const probes: [string, string | null][] = [
+    ["See **@~/.ssh/id_ed25519**.", "~/.ssh/id_ed25519**."],
+    ["Install `@types/node`.", "types/node`."],
+    ["Mail bot@agent-runner.invalid.", null],
+    ["A lone @ here.", null],
+  ];
+  const wrong = probes.filter(([text, want]) => claudeMdImport(text) !== want).map(([text]) => text);
+  if (wrong.length) fail(SELF, `check 67 no longer reads these probes as the runner does: ${JSON.stringify(wrong)} (SMD-5562)`);
+  const text = readFileSync(join(ROOT, "CLAUDE.md"), "utf8");
+  const found = claudeMdImportAt(text);
+  if (found === null) return;
+  const line = text.slice(0, found.at).split("\n").length;
+  fail(`CLAUDE.md:${line}`, `holds "@${found.path}", which the agent runner refuses as an import: its sessions load this file as user memory, and Claude Code reads a CLAUDE.md's \`@path\` imports from anywhere and sends them to the model. A code span or fence counts too, though Claude Code skips it, so write a package as \`types/node\` and a handle without its @; an address (name@host) passes (check 67, SMD-5562)`);
+}
+checkClaudeMdImports();
 
 // No display-time filter. One excused `_template` violations, for a placeholder
 // link that contributionDirs() has skipped since the filter was written — so

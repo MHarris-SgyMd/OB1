@@ -2,8 +2,9 @@
  * session.ts — starts one runner session and watches it to its end (SMD-4088; docs/agent-runner.md, decision 3 and
  * layer 5). Before it starts the session it checks the pinned Claude Code against its recorded checksum, writes the
  * session's settings into the run's record and reads them back, and checks that Claude Code's config directory holds
- * no settings file. It starts the binary in a process group of its own, with the environment and command line
- * profile.ts builds and the prompt on stdin, and reads the stream as it comes:
+ * no settings file or folder Claude Code was measured to load, and a CLAUDE.md that imports no file (configDirProblem).
+ * It starts the binary in a process group of its own, with the environment and command line profile.ts builds and the
+ * prompt on stdin, and reads the stream as it comes:
  *
  *   - the init event must show the pinned version, dontAsk, the key helper as the key's source (a settings file that
  *     fails validation can be ignored without a word, so this is how a profile that didn't load shows), exactly the
@@ -23,7 +24,7 @@
  */
 
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
-import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeSync } from "node:fs";
 import { REAL_FS, TOOLS, appendLog, decide, isObject, shownText, type Fs, type Role } from "./guard.ts";
 import { guardLog, pathsProblem, sessionArgs, sessionEnv, settingsFile, type SessionLimits, type SessionPaths } from "./profile.ts";
 
@@ -48,7 +49,7 @@ export type SessionSpec = {
   resume?: string;
 };
 
-export type InitSummary = { version: unknown; permissionMode: unknown; apiKeySource: unknown; tools: unknown; mcpServers: unknown; model: unknown; cwd: unknown; sessionId: unknown; skills: unknown; slashCommands: unknown };
+export type InitSummary = { version: unknown; permissionMode: unknown; apiKeySource: unknown; tools: unknown; mcpServers: unknown; model: unknown; cwd: unknown; sessionId: unknown; skills: unknown; slashCommands: unknown; agents: unknown };
 /** The result event's fields the run reads, as they came. `apiErrorStatus` is the HTTP status of the API error that ended the session, when one did (SMD-4490). */
 export type ResultSummary = { subtype: unknown; isError: unknown; numTurns: unknown; totalCostUsd: unknown; permissionDenials: unknown; terminalReason: unknown; apiErrorStatus: unknown };
 export type ToolCall = { id: string; name: string; input: unknown };
@@ -338,8 +339,56 @@ export function readNoFollow(path: string): string {
   }
 }
 
-/** Claude Code's settings files, which the runner's config directory must not hold: only the profile configures a session. */
-export const CONFIG_SETTINGS = ["settings.json", "settings.local.json"];
+/**
+ * What the runner's config directory must not hold, since only the profile and the base commit's CLAUDE.md configure
+ * a session: Claude Code's settings files, and the folders it loads from its config directory whatever the profile
+ * says (measured on 2.1.329, SMD-5562): each file in `rules/` reaches the model as memory, and `skills/`, `agents/` and
+ * `commands/` are listed in the session's init. The runner writes none of them.
+ */
+export const CONFIG_REFUSED = ["settings.json", "settings.local.json", "rules", "skills", "agents", "commands"];
+
+/**
+ * The first file a CLAUDE.md may import, or null. Claude Code reads a CLAUDE.md's `@path` imports and sends each file
+ * to the model before it runs, from anywhere: an absolute path, `~/`, `../` and an import's own imports alike,
+ * `permissions.blockReadsOutsideWorkingDirectories` or not (measured on 2.1.329, SMD-5562). Its pattern,
+ * `(?:^|\s)@((?:[^\s\\]|\\ )+)`, runs on each piece of Markdown text, so an `@` that opens emphasis, a link's text, a
+ * quote or the text after an HTML comment counts as opening a line. This takes any `@` before a character that isn't
+ * white space unless an ASCII letter or digit stands just before it (an address), a code span or block included: more
+ * than Claude Code reads, never less.
+ */
+export function claudeMdImport(text: string): string | null {
+  return claudeMdImportAt(text)?.path ?? null;
+}
+
+/** The same, with the index of its `@` in the text: check-consistency's check 67 names the line. */
+export function claudeMdImportAt(text: string): { path: string; at: number } | null {
+  const m = /(?<![A-Za-z0-9])@(\S+)/.exec(text);
+  return m ? { path: m[1] as string, at: m.index } : null;
+}
+
+/** Why the config directory can't start a session, or null: an entry it must not hold, or a CLAUDE.md that imports a file or can't be read as a plain file. */
+export function configDirProblem(configDir: string): string | null {
+  // lstat, so a link there counts, dangling or not.
+  const stray = CONFIG_REFUSED.find((f) => lstatSync(`${configDir}/${f}`, { throwIfNoEntry: false }) !== undefined);
+  if (stray) return `the config directory holds ${stray}, which would configure the session beside its profile`;
+  const claude = `${configDir}/CLAUDE.md`;
+  let text: string;
+  let fd: number | null = null;
+  try {
+    // Opened without following a link and without waiting (a FIFO's open would wait for a writer), then a regular
+    // file alone is read: what was opened is what is checked, so nothing swapped in after a check is read.
+    fd = openSync(claude, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (!fstatSync(fd).isFile()) return "the config directory's CLAUDE.md can't be read as a plain file (it isn't a regular file)";
+    text = readFileSync(fd, "utf8");
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    return `the config directory's CLAUDE.md can't be read as a plain file (${shownText((e as Error)?.message ?? e)})`;
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+  const imported = claudeMdImport(text);
+  return imported === null ? null : `the config directory's CLAUDE.md imports @${shownText(imported, 80)}: Claude Code would read that file and send it to the model, from outside the clone too, whatever the profile says`;
+}
 
 /** What a result that came before any init says of itself: its subtype, its startup failure reason and its first error, each as untrusted text. */
 function startupWhy(ev: Record<string, unknown>): string {
@@ -365,8 +414,8 @@ export async function runSession(spec: SessionSpec, deps: SessionDeps = REAL_DEP
   } catch (e) {
     return refuse(`the settings file can't be written and read back (${shownText((e as Error)?.message ?? e)})`);
   }
-  const stray = CONFIG_SETTINGS.find((f) => existsSync(`${spec.paths.configDir}/${f}`));
-  if (stray) return refuse(`the config directory holds ${stray}, which would configure the session beside its profile`);
+  const configProblem = configDirProblem(spec.paths.configDir);
+  if (configProblem) return refuse(configProblem);
 
   const streamFile = `${spec.paths.record}/stream-${spec.role}.jsonl`;
   const log = guardLog(spec.paths.record, spec.role);
@@ -438,7 +487,7 @@ export async function runSession(spec: SessionSpec, deps: SessionDeps = REAL_DEP
     }
     if (!isObject(ev)) return;
     if (ev.type === "system" && ev.subtype === "init") {
-      outcome.init = { version: ev.claude_code_version, permissionMode: ev.permissionMode, apiKeySource: ev.apiKeySource, tools: ev.tools, mcpServers: ev.mcp_servers, model: ev.model, cwd: ev.cwd, sessionId: ev.session_id, skills: ev.skills, slashCommands: ev.slash_commands };
+      outcome.init = { version: ev.claude_code_version, permissionMode: ev.permissionMode, apiKeySource: ev.apiKeySource, tools: ev.tools, mcpServers: ev.mcp_servers, model: ev.model, cwd: ev.cwd, sessionId: ev.session_id, skills: ev.skills, slashCommands: ev.slash_commands, agents: ev.agents };
       const p = initProblem(ev, spec.role, spec.pinned, spec.limits, spec.paths.root);
       if (p) await end("init", p);
       return;

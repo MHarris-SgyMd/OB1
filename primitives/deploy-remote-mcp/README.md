@@ -49,7 +49,7 @@ Once per checkout:
 
 ## Step 3: Mint an Access Key
 
-The vendored servers authenticate the way the brain does: a key is **named**, has a **scope** (`read` or `write`; a `capture` or `forward` key is the brain's alone and is not admitted here), and only its **SHA-256 hash** is stored. The server never holds the key itself, and a key is revoked on its own by removing its line and restarting. A read-scoped key is refused, with a 403, by a route that writes, and may only dry-run a worker; that is the key to give anything that only reads.
+The vendored servers authenticate the way the brain does: a key is **named**, has a **scope** (`read` or `write`; a `capture`, `forward`, `run` or `coordinate` key is the brain's alone and is not admitted here), and only its **SHA-256 hash** is stored. The server never holds the key itself, and a key is revoked on its own by removing its line and restarting. A read-scoped key is refused, with a 403, by a route that writes, and may only dry-run a worker; that is the key to give anything that only reads.
 
 > **Already have keys from the brain?** A vendored server reads its own `MCP_ACCESS_KEYS` from its own environment, so reuse a line or mint a new one per server: your choice. Nothing is shared unless you pass the same value.
 
@@ -139,7 +139,7 @@ The URL and access key stay the same, so its callers need no change. If the serv
 - Step 2 was skipped: `(cd integrations && bun install)`. A recipe server needs the same install; it finds it through the `node_modules` link in `recipes/`.
 
 **401 on every request**
-- The request must carry the **key**, the environment its **hash**. An entry that is not `name:read|write|capture|forward:<64 hex characters>` is ignored, and the vendored servers do not log it (a `capture` or `forward` key, well formed, is no key to them either: they admit read and write). Check each entry is three fields, the scope lower-case, the digest 64 hex characters. `bun preflight.ts` in `server-portable/` with the same `MCP_ACCESS_KEYS` in its environment prints the parse problem.
+- The request must carry the **key**, the environment its **hash**. An entry that is not `name:read|write|capture|forward|run|coordinate:<64 hex characters>` is ignored, and the vendored servers do not log it (a `capture`, `forward`, `run` or `coordinate` key, well formed, is no key to them either: they admit read and write). Check each entry is three fields, the scope lower-case, the digest 64 hex characters. `bun preflight.ts` in `server-portable/` with the same `MCP_ACCESS_KEYS` in its environment prints the parse problem.
 
 **403 on a write, or a worker's real run**
 - The key is read-scoped. A read key may call the routes that read and dry-run a worker; give a caller that writes a `write` key.

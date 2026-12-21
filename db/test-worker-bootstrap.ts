@@ -155,6 +155,11 @@ const UNUSED_URL = "postgres://unused@127.0.0.1:1/none";
   // A forwarder (SMD-2284) is refused before a store is opened: no identity, and no `forward` row for 049's CHECK.
   const forwarder = await workerIdentity(UNUSED_URL, { OB1_WORKER_KEY: "raw", MCP_ACCESS_KEYS: `mcp-forwarder:forward:${hashKey("raw")}` }, { noKeyWarning: "unused" });
   ok(!forwarder.ok && /"mcp-forwarder", a forward-scope key — it is no caller's and names no worker/.test(forwarder.message) && /bun keygen\.ts --name <worker> --scope capture/.test(forwarder.message), `a forwarder key is refused as the worker's identity, with a keygen line that runs (${forwarder.ok ? "accepted" : forwarder.message.trim().slice(0, 80)})`);
+  // The run path's two keys (SMD-5499) are refused as a forwarder's is: no caller's, and no worker's.
+  for (const scope of ["run", "coordinate"]) {
+    const service = await workerIdentity(UNUSED_URL, { OB1_WORKER_KEY: "raw", MCP_ACCESS_KEYS: `the-${scope}:${scope}:${hashKey("raw")}` }, { noKeyWarning: "unused" });
+    ok(!service.ok && new RegExp(`"the-${scope}", a ${scope}-scope key — it is no caller's and names no worker`).test(service.message), `a ${scope} key is refused as the worker's identity (${service.ok ? "accepted" : service.message.trim().slice(0, 80)})`);
+  }
   // One digest listed twice, a forwarder first (preflight fails the config): the worker takes the caller's record, as the server does — not refused.
   const twice = await workerIdentity(UNUSED_URL, { OB1_WORKER_KEY: "raw", MCP_ACCESS_KEYS: `mcp-forwarder:forward:${hashKey("raw")},laptop:write:${hashKey("raw")}` }, { noKeyWarning: "unused", warn: () => {} });
   ok(twice.ok, `a digest listed as a forwarder and as a write key is the write key here, as the server picks it (${twice.ok ? "accepted" : twice.message.trim().slice(0, 60)})`);

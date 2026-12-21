@@ -87,6 +87,8 @@ COPY --from=rest-client-deps /app/rest-client/node_modules /app/rest-client/node
 COPY server-portable/*.ts server-portable/package.json ./
 COPY server-portable/core ./core
 COPY server-portable/rest ./rest
+# preflight.ts's check modules (SMD-4720): the entrypoint runs preflight before the server.
+COPY server-portable/preflight ./preflight
 # The MCP server as a REST client (SMD-2287) and the client it calls the REST
 # core through, beside server-portable/, whose modules the MCP server imports
 # as ../server-portable/ (.dockerignore keeps the client's generator and the
@@ -102,12 +104,12 @@ COPY dashboard/serve.ts dashboard/package.json /app/dashboard/
 # OB1_PLUGINS picks which run. Tests stay out (.dockerignore).
 COPY plugins /app/plugins
 # The embedding contract, the pass keys, the planner settings and the version
-# helpers, each imported by preflight.ts, at ../db/ as in a checkout;
-# releases.json at their parent's parent, where version.mjs resolves it, so
-# preflight's "migrations applied beyond the version the brain names" warning
-# reads the release ranges as they stood at this build's commit (SMD-1860 —
-# before, the image carried none, and in a container that warning could
-# never fire).
+# helpers, each imported by preflight.ts or its modules, at ../db/ as in a
+# checkout; releases.json at their parent's parent, where version.mjs resolves
+# it, so preflight's "migrations applied beyond the version the brain names"
+# warning reads the release ranges as they stood at this build's commit
+# (SMD-1860 — before, the image carried none, and in a container that warning
+# could never fire).
 # db/: the embedding contract the server reads, and since SMD-3476 the
 # coordinator and the core passes it runs, from this image as root
 # (deploy/compose.yaml) — by name, the passes' and the servers' import graph

@@ -7,8 +7,9 @@
  * misconfiguration that previously produced a server which started, answered the
  * MCP handshake, and failed only on the first real tool call.
  *
- * Runs preflight as a subprocess so real exit codes are observed. The connectivity
- * cases need DATABASE_URL; without one they are skipped, not silently passed.
+ * Runs preflight as a subprocess so real exit codes are observed; [1k] runs one
+ * check module in-process instead (SMD-4720). The connectivity cases need
+ * DATABASE_URL; without one they are skipped, not silently passed.
  *
  * OB1_PREFLIGHT_SHARD=first|rest runs one shard of the sections (SHARDS
  * below); unset, every section runs. CI runs the two at once (SMD-3468):
@@ -34,6 +35,9 @@ import { METADATA_PROMPT_VERSION } from "./metadata.ts";
 import { pathFix, searchPathSchemas, withPublic, withPublicInOptions } from "./search-path.ts";
 import { apply039, bytesText, MATCH_THOUGHTS_SIGNATURE, MATCH_THOUGHTS_SIGNATURE_6, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, UPDATE_THOUGHT_SIGNATURE } from "../db/plan-config.mjs";
 import { ACCEPTED_CAVEAT_PREFIX, retagKey } from "../db/pass-keys.mjs";
+import { newReport, resolveSettings } from "./preflight/context.ts";
+import { check as checkKnobs } from "./preflight/knobs.ts";
+import { AREAS, DIRECT_CHECKS } from "./preflight/schema/index.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const LIVE = process.env.DATABASE_URL;
@@ -203,6 +207,43 @@ if (want("1")) {
   }
 }
 
+if (want("1k")) {
+  console.log("\n[1k] A check module runs in-process over a context of its own: the knobs (SMD-4720)");
+  // preflight.ts hands each check module one context (preflight/context.ts). A suite can build one from any
+  // environment and read the rows a module adds, with no subprocess and no database.
+  const knobs = (env: Record<string, string | undefined>) => {
+    const { results, add } = newReport();
+    checkKnobs({ ...resolveSettings(env), add, deep: false });
+    return results;
+  };
+  const unset = knobs({});
+  assert(unset.length === 1 && unset[0].name === "background slots" && unset[0].status === "ok" && /no endpoint is declared local/.test(unset[0].detail),
+         `nothing set: the background slots' row alone, its defaults holding no endpoint (${JSON.stringify(unset)})`);
+  const all = knobs({ OB1_STOP_GRACE: "1m", OB1_VECTOR_MEND_INTERVAL: "abc", OB1_PROVIDER_REPROBE_INTERVAL: "off", OB1_BACKGROUND_SLOTS: "off" });
+  assert(JSON.stringify(all.map((r) => [r.name, r.status])) === JSON.stringify([["stop grace", "fail"], ["vector mender", "warn"], ["provider re-probe", "ok"], ["background slots", "ok"]]),
+         `each knob set: one row each, in the report's order, a grace with a unit failed and a mender it cannot read warned (${JSON.stringify(all.map((r) => [r.name, r.status]))})`);
+  assert(/whole seconds, no unit/.test(all[0].fix ?? "") && /^off \(OB1_PROVIDER_REPROBE_INTERVAL\)/.test(all[2].detail) && /^off \(OB1_BACKGROUND_SLOTS\)/.test(all[3].detail),
+         "…the grace's fix asking for whole seconds, and the two set off said off");
+  const full = knobs({ OB1_LLM_LOCAL: "1", OB1_BACKGROUND_SLOTS: "chat=4", OB1_MODEL_SLOTS: "2" });
+  assert(full.length === 1 && full[0].status === "warn" && /chat take[s]? every one of the local server's OB1_MODEL_SLOTS 2/.test(full[0].detail),
+         `a chat share as large as a local server's slots warns, read from the context's endpoints (${full[0]?.detail.slice(0, 120)})`);
+  // Each endpoint read on its own (review pass 1): the chat share is judged by the chat endpoint's declaration, not
+  // the embeddings endpoint's.
+  const hosted = { OB1_BACKGROUND_SLOTS: "chat=4", OB1_MODEL_SLOTS: "2" };
+  const chatLocal = knobs({ ...hosted, OB1_LLM_BASE_URL: "https://api.example.invalid/v1", OB1_LLM_API_KEY: "k", OB1_CHAT_BASE_URL: "http://127.0.0.1:9/v1", OB1_CHAT_LOCAL: "1" });
+  const embLocal = knobs({ ...hosted, OB1_LLM_LOCAL: "1", OB1_CHAT_BASE_URL: "https://chat.example.invalid/v1", OB1_CHAT_API_KEY: "c" });
+  assert(chatLocal[0]?.status === "warn" && /chat takes every one/.test(chatLocal[0].detail) && embLocal[0]?.status === "ok" && !/takes every one/.test(embLocal[0].detail),
+         `…only where the chat endpoint is the local one: declared local alone it warns, beside a local embeddings endpoint it does not (${chatLocal[0]?.status}, ${embLocal[0]?.status})`);
+  // The context trims the environment as the server does, and a shared endpoint is one object in it, which rows
+  // compare by identity (review pass 2). The mender's row echoes the value it cannot read, so it shows the trim; the
+  // grace's and the slots' parsers trim on their own, so they would not (review pass 3).
+  const padded = knobs({ OB1_VECTOR_MEND_INTERVAL: " abc ", OB1_PROVIDER_REPROBE_INTERVAL: "  " });
+  const shared = resolveSettings({});
+  assert(padded.map((r) => `${r.name}: ${r.status}`).join(", ") === "vector mender: warn, background slots: ok" && /^OB1_VECTOR_MEND_INTERVAL="abc" is not/.test(padded[0].detail)
+         && shared.chatEndpoint === shared.embEndpoint && shared.resolvedEmbed.chat === shared.chatEndpoint,
+         `…the context trims: a padded mender value is echoed trimmed and a blank re-probe value reads as unset (no row); and one endpoint shared by chat and embeddings is one object (${JSON.stringify(padded.map((r) => r.detail.slice(0, 40)))})`);
+}
+
 if (want("2")) {
   console.log("\n[2] A short raw access key is refused (SMD-2309)");
   const base = { ...NO_DB, OB1_STORE: "sql", DATABASE_URL: "postgres://u:p@127.0.0.1:1/x", OPENROUTER_API_KEY: "k", MCP_ACCESS_KEYS: undefined };
@@ -250,16 +291,24 @@ if (want("2a")) {
 }
 
 if (want("2b")) {
-  console.log("\n[2b] A forwarder key (SMD-2284) counts as no client: not a capturer, not a writer, and a list of forwarders alone fails");
+  console.log("\n[2b] A forwarder key (SMD-2284), and a run or coordinate key (SMD-5499), counts as no client: not a capturer, not a writer, and a list of services' keys alone fails");
   const base = { ...NO_DB, OB1_STORE: "sql", DATABASE_URL: "postgres://u:p@127.0.0.1:1/x", OPENROUTER_API_KEY: "k", MCP_ACCESS_KEY: undefined };
   const line = (name: string, scope: string) => `${name}:${scope}:${createHash("sha256").update(name.repeat(8)).digest("hex")}`;
   const scopeRows = (out: string) => out.split("\n").filter((l) => /^\s*[✓✗!·]\s+access keys scope\s/.test(l));
   const alone = await run({ ...base, MCP_ACCESS_KEYS: line("fwd", "forward") });
   assert(/✓\s+access keys\s.*fwd\(forward\)/.test(row(alone.out, "access keys")), `the forwarder is listed by name and scope: ${row(alone.out, "access keys")}`);
-  assert(scopeRows(alone.out).some((l) => /✗/.test(l) && /every key is a forwarder/.test(l)), `a list of forwarders alone fails: no client can authenticate (${scopeRows(alone.out).join(" | ")})`);
+  assert(scopeRows(alone.out).some((l) => /✗/.test(l) && /every key is a service's \(forward, run, coordinate\)/.test(l)), `a list of forwarders alone fails: no client can authenticate (${scopeRows(alone.out).join(" | ")})`);
+  const services = await run({ ...base, MCP_ACCESS_KEYS: [line("fwd", "forward"), line("n8n-run", "run"), line("coordinator", "coordinate")].join(",") });
+  assert(scopeRows(services.out).some((l) => /✗/.test(l) && /every key is a service's/.test(l)), `a forwarder, a run key and a coordinate key alone fail: no client can authenticate (${scopeRows(services.out).join(" | ")})`);
+  const malformed = await run({ ...base, MCP_ACCESS_KEYS: "laptop:admin:" + "a".repeat(64) });
+  assert(malformed.out.split("\n").some((l) => /--scope read\|write\|capture(?![|\w])/.test(l)),
+    `a malformed key line's remedy mints a client's key, naming the callers' scopes and no service's (${malformed.out.split("\n").filter((l) => /keygen/.test(l)).join(" | ").slice(0, 200)})`);
+  const writersBeside = await run({ ...base, MCP_ACCESS_KEYS: [line("run-example", "run"), line("coordinator", "coordinate"), line("laptop", "write"), line("phone", "write")].join(",") });
+  assert(scopeRows(writersBeside.out).some((l) => /every client key can write/.test(l)) && !scopeRows(writersBeside.out).some((l) => /every key is a service's/.test(l)),
+    `a run key and a coordinate key beside two write keys: every CLIENT key can write, said so — the services' keys are no clients (${scopeRows(writersBeside.out).join(" | ")})`);
   assert(/keygen\.ts --name laptop --scope write/.test(fix(alone.out, "access keys scope")), "…with the command to mint a client's key");
   const legacy = await run({ ...base, MCP_ACCESS_KEYS: line("fwd", "forward"), MCP_ACCESS_KEY: "z".repeat(40) });
-  assert(!scopeRows(legacy.out).some((l) => /every key is a forwarder|every key is read-only/.test(l)), `…but not beside the legacy single key, which still authenticates, with write scope: neither "a forwarder" nor "read-only" (${scopeRows(legacy.out).join(" | ")})`);
+  assert(!scopeRows(legacy.out).some((l) => /every key is a service's|every key is read-only/.test(l)), `…but not beside the legacy single key, which still authenticates, with write scope: neither "a service's" nor "read-only" (${scopeRows(legacy.out).join(" | ")})`);
   const readLegacy = await run({ ...base, MCP_ACCESS_KEYS: line("chatgpt", "read"), MCP_ACCESS_KEY: "z".repeat(40) });
   assert(!scopeRows(readLegacy.out).some((l) => /every key is read-only/.test(l)), `a read key beside the legacy single key: capture_thought is registered for the legacy key, so not "read-only" (${scopeRows(readLegacy.out).join(" | ")})`);
   const reader = await run({ ...base, MCP_ACCESS_KEYS: [line("fwd", "forward"), line("chatgpt", "read")].join(",") });
@@ -363,19 +412,43 @@ if (want("4")) {
   assert(/schema/.test(r.out), "…and is reported against the schema check");
   // The direct-connection block's checks are one list, DIRECT_CHECKS: a
   // connection that fails before the first of them leaves each named — the
-  // first carrying the error, the rest as not reached — and the list is kept
-  // in step with the block's add() calls by reading the source, since nothing
-  // else would (a renamed or added check would otherwise be blamed or silent).
-  const src = readFileSync(join(HERE, "preflight.ts"), "utf8");
-  const listed = [...src.match(/const DIRECT_CHECKS = \[([\s\S]*?)\];/)![1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-  const from = src.indexOf("// Every schema check below reads the catalog over a direct connection.\n    if (conn) {"), to = src.indexOf("const missing = DIRECT_CHECKS.filter");
-  assert(from > 0 && to > from, "the block's two anchors are found in preflight.ts");
-  const block = src.slice(from, to);
-  // First appearance in the source is the order the block reports in, and the
-  // catch blames the FIRST listed name not yet reported — so the list must be
+  // first carrying the error, the rest as not reached. The block's areas are
+  // modules of preflight/schema/ (SMD-4720), each with its CHECKS, and the list
+  // is theirs in the order index.ts's run() calls them; each is kept in step
+  // with its area's add() calls by reading the source, since nothing else
+  // would (a renamed or added check would otherwise be blamed or silent).
+  const SCHEMA_DIR = join(HERE, "preflight", "schema");
+  const indexSrc = readFileSync(join(SCHEMA_DIR, "index.ts"), "utf8");
+  const runOrder = [...indexSrc.slice(indexSrc.indexOf("export async function run(")).matchAll(/await (\w+)\.check\(/g)].map((m) => m[1]);
+  assert(JSON.stringify(runOrder) === JSON.stringify(AREAS), `run() calls every area once, in AREAS' order (${runOrder.join(", ")})`);
+  // First appearance in an area's source is the order it reports in, and the
+  // catch blames the FIRST listed name not yet reported — so each list must be
   // in that order, not merely the same set.
-  const added = [...new Set([...block.matchAll(/add\("([^"]+)"/g)].map((m) => m[1]))];
-  assert(JSON.stringify(added) === JSON.stringify(listed), `DIRECT_CHECKS names exactly the checks the direct-connection block adds, in the order it adds them (block: ${added.join(", ")})`);
+  const areas = await Promise.all(AREAS.map(async (a) => {
+    const src = readFileSync(join(SCHEMA_DIR, `${a}.ts`), "utf8");
+    const { CHECKS } = (await import(`./preflight/schema/${a}.ts`)) as { CHECKS: string[] };
+    return { a, added: [...new Set([...src.matchAll(/add\("([^"]+)"/g)].map((m) => m[1]))], CHECKS };
+  }));
+  const off = areas.filter((x) => JSON.stringify(x.added) !== JSON.stringify(x.CHECKS));
+  assert(off.length === 0, `each area's CHECKS names exactly the checks it adds, in the order it first adds each (${off.map((x) => `${x.a}: ${x.added.join(", ")}`).join("; ") || `${areas.length} areas`})`);
+  const listed = [...DIRECT_CHECKS];
+  assert(JSON.stringify(listed) === JSON.stringify(areas.flatMap((x) => x.CHECKS)), `…and DIRECT_CHECKS is the areas' lists in AREAS' order (${listed.length} checks)`);
+  // A name two areas add would be listed twice, and the catch would write two rows for it (review pass 2).
+  assert(new Set(listed).size === listed.length, `…and no check is listed by two areas: a row's adds live in one area (${listed.filter((n, i) => listed.indexOf(n) !== i).join(", ") || "none twice"})`);
+  // An add() anywhere else in the block's try is in no list, so a throw before it would leave it silent: none in
+  // preflight.ts's try around run(), and none in a file under preflight/schema/ that AREAS does not name (review
+  // passes 1 and 2).
+  const pfSrc = readFileSync(join(HERE, "preflight.ts"), "utf8");
+  const runAt = pfSrc.indexOf("await runSchemaChecks(");
+  // The try the `if (conn)` before run() opens, not the nearest `try {` above run(): an inner try between them would
+  // hide the lines above it from the search (review pass 3).
+  const tryFrom = pfSrc.indexOf("try {", pfSrc.lastIndexOf("if (conn) {", runAt)), tryTo = pfSrc.indexOf("} catch", runAt);
+  assert(runAt > 0 && tryFrom > 0 && tryFrom < runAt && tryTo > runAt, "…the try around run() is found in preflight.ts");
+  const elsewhere = [
+    ...[...pfSrc.slice(tryFrom, tryTo).matchAll(/add\("([^"]+)"/g)].map((m) => `preflight.ts's ${m[1]}`),
+    ...readdirSync(SCHEMA_DIR, { recursive: true }).map(String).filter((f) => f.endsWith(".ts") && !AREAS.includes(f.slice(0, -3)) && /add\("/.test(readFileSync(join(SCHEMA_DIR, f), "utf8"))),
+  ];
+  assert(elsewhere.length === 0, `…and no add() sits elsewhere in the block's try: not in preflight.ts around run(), nor in a file under preflight/schema/ AREAS does not name (${elsewhere.join(", ") || "none"})`);
   assert(listed.every((n) => r.out.includes(n)), `…and an unreachable database names every one of them (${listed.filter((n) => !r.out.includes(n)).join(", ") || "all named"})`);
   assert(/vector extension\s+.*could not verify/.test(r.out) && /atomic capture\s+.*not checked — the direct connection failed before it/.test(r.out),
          "…the first carrying the error and the later ones saying they were not reached");

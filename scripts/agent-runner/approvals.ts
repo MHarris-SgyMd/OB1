@@ -45,6 +45,31 @@ export function approvalOf(v: unknown): TicketApproval | null {
   };
 }
 
+/** A JSON object, not a list, null or a body that wasn't JSON. */
+const isObject = (b: unknown): b is Record<string, unknown> => b !== NOT_JSON && b !== null && typeof b === "object" && !Array.isArray(b);
+
+/**
+ * A GET on the brain's REST core with the key in its header, no redirect followed and the request's time limit, its
+ * body read whole (so one that stalls after its headers throws as a request does) and parsed, NOT_JSON when it isn't.
+ */
+function brainGet(fetchImpl: Fetch, base: string, key: string): (path: string) => Promise<{ status: number; body: unknown }> {
+  return async (path) => {
+    const res = await fetchImpl(`${base}${path}`, { ...SAFE_REQUEST, headers: { "x-brain-key": key, Accept: "application/json" }, signal: AbortSignal.timeout(TIME_LIMITS.request) });
+    const text = await res.text();
+    try {
+      return { status: res.status, body: JSON.parse(text) };
+    } catch {
+      return { status: res.status, body: NOT_JSON };
+    }
+  };
+}
+
+/** A request that threw, in words: a time limit named as such, else the error's name, never its message (it may quote a body). */
+function requestFailed(e: unknown, base: string): string {
+  const name = e !== null && typeof e === "object" && typeof (e as { name?: unknown }).name === "string" ? (e as { name: string }).name : "an error";
+  return `a request to ${base} failed (${name === "TimeoutError" ? `no answer in ${TIME_LIMITS.request / 1000} s` : name})`;
+}
+
 /**
  * Every open approval in the stable brain (`ticket_approvals` with no ticket, `GET /v1/approvals`, SMD-5000 PR 1b), read
  * page by page to the end, and the runner's own key's agent id (`GET /v1/whoami`); or one reason they can't be read: no
@@ -58,17 +83,7 @@ export async function readApprovals(fetchImpl: Fetch, cfg: Config, key: string |
   if (!cfg.restUrl) return { unreadable: "the config names no REST URL for the stable brain" };
   if (!key) return { unreadable: "there is no brain key in the runner's directory (SMD-4089)" };
   const base = cfg.restUrl.replace(/\/+$/, "");
-  // The body is read inside the try below, so one that stalls after its headers ends the read as a request that throws.
-  const get = async (path: string): Promise<{ status: number; body: unknown }> => {
-    const res = await fetchImpl(`${base}${path}`, { ...SAFE_REQUEST, headers: { "x-brain-key": key, Accept: "application/json" }, signal: AbortSignal.timeout(TIME_LIMITS.request) });
-    const text = await res.text();
-    try {
-      return { status: res.status, body: JSON.parse(text) };
-    } catch {
-      return { status: res.status, body: NOT_JSON };
-    }
-  };
-  const isObject = (b: unknown): b is Record<string, unknown> => b !== NOT_JSON && b !== null && typeof b === "object" && !Array.isArray(b);
+  const get = brainGet(fetchImpl, base, key);
   try {
     const brain = await get("/v1/brain");
     if (brain.status !== 200) return { unreadable: `${base}/v1/brain answered ${brain.status}` };
@@ -101,8 +116,31 @@ export async function readApprovals(fetchImpl: Fetch, cfg: Config, key: string |
     }
     return { unreadable: `more than ${APPROVAL_PAGES * 1000} open approvals: the runner reads no further` };
   } catch (e) {
-    const name = e !== null && typeof e === "object" && typeof (e as { name?: unknown }).name === "string" ? (e as { name: string }).name : "an error";
-    return { unreadable: `a request to ${base} failed (${name === "TimeoutError" ? `no answer in ${TIME_LIMITS.request / 1000} s` : name})` };
+    return { unreadable: requestFailed(e, base) };
+  }
+}
+
+/**
+ * One ticket's open approvals (`ticket_approvals` with the ticket, `GET /v1/approvals?ticket=`), read on their own (SMD-5000
+ * PR 2b): the mirror reads them again before it takes `agent-ready` off, since the listing read before may have missed
+ * one written or replaced between its pages. The closed ones the read carries beside them are left out. Any answer the
+ * runner doesn't read is a reason, never a throw.
+ */
+export async function readTicketApprovals(fetchImpl: Fetch, cfg: Config, key: string | null, ticket: string): Promise<TicketApproval[] | { unreadable: string }> {
+  if (!cfg.restUrl) return { unreadable: "the config names no REST URL for the stable brain" };
+  if (!key) return { unreadable: "there is no brain key in the runner's directory (SMD-4089)" };
+  const base = cfg.restUrl.replace(/\/+$/, "");
+  try {
+    const r = await brainGet(fetchImpl, base, key)(`/v1/approvals?ticket=${encodeURIComponent(ticket)}`);
+    if (r.status !== 200) return { unreadable: `ticket_approvals answered ${r.status} for ${ticket}` };
+    const o = isObject(r.body) ? r.body : null;
+    const all = o && typeof o.ticket === "string" && Array.isArray(o.approvals) ? (o.approvals as unknown[]) : null;
+    if (!all) return { unreadable: `ticket_approvals answered ${ticket} in a shape the runner doesn't read` };
+    const open = all.filter((a) => !isObject(a) || a.closedAt === null || a.closedAt === undefined).map(approvalOf);
+    if (open.some((a) => a === null)) return { unreadable: `ticket_approvals answered an approval of ${ticket} in a shape the runner doesn't read` };
+    return open as TicketApproval[];
+  } catch (e) {
+    return { unreadable: requestFailed(e, base) };
   }
 }
 
@@ -110,9 +148,9 @@ export async function readApprovals(fetchImpl: Fetch, cfg: Config, key: string |
  * Each ticket's last attempt that counts against its approvals (SMD-5000, the maintainer's pick of 2026-12-20): the run
  * whose attempt ended last over every record of the ticket (`attemptEnd`; one whose PR is open holds the ticket, and
  * stays), an environment failure's aside (that keeps the ticket for a later tick, so its approval stands), and `except`'s
- * aside (a publish's own run). A run not yet ended counts, ending at its start. A record that can't be read holds its own ticket
- * (`held`); one whose ticket can't be read either answers `unreadable`, which holds every ticket. No runs directory is no
- * runs. A record pruned after 90 days is no run, which leaves an approval older than it standing.
+ * aside (a publish's own run). A run not yet ended counts, ending at its start. A record that can't be read holds its own
+ * ticket (`held`); one whose ticket can't be read either answers `unreadable`, which holds every ticket. No runs
+ * directory is no runs. A record pruned after 90 days is no run, which leaves an approval older than it standing.
  */
 export type LastRuns = { last: Map<string, { run: string; startedAt: string; outcome: string | null; endsAt: string | null }>; held: Map<string, string> } | { unreadable: string };
 

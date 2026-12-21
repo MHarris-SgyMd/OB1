@@ -328,7 +328,7 @@ alone is passed on as a TERM to its run's main process, which stops its lanes
 as a Ctrl-C does. `OB1_PARITY_LOCK=off` runs at once, as before,
 and its summary says it ran unlocked. A lane run by hand
 (`db/with-postgres.sh db/ci-parity.sh --pair`, `--preflight-rest`,
-`--schema-pg` or `--live`) takes no lock: run one on a quiet machine. The
+`--schema` or `--live`) takes no lock: run one on a quiet machine. The
 summary gives the load average at the start and the end: quote it in a flake
 report.
 Overlapping runs had pushed the load past 25 on 18 cores, and every such run
@@ -477,8 +477,9 @@ Checks passed", until SMD-3765; `scripts/ci-step-times.ts` reads main's runs
 under either name, so a CI shift's window spans the rename.
 
 **"Schema migrations" runs `test-schema.ts` twice at once (SMD-2092).** One
-step runs the suite in the background at two widths, the default and 768. Each
-run is a leg with its own log, and the step waits on both. Nothing prints until
+step runs the suite in the background at two widths, the default and 768, each
+on a PostgreSQL 16 server of its own the job starts (SMD-5549; PGlite until
+then). Each run is a leg with its own log, and the step waits on both. Nothing prints until
 both have exited. A passing run's log is folded under its leg's name
 (`test-schema-default`, `test-schema-768`). A failing run's log is printed
 open, under an error annotation that names the leg. Read the two lines at the
@@ -492,11 +493,11 @@ script's header says how a leg runs and what it refuses. `db/ci-parity.sh` runs
 both widths, one after the other. To reproduce a 768-only failure on its own:
 
 ```bash
-cd db && OB1_EMBEDDING_DIM=768 OB1_EMBEDDING_MODEL=nomic-embed-text bun test-schema.ts
+cd db && OB1_EMBEDDING_DIM=768 OB1_EMBEDDING_MODEL=nomic-embed-text ./with-postgres.sh bun test-schema.ts
 ```
 
 Every section is in a part (SMD-4732), and a failure in one reproduces on that
-part alone, on a database of its own: `cd db && bun test-schema/part-N.ts`,
+part alone, on a database of its own: `cd db && ./with-postgres.sh bun test-schema/part-N.ts`,
 for the part the log names above the section: each part prints its file as
 it starts.
 
@@ -550,6 +551,47 @@ is not no growth: a list a few folders short of all draws none, nor does one
 of a job that does not watch, nor one with every file and few folders.
 Compare that line, and `opened F of N tracked files` in it, with an earlier
 run's.
+
+**A workflow started by hand: the n8n round trip (SMD-5545).**
+`.github/workflows/n8n-round-trip.yml`, "n8n round trip", is a measurement and
+not a check. It brings up the compose stack as the full-stack jobs do, starts
+the `orchestration` profile's n8n beside it, and times four shapes on the
+stack's own network: one and two brain calls through n8n, the caller straight
+to the REST core, and the same through a hop (`evals/n8n-round-trip.ts` has
+them, `.github/ci/n8n-round-trip.sh` the steps, and `evals/README.md` how to
+read a figure). Start it from the Actions page or with
+`gh workflow run n8n-round-trip.yml`; `--ref <branch>` times a branch's copy
+of the kit. No pull request's checks run it, and "Brain Checks passed" does
+not wait on it.
+
+- **What it times is a stand-in for part of the bar's path.** No run is opened
+  or closed and nothing is admitted. The built path has more to do, so a
+  figure over the 100 ms bar here is taken as over it there; a figure under
+  it here does not show that path under it.
+- **A red run** is one with a failed call, a warming one too: its summary
+  opens by saying how many, and it is counted for neither shape. The job
+  fails for that or for a failed step, never for a slow figure. A step that
+  failed before the timing leaves no summary: read its log. If n8n's image is
+  slow to pull or is refused, say so on SMD-5545, or on a new ticket once it
+  is closed, and leave the image as it is.
+- **A figure** is on the run's summary page and in its `n8n-round-trip`
+  artifact, which keeps every timed call's milliseconds. Each one-at-a-time
+  p95 has an interval beside it, which allows only for which 300 calls one
+  turn drew. It says nothing of another turn, run or runner, and the two
+  turns of a shape in one run have differed by far more than it allows for.
+  Read a run by its turns side by side; no figure pools them.
+- **What a run says of itself:** its address, the machine's CPUs and image,
+  how long n8n's image took to pull and n8n to be healthy from its start, how
+  long after n8n's start and after its being healthy the timing began, and
+  the load before each turn. The row that reaches no n8n and no hop is a
+  control one way only: when it is slow the machine was, and when it is level
+  the machine is not thereby cleared.
+- **Before a figure goes into the record,** `evals/README.md` asks for at
+  least two runs at the defaults, each a dispatch of its own, and one with
+  `settle_seconds` at 1800. That is the brief of the kit's author for
+  SMD-5545's second pull request, not a rule decided. The timing step's
+  limit leaves room for that wait. `docs/brain-coordinator.md` has the bar,
+  and what the bar should be is the maintainer's.
 
 ---
 
