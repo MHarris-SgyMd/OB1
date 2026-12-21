@@ -6,7 +6,7 @@
  *
  * It records each request's system prompt and messages, a message's and a token count's, so a probe can check what
  * the session loaded (a CLAUDE.md, a skill) and what each call returned. A request without the probe's stand-in key is
- * counted and refused, never answered or recorded; one to another path, or whose body isn't JSON, is refused unrecorded;
+ * counted and refused, never answered or recorded; one that is no POST, to another path, or whose body isn't JSON, is refused unrecorded;
  * and no header is ever recorded.
  */
 import { isObject } from "./guard.ts";

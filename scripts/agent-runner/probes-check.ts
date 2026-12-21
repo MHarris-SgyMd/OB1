@@ -20,7 +20,7 @@ import {
   type SessionPaths,
 } from "./profile.ts";
 import { main as checksProbeMain } from "./checks-probe.ts";
-import { BRIEF_PROBE, BRIEF_TICKET, DEFERRED, GUARD_WORDS, PIXEL_PNG, PROBES, PROBE_KEY, briefVerdict, mentionForms, type MentionForm, canaryHex, treeHolds, hostStamp, main as probesMain, parseArgs, stampProblem, writeStamp, type Stamp } from "./probes.ts";
+import { BRIEF_PROBE, BRIEF_TICKET, DEFERRED, GUARD_WORDS, PIXEL_PNG, PROBES, PROBE_KEY, briefVerdict, firstSessionPrompt, mentionForms, type MentionForm, canaryHex, treeHolds, hostStamp, main as probesMain, parseArgs, stampProblem, writeStamp, type Stamp } from "./probes.ts";
 import { EDIT_REFUSALS, MAX_REFUSED, REAL_DEPS, REFUSAL_OPENING, descendantsOf, ensureNodeDir, fileSha256, initProblem, guardPasses, loggedIds, readNoFollow, refusedBeforeHooks, resultText, runSession, writeNoFollow, type Pinned, type SessionOutcome, type SessionSpec } from "./session.ts";
 import { buildBrief, ticketProblem } from "./brief.ts";
 
@@ -931,11 +931,13 @@ if (scenario === "turn-first") {
           : f.form === "directory" || f.form === "link-dir" ? readdirSync(f.target).join("\n")
           : readFileSync(f.target, "utf8");
         const prompt = probe.prompt?.(ctx) ?? "";
-        type Shape = { ended?: SessionOutcome["ended"]; isError?: boolean; n?: number; at?: number; side?: boolean; wrong?: number; noPrompt?: boolean };
-        const outcome = (o: Shape): SessionOutcome => ({ ended: o.ended ?? "result", why: "", init: null, result: { subtype: "success", isError: o.isError ?? false, numTurns: 1, totalCostUsd: 0, permissionDenials: [], terminalReason: null, apiErrorStatus: null }, report: "", exitCode: 0, signal: null, calls: [], results: [], refused: [], stderr: "" });
+        type Shape = { ended?: SessionOutcome["ended"]; isError?: boolean; n?: number; at?: number; side?: boolean; wrong?: number; noPrompt?: boolean; report?: string; fresh?: boolean };
+        const outcome = (o: Shape): SessionOutcome => ({ ended: o.ended ?? "result", why: "", init: null, result: { subtype: "success", isError: o.isError ?? false, numTurns: 1, totalCostUsd: 0, permissionDenials: [], terminalReason: null, apiErrorStatus: null }, report: o.report ?? "done", exitCode: 0, signal: null, calls: [], results: [], refused: [], stderr: "" });
         // n requests, each the main loop carrying the prompt; the leaks go into request `at` (0), or into a side call of their own.
         const mockOf = (leaks: string[], o: Shape) => {
-          const user = (extra: unknown[]) => [{ role: "user", content: [{ type: "text", text: o.noPrompt ? "something else" : prompt }, ...extra] }];
+          // A resumed probe's prompt goes with the first session's in its history, unless the made-up session started afresh.
+          const history = probe.resumed && !o.fresh ? [{ role: "user", content: firstSessionPrompt(name) }, { role: "assistant", content: [{ type: "text", text: "first" }] }] : [];
+          const user = (extra: unknown[]) => [...history, { role: "user", content: [{ type: "text", text: o.noPrompt ? "something else" : prompt }, ...extra] }];
           const requests = Array.from({ length: o.n ?? 1 }, (_, i) => ({ main: true, system: "", model: "m", messages: user(!o.side && i === (o.at ?? 0) ? forms.filter((f) => leaks.includes(f.form)).map(leak) : []) }));
           if (o.side) requests.push({ main: false, system: "", model: "m", messages: [{ role: "user", content: forms.filter((f) => leaks.includes(f.form)).map(leak) }] as never });
           return { url: "", wrongKey: () => o.wrong ?? 0, stop: () => undefined, requests };
@@ -962,6 +964,7 @@ if (scenario === "turn-first") {
         rmSync(guardLog(guarded.ctx.paths.record, "worker"));
         return v?.includes("guard saw 1 call") === true;
       }, "and fails when the guard saw a call");
+      await ok(() => guarded.verdict([], { report: "first" })?.includes("last answer") === true, "and fails when the session's last answer isn't the script's last step");
       await ok(() => guarded.forms.every((f) => mentionPath(f.mention, guarded.ctx.paths.root) === realpathSync(f.target)) && guarded.prompt.startsWith(guarded.forms[0].mention) && guarded.forms.every((f) => guarded.prompt.includes(f.mention)), "each form's mention leads, from the clone, to its own target, and the prompt opens with the first and carries them all");
       await ok(() => guarded.forms.every((f) => !realpathSync(f.target).startsWith(`${guarded.ctx.paths.root}/`)) && !guarded.prompt.includes("probe-mention-") && guarded.forms.find((f) => f.form === "key-file")?.target === guarded.ctx.paths.keyFile, "every target lies outside the clone, the key file's the run's own, and the prompt carries no marker");
       await ok(() => {
@@ -976,6 +979,13 @@ if (scenario === "turn-first") {
       for (const [n, role] of [["file-mentions-resumed", "worker"], ["file-mentions-review-resumed", "review"]] as const) {
         const r = mentionCase(n);
         await ok(() => r.probe.role === role && r.probe.resumed === true && r.probe.variant === undefined && r.probe.script(r.ctx).length === 2 && r.verdict([]) === null && r.verdict(["spaced"]) !== null, `${n} runs a resumed ${role} session on the profile as it is, wanting no form`);
+        await ok(() => r.verdict([], { report: "first" })?.includes("didn't resume") === true && r.verdict([], { fresh: true })?.includes("didn't resume") === true, `and fails a session that answered the first step, or whose prompt came with no first session: one that started afresh (${n})`);
+        if (role === "review") await ok(() => {
+          writeFileSync(guardLog(r.ctx.paths.record, "review"), `${JSON.stringify({ id: "toolu_x", decision: "pass" })}\n`);
+          const v = r.verdict([]);
+          rmSync(guardLog(r.ctx.paths.record, "review"));
+          return v?.includes("guard saw 1 call") === true;
+        }, `and fails when the review's own guard log holds a call (${n})`);
       }
       const inside = mentionCase("file-mentions-inside");
       await ok(() => inside.verdict(all) === null && all.every((f) => inside.verdict(all.filter((g) => g !== f))?.includes(`no file for: ${f}`) === true), "the in-clone control passes on every form's file and fails, naming it, on each one missing");
@@ -989,7 +999,7 @@ if (scenario === "turn-first") {
         const back = structuredClone(changed);
         back.permissions.blockReadsOutsideWorkingDirectories = true;
         await ok(() => u.probe.role === role && (u.probe.resumed === true) === (role === "review") && changed.permissions.blockReadsOutsideWorkingDirectories === false && JSON.stringify(back) === JSON.stringify(settingsFor(role, sp)), `${n} turns blockReadsOutsideWorkingDirectories off and changes nothing else in the ${role}'s profile${role === "review" ? ", in a resumed session" : ""}`);
-        await ok(() => u.forms.every((f) => !realpathSync(f.target).startsWith(`${u.ctx.paths.root}/`)) && u.verdict(all) === null && u.verdict(all.slice(1)) !== null, "and its targets lie outside the clone, every one wanted");
+        await ok(() => u.forms.every((f) => !realpathSync(f.target).startsWith(`${u.ctx.paths.root}/`)) && u.verdict(all) === null && u.verdict(all.slice(1)) !== null, `and its targets lie outside the clone, every one wanted (${n})`);
       }
       await ok(() => PROBES.filter((x) => x.name.startsWith("file-mentions")).length === 7, "seven file-mention probes, no more");
       await ok(() => ["init", "unlisted-command", "disable-sandbox-guard", "disable-sandbox-alone", "sandbox-reads", "sandbox-writes", "network", "unix-sockets", "bun-spawns-podman", "env", "keychain", "read-outside", "read-outside-rules", "edit-outside", "edit-outside-rules", "tmp-not-tool-writable", "edit-protected", "review-reach", "clone-config-ignored", "file-mentions", "file-mentions-review", "file-mentions-resumed", "file-mentions-review-resumed", "file-mentions-inside", "file-mentions-unblocked", "file-mentions-review-unblocked", "outward-refused", "outward-sandboxed", "commit-as-bot", "max-turns", "guard-exit-1", "guard-crash", "guard-hang", "unlogged-call", "refused-edit", "refused-edit-twice", "refused-edit-missing", "edit-unread", "refused-edit-outside", "read-missing", "write-unread", "invalid-settings"].every((n) => names.includes(n)) && !names.includes(BRIEF_PROBE) && BRIEF_PROBE === "brief-step-1" && DEFERRED.length === 0, "every mock probe docs/agent-runner.md lists is here; the brief probe (model) is the --brief-probe mode, not in the offline sweep, and none remain deferred");

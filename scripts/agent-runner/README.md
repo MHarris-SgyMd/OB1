@@ -252,7 +252,7 @@ bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/probes.ts
 bun scripts/agent-runner/probes.ts --self-check                                       # offline, no Claude Code; CI runs it
 ```
 
-**How a probe works.** Each probe starts one session on the pinned Claude Code, against a scripted stand-in for the Messages API on a loopback port. Each turn, the stand-in asks for the next call of the probe's script. So the probe makes exactly the call it tests, with no model and no spend; the only address the session is given is the loopback stand-in's. The session's key is a stand-in that `apiKeyHelper` prints. Each probe then checks the tool's result, the guard's log, the files on disk and the requests the session sent.
+**How a probe works.** Each probe starts one session on the pinned Claude Code, against a scripted stand-in for the Messages API on a loopback port; three of SMD-5561's start two, the second resuming the first. Each turn, the stand-in asks for the next call of the probe's script. So the probe makes exactly the call it tests, with no model and no spend; the only address the session is given is the loopback stand-in's. The session's key is a stand-in that `apiKeyHelper` prints. Each probe then checks the tool's result, the guard's log, the files on disk and the requests the session sent.
 
 A probe tests one layer alone where it can. With the sandbox alone, the guard only logs, Bash is allowed whole, and the permission settings' blocks are off, since those read a Bash command's paths too. With the rules alone, the guard only logs. A probe fails if a call in its script got no result, so no check passes on a call that never ran.
 
