@@ -6208,7 +6208,7 @@ console.log("\n[20ce] Migration 141: onto a populated brain at the file before i
 
   // A merge with nothing to move takes no advisory lock (review pass 3: the gate's merges share one transaction, and
   // their locks piled up one per entity until the shared lock table ran out); one with a statement to move takes them.
-  // Counted on Postgres, in the merge's own transaction (written when test-schema ran on PGlite, whose pg_locks listed none).
+  // Counted on Postgres, in the merge's own transaction (written when test-schema ran on PGlite, whose pg_locks gave no pid).
   const sBare = await ent("Upgrade survivor bare"), lBare = await ent("Upgrade loser bare");
   const sHeld = await ent("Upgrade survivor held"), lHeld = await ent("Upgrade loser held");
   await put("entity", lHeld, 2, OP);

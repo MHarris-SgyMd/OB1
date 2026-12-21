@@ -3126,7 +3126,7 @@ console.log("\n[56] Migration 060: the write functions append then project — t
   const b4w = (await one<{ r: { id: string; chunks: number } }>(`SELECT upsert_thought('060: a windowed capture', $1::jsonb, $2::vector, $3::jsonb) AS r`,
     [JSON.stringify({ metadata: { source: "mcp" }, actor: ACTOR, embedding_model: MODEL }), unit(3), JSON.stringify([{ content: "w0", embedding: unit(3) }, { content: "w1", embedding: unit(4) }])])).r;
   ev = await eventsOf(b4w.id); row = await rowOf(b4w.id);
-  assert(b4w.chunks === 2 && ev.length === 1 && ev[0].action === "capture" && ev[0].diff.content === "060: a windowed capture" && row.vec !== null && row.label === MODEL && (await snapshots()) === 3 && (await windowsOf(b4w.id)) === "w0,w1",
+  assert(b4w.chunks === 2 && ev.length === 1 && ev[0].action === "capture" && ev[0].diff.content === "060: a windowed capture" && row.vec === unit(3) && row.label === MODEL && (await snapshots()) === 3 && (await windowsOf(b4w.id)) === "w0,w1",
     `the 4-argument form appends one capture event, projects the row with its vector and label, and writes its windows after (${b4w.chunks} chunks, ${ev.length} event, ${await windowsOf(b4w.id)})`);
   const e4w = await edit(b4w.id, "060: a windowed capture, edited", null, 5, { chunks: [{ content: "e0", embedding: unit(5) }] });
   ev = await eventsOf(b4w.id);
@@ -3642,6 +3642,14 @@ console.log("\n[57] Migration 061: lineage for every derived artifact — one de
     assert(bare.ok === true && (await rowOf(d.id, "chunks")) === undefined && (await windowsLeft(d.id)) === 0, "…an edit of the text without windows drops the windows and their row");
     await cap("061: a windowed capture, no recipe declared", 5, { embedding_model: "061-another-model" });
     assert((await rowOf(u.id, "chunks")) === undefined && (await windowsLeft(u.id)) === 0, "…and so does a re-capture under another label, through the 3-argument form (022)");
+    // The 4-argument form with an empty set, at the row's own label: the 3-argument body keeps the windows (022), and
+    // the 4-argument form's own DELETEs take them and their row; a set with windows would replace the row whatever.
+    const same = await capW("061: a windowed capture, no recipe declared", 6, 1, null);
+    const before = (await rowOf(same.id, "chunks"))?.by;
+    const emptied = (await one<{ r: { chunks: number } }>(`SELECT upsert_thought($1::text, $2::jsonb, $3::vector, '[]'::jsonb) AS r`,
+      ["061: a windowed capture, no recipe declared", JSON.stringify({ metadata: { source: "mcp" }, actor: ACTOR, embedding_model: MODEL }), unit(6)])).r;
+    assert(before === "capture" && emptied.chunks === 0 && (await rowOf(same.id, "chunks")) === undefined && (await windowsLeft(same.id)) === 0,
+      `…and a 4-argument re-capture with no windows at the same label drops the windows and their row (${before}, ${emptied.chunks})`);
     await db.query(`DELETE FROM thoughts WHERE id = ANY($1::uuid[])`, [[d.id, u.id]]);
   }
   const trigs = (await q<{ n: string; d: string }>(`SELECT tgname AS n, pg_get_triggerdef(oid) AS d FROM pg_trigger WHERE tgrelid = 'thoughts'::regclass AND NOT tgisinternal AND tgname IN ('thoughts_record_vector_lineage', 'thoughts_drop_derivations') ORDER BY tgname`));
@@ -4043,7 +4051,7 @@ console.log("\n[58] Migration 063: rebuild_derived — the walk over the lineage
   assert(r.rebuilt === 1 && vecAfter.fps.join() === movedFp && vecAfter.since === null && vecAfter.at > vecBefore.at && (await one<{ v: string }>(`SELECT embedding::text AS v FROM thoughts WHERE id = $1::uuid`, [A.id])).v === unit(7),
     `a snapshot row with the text's own vector at the model re-derives the vector: the refresh writes it, the trigger re-records the row at the moved text and the mark is gone (${counts(r)})`);
   assert(r.enqueued === 1 && r.marked === 2 && (await claimsOf(A.id)).includes(`${REEMBED}:pending`), `…the windows still wait for the reembed pool, the tags for none (${counts(r)})`);
-  assert((await rowOf(A.id, "chunks"))!.why === "edit" && (await rowOf(A.id, "metadata"))!.why === "edit", "…and a second request leaves the first's reason on the rows already marked (the sweep would otherwise rename an edit)");
+  assert((await rowOf(A.id, "chunks"))?.why === "edit" && (await rowOf(A.id, "metadata"))?.why === "edit", "…and a second request leaves the first's reason on the rows already marked (the sweep would otherwise rename an edit)");
   await rebuild(A.id, "once more");
   assert((await one<{ c: number }>(`SELECT count(*)::int AS c FROM thought_audit WHERE thought_id = $1::uuid`, [A.id])).c === auditN, "neither the refresh (060's projection refresh) nor a rebuild that only enqueues and marks appends an event");
 

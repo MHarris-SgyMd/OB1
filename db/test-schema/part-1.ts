@@ -3729,10 +3729,12 @@ console.log("\n[33] Migration 033: both capture forms take the fingerprint lock,
     "…the one fingerprint lock in the body, taken whenever content arrives rather than only when the row does not own the key");
   assert(/ob1:unchanged-edit-not-duplicate/.test(edit) && /v_existing\.content_fingerprint = v_fingerprint THEN/.test(edit), "…keeping 018's sentinel and its owns-the-key shortcut for the lookup");
   assert(/ob1:capture-takes-fingerprint-lock/.test(two) && /ob1:capture-takes-fingerprint-lock/.test(three), "…and both capture bodies carry the ob1:capture-takes-fingerprint-lock sentinel preflight reads");
-  assert(!/ob1:capture-takes-fingerprint-lock/.test(four), "the 4-argument form carries no lock sentinel of its own: it delegates to the 3-argument body");
-  // …and takes its lock there, once: a windowed capture, held open, holds one advisory lock of the write path's, the
-  // fingerprint's (068's projection locks, the two-key form in classes 22560–22562, are left out, as [35] counts them).
-  // Read from the source until SMD-5549: PGlite crashed on a windowed capture.
+  // Its source takes no lock of its own (pg_locks lists a lock once however often it is taken, so no read of them shows
+  // that)…
+  assert(!/ob1:capture-takes-fingerprint-lock/.test(four) && !/pg_advisory_xact_lock/.test(four), "the 4-argument form carries no lock sentinel and takes no lock of its own: it delegates to the 3-argument body");
+  // …and the lock it holds is the 3-argument body's: a windowed capture, held open, holds one advisory lock of the
+  // write path's, the fingerprint's (068's projection locks, the two-key form in classes 22560–22562, are left out, as
+  // [35] counts them). Read from the source alone until SMD-5549: PGlite crashed on a windowed capture.
   let fourLocks = "unread";
   await db.transaction(async (tx) => {
     const r = (await tx.query<{ r: { fingerprint: string; chunks: number } }>(`SELECT upsert_thought('a windowed capture 33', '{"metadata":{}}'::jsonb, $1::vector, $2::jsonb) AS r`,
@@ -3742,7 +3744,7 @@ console.log("\n[33] Migration 033: both capture forms take the fingerprint lock,
     fourLocks = `${r.chunks} chunk, ${held.length} lock${held.every((h) => h.fp) ? ", the fingerprint's" : ", not the fingerprint's"}`;
     await tx.rollback();
   });
-  assert(fourLocks === "1 chunk, 1 lock, the fingerprint's", `…and takes its lock there, once: a windowed capture holds the fingerprint's advisory lock and no other of the write path's (${fourLocks})`);
+  assert(fourLocks === "1 chunk, 1 lock, the fingerprint's", `…and takes its lock there: a windowed capture holds the fingerprint's advisory lock and no other of the write path's (${fourLocks})`);
   // Order in the 3-argument body: fingerprint lock, the row read, the write
   // (since 060 the append and the projection) — by position in the source.
   // 033 took the supersession lock first when the envelope named supersedes;
