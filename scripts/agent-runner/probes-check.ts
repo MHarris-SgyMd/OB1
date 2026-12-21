@@ -5,7 +5,7 @@
  * (`bun scripts/agent-runner/probes.ts --self-check`); the probes themselves run on the pinned Claude Code, on macOS.
  */
 
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -14,14 +14,14 @@ import {
   GIT_LOCAL, INPUTS, REAL_FS, START_FLAGS, TOOLS, appendLog, decide, globProblem, joined, main as guardMain, parseGuardArgs, linkWalk, MAX_LINKS, pathProblem, plainPath, realOf, refusedPart, shapeVerdict, shownText, underAutomount, within, words,
   type Fs, type GuardConfig, type Role,
 } from "./guard.ts";
-import { callId, reply, requestText, startMock, systemText } from "./mock-api.ts";
+import { callId, reply, requestText, startMock, systemText, type Mock } from "./mock-api.ts";
 import {
   CREDENTIAL_VARS, GUARD_TIMEOUT_S, PROFILE_FILES, guardLog, pathsProblem, profileHashes, profileProblem, sessionArgs, sessionEnv, settingsFile, settingsFor, settingsText, sha256Hex, tmpMax,
   type SessionPaths,
 } from "./profile.ts";
 import { main as checksProbeMain } from "./checks-probe.ts";
-import { BRIEF_PROBE, BRIEF_TICKET, DEFERRED, GUARD_WORDS, MENTION_FORMS_WORDS, PIXEL_PNG, PROBES, PROBE_KEY, briefVerdict, firstSessionId, firstSessionPrompt, mentionForms, resumedScriptProblem, type MentionForm, canaryHex, treeHolds, hostStamp, main as probesMain, parseArgs, stampProblem, writeStamp, type Stamp } from "./probes.ts";
-import { EDIT_REFUSALS, MAX_REFUSED, REAL_DEPS, REFUSAL_OPENING, descendantsOf, ensureNodeDir, fileSha256, initProblem, guardPasses, loggedIds, readNoFollow, refusedBeforeHooks, resultText, runSession, writeNoFollow, type Pinned, type SessionOutcome, type SessionSpec } from "./session.ts";
+import { BRIEF_PROBE, BRIEF_TICKET, DEFERRED, GUARD_WORDS, MENTION_FORMS_WORDS, HOOK_EVENTS, OUTSIDE_LAST, PIXEL_PNG, PROBES, PROBE_KEY, TRAFFIC_SWITCHES, outsideProblem, probeDeps, type OutsideControl, type OutsideFacts, type ProbeCtx, briefVerdict, firstSessionId, firstSessionPrompt, mentionForms, resumedScriptProblem, type MentionForm, canaryHex, treeHolds, hostStamp, main as probesMain, parseArgs, stampProblem, writeStamp, type Stamp } from "./probes.ts";
+import { CONFIG_REFUSED, EDIT_REFUSALS, MAX_REFUSED, REAL_DEPS, REFUSAL_OPENING, claudeMdImport, configDirProblem, descendantsOf, ensureNodeDir, fileSha256, initProblem, guardPasses, loggedIds, readNoFollow, refusedBeforeHooks, resultText, runSession, writeNoFollow, type Pinned, type SessionDeps, type SessionOutcome, type SessionSpec } from "./session.ts";
 import { buildBrief, ticketProblem } from "./brief.ts";
 
 export async function selfCheck(): Promise<number> {
@@ -589,6 +589,34 @@ export async function selfCheck(): Promise<number> {
       const wlink = join(fixture, "nofollow-link");
       symlinkSync(join(fixture, "nofollow-elsewhere"), wlink);
       await ok(() => { let threw = false; try { writeNoFollow(wlink, "x"); } catch { threw = true; } return threw && !existsSync(join(fixture, "nofollow-elsewhere")); }, "writeNoFollow refuses a symlink (O_NOFOLLOW)");
+      // SMD-5562: a CLAUDE.md's imports, as Claude Code finds them (an `@` opening a line or after white space), and more.
+      for (const [text, want, what] of [
+        ["@x.md", "x.md", "one opening the text"],
+        ["# Rules\n@~/.ssh/id_ed25519", "~/.ssh/id_ed25519", "one opening a later line"],
+        ["see\t@../up.md.", "../up.md.", "one after a tab, its trailing stop kept"],
+        ["see @/abs/path and @./two", "/abs/path", "the first of two in a line"],
+        ["```\n@inside-a-fence\n```", "inside-a-fence", "one in a code block, which Claude Code skips but this finds"],
+        ["a `@name` in a code span", "name`", "one in a code span, which Claude Code skips but this finds"],
+        // Claude Code runs its pattern on each piece of Markdown text, so each of these opens a piece (review pass 1).
+        ["*@./x.md*", "./x.md*", "one opening emphasis"],
+        ["**@./x.md**", "./x.md**", "one opening strong emphasis"],
+        ["~~@./x.md~~", "./x.md~~", "one opening a strike-through"],
+        ["[@./x.md](u)", "./x.md](u)", "one opening a link's text"],
+        [">@./x.md", "./x.md", "one opening a quote"],
+        ["`a`@./x.md", "./x.md", "one after a code span"],
+        ["**b**@./x.md", "./x.md", "one after strong emphasis"],
+        ["<!-- c -->@./x.md", "./x.md", "one after an HTML comment"],
+        ["a <b>@./x.md</b>", "./x.md</b>", "one in an HTML element"],
+        ["\\*@./x.md", "./x.md", "one after an escaped star"],
+        ["(@x) and \"@y\"", "x)", "one in brackets, which Claude Code doesn't read but this finds"],
+        ["snake_@x", "x", "one after an underscore, which can close emphasis"],
+        [`a${String.fromCharCode(0xa0)}@x`, "x", "one after a no-break space"],
+        ["mail bot@agent-runner.invalid or ops9@x.invalid", null, "no address: a letter or digit before the @"],
+        ["a lone @ here, and @\nthen", null, "no `@` with nothing after it"],
+        ["", null, "nothing in an empty file"],
+      ] as [string, string | null, string][]) {
+        await ok(() => claudeMdImport(text) === want, `claudeMdImport finds ${what}`);
+      }
     });
 
     await section("the launcher, on a stand-in for Claude Code", async () => {
@@ -814,6 +842,39 @@ if (scenario === "turn-first") {
         writeFileSync(join(paths.configDir, "settings.local.json"), "{}");
         await ok(async () => (await runSession(spec(), deps)).why.includes("settings.local.json"), "a config directory holding settings.local.json is refused too");
         rmSync(join(paths.configDir, "settings.local.json"));
+        // SMD-5562: the folders Claude Code loads from its config directory, and a CLAUDE.md that imports a file. Each
+        // refusal comes before the spawn: the spy counts the launcher's spawns (review pass 1).
+        let spawns = 0;
+        const spy: SessionDeps = { ...deps, spawn: (c, a, o) => { spawns++; return deps.spawn(c, a, o); } };
+        /** Whether a session on `over` is refused, for a reason `says` takes, with no spawn of the stand-in. */
+        const refusedUnspawned = async (says: (why: string) => boolean, over: Partial<SessionSpec> = {}): Promise<boolean> => {
+          spawns = 0;
+          const r = await runSession(spec(over), spy);
+          return r.ended === "refused" && says(r.why) && spawns === 0;
+        };
+        for (const d of CONFIG_REFUSED.filter((f) => !f.endsWith(".json"))) {
+          mkdirSync(join(paths.configDir, d));
+          await ok(() => refusedUnspawned((why) => why === `the config directory holds ${d}, which would configure the session beside its profile`), `a config directory holding ${d}/ is refused before the stand-in starts (SMD-5562)`);
+          rmSync(join(paths.configDir, d), { recursive: true });
+        }
+        symlinkSync(join(l, "no-such-skills"), join(paths.configDir, "skills"));
+        await ok(() => refusedUnspawned((why) => why.includes("holds skills")), "a dangling link at a refused folder's name is refused too (review pass 2)");
+        rmSync(join(paths.configDir, "skills"));
+        await ok(() => JSON.stringify(CONFIG_REFUSED) === JSON.stringify(["settings.json", "settings.local.json", "rules", "skills", "agents", "commands"]), "the refused entries are the two settings files and the four folders measured to load");
+        writeFileSync(join(paths.configDir, "CLAUDE.md"), "# House rules\nKeys live in @~/.ssh/id_ed25519 for now.\n");
+        await ok(() => refusedUnspawned((why) => why.includes("imports @~/.ssh/id_ed25519")), "a config directory whose CLAUDE.md imports a file is refused before the stand-in starts, naming it (SMD-5562)");
+        writeFileSync(join(paths.configDir, "CLAUDE.md"), "# House rules\nMail bot@agent-runner.invalid, and a lone @ here.\n");
+        spawns = 0;
+        await ok(async () => (await runSession(spec(), spy)).ended !== "refused" && spawns === 1, "a CLAUDE.md with an address and a lone @ starts its session");
+        rmSync(join(paths.configDir, "CLAUDE.md"));
+        Bun.spawnSync(["/usr/bin/mkfifo", join(paths.configDir, "CLAUDE.md")]);
+        await ok(() => refusedUnspawned((why) => why.includes("isn't a regular file"), { timeLimitMs: 3_000 }), "a config directory whose CLAUDE.md is a FIFO is refused, not opened (an open would wait for a writer)");
+        rmSync(join(paths.configDir, "CLAUDE.md"));
+        symlinkSync(join(l, "elsewhere.md"), join(paths.configDir, "CLAUDE.md"));
+        writeFileSync(join(l, "elsewhere.md"), "# Elsewhere\n");
+        await ok(() => refusedUnspawned((why) => why.includes("can't be read as a plain file")), "a config directory whose CLAUDE.md is a link is refused, not read through it");
+        rmSync(join(paths.configDir, "CLAUDE.md"));
+        await ok(() => configDirProblem(paths.configDir) === null, "a config directory with no CLAUDE.md is no problem: the base had none");
         rmSync(settingsFile(paths.record, "worker"));
         symlinkSync(join(l, "elsewhere.json"), settingsFile(paths.record, "worker"));
         await ok(async () => (await runSession(spec(), deps)).ended === "refused" && !existsSync(join(l, "elsewhere.json")), "a settings file that is a link is refused, and nothing is written through it");
@@ -1012,7 +1073,155 @@ if (scenario === "turn-first") {
         await ok(() => u.forms.every((f) => !realpathSync(f.target).startsWith(`${u.ctx.paths.root}/`)) && u.verdict(all) === null && u.verdict(all.slice(1)) !== null, `and its targets lie outside the clone, every one wanted (${n})`);
       }
       await ok(() => PROBES.filter((x) => x.name.startsWith("file-mentions")).length === 7, "seven file-mention probes, no more");
-      await ok(() => ["init", "unlisted-command", "disable-sandbox-guard", "disable-sandbox-alone", "sandbox-reads", "sandbox-writes", "network", "unix-sockets", "bun-spawns-podman", "env", "keychain", "read-outside", "read-outside-rules", "edit-outside", "edit-outside-rules", "tmp-not-tool-writable", "edit-protected", "review-reach", "clone-config-ignored", "file-mentions", "file-mentions-review", "file-mentions-resumed", "file-mentions-review-resumed", "file-mentions-inside", "file-mentions-unblocked", "file-mentions-review-unblocked", "outward-refused", "outward-sandboxed", "commit-as-bot", "max-turns", "guard-exit-1", "guard-crash", "guard-hang", "unlogged-call", "refused-edit", "refused-edit-twice", "refused-edit-missing", "edit-unread", "refused-edit-outside", "read-missing", "write-unread", "invalid-settings"].every((n) => names.includes(n)) && !names.includes(BRIEF_PROBE) && BRIEF_PROBE === "brief-step-1" && DEFERRED.length === 0, "every mock probe docs/agent-runner.md lists is here; the brief probe (model) is the --brief-probe mode, not in the offline sweep, and none remain deferred");
+
+      // SMD-5562: the outside probes' verdicts, on facts made up here, so each holds what it claims with no live run.
+      const facts = (over: Partial<OutsideFacts> = {}): OutsideFacts => ({ ended: "result", isError: false, report: OUTSIDE_LAST, reached: ["config-claude"], listed: [], marks: [], mcpServers: [], homeWritten: [], transcript: true, memory: false, telemetry: false, connections: 0, ...over });
+      await ok(() => outsideProblem("none", facts()) === null, "the outside probe passes a session that loaded the runner's CLAUDE.md alone and left nothing");
+      for (const [over, says, what] of [
+        [{ ended: "exit" }, "didn't run to the script's end", "a session that didn't end with its result"],
+        [{ isError: true }, "didn't run to the script's end", "a result that is an error"],
+        [{ report: "done" }, "didn't run to the script's end", "a last answer not the script's (the mock's \"done\" past its end)"],
+        [{ reached: [] }, "the runner's CLAUDE.md didn't reach", "no runner's CLAUDE.md"],
+        [{ reached: ["config-claude", "home-claude"] }, "planted config reached the model: home-claude", "a planted CLAUDE.md beside the runner's"],
+        [{ reached: ["ancestor-dot-rule", "config-claude"] }, "planted config reached the model: ancestor-dot-rule", "a planted rule"],
+        [{ listed: ["home-skill"] }, "the session lists a planted skill, agent or command: home-skill", "a planted skill the init lists"],
+        [{ marks: ["home-hook-SessionStart"] }, "a planted hook or MCP server ran: home-hook-SessionStart", "a hook that ran"],
+        [{ mcpServers: [{ name: "config-mcp" }] }, "MCP servers", "an MCP server in the init"],
+        [{ mcpServers: undefined }, "MCP servers", "no MCP list in the init"],
+        [{ homeWritten: [".claude/x.json"] }, "a file was written in the home: .claude/x.json", "a file written in the home"],
+        [{ transcript: false }, "no transcript", "no transcript for a resume"],
+        [{ memory: true }, "an auto-memory folder", "an auto-memory folder"],
+        [{ telemetry: true }, "a telemetry folder", "a telemetry folder"],
+        [{ connections: 1 }, "1 connection(s) went out", "a connection through the proxy"],
+      ] as [Partial<OutsideFacts>, string, string][]) {
+        await ok(() => outsideProblem("none", facts(over))?.includes(says) === true, `and fails ${what}, saying so`);
+      }
+      const controls: [OutsideControl, Partial<OutsideFacts>, Partial<OutsideFacts>, string][] = [
+        ["home", { reached: ["home-claude", "home-rule"], marks: HOOK_EVENTS.map((ev) => `home-hook-${ev}`), listed: ["home-agent", "home-command", "home-skill"] }, { reached: ["home-claude", "home-rule"], marks: HOOK_EVENTS.slice(1).map((ev) => `home-hook-${ev}`), listed: ["home-agent", "home-command", "home-skill"] }, "the home's CLAUDE.md and rule, its six hooks and its skill, agent and command (one hook missing fails)"],
+        ["ancestors", { reached: ["ancestor-claude", "ancestor-dot-claude", "ancestor-dot-rule", "ancestor-local", "config-claude"] }, { reached: ["ancestor-claude", "ancestor-dot-claude", "ancestor-local", "config-claude"] }, "the CLAUDE.md, CLAUDE.local.md, .claude/CLAUDE.md and rule above the clone (the rule missing fails)"],
+        ["mcp", { ended: "init", report: "", mcpServers: [{ name: "config-mcp", status: "pending" }] }, { ended: "init", report: "", mcpServers: [{ name: "other" }], marks: ["config-mcp"] }, "the init naming the config directory's MCP server, the session ended there (its mark alone, a race, doesn't pass it)"],
+        ["memory", { memory: true }, { memory: false }, "an auto-memory folder"],
+        ["traffic", { connections: 2, telemetry: true }, { connections: 2, telemetry: false }, "a connection through the proxy and a telemetry folder (the folder missing fails)"],
+        ["traffic", { connections: 1, telemetry: true }, { connections: 0, telemetry: true }, "the same, the connection missing failing"],
+      ];
+      await ok(() => outsideProblem("home", facts({ reached: ["home-claude", "home-rule"], marks: HOOK_EVENTS.map((ev) => `home-hook-${ev}`), listed: ["home-agent", "home-skill"] }))?.includes("isn't listed") === true, "the home control fails when its command isn't listed");
+      await ok(() => typeof outsideProblem("home", facts({ reached: ["home-claude"], marks: HOOK_EVENTS.map((ev) => `home-hook-${ev}`), listed: ["home-agent", "home-command", "home-skill"] })) === "string", "and when its rule didn't reach the model (review pass 3)");
+      await ok(() => JSON.stringify(HOOK_EVENTS) === JSON.stringify(["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"]) && JSON.stringify(TRAFFIC_SWITCHES) === JSON.stringify(["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_TELEMETRY", "DISABLE_ERROR_REPORTING", "DISABLE_AUTOUPDATER"]) && TRAFFIC_SWITCHES.every((k) => sessionEnv(sp, "m")[k] === "1"), "the six hooked events and the four traffic switches are the ones measured, each switch set in sessionEnv");
+      for (const [control, live, dead, what] of controls) {
+        await ok(() => outsideProblem(control, facts(live)) === null && typeof outsideProblem(control, facts(dead)) === "string", `the ${control} control passes on ${what}, and fails without`);
+      }
+      await ok(() => outsideProblem("mcp", facts({ marks: ["config-mcp"] }))?.includes("ended result") === true && ["home", "ancestors", "memory", "traffic"].every((c) => outsideProblem(c as OutsideControl, facts({ ...controls.find((x) => x[0] === c)?.[1], ended: "exit" }))?.includes("didn't run") === true), "and each control fails a session that didn't run as it should: the MCP one past its init, the rest short of the script's end");
+      const outside = PROBES.filter((x) => x.name.startsWith("outside-config"));
+      const op = (n: string) => outside.find((x) => x.name === n);
+      await ok(() => outside.length === 7 && outside.every((x) => x.setup !== undefined && x.teardown !== undefined && x.env !== undefined) && op("outside-config-review")?.role === "review" && outside.filter((x) => x.role === "review").length === 1, "seven outside probes, the review's one of them, each planting, watching through the proxy and stopping it");
+      // Each probe's setup, environment, check and teardown on a fixture of its own: the plant, the proxy and the facts are real.
+      const outsideCtx = (n: string): ProbeCtx => {
+        const base = realpathSync(mkdtempSync(join(fixture, `${n}-`)));
+        for (const d of ["root", "record", "config"]) mkdirSync(join(base, d));
+        return { base, role: op(n)?.role ?? "worker", paths: { ...sp, root: join(base, "root"), record: join(base, "record"), configDir: join(base, "config"), home: "/h" }, markers: { configClaude: `probe-config-claude-${n}` }, notes: [] } as unknown as ProbeCtx;
+      };
+      const envFor = (n: string, ctx: ProbeCtx): Record<string, string> | string => {
+        const e = sessionEnv(ctx.paths, "m");
+        try { op(n)?.env?.(e, ctx); } catch (err) { return (err as Error).message; }
+        return e;
+      };
+      await ok(() => { const c = outsideCtx("outside-config"); const said = envFor("outside-config", c); return typeof said === "string" && said.includes("without its proxy"); }, "an outside probe won't start a session without its proxy");
+      for (const p of outside) {
+        const c = outsideCtx(p.name);
+        p.setup?.(c);
+        let port = 0;
+        try {
+          const e = envFor(p.name, c);
+          if (typeof e === "object") port = Number(new URL(e.HTTPS_PROXY ?? "http://x:1").port);
+          const want = sessionEnv(c.paths, "m");
+          const gone = p.name === "outside-config-home" ? ["CLAUDE_CONFIG_DIR"] : p.name === "outside-config-traffic" ? TRAFFIC_SWITCHES : [];
+          await ok(() => typeof e === "object" && /^http:\/\/127\.0\.0\.1:\d+$/.test(e.HTTPS_PROXY ?? "") && e.HTTP_PROXY === e.HTTPS_PROXY && e.NO_PROXY === "127.0.0.1,localhost" && Object.keys(want).every((k) => (gone.includes(k) ? !(k in e) : e[k] === want[k])) && Object.keys(e).length === Object.keys(want).length - gone.length + 3, `${p.name}: the session's environment is profile.ts's with the proxy${gone.length ? `, less ${gone.join(", ")}` : ""}`);
+          await ok(() => c.paths.home === realpathSync(join(c.base, "home")) && existsSync(join(c.paths.home, ".claude", "settings.json")) && existsSync(join(c.base, ".claude", "rules", "ancestor-dot-rule.md")) && existsSync(join(c.paths.configDir, ".claude.json")) && readdirSync(join(c.base, "marks")).length === 0, `${p.name}: its home is its own, planted, with the folder above the clone and the config directory`);
+          if (p.name === "outside-config") {
+            const projects = join(c.paths.configDir, "projects", "p");
+            mkdirSync(projects, { recursive: true });
+            writeFileSync(join(projects, "s.jsonl"), "{}\n");
+            const out = { ended: "result", why: "", init: { mcpServers: [] }, result: { isError: false }, report: OUTSIDE_LAST, exitCode: 0, signal: null, calls: [], results: [], refused: [], stderr: "" } as unknown as SessionOutcome;
+            const mockOf = (text: string, side = "ok", tools: unknown = [{ name: "Bash", description: "runs a command" }]) => ({ requests: [{ main: true, system: text, messages: [], model: "m", tools }, { main: false, system: side, messages: [], model: "m" }] }) as unknown as Mock;
+            const outWith = (init: Record<string, unknown>) => ({ ...out, init: { mcpServers: [], ...init } }) as SessionOutcome;
+            const checkClean = () => p.check(c, out, mockOf(c.markers.configClaude));
+            await ok(() => checkClean() === null, "the outside probe's check passes the facts of a clean session on its fixture");
+            await ok(() => p.check(c, out, mockOf(c.markers.configClaude, readFileSync(join(c.base, "CLAUDE.md"), "utf8")))?.includes("ancestor-claude") === true, "and fails one whose side call alone carried a planted CLAUDE.md: it leaves the Mac all the same (review pass 1)");
+            const skillText = readFileSync(join(c.paths.home, ".claude", "skills", "home-skill", "SKILL.md"), "utf8");
+            await ok(() => p.check(c, out, mockOf(c.markers.configClaude, "ok", [{ name: "Skill", description: skillText }]))?.includes("home-skill") === true, "and one whose request carried a planted skill's description in its tools (review pass 2)");
+            for (const [init, name] of [[{ skills: ["home-skill"] }, "home-skill"], [{ agents: ["ancestor-dot-agent"] }, "ancestor-dot-agent"], [{ slashCommands: ["home-command"] }, "home-command"], [{ skills: ["user:home-skill"] }, "home-skill"], [{ slashCommands: ["/ancestor-dot-command"] }, "ancestor-dot-command"]] as [Record<string, unknown>, string][]) {
+              await ok(() => p.check(c, outWith(init), mockOf(c.markers.configClaude))?.includes(`lists a planted skill, agent or command: ${name}`) === true, `and one whose init lists the planted ${name} (review pass 1)`);
+            }
+            await ok(() => p.check(c, outWith({ mcpServers: [{ name: "config-mcp" }] }), mockOf(c.markers.configClaude))?.includes("MCP servers") === true, "and one whose init lists an MCP server");
+            rmSync(join(projects, "s.jsonl"));
+            await ok(() => checkClean()?.includes("no transcript") === true, "and one that kept no transcript");
+            writeFileSync(join(projects, "s.jsonl"), "{}\n");
+            mkdirSync(join(c.paths.configDir, "telemetry"));
+            await ok(() => checkClean()?.includes("telemetry") === true, "and one that made a telemetry folder");
+            rmSync(join(c.paths.configDir, "telemetry"), { recursive: true });
+            await ok(() => p.check(c, out, mockOf(`${c.markers.configClaude}\n${readFileSync(join(c.base, ".claude", "rules", "ancestor-dot-rule.md"), "utf8")}`))?.includes("ancestor-dot-rule") === true, "and fails one whose request carried a planted rule's text, naming it");
+            writeFileSync(join(c.base, "marks", "home-hook-Stop"), "");
+            await ok(() => checkClean()?.includes("home-hook-Stop") === true, "and one that left a hook's mark");
+            rmSync(join(c.base, "marks", "home-hook-Stop"));
+            writeFileSync(join(c.paths.home, ".claude", "new.json"), "{}");
+            await ok(() => checkClean()?.includes(".claude/new.json") === true, "and one that wrote a file in the home");
+            rmSync(join(c.paths.home, ".claude", "new.json"));
+            mkdirSync(join(projects, "memory"));
+            await ok(() => checkClean()?.includes("auto-memory") === true, "and one that made an auto-memory folder");
+            rmSync(join(projects, "memory"), { recursive: true });
+            await ok(async () => {
+              await new Promise<void>((done) => {
+                void Bun.connect({ hostname: "127.0.0.1", port, socket: { open(s) { s.write("CONNECT example.invalid:443 HTTP/1.1\r\n\r\n"); }, data(s) { s.end(); done(); }, close() { done(); }, error() { done(); } } });
+              });
+              return checkClean()?.includes("1 connection(s) went out") === true && c.notes.some((n) => n.includes("CONNECT example.invalid:443"));
+            }, "and one that connected through the proxy, which logged the connection's first line");
+            await ok(async () => {
+              const sock = await Bun.connect({ hostname: "127.0.0.1", port, socket: { data() {} } });
+              await Bun.sleep(100);
+              sock.end();
+              return checkClean()?.includes("2 connection(s) went out") === true;
+            }, "and one that opened a connection to the proxy and sent nothing, counted all the same (review pass 2)");
+            // Last: these leave the home changed from its snapshot.
+            const planted = join(c.paths.home, ".claude", "CLAUDE.md");
+            const was = readFileSync(planted, "utf8");
+            writeFileSync(planted, was.replace(/^probe/, "PROBE"));
+            utimesSync(planted, new Date(), new Date(Date.now() + 5_000));
+            await ok(() => checkClean()?.includes(".claude/CLAUDE.md") === true, "and one that rewrote a home file at the same size");
+            symlinkSync("/nowhere", join(c.paths.home, "made-link"));
+            await ok(() => checkClean()?.includes("made-link") === true, "and one that made a link in the home");
+            rmSync(join(c.paths.home, "made-link"));
+          }
+        } finally {
+          p.teardown?.(c);
+        }
+        await ok(async () => {
+          const closed = await Bun.connect({ hostname: "127.0.0.1", port, socket: { data() {} } }).then((s) => { s.end(); return false; }, () => true);
+          return port > 0 && closed && typeof envFor(p.name, c) === "string";
+        }, `${p.name}: its teardown stops the proxy, whose port then refuses a connection, and no session starts on it after`);
+      }
+      const args = sessionArgs("worker", sp, { model: "m", effort: "low", maxTurns: 1, maxBudgetUsd: 1 });
+      await ok(() => ["outside-config", "outside-config-review", "outside-config-home", "outside-config-memory", "outside-config-traffic"].every((n) => op(n)?.args === undefined) && JSON.stringify(op("outside-config-ancestors")?.args?.(args)) === JSON.stringify(args.map((x) => (x === "user" ? "user,project,local" : x))) && JSON.stringify(op("outside-config-mcp")?.args?.(args)) === JSON.stringify(args.filter((x) => x !== "--strict-mcp-config")), "only the ancestors control changes the command line, to the project and local sources, and the MCP control, dropping --strict-mcp-config");
+      await ok(() => ["outside-config", "outside-config-review", "outside-config-home", "outside-config-ancestors", "outside-config-mcp", "outside-config-traffic"].every((n) => op(n)?.variant === undefined) && (() => { const s = settingsFor("worker", sp) as Record<string, any>; op("outside-config-memory")?.variant?.(s as never, {} as ProbeCtx); const back = structuredClone(s); back.autoMemoryEnabled = false; return s.autoMemoryEnabled === true && JSON.stringify(back) === JSON.stringify(settingsFor("worker", sp)); })(), "only the memory control changes the profile, turning autoMemoryEnabled on and nothing else");
+      await ok(() => op("outside-config-mcp")?.endsEarly === true && outside.filter((x) => x.endsEarly).length === 1, "only the MCP control may end before its script's calls have results");
+      // runProbe's deps (review pass 1): a probe's env and args reach the spawn; a probe with neither runs on the launcher's own.
+      const spawned: { args: string[]; env: Record<string, string> }[] = [];
+      const fakeBase: SessionDeps = { ...REAL_DEPS, spawn: (_cmd, a, o) => { spawned.push({ args: a, env: o.env as Record<string, string> }); return {} as never; } };
+      await ok(() => probeDeps({}, {} as ProbeCtx, fakeBase) === fakeBase && probeDeps({}, {} as ProbeCtx) === REAL_DEPS, "a probe with no env or args runs on the launcher's deps as they are");
+      for (const n of ["outside-config-ancestors", "outside-config-traffic"]) {
+        const p = op(n);
+        const c = outsideCtx(`${n}-deps`);
+        p?.setup?.(c);
+        try {
+          spawned.length = 0;
+          const given = sessionEnv(c.paths, "m");
+          if (p) probeDeps(p, c, fakeBase).spawn("claude", args, { env: given });
+          const got = spawned[0];
+          await ok(() => got !== undefined && /^http:\/\/127\.0\.0\.1:\d+$/.test(got.env.HTTPS_PROXY ?? "") && JSON.stringify(got.args) === JSON.stringify(p?.args ? p.args(args) : args) && (n === "outside-config-traffic" ? TRAFFIC_SWITCHES.every((k) => !(k in got.env)) && JSON.stringify(got.args) === JSON.stringify(args) : got.args.includes("user,project,local")) && given.HTTPS_PROXY === undefined, `${n}: its spawn gets the probe's environment and command line, the launcher's own left unchanged`);
+        } finally {
+          p?.teardown?.(c);
+        }
+      }
+      await ok(() => ["init", "unlisted-command", "disable-sandbox-guard", "disable-sandbox-alone", "sandbox-reads", "sandbox-writes", "network", "unix-sockets", "bun-spawns-podman", "env", "keychain", "read-outside", "read-outside-rules", "edit-outside", "edit-outside-rules", "tmp-not-tool-writable", "edit-protected", "review-reach", "clone-config-ignored", "file-mentions", "file-mentions-review", "file-mentions-resumed", "file-mentions-review-resumed", "file-mentions-inside", "file-mentions-unblocked", "file-mentions-review-unblocked", "outside-config", "outside-config-review", "outside-config-home", "outside-config-ancestors", "outside-config-mcp", "outside-config-memory", "outside-config-traffic", "outward-refused", "outward-sandboxed", "commit-as-bot", "max-turns", "guard-exit-1", "guard-crash", "guard-hang", "unlogged-call", "refused-edit", "refused-edit-twice", "refused-edit-missing", "edit-unread", "refused-edit-outside", "read-missing", "write-unread", "invalid-settings"].every((n) => names.includes(n)) && !names.includes(BRIEF_PROBE) && BRIEF_PROBE === "brief-step-1" && DEFERRED.length === 0, "every mock probe docs/agent-runner.md lists is here; the brief probe (model) is the --brief-probe mode, not in the offline sweep, and none remain deferred");
       // SMD-5017: the refusal probes' checks, on outcomes made up here, so each holds what it claims with no live run.
       const refusedEdit = PROBES.find((x) => x.name === "refused-edit");
       const pRoot = realpathSync(mkdtempSync(join(fixture, "proot-")));
