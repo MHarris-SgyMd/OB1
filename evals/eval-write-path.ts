@@ -61,7 +61,7 @@ import { applyEmbeddingPrompt } from "../db/config.mjs";
 import { createAssert, shellWithoutOb1 } from "../db/test-support.ts";
 import { buildJudgeMessages, parseJudgement } from "../server-portable/consolidate.ts";
 import { buildMessages as buildEntityMessages } from "../server-portable/entities.ts";
-import { priorityWindow } from "../server-portable/core/reads.ts";
+import { priorityWindow } from "../server-portable/core/search-window.ts";
 import { fenceText } from "../server-portable/render.ts";
 import { DELIVERABLES, ITEMS, READER_K, SESSIONS, SUBJECTS, type Item } from "./write-path-corpus.ts";
 import {

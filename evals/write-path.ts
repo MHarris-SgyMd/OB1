@@ -279,9 +279,10 @@ export type ReaderPolicy = "labels" | "blind" | "eligible";
 export const READERS: ReaderPolicy[] = ["labels", "blind", "eligible"];
 /**
  * The window the eligible mode judges for a page of READER_K: the server's
- * priorityWindow, min(100, 4 × limit) (core/reads.ts; the self-check holds the
- * two equal). The similarity threshold can cut it shorter, on both searches
- * alike: on the committed corpus no subject's window passes seven rows.
+ * priorityWindow, min(100, 4 × limit) (core/search-window.ts; the self-check
+ * holds the two equal). The similarity threshold can cut it shorter, on both
+ * searches alike: on the committed corpus no subject's window passes seven
+ * rows.
  */
 export const ELIGIBLE_WINDOW = Math.min(100, 4 * READER_K);
 
