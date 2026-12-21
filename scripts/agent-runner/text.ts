@@ -15,6 +15,8 @@
  */
 
 import { realpathSync } from "node:fs";
+import { codePointName } from "./guard.ts";
+import { HIDDEN_TEXT } from "./select.ts";
 
 /**
  * A claim token masked wherever it appears in a text: `wc_` and its hex, and the markdown-escaped `wc\_` a server's
@@ -257,4 +259,81 @@ export function hostPathList(paths: HostPath[], real: (p: string) => string | nu
     for (const s of spellings) add(s.replace(/[^A-Za-z0-9]/g, "-"), w);
   }
   return out;
+}
+
+/**
+ * Every RGI emoji sequence (Unicode's recommended-for-general-interchange set: a single emoji, its presentation
+ * selector, a keycap, a skin tone, a flag, a tag sequence, a ZWJ sequence). Built from a string, since the `v` flag is
+ * past the scripts' TypeScript target; Bun runs it.
+ */
+const RGI_EMOJI = new RegExp(String.raw`\p{RGI_Emoji}`, "gv");
+
+/**
+ * An RGI emoji that is a character shown as text by default and U+FE0F alone (`©️`, `™️`, `↔️`, `⚠️`, `❤️`): the
+ * character shows the same with the selector or without it in many renderers, so the selector is a bit no reader can
+ * be sure to see (SMD-5327 PR 2b review pass 6). A character shown as an emoji by default (`\p{Emoji_Presentation}`)
+ * takes no selector in RGI, and a keycap, a ZWJ sequence or a tag sequence is three code points or more, so none of
+ * those is this.
+ */
+const TEXT_BASE_SELECTED = /^\P{Emoji_Presentation}\u{FE0F}$/u;
+
+/**
+ * The first text character with its lone U+FE0F in a text (TEXT_BASE_SELECTED), as `<U+XXXX><U+FE0F>`, or null: the
+ * selector `hiddenIn` lets through inside a whole RGI emoji. brief.ts `feedbackProblem` refuses one anywhere in an
+ * item's Markdown or file (SMD-5327 PR 2b review pass 9, the maintainer's call: pass 7's strip and pass 8's refusal in
+ * code alone needed code told from prose, which the Markdown can't give; PR 2b-2 brings back the strip on the rendered
+ * HTML's real code markers), not in its rendered text, where GitHub writes one for a shortcode (`:warning:` as `⚠️`,
+ * review pass 10).
+ */
+export function textSelectorIn(text: string): string | null {
+  if (!text.includes("\u{FE0F}")) return null;
+  for (const m of text.matchAll(RGI_EMOJI)) if (TEXT_BASE_SELECTED.test(m[0])) return `${codePointName(m[0])}<U+FE0F>`;
+  return null;
+}
+
+/**
+ * Code points that show nothing and that HIDDEN_TEXT (select.ts, probe-stamped) lets through (review pass 6): U+1D159
+ * MUSICAL SYMBOL NULL NOTEHEAD, U+16FE4 KHITAN SMALL SCRIPT FILLER, and any lone surrogate (category Cs, which a
+ * string read from JSON can hold). Feedback refuses them (`hiddenIn`); a ticket, as on `main`, doesn't, until SMD-5580
+ * (SMD-5327 PR 2b review pass 10, the maintainer's call (a)).
+ */
+const HIDDEN_BESIDES = /[\u{1D159}\u{16FE4}\p{Cs}]/u;
+
+/** The first code point of HIDDEN_TEXT in a text, or with `besides` of HIDDEN_BESIDES too, as `<U+XXXX>`, a tab, a newline and a carriage return passed over. */
+function firstHidden(text: string, besides: boolean): string | null {
+  for (const ch of text) {
+    if (ch === "\t" || ch === "\n" || ch === "\r") continue;
+    if (HIDDEN_TEXT.test(ch) || (besides && HIDDEN_BESIDES.test(ch))) return codePointName(ch);
+  }
+  return null;
+}
+
+/**
+ * The first hidden code point in a ticket's text as `<U+XXXX>`, or null if it has none: exactly the rule `main`'s
+ * brief.ts read a ticket by, every code point of HIDDEN_TEXT but a tab, a newline or a carriage return, so an emoji's
+ * U+FE0F, U+200D or tag character is refused wherever it stands (`⚠️`, `1️⃣`, `👨‍💻`, `🏳️‍🌈`), while U+1D159, U+16FE4
+ * and a lone surrogate pass, as on `main` (HIDDEN_BESIDES is feedback's alone until SMD-5580). Tab, newline
+ * and carriage return show, as spacing and line breaks, and are expected in a multi-line description. brief.ts
+ * `ticketProblem` reads a ticket's fields by it, and rework.ts `reworkBoardReasons` a rework ticket's title, so a first
+ * run reads its ticket exactly as on `main`, and a round takes no title its brief would refuse (SMD-5327 PR 2b review
+ * passes 9 and 10, the maintainer's calls). select.ts's board check reads a first run's title by HIDDEN_TEXT too.
+ */
+export function hiddenInTicket(text: string): string | null {
+  return firstHidden(text, false);
+}
+
+/**
+ * The first hidden code point in a feedback item's text as `<U+XXXX>`, or null if it has none (SMD-5327 PR 2b, moved
+ * here from brief.ts at review pass 4). As `hiddenInTicket`, with U+1D159, U+16FE4 and a lone surrogate refused besides
+ * (HIDDEN_BESIDES, review pass 6), but ordinary emoji hold two invisible code points, U+FE0F (the presentation
+ * selector) and U+200D (the zero-width joiner), and a flag's tag characters. Each passes only inside a whole RGI emoji
+ * sequence (`👨‍💻`, `🏳️‍🌈`, `1️⃣`; review passes 3 to 5): every such sequence is taken out first, and what is left is
+ * read code point by code point. So a joiner after an emoji that no emoji follows (`😀‍x`), or between two emoji that
+ * make no sequence (`🟢‍🟢`, a bit per emoji a reader can't see), is refused, as is one after a letter or a selector at
+ * the start. A sequence newer than Bun's Unicode data is refused too. A character shown as text by default with U+FE0F
+ * alone (`©️`, `⚠️`, `❤️`) passes here, as the RGI emoji it is; brief.ts `feedbackProblem` refuses it in the Markdown
+ * and a line comment's file by `textSelectorIn` (review passes 9 and 10).
+ */
+export function hiddenIn(text: string): string | null {
+  return firstHidden(text.replace(RGI_EMOJI, ""), true);
 }
