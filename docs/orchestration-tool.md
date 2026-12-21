@@ -70,7 +70,7 @@ yet built, but for two key scopes, SMD-5499):
 - Gate 2: brain content passes through n8n's memory during a plugin run and
   is saved nowhere in n8n, since a plugin workflow saves no run. "Nothing
   holds a write key" becomes the `run` key's rule.
-  Measured on 2026-12-18 (`brain-coordinator.md`, "Measured"): the reason
+  Measured on 2026-12-18 (`brain-coordinator-measured.md`): the reason
   given does not hold. n8n 2.40.6 wrote its trigger's request to its store with
   saving on and with saving off in a workflow's settings. The maintainer
   decided that day that a run's input goes by reference. Measured that way,
