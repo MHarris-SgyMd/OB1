@@ -2895,6 +2895,7 @@ export async function selfCheck(): Promise<number> {
       ]), `each item answered open or left unanswered, then each new problem, resumes the worker, one line each; an addressed item, and an answer to an item past the last, doesn't; each item's rendered text, never its Markdown, its whitespace folded and nothing taken out, its file carried as given (review passes 7 and 9) (${JSON.stringify(found)})`);
       const done = parseSecondReview(ITEMS.map((_, i) => `${C} R${i + 1}: addressed`).join("\n"), ITEMS.length, C, "R");
       ok(roundResumeFindings(done, ITEMS).length === 0 && roundResumeFindings(parseSecondReview("", 2, C, "R"), ITEMS.slice(0, 2)).length === 2, "every item addressed and nothing new resumes nothing; an empty report leaves every item unanswered");
+      ok(JSON.stringify(roundResumeFindings(parseSecondReview(`${C} R1: open — still\n  named badly`, 1, C, "R"), [ITEMS[0]])) === JSON.stringify(["R1 (the maintainer's comment): Rename the helper. — the review's answer: open — still"]), "an open item's text over lines, indented, is folded onto one line");
     });
 
     await section("buildSecondReviewBrief gives the read's answer code, labels the findings, and fences them and the diff as data (SMD-4573)", () => {

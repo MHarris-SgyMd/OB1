@@ -409,6 +409,10 @@ export async function selfCheck(): Promise<number> {
       asMain(newer2);
       await ok(() => loose === newer && readsFail(planted, NOT_MAIN) && readsFail(planted, `${GITHUB_MAIN_REF} unread`) && readsFail(planted, "not in refs/heads/main") && JSON.stringify(planted.ciCheckFiles) === "[]", `(the probe) with GitHub's main missing, \`${lookalike}\` at M1, which rev-parse takes for it, fails that alternative, and with the checkout's main lagging the reads fail (review pass 8: ${failed(planted)})`);
       await ok(() => exactNamed.pass, "with GitHub's main kept beside the lookalike, the round that merged it passes: the exact name is read");
+      const symFails = merged({ ciBase: newer, deps: deps({ git: (args) => (args.includes("symbolic-ref") ? { code: 128, stdout: "", stderr: "fatal: symref broke" } : git(args, fixture)) }) });
+      await ok(() => readsFail(symFails, `${GITHUB_MAIN_REF} unread: fatal: symref broke`) && readsFail(symFails, "refs/heads/main unread: fatal: symref broke") && JSON.stringify(symFails.ciCheckFiles) === "[]", "a symbolic-ref read that fails (neither 0 nor 1) fails its alternative: the ref is not read past it");
+      const showName = merged({ ciBase: merge, deps: deps({ git: (args) => (args.includes("show-ref") ? { code: 0, stdout: "refs/heads/agent/smd-9-merged\n", stderr: "" } : git(args, fixture)) }) });
+      await ok(() => readsFail(showName, NOT_MAIN) && JSON.stringify(showName.ciCheckFiles) === "[]", "a show-ref answer that is no full id (a ref's name) fails its alternative: the round's own merge is not read as main through it");
       // Review pass 5: newerMainIn's reads, each failing, injected. Merge-base on a merge's second parent (its last
       // argument ciBase) failing; the listing failing, cut past its bytes, past its count, or holding a line it can't read.
       const isNewerCheck = (args: string[]) => args.includes("--is-ancestor") && args[args.length - 1] === newer;
