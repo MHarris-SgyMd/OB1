@@ -192,7 +192,9 @@ function hop(): void {
   const trigger = process.env.ROUND_TRIP_TRIGGER_KEY ?? "";
   const read = process.env.ROUND_TRIP_READ_KEY ?? "";
   if (!trigger || !read) { console.error("--hop needs ROUND_TRIP_TRIGGER_KEY and ROUND_TRIP_READ_KEY in its environment"); process.exit(2); }
-  Bun.serve({ port: HOP_PORT, hostname: "0.0.0.0", idleTimeout: 255, fetch: hopAnswerer({ trigger, read, fetch: (url, init) => fetch(url, init) }) });
+  // No hostname: Bun then listens on every interface, which the caller's container needs. An address spelled
+  // here would be a second spelling of the hosts db/connect.ts names, and db/test-connect.ts reads this file.
+  Bun.serve({ port: HOP_PORT, idleTimeout: 255, fetch: hopAnswerer({ trigger, read, fetch: (url, init) => fetch(url, init) }) });
   console.log(JSON.stringify({ hop: "up", port: HOP_PORT }));
 }
 

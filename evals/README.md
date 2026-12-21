@@ -8386,8 +8386,10 @@ made from a scratch branch whose copy of the workflow also started on a push
 (run 50574055587, of commit `fbee4e3ae`). Since that run the script has gained
 the lines that register the masks when the workflows' load fails, the kit
 self-check rows and one refusal's words, and both have had their comments
-tidied; no line that times a call or prints the report differs. One at a
-time, p50 / p95 in milliseconds, with p95's interval:
+tidied. The hop no longer names the address it listens on, and takes Bun's
+default, every interface as before. Nothing else that times a call or prints
+the report differs. One at a time, p50 / p95 in milliseconds, with p95's
+interval:
 
 | Shape | Round 1 | Round 2 |
 |---|---|---|
