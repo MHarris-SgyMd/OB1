@@ -5319,7 +5319,7 @@ console.log("\n[159] Migration 175: a pending proposal set stale on request — 
   }
 }
 
-console.log("\n[160] Migration 176: ticket text provenance — the table commented naming 176, its two refusing triggers, eleven new functions and 174's two carried naming 176; a record stamped from the envelope, its text read from board-sync's copy or named by the writer's two hashes; the sources cleaned (kinds folded, a repeat kept once, other keys dropped) and a malformed list raised; the class: unknown with no record, trusted by an operator's record citing nothing whatever another record says, by sources when every one is trusted (an operator-trust thought; a commit and a pull request listed unchecked; a cited ticket whose text is trusted, its unchecked carried), outside when any record is (an agent- or ingested-trust thought, a thought not found, a malformed sha or number, another kind, an agent citing nothing, an importer's or an unclassified writer, a cited ticket not trusted, no copy, or one a cited ticket cites); a writer holding no key not revoked counted only when it finds the text outside; the same record again unchanged, another replacing it; a withdrawal of the writer's own, an operator's of any, nothing to withdraw; the refusals and the raises; approve_ticket refusing an agent decider on text not trusted (UNTRUSTED_TEXT), an operator approving any, an agent's outcomes carrying the class and an operator's none; an agent's approval not live (untrusted_text) once its text's record is withdrawn and live again once it is recorded again, an operator's live; the read; append-only but for a window's close; a re-apply keeping every row (SMD-5001)");
+console.log("\n[160] Migration 176: ticket text provenance — the table commented naming 176, its two refusing triggers, eleven new functions and 174's two carried naming 176; a record stamped from the envelope, its text read from board-sync's copy or named by the writer's two hashes; the sources cleaned (kinds folded, refs spelt one way, a repeat kept once, other keys dropped) and a malformed list raised; the class: unknown with no record, trusted by an operator's record citing nothing whatever another record says, by sources when every one is trusted (an operator-trust thought; a commit and a pull request listed unchecked; a cited ticket whose text is trusted, its unchecked carried), outside when any record is (an agent- or ingested-trust thought, a thought not found, a malformed sha or number, another kind, an agent citing nothing, an importer's or an unclassified writer, a cited ticket not trusted, no copy, or one a cited ticket cites); a writer holding no key not revoked counted only when it finds the text outside; a writer's kind, and a decider's for its approvals, the lower of the kind it held when it wrote or approved and the kind now; the same record again unchanged, another replacing it; a withdrawal of the writer's own, an operator's of any, nothing to withdraw; the refusals and the raises; approve_ticket refusing an agent decider on text not trusted (UNTRUSTED_TEXT), an operator approving any, an agent's outcomes carrying the class and an operator's none; an agent's approval not live (untrusted_text) once its text's record is withdrawn and live again once it is recorded again, an operator's live; the read; append-only but for a window's close; a re-apply keeping every row (SMD-5001)");
 {
   type J = Record<string, unknown>;
   type Src = { kind: string; ref: string };
@@ -5332,14 +5332,13 @@ console.log("\n[160] Migration 176: ticket text provenance — the table comment
   const raised = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return "no raise"; } catch (e) { return (e as Error).message; } };
   const J = (v: unknown) => JSON.stringify(v);
   // jsonb keeps an object's keys in its own order: a list of sources compared as {kind, ref}.
-  const S = (v: Src[] | undefined) => J((v ?? []).map((x) => ({ kind: x.kind, ref: x.ref })));
+  const S = (v: Src[] | null | undefined) => J((v ?? []).map((x) => ({ kind: x.kind, ref: x.ref })));
   try {
     await reapply(file);
     await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[160] op', 'operator'), ('[160] bot', 'agent'), ('[160] bot2', 'agent'), ('[160] imp', 'ingested'), ('[160] unclassified', NULL), ('[160] gone', 'agent'), ('[160] op2', 'operator'), ('[160] gone2', 'agent'), ('[160] op3', 'operator')`);
     const idOf = async (label: string) => (await db.query<{ id: string }>(`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = $1`, [label])).rows[0].id;
-    for (const l of ["[160] op", "[160] bot", "[160] bot2", "[160] imp", "[160] unclassified", "[160] gone", "[160] op2", "[160] gone2", "[160] op3"]) {
-      await db.query(`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES ($1, $2::uuid)`, [hex(`[160] key ${l}`), await idOf(l)]);
-    }
+    const key = async (label: string) => { await db.query(`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES ($1, $2::uuid)`, [hex(`[160] key ${label}`), await idOf(label)]); };
+    for (const l of ["[160] op", "[160] bot", "[160] bot2", "[160] imp", "[160] unclassified", "[160] gone", "[160] op2", "[160] gone2", "[160] op3"]) await key(l);
     const as = async (label: string, scope = "write") => ({ name: label, agent_id: await idOf(label), scope });
     const OP = await as("[160] op"), BOT = await as("[160] bot"), BOT2 = await as("[160] bot2"), IMP = await as("[160] imp");
     const UNCL = await as("[160] unclassified"), GONE = await as("[160] gone"), OP2 = await as("[160] op2"), GONE2 = await as("[160] gone2"), OP3 = await as("[160] op3");
@@ -5369,7 +5368,7 @@ console.log("\n[160] Migration 176: ticket text provenance — the table comment
     const approve = async (actor: object, issue: string, pin: { t?: string; d?: string } = {}) => (await db.query<{ r: Ans }>(`SELECT approve_ticket($1, p_title_sha256 => $3, p_description_sha256 => $4, p_actor => $2::jsonb) AS r`, [issue, J(actor), pin.t ?? null, pin.d ?? null])).rows[0].r;
     const withdraw = async (actor: object, id: string) => (await db.query<{ r: Ans }>(`SELECT withdraw_ticket_text($1::uuid, $2::jsonb) AS r`, [id, J(actor)])).rows[0].r;
     const read = async (issue: string, t: string | null = null, d: string | null = null) => (await db.query<{ r: Read }>(`SELECT ticket_text_provenance($1, $2, $3) AS r`, [issue, t, d])).rows[0].r;
-    const approvalsOf = async (issue: string) => (await db.query<{ r: { approvals: (J & { live: boolean; not_live: string[] | null; text_class: string | null; text_unchecked: Src[] | null; decider: { name: string } })[] } }>(`SELECT ticket_approvals($1) AS r`, [issue])).rows[0].r.approvals;
+    const approvalBy = async (issue: string, decider: { name: string }) => (await db.query<{ r: { approvals: (J & { live: boolean; not_live: string[] | null; text_class: string | null; text_unchecked: Src[] | null; decider: { name: string } })[] } }>(`SELECT ticket_approvals($1) AS r`, [issue])).rows[0].r.approvals.find((a) => a.decider.name === decider.name)!;
 
     // The shape: the table commented naming 176, its two refusing triggers, eleven new functions and 174's two carried, each naming 176.
     const tableNote = (await db.query<{ c: string | null }>(`SELECT obj_description('ticket_text_provenance'::regclass, 'pg_class') AS c`)).rows[0].c ?? "";
@@ -5426,7 +5425,7 @@ console.log("\n[160] Migration 176: ticket text provenance — the table comment
     const badPin = await approve(BOT, "SMD-9201", { t: hex("another title") });
     const sameAgain = await approve(BOT, "SMD-9201");
     await db.query(`SELECT declare_approval_decider('[160] bot', false)`);
-    const undeclaredRead = (await approvalsOf("SMD-9201")).find((a) => a.decider.name === BOT.name)!;
+    const undeclaredRead = await approvalBy("SMD-9201", BOT);
     await db.query(`SELECT declare_approval_decider('[160] bot')`);
     assert(undeclared.code === "NOT_A_DECIDER" && badPin.code === "TEXT_DIFFERS" && sameAgain.outcome === "unchanged" && sameAgain.provenance!.class === "trusted"
         && J(undeclaredRead.not_live) === J(["not_a_decider"]) && undeclaredRead.text_class === "trusted",
@@ -5466,10 +5465,10 @@ console.log("\n[160] Migration 176: ticket text provenance — the table comment
       `a malformed number or sha, a URL and a comment are outside, and taint the text another record made trusted (${J(badGh.class?.outside.map((o) => o.why))})`);
     await withdraw(BOT2, badGh.record!.id);
     const ghApproved = await approve(BOT, "SMD-9204");
-    const ghRead = (await approvalsOf("SMD-9204")).find((a) => a.decider.name === BOT.name)!;
-    assert(ghApproved.outcome === "approved" && ghRead.live === true && S(ghRead.text_unchecked ?? []) === S(gh.class!.unchecked)
-        && (await approvalsOf("SMD-9202")).find((a) => a.decider.name === OP.name)!.text_unchecked === null,
-      `an agent's approval of text resting on GitHub sources reads live, naming them for the runner to check; an operator's names none (${S(ghRead.text_unchecked ?? [])})`);
+    const ghRead = await approvalBy("SMD-9204", BOT);
+    assert(ghApproved.outcome === "approved" && ghRead.live === true && S(ghRead.text_unchecked) === S(gh.class!.unchecked)
+        && (await approvalBy("SMD-9202", OP)).text_unchecked === null,
+      `an agent's approval of text resting on GitHub sources reads live, naming them for the runner to check; an operator's names none (${S(ghRead.text_unchecked)})`);
     // The outside list stops at ten.
     await ticket("SMD-9218", "Many outside sources", "m");
     const many = await record(BOT, "SMD-9218", Array.from({ length: 12 }, (_, i) => ({ kind: "url", ref: `https://example.com/${i}` })));
@@ -5537,7 +5536,7 @@ console.log("\n[160] Migration 176: ticket text provenance — the table comment
     const op2Approved = await approve(OP2, "SMD-9202");
     await db.query(`UPDATE ob1_agents SET kind = 'agent' WHERE canonical_agent_id = $1::uuid`, [OP2.agent_id]);
     const reclassed = await klass("SMD-9216");
-    const op2Read = (await approvalsOf("SMD-9202")).find((a) => a.decider.name === OP2.name)!;
+    const op2Read = await approvalBy("SMD-9202", OP2);
     assert(vouched2.class!.by === "operator" && op2Approved.outcome === "approved"
         && reclassed.class === "outside" && reclassed.outside[0].why === "an agent's text citing no source"
         && J(op2Read.not_live) === J(["not_a_decider", "untrusted_text"]) && op2Read.text_class === "unknown",
@@ -5554,7 +5553,7 @@ console.log("\n[160] Migration 176: ticket text provenance — the table comment
     // thoughts' trust: an agent's record citing nothing stays outside once the key is made an operator, and an
     // unclassified key's record stays outside once the key is made an agent (review pass 2).
     await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[160] promoted', 'agent'), ('[160] late', NULL)`);
-    for (const l of ["[160] promoted", "[160] late"]) await db.query(`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES ($1, $2::uuid)`, [hex(`[160] key ${l}`), await idOf(l)]);
+    for (const l of ["[160] promoted", "[160] late"]) await key(l);
     const PROMOTED = await as("[160] promoted"), LATE = await as("[160] late");
     await ticket("SMD-9221", "Recorded before its writer was promoted", "p");
     await record(PROMOTED, "SMD-9221", []);
@@ -5589,7 +5588,7 @@ console.log("\n[160] Migration 176: ticket text provenance — the table comment
       `a record of a text named by its hashes lands as a session's first call, its plans discarded (${firstPinned.outcome})`);
     // A decider reclassified up leaves the approvals it gave before held to provenance, as a writer's records are.
     await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[160] riser', 'agent')`);
-    await db.query(`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES ($1, $2::uuid)`, [hex("[160] key [160] riser"), await idOf("[160] riser")]);
+    await key("[160] riser");
     const RISER = await as("[160] riser");
     await db.query(`SELECT declare_approval_decider('[160] riser')`);
     await ticket("SMD-9224", "Approved by a decider since promoted", "u");
@@ -5597,7 +5596,7 @@ console.log("\n[160] Migration 176: ticket text provenance — the table comment
     const riserApproved = await approve(RISER, "SMD-9224");
     await db.query(`UPDATE ob1_agents SET kind = 'operator' WHERE canonical_agent_id = $1::uuid`, [RISER.agent_id]);
     await withdraw(BOT, riserRecord.record!.id);
-    const riserRead = (await approvalsOf("SMD-9224")).find((a) => a.decider.name === RISER.name)!;
+    const riserRead = await approvalBy("SMD-9224", RISER);
     assert(riserApproved.outcome === "approved" && riserRead.live === false && J(riserRead.not_live) === J(["untrusted_text"]) && riserRead.text_class === "unknown",
       `a decider reclassified up leaves the approval it gave as an agent held to provenance: its text's record withdrawn, it is not live (${J(riserRead.not_live)})`);
     // An operator whose every key is revoked vouches no more.
@@ -5609,12 +5608,12 @@ console.log("\n[160] Migration 176: ticket text provenance — the table comment
       `an operator's vouch counts no more once its every key is revoked (${vouched3.class?.by}, ${revokedVouch.class})`);
 
     // The live rule: an agent's approval is not live once its text's record is withdrawn, and live again once it is recorded again.
-    const liveBefore = (await approvalsOf("SMD-9201")).find((a) => a.decider.name === BOT.name)!;
+    const liveBefore = await approvalBy("SMD-9201", BOT);
     const withdrawn = await withdraw(OP, r1b.record!.id);
-    const liveAfter = (await approvalsOf("SMD-9201")).find((a) => a.decider.name === BOT.name)!;
-    const opApproval = (await approvalsOf("SMD-9202")).find((a) => a.decider.name === OP.name)!;
+    const liveAfter = await approvalBy("SMD-9201", BOT);
+    const opApproval = await approvalBy("SMD-9202", OP);
     await record(BOT, "SMD-9201", [{ kind: "thought", ref: opThought }]);
-    const liveAgain = (await approvalsOf("SMD-9201")).find((a) => a.decider.name === BOT.name)!;
+    const liveAgain = await approvalBy("SMD-9201", BOT);
     assert(liveBefore.live === true && liveBefore.text_class === "trusted"
         && withdrawn.outcome === "withdrawn" && withdrawn.record!.withdrawn_by!.name === OP.name
         && liveAfter.live === false && J(liveAfter.not_live) === J(["untrusted_text"]) && liveAfter.text_class === "unknown"
@@ -5653,7 +5652,7 @@ console.log("\n[160] Migration 176: ticket text provenance — the table comment
         && boundedPinned.records.length === 101 && boundedPinned.records[0].title_sha256 === hex("a text 0") && boundedPinned.records[0].this_text === true && boundedPinned.more === 1,
       `a ticket's read holds the text's open records whole and the newest 100 of the rest, counting those left out (${bounded.records.length}, ${bounded.more}; ${boundedPinned.records.length}, ${boundedPinned.more})`);
 
-    // Refusals: no agent id, no write scope, an agent with no key not revoked.
+    // Refusals, recording and withdrawing: no agent id, a scope other than write (read, capture).
     const unattributed = await record({ name: "[160] unregistered", scope: "write" }, "SMD-9201", []);
     const readOnly = await record({ ...BOT, scope: "read" }, "SMD-9201", []);
     const capture = await record({ ...OP, scope: "capture" }, "SMD-9201", []);

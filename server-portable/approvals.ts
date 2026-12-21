@@ -20,8 +20,13 @@ export type CopyProblem = (typeof COPY_PROBLEMS)[number];
 /** A ticket text's class (176's ob1_text_class, SMD-5001). */
 export const TEXT_CLASSES = ["trusted", "outside", "unknown"] as const;
 export type TextClassWord = (typeof TEXT_CLASSES)[number];
-/** A source a class names: a GitHub one the runner is to check (SMD-5001 PR 3), or one found outside, with why. */
+/** A source as 176 names one: in `unchecked`, a commit or pull request the runner is to check (SMD-5001 PR 3). */
 export type TextSource = { kind: string; ref: string };
+/**
+ * One entry of a class's `outside`: the record that made the text outside (withdraw_ticket_text takes its id), its
+ * writer, and the source, when one did, with why.
+ */
+export type TextOutside = { record: string | null; kind: string | null; ref: string | null; writer: string | null; why: string };
 /**
  * 176's class of a ticket's text: trusted, outside or unknown, by the operator's record or the sources cited, why, the
  * first ten outside sources or records, and the commits and pull requests the runner is to check.
@@ -30,8 +35,7 @@ export type TextClass = {
   class: TextClassWord;
   by: "operator" | "sources" | null;
   why: string;
-  /** Each: the record that made it outside (withdraw_ticket_text takes its id), its writer, and the source, when one did. */
-  outside: { record: string | null; kind: string | null; ref: string | null; writer: string | null; why: string }[];
+  outside: TextOutside[];
   unchecked: TextSource[];
 };
 
@@ -67,7 +71,8 @@ export type Approval = {
   matchesCopy?: boolean | null;
   /**
    * 176: the class of the text approved, and the commits and pull requests it rests on, for the runner to check; null
-   * when the approval is closed or its decider of operator kind now, whose approvals read no provenance.
+   * when the approval is closed or its decider of operator kind (the lower of the kind stored on it and the kind now),
+   * whose approvals read no provenance.
    */
   textClass?: TextClassWord | null;
   textUnchecked?: TextSource[] | null;
@@ -98,7 +103,10 @@ export type ApproveAnswer = {
   /** NOT_A_DECIDER: the key's registry kind (null: unclassified) and agent id. */
   kind: string | null;
   agentId: string | null;
-  /** 176: the text's class, for a decider not of operator kind (an approval, an unchanged one, UNTRUSTED_TEXT); null for an operator's. */
+  /**
+   * 176: the text's class, for a decider not of operator kind (an approval, an unchanged one, UNTRUSTED_TEXT); null for
+   * an operator's.
+   */
   provenance: TextClass | null;
 };
 /** withdraw_ticket_approval's jsonb, read. */
@@ -129,7 +137,7 @@ const seqOf = (v: unknown): number | null => (typeof v === "number" && Number.is
 const bad = (what: string, thing: string): never => { throw new Error(`${what} answered ${thing} this server cannot read`); };
 const noEnvelope = (what: string): never => { throw new Error(`${what} answered no envelope this server reads`); };
 
-/** One approval from 174's ob1_approval_json, with the read's three fields where it carries them. */
+/** One approval from 174's ob1_approval_json, with the read's fields where it carries them (176's two among them). */
 export function normaliseApproval(r: unknown, what: string): Approval {
   const o = obj(r);
   const d = obj(o?.decider);

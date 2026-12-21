@@ -3135,40 +3135,40 @@ copied text (or of the text two hashes name) and the ticket's records: that
 text's open records whole, and the newest 100 of the rest, `more` counting
 those left out. The class, `ob1_text_class`, by the maintainer's rule of
 2026-12-19: `trusted` by an open record citing no source whose writer is of
-operator kind now and holds a key not revoked, whatever any other record says
-(only this record, never Linear's history, says the text is the maintainer's);
-else `outside` if any open record is (a writer of neither operator nor agent
-kind now, an agent citing nothing, a source outside), `trusted` when at least
-one counts and none is outside, `unknown` when none counts. A writer's kind is
-the lower of the kind its record stored and the kind now, so a key
-reclassified up leaves its earlier records where they were, as 073 leaves its
-thoughts' trust. A writer whose every key is revoked can no longer make a text
-trusted, but its outside records still taint it. Sources are spelt one way per
-known kind (a sha and a thought id lower-cased, a ticket key upper-cased, a
-pull request's bare `#` dropped), so one given two ways is one. A record of
-the copy's text says when the copy was made and the Linear time it held: a
-writer who read the text names it by its hashes. A thought source is trusted at operator trust (073's
-stamp), else outside; a commit and a pull request (`#` required after
-`owner/repo`) count toward trusted and are listed `unchecked`, for the runner
-to check (SMD-5001's PR 3); a cited ticket is trusted when its copied text is
-trusted by its own records, one level only, since each level reads up to 50
-sources a record; any other kind is outside. The read stops at the tenth
-outside source. 176 carries 174's `approve_ticket` and `ob1_approval_read`
-whole with one change each, read for a decider not of operator kind alone: such
-a decider approving text that is not trusted is refused `UNTRUSTED_TEXT`, its
-outcomes carrying the class as `provenance`, and its approval is not live
-(`untrusted_text`) while its text is not trusted, the read showing
-`text_class` and `text_unchecked`, the GitHub sources the runner is to check
-(SMD-5001 PR 3; nothing checks them yet). The decider's kind there is the
-lower of the kind stored on the approval and the kind now, as a writer's is.
-An operator's approval reads no provenance, as before. Append-only but for
-closing a window, by trigger. The claims group gains `SELECT, INSERT, UPDATE`
-on the table, carried as 174's grants are. Once 176 is applied, every agent
-approval given before it reads not live, its text having no record, until a
-record makes the text trusted (the operator's vouch, or a record citing trusted
-sources); the operator's own approval of the ticket is live meanwhile. Needs
-008, 010, 046, 073,
-115 and 174; a re-apply keeps every row. test-schema [160], test-upgrade [20dg].
+operator kind when it wrote and now, and holds a key not revoked, whatever any
+other record says (only this record, never Linear's history, says the text is
+the maintainer's); else `outside` if any open record is (a writer of neither
+operator nor agent kind, an agent citing nothing, a source outside), `trusted`
+when at least one counts and none is outside, `unknown` when none counts. A
+writer's kind is the lower of the kind its record stored and the kind now, so a
+key reclassified up leaves its earlier records where they were, as 073 leaves
+its thoughts' trust. A writer whose every key is revoked can no longer make a
+text trusted, but its outside records still taint it. Sources are spelt one way
+per known kind (a sha and a thought id lower-cased, a ticket key upper-cased, a
+pull request's bare `#` dropped and its `owner/repo` lower-cased), so one given
+two ways is one. The reply to a record of the copy's text says when the copy was
+made and the Linear time it held: a writer who read the text names it by its
+hashes. A thought source is trusted at operator trust (073's stamp), else
+outside; a commit and a pull request (`#` required after `owner/repo`) count
+toward trusted and are listed `unchecked`, for the runner to check (SMD-5001's
+PR 3); a cited ticket is trusted when its copied text is trusted by its own
+records, one level only, since each level reads up to 50 sources a record; any
+other kind is outside. The read stops at the tenth outside source. 176 carries
+174's `approve_ticket` and `ob1_approval_read` whole with one change each, read
+for a decider not of operator kind alone: such a decider approving text that is
+not trusted is refused `UNTRUSTED_TEXT`, its outcomes carrying the class as
+`provenance`, and its approval is not live (`untrusted_text`) while its text is
+not trusted, the read showing `text_class` and `text_unchecked`, the GitHub
+sources the runner is to check (SMD-5001 PR 3; nothing checks them yet). The
+decider's kind there is the lower of the kind stored on the approval and the
+kind now, as a writer's is. An operator's approval reads no provenance, as
+before. Append-only but for closing a window, by trigger. The claims group gains
+`SELECT, INSERT, UPDATE` on the table, carried as 174's grants are. Once 176 is
+applied, every agent approval given before it reads not live, its text having no
+record, until a record makes the text trusted (the operator's vouch, or a record
+citing trusted sources); the operator's own approval of the ticket is live
+meanwhile. Needs 008, 010, 046, 073, 115 and 174; a re-apply keeps every row.
+test-schema [160], test-upgrade [20dg].
 
 Migration 157 has the agenda name a blocked item at or above its first row's
 level (SMD-4594's second PR). A blocks link takes the blocked item off the
@@ -3749,7 +3749,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `work_claim_waits` (158, SMD-4596; the stamps of whose move a claim is, written through `set_work_claim_waiting` and read through `ob1_work_claim_waiting` — an UPDATE, a DELETE while the claim's row stands, and TRUNCATE refused by trigger, for the owner too; the identity `id` needs no sequence grant) | `SELECT, INSERT` |
 | | `ticket_approvals` (174, SMD-5000; a decider's approval of a ticket for the agent runner, written through `approve_ticket` and `withdraw_ticket_approval` and read through `ticket_approvals` — append-only but for closing a window: any other UPDATE, a DELETE and TRUNCATE refused by trigger, for the owner too; the identity `seq` needs no sequence grant. The copy of the ticket's text is read from `thought_sources` and a key's revocation from `ob1_agent_keys`, the **server** group's `SELECT`s) | `SELECT, INSERT, UPDATE` |
 | | `approval_deciders` (174; `SELECT` alone, so a server role cannot name a decider — `declare_approval_decider` is the operator's, as `set_agent_kind`) | `SELECT` |
-| | `ticket_text_provenance` (176, SMD-5001; a key's word on where one text of a ticket came from, written through `record_ticket_text` and `withdraw_ticket_text` and read through `ticket_text_provenance`, `approve_ticket` and `ticket_approvals` — append-only but for closing a window, by trigger. A cited thought's trust is read from `thoughts`, the **server** group's `SELECT`) | `SELECT, INSERT, UPDATE` |
+| | `ticket_text_provenance` (176, SMD-5001; a key's word on where one text of a ticket came from, written through `record_ticket_text` and `withdraw_ticket_text` and read through `ticket_text_provenance`, `approve_ticket` and `ticket_approvals` — append-only but for closing a window: any other UPDATE, a DELETE and TRUNCATE refused by trigger, for the owner too; the identity `seq` needs no sequence grant. A cited thought's trust is read from `thoughts`, the **server** group's `SELECT`) | `SELECT, INSERT, UPDATE` |
 | **closedclaims** — board-sync's role (SMD-3600): `sync-linear.ts` ends every unreleased claim on a ticket the brain records as settled through `release_closed_ticket_claims` (118), a core function whose EXECUTE is not PUBLIC's. It reads `ob1_ticket_head`, `thoughts` and `ob1_agents`, the **capture** group's `SELECT`s. Soft: without it board-sync says so once per run, and the claims stay until their holders release them | `release_closed_ticket_claims(text, boolean, jsonb)` (118) | `EXECUTE` |
 | | `work_claims` (115) | `SELECT, UPDATE` |
 | **priority** — priority assertions (116, SMD-3663): a role whose clients state priorities through `assert_priority` and `clear_priority`, or read them through `priority_of` and `priority_history` (SECURITY INVOKER; PUBLIC's EXECUTE); board-sync's role, which states Linear's priorities on the tickets, and an ingester's, which states its records' (SMD-3666). The maker's kind is read from `ob1_agents`, and a thought's and a ticket's existence from `thoughts` and `ob1_ticket_head`, the **capture** group's `SELECT`. Soft: a role without it gets a permission error (42501) naming the table on the calls, and nothing else | `priority_assertions` (116; append-only but for closing a window — any other UPDATE, a DELETE and TRUNCATE refused by trigger, for the owner too; the identity `seq` needs no sequence grant) | `SELECT, INSERT, UPDATE` |

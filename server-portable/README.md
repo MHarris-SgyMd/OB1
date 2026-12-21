@@ -2577,11 +2577,11 @@ reach it, each over REST and MCP alike:
   not live (`untrusted_text`) while its text is not trusted, and shows `textClass` and
   `textUnchecked`, the commits and pull requests the class rests on, which the runner
   is to check before it takes the ticket (SMD-5001 PR 3; nothing checks them yet). An
-  operator's approval reads no provenance. Applying
-  176 leaves every agent approval given before it not live, its text having no record,
-  until a record makes the text trusted (the operator's vouch, or a record citing trusted
-  sources); the operator's own approval of the ticket is live meanwhile. A decider's kind
-  there is the lower of the kind stored on the approval and the kind now.
+  operator's approval reads no provenance. Applying 176 leaves every agent approval given
+  before it not live, its text having no record, until a record makes the text trusted
+  (the operator's vouch, or a record citing trusted sources); the operator's own approval
+  of the ticket is live meanwhile. In the read, a decider's kind is the lower of the kind
+  stored on the approval and the kind now.
 
 Their refusals:
 

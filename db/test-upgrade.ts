@@ -9302,7 +9302,7 @@ console.log("\n[20dg] Migration 176: onto a populated brain at the file before i
       await tx`SELECT set_config('ob1.actor', ${OP}, true)`;
       note = String((await tx`INSERT INTO thoughts (content) VALUES ('upgrade provenance: the maintainer''s note') RETURNING id`)[0].id);
     });
-    type Ans = { outcome: string; code?: string; class?: { class: string }; provenance?: { class: string }; record?: { id: string } };
+    type Ans = { outcome: string; class?: { class: string }; provenance?: { class: string } };
     const approve = async (db: SQL, actor: string, issue: string) => (await db`SELECT approve_ticket(${issue}, p_actor => (${actor}::text)::jsonb) AS r`)[0].r as Ans;
     const opBefore = await approve(sql, OP, "SMD-9401"), botBefore = await approve(sql, BOT, "SMD-9401");
     const apply176 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the176 }).then(() => "applied", (e: Error) => e.message);

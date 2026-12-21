@@ -42,10 +42,10 @@
 --   2. THE CLASS of a text, decided by rule (ob1_text_class), the
 --      maintainer's decisions of 2026-12-19:
 --      * `trusted` BY THE OPERATOR: an open record citing no source, written by
---        a key of operator kind in the registry now whose agent holds a key
---        not revoked. Linear's history never says the text is the
---        maintainer's: only this record does. It stands whatever any other
---        record says: the maintainer read the text;
+--        a key of operator kind when it wrote and now, whose agent holds a key
+--        not revoked. Linear's history never says the text is the maintainer's:
+--        only this record does. It stands whatever any other record says: the
+--        maintainer read the text;
 --      * a writer's kind, here and below, is the lower of the kind stored on
 --        its record and the registry's kind now (ob1_text_writer_kind): a key
 --        reclassified up leaves its earlier records at the kind they were
@@ -55,7 +55,7 @@
 --        outside, and a second writer's word does not wash it), `trusted` when
 --        at least one record counts and none is outside, `unknown` when none
 --        counts. Unknown is treated as outside. A record is outside when its
---        writer is of neither operator nor agent kind now (an importer's, or
+--        writer is of neither operator nor agent kind (an importer's, or
 --        unclassified), when it is an agent's and cites no source, or when any
 --        source is outside. A record whose writer's agent holds no key not
 --        revoked counts only when it is outside: revoking a key takes away the
@@ -95,7 +95,7 @@
 --      `provenance` on an approval, an unchanged one and UNTRUSTED_TEXT; an
 --      operator's is null, as is a refusal made before the class is read.
 --      ob1_approval_read (174's, carried) adds `untrusted_text` to an open
---      approval's not_live when its decider is not of operator kind now and the
+--      approval's not_live when its decider is not of operator kind and the
 --      text it approved is not trusted now, and shows the class word as
 --      text_class and the commits and pull requests that class rests on as
 --      text_unchecked, for the runner to check (both null for a closed
@@ -113,18 +113,18 @@
 --        | refused, code, message, record, replaced, text, class}. Both hashes
 --        or neither: neither reads board-sync's copy (NO_BOARD_COPY with its
 --        problem when there is none). The same writer recording the same text
---        with the same sources and note again, its key's name and kind as
---        they were, is `unchanged`; anything else closes its open record as
---        `replaced`, the new record stamped with the kind the key has now. Refused: a key with no agent id
---        (PROVENANCE_UNATTRIBUTED), an envelope not stating `write`
---        (READ_ONLY_KEY), an agent holding no key not revoked (NO_ACTIVE_KEY).
---        Any kind of key may record, on any ticket: its kind decides the
---        record's class. A record of the copy's text (no hashes) is of the text
---        board-sync last copied, which may lag Linear or hold an edit the
---        writer never read: `text` gives the copy's copied_at and
---        linear_updated_at, and a writer who read the text names it by its
---        hashes, as a decider pins an approval. An operator's vouch is a
---        record like any: of the text its hashes, or the copy, name.
+--        with the same sources and note again, its key's name and kind as they
+--        were, is `unchanged`; anything else closes its open record as
+--        `replaced`, the new record stamped with the kind the key has now.
+--        Refused: a key with no agent id (PROVENANCE_UNATTRIBUTED), an envelope
+--        not stating `write` (READ_ONLY_KEY), an agent holding no key not
+--        revoked (NO_ACTIVE_KEY). Any kind of key may record, on any ticket:
+--        its kind decides the record's class. A record of the copy's text (no
+--        hashes) is of the text board-sync last copied, which may lag Linear or
+--        hold an edit the writer never read: `text` gives the copy's copied_at
+--        and linear_updated_at, and a writer who read the text names it by its
+--        hashes, as a decider pins an approval. An operator's vouch is a record
+--        like any: of the text its hashes, or the copy, name.
 --      * withdraw_ticket_text(p_id, p_actor): jsonb {outcome: withdrawn |
 --        nothing_to_withdraw | refused, code, message, record}. An operator
 --        key withdraws any open record, any other key its own.
@@ -168,11 +168,10 @@
 --   citing trusted sources); the operator's own approval of the ticket is
 --   live meanwhile. The approval calls now read ticket_text_provenance and
 --   thoughts: the claims group's grant on the table is carried to every role
---   holding it, and preflight's approvals row checks it from SMD-5001 PR 2,
---   the first to serve provenance. MINOR under
---   MAINTAINING.md's versioning. A note or a source is text on a ticket, never
---   on a thought: forget_thought does not reach it. test-schema [160],
---   test-upgrade [20dg].
+--   holding it, and preflight's approvals row checks it from SMD-5001 PR 2, the
+--   first to serve provenance. MINOR under MAINTAINING.md's versioning. A note
+--   or a source is text on a ticket, never on a thought: forget_thought does
+--   not reach it. test-schema [160], test-upgrade [20dg].
 --
 -- Prerequisites
 --   008 (ob1_current_actor), 010 (ob1_agent_keys), 046 (ob1_registry_kind),
@@ -250,7 +249,7 @@ CREATE TABLE IF NOT EXISTS ticket_text_provenance (
 COMMENT ON TABLE ticket_text_provenance IS
   'A key''s word on where one text of a ticket came from: the ticket, sha256 of its title and of its description (174''s hashes), whether they were read from board-sync''s copy or given by the writer, the sources the writer drew on ({kind, ref}), a note, and the writer stamped from the key (name, agent id, registry kind). Append-only: a row changes only to close its window, replaced by the same writer''s later record of the same text or withdrawn. Written through record_ticket_text and withdraw_ticket_text; read through ticket_text_provenance, and by ob1_text_class, which approve_ticket and the approvals'' read apply. Migration 176 / SMD-5001.';
 COMMENT ON COLUMN ticket_text_provenance.sources IS
-  'What the writer drew on: a JSON array of at most 50 {kind, ref}, kind a lower-case word, ref cleaned text of at most 200 characters, duplicates dropped. ob1_text_source_class classes each: thought (by its trust), commit and pr (unchecked: the runner checks them), ticket (by that ticket''s text now), any other kind outside. Migration 176 / SMD-5001.';
+  'What the writer drew on: a JSON array of at most 50 {kind, ref}, kind a lower-case word, ref cleaned text of at most 200 characters, duplicates dropped. ob1_text_source_class classes each: thought (by its trust), commit and pr (unchecked: for the runner to check, from SMD-5001 PR 3), ticket (by that ticket''s text now), any other kind outside. Migration 176 / SMD-5001.';
 COMMENT ON COLUMN ticket_text_provenance.writer_agent_id IS
   'The writing key''s agent id: the envelope''s (061), else the registry''s for its name. Never an argument. Once this agent holds no key not revoked, its record can no longer make a text trusted, but an outside one still taints it: withdraw the record (withdraw_ticket_text) to clear a finding, never revoke the key. Migration 176 / SMD-5001.';
 
@@ -403,14 +402,14 @@ BEGIN
     RETURN v_out || jsonb_build_object('class', 'outside', 'why', format('a thought of %s trust', COALESCE(v_trust, 'no')));
   WHEN 'commit' THEN
     IF p_ref ~* '^[0-9a-f]{7,40}$' THEN
-      RETURN v_out || jsonb_build_object('class', 'unchecked', 'why', 'a commit: the runner checks that it is on main');
+      RETURN v_out || jsonb_build_object('class', 'unchecked', 'why', 'a commit: the runner is to check that it is on main (SMD-5001 PR 3)');
     END IF;
     RETURN v_out || jsonb_build_object('class', 'outside', 'why', 'not a commit sha');
   WHEN 'pr' THEN
     -- A number, `#` and a number, or owner/repo, `#` and a number: the `#`
     -- after a repository, so `owner/repo12` is no pull request (review pass 1).
     IF p_ref ~ '^(([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#)?[1-9][0-9]{0,9}$' THEN
-      RETURN v_out || jsonb_build_object('class', 'unchecked', 'why', 'a pull request: the runner checks that it merged and that the maintainer wrote it');
+      RETURN v_out || jsonb_build_object('class', 'unchecked', 'why', 'a pull request: the runner is to check that it merged and that the maintainer wrote it (SMD-5001 PR 3)');
     END IF;
     RETURN v_out || jsonb_build_object('class', 'outside', 'why', 'not a pull request number');
   WHEN 'ticket' THEN
@@ -436,6 +435,8 @@ BEGIN
   END CASE;
 END;
 $$;
+COMMENT ON FUNCTION ob1_text_source_class(text, text, int) IS
+  'One source''s class: thought trusted at operator trust, else outside; commit (7 to 40 hex digits) and pr (a number, #number or owner/repo#number) unchecked, for the runner to check; ticket trusted when that ticket''s copied text is (ob1_text_class, read with p_depth one less: at 0 a cited ticket is outside), else outside; any other kind outside. Returns {kind, ref, class, why, unchecked}. Migration 176 / SMD-5001.';
 
 -- A writer's kind as a record counts it: the lower, on 073's ladder (operator
 -- above agent above ingested), of the kind the row stored when it was written
@@ -555,8 +556,6 @@ END;
 $$;
 COMMENT ON FUNCTION ob1_text_class(text, text, text, int) IS
   'The class of one text of a ticket (SMD-5001''s rule; a writer''s kind is the lower of the kind its record stored and the kind now, ob1_text_writer_kind): trusted by the operator when an open record citing no source was written by a key of operator kind whose agent holds a key not revoked, whatever any other record says; else outside when any open record is (a writer of neither operator nor agent kind, an agent''s record citing no source, or a source ob1_text_source_class classes outside), trusted when at least one record counts and none is outside, unknown when none counts. A record whose writer''s agent holds no key not revoked counts only when it is outside: revoking a key takes away its trust, not its taint. Returns {class, by (operator | sources | null), records (how many counted; null when the operator vouched), why, outside: the first 10, unchecked: the commits and pull requests the runner is to check, each once}. p_depth is how many cited tickets deep the read goes (1); it stops at the tenth outside source, records and unchecked then holding what it read before. Migration 176 / SMD-5001.';
-COMMENT ON FUNCTION ob1_text_source_class(text, text, int) IS
-  'One source''s class: thought trusted at operator trust, else outside; commit (7 to 40 hex digits) and pr (a number, #number or owner/repo#number) unchecked, for the runner to check; ticket trusted when that ticket''s copied text is (ob1_text_class, read with p_depth one less: at 0 a cited ticket is outside), else outside; any other kind outside. Returns {kind, ref, class, why, unchecked}. Migration 176 / SMD-5001.';
 
 CREATE OR REPLACE FUNCTION ob1_text_record_json(p ticket_text_provenance)
 RETURNS jsonb
@@ -672,8 +671,9 @@ BEGIN
     END IF;
     v_t := v_copy.title_sha256; v_d := v_copy.description_sha256; v_from := 'copy';
   END IF;
-  -- From the copy, when it was copied and the Linear time it held: the text a
-  -- writer vouches for is board-sync's copy, which may lag Linear (review pass 2).
+  -- From the copy, when it was copied and the Linear time it held: a writer
+  -- naming no hashes vouches for board-sync's copy, which may lag Linear
+  -- (review pass 2).
   v_text := jsonb_build_object('title_sha256', v_t, 'description_sha256', v_d, 'from', v_from,
     'copied_at', CASE WHEN v_from = 'copy' THEN v_copy.copied_at END, 'linear_updated_at', CASE WHEN v_from = 'copy' THEN v_copy.linear_updated_at END);
   SELECT * INTO v_open FROM ticket_text_provenance p
@@ -694,7 +694,7 @@ BEGIN
   VALUES (v_new_id, v_issue, v_t, v_d, v_from, v_sources, v_note, v_who.name, v_who.agent_id, v_who.kind, clock_timestamp())
   RETURNING * INTO v_new;
   RETURN jsonb_build_object('outcome', 'recorded', 'record', ob1_text_record_json(v_new),
-    'replaced', CASE WHEN v_open.id IS NOT NULL THEN v_open.id END, 'text', v_text, 'class', ob1_text_class(v_issue, v_t, v_d));
+    'replaced', v_open.id, 'text', v_text, 'class', ob1_text_class(v_issue, v_t, v_d));
 END;
 $$;
 COMMENT ON FUNCTION record_ticket_text(text, jsonb, text, text, text, jsonb) IS
@@ -733,7 +733,7 @@ BEGIN
   RETURNING p.* INTO v_row;
   IF v_row.id IS NULL THEN
     RETURN jsonb_build_object('outcome', 'nothing_to_withdraw', 'record', NULL,
-      'message', format('no open record %s %s', p_id, CASE WHEN v_who.kind = 'operator' THEN '' ELSE format('written by the key %s', v_who.name) END));
+      'message', format('no open record %s%s', p_id, CASE WHEN v_who.kind = 'operator' THEN '' ELSE format(' written by the key %s', v_who.name) END));
   END IF;
   RETURN jsonb_build_object('outcome', 'withdrawn', 'record', ob1_text_record_json(v_row));
 END;
@@ -754,7 +754,7 @@ DECLARE
   v_d      text;
   v_from   text;
   v_rows   jsonb;
-  v_closed bigint;
+  v_more   bigint;
 BEGIN
   SELECT * INTO v_pins FROM ob1_text_pins(p_title_sha256, p_description_sha256, 'ticket_text_provenance');
   SELECT * INTO v_copy FROM ob1_approval_copy(v_issue);
@@ -776,15 +776,15 @@ BEGIN
           (SELECT * FROM ticket_text_provenance c
             WHERE c.issue = v_issue AND (c.closed_at IS NULL AND c.title_sha256 = v_t AND c.description_sha256 = v_d) IS NOT TRUE
             ORDER BY c.seq DESC LIMIT 100)) a;
-  v_closed := GREATEST((SELECT count(*) FROM ticket_text_provenance c
-                         WHERE c.issue = v_issue AND (c.closed_at IS NULL AND c.title_sha256 = v_t AND c.description_sha256 = v_d) IS NOT TRUE) - 100, 0);
+  v_more := GREATEST((SELECT count(*) FROM ticket_text_provenance c
+                       WHERE c.issue = v_issue AND (c.closed_at IS NULL AND c.title_sha256 = v_t AND c.description_sha256 = v_d) IS NOT TRUE) - 100, 0);
   RETURN jsonb_build_object('issue', v_issue,
     'copy', CASE WHEN v_copy.present THEN jsonb_build_object('title_sha256', v_copy.title_sha256, 'description_sha256', v_copy.description_sha256,
                                                           'copied_at', v_copy.copied_at, 'linear_updated_at', v_copy.linear_updated_at)
                  ELSE jsonb_build_object('problem', v_copy.problem, 'problem_code', v_copy.problem_code) END,
     'text', CASE WHEN v_t IS NOT NULL THEN jsonb_build_object('title_sha256', v_t, 'description_sha256', v_d, 'from', v_from) END,
     'class', CASE WHEN v_t IS NOT NULL THEN ob1_text_class(v_issue, v_t, v_d) END,
-    'records', v_rows, 'history_truncated', v_closed > 0, 'more', v_closed);
+    'records', v_rows, 'history_truncated', v_more > 0, 'more', v_more);
 END;
 $$;
 COMMENT ON FUNCTION ticket_text_provenance(text, text, text) IS
@@ -898,7 +898,7 @@ COMMENT ON FUNCTION approve_ticket(text, text, text, text, text, jsonb) IS
 -- One approval as the read shows it: the row, whether it is live and why not,
 -- whether its hashes match the brain's copy now, and since 176 the class of
 -- the text it approved: an open approval whose decider is not of operator kind
--- now is not live while that text is not trusted (untrusted_text). The kind
+-- is not live while that text is not trusted (untrusted_text). The kind
 -- is the lower of the one stored on the approval and the one now, as a
 -- provenance record's writer's is (review pass 3).
 CREATE OR REPLACE FUNCTION ob1_approval_read(a ticket_approvals, p_title text, p_description text)
@@ -921,4 +921,4 @@ AS $$
                               THEN ob1_text_class(a.issue, a.title_sha256, a.description_sha256) END AS cls) c) n
 $$;
 COMMENT ON FUNCTION ob1_approval_read(ticket_approvals, text, text) IS
-  'One approval as ticket_approvals shows it: ob1_approval_json''s fields, live (open, its agent a decider now and holding a key not revoked, and since 176 its text trusted unless the agent is of operator kind), not_live (replaced or withdrawn when closed, else ob1_approval_not_live''s reasons; null when live), matches_copy (both hashes equal the copy''s given; null with no copy), and since 176 text_class and text_unchecked (ob1_text_class''s word for the text approved and the commits and pull requests that class rests on, for the runner to check; both null when the approval is closed or its decider of operator kind now), not_live gaining untrusted_text for an open approval whose decider is not of operator kind (the lower of the kind stored on the approval and the kind now) while that text is not trusted. Migration 174 / SMD-5000; 176 / SMD-5001.';
+  'One approval as ticket_approvals shows it: ob1_approval_json''s fields, live (open, its agent a decider now and holding a key not revoked, and since 176 its text trusted unless the agent is of operator kind), not_live (replaced or withdrawn when closed, else ob1_approval_not_live''s reasons; null when live), matches_copy (both hashes equal the copy''s given; null with no copy), and since 176 text_class and text_unchecked (ob1_text_class''s word for the text approved and the commits and pull requests that class rests on, for the runner to check; both null when the approval is closed or its decider of operator kind), not_live gaining untrusted_text for an open approval whose decider is not of operator kind (here and above, the lower of the kind stored on the approval and the kind now) while that text is not trusted. Migration 174 / SMD-5000; 176 / SMD-5001.';

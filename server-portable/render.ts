@@ -4930,11 +4930,14 @@ const approvalLine = (a: Approval) =>
   + `${a.policy ? ` under ${quoted(a.policy, 80)}` : ""}${a.reasons ? `: ${quoted(a.reasons, 160)}` : ""}`
   + ` (title ${a.titleSha256.slice(0, 12)}…, description ${a.descriptionSha256.slice(0, 12)}…, as copied ${a.textCopiedAt}`
   + `${a.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(a.linearUpdatedAt, 40)}` : ""})`;
+/** The GitHub sources a text rests on, which nothing checks until SMD-5001 PR 3 gives the runner its check. */
+const uncheckedSources = (n: number) =>
+  `${n} GitHub source${n === 1 ? "" : "s"} the runner is to check before it takes the ticket (SMD-5001 PR 3; nothing checks them yet)`;
 const approvalState = (a: Approval) =>
   a.closedAt ? `closed ${a.closedAt}, ${a.closeReason}${a.withdrawnBy ? ` by ${oneLine(snipText(a.withdrawnBy.name, 80))}` : ""}`
   : a.live === undefined ? "open"
   : a.live ? `live${a.matchesCopy === false ? ", but the brain's copy has changed since: approve the new text again" : ""}`
-    + `${a.textUnchecked?.length ? `, its text resting on ${a.textUnchecked.length} GitHub source${a.textUnchecked.length === 1 ? "" : "s"} the runner is to check (SMD-5001 PR 3) and nothing checks yet` : ""}`
+    + `${a.textUnchecked?.length ? `, its text resting on ${uncheckedSources(a.textUnchecked.length)}` : ""}`
   : `not live (${(a.notLive ?? []).join(", ")})${a.textClass && a.textClass !== "trusted" ? `, its text ${a.textClass}` : ""}`;
 const approvalRefusal = (r: Refusal) =>
   r.code === "WRITE_SCOPE_REQUIRED" ? `Refused: ${oneLine(snipText(r.key, 80))} has no write scope; a ticket is approved, and an approval withdrawn, by a write key alone.`
@@ -4963,7 +4966,7 @@ const approvalRefusal = (r: Refusal) =>
 
 export const renderApproveTicket = (o: Outcome<ApproveTicketResult, ApproveTicketCode>): Reply => render(o, (v) =>
   `${v.outcome === "unchanged" ? "Already approved, unchanged" : v.replaced ? `Approved, replacing your earlier approval ${v.replaced}` : "Approved"}: ${approvalLine(v.approval)}. `
-  + (v.provenance ? `Its text is ${v.provenance.class}${v.provenance.unchecked.length ? `, resting on ${v.provenance.unchecked.length} GitHub source${v.provenance.unchecked.length === 1 ? "" : "s"} the runner is to check before it takes the ticket (SMD-5001 PR 3; nothing checks them yet)` : ""}; the approval holds while the text stays trusted. ` : "")
+  + (v.provenance ? `Its text is ${v.provenance.class}${v.provenance.unchecked.length ? `, resting on ${uncheckedSources(v.provenance.unchecked.length)}` : ""}; the approval holds while the text stays trusted. ` : "")
   + "The runner takes it while the approval is live and the ticket's text in Linear still hashes the same; an edit to the title or description voids it, "
   + (v.approval.linearUpdatedAt
     ? "and so does one made before board-sync copied it: if the ticket's updatedAt in Linear is later than the one above, approve again once board-sync has copied it."
