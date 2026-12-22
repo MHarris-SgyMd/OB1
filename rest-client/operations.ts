@@ -68,6 +68,7 @@ export const OPERATIONS = {
   thought_changes: { method: "GET", path: "/v1/changes" },
   thought_dependents: { method: "GET", path: "/v1/thoughts/{id}/dependents" },
   thought_entities: { method: "GET", path: "/v1/thoughts/{id}/entities" },
+  thought_impact: { method: "GET", path: "/v1/thoughts/{id}/impact" },
   thought_stats: { method: "GET", path: "/v1/stats" },
   thought_support: { method: "GET", path: "/v1/thoughts/{id}/support" },
   thread: { method: "GET", path: "/v1/thread" },
