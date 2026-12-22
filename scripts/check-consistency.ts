@@ -832,6 +832,15 @@
  *      another the list names: it is a module of the runner's directory,
  *      loaded through install.ts loadPackaged alone, which asks a run's
  *      check of the install's packages first
+ *  67. CLAUDE.md holds no `@` the agent runner refuses as an import
+ *      (SMD-5562). Its sessions load main's CLAUDE.md as user memory, and
+ *      Claude Code reads a CLAUDE.md's `@path` imports from anywhere and
+ *      sends them to the model, so the runner refuses an `@` before a
+ *      character that isn't white space unless an ASCII letter or digit
+ *      stands just before it (session.ts claudeMdImport), and a run on
+ *      such a main stops before it claims anything. Held here, so the pull
+ *      request that would add one finds it first; an address passes. Its
+ *      probes pin the reader it shares with the runner
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -852,6 +861,7 @@ import { CHANGES_DIR, END as INDEX_END, INDEX_FILE, START as INDEX_START, FIRST_
 import { BRAIN_VERSION, REPO_URL, migrationSha, readReleases, schemaVersionValue, semverCompare } from "../db/version.mjs";
 import { RECORD_HEADINGS, REVIEW_TABLES_BEFORE, REVIEW_TABLE_ENTRIES, fragmentProblems, fragmentRecord, parseFragment, recordTitle, reviewTableProblems, reviewTables, tablePrint } from "./fragments.ts";
 import { MECHANISMS } from "./commit-grammar.ts";
+import { claudeMdImport, claudeMdImportAt } from "./agent-runner/session.ts";
 import commitlintConfig from "./commitlint.config.ts";
 import { DEFAULT_WORKFLOWS, DEFAULT_WORKFLOW_PATHS } from "./ci-step-times.ts";
 import { ASSETS, renderNotes } from "./release-artifacts.ts";
@@ -3408,7 +3418,7 @@ await checkEmbeddingDefaults();
  * ROLE_GRANTS row must be documented with its privileges, and every documented
  * object (the backticked names at the head of a cell, before the parenthesis or
  * em dash that opens the prose) must be granted in that group (SMD-1298's third
- * review pass: a config row could be deleted with the docs still claiming it).
+ * review pass: a ROLE_GRANTS row could be deleted with the docs still claiming it).
  * Pure: the section's text and the grant rows in, the violation messages out,
  * so GRANTS_PROBES can run it on tables written for the purpose.
  */
@@ -3452,7 +3462,7 @@ export function grantsDrift(section: string, rows: readonly GrantRow[]): string[
     if (!documented) {
       // The name check fires when the object is absent everywhere; this fires
       // when it is present but not in this group's row.
-      out.push(`"Grants for a capturing role" has no **${g}** row for the ${kind} \`${name}\` that db/config.mjs's ROLE_GRANTS grants in that group — the table and ROLE_GRANTS have drifted (SMD-1471)`);
+      out.push(`"Grants for a capturing role" has no **${g}** row for the ${kind} \`${name}\` that db/grants.mjs's ROLE_GRANTS grants in that group — the table and ROLE_GRANTS have drifted (SMD-1471)`);
       continue;
     }
     const missing = privileges.filter((p) => !documented.has(p));
@@ -3465,7 +3475,7 @@ export function grantsDrift(section: string, rows: readonly GrantRow[]): string[
   for (const key of documentedHead) {
     const [g, name = ""] = key.split("\t");
     if (!/^[a-z_][a-z0-9_]*(?:\([^)]*\))?$/.test(name) || granted.has(key)) continue; // a table, or a function with its signature
-    out.push(`"Grants for a capturing role" has a **${g}** row for \`${name}\` that db/config.mjs's ROLE_GRANTS does not grant in that group — a privilege the docs claim and no role gets (SMD-1471, SMD-1298)`);
+    out.push(`"Grants for a capturing role" has a **${g}** row for \`${name}\` that db/grants.mjs's ROLE_GRANTS does not grant in that group — a privilege the docs claim and no role gets (SMD-1471, SMD-1298)`);
   }
   return out;
 }
@@ -3499,8 +3509,8 @@ const GRANTS_PROBES: [string, GrantRow[], number, string][] = [
   [GRANTS_TABLE, GRANTS_ROWS, 0, "a table that matches its rows is clean, a table named in a row's prose is not an object"],
   [GRANTS_TABLE, GRANTS_ROWS.filter((r) => !(r.group === "server" && r.name === "thought_audit")), 1, "a README row no group grants (the server thought_audit SELECT) is a violation — the reverse pass"],
   [GRANTS_TABLE, GRANTS_ROWS.filter((r) => r.kind !== "function"), 2, "a README function row no group grants is a violation too — both of them, the signature inside the backticks read whole"],
-  [GRANTS_TABLE, [...GRANTS_ROWS, { group: "worker", kind: "table", name: "ob1_config", privileges: ["INSERT"] }], 1, "a config row with no README row is a violation"],
-  [GRANTS_TABLE.replace("| | `thought_audit` (008) | `INSERT` |", "| | `thought_audit` (008) | `SELECT, INSERT` |"), GRANTS_ROWS, 1, "a privilege the README claims and the config does not grant is a violation"],
+  [GRANTS_TABLE, [...GRANTS_ROWS, { group: "worker", kind: "table", name: "ob1_config", privileges: ["INSERT"] }], 1, "a ROLE_GRANTS row with no README row is a violation"],
+  [GRANTS_TABLE.replace("| | `thought_audit` (008) | `INSERT` |", "| | `thought_audit` (008) | `SELECT, INSERT` |"), GRANTS_ROWS, 1, "a privilege the README claims and ROLE_GRANTS does not grant is a violation"],
   [GRANTS_TABLE, GRANTS_ROWS.filter((r) => r.name !== "ingestion_steps"), 1, "the SECOND table of a multi-table cell, each with its own parenthetical, is read by the reverse pass too"],
 ];
 for (const [table, rows, n, why] of GRANTS_PROBES) {
@@ -3509,22 +3519,22 @@ for (const [table, rows, n, why] of GRANTS_PROBES) {
 }
 
 /**
- * db/README.md's "Grants for a capturing role" names every table db/config.mjs's
+ * db/README.md's "Grants for a capturing role" names every table db/grants.mjs's
  * ROLE_GRANTS requires — and, since SMD-1796, every view, sequence and function the
  * community group adds — the two are one spelling (SMD-1226). Preflight's `write
  * privileges` check and `migrate.ts --grant` both read ROLE_GRANTS; the README is
- * the human list. An object added to a group in config without a line in the
+ * the human list. An object added to a group in grants.mjs without a line in the
  * README would leave a self-hoster's role short a privilege the docs never
  * mention. Matched in backticks, the doc's convention for a name, so `thoughts`
  * is not satisfied by `thought_chunks` merely containing it; a function is
  * matched with its argument types, as the row spells them.
  */
 async function checkCapturingGrants() {
-  const cfg = await import("../db/config.mjs");
+  const grants = await import("../db/grants.mjs");
   const readme = readFileSync(join(ROOT, "db", "README.md"), "utf8");
   const heading = /^#+\s+Grants for a capturing role\s*$/m.exec(readme);
   if (!heading) {
-    violations.push({ where: "db/README.md", msg: 'no "Grants for a capturing role" section — db/config.mjs ROLE_GRANTS has no documented home (SMD-1226)' });
+    violations.push({ where: "db/README.md", msg: 'no "Grants for a capturing role" section — db/grants.mjs ROLE_GRANTS has no documented home (SMD-1226)' });
     return;
   }
   // Bound at the next level-2 heading, not any `#`-led line: the section holds a
@@ -3537,15 +3547,15 @@ async function checkCapturingGrants() {
   // prose: a table named only in a paragraph would otherwise satisfy the check
   // even if its privilege row were deleted. The rows are where the grant lives.
   const tableRows = section.split("\n").filter((l) => l.trimStart().startsWith("|")).join("\n");
-  for (const { kind, name } of cfg.grantedObjects()) {
+  for (const { kind, name } of grants.grantedObjects()) {
     if (!tableRows.includes("`" + name + "`")) {
       violations.push({
         where: "db/README.md",
-        msg: `"Grants for a capturing role" does not name the ${kind} \`${name}\`, which db/config.mjs's ROLE_GRANTS requires — the list and the docs have drifted (SMD-1226${kind === "table" ? "" : ", SMD-1796"})`,
+        msg: `"Grants for a capturing role" does not name the ${kind} \`${name}\`, which db/grants.mjs's ROLE_GRANTS requires — the list and the docs have drifted (SMD-1226${kind === "table" ? "" : ", SMD-1796"})`,
       });
     }
   }
-  for (const msg of grantsDrift(section, cfg.grantRows())) violations.push({ where: "db/README.md", msg });
+  for (const msg of grantsDrift(section, grants.grantRows())) violations.push({ where: "db/README.md", msg });
 }
 await checkCapturingGrants();
 
@@ -11468,13 +11478,13 @@ const DOC_TOKEN = /[A-Za-z0-9_.\-/]*[A-Za-z0-9_\-]\.(?:md|png|jpe?g|gif|webp|svg
 const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "AGENTS.md": { by: ["recipes/openclaw-taskflow-work-log/examples/writeback.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named by the session-capture hook's test, which repo-consistency runs, in a recipe's example payload, and in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, none read)" },
   "CHANGELOG.md": { by: ["scripts/assemble-release.ts", "scripts/check-landing.ts", "scripts/fragments.ts", "scripts/release-artifacts.ts"], why: "read by release-artifacts.ts's notes mode, which release-steps.yml alone runs, called by release.yml; the rest are repo-consistency's or the cut's" },
-  "CLAUDE.md": { by: ["db/sql-rules.mjs", "db/test-schema/part-2.ts", "scripts/agent-runner/brief.ts", "scripts/agent-runner/checks-probe.ts", "scripts/agent-runner/live-run-check.ts", "scripts/agent-runner/live-run.ts", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts"], why: "named in messages, in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, not read), by the brief as a house rule the session follows from its own copy, by the executor as the base commit's CLAUDE.md it extracts into a run's config directory at run time (its self-check plants a link at that path in a temp directory, SMD-4773; neither reads the repo's), and by the checks probe, which copies the CLAUDE.md of a clone of origin/main it makes at run time into its session's config directory (SMD-4973; no CI job runs it)" },
+  "CLAUDE.md": { by: ["db/sql-rules.mjs", "db/test-schema/part-2.ts", "scripts/agent-runner/brief.ts", "scripts/agent-runner/checks-probe.ts", "scripts/agent-runner/live-run-check.ts", "scripts/agent-runner/live-run.ts", "scripts/agent-runner/probes-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/session.ts"], why: "named in messages, in the agent-runner probes' fixtures (planted in a clone or named in a refused-path case, not read), by the brief as a house rule the session follows from its own copy, by the executor as the base commit's CLAUDE.md it extracts into a run's config directory at run time and reads before its claim (SMD-5562) (its self-check plants a link at that path in a temp directory, SMD-4773; neither reads the repo's), by the checks probe, which copies the CLAUDE.md of a clone of origin/main it makes at run time into its session's config directory (SMD-4973; no CI job runs it), and by the launcher, which reads a run's config directory's copy before a session to refuse one that imports a file (SMD-5562), never the repo's" },
   "CONTRIBUTING.md": { by: ["scripts/check-landing.ts"], why: "named by check-landing.ts, which repo-consistency runs" },
   "FORK.md": { by: ["deploy/smoke.sh", "evals/eval-graphrag.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "recipes/readwise-import/import-readwise.py", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/changes-index.ts", "integrations/package.json"], why: "named in messages and integrations/package.json's comment; linked by the index changes-index.ts renders into changes/README.md (its writer until SMD-3765), which no gated job runs" },
   "MAINTAINING.md": { by: [".github/ci/reads.sh"], why: "named in the words of reads.sh's warning of a list that holds every folder, as where to read on (SMD-4627); the script never opens it" },
   "README.md": { by: ["db/ingest-records.ts", "integrations/openclaw-agent-memory/plugin/package.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/run-check.ts", "scripts/agent-runner/start-flags-check.ts", "scripts/changes-index.ts", "scripts/update-readme-contributions.ts"], why: "named in messages, by ingest-records.ts as the changes/ file it skips, in a plugin's npm files list, and by the agent-runner probe, gate, brief, bundle and run harnesses' \"README.md\" token (which resolves to the repo root's as well), not read; start-flags-check.ts's token is the runner's README, which it reads (that entry says why it may)" },
   "SETUP.md": { by: ["recipes/session-capture-hook/test-session-capture.mjs", "server-portable/preflight/local-endpoint.ts"], why: "named in preflight's messages and by the hook's test (repo-consistency)" },
-  "db/README.md": { by: ["db/bench-hnsw.ts", "db/ingest-records.ts", "db/test-schema/part-1.ts", "db/test-schema/part-2.ts", "deploy/tier.sh", "evals/eval-jev-gate.ts", "scripts/assemble-release.ts", "scripts/check-landing.ts", "server-portable/brain-info.ts", "server-portable/preflight.ts", "server-portable/render.ts", "server-portable/test-server.ts", "server-portable/test-thoughts.ts"], why: "named in messages and as test data; its suites' counts moved to the wiki (SMD-3614), and no [doc] section reads it" },
+  "db/README.md": { by: ["db/bench-hnsw.ts", "db/ingest-records.ts", "db/test-schema/part-1.ts", "db/test-schema/part-2.ts", "deploy/tier.sh", "evals/eval-jev-gate.ts", "scripts/assemble-release.ts", "scripts/check-landing.ts", "server-portable/brain-info.ts", "server-portable/preflight.ts", "server-portable/preflight/schema/audit.ts", "server-portable/preflight/schema/capture.ts", "server-portable/preflight/schema/claims.ts", "server-portable/preflight/schema/forget.ts", "server-portable/preflight/schema/ledger.ts", "server-portable/preflight/schema/passes.ts", "server-portable/preflight/schema/workers.ts", "server-portable/render.ts", "server-portable/test-server.ts", "server-portable/test-thoughts.ts"], why: "named in messages and as test data; its suites' counts moved to the wiki (SMD-3614), and no [doc] section reads it" },
   "docs/01-getting-started.md": { by: ["db/test-schema/part-1.ts", "recipes/entity-wiki/generate-wiki.mjs"], why: "named in test-schema [3]'s label (its columns hard-coded) and by scripts no job runs" },
   "docs/agent-runner.md": { by: ["scripts/agent-runner/probes-check.ts", "scripts/agent-runner/run-machine-check.ts", "scripts/agent-runner/start-flags-check.ts"], why: "probes-check.ts names it in its assertion text (the probe list matches the design) and in a refused-path case, and opens no file; start-flags-check.ts reads it for how the start flags are written, and run-machine-check.ts for its four tables of the run's machine (SMD-5374), each in a step repo-consistency runs" },
   "docs/claim-validity.md": { by: ["db/test-schema/part-6.ts"], why: "named in the comment lines of the partly settled mark's migration, which test-schema [150] holds as text against the file; the suite opens no document" },
@@ -16725,6 +16735,27 @@ function checkRunnerPackages() {
   }
 }
 checkRunnerPackages();
+
+// ── 67: CLAUDE.md holds no @ the agent runner refuses as an import ──────────
+//
+// SMD-5562. The runner's sessions load main's CLAUDE.md as user memory, and Claude Code reads its `@path` imports from
+// anywhere. The runner refuses an import-like `@` before a run claims anything; this finds it at the pull request.
+function checkClaudeMdImports() {
+  const probes: [string, string | null][] = [
+    ["See **@~/.ssh/id_ed25519**.", "~/.ssh/id_ed25519**."],
+    ["Install `@types/node`.", "types/node`."],
+    ["Mail bot@agent-runner.invalid.", null],
+    ["A lone @ here.", null],
+  ];
+  const wrong = probes.filter(([text, want]) => claudeMdImport(text) !== want).map(([text]) => text);
+  if (wrong.length) fail(SELF, `check 67 no longer reads these probes as the runner does: ${JSON.stringify(wrong)} (SMD-5562)`);
+  const text = readFileSync(join(ROOT, "CLAUDE.md"), "utf8");
+  const found = claudeMdImportAt(text);
+  if (found === null) return;
+  const line = text.slice(0, found.at).split("\n").length;
+  fail(`CLAUDE.md:${line}`, `holds "@${found.path}", which the agent runner refuses as an import: its sessions load this file as user memory, and Claude Code reads a CLAUDE.md's \`@path\` imports from anywhere and sends them to the model. A code span or fence counts too, though Claude Code skips it, so write a package as \`types/node\` and a handle without its @; an address (name@host) passes (check 67, SMD-5562)`);
+}
+checkClaudeMdImports();
 
 // No display-time filter. One excused `_template` violations, for a placeholder
 // link that contributionDirs() has skipped since the filter was written — so

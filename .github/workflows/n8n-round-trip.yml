@@ -2,11 +2,12 @@
 #
 # docs/brain-coordinator.md sets a bar for the run path its step 2 builds: a
 # one-step workflow's round trip under 100 ms at p95, held by a CI step (since
-# 2026-12-21 a figure that step reports: its answer 7). Every
+# 2026-12-21 a figure that step reports: its answers 7 and 11). Every
 # figure behind that bar was taken on one Mac (2026-10-28 against a stub,
 # 2026-12-18 on the real REST core, SMD-5496), and CI had never started a real
-# n8n: its orchestration steps run against a fake one. (Since 2026-12-21 the
-# record has five runs of this workflow on main.) This brings the compose
+# n8n: its orchestration steps run against a fake one. (Since 2026-12-21
+# docs/brain-coordinator-measured.md has five runs of this workflow on main.)
+# This brings the compose
 # stack up as the full-stack jobs do, starts the `orchestration` profile's n8n
 # at its pinned digest beside it, and times four shapes on the stack's own
 # network: the caller straight to the REST core, the same through a hop, and
@@ -23,7 +24,7 @@
 # figure does not fail it. SMD-5507 adds the step for the built run path;
 # since 2026-12-21 that step is to fail on n8n's own run of the one-step
 # workflow and report the whole round trip against 100 ms
-# (docs/brain-coordinator.md, answer 7). What this times
+# (docs/brain-coordinator.md, answers 7 and 11). What this times
 # stands in for part of that path: no run is opened or closed and nothing is
 # admitted.
 #

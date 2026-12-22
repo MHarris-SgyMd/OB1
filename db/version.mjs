@@ -19,7 +19,7 @@
  * section and are checked, not remembered (check-consistency).
  *
  * This module is node-only on purpose. It reads the filesystem and hashes files,
- * and it is imported by migrate.ts, preflight.ts and check-consistency.ts.
+ * and it is imported by migrate.ts, preflight's modules and check-consistency.ts.
  * The sha rule lives here rather than in config.mjs, which the server imports
  * through server-portable/embed.ts (a top-level `node:crypto` import there
  * broke the Cloudflare Workers build, retired in SMD-3152).
@@ -54,15 +54,17 @@ export const REPO_URL = "https://github.com/MHarris-SgyMd/OB1";
  * `2.1.0` the twelfth (122..146, a minor: twenty-four additive migrations);
  * `2.2.0` the thirteenth (147..147, a minor: no migration but its stamp);
  * `2.3.0` the fourteenth (148..168, a minor: twenty additive migrations);
+ * `2.4.0` the fifteenth (169..178, a minor: nine additive migrations);
+ * `2.4.0` the fifteenth (169..178, a minor: nine additive migrations);
  * before any, 044 wrote the pre-first-release baseline `0.0.0`.
  * The 1.x releases carry `+upstream.9543c29`; from 2.0.0 the cut writes the
  * plain version here (SMD-3317), so this is the last cut's string as it was
  * written, not one built from UPSTREAM_PIN.
  * The highest migration that upserts ob1_config.schema_version writes this
- * exact string (168 today); check-consistency's 17d holds the two equal, and
+ * exact string (178 today); check-consistency's 17d holds the two equal, and
  * scripts/assemble-release.ts refuses --write until both say the version.
  */
-export const BRAIN_VERSION = "2.3.0";
+export const BRAIN_VERSION = "2.4.0";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const RELEASES_PATH = join(ROOT, "releases.json");
@@ -215,8 +217,8 @@ function selfCheck() {
   bad += eq(sign(semverCompare("1.0.0+upstream.9543c29", "1.0.0+upstream.deadbee")), 0, "build metadata ignored");
   bad += eq(sign(semverCompare("1.0.0-rc.1", "1.0.0")), -1, "pre-release precedes release");
   bad += eq(sign(semverCompare("1.0.0-rc.2", "1.0.0-rc.10")), -1, "numeric pre-release fields");
-  bad += eq(sign(semverCompare("2.3.0", BRAIN_VERSION)), 0, "BRAIN_VERSION core is 2.3.0 (the fourteenth release)");
-  bad += eq(BRAIN_VERSION, "2.3.0", "BRAIN_VERSION is plain from 2.0.0, no +upstream suffix (SMD-3317)");
+  bad += eq(sign(semverCompare("2.4.0", BRAIN_VERSION)), 0, "BRAIN_VERSION core is 2.4.0 (the fifteenth release)");
+  bad += eq(BRAIN_VERSION, "2.4.0", "BRAIN_VERSION is plain from 2.0.0, no +upstream suffix (SMD-3317)");
   // SMD-3317: from 2.0.0 the version is plain; a brain stamped in the old form orders by its core.
   bad += eq(sign(semverCompare("1.9.0+upstream.9543c29", "2.0.0")), -1, "a 1.x stamp with the pin is behind a plain 2.0.0");
   bad += eq(sign(semverCompare("2.0.0", "2.0.0+upstream.9543c29")), 0, "a plain version and the same core with the pin are equal");

@@ -14,7 +14,8 @@
  */
 
 import { SQL } from "bun";
-import { DEFAULT_CHUNK_CONTEXT, DEFAULT_TRGM_INDEX, grantedTables, migrationValues, substituteMigration } from "./config.mjs";
+import { DEFAULT_CHUNK_CONTEXT, DEFAULT_TRGM_INDEX, migrationValues, substituteMigration } from "./config.mjs";
+import { grantedTables } from "./grants.mjs";
 import { alignVectorSearchPath, HNSW_BOUNDS, MATCH_THOUGHTS_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE_7, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, SUPERSEDED_SIGNATURES, UPDATE_THOUGHT_SIGNATURE, quoteIdent } from "./plan-config.mjs";
 import { appendFileSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
@@ -705,6 +706,9 @@ const FUNCTIONS = [
   "record_support(uuid, jsonb)",
   "support_of(uuid)",
   "support_dependents(uuid, integer)",
+  // 177 (SMD-3897): what correcting a thought touches — the walk and its paged report.
+  "thought_impact_walk(uuid, text, integer, integer)",
+  "thought_impact(uuid, text, integer, integer, text, integer)",
 ];
 
 /**

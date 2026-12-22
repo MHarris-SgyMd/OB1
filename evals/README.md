@@ -6628,8 +6628,8 @@ beside the rate, not inside it — luck is not a mechanism.
 
 ```bash
 bun eval-write-path.ts --self-check              # the rules, probed with hand-known answers; no database (in CI, portable-server)
-../db/with-postgres.sh bun eval-write-path.ts    # every arm and the blind reader, the report
-../db/with-postgres.sh bun eval-write-path.ts --gate      # …and hold baselines.json's write_path floor (in CI, data-layer)
+../db/with-postgres.sh bun eval-write-path.ts    # every arm and the blind and eligible readers, the report
+../db/with-postgres.sh bun eval-write-path.ts --gate      # the default arm and the two readers; hold baselines.json's write_path floors (in CI, data-layer)
 ../db/with-postgres.sh bun eval-write-path.ts --record    # re-record the section after a change that moves a rate
 ```
 
@@ -6747,6 +6747,79 @@ Not built here: `capture_deliverable` / `verify_deliverable` (SMD-1715), a
 issues 06 and 09 (they may be filed now that this number exists). The record is
 `changes/smd-1713.md`.
 
+### The eligible reader against the labelled one (SMD-3900 PR 4), 2026-12-21 (deterministic; the report's rows, excerpted)
+
+SMD-3900's Verify asks for this number before any default change: the
+reader with the opt-in eligible mode against the labelled default. One more
+reader runs on the default arm. It searches with `eligible: true`, so the
+server leaves out what is not fit to act on (superseded; a pending proposal's
+side that would fall; stale or requested freshness; an unknown axis), and it
+states every hit the mode keeps as a plain line. The one exception is the
+actor rule, which eligibility does not judge. An item the mode judged and left
+out is `left_out`: retrieved and not plain. One the page's cut leaves below it
+is unseen, as the labelled search's cut is. The maintainer chose both on
+2026-12-21. The reply counts what it left out by reason, not by id, so the arm
+reads the ids from the same search unfiltered at the window's own size (the
+server's `priorityWindow`, never the size the reply claims), with
+`revalidate`'s verdicts. It holds that reading to the reply: the window's
+size, the counts left out and kept, and the page.
+
+Retrieval is not the same set for the two readers. The labelled reader's is
+its top 5. The eligible reader's is its page plus every unfit row of its
+window, so an error ranked past 5 that the mode left out would be caught
+inside the rate. That is inert here: each window holds only its own
+subject's items (the labelled reader returns 34, each subject's item count
+capped at five), seven at most, and the one subject with more than five items
+has nothing unfit.
+
+```
+arm            reader   survival            catch               coverage            contested  left f/e  unseen-err  returned  chars
+default        labels    63.0% (17/27)      100.0% (9/9)        100.0% (26/26)              6       0/0           0        34   2266
+default        eligible  66.7% (18/27)       55.6% (5/9)        100.0% (22/22)              0       5/3           0        26   1812
+
+the eligible reader against the labelled one, on the default arm (SMD-3900): …
+facts +/− 1/0 p 1.000 · errors +/− 0/4 p 0.125 · mixed p 0.375
+  helped: zp2
+  hurt:   qs2, pw2, sf2, md2
+  unpaired: none
+```
+
+`left f/e` is what the mode left out: five facts (the falling sides) and three
+errors (the superseded decisions). The p values describe this fixed corpus's
+items, not a sample.
+
+**What it says.**
+
+- **The mode trusts a pending proposal's direction before a reviewer has.**
+  It leaves out the side that would fall and keeps the other plain. That
+  recovers zp2, the newer of two true facts the stub judge read as a conflict.
+  It also states the operator's three later slips (qs2, sf2, md2), because the
+  judge takes the newer text as current, so the correct older fact is the one
+  left out. The labels' "contested" keeps both sides open, and catches all three.
+- **An agent's unreviewed inference can push out the operator's word.** The
+  agent's pw2 contradicts the operator's pw1 with a number, so the judge
+  proposes pw2 over it. The mode leaves out pw1 as the side that would fall,
+  and the actor rule then sees no operator on the subject and states pw2.
+- **This corpus barely tests the mode's benefit.** Its three real
+  corrections carry `supersedes`, so the judge never pairs them, and four of
+  the five pairs it judges have a wrong newer side. The one benefit shown is
+  the false positive's newer side, zp2. A real correction captured without
+  `supersedes`, which the mode would settle rightly and the labels would
+  contest, is unmeasured (SMD-5599 adds one).
+- **So the mode stays opt-in,** the default action. Whether it would help on
+  balance turns on how often a real judge's newer side is the right one: with
+  the stub it is always the newer, by construction, and a real judge's rate is
+  `eval-consolidate.ts`'s question.
+- The five falling sides (qs1, sf1, md1, zp1, pw1) are true facts lost under
+  both readers: contested under the labels, left out under the mode.
+
+`--gate` runs this reader too. It holds the reader's floor as it holds the
+default arm's, and holds exactly its pair by item, its row (rates, what it left
+out, cost) and its section. A change to the rule or the mode that moves the
+number fails by name and is re-recorded on purpose. So does an improvement in
+either reader, since it moves the pair. The section names what the mode left
+out by item, and the arm holds the reply's reasons to `revalidate`'s. The record is SMD-3900's record of
+PR 4.
 
 ## Can the read model be rebuilt without re-embedding the world? The incremental replay, measured (SMD-1998)
 
@@ -8248,7 +8321,8 @@ on embeddings), not the seal: the re-run above has the host quiet.
 `docs/brain-coordinator.md`, called the record below, sets a bar for the run
 path its step 2 builds: a one-step workflow's round trip under 100 ms at p95.
 SMD-5496 timed that round trip on one Mac, with scripts kept outside the
-repository, and the record's entry on it says the bar is not shown to hold and
+repository, and its write-up (`docs/brain-coordinator-measured.md`, moved
+out of the record on 2026-12-21) says the bar is not shown to hold and
 that nothing was timed on a CI runner (runners were timed with this kit on
 2026-12-21: "The runs on main", below). `n8n-round-trip.ts` is the smallest part
 of those scripts that times the shapes below, and
@@ -8259,7 +8333,7 @@ someone starts it.
 shape's warming calls and timed calls. A *round* is the four shapes' turns. A
 *run* is one start of the workflow, or of the script; n8n's own run of a
 workflow is called a workflow run here. The record's "the workflow's own
-run" is a workflow run.
+run" is a workflow run: an execution, in the record's "Terms".
 
 **What it times.** A caller in a container of its own on the stack's `egress`
 network, four shapes:
@@ -8385,8 +8459,9 @@ script will not run on that stack again.
 
 **The runs on main (2026-12-21).** Five runs were started by hand on main,
 four at the defaults and one with a wait of 1800 s, and
-`docs/brain-coordinator.md` has them ("The round trip on GitHub-hosted
-runners"). No call of 24,000 timed failed. By this page's rule `one` was at
+`docs/brain-coordinator-measured.md` has them ("The round trip on
+GitHub-hosted runners"), with a summary in the record. No call of 24,000
+timed failed. By this page's rule `one` was at
 or under the bar in three runs of five and `two` in four of five, and the
 result went with the runner's processor: on an AMD EPYC 9V74 one brain call
 was over the bar in both runs and two brain calls in one, and on the three
@@ -8463,10 +8538,10 @@ them. What follows began as the brief this kit's author left for them. On
 2026-12-21 the maintainer was shown an answer to each of its open questions,
 drawn from the record and from how like questions had been settled before,
 and agreed them; each is marked where it applies. The ticket itself
-asks for more than one run, each linked from it, a dated entry in the
-record's "Measured" beside SMD-5496's, and whether p95 was under 100 ms in
-every run. The runs are made of main and never of a branch: a run of a
-branch (`--ref`) is again a run of a commit that is not on main.
+asks for more than one run, each linked from it, a dated entry beside
+SMD-5496's in `docs/brain-coordinator-measured.md`, and whether p95 was under
+100 ms in every run. The runs are made of main and never of a branch: a run
+of a branch (`--ref`) is again a run of a commit that is not on main.
 
 - **Which runs.** At least two at the defaults, each a dispatch of its own (on
   separate days if time allows). Main may move between them, so the entry
@@ -8505,10 +8580,9 @@ branch (`--ref`) is again a run of a commit that is not on main.
   stand-in's figure. That is the answer to the ticket's "whether the bar
   held on the runner": the entry gives the counts and does not say "held".
 - **What the record then concludes** (agreed 2026-12-21). Its "not shown to
-  hold" stays, since it is said of the built path, which SMD-5507's step
+  hold" (on the measurements page since that day) stays, since it is said of the built path, which SMD-5507's step
   will hold to the bar (since changed in part: "The bar's form", below).
-  The entry adds, dated, what was measured on runners,
-  and that the bar is reachable there for the stand-in if the counts say so.
+  The entry adds, dated, what was measured on runners, and that the bar is reachable there for the stand-in if the counts say so.
   It takes back only "nothing was measured on a CI runner".
 - **The bar itself** is 100 ms at p95, as decided on 2026-10-28, and nothing
   here needs it decided again (agreed 2026-12-21). Whether it moves now that
@@ -8525,10 +8599,12 @@ branch (`--ref`) is again a run of a commit that is not on main.
 - **What else the second pull request touched** (done on 2026-12-21; its
   change record has the list as it ended). The record's lines that say
   nothing was measured on a runner, each by a dated addition and not a
-  rewrite: the 2026-12-18 entry's "In short", its closing paragraph and the
-  last of its "Not measured" lists; the note of the same date on stalls, in
-  the section before that entry ("Not yet in CI"); answer 7, whose own
-  closing stays; and "Not decided here". This section's "one run on a runner
+  rewrite: the 2026-12-18 entry's "In short" (in the record and in
+  `docs/brain-coordinator-measured.md`), its closing paragraph and the last of
+  its "Not measured" lists (on that page alone); the note of the same date on
+  stalls, in the section before that entry ("Not yet in CI"); answer 7,
+  whose own closing stays; and "Not decided here". (As it ended, the entry
+  is on that page and the decision is the record's answer 11.) This section's "one run on a runner
   so far" and its rule's line on the second pull request. The workflow's
   header, which says every figure behind the bar was taken on one Mac.
 - **What comes after it, in a pull request of its own** (agreed 2026-12-21),
@@ -8551,15 +8627,15 @@ branch (`--ref`) is again a run of a commit that is not on main.
   diagnostics the maintainer decided what SMD-5507's step does: it fails
   on the workflow run itself, from its start to its end, and reports the
   whole round trip against 100 ms without failing on it
-  (`docs/brain-coordinator.md`, "Decided by the maintainer on
-  2026-12-21"). The step is not built.
+  (`docs/brain-coordinator.md`, "Open questions, answered", 11). The step
+  is not built.
 - **Still the maintainer's:** the figure SMD-5507's step fails on, and how
-  it is read. And a look at a run's summary page, which needs a signed-in browser. Nothing
-  here waits on that look: the artifact's `report.md` is the summary's
+  it is read. And a look at a run's summary page, which needs a signed-in
+  browser. Nothing here waits on that look: the artifact's `report.md` is the summary's
   text.
 
-**Beside SMD-5496's table** (`docs/brain-coordinator.md`, "The round trip on
-the real path"), a runner's table from this kit differs in more than the
+**Beside SMD-5496's table** (`docs/brain-coordinator-measured.md`, "The round
+trip on the real path"), a runner's table from this kit differs in more than the
 machine:
 
 - four of the earlier table's eight shapes, each timed twice a run, in two

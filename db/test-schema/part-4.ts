@@ -8,7 +8,8 @@
  */
 
 import { readFileSync } from "node:fs";
-import { EMBEDDING_MODEL, grantStatements } from "../config.mjs";
+import { EMBEDDING_MODEL } from "../config.mjs";
+import { grantStatements } from "../grants.mjs";
 import { join } from "node:path";
 import { FUNCTION_COMMENT_SQL, TABLE_COMMENT_SQL } from "../test-support.ts";
 import { MIGRATIONS, assert, unit, files, lastDefinerOf, brainHelpers, partBrain, partEnds } from "./support.ts";
@@ -620,7 +621,8 @@ console.log("\n[100] Migration 112: a thought's client_key — a unique btree on
   assert(/migration 112: thoughts_client_key_unique exists but is not a unique btree on thoughts .+ ON public\.tu_keyed /.test(other), `the shape on another table: refused, naming it (${other.slice(0, 140)})`);
   await db.exec(`DROP TABLE tu_keyed`);
   await reapply(file);
-  // Last, and put back in place: a DROP after this catalog write fails inside PGlite ([90]).
+  // Last, and put back in place, so no section after meets the index INVALID (as [90]: PGlite failed a DROP after this
+  // catalog write).
   await db.exec(`UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'thoughts_client_key_unique'::regclass`);
   const invalid = await refusal();
   assert(/migration 112: thoughts_client_key_unique exists but is INVALID — a CONCURRENTLY build or drop that did not finish/.test(invalid), `an INVALID index in the shape: refused, naming it (${invalid.slice(0, 120)})`);
@@ -1304,7 +1306,7 @@ console.log("\n[104] Migration 116: priority assertions — a key states how muc
   // The same statement again: unchanged, and still no winner shown.
   const capSame = await put("thought", capThought, 4, CAP, { ref: ["thought", capOwn2] });
   // A thought another key takes (082: an update by another agent) is no longer its own.
-  // The id read before the transaction: PGlite has one connection, and a query outside an open transaction waits on it.
+  // The id read before the transaction: a brain is one connection, and a query outside an open transaction waits on it.
   const opAgent = await agentOf("prio-op");
   await db.transaction(async (tx) => {
     await tx.query(`SELECT set_config('ob1.actor', $1, true)`, [JSON.stringify({ name: "prio-op", agent_id: opAgent })]);
@@ -2899,8 +2901,8 @@ console.log("\n[110] Migration 123: the agenda — unsettled tickets and open it
   assert(before === null && after?.outcome === "ok" && typeof after?.at === "string" && garbled?.outcome === null && typeof garbled?.at === "string" && nul?.outcome === null && typeof nul?.at === "string" && codes.every((c) => c === "22023"),
     `no heartbeat is null, one names its outcome and time, one that is no JSON its time alone, never failing the read; a limit outside 1 to 100, an unknown, empty or white-space scope (a no-break space, a byte-order mark, an ideographic space, a line separator and an em space among it), a holder with no name, a NULL flag and a bad weight with nothing in scope each 22023 (${JSON.stringify(after)}; ${codes})`);
 
-  // The SQL's white space is JS trim()'s, under PGlite's C collation too (review pass 10: [:space:] is the collation's set,
-  // and PGlite's takes U+0085): across the BMP, the code points the function's pattern reads as white space are those trim() strips.
+  // The SQL's white space is JS trim()'s, whatever the database's collation (review pass 10: [:space:] is the collation's
+  // set, and PGlite's C collation took U+0085): across the BMP, the code points the function's pattern reads as white space are those trim() strips.
   const ws = (await db.query<{ ws: number[] }>(String.raw`SELECT array_agg(c ORDER BY c) AS ws
       FROM generate_series(1, 65535) c,
            (SELECT substring(pg_get_functiondef('agenda(jsonb, jsonb, integer, boolean, boolean, boolean, jsonb, timestamptz)'::regprocedure)
@@ -3666,12 +3668,12 @@ console.log("\n[116] Migration 130: a thought's own subjects are a set — one s
 
   // The locks. A door takes no thread lock as it writes; at its commit the first re-link takes the lock of every key the
   // transaction moved on the thought, closed or written, a kept key's not — a raw replace's too. Fired early (SET
-  // CONSTRAINTS ALL IMMEDIATE) and read from pg_locks in the writer's own transaction (PGlite names no pid: its one
-  // session holds every lock). Each re-link takes its own key's lock too, so this read tells which keys were re-linked,
+  // CONSTRAINTS ALL IMMEDIATE) and read from pg_locks in the writer's own transaction, its own connection's locks (pid).
+  // Each re-link takes its own key's lock too, so this read tells which keys were re-linked,
   // not what the trigger's helper took or in what order: test-live [48] holds those.
   type Tx = { query: <T>(s: string, p?: unknown[]) => Promise<{ rows: T[] }> };
   const held = async (tx: Tx, keys: string[]) => (await tx.query<{ k: string }>(
-    `SELECT k FROM unnest($1::text[]) AS k WHERE EXISTS (SELECT 1 FROM pg_locks l WHERE l.locktype = 'advisory' AND COALESCE(l.pid, pg_backend_pid()) = pg_backend_pid() AND l.objsubid = 1
+    `SELECT k FROM unnest($1::text[]) AS k WHERE EXISTS (SELECT 1 FROM pg_locks l WHERE l.locktype = 'advisory' AND l.pid = pg_backend_pid() AND l.objsubid = 1
        AND ((l.classid::bigint << 32) | l.objid::bigint) = hashtextextended('ob1:thread:' || k, 0)) ORDER BY k`, [keys])).rows.map((r) => r.k).join(",");
   const t8 = await thought("the locks'"); names.set(t8, "t8");
   await sets(t8, [A, B]);

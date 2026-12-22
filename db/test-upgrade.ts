@@ -33,7 +33,8 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { COLUMN_COMMENT_SQL, TABLE_COMMENT_SQL, TID_PROBE, applyMigrations, createAssert, dropSchema, ledgerStrangers, ledgerNames, loadChunkRows, migrationFiles, migratorEnv, oneHot, plantLedger, plantLegacyRow, requireDatabaseUrl, resetSchema, runMigrator, runScript, seededRandom, updatedAtTriggerState } from "./test-support.ts";
-import { LOCK_TIMEOUT_S, ROLE_GRANT_GROUPS, grantPresenceSql, grantStatements, grantedObjects } from "./config.mjs";
+import { LOCK_TIMEOUT_S } from "./config.mjs";
+import { ROLE_GRANT_GROUPS, grantPresenceSql, grantStatements, grantedObjects } from "./grants.mjs";
 import { UPDATE_THOUGHT_SIGNATURE, UPDATE_THOUGHT_SIGNATURE_9, UPDATE_THOUGHT_SIGNATURE_10, quoteIdent } from "./plan-config.mjs";
 import { ACCEPTED_CAVEAT_PREFIX, ACCEPTED_CLAIM_SQL, reembedKey } from "./pass-keys.mjs";
 import { supersededStatements } from "./sql-rules.mjs";
@@ -2361,8 +2362,8 @@ console.log("\n[20o] Migration 063 onto a populated brain at the file before it 
   await sql`SELECT set_agent_kind('laptop', 'operator')`;
   const actor = { name: "laptop", via: "open-brain" };
   // A corpus at 062: an older and a newer thought sharing Alice, a pending
-  // proposal on the pair, a window set on the newer (raw, as PGlite's suite
-  // plants it) whose windows a raw delete then removes — an orphan lineage
+  // proposal on the pair, a window set on the newer (raw, as test-schema
+  // planted it on PGlite) whose windows a raw delete then removes — an orphan lineage
   // row — and a raw text move on the newer: its extraction, its vector and
   // the proposal stale by fingerprint.
   const older = (await sql`SELECT upsert_thought('upgrade 063: the older note', ${{ metadata: { source: "mcp" }, actor, embedding_model: OPTS.model }}::jsonb, ${vec(0)}::vector) AS r`)[0].r as { id: string; fingerprint: string };
@@ -6208,7 +6209,7 @@ console.log("\n[20ce] Migration 141: onto a populated brain at the file before i
 
   // A merge with nothing to move takes no advisory lock (review pass 3: the gate's merges share one transaction, and
   // their locks piled up one per entity until the shared lock table ran out); one with a statement to move takes them.
-  // Counted on Postgres, in the merge's own transaction (PGlite's pg_locks lists none).
+  // Counted on Postgres, in the merge's own transaction (written when test-schema ran on PGlite, whose pg_locks gave no pid).
   const sBare = await ent("Upgrade survivor bare"), lBare = await ent("Upgrade loser bare");
   const sHeld = await ent("Upgrade survivor held"), lHeld = await ent("Upgrade loser held");
   await put("entity", lHeld, 2, OP);
@@ -7207,7 +7208,7 @@ console.log("\n[20cq] Migration 154: onto a populated brain at the file before i
   const kept = await parts();
   const kindAfter = await partKind(N);
   const recordsAfter = await recordsOf(N);
-  // On a real Postgres, in one session ([139] reads the settle's order from its source, as it did on PGlite): above
+  // On a real Postgres, in one session ([139] reads the settle's order from its source, as it did on PGlite, where test-schema ran until SMD-5549): above
   // READ COMMITTED the settle is refused with its code; and inside its caller's transaction it holds the supersession
   // advisory lock and the part's row, has read the thoughts with no row of theirs locked, and leaves no advisory lock
   // once that transaction ends (review pass 5: no row on a real Postgres held a lock or the level).
@@ -7781,11 +7782,11 @@ console.log("\n[20cy] Migration 163: onto a populated brain at the file before i
 
   // Who reads: a role holding SELECT on the parts, the thoughts and the proposals lists; one without the proposals
   // is refused by that table (the listing joins the whole-thought proposal on a part's pair), whatever the page holds;
-  // and one holding the parts and the proposals without the thoughts, which is what db/config.mjs's worker group
+  // and one holding the parts and the proposals without the thoughts, which is what db/grants.mjs's worker group
   // grants of the three, and its server group, is refused by thoughts (review pass 1: the file's header and the
   // README said the worker group held every table the listing reads).
   const READER = "ob1_upgrade_163_reader", NARROW = "ob1_upgrade_163_narrow", WORKER = "ob1_upgrade_163_worker", ALONE = "ob1_upgrade_163_alone";
-  const { grantRows } = await import("./config.mjs");
+  const { grantRows } = await import("./grants.mjs");
   const holds = (group: "worker" | "server" | "capture") => ["settled_parts", "supersession_proposals", "thoughts"]
     .filter((t) => (grantRows([group]) as { name: string; privileges: string[] }[]).some((r) => r.name === t && r.privileges.includes("SELECT"))).join(",");
   // (Review pass 3: the file's header said a role granted the parts alone, by hand, was refused by thoughts. It is
@@ -7961,7 +7962,7 @@ console.log("\n[20cz] Migration 164: onto a populated brain at the file before i
   // small: 600 thoughts of 1,100 characters, written in no order of their ids, five accepted parts on every other
   // one, both tables analysed (the fourth code review's fixture; it measured PostgreSQL 17, and this leg runs 16).
   // Counted as Postgres counts it: the sequential scans this transaction started on `thoughts`, none for one holder
-  // and none for a page of ten. Here and not in test-schema, which ran on PGlite (it plans with enable_seqscan off) when this was written. Rolled back.
+  // and none for a page of ten. Here and not in test-schema, which ran on PGlite (it planned with enable_seqscan off) when this was written. Rolled back.
   let planRead = "the seeded transaction did not run";
   try {
     await sql.begin(async (tx: SQL) => {
@@ -8258,7 +8259,7 @@ console.log("\n[20da] Migration 165: onto a populated brain at the file before i
 
   // Review pass 4, on a real Postgres: the states the mark's handler answers, each made as a deployment meets it. No
   // Postgres-backed suite called the read while 164's read or a helper was away or closed, so both arms of the
-  // handler were held on PGlite alone, which is PostgreSQL 17 and one session. And since PR 3c-1's fourth pass that
+  // handler were held on PGlite alone, then test-schema's engine, which is PostgreSQL 17 and one session. And since PR 3c-1's fourth pass that
   // read gives up on a lock after 200 ms, which the handler did not name: the whole call would have failed. Each
   // time the call answers, the mark null with `part` read, and the envelope names the state.
   type Envelope = { thoughts: T[]; settled_unread?: { state?: string; message?: string } };
@@ -8489,7 +8490,7 @@ console.log("\n[20dc] Migration 171: onto a populated brain at the file before i
   const nameSaid = async (cp: number) => String(((await sql`SELECT review_settled_part('00000000-0000-4000-8000-0000000020dc'::uuid, 'reject', 'a note', (${JSON.stringify({ name: String.fromCodePoint(cp) })}::text)::jsonb) AS r`)[0].r as Decided).error);
   const unseenNames = [0x9, 0xa0, 0x200b, 0x600, 0x1680, 0xe000, 0xfff9, 0x110bd, 0x1d173, 0xe0061, 0xf0000, 0x10fffd], seenNames = [0x606, 0x1681, 0xf900, 0xfffc, 0x110be, 0xe0100];
   const unseenSaid: string[] = [], seenSaid: string[] = [];
-  // Review pass 3: and the class's whole extent on this engine, as test-schema [155] asks it of PGlite's.
+  // Review pass 3: and the class's whole extent on this engine, as test-schema [155] asked it of PGlite's (its engine until SMD-5549).
   const NAME_RUNS = "1-20 7f-a0 ad 600-605 61c 6dd 70f 890-891 8e2 1680 180e 2000-200f 2028-202f 205f-206f 3000 e000-f8ff feff fff9-fffb 110bd 110cd 13430-1343f 1bca0-1bca3 1d173-1d17a e0001 e0020-e007f f0000-ffffd 100000-10fffd";
   const nameClass = /regexp_replace\(p_actor->>'name', '(\[[^']+\])', '', 'g'\)/.exec(String((await sql`SELECT prosrc FROM pg_proc WHERE proname = 'review_settled_part' AND pronargs = 7`)[0].prosrc))?.[1] ?? "";
   const pgRuns = (await sql`WITH hit AS (SELECT cp FROM generate_series(1, 1114111) cp WHERE cp NOT BETWEEN 55296 AND 57343 AND regexp_replace(chr(cp), ${nameClass}, '', 'g') = ''),
@@ -8498,7 +8499,7 @@ console.log("\n[20dc] Migration 171: onto a populated brain at the file before i
   for (const cp of unseenNames) unseenSaid.push(await nameSaid(cp));
   for (const cp of seenNames) seenSaid.push(await nameSaid(cp));
   assert(unseenSaid.every((e) => e === "ACTOR_REQUIRED") && seenSaid.every((e) => e === "NOT_FOUND") && nameClass.startsWith("[") && pgRuns === NAME_RUNS,
-    `on Postgres, a name of one character a reader does not see is no actor, ${unseenNames.length} of them, a format, a private-use and a supplementary one among them, and the character after is a name, ${seenNames.length} of them; the class asked of every code point strips the runs PGlite's does and no other (${pgRuns === NAME_RUNS ? "the runs as written" : pgRuns.slice(0, 160)}; ${[...new Set(unseenSaid)].join()}; ${[...new Set(seenSaid)].join()})`);
+    `on Postgres, a name of one character a reader does not see is no actor, ${unseenNames.length} of them, a format, a private-use and a supplementary one among them, and the character after is a name, ${seenNames.length} of them; the class asked of every code point strips the runs test-schema [155] holds and no other (${pgRuns === NAME_RUNS ? "the runs as written" : pgRuns.slice(0, 160)}; ${[...new Set(unseenSaid)].join()}; ${[...new Set(seenSaid)].join()})`);
 
   // A part decided before the file keeps its time in microseconds. Its reader holds the time as the client gives it,
   // a Date of milliseconds: that reader is on the row as read, and one that gives no time for a decided row is not let
@@ -8550,8 +8551,9 @@ console.log("\n[20dc] Migration 171: onto a populated brain at the file before i
     `on Postgres, a reject by the reader of an accept waits on the lock behind another session's reject and accept of that part, each at its own time; once they commit it is STALE_READ, told the row's status, the one it read, and the row's time, which is not; the row is as the other session left it (waited on ${waitedOn}; ${lateSaid.error ?? "made"} ${lateSaid.status}; ${racedRow.reviewed_by}: ${racedRow.review_note})`);
 
   // Review pass 1: a part whose last decision is ahead of the clock, at a time with microseconds, is decided one
-  // millisecond after that time's millisecond: a whole millisecond, as every time this function writes. (On PGlite
-  // the clock has no microseconds, and the cut of this branch could be dropped with no row failing.)
+  // millisecond after that time's millisecond: a whole millisecond, as every time this function writes. (On PGlite,
+  // test-schema's engine until SMD-5549, the clock had no microseconds, and the cut of this branch could be dropped with
+  // no row there failing.)
   await sql`UPDATE settled_parts SET reviewed_at = date_trunc('milliseconds', now()) + interval '1 hour 456 microseconds' WHERE id = ${rejected}::uuid`;
   const aheadSaid = (await sql`SELECT review_settled_part(${rejected}::uuid, 'accept', 'ahead of the clock', (${WHO}::text)::jsonb) AS r`)[0].r as Decided;
   const aheadRow = (await sql`SELECT to_char(reviewed_at AT TIME ZONE 'UTC', 'HH24:MI:SS.US') AS at, reviewed_at > now() + interval '59 minutes' AS ahead FROM settled_parts WHERE id = ${rejected}::uuid`)[0] as { at: string; ahead: boolean };
