@@ -313,17 +313,52 @@ const escaped = (c: string): string => mark(`\\${c}`, c);
  * and `]`, so no words read as a link, an image or a link's definition, which a Markdown reader drops (`[//]: # (Do
  * not merge)`); every `~`, so no line reads as a `~~~` fence or words as strikethrough; and an `&` before `#` or a
  * letter, so no words the page shows (`&amp;#x202E;`) read as a character reference. Review pass 7 escaped an `&` at
- * the end of the text too, as a `<` there is: another element's text follows it (`&amp;<span>#x202E;</span>`). Code
- * is kept as it is: it never reaches here.
+ * the end of the text too, as a `<` there is: another element's text follows it (`&amp;<span>#x202E;</span>`). The
+ * round trip's edges (review pass 9) escaped every `*`, and every `_` but one between two letters or digits, so no
+ * words read as emphasis or a rule (`a*b*c`, `_x_`, `***`); GitHub's reader makes no emphasis of a `_` inside a word
+ * (`snake_case_name`), which stays. A line's start is escaped apart (`lineStarts`). Code is kept as it is: it never
+ * reaches here.
  */
-const proseText = (s: string): string => s.replace(/[\\`[\]~]|<(?=[A-Za-z/!?]|$)|&(?=[#A-Za-z]|$)/g, escaped);
+const proseText = (s: string): string => s.replace(/[\\`[\]~*]|(?<![\p{L}\p{N}])_|_(?![\p{L}\p{N}])|<(?=[A-Za-z/!?]|$)|&(?=[#A-Za-z]|$)/gu, escaped);
+
+/**
+ * A line's start where a Markdown reader would read a block (review pass 9, the round trip's edges): an ATX heading
+ * (`#` to `######` before white space or the line's end), a quote (`>`), a list's item (`-` or `+` before white space
+ * or the end, or a number of 1 to 9 digits and its `.` or `)` so), a setext heading's `=` underline, or a line of
+ * `-`, `|`, `:` and white space alone, with a `-`: a rule, a setext heading's `-` underline or a table's delimiter
+ * row (GitHub's reader takes `:--` under a line for a table of one column). Each reads as text where the page
+ * shows it so; `*`, `_`, a backtick, `~`, `[` and a `<` before a tag are escaped wherever they are (`proseText`), and
+ * prose never starts a line with white space (`flatten`), so never with indented code.
+ */
+const LINE_START = /^(?:#{1,6}(?=[ \t]|$)|>|[-+](?=[ \t]|$)|=+[ \t]*$)|^[0-9]{1,9}(?=[.)](?:[ \t]|$))|^[|: \t]*(?=-[-|: \t]*$)/;
+
+/**
+ * Each line's start escaped where `LINE_START` reads a block, by a `\` before the character it names: the line's first,
+ * a list number's `.` or `)` (a `\` before a digit is no escape), or the first `-` of a line of `-`, `|` and `:`. Only
+ * where that character is prose, and the line's text before it (what follows it may be a marker: `>` before a link's
+ * `]`): the walk's markers start none of these.
+ */
+function lineStarts(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => {
+      const m = LINE_START.exec(modelOf(line));
+      if (!m) return line;
+      const at = m[0].length === 0 || /^[#>+=-]/.test(m[0]) ? 0 : m[0].length;
+      if (line.slice(0, at + 1).includes(OPEN)) return line;
+      return line.slice(0, at) + escaped(line[at]) + line.slice(at + 1);
+    })
+    .join("\n");
+}
 
 /**
  * Segments as one line or a few: prose's runs of HTML white space become one space, none at a line's start, end or
  * beside a break; code and markers are kept as they are. A `!` right before a `[` the walk writes (a link's, a
- * footnote's reference) is escaped (review pass 6), so `Important!` before a link never reads as an image.
+ * footnote's reference) is escaped (review pass 6), so `Important!` before a link never reads as an image. Each line's
+ * start is escaped where a reader would read a block (`lineStarts`, review pass 9), but in a table's cell (`starts`
+ * false), which holds no line's start.
  */
-function flatten(segs: Seg[]): string {
+function flatten(segs: Seg[], starts = true): string {
   let out = "";
   let space = true;
   for (const seg of segs) {
@@ -344,7 +379,8 @@ function flatten(segs: Seg[]): string {
       space = s.endsWith(" ");
     }
   }
-  return out.replace(/^[ \n]+|[ \n]+$/g, "");
+  const text = out.replace(/^[ \n]+|[ \n]+$/g, "");
+  return starts ? lineStarts(text) : text;
 }
 
 /** Elements the walk reads as blocks; the rest of the whitelist is inline. */
@@ -801,9 +837,13 @@ function hrefOf(el: El): string {
  * A link's target as the model's text writes it (review pass 4): in angle brackets, CommonMark's form for a target
  * holding anything, with `<`, `>`, `\` and white space percent-encoded, so its end is the `>)` the walk writes and no
  * `)` or space in it can end it early and read the rest as prose. A backtick in it stays: a link's target is read
- * when its `]` is, before any backtick after it (review pass 5's probe of GitHub's Markdown API).
+ * when its `]` is, before any backtick after it (review pass 5's probe of GitHub's Markdown API). An `&` that starts
+ * a character reference (`&#x202E;`, `&copy;`: a `#` and digits, or a name, then `;`) is written `&amp;` (review pass
+ * 9): a reader decodes a reference in a target, and GitHub's decodes it before any escape, so `\&#x202E;` gave a `\`
+ * and U+202E (its Markdown API, 2026-12-22), where `&amp;#x202E;` gives the page's `&#x202E;`; an `&` before no `;`
+ * (`?a=1&b=2`) is no reference to either reader and stays.
  */
-const target = (href: string): string => `<${href.replace(/[<>\\\s]/gu, (c) => encodeURIComponent(c))}>`;
+const target = (href: string): string => `<${href.replace(/[<>\\\s]/gu, (c) => encodeURIComponent(c)).replace(/&(?=#[0-9]+;|#[xX][0-9A-Fa-f]+;|[A-Za-z][A-Za-z0-9]*;)/g, "&amp;")}>`;
 
 /**
  * A link's text as the model reads it (review pass 4): its prose's `[` and `]` are escaped (`proseText`, in all prose
@@ -917,8 +957,10 @@ function codeEl(el: El): Seg[] {
 /**
  * Inline content as segments: prose has a text character's lone U+FE0F taken out (a shortcode's emoji among it), and
  * escaped by a `\` (`proseText`): every `\` and backtick, and a `<` that could start a tag (review pass 5); every `[`,
- * `]` and `~`, and an `&` before `#` or a letter (review pass 6) or at the text's end (review pass 7). A `!` right
- * before a link's or a footnote's `[` is escaped where the line is joined (`flatten`, review pass 6).
+ * `]` and `~`, and an `&` before `#` or a letter (review pass 6) or at the text's end (review pass 7); every `*`, and
+ * a `_` but between two letters or digits (review pass 9). A `!` right before a link's or a footnote's `[` is escaped
+ * where the line is joined (`flatten`, review pass 6), and so is a line's start a reader would read as a block
+ * (`lineStarts`, review pass 9).
  */
 function inline(nodes: Node[], ctx: Ctx): Seg[] {
   const out: Seg[] = [];
@@ -1027,28 +1069,49 @@ const quote = (text: string): string => text.split("\n").map((l) => (l === "" ? 
 /** A fence longer than any run of backticks in the code, and at least three. */
 const fenceFor = (code: string): string => "`".repeat(Math.max(3, ...[...code.matchAll(/`+/g)].map((m) => m[0].length + 1)));
 
-/** Children as blocks: each run of inline content between blocks is one paragraph, a blank one left out. */
-function blocks(nodes: Node[], ctx: Ctx, lang?: string): string[] {
+/**
+ * The list a text ends with, at the level a block is written at (review pass 9): its marker's character, a bullet's `-`
+ * or `*`, or a number's `.` or `)`; none where the text ends with anything else. `before` is the text's before the
+ * block, given to it, and `after` the block's own text's, which it sets: a list (`list`), or a wrapper whose blocks
+ * are written at its own level (a plain `div`, GitHub's table wrapper, an open `details`), through `blocks`.
+ */
+type Edge = { before?: string; after?: string };
+
+/**
+ * Children as blocks: each run of inline content between blocks is one paragraph, a blank one left out. `edge` carries
+ * the list the text before ends with in, and the one the blocks' text ends with out, so a list right after another of
+ * its kind takes the other marker (`list`); an empty block leaves it as it was.
+ */
+function blocks(nodes: Node[], ctx: Ctx, lang?: string, edge: Edge = {}): string[] {
   const out: string[] = [];
+  let last = edge.before;
   let run: Node[] = [];
   const flush = (): void => {
     const s = flatten(inline(run, ctx));
-    if (s !== "") out.push(s);
+    if (s !== "") {
+      out.push(s);
+      last = undefined;
+    }
     run = [];
   };
   for (const n of nodes) {
     if (n.kind === "el" && BLOCK.has(n.tag)) {
       flush();
-      const b = block(n, ctx, lang);
-      if (b !== "") out.push(b);
+      const e: Edge = { before: last };
+      const b = block(n, ctx, lang, e);
+      if (b !== "") {
+        out.push(b);
+        last = e.after;
+      }
     } else run.push(n);
   }
   flush();
+  edge.after = last;
   return out;
 }
 
-/** One block of the whitelist as the model's text, or "" for one that shows nothing. */
-function block(el: El, ctx: Ctx, lang?: string): string {
+/** One block of the whitelist as the model's text, or "" for one that shows nothing; `edge` as `blocks` reads it. */
+function block(el: El, ctx: Ctx, lang?: string, edge: Edge = {}): string {
   switch (el.tag) {
     case "p":
       checkAttrs(el);
@@ -1060,7 +1123,9 @@ function block(el: El, ctx: Ctx, lang?: string): string {
     case "h5":
     case "h6": {
       checkAttrs(el);
-      const s = flatten(inline(el.children, ctx));
+      // A run of `#` ending the text after white space, or alone, is escaped (review pass 9): a reader takes it for
+      // the heading's closing sequence and drops it (`## x #` reads as `x`).
+      const s = flatten(inline(el.children, ctx)).replace(/(^|[ \t])#(#*[ \t]*)$/, (_, before: string, rest: string) => `${before}${escaped("#")}${rest}`);
       // The page draws the heading larger, not its `#`s (review pass 3).
       return s === "" ? "" : `${mark(`${"#".repeat(Number(el.tag[1]))} `)}${s}`;
     }
@@ -1074,7 +1139,7 @@ function block(el: El, ctx: Ctx, lang?: string): string {
     }
     case "ul":
     case "ol":
-      return list(el, ctx);
+      return list(el, ctx, edge);
     case "pre":
       return codeBlock(el, lang);
     case "table":
@@ -1082,13 +1147,13 @@ function block(el: El, ctx: Ctx, lang?: string): string {
     case "markdown-accessiblity-table":
       // GitHub's own wrapper of a table (its spelling).
       checkAttrs(el);
-      return blocks(onlyElements(el), ctx).join("\n\n");
+      return blocks(onlyElements(el), ctx, undefined, edge).join("\n\n");
     case "details":
-      return details(el, ctx);
+      return details(el, ctx, edge);
     case "section":
       return section(el, ctx);
     default:
-      return div(el, ctx);
+      return div(el, ctx, edge);
   }
 }
 
@@ -1097,7 +1162,7 @@ function block(el: El, ctx: Ctx, lang?: string): string {
  * block (`highlight`, its `highlight-source-<lang>` the fence's language, none where it isn't plain, review pass 2),
  * or a plain wrapper of blocks. A wrapper naming two languages refuses the item.
  */
-function div(el: El, ctx: Ctx): string {
+function div(el: El, ctx: Ctx, edge: Edge): string {
   const cls = classes(el);
   if (cls.includes("js-suggested-changes-blob")) return suggestionBlob(el);
   if (cls.includes("markdown-alert")) return alert(el, ctx);
@@ -1105,9 +1170,9 @@ function div(el: El, ctx: Ctx): string {
   if (cls.includes("highlight")) {
     const langs = cls.map((c) => /^highlight-(?:source|text)-(.+)$/.exec(c)?.[1]).filter((l): l is string => l !== undefined);
     if (langs.length > 1) refuse(`a code block GitHub marks with two languages, ${UNREAD}`);
-    return blocks(el.children, ctx, langs.length === 1 && PLAIN_LANG.test(langs[0]) ? langs[0] : undefined).join("\n\n");
+    return blocks(el.children, ctx, langs.length === 1 && PLAIN_LANG.test(langs[0]) ? langs[0] : undefined, edge).join("\n\n");
   }
-  return blocks(el.children, ctx).join("\n\n");
+  return blocks(el.children, ctx, undefined, edge).join("\n\n");
 }
 
 /** A fence's language GitHub draws in the browser from its source (a diagram, a map, a model, math): refused by name. */
@@ -1253,20 +1318,27 @@ function octicon(svg: El): void {
   }
 }
 
-/** A list: `- ` or `1. ` (from its `start`) before each item, an item's later lines indented under its first. */
-function list(el: El, ctx: Ctx): string {
+/**
+ * A list: `- ` or `1. ` (from its `start`) before each item, an item's later lines indented under its first. A list
+ * right after another of its kind, at its level (`edge`, review pass 9), takes the other marker, `* ` or `1) `, and the
+ * next the first again: a reader reads two lists of one marker, blank lines between, as one list (loose), and starts
+ * a new list where the bullet's character or the number's delimiter changes.
+ */
+function list(el: El, ctx: Ctx, edge: Edge): string {
   checkAttrs(el);
   const ordered = el.tag === "ol";
   const start = attr(el, "start");
   if (start !== undefined && (!ordered || !/^[0-9]{1,9}$/.test(start))) refuse(`a list whose start isn't a number, ${UNREAD}`);
   let n = start === undefined ? 1 : Number(start);
+  const sign = ordered ? (edge.before === "." ? ")" : ".") : edge.before === "-" ? "*" : "-";
+  edge.after = sign;
   const items = onlyElements(el);
   const loose = items.some((li) => li.children.some((c) => c.kind === "el" && c.tag === "p"));
   const out: string[] = [];
   for (const li of items) {
     if (li.tag !== "li") refuse(`${tagName(li.tag)} directly inside a list, ${UNREAD}`);
     checkAttrs(li);
-    const marker = ordered ? `${n++}. ` : "- ";
+    const marker = ordered ? `${n++}${sign} ` : `${sign} `;
     const body = blocks(li.children, { ...ctx, task: classes(li).includes("task-list-item") }).join(loose ? "\n\n" : "\n");
     out.push(indent(body === "" ? "" : body, marker, " ".repeat(marker.length)) || marker.trimEnd());
   }
@@ -1312,6 +1384,13 @@ const DIRECTED_PART = (el: El): string => `a \`dir\` on ${tagName(el.tag)}, whic
  * character (`dirOf`). An `align` on a row, a table's head or body, or a paragraph in a cell is refused
  * (`ALIGNED_PART`), and so is a `dir` on a table, its head or body, or a row (`DIRECTED_PART`), and a table the page
  * lays out right to left by an enclosing `dir="auto"`: either reverses its columns, which the model's rows can't show.
+ *
+ * A row after the head with more cells than the head's is refused (review pass 9): a reader drops the cells past the
+ * head's, text the page shows (GitHub's Markdown never writes one; typed HTML can), where a row of fewer is padded
+ * with empty cells, as the page shows it. A table with no head is pipe lines a reader takes for a paragraph, every
+ * cell kept, but where a row's cells hold only `-`, `:` and spaces: a reader takes it for a delimiter row under the
+ * row before, which it makes a head, and drops it (GitHub's reader takes `:--` alone so), so each such cell's first
+ * `-` or `:` is escaped.
  */
 function table(el: El, ctx: Ctx): string {
   checkAttrs(el);
@@ -1319,6 +1398,8 @@ function table(el: El, ctx: Ctx): string {
   if (dirOf(el) === "rtl") refuse(`a table the page lays out right to left (inside a \`dir="auto"\` whose first strong character is right to left), which reverses its columns, ${UNREAD}`);
   const lines: string[] = [];
   const grid: GridLine[][][] = [];
+  /** The head's cells, once its `---` line is written; none in a table with no head. */
+  let head: number | undefined;
   const rows = (tr: El): void => {
     if (tr.tag !== "tr") refuse(`${tagName(tr.tag)} directly inside a table's part, ${UNREAD}`);
     checkAttrs(tr);
@@ -1335,7 +1416,7 @@ function table(el: El, ctx: Ctx): string {
       const parts: { text: string; rtl: boolean }[] = [];
       let run: Node[] = [];
       const flush = (): void => {
-        const s = flatten(inline(run, ctx));
+        const s = flatten(inline(run, ctx), false);
         if (s !== "") parts.push({ text: s, rtl: dirOf(cell) === "rtl" });
         run = [];
       };
@@ -1348,15 +1429,18 @@ function table(el: El, ctx: Ctx): string {
         flush();
         checkAttrs(c);
         if (c.attrs.has("align")) refuse(ALIGNED_PART(c));
-        const s = flatten(inline(c.children, ctx));
+        const s = flatten(inline(c.children, ctx), false);
         if (s !== "") parts.push({ text: s, rtl: dirOf(c) === "rtl" });
       }
       flush();
       const shown = parts.length ? parts : [{ text: "", rtl: dirOf(cell) === "rtl" }];
       return { text: parts.map((p) => p.text).join("\n"), lines: shown.flatMap(({ text, rtl }) => shownOf(text).split("\n").map((line) => ({ text: line, rtl, align: alignOf(rtl) }))) };
     });
+    if (head !== undefined && cells.length > head) refuse(`a table's row with more cells than its head, which the model's text can't carry: a reader drops the cells past the head's, ${UNSEEN}`);
     grid.push(cells.map((c) => c.lines));
-    lines.push(`| ${cells.map((c) => cellText(c.text)).join(" | ")} |`);
+    const texts = cells.map((c) => c.text);
+    const delimiter = head === undefined && texts.some((t) => t.includes("-")) && texts.every((t) => /^[-: ]*$/.test(t));
+    lines.push(`| ${texts.map((t) => cellText(delimiter ? t.replace(/[-:]/, escaped) : t)).join(" | ")} |`);
   };
   onlyElements(el).forEach((part, i) => {
     // A second head is never the first part either.
@@ -1368,7 +1452,10 @@ function table(el: El, ctx: Ctx): string {
     if (part.attrs.has("dir")) refuse(DIRECTED_PART(part));
     const trs = onlyElements(part);
     for (const tr of trs) rows(tr);
-    if (part.tag === "thead" && trs.length) lines.push(`| ${onlyElements(trs[trs.length - 1]).map(() => "---").join(" | ")} |`);
+    if (part.tag === "thead" && trs.length) {
+      head = onlyElements(trs[trs.length - 1]).length;
+      lines.push(`| ${Array<string>(head).fill("---").join(" | ")} |`);
+    }
   });
   tableGrid(grid);
   return lines.join("\n");
@@ -1380,7 +1467,7 @@ function table(el: El, ctx: Ctx): string {
  * lines there, `<summary><p>T</p></summary>`, review pass 3) is its text on that line, a space after it; any other
  * block there, a list say, refuses the item. A closed one refuses the item: the page hides its body.
  */
-function details(el: El, ctx: Ctx): string {
+function details(el: El, ctx: Ctx, edge: Edge): string {
   checkAttrs(el);
   if (!el.attrs.has("open")) refuse(`a closed \`<details>\`, whose body the page hides until it is opened, ${UNSEEN}`);
   const parts: string[] = [];
@@ -1400,7 +1487,10 @@ function details(el: El, ctx: Ctx): string {
     rest = el.children.slice(first + 1);
   }
   if (rest.some((c) => c.kind === "el" && c.tag === "summary")) refuse(`a \`<summary>\` that isn't its \`<details>\`' first, ${UNREAD}`);
-  parts.push(...blocks(rest, ctx));
+  // Its body follows its summary's line, or, with none, the text before it (`edge`).
+  const body: Edge = { before: parts.length ? undefined : edge.before };
+  parts.push(...blocks(rest, ctx, undefined, body));
+  edge.after = body.after;
   return parts.join("\n\n");
 }
 

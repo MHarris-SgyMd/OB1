@@ -65,10 +65,11 @@ const row = (kind: "deletion" | "addition", code: string, gutter = ""): string =
  * defaults: tables, strikethrough, task lists, raw HTML; no autolinks of bare addresses); and the input's HTML and the
  * rendered HTML are each read by `oview`, a lenient reader of its own (not the walk), to what a page shows: its blocks
  * (a paragraph, a heading and its level, a quote, a list and its start, an item, a code block, a table's rows and
- * cells, a rule) and in each its text, white space collapsed, with what draws differently marked (code, a link,
- * emphasis, strikethrough, `<sup>`, `<sub>`, a line break, an image, a task's box). The two must be equal. So a model's
- * text that a reader takes for something else is caught: a code span or a fence opened by text the page shows as
- * prose, a line a link's definition hides, a link swallowed by a code span, a cell a table drops.
+ * cells, a rule) and in each its text, white space collapsed, with what draws differently marked (code, a link and
+ * its target, its references and percent-encoding read (review pass 9), emphasis, strikethrough, `<sup>`, `<sub>`, a
+ * line break, an image, a task's box). The two must be equal. So a model's text that a reader takes for something else
+ * is caught: a code span or a fence opened by text the page shows as prose, a line a link's definition hides, a link
+ * swallowed by a code span, a cell a table drops, a line read as a block's marker, a reference decoded in a target.
  *
  * What differs by design is read alike on both sides. An image is its marker on the model's side. A commit link's
  * short id is the full id the walk writes, its `<tt>` text, not code. A wrapper (`<div>`, GitHub's table wrapper, an
@@ -85,9 +86,11 @@ const row = (kind: "deletion" | "addition", code: string, gutter = ""): string =
  * to its widest row, as the walk's rows read only so.
  *
  * What it can't catch: a text Bun's reader reads as the page shows it and GitHub's doesn't. Bun decodes no character
- * reference inside an autolink, where GitHub's reader does (review pass 8's `&#x202E;`), and its footnotes and alerts
- * are the mappings above, not GitHub's. Nor what no reader shows: a link's target, a code block's language, where a
- * line breaks or how wide it is (the off-screen bound's own rows hold those). It runs at test time alone.
+ * reference inside an autolink, where GitHub's reader does (review pass 8's `&#x202E;`); it reads a `\` before a
+ * reference in a link's target as an escape, where GitHub's decodes the reference first and keeps the `\` (review pass
+ * 9); and it reads `:--` under a line as text, where GitHub's reads a table of one column. Its footnotes and alerts are
+ * the mappings above, not GitHub's. Nor what no reader shows: a code block's language, where a line breaks or how wide
+ * it is (the off-screen bound's own rows hold those). It runs at test time alone.
  */
 type ONode = { tag: string; attrs: Map<string, string>; kids: (ONode | string)[]; void: boolean };
 
@@ -147,6 +150,15 @@ const otext = (n: ONode | string): string => (typeof n === "string" ? odecode(n)
 const isEl = (k: ONode | string, ...tags: string[]): k is ONode => typeof k !== "string" && (tags.length === 0 || tags.includes(k.tag));
 
 type OInl = { k: "text" | "code" | "tok"; s: string };
+
+/** A link's target with its percent-encoding read, each run that decodes as UTF-8; the walk encodes some characters. */
+const otarget = (href: string): string => href.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+  try {
+    return decodeURIComponent(run);
+  } catch {
+    return run;
+  }
+});
 type Side = "page" | "model";
 
 /** A paragraph's pieces as one string: prose's white space collapsed, code kept whole, marks as `⟨…⟩`. */
@@ -238,7 +250,8 @@ function oinline(kids: (ONode | string)[], side: Side, commit?: string, strike =
           const inner = oinline(k.kids, side, ids);
           // A link of images alone is the images' markers (the walk drops its address).
           if (side === "page" && inner.every((x) => (x.k === "text" && !/\S/.test(x.s)) || (x.k === "tok" && x.s === "img"))) out.push(...inner);
-          else wrap("a", inner);
+          // Its target too (review pass 9), read as a browser reads it: references decoded, percent-encoding read.
+          else out.push({ k: "tok", s: `a ${otarget(href)}` }, ...inner, { k: "tok", s: "/a" });
         }
         break;
       }
@@ -398,7 +411,7 @@ const PIPE = "\uE000";
  * A table's rows with each `\|` as `PIPE`, read back as `|` after: GitHub's reader takes `\|` as `|` before it splits a
  * row's cells, whatever comes before the `\`, where Bun's reads `\\|` as an escaped `\` and a cell's end (review
  * pass 6's probe of GitHub's Markdown API). A table's row is a line whose first character, after a quote's `>` and
- * a list's indentation, is `|`.
+ * a list's indentation, is `|`. Bun's reader percent-encodes a `PIPE` in a link's target, read back as `|` too.
  */
 const tablePipes = (text: string): string => text.replace(/^((?:> ?| )*\|.*)$/gm, (line) => line.replaceAll("\\|", PIPE));
 
@@ -414,7 +427,7 @@ function roundTrip(html: string, text?: string): { verdict: "same" | "skipped" }
   const r = feedbackText(input);
   if (!r.ok) return { verdict: "skipped" };
   const page = oview(input, "page");
-  const model = oview(Bun.markdown.html(tablePipes(footnotesAsWords(text ?? r.text)), {}).replaceAll(PIPE, "|"), "model");
+  const model = oview(Bun.markdown.html(tablePipes(footnotesAsWords(text ?? r.text)), {}).replaceAll(PIPE, "|").replaceAll(encodeURIComponent(PIPE), "|"), "model");
   if (page === model) return { verdict: "same" };
   let i = 0;
   while (i < page.length && page[i] === model[i]) i++;
@@ -443,7 +456,38 @@ const ROUND_TRIP_CORPUS: [string, string][] = [
   ["images: alone, beside text, in a link with text, a custom emoji", '<p dir="auto"><a target="_blank" rel="noopener noreferrer nofollow" href="https://camo.githubusercontent.com/ab"><img src="https://camo.githubusercontent.com/ab" alt="shot" style="max-width: 100%;"></a></p>\n<p dir="auto">See <img src="x" alt="a"> here: https://evil.example</p>\n<p dir="auto"><a href="https://example.com/c" rel="nofollow"><img src="https://camo.githubusercontent.com/88" alt="img" style="max-width: 100%;"> and text</a> <img class="emoji" title=":shipit:" alt=":shipit:" src="https://github.githubassets.com/shipit.png" height="20" width="20" align="absmiddle"> ok</p>'],
   ["commit links: a full id, a range, a PR's commit, and a ref's names", `<p dir="auto">Commit <a class="commit-link" href="https://github.com/o/r/commit/${SHA}"><tt>${SHA.slice(0, 7)}</tt></a>, range <a class="commit-link" href="https://github.com/o/r/compare/${SHA}...3484bc48bb99d4174384b5148f4041253678c8bf"><tt>${SHA.slice(0, 7)}...3484bc4</tt></a>, <a class="commit-link" href="https://github.com/o/r/pull/3/commits/${SHA}">o/r@<tt>${SHA.slice(0, 9)}</tt></a>, and <a class="commit-link" href="https://github.com/o/r/compare/main...a]b&amp;#x202E;c"><tt>main...a]b&amp;#x202E;c</tt></a></p>`],
   ["an open details, its summary a heading; mentions, issues, emoji, a superscript, strikethrough", '<details open=""><summary><h3 dir="auto">Title</h3> and <b>more</b></summary>\n<p dir="auto">Body <a class="user-mention notranslate" href="https://github.com/someone">@someone</a> <a class="issue-link js-issue-link" href="https://github.com/o/r/pull/7">#7</a> <g-emoji class="g-emoji" alias="warning">\u26A0\uFE0F</g-emoji> O(n<sup>2</sup>) H<sub>2</sub>O <del>old</del> <strike>gone</strike> <kbd>Ctrl</kbd> 5\u00A0MB</p>\n</details>'],
+  ["lists side by side (review pass 9): bullets, numbers, through a wrapper, in a quote and in an item", '<ul dir="auto">\n<li>a</li>\n</ul>\n<ul dir="auto">\n<li>b</li>\n</ul>\n<div><ul dir="auto">\n<li>c</li>\n</ul></div>\n<ol dir="auto">\n<li>one</li>\n</ol>\n<ol start="2" dir="auto">\n<li>two</li>\n</ol>\n<blockquote>\n<ol dir="auto">\n<li>q1</li>\n</ol>\n<ol dir="auto">\n<li>q2</li>\n</ol>\n</blockquote>\n<ul dir="auto">\n<li>x\n<ul dir="auto">\n<li>n1</li>\n</ul>\n<ul dir="auto">\n<li>n2</li>\n</ul>\n</li>\n</ul>'],
+  ["a table whose rows have fewer cells than its head, and targets holding references (review pass 9)", '<markdown-accessiblity-table><table role="table">\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n<th>c</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>one</td>\n</tr>\n<tr>\n<td>---</td>\n<td>:-:</td>\n</tr>\n</tbody>\n</table></markdown-accessiblity-table>\n<p dir="auto"><a href="https://a.example/?q=&amp;#x202E;x&amp;copy;" rel="nofollow">t</a> <a href="https://a.example/?a=1&amp;b=2" rel="nofollow">u</a> <a href="https://a.example/&amp;amp;" rel="nofollow">v</a></p>'],
 ];
+
+/**
+ * The round trip's stress corpus (review pass 9): lines the page shows as text that a Markdown reader could read as
+ * something else, at a line's start above all (a block's marker, a rule, a setext underline, a table's delimiter row,
+ * a heading's closing `#`s) and anywhere (emphasis, a fence, a tag, a reference, a link). Each is set in each place a
+ * line of prose can start (`STRESS_PLACES`), and every one must read back as the page's text. Found by writing each
+ * candidate GitHub's Markdown escapes, rendering it by GitHub's Markdown API for its HTML, walking that, and reading
+ * the walk's text back by Bun's reader here and GitHub's (2026-12-22), until both were clean.
+ */
+const STRESS_LINES = ["# x", "#", "###### x", "####### x", "#x", "> x", ">", "- x", "-", "+ x", "+", "* x", "*", "1. x", "1) x", "123456789. x", "1234567890. x", "2. x", "1.", "9)", "=", "===", "= =", "---", "- - -", "-- -", "--x", "***", "* * *", "___", "_ _ _", "```", "~~~", "<div>", "<!-- x -->", "[a]: https://x.example", "[^1]: note", ":--", ":-:", "--:", "--- | ---", "| --- | --- |", ":-- | --:", "|-|", "a | b", "| a | b |", "\\", "x \\", "&copy;", "&#x202E;", "**x**", "*x*", "_x_", "__x__", "a*b*c", "a_b_c", "snake_case_name", "_leading", "trailing_", "x_ y _z", "é_é_é", "~~x~~", "`x`", "x #", "x ##", "C#", "<https://x.example>", "![i](x)", "<b>x</b>"];
+/** Lines of HTML: a line's start, or a block's marker, before or after an element. */
+const STRESS_HTML = ['<code class="notranslate">x</code> y', '- <code class="notranslate">x</code>', '&gt; <em>x</em>', '# <strong>x</strong>', '1. <code class="notranslate">x</code>', '<em>- x</em>', '<strong>&gt;</strong> x', '<del>x</del>', '<sup>2</sup> x', '<img src="https://x.example/i.png"> - x', '- <img src="https://x.example/i.png">', 'a_<em>b</em>_c', '*<em>x</em>*'];
+/** Each place a line of prose can start, as GitHub's HTML gives it, a line given. */
+const STRESS_PLACES: [string, (line: string) => string][] = [
+  ["a paragraph", (s) => `<p dir="auto">${s}</p>`],
+  ["a line after a line break", (s) => `<p dir="auto">before<br>\n${s}</p>`],
+  ["a line before a line break", (s) => `<p dir="auto">${s}<br>\nafter</p>`],
+  ["a list's item", (s) => `<ul dir="auto">\n<li>${s}</li>\n</ul>`],
+  ["a numbered item's second line", (s) => `<ol dir="auto">\n<li>x<br>\n${s}</li>\n</ol>`],
+  ["a loose item", (s) => `<ul dir="auto">\n<li>\n<p dir="auto">${s}</p>\n</li>\n</ul>`],
+  ["a quote", (s) => `<blockquote>\n<p dir="auto">${s}</p>\n</blockquote>`],
+  ["a heading", (s) => `<h2 dir="auto">${s}</h2>`],
+  ["a table's cells", (s) => `<markdown-accessiblity-table><table role="table">\n<thead>\n<tr>\n<th>h</th>\n<th>${s}</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>${s}</td>\n<td>b</td>\n</tr>\n</tbody>\n</table></markdown-accessiblity-table>`],
+  ["a summary", (s) => `<details open=""><summary>${s}</summary>\n<p dir="auto">body</p>\n</details>`],
+  ["a link's second line", (s) => `<p dir="auto"><a href="https://x.example/" rel="nofollow">t<br>\n${s}</a></p>`],
+  ["emphasis's second line", (s) => `<p dir="auto"><em>t<br>\n${s}</em></p>`],
+];
+/** A line of text as HTML gives it: its `&`, `<` and `>` as references. */
+const asHtml = (s: string): string => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
 export async function selfCheck(): Promise<number> {
   let passed = 0;
@@ -937,12 +981,12 @@ export async function selfCheck(): Promise<number> {
     ok(refuses('<div dir="auto"><code class="notranslate">a\n```\nb</code></div>\n<p dir="auto">after <strong>this</strong> is prose</p>', BROKEN) && refuses(p(code("x\n# not a heading")), BROKEN) && refuses(table([code("a\nb")]), BROKEN), "a line break in a code span is refused: written so, ```` ``` ```` on its next line opens a fence that swallows the prose after it, and `# x` reads as a heading; in a cell it was `<br>`, where the page draws a line break in code (the reviewer's repros)");
     ok(refuses(p("<tt>a\nb</tt>"), BROKEN) && refuses(p(code("a&#13;b")), BROKEN) && refuses(p(code("a&#10;b")), BROKEN) && walk('<pre><code>a\n```\nb\n</code></pre>') === "````\na\n```\nb\n````", "a typed `<tt>`'s line break, and a CR or LF given by a reference, are refused too; a code block's lines are kept, its fence outrunning them");
     // Autolinks only where `<address>` reads back as the page's text, and only of prose.
-    ok(walk(p('<a href="https://a.example/?q=&amp;#x202E;evil">https://a.example/?q=&amp;#x202E;evil</a>')) === "[https://a.example/?q=\\&#x202E;evil](<https://a.example/?q=&#x202E;evil>)" && walk(p('<a href="https://a.example/x&amp;amp;y">https://a.example/x&amp;amp;y</a>')) === "[https://a.example/x\\&amp;y](<https://a.example/x&amp;y>)", "an address holding an `&` before `#` or a letter is a link, its text escaped as prose: inside `<…>` GitHub's reader takes no escape and decodes `&#x202E;` (the reviewer's repro, GitHub's Markdown API, 2026-12-22)");
+    ok(walk(p('<a href="https://a.example/?q=&amp;#x202E;evil">https://a.example/?q=&amp;#x202E;evil</a>')) === "[https://a.example/?q=\\&#x202E;evil](<https://a.example/?q=&amp;#x202E;evil>)" && walk(p('<a href="https://a.example/x&amp;amp;y">https://a.example/x&amp;amp;y</a>')) === "[https://a.example/x\\&amp;y](<https://a.example/x&amp;amp;y>)", "an address holding an `&` before `#` or a letter is a link, its text escaped as prose: inside `<…>` GitHub's reader takes no escape and decodes `&#x202E;` (the reviewer's repro, GitHub's Markdown API, 2026-12-22)");
     ok(walk(p('<a href="https://a.example/?a=1&amp;2">https://a.example/?a=1&amp;2</a>')) === "<https://a.example/?a=1&2>" && walk(p('<a href="https://a.example/a\\b">https://a.example/a\\b</a>')) === "[https://a.example/a\\\\b](<https://a.example/a%5Cb>)" && walk(p('<a href="https://a.example/a&nbsp;b">https://a.example/a&nbsp;b</a>')) === `[https://a.example/a${NB}b](<https://a.example/a%C2%A0b>)`, "an `&` before a digit keeps an autolink; an address `target` percent-encodes (a `\\`, a no-break space) is a link, so its text is the page's");
     ok(walk(p('<a href="https://a.example/a b">https://a.example/a<img src="x">b</a>')) === `[https://a.example/a${IMAGE_MARKER}b](<https://a.example/a%20b>)` && walk(p(`<a href="https://a.example/">${code("https://a.example/")}</a>`)) === "[`https://a.example/`](<https://a.example/>)" && walk(p('<a href="https://a.example/"><em>https://a.example/</em></a>')) === "[*https://a.example/*](<https://a.example/>)" && walk(p('<a href="https://a.example/"><span>https://a.example/</span></a>')) === "<https://a.example/>", "a link whose text is the address but holds an image, code or emphasis is a link, which keeps them (the reviewer's repros); a plain `<span>` around the address keeps an autolink");
     // A commit link's text as prose.
     const R = "https://github.com/o/r";
-    ok(walk(p(`<a class="commit-link" href="${R}/compare/x&amp;#x202E;y"><tt>x&amp;#x202E;y</tt></a>`)) === `[x\\&#x202E;y](<${R}/compare/x&#x202E;y>)` && walk(p(`<a class="commit-link" href="${R}/compare/a&lt;b...c~d"><tt>a&lt;b...c~d</tt></a>`)) === `[a\\<b...c\\~d](<${R}/compare/a%3Cb...c~d>)`, "a commit link's text with no full id is escaped as prose: an `&` before `#`, a `<` before a letter and a `~` in a ref's name read as themselves (the reviewer's repro)");
+    ok(walk(p(`<a class="commit-link" href="${R}/compare/x&amp;#x202E;y"><tt>x&amp;#x202E;y</tt></a>`)) === `[x\\&#x202E;y](<${R}/compare/x&amp;#x202E;y>)` && walk(p(`<a class="commit-link" href="${R}/compare/a&lt;b...c~d"><tt>a&lt;b...c~d</tt></a>`)) === `[a\\<b...c\\~d](<${R}/compare/a%3Cb...c~d>)`, "a commit link's text with no full id is escaped as prose: an `&` before `#`, a `<` before a letter and a `~` in a ref's name read as themselves (the reviewer's repro)");
     // Unicode's bidirectional classes: the reviewer's cases, each way.
     const auto = (first: string): string => `<div dir="auto">${first} ${HE}${table(["a", "b"])}</div>`;
     ok(["\u02C8", "\u{10140}", "\u07C0", "\u{1E950}"].every((c) => refuses(auto(c), LAID)) && refuses(`<div dir="auto">\u02C8${HE}${table(["a", "b"])}</div>`, LAID), "a modifier letter of class ON (`\u02C8`), a Greek acrophonic number (U+10140, ON), an NKo digit (`\u07C0`, R) and an Adlam digit (U+1E950, R) are not strong left to right: `dir=\"auto\"` reads on to the Hebrew, or stops at the digit, and the table is refused as laid out right to left");
@@ -964,6 +1008,43 @@ export async function selfCheck(): Promise<number> {
     // A tab in a cell's code, and a mark after a code span's space.
     ok(refuses(table(["x".repeat(50)], [code("a \t\t\t\t\t\tb")]), RUN), "a tab's run is measured where it starts on the line: `a`, a code span's space and six tabs reach column 48, so the piece fits the 50 columns `x` gives on one line with `a`, and its 47 columns of white space are refused (summed alone, the tab piece's 49 would wrap)");
     ok(passes(table([code(`${NB}${"a".repeat(40)} \u0301${"b".repeat(40)}`), ""], ["", "SECRET"])), "a combining mark after a code span's space is read apart from it, as the page may break the line there: the column is 42 wide, not 82, and `SECRET` below passes");
+  });
+
+  section("review pass 9: the round trip's edges (a row wider than its head, lists of one marker side by side, prose read as a block or emphasis, a reference in a target)", () => {
+    for (const [place, at] of STRESS_PLACES) {
+      const bad = [...STRESS_LINES.map(asHtml), ...STRESS_HTML].filter((line) => roundTrip(at(line)).verdict !== "same");
+      for (const line of bad.slice(0, 3)) {
+        const r = roundTrip(at(line));
+        console.log(`    ${JSON.stringify(line)}: ${r.verdict === "differs" ? `page ${r.page}, model ${r.model}` : r.verdict}`);
+      }
+      ok(bad.length === 0, `each of ${STRESS_LINES.length + STRESS_HTML.length} lines reads back as the page shows it in ${place}${bad.length ? ` (${bad.length} not)` : ""}`);
+    }
+    const ul = (...items: string[]): string => `<ul dir="auto">\n${items.map((i) => `<li>${i}</li>`).join("\n")}\n</ul>`;
+    const ol = (...items: string[]): string => `<ol dir="auto">\n${items.map((i) => `<li>${i}</li>`).join("\n")}\n</ol>`;
+    // 1. A row wider than its head.
+    const WIDER = "a table's row with more cells than its head";
+    const headed = (...rows: string[][]): string => `<table><thead><tr><th>h</th></tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+    ok(refuses(headed(["a", "SECRET"]), WIDER) && refuses(`<table><thead><tr><th>h</th></tr></thead><tr><td>a</td><td>SECRET</td></tr></table>`, WIDER) && refuses(`<table><thead><tr><th>a</th><th>b</th></tr><tr><th>h</th></tr></thead><tbody><tr><td>x</td><td>SECRET</td></tr></tbody></table>`, WIDER), "a body row with more cells than the head's is refused: a reader drops `SECRET`, as GitHub's Markdown API showed (2026-12-22); a row right after the head, outside a body, too, and a head of two rows counts its last, the one the `---` line follows");
+    ok(walk(`<table><thead><tr><th>h</th><th>i</th></tr></thead><tbody><tr><td>a</td></tr><tr><td>b</td><td>c</td></tr></tbody></table>`) === "| h | i |\n| --- | --- |\n| a |\n| b | c |" && walk(headed(["a"])) === "| h |\n| --- |\n| a |", "a row of fewer cells, or as many, passes: a reader pads it with empty cells");
+    ok(walk("<table><tr><td>a</td></tr><tr><td>b</td><td>c</td></tr></table>") === "| a |\n| b | c |", "a table with no head writes no head: its rows are pipe lines a reader takes for a paragraph, so a later row wider than the first keeps every cell");
+    ok(walk("<table><tr><td>a</td></tr><tr><td>:--</td></tr></table>") === "| a |\n| \\:-- |" && walk("<table><tr><td>a</td><td>b</td></tr><tr><td>---</td><td>:-:</td></tr><tr><td>c</td><td>SECRET</td></tr></table>") === "| a | b |\n| \\--- | \\:-: |\n| c | SECRET |" && walk("<table><tr><td>a</td></tr><tr><td>- x</td></tr></table>") === "| a |\n| - x |" && walk(headed(["---"])) === "| h |\n| --- |\n| --- |", "in a table with no head, a row of `-`, `:` and spaces alone has each cell's first `-` or `:` escaped: a reader takes it for a delimiter row (GitHub's, `:--` alone too), making the row before a head and dropping the row; a row of other text, or a body row under a head, stays");
+    // 2. Lists side by side.
+    ok(walk(`${ul("a")}\n${ul("b")}\n${ul("c")}`) === "- a\n\n* b\n\n- c" && walk(`${ol("a")}\n${ol("b")}\n${ol("c")}`) === "1. a\n\n1) b\n\n1. c" && walk(`${ul("a")}\n${ol("b")}\n${ul("c")}`) === "- a\n\n1. b\n\n- c", "a list right after another of its kind takes the other marker, bullets `-` then `*`, numbers `.` then `)`, then the first again: a reader reads one marker's lists as one list (GitHub's Markdown API, 2026-12-22); a list of the other kind between needs none");
+    ok(walk(`${ul("a")}<div>${ul("b")}</div>${p("")}<!-- c -->${ul("c")}`) === "- a\n\n* b\n\n- c" && walk(`${ul("a")}${p("")}${ul("b")}`) === "- a\n\n* b" && walk(`<div>${ul("a")}</div><details open="">${ul("x")}</details><details open=""><summary>s</summary>${ol("y")}</details>${ol("z")}`) === "- a\n\n* x\n\ns\n\n1. y\n\n1) z", "lists are side by side in the model's text through a plain `div`, an empty paragraph, a comment and an open `details` with no summary; a summary's line parts them");
+    ok(walk(`<div>${ul("a")}text${ul("b")}</div>`) === "- a\n\ntext\n\n- b" && walk(`${ul("a")}${p("text")}${ul("b")}`) === "- a\n\ntext\n\n- b", "a paragraph between two lists, inline text or a `<p>`, parts them, so the second keeps the first marker");
+    ok(walk(`<blockquote>\n${ul("a")}\n${ul("b")}\n</blockquote>`) === "> - a\n>\n> * b" && walk(ul(`x\n${ul("n1")}\n${ul("n2")}`)) === "- x\n  - n1\n  * n2" && walk(ul(`<p dir="auto">x</p>\n${ol("n1")}\n${ol("n2")}`)) === "- x\n\n  1. n1\n\n  1) n2", "in a quote and in an item, tight or loose, each level alternates apart");
+    // 3. Prose read as a block or emphasis.
+    ok(walk(p("a*b*c, 2*3 and _x_ but snake_case_name, \u00E9_\u00E9 and 1_2; _lead, trail_")) === "a\\*b\\*c, 2\\*3 and \\_x\\_ but snake_case_name, \u00E9_\u00E9 and 1_2; \\_lead, trail\\_", "every `*` in prose is escaped, and every `_` but one between two letters or digits, which GitHub's reader makes no emphasis of");
+    const lines = (...ls: string[]): string => walk(p(ls.join("<br>\n")));
+    ok(lines("t", "# x", "#x", "####### x", "> q", "- i", "-x", "+ i", "* i", "1. n", "1) n", "1234567890. n", "x 1. n") === "t\n\\# x\n#x\n####### x\n\\> q\n\\- i\n-x\n\\+ i\n\\* i\n1\\. n\n1\\) n\n1234567890. n\nx 1. n", "a line's start is escaped where a reader reads a heading, a quote or a list's item; `#x`, seven `#`, `-x`, a number of ten digits and a marker inside a line stay");
+    ok(lines("t", "===", "-", "---", "- - -", "a | b", "--- | ---", "| --- |", ":--", "= =", "--x") === "t\n\\===\n\\-\n\\---\n\\- - -\na | b\n\\--- | ---\n| \\--- |\n:\\--\n= =\n--x", "a setext underline, a rule and a delimiter row (GitHub's `:--` of one column among them) are escaped at their first `=` or `-`; `= =` and `--x` stay");
+    ok(walk('<h2 dir="auto">x #</h2><h3 dir="auto">C#</h3><h4 dir="auto">#</h4>') === "## x \\#\n\n### C#\n\n#### \\#" && walk(`<table><thead><tr><th># x</th><th>&gt; q</th></tr></thead></table>`) === "| # x | > q |\n| --- | --- |" && walk(`<table><thead><tr><th><p dir="auto"># x</p></th><th>- y</th></tr></thead></table>`) === "| # x | - y |\n| --- | --- |", "a heading's closing `#` after a space is escaped, as a reader drops it; `C#` stays; a cell's text is no line's start, so its `#` and `>` stay");
+    ok(walk(ul("- x")) === "- \\- x" && walk(ul("1. x")) === "- 1\\. x" && walk(`<blockquote><p dir="auto">&gt; x</p></blockquote>`) === "> \\> x", "an item's or a quote's text is a line's start too: `- - x` would be a list in the item");
+    // 4. A reference in a target.
+    ok(walk(p('<a href="https://a.example/?q=&amp;#x202E;x&amp;copy;&amp;#8238;">t</a>')) === "[t](<https://a.example/?q=&amp;#x202E;x&amp;copy;&amp;#8238;>)" && walk(p('<a href="https://a.example/?a=1&amp;b=2&amp;c">t</a>')) === "[t](<https://a.example/?a=1&b=2&c>)", "an `&` starting a reference in a target is written `&amp;`: GitHub's reader decodes `&#x202E;` there before any escape, so `\\&#x202E;` gave a `\\` and U+202E (its Markdown API, 2026-12-22); an `&` before no `;` is no reference and stays");
+    // The oracle catches each class, given the text the fix's absence writes.
+    const differs = (html: string, text: string): boolean => roundTrip(html, text).verdict === "differs";
+    ok(differs(`${ul("a")}\n${ul("b")}`, "- a\n\n- b") && differs(p("a*b*c"), "a*b*c") && differs(p("t<br>\n# x"), "t\n# x") && differs(p("t<br>\n1. x"), "t\n1. x") && differs(p("t<br>\n==="), "t\n===") && differs(p("a | b<br>\n--- | ---"), "a | b\n--- | ---") && differs('<h2 dir="auto">x #</h2>', "## x #") && differs(p('<a href="https://a.example/?q=&amp;#x202E;x">t</a>'), "[t](<https://a.example/?q=&#x202E;x>)"), "the round trip catches each: lists of one marker merged, emphasis, a heading, a list, a setext heading and a table read from prose, a heading's `#` dropped, and a reference decoded in a target (Bun's reader decodes it there too)");
   });
 
   section("a text character's lone selector: taken out of prose, refused in code", () => {
