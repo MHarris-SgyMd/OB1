@@ -48,11 +48,16 @@ Copy this block into a text editor and fill it in as you go.
 EDITORIAL POLICY + AUDITOR -- CREDENTIAL TRACKER
 --------------------------------------
 
-FROM YOUR OPEN BRAIN SETUP
+FROM YOUR DAEMONIC BRAIN SETUP
   Brain REST URL:            ____________  (BRAIN_URL — https://<brain-host>/api)
-  OpenRouter API key:        ____________
-  Slack bot token:           ____________
-  Slack capture channel ID:  ____________
+
+PROVIDER KEY (the auditor calls OpenRouter whatever models your brain runs)
+  OpenRouter API key:        ____________  (OPENROUTER_API_KEY — your brain's own,
+                                            if it runs hosted models; else a new one)
+
+FROM YOUR SLACK CAPTURE APP (integrations/slack-capture; optional)
+  Slack bot token:           ____________  (SLACK_BOT_TOKEN, xoxb-…)
+  Slack capture channel ID:  ____________  (SLACK_CAPTURE_CHANNEL, C…)
 
 GENERATED DURING SETUP
   Brain access key (Step 3): ____________  (BRAIN_KEY — write-scoped, the auditor's own)
