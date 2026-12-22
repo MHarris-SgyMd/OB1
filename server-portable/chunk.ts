@@ -72,9 +72,9 @@ export const DEFAULT_OVERLAP_TOKENS = 150;
 
 /**
  * The entity-extraction window (SMD-1879): estimated tokens of thought text
- * per extraction call for a metadata model whose served context db/config.mjs's
+ * per extraction call for a metadata model whose served context db/extract-config.mjs's
  * KNOWN_CHAT_MODEL_WINDOW does not list, and the most a listed model derives.
- * Passed to `resolveExtractWindow` as the fallback because db/config.mjs cannot
+ * Passed to `resolveExtractWindow` as the fallback because db/extract-config.mjs cannot
  * import a .ts file under Node; here rather than in entities.ts because embed.ts
  * resolves the configuration and entities.ts reads it — a constant both import
  * lives in the module neither depends on. The value is measured on the

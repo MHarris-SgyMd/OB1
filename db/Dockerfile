@@ -16,8 +16,9 @@
 # db/pass-keys.mjs (a pass's keys, which config.mjs imports too, SMD-4745),
 # db/plan-config.mjs (the planner settings, the search path and the core
 # functions' signatures, which config.mjs, grants.mjs and login-role.ts import
-# too, SMD-4745), db/sql-rules.mjs (the reader of what `--reapply` leaves to a
-# later migration, SMD-4745), db/cli.ts (the flag scanner every db/ script
+# too, SMD-4745), db/plugin-logins.mjs (a plugin's roles and login, which
+# migrate-plugins.ts imports, SMD-4745), db/sql-rules.mjs (the reader of what
+# `--reapply` leaves to a later migration, SMD-4745), db/cli.ts (the flag scanner every db/ script
 # shares, SMD-2134) and db/connect.ts (how each reaches its database,
 # SMD-2302); db/package.json's devDependencies (node-postgres and postgres-array,
 # which the schema suite reaches its server through, TypeScript and the type
@@ -31,14 +32,15 @@ ENV BUN_OPTIONS=--no-install
 WORKDIR /app
 # The runner and its two modules, the two contracts it shares with the
 # server, the pass keys and the planner settings the first imports, the role
-# grants, the reader of what `--reapply` leaves to a later migration, its flag
-# scanner, its connection module and the migrations — at the paths their
-# importers read them (./migrate-plugins.ts, ./migrate-grant.ts, ./config.mjs,
-# ./grants.mjs, ./pass-keys.mjs, ./plan-config.mjs, ./version.mjs,
-# ./sql-rules.mjs, ./cli.ts, ./connect.ts, ./migrations) — and login-role.ts,
+# grants, the plugin logins, the reader of what `--reapply` leaves to a later
+# migration, its flag scanner, its connection module and the migrations — at
+# the paths their importers read them (./migrate-plugins.ts,
+# ./migrate-grant.ts, ./config.mjs, ./grants.mjs, ./pass-keys.mjs,
+# ./plan-config.mjs, ./plugin-logins.mjs, ./version.mjs, ./sql-rules.mjs,
+# ./cli.ts, ./connect.ts, ./migrations) — and login-role.ts,
 # which the orchestration profile's role step runs beside
 # `migrate.ts --grant` (SMD-2289).
-COPY db/migrate.ts db/migrate-plugins.ts db/migrate-grant.ts db/login-role.ts db/config.mjs db/grants.mjs db/pass-keys.mjs db/plan-config.mjs db/version.mjs db/sql-rules.mjs db/cli.ts db/connect.ts ./
+COPY db/migrate.ts db/migrate-plugins.ts db/migrate-grant.ts db/login-role.ts db/config.mjs db/grants.mjs db/pass-keys.mjs db/plan-config.mjs db/plugin-logins.mjs db/version.mjs db/sql-rules.mjs db/cli.ts db/connect.ts ./
 COPY db/migrations ./migrations
 # version.mjs resolves releases.json at its parent's parent — / here — so
 # `bun migrate.ts --dry-run` names the release each pending migration belongs

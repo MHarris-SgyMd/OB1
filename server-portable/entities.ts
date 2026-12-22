@@ -33,7 +33,7 @@
  * context is 32,768 tokens, so nothing was truncated on the way in; the answer
  * was what did not end. Two rules bound both directions now. A thought over the
  * window (`EmbedConfig.extractChunkTokens`, derived from the metadata model's
- * served context by db/config.mjs's `resolveExtractWindow`) is split with
+ * served context by db/extract-config.mjs's `resolveExtractWindow`) is split with
  * chunk.ts into overlapping windows and each window is one call, so the model
  * reads a bounded text; and every call carries `max_tokens` — an output budget
  * sized to the text sent (`extractOutputBudget`) — so an answer that does not
@@ -51,7 +51,7 @@
  *
  * ── A thought over the bound is extracted over its prefix (SMD-2240) ───────
  * One thought is extracted in at most `EmbedConfig.extractMaxWindows` windows
- * (OB1_EXTRACT_MAX_WINDOWS, else db/config.mjs's EXTRACT_MAX_WINDOWS, 24; a
+ * (OB1_EXTRACT_MAX_WINDOWS, else db/extract-config.mjs's EXTRACT_MAX_WINDOWS, 24; a
  * window's runaway retry is a second call), and runs chunk.ts cannot split
  * are cut where the thought's text reaches that many windows' worth. Until
  * SMD-2240 a thought over the count was failed before any call, and ingested
@@ -78,7 +78,7 @@ import { refuseEgress, refuseRedirect, type EmbedConfig } from "./embed.ts";
 import { mayLeaveBox, type EgressSubject } from "./egress.ts";
 import { modelCall } from "./model-call.ts";
 import { chunkContent, DEFAULT_EXTRACT_WINDOW_TOKENS, estimateTokens, type Chunk } from "./chunk.ts";
-import { extractOutputBudget } from "../db/config.mjs";
+import { extractOutputBudget } from "../db/extract-config.mjs";
 
 /**
  * Bumped when the prompt or the parsing rules change what gets stored. Part of
@@ -656,7 +656,7 @@ export function describeExtractWindow(cfg: EmbedConfig): string {
   const rule = `thoughts over ${n} estimated tokens are extracted in ${n}-token windows (overlap ${cfg.extractChunkOverlap}${cfg.extractHeader ? ", each after the first led by the note's opening line" : ""})`;
   const ctx = cfg.extractModelWindow !== undefined
     ? `${cfg.metadataModel}'s ${cfg.extractModelWindow}-token served context${cfg.extractChunkTokensUnfit ? ", which holds no window beside the rules and an answer" : ""}`
-    : `${cfg.metadataModel}'s served context, which db/config.mjs's KNOWN_CHAT_MODEL_WINDOW does not list`;
+    : `${cfg.metadataModel}'s served context, which db/extract-config.mjs's KNOWN_CHAT_MODEL_WINDOW does not list`;
   const w = windowingFor(cfg);
   const abort = w.streamAbort ? `; the answer is streamed and a call is aborted once it holds ${RUNAWAY_REPEATS} copies of one item or ends in ${TOKEN_REPEATS} copies of one short word, number or phrase` : "";
   const retry = !w.outputBudget

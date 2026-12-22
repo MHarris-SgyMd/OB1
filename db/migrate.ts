@@ -178,7 +178,7 @@ export interface MigrateOptions {
   migrationsDir?: string;
   /**
    * OB1_PLUGIN_DB_PASSWORD (SMD-2310, SMD-2756): the secret each plugin's
-   * login role's password is derived from (db/config.mjs's
+   * login role's password is derived from (db/plugin-logins.mjs's
    * pluginLoginPassword), which a run makes the role with when it is missing.
    * Required by a plain run that names a plugin with migrations, with `url` —
    * the plugin phase opens its own connection as each plugin's login role,

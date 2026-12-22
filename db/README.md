@@ -289,7 +289,7 @@ only when the core's are clean:
   NOINHERIT, no superuser, holding `SET` on its own plugin's role and nothing
   else. Its password is derived from `OB1_PLUGIN_DB_PASSWORD`, the one secret
   in `deploy/.env`: the hex HMAC-SHA256 of the role's name under it,
-  trimmed as the servers read it (`db/config.mjs`'s `pluginLoginPassword`). A run makes the role with that
+  trimmed as the servers read it (`db/plugin-logins.mjs`'s `pluginLoginPassword`). A run makes the role with that
   password when it is missing, and never changes an existing role's password:
   the servers log in with the one it was made with. A run that would apply a
   plugin's file, or make its login role, without the secret is refused before
@@ -311,7 +311,7 @@ only when the core's are clean:
     (roles are the cluster's, not the dump's), where the dump's
     `ALTER … OWNER` fails. A run that names the plugin makes the role and
     hands it back the schema and every table, view, sequence, routine and
-    type in it that another role owns (`db/config.mjs`'s
+    type in it that another role owns (`db/plugin-logins.mjs`'s
     `pluginForeignOwned`). An `ALTER … OWNER` needs the migrator to own the
     object, or be a superuser.
 - **How a file runs.** Each file runs in its own transaction on the login
@@ -4424,7 +4424,7 @@ and (relation, from, to) — highest confidence kept, aliases unioned — before
 `record_thought_entities` applies its own rule, so a subject named in every
 window is one entity and one mention. Every call carries `max_tokens`, an
 answer budget sized to the text it sends (three times the estimated tokens plus
-1,536, `db/config.mjs` — over every legitimate answer measured on `qwen2.5:7b`
+1,536, `db/extract-config.mjs` — over every legitimate answer measured on `qwen2.5:7b`
 and `qwen3.8:27b`), so an answer that will not end is cut in about a minute rather than
 running to the model's context and the worker's timeout — and a call cut that
 way is made once more with a frequency penalty (`RUNAWAY_PENALTY`, 0.5), which
@@ -4490,7 +4490,7 @@ each window's own answer in `parts` beside the merged one. Why, measured:
 
 **A thought over the bound is extracted over its prefix (SMD-2240).** One
 thought is extracted in at most `OB1_EXTRACT_MAX_WINDOWS` windows (24 unset,
-`db/config.mjs`'s `EXTRACT_MAX_WINDOWS`; a window's runaway retry is a second
+`db/extract-config.mjs`'s `EXTRACT_MAX_WINDOWS`; a window's runaway retry is a second
 call) — ~29,000 estimated tokens of text at the default window, and under
 twice that at most for a thought of more than one window, since `chunk.ts`
 fills a window with whole words and the last may run past the size. The bound
@@ -4600,7 +4600,7 @@ windowed thought with any window parsed is succeeded, a model answering many
 windows malformed writes partial rows, not failed ones. So the run counts its
 answers, one per window sent of each thought that returned (a timeout's
 earlier windows are not counted), and when more than a fifth of at least 48
-were not JSON of the expected shape (`db/config.mjs`'s `malformedAlarm`) it
+were not JSON of the expected shape (`db/extract-config.mjs`'s `malformedAlarm`) it
 says so on stderr in two lines:
 - the first says the model, not the documents, is likely at fault, and names
   `OB1_METADATA_MODEL`, and `OB1_EXTRACT_ESCALATE_MODEL` when it answered

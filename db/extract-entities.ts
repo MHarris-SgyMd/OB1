@@ -163,7 +163,7 @@
  * apart from a prefix, whenever at least one other window parsed; a thought
  * none of whose windows parsed is failed as malformed. So a model that
  * answers a large share of windows malformed writes partial rows, not failed
- * ones, and the run watches the share instead (SMD-2266, db/config.mjs's
+ * ones, and the run watches the share instead (SMD-2266, db/extract-config.mjs's
  * malformedAlarm): when more than a fifth of at least 48 answers — one per
  * window of each thought that returned — were malformed, it says on stderr
  * that the model is likely at fault and exits 3, ahead of the 1 of rows
@@ -242,7 +242,7 @@ import { chatStartRefusal, claimNumbers, cliNumbers, failedRows, FollowedPasses,
 import { commandLine, flagList, optionReader, type Writer } from "./cli.ts";
 import { callFault, claimWorker, passRun, recordFailedAndStop, releaseFinished, setBackAborted, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
 import { databaseUrl, type SessionSettings } from "./connect.ts";
-import { EXTRACT_MALFORMED_ALARM_MIN, EXTRACT_MALFORMED_ALARM_SHARE, malformedAlarm } from "./config.mjs";
+import { EXTRACT_MALFORMED_ALARM_MIN, EXTRACT_MALFORMED_ALARM_SHARE, malformedAlarm } from "./extract-config.mjs";
 import type { MalformedBlock, PassStamper } from "./pass-stamp.ts";
 import { counts, leftOutRow, partialKinds, partialRow, printCounts, printGraph, printPartials, printStatus, readSince, returnRows, unvouched, UNVOUCHED_WORDS, type Counts, type StatusContext } from "./extract-status.ts";
 
@@ -1555,7 +1555,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
   /**
    * The alarm's lines for the answers since the last judgement, when there are
    * at least EXTRACT_MALFORMED_ALARM_MIN of them and more than the share were
-   * malformed (SMD-2266, db/config.mjs's malformedAlarm): the verdict, then what
+   * malformed (SMD-2266, db/extract-config.mjs's malformedAlarm): the verdict, then what
    * to check and retry. Undefined otherwise. Either way they are judged, and the
    * next judgement starts after them. The first judgement of a run that returned
    * rows for failing (--retry-*) is of documents chosen for it, so it is not told
@@ -1580,7 +1580,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     alarms++;
     const models = esc ? `OB1_METADATA_MODEL (${cfg.metadataModel}) and OB1_EXTRACT_ESCALATE_MODEL (${WINDOWING.escalateModel}), which answered the runaways of ${esc} thought(s)` : `OB1_METADATA_MODEL (${cfg.metadataModel})`;
     const retries = [leftOut ? "--retry-left-out re-reads the partial rows" : "", failed ? "--retry-failed re-reads the failed ones" : ""].filter(Boolean).join(" and ");
-    return `  ${bad} of ${FOLLOW ? `the follower's last ${n} answers` : `the ${n} answers this run`} were ${MALFORMED_WINDOWS_MARK} — more than ${Math.round(EXTRACT_MALFORMED_ALARM_SHARE * 100)}% of at least ${EXTRACT_MALFORMED_ALARM_MIN} (db/config.mjs, EXTRACT_MALFORMED_ALARM_SHARE): ` +
+    return `  ${bad} of ${FOLLOW ? `the follower's last ${n} answers` : `the ${n} answers this run`} were ${MALFORMED_WINDOWS_MARK} — more than ${Math.round(EXTRACT_MALFORMED_ALARM_SHARE * 100)}% of at least ${EXTRACT_MALFORMED_ALARM_MIN} (db/extract-config.mjs, EXTRACT_MALFORMED_ALARM_SHARE): ` +
       (chosen
         ? `the ${returned} row(s) this run returned were chosen for failing or leaving windows out, so their documents may be at fault; if not, the model is.`
         : "the model, not the documents, is likely at fault — documents it can answer only in part, such as reference lists, leave out far fewer.") +

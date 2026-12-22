@@ -194,7 +194,7 @@ export const NAMING_WAIT = { sayMs: 30_000, quietMs: 1_000, pollMs: 250 };
  * found right, which thoughts that truly have no subject, asked together, tripped, runs with --judge-checked, which the
  * trip line offers with --limit, the count it handed back (review pass 3, run-it: answers on handed-back thoughts taken
  * as given let a judge left broken finish all 30, exit 0; cold read: a pooling again brings up together what the model
- * named nothing for, which that rule did not cover). The pass's fifth of 48 (db/config.mjs's malformedAlarm): the 27B
+ * named nothing for, which that rule did not cover). The pass's fifth of 48 (db/extract-config.mjs's malformedAlarm): the 27B
  * named nothing for 1 of the 63 it was asked in the canary's first naming run. It reads an answer's shape, not its
  * truth: qwen2.5:7b, the metadata model's default, which judges when OB1_JUDGE_MODEL is unset, answered 100 canary
  * thoughts in shape, naming nothing for one, and gave the 27B's key for 60 of the other 99 (db/README.md). Read as the

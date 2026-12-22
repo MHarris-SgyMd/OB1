@@ -13,11 +13,12 @@
  * subject sweep's hang mark, and the counts a pass reports. Which characters a
  * door takes in a key is server-portable/pass-key.ts's rule.
  *
- * Moved out of config.mjs (SMD-4745), which imports four of these names back
- * for migrationValues and restartCommand. It imports nothing. Every image that
- * copies config.mjs copies it beside it: the server's
- * (server-portable/Dockerfile), the migrator's (db/Dockerfile) and the
- * orchestration runner's (deploy/orchestration/runner.Dockerfile).
+ * Moved out of config.mjs (SMD-4745), which imports two of these names back
+ * for migrationValues; pass-remedies.mjs imports two for restartCommand.
+ * pass-keys.mjs imports nothing. Every image that copies config.mjs copies it
+ * beside it: the server's (server-portable/Dockerfile), the migrator's
+ * (db/Dockerfile) and the orchestration runner's
+ * (deploy/orchestration/runner.Dockerfile).
  */
 
 /**
@@ -150,7 +151,7 @@ export const CONSOLIDATE_KEY_PREFIX = "consolidate:";
  * `consolidate:<decider>+<writer>@p<prompt version>d<decide version>`, built by
  * server-portable/consolidate-decide.ts's decideKey(). As a regular expression
  * that SQL's reads too: the one spelling for a read that knows no key, for
- * isDecideKey (server-portable/consolidate.ts) and for config.mjs's
+ * isDecideKey (server-portable/consolidate.ts) and for pass-remedies.mjs's
  * restartCommand, which names the knobs a follower of such a job needs.
  */
 export const DECIDE_KEY_TAIL_SQL = "@p[0-9]+d[0-9]+$";

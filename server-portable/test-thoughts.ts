@@ -16,7 +16,8 @@
 import { createHash } from "node:crypto";
 import { createAssert } from "../db/test-support.ts";
 import { faultCode, faultMessage, missingFunction, readFailedLine, sqlState } from "./sqlstate.ts";
-import { applyChunkContextPrompt, applyEmbeddingPrompt, CHUNK_CONTEXT_PROMPTS, DEFAULT_LLM_BASE_URL, DEFAULT_METADATA_MODEL, EXTRACT_MARKER_TOKENS, EXTRACT_OUTPUT_FLOOR, EXTRACT_OUTPUT_RATIO, EXTRACT_PROMPT_TOKENS, extractContextNeeded, extractOutputBudget, extractWindowThatFits, KNOWN_CHAT_MODEL_WINDOW, MAX_WHOLE_TOKENS, resolveExtractWindow } from "../db/config.mjs";
+import { applyChunkContextPrompt, applyEmbeddingPrompt, CHUNK_CONTEXT_PROMPTS, DEFAULT_LLM_BASE_URL, DEFAULT_METADATA_MODEL, MAX_WHOLE_TOKENS } from "../db/config.mjs";
+import { EXTRACT_MARKER_TOKENS, EXTRACT_OUTPUT_FLOOR, EXTRACT_OUTPUT_RATIO, EXTRACT_PROMPT_TOKENS, extractContextNeeded, extractOutputBudget, extractWindowThatFits, KNOWN_CHAT_MODEL_WINDOW, resolveExtractWindow } from "../db/extract-config.mjs";
 import { canonicalType, displayDate, normaliseType, thoughtTitle, thoughtUrl, THOUGHT_TYPES, TYPE_ALIASES } from "./thoughts.ts";
 import { createEmbedder, DEFAULT_LLM_TIMEOUT_S, providerCall, providerDown, providerFault, ProviderError, refuseRedirect, resolveEmbedConfig } from "./embed.ts";
 import { createContext } from "./core/context.ts";
@@ -309,7 +310,7 @@ console.log("\n[8] parseExtraction requires the shape, not merely JSON");
 
 console.log("\n[8b] A long thought's windows merge to one answer, the window follows the metadata model, and the header is the note's own text (SMD-1879)");
 {
-  // The rule (db/config.mjs resolveExtractWindow, through the resolver the
+  // The rule (db/extract-config.mjs resolveExtractWindow, through the resolver the
   // worker uses): the METADATA model's served context, not the embedding
   // model's window, and never above the measured default.
   const qwen = resolveEmbedConfig({ OB1_METADATA_MODEL: "qwen2.5:7b" });

@@ -27,15 +27,17 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   LOCK_TIMEOUT_S,
+  migrationNameProblem,
+  substituteMigration,
+} from "./config.mjs";
+import {
   PLUGIN_NAME_RE,
   SHARED_PLUGIN_LOGIN,
-  migrationNameProblem,
   pluginForeignOwned,
   pluginIdents,
   pluginLoginPassword,
   pluginLoginUrl,
-  substituteMigration,
-} from "./config.mjs";
+} from "./plugin-logins.mjs";
 import { quoteIdent } from "./plan-config.mjs";
 import { migrationSha } from "./version.mjs";
 import type { Writer } from "./cli.ts";
@@ -62,7 +64,7 @@ export interface RunContext {
   begin: <T>(fn: (tx: SQL) => Promise<T>) => Promise<T>;
 }
 
-/** An enabled plugin's migrations (SMD-2310): its schema, its role and its login role (db/config.mjs's pluginIdents), and its files in order. */
+/** An enabled plugin's migrations (SMD-2310): its schema, its role and its login role (db/plugin-logins.mjs's pluginIdents), and its files in order. */
 export type PluginMigrations = { name: string; schema: string; role: string; login: string; files: { name: string; sql: string; sha: string }[] };
 
 /**

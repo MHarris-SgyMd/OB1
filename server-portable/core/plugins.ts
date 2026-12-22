@@ -8,7 +8,7 @@
 // operation, behind the caller's own scope, with its own schema.
 
 import { z } from "zod";
-import { PLUGIN_NAME_RE } from "../../db/config.mjs";
+import { PLUGIN_NAME_RE } from "../../db/plugin-logins.mjs";
 import { PLUGINS } from "../../plugins/registry.ts";
 import type { Principal } from "../auth.ts";
 import { mayCall, scopeOf, TOOL_NAMES, type ToolName } from "../tools.ts";

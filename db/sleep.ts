@@ -659,7 +659,8 @@ import { orphanCensus, sweepOrphans, type SweepResult } from "./rebuild.ts";
 import { databaseUnavailable, outageWait, PERMANENT_REFUSALS, throughOutage, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
 import { liveGate, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
 import { MIN_STAMP_EVERY_S, passStamper, type MalformedBlock, type PassOutcome, type PassStamper, type SleepMark } from "./pass-stamp.ts";
-import { embeddingContract, MIGRATE_LOCK, MIGRATE_LOCK_HOLDER_SQL, MIGRATION_EXIT, startRefusalRemedy } from "./config.mjs";
+import { embeddingContract, MIGRATE_LOCK, MIGRATE_LOCK_HOLDER_SQL, MIGRATION_EXIT } from "./config.mjs";
+import { startRefusalRemedy } from "./pass-remedies.mjs";
 import { reembedKey, RETAG_BACKLOG_AS_KEY_SQL, retagHoldWays, retagKey } from "./pass-keys.mjs";
 import { commandLine, consoleWriter, flagList, numberProblem, optionReader, type Writer } from "./cli.ts";
 import { closeThenExit, databaseUrl, databaseUrlProblem, NO_DATABASE_URL, openSql, type SessionSettings } from "./connect.ts";
@@ -1520,7 +1521,7 @@ const ago = (now: Date, t: Date | null): string => (t ? `${Math.max(0, Math.roun
  * refusal).
  */
 function refusedLine(pass: PassName, kind: StartRefusal | undefined, ends: string): string {
-  // The other kinds' own words name their fix; preflight's row gives every kind's (db/config.mjs, SMD-2752).
+  // The other kinds' own words name their fix; preflight's row gives every kind's (db/pass-remedies.mjs, SMD-2752).
   const remedy = kind === "key" || kind === "identity" ? `; ${startRefusalRemedy(kind)}` : "";
   return `  ${pass}'s start is refused${kind ? ` (${kind})` : ""} — ${ends}: fix what it names, then start the service again${remedy}`;
 }
