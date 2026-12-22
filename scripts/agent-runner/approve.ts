@@ -1,3 +1,4 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
 /**
  * approve.ts — the operator's approvals for the agent runner, from a terminal (SMD-5658 PR 1). The runner takes a ticket
  * only on a live approval in the stable brain made with an operator-kind key (SMD-5000); this approves a ticket,
