@@ -17,6 +17,7 @@
  * any other refuses the item.
  */
 
+import { BIDI_CLASSES, BIDI_STARTS } from "./bidi-ranges.ts";
 import { textSelectorIn, withoutTextSelectors } from "./text.ts";
 
 /**
@@ -32,7 +33,7 @@ export const IMAGE_MARKER = "\\[an image, not carried\\]";
  * sideways, so its end can sit out of view. Any white space but a line break counts, a no-break space among it; a tab
  * runs to the next multiple of 8 columns from the line's start, and a character takes the columns `width` gives
  * (`lineRuns`). A table is laid out as the page lays it, a grid at its narrowest, and each of its visual lines is
- * bounded so (`tableGrid`, review passes 4 to 6), on what the page shows, a marker the page draws nothing for taking no
+ * bounded so (`tableGrid`, review passes 4 to 8), on what the page shows, a marker the page draws nothing for taking no
  * width (review pass 3).
  */
 export const OFF_SCREEN_RUN = 40;
@@ -330,7 +331,8 @@ function flatten(segs: Seg[]): string {
       out = out.replace(/ +$/, "") + "\n";
       space = true;
     } else if (seg.t === "raw") {
-      // A `!` outside a marker is prose's: code, an autolink (review pass 7) and every marker end in the marker's close.
+      // A `!` ending the text so far is prose's: code, a link and every other marker end in a marker's close, and the
+      // one raw piece of no marker, a task's box, in its `]` (review pass 8: a commit link's text is prose since).
       if (out.endsWith("!") && modelOf(seg.s).startsWith("[")) out = out.slice(0, -1) + escaped("!");
       out += seg.s;
       space = false;
@@ -484,25 +486,45 @@ const offScreen = (line: string, what: string): void => boundRuns(lineRuns(line)
 
 /** Where a cell's line sits in its column (review passes 5 and 6). */
 type Align = "left" | "center" | "right";
+
+/**
+ * An `align` value the walk reads, `left`, `center` or `right`, matched as a browser matches a cell's (review pass
+ * 8): exactly, in any ASCII case, never trimmed, as `dirValue` reads a `dir`. A browser ignores any other value
+ * (`" right"`, `"RIGHT "`), drawing the cell as if it had none; the walk refuses one (`table`).
+ */
+const alignValue = (value: string): Align | undefined => {
+  const v = value.replace(/[A-Z]/g, (c) => c.toLowerCase());
+  return v === "left" || v === "center" || v === "right" ? v : undefined;
+};
 /** A cell's line as the grid reads it: what the page shows of it (`shownOf`), its direction, and where it sits. */
 type GridLine = { text: string; rtl: boolean; align: Align };
 
 /**
- * The blocks of the scripts written right to left (review pass 7, replacing pass 6's letters of named scripts):
- * Hebrew to NKo, Samaritan to Arabic Extended-A, the Hebrew and Arabic presentation forms, and the two such ranges of
- * the Supplementary Multilingual Plane. JavaScript's patterns hold no bidirectional class, so the blocks stand in for
- * it: in them, all but a mark, a digit and white space is strong right to left, the punctuation among it (U+061F,
- * an Arabic question mark; U+05BE, a Hebrew hyphen).
+ * A code point's bidirectional class as the walk reads it (review pass 8, replacing pass 7's script blocks, which
+ * missed some strong characters and took some neutral ones for strong): `L`, `R`, `A` (AL), `E` (EN), `N` (AN), or `O`
+ * for any other, from `bidi-ranges.ts`, a table generated from Unicode's classes: the last range starting at or below
+ * it, found by halving.
  */
-const RTL_BLOCK = /^[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
+function bidiClass(cp: number): string {
+  let lo = 0;
+  let hi = BIDI_STARTS.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (BIDI_STARTS[mid] <= cp) lo = mid;
+    else hi = mid - 1;
+  }
+  return BIDI_CLASSES[lo];
+}
 
 /**
- * A character's or a grapheme's direction where it is strong, as `dir="auto"` reads it, else none (review pass 7): a
- * character of a right-to-left block (`RTL_BLOCK`) but a combining mark, a digit (an Arabic-Indic digit is weak) or
- * white space is right to left; any other letter, or a letter-like number (`\p{Nl}`: U+216B, a Roman numeral), left
- * to right. Read on the first code point, so a grapheme is its base's.
+ * A character's or a grapheme's direction where it is strong, as `dir="auto"` reads it, else none: left to right for
+ * class L, right to left for R and AL (`bidiClass`, review pass 8). Read on the first code point, so a grapheme is its
+ * base's.
  */
-const strongOf = (ch: string): "ltr" | "rtl" | undefined => (RTL_BLOCK.test(ch) ? (/^[\p{M}\p{Nd}\s]/u.test(ch) ? undefined : "rtl") : /^[\p{L}\p{Nl}]/u.test(ch) ? "ltr" : undefined);
+const strongOf = (ch: string): "ltr" | "rtl" | undefined => {
+  const c = bidiClass(ch.codePointAt(0) ?? 0);
+  return c === "L" ? "ltr" : c === "R" || c === "A" ? "rtl" : undefined;
+};
 
 /**
  * The first strong character's direction in an element's text (`strongOf`), as HTML's `dir="auto"` finds it: a
@@ -542,18 +564,18 @@ function dirOf(el: El): "ltr" | "rtl" {
  * A visual line's graphemes in the order the page draws them (review pass 6): the Unicode Bidirectional Algorithm,
  * simplified, at the line's direction. No explicit embedding (the walk refuses a `dir` but `auto` or `ltr`, and brief.ts
  * a bidirectional control), and no isolate: a `dir` on an inline element is ignored, its text ordered with the line's.
- * The classes approximated: a strong right-to-left character R and a strong left-to-right one L (`strongOf`), an
- * Arabic-Indic digit AN, any other digit EN, the rest neutral. A digit after an L character, or at a left-to-right
- * line's start, is L (W7; review pass 7 dropped W2's AL, as AN and EN take one level and direction here); a run of
- * neutrals takes the direction on both sides where they agree, a number counting as R, else the line's (N1, N2), which
- * gives white space at the line's end the line's level, as L1 would (review pass 7 dropped L1's own step); then each
- * run at a level or above is reversed, from the highest level down to 1 (L2). A line of no right-to-left character in
- * a left-to-right cell is as it is.
+ * The classes are Unicode's (`bidiClass`, review pass 8): a strong right-to-left character R (AL among it), a strong
+ * left-to-right one L, an Arabic number AN, a European number EN, the rest neutral. An EN after an L character, or at
+ * a left-to-right line's start, is L (W7; review pass 7 dropped W2's AL, as AN and EN take one level and direction
+ * here); a run of neutrals takes the direction on both sides where they agree, a number counting as R, else the line's
+ * (N1, N2), which gives white space at the line's end the line's level, as L1 would (review pass 7 dropped L1's own
+ * step); then each run at a level or above is reversed, from the highest level down to 1 (L2). A line of no
+ * right-to-left character and no AN in a left-to-right cell is as it is.
  */
 function visualOrder(gs: string[], rtl: boolean): string[] {
   const cls = gs.map((g) => {
-    const d = strongOf(g);
-    return d === "rtl" ? "R" : d === "ltr" ? "L" : /^[\u0660-\u0669]/u.test(g) ? "AN" : /^\p{Nd}/u.test(g) ? "EN" : "N";
+    const c = bidiClass(g.codePointAt(0) ?? 0);
+    return c === "L" ? "L" : c === "R" || c === "A" ? "R" : c === "N" ? "AN" : c === "E" ? "EN" : "N";
   });
   if (!rtl && !cls.some((c) => c === "R" || c === "AN")) return gs;
   const line = rtl ? "R" : "L";
@@ -618,10 +640,12 @@ type Piece = { s: string; w: number; sep: string };
  * keeps the space, its column among the piece's, at the line's end. The rest of the line's white space never breaks
  * it: a no-break space, an em space, a tab in code (which `break-spaces` may break after too: held whole here, so a
  * column may be wider than the page's). The page may break at more places (after a hyphen, between CJK characters),
- * so a column may be narrower on the page than here.
+ * so a column may be narrower on the page than here. The line is split at each code span's space before it is read in
+ * graphemes (review pass 8), so a combining mark after one (` \u0301` in code) never joins it into a grapheme: the
+ * page may break there too, as Unicode's line breaking reads a mark after a space as a letter.
  */
 function pieces(line: string): Piece[] {
-  const gs = graphemes(line);
+  const gs = line.split(CODE_SPACE).flatMap((part, i) => (i === 0 ? graphemes(part) : [CODE_SPACE, ...graphemes(part)]));
   const out: Piece[] = [];
   let cur = "";
   let sep = "";
@@ -639,7 +663,7 @@ function pieces(line: string): Piece[] {
       cur += " ";
       push("");
     } else if (g === " " && (after === undefined || /^[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(after)) && !/^[\p{Ps}\p{Pi}]/u.test(gs[i - 1] ?? "")) push(" ");
-    else cur += g.replaceAll(CODE_SPACE, " ");
+    else cur += g;
   });
   push("");
   return out;
@@ -683,12 +707,11 @@ function wrapLine(parts: Piece[], width: number): string[] {
  * columns apart by a border of 3 columns of white space, and each visual line is bounded as a code line is
  * (`boundRuns`). A line's graphemes are in the page's order (`visualOrder`), and the line sits in its column as its
  * alignment puts it (review passes 5 and 6): at the column's left edge (`left`), ending at its right edge (`right`),
- * or with half the room to spare before it, rounded down (`center`). A line is as wide as the page draws it, white space
- * after its text among it (a no-break space, a code span's space where `break-spaces` broke the line after it): the
- * page keeps that white space. A cell line's own
- * white space, before or between its text, is white space as on a code line. Its padding, before the line and after
- * it, is measured column by column against the column's text, each line's text where its alignment puts it (review
- * pass 5):
+ * or with half the room to spare before it, rounded down (`center`). A line is as wide as the page draws it, white
+ * space after its text among it (a no-break space, a code span's space where `break-spaces` broke the line after it):
+ * the page keeps that white space. A cell line's own white space, before or between its text, is white space as on a
+ * code line. Its padding, before the line and after it, is measured column by column against the column's text, each
+ * line's text where its alignment puts it (review pass 5):
  *   - at a column where some row's line in that column shows text, the padding is spanned: text to a run, so a long
  *     path in one row leaves the short cells below it bounded on their own; but not the line's own text (`boundRuns`);
  *   - elsewhere it is white space: a column widened by white space alone (no-break spaces after a cell's text), or
@@ -786,8 +809,9 @@ const target = (href: string): string => `<${href.replace(/[<>\\\s]/gu, (c) => e
  * A link's text as the model reads it (review pass 4): its prose's `[` and `]` are escaped (`proseText`, in all prose
  * since review pass 6), so the text can't close the link early and read as a link of its own (GitHub shows
  * `[a\](https://evil.example) b](https://x.example)` as one link, its text `a](https://evil.example) b`). Code holding
- * a bracket in a link's text refuses the item, a commit link's text as the page shows it among it (review pass 5):
- * code is kept as it is, so its brackets can't be escaped.
+ * a bracket in a link's text refuses the item: code is kept as it is, so its brackets can't be escaped. A commit
+ * link's text as the page shows it is prose since review pass 8, its brackets escaped (it was code to this rule at
+ * review pass 5).
  */
 function linkText(inner: Seg[]): Seg[] {
   for (const seg of inner) if (seg.t === "raw" && seg.code !== undefined && /[[\]]/.test(seg.code)) refuse(`a link whose text holds a bracket in code, which could read as a link of its own, ${UNREAD}`);
@@ -803,15 +827,19 @@ const COMMIT_HREF = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(
 const COMPARE_HREF = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})(?:[#?].*)?$/;
 
 /**
- * A link: `[text](<href>)` (`linkText`, `target`, review pass 4), or `<href>` where the page shows the address as its
- * text and the address starts with `http:`, `https:` or `mailto:` (an autolink, written as CommonMark's, review pass
- * 7: written bare, it ran into the text after it, `https://u.example/ok[after this](…)`). A link holding images alone (GitHub wraps each image in a link to its copy) is the images' markers,
- * its address dropped. A commit link shows the full id where the page shows the short one, and a range's link both
- * full ids. A commit link whose address holds no full id (a short id, a tag's or a branch's range, review pass 2)
- * shows its text as the page does, beside its address. A footnote's reference is `[^n]`; a footnote's way back is
- * dropped, inside a footnote alone. A link with no `href` (an anchor) is its text. The page shows a link's text alone,
- * an autolink's address, and a footnote's number: the brackets and the address are markers (review pass 3). A link
- * inside a link, which GitHub's HTML never nests, refuses the item (review pass 4).
+ * A link: `[text](<href>)` (`linkText`, `target`, review pass 4), or `<href>` (an autolink, CommonMark's form, review
+ * pass 7: written bare, it ran into the text after it, `https://u.example/ok[after this](…)`) where the page shows the
+ * address as its text and the address starts with `http:`, `https:` or `mailto:`. Since review pass 8 an autolink is
+ * written so only where its text is prose alone (no code, emphasis, image or line break, which `<href>` would drop) and
+ * where `target` changes nothing in the address and it holds no `&` before `#` or a letter: inside `<…>` a reader
+ * takes no escape and decodes a character reference (`&#x202E;`), so the text it shows could differ from the page's.
+ * Any other is `[text](<href>)`, its text escaped as prose. A link holding images alone (GitHub wraps each image in a
+ * link to its copy) is the images' markers, its address dropped. A commit link shows the full id where the page shows
+ * the short one, and a range's link both full ids. A commit link whose address holds no full id (a short id, a tag's
+ * or a branch's range, review pass 2) shows its text as the page does, beside its address. A footnote's reference is
+ * `[^n]`; a footnote's way back is dropped, inside a footnote alone. A link with no `href` (an anchor) is its text.
+ * The page shows a link's text alone, an autolink's address, and a footnote's number: the brackets and the address are
+ * markers (review pass 3). A link inside a link, which GitHub's HTML never nests, refuses the item (review pass 4).
  */
 function link(el: El, ctx: Ctx): Seg[] {
   checkAttrs(el);
@@ -838,9 +866,10 @@ function link(el: El, ctx: Ctx): Seg[] {
   const inner = inline(el.children, { ...ctx, commit, link: true });
   const flat = flatten(inner);
   if (modelOf(flat).replaceAll(IMAGE_MARKER, "").trim() === "") return inner;
-  // The text as the page shows it is the address (its escapes unread: `?a=1&b=2`'s `&` is escaped in the model's text),
-  // and the address starts with its scheme, as CommonMark's autolink does.
-  if (shownOf(flat) === href && /^(?:https?|mailto):/i.test(href)) return [markSeg(target(href), href)];
+  // The text as the page shows it is the address (its escapes unread), the text is prose alone, and the address starts
+  // with its scheme, as CommonMark's autolink does, and reads back as itself inside `<…>`.
+  const autolink = inner.every((seg) => seg.t === "text") && shownOf(flat) === href && /^(?:https?|mailto):/i.test(href) && target(href) === `<${href}>` && !/&[#A-Za-z]/.test(href);
+  if (autolink) return [markSeg(target(href), href)];
   return [markSeg("["), ...linkText(inner), markSeg(`](${target(href)})`)];
 }
 
@@ -871,10 +900,15 @@ function script(el: El, ctx: Ctx): Seg[] {
 /**
  * A code span, `<code>` or a typed `<tt>` outside a commit link (review pass 3: GitHub keeps one, drawn as code): its
  * text exactly, under code's rules (an element in it but GitHub's spans refused, a text character's selector refused).
+ * A line break in it refuses the item (review pass 8): the page draws one, and a code span can't carry it, as a
+ * Markdown reader reads the line after it as a line of its own (```` ``` ```` there opens a fence that runs past the
+ * span, and `# x` is a heading). GitHub's Markdown writes none in a code span, only typed HTML does; a code block is
+ * unaffected.
  */
 function codeEl(el: El): Seg[] {
   checkAttrs(el);
   const code = codeText(el);
+  if (/[\n\r]/.test(code)) refuse(`a line break inside inline code, which the model's text can't carry as code: the maintainer can use a code block`);
   codeSelector(code);
   if (SHOWN.test(code)) showsText = true;
   return [{ t: "raw", s: codeSpan(code), code }];
@@ -929,13 +963,10 @@ function inlineEl(el: El, ctx: Ctx): Seg[] {
       checkAttrs(el);
       const shown = plainText(el, []);
       if (SHOWN.test(shown)) showsText = true;
-      // Its text as code (review pass 5), so a bracket in it refuses the item as in a link's other code (`linkText`).
-      // It is written raw, not in a code span, so a backtick in it would open one across the link's end: refused
-      // (review pass 6), as git's names rarely hold one.
-      if (ctx.commit.length === 0) {
-        if (shown.includes("`")) refuse(`a commit link whose text holds a backtick, which could read as code across the link's end, ${UNREAD}`);
-        return [{ t: "raw", s: shown, code: shown }];
-      }
+      // Its text as prose (review pass 8), escaped as all prose is (`proseText`), so no `[`, `]`, backtick, `&` or `<`
+      // in a ref's name reads as a link, a code span or a character reference. Review passes 5 and 6 refused a bracket
+      // or a backtick in it instead, written raw, and let an `&` through.
+      if (ctx.commit.length === 0) return [{ t: "text", s: proseText(shown) }];
       const shorts = shown.split("...");
       if (shorts.length !== ctx.commit.length || shorts.some((s, i) => !/^[0-9a-f]{7,40}$/.test(s) || !ctx.commit![i].startsWith(s))) refuse(`a commit link whose text isn't its commit, ${UNSEEN}`);
       return [markSeg(ctx.commit.join("..."), shown)];
@@ -1267,19 +1298,20 @@ const DIRECTED_PART = (el: El): string => `a \`dir\` on ${tagName(el.tag)}, whic
 /**
  * A table: a `| a | b |` line for each row, a `| --- |` line after the head's rows, each cell's content on its row
  * (`cellText`). A table that may hold text out of view, laid out as the page lays it, is refused (the maintainer's call
- * 3, review passes 4 to 6: `tableGrid`). A head that isn't the table's first part, or a second head, is refused: the
+ * 3, review passes 4 to 8: `tableGrid`). A head that isn't the table's first part, or a second head, is refused: the
  * page draws a head on top, wherever the HTML puts it (review pass 1). A block in a cell but a paragraph (review pass
  * 5) is refused: GitHub's Markdown puts none there (its pipe tables hold a line of inline content), only typed HTML
  * does, and the grid doesn't lay one out (an `<hr>`, which may draw nothing there, would count as three columns of
  * text, `---`). A table inside a cell, a list, a code block, a quote, an alert and a suggestion are among them.
  *
  * A cell's line sits in its column (review passes 5 and 6) where its cell's `align` puts it (`left`, `center` or
- * `right`, read trimmed in any case; any other value refused); where the cell has none, a head's cell (`th`) centred,
- * as a browser centres one and GitHub's styles leave it, and a body's cell at the start of its line's direction: left,
- * or right where the line's paragraph, or the cell, has `dir="auto"` and a right-to-left first strong character
- * (`dirOf`). An `align` on a row, a table's head or body, or a paragraph in a cell is refused (`ALIGNED_PART`), and so
- * is a `dir` on a table, its head or body, or a row (`DIRECTED_PART`), and a table the page lays out right to left by
- * an enclosing `dir="auto"`: either reverses its columns, which the model's rows can't show.
+ * `right`, read exactly in any ASCII case and never trimmed, as a browser reads it, review pass 8: `alignValue`; any
+ * other value refused, `" right"` among them, which a browser ignores); where the cell has none, a head's cell (`th`)
+ * centred, as a browser centres one and GitHub's styles leave it, and a body's cell at the start of its line's
+ * direction: left, or right where the line's paragraph, or the cell, has `dir="auto"` and a right-to-left first strong
+ * character (`dirOf`). An `align` on a row, a table's head or body, or a paragraph in a cell is refused
+ * (`ALIGNED_PART`), and so is a `dir` on a table, its head or body, or a row (`DIRECTED_PART`), and a table the page
+ * lays out right to left by an enclosing `dir="auto"`: either reverses its columns, which the model's rows can't show.
  */
 function table(el: El, ctx: Ctx): string {
   checkAttrs(el);
@@ -1295,9 +1327,10 @@ function table(el: El, ctx: Ctx): string {
     const cells = onlyElements(tr).map((cell) => {
       if (cell.tag !== "td" && cell.tag !== "th") refuse(`${tagName(cell.tag)} directly inside a table's row, ${UNREAD}`);
       checkAttrs(cell);
-      const given = attr(cell, "align")?.trim().toLowerCase();
-      if (given !== undefined && given !== "left" && given !== "center" && given !== "right") refuse(`a cell aligned by an \`align\` the runner doesn't lay out, ${UNREAD}`);
-      const alignOf = (rtl: boolean): Align => (given as Align | undefined) ?? (cell.tag === "th" ? "center" : rtl ? "right" : "left");
+      const raw = attr(cell, "align");
+      const given = raw === undefined ? undefined : alignValue(raw);
+      if (raw !== undefined && given === undefined) refuse(`a cell aligned by an \`align\` the runner doesn't lay out, ${UNREAD}`);
+      const alignOf = (rtl: boolean): Align => given ?? (cell.tag === "th" ? "center" : rtl ? "right" : "left");
       // The cell's paragraphs, each with its own direction, and its inline content between them with the cell's.
       const parts: { text: string; rtl: boolean }[] = [];
       let run: Node[] = [];
