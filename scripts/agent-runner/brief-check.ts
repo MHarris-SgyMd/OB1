@@ -398,10 +398,10 @@ export async function selfCheck(): Promise<number> {
         ['<p dir="auto">Costs $5 more, and $x$ when GitHub drew no math.</p>', "Costs $5 more, and $x$ when GitHub drew no math."],
         ['<pre class="notranslate"><code class="notranslate">cat &lt;&lt;EOF\n$HOME\nEOF\n</code></pre>', "```\ncat <<EOF\n$HOME\nEOF\n```"],
         ['<div class="highlight highlight-source-cs" dir="auto"><pre class="notranslate"><span class="pl-smi">int</span> <span class="pl-s1">x</span>;</pre></div>', "```cs\nint x;\n```"],
-        ['<p dir="auto">Run <code class="notranslate">cp &lt;path&gt; .</code>, and keep n&lt;limit here.</p>', "Run `cp <path> .`, and keep n<limit here."],
+        ['<p dir="auto">Run <code class="notranslate">cp &lt;path&gt; .</code>, and keep n&lt;limit here.</p>', "Run `cp <path> .`, and keep n\\<limit here."],
       ];
       const items = passes.map(([html]) => ofHtml(html));
-      ok(feedbackProblem(items) === null && briefed(items).every((b) => passes.every(([, text]) => b.includes(text))), "`Promise<void>`, `$HOME` and `&amp;` in code, a price and a `$` GitHub drew no math with, a heredoc in a block, a `c#` block and `<path>` and `n<limit` reach the model as the page shows them (the stopgap's costs)");
+      ok(feedbackProblem(items) === null && briefed(items).every((b) => passes.every(([, text]) => b.includes(text))), "`Promise<void>`, `$HOME` and `&amp;` in code, a price and a `$` GitHub drew no math with, a heredoc in a block, a `c#` block, `<path>` in code, and `n<limit` in prose, escaped `n\\<limit` (review pass 5), reach the model as the page shows them (the stopgap's costs)");
       // What bodyText carried though the page hides or draws it: refused from the HTML, the item named.
       const said = (html: string): string | null => feedbackProblem([ITEMS[0], ofHtml(html)]);
       ok(said('<p dir="auto">Then <math-renderer class="js-inline-math" style="display: inline-block" data-run-id="x">$\\phantom{push}$</math-renderer>.</p>')?.includes("R2 holds math GitHub draws from its source (a `math-renderer`)") === true, "math GitHub rendered is refused, the item named");
