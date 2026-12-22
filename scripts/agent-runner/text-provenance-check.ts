@@ -153,6 +153,13 @@ export async function selfCheck(): Promise<number> {
     await ok(() => first.length === 3 && first[2].verdict === "unknown" && first[2].why === `not checked: the dry run checks ${SOURCE_CHECKS} sources at most`
       && second[0].verdict === "holds" && second[1].verdict === "unknown" && s.calls.length === 2,
       "a source is checked once, a repeat in any case skipped and one another ticket cited answered as it was; once the budget is spent the rest can't say, said so, and no request is sent");
+    // A bare number shares no answer with the same number cited with its repository, in either order (the boyscout
+    // read of review pass 3: it was keyed as the config's repository's, so a bare number read holds).
+    const prS = stub(() => json({ number: 12, state: "closed", merged_at: "2026-12-20T00:00:00Z", base: { ref: "main" }, user: { login: "The-Maintainer" } }));
+    const fullFirst = await checkSources(prS.fetch, CFG, "a-token", [{ kind: "pr", ref: "Owner/Repo#12" }, { kind: "pr", ref: "12" }], newBudget("a-token"));
+    const bareFirst = await checkSources(prS.fetch, CFG, "a-token", [{ kind: "pr", ref: "#12" }, { kind: "pr", ref: "owner/repo#12" }], newBudget("a-token"));
+    await ok(() => fullFirst.map((c) => c.verdict).join() === "holds,unknown" && bareFirst.map((c) => c.verdict).join() === "unknown,holds" && prS.calls.length === 2,
+      "a bare number is answered for itself, before or after the same pull request cited with its repository: it can't say, and the cited one holds");
     const quiet = stub(() => json({}));
     const b0 = newBudget(null);
     const sent0 = await checkSources(quiet.fetch, { ...CFG, maintainerGithubLogin: null } as Config, null, Array.from({ length: 12 }, (_, i) => ({ kind: "pr", ref: `owner/repo#${i + 1}` })), b0);

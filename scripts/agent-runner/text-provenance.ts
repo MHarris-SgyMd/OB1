@@ -117,11 +117,15 @@ export async function readTextProvenance(fetchImpl: Fetch, cfg: Config, key: str
 const PR_REF = /^(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#|#)?([1-9][0-9]{0,9})$/;
 const SHA = /^[0-9a-f]{7,40}$/i;
 
-/** A source's identity for the shared cache: a pull request by its repository and number, a commit by its sha. */
+/**
+ * A source's identity for the shared cache: a pull request by its repository and number, a commit by its sha. A bare
+ * number is its own key: it names no repository and can't say, so it may share no answer with a cited one (the
+ * boyscout read of review pass 3).
+ */
 function sourceKey(cfg: Config, s: TextSource): string {
   if (s.kind === "pr") {
     const m = PR_REF.exec(s.ref);
-    if (m) return `pr ${(m[1] ?? cfg.repo).toLowerCase()}#${m[2]}`;
+    if (m) return m[1] === undefined ? `pr #${m[2]}` : `pr ${m[1].toLowerCase()}#${m[2]}`;
   }
   return `${s.kind} ${s.kind === "commit" ? s.ref.toLowerCase() : s.ref}`;
 }
