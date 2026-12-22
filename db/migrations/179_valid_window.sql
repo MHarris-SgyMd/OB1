@@ -50,9 +50,13 @@
 --      ob1_window_close_of differs from its valid_until, appends an update
 --      event whose diff is {valid_until: {before, after}} under the caller's
 --      ob1.actor and projects it. Returns what it did. sleep.ts runs it.
---      An event that moves the window alone leaves the row's updated_at
---      where it was: a close is not an edit, and a client's
---      if_unchanged_since must not read stale for it (the projector's rule).
+--      Its event (marked background 'windows', the window alone) leaves the
+--      row's updated_at where it was: a close is not an edit, and a client's
+--      if_unchanged_since must not read stale for it (the projector's rule;
+--      a raw or stated window write moves it, as any edit does). It does
+--      move the thought's newest audit seq, the version SMD-3900's
+--      revalidate compares: a thought superseded since answers unmoved until
+--      the pass closes its window, then moved (decided 2026-12-21).
 --   6. The grants carried to the roles that hold them: the queue's INSERT to
 --      every role inserting into thoughts (the trigger runs as the writer,
 --      and only a write that moves a window reaches its INSERT), the pass's
@@ -450,11 +454,17 @@ BEGIN
                                  WHEN p_embedding IS NOT NULL THEN p_embedding_model
                                  WHEN (e.diff->>'embedding_present') = 'false' THEN NULL
                                  ELSE t.embedding_model END,
-      -- 179 (SMD-2011): an event that moves the window alone leaves updated_at
-      -- where it was. A close is the window pass's, not an edit: moving the
-      -- stamp would make a client's if_unchanged_since read stale (review
-      -- pass 1). An empty diff (046's declared event) moves it as before.
-      updated_at          = CASE WHEN e.diff <> '{}'::jsonb
+      -- ob1:window-close-keeps-updated-at — a CONTRACT SENTINEL, not prose (the
+      -- 014 convention); test-schema [162] reads it. 179 (SMD-2011): the window
+      -- pass's own event — marked background 'windows', moving the window
+      -- alone — leaves updated_at where it was. A close is the pass's, not an
+      -- edit: moving the stamp would make a client's if_unchanged_since read
+      -- stale (review pass 1). Keyed on the pass's mark and not on the diff's
+      -- shape: a raw write of the window moves updated_at live (001's stamp),
+      -- and a writer stating a window (SMD-2011 PR 3) edits the thought, so
+      -- both move it here too, and a fold matches the live row (review pass 2).
+      updated_at          = CASE WHEN e.actor_context->>'background' = 'windows'
+                                  AND e.diff <> '{}'::jsonb
                                   AND NOT EXISTS (SELECT 1 FROM jsonb_object_keys(e.diff) k WHERE k NOT IN ('valid_from', 'valid_until'))
                                  THEN t.updated_at ELSE e.created_at END
     WHERE t.id = e.thought_id;
@@ -499,7 +509,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION ob1_project_thought_event(uuid, vector, text, boolean) IS
-  'The projector (SMD-1997, step 2): applies one thought_audit event to the thoughts row — capture -> INSERT (the row''s created_at from the event when it carries one, else the event''s own), update -> UPDATE by the event''s afters (refused, SQLSTATE OB003, when no row stands: the event is out of order or the row went around the log), delete -> DELETE (a row already gone is nothing to refuse) — and returns the thought id. Live, the audit trigger holds the event to be the thought''s latest by seq (SQLSTATE OB002): a re-projection of an earlier event would roll the row back with no event. A replay (p_replay) is the table owner''s alone (insufficient_privilege otherwise), exempt from the live rules. A fold replays in the log''s order — seq since ob1_config.audit_seq_exact_since, (created_at, seq) before it (055''s rule; created_at is the transaction''s clock and inverts a row''s history). Faithful, not corrective: a key the event does not move stays, a vector the event does not flip stays unless (on a replay) ob1_embedding_snapshot holds one for the new text; live, the caller''s vector and label are written. Refuses a capture event without content (SQLSTATE OB003). Announces itself in ob1.projecting (the event id), ob1.projecting_thought and ob1.projecting_replay so the audit trigger checks instead of appending and 001''s stamp yields; runs 050''s stamp under ob1.actor_amend = ''backfill''; clears ob1.event; on a replay runs the citation guard in detach mode. Clears the three and restores ob1.actor_amend and ob1.cited_delete before returning. Called by upsert_thought, update_thought and delete_thought (live) and by the fold (SMD-2117, p_replay). Since 179 it writes valid_from and valid_until from the diff, a capture''s value or an update''s after, and an update moving them alone leaves updated_at as it was (SMD-2011); ob1_close_windows calls it too. Migration 060 / SMD-2116; 179 / SMD-2011.';
+  'The projector (SMD-1997, step 2): applies one thought_audit event to the thoughts row — capture -> INSERT (the row''s created_at from the event when it carries one, else the event''s own), update -> UPDATE by the event''s afters (refused, SQLSTATE OB003, when no row stands: the event is out of order or the row went around the log), delete -> DELETE (a row already gone is nothing to refuse) — and returns the thought id. Live, the audit trigger holds the event to be the thought''s latest by seq (SQLSTATE OB002): a re-projection of an earlier event would roll the row back with no event. A replay (p_replay) is the table owner''s alone (insufficient_privilege otherwise), exempt from the live rules. A fold replays in the log''s order — seq since ob1_config.audit_seq_exact_since, (created_at, seq) before it (055''s rule; created_at is the transaction''s clock and inverts a row''s history). Faithful, not corrective: a key the event does not move stays, a vector the event does not flip stays unless (on a replay) ob1_embedding_snapshot holds one for the new text; live, the caller''s vector and label are written. Refuses a capture event without content (SQLSTATE OB003). Announces itself in ob1.projecting (the event id), ob1.projecting_thought and ob1.projecting_replay so the audit trigger checks instead of appending and 001''s stamp yields; runs 050''s stamp under ob1.actor_amend = ''backfill''; clears ob1.event; on a replay runs the citation guard in detach mode. Clears the three and restores ob1.actor_amend and ob1.cited_delete before returning. Called by upsert_thought, update_thought and delete_thought (live) and by the fold (SMD-2117, p_replay). Since 179 it writes valid_from and valid_until from the diff, a capture''s value or an update''s after, and the window pass''s own event (background ''windows'', the window alone) leaves updated_at as it was (SMD-2011); ob1_close_windows calls it too. Migration 060 / SMD-2116; 179 / SMD-2011.';
 
 -- ---------------------------------------------------------------------------
 -- 6. The audit trigger (060's, carried whole): the window in the diff it

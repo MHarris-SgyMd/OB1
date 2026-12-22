@@ -3187,10 +3187,12 @@ cleared pointer reopens it, but not inside the write that moves the pointer:
 the row trigger `thoughts_window_queue` queues the older thought in
 `ob1_window_queue`, and `ob1_close_windows`, which `sleep.ts` runs at each
 idle poll and each period's start, closes or reopens each queued window as an
-update event of its own, marked background and carrying no key's name; an
-event that moves the window alone leaves the row's `updated_at`, so a
-client's `if_unchanged_since` does not read stale for it, and
-`thought_changes` says "valid window" for it.
+update event of its own, marked background and carrying no key's name. That
+event leaves the row's `updated_at`, so a client's `if_unchanged_since` does
+not read stale for it (a raw or stated window write moves it, as any edit
+does); it does move the thought's newest audit seq, so SMD-3900's revalidate
+answers a thought superseded since as moved once the pass has closed its
+window; and `thought_changes` says "valid window" for it.
 Closing it in the writer would lock the older thought, and 104's lock order
 has a delete of the newer one and another key's edit of the older one wait on
 each other; the pass takes rows with `SKIP LOCKED` and waits on no thought.
@@ -3201,7 +3203,8 @@ the queue's `INSERT` to every role inserting into `thoughts`, and the pass's
 lock needs `UPDATE`); a write that moves no window never reaches the
 trigger's insert. Preflight's `window pass` row reads that the bodies stand
 and what the queue holds, and warns once its oldest row is a day old:
-nothing has drained it. The
+nothing has drained it. Sleep wants every group (`migrate.ts --grant
+<role>`), the pass the worker and capture groups among them. The
 reads that label a closed window, a valid-now flag and a `valid_at` read
 are SMD-2011's next PR.
 

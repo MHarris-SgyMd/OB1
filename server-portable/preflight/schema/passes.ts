@@ -14,6 +14,7 @@ import type { Base } from "./state.ts";
 import type { Out as EmbeddingOut } from "./embedding.ts";
 import type { Out as CaptureOut } from "./capture.ts";
 import { PART_DECISIONS_FILE, allWaitWords, reembedDownRemedy } from "./shared.ts";
+import { sqlState } from "../../sqlstate.ts";
 
 /** The rows this area adds, in the order it first adds each: its part of DIRECT_CHECKS (index.ts). */
 export const CHECKS = ["re-embed pass", "consolidate pass", "proposals", "settled parts", "retag pass", "priority findings", "threads", "window pass"];
@@ -992,13 +993,17 @@ export async function check(ctx: Context, s: Base & Pick<EmbeddingOut, "columnWi
     } else {
       const queued = await sql`SELECT count(*)::int AS n, extract(epoch FROM now() - min(queued_at))::bigint AS oldest_s FROM ob1_window_queue`
         .then((r) => (r as { n: number; oldest_s: number | null }[])[0], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
-      if (queued instanceof Error) {
+      if (queued instanceof Error && sqlState(queued) === "42501") {
         // The queue is the worker group's to read; a server's role need not hold it (review pass 1).
         add("window pass", "ok", `the bodies stand; the queue is not read by this role (${queued.message}) — it is the worker group's, which sleep's role holds`);
+      } else if (queued instanceof Error) {
+        // Any other failure is not a role's want (review pass 2: a dropped table or a timeout read as ok).
+        add("window pass", "warn", `the bodies stand, but the queue could not be read: ${queued.message}`,
+            "The row reads ob1_window_queue; the message says why it failed. Migration 179 makes the table: cd db && bun migrate.ts --url <the owner's connection string> applies it, or re-runs it where the ledger records it.");
       } else if (queued.n > 0 && Number(queued.oldest_s ?? 0) > WINDOW_STALE_S) {
         // Rows a day old: nothing drains the queue — sleep is not run, or its pass stopped (review pass 1).
-        add("window pass", "warn", `the bodies stand, but ${queued.n} queued row(s) wait, the oldest ${fmtAge(Number(queued.oldest_s))} old: nothing has run the window pass since, so those thoughts' windows are where they were`,
-            "Run the sleep scheduler, which runs the pass at each idle poll: the coordinator runs it where OB1_PASSES names sleep, or cd db && bun sleep.ts by hand, under a role holding the worker and capture groups (bun migrate.ts --grant <role> --groups worker,capture). Its log says `window pass: …` when the role lacks them.");
+        add("window pass", "warn", `the bodies stand, but ${queued.n} queued row(s) wait, the oldest ${fmtAge(Number(queued.oldest_s))} old: the window pass has not taken them, so those thoughts' windows are where they were — sleep is not running, its pass stopped, or one work period has held it that long (it runs at idle polls and at a period's start)`,
+            "Run the sleep scheduler, which runs the pass at each idle poll and each period's start: the coordinator runs it where OB1_PASSES names sleep, or cd db && bun sleep.ts by hand, under a role holding every group (bun migrate.ts --grant <role>). Its log says `window pass: …` when the pass stopped, and why; the sleep row says whether a period is running.");
       } else {
         add("window pass", "ok", queued.n === 0
           ? "the bodies stand and the queue is empty: every window is where its pointers put it"

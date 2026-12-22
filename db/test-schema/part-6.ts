@@ -5751,7 +5751,7 @@ console.log("\n[162] Migration 179: a thought's valid window on its row — vali
   const link = async (id: string, to: string | null, actor: Record<string, unknown>) =>
     one(`SELECT update_thought($1::uuid, NULL, NULL, NULL, NULL, NULL, $2::jsonb, NULL, $3::jsonb, NULL)`, [id, J(actor), J({ supersedes: to })]);
   const raised = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return "no raise"; } catch (e) { return (e as Error).message; } };
-  const cap = captureAs(161);
+  const cap = captureAs(162);
   try {
     await reapply(file.slice(0, 3));
     // What the sections before this one queued, and the re-apply's backfill, drained first.
@@ -5778,9 +5778,9 @@ console.log("\n[162] Migration 179: a thought's valid window on its row — vali
         && /ob1:projection-checked-against-its-event/.test(await src("thoughts_write_audit()")) && /ob1:capture-event-carries-content/.test(await src("thoughts_write_audit()")),
       "each body holds its sentinel, and the audit trigger carried whole keeps 060's and 055's");
 
-    const HOOK = { name: "hook-161", agent_id: await agent("8", "hook-161", "capture"), via: "test-door", scope: "capture" };
-    const WRITER = { name: "writer-161", agent_id: await agent("9", "writer-161", "write"), via: "test-door" };
-    const REVIEWER = { name: "consolidate-161", via: "consolidate", session: "job-161" };
+    const HOOK = { name: "hook-162", agent_id: await agent("8", "hook-162", "capture"), via: "test-door", scope: "capture" };
+    const WRITER = { name: "writer-162", agent_id: await agent("9", "writer-162", "write"), via: "test-door" };
+    const REVIEWER = { name: "consolidate-162", via: "consolidate", session: "job-162" };
 
     // A capture's pointer: queued, the window open until the pass, then closed at the newer thought's start.
     const A = await cap("[162] the deploy runs on Fridays", WRITER);
@@ -5817,7 +5817,7 @@ console.log("\n[162] Migration 179: a thought's valid window on its row — vali
     const W = await cap("[162] the writer's rota: weekly", WRITER);
     const C = await cap("[162] the hook's rota: daily", HOOK);
     const N = await cap("[162] the hook's next word on the rota", HOOK, C);
-    const propose = await one<{ id: string }>(`SELECT record_supersession_proposal($1::uuid, $2::uuid, 'newer_supersedes_older', 0.9, '[162]', 0.9, 'consolidate:stub@p161') AS id`, [W, C]);
+    const propose = await one<{ id: string }>(`SELECT record_supersession_proposal($1::uuid, $2::uuid, 'newer_supersedes_older', 0.9, '[162]', 0.9, 'consolidate:stub@p162') AS id`, [W, C]);
     const p5 = await pass();
     assert(p5.closed === 1 && await closedAt(C, N), `the hook's capture-scoped pointer closes C's window (${J(p5)})`);
     const accepted = await one<{ r: { ok: boolean } }>(`SELECT review_supersession_proposal($1::uuid, 'accept', NULL, NULL, $2::jsonb, false) AS r`, [propose.id, J(REVIEWER)]);
@@ -5853,6 +5853,21 @@ console.log("\n[162] Migration 179: a thought's valid window on its row — vali
     assert(rawEndEv.action === "update" && J(Object.keys(rawEndEv.diff)) === J(["valid_until"]) && (rawEndEv.diff.valid_until as { before: unknown; after: unknown }).before === null
         && typeof (rawEndEv.diff.valid_until as { after: unknown }).after === "string",
       `…and so is a raw write of valid_until (${J(rawEndEv.diff)})`);
+    // Review pass 2: only the window pass's own event keeps updated_at. A raw write of the window moves it (001's stamp,
+    // its event's time), and a replay of that event writes the same stamp back, so a fold matches the live row.
+    const rawStamp = await one<{ moved: boolean; ev: string; at: string }>(`SELECT t.updated_at = a.created_at AS moved, a.id::text AS ev, a.created_at::text AS at
+        FROM thoughts t JOIN LATERAL (SELECT id, created_at FROM thought_audit WHERE thought_id = t.id ORDER BY seq DESC LIMIT 1) a ON true WHERE t.id = $1::uuid`, [rawEnd]);
+    let foldStamp = "not run";
+    await db.transaction(async (tx) => {
+      await tx.exec(`SET LOCAL session_replication_role = replica`);
+      await tx.query(`UPDATE thoughts SET updated_at = '2000-01-01T00:00:00Z' WHERE id = $1::uuid`, [rawEnd]);
+      await tx.exec(`SET LOCAL session_replication_role = origin`);
+      await tx.query(`SELECT ob1_project_thought_event($1::uuid, NULL, NULL, true)`, [rawStamp.ev]);
+      foldStamp = (await tx.query<{ ok: boolean }>(`SELECT updated_at = $2::timestamptz AS ok FROM thoughts WHERE id = $1::uuid`, [rawEnd, rawStamp.at])).rows[0].ok ? "the event's time" : "another time";
+      await tx.rollback();
+    });
+    assert(rawStamp.moved && foldStamp === "the event's time" && /ob1:window-close-keeps-updated-at/.test(await src("ob1_project_thought_event(uuid, vector, text, boolean)")),
+      `a raw write of the window moves updated_at to its event's time, and a replay of it writes the same stamp back (${rawStamp.moved} | ${foldStamp})`);
     const p9 = await pass();
     assert(p9.taken === 1 && p9.unchanged === 1
         && (await one<{ ok: boolean }>(`SELECT valid_until = created_at AS ok FROM thoughts WHERE id = $1::uuid`, [backNew])).ok,

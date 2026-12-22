@@ -2055,7 +2055,7 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
   if (windowRead === null) { err(STOPPED_EARLY); return 130; }
   /** Whether the polls run the window pass: off for this process once a call is refused its privilege. A dry run writes nothing. */
   let windows = windowRead === "yes" && !opts.dryRun;
-  if (windowRead === "denied" && !opts.dryRun) err("  window pass: this role lacks what it takes (EXECUTE on ob1_close_windows, the worker group's SELECT, INSERT, UPDATE and DELETE on ob1_window_queue, the capture group's UPDATE on thoughts and INSERT on thought_audit: cd db && bun migrate.ts --grant <role> --groups worker,capture) — no supersession closes a window; a running scheduler takes it up once restarted");
+  if (windowRead === "denied" && !opts.dryRun) err("  window pass: this role lacks what it takes (EXECUTE on ob1_close_windows, the worker group's SELECT, INSERT, UPDATE and DELETE on ob1_window_queue, the capture group's UPDATE on thoughts and INSERT on thought_audit; sleep's other steps want every group: cd db && bun migrate.ts --grant <role>) — no supersession closes a window; a running scheduler takes it up once restarted");
   /** When the window pass last failed, so a failing call is tried again only after WINDOW_RETRY_MS (0: never failed). */
   let windowFailedAt = 0;
   /**
@@ -2096,7 +2096,7 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
       const code = (e as { errno?: string }).errno;
       if (code === "42501" || code === "42883") {
         windows = false;
-        err(`  window pass: ${(e as Error).message} — the window pass stops for this process${code === "42501" ? "; grant the role the worker and capture groups (cd db && bun migrate.ts --grant <role> --groups worker,capture) and restart the scheduler" : ""}`);
+        err(`  window pass: ${(e as Error).message} — the window pass stops for this process${code === "42501" ? "; grant the role every group, as sleep's other steps want (cd db && bun migrate.ts --grant <role>), and restart the scheduler" : ""}`);
       } else {
         windowFailedAt = Date.now();
         err(`  window pass: ${(e as Error).message} — tried again in ${WINDOW_RETRY_MS / 60_000} minutes`);

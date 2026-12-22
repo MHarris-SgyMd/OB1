@@ -4215,8 +4215,8 @@ else {
     let young: Awaited<ReturnType<typeof run>>;
     try { young = await run(SQL_ENV); } finally { await claims.unsafe(`DELETE FROM ob1_window_queue WHERE queued_at > now() - interval '1 hour'`); }
     assert(/✓  window pass\s+the bodies stand and the queue is empty/.test(fresh.out)
-        && /!  window pass\s+the bodies stand, but 1 queued row\(s\) wait, the oldest 2 d old: nothing has run the window pass since/.test(stale.out)
-        && /Run the sleep scheduler, which runs the pass at each idle poll[^\n]*--groups worker,capture/.test(stale.out)
+        && /!  window pass\s+the bodies stand, but 1 queued row\(s\) wait, the oldest 2 d old: the window pass has not taken them[^\n]*one work period has held it that long/.test(stale.out)
+        && /Run the sleep scheduler, which runs the pass at each idle poll and each period.s start[^\n]*under a role holding every group \(bun migrate\.ts --grant <role>\)/.test(stale.out)
         && /✓  window pass\s+the bodies stand; 1 queued row\(s\) for sleep's window pass, the oldest \d+ s old/.test(young.out),
       `the window pass row: empty reads empty, a fresh row its age, a row two days old warns that nothing drains the queue, naming sleep and its groups (${row(fresh.out, "window pass").trim().slice(0, 120)} | ${row(stale.out, "window pass").trim().slice(0, 160)} | ${row(young.out, "window pass").trim().slice(0, 120)})`);
   }
