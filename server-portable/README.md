@@ -2634,12 +2634,13 @@ reach it, each over REST and MCP alike:
   approval's answer carries the class as `provenance`. In the read, such an approval is
   not live (`untrusted_text`) while its text is not trusted, and shows `textClass` and
   `textUnchecked`, the commits and pull requests the class rests on, which the runner
-  is to check before it takes the ticket (SMD-5001 PR 3; the runner's dry run checks them; nothing gates on them until SMD-5002). An
-  operator's approval reads no provenance. Applying 176 leaves every agent approval given
-  before it not live, its text having no record, until a record makes the text trusted
-  (`record_ticket_text`, below: the operator's vouch, or a record citing trusted sources);
-  the operator's own approval of the ticket is live meanwhile. In the read, a decider's
-  kind is the lower of the kind stored on the approval and the kind now.
+  is to check before it takes the ticket (SMD-5001 PR 3; the runner's dry run checks them;
+  nothing gates on them until SMD-5002). An operator's approval reads no provenance.
+  Applying 176 leaves every agent approval given before it not live, its text having no
+  record, until a record makes the text trusted (`record_ticket_text`, below: the
+  operator's vouch, or a record citing trusted sources); the operator's own approval of
+  the ticket is live meanwhile. In the read, a decider's kind is the lower of the kind
+  stored on the approval and the kind now.
 
 Their refusals:
 
@@ -2695,15 +2696,16 @@ and MCP alike (SMD-5001 PR 2):
   lower-cased, a ticket key upper-cased, a pull request's bare `#` dropped, so `#12` is
   `12`, and its `owner/repo` lower-cased; a control character in a ref a space). A
   `thought` counts when the thought is at operator trust; a `commit` or `pr` is recorded
-  unchecked, for the runner to check (SMD-5001 PR 3; the runner's dry run checks them; nothing gates on them until SMD-5002;
-  its check can't say of a short sha or a bare number, so cite a full sha and `owner/repo#12`); a `ticket`
-  counts when its own text is trusted, one level deep; any other kind is outside. 176
-  classes a ref of one of these four kinds in another shape outside; the server refuses it
-  instead (`REFUSED_PROVENANCE_INPUT`, `sources`), naming the shapes, so a pull request
-  given as its URL is said rather than tainting the text (a link is kind `url`). It
-  refuses as well a kind that is not ASCII letters and underscores (Postgres's `lower()`
-  folds some other letters onto ASCII ones where JavaScript's does not), and a ticket
-  citing itself, which 176 classes outside once the copy holds the text.
+  unchecked, for the runner to check (SMD-5001 PR 3; the runner's dry run checks them;
+  nothing gates on them until SMD-5002; its check can't say of a short sha or a bare
+  number, so cite a full sha and `owner/repo#12`); a `ticket` counts when its own text is
+  trusted, one level deep; any other kind is outside. 176 classes a ref of one of these
+  four kinds in another shape outside; the server refuses it instead
+  (`REFUSED_PROVENANCE_INPUT`, `sources`), naming the shapes, so a pull request given as
+  its URL is said rather than tainting the text (a link is kind `url`). It refuses as well
+  a kind that is not ASCII letters and underscores (Postgres's `lower()` folds some other
+  letters onto ASCII ones where JavaScript's does not), and a ticket citing itself, which
+  176 classes outside once the copy holds the text.
 - **The class.** `trusted` by the operator when an operator key's open record cites no
   source, whatever any other record says; otherwise `outside` when any open record is (an
   outside source, an agent key's record citing nothing, a writer of neither kind),

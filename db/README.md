@@ -3219,15 +3219,16 @@ for a decider not of operator kind alone: such a decider approving text that is
 not trusted is refused `UNTRUSTED_TEXT`, its outcomes carrying the class as
 `provenance`, and its approval is not live (`untrusted_text`) while its text is
 not trusted, the read showing `text_class` and `text_unchecked`, the GitHub
-sources the runner is to check (SMD-5001 PR 3; the runner's dry run checks them; nothing gates on them until SMD-5002). The
-decider's kind there is the lower of the kind stored on the approval and the
-kind now, as a writer's is. An operator's approval reads no provenance, as
-before. Append-only but for closing a window, by trigger. The claims group gains
-`SELECT, INSERT, UPDATE` on the table, carried as 174's grants are. Once 176 is
-applied, every agent approval given before it reads not live, its text having no
-record, until a record makes the text trusted (the operator's vouch, or a record
-citing trusted sources); the operator's own approval of the ticket is live
-meanwhile. Needs 008, 010, 046, 073, 115 and 174; a re-apply keeps every row.
+sources the runner is to check (SMD-5001 PR 3; the runner's dry run checks them;
+nothing gates on them until SMD-5002). The decider's kind there is the lower of
+the kind stored on the approval and the kind now, as a writer's is. An
+operator's approval reads no provenance, as before. Append-only but for closing
+a window, by trigger. The claims group gains `SELECT, INSERT, UPDATE` on the
+table, carried as 174's grants are. Once 176 is applied, every agent approval
+given before it reads not live, its text having no record, until a record makes
+the text trusted (the operator's vouch, or a record citing trusted sources); the
+operator's own approval of the ticket is live meanwhile. Needs 008, 010, 046,
+073, 115 and 174; a re-apply keeps every row.
 test-schema [160], test-upgrade [20dg].
 
 Migration 157 has the agenda name a blocked item at or above its first row's

@@ -5037,7 +5037,7 @@ const approvalLine = (a: Approval) =>
   + `${a.policy ? ` under ${quoted(a.policy, 80)}` : ""}${a.reasons ? `: ${quoted(a.reasons, 160)}` : ""}`
   + ` (title ${a.titleSha256.slice(0, 12)}…, description ${a.descriptionSha256.slice(0, 12)}…, as copied ${a.textCopiedAt}`
   + `${a.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(a.linearUpdatedAt, 40)}` : ""})`;
-/** The GitHub sources a text rests on, which nothing checks until SMD-5001 PR 3 gives the runner its check. */
+/** The GitHub sources a text rests on, which the runner's dry run checks (SMD-5001 PR 3); nothing gates on them until SMD-5002. */
 const uncheckedSources = (n: number) =>
   `${n} GitHub source${n === 1 ? "" : "s"} the runner is to check before it takes the ticket (SMD-5001 PR 3; the runner's dry run checks them; nothing gates on them until SMD-5002)`;
 const approvalState = (a: Approval) =>

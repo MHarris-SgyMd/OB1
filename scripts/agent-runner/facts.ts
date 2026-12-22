@@ -55,7 +55,9 @@ export type Config = {
   restUrl: string | null;
   /**
    * The maintainer's GitHub login (SMD-5325): only feedback written under it on a draft PR is read for a rework round
-   * (docs, "Responding to review"). Null until set, and while it is null no rework ticket is taken.
+   * (docs, "Responding to review"), and a pull request a ticket's text cites holds only when opened under it
+   * (SMD-5001 PR 3, text-provenance.ts). Null until set, and while it is null no rework ticket is taken and the dry
+   * run can't say of a pull request source.
    */
   maintainerGithubLogin: string | null;
   /**

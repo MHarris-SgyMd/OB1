@@ -7,6 +7,8 @@
  * is select.ts's; the readers are facts.ts's; the README beside this file has the config and the criteria. After the
  * selection it reads for rework too (SMD-5325, rework-reads.ts): the agent-rework board, the runner's run records and
  * claims' token files, and each reached PR's feedback through GitHub's GraphQL API, and shows those verdicts first.
+ * And it reads whose words each ticket holds (SMD-5001 PR 3, text-provenance.ts): its text's class from the stable
+ * brain, and a check on GitHub of each source a trusted class rests on; the selection reads none of it.
  *
  *   bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/dry-run.ts   # the config in ~/.config/open-brain/agent-runner/
  *     … --config <path> reads another config, and … --json prints the verdicts as JSON
@@ -401,7 +403,9 @@ export type Deps = {
  * would take, the board its verdicts were read from and the approvals they were held to (the tick takes its tickets
  * from them, cut 3c-2b; SMD-5000 PR 2a). `labelled`, when asked for, is the tickets labelled `agent-ready` that no
  * approval counts for. `rework`, when it was read, is the rework rule's verdicts (SMD-5325) apart from those: nothing
- * else in the answer reads them.
+ * else in the answer reads them. `provenance`, when asked for, is each ticket's text class and its GitHub sources'
+ * checks (SMD-5001 PR 3), and `provenanceNote` why the reads stopped or how many tickets went unread; the selection
+ * reads neither until SMD-5002.
  */
 export type DryRun = { tickets: number; claimsNote: string | null; approvalsNote: string | null; taken: string | null; verdicts: Verdict[]; board: Board; approvals: ApprovalFacts; labelled?: string[]; labelledNote?: string; rework?: ReworkRead; provenance?: Record<string, { read: ProvenanceRead; checks: SourceCheck[] }>; provenanceNote?: string };
 
@@ -462,7 +466,8 @@ export async function dryRun(cfg: Config, deps: Deps): Promise<DryRun> {
       const read = await readTextProvenance(deps.fetch, cfg, deps.keys.brain, v.identifier, v.approval ? { titleSha256: v.approval.titleSha256, descriptionSha256: v.approval.descriptionSha256 } : null);
       // A trusted text's sources alone are checked: no check makes an outside text trusted (review pass 1).
       out.provenance[v.identifier] = { read, checks: !("unreadable" in read) && read.class === "trusted" ? await checkSources(deps.fetch, cfg, deps.keys.github, read.unchecked, budget) : [] };
-      // No route on the brain, or a request that failed: no later read does better, so they stop (a hung brain costs one time limit).
+      // No REST URL, key or route for the brain, or a request that failed: no later read does better, so they stop (a hung
+      // brain costs one time limit).
       if ("unreadable" in read && read.final) {
         out.provenanceNote = `whose words a ticket holds stopped after ${v.identifier}, as ${read.unreadable}`;
         break;
@@ -1687,6 +1692,7 @@ async function selfCheck(): Promise<number> {
     // brain's class of each ticket's text (the approved text's, by its hashes, where a ticket passed on an approval),
     // and the GitHub check of each source a trusted class rests on unchecked.
     const provSent: string[] = [];
+    const SHA40 = "abc1234" + "0".repeat(33);
     const provCfg = { ...cfg, maintainerGithubLogin: "the-maintainer" } as Config;
     const provBody = (t: string, cls: unknown) => ({ ticket: t, copy: { title_sha256: "a".repeat(64), description_sha256: "b".repeat(64), copied_at: T0, linear_updated_at: null }, text: { titleSha256: "a".repeat(64), descriptionSha256: "b".repeat(64), from: "copy" }, class: cls, records: [], historyTruncated: false, more: 0 });
     const provFetchOf = (noRoute: boolean): Fetch => (u, init) => {
@@ -1696,19 +1702,18 @@ async function selfCheck(): Promise<number> {
         const t = decodeURIComponent(u.slice(u.lastIndexOf("/") + 1).split("?")[0]);
         if (t === "SMD-11") return Promise.resolve(json({}, 500));
         return Promise.resolve(json(provBody(t, t === "SMD-10"
-          ? { class: "trusted", by: "sources", records: 1, why: "every source trusted, the GitHub ones for the runner to check", outside: [], unchecked: [{ kind: "pr", ref: "MHarris-SgyMd/OB1#12" }, { kind: "commit", ref: "abc1234" + "0".repeat(33) }] }
+          ? { class: "trusted", by: "sources", records: 1, why: "every source trusted, the GitHub ones for the runner to check", outside: [], unchecked: [{ kind: "pr", ref: "MHarris-SgyMd/OB1#12" }, { kind: "commit", ref: SHA40 }] }
           : t === "SMD-12" ? { class: "outside", by: "sources", records: 1, why: "https://x: a source of kind url counts as outside", outside: [{ record: null, kind: "url", ref: "https://x", writer: "w", why: "a source of kind url counts as outside" }], unchecked: [{ kind: "pr", ref: "77" }] }
           : { class: "unknown", by: null, records: 0, why: "no provenance record for this text", outside: [], unchecked: [] })));
       }
       if (u === "https://api.github.com/repos/MHarris-SgyMd/OB1/pulls/12") { provSent.push(u); return Promise.resolve(json({ number: 12, state: "closed", merged_at: T0, base: { ref: "main" }, user: { login: "a-stranger" } })); }
-      if (u === `https://api.github.com/repos/MHarris-SgyMd/OB1/compare/main...${"abc1234" + "0".repeat(33)}?per_page=1`) { provSent.push(u); return Promise.resolve(json({ status: "behind", merge_base_commit: { sha: "abc1234" + "0".repeat(33) } })); }
+      if (u === `https://api.github.com/repos/MHarris-SgyMd/OB1/compare/main...${SHA40}?per_page=1`) { provSent.push(u); return Promise.resolve(json({ status: "behind", merge_base_commit: { sha: SHA40 } })); }
       return fetchStub(u, init);
     };
     const withProv = await dryRun(provCfg, { own: NO_RECORDS, gql, run, fetch: provFetchOf(false), keys: { brain: SENTINEL, github: GH_TOKEN }, provenance: true });
     const provText = render(withProv, provCfg);
     const p10 = withProv.provenance?.["SMD-10"];
     const reads = provSent.filter((u) => u.includes("/v1/provenance/"));
-    const SHA40 = "abc1234" + "0".repeat(33);
     await ok(() => withProv.taken === result.taken && p10 !== undefined && !("unreadable" in p10.read) && p10.read.class === "trusted" && p10.checks.map((c) => c.verdict).join() === "fails,holds"
       && provText.includes("A run would take SMD-10.")
       && provText.includes("Whose words each ticket holds (SMD-5001) is read for a person, under each ticket: the selection reads none of it until SMD-5002, and an operator's approval reads none.")
@@ -1729,7 +1734,7 @@ async function selfCheck(): Promise<number> {
     await ok(() => withProv.verdicts.length <= PROVENANCE_TICKETS && withProv.provenanceNote === undefined
       && render({ ...withProv, provenanceNote: `whose words a ticket holds was read for the first ${PROVENANCE_TICKETS} tickets alone, of 25` }, provCfg).includes(`Provenance: whose words a ticket holds was read for the first ${PROVENANCE_TICKETS} tickets alone, of 25.`)
       && SOURCE_CHECKS === 30,
-      "within PROVENANCE_TICKETS no note; past it the note counting the rest is said");
+      "within PROVENANCE_TICKETS no note; past it the note counting the rest is said; SOURCE_CHECKS is the docs' 30");
     const noClaimOps = sent.length;
     const claimless = await dryRun(cfg, { own: NO_RECORDS, gql, run, fetch: (u, init) => (u.startsWith("http://127.0.0.1:8010/api/v1/claims?") ? Promise.resolve(json({}, 404)) : fetchStub(u, init)), keys: { brain: SENTINEL, github: GH_TOKEN } });
     await ok(() => claimless.claimsNote !== null && claimless.taken === null && !sent.slice(noClaimOps).some((s) => s.url.includes("/v1/claims/neighbours")), "a brain with no claim operations, whose neighbours could be read, is not asked them: claims unreadable, a run takes nothing");

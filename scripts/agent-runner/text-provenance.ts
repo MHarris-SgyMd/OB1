@@ -3,15 +3,18 @@
  * the stable brain's class of a ticket's text (`ticket_text_provenance`, `GET /v1/provenance/{ticket}`, migration 176),
  * and the runner's own check of each GitHub source the class rests on unchecked, which the brain can't make (it reads
  * no GitHub; the maintainer's decision 3 of 2026-12-19):
- * - a pull request holds when it is on this repository (`cfg.repo`; a bare number names it), merged, and opened under
- *   the maintainer's login (`cfg.maintainerGithubLogin`). Sessions open pull requests under that login too, so this
- *   proves the pull request is this repository's own work, not whose words its body holds (SMD-5605);
+ * - a pull request holds when it is cited as `owner/repo#N` on this repository (`cfg.repo`; a bare number names no
+ *   repository, and can't say), merged into `main`, and opened under the maintainer's login
+ *   (`cfg.maintainerGithubLogin`). Sessions open pull requests under that login too, so this proves the pull request
+ *   is this repository's own work, not whose words its body holds (SMD-5605);
  * - a commit holds when it is on `main`, whoever wrote it (decision 2, as the maintainer ruled on 2026-12-21: about
- *   620 commits on main are upstream contributors'). GitHub's compare of `main` with the commit answers `behind` or
- *   `identical` for one on main, and then holds no files or commits to send.
- * Any other answer fails, naming why; a read that can't say is `unknown`, never a pass. A spent rate limit or a request
- * that fails stops the checks that follow (`Budget.stopped`), so a hung GitHub costs one time limit. Reads only: GETs
- * to the brain and to GitHub, none following a redirect.
+ *   620 commits on main are upstream contributors'), cited by its full 40-digit sha (a short one can name more than
+ *   one commit, and can't say). GitHub's compare of `main` with the commit answers `behind` or `identical` for one on
+ *   main, and then holds no files or commits to send; its merge base must be the sha cited, not a branch or tag.
+ * Any other answer fails, naming why; a read that can't say is `unknown`, never a pass. A spent rate limit (primary or
+ * secondary), a token GitHub refuses, GitHub failing or a request that fails or stalls stops the checks that follow
+ * (`Budget.stopped`), so a hung GitHub costs one time limit. Reads only: GETs to the brain and to GitHub, none
+ * following a redirect.
  *
  * The dry run's main asks for these (dry-run.ts `Deps.provenance`), the tick doesn't: the checks spend GitHub's limit,
  * and the runner counts an operator's approval alone until SMD-5002, whose approvals read no provenance. SMD-5002
@@ -19,7 +22,7 @@
  */
 
 import { githubError, githubInit, jsonOf, NOT_JSON, SAFE_REQUEST, TIME_LIMITS, type Config, type Fetch } from "./facts.ts";
-import { shownText } from "./guard.ts";
+import { isObject, shownText } from "./guard.ts";
 import { DEFAULT_BRANCH } from "./select.ts";
 
 /** A source as 176 names one: its kind (`pr`, `commit` among the unchecked) and its ref, in 176's one spelling. */
@@ -35,8 +38,8 @@ export type TextProvenance = {
   unchecked: TextSource[];
 };
 /**
- * A read, or why it can't be: `final` when no later read of the same brain can do better (no route on it, or a request
- * that failed or stalled), so the dry run stops asking.
+ * A read, or why it can't be: `final` when no later read of the same brain can do better (no REST URL or key for it, no
+ * route on it, or a request that failed or stalled), so the dry run stops asking.
  */
 export type ProvenanceRead = TextProvenance | { unreadable: string; final?: true };
 /** One unchecked source, checked: `holds`, `fails` (with why) or `unknown` (the read couldn't say). */
@@ -57,7 +60,6 @@ export const PROVENANCE_TICKETS = 20;
 export type Budget = { left: number; seen: Map<string, SourceCheck>; stopped: string | null };
 export const newBudget = (token: string | null): Budget => ({ left: token ? SOURCE_CHECKS : SOURCE_CHECKS_NO_TOKEN, seen: new Map(), stopped: null });
 
-const isObject = (b: unknown): b is Record<string, unknown> => b !== NOT_JSON && b !== null && typeof b === "object" && !Array.isArray(b);
 const orNull = (x: unknown): string | null => (typeof x === "string" ? x : null);
 /** A request that threw, in words: a time limit as such, else the error's name, never its message. */
 const failed = (e: unknown, where: string): string => {
@@ -115,6 +117,7 @@ export async function readTextProvenance(fetchImpl: Fetch, cfg: Config, key: str
 
 /** 176's spellings of a pull request: `12`, `#12`, `owner/repo#12` (the `#` needed after a repository). */
 const PR_REF = /^(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#|#)?([1-9][0-9]{0,9})$/;
+/** 176's spelling of a commit, 7 to 40 hexadecimal digits; the check can say only of a full 40-digit one. */
 const SHA = /^[0-9a-f]{7,40}$/i;
 
 /**
@@ -184,8 +187,8 @@ export async function checkSource(fetchImpl: Fetch, cfg: Config, token: string |
       const status = isObject(cmp) && typeof cmp.status === "string" ? cmp.status : null;
       if (status === null) return verdict("unknown", `GitHub answered the compare of ${s.ref} in a shape the runner doesn't read`);
       if (status === "behind" || status === "identical") {
-        // GitHub reads a short hex ref as a branch or tag of that name before a commit (review pass 2): one on main is
-        // its own merge base with main, so the base's sha must be the one cited.
+        // GitHub may read a hex ref as a branch or tag of that name rather than a commit (review pass 2): one on main
+        // is its own merge base with main, so the base's sha must be the one cited.
         const mb = isObject(cmp) && isObject(cmp.merge_base_commit) ? cmp.merge_base_commit : null;
         const base = mb !== null && typeof mb.sha === "string" ? mb.sha.toLowerCase() : null;
         if (base === null || base !== s.ref.toLowerCase()) return verdict("unknown", `${s.ref} named ${base === null ? "something GitHub gave no merge base for" : `${shownText(base.slice(0, 12), 12)}, not that commit: a branch or tag of that name`}`);
@@ -202,7 +205,7 @@ export async function checkSource(fetchImpl: Fetch, cfg: Config, token: string |
 
 /**
  * Each unchecked source checked, in order: one already checked for another ticket answers as it did; once the budget
- * is spent, or a check halted (a spent rate limit, a request that failed), the rest answer `unknown`, said so.
+ * is spent, or a check halted (checkSource's `halt` says when), the rest answer `unknown`, said so.
  */
 export async function checkSources(fetchImpl: Fetch, cfg: Config, token: string | null, sources: TextSource[], budget: Budget): Promise<SourceCheck[]> {
   const out: SourceCheck[] = [];
@@ -236,10 +239,11 @@ export function provenanceLines(read: ProvenanceRead, checks: SourceCheck[]): st
   const by = read.by === "operator" ? " (the operator vouched for it)" : read.by === "sources" ? " (by its records' sources)" : "";
   // A trusted class rests on its GitHub sources: one that fails or can't say leaves it unconfirmed (review pass 2).
   const failing = checks.filter((c) => c.verdict === "fails").length, unsaid = checks.filter((c) => c.verdict === "unknown").length;
+  const its = `its ${checks.length} GitHub source${checks.length === 1 ? "" : "s"}`;
   const unconfirmed = read.class !== "trusted" || failing + unsaid === 0 ? ""
     : failing > 0
-      ? `; but of its ${checks.length} GitHub source${checks.length === 1 ? "" : "s"}, ${failing} fail${failing === 1 ? "s" : ""}${unsaid ? ` and ${unsaid} can't be said` : ""}, so an agent decider's approval of it would not count, once SMD-5002 counts one`
-      : `; but ${unsaid} of its ${checks.length} GitHub source${checks.length === 1 ? "" : "s"} can't be said by this run, so it is unconfirmed`;
+      ? `; but of ${its}, ${failing} fail${failing === 1 ? "s" : ""}${unsaid ? ` and ${unsaid} can't be said` : ""}, so an agent decider's approval of it would not count, once SMD-5002 counts one`
+      : `; but ${unsaid} of ${its} can't be said by this run, so it is unconfirmed`;
   const lines = [`its text is ${read.class}${by}: ${shownText(read.why, 200)}${unconfirmed}`];
   for (const e of read.outside.slice(0, 3)) lines.push(`outside: ${shownText(e.ref ?? e.writer ?? "a record", 80)}: ${shownText(e.why, 160)}${e.record ? ` (record ${shownText(e.record, 40)})` : ""}`);
   if (read.outside.length > 3) lines.push(`and ${read.outside.length - 3} more outside`);

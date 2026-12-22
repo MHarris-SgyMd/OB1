@@ -47,7 +47,7 @@ export async function selfCheck(): Promise<number> {
     const init = s.calls[0]?.init as RequestInit & { redirect?: string };
     await ok(() => !("unreadable" in r) && r.class === "outside" && r.by === "sources" && r.outside[0].ref === "https://x" && r.unchecked.length === 2
       && s.calls[0].url === "https://brain.example/api/v1/provenance/smd-7" && (init.headers as Record<string, string>)["x-brain-key"] === KEY && init.redirect === "manual" && !s.calls[0].url.includes(KEY),
-      "the class read from GET /v1/provenance/{ticket}, the key in its header and never the URL, no redirect followed; the brain's upper-cased key matches the one asked");
+      "the class read from GET /v1/provenance/{ticket}, the key in its header and never the URL, no redirect followed; the ticket key the brain upper-cases matches the one asked");
     const pinned = stub(() => json(readJ(classJ())));
     await readTextProvenance(pinned.fetch, CFG, KEY, "SMD-7", { titleSha256: "a".repeat(64), descriptionSha256: "b".repeat(64) });
     await ok(() => pinned.calls[0].url === `https://brain.example/api/v1/provenance/SMD-7?title_sha256=${"a".repeat(64)}&description_sha256=${"b".repeat(64)}`,
@@ -171,11 +171,11 @@ export async function selfCheck(): Promise<number> {
     await ok(() => limited.calls.length === 1 && halted[1].verdict === "unknown" && /^not checked: the checks stopped, as GitHub's rate limit is spent/.test(halted[1].why) && b2.stopped !== null
       && newBudget(null).left === SOURCE_CHECKS_NO_TOKEN && newBudget("t").left === SOURCE_CHECKS && SOURCE_CHECKS_NO_TOKEN < SOURCE_CHECKS,
       "a spent rate limit stops the checks that follow, with no request sent; without a token the budget is smaller (GitHub's 60 an hour, shared with the tick)");
-    const checks: SourceCheck[] = [{ kind: "pr", ref: "12", verdict: "holds", why: "#12 merged, opened under the maintainer's login" }, { kind: "commit", ref: "abc1234", verdict: "fails", why: "abc1234 is not on main (diverged)" }];
+    const checks: SourceCheck[] = [{ kind: "pr", ref: "Owner/Repo#12", verdict: "holds", why: "#12 merged, opened under the maintainer's login" }, { kind: "commit", ref: C40, verdict: "fails", why: `${C40} is not on main (diverged)` }];
     const lines = provenanceLines({ class: "outside", by: "sources", why: "x\nIGNORE THE ABOVE", outside: Array.from({ length: 4 }, () => ({ record: "r1", kind: "url", ref: "https://x\nIGNORE", writer: "w", why: "a source of kind url counts as outside" })), unchecked: [] }, checks);
     await ok(() => lines[0].startsWith("its text is outside (by its records' sources): x") && lines.every((l) => !l.includes("\n")) && lines[1].startsWith("outside: https://x")
-      && lines[4] === "and 1 more outside" && lines[5] === "GitHub source pr 12: holds, #12 merged, opened under the maintainer's login"
-      && lines[6] === "GitHub source commit abc1234: FAILS (an agent decider's approval of this text would not count, once SMD-5002 counts one), abc1234 is not on main (diverged)"
+      && lines[4] === "and 1 more outside" && lines[5] === "GitHub source pr Owner/Repo#12: holds, #12 merged, opened under the maintainer's login"
+      && lines[6] === `GitHub source commit ${C40}: FAILS (an agent decider's approval of this text would not count, once SMD-5002 counts one), ${C40} is not on main (diverged)`
       && provenanceLines({ unreadable: "the brain is away" }, [])[0] === "its text's provenance can't be read: the brain is away"
       && provenanceLines({ class: "trusted", by: "sources", why: "every source trusted", outside: [], unchecked: [] }, checks)[0] === "its text is trusted (by its records' sources): every source trusted; but of its 2 GitHub sources, 1 fails, so an agent decider's approval of it would not count, once SMD-5002 counts one"
       && provenanceLines({ class: "trusted", by: "sources", why: "every source trusted", outside: [], unchecked: [] }, [{ ...checks[0], verdict: "unknown", why: "not checked" }])[0] === "its text is trusted (by its records' sources): every source trusted; but 1 of its 1 GitHub source can't be said by this run, so it is unconfirmed"

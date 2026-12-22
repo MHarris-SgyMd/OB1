@@ -16652,7 +16652,7 @@ console.log("\n[48] Ticket text provenance in the core and the words (SMD-5001 P
   const desc = SPECS.record_ticket_text.description;
   assert(/an operator key's open record cites no source \(the operator vouching for it\)/.test(desc) && /Record only what you drew on/.test(desc) && /nothing gates on them until SMD-5002/.test(desc)
       && SPECS.record_ticket_text.annotations.idempotentHint === false && SPECS.withdraw_ticket_text.annotations.destructiveHint === true && SPECS.ticket_text_provenance.annotations.readOnlyHint === true,
-    "record_ticket_text's description says how a text's class is decided, that a record is the key's word, and that GitHub sources go unchecked yet; the withdrawal is destructive, the read read-only");
+    "record_ticket_text's description says how a text's class is decided, that a record is the key's word, and that nothing gates on GitHub sources until SMD-5002; the withdrawal is destructive, the read read-only");
 
   // Review pass 1. A ref of a known kind in no shape of its kind is refused before the store, naming the shapes; any
   // spelling 176 reads passes, case and surrounding space aside.
@@ -16708,7 +16708,7 @@ console.log("\n[48] Ticket text provenance in the core and the words (SMD-5001 P
   assert(/read the ticket back from Linear and hash what it returns, never the text you sent/.test(desc) && /the operator's vouch for the old text does not carry over/.test(desc)
       && /a source of its own kind \(`conversation`, with who and when\), which is outside: only the operator's vouch makes such a text trusted/.test(desc) && /any of its keys/.test(desc) && /never a URL/.test(desc)
       && /open or closed/.test(SPECS.ticket_text_provenance.description),
-    "record_ticket_text's description says to hash the text Linear holds, that a class is of one exact text, that an agent's text citing nothing is outside, that a record is its agent's, and that a pull request is never a URL; the read's says thisText marks closed records too");
+    "record_ticket_text's description says to hash the text Linear holds, that a class is of one exact text, that a conversation is a source of its own kind, outside, that a record is its agent's, and that a pull request is never a URL; the read's says thisText marks closed records too");
 }
 
 report();
