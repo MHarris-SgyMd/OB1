@@ -731,6 +731,8 @@ const FUNCTIONS = [
   // 181 (SMD-5472): the sources a forget stripped that stand stripped, run as its owner, and one pair's question, run as its caller.
   "ob1_forget_stripped(uuid, uuid)",
   "ob1_forget_pair_stands(uuid, uuid, timestamp with time zone, uuid)",
+  // 182 (SMD-1733): the grounding rule validate_write_event asks.
+  "ob1_write_event_grounded(jsonb, boolean)",
 ];
 
 /**

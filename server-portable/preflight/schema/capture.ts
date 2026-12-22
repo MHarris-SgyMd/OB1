@@ -146,6 +146,14 @@ const THEN_173 = " Then apply db/migrations/173_support_records.sql — it last 
  * (046's and 055's name it, and 042's delete remedy) names 179 last, where 179 stands (ob1_close_windows) and the
  * ledger, if read, records it.
  */
+/**
+ * 182 (SMD-1733) last defines validate_write_event, the write event's shape rule every writer calls, which 046 holds:
+ * 046 applied by hand alone puts back a validator without the grounding rule, so a write that declares its content
+ * inferred lands with nothing it rests on. So 046's remedy names 182 last, where 182 stands (ob1_write_event_grounded)
+ * and the ledger, if read, records it.
+ */
+export const THEN_182 = " Then apply db/migrations/182_grounding_rule.sql — it last defines validate_write_event, which 046 also holds, so 046 applied alone puts back a validator that lets a write declaring its content inferred land with nothing it rests on";
+
 export const THEN_179 = " Then apply db/migrations/179_valid_window.sql — it last defines the audit trigger and the projector (on 060's bodies, with the valid window), which 060 also holds, so 060 applied alone puts back a trigger that records no raw write of the window and a projector that writes none";
 
 export async function check(ctx: Context, s: Base) {
@@ -320,7 +328,9 @@ export async function check(ctx: Context, s: Base) {
                  EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                           WHERE n.nspname = 'public' AND p.proname = 'ob1_close_windows') AS has179,
                  EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-                          WHERE n.nspname = 'public' AND p.proname = 'ob1_forget_stripped') AS has181`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean; has169: boolean; has173: boolean; has179: boolean; has181: boolean }[];
+                          WHERE n.nspname = 'public' AND p.proname = 'ob1_forget_stripped') AS has181,
+                 EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                          WHERE n.nspname = 'public' AND p.proname = 'ob1_write_event_grounded') AS has182`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean; has169: boolean; has173: boolean; has179: boolean; has181: boolean; has182: boolean }[];
   /** The refusal trigger is from before 139 where 139's table stands: every forget fails. */
   const gateBehind = laterFiles.has139 && !laterFiles.gate139;
   /**
@@ -374,7 +384,9 @@ export async function check(ctx: Context, s: Base) {
     // 179 last, after any remedy that names 060 (SMD-2011; THEN_179 says why): 060's own, 046's, 055's, and 042's
     // delete remedy (THEN_060_DELETE).
     const last179 = laterFiles.has179 && byHand("179") ? [THEN_179] : [];
-    const applied = migration === "046" ? chain(THEN_055, ...(writers ? [THEN_073] : []), ...forget, ...last162, ...last179)
+    // 182 last after 046 alone (SMD-1733): it last defines validate_write_event, which no other file a remedy names holds.
+    const last182 = laterFiles.has182 && byHand("182") ? [THEN_182] : [];
+    const applied = migration === "046" ? chain(THEN_055, ...(writers ? [THEN_073] : []), ...forget, ...last162, ...last179, ...last182)
       : migration === "055" ? chain(THEN_060, ...(writers ? [THEN_073_AFTER_055] : []), ...forget, ...last162, ...last179)
       // 055 re-applied by hand over 060 reads as a brain before 060, and
       // 060 holds no refusal trigger: where the gate is from before 139,

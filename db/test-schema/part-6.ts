@@ -7231,4 +7231,87 @@ console.log("\n[164] Migration 181: forget_thought and support records (SMD-5472
   }
 }
 
+console.log("\n[165] Migration 182: the grounding rule (SMD-1733) — validate_write_event refuses an event that declares stance inferred with no cites, SQLSTATE OB007 (UNGROUNDED), unless allow_ungrounded is true; allow_ungrounded a boolean, read and not returned; stated, retrieved and no stance refused nothing new; through upsert_thought (a new text and a re-capture) and update_thought alike, nothing written on a refusal; the audit row keeps the stance and the cites declared, an override's inferred row its cites empty; ob1_write_event_grounded the rule, IMMUTABLE, called from the validator's body; each comment names 182; a re-apply a no-op");
+{
+  // By name, not number: main may take the number.
+  const file = files.find((f) => f.endsWith("_grounding_rule.sql")) ?? "no NNN_grounding_rule.sql";
+  const J_ = (x: unknown) => JSON.stringify(x);
+  // The SQLSTATE and the message of a statement that raises, or "" when it does not.
+  const raised = async (sql: string, params: unknown[] = []) => {
+    try { await db.query(sql, params); return ""; } catch (e) { const x = e as { code?: string; message: string; hint?: string }; return `${x.code ?? "?"} ${x.message} | ${x.hint ?? ""}`; }
+  };
+  const event = async (e: unknown) => (await one<{ r: Record<string, unknown> | null }>(`SELECT validate_write_event($1::jsonb) AS r`, [J_(e)])).r;
+  const captureSql = `SELECT (upsert_thought($1::text, $2::jsonb, NULL::vector))->>'id' AS id`;
+  const editSql = `SELECT update_thought($1::uuid, $2::text, NULL::jsonb, NULL::vector, NULL::jsonb, NULL::timestamptz, '{"name": "[165] op"}'::jsonb, NULL::text, NULL::jsonb, $3::jsonb, NULL::jsonb) AS r`;
+  const lastAudit = async (id: string) => one<{ stance: string | null; cites: string[] | null; n: number }>(
+    `SELECT stance, cites::text[] AS cites, (SELECT count(*)::int FROM thought_audit WHERE thought_id = $1::uuid) AS n FROM thought_audit WHERE thought_id = $1::uuid ORDER BY seq DESC LIMIT 1`, [id]);
+  try {
+    await restoreShipped("validate_write_event", "ob1_write_event_grounded");
+
+    // The shape: the rule's function, IMMUTABLE, called from the validator's body (preflight's marker); both comments name 182.
+    const g = await one<{ vol: string; c: string }>(`SELECT p.provolatile AS vol, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid = 'ob1_write_event_grounded(jsonb, boolean)'::regprocedure`);
+    const vc = (await one<{ c: string }>(`SELECT obj_description('validate_write_event(jsonb)'::regprocedure, 'pg_proc') AS c`)).c;
+    assert(g.vol === "i" && /ob1_write_event_grounded\(v_out, v_allow\)/.test(await src("validate_write_event(jsonb)"))
+        && /182 \/ SMD-1733/.test(g.c) && /182 \/ SMD-1733/.test(vc) && /allow_ungrounded/.test(vc) && /OB007/.test(vc),
+      `ob1_write_event_grounded is IMMUTABLE and the validator calls it on its normalised event; both comments name 182 (${g.vol})`);
+
+    // The rule, asked of the validator alone.
+    const [a1, a2] = [await thought165("a source an inference names"), await thought165("a second source")];
+    const bare = await raised(`SELECT validate_write_event($1::jsonb)`, [J_({ stance: "inferred" })]);
+    const emptyCites = await raised(`SELECT validate_write_event($1::jsonb)`, [J_({ stance: "inferred", cites: [] })]);
+    const falseAllow = await raised(`SELECT validate_write_event($1::jsonb)`, [J_({ stance: "inferred", allow_ungrounded: false })]);
+    const badAllow = await raised(`SELECT validate_write_event($1::jsonb)`, [J_({ stance: "inferred", allow_ungrounded: "yes" })]);
+    const cited = await event({ stance: "inferred", cites: [a2.toUpperCase(), a1] });
+    const allowed = await event({ stance: "inferred", allow_ungrounded: true });
+    const allowAlone = await event({ allow_ungrounded: true });
+    const stated = await event({ stance: "stated" }), retrieved = await event({ stance: "retrieved" }), none = await event({ trust: "agent" });
+    assert(/^OB007 UNGROUNDED: /.test(bare) && /\| Name the thoughts it was inferred from in event\.cites/.test(bare) && /^OB007 /.test(emptyCites) && /^OB007 /.test(falseAllow)
+        && /event\.allow_ungrounded must be true or false/.test(badAllow)
+        && J_(cited) === J_({ cites: [a1, a2].sort(), stance: "inferred" }) && J_(allowed) === J_({ stance: "inferred" }) && allowAlone === null
+        && J_(stated) === J_({ stance: "stated" }) && J_(retrieved) === J_({ stance: "retrieved" }) && J_(none) === J_({ trust: "agent" }),
+      `inferred with no cites is refused OB007 (UNGROUNDED, the hint naming the remedies), [] and allow false alike; a non-boolean allow is refused by name; cites ground it, returned canonical; allow true lets it through and is not returned, alone no event; stated, retrieved and no stance refused nothing (${bare.slice(0, 200)} | ${emptyCites.slice(0, 12)} ${falseAllow.slice(0, 12)} ${badAllow.slice(0, 60)} | ${J_(cited)} ${J_(allowed)} ${J_(allowAlone)})`);
+
+    // Through the writers: a new text, a re-capture of a stored one and an edit, each refused whole without grounding;
+    // cites or the override let each through, and the audit row keeps what the write declared.
+    const before = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[165]%'`)).n;
+    const refusedNew = await raised(captureSql, [`[165] an inference with nothing under it`, J_({ metadata: { source: "test" }, event: { stance: "inferred" } })]);
+    const refusedDerived = await raised(captureSql, [`[165] a digest naming its source only in derived_from`, J_({ metadata: { source: "test" }, derived_from: [a1], event: { stance: "inferred" } })]);
+    const stored = await thought165("a text already stored");
+    const storedAudits = (await lastAudit(stored)).n;
+    const refusedAgain = await raised(captureSql, [`[165] a text already stored`, J_({ metadata: { source: "test" }, event: { stance: "inferred" } })]);
+    const after = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[165]%'`)).n;
+    const groundedId = (await one<{ id: string }>(captureSql, [`[165] an inference resting on two sources`, J_({ metadata: { source: "test" }, event: { stance: "inferred", cites: [a1, a2] } })])).id;
+    const overId = (await one<{ id: string }>(captureSql, [`[165] an inference whose evidence is outside the brain`, J_({ metadata: { source: "test" }, event: { stance: "inferred", allow_ungrounded: true } })])).id;
+    const [ga, oa] = [await lastAudit(groundedId), await lastAudit(overId)];
+    assert(/^OB007 /.test(refusedNew) && /^OB007 /.test(refusedDerived) && /^OB007 /.test(refusedAgain) && after === before + 1 && (await lastAudit(stored)).n === storedAudits
+        && ga.stance === "inferred" && J_(ga.cites) === J_([a1, a2].sort()) && oa.stance === "inferred" && oa.cites === null,
+      `upsert_thought refuses an ungrounded inference whole — a new text, one naming its source in derived_from alone (a raw writer names it in cites), and a re-capture of a stored text, writing no row and no audit event; cites ground it, the audit row keeping both; the override's row is inferred with no cites (${refusedNew.slice(0, 60)}; rows ${before}->${after})`);
+
+    const edited = await thought165("a thought an edit restates");
+    const editAudits = (await lastAudit(edited)).n;
+    const refusedEdit = await raised(editSql, [edited, "[165] a thought an edit restates, now inferred", J_({ stance: "inferred" })]);
+    const unchanged = (await one<{ c: string }>(`SELECT content AS c FROM thoughts WHERE id = $1::uuid`, [edited])).c;
+    await db.query(editSql, [edited, null, J_({ stance: "inferred", cites: [a1] })]);
+    const restated = await lastAudit(edited);
+    assert(/^OB007 /.test(refusedEdit) && unchanged === "[165] a thought an edit restates" && restated.n === editAudits + 1 && restated.stance === "inferred" && J_(restated.cites) === J_([a1]),
+      `update_thought refuses an ungrounded inference, the text left as it was; an edit that changes nothing and declares inferred with cites is recorded, an audit event with its stance and cites (${refusedEdit.slice(0, 60)}; ${restated.n - editAudits} event)`);
+
+    // A re-apply is a no-op: both bodies, their comments and settings.
+    const bodies = async () => J_(await q(`SELECT p.oid::regprocedure::text AS f, p.prosrc, p.provolatile, p.proconfig, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p
+                                             WHERE p.oid IN ('validate_write_event(jsonb)'::regprocedure, 'ob1_write_event_grounded(jsonb, boolean)'::regprocedure) ORDER BY 1`));
+    const b0 = await bodies();
+    let reapplied: string;
+    try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
+    assert(reapplied === file && (await bodies()) === b0 && (await functionsNamed("validate_write_event")) === 1,
+      `a re-apply is a no-op: both bodies, their volatility, settings and comments (${reapplied.slice(0, 80)})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[165]%'`).catch(() => undefined);
+  }
+  async function thought165(content: string): Promise<string> {
+    return (await one<{ id: string }>(`SELECT (upsert_thought($1::text, $2::jsonb, NULL::vector))->>'id' AS id`, [`[165] ${content}`, J_({ metadata: { source: "test" } })])).id;
+  }
+}
+
 await partEnds(db, import.meta);

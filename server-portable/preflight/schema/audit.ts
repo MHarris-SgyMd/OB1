@@ -13,7 +13,7 @@ import type { Out as CaptureOut } from "./capture.ts";
 import { APPLY_046, APPLY_060, APPLY_061, PART_DECISIONS_FILE, keyRuleHolds } from "./shared.ts";
 
 /** The rows this area adds, in the order it first adds each: its part of DIRECT_CHECKS (index.ts). */
-export const CHECKS = ["audit trail", "audit events", "lineage", "agent identity"];
+export const CHECKS = ["audit trail", "audit events", "grounding rule", "lineage", "agent identity"];
 
 /**
  * The audit events check's finding where 139's table stands and the refusal
@@ -378,6 +378,31 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "gateBehind
           `GRANT SELECT ON ${denied} TO <the connector's role>; — ${group}, which migrate.ts --grant issues (db/README.md, Grants for a capturing role).`);
     } else {
       add("audit events", "warn", `could not verify: ${msg}`, "The check reads pg_attribute, pg_proc, ob1_agents and thought_audit.");
+    }
+  }
+
+  /**
+   * The grounding rule (182, SMD-1733): validate_write_event refuses a write that declares its content inferred with
+   * nothing it rests on (UNGROUNDED). 182's validator calls ob1_write_event_grounded; 046 re-applied by hand puts its
+   * own validator back, which does not, and every inferred write lands ungrounded again with nothing to say so. A
+   * warning: writes go through, the rule does not hold. Before 182, nothing to read: a skip.
+   */
+  {
+    const g = await sql.unsafe(`
+            SELECT to_regprocedure('public.ob1_write_event_grounded(jsonb, boolean)') IS NOT NULL AS has_182,
+                   (SELECT p.prosrc LIKE '%ob1_write_event_grounded%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.validate_write_event(jsonb)')) AS asks`)
+      .then((r) => (r as { has_182: boolean; asks: boolean | null }[])[0], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+    if (g instanceof Error) {
+      add("grounding rule", "warn", `could not verify: ${g.message}`, "The check reads validate_write_event in pg_proc; the message says why it failed.");
+    } else if (g.asks === null) {
+      add("grounding rule", "skip", "not checked — validate_write_event does not exist (the audit events row names 046)");
+    } else if (!g.has_182) {
+      add("grounding rule", "skip", "not checked — ob1_write_event_grounded does not exist (migration 182 not applied): a write that declares its content inferred lands with nothing it rests on");
+    } else if (!g.asks) {
+      add("grounding rule", "warn", "validate_write_event is 046's where 182 stands: a re-applied 046 put it back, so a write that declares its content inferred lands with nothing it rests on, refused nothing",
+          ledgerRemedy("182", "Apply db/migrations/182_grounding_rule.sql."));
+    } else {
+      add("grounding rule", "ok", "validate_write_event refuses a write that declares its content inferred and names nothing it rests on (UNGROUNDED), save one that says it may stand without (allow_ungrounded)");
     }
   }
 

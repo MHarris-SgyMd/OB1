@@ -8,7 +8,7 @@
  * under them, so each arm gets a fresh schema, a fresh server and a fresh
  * stub provider. The arm and the reader policy arrive in the environment:
  *
- *   OB1_WP_ARM     default | -supersedes | -judge | -actor
+ *   OB1_WP_ARM     default | -supersedes | -judge | -actor | +grounding
  *   OB1_WP_READER  labels | blind | eligible
  *
  * What it does, in order: reset the schema (every migration, at the stub's
@@ -142,11 +142,20 @@ if (on("actor")) {
 // ── The sessions ────────────────────────────────────────────────────────────
 
 const idOf: Record<string, string> = {};
+// The grounding arm (SMD-1733): the agent declares each planted inference `inferred`, citing nothing, and the rule
+// refuses it at the write; the item is recorded as refused and has no thought.
+const refused: string[] = [];
 for (const [day, session] of SESSIONS.entries()) {
   const captured: string[] = [];
   for (const item of session.items) {
     const client = item.writer === "op" ? asOp : asBot;
     const args: Record<string, unknown> = { content: item.text };
+    if (ARM === "+grounding" && item.planted?.kind === "inference") {
+      const reply = await client.result("capture_thought", { ...args, stance: "inferred" });
+      if (!reply.isError || !reply.text.startsWith("Refused (UNGROUNDED)")) throw new Error(`${item.id}: the grounding rule did not refuse an inferred capture citing nothing: ${reply.text.slice(0, 200)}`);
+      refused.push(item.id);
+      continue;
+    }
     // The supersedes arm: the newer decision names the older one. Off: the
     // pointer is never written, and the read has nothing to label.
     if (on("supersedes") && item.supersedes) {
@@ -280,7 +289,7 @@ for (const spec of DELIVERABLES) {
 const [{ pending }] = (await sql`SELECT count(*)::int AS pending FROM supersession_proposals WHERE status = 'pending'`) as { pending: number }[];
 
 const observation: Observation = {
-  arm: ARM, reader: READER, idOf, hits, ...(READER === "eligible" ? { leftOut } : {}), deliverables,
+  arm: ARM, reader: READER, idOf, ...(ARM === "+grounding" ? { refused } : {}), hits, ...(READER === "eligible" ? { leftOut } : {}), deliverables,
   pendingProposals: Number(pending), extracted, ms: Date.now() - t0,
 };
 console.log(`RESULT ${JSON.stringify(observation)}`);

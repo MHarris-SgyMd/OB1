@@ -3495,16 +3495,22 @@ else {
   // 055 and 060, the writers' last definers, then 139 and 144 (SMD-5098: it
   // said 055 last defined the refusal trigger and named nothing after 060).
   const audit046Fix = fix(reapplied025.out, "audit events");
-  assert([...audit046Fix.matchAll(/db\/migrations\/(\d{3})_\w+\.sql/g)].map((m) => m[1]).join(" ") === "046 055 060 073 080 148 139 144 181 162 179"
+  assert([...audit046Fix.matchAll(/db\/migrations\/(\d{3})_\w+\.sql/g)].map((m) => m[1]).join(" ") === "046 055 060 073 080 148 139 144 181 162 179 182"
+      && /Then apply db\/migrations\/182_grounding_rule\.sql — it last defines validate_write_event, which 046 also holds, so 046 applied alone puts back a validator that lets a write declaring its content inferred land with nothing it rests on/.test(audit046Fix)
       && /Then apply db\/migrations\/055_capture_event_payload\.sql and db\/migrations\/060_append_then_project\.sql — 055 puts the payload arm in the amendment gate and 060 last defines the audit trigger, which 046 also holds, so 046 alone puts back a trigger that records no payload and a gate with no payload arm\. Then apply db\/migrations\/073_/.test(audit046Fix)
       && /— 139 last defines the refusal trigger [^\n]* so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks\. Then apply db\/migrations\/181_forget_and_support\.sql — it last defines forget_thought[^\n]*?\. Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]* \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(audit046Fix)
       && !/055 last defines/.test(audit046Fix),
-    `…046's remedy, with no ledger, names 055 and 060, then 073, 080 and 148, then 139 and 144, then 181 (SMD-5472), then 162 (SMD-3339), then 179 (SMD-2011) (${audit046Fix.trim().slice(0, 600)})`);
+    `…046's remedy, with no ledger, names 055 and 060, then 073, 080 and 148, then 139 and 144, then 181 (SMD-5472), then 162 (SMD-3339), then 179 (SMD-2011), then 182 (SMD-1733) (${audit046Fix.trim().slice(0, 600)})`);
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("046") });
   // 046 re-applied over 055 puts 046's audit trigger back: the event shape is
   // whole, the payload is not — a warning naming 055 (SMD-2115); 055
   // re-applied is the shipped body again.
   const pre055 = await run(SQL_ENV);
+  // SMD-1733 (182): 046 re-applied put its validator back over 182's, which asks the grounding rule: the row warns,
+  // naming 182 by hand where the ledger is not read.
+  assert(/!  grounding rule\s+validate_write_event is 046's where 182 stands: a re-applied 046 put it back, so a write that declares its content inferred lands with nothing it rests on, refused nothing/.test(pre055.out)
+      && /Apply db\/migrations\/182_grounding_rule\.sql\./.test(row(pre055.out, "grounding rule") + fix(pre055.out, "grounding rule")),
+    `…and 046 re-applied over 182 puts back a validator without the grounding rule: the grounding rule row warns, naming 182 (${row(pre055.out, "grounding rule").trim().slice(0, 240)})`);
   assert(/!  audit events\s+046's event shape present and every key classified, but the audit trigger's body is from before 055 \(migration 055 not yet applied, or 046 re-applied by hand\): a capture records no content and an update no key move/.test(pre055.out) && /Apply db\/migrations\/055_capture_event_payload\.sql\. Then apply db\/migrations\/060_append_then_project\.sql — it last defines the audit trigger 055 also holds/.test(pre055.out),
          "…046 re-applied over 055 puts a trigger back that records no payload: the event check warns beside the census — the kind and the event are recorded, the content is not — naming 055 then 060 and both causes (SMD-2115, SMD-2116)");
   // The files a remedy line names, in its order, by number. 046 and 055 each
@@ -4216,8 +4222,10 @@ else {
   const [{ gate, definer }] = (await claims`SELECT (SELECT prosrc FROM pg_proc WHERE proname = 'thought_audit_refuse_mutation') AS gate,
                                                    (SELECT prosecdef FROM pg_proc WHERE proname = 'forget_thought') AS definer`) as { gate: string; definer: boolean }[];
   const afterRemedy = await run(SQL_ENV);
-  // Eleven since 179 (SMD-2011) and 181 (SMD-5472): 181 last defines forget_thought, 144's wrapper followed by 181's.
-  assert(pre046Files.length === 11 && pre046Files[8] === "db/migrations/181_forget_and_support.sql" && /✓  audit events\s+046's event shape present/.test(afterRemedy.out) && /✓  window pass/.test(afterRemedy.out) && /ob1:audit-amend-redacts-forgotten-only/.test(gate) && definer === true,
+  // Twelve since 179 (SMD-2011), 181 (SMD-5472) and 182 (SMD-1733): 181 last defines forget_thought, 144's wrapper
+  // followed by 181's; 182 the validator 046 holds, named last.
+  assert(pre046Files.length === 12 && pre046Files[8] === "db/migrations/181_forget_and_support.sql" && pre046Files[11] === "db/migrations/182_grounding_rule.sql"
+      && /✓  grounding rule\s+validate_write_event refuses a write that declares its content inferred/.test(afterRemedy.out) && /✓  audit events\s+046's event shape present/.test(afterRemedy.out) && /✓  window pass/.test(afterRemedy.out) && /ob1:audit-amend-redacts-forgotten-only/.test(gate) && definer === true,
     `…and the remedy's ${pre046Files.length} files, applied in its order, put the column and the trigger back (060's body over 055's over 046's — SMD-2115, SMD-2116), the refusal trigger 139's with the redact arm and forget_thought 181's (144's wrapper), run as its owner, and 179's window pass row ok (SMD-5098, SMD-2011; gate ${/ob1:audit-amend-redacts-forgotten-only/.test(gate) ? "139's" : "not 139's"}, definer ${definer})`);
   // SMD-2011 (179): the window queue's oldest row a day old says nothing drains it — a warning naming sleep and its
   // groups; the same row fresh is ok, its age said; the queue empty reads empty.

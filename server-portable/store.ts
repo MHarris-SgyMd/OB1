@@ -3282,7 +3282,7 @@ export function captureEnvelope(
   return {
     ...payload,
     ...(recapture !== undefined ? { recapture } : {}),
-    ...(event?.trust !== undefined ? { event: { trust: event.trust } } : {}),
+    ...(writeEventOf(event) !== undefined ? { event: writeEventOf(event) } : {}),
     ...(actor ? { actor: actorPayload(actor) } : {}),
     ...(embeddingModel !== undefined ? { embedding_model: embeddingModel } : {}),
     ...(provenance?.derivedFrom !== undefined ? { derived_from: provenance.derivedFrom } : {}),
@@ -3291,8 +3291,23 @@ export function captureEnvelope(
   };
 }
 
-/** What a write declares about itself (046's event): the one key this server sends. */
-export type WriteEvent = { trust?: string };
+/**
+ * What a write declares about itself (046's event): the content's trust (SMD-1724) and, since 182 (SMD-1733), its
+ * stance, the thoughts it rests on (cites: the call's cites, derived_from and support sources, folded by the core) and
+ * the override the grounding rule reads.
+ */
+export type WriteEvent = { trust?: string; stance?: "stated" | "retrieved" | "inferred"; cites?: string[]; allow_ungrounded?: boolean };
+
+/** The event's keys the write names, or undefined for none: absent keys stay absent, so a write declaring nothing sends no event. */
+export function writeEventOf(event: WriteEvent | undefined): Record<string, unknown> | undefined {
+  if (!event) return undefined;
+  const out: Record<string, unknown> = {};
+  if (event.trust !== undefined) out.trust = event.trust;
+  if (event.stance !== undefined) out.stance = event.stance;
+  if (event.cites !== undefined && event.cites.length) out.cites = event.cites;
+  if (event.allow_ungrounded === true) out.allow_ungrounded = true;
+  return Object.keys(out).length ? out : undefined;
+}
 
 /**
  * The provenance an edit names (migration 032). Each key is tri-state at the
@@ -3726,6 +3741,8 @@ export interface ThoughtStore {
     actor?: Actor;
     /** As on captureThought; read only when `content` is given, since the label follows the vector (021). */
     embeddingModel?: string;
+    /** 046's write event, update_thought's tenth argument (SMD-1733): the edit's stance, cites and override. Absent: NULL, as before. */
+    event?: WriteEvent;
     /**
      * Migration 032 (SMD-1323): set, change or clear a thought's provenance
      * through the edit path. A key ABSENT leaves that column alone; `null`

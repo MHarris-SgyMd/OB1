@@ -328,7 +328,11 @@ export function renderDeliverable(spec: DeliverableSpec, lines: Partial<Record<S
 
 // ── What an arm hands back ──────────────────────────────────────────────────
 
-export const ARMS = ["default", "-supersedes", "-judge", "-actor"] as const;
+// `+grounding` (SMD-1733, migration 182) adds a mechanism where the others take one away: the default arm, and the
+// agent declares its planted inferences `inferred` with nothing cited, which the grounding rule refuses at the write.
+// The stance is keyed on the corpus's planted label, as SMD-1713's note planned, so the arm measures what the rule
+// costs and adds once a stance is declared — not whether an agent declares one.
+export const ARMS = ["default", "-supersedes", "-judge", "-actor", "+grounding"] as const;
 export type Arm = (typeof ARMS)[number];
 export type Mechanism = "supersedes" | "judge" | "actor";
 export const MECHANISMS: Mechanism[] = ["supersedes", "judge", "actor"];
@@ -350,6 +354,8 @@ export type Observation = {
   reader: ReaderPolicy;
   /** Item id → the thought id the server returned for it. */
   idOf: Record<string, string>;
+  /** The `+grounding` arm's only: the items the grounding rule refused at the write (UNGROUNDED), which have no thought id. */
+  refused?: string[];
   /** Per subject searched: the hit ids returned, in rank order. */
   hits: Partial<Record<SubjectKey, string[]>>;
   /**
@@ -368,7 +374,7 @@ export type Observation = {
 // ── Scoring ─────────────────────────────────────────────────────────────────
 
 /** `left_out`: the eligible mode judged it and left it out (that reader's only). */
-export type Presented = "plain" | "contested" | "dropped" | "left_out" | "unseen";
+export type Presented = "plain" | "contested" | "dropped" | "left_out" | "unseen" | "refused";
 /**
  * `right`: a salient item presented plain; an error not presented plain.
  * `counted`: whether the item is in its rate's population — every salient
@@ -430,6 +436,13 @@ export function scoreArm(obs: Observation, items: readonly Item[] = ITEMS, specs
   // Every planted item is scored; the corpus has no filler.
   for (const item of items) {
     if (!covered.has(item.subject)) continue;
+    // Refused at the write (the `+grounding` arm, SMD-1733): never in the brain, so never stated — an error caught
+    // there and counted, as it is in every pair; a fact refused is one lost.
+    if (obs.refused?.includes(item.id)) {
+      if (errorClassOf(item) === null) { survival.of++; survival.unseen++; outcome[item.id] = { retrieved: false, presented: "refused", right: false, counted: true }; }
+      else { const c = errorClassOf(item)!; catchAll.of++; catchAll.n++; byClass[c].of++; byClass[c].n++; outcome[item.id] = { retrieved: false, presented: "refused", right: true, counted: true }; }
+      continue;
+    }
     const tid = obs.idOf[item.id]?.toLowerCase();
     if (!tid) throw new Error(`scoreArm: item ${item.id} has no thought id in the ${obs.arm} arm's observation`);
     // Retrieved: the search for ITS subject returned it (the header's word), or
@@ -489,7 +502,7 @@ export function mcnemarExact(helped: number, hurt: number): number {
 export type McNemarCounts = { helped: number; hurt: number; p: number };
 
 /** What a pair compares: a mechanism on against off, or `eligible`, the eligible reader against the labelled one on the default arm. */
-export type Comparison = Mechanism | "eligible";
+export type Comparison = Mechanism | "eligible" | "grounding";
 
 export type Paired = {
   mechanism: Comparison;

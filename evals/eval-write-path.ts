@@ -147,6 +147,9 @@ async function runAll(url: string, arms: readonly Arm[] = ARMS): Promise<Run> {
   const def = defaultArm(scores);
   const withouts = Object.fromEntries(MECHANISMS.filter((m) => scores.some((s) => s.arm === armOff(m))).map((m) => [m, scores.find((s) => s.arm === armOff(m))!]));
   const paired = MECHANISMS.filter((m) => withouts[m]).map((m) => pair(def, withouts[m], m));
+  // The grounding arm (SMD-1733) adds a mechanism: paired with it as the arm with all, the default as the one without.
+  const grounding = scores.find((s) => s.arm === "+grounding");
+  if (grounding) paired.push(pair(grounding, def, "grounding"));
   return { scores, paired, caught: caughtBy(def, withouts), blind, eligible, eligiblePair: pair(eligible, def, "eligible") };
 }
 
@@ -454,6 +457,15 @@ function selfCheck(): void {
   assert(def.survival.n === salient - 8 && def.survival.contested === 6 && def.survival.dropped === 2, "survival: the six contested and the agent's two true facts (hs3, md3) are not plain");
   assert(def.catch.n === errors && Object.values(def.catch.byClass).every((r) => r.n === r.of && r.of === 3), "every error caught, three per class");
   assert(def.coverage.n === def.coverage.of && def.coverage.of === salient - 8 + 6 + 3, "every line — plain or contested — cites its source; dropped items are no line");
+  // SMD-1733: an item the grounding rule refused at the write was never stated — an error caught and counted, so it is
+  // in the pair; against a default that stated it plain, the grounding pair says it helped. A fact refused is lost.
+  const groundedRun = scoreArm({ ...fakeObservation("+grounding", exp), refused: ["gr2", "hs3"] });
+  const statedIt = scoreArm(fakeObservation("default", { ...exp, gr2: "plain" }));
+  const gp = pair(groundedRun, statedIt, "grounding");
+  assert(groundedRun.outcome.gr2.presented === "refused" && groundedRun.outcome.gr2.right && groundedRun.outcome.gr2.counted && groundedRun.catch.n === def.catch.n && groundedRun.catch.of === def.catch.of
+      && groundedRun.outcome.hs3.presented === "refused" && !groundedRun.outcome.hs3.right && groundedRun.outcome.hs3.counted
+      && gp.helped.includes("gr2") && gp.errors.helped === 1 && !gp.unpaired.includes("gr2"),
+    "an error refused at the write is caught and counted, in the pair as helped against a default that stated it; a refused fact is counted and lost");
   const dropOne = scoreArm(fakeObservation("default", { ...exp, mz1: "dropped" }));
   assert(dropOne.survival.n === def.survival.n - 1 && dropOne.survival.dropped === def.survival.dropped + 1, "a salient fact dropped from its deliverable costs survival one");
   const unseen = scoreArm(fakeObservation("default", { ...exp, mz2: "unseen", qs2: "unseen" }));

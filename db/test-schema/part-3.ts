@@ -2205,7 +2205,8 @@ console.log("\n[71] Migration 080: p_payload.recapture = 'keep' — a capture-on
   const vBefore = JSON.parse(await rowOf(v.id));
   await db.exec(`SELECT pg_sleep(0.01)`);
   await db.exec(`SELECT set_agent_kind('hook-key', 'agent')`);
-  await cap("[71] a thought stored without a vector", { metadata: { source: "codex", probe_note: "x", trust: "operator" }, actor: HOOK, embedding_model: EMBEDDING_MODEL, recapture: "keep", event: { trust: "ingested", stance: "inferred" } }, 2);
+  // allow_ungrounded since 182 (SMD-1733): this row holds what 'keep' records of a declared stance, not what grounds it.
+  await cap("[71] a thought stored without a vector", { metadata: { source: "codex", probe_note: "x", trust: "operator" }, actor: HOOK, embedding_model: EMBEDDING_MODEL, recapture: "keep", event: { trust: "ingested", stance: "inferred", allow_ungrounded: true } }, 2);
   const vAfter = JSON.parse(await rowOf(v.id));
   const [ev] = await q<{ action: string; diff: Record<string, unknown>; source: string; actor_name: string; trust: string | null; claimed: boolean; stance: string | null }>(`SELECT action, diff, source, actor_name, trust, COALESCE(actor_context ? 'claimed', false) AS claimed, stance FROM thought_audit WHERE thought_id = $1::uuid ORDER BY seq DESC LIMIT 1`, [v.id]);
   assert(vAfter.e !== null && vAfter.m === EMBEDDING_MODEL && JSON.stringify(vAfter.metadata) === JSON.stringify(vBefore.metadata) && vAfter.events === vBefore.events + 1 && vAfter.u !== vBefore.u,

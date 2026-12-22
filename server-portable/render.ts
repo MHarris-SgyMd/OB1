@@ -77,7 +77,7 @@ import { PARTS_ON_FETCH } from "./parts-on.ts";
 import type { ChangesResult, ClaimedOn, FetchedThought, PriorityOn, KeywordResult, ListThoughtsResult, PartsResult, PriorityRanking, ProposalsResult, QueryVectorFailed, SearchHit, SearchResult, SearchThoughtsResult, WorkerStatusResult } from "./core/reads.ts";
 import type { PlanContextResult, PlanGap } from "./core/plan.ts";
 import { marksOn, showsFailure, type Markable, type MarkItem, type Marks } from "./core/marks.ts";
-import type { Captured, Deleted, EvidenceAppended, EvidenceCode, ForgetCode, Forgotten, HeadWindow, KeptKey, PartReview, PartReviewCode, ProposalReview, ProposalReviewCode, StampReset, StampResetCode, Updated } from "./core/writes.ts";
+import type { Captured, Deleted, EvidenceAppended, EvidenceCode, ForgetCode, Forgotten, GroundingReport, HeadWindow, KeptKey, PartReview, PartReviewCode, ProposalReview, ProposalReviewCode, StampReset, StampResetCode, Updated } from "./core/writes.ts";
 import type { Reviewer } from "./proposal-review.ts";
 import { holderOf, PART_GROUP_WORDS, PART_STATUSES, PARTS_LISTING_MISSING, partGroupOf, sideQuote, type PartGroup, type PartQuote, type PartSide, type PartStatus, type SettledPart } from "./part-listing.ts";
 import { PART_REVIEW_MISSING } from "./part-review.ts";
@@ -2549,8 +2549,27 @@ function inputRefusal(r: Extract<Refusal, { code: "REFUSED_INPUT" }>): string {
   return `Refused: ${r.issues.map((i) => `${i.path || "input"}: ${i.message}`).join("; ")}. Nothing was written.`;
 }
 
+/** The grounding rule's refusals (SMD-1733), alike for a capture and an edit: nothing was written either way. */
+function groundingRefusal(r: Refusal, what: "capture" | "edit"): string | null {
+  const nothing = what === "capture" ? "Nothing was written." : "Nothing was written; the thought keeps its text.";
+  switch (r.code) {
+    case "UNGROUNDED":
+      return `Refused (UNGROUNDED): the ${what} declares its content \`inferred\` and names nothing it was inferred from. ${nothing} Name the thoughts you inferred it from in \`cites\` (or \`derived_from\`, or a support record), declare it \`stated\` if it is a fact said rather than a conclusion, or pass \`allow_ungrounded: true\` where the evidence is outside the brain.`;
+    case "REFUSED_CITES_SHAPE": return `Refused: every \`cites\` entry must be a thought id (the ID: line of a search result) or the client_key a thought keeps, not "${r.value.slice(0, 40)}". ${nothing}`;
+    case "CITES_MISSING": return r.named.length
+      ? `Refused: ${r.named.map((n) => `cites[${n.position}] (${n.id})`).join(", ")} name${r.named.length > 1 ? "" : "s"} no thought. ${nothing} Each entry must be an existing thought id (the ID: line of a search result).`
+      // The race (core/writes.ts groundingRaised): a thought the write rests on was deleted while it was written.
+      : `Refused: a thought this ${what} rests on was deleted while it was written. ${nothing} Read its sources again and send it once more.`;
+    case "REFUSED_GROUNDING_SCOPE":
+      return `Refused: ${r.argument === "stance" ? "`stance: inferred`" : `\`${r.argument}\``} needs a key that can read — a capture-only key's answer would say whether a thought it names exists. ${nothing} Declare \`stated\` or \`retrieved\`, or none.`;
+    default: return null;
+  }
+}
+
 /** capture_thought's refusals, in the words the session hook has always read (SMD-1978). */
 function captureRefusal(r: Refusal): string {
+  const grounding = groundingRefusal(r, "capture");
+  if (grounding !== null) return grounding;
   switch (r.code) {
     case "REFUSED_SUPERSEDES_SHAPE": return supersedesShape(r.value, r.orNull);
     case "REFUSED_DERIVED_FROM_SHAPE": return `Refused: every \`derived_from\` entry must be a thought id (the ID: line of a search result), not "${r.value.slice(0, 40)}".`;
@@ -2701,6 +2720,15 @@ function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edi
 }
 
 /** capture_thought's value: the id, what the text was (a reader's only), and whether the vector's call was made. */
+/**
+ * What a write declared about its grounding (SMD-1733), in words: the stance, how many thoughts it rests on, and,
+ * loudly, an inferred write the override let through with none.
+ */
+function groundingClause(g: GroundingReport): string {
+  if (g.ungrounded) return "recorded as inferred with nothing it rests on in the brain — let through by allow_ungrounded, as its audit event says";
+  return `recorded as ${g.stance}${g.restsOn ? `, resting on ${g.restsOn} thought${g.restsOn === 1 ? "" : "s"}` : ""}`;
+}
+
 const safeCapture: Safe<Captured> = (v) => ({
   id: v.id, ...(v.existed === undefined ? {} : { existed: v.existed }),
   embeddingCall: v.embeddings.allowed, chunks: v.chunks, contextFailures: v.contextFailures,
@@ -2714,6 +2742,8 @@ const safeCapture: Safe<Captured> = (v) => ({
   ...(v.keyed ? { keyed: v.keyed, ...(v.heldKey ? { heldKey: v.heldKey } : {}) } : {}),
   // The support record's write (SMD-3896 PR 2): a reader's alone, as only a reader may send one.
   support: safeSupport(v.support),
+  // The grounding (SMD-1733): the stance declared, the count it rests on, and whether the override let it through.
+  ...(v.grounding ? { grounding: v.grounding } : {}),
 });
 
 export function renderCapture(o: Outcome<Captured>): Reply {
@@ -2871,6 +2901,8 @@ export function renderCapture(o: Outcome<Captured>): Reply {
         (reader ? `Check the chat endpoint (${chat.base}), its credential, and the server logs.` : `The operator can check the chat endpoint, its credential, and the server logs.`);
     }
     const supported = supportLine(v.support, "capture");
+    // The grounding (SMD-1733), its own line: the override's is loud on purpose.
+    if (v.grounding) confirmation += `\n${v.grounding.ungrounded ? "Note: " : ""}${groundingClause(v.grounding).replace(/^r/, "R")}.`;
     return supported ? `${confirmation}\n\n${supported}` : confirmation;
   }, captureRefusal, safeCapture);
 }
@@ -2881,9 +2913,11 @@ export function renderCapture(o: Outcome<Captured>): Reply {
  * refetching — so the message says what to do rather than only what went wrong.
  */
 function mutationRefusalText(r: Refusal): string {
+  const grounding = groundingRefusal(r, "edit");
+  if (grounding !== null) return grounding;
   switch (r.code) {
     case "REFUSED_INPUT": return inputRefusal(r);
-    case "REFUSED_NOTHING_TO_UPDATE": return "Provide `content`, `metadata_patch`, `supersedes`, `support`, or any of them — an update with none would do nothing.";
+    case "REFUSED_NOTHING_TO_UPDATE": return "Provide `content`, `metadata_patch`, `supersedes`, `support`, `stance` or `cites`, or any of them — an update with none would do nothing.";
     // The patch's text and plugin-key refusals name its own argument (SMD-2534, SMD-5384); the others keep the words their rows hold.
     case "REFUSED_METADATA_SHAPE": return metadataShape(r, r.problem === "bad_text" || r.problem === "plugin_key" ? "metadata_patch" : "metadata");
     case "REFUSED_SOURCE_RESERVED": return r.plugin !== undefined
@@ -2964,6 +2998,7 @@ const safeUpdate: Safe<Updated> = (v) => ({
   ...(v.fingerprintHeldBy ? { fingerprintHeldBy: v.fingerprintHeldBy } : {}),
   support: safeSupport(v.support),
   ...(v.supportOnly ? { supportOnly: true } : {}),
+  ...(v.grounding ? { grounding: v.grounding } : {}),
 });
 
 /**
@@ -3027,6 +3062,8 @@ export function renderUpdate(o: Outcome<Updated>): Reply {
       // half-contextualized state a capture can, and is worth the same
       // sentence rather than a silent partial rewrite.
       v.contextFailures ? `${v.contextFailures} chunks without context` : null,
+      // The grounding (SMD-1733): with nothing else to change, the restatement it recorded.
+      v.grounding ? groundingClause(v.grounding) : null,
     ].filter(Boolean).join(", ");
     return `Updated ${v.id}${v.byClientKey ? `, named by its client_key ${v.byClientKey}` : ""} (${what}).\nupdated_at: ${v.updatedAt}\nPass that value as if_unchanged_since on your next edit.${explainPair(v)}${explainHeadWindow(v.headWindow)}${explainKept(v)}${
       v.noVectorReason !== undefined

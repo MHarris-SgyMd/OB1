@@ -148,6 +148,22 @@ const SUPPORT_INPUT = z.object({
   recipe: z.object({ model: SUPPORT_TEXT, prompt_version: SUPPORT_TEXT }).strict().optional()
     .describe("Where a model wrote the record: the model and its prompt's version"),
 }).strict();
+/**
+ * The grounding arguments (SMD-1733, migration 182), said once for capture_thought and update_thought: a write that
+ * declares its content inferred names the thoughts it was inferred from, or says it may stand without.
+ */
+const STANCE_TEXT =
+  "How the content was arrived at: `stated` (a fact said, by you or the user), `retrieved` (read from a source, such as a document or a page) or `inferred` (your own conclusion, drawn from other things). " +
+  "Declare `inferred` for a conclusion you reached, and name what you reached it from: an inferred write that names nothing it rests on — no `cites`, no `derived_from`, no support record source but a contradicting one — is refused UNGROUNDED and nothing is written, unless `allow_ungrounded` is true. " +
+  "Recorded on the write's audit event. Omitted: no stance, and the write is refused nothing new. `inferred` needs a key that can read (REFUSED_GROUNDING_SCOPE): a capture-only key's answer would say whether a thought exists.";
+const CITES_TEXT =
+  "The thoughts this content was inferred from, by id or by the client_key a thought keeps: what grounds an `inferred` write, beside `derived_from` and a support record's sources. Each must name a thought in the brain (refused CITES_MISSING, naming each position, before anything is written). " +
+  "Recorded on the write's audit event with the other sources it rests on. A key that can read only (REFUSED_GROUNDING_SCOPE).";
+const ALLOW_UNGROUNDED_TEXT =
+  "For an `inferred` write whose evidence is outside the brain (a page, a log, a conversation not captured): true lets it land with nothing it rests on in the brain. Loud on purpose — the reply says the write was let through, and its audit event reads inferred with no cites, which nothing else writes. " +
+  "Cite a thought instead where one holds the evidence. A key that can read only (REFUSED_GROUNDING_SCOPE).";
+const STANCE = ["stated", "retrieved", "inferred"] as const;
+
 /** What the `support` argument does, said once for capture_thought and update_thought. */
 const SUPPORT_TEXT_WHAT =
   "The thought's support record (SMD-3896): the thoughts it rests on, each at the version you read, how each bears on it, and which sets of them suffice. " +
@@ -717,6 +733,10 @@ export const SPECS = {
       // SMD-3896 PR 2 (migration 173): the support record, written after the thought (the maintainer, 2026-12-18).
       support: SUPPORT_INPUT.optional()
         .describe(`${SUPPORT_TEXT_WHAT} Written on the thought this capture lands on, a new one or one holding this text already; not when a client_key matches a thought holding other text, which writes nothing.`),
+      // SMD-1733 (migration 182): the grounding rule's three arguments.
+      stance: z.enum(STANCE).optional().describe(STANCE_TEXT),
+      cites: z.array(z.string()).max(200).optional().describe(CITES_TEXT),
+      allow_ungrounded: z.boolean().optional().describe(ALLOW_UNGROUNDED_TEXT),
     },
   },
   update_thought: {
@@ -751,6 +771,11 @@ export const SPECS = {
         .describe("The id of a prior thought this one REPLACES (a corrected or updated version), as capture_thought's `supersedes`; search will label the older thought as superseded. Pass null to clear a pointer recorded wrongly. Omit to leave it as it is."),
       // SMD-3896 PR 2 (migration 173): the support record, after the edit, or alone. No withdrawal: null is refused by
       // the schema (the maintainer, 2026-12-18; SMD-5523).
+      // SMD-1733 (migration 182): the grounding rule's three arguments. A stance or cites with nothing else to change is an
+      // edit all the same: the restatement is recorded, an audit event with an empty diff (046).
+      stance: z.enum(STANCE).optional().describe(`${STANCE_TEXT} With nothing else to change, the edit records the restatement: an audit event with its stance and cites, the text left as it is.`),
+      cites: z.array(z.string()).max(200).optional().describe(CITES_TEXT),
+      allow_ungrounded: z.boolean().optional().describe(ALLOW_UNGROUNDED_TEXT),
       support: SUPPORT_INPUT.optional()
         .describe(`${SUPPORT_TEXT_WHAT} Written after the edit, or alone: then the thought is not written, if_unchanged_since is checked against its updated_at, an id that is no thought is refused NOT_FOUND, and a write with no answer this server reads fails the call, as nothing else was written. With a change of text, a \`fingerprint\` given must be the new text's. A record cannot be withdrawn here.`),
     },

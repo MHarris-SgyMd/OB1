@@ -2934,6 +2934,39 @@ argument writes it and two tools read it, over REST and MCP alike:
   checks the functions and the view, and the grant: before 173 a skip, a function or the
   view missing where 173 stands a failure.
 
+### The grounding rule (SMD-1733)
+
+A write that declares its content inferred names the thoughts it was inferred from, or
+is refused (migration 182). `capture_thought` and `update_thought` take three arguments
+for it, over REST (in the body) and MCP alike:
+
+| Argument | Takes | What it does |
+| --- | --- | --- |
+| `stance` | `stated`, `retrieved` or `inferred` | recorded on the write's audit event; `inferred` must rest on something |
+| `cites` | thought ids, or the client_key a thought keeps, up to 200 | what an inferred write rests on, beside `derived_from` and a support record's sources |
+| `allow_ungrounded` | `true` | lets an inferred write with nothing it rests on in the brain land, loudly |
+
+- **What grounds an inferred write:** its `cites`, its `derived_from` (a capture's), or
+  its support record's sources but a `contradicts` entry's. The REST core puts every one
+  that exists on the write event's cites, which migration 182's `validate_write_event`
+  checks: a support record is written after the thought, in a write of its own, so its
+  sources ride the event. Resting on nothing and not let through, the write is refused
+  `UNGROUNDED` (422) before any model call, and nothing is written.
+- **Refusals:** a `cites` entry that is no id, `REFUSED_CITES_SHAPE` (400); one naming
+  no thought, `CITES_MISSING` (422, its `positions`). A capture-only key may declare
+  `stated` or `retrieved`; `inferred`, `cites` and the override are refused it
+  (`REFUSED_GROUNDING_SCOPE`, 403, naming the `argument`): its answer would say whether
+  a thought it named exists.
+- **The reply** carries `grounding: {stance, restsOn, ungrounded}` when the write
+  declared a stance; over MCP a line says it, and the override's line starts `Note:`.
+  The audit event keeps the stance and what the write rests on; an inferred event with
+  no cites is one the override let through, which nothing else writes.
+- **An edit** with a stance or cites and nothing else to change is recorded as a
+  restatement: an audit event with an empty diff (046), the text left as it is.
+- **A write declaring no stance** is refused nothing new, and sends no stance.
+- Preflight's `grounding rule` row warns where 046 re-applied by hand put a validator
+  without the rule back; 046's remedy names 182 last.
+
 ### What correcting a thought touches (SMD-3897)
 
 Everything recorded as resting on a thought, walked down and paged (migration 177,
