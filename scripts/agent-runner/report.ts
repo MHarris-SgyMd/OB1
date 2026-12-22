@@ -935,7 +935,9 @@ export async function main(io: Io): Promise<number> {
   const summary = summaryOf(reports);
   io.out(mask(opts["--json"] ? safeJson({ madeAt: now.toISOString(), since: since ?? null, notes, notRead: NOT_READ, reports, summary, keptReports: { note: USAGE_NOTE, readings } }) : render(reports, summary, notes)));
   // The report grows with the runs of 90 days: a process that exits with a pipe's buffer full loses its end, so
-  // `report.ts --json | jq` read a cut document (SMD-5579). Waited for before the exit.
+  // `report.ts --json | jq` read a cut document (SMD-5579). Waited for before the exit. Every path that prints a
+  // report reaches this wait; nothing goes to `out` after it, which a pipe, a terminal or a socket would drop
+  // silently, exit 0 (review pass 2). `err` may still be written.
   await io.outDone?.();
   return 0;
 }

@@ -414,6 +414,8 @@ async function statesLook(io: Io, state: string): Promise<number> {
   }
   const look = stateLines(state, io.runnerDir, machine.module.project);
   io.out(look.lines.join("\n"));
+  // Nothing goes to `out` after this: a pipe, a terminal or a socket would drop it silently, exit 0 (SMD-5579
+  // review pass 2).
   await io.outDone?.();
   return look.differ > 0 || look.unread > 0 ? 1 : 0;
 }
@@ -1268,7 +1270,8 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
       // The plan prints the ticket's Verify items and named ids whole, and neither their count nor their length has
       // a bound: its output is waited for before the exit (SMD-5579). (Its open runs are one line of ten at most.)
       // The bare repository is let go first (a release is safe twice), so a reader that never reads holds the
-      // plan's exit, not a tick's run.
+      // plan's exit, not a tick's run. Nothing goes to `out` after the wait: a pipe, a terminal or a socket would
+      // drop it silently, exit 0 (review pass 2).
       lock.release();
       await io.outDone?.();
       return 0;

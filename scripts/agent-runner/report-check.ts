@@ -839,8 +839,8 @@ export async function selfCheck(): Promise<number> {
       // The real start, through a shell's pipe, as a person's `| jq` is: a script starts `main` with the real
       // process's own Io (`processIo`) on directories made here. Into the pipes Bun.spawnSync itself makes nothing is
       // lost with no wait at all (measured, SMD-5374 PR 2), so a row read that way would hold nothing. 400 finished
-      // records make a document of some 300,000 bytes: without the wait it is cut at 64 to 192 KiB, on the Mac and
-      // on Linux alike (`| /bin/cat` got 81,920). Fewer records would not hold it: a row of 100 (86,662 characters)
+      // records make a document of some 333,000 bytes: without the wait it is cut at 64 to 192 KiB, on the Mac and
+      // on Linux alike (`| /bin/cat` got 81,920). Fewer records would not hold it: a row of 100 (about 85,000 characters)
       // passed with the wait taken out (review pass 1).
       const many = dirs(null);
       for (let i = 0; i < 400; i++) {
@@ -856,9 +856,10 @@ export async function selfCheck(): Promise<number> {
       try { whole = JSON.parse(got); } catch { whole = null; }
       ok(!piped.exitedDueToTimeout && got.length > 200_000 && whole?.reports?.length === 400 && whole.summary?.runs === 400, `--json on 400 records through a shell's pipe arrives whole: ${got.length} characters, ${whole === null ? "NOT JSON" : `${whole.reports?.length} reports`} (it ends ${JSON.stringify(got.slice(-40))}${piped.exitedDueToTimeout ? ", ended at the row's limit of 120 s" : ""}: ${piped.stderr.toString().slice(0, 200)})`);
       // A reader that leaves after one line: the command still ends, and with 0 (measured: Bun doesn't hold the end
-      // for a reader that is gone). The shell says the command's own exit on stderr, past head's.
+      // for a reader that is gone). The shell says the command's own exit on stderr, past head's, as its last line:
+      // `err` may be written after the wait, so a warning before it doesn't fail the row (review pass 2).
       const early = Bun.spawnSync(["/bin/sh", "-c", '{ "$0" "$@"; echo "exit $?" >&2; } | head -1', ...start], { stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
-      ok(!early.exitedDueToTimeout && early.stdout.toString() === "{\n" && early.stderr.toString().trim() === "exit 0", `a reader that leaves after the first line (| head -1) still lets the report end, exit 0 (read ${JSON.stringify(early.stdout.toString().slice(0, 40))}, said ${JSON.stringify(early.stderr.toString().slice(0, 200))}${early.exitedDueToTimeout ? ", ended at the row's limit of 60 s" : ""})`);
+      ok(!early.exitedDueToTimeout && early.stdout.toString() === "{\n" && early.stderr.toString().trimEnd().split("\n").at(-1) === "exit 0", `a reader that leaves after the first line (| head -1) still lets the report end, exit 0 (read ${JSON.stringify(early.stdout.toString().slice(0, 40))}, said ${JSON.stringify(early.stderr.toString().slice(0, 200))}${early.exitedDueToTimeout ? ", ended at the row's limit of 60 s" : ""})`);
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
