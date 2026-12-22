@@ -721,7 +721,8 @@ export function grantPresenceSql(objects) {
 }
 /**
  * GRANT statements giving `role` exactly the privileges the given groups need
- * (default: ROLE_GRANT_GROUPS, what a plain `migrate.ts --grant` issues).
+ * (default: ROLE_GRANT_GROUPS, every group; a plain `migrate.ts --grant`
+ * passes PLAIN_GRANT_GROUPS, which leaves out NAMED_ONLY_GRANT_GROUPS).
  * Pass `present` (a Set of object names that exist — tables, views, sequences
  * and functions alike, the names as the rows spell them) to skip what a
  * partially-migrated database or an unapplied community schema lacks; omit it to emit everything. The role is

@@ -2769,12 +2769,17 @@ parent is a run already opened (not one a later row of the same `INSERT`
 makes, whose foreign key Postgres checks only at the statement's end), an open
 root within its deadline, of another plugin, with the same caller and class, a
 deadline no earlier than the child's and a bound no narrower; what made a run
-never changes; its `fetched_at` is set once, by the input row's trigger alone;
-its end's report only moves forward while it is open (a retry's execution ends
-after the first's); no close, end, handle or spend is in the future; an open
+never changes; its `fetched_at` is set once, to the time a handle of its
+input row was spent, however the write is made; a keyed caller's run is bound
+within its key's scope; a run whose handle was spent cannot close
+`unavailable` (that says nothing ran); its end's report only moves forward,
+before the close and after it (a retry's execution ends after the first's,
+and a report may come after the close); no close, end, handle or spend is in
+the future, nor a close before the fetch, nor a handle made before the run
+opened, and the opening and the deadline are finite; an open
 run past its deadline, by the clock, can only be closed; a run closes once
 (sentinel `ob1:run-closes-once`), after which only the end's report and the
-failing node's name are recorded, once each; closing a run deletes its input
+failing node's name are recorded, the name once; closing a run deletes its input
 row in the same statement (sentinel `ob1:run-input-goes-with-close`); an input
 row is written only for a run already opened, open and within its deadline,
 under a share lock on the run's row, and changes only to spend its handle
@@ -2785,7 +2790,9 @@ close would not see an input committed after its snapshot (115's rule); only a
 closed run's row, and its input's, is deleted; TRUNCATE is refused on both. A
 close takes the run's row and then the input's, a spend the reverse, so the
 two at once can deadlock (one refused, nothing broken) unless the REST core's
-close locks the input's row first (SMD-5501). `prune_coordinator_runs(days)`
+close locks the input's row first (SMD-5501), which also stamps its times with
+`clock_timestamp()`: a long transaction's `now()` can precede a run opened
+since, and a sweep refused for one run closes none. `prune_coordinator_runs(days)`
 (7 by default) deletes the runs closed longer ago, a root once every child of
 it is closed and as old. The `runs` group grants the four DML verbs on both
 tables to the REST core's role and no group else grants them; a plain

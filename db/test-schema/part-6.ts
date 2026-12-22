@@ -6344,8 +6344,7 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
       const e1 = await run(`UPDATE coordinator_runs SET ended_at = clock_timestamp() WHERE id_sha256 = $RUN`, T);
       const e2 = await run(`UPDATE coordinator_runs SET ended_at = clock_timestamp() WHERE id_sha256 = $RUN`, T);
       const eBack = await run(`UPDATE coordinator_runs SET ended_at = ended_at - interval '1 minute' WHERE id_sha256 = $RUN`, T);
-      // The input compared as text: 1 written as 1.00 is a change.
-      const asText = await run(`UPDATE coordinator_run_inputs SET input = '{"name": "[162] a contact", "n": 1.00}'::jsonb WHERE run_sha256 = $RUN`, T);
+      // The input compared as text: 1 written as 1.00 is a change (T2's, below; jsonb's equality takes them as one value).
       const T2 = newRun();
       await open(T2);
       await refused(`INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256) VALUES (decode($1, 'hex'), decode($2, 'hex'), '{"n": 1}'::jsonb, decode($3, 'hex'))`, [T2.digest, hex(T2.id), hex(sha(randomBytes(16)))]);
@@ -6353,7 +6352,7 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
       assert(/opened before its deadline, and not in the future/.test(times[0]) && /opened before its deadline, and not in the future/.test(times[1])
           && /fetch time is the input's trigger's to set once/.test(times[2]) && /neither in the future/.test(times[3])
           && /not recorded in the future/.test(times[4]) && /not recorded in the future/.test(times[5]) && fetchedNull
-          && e1 === "" && e2 === "" && /its end only moves forward/.test(eBack) && /input and id never change/.test(asText) && /input and id never change/.test(numeric),
+          && e1 === "" && e2 === "" && /its end only moves forward/.test(eBack) && /input and id never change/.test(numeric),
         `a run opened past its deadline or in the future, a direct fetched_at, a spend, an end or a close in the future each refused, fetched_at still unset; the end's report moves forward and not back; an input rewritten 1 to 1.00 refused (${times.map((m) => m.slice(13, 60)).join(" | ")} | ${numeric.slice(0, 60)})`);
       await close(T, "succeeded");
       await close(T2, "succeeded");
@@ -6388,6 +6387,53 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
           && same === "" && narrower === "" && serviceOp === "",
         `a task opened by a key, a hook by another plugin's principal refused by coordinator_runs_declaration; a keyless live run by coordinator_runs_class; a child wider than a read parent refused, the same and narrower than write opened, a hook's handler opening another plugin's operation opened (${callers.map((m) => m.match(/"(coordinator_runs_[a-z]+)"/)?.[1] ?? m.slice(0, 40)).join(" | ")} | ${wider.slice(0, 60)})`);
       await db.exec(`UPDATE coordinator_runs SET state = 'succeeded', closed_at = now() WHERE state = 'open' AND parent_sha256 IS NOT NULL`);
+    }
+
+    // Review pass 2: fetched_at is a spent handle's time however it is written (a temporary table's trigger reaches any
+    // trigger depth); an unavailable close after a spend; a keyed caller's run wider than its key; the end's report after
+    // the close moving forward; infinite times; a close before the fetch; a handle made before its run opened.
+    {
+      const H = newRun();
+      await open(H);
+      await input(H);
+      let forged = "";
+      try {
+        await db.transaction(async (tx) => {
+          await tx.exec(`CREATE TEMP TABLE ob1_162_poke (x int) ON COMMIT DROP`);
+          await tx.exec(`CREATE FUNCTION pg_temp.ob1_162_poke() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
+            UPDATE public.coordinator_runs SET fetched_at = clock_timestamp() WHERE id_sha256 = decode('${H.digest}', 'hex'); RETURN NULL; END $f$`);
+          await tx.exec(`CREATE TRIGGER ob1_162_poke AFTER INSERT ON ob1_162_poke FOR EACH ROW EXECUTE FUNCTION pg_temp.ob1_162_poke()`);
+          await tx.exec(`INSERT INTO ob1_162_poke VALUES (1)`);
+        });
+      } catch (e) { forged = (e as Error).message.split("\n")[0]; }
+      const unfetched = (await runRow(H)).fetched_at === null;
+      await run(`UPDATE coordinator_run_inputs SET handle_spent_at = clock_timestamp() WHERE run_sha256 = $RUN`, H);
+      const unavailable = await close(H, "unavailable");
+      const unknown = await close(H, "outcome_unknown");
+      // The end's report after the close: set, then forward, never back.
+      const after = [await run(`UPDATE coordinator_runs SET ended_at = clock_timestamp() WHERE id_sha256 = $RUN`, H),
+        await run(`UPDATE coordinator_runs SET ended_at = clock_timestamp() WHERE id_sha256 = $RUN`, H),
+        await run(`UPDATE coordinator_runs SET ended_at = ended_at - interval '1 second' WHERE id_sha256 = $RUN`, H)];
+      const N = newRun();
+      await open(N);
+      const neverFetched = await close(N, "unavailable", ", failure_code = 'UNAVAILABLE'");
+      const wide = await open(newRun(), { caller_scope: "read", bound: "write" });
+      const capWide = await open(newRun(), { caller_scope: "capture", bound: "read" });
+      const writeNarrow = await open(newRun(), { caller_scope: "write", bound: "read" });
+      const infinite = await open(newRun(), { deadline: "'infinity'" });
+      const E = newRun();
+      await open(E);
+      const early = await refused(`INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256, handle_made_at) VALUES (decode($1, 'hex'), decode($2, 'hex'), '{}'::jsonb, decode($3, 'hex'), now() - interval '1 hour')`,
+        [E.digest, hex(E.id), hex(sha(randomBytes(16)))]);
+      await input(E);
+      await run(`UPDATE coordinator_run_inputs SET handle_spent_at = clock_timestamp() WHERE run_sha256 = $RUN`, E);
+      const beforeFetch = await run(`UPDATE coordinator_runs SET state = 'succeeded', closed_at = opened_at WHERE id_sha256 = $RUN`, E);
+      await close(E, "succeeded", "");
+      assert(/fetch time is the input's trigger's to set once/.test(forged) && unfetched && /coordinator_runs_state/.test(unavailable) && unknown === ""
+          && J(after.slice(0, 2)) === J(["", ""]) && /closes once/.test(after[2]) && neverFetched === ""
+          && /coordinator_runs_bound/.test(wide) && /coordinator_runs_bound/.test(capWide) && writeNarrow === "" && /coordinator_runs_times/.test(infinite)
+          && /made after the run opened/.test(early) && /coordinator_runs_times/.test(beforeFetch),
+        `a fetched_at written from a temporary table's trigger refused, no handle spent; after a spend an unavailable close refused by coordinator_runs_state and outcome_unknown closed, one never fetched closes unavailable; after the close the end's report set and moved forward, not back; a read key's run bound write, a capture key's bound read refused by coordinator_runs_bound, a write key's bound read opened; an infinite deadline and a close before the fetch refused by coordinator_runs_times; a handle made before its run opened refused (${forged.slice(0, 50)} | ${unavailable.match(/"(coordinator_runs_[a-z]+)"/)?.[1] ?? unavailable.slice(0, 40)} | ${J(after.map((m) => m.slice(0, 20)))} | ${early.slice(0, 50)})`);
     }
 
     // TRUNCATE refused on both, for the owner.

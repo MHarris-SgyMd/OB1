@@ -64,16 +64,21 @@
 --        service principal, and a run whose caller holds no key is background
 --        ("A webhook", "A plugin task");
 --      * a run closes once, under READ COMMITTED. After its close, a row
---        changes only to record the coordinator's report of n8n's end, or the
---        failing node's name, each once; no other change;
+--        changes only to record the coordinator's report of n8n's end, moving
+--        forward, or the failing node's name, once; no other change;
 --      * an open run past its deadline (by the clock, not the transaction's
 --        start) can only be closed: a handle spent or replaced after it is
 --        refused, and so is any other change;
 --      * what made the run (its id, caller, declaration, bound, class,
 --        deadline, parent, opening time) never changes; its fetch time is set
---        once, by the input row's trigger alone; its end's report only moves
---        forward (a retry's execution ends after the first's); no close, end,
---        handle or spend is recorded in the future;
+--        once, to the time a handle of its input row was spent; its end's
+--        report only moves forward, before the close and after it (a retry's
+--        execution ends after the first's); no close, end, handle or spend is
+--        recorded in the future, nor a close before the fetch, nor a handle
+--        made before the run opened; the opening and the deadline are finite;
+--      * a keyed caller's run is bound within the key's scope, and a run that
+--        closes `unavailable` (nothing ran) had no handle spent (row 16's
+--        first invariant);
 --      * a child run's parent is a run already opened (not one a later row of
 --        the same statement makes), open and within its deadline, and itself
 --        a root (the depth is two); the child is an operation of another
@@ -99,7 +104,10 @@
 --        locks the run's row and then deletes its input's, and a spend locks
 --        the input's row and then the run's, so a close and a spend at once
 --        can deadlock, one of them refused and nothing broken; a close that
---        first locks the input's row (SELECT … FOR UPDATE) avoids it.
+--        first locks the input's row (SELECT … FOR UPDATE) avoids it. It also
+--        stamps with clock_timestamp(), not now(): a long transaction's now()
+--        can precede a run opened since, which the times' check refuses, and a
+--        sweep refused for one run closes none.
 --
 --   4. RETENTION. prune_coordinator_runs(p_days, default 7) deletes the
 --      closed runs closed more than p_days ago, a root with its children once
@@ -175,16 +183,21 @@ CREATE TABLE IF NOT EXISTS coordinator_runs (
                                               AND declaration ~ '^[a-z0-9]+([_-][a-z0-9]+)*$' AND length(declaration) <= 200
                                               -- A hook's or a task's run is a root, its caller the service principal of its own plugin.
                                               AND (declaration_kind = 'operation' OR (parent_sha256 IS NULL AND caller_name = declaration_kind || ':' || plugin))),
-  CONSTRAINT coordinator_runs_bound    CHECK (bound IN ('read', 'capture', 'write')),
+  CONSTRAINT coordinator_runs_bound    CHECK (bound IN ('read', 'capture', 'write')
+                                              -- A keyed caller's run is bound within the key's scope: write covers read and capture.
+                                              AND (caller_key_sha256 IS NULL OR bound = caller_scope OR caller_scope = 'write')),
   CONSTRAINT coordinator_runs_class    CHECK (class IN ('live', 'background') AND (declaration_kind = 'operation' OR class = 'background')
                                               -- Every run a webhook or a task starts, and every run it calls, is background.
                                               AND (caller_key_sha256 IS NOT NULL OR class = 'background')),
-  CONSTRAINT coordinator_runs_times    CHECK (deadline > opened_at
+  CONSTRAINT coordinator_runs_times    CHECK (isfinite(opened_at) AND isfinite(deadline) AND deadline > opened_at
                                               AND (fetched_at IS NULL OR fetched_at >= opened_at)
                                               AND (ended_at IS NULL OR ended_at >= opened_at)
-                                              AND (closed_at IS NULL OR closed_at >= opened_at)),
+                                              AND (closed_at IS NULL OR closed_at >= opened_at)
+                                              AND (closed_at IS NULL OR fetched_at IS NULL OR closed_at >= fetched_at)),
   CONSTRAINT coordinator_runs_state    CHECK (state IN ('open', 'succeeded', 'refused', 'failed', 'unavailable', 'outcome_unknown')
-                                              AND ((state = 'open') = (closed_at IS NULL))),
+                                              AND ((state = 'open') = (closed_at IS NULL))
+                                              -- `unavailable` says nothing ran, which a spent handle denies (row 16's first invariant).
+                                              AND (state <> 'unavailable' OR fetched_at IS NULL)),
   CONSTRAINT coordinator_runs_failure  CHECK ((failure_code IS NULL OR (failure_code ~ '^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$' AND length(failure_code) <= 64
                                                                        AND state IN ('refused', 'failed', 'unavailable', 'outcome_unknown')))
                                               AND (state <> 'refused' OR failure_code IS NOT NULL)
@@ -200,11 +213,11 @@ COMMENT ON COLUMN coordinator_runs.caller_name IS
 COMMENT ON COLUMN coordinator_runs.caller_key_sha256 IS
   'sha256 (hex) of the caller''s key, as MCP_ACCESS_KEYS holds it and ob1_agent_keys.key_hash names it: what a revocation is checked by at each use. NULL for a service principal alone. Migration 179 / SMD-5500.';
 COMMENT ON COLUMN coordinator_runs.bound IS
-  'The scope the run may act with: the caller''s intersected with the declaration''s (docs/brain-coordinator.md, "Identity"). Migration 179 / SMD-5500.';
+  'The scope the run may act with: the caller''s intersected with the declaration''s (docs/brain-coordinator.md, "Identity"), so a keyed caller''s run is bound within its key''s scope. A hook''s run is bound capture, and reaches its own plugin''s data operations whatever their scope by its declaration''s kind, not by this column ("A webhook"). Migration 179 / SMD-5500.';
 COMMENT ON COLUMN coordinator_runs.fetched_at IS
-  'When a handle of the run was first spent, by the fetch of its input; NULL while none was. Set once, by the input row''s trigger alone (a direct write is refused): what says whether anything ran after the input''s row is gone. Migration 179 / SMD-5500.';
+  'When a handle of the run was first spent, by the fetch of its input; NULL while none was. Set once, to the time a handle of the run''s input row was spent (any other write is refused): what says whether anything ran after the input''s row is gone, and why an unavailable close is refused once it is set. Migration 179 / SMD-5500.';
 COMMENT ON COLUMN coordinator_runs.ended_at IS
-  'When the coordinator last reported n8n''s end of an execution of the run. While the run is open it only moves forward (a retry''s execution ends after the first''s); after the close it is set once, if it was not. Never in the future. Migration 179 / SMD-5500.';
+  'When the coordinator last reported n8n''s end of an execution of the run. It only moves forward, before the close and after it (a retry''s execution ends after the first''s, and a report may come after the close). Never in the future. Migration 179 / SMD-5500.';
 COMMENT ON COLUMN coordinator_runs.failure_code IS
   'On a refusal, its code; on a failure, the failure''s code. A code''s shape alone (upper-case words joined by underscores), never a body. Migration 179 / SMD-5500.';
 COMMENT ON COLUMN coordinator_runs.failure_node IS
@@ -353,19 +366,24 @@ BEGIN
   -- ob1:run-closes-once
   IF OLD.state <> 'open' THEN
     IF to_jsonb(NEW) - v_closed_moves = to_jsonb(OLD) - v_closed_moves
-       AND (OLD.ended_at IS NULL OR NEW.ended_at IS NOT DISTINCT FROM OLD.ended_at)
+       AND (OLD.ended_at IS NULL OR NEW.ended_at >= OLD.ended_at)
        AND (OLD.failure_node IS NULL OR NEW.failure_node IS NOT DISTINCT FROM OLD.failure_node) THEN
       RETURN NEW;
     END IF;
     RAISE EXCEPTION USING
-      MESSAGE = 'coordinator_runs: a run closes once; after its close only the end''s report and the failing node''s name are recorded, each once',
+      MESSAGE = 'coordinator_runs: a run closes once; after its close only the end''s report, moving forward, and the failing node''s name, once, are recorded',
       ERRCODE = 'restrict_violation';
   END IF;
-  -- fetched_at is the input row's trigger's alone (ob1_coordinator_run_fetched,
-  -- one level down), set once; the end's report may move forward while the
-  -- run is open, a retry's execution ending after the first's.
+  -- fetched_at is set once, to the time a handle of the run's input row was
+  -- spent (ob1_coordinator_run_fetched sets it so): a time no spent handle
+  -- holds is refused, however the write is made (a trigger depth was no
+  -- proof: a temporary table's trigger reaches any depth, review pass 2).
+  -- The end's report only moves forward, a retry's execution ending after
+  -- the first's.
   IF to_jsonb(NEW) - v_open_moves <> to_jsonb(OLD) - v_open_moves
-     OR (NEW.fetched_at IS DISTINCT FROM OLD.fetched_at AND (OLD.fetched_at IS NOT NULL OR pg_trigger_depth() < 2))
+     OR (NEW.fetched_at IS DISTINCT FROM OLD.fetched_at
+         AND (OLD.fetched_at IS NOT NULL
+              OR NOT EXISTS (SELECT 1 FROM coordinator_run_inputs i WHERE i.run_sha256 = NEW.id_sha256 AND i.handle_spent_at = NEW.fetched_at)))
      OR (OLD.ended_at IS NOT NULL AND (NEW.ended_at IS NULL OR NEW.ended_at < OLD.ended_at)) THEN
     RAISE EXCEPTION USING
       MESSAGE = 'coordinator_runs: what made a run never changes, its fetch time is the input''s trigger''s to set once, and its end only moves forward',
@@ -417,6 +435,7 @@ AS $$
 DECLARE
   v_state    text;
   v_deadline timestamptz;
+  v_opened   timestamptz;
 BEGIN
   IF TG_OP = 'TRUNCATE' THEN
     RAISE EXCEPTION USING
@@ -444,7 +463,7 @@ BEGIN
       HINT = 'Under REPEATABLE READ or SERIALIZABLE a close could miss it. BEGIN ISOLATION LEVEL READ COMMITTED; then write it.',
       ERRCODE = 'feature_not_supported';
   END IF;
-  SELECT state, deadline INTO v_state, v_deadline FROM coordinator_runs WHERE id_sha256 = NEW.run_sha256 FOR SHARE;
+  SELECT state, deadline, opened_at INTO v_state, v_deadline, v_opened FROM coordinator_runs WHERE id_sha256 = NEW.run_sha256 FOR SHARE;
   IF NOT FOUND THEN
     -- Refused here, not left to the foreign key, which is checked at the
     -- statement's end, when a run the same statement makes would stand.
@@ -459,9 +478,9 @@ BEGIN
   END IF;
 
   IF TG_OP = 'INSERT' THEN
-    IF NEW.handle_spent_at IS NOT NULL OR NEW.handles_made <> 1 OR NEW.handle_made_at > clock_timestamp() THEN
+    IF NEW.handle_spent_at IS NOT NULL OR NEW.handles_made <> 1 OR NEW.handle_made_at > clock_timestamp() OR NEW.handle_made_at < v_opened THEN
       RAISE EXCEPTION USING
-        MESSAGE = 'coordinator_run_inputs: a run''s input is written with its first handle, live, made no later than now',
+        MESSAGE = 'coordinator_run_inputs: a run''s input is written with its first handle, live, made after the run opened and no later than now',
         ERRCODE = 'check_violation';
     END IF;
     RETURN NEW;
