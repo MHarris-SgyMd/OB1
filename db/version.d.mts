@@ -4,8 +4,13 @@
  * version.mjs is plain JavaScript for the same reason config.mjs is: it is
  * imported by migrate.ts, preflight's modules and check-consistency.ts with
  * no build step between them. A TypeScript consumer would see `any`, which
- * `tsc --noEmit` rejects under `noImplicitAny`; this file is the missing half,
- * checked against the implementation by CI's typecheck so the two cannot drift.
+ * `tsc --noEmit` rejects under `noImplicitAny`; this file is the missing half.
+ * CI's typecheck reads this file, not version.mjs, so a name declared here and
+ * missing there passes it — a static import of the name then fails when its
+ * module loads, a dynamic one only when the value is used — and a declared type
+ * is never checked against the code. check-consistency's check 68 compares the
+ * names this file declares with those version.mjs exports (SMD-5303); the
+ * types it does not read.
  */
 
 /** One committed release: a version, the migration range it closed, and its shas. */
