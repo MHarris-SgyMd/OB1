@@ -2772,12 +2772,12 @@ deadline no earlier than the child's and a bound no narrower; what made a run
 never changes; its `fetched_at` is set once, to the time a handle of its
 input row was spent, however the write is made; a keyed caller's run is bound
 within its key's scope, and a hook's run is bound capture; a run whose handle
-was spent cannot close `unavailable` (that says nothing ran); its end's report only moves forward,
-before the close and after it (a retry's execution ends after the first's,
-and a report may come after the close); no close, end, handle or spend is in
-the future, nor a close before the fetch, nor a handle made before the run
-opened, and the opening and the deadline are finite; an open
-run past its deadline, by the clock, can only be closed; a run closes once
+was spent cannot close `unavailable` (that says nothing ran); its end's report
+only moves forward, before the close and after it (a retry's execution ends
+after the first's, and a report may come after the close); no close, end,
+handle or spend is in the future, nor a close before the fetch, nor a handle
+made before the run opened, and the opening and the deadline are finite; an
+open run past its deadline, by the clock, can only be closed; a run closes once
 (sentinel `ob1:run-closes-once`), after which only the end's report and the
 failing node's name are recorded, the name once; closing a run deletes its input
 row in the same statement (sentinel `ob1:run-input-goes-with-close`); an input
@@ -2790,17 +2790,17 @@ close would not see an input committed after its snapshot (115's rule); only a
 closed run's row, and its input's, is deleted; TRUNCATE is refused on both. A
 close takes the run's row and then the input's, a spend the reverse, so the
 two at once can deadlock (one refused, nothing broken) unless the REST core's
-close locks the input's row first (SMD-5501), which also stamps every time with
-`clock_timestamp()`, as the two defaults do: a transaction's `now()` can
-precede a run opened or a handle made since, and a sweep refused for one run
-closes none. `prune_coordinator_runs(days)`
-(7 by default) deletes the runs closed longer ago, a root once every child of
-it is closed and as old. The `runs` group grants the four DML verbs on both
-tables to the REST core's role and no group else grants them; a plain
-`--grant` leaves it out, and nothing is carried to a role granted before 179. No server calls them yet: SMD-5501 opens,
-resolves and closes runs, and adds preflight's row. Needs nothing beyond
-Postgres's `sha256()`; a re-apply keeps every row. test-schema [162],
-test-upgrade [20dh].
+close locks the input's row first (SMD-5501). The REST core also stamps every
+time with `clock_timestamp()` (SMD-5501), as the two defaults do: a
+transaction's `now()` can precede a run opened or a handle made since, and a
+sweep refused for one run closes none. `prune_coordinator_runs(days)` (7 by
+default) deletes the runs closed longer ago, a root once every child of it is
+closed and as old. The `runs` group grants the four DML verbs on both tables to
+the REST core's role and no other group grants them; a plain `--grant` leaves
+it out, and nothing is carried to a role granted before 179. No server calls
+them yet: SMD-5501 opens, resolves and closes runs, and adds preflight's row.
+Needs nothing beyond Postgres's `sha256()`; a re-apply keeps every row.
+test-schema [162], test-upgrade [20dh].
 
 Migration 177 answers what correcting a thought touches (SMD-3897 PR 1). What
 rests on a thought was recorded five ways, each with its own read one level deep
@@ -3665,7 +3665,7 @@ as 115's writers do. `sync-linear.ts` calls it after each pass, `--dry-run` and
 `--only` included and `--audit` not. EXECUTE is revoked from PUBLIC, the first core
 function so held, and granted by the **closedclaims** group (EXECUTE on the
 function, SELECT and UPDATE on `work_claims`); the server never calls it. A
-plain `migrate.ts --grant <role>` issues every group, this one included: grant a
+plain `migrate.ts --grant <role>` issues every group but **runs** (179), this one included: grant a
 server's role by `--groups` to keep it out. Soft: board-sync without the group
 says so once per run and goes on. Needs 058 (`node_settled_types`, with 105's
 `duplicate`), 068 and 115; a re-apply is a no-op. test-schema [106] (the tickets released and
@@ -3782,8 +3782,8 @@ capture,worker,…` those alone (SMD-2289). The full set a plain `--grant` issue
 includes **closedclaims**, the release of a closed ticket's claims that board-sync
 alone calls (118): a role granted by `--groups` without it cannot call that
 release, and one granted by a plain `--grant` can. It leaves out **runs**
-(179, SMD-5500), the REST core's runs and their inputs, a run's input being
-brain content and its run id a bearer secret: `db/grants.mjs`'s
+(179, SMD-5500), the REST core's runs and their inputs, since a run's input is
+brain content and its run id a bearer secret: the group is in `db/grants.mjs`'s
 `NAMED_ONLY_GRANT_GROUPS`, issued only when `--groups` names it, so the
 plain `--grant` every other role is given here holds nothing on either table.
 Grant the REST core's role `--groups` with `runs` among them; `--exact` with a
@@ -3898,7 +3898,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `ob1_superseded_by` (068; whether a source is superseded, which `support_of` reads — the **capture** group holds it too) | `SELECT` |
 | | `thought_forgotten` (139; whether a source or the thought was forgotten — the **capture** group holds it too) | `SELECT` |
 | | view `thought_support_entries` (173; every record's entries, and `derived_from` listed in no set where a thought has none — a view needs its own `SELECT`) | `SELECT` |
-| **runs** — coordinator runs (179, SMD-5500): the REST core's alone. It opens and closes each run of a plugin operation, hook or task as an n8n workflow, keeps an open run's input and its one-time handle, and deletes closed runs past retention through `prune_coordinator_runs` (SECURITY INVOKER; PUBLIC's EXECUTE). No other group grants either table, so no other role reads a run's input, and a plain `--grant` leaves the group out (`NAMED_ONLY_GRANT_GROUPS`): only a role `--groups` names it for holds it. Nothing is carried to a role granted before 179, since no server calls the tables yet; SMD-5501's preflight row will name the group. Both tables' triggers hold their rules for the owner too, short of DDL that drops or disables a trigger: a run closes once, an open run past its deadline can only be closed, closing a run deletes its input row, a close and an input's write are refused above READ COMMITTED, and only a closed run is deleted (TRUNCATE refused). The identity `seq` needs no sequence grant | `coordinator_runs` (179; a row per run: the run id's digest, the caller, the declaration, the bound, the class, the deadline, the parent, the state, the timings, and on failure a code and a node's name; no brain content) | `SELECT, INSERT, UPDATE, DELETE` |
+| **runs** — coordinator runs (179, SMD-5500): the REST core's alone. It opens and closes each run of a plugin operation, hook or task as an n8n workflow, keeps an open run's input and its one-time handle, and deletes closed runs past retention through `prune_coordinator_runs` (SECURITY INVOKER; PUBLIC's EXECUTE). No other group grants either table, so no other role reads a run's input, and a plain `--grant` leaves the group out (`NAMED_ONLY_GRANT_GROUPS`): only a role granted with `--groups` naming it holds it. Nothing is carried to a role granted before 179, since no server calls the tables yet; SMD-5501's preflight row will name the group. Both tables' triggers hold their rules for the owner too, short of DDL that drops or disables a trigger: a run closes once, an open run past its deadline can only be closed, closing a run deletes its input row, a close and an input's write are refused above READ COMMITTED, and only a closed run is deleted (TRUNCATE refused). The identity `seq` needs no sequence grant | `coordinator_runs` (179; a row per run: the run id's digest, the caller, the declaration, the bound, the class, the deadline, the parent, the state, the timings, and on failure a code and a node's name; no brain content) | `SELECT, INSERT, UPDATE, DELETE` |
 | | `coordinator_run_inputs` (179; an open run's input, its id in the clear and its current handle's digest, deleted as the run closes) | `SELECT, INSERT, UPDATE, DELETE` |
 | **community** — the schemas under `schemas/`, applied by hand beside the migrations (SMD-1796). Upstream's files granted these to Supabase's `service_role` and enabled RLS with a policy for it; neither exists off Supabase, so the files grant nothing now and this group does — the privileges upstream gave its service role, plus what Supabase's default privileges hid: `USAGE` on a `BIGSERIAL` column's sequence, and `EXECUTE` on a function `REVOKE`d `FROM PUBLIC`. Issued for whichever files you have applied; the rest are skipped and named | `thought_audit` (schemas/thought-audit — 008's table; upstream's `SELECT, INSERT`, kept) | `SELECT, INSERT` |
 | | view `thought_provenance` (schemas/thought-audit, `author-session-id.sql` — a view over `thoughts`, which needs its own `SELECT`) | `SELECT` |
@@ -3947,7 +3947,8 @@ a superuser), after the migrations are applied:
 bun migrate.ts --url ... --grant your_role
 ```
 
-`--grant` issues exactly the list above but the **runs** rows, which only `--groups` naming `runs` issues,
+`--grant` issues exactly the list above but the **runs** rows, which only
+`--groups` naming `runs` issues,
 for the tables, views, sequences and
 functions that exist, in one transaction — and before committing it asks the
 catalog whether the role now holds each privilege, because a grantor that holds

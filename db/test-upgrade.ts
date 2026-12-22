@@ -6479,7 +6479,7 @@ console.log("\n[20ci] Migration 144: onto a populated brain at the file before i
     });
     return id;
   };
-  // Roles made at 142: one granted every group (the objects there; 179's runs, which a plain --grant leaves out, is not one yet), one that may
+  // Roles made at 142: one granted every group (the objects there, so none of 179's runs group), one that may
   // delete a thought, one that may only read.
   const ROLE = "ob1_upgrade_144_granted";
   await sql.unsafe(`CREATE ROLE ${ROLE} NOLOGIN; GRANT USAGE ON SCHEMA public TO ${ROLE};
@@ -9028,7 +9028,7 @@ console.log("\n[20dg] Migration 176: onto a populated brain at the file before i
   }
 }
 
-console.log("\n[20dh] Migration 179: onto a populated brain at the file before it — applied, the two tables' columns, constraints, indexes, triggers, comments and grants and the five functions the same as a fresh brain's; nothing carried to a role granted every group before the file; a close and an input's write on two connections ordered by the run's lock: an input written while a close is uncommitted waits for it and is refused, a close sent while an input's write is uncommitted waits for it and then deletes that input; a re-apply keeps every row (SMD-5500)");
+console.log("\n[20dh] Migration 179: onto a populated brain at the file before it — applied, the two tables' columns, constraints, indexes, triggers, comments and grants and the five functions the same as a fresh brain's; nothing carried to a role granted every group before the file; a plain migrate.ts --grant leaving the runs group out and --groups naming it issuing it; a close and an input's write on two connections ordered by the run's lock: an input written while a close is uncommitted waits for it and is refused, a close sent while an input's write is uncommitted waits for it and then deletes that input; a re-apply keeps every row (SMD-5500)");
 {
   const the179 = MIGRATIONS.find((f) => /^\d{3}_coordinator_runs\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   const sql = await brainBefore(the179);

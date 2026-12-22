@@ -6162,7 +6162,7 @@ console.log("\n[161] Migration 177: what correcting a thought touches (SMD-3897)
   }
 }
 
-console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, commented naming the file, PUBLIC holding nothing and no group but `runs` granting either; a run opened open, its input written with its first handle live and its id the one the run's digest was taken from; a handle spent once (stamping the run's fetched_at) or replaced; what made a run never changes; an open run's input and row not deleted; closing a run deletes its input in the same statement, a run closes once and after it records only the end's report and the failing node's name, once each; an open run past its deadline only closed; no input for a closed run; a child run an open root's, of another plugin, with its caller and class and a deadline within the parent's; a service principal alone keyless; a hook's run background; a failure a code's and a name's shape; TRUNCATE refused on both; retention deleting the closed runs past it, a root with its children; a role granted the `runs` group opening, spending, closing and pruning on its own privileges; a re-apply keeping every row");
+console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, commented naming the file, PUBLIC holding nothing and no group but `runs` granting either; a run opened open, its input written with its first handle live and its id the one the run's digest was taken from; a handle spent once (stamping the run's fetched_at) or replaced; what made a run never changes; an open run's input and row not deleted; closing a run deletes its input in the same statement, a run closes once and after it records only the end's report, moving forward, and the failing node's name, once; an open run past its deadline only closed; no input for a closed run; a child run an open root's, of another plugin, with its caller and class and a deadline within the parent's; a service principal alone keyless; a task's run background; a failure a code's and a name's shape; a child named before its parent, or an input before its run, in one statement refused; no time in the future or infinite, none out of order, and fetched_at a spent handle's time however written; a close and an input's write refused above READ COMMITTED; a run bound within its key's scope, a hook's bound capture and a child's no wider than its parent's; a spent run not closed unavailable; TRUNCATE refused on both; retention deleting the closed runs past it, a root with its children; a role granted the `runs` group opening, spending, closing and pruning on its own privileges; a re-apply keeping every row");
 {
   // By name, not number: main may take the number.
   const file = files.find((f) => /^\d{3}_coordinator_runs\.sql$/.test(f)) ?? "no NNN_coordinator_runs.sql";
@@ -6243,7 +6243,7 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
     assert(moved.every((m) => /what made a run never changes, its fetch time is set once, to a spent handle's/.test(m)) && /open run's input is not deleted/.test(delInput) && /open run's row is not deleted/.test(delRun),
       `the caller, the deadline, the bound and a set fetched_at never change; an open run's input and row are not deleted (${moved.map((m) => m.slice(0, 30)).join(" | ")})`);
 
-    // Closing deletes the input in the same statement; a run closes once; after it, the end's report and the node's name once each.
+    // Closing deletes the input in the same statement; a run closes once; after it, the end's report only forward and the node's name once.
     const closed = await close(A, "failed", ", failure_code = 'OUTPUT_SCHEMA'");
     const afterClose = await runRow(A), left = await inputs(A);
     const twice = await close(A, "succeeded");
@@ -6255,9 +6255,9 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
     const inputAfter = await input(A);
     assert(closed === "" && afterClose.state === "failed" && afterClose.closed_at !== null && left === 0 && /closes once/.test(twice) && ended === "" && node === ""
         && [endedAgain, nodeAgain, codeAfter].every((m) => /closes once/.test(m)) && /only for an open run within its deadline/.test(inputAfter),
-      `closing deletes the input in the same statement (${left} left); a run closes once; after it the end's report and the failing node's name are each recorded once and nothing else; no input is written for a closed run (${twice.slice(0, 60)} | ${inputAfter.slice(0, 60)})`);
+      `closing deletes the input in the same statement (${left} left); a run closes once; after it the end's report is recorded and not moved back, the failing node's name recorded once, and nothing else; no input is written for a closed run (${twice.slice(0, 60)} | ${inputAfter.slice(0, 60)})`);
 
-    // Past its deadline (by the clock), an open run can only be closed: a spend, an end's report alone, refused; the close takes its input.
+    // Past its deadline (by the clock), an open run can only be closed: a spend, a replace, an end's report alone, refused; the close takes its input.
     const P = newRun();
     await open(P, { deadline: "clock_timestamp() + interval '1500 milliseconds'" });
     const pInput = await input(P);
@@ -6270,7 +6270,7 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
         && pClose === "" && (await inputs(P)) === 0 && (await runRow(P)).ended_at !== null,
       `past its deadline an open run can only be closed: a spend, a replace and an end's report alone refused; its close (with the end's report) taking the input (${pSpend.slice(0, 60)} | ${pEnded.slice(0, 60)})`);
 
-    // A child run: an open root's, an operation of another plugin, with its parent's caller and class and a deadline within its own.
+    // A child run: an open root's, an operation of another plugin, with its parent's caller and class and a deadline within the parent's; it closes after its parent did.
     const R = newRun(), C = newRun();
     await open(R, { deadline: "now() + interval '1 minute'" });
     const child = (o: Record<string, string | null>) => open(newRun(), { parent: R.digest, plugin: "job-hunt", deadline: "now() + interval '30 seconds'", ...o });
@@ -6286,9 +6286,9 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
     const childAfter = await close(C, "succeeded");
     assert(childAfter === "" && (await runRow(C)).state === "succeeded" && [ownPlugin, hookChild].every((m) => /an operation of another plugin/.test(m)) && [otherCaller, otherClass, later].every((m) => /carries its parent's caller and class/.test(m))
         && good === "" && /cannot open another \(the depth is two\)/.test(grandchild) && /parent is open and within its deadline/.test(ofClosed),
-      `a child run of its own plugin, or a hook, refused; another caller, another class or a later deadline refused; a good child opened; its own child refused (the depth is two); a child of a closed parent refused (${ownPlugin.slice(0, 50)} | ${grandchild.slice(0, 50)} | ${ofClosed.slice(0, 50)})`);
+      `a child run of its own plugin, or a hook, refused; another caller, another class or a later deadline refused; a good child opened; its own child refused (the depth is two); a child of a closed parent refused, and the good child closes after its parent did (${ownPlugin.slice(0, 50)} | ${grandchild.slice(0, 50)} | ${ofClosed.slice(0, 50)})`);
 
-    // A service principal alone holds no key digest; a hook's run is background; a failure holds a code's and a name's shape.
+    // A service principal alone holds no key digest; a task's run is background; a failure holds a code's and a name's shape.
     const shapes = await Promise.all([
       open(newRun(), { caller_name: "hook:slack-capture", caller_scope: "capture", plugin: "slack-capture", declaration_kind: "hook", declaration: "events", bound: "capture", class: "background", caller_key_sha256: null }),
       open(newRun(), { caller_name: "hook:slack-capture", caller_scope: "capture", plugin: "slack-capture", declaration_kind: "hook", declaration: "events", bound: "capture", class: "background", caller_key_sha256: KEY }),
@@ -6368,7 +6368,7 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
         `under REPEATABLE READ an input's write and a close are refused, naming READ COMMITTED (${rrInput.slice(0, 70)} | ${rrClose.slice(0, 70)})`);
       await close(I, "succeeded");
     }
-    // The record's callers: a hook's or a task's run is a root of its own plugin's service principal; a keyless caller is background; a child's bound no wider.
+    // The record's callers: a hook's or a task's run is a root of its own plugin's service principal; a keyless caller is background; a hook's run is bound capture; a child's bound no wider.
     {
       const callers = [
         await open(newRun(), { caller_name: "[162] caller", plugin: "import", declaration_kind: "task", declaration: "nightly", class: "background" }),
@@ -6435,7 +6435,7 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
           && J(after.slice(0, 2)) === J(["", ""]) && /closes once/.test(after[2]) && neverFetched === ""
           && /coordinator_runs_bound/.test(wide) && /coordinator_runs_bound/.test(capWide) && writeNarrow === "" && /coordinator_runs_times/.test(infinite)
           && /made after the run opened/.test(early) && /coordinator_runs_times/.test(beforeFetch),
-        `a fetched_at written from a temporary table's trigger refused, no handle spent; after a spend an unavailable close refused by coordinator_runs_state and outcome_unknown closed, one never fetched closes unavailable; after the close the end's report set and moved forward, not back; a read key's run bound write, a capture key's bound read refused by coordinator_runs_bound, a write key's bound read opened; an infinite deadline and a close before the fetch refused by coordinator_runs_times; a handle made before its run opened refused (${forged.slice(0, 50)} | ${unavailable.match(/"(coordinator_runs_[a-z]+)"/)?.[1] ?? unavailable.slice(0, 40)} | ${J(after.map((m) => m.slice(0, 20)))} | ${early.slice(0, 50)})`);
+        `a fetched_at written from a temporary table's trigger refused, no handle spent; after a spend an unavailable close refused by the guard and outcome_unknown closed, one never fetched closes unavailable; after the close the end's report set and moved forward, not back; a read key's run bound write, a capture key's bound read refused by coordinator_runs_bound, a write key's bound read opened; an infinite deadline and a close before the fetch refused by coordinator_runs_times; a handle made before its run opened refused (${forged.slice(0, 50)} | ${unavailable.match(/"(coordinator_runs_[a-z]+)"/)?.[1] ?? unavailable.slice(0, 40)} | ${J(after.map((m) => m.slice(0, 20)))} | ${early.slice(0, 50)})`);
     }
 
     // TRUNCATE refused on both, for the owner.
@@ -6496,7 +6496,7 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
     let reapplied: string;
     try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
     assert(reapplied === file && (await snapshot()) === before && (await functionsNamed("prune_coordinator_runs")) === 1,
-      `a re-apply keeps every run and input as it was, one form of each function (${reapplied.slice(0, 80)})`);
+      `a re-apply keeps every run and input as it was, one form of prune_coordinator_runs (${reapplied.slice(0, 80)})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
   } finally {

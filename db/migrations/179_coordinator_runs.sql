@@ -125,13 +125,12 @@
 --   DELETE on both tables, the REST core's alone. No other group grants
 --   either table, and PUBLIC holds nothing on them, so no other role reads a
 --   run's input. A plain `migrate.ts --grant` leaves it out
---   (NAMED_ONLY_GRANT_GROUPS): it is issued only to a role `--groups` names it
---   for, the REST core's. Nothing
---   is carried to a role granted before this file: no server calls these
---   tables yet, and SMD-5501's preflight row will name the group. The
---   functions are SECURITY INVOKER with PUBLIC's EXECUTE, as every core
---   function: what gates them is the table grants. The owner, and the
---   stack's REST core, which connects as the owner today, hold every
+--   (NAMED_ONLY_GRANT_GROUPS): only a `--groups` that names it issues it, for
+--   the REST core's role. Nothing is carried to a role granted before this
+--   file: no server calls these tables yet, and SMD-5501's preflight row will
+--   name the group. The functions are SECURITY INVOKER with PUBLIC's EXECUTE,
+--   as every core function: what gates them is the table grants. The owner,
+--   and the stack's REST core, which connects as the owner today, hold every
 --   privilege already; the triggers hold their rules for them too, short of
 --   DDL: an owner can drop or disable a trigger, which only a REST core
 --   connecting as a role of the `runs` group, not the owner, rules out.
@@ -144,7 +143,8 @@
 --   store, as every thought is. test-schema [162], test-upgrade [20dh].
 --
 -- Prerequisites
---   None beyond Postgres 11's sha256(). Applied by `bun db/migrate.ts`.
+--   None beyond the Postgres 15+ db/README.md targets (sha256() since 11,
+--   CREATE OR REPLACE TRIGGER since 14). Applied by `bun db/migrate.ts`.
 --   Re-applied: the tables and their rows are kept, and the functions,
 --   triggers and comments are replaced as they were.
 -- =============================================================================
@@ -357,9 +357,9 @@ BEGIN
 
   -- UPDATE.
   -- A close, and an input's write, are ordered by the run's row lock, which
-  -- holds only under READ COMMITTED: a later snapshot would close the run
-  -- without seeing an input committed meanwhile, and leave it (review pass 1;
-  -- 115's rule).
+  -- holds only under READ COMMITTED: a close under REPEATABLE READ or
+  -- SERIALIZABLE reads its transaction's snapshot, misses an input committed
+  -- since, and leaves it (review pass 1; 115's rule).
   IF OLD.state = 'open' AND NEW.state <> 'open'
      AND current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
     RAISE EXCEPTION USING
@@ -375,7 +375,7 @@ BEGIN
       MESSAGE = 'coordinator_runs: a run whose handle was spent closes outcome_unknown or by its answer, not unavailable (something ran)',
       ERRCODE = 'check_violation';
   END IF;
-  -- No time is in the future.
+  -- No close or end is in the future.
   IF NEW.closed_at > clock_timestamp() OR NEW.ended_at > clock_timestamp() THEN
     RAISE EXCEPTION USING
       MESSAGE = 'coordinator_runs: a close or an end is not recorded in the future',
@@ -416,7 +416,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_coordinator_runs_guard() IS
-  'coordinator_runs'' rules, for the owner too (short of DDL that drops or disables a trigger): a run is opened open, before its deadline and not in the future; a child run''s parent is a run already opened, an open root within its deadline, of another plugin, with the same caller and class, a deadline no earlier and a bound no narrower; what made a run never changes; its fetch time is set once, to a spent handle''s time; its end''s report only moves forward; past its deadline an open run can only be closed; a run is closed under READ COMMITTED, once, after which only the end''s report and the failing node''s name are recorded, once each; no close or end is in the future; only a closed run is deleted; a truncation is refused. Sentinel ob1:run-closes-once. Migration 179 / SMD-5500.';
+  'coordinator_runs'' rules, for the owner too (short of DDL that drops or disables a trigger): a run is opened open, before its deadline and not in the future; a child run''s parent is a run already opened, an open root within its deadline, of another plugin, with the same caller and class, a deadline no earlier and a bound no narrower; what made a run never changes; its fetch time is set once, to a spent handle''s time; its end''s report only moves forward; past its deadline an open run can only be closed; a run is closed under READ COMMITTED, once, after which only the end''s report and the failing node''s name (once) are recorded; no close or end is in the future; only a closed run is deleted; a truncation is refused. Sentinel ob1:run-closes-once. Migration 179 / SMD-5500.';
 
 -- Closing a run deletes its input's row, in the statement that closes it.
 CREATE OR REPLACE FUNCTION ob1_coordinator_run_closed()

@@ -33,9 +33,9 @@ import { quoteIdent } from "./plan-config.mjs";
  * migration that introduced the requirement. This is the single spelling:
  * preflight's `write privileges` check reads CAPTURE_WRITES, a plain
  * `migrate.ts --grant` issues every group but NAMED_ONLY_GRANT_GROUPS through
- * grantStatements(), and
- * db/README.md's "Grants for a capturing role" is kept to the same groups — a
- * check-consistency check asserts the README names each table.
+ * grantStatements(), and db/README.md's "Grants for a capturing role" is kept
+ * to the same groups — a check-consistency check asserts the README names each
+ * table.
  *
  * Privileges are the DML a group's functions actually run, no more: SELECT where
  * a function reads, and only the write verbs its statements use.
@@ -85,7 +85,7 @@ export const ROLE_GRANTS = Object.freeze({
     // edit that moves no vector touches the table only under the extractor's
     // recipe (run-it, third review pass; fourth) — so all four are hard here
     // (SMD-1731). The workers' passes write through the same table, and
-    // a plain --grant issues every group.
+    // a plain --grant issues every group but `runs` (179).
     Object.freeze({ table: "derivations",   privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "061" }),
     // 068's triggers run as the caller on every write of a row carrying an
     // issue key or a supersedes pointer, and reconcile the node_state
@@ -481,9 +481,9 @@ export const ROLE_GRANTS = Object.freeze({
   // handle (coordinator_run_inputs), and deletes closed runs past retention
   // through prune_coordinator_runs (SECURITY INVOKER, PUBLIC's EXECUTE): the
   // four DML verbs on both. No other group grants either table, so no other
-  // role reads a run's input; a role granted by `--groups` holds this group
-  // only when named, and a plain `--grant` leaves it out (NAMED_ONLY_GRANT_GROUPS):
-  // the REST core's role is granted it by `--groups … ,runs`. Nothing is carried to a role granted before 179: no
+  // role reads a run's input. A plain `--grant` leaves this group out
+  // (NAMED_ONLY_GRANT_GROUPS): the REST core's role is granted it by
+  // `--groups … ,runs`. Nothing is carried to a role granted before 179: no
   // server calls these tables yet, and SMD-5501's preflight row will name the
   // group. The identity `seq` needs no sequence grant.
   runs: Object.freeze([
@@ -598,8 +598,8 @@ export const GRANT_LOCK = "ob1:grants";
 export const ROLE_GRANT_GROUPS = Object.freeze(["capture", "server", "worker", "extraction", "structure", "querylog", "jobs", "pages", "claims", "closedclaims", "priority", "items", "deliverables", "support", "runs", "community", "recipes"]);
 /**
  * Groups a plain `migrate.ts --grant <role>` leaves out, issued only when
- * `--groups` names them. `runs` (179, SMD-5500) holds a run's input, brain
- * content and a bearer run id, which only the REST core's role may read: the
+ * `--groups` names them. `runs` (179, SMD-5500) holds a run's input (brain
+ * content) and a bearer run id, which only the REST core's role may read: the
  * repo tells operators to grant every other role with a plain `--grant`, so
  * the plain grant must not carry it (SMD-5500 review pass 1).
  */
