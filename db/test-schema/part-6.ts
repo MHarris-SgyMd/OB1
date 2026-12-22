@@ -7231,6 +7231,64 @@ console.log("\n[164] Migration 181: forget_thought and support records (SMD-5472
   }
 }
 
+console.log("\n[165] Migration 182: a derived_from source in no set (SMD-5645) — the validator admits a derived_from entry with set null, as a contradicting one, and nothing else in no set; record_support writes such an entry's omitted set null, compares it, reads the record state none, and says no consulted source fell a set; a source still at most once in no set; a numbered derived_from still a set; each comment; a re-apply a no-op");
+{
+  const file = files.find((f) => /^\d{3}_derived_from_no_set\.sql$/.test(f)) ?? "no NNN_derived_from_no_set.sql";
+  const J = (v: unknown) => JSON.stringify(v);
+  const thought = async (content: string) => (await one<{ id: string }>(`INSERT INTO thoughts (content, metadata) VALUES ($1, '{}'::jsonb) RETURNING id::text AS id`, [`[165] ${content}`])).id;
+  type Answer = { ok: boolean; error?: string; reason?: string; state?: string; sets?: number; fallen?: { source_id: string }[]; unchanged?: boolean };
+  const record = async (id: string, entries: Record<string, unknown>[], coverage = "unknown") =>
+    (await one<{ r: Answer }>(`SELECT record_support($1::uuid, $2::jsonb) AS r`, [id, J({ entries, coverage })])).r;
+  const stored = async (id: string) => (await one<{ p: { entries: { source_id: string; set: number | null; relation: string }[] } }>(
+    `SELECT payload AS p FROM thought_facets WHERE thought_id = $1::uuid AND kind = 'support' AND valid_until IS NULL AND superseded_by IS NULL`, [id]))?.p;
+  try {
+    await reapply(file.slice(0, 3));
+    const a = await thought("a source"), b = await thought("another source"), d = await thought("a summary of both");
+    // A derived_from entry in no set, given null and omitted: written, stored null, the record state none.
+    const noSet = await record(d, [{ source_id: a, relation: "derived_from", set: null }, { source_id: b, relation: "derived_from" }]);
+    const kept = await stored(d);
+    const read = (await one<{ r: { state: string; sets: unknown[]; entries: { set: number | null }[] } }>(`SELECT support_of($1::uuid) AS r`, [d])).r;
+    assert(noSet.ok === true && noSet.state === "none" && noSet.sets === 0 && J(kept?.entries.map((e) => e.set)) === "[null,null]"
+        && read.state === "none" && read.sets.length === 0 && read.entries.every((e) => e.set === null),
+      `a derived_from entry in no set, given null or omitted, is written with set null; the record reads state none, no set judged (${J({ noSet, kept: kept?.entries })})`);
+    // Sent again: unchanged (the pre-check compares the entries). Twice in no set: refused, as twice in a set is.
+    const again = await record(d, [{ source_id: a, relation: "derived_from", set: null }, { source_id: b, relation: "derived_from", set: null }]);
+    const twice = await record(d, [{ source_id: a, relation: "derived_from", set: null }, { source_id: a.toUpperCase(), relation: "derived_from", set: null }]);
+    assert(again.ok === true && again.unchanged === true && twice.ok === false && twice.error === "BAD_RECORD" && /named once in a set: entry 2 names .* again in no set/.test(twice.reason ?? ""),
+      `the same record again is unchanged; one source twice in no set is refused BAD_RECORD, its reason naming the second entry (${J({ again, twice })})`);
+    // Every other relation still needs a set, a contradicting source still none; a numbered derived_from is a set still.
+    const supportsNoSet = await record(d, [{ source_id: a, relation: "supports", set: null }]);
+    const contradictsSet = await record(d, [{ source_id: a, relation: "contradicts", set: 1 }]);
+    const numbered = await record(d, [{ source_id: a, relation: "derived_from", set: 1 }]);
+    assert(supportsNoSet.ok === false && /belongs to a set: a whole number from 1 to 200 \(null for contradicts and derived_from alone\)/.test(supportsNoSet.reason ?? "")
+        && contradictsSet.ok === false && /a contradicting source belongs to no set/.test(contradictsSet.reason ?? "")
+        && numbered.ok === true && numbered.state === "supported" && numbered.sets === 1,
+      `a supports entry in no set is refused, its reason naming both relations that may be; a contradicting source in a set is refused; a derived_from source in set 1 is a set, judged (${J([supportsNoSet.reason, contradictsSet.reason, numbered.state])})`);
+    // A consulted source that falls: not said to fell a set, and the record stays state none.
+    const e = await thought("a summary of the first, which is then replaced");
+    await record(e, [{ source_id: a, relation: "derived_from", set: null }]);
+    const a2 = await thought("the source, corrected");
+    await db.query(`UPDATE thoughts SET supersedes = $1::uuid WHERE id = $2::uuid`, [a, a2]);
+    const afterFall = await record(e, [{ source_id: a, relation: "derived_from", set: null }]);
+    assert(afterFall.ok === true && afterFall.state === "none" && J(afterFall.fallen) === "[]",
+      `a derived_from source in no set that is superseded is not said to fell a set, and the record stays state none (${J(afterFall)})`);
+    // The sentinel, both comments, and a re-apply that changes no stored record.
+    const validatorSrc = (await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'thought_facets_validate()'::regprocedure`)).s;
+    const writerSrc = (await one<{ s: string }>(`SELECT prosrc AS s FROM pg_proc WHERE oid = 'record_support(uuid, jsonb)'::regprocedure`)).s;
+    const vNote = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["thought_facets_validate()"])).c ?? "";
+    const rNote = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["record_support(uuid, jsonb)"])).c ?? "";
+    const before = J(await q(`SELECT id, payload FROM thought_facets WHERE kind = 'support' ORDER BY id`));
+    await reapply(file.slice(0, 3));
+    assert(/ob1:derived-from-in-no-set/.test(validatorSrc) && /ob1:derived-from-in-no-set/.test(writerSrc) && /ob1:support-facet/.test(validatorSrc) && /ob1:link-facet/.test(validatorSrc)
+        && /derived_from: a source consulted, in no set, listed and not judged/.test(vNote) && /\b182\b/.test(vNote)
+        && /A derived_from entry may be in no set since 182/.test(rNote)
+        && J(await q(`SELECT id, payload FROM thought_facets WHERE kind = 'support' ORDER BY id`)) === before,
+      `the validator and the writer carry 182's sentinel, the validator its earlier ones; both comments say a derived_from source may be in no set; a re-apply changes no stored record`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  }
+}
+
 console.log("\n[166] Migration 183: the agent decider's rule (SMD-5605) — ob1_agent_decider_rule commented naming 183 and 176's two carried naming it; an agent's record citing an unrelated operator-trust thought makes a text trusted by its sources, and a declared agent decider is refused AGENT_DECIDER_RULE (no_operator_record), so is one on a text an agent recorded from a vouched ticket; an operator-kind key's record of the sources lets it approve, a worker agent's record beside it counting for nothing against it; the decider's own agent's record refused (decider_recorded_text, naming the record), both words at once; a vouched text approved beside the decider's agent's record, citing a trusted source or an outside one; a text not trusted refused UNTRUSTED_TEXT (the rule NULL on it); an operator approving any text; the read: not live under the rule's words once the operator's record is withdrawn or the decider's agent records, live again once each is undone; an operator-kind writer whose keys are all revoked, or reclassified down, no operator record; a record of an earlier text neither counting nor stopping it; a ticket the operator's record cites held to the same rule (review pass 1): trusted by a worker agent's record alone, or recorded by the decider's own agent, refused cited_ticket_breaks_rule naming it, vouched or recorded by an operator approved, and an approval not live once a cited ticket's vouch is withdrawn and the decider's agent's record alone keeps it trusted; review pass 2: the first 10 breaking tickets in their records' order, after the decider's clause; an approval of text turned outside not live for untrusted_text alone; two of the rule's words in the read after 174's; a withdrawn citing record citing nothing; a cited ticket with no copy breaking the rule by a direct call; one class read and one rule read an approval; a re-apply a no-op");
 {
   type J = Record<string, unknown>;

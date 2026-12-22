@@ -5,13 +5,15 @@
 // not it is enabled, and only an enabled plugin's operations reach the REST
 // core's routes, the MCP server's tools/list, the OpenAPI document and whoami.
 // A plugin reaches the brain's thoughts through ctx.call alone: a core
-// operation, behind the caller's own scope, with its own schema.
+// operation its operation or hook declares, within the bound of the caller's
+// scope and the declaration's (core/bound.ts, SMD-5498), with its own schema.
 
 import { z } from "zod";
 import { PLUGIN_NAME_RE } from "../../db/plugin-logins.mjs";
 import { PLUGINS } from "../../plugins/registry.ts";
 import type { Principal } from "../auth.ts";
-import { mayCall, scopeOf, TOOL_NAMES, type ToolName } from "../tools.ts";
+import { scopeOf, TOOL_NAMES, unlocks, type ToolName } from "../tools.ts";
+import { boundAllows, boundOf, type Declaration } from "./bound.ts";
 import type { GuiPage, HookAnswer, HookRequest, Method, PluginContext, PluginHook, PluginManifest, PluginOperation, PluginOutcome, PluginScope, Shape, Trust } from "../plugin-sdk.ts";
 import { CALLS, pathFields, type CallOptions } from "./calls.ts";
 import { failure } from "./refusal.ts";
@@ -97,6 +99,8 @@ export type LoadedOp = {
   title: string;
   description: string;
   annotations: NonNullable<PluginOperation["annotations"]>;
+  /** The core operations its handler may call (SMD-5498): its manifest's `calls`, none when it lists none. */
+  calls: readonly ToolName[];
   /** The input's shape, for reading a query string's fields by type. */
   shape: Shape;
   input: z.ZodObject<Shape>;
@@ -107,7 +111,7 @@ export type LoadedOp = {
 export type LoadedPlugin = { name: string; title: string; description: string; operations: LoadedOp[]; pages: GuiPage[]; hooks: LoadedHook[] };
 
 /** An enabled plugin's webhook, as the REST core serves it. */
-export type LoadedHook = { plugin: string; name: string; path: string; description: string; handler: PluginHook["handler"] };
+export type LoadedHook = { plugin: string; name: string; path: string; description: string; calls: readonly ToolName[]; handler: PluginHook["handler"] };
 
 /** An operation's tool name: `<plugin>_<key>`, the plugin's hyphens read as `_` so the name is one word to a client. */
 export const toolNameOf = (plugin: string, key: string): string => `${plugin.replace(/-/g, "_")}_${key}`;
@@ -124,6 +128,27 @@ function jsonSchemaType(field: z.ZodType, io: "input" | "output"): string | null
   } catch {
     return null;
   }
+}
+
+/**
+ * What is wrong with an operation's or a hook's `calls` (SMD-5498): a list of
+ * core operations, each named once, each one its own scope reaches. A hook's
+ * scope is capture. A call its scope could never make is a declaration that
+ * promises what ctx.call would refuse, so it is refused here, at the load.
+ */
+function callProblems(where: string, scope: PluginScope, calls: unknown): string[] {
+  if (calls === undefined) return [];
+  if (!Array.isArray(calls)) return [`${where}: calls is a list of core operations`];
+  const problems: string[] = [];
+  const seen = new Set<string>();
+  for (const name of calls) {
+    if (typeof name !== "string" || !(TOOL_NAMES as readonly string[]).includes(name)) { problems.push(`${where}: calls names ${JSON.stringify(name)}, which is no core operation`); continue; }
+    if (seen.has(name)) problems.push(`${where}: calls names ${name} twice`);
+    seen.add(name);
+    const needs = scopeOf(name as ToolName);
+    if (!unlocks({ scope }, needs)) problems.push(`${where}: calls ${name}, which needs ${needs} scope, past its own ${scope} scope`);
+  }
+  return problems;
 }
 
 /**
@@ -223,6 +248,7 @@ export function manifestProblems(manifests: readonly PluginManifest[]): string[]
         problems.push(`${where}: its output schema transforms or cannot be stated as JSON Schema`);
       }
       if (typeof op.handler !== "function") problems.push(`${where}: no handler`);
+      if (SCOPES.includes(op.scope)) problems.push(...callProblems(where, op.scope, op.calls));
     }
     // Its webhooks: a name that is one path segment, a description, a handler.
     for (const [name, hook] of Object.entries(m.hooks ?? {})) {
@@ -231,6 +257,7 @@ export function manifestProblems(manifests: readonly PluginManifest[]): string[]
       if (!hook || typeof hook !== "object") { problems.push(`${where}: a hook is { description, handler }`); continue; }
       if (!hook.description?.trim()) problems.push(`${where}: a description is required`);
       if (typeof hook.handler !== "function") problems.push(`${where}: no handler`);
+      problems.push(...callProblems(where, "capture", hook.calls));
     }
     // Its GUI pages: each a path of plain segments under the plugin's, once, with a label a nav entry can show.
     const pages = new Set<string>();
@@ -266,7 +293,7 @@ export function loadPlugins(raw: string | undefined, registry: readonly PluginMa
     title: m.title,
     description: m.description,
     pages: (m.gui?.pages ?? []).map((p) => ({ path: p.path, label: p.label })),
-    hooks: Object.entries(m.hooks ?? {}).map(([name, hook]) => ({ plugin: m.name, name, path: `/hooks/${m.name}/${name}`, description: hook.description, handler: hook.handler })),
+    hooks: Object.entries(m.hooks ?? {}).map(([name, hook]) => ({ plugin: m.name, name, path: `/hooks/${m.name}/${name}`, description: hook.description, calls: [...(hook.calls ?? [])], handler: hook.handler })),
     operations: Object.entries(m.operations).map(([key, op]) => ({
       plugin: m.name,
       key,
@@ -277,6 +304,7 @@ export function loadPlugins(raw: string | undefined, registry: readonly PluginMa
       title: op.title,
       description: op.description,
       annotations: { ...(op.scope === "read" ? { readOnlyHint: true } : {}), ...op.annotations },
+      calls: [...(op.calls ?? [])],
       shape: op.input,
       input: z.object(op.input),
       output: z.object(op.output),
@@ -297,9 +325,22 @@ export function pluginProblem(raw: string | undefined, registry: readonly Plugin
 
 export type OpDeps = { core: Core; principal: Principal; track?: CallOptions["track"] };
 
-/** The handler's context for one call of `plugin`'s operation: the caller, the core reached as the caller, and the plugin's own tables. */
-export function contextFor(plugin: string, { core, principal, track }: OpDeps): PluginContext {
-  return {
+/**
+ * The handler's context for one call of `plugin`'s operation or hook: the
+ * caller; the core reached as the caller within the bound of its scope and the
+ * declaration's (core/bound.ts, SMD-5498), so a call the declaration does not
+ * list, or one past the bound's scope, is refused and the rest run with the
+ * bound's scope; and the plugin's own tables.
+ */
+export function contextFor(plugin: string, { core, principal, track }: OpDeps, declared: Declaration): PluginContext {
+  const bound = boundOf(principal, declared);
+  // Open until closeContext: an operation's context closes as its handler settles, so a ctx.call through one a
+  // plugin kept past its request (module state, a timer) reaches the core no more with that request's caller and
+  // bound (SMD-5498 PR 1 review pass 1). Only ctx.call closes: ctx.db, ctx.model and ctx.caller stay the caller's.
+  let open = true;
+  // The caller as the core sees it on a call: its name, key and agent on the audit row, the bound's scope.
+  const acting = bound ? ({ ...principal, scope: bound.scope } as Principal) : principal;
+  const ctx: PluginContext = {
     // Read when the handler asks, so an operation that touches no table never reaches the store.
     db: { tx: (fn) => core.pluginTx(plugin, fn) },
     caller: {
@@ -310,16 +351,44 @@ export function contextFor(plugin: string, { core, principal, track }: OpDeps): 
     },
     // The brain's model, as the caller for this plugin (core/model.ts): the gate reads the caller's key and the plugin.
     model: { chat: (req) => core.pluginChat({ actor: principal.name, plugin }, req) },
+    bound: bound ? { scope: bound.scope, calls: [...bound.calls] } : null,
     call: async <K extends ToolName>(name: K, input: unknown) => {
+      // Answered, never thrown: a call from a timer would reject with no one to catch it, and an unhandled rejection
+      // stops the server and every client with it (SMD-5498 PR 1 review pass 2).
+      if (!open) {
+        console.error(`ctx.call: ${plugin} called ${String(name)} through a context kept past its request; refused CONTEXT_CLOSED`);
+        return { ok: false as const, refusal: { code: "CONTEXT_CLOSED" as const, retryable: false as const, call: name } };
+      }
       // The type admits a tool name alone; a plugin that casts past it is told, not served.
       if (!TOOL_NAMES.includes(name)) throw new Error(`ctx.call: ${JSON.stringify(name)} is no core operation`);
-      if (!mayCall(principal, name)) return { ok: false as const, refusal: { code: "FORBIDDEN" as const, retryable: false as const, needs: scopeOf(name) } };
+      const allowed = boundAllows(bound, name);
+      // Logged here, for a plugin's own call as for an SDK helper's: a plugin may answer a refusal as something else
+      // (the example answers a refused fetch NO_SUCH_THOUGHT), and only the log then says a declaration is missing
+      // (SMD-5498 PR 1 review pass 3).
+      if (allowed === "undeclared") {
+        console.error(`ctx.call: ${plugin} called ${name}, which its operation or hook does not list in calls; refused CALL_NOT_DECLARED`);
+        return { ok: false as const, refusal: { code: "CALL_NOT_DECLARED" as const, retryable: false as const, call: name } };
+      }
+      if (allowed === "scope") {
+        console.error(`ctx.call: ${plugin} called ${name}, past its bound's ${bound?.scope ?? "missing"} scope; refused FORBIDDEN`);
+        return { ok: false as const, refusal: { code: "FORBIDDEN" as const, retryable: false as const, needs: scopeOf(name) } };
+      }
       const parsed = z.object(SPECS[name].inputSchema).strict().safeParse(input);
       if (!parsed.success) return { ok: false as const, refusal: { code: "REFUSED_INPUT" as const, retryable: false as const, issues: parsed.error.issues.map((i) => ({ path: i.path.map(String).join("."), message: i.message })) } };
       // The plugin rides as an option, never an input field (SMD-3665 PR 2): 117 reads it off the envelope.
-      return (CALLS[name] as (...args: unknown[]) => Promise<unknown>)(core, principal, parsed.data, { track, plugin }) as never;
+      return (CALLS[name] as (...args: unknown[]) => Promise<unknown>)(core, acting, parsed.data, { track, plugin }) as never;
     },
   };
+  CLOSERS.set(ctx, () => { open = false; });
+  return ctx;
+}
+
+/** Each open context's close: closeContext ends one, so a context kept past its request calls nothing. */
+const CLOSERS = new WeakMap<PluginContext, () => void>();
+
+/** Closes a context made by contextFor: a later ctx.call through it answers CONTEXT_CLOSED. runOperation closes each as its handler settles. */
+export function closeContext(ctx: PluginContext): void {
+  CLOSERS.get(ctx)?.();
 }
 
 /**
@@ -329,7 +398,13 @@ export function contextFor(plugin: string, { core, principal, track }: OpDeps): 
  * status and a code a client can read.
  */
 export async function runOperation(op: LoadedOp, deps: OpDeps, input: unknown): Promise<PluginOutcome<Record<string, unknown>>> {
-  const out = await op.handler(contextFor(op.plugin, deps), input as never);
+  const ctx = contextFor(op.plugin, deps, op);
+  let out: Awaited<ReturnType<LoadedOp["handler"]>>;
+  try {
+    out = await op.handler(ctx, input as never);
+  } finally {
+    closeContext(ctx);
+  }
   if (!out.ok) {
     const { status, code } = out.refusal;
     if (!REFUSAL_STATUSES.has(status) || !REFUSAL_CODE.test(code)) throw new Error(`${op.tool} refused with status ${status} and code ${JSON.stringify(code)}: a refusal is 400, 403, 404, 409, 422 or 503 with an UPPER_CASE code`);
@@ -407,7 +482,7 @@ export function hookPrincipal(plugin: string): Principal {
  * its work has started.
  */
 export async function runHook(hook: LoadedHook, deps: { core: Core; secret: string; track?: CallOptions["track"]; deferredFault?: (message: string) => void }, request: HookRequest): Promise<HookReply> {
-  const ctx = contextFor(hook.plugin, { core: deps.core, principal: hookPrincipal(hook.plugin), track: deps.track });
+  const ctx = contextFor(hook.plugin, { core: deps.core, principal: hookPrincipal(hook.plugin), track: deps.track }, { scope: "capture", calls: hook.calls });
   // The core's settings as this delivery finds them, read only by a hook that asks.
   const core = deps.core;
   const deferredFault = deps.deferredFault ?? ((message: string) => console.error(`hook ${hook.path} deferred fault: ${message}`));

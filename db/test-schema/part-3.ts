@@ -837,7 +837,7 @@ console.log("\n[64] Migration 070: a proposal standing on a lineage pair is visi
   const spelledInPreflight = () => ["preflight.ts", ...readdirSync(join(PREFLIGHT, "preflight"), { recursive: true }).map(String).filter((f) => f.endsWith(".ts")).map((f) => join("preflight", f))]
     .reduce((n, f) => n + readFileSync(join(PREFLIGHT, f), "utf8").split(PREDICATE).length - 1, 0);
   assert(spelled("../server-portable/proposal-review.ts") === 1 && spelled("consolidate-review.ts") === 1 && spelledInPreflight() === 1 && (await src(SIG)).split("COALESCE(n.derived_from @> jsonb_build_array(o.id::text), false)").length - 1 === 2,
-    `the TypeScript readers spell 066's predicate as the body does — once each in proposal-review.ts (the accept guard), consolidate-review.ts (--status, since SMD-4313) and preflight (the lineage census, now in audit.ts) (${spelled("../server-portable/proposal-review.ts")}, ${spelled("consolidate-review.ts")}, ${spelledInPreflight()})`);
+    `the TypeScript readers spell 066's predicate as the body does — once each in proposal-review.ts (the accept guard), consolidate-review.ts (--status, since SMD-4313) and preflight (the lineage census) (${spelled("../server-portable/proposal-review.ts")}, ${spelled("consolidate-review.ts")}, ${spelledInPreflight()})`);
   // A re-apply of the last definer is a no-op: one form, the flag reading the
   // same. (070 re-applied lands its form beside 110's: [97]'s case.)
   await reapply("110");
@@ -5185,7 +5185,9 @@ console.log("\n[94] Migration 105: Linear's duplicate status type known and sett
   for (const [id, key] of [[dup, "DUP-2"], [open, "DUP-1"]]) await q(`SELECT record_thought_source($1::uuid, 'linear', $2, $2, 'text/markdown')`, [id, key]);
   await q(`SELECT record_source_links($1::uuid, 'linear', '[{"relation": "blocked_by", "target": "DUP-2"}]'::jsonb)`, [open]);
   type S = { id: string; open: boolean | null; blocked: boolean | null; blockers: string[] | null; unknown: string[] | null };
-  const state = async () => new Map((await q<S>(`SELECT thought_id::text AS id, open, blocked, blockers, unknown_blockers AS unknown FROM node_state(ARRAY[$1, $2, $3]::uuid[])`, [dup, open, note])).map((r) => [r.id, r]));
+  // Ordered: the row after the re-apply compares two reads as lists, and
+  // without an ORDER BY their order is the plan's (SMD-5648).
+  const state = async () => new Map((await q<S>(`SELECT thought_id::text AS id, open, blocked, blockers, unknown_blockers AS unknown FROM node_state(ARRAY[$1, $2, $3]::uuid[]) ORDER BY thought_id`, [dup, open, note])).map((r) => [r.id, r]));
   const gateOf = async () => (await q<{ g: boolean | null }>(`SELECT gates AS g FROM ob1_source_gate WHERE thought_id = $1`, [dup]))[0]?.g ?? null;
   const drift = async () => (await q<{ n: number }>(`SELECT count(*)::int AS n FROM ob1_node_projection_drift()`))[0].n;
   const now = await state();

@@ -148,7 +148,7 @@ grant select, insert, update, delete on table public.your_table to your_role;
 
 **Plugins** additionally require (curated: discuss with maintainers first):
 - A manifest in `index.ts` built with `server-portable/plugin-sdk.ts`, imported and listed in `plugins/registry.ts`, its `name` the directory's
-- Each operation's scope (`read`, `capture` or `write`), REST method and path, zod input and output, and a handler that reaches the brain's thoughts through `ctx.call` and its own tables through `ctx.db` alone
+- Each operation's scope (`read`, `capture` or `write`), REST method and path, zod input and output, the core operations it calls (`calls`, each within its scope), and a handler that reaches the brain's thoughts through `ctx.call`, within those calls, and its own tables through `ctx.db` alone
 - Its tables, if any, as `migrations/NNN_name.sql`, which the migrator runs as the plugin's own role in its own schema
 - A README saying how to turn it on (`OB1_PLUGINS`) and what each operation answers
 - Tests over the REST core with the plugin enabled, as `server-portable/test-plugins.ts` and `test-plugins-sql.ts` drive the example

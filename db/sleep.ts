@@ -502,7 +502,7 @@
  * clock, and as `stops` the passes a statement holds) and each held pass in
  * `holds`, why `statement`, until null; one period with a pass held exits 1.
  * A row written before 2.0.0 — `slept.budget`, `slept.limit`, `resting` — is
- * still read (preflight.ts), for a rollback.
+ * still read (preflight/schema/workers.ts), for a rollback.
  *
  * ── Refusals ────────────────────────────────────────────────────────────────
  * Before its first period the scheduler runs each pass's start once (the

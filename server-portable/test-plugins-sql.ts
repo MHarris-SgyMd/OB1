@@ -424,7 +424,7 @@ console.log("\n[6b] The example's webhook through the REST core: a signed delive
     const tracked: Promise<unknown>[] = [];
     const deferredFaults: string[] = [];
     const laterHook = {
-      plugin: "example", name: "later", path: "/hooks/example/later", description: "Answers before its capture.",
+      plugin: "example", name: "later", path: "/hooks/example/later", description: "Answers before its capture.", calls: ["capture_thought" as const],
       handler: async (ctx: Parameters<typeof hook.handler>[0], req: { text: string }) => {
         const { id } = JSON.parse(req.text) as { id: string };
         const once = await onceById(ctx, id, async () => {

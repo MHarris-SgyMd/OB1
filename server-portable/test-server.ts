@@ -15829,7 +15829,7 @@ console.log("\n[44] Support records over the contract (SMD-3896 PR 2, migration 
       && lines44.bad === `Support record not written — the brain refused its shape (BAD_RECORD): "a support record's coverage is complete or unknown". The thought stands, captured.`
       && lines44.moved === `Support record not written — its fingerprint "f-old" is not the thought's text now, "f-new" (THOUGHT_MOVED): send the record with the fingerprint now, or none. The thought stands, captured.`
       && lines44.missing === `Support record not written — no thought has ${A}, ${B} (SOURCE_NOT_FOUND; forgotten: ${A}): drop them, or name the thoughts that stand. The thought stands, captured.`
-      && lines44.srcMoved === `Support record not written — ${A} (read at "fa", now "fb") moved since the fingerprint given (SOURCE_MOVED): read it again. The thought stands, captured.`
+      && lines44.srcMoved === `Support record not written — ${A} (read at "fa", now "fb") moved since the fingerprint given (SOURCE_MOVED): read it again, then send the record with update_thought's \`support\`. The thought stands, captured.`
       && lines44.concurrent.startsWith("Support record not written — another record of this thought was written beside it at the same moment (CONCURRENT_RECORD)")
       && !text44(capReply(null)).includes("Support record")
       && JSON.stringify(capValue(written)) === JSON.stringify({ ok: true, unchanged: false, facetId: F1, replacedFacetId: null, entries: 2, sets: 1, state: "supported", fallen: [], thoughtMoved: false })

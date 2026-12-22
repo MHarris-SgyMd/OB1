@@ -10,6 +10,19 @@
  * the review list's does, or a later throw has the catch call it unreached. A new area is a file here, named in
  * AREAS, called in run() in that order and spread into DIRECT_CHECKS. test-preflight [4] fails until AREAS, run(),
  * each CHECKS and the add() calls agree.
+ *
+ * A new check catches its own errors, as the others do (SMD-2062): a throw inside an area lands in preflight.ts's
+ * catch, and every check after it then says only that it was not reached. A remedy sentence lives in the area that
+ * adds its row, or in shared.ts when two areas read it. test-schema part 1 [31] reads preflight.ts and every module
+ * under preflight/ for the functions its REMEDIED list names: a remedy saying which file last defines one ("NNN last
+ * defines …") must name that file whole. A remedy that only applies a file is held by nothing there (SMD-5096).
+ * capture.ts holds the THEN_ chains most remedies share; audit.ts and plan.ts build a few of their own. For a
+ * migration a check finds absent, the remedy is capture's ledgerRemedy(migration, apply), `migration` the file's
+ * three-digit prefix ("046"): the migrator's re-run when the ledger records it; else `apply`, followed for some
+ * migrations (042, 046, 055, 060, 061, 073, 079, 134, 139, 169) by the later files the migrator would run after it;
+ * and where the ledger cannot be read, a clause giving the re-run if it records the migration after all. Beside it
+ * capture hands on ledgerPresent (schema_migrations exists), ledgerRead (this role read its names) and whyUnread
+ * (why it could not, in a remedy's words).
  */
 
 import type { Context } from "../context.ts";
@@ -28,7 +41,7 @@ import * as workers from "./workers.ts";
 /** The areas by their files' names, in the order run() runs them. */
 export const AREAS = ["capture", "audit", "search", "claims", "forget", "plan", "embedding", "passes", "ledger", "workers"];
 
-// Every check the direct-connection block owns, in the order the SQL path reports them.
+// Every check the direct-connection block owns, in the order they report.
 // A throw anywhere in that block lands in one catch, and a check that prints
 // nothing looks like one that passed — so the catch reports each of these
 // that has not reported yet, rather than one name for whatever went wrong.
