@@ -18,7 +18,7 @@
  */
 export type RoleGrant = { table?: string; view?: string; sequence?: string; function?: string; privileges: readonly string[]; since: string };
 /** The groups ROLE_GRANTS is keyed by. */
-export type RoleGrantGroup = "capture" | "server" | "worker" | "extraction" | "structure" | "querylog" | "jobs" | "pages" | "claims" | "closedclaims" | "priority" | "items" | "deliverables" | "support" | "community" | "recipes";
+export type RoleGrantGroup = "capture" | "server" | "worker" | "extraction" | "structure" | "querylog" | "jobs" | "pages" | "claims" | "closedclaims" | "priority" | "items" | "deliverables" | "support" | "runs" | "community" | "recipes";
 /**
  * Privileges Daemonic Brain's SECURITY INVOKER functions need to run as their
  * caller, grouped by the role that needs each group — tables for the

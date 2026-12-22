@@ -475,6 +475,19 @@ export const ROLE_GRANTS = Object.freeze({
     Object.freeze({ table: "thought_forgotten", privileges: Object.freeze(["SELECT"]), since: "139" }),
     Object.freeze({ view: "thought_support_entries", privileges: Object.freeze(["SELECT"]), since: "173" }),
   ]),
+  // Coordinator runs (179, SMD-5500): the REST core's alone. It opens and
+  // closes each run (coordinator_runs), keeps an open run's input and its
+  // handle (coordinator_run_inputs), and deletes closed runs past retention
+  // through prune_coordinator_runs (SECURITY INVOKER, PUBLIC's EXECUTE): the
+  // four DML verbs on both. No other group grants either table, so no other
+  // role reads a run's input; a role granted by `--groups` holds this group
+  // only when named. Nothing is carried to a role granted before 179: no
+  // server calls these tables yet, and SMD-5501's preflight row will name the
+  // group. The identity `seq` needs no sequence grant.
+  runs: Object.freeze([
+    Object.freeze({ table: "coordinator_runs",       privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "179" }),
+    Object.freeze({ table: "coordinator_run_inputs", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "179" }),
+  ]),
   // The community schemas under schemas/ (SMD-1796), applied by hand beside the
   // migrations. Upstream's files granted these to Supabase's `service_role`
   // (and enabled RLS with a policy for it) — a role that does not exist on plain
@@ -580,7 +593,7 @@ export const ROLE_GRANTS = Object.freeze({
 export const GRANT_LOCK = "ob1:grants";
 
 /** The order groups are issued and documented in; a plain `migrate.ts --grant <role>` issues them all. */
-export const ROLE_GRANT_GROUPS = Object.freeze(["capture", "server", "worker", "extraction", "structure", "querylog", "jobs", "pages", "claims", "closedclaims", "priority", "items", "deliverables", "support", "community", "recipes"]);
+export const ROLE_GRANT_GROUPS = Object.freeze(["capture", "server", "worker", "extraction", "structure", "querylog", "jobs", "pages", "claims", "closedclaims", "priority", "items", "deliverables", "support", "runs", "community", "recipes"]);
 /**
  * Groups a release removed, each with why: `migrate.ts --groups` refuses one by
  * name rather than as an unknown word. `sleep` was the sleep scheduler's read
