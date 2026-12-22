@@ -82,8 +82,15 @@ export type CallRefusedInput = { ok: false; refusal: { code: "REFUSED_INPUT"; re
 
 /** What a handler runs against. */
 export interface PluginContext {
-  /** The caller. */
+  /** The caller: its key's name, and its key's own scope, wider than the bound's where its key is. */
   readonly caller: Caller;
+  /**
+   * The bound ctx.call works within (SMD-5498): the scope its calls run with, the caller's intersected with the
+   * operation's, and the calls its declaration lists. Null for a caller whose key does not cover the operation, which
+   * the REST core refuses before any handler runs. Branch on `bound.scope`, not `caller.scope`, for what a call may
+   * send: a capture operation's call runs with capture scope whatever key called it.
+   */
+  readonly bound: { readonly scope: PluginScope; readonly calls: readonly ToolName[] } | null;
   /**
    * A core operation, as the caller within the operation's bound (SMD-5498):
    * the caller's scope intersected with the operation's, and the calls its
@@ -561,12 +568,13 @@ const asItemText = (s: string) => s.replace(/\s+/gu, " ").trim();
  * answered `failed`, and the row's next keep (the plugin's sync operation) repairs it.
  */
 export async function keepRowItem(ctx: Pick<PluginContext, "call">, want: RowItem): Promise<RowItemKept> {
+  const failed = (code: string): RowItemKept => { gateRefusal("keepRowItem", code); return { did: "failed", code, item: null }; };
   try {
     const opened = await ctx.call("open_item", {
       text: want.text, plugin_row: want.row, proposed: true,
       ...(want.due === null ? {} : { due_at: want.due }), ...(want.owner ? { owner: want.owner } : {}),
     });
-    if (!opened.ok) return { did: "failed", code: opened.refusal.code, item: null };
+    if (!opened.ok) return failed(opened.refusal.code);
     // An unchanged item is shown to a capture-only key only if it is its own; a row's writer is a write key.
     if (!opened.value.item) return { did: "failed", code: "ITEM_NOT_SHOWN", item: null };
     let item = opened.value.item;
@@ -576,7 +584,7 @@ export async function keepRowItem(ctx: Pick<PluginContext, "call">, want: RowIte
     let did: "opened" | "updated" | "settled" | "reopened" | "unchanged" = opened.value.outcome === "opened" ? "opened" : "unchanged";
     if (item.status === "done" && want.reopenDone) {
       const reopened = await ctx.call("set_item_status", { id: item.id, status: "open", reason: want.reopenDone.reason });
-      if (!reopened.ok) return { did: "failed", code: reopened.refusal.code, item: null };
+      if (!reopened.ok) return failed(reopened.refusal.code);
       item = reopened.value.item;
       did = "reopened";
     }
@@ -591,14 +599,14 @@ export async function keepRowItem(ctx: Pick<PluginContext, "call">, want: RowIte
       };
       if (Object.keys(changes).length > 0) {
         const updated = await ctx.call("update_item", { id: item.id, ...changes });
-        if (!updated.ok) return { did: "failed", code: updated.refusal.code, item: null };
+        if (!updated.ok) return failed(updated.refusal.code);
         item = updated.value.item;
         if (updated.value.outcome === "updated" && did === "unchanged") did = "updated";
       }
     }
     if (want.done && (item.status === "proposed" || item.status === "open")) {
       const settled = await ctx.call("set_item_status", { id: item.id, status: "done", reason: want.done.reason });
-      if (!settled.ok) return { did: "failed", code: settled.refusal.code, item: null };
+      if (!settled.ok) return failed(settled.refusal.code);
       item = settled.value.item;
       did = "settled";
     }
@@ -607,6 +615,15 @@ export async function keepRowItem(ctx: Pick<PluginContext, "call">, want: RowIte
     console.error(`keepRowItem: the item of row ${want.row} was not kept: ${err instanceof Error ? err.message : String(err)}`);
     return { did: "failed", code: "fault", item: null };
   }
+}
+
+/**
+ * Logs a helper's call refused by the bound (SMD-5498): CALL_NOT_DECLARED (an operation that does not list the call
+ * the helper makes for it) or FORBIDDEN. Both are a plugin's mistake, not the brain's state, so they are said where an
+ * operator reads them rather than left in a `failed` answer alone (review pass 1).
+ */
+function gateRefusal(helper: string, code: string): void {
+  if (code === "CALL_NOT_DECLARED" || code === "FORBIDDEN") console.error(`${helper}: its call was refused ${code}: the operation's calls must list the core operations ${helper} calls for it`);
 }
 
 /** What a row says of how much it matters (SMD-3666): its own word on its source's scale, and whether it was chosen — a source's default, not chosen, is unknown. */
@@ -630,7 +647,7 @@ export async function keepItemPriority(ctx: Pick<PluginContext, "call">, itemId:
     const r = level === null
       ? await ctx.call("clear_priority", { kind: "item", key: itemId })
       : await ctx.call("set_priority", { kind: "item", key: itemId, level, reason: reasonOf(said.scale, said.value!) });
-    if (!r.ok) return { did: "failed", code: r.refusal.code };
+    if (!r.ok) { gateRefusal("keepItemPriority", r.refusal.code); return { did: "failed", code: r.refusal.code }; }
     return { did: r.value.outcome };
   } catch (err) {
     console.error(`keepItemPriority: the priority of item ${itemId} was not kept: ${err instanceof Error ? err.message : String(err)}`);

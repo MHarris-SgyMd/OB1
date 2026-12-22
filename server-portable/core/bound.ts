@@ -31,9 +31,11 @@ export function boundOf(caller: { scope: Scope }, declared: Declaration): Bound 
 
 /**
  * Whether a bound lets a call through: `ok`; `undeclared`, a call the
- * declaration does not list; or `scope`, one it lists past the bound's scope
- * (which the load refuses for a shipped manifest, so it is reached only
- * through a bound narrowed further than its declaration, as a child run's).
+ * declaration does not list; or `scope`, every call where there is no bound
+ * (a key that does not cover the declaration), and a listed call past the
+ * bound's scope, which the load refuses for a shipped manifest, so it is
+ * reached only through a bound narrowed further than its declaration, as a
+ * child run's.
  */
 export function boundAllows(bound: Bound | null, name: ToolName): "ok" | "undeclared" | "scope" {
   if (!bound) return "scope";

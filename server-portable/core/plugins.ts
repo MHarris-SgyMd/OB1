@@ -334,9 +334,12 @@ export type OpDeps = { core: Core; principal: Principal; track?: CallOptions["tr
  */
 export function contextFor(plugin: string, { core, principal, track }: OpDeps, declared: Declaration): PluginContext {
   const bound = boundOf(principal, declared);
+  // Open until closeContext: an operation's context closes as its handler settles, so one a plugin kept past its
+  // request (module state, a timer) reaches nothing with that request's caller and bound (review pass 1).
+  let open = true;
   // The caller as the core sees it on a call: its name, key and agent on the audit row, the bound's scope.
   const acting = bound ? ({ ...principal, scope: bound.scope } as Principal) : principal;
-  return {
+  const ctx: PluginContext = {
     // Read when the handler asks, so an operation that touches no table never reaches the store.
     db: { tx: (fn) => core.pluginTx(plugin, fn) },
     caller: {
@@ -347,7 +350,9 @@ export function contextFor(plugin: string, { core, principal, track }: OpDeps, d
     },
     // The brain's model, as the caller for this plugin (core/model.ts): the gate reads the caller's key and the plugin.
     model: { chat: (req) => core.pluginChat({ actor: principal.name, plugin }, req) },
+    bound: bound ? { scope: bound.scope, calls: [...bound.calls] } : null,
     call: async <K extends ToolName>(name: K, input: unknown) => {
+      if (!open) throw new Error(`ctx.call: ${plugin}'s context was kept past its request; a call runs within the request that made it`);
       // The type admits a tool name alone; a plugin that casts past it is told, not served.
       if (!TOOL_NAMES.includes(name)) throw new Error(`ctx.call: ${JSON.stringify(name)} is no core operation`);
       const allowed = boundAllows(bound, name);
@@ -359,6 +364,16 @@ export function contextFor(plugin: string, { core, principal, track }: OpDeps, d
       return (CALLS[name] as (...args: unknown[]) => Promise<unknown>)(core, acting, parsed.data, { track, plugin }) as never;
     },
   };
+  CLOSERS.set(ctx, () => { open = false; });
+  return ctx;
+}
+
+/** Each open context's close: closeContext ends one, so a context kept past its request calls nothing. */
+const CLOSERS = new WeakMap<PluginContext, () => void>();
+
+/** Closes a context made by contextFor: a later ctx.call through it throws. runOperation closes each as its handler settles. */
+export function closeContext(ctx: PluginContext): void {
+  CLOSERS.get(ctx)?.();
 }
 
 /**
@@ -368,7 +383,13 @@ export function contextFor(plugin: string, { core, principal, track }: OpDeps, d
  * status and a code a client can read.
  */
 export async function runOperation(op: LoadedOp, deps: OpDeps, input: unknown): Promise<PluginOutcome<Record<string, unknown>>> {
-  const out = await op.handler(contextFor(op.plugin, deps, op), input as never);
+  const ctx = contextFor(op.plugin, deps, op);
+  let out: Awaited<ReturnType<LoadedOp["handler"]>>;
+  try {
+    out = await op.handler(ctx, input as never);
+  } finally {
+    closeContext(ctx);
+  }
   if (!out.ok) {
     const { status, code } = out.refusal;
     if (!REFUSAL_STATUSES.has(status) || !REFUSAL_CODE.test(code)) throw new Error(`${op.tool} refused with status ${status} and code ${JSON.stringify(code)}: a refusal is 400, 403, 404, 409, 422 or 503 with an UPPER_CASE code`);

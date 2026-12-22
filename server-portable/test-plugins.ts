@@ -26,7 +26,7 @@ import { MODEL_LIMITS, pluginChat, type ModelAnswer } from "./core/model.ts";
 import { resolveEmbedConfig } from "./embed.ts";
 import { refusesEverything, resolveEgressPolicy } from "./egress.ts";
 import { mcpUnderTest, servedByMcpServer } from "./test-support.ts";
-import { definePlugin, ok, operation, refuse, z, type PluginManifest } from "./plugin-sdk.ts";
+import { definePlugin, ok, operation, refuse, z, type PluginContext, type PluginManifest } from "./plugin-sdk.ts";
 import { PLUGINS } from "../plugins/registry.ts";
 import { pluginLoginPassword, pluginLoginUrl } from "../db/plugin-logins.mjs";
 
@@ -410,7 +410,7 @@ console.log("\n[5] ctx.call: a core operation as the caller within the operation
   assert(out.ok && out.value.outcome === "CALL_NOT_DECLARED" && calls.length === 0, `a read key cannot capture through a read operation that declares no capture: CALL_NOT_DECLARED, and the core never ran (${JSON.stringify(out)})`);
   answer = async () => coreOk({ id: "n1" });
   out = await runOperation(note, { core, principal: writer }, { text: "hello" });
-  assert(out.ok && out.value.outcome === "CALL_NOT_DECLARED" && calls.length === 0, `nor can a write key: the read operation's bound holds no write, so its caller's whole scope is not lent (${JSON.stringify(out)})`);
+  assert(out.ok && out.value.outcome === "CALL_NOT_DECLARED" && calls.length === 0, `nor can a write key: the operation declares no capture, whatever key calls it (${JSON.stringify(out)})`);
   const captureNote = ops.find((o) => o.key === "capture_note")!;
   out = await runOperation(captureNote, { core, principal: writer }, { text: "hello" });
   const seen = calls[0]?.principal as Principal | undefined;
@@ -422,6 +422,18 @@ console.log("\n[5] ctx.call: a core operation as the caller within the operation
   assert(out.ok && out.value.outcome === "FORBIDDEN" && calls.length === 0, `a read key, which the route refuses before any handler, has no bound in a capture operation: FORBIDDEN, the core never ran (${JSON.stringify(out)})`);
   // A declaration past its own scope (the load refuses one in a manifest; a bound narrowed further, as a child run's, reaches it).
   const past = await contextFor("probe-kit", { core, principal: writer }, { scope: "read", calls: ["capture_thought"] }).call("capture_thought", { content: "x" });
+  // ctx.bound says the bound: a write key in a read operation gets read and the declared calls; no bound where the key does not cover it.
+  const boundOfWrite = contextFor("probe-kit", { core, principal: writer }, { scope: "read", calls: ["fetch"] }).bound;
+  const boundOfNone = contextFor("probe-kit", { core, principal: reader }, { scope: "capture", calls: ["capture_thought"] }).bound;
+  assert(JSON.stringify(boundOfWrite) === JSON.stringify({ scope: "read", calls: ["fetch"] }) && boundOfNone === null,
+    `ctx.bound: a write key in a read operation is bound read with its declared calls; a read key in a capture operation has none (${JSON.stringify([boundOfWrite, boundOfNone])})`);
+  // A context kept past its request (module state, a timer) calls nothing: runOperation closes it as the handler settles.
+  let kept: PluginContext | null = null;
+  const keeper = definePlugin({ name: "probe-kit", title: "P", description: "D", operations: { keep: operation({ title: "t", description: "d", scope: "capture", method: "POST", path: "/keep", calls: ["capture_thought"], input: {}, output: {}, async handler(ctx) { kept = ctx; return ok({}); } }) } });
+  await runOperation(loadPlugins("probe-kit", [keeper])[0].operations[0], { core, principal: writer }, {});
+  let late = "";
+  try { await (kept as PluginContext | null)?.call("capture_thought", { content: "after the request" }); late = "answered"; } catch (e) { late = (e as Error).message; }
+  assert(/was kept past its request/.test(late) && calls.length === 0, `a context kept past its request throws at its next ctx.call, and the core never runs (${late})`);
   // A hook that declares none.
   const bareHook = await contextFor("probe-kit", { core, principal: hookPrincipal("probe-kit") }, { scope: "capture", calls: [] }).call("capture_thought", { content: "x" });
   assert(!past.ok && past.refusal.code === "FORBIDDEN" && (past.refusal as { needs?: string }).needs === "capture" && !bareHook.ok && bareHook.refusal.code === "CALL_NOT_DECLARED" && calls.length === 0,

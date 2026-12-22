@@ -243,7 +243,7 @@ export default definePlugin({
       },
     }),
     add_important_date: operation({
-      calls: ["open_item", "set_item_status", "update_item"],
+      calls: ["open_item", "update_item"],
       title: "Add a date to remember",
       description: "Adds a date to remember. A birthday or an anniversary needs recurring_yearly true: it then comes round each year on its month and day, whatever year date_value is given in (29 February on the 28th in other years). A one-time date (a deadline) before today is kept but never listed by get_upcoming_dates: the answer's next_date is null then. reminder_days_before is how far ahead it is flagged, 7 unless given. A one-time date still to come is an open item in the brain too, answered as item: proposed, due that day, its member its owner, until a write key confirms it (set_item_status). A member that is not there is refused (NO_SUCH_MEMBER).",
       scope: "write",
@@ -329,7 +329,7 @@ export default definePlugin({
       },
     }),
     sync_open_items: operation({
-      calls: ["open_item", "set_item_status", "update_item"],
+      calls: ["open_item", "update_item"],
       title: "Keep the dates' open items",
       description: "Keeps the open item of every one-time date from today on, as add_important_date does: opens the item of a date that has none (proposed), and moves an item's text, due day or owner to its date's. A yearly date has no item, and a one-time date already past is left as it is: its item, if it has one, stays for a key to settle. An item a key dropped or settled is left so. Safe to run again; run it once after turning on items (SMD-3665), and after an add whose item came back null. Answers how many items it opened, updated and left unchanged, and each date whose item the brain refused with its code.",
       scope: "write",
