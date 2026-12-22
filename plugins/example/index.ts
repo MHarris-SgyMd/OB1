@@ -36,6 +36,7 @@ export default definePlugin({
   // not captured (plugins/README.md).
   hooks: {
     capture: {
+      calls: ["capture_thought"],
       description: "Captures the delivery's text as a thought of trust ingested, when it is signed with the secret OB1_HOOK_SECRETS gives the example within five minutes; a delivery whose id it has seen is answered with that thought and runs nothing.",
       async handler(ctx, request) {
         // Over the bytes sent; the REST core has refused already if no secret is set.
@@ -82,6 +83,7 @@ export default definePlugin({
   },
   operations: {
     recent: operation({
+      calls: ["list_thoughts"],
       title: "Recent thought ids",
       description: "The ids, types and capture times of the most recent thoughts, newest first — read through the core's list_thoughts as the caller, so a key that cannot read cannot call it.",
       scope: "read",
@@ -104,6 +106,7 @@ export default definePlugin({
       },
     }),
     add_note: operation({
+      calls: ["fetch"],
       title: "Pin a note to a thought",
       description: "Pins a short note to a thought. The thought is looked up through the core as the caller first, so a thought the caller cannot read, or one that is not there, is refused (NO_SUCH_THOUGHT).",
       scope: "write",

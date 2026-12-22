@@ -2517,8 +2517,12 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
 
   // Through a plugin's own ctx.call its labels are its own, and only its own: another plugin's call is refused them.
   const { contextFor: ctxOf, hookPrincipal: hookOf } = await import("./core/plugins.ts");
+  const { TOOL_NAMES: TOOL_NAMES_ALL } = await import("./tools.ts");
+  // These rows reach the core through ctx.call as each principal would: declared with its own scope and every core
+  // call, the bound (SMD-5498) is the principal's scope and lists all, as ctx.call stood before declarations.
+  const everyCall = (p: { scope: string }) => ({ scope: p.scope as "read" | "capture" | "write", calls: TOOL_NAMES_ALL });
   type PlugOut = { ok: boolean; value?: Record<string, unknown>; refusal?: Record<string, unknown> };
-  const asPlugin = (name: string) => ctxOf(name, { core: direct, principal: hookOf(name) });
+  const asPlugin = (name: string) => ctxOf(name, { core: direct, principal: hookOf(name) }, everyCall(hookOf(name)));
   const ownCapture = await asPlugin("agent-memory").call("capture_thought", { content: "[13] a plugin's own labelled thought", source: "agent-memory", metadata: { agent_memory_provenance: "generated" } }) as PlugOut;
   const plugOwnId = String(ownCapture.value?.id ?? "00000000-0000-4000-8000-000000005384");
   const [ownLabels] = await sql`SELECT metadata->>'source' AS source, metadata->>'agent_memory_provenance' AS provenance FROM thoughts WHERE id = ${plugOwnId}::uuid`;
@@ -2531,7 +2535,7 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
     `a plugin's own ctx.call captures under its name and its keys; another plugin's call is refused them, nothing written (${JSON.stringify(ownCapture)} | ${JSON.stringify(ownLabels)} | ${JSON.stringify(crossSource.refusal)} | ${JSON.stringify(crossKey.refusal)})`);
   // …and patches them, under a write key (review pass 1: no row held the update's exemption).
   const writePrincipal = { name: "writer", scope: "write", keyHash: "" } as unknown as Parameters<typeof direct.updateThought>[0];
-  const asPluginWriting = (name: string) => ctxOf(name, { core: direct, principal: writePrincipal });
+  const asPluginWriting = (name: string) => ctxOf(name, { core: direct, principal: writePrincipal }, everyCall(writePrincipal));
   const ownPatch = await asPluginWriting("agent-memory").call("update_thought", { id: plugOwnId, metadata_patch: { agent_memory_type: "decision" } }) as PlugOut;
   const crossPatch = await asPluginWriting("readwise").call("update_thought", { id: plugOwnId, metadata_patch: { agent_memory_provenance: "user_confirmed" } }) as PlugOut;
   const [patchedLabels] = await sql`SELECT metadata->>'agent_memory_type' AS type, metadata->>'agent_memory_provenance' AS provenance FROM thoughts WHERE id = ${plugOwnId}::uuid`;
@@ -2676,8 +2680,12 @@ console.log("\n[14] Open items through both doors (migration 117, SMD-3665 PR 2)
   // the plugin stamped on the envelope by the call and never an argument; it moves the due time and states a priority
   // on it; another plugin's hook may not touch it; with no row it opens nothing (ITEM_UNATTRIBUTED, no agent id).
   const { contextFor, hookPrincipal } = await import("./core/plugins.ts");
-  const hm2 = contextFor("home-maintenance", { core: direct, principal: hookPrincipal("home-maintenance") });
-  const fc = contextFor("family-calendar", { core: direct, principal: hookPrincipal("family-calendar") });
+  const { TOOL_NAMES: TOOL_NAMES_ALL } = await import("./tools.ts");
+  // These rows reach the core through ctx.call as each principal would: declared with its own scope and every core
+  // call, the bound (SMD-5498) is the principal's scope and lists all, as ctx.call stood before declarations.
+  const everyCall = (p: { scope: string }) => ({ scope: p.scope as "read" | "capture" | "write", calls: TOOL_NAMES_ALL });
+  const hm2 = contextFor("home-maintenance", { core: direct, principal: hookPrincipal("home-maintenance") }, everyCall(hookPrincipal("home-maintenance")));
+  const fc = contextFor("family-calendar", { core: direct, principal: hookPrincipal("family-calendar") }, everyCall(hookPrincipal("family-calendar")));
   type Out = { ok: boolean; value?: Record<string, unknown>; refusal?: Record<string, unknown> };
   const rowOpen = await hm2.call("open_item", { text: "omicron: replace the furnace filter", plugin_row: "task-7", due_at: "2026-11-01" }) as Out;
   const rowItem = rowOpen.value?.item as (I & { plugin: { name: string; row: string } | null }) | undefined;
@@ -2690,19 +2698,19 @@ console.log("\n[14] Open items through both doors (migration 117, SMD-3665 PR 2)
   // 117 decides, and a plugin row's item is the plugin's (review pass 1).
   const away = { name: "cap-away", scope: "capture", keyHash: "", agentUnresolved: "unreachable" } as unknown as Parameters<typeof direct.openItem>[0];
   const awayDirect = await direct.openItem(away, { text: "omicron: while the registry is away" } as never);
-  const awayPlugin = await contextFor("home-maintenance", { core: direct, principal: away }).call("open_item", { text: "omicron: a plugin row while the registry is away", plugin_row: "task-8" }) as Out;
+  const awayPlugin = await contextFor("home-maintenance", { core: direct, principal: away }, everyCall(away)).call("open_item", { text: "omicron: a plugin row while the registry is away", plugin_row: "task-8" }) as Out;
   // Review pass 2: decided after 117 answers. The hook key, its id not given, through a plugin on an item it opened
   // (no plugin row): told to retry, never a final "not yours"; through the plugin on its row's item, set_priority goes.
   const hookAway = { name: "hook", scope: "capture", keyHash: "", agentUnresolved: "unreachable" } as unknown as Parameters<typeof direct.openItem>[0];
-  const ownAway = await contextFor("home-maintenance", { core: direct, principal: hookAway }).call("update_item", { id: hookId, owner: "while away" }) as Out;
-  const prioAway = await contextFor("home-maintenance", { core: direct, principal: hookAway }).call("set_priority", { kind: "item", key: rowId, level: 2 }) as Out;
+  const ownAway = await contextFor("home-maintenance", { core: direct, principal: hookAway }, everyCall(hookAway)).call("update_item", { id: hookId, owner: "while away" }) as Out;
+  const prioAway = await contextFor("home-maintenance", { core: direct, principal: hookAway }, everyCall(hookAway)).call("set_priority", { kind: "item", key: rowId, level: 2 }) as Out;
   // SMD-3780: the registry set up wrong, or refusing, is final on the same item, each with its cause (claims' [10] and
   // priority's [11] read the set-up-wrong case too); and a read key's principal reaching a writer is READ_ONLY_KEY
   // naming the key, whether the core or 117 refuses it.
   const hookMisconfigured = { ...(hookAway as object), agentUnresolved: "misconfigured" } as unknown as Parameters<typeof direct.openItem>[0];
-  const ownMisconfigured = await contextFor("home-maintenance", { core: direct, principal: hookMisconfigured }).call("update_item", { id: hookId, owner: "while set up wrong" }) as Out;
+  const ownMisconfigured = await contextFor("home-maintenance", { core: direct, principal: hookMisconfigured }, everyCall(hookMisconfigured)).call("update_item", { id: hookId, owner: "while set up wrong" }) as Out;
   const hookRefused = { ...(hookAway as object), agentUnresolved: "refused" } as unknown as Parameters<typeof direct.openItem>[0];
-  const ownRefused = await contextFor("home-maintenance", { core: direct, principal: hookRefused }).call("update_item", { id: hookId, owner: "while refused" }) as Out;
+  const ownRefused = await contextFor("home-maintenance", { core: direct, principal: hookRefused }, everyCall(hookRefused)).call("update_item", { id: hookId, owner: "while refused" }) as Out;
   const readerDirect = await direct.openItem({ name: "reader", scope: "read", keyHash: "" } as unknown as Parameters<typeof direct.openItem>[0], { text: "omicron: a read key's item" } as never);
   const [stamp] = await sql`SELECT plugin, plugin_row FROM open_items WHERE item_id = ${rowId}::uuid`;
   assert(rowOpen.ok && rowItem?.plugin?.name === "home-maintenance" && rowItem.plugin.row === "task-7" && stamp?.plugin === "home-maintenance"

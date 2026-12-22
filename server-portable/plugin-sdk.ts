@@ -74,6 +74,9 @@ export type Caller = {
 /** A core call's refusal from the gate, before the core: the caller's key may not call that operation. */
 export type CallForbidden = { ok: false; refusal: { code: "FORBIDDEN"; retryable: false; needs: string } };
 
+/** A core call's refusal from the declaration, before the core: the calling operation or hook lists no such call in its `calls` (SMD-5498). */
+export type CallUndeclared = { ok: false; refusal: { code: "CALL_NOT_DECLARED"; retryable: false; call: string } };
+
 /** A core call's refusal from the input, before the core: the plugin gave the operation input its schema refuses. */
 export type CallRefusedInput = { ok: false; refusal: { code: "REFUSED_INPUT"; retryable: false; issues: { path: string; message: string }[] } };
 
@@ -82,15 +85,20 @@ export interface PluginContext {
   /** The caller. */
   readonly caller: Caller;
   /**
-   * A core operation, as the caller: the same scope gate a REST route or an
-   * MCP tool asks (a read operation's caller with a read key cannot capture
-   * through it), the operation's own schema, and the caller's principal on
-   * the audit row. The only way a plugin reaches the brain's thoughts. Its
-   * answer is the operation's whole value — capture_thought's carries more
-   * than the REST core tells a key that cannot read — so an operation's
+   * A core operation, as the caller within the operation's bound (SMD-5498):
+   * the caller's scope intersected with the operation's, and the calls its
+   * declaration lists (`calls`). A call it does not list is refused
+   * (CALL_NOT_DECLARED). One past the bound's scope is refused (FORBIDDEN), as
+   * a REST route or an MCP tool refuses it, so a write key calling a read
+   * operation reads through it and writes nothing. The call runs with the
+   * bound's scope: the core answers as it answers a key of that scope (a
+   * capture operation's capture_thought tells what a capture key is told,
+   * whatever key called it), and the audit row names the caller. Then the
+   * operation's own schema. The only way a plugin reaches the brain's
+   * thoughts. Its answer is the operation's whole value, so an operation's
    * output schema should declare no more than its caller may see.
    */
-  call<K extends ToolName>(name: K, input: CoreInput<K>): Promise<CoreAnswer<K> | CallForbidden | CallRefusedInput>;
+  call<K extends ToolName>(name: K, input: CoreInput<K>): Promise<CoreAnswer<K> | CallForbidden | CallUndeclared | CallRefusedInput>;
   /**
    * The plugin's own tables: `db.tx(async (sql) => …)` runs in one
    * transaction as the plugin's Postgres role (`ob1_plugin_<name>`), its
@@ -134,6 +142,13 @@ export interface PluginOperation<I extends Shape = Shape, O extends Shape = Shap
   output: O;
   /** MCP hints; a read operation is read-only unless it says otherwise. */
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; idempotentHint?: boolean; openWorldHint?: boolean };
+  /**
+   * The core operations its handler calls through ctx.call (SMD-5498). Left
+   * out, it calls none. Each must be one its own scope reaches (the load
+   * refuses a read operation listing capture_thought), and ctx.call refuses a
+   * call not listed here.
+   */
+  calls?: readonly ToolName[];
   handler(ctx: PluginContext, input: z.output<z.ZodObject<I>>): Promise<PluginOutcome<z.input<z.ZodObject<O>>>>;
 }
 
@@ -215,6 +230,8 @@ export interface HookContext {
 
 export interface PluginHook {
   description: string;
+  /** The core operations its handler calls through ctx.call (SMD-5498), each within a hook's capture scope. Left out, it calls none. */
+  calls?: readonly ToolName[];
   handler(ctx: HookContext, request: HookRequest): Promise<HookAnswer>;
 }
 

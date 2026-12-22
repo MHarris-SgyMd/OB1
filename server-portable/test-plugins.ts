@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
 import { createAssert } from "../db/test-support.ts";
 import { hashKey, type Principal } from "./auth.ts";
 import { unlocks, visibleToolNames } from "./tools.ts";
-import { enabledHooks, hookSecrets, loadPlugins, manifestProblems, pluginNames, pluginProblem, runOperation, toolNameOf } from "./core/plugins.ts";
+import { contextFor, enabledHooks, hookPrincipal, hookSecrets, loadPlugins, manifestProblems, pluginNames, pluginProblem, runOperation, toolNameOf } from "./core/plugins.ts";
 import { hmacSha256Hex, isDeliveryId, onceById, verifyTimestamped, type HookRequest, type Once, type OnceDeferred, type OnceOptions, type PluginSql } from "./plugin-sdk.ts";
 import { createCore, type Core } from "./core/index.ts";
 import { ok as coreOk, refuse as coreRefuse } from "./core/refusal.ts";
@@ -86,6 +86,13 @@ console.log("\n[1] Manifests: the tree's are sound, and a malformed one is refus
     ["a hook named with a slash", [{ ...withOp("crm", "list"), hooks: { "a/b": { description: "d", handler: async () => ({ status: 200 }) } } }], /a hook's name is lower-case words joined by single hyphens/],
     ["a hook with no handler", [{ ...withOp("crm", "list"), hooks: { inbound: { description: "d" } as never } }], /hook "inbound": no handler/],
     ["a hook with no description", [{ ...withOp("crm", "list"), hooks: { inbound: { description: " ", handler: async () => ({ status: 200 }) } } }], /hook "inbound": a description is required/],
+    // Declared calls (SMD-5498): core operations alone, each once, each within the declarer's own scope.
+    ["a call that is no core operation", [withOp("crm", "list", { calls: ["drop_everything"] as never })], /calls names "drop_everything", which is no core operation/],
+    ["a call named twice", [withOp("crm", "list", { scope: "read", calls: ["fetch", "fetch"] })], /calls names fetch twice/],
+    ["a read operation calling a capture", [withOp("crm", "list", { scope: "read", calls: ["capture_thought"] })], /calls capture_thought, which needs capture scope, past its own read scope/],
+    ["a capture operation calling a read", [withOp("crm", "list", { scope: "capture", calls: ["fetch"] })], /calls fetch, which needs read scope, past its own capture scope/],
+    ["calls that are no list", [withOp("crm", "list", { calls: "fetch" as never })], /calls is a list of core operations/],
+    ["a hook calling a read", [{ ...withOp("crm", "list"), hooks: { inbound: { description: "d", calls: ["search_thoughts"], handler: async () => ({ status: 200 }) } } }], /hook "inbound": calls search_thoughts, which needs read scope, past its own capture scope/],
   ];
   for (const [label, manifests, want] of cases) {
     const problems = manifestProblems(manifests).join("; ");
@@ -341,6 +348,7 @@ const probe = definePlugin({
       input: { item_id: z.string(), verbose: z.boolean().default(false) }, output: { item_id: z.string(), verbose: z.boolean() },
       async handler(_ctx, input) { handed = input; return input.item_id === "gone" ? refuse(404, "ITEM_GONE", { item_id: input.item_id }) : ok(input); },
     }),
+    // A read operation that tries a capture it does not declare (SMD-5498): refused for every key.
     note: operation({
       title: "Note", description: "Captures through the core.", scope: "read", method: "POST", path: "/notes",
       input: { text: z.string() }, output: { outcome: z.string() },
@@ -349,8 +357,19 @@ const probe = definePlugin({
         return ok({ outcome: r.ok ? "captured" : r.refusal.code });
       },
     }),
+    // A capture operation that declares its capture: served, within the capture scope whatever key called it.
+    capture_note: operation({
+      title: "Capture a note", description: "Captures through the core, declared.", scope: "capture", method: "POST", path: "/captured-notes",
+      calls: ["capture_thought"],
+      input: { text: z.string() }, output: { outcome: z.string() },
+      async handler(ctx, { text }) {
+        const r = await ctx.call("capture_thought", { content: text });
+        return ok({ outcome: r.ok ? "captured" : r.refusal.code });
+      },
+    }),
     bad_input: operation({
       title: "Bad input", description: "Calls the core with input its schema refuses.", scope: "read", method: "POST", path: "/bad-input",
+      calls: ["fetch"],
       input: {}, output: { outcome: z.string() },
       async handler(ctx) {
         const r = await ctx.call("fetch", { id: 7 } as never);
@@ -380,7 +399,7 @@ const probe = definePlugin({
   },
 });
 
-console.log("\n[5] ctx.call: a core operation as the caller, behind the caller's gate and the operation's schema");
+console.log("\n[5] ctx.call: a core operation as the caller within the operation's bound — the calls it declares, the caller's scope intersected with the operation's (SMD-5498) — and the operation's schema");
 {
   const ops = loadPlugins("probe-kit", [...PLUGINS, probe])[0].operations;
   const note = ops.find((o) => o.key === "note")!;
@@ -388,11 +407,25 @@ console.log("\n[5] ctx.call: a core operation as the caller, behind the caller's
   const writer: Principal = { name: "w", scope: "write" } as Principal;
   calls.length = 0;
   let out = await runOperation(note, { core, principal: reader }, { text: "hello" });
-  assert(out.ok && out.value.outcome === "FORBIDDEN" && calls.length === 0, `a read key cannot capture through a read operation: FORBIDDEN, and the core never ran (${JSON.stringify(out)})`);
+  assert(out.ok && out.value.outcome === "CALL_NOT_DECLARED" && calls.length === 0, `a read key cannot capture through a read operation that declares no capture: CALL_NOT_DECLARED, and the core never ran (${JSON.stringify(out)})`);
   answer = async () => coreOk({ id: "n1" });
   out = await runOperation(note, { core, principal: writer }, { text: "hello" });
-  assert(out.ok && out.value.outcome === "captured" && calls.length === 1 && calls[0].name === "capture" && calls[0].principal === writer, "a write key captures through it, as itself");
+  assert(out.ok && out.value.outcome === "CALL_NOT_DECLARED" && calls.length === 0, `nor can a write key: the read operation's bound holds no write, so its caller's whole scope is not lent (${JSON.stringify(out)})`);
+  const captureNote = ops.find((o) => o.key === "capture_note")!;
+  out = await runOperation(captureNote, { core, principal: writer }, { text: "hello" });
+  const seen = calls[0]?.principal as Principal | undefined;
+  assert(out.ok && out.value.outcome === "captured" && calls.length === 1 && calls[0].name === "capture" && seen?.name === "w" && seen.scope === "capture",
+    `a write key captures through a capture operation that declares it: the core sees the caller's name with the bound's capture scope, not the key's write (${JSON.stringify(seen)})`);
   assert((calls[0].input as Record<string, unknown>).content === "hello", "the core got the plugin's input");
+  calls.length = 0;
+  out = await runOperation(captureNote, { core, principal: reader }, { text: "hello" });
+  assert(out.ok && out.value.outcome === "FORBIDDEN" && calls.length === 0, `a read key, which the route refuses before any handler, has no bound in a capture operation: FORBIDDEN, the core never ran (${JSON.stringify(out)})`);
+  // A declaration past its own scope (the load refuses one in a manifest; a bound narrowed further, as a child run's, reaches it).
+  const past = await contextFor("probe-kit", { core, principal: writer }, { scope: "read", calls: ["capture_thought"] }).call("capture_thought", { content: "x" });
+  // A hook that declares none.
+  const bareHook = await contextFor("probe-kit", { core, principal: hookPrincipal("probe-kit") }, { scope: "capture", calls: [] }).call("capture_thought", { content: "x" });
+  assert(!past.ok && past.refusal.code === "FORBIDDEN" && (past.refusal as { needs?: string }).needs === "capture" && !bareHook.ok && bareHook.refusal.code === "CALL_NOT_DECLARED" && calls.length === 0,
+    `a call a read bound lists past its scope: FORBIDDEN, needs capture; a hook's undeclared capture: CALL_NOT_DECLARED; the core never ran (${JSON.stringify([past, bareHook])})`);
   calls.length = 0;
   out = await runOperation(ops.find((o) => o.key === "bad_input")!, { core, principal: writer }, {});
   assert(out.ok && out.value.outcome === "REFUSED_INPUT" && calls.length === 0, "input the core's schema refuses: REFUSED_INPUT, and the core never ran");
