@@ -25,8 +25,10 @@
  * removes the key file this run made, in this process's own flow: an interrupt is noted, the step it came in ends, and
  * the undo follows, each part of it tried whatever the one before did, and said. The env file is put back only while it
  * still holds this run's edit, and nothing else's. From step 5 the key stands: a classification that isn't read back is said,
- * interrupted or not, with the psql call to make by hand. Each command has a time limit (the up 10 minutes, the rest a minute), so
- * a hung one fails its step. The compose command's children share this process's group, so a terminal's Ctrl-C reaches
+ * interrupted or not, with the psql call to make by hand. Each command has a time limit (the up 10 minutes, the rest a minute),
+ * held hard (spawnRun), so a hung one fails its step. A whoami that reached the REST core leaves the name registered
+ * after an undo, as the core registers a key's name at its first request: the undo says so, and a run again takes
+ * another --name. The compose command's children share this process's group, so a terminal's Ctrl-C reaches
  * them too: the step they were in fails, and a second Ctrl-C can end the undo's own up, which then says to run the
  * stack's up again.
  *
@@ -159,6 +161,42 @@ export function readDryRun(output: string): { changes: string[]; apiRunning: boo
   };
 }
 
+/**
+ * A command run for main, held to its time limit hard: past `timeoutMs` it is sent SIGTERM, then SIGKILL after
+ * `graceMs`, and its output is not waited on past `drainMs` more (a grandchild can hold its pipes open after it ends,
+ * as `podman compose` runs docker-compose under it); either way it ends 124. Both pipes are read at once, so a child
+ * filling one while the other is read can't stall.
+ */
+export async function spawnRun(cmd: string[], opts: { quiet: boolean; stdin?: string; env?: Record<string, string>; timeoutMs: number }, limits: { graceMs: number; drainMs: number } = { graceMs: 5_000, drainMs: 10_000 }): Promise<Ran> {
+  const p = Bun.spawn(cmd, { stdin: opts.stdin !== undefined ? "pipe" : "ignore", stdout: opts.quiet ? "pipe" : "inherit", stderr: opts.quiet ? "pipe" : "inherit", env: { ...process.env, ...opts.env } });
+  let timedOut = false;
+  let kill: ReturnType<typeof setTimeout> | undefined;
+  let drain: ReturnType<typeof setTimeout> | undefined;
+  const drained = new Promise<"drained">((done) => {
+    drain = setTimeout(() => done("drained"), opts.timeoutMs + limits.graceMs + limits.drainMs);
+  });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    p.kill("SIGTERM");
+    kill = setTimeout(() => p.kill("SIGKILL"), limits.graceMs);
+  }, opts.timeoutMs);
+  try {
+    if (opts.stdin !== undefined && p.stdin && typeof p.stdin !== "number") {
+      p.stdin.write(opts.stdin);
+      await p.stdin.end();
+    }
+    const reads = opts.quiet ? Promise.all([new Response(p.stdout as ReadableStream).text(), new Response(p.stderr as ReadableStream).text()]) : Promise.resolve(["", ""]);
+    const got = await Promise.race([Promise.all([reads, p.exited]), drained]);
+    if (got === "drained") return { code: 124, stdout: "", stderr: "" };
+    const [[stdout, stderr], code] = got;
+    return { code: timedOut ? 124 : code, stdout, stderr };
+  } finally {
+    clearTimeout(timer);
+    clearTimeout(kill);
+    clearTimeout(drain);
+  }
+}
+
 /** Runs the steps; see the header. */
 export async function main(io: Io): Promise<number> {
   const refuse = (m: string): number => {
@@ -220,6 +258,8 @@ export async function main(io: Io): Promise<number> {
   });
   let keyMade = false;
   let envChanged = false;
+  /** Whether whoami was asked with the key: the REST core registers a key's name at its first request (resolve). */
+  let whoamiAsked = false;
   const backups = BACKUPS(io.home);
   const stamp = io.now().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
   const copy = join(backups, `${basename(real)}-pre-operator-key-${stamp}`);
@@ -253,6 +293,13 @@ export async function main(io: Io): Promise<number> {
       } catch (e) {
         io.err(`operator-key: ${keyFile} could not be removed (${(e as Error).message}): delete it by hand`);
       }
+    }
+    // A whoami that reached the REST core with the key registered its name (an agent row, no kind), which the
+    // registry keeps: a run again under the name is then refused at the guard. Said, so the next run takes another.
+    if (whoamiAsked) {
+      const row = await psql(`SELECT count(*) FROM ob1_agents WHERE label = '${name}'`);
+      if (row.code !== 0) io.err(`operator-key: whether the registry now holds an agent named ${name} could not be read: if it does, run this again with another --name`);
+      else if (row.stdout.trim() !== "0") io.err(`operator-key: the registry now holds an agent named ${name}, made by whoami's request; its key is gone with the file, but the name stays taken: run this again with another --name`);
     }
   };
   const failed = async (m: string): Promise<number> => {
@@ -305,6 +352,7 @@ export async function main(io: Io): Promise<number> {
     let last = "no answer";
     let who: { status: number; name: unknown } | null = null;
     while (io.now().getTime() < deadline) {
+      whoamiAsked = true;
       const r = await io.run([...compose, "exec", "-T", "api", "bun", "-e", WHOAMI_SCRIPT], { quiet: true, stdin: `${key}\n`, timeoutMs: RUN_TIMEOUT_MS });
       if (interrupted) return await failed("");
       if (r.code !== 0) last = `the api's container answered no exec (exit ${r.code})`;
@@ -420,7 +468,7 @@ async function selfCheck(): Promise<number> {
   type World = {
     known?: string; psqlCode?: number; configCode?: number; upCodes?: number[]; ps?: string; dryRun?: { code: number; out: string };
     whoami?: (stdin: string, env: string) => { status: number; name: string | null } | "exec-fails"; kindOk?: string; kindRead?: string;
-    signalAt?: Signal; signalCode?: number; loseBackup?: boolean; editDuringGuards?: string; keyFileDuringGuards?: string; editAfterWrite?: string;
+    signalAt?: Signal; signalCode?: number; knownAfter?: string; loseBackup?: boolean; editDuringGuards?: string; keyFileDuringGuards?: string; editAfterWrite?: string;
   };
   let n = 0;
   const sandbox = () => {
@@ -441,6 +489,7 @@ async function selfCheck(): Promise<number> {
     const out: string[] = [];
     const err: string[] = [];
     let ups = 0;
+    let countCalls = 0;
     let noted: ((exitCode: number) => void) | null = null;
     let t = Date.parse("2026-12-22T12:00:00Z");
     const signal = (at: Signal) => { if (world.signalAt === at && noted) noted(world.signalCode ?? 130); };
@@ -464,7 +513,7 @@ async function selfCheck(): Promise<number> {
         }
         if (rest.startsWith("exec -T postgres psql")) {
           const sql = cmd.at(-1) as string;
-          if (sql.startsWith("SELECT count(*)")) return ran(world.psqlCode ?? 0, `${world.known ?? "0"}\n`);
+          if (sql.startsWith("SELECT count(*)")) return ran(world.psqlCode ?? 0, `${countCalls++ === 0 ? world.known ?? "0" : world.knownAfter ?? "0"}\n`);
           if (sql.startsWith("SELECT set_agent_kind")) {
             signal("classify");
             return ran(0, `${world.kindOk ?? "true"}\n`);
@@ -600,6 +649,13 @@ async function selfCheck(): Promise<number> {
     await ok(() => r.code === 1 && r.env.endsWith("LATER=1\n") && r.env.includes("maintainer:write:") && r.err.some((l) => l.includes("changed by another hand")) && ups === 0 && r.keyText === null, "an env file edited by another hand after this run's edit is not overwritten by the undo: said, with the entry to remove, and no recreate");
   }
 
+  {
+    const s = sandbox();
+    const r = await run(s, { signalAt: "whoami", knownAfter: "1" });
+    const before = await run(sandbox(), { configCode: 1, knownAfter: "1" });
+    await ok(() => r.code === 130 && r.err.some((l) => l.includes("registry now holds an agent named maintainer")) && before.code === 1 && !before.calls.some((c, i) => i > 2 && String(c.at(-1)).startsWith("SELECT count(*)")), "an undo after whoami reached the core says the registry now holds the name and to take another; one before whoami asks nothing of the registry");
+  }
+
   // Step 5: the key stands.
   {
     const s = sandbox();
@@ -611,6 +667,19 @@ async function selfCheck(): Promise<number> {
     const s3 = sandbox();
     const j = await run(s3, { signalAt: "classify", kindOk: "false" });
     await ok(() => j.code === 130 && j.keyText !== null && j.err.join(" ").includes("interrupted: the key stands") && j.err.join(" ").includes("set_agent_kind('maintainer', 'operator')"), "an interrupt during a classification that doesn't land: the key stands, and the interrupt and the psql call to make are said, exit 130");
+  }
+
+  // spawnRun's limit, on real processes: a child that ignores SIGTERM is killed after the grace; a grandchild holding the
+  // pipes is not waited on past the drain.
+  {
+    const t0 = Date.now();
+    // A shell busy in itself, no grandchild: only the SIGKILL after the grace ends it inside the drain's bound.
+    const deaf = await spawnRun(["/bin/sh", "-c", "trap '' TERM; while :; do :; done"], { quiet: true, timeoutMs: 300 }, { graceMs: 300, drainMs: 5_000 });
+    const t1 = Date.now();
+    const held = await spawnRun(["/bin/sh", "-c", "sleep 4 & wait"], { quiet: true, timeoutMs: 300 }, { graceMs: 200, drainMs: 500 });
+    const t2 = Date.now();
+    const quick = await spawnRun(["/bin/sh", "-c", "read x; echo got $x; echo err >&2; exit 3"], { quiet: true, stdin: "it\n", env: { OB1_X: "1" }, timeoutMs: 5_000 });
+    await ok(() => deaf.code === 124 && t1 - t0 < 2_500 && held.code === 124 && t2 - t1 < 3_000 && quick.code === 3 && quick.stdout === "got it\n" && quick.stderr === "err\n", `spawnRun holds its limit hard: a child deaf to SIGTERM killed (${t1 - t0} ms), a grandchild's pipes not waited on (${t2 - t1} ms), both 124; a child within it keeps its code, stdin and both pipes`);
   }
 
   // The real process: the file as `bun` runs it, a stub compose on PATH.
@@ -648,6 +717,34 @@ async function selfCheck(): Promise<number> {
     await ok(() => readFileSync(stdinLog, "utf8") === `${key}\n`, "the real process hands whoami the key on the exec's standard input");
     await ok(() => calls.includes("-p proj up -d api") && calls.includes("-p proj --dry-run up -d api") && calls.includes("-p proj exec -T postgres psql -U postgres -d openbrain"), "the stub compose was handed the stack's arguments before each of its own");
   }
+  {
+    // A real SIGTERM to the real process during step 4's up: the handler maps it to 143, and the flow undoes.
+    const s = sandbox();
+    const bin = join(s.dir, "bin");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "stub-compose"), [
+      "#!/bin/sh",
+      'for last; do :; done',
+      'case "$*" in',
+      "  *' ps -q api') echo abc123 ;;",
+      "  *' --dry-run up -d api') echo ' Container x-api-1 Running' >&2 ;;",
+      "  *' up -d api') sleep 1 ;;",
+      "esac",
+      'case "$last" in',
+      "  'SELECT count(*)'*) echo 0 ;;",
+      "esac",
+      "exit 0",
+      "",
+    ].join("\n"), { mode: 0o755 });
+    const outFile = join(s.dir, "out.log");
+    const p = Bun.spawn(["bun", "--no-env-file", join(import.meta.dir, "operator-key.ts"), "--env-file", s.envFile, "--", "stub-compose", "-p", "proj"], {
+      cwd: s.dir, env: { PATH: `${bin}:${process.env.PATH}`, HOME: s.home }, stdout: Bun.file(outFile), stderr: "pipe",
+    });
+    for (let i = 0; i < 200 && !(existsSync(outFile) && readFileSync(outFile, "utf8").includes("== 4")); i++) await Bun.sleep(25);
+    p.kill("SIGTERM");
+    const [stderr, code] = await Promise.all([new Response(p.stderr).text(), p.exited]);
+    await ok(() => code === 143 && !existsSync(s.keyFile) && readFileSync(s.envFile, "utf8") === ENV && stderr.includes("interrupted") && stderr.includes("put back"), `a real SIGTERM during the up: exit 143, the env file put back, the key file removed (exit ${code})`);
+  }
 
   rmSync(root, { recursive: true, force: true });
   console.log(`${passed} passed, ${failed} failed`);
@@ -662,23 +759,7 @@ if (import.meta.main) {
       execArgv: process.execArgv,
       home: homedir(),
       cwd: process.cwd(),
-      run: async (cmd, opts) => {
-        const p = Bun.spawn(cmd, { stdin: opts.stdin !== undefined ? "pipe" : "ignore", stdout: opts.quiet ? "pipe" : "inherit", stderr: opts.quiet ? "pipe" : "inherit", env: { ...process.env, ...opts.env } });
-        let timedOut = false;
-        const timer = setTimeout(() => {
-          timedOut = true;
-          p.kill();
-        }, opts.timeoutMs);
-        if (opts.stdin !== undefined && p.stdin && typeof p.stdin !== "number") {
-          p.stdin.write(opts.stdin);
-          await p.stdin.end();
-        }
-        // Both pipes read at once, so a child filling one while the other is read can't stall.
-        const [stdout, stderr] = opts.quiet ? await Promise.all([new Response(p.stdout as ReadableStream).text(), new Response(p.stderr as ReadableStream).text()]) : ["", ""];
-        const code = await p.exited;
-        clearTimeout(timer);
-        return { code: timedOut ? 124 : code, stdout, stderr };
-      },
+      run: (cmd, opts) => spawnRun(cmd, opts),
       sleep: (ms) => Bun.sleep(ms),
       now: () => new Date(),
       onInterrupt: (noted) => {

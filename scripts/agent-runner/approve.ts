@@ -14,8 +14,11 @@
  * are pinned by their sha256 (`title_sha256`, `description_sha256`), so the brain approves that text or refuses. Before
  * it asks, it compares them with the brain's copy (board-sync's, which lags Linear by up to a pass): where they differ,
  * it sends nothing and says to wait for the copy, since the brain would refuse the pins. It reads the runner's own run
- * records too (approvals.ts `lastRuns`, the rule's own read): while the runner's draft PR on the ticket is open, or
- * within the rule's ten minutes of its last run's end, an approval wouldn't count, so it sends nothing and says when.
+ * records too (approvals.ts `lastRuns`, the rule's own read). Where the runner holds the ticket whatever its approvals
+ * (a record it can't read, its draft PR open, a run with no end recorded: running, or died and not yet settled), it
+ * sends nothing. Otherwise it approves, then judges the approval as the brain stamped it by the rule's own comparison
+ * (select.ts `approvalVerdict`: given more than ten minutes after the last run's end), on the brain's clock, which the
+ * margin is for: an approval the runner won't count is said, with when to approve again, and ends 1.
  *
  * The brain is the runner's own, the config's `restUrl` (the stable brain's REST core). The key is the operator's, at
  * `--key-file` (by default ~/.config/open-brain/operator.key, which deploy/operator-key.ts writes): a regular file of
@@ -215,7 +218,10 @@ export function approvalLine(v: unknown): string {
   return shownText(`  ${v.ticket} by ${d.name ?? "?"} (${d.kind ?? "no kind"}), approved ${v.approvedAt}, ${v.live === true ? "live" : `not live${notLive}`}, ${matches}${closed}; policy ${v.policy ?? "none"}`, 400);
 }
 
-/** approve.ts from its arguments to its exit code. Every check that can refuse is made before any request. */
+/**
+ * approve.ts from its arguments to its exit code. The arguments, the start, the environment, the config and the keys
+ * are checked before any request; the copy and the runner's runs, which need a read, before the approval is sent.
+ */
 export async function main(io: Io): Promise<number> {
   const refuse = (message: string): number => {
     io.err(`approve: ${shownText(message, 400)}`);
@@ -329,30 +335,32 @@ export async function main(io: Io): Promise<number> {
       sayErr(shownText(`approve: the brain's copy (of Linear's ${copy.linearUpdatedAt ?? "unknown time"}) differs from this text in its ${differs.join(" and ")}: board-sync hasn't copied the edit yet, and the brain would refuse the pins. Run this again after its next pass. Nothing sent`, 400));
       return 1;
     }
-    // The runner's own runs on the ticket, as its rule reads them (select.ts approvalVerdict).
+    // The runner's own runs on the ticket, as its rule reads them (select.ts approvalVerdict). Before the approval is
+    // sent, only what holds the ticket whatever its approvals: no clock is compared here, since the rule compares the
+    // brain's (an approval's time is the brain's stamp, and this machine's clock drifts from it).
     const runs = lastRuns(io.state);
-    if ("unreadable" in runs) say(shownText(`note: the runner's run records can't be read (${runs.unreadable}), so whether it ran ${mode.ticket} lately isn't checked; the runner holds every ticket while they can't be read`, 300));
+    let last: { run: string; startedAt: string; outcome: string | null; endsAt: string | null } | null = null;
+    if ("unreadable" in runs) say(shownText(`note: the runner's run records can't be read (${runs.unreadable}), so whether the runner would count this approval isn't checked; it holds every ticket while they can't be read`, 300));
     else {
       const held = runs.held.get(mode.ticket);
-      const last = runs.last.get(mode.ticket);
       if (held) {
         sayErr(shownText(`approve: ${held}, so the runner holds ${mode.ticket} whatever its approvals. Nothing sent`, 300));
+        return 1;
+      }
+      last = runs.last.get(mode.ticket) ?? null;
+      if (last && (!Number.isFinite(Date.parse(last.startedAt)) || (last.endsAt !== null && !Number.isFinite(Date.parse(last.endsAt))))) {
+        sayErr(shownText(`approve: when the runner's run ${last.run} on ${mode.ticket} started or ended can't be read, so the runner holds it whatever its approvals. Nothing sent`, 300));
         return 1;
       }
       if (last && last.endsAt === null) {
         sayErr(shownText(`approve: the runner's run ${last.run} on ${mode.ticket} is published and its draft PR open: an approval given now won't count after the PR ends. Nothing sent`, 300));
         return 1;
       }
-      if (last && last.endsAt !== null) {
-        const from = Date.parse(last.endsAt) + APPROVAL_CLOCK_MARGIN_MS;
-        if (!Number.isFinite(from)) {
-          sayErr(shownText(`approve: when the runner's run ${last.run} on ${mode.ticket} ended can't be read, so no approval would count. Nothing sent`, 300));
-          return 1;
-        }
-        if (io.now().getTime() <= from) {
-          sayErr(shownText(`approve: the runner's run ${last.run} on ${mode.ticket} ended at ${last.endsAt}; it counts an approval given more than ${APPROVAL_CLOCK_MARGIN_MS / 60_000} minutes after, from ${new Date(from + 1000).toISOString()}. Run this again then. Nothing sent`, 300));
-          return 1;
-        }
+      // A run whose record keeps no end yet reads as ending at its start (approvals.ts attemptEnd): it is running, or
+      // died and the next tick's step 0 settles it. Its end will come after any approval given now.
+      if (last && last.outcome === null && last.endsAt === last.startedAt) {
+        sayErr(shownText(`approve: the runner's run ${last.run} on ${mode.ticket}, started ${last.startedAt}, has no end recorded: it is running, or died and the runner's next tick settles it. An approval given now would be older than its end and wouldn't count: approve once it has ended. Nothing sent`, 400));
+        return 1;
       }
     }
     if (!parsed.yes) {
@@ -378,9 +386,19 @@ export async function main(io: Io): Promise<number> {
     const ap = isObject(a.body.approval) ? a.body.approval : {};
     const d = isObject(ap.decider) ? ap.decider : {};
     say(shownText(a.body.outcome === "unchanged"
-      ? `${mode.ticket}: already approved with this text, policy and reasons by ${d.name ?? "?"} (${d.kind ?? "no kind"}); nothing written, and the approval keeps its time, ${ap.approvedAt ?? "?"}. The runner doesn't count an approval older than its last run on the ticket: if it has run it since, run --withdraw ${mode.ticket}, then approve again (SMD-5577)`
-      : `${mode.ticket}: approved by ${d.name ?? "?"} (${d.kind ?? "no kind"}), approval ${ap.id ?? "?"}, policy ${policy}${typeof a.body.replaced === "string" ? `, replacing ${a.body.replaced}` : ""}`, 600));
+      ? `${mode.ticket}: already approved with this text, policy and reasons by ${d.name ?? "?"} (${d.kind ?? "no kind"}); nothing written, and the approval keeps its time, ${ap.approvedAt ?? "?"}`
+      : `${mode.ticket}: approved by ${d.name ?? "?"} (${d.kind ?? "no kind"}), approval ${ap.id ?? "?"}, at ${ap.approvedAt ?? "?"}, policy ${policy}${typeof a.body.replaced === "string" ? `, replacing ${a.body.replaced}` : ""}`, 600));
     if (d.kind !== "operator") say(shownText(`note: the decider is of kind ${d.kind ?? "none"}, and the runner counts only an operator's approval until SMD-5002`, 200));
+    // The rule's own comparison on the approval as the brain stamped it (select.ts approvalVerdict): one given no more
+    // than the margin after the runner's last run on the ticket ended doesn't count.
+    if (last && last.endsAt !== null) {
+      const at = typeof ap.approvedAt === "string" ? Date.parse(ap.approvedAt) : NaN;
+      const until = Date.parse(last.endsAt) + APPROVAL_CLOCK_MARGIN_MS;
+      if (!Number.isFinite(at) || at <= until) {
+        sayErr(shownText(`approve: the runner won't count this approval: ${Number.isFinite(at) ? `the brain stamped it ${ap.approvedAt}` : "its time can't be read"}, and the runner's run ${last.run} on ${mode.ticket} ended ${last.endsAt}; the runner counts one given more than ${APPROVAL_CLOCK_MARGIN_MS / 60_000} minutes after, after ${new Date(until).toISOString()} by the brain's clock. Approve again then${a.body.outcome === "unchanged" ? ", without --reasons or with other reasons (the same ones answer unchanged and keep this time), or run --withdraw first" : " (a new approval replaces this one)"}`, 600));
+        return 1;
+      }
+    }
     return 0;
   } catch (e) {
     sayErr(`approve: a request failed: ${shownText((e as Error)?.message ?? String(e), 200)}`);
@@ -569,7 +587,7 @@ async function selfCheck(): Promise<number> {
     const raced = await run(["SMD-42", "--yes"], { ...matching, approve: { status: 409, body: { code: "APPROVAL_TEXT_DIFFERS", differs: ["title"], message: "the copy differs" } } });
     await ok(() => raced.code === 1 && raced.err.join(" ").includes("APPROVAL_TEXT_DIFFERS") && raced.err.join(" ").includes("title"), "a copy that moved between the read and the POST: the brain's refusal said, which part");
     const unchanged = await run(["SMD-42", "--yes"], { ...matching, approve: { status: 200, body: { outcome: "unchanged", approval: approval(), replaced: null, copy: null, provenance: null } } });
-    await ok(() => unchanged.code === 0 && unchanged.out.some((l) => l.includes("nothing written") && l.includes("keeps its time") && l.includes("--withdraw SMD-42")), "the same approval again is unchanged, and said so, with the withdraw that a ticket the runner ran since needs");
+    await ok(() => unchanged.code === 0 && unchanged.out.some((l) => l.includes("nothing written") && l.includes("keeps its time")) && !unchanged.err.some((l) => l.includes("won't count")), "the same approval again is unchanged, and said so with the time it keeps; with no run of the runner's on the ticket it stands");
     const timed = await run(["SMD-42", "--yes"], matching, { now: () => new Date("2026-12-22T12:34:56.789Z") });
     await ok(() => (timed.posts[0]?.body as Record<string, string>)?.reasons.includes("2026-12-22T12:34:56Z"), "the default reasons carry the time to the second, so approving again by default replaces the approval");
     const agentDecider = await run(["SMD-42", "--yes"], { ...matching, approve: { status: 200, body: { outcome: "approved", approval: approval({ decider: { name: "bot", agentId: "a", kind: "agent" } }), replaced: null, copy: null, provenance: null } } });
@@ -590,13 +608,37 @@ async function selfCheck(): Promise<number> {
       startRecord(state, { run, ticket, base: "b", branch: `agent/${ticket.toLowerCase()}-x` });
       updateRecord(runDir(state, run), set);
     };
+    const stamped = (approvedAt: string, outcome = "approved") => ({ ...matching, approve: { status: 200, body: { outcome, approval: approval({ approvedAt }), replaced: null, copy: null, provenance: null } } });
     rec("2026-12-22T10-00-00-000Z", "SMD-42", (r) => { r.startedAt = "2026-12-22T10:00:00.000Z"; r.outcome = "work-failure"; r.endedAt = "2026-12-22T11:55:00.000Z"; });
-    const soon = await run(["SMD-42", "--yes"], matching);
-    const later = await run(["SMD-42", "--yes"], matching, { now: () => new Date("2026-12-22T12:05:01Z") });
-    await ok(() => soon.code === 1 && soon.posts.length === 0 && soon.err.join(" ").includes("from 2026-12-22T12:05:01") && later.code === 0 && later.posts.length === 1, "within ten minutes of the runner's last run's end nothing is sent, saying from when an approval counts; after, it is approved");
-    rec("2026-12-22T11-00-00-000Z", "SMD-42", (r) => { r.startedAt = "2026-12-22T11:00:00.000Z"; r.pr = 7; r.outcome = null; });
+    const atMargin = await run(["SMD-42", "--yes"], stamped("2026-12-22T12:05:00.000Z"));
+    const pastMargin = await run(["SMD-42", "--yes"], stamped("2026-12-22T12:05:00.001Z"));
+    await ok(() => atMargin.code === 1 && atMargin.posts.length === 1 && atMargin.err.join(" ").includes("won't count") && atMargin.err.join(" ").includes("after 2026-12-22T12:05:00.000Z by the brain's clock") && pastMargin.code === 0 && !pastMargin.err.some((l) => l.includes("won't count")), "the approval as the brain stamped it is judged by the rule's comparison: at exactly ten minutes after the run's end it doesn't count (said, exit 1), a millisecond later it does");
+    const macAhead = await run(["SMD-42", "--yes"], stamped("2026-12-22T12:05:00.001Z"), { now: () => new Date("2026-12-22T11:56:00Z") });
+    const macBehind = await run(["SMD-42", "--yes"], stamped("2026-12-22T12:00:00.000Z"), { now: () => new Date("2026-12-23T00:00:00Z") });
+    await ok(() => macAhead.code === 0 && macBehind.code === 1 && macBehind.err.join(" ").includes("won't count"), "this machine's clock decides nothing: the brain's stamp counts, or doesn't, whatever the time here");
+    const oldUnchanged = await run(["SMD-42", "--yes", "--reasons", "same"], stamped("2026-12-22T11:00:00.000Z", "unchanged"));
+    const goodUnchanged = await run(["SMD-42", "--yes", "--reasons", "same"], stamped("2026-12-22T13:00:00.000Z", "unchanged"));
+    await ok(() => oldUnchanged.code === 1 && oldUnchanged.err.join(" ").includes("--withdraw first") && goodUnchanged.code === 0 && goodUnchanged.out.some((l) => l.includes("nothing written")), "an unchanged approval keeping a time before the run's end is said not to count, with how to approve again; one after it stands, exit 0");
+    rec("2026-12-22T14-00-00-000Z", "SMD-42", (r) => { r.startedAt = "2026-12-22T14:00:00.000Z"; r.outcome = null; });
+    const inFlight = await run(["SMD-42", "--yes"], stamped("2026-12-22T15:00:00.000Z"));
+    await ok(() => inFlight.code === 1 && inFlight.posts.length === 0 && inFlight.err.join(" ").includes("no end recorded"), "a run with no end recorded (running, or died and not yet settled) holds the ticket: nothing sent");
+    rec("2026-12-22T16-00-00-000Z", "SMD-42", (r) => { r.startedAt = "2026-12-22T16:00:00.000Z"; r.pr = 7; r.outcome = null; });
     const open = await run(["SMD-42", "--yes"], matching, { now: () => new Date("2026-12-23T12:00:00Z") });
     await ok(() => open.code === 1 && open.posts.length === 0 && open.err.join(" ").includes("draft PR open"), "while the runner's draft PR on the ticket is open nothing is sent");
+    rmSync(state, { recursive: true, force: true });
+    rec("2026-12-22T10-00-00-000Z", "SMD-42", (r) => { r.startedAt = "not a time"; r.outcome = "work-failure"; r.endedAt = "2026-12-22T11:55:00.000Z"; });
+    const oddStart = await run(["SMD-42", "--yes"], stamped("2026-12-22T15:00:00.000Z"));
+    await ok(() => oddStart.code === 1 && oddStart.posts.length === 0 && oddStart.err.join(" ").includes("can't be read"), "a run whose start can't be read holds the ticket, as the rule does: nothing sent");
+    rmSync(state, { recursive: true, force: true });
+    mkdirSync(join(state, "runs", "2026-12-22T09-00-00-000Z"), { recursive: true });
+    writeFileSync(join(state, "runs", "2026-12-22T09-00-00-000Z", "record.json"), JSON.stringify({ ticket: "SMD-42" }));
+    const heldRun = await run(["SMD-42", "--yes"], stamped("2026-12-22T15:00:00.000Z"));
+    await ok(() => heldRun.code === 1 && heldRun.posts.length === 0 && heldRun.err.join(" ").includes("holds SMD-42 whatever"), "a record of the ticket the rule can't read holds it: nothing sent");
+    rmSync(state, { recursive: true, force: true });
+    mkdirSync(join(state, "runs", "2026-12-22T09-00-00-000Z"), { recursive: true });
+    writeFileSync(join(state, "runs", "2026-12-22T09-00-00-000Z", "record.json"), "not json");
+    const blind = await run(["SMD-42", "--yes"], stamped("2026-12-22T15:00:00.000Z"));
+    await ok(() => blind.code === 0 && blind.posts.length === 1 && blind.out.some((l) => l.includes("can't be read") && l.includes("isn't checked")), "records that can't be read at all are said in a note, and the approval is made: the runner holds every ticket meanwhile, and a later read judges it");
     const otherTicket = await run(["SMD-42", "--yes"], { ...matching, issue: issue() }, { argv: ["SMD-42", "--yes"], state: join(root, "no-state") });
     await ok(() => otherTicket.code === 0, "with no run records at all, the ticket is approved");
     rmSync(state, { recursive: true, force: true });
