@@ -945,7 +945,7 @@ async function recordSupportOf(ctx: Ctx, principal: Principal, thought: string, 
  * records' rows 9 and 17: derived_from means consulted; the maintainer, 2026-12-22). A source that
  * moved since the version given refuses the record (173's SOURCE_MOVED), and none is written: the thought stays read
  * through its derived_from (decision A). Null where none is written: a re-capture (or a database before 035, which
- * cannot say), no source left, or more than one record holds. The answer is writeSupport's; capture() keeps it from a key that cannot read.
+ * cannot say), no source left, or more than 200 sources once each is named once. The answer is writeSupport's; capture() keeps it from a key that cannot read.
  */
 async function derivedRecord(ctx: Ctx, principal: Principal, captured: { id: string; existed?: boolean }, sources: string[] | undefined, versions: Map<string, string>, textWritten: string): Promise<Awaited<ReturnType<typeof writeSupport>> | null> {
   // existed absent (a database before 035) says nothing of whether the row is new: nothing is written.

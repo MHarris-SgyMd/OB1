@@ -5345,12 +5345,21 @@ else {
       // 173 applied by hand where 181 stands is a warning naming 181, gone once 181 is applied again.
       await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^173_/.test(f) });
       const reads173 = await run(SQL_ENV);
-      // 182 after it, as 173's remedy names it (SMD-5645): 173 by hand put back 182's two bodies too.
-      await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^181_/.test(f) || /^\d{3}_derived_from_no_set\.sql$/.test(f) });
+      // SMD-5645 review pass 3: 173 by hand put back 182's two bodies too. 181 alone leaves them, and the row then
+      // warns for 182 alone; 182 applied after it, green.
+      await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^181_/.test(f) });
+      const reads181Only = await run(SQL_ENV);
+      await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_derived_from_no_set\.sql$/.test(f) });
       const reads181 = await run(SQL_ENV);
       assert(/Then apply db\/migrations\/181_forget_and_support\.sql — it last defines forget_thought, support_of, support_dependents and thought_support_entries/.test(fix(oneAway.out, "support"))
              && /^!\s+support\s+support_of, support_dependents, thought_support_entries are 173's where 181 stands: a re-applied 173 put them back/.test(supportLine(reads173.out))
-             && /181_forget_and_support\.sql/.test(fix(reads173.out, "support")) && /^✓\s+support\s/.test(supportLine(reads181.out)),
+             && /181_forget_and_support\.sql/.test(fix(reads173.out, "support")) && /^✓\s+support\s/.test(supportLine(reads181.out))
+             // 182's bodies, which 173 put back too: named in the same warning, its remedy 181 then 182; with 181 alone
+             // applied, a warning for 182 alone, its remedy 182 (SMD-5645 review pass 3).
+             && /; and thought_facets_validate and record_support are from before migration 182 \(182 not applied, or 173 re-applied by hand over it\): a capture's derived_from_versions record names its sources in no set, which they refuse/.test(supportLine(reads173.out))
+             && /Apply db\/migrations\/181_forget_and_support\.sql\. Then apply db\/migrations\/182_derived_from_no_set\.sql — it last defines thought_facets_validate and record_support, which 173 put back too/.test(fix(reads173.out, "support"))
+             && /^!\s+support\s+thought_facets_validate and record_support are from before migration 182/.test(supportLine(reads181Only.out)) && !/181_forget/.test(fix(reads181Only.out, "support"))
+             && /Apply db\/migrations\/182_derived_from_no_set\.sql\./.test(fix(reads181Only.out, "support")),
              `173's remedy names 181 after it; 173 applied by hand where 181 stands warns naming the three reads and 181; 181 applied again, ok (${[reads173, reads181].map((r) => supportLine(r.out).slice(0, 110)).join(" | ")})`);
 
       // 177's impact read (SMD-3897 PR 2): the role reads every table the walk reads, ok. Then 177's two functions as the

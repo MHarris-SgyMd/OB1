@@ -8808,12 +8808,18 @@ console.log("\n[46] The versions a capture read (SMD-5645 PR 1): capture_thought
     const again = await rest("POST", "/v1/thoughts", hookBody, KEYS.hook);
     const viaMcp = await mcp("capture_thought", { ...hookBody, content: "[46] versions: the hook's other session summary" }, KEYS.hook);
     const mcpId = String((viaMcp.sc as { id?: string }).id ?? ""); if (mcpId) made.push(mcpId);
+    // Review pass 3: the versions a capture-only key sends are compared, not dropped: its capture naming the note's
+    // version from before the edit above writes no record (SOURCE_MOVED, unsaid to it), where the version now does.
+    const staleHook = await rest("POST", "/v1/thoughts", { content: "[46] versions: the hook's summary of the note as it was", source: "claude-code", derived_from: [a], derived_from_versions: { [a]: fpA } }, KEYS.hook);
+    const staleId = String(staleHook.body.id); made.push(staleId);
+    const staleRecord = await recordOf(staleId);
     const recordsOnHid = Number((await sql`SELECT count(*)::int AS n FROM thought_facets WHERE thought_id = ${hid}::uuid AND kind = 'support'`)[0].n);
     assert(hooked.status === 201 && hooked.body.support === null && again.status === 201 && again.body.support === null && String(again.body.id) === hid
         && JSON.stringify(Object.keys(hooked.body).sort()) === JSON.stringify(Object.keys(again.body).sort())
         && hRec?.entries.length === 1 && hRec.entries[0].source_id === a && hRec.entries[0].source_fingerprint === fpA2 && hRec.writer.scope === "capture"
-        && recordsOnHid === 1 && (viaMcp.sc as { support?: unknown }).support === null && !viaMcp.isError && (await recordOf(mcpId))?.entries.length === 1,
-      `a capture-only key: the record written over the sources that exist (the absent one trimmed, as its derived_from is), stamped as the key's; its reply says nothing of it, the same keys for a fresh capture and a re-capture, which writes no second record; through MCP alike (${JSON.stringify({ fresh: hooked.body.support, again: again.body.support, rec: hRec?.entries.length, writer: hRec?.writer, records: recordsOnHid })})`);
+        && recordsOnHid === 1 && (viaMcp.sc as { support?: unknown }).support === null && !viaMcp.isError && (await recordOf(mcpId))?.entries.length === 1
+        && staleHook.status === 201 && staleHook.body.support === null && staleRecord === undefined,
+      `a capture-only key: the record written over the sources that exist (the absent one trimmed, as its derived_from is), stamped as the key's; its reply says nothing of it, the same keys for a fresh capture and a re-capture, which writes no second record; through MCP alike; and a version it names from before an edit is compared, so no record is written, unsaid (${JSON.stringify({ fresh: hooked.body.support, again: again.body.support, rec: hRec?.entries.length, writer: hRec?.writer, records: recordsOnHid })})`);
 
     // Review pass 1. A reader names a source by its client_key: the version given under that name follows it to the
     // thought. A capture-only key names one in capitals, its version too: both lowered, the version given recorded.
