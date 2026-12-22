@@ -2558,6 +2558,10 @@ function captureRefusal(r: Refusal): string {
     case "REFUSED_CLIENT_KEY_SHAPE": return `Refused: \`client_key\` must be a UUID — by convention the thought's id on the brain the write was first made on — not "${r.value.slice(0, 40)}".`;
     case "REFUSED_CLIENT_KEY_SCOPE": return "Refused: `client_key` needs a key that can read — a capture-only key cannot send one. Capture without it.";
     case "REFUSED_INPUT": return inputRefusal(r);
+    case "REFUSED_DERIVED_VERSIONS": return r.reason === "with_support"
+      ? "Refused: `derived_from_versions` cannot go beside `support`, which names a record whole — send one or the other. Nothing was written."
+      : r.reason === "two_versions" ? `Refused: \`derived_from_versions\` gives ${JSON.stringify(oneLine(snipText(r.value ?? "", 100)))} two versions — send the one you read. Nothing was written.`
+      : `Refused: \`derived_from_versions\` names ${JSON.stringify(oneLine(snipText(r.value ?? "", 100)))}, which \`derived_from\` does not — each version is of a source the capture names. Nothing was written.`;
     case "REFUSED_SUPPORT_SCOPE": return "Refused: `support` needs a key that can read — a capture-only key cannot send a support record. Nothing was written. Capture without it; `derived_from` stays open to this key.";
     case "REFUSED_SOURCE_RESERVED": return r.plugin !== undefined
       ? `Refused: \`source: "${r.source}"\` is the ${r.plugin} plugin's own label, which only that plugin writes. Capture under another source, or none.`
@@ -2658,7 +2662,7 @@ function supportRefusedWhy(s: Extract<SupportWrite, { ok: false }>): string {
       const gone = s.sources.filter((x) => x.forgotten).map((x) => x.sourceId);
       return `no thought has ${s.sources.map((x) => x.sourceId).join(", ")} (SOURCE_NOT_FOUND${gone.length ? `; forgotten: ${gone.join(", ")}` : ""}): drop ${s.sources.length === 1 ? "it" : "them"}, or name the thoughts that stand`;
     }
-    case "SOURCE_MOVED": return `${s.sources.map((x) => `${x.sourceId} (read at ${quoted(x.fingerprint, 80)}, now ${quoted(x.now, 80)})`).join(", ")} moved since the fingerprint given (SOURCE_MOVED): read ${s.sources.length === 1 ? "it" : "them"} again`;
+    case "SOURCE_MOVED": return `${s.sources.map((x) => `${x.sourceId} (read at ${quoted(x.fingerprint, 80)}, now ${quoted(x.now, 80)})`).join(", ")} moved since the fingerprint given (SOURCE_MOVED): read ${s.sources.length === 1 ? "it" : "them"} again, then send the record with update_thought's \`support\``;
     case "CONCURRENT_RECORD": return "another record of this thought was written beside it at the same moment (CONCURRENT_RECORD): send it again";
     case "UNAVAILABLE":
       // capture_deliverable's read of the record standing (review pass 3): a read, no write tried.
