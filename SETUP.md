@@ -542,18 +542,24 @@ the classification. A key can be classified before its first request.
 An approval for the agent runner counts only from an operator-kind key
 (SMD-5000). On a stack that is already running, one command makes such a key
 (SMD-5658). It mints the key, adds its line to `MCP_ACCESS_KEYS` after a 0600
-backup of the env file, recreates the api, checks `/v1/whoami` and classifies
-the key `operator`. If a step fails, it puts the env file back. It writes the
-raw key to `~/.config/open-brain/operator.key` (0600) and never prints it.
+backup of the env file, recreates the api, checks `/v1/whoami` from inside the
+api's container and classifies the key `operator`. If a step before the
+classification fails or is interrupted, it puts the env file back, recreates
+the api and removes the key file; a classification that fails is said, with
+the psql call to make. It writes the raw key to
+`~/.config/open-brain/operator.key` (0600) and never prints it.
 `scripts/agent-runner/approve.ts` reads the key from that file.
 
 ```bash
 bun --no-env-file deploy/operator-key.ts --env-file deploy/.env --name maintainer \
-  --url http://127.0.0.1:8000/api \
-  -- podman compose --env-file deploy/.env -f deploy/compose.yaml -f deploy/compose.api-public.yaml
+  -- podman compose -f deploy/compose.yaml
 ```
 
-Give it the stack's compose command after `--`, the same one its `up` runs.
+Give it the stack's compose command after `--`, the one its `up` runs, with
+the same files, profiles and project. It refuses a command whose `up` would
+recreate or create any container as the stack stands (compose's `--dry-run`,
+Docker Compose 2.17 or later), so the recreate it makes changes the api's keys
+and nothing else.
 
 The shipped defaults are **local**: `qwen3-embedding:4b` at 1024 dimensions for
 embeddings and `qwen2.5:7b` for metadata, both via Ollama, with no credential

@@ -239,20 +239,21 @@ A ticket the runner takes meets every criterion below. The runner checks the fir
 
 **Approving from a terminal (`approve.ts`, SMD-5658).** The maintainer's clients hold agent-kind keys, which the brain refuses as deciders (`REFUSED_NOT_A_DECIDER`). So approvals are made with an operator key kept in a file:
 
-* **The key.** `deploy/operator-key.ts` makes one on a stack that has none, as SETUP.md's "Configure" says. It writes the key to `~/.config/open-brain/operator.key` (0600) and nowhere else. On stable, run it with stable's env file, compose command and `--url`.
+* **The key.** `deploy/operator-key.ts` makes one on a stack that has none, as SETUP.md's "Configure" says. It writes the key to `~/.config/open-brain/operator.key` (0600) and nowhere else. On stable, run it with stable's env file and the compose command stable runs (its release overlay included); a command that is not the stack's own is refused.
 * **Approving.** `approve.ts <ticket>`:
   1. reads the ticket's title and description from Linear with the runner's own `linear.key`, which is the text the runner hashes at each tick;
   2. shows them, and compares them with the brain's copy. When the copy is behind, it sends nothing and says to wait for board-sync's next pass;
   3. asks, then approves with both hashes pinned, so the brain approves the text that was shown or refuses.
 
-  `--policy` defaults to `maintainer`. `--reasons` defaults to a dated line. `--yes` skips the question.
+  `--policy` defaults to `maintainer`. `--reasons` defaults to a line timed to the second, so approving a ticket again replaces its approval with a new time, as a ticket the runner has run needs (an `unchanged` answer keeps the old time, and says so). `--yes` skips the question.
 * **Withdrawing and listing.** `--withdraw <ticket>` withdraws every open approval of the ticket. `--list [<ticket>]` lists the open approvals, or one ticket's history with its copy's Linear time.
 * **The rules it keeps.** It reads the config's `restUrl` and starts only with the three start flags, as the dry run does. The key goes in the header alone and is never printed. A refusal is printed with the brain's own code.
 
 ```bash
 bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/approve.ts SMD-1234            # shows Linear's text, asks, approves it pinned
 bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/approve.ts --withdraw SMD-1234
-bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/approve.ts --list [SMD-1234]
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/approve.ts --list                 # every open approval
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/approve.ts --list SMD-1234        # one ticket's history
 bun scripts/agent-runner/approve.ts --self-check                                                     # offline, on stubs; CI runs it
 ```
 

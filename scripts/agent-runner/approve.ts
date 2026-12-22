@@ -44,8 +44,8 @@ const USAGE = [
 
 /** The operator key's file when --key-file names none: where deploy/operator-key.ts writes it. */
 export const DEFAULT_KEY_FILE = (home: string): string => join(home, ".config", "open-brain", "operator.key");
-/** A ticket key as the brain reads one: a team key of letters and digits, a hyphen, a number. */
-const TICKET = /^[A-Za-z][A-Za-z0-9]*-\d+$/;
+/** A ticket key as the brain takes one (115's ob1_work_claim_issue): a team key of 2 to 16 letters and digits, a hyphen, a number with no leading zero. */
+const TICKET = /^[A-Za-z][A-Za-z0-9]{1,15}-[1-9][0-9]{0,9}$/;
 /** keygen.ts's key: 64 lowercase hex, nothing a header could carry beside it. */
 const BRAIN_KEY = /^[0-9a-f]{64}$/;
 /** The policy an approval from here is given under when --policy names none. */
@@ -123,8 +123,9 @@ export function parseArgs(argv: string[]): Opts | { error: string } {
   if (!mode) return { error: "give a ticket to approve, --withdraw <ticket> or --list" };
   const m = mode as Mode;
   if (m.kind !== "approve" && (o.policy !== null || o.reasons !== null || o.yes)) return { error: "--policy, --reasons and --yes are for an approval" };
-  if (o.policy !== null && (o.policy.trim() === "" || [...o.policy].length > 100)) return { error: "--policy is 1 to 100 characters" };
-  if (o.reasons !== null && (o.reasons.trim() === "" || [...o.reasons].length > 1000)) return { error: "--reasons is 1 to 1000 characters" };
+  // Counted in UTF-16 units, as the server's schema counts them (zod's max): an emoji is two.
+  if (o.policy !== null && (o.policy.trim() === "" || o.policy.length > 100)) return { error: "--policy is 1 to 100 characters (an emoji counts two)" };
+  if (o.reasons !== null && (o.reasons.trim() === "" || o.reasons.length > 1000)) return { error: "--reasons is 1 to 1000 characters (an emoji counts two)" };
   return { mode: m, ...o };
 }
 
@@ -167,6 +168,7 @@ export function refusalLine(a: Answer): string {
     if (typeof b.kind === "string" || b.kind === null) extra.push(`the key's kind: ${b.kind ?? "none"}`);
     if (typeof b.problem === "string") extra.push(`problem: ${b.problem}`);
     if (Array.isArray(b.differs)) extra.push(`differs: ${b.differs.join(", ")}`);
+    if (Array.isArray(b.issues)) extra.push(`issues: ${JSON.stringify(b.issues)}`);
     const msg = typeof b.message === "string" ? ` ${b.message}` : "";
     return shownText(`HTTP ${a.status} ${b.code}${extra.length ? ` (${extra.join("; ")})` : ""}${msg}`, 400);
   }
@@ -178,9 +180,11 @@ export type LinearText = { identifier: string; title: string; description: strin
 
 export async function readLinearText(gql: Gql, ticket: string): Promise<LinearText | { error: string }> {
   const r = await gql<{ issue: { identifier: string; title: string; description: string | null; updatedAt: string } | null }>(ISSUE_QUERY, { id: ticket });
+  // An answer with errors is no answer, even beside data: Linear answers a partial query with both (linear-api.ts).
+  if (r.errors.length) return { error: `Linear answered: ${shownText(r.errors.map((e) => e.message).join("; "), 200)}` };
   const i = r.data?.issue;
-  if (!i) return { error: r.errors.length ? `Linear answered: ${shownText(r.errors.map((e) => e.message).join("; "), 200)}` : `Linear holds no ticket ${ticket}` };
-  if (typeof i.title !== "string" || typeof i.identifier !== "string") return { error: "Linear's answer is not an issue's" };
+  if (!i) return { error: `Linear holds no ticket ${ticket}` };
+  if (typeof i.title !== "string" || typeof i.identifier !== "string" || typeof i.updatedAt !== "string" || !(typeof i.description === "string" || i.description === null)) return { error: "Linear's answer is not an issue's" };
   return { identifier: i.identifier, title: i.title, description: i.description ?? "", updatedAt: String(i.updatedAt) };
 }
 
@@ -207,7 +211,11 @@ export async function main(io: Io): Promise<number> {
     return 2;
   };
   const parsed = parseArgs(io.argv);
-  if ("error" in parsed) return refuse(`${parsed.error}\n${USAGE}`);
+  if ("error" in parsed) {
+    refuse(parsed.error);
+    io.err(USAGE);
+    return 2;
+  }
   const { mode } = parsed;
   if (mode.kind === "self-check") return selfCheck();
   if (mode.kind === "help") {
@@ -244,7 +252,8 @@ export async function main(io: Io): Promise<number> {
   const fetchSafe = noRedirect(io.fetch);
   const call = brainCall(fetchSafe, base, key);
   // A key a server echoed is still never printed (review of the dry run's rule: every answer is masked).
-  const mask = (s: string) => s.split(key).join("<the key>");
+  const secrets = [key, linearKey].filter((k): k is string => !!k);
+  const mask = (s: string) => secrets.reduce((t, k) => t.split(k).join("<a key>"), s);
   const say = (s: string) => io.out(mask(s));
   const sayErr = (s: string) => io.err(mask(s));
   try {
@@ -258,9 +267,10 @@ export async function main(io: Io): Promise<number> {
       const list = b.approvals as unknown[];
       if (mode.ticket) {
         const c = isObject(b.copy) ? b.copy : null;
-        say(c && typeof c.problemCode === "string" ? `${mode.ticket}: the brain holds no readable copy (${c.problemCode})` : `${mode.ticket}: the brain's copy is of Linear's ${c?.linearUpdatedAt ?? "unknown time"}`);
+        say(shownText(c && typeof c.problemCode === "string" ? `${mode.ticket}: the brain holds no readable copy (${c.problemCode})` : `${mode.ticket}: the brain's copy is of Linear's ${c?.linearUpdatedAt ?? "unknown time"}`, 200));
       }
       say(list.length ? `${list.length} approval(s)${mode.ticket ? ", open and closed" : " open"}:` : mode.ticket ? "no approvals" : "no open approvals");
+      if (mode.ticket && (b.historyTruncated === true || (typeof b.closedMore === "number" && b.closedMore > 0))) say(`  … and ${typeof b.closedMore === "number" ? b.closedMore : "more"} older closed approval(s), not listed`);
       for (const v of list) say(approvalLine(v));
       if (b.truncated === true) say("  … more open approvals than one page holds");
       return 0;
@@ -294,23 +304,23 @@ export async function main(io: Io): Promise<number> {
       return 1;
     }
     const copy = isObject(read.body.copy) ? read.body.copy : null;
-    say(`${mode.ticket} in Linear, updated ${lin.updatedAt}:`);
+    say(shownText(`${mode.ticket} in Linear, updated ${lin.updatedAt}:`, 200));
     say(`  title: ${printable(lin.title)}`);
     say("  description:");
     for (const l of lin.description === "" ? ["(none)"] : shownLines(lin.description)) say(`    ${l}`);
     if (!copy || typeof copy.problemCode === "string") {
-      sayErr(`approve: the brain holds no readable copy of ${mode.ticket} (${copy?.problemCode ?? "no answer"}): board-sync copies a ticket of its boards within a pass. Nothing sent`);
+      sayErr(shownText(`approve: the brain holds no readable copy of ${mode.ticket} (${copy?.problemCode ?? "no answer"}): board-sync copies a ticket of its boards within a pass. Nothing sent`, 300));
       return 1;
     }
     const differs = [copy.titleSha256 !== pins.title_sha256 ? "title" : null, copy.descriptionSha256 !== pins.description_sha256 ? "description" : null].filter(Boolean);
     if (differs.length) {
-      sayErr(`approve: the brain's copy (of Linear's ${copy.linearUpdatedAt ?? "unknown time"}) differs from this text in its ${differs.join(" and ")}: board-sync hasn't copied the edit yet, and the brain would refuse the pins. Run this again after its next pass. Nothing sent`);
+      sayErr(shownText(`approve: the brain's copy (of Linear's ${copy.linearUpdatedAt ?? "unknown time"}) differs from this text in its ${differs.join(" and ")}: board-sync hasn't copied the edit yet, and the brain would refuse the pins. Run this again after its next pass. Nothing sent`, 400));
       return 1;
     }
     if (!parsed.yes) {
       const answer = await io.ask(`Approve this text of ${mode.ticket} for the agent runner? [y/N] `);
       if (answer === null) {
-        sayErr("approve: no answer could be read (no terminal): run it in one, or pass --yes. Nothing sent");
+        sayErr("approve: no answer was read (no terminal, or its input ended): run it in one, or pass --yes. Nothing sent");
         return 1;
       }
       if (!/^\s*y(es)?\s*$/i.test(answer)) {
@@ -319,7 +329,9 @@ export async function main(io: Io): Promise<number> {
       }
     }
     const policy = parsed.policy ?? DEFAULT_POLICY;
-    const reasons = parsed.reasons ?? `Approved with scripts/agent-runner/approve.ts on ${io.now().toISOString().slice(0, 10)}, the text read from Linear and pinned by its sha256`;
+    // Timed to the second, so approving again by default replaces the approval (a new time) rather than answering
+    // `unchanged`, which keeps the first one's: an approval older than the runner's last run doesn't count (select.ts).
+    const reasons = parsed.reasons ?? `Approved with scripts/agent-runner/approve.ts at ${io.now().toISOString().slice(0, 19)}Z, the text read from Linear and pinned by its sha256`;
     const a = await call("POST", `/v1/approvals/${encodeURIComponent(mode.ticket)}`, { policy, reasons, ...pins });
     if (a.status !== 200 || !isObject(a.body) || (a.body.outcome !== "approved" && a.body.outcome !== "unchanged")) {
       sayErr(`approve: ${mode.ticket} was not approved: ${refusalLine(a)}`);
@@ -328,8 +340,9 @@ export async function main(io: Io): Promise<number> {
     const ap = isObject(a.body.approval) ? a.body.approval : {};
     const d = isObject(ap.decider) ? ap.decider : {};
     say(shownText(a.body.outcome === "unchanged"
-      ? `${mode.ticket}: already approved with this text, policy and reasons by ${d.name ?? "?"} (${d.kind ?? "no kind"}); nothing written`
-      : `${mode.ticket}: approved by ${d.name ?? "?"} (${d.kind ?? "no kind"}), approval ${ap.id ?? "?"}, policy ${policy}${typeof a.body.replaced === "string" ? `, replacing ${a.body.replaced}` : ""}`, 400));
+      ? `${mode.ticket}: already approved with this text, policy and reasons by ${d.name ?? "?"} (${d.kind ?? "no kind"}); nothing written, and the approval keeps its time, ${ap.approvedAt ?? "?"}. The runner doesn't count an approval older than its last run on the ticket: if it has run it since, run --withdraw ${mode.ticket}, then approve again (SMD-5577)`
+      : `${mode.ticket}: approved by ${d.name ?? "?"} (${d.kind ?? "no kind"}), approval ${ap.id ?? "?"}, policy ${policy}${typeof a.body.replaced === "string" ? `, replacing ${a.body.replaced}` : ""}`, 600));
+    if (d.kind !== "operator") say(shownText(`note: the decider is of kind ${d.kind ?? "none"}, and the runner counts only an operator's approval until SMD-5002`, 200));
     return 0;
   } catch (e) {
     sayErr(`approve: a request failed: ${shownText((e as Error)?.message ?? String(e), 200)}`);
@@ -389,7 +402,7 @@ async function selfCheck(): Promise<number> {
 
   type Issue = { identifier: string; title: string; description: string | null; updatedAt: string } | null;
   type World = { issue: Issue; linearErrors?: string[]; copy: Record<string, unknown>; approve?: { status: number; body: unknown }; withdraw?: { status: number; body: unknown }; list?: { status: number; body: unknown } };
-  const TITLE = "Fix the thing";
+  const TITLE = "Fix the thing \u202Eevil";
   const DESC = "Line one\nLine two \u001b[31mred\u001b[0m";
   const issue = (over: Partial<NonNullable<Issue>> = {}): Issue => ({ identifier: "SMD-42", title: TITLE, description: DESC, updatedAt: "2026-12-22T10:00:00.000Z", ...over });
   const copyOf = (title: string, desc: string) => ({ titleSha256: sha256Text(title), descriptionSha256: sha256Text(desc), copiedAt: "2026-12-22T10:01:00.000Z", linearUpdatedAt: "2026-12-22T10:00:00.000Z" });
@@ -432,8 +445,15 @@ async function selfCheck(): Promise<number> {
   await ok(() => cfgOk, "the fixture's config is one the runner's parser takes");
 
   // The arguments.
+  {
+    const errs: string[] = [];
+    const code = await main({ argv: ["--bogus"], env: {}, runnerDir: root, home: root, execArgv: [], cwd: root, fetch: async () => new Response(""), ask: async () => null, now: () => new Date(), out: () => {}, err: (s) => errs.push(s) });
+    await ok(() => code === 2 && errs.length === 2 && errs[0].includes("unknown option --bogus") && errs[1] === USAGE, "a refused argument is said on one line, and the usage after it whole");
+  }
   await ok(() => "error" in parseArgs([]) && "error" in parseArgs(["smd"]) && "error" in parseArgs(["SMD-1", "SMD-2"]) && "error" in parseArgs(["--withdraw"]) && "error" in parseArgs(["--list", "--withdraw", "SMD-1"]), "no ticket, a malformed one, two, --withdraw without one, and two modes are refused");
   await ok(() => "error" in parseArgs(["--withdraw", "SMD-1", "--yes"]) && "error" in parseArgs(["--list", "--policy", "p"]) && "error" in parseArgs(["SMD-1", "--policy", "x".repeat(101)]) && "error" in parseArgs(["SMD-1", "--reasons", " "]) && "error" in parseArgs(["SMD-1", "--bogus"]), "--yes and --policy away from an approval, a policy past 100 characters, blank reasons and an unknown option are refused");
+  await ok(() => "error" in parseArgs(["SMD-0042"]) && "error" in parseArgs(["S-1"]) && "error" in parseArgs([`${"A".repeat(17)}-1`]) && "error" in parseArgs(["--withdraw", "SMD-0"]) && !("error" in parseArgs(["AB-1"])) && !("error" in parseArgs([`${"A".repeat(16)}-1234567890`])), "a ticket key is held to the brain's rule: a team key of 2 to 16, a number with no leading zero");
+  await ok(() => "error" in parseArgs(["SMD-1", "--policy", "\u{1F600}".repeat(51)]) && !("error" in parseArgs(["SMD-1", "--policy", "\u{1F600}".repeat(50)])), "--policy's 100 is counted in UTF-16 units, as the server's schema counts it: 51 emoji are refused, 50 taken");
   await ok(() => {
     const p = parseArgs([" smd-42 ", "--policy", "docs", "--yes"]);
     const l = parseArgs(["--list"]);
@@ -481,7 +501,7 @@ async function selfCheck(): Promise<number> {
     await ok(() => (post.body as Record<string, string>).policy === DEFAULT_POLICY && (post.body as Record<string, string>).reasons.includes("2026-12-22"), "the default policy and reasons, dated");
     await ok(() => r.calls.filter((c) => !c.url.startsWith("https://api.linear.app/")).every((c) => c.headers["x-brain-key"] === KEY) && r.calls.filter((c) => c.url.startsWith("https://api.linear.app/")).every((c) => !Object.values(c.headers).includes(KEY)), "the operator key goes to the brain alone, in its header; Linear never sees it");
     await ok(() => r.calls.every((c) => !c.url.includes(KEY)) && neverShown(r), "no key in a URL or in anything printed");
-    await ok(() => r.asked.length === 1 && r.asked[0].includes("SMD-42") && r.all.includes(TITLE) && r.all.includes("Line two") && r.all.includes("<U+001B>") && !r.all.includes("\u001b"), "it asks once, after showing the title and description, a control character shown as <U+001B>");
+    await ok(() => r.asked.length === 1 && r.asked[0].includes("SMD-42") && r.all.includes("Fix the thing <U+202E>evil") && !r.all.includes("\u202E") && r.all.includes("Line two") && r.all.includes("<U+001B>") && !r.all.includes("\u001b"), "it asks once, after showing the title and description, a bidi mark in the title shown as <U+202E> and a control character in the description as <U+001B>");
     await ok(() => r.out.some((l) => l.includes("approved by maintainer (operator)")), "it says who approved, and the key's kind");
 
     const yes = await run(["SMD-42", "--yes", "--policy", "docs", "--reasons", "small and clear"], matching);
@@ -493,12 +513,14 @@ async function selfCheck(): Promise<number> {
     const nullDesc = await run(["SMD-42", "--yes"], { issue: issue({ description: null }), copy: copyOf(TITLE, "") });
     await ok(() => nullDesc.code === 0 && (nullDesc.posts[0]?.body as Record<string, string>)?.description_sha256 === sha256Text(""), "no description pins sha256 of the empty string, as migration 174 hashes it");
 
-    const lag = await run(["SMD-42", "--yes"], { issue: issue({ description: "edited" }), copy: copyOf(TITLE, DESC) });
-    await ok(() => lag.code === 1 && lag.posts.length === 0 && lag.err.join(" ").includes("description") && lag.err.join(" ").includes("next pass"), "a copy behind Linear's text sends nothing and says which part differs and to wait for board-sync");
+    const lag = await run(["SMD-42"], { issue: issue({ description: "edited" }), copy: copyOf(TITLE, DESC) });
+    await ok(() => lag.code === 1 && lag.posts.length === 0 && lag.asked.length === 0 && lag.err.join(" ").includes("description") && lag.err.join(" ").includes("next pass"), "a copy behind Linear's text sends nothing and says which part differs and to wait for board-sync");
     const noCopy = await run(["SMD-42", "--yes"], { issue: issue(), copy: { problem: "board-sync holds no copy of this ticket", problemCode: "no_copy" } });
     await ok(() => noCopy.code === 1 && noCopy.posts.length === 0 && noCopy.err.join(" ").includes("no_copy"), "no copy in the brain sends nothing, naming the problem");
     const gone = await run(["SMD-42", "--yes"], { issue: null, linearErrors: ["Entity not found: Issue"], copy: copyOf(TITLE, DESC) });
     await ok(() => gone.code === 1 && gone.calls.every((c) => c.url.startsWith("https://api.linear.app/")) && gone.err.join(" ").includes("Entity not found"), "a ticket Linear doesn't hold: nothing asked of the brain, Linear's words said");
+    const partial = await run(["SMD-42", "--yes"], { issue: issue(), linearErrors: ["Field 'labels' is not available"], copy: copyOf(TITLE, DESC) });
+    await ok(() => partial.code === 1 && partial.calls.every((c) => c.url.startsWith("https://api.linear.app/")) && partial.err.join(" ").includes("not available"), "a partial answer from Linear, an issue beside errors, is no answer: nothing asked of the brain");
     const other = await run(["SMD-42", "--yes"], { issue: issue({ identifier: "SMD-43" }), copy: copyOf(TITLE, DESC) });
     await ok(() => other.code === 1 && other.posts.length === 0, "Linear answering another ticket sends nothing");
 
@@ -507,9 +529,15 @@ async function selfCheck(): Promise<number> {
     const raced = await run(["SMD-42", "--yes"], { ...matching, approve: { status: 409, body: { code: "APPROVAL_TEXT_DIFFERS", differs: ["title"], message: "the copy differs" } } });
     await ok(() => raced.code === 1 && raced.err.join(" ").includes("APPROVAL_TEXT_DIFFERS") && raced.err.join(" ").includes("title"), "a copy that moved between the read and the POST: the brain's refusal said, which part");
     const unchanged = await run(["SMD-42", "--yes"], { ...matching, approve: { status: 200, body: { outcome: "unchanged", approval: approval(), replaced: null, copy: null, provenance: null } } });
-    await ok(() => unchanged.code === 0 && unchanged.out.some((l) => l.includes("nothing written")), "the same approval again is unchanged, and said so");
-    const echoed = await run(["SMD-42", "--yes"], { ...matching, approve: { status: 500, body: { code: "INTERNAL", message: `boom ${KEY}` } } });
-    await ok(() => echoed.code === 1 && neverShown(echoed) && echoed.err.join(" ").includes("<the key>"), "a key a server echoes back is masked in what is printed");
+    await ok(() => unchanged.code === 0 && unchanged.out.some((l) => l.includes("nothing written") && l.includes("keeps its time") && l.includes("--withdraw SMD-42")), "the same approval again is unchanged, and said so, with the withdraw that a ticket the runner ran since needs");
+    const timed = await run(["SMD-42", "--yes"], matching, { now: () => new Date("2026-12-22T12:34:56.789Z") });
+    await ok(() => (timed.posts[0]?.body as Record<string, string>)?.reasons.includes("2026-12-22T12:34:56Z"), "the default reasons carry the time to the second, so approving again by default replaces the approval");
+    const agentDecider = await run(["SMD-42", "--yes"], { ...matching, approve: { status: 200, body: { outcome: "approved", approval: approval({ decider: { name: "bot", agentId: "a", kind: "agent" } }), replaced: null, copy: null, provenance: null } } });
+    await ok(() => agentDecider.code === 0 && agentDecider.out.some((l) => l.includes("counts only an operator's approval")) && !r.out.some((l) => l.includes("counts only")), "a declared decider of agent kind is approved, with a note that the runner counts only an operator's; an operator's has none");
+    const schema = await run(["SMD-42", "--yes"], { ...matching, approve: { status: 400, body: { code: "REFUSED_INPUT", issues: [{ path: ["policy"], message: "Too big" }] } } });
+    await ok(() => schema.code === 1 && schema.err.join(" ").includes("REFUSED_INPUT") && schema.err.join(" ").includes("Too big"), "a schema refusal says its issues");
+    const echoed = await run(["SMD-42", "--yes"], { ...matching, approve: { status: 500, body: { code: "INTERNAL", message: `boom ${KEY} and ${LINEAR_KEY}` } } });
+    await ok(() => echoed.code === 1 && neverShown(echoed) && echoed.err.join(" ").split("<a key>").length === 3, "a key a server echoes back, the operator's or the runner's Linear key, is masked in what is printed");
     const down = await run(["SMD-42", "--yes"], matching, { fetch: async (url) => { if (url.startsWith("https://api.linear.app/")) throw new Error("connect ECONNREFUSED"); return new Response("{}"); } });
     await ok(() => down.code === 1 && down.err.join(" ").includes("ECONNREFUSED"), "a request that fails ends 1, saying why");
   }
@@ -524,6 +552,8 @@ async function selfCheck(): Promise<number> {
     await ok(() => l.code === 0 && l.calls.length === 1 && l.calls[0].url === "https://brain.example/api/v1/approvals" && l.out.some((s) => s.includes("SMD-42 by maintainer (operator)") && s.includes("live")), "--list reads the open approvals, one line each");
     const one = await run(["--list", "SMD-42"], { ...matching, list: { status: 200, body: { ticket: "SMD-42", copy: copyOf(TITLE, DESC), approvals: [approval({ live: false, notLive: ["closed"], closedAt: "2026-12-22T11:00:00.000Z", closeReason: "withdrawn" })], historyTruncated: false, closedMore: 0 } } });
     await ok(() => one.code === 0 && one.calls[0].url.endsWith("?ticket=SMD-42") && one.out.some((s) => s.includes("not live (closed)") && s.includes("withdrawn")), "--list <ticket> reads its history, a closed approval said closed and why");
+    const older = await run(["--list", "SMD-42"], { ...matching, list: { status: 200, body: { ticket: "SMD-42", copy: copyOf(TITLE, DESC), approvals: [approval()], historyTruncated: true, closedMore: 3 } } });
+    await ok(() => older.code === 0 && older.out.some((s) => s.includes("3 older closed")), "a ticket's history cut short says how many older closed approvals it left out");
     const hostile = await run(["--list"], { ...matching, list: { status: 200, body: { ticket: null, approvals: [approval({ policy: "p\u001b]0;owned\u0007" })], truncated: true, nextBeforeSeq: 1 } } });
     await ok(() => hostile.code === 0 && !hostile.all.includes("\u001b") && hostile.out.some((s) => s.includes("more open approvals")), "a policy holding control characters is shown escaped; a truncated listing says so");
   }
