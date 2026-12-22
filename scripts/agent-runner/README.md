@@ -237,6 +237,25 @@ A ticket the runner takes meets every criterion below. The runner checks the fir
 
 **What an approval proves.** An approval names the key that made it, not a Linear account: an operator key, over REST (`POST /v1/approvals/{ticket}`) or MCP (`approve_ticket`), with its policy and reasons. It binds the ticket's text by hash as board-sync copied it, and the brain's copy lags Linear by up to a board-sync pass: an approval made just after an edit binds the older text, and the runner, which hashes Linear's text at each tick, refuses it until the maintainer approves again once the copy has caught up (`ticket_approvals` shows the copy's `linearUpdatedAt`). Linear's label history, which the runner read before, could not tell the maintainer's click from anything holding the maintainer's personal API key, and logged nothing in an issue's first minutes.
 
+**Approving from a terminal (`approve.ts`, SMD-5658).** The maintainer's clients hold agent-kind keys, which the brain refuses as deciders (`REFUSED_NOT_A_DECIDER`). So approvals are made with an operator key kept in a file:
+
+* **The key.** `deploy/operator-key.ts` makes one on a stack that has none, as SETUP.md's "Configure" says. It writes the key to `~/.config/open-brain/operator.key` (0600) and nowhere else. On stable, run it with stable's env file, compose command and `--url`.
+* **Approving.** `approve.ts <ticket>`:
+  1. reads the ticket's title and description from Linear with the runner's own `linear.key`, which is the text the runner hashes at each tick;
+  2. shows them, and compares them with the brain's copy. When the copy is behind, it sends nothing and says to wait for board-sync's next pass;
+  3. asks, then approves with both hashes pinned, so the brain approves the text that was shown or refuses.
+
+  `--policy` defaults to `maintainer`. `--reasons` defaults to a dated line. `--yes` skips the question.
+* **Withdrawing and listing.** `--withdraw <ticket>` withdraws every open approval of the ticket. `--list [<ticket>]` lists the open approvals, or one ticket's history with its copy's Linear time.
+* **The rules it keeps.** It reads the config's `restUrl` and starts only with the three start flags, as the dry run does. The key goes in the header alone and is never printed. A refusal is printed with the brain's own code.
+
+```bash
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/approve.ts SMD-1234            # shows Linear's text, asks, approves it pinned
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/approve.ts --withdraw SMD-1234
+bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/approve.ts --list [SMD-1234]
+bun scripts/agent-runner/approve.ts --self-check                                                     # offline, on stubs; CI runs it
+```
+
 ## The sessions' profile and its probes (SMD-4088)
 
 Each runner session, the worker's and the review's, runs inside the five layers of `docs/agent-runner.md`, "How the profile is enforced". The files:

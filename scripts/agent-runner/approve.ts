@@ -1,0 +1,552 @@
+/**
+ * approve.ts — the operator's approvals for the agent runner, from a terminal (SMD-5658 PR 1). The runner takes a ticket
+ * only on a live approval in the stable brain made with an operator-kind key (SMD-5000); this approves a ticket,
+ * withdraws its approvals, or lists them, over the brain's REST core, with the operator's key read from its file.
+ *
+ *   bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/approve.ts SMD-1234 [--policy <p>] [--reasons <r>] [--yes]
+ *   bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/approve.ts --withdraw SMD-1234
+ *   bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/approve.ts --list [SMD-1234]
+ *   bun scripts/agent-runner/approve.ts --self-check                                       # offline, on stubs; CI runs it
+ *
+ * An approval binds what you read. The ticket's title and description are read from Linear, with the runner's own
+ * read of Linear (its `linear.key`), the text the runner hashes at each tick; they are shown, and once you say yes they
+ * are pinned by their sha256 (`title_sha256`, `description_sha256`), so the brain approves that text or refuses. Before
+ * it asks, it compares them with the brain's copy (board-sync's, which lags Linear by up to a pass): where they differ,
+ * it sends nothing and says to wait for the copy, since the brain would refuse the pins.
+ *
+ * The brain is the runner's own, the config's `restUrl` (the stable brain's REST core). The key is the operator's, at
+ * `--key-file` (by default ~/.config/open-brain/operator.key, which deploy/operator-key.ts writes): a regular file of
+ * yours, one link, no group or other bits, 64 lowercase hex. It goes in the x-brain-key header alone and is never
+ * printed. A key the brain doesn't take as a decider is refused with the brain's own code (REFUSED_NOT_A_DECIDER, with
+ * its kind), which this prints. As the dry run, it starts only with Bun's three start flags and no setting in its
+ * environment that could reroute a request, change what TLS trusts, log headers or load code.
+ *
+ * Exit 0 once done (approved, unchanged, withdrawn, nothing to withdraw, listed), 1 when the brain or Linear refused or
+ * failed, or you said no, 2 for a refused option, start, environment, file or key.
+ */
+
+import { homedir, tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linearClient, type Gql } from "../../db/linear-api.ts";
+import { KEY_FILES, RUNNER_DIR, START_FLAGS, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, startFlagsProblem } from "./dry-run.ts";
+import { SAFE_REQUEST, TIME_LIMITS, sha256Text, type Config, type Fetch } from "./facts.ts";
+import { isObject, printable, shownText } from "./guard.ts";
+
+const START = `bun ${START_FLAGS.join(" ")} scripts/agent-runner/approve.ts`;
+const USAGE = [
+  `${START} <ticket> [--policy <policy>] [--reasons <why>] [--yes] [--key-file <path>]   approve the ticket's text in Linear`,
+  `${START} --withdraw <ticket> [--key-file <path>]                                    withdraw every open approval of it`,
+  `${START} --list [<ticket>] [--key-file <path>]                                      the open approvals, or one ticket's`,
+  "bun scripts/agent-runner/approve.ts --self-check",
+].join("\n");
+
+/** The operator key's file when --key-file names none: where deploy/operator-key.ts writes it. */
+export const DEFAULT_KEY_FILE = (home: string): string => join(home, ".config", "open-brain", "operator.key");
+/** A ticket key as the brain reads one: a team key of letters and digits, a hyphen, a number. */
+const TICKET = /^[A-Za-z][A-Za-z0-9]*-\d+$/;
+/** keygen.ts's key: 64 lowercase hex, nothing a header could carry beside it. */
+const BRAIN_KEY = /^[0-9a-f]{64}$/;
+/** The policy an approval from here is given under when --policy names none. */
+export const DEFAULT_POLICY = "maintainer";
+/** Lines of a description shown at most; the rest are counted. The pin covers the whole text either way. */
+export const SHOWN_LINES = 200;
+
+export const ISSUE_QUERY = `query($id: String!) { issue(id: $id) { identifier title description updatedAt } }`;
+
+/** Everything approve.ts takes from its process, so the self-check runs the whole of it on stubs. */
+export type Io = {
+  argv: string[];
+  env: Record<string, string | undefined>;
+  runnerDir: string;
+  home: string;
+  execArgv: string[];
+  cwd: string;
+  fetch: Fetch;
+  /** One line from the terminal, or null when there is none to read (no terminal, or its end). */
+  ask: (question: string) => Promise<string | null>;
+  now: () => Date;
+  out: (s: string) => void;
+  err: (s: string) => void;
+};
+
+type Mode = { kind: "approve"; ticket: string } | { kind: "withdraw"; ticket: string } | { kind: "list"; ticket: string | null } | { kind: "self-check" } | { kind: "help" };
+type Opts = { mode: Mode; policy: string | null; reasons: string | null; yes: boolean; keyFile: string | null };
+
+/** The arguments, or why they are refused. A ticket key is upper-cased, as the brain reads it. */
+export function parseArgs(argv: string[]): Opts | { error: string } {
+  let mode: Mode | null = null;
+  const o: Omit<Opts, "mode"> = { policy: null, reasons: null, yes: false, keyFile: null };
+  const ticketOf = (v: string | undefined, what: string): string | { error: string } => {
+    const t = (v ?? "").trim();
+    if (!TICKET.test(t)) return { error: `${what} takes a ticket key, such as SMD-1234` };
+    return t.toUpperCase();
+  };
+  const setMode = (m: Mode): { error: string } | null => {
+    if (mode) return { error: "give one of a ticket to approve, --withdraw <ticket> and --list" };
+    mode = m;
+    return null;
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const value = (): string | { error: string } => {
+      const v = argv[++i];
+      return v === undefined || v.startsWith("--") ? { error: `${a} takes a value` } : v;
+    };
+    let problem: { error: string } | null = null;
+    if (a === "--self-check" || a === "--help") problem = setMode({ kind: a === "--help" ? "help" : "self-check" });
+    else if (a === "--withdraw") {
+      const t = ticketOf(argv[++i], "--withdraw");
+      problem = typeof t === "string" ? setMode({ kind: "withdraw", ticket: t }) : t;
+    } else if (a === "--list") {
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith("--")) {
+        i++;
+        const t = ticketOf(next, "--list");
+        problem = typeof t === "string" ? setMode({ kind: "list", ticket: t }) : t;
+      } else problem = setMode({ kind: "list", ticket: null });
+    } else if (a === "--policy" || a === "--reasons" || a === "--key-file") {
+      const v = value();
+      if (typeof v !== "string") problem = v;
+      else if (a === "--policy") o.policy = v;
+      else if (a === "--reasons") o.reasons = v;
+      else o.keyFile = v;
+    } else if (a === "--yes") o.yes = true;
+    else if (a.startsWith("--")) problem = { error: `unknown option ${a}` };
+    else {
+      const t = ticketOf(a, "approving");
+      problem = typeof t === "string" ? setMode({ kind: "approve", ticket: t }) : t;
+    }
+    if (problem) return problem;
+  }
+  if (!mode) return { error: "give a ticket to approve, --withdraw <ticket> or --list" };
+  const m = mode as Mode;
+  if (m.kind !== "approve" && (o.policy !== null || o.reasons !== null || o.yes)) return { error: "--policy, --reasons and --yes are for an approval" };
+  if (o.policy !== null && (o.policy.trim() === "" || [...o.policy].length > 100)) return { error: "--policy is 1 to 100 characters" };
+  if (o.reasons !== null && (o.reasons.trim() === "" || [...o.reasons].length > 1000)) return { error: "--reasons is 1 to 1000 characters" };
+  return { mode: m, ...o };
+}
+
+/** The operator's key from its file, refused unless the file is private and the key of keygen.ts's shape; never shown. */
+export function readOperatorKey(path: string): string {
+  const text = readOwnedFile(path, true);
+  if (text === null) return fail(`there is no operator key at ${path}: deploy/operator-key.ts makes one (SETUP.md, "Configure")`);
+  const key = text.trim();
+  if (!BRAIN_KEY.test(key)) return fail(`${path} doesn't hold a brain key of keygen.ts's shape, 64 lowercase hex (its value is not shown)`);
+  return key;
+}
+
+function fail(message: string): never {
+  throw new Error(message);
+}
+
+/** A brain answer: its status and its body parsed, or the body's text when it isn't JSON. */
+type Answer = { status: number; body: unknown };
+
+/** One call on the brain's REST core: the key in its header, never followed past a redirect, under the request's time limit. */
+export function brainCall(fetchImpl: Fetch, base: string, key: string): (method: "GET" | "POST" | "DELETE", path: string, body?: unknown) => Promise<Answer> {
+  return async (method, path, body) => {
+    const headers: Record<string, string> = { "x-brain-key": key, Accept: "application/json" };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const res = await fetchImpl(`${base}${path}`, { ...SAFE_REQUEST, method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(TIME_LIMITS.request) });
+    const text = await res.text();
+    try {
+      return { status: res.status, body: JSON.parse(text) };
+    } catch {
+      return { status: res.status, body: text };
+    }
+  };
+}
+
+/** A refusal's code and words on one line, or the status and the body's head when the answer is no refusal of the brain's. */
+export function refusalLine(a: Answer): string {
+  if (isObject(a.body) && typeof a.body.code === "string") {
+    const b = a.body;
+    const extra: string[] = [];
+    if (typeof b.kind === "string" || b.kind === null) extra.push(`the key's kind: ${b.kind ?? "none"}`);
+    if (typeof b.problem === "string") extra.push(`problem: ${b.problem}`);
+    if (Array.isArray(b.differs)) extra.push(`differs: ${b.differs.join(", ")}`);
+    const msg = typeof b.message === "string" ? ` ${b.message}` : "";
+    return shownText(`HTTP ${a.status} ${b.code}${extra.length ? ` (${extra.join("; ")})` : ""}${msg}`, 400);
+  }
+  return shownText(`HTTP ${a.status}: ${typeof a.body === "string" ? a.body : JSON.stringify(a.body)}`, 300);
+}
+
+/** Linear's text of a ticket: its key, title, description ("" for none, as migration 174 hashes it) and updatedAt. */
+export type LinearText = { identifier: string; title: string; description: string; updatedAt: string };
+
+export async function readLinearText(gql: Gql, ticket: string): Promise<LinearText | { error: string }> {
+  const r = await gql<{ issue: { identifier: string; title: string; description: string | null; updatedAt: string } | null }>(ISSUE_QUERY, { id: ticket });
+  const i = r.data?.issue;
+  if (!i) return { error: r.errors.length ? `Linear answered: ${shownText(r.errors.map((e) => e.message).join("; "), 200)}` : `Linear holds no ticket ${ticket}` };
+  if (typeof i.title !== "string" || typeof i.identifier !== "string") return { error: "Linear's answer is not an issue's" };
+  return { identifier: i.identifier, title: i.title, description: i.description ?? "", updatedAt: String(i.updatedAt) };
+}
+
+/** A text's lines for a terminal: each hidden code point as <U+XXXX>, at most SHOWN_LINES of them, the rest counted. */
+export function shownLines(text: string): string[] {
+  const lines = text.split(/\r\n|\r|\n/).map((l) => printable(l));
+  return lines.length > SHOWN_LINES ? [...lines.slice(0, SHOWN_LINES), `… and ${lines.length - SHOWN_LINES} more lines, which the pin covers too`] : lines;
+}
+
+/** One approval of a listing as a line: its ticket, decider and kind, whether it is live (and why not), and its policy. */
+export function approvalLine(v: unknown): string {
+  if (!isObject(v)) return "  (an approval of a shape this doesn't read)";
+  const d = isObject(v.decider) ? v.decider : {};
+  const notLive = Array.isArray(v.notLive) && v.notLive.length ? ` (${v.notLive.join(", ")})` : "";
+  const closed = typeof v.closedAt === "string" ? `, closed ${v.closedAt}${typeof v.closeReason === "string" ? ` (${v.closeReason})` : ""}` : "";
+  const matches = v.matchesCopy === true ? "matches the copy" : v.matchesCopy === false ? "differs from the copy" : "copy not compared";
+  return shownText(`  ${v.ticket} by ${d.name ?? "?"} (${d.kind ?? "no kind"}), approved ${v.approvedAt}, ${v.live === true ? "live" : `not live${notLive}`}, ${matches}${closed}; policy ${v.policy ?? "none"}`, 400);
+}
+
+/** approve.ts from its arguments to its exit code. Every check that can refuse is made before any request. */
+export async function main(io: Io): Promise<number> {
+  const refuse = (message: string): number => {
+    io.err(`approve: ${shownText(message, 400)}`);
+    return 2;
+  };
+  const parsed = parseArgs(io.argv);
+  if ("error" in parsed) return refuse(`${parsed.error}\n${USAGE}`);
+  const { mode } = parsed;
+  if (mode.kind === "self-check") return selfCheck();
+  if (mode.kind === "help") {
+    io.out(USAGE);
+    return 0;
+  }
+  const flags = startFlagsProblem(io.execArgv);
+  if (flags) return refuse(flags);
+  const risky = riskyEnv(io.env);
+  if (risky.length) return refuse(`the environment sets ${risky.join(", ")}, which could reroute a request, change what TLS trusts, log headers or load code: unset it`);
+  const dirProblem = privateDirProblem(io.runnerDir);
+  if (dirProblem) return refuse(dirProblem);
+  let cfg: Config;
+  let key: string;
+  let linearKey: string | null = null;
+  try {
+    const configPath = join(io.runnerDir, "config.json");
+    const text = readOwnedFile(configPath, false);
+    if (text === null) return refuse(`no config at ${configPath}: the README beside this script says what it holds`);
+    const c = parseConfig(text, io.home);
+    if ("error" in c) return refuse(`${configPath}: ${c.error}`);
+    cfg = c;
+    key = readOperatorKey(parsed.keyFile ? resolve(io.cwd, parsed.keyFile) : DEFAULT_KEY_FILE(io.home));
+    if (mode.kind === "approve") {
+      linearKey = readKey(io.runnerDir, "linear");
+      if (!linearKey) return refuse(`there is no Linear key at ${join(io.runnerDir, KEY_FILES.linear)}: the ticket's text is read with the runner's (SMD-4089)`);
+      if (linearKey === key) return refuse("the operator key and the runner's Linear key are one value: nothing sent");
+    }
+  } catch (e) {
+    return refuse((e as Error).message);
+  }
+  if (!cfg.restUrl) return refuse("the runner's config names no restUrl, the stable brain's REST core: the approvals are made there");
+  const base = cfg.restUrl.replace(/\/+$/, "");
+  const fetchSafe = noRedirect(io.fetch);
+  const call = brainCall(fetchSafe, base, key);
+  // A key a server echoed is still never printed (review of the dry run's rule: every answer is masked).
+  const mask = (s: string) => s.split(key).join("<the key>");
+  const say = (s: string) => io.out(mask(s));
+  const sayErr = (s: string) => io.err(mask(s));
+  try {
+    if (mode.kind === "list") {
+      const a = await call("GET", mode.ticket ? `/v1/approvals?ticket=${encodeURIComponent(mode.ticket)}` : "/v1/approvals");
+      if (a.status !== 200 || !isObject(a.body) || !Array.isArray(a.body.approvals)) {
+        sayErr(`approve: the approvals could not be read: ${refusalLine(a)}`);
+        return 1;
+      }
+      const b = a.body;
+      const list = b.approvals as unknown[];
+      if (mode.ticket) {
+        const c = isObject(b.copy) ? b.copy : null;
+        say(c && typeof c.problemCode === "string" ? `${mode.ticket}: the brain holds no readable copy (${c.problemCode})` : `${mode.ticket}: the brain's copy is of Linear's ${c?.linearUpdatedAt ?? "unknown time"}`);
+      }
+      say(list.length ? `${list.length} approval(s)${mode.ticket ? ", open and closed" : " open"}:` : mode.ticket ? "no approvals" : "no open approvals");
+      for (const v of list) say(approvalLine(v));
+      if (b.truncated === true) say("  … more open approvals than one page holds");
+      return 0;
+    }
+    if (mode.kind === "withdraw") {
+      const a = await call("DELETE", `/v1/approvals/${encodeURIComponent(mode.ticket)}`);
+      if (a.status !== 200 || !isObject(a.body) || typeof a.body.outcome !== "string") {
+        sayErr(`approve: ${mode.ticket} was not withdrawn: ${refusalLine(a)}`);
+        return 1;
+      }
+      const gone = Array.isArray(a.body.withdrawn) ? a.body.withdrawn : [];
+      say(a.body.outcome === "withdrawn" ? `${mode.ticket}: withdrew ${gone.length} approval(s)` : `${mode.ticket}: nothing to withdraw`);
+      for (const v of gone) say(approvalLine(v));
+      return 0;
+    }
+    // Approve: Linear's text, the brain's copy, the question, then the pinned approval.
+    const gql = linearClient(linearKey as string, fetchSafe, { timeoutMs: TIME_LIMITS.linear });
+    const lin = await readLinearText(gql, mode.ticket);
+    if ("error" in lin) {
+      sayErr(`approve: ${mode.ticket}'s text could not be read from Linear: ${lin.error}`);
+      return 1;
+    }
+    if (lin.identifier.toUpperCase() !== mode.ticket) {
+      sayErr(`approve: Linear answered ${shownText(lin.identifier, 40)} for ${mode.ticket}: nothing sent`);
+      return 1;
+    }
+    const pins = { title_sha256: sha256Text(lin.title), description_sha256: sha256Text(lin.description) };
+    const read = await call("GET", `/v1/approvals?ticket=${encodeURIComponent(mode.ticket)}`);
+    if (read.status !== 200 || !isObject(read.body)) {
+      sayErr(`approve: the brain's copy of ${mode.ticket} could not be read: ${refusalLine(read)}`);
+      return 1;
+    }
+    const copy = isObject(read.body.copy) ? read.body.copy : null;
+    say(`${mode.ticket} in Linear, updated ${lin.updatedAt}:`);
+    say(`  title: ${printable(lin.title)}`);
+    say("  description:");
+    for (const l of lin.description === "" ? ["(none)"] : shownLines(lin.description)) say(`    ${l}`);
+    if (!copy || typeof copy.problemCode === "string") {
+      sayErr(`approve: the brain holds no readable copy of ${mode.ticket} (${copy?.problemCode ?? "no answer"}): board-sync copies a ticket of its boards within a pass. Nothing sent`);
+      return 1;
+    }
+    const differs = [copy.titleSha256 !== pins.title_sha256 ? "title" : null, copy.descriptionSha256 !== pins.description_sha256 ? "description" : null].filter(Boolean);
+    if (differs.length) {
+      sayErr(`approve: the brain's copy (of Linear's ${copy.linearUpdatedAt ?? "unknown time"}) differs from this text in its ${differs.join(" and ")}: board-sync hasn't copied the edit yet, and the brain would refuse the pins. Run this again after its next pass. Nothing sent`);
+      return 1;
+    }
+    if (!parsed.yes) {
+      const answer = await io.ask(`Approve this text of ${mode.ticket} for the agent runner? [y/N] `);
+      if (answer === null) {
+        sayErr("approve: no answer could be read (no terminal): run it in one, or pass --yes. Nothing sent");
+        return 1;
+      }
+      if (!/^\s*y(es)?\s*$/i.test(answer)) {
+        say("Not approved. Nothing sent.");
+        return 1;
+      }
+    }
+    const policy = parsed.policy ?? DEFAULT_POLICY;
+    const reasons = parsed.reasons ?? `Approved with scripts/agent-runner/approve.ts on ${io.now().toISOString().slice(0, 10)}, the text read from Linear and pinned by its sha256`;
+    const a = await call("POST", `/v1/approvals/${encodeURIComponent(mode.ticket)}`, { policy, reasons, ...pins });
+    if (a.status !== 200 || !isObject(a.body) || (a.body.outcome !== "approved" && a.body.outcome !== "unchanged")) {
+      sayErr(`approve: ${mode.ticket} was not approved: ${refusalLine(a)}`);
+      return 1;
+    }
+    const ap = isObject(a.body.approval) ? a.body.approval : {};
+    const d = isObject(ap.decider) ? ap.decider : {};
+    say(shownText(a.body.outcome === "unchanged"
+      ? `${mode.ticket}: already approved with this text, policy and reasons by ${d.name ?? "?"} (${d.kind ?? "no kind"}); nothing written`
+      : `${mode.ticket}: approved by ${d.name ?? "?"} (${d.kind ?? "no kind"}), approval ${ap.id ?? "?"}, policy ${policy}${typeof a.body.replaced === "string" ? `, replacing ${a.body.replaced}` : ""}`, 400));
+    return 0;
+  } catch (e) {
+    sayErr(`approve: a request failed: ${shownText((e as Error)?.message ?? String(e), 200)}`);
+    return 1;
+  }
+}
+
+/** Reads one line from the terminal, or null when stdin is no terminal or ends first. */
+async function askTerminal(question: string): Promise<string | null> {
+  if (!process.stdin.isTTY) return null;
+  process.stdout.write(question);
+  for await (const line of console) return line;
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The self-check: the whole of main on a stubbed fetch (Linear and the brain), a temp runner directory and key files.
+// ---------------------------------------------------------------------------------------------------------------------
+
+async function selfCheck(): Promise<number> {
+  let passed = 0;
+  let failed = 0;
+  const ok = async (check: () => unknown, what: string): Promise<void> => {
+    let pass = false;
+    let note = "";
+    try {
+      pass = Boolean(await check());
+    } catch (e) {
+      note = ` (it threw: ${shownText(String((e as Error)?.message ?? e), 160)})`;
+    }
+    if (pass) passed++;
+    else failed++;
+    console.log(`  ${pass ? "✓" : "✗"} ${what}${note}`);
+  };
+
+  const root = mkdtempSync(join(tmpdir(), "approve-check-"));
+  const home = join(root, "home");
+  const runnerDir = join(home, ".config", "open-brain", "agent-runner");
+  mkdirSync(runnerDir, { recursive: true, mode: 0o700 });
+  chmodSync(runnerDir, 0o700);
+  const KEY = "ab".repeat(32);
+  const LINEAR_KEY = "lin_api_" + "Q".repeat(40);
+  const keyFile = DEFAULT_KEY_FILE(home);
+  const writeSecret = (p: string, v: string) => {
+    writeFileSync(p, v, { mode: 0o600 });
+    chmodSync(p, 0o600);
+  };
+  writeSecret(keyFile, `${KEY}\n`);
+  writeSecret(join(runnerDir, "linear.key"), `${LINEAR_KEY}\n`);
+  const config = {
+    team: "SMD", initiative: "The initiative", maintainerLinearId: "6f1c2b3a-4d5e-4f60-8a7b-9c0d1e2f3a4b", repo: "o/r", githubAppId: null, githubAppInstallationId: null, githubAppSlug: null,
+    githubAppBotUserId: null, mainCheckout: "~/checkout", restUrl: "https://brain.example/api/", maintainerGithubLogin: null,
+  };
+  writeFileSync(join(runnerDir, "config.json"), JSON.stringify(config), { mode: 0o600 });
+  // The config's parser reads what it can't trust; whether this fixture is one it takes is the first check below.
+  const cfgOk = !("error" in parseConfig(JSON.stringify(config), home));
+
+  type Issue = { identifier: string; title: string; description: string | null; updatedAt: string } | null;
+  type World = { issue: Issue; linearErrors?: string[]; copy: Record<string, unknown>; approve?: { status: number; body: unknown }; withdraw?: { status: number; body: unknown }; list?: { status: number; body: unknown } };
+  const TITLE = "Fix the thing";
+  const DESC = "Line one\nLine two \u001b[31mred\u001b[0m";
+  const issue = (over: Partial<NonNullable<Issue>> = {}): Issue => ({ identifier: "SMD-42", title: TITLE, description: DESC, updatedAt: "2026-12-22T10:00:00.000Z", ...over });
+  const copyOf = (title: string, desc: string) => ({ titleSha256: sha256Text(title), descriptionSha256: sha256Text(desc), copiedAt: "2026-12-22T10:01:00.000Z", linearUpdatedAt: "2026-12-22T10:00:00.000Z" });
+  const approval = (over: Record<string, unknown> = {}) => ({ id: "ap-1", seq: 7, ticket: "SMD-42", titleSha256: sha256Text(TITLE), descriptionSha256: sha256Text(DESC), approvedAt: "2026-12-22T10:02:00.000Z", linearUpdatedAt: "2026-12-22T10:00:00.000Z", policy: "maintainer", reasons: "r", decider: { name: "maintainer", agentId: "ag-1", kind: "operator" }, live: true, notLive: null, matchesCopy: true, closedAt: null, ...over });
+
+  /** A stub of Linear's GraphQL endpoint and the brain's REST core, recording each call. */
+  const run = async (argv: string[], world: World, over: Partial<Io> = {}) => {
+    const calls: { url: string; method: string; headers: Record<string, string>; body: unknown }[] = [];
+    const out: string[] = [];
+    const err: string[] = [];
+    const asked: string[] = [];
+    const fetchStub: Fetch = async (url, init) => {
+      const headers = Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>));
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      const method = init?.method ?? "GET";
+      calls.push({ url, method, headers, body });
+      const json = (status: number, b: unknown) => new Response(JSON.stringify(b), { status, headers: { "content-type": "application/json" } });
+      if (url.startsWith("https://api.linear.app/")) return json(200, { data: { issue: world.issue }, ...(world.linearErrors ? { errors: world.linearErrors.map((message) => ({ message })) } : {}) });
+      if (url.startsWith("https://brain.example/api/v1/approvals")) {
+        if (method === "POST") return json(world.approve?.status ?? 200, world.approve?.body ?? { outcome: "approved", approval: approval(), replaced: null, copy: world.copy, provenance: null });
+        if (method === "DELETE") return json(world.withdraw?.status ?? 200, world.withdraw?.body ?? { outcome: "withdrawn", withdrawn: [approval({ closedAt: "2026-12-22T11:00:00.000Z", closeReason: "withdrawn", live: false, notLive: ["closed"] })] });
+        if (world.list) return json(world.list.status, world.list.body);
+        return json(200, url.includes("ticket=") ? { ticket: "SMD-42", copy: world.copy, approvals: [], historyTruncated: false, closedMore: 0 } : { ticket: null, approvals: [approval()], truncated: false, nextBeforeSeq: null });
+      }
+      return json(404, { error: "no such route in the stub" });
+    };
+    const io: Io = {
+      argv, env: {}, runnerDir, home, execArgv: [...START_FLAGS], cwd: root, fetch: fetchStub,
+      ask: async (q) => { asked.push(q); return "y"; }, now: () => new Date("2026-12-22T12:00:00Z"),
+      out: (s) => out.push(s), err: (s) => err.push(s), ...over,
+    };
+    const code = await main(io);
+    const all = [...out, ...err].join("\n");
+    return { code, calls, out, err, asked, all, posts: calls.filter((c) => c.method !== "GET" && !c.url.startsWith("https://api.linear.app/")) };
+  };
+  const matching: World = { issue: issue(), copy: copyOf(TITLE, DESC) };
+  const neverShown = (r: { all: string }) => !r.all.includes(KEY) && !r.all.includes(LINEAR_KEY);
+
+  console.log("approve.ts self-check (SMD-5658 PR 1)");
+  await ok(() => cfgOk, "the fixture's config is one the runner's parser takes");
+
+  // The arguments.
+  await ok(() => "error" in parseArgs([]) && "error" in parseArgs(["smd"]) && "error" in parseArgs(["SMD-1", "SMD-2"]) && "error" in parseArgs(["--withdraw"]) && "error" in parseArgs(["--list", "--withdraw", "SMD-1"]), "no ticket, a malformed one, two, --withdraw without one, and two modes are refused");
+  await ok(() => "error" in parseArgs(["--withdraw", "SMD-1", "--yes"]) && "error" in parseArgs(["--list", "--policy", "p"]) && "error" in parseArgs(["SMD-1", "--policy", "x".repeat(101)]) && "error" in parseArgs(["SMD-1", "--reasons", " "]) && "error" in parseArgs(["SMD-1", "--bogus"]), "--yes and --policy away from an approval, a policy past 100 characters, blank reasons and an unknown option are refused");
+  await ok(() => {
+    const p = parseArgs([" smd-42 ", "--policy", "docs", "--yes"]);
+    const l = parseArgs(["--list"]);
+    return !("error" in p) && p.mode.kind === "approve" && p.mode.ticket === "SMD-42" && p.policy === "docs" && p.yes && !("error" in l) && l.mode.kind === "list" && l.mode.ticket === null;
+  }, "a ticket is trimmed and upper-cased; --list takes an optional ticket");
+
+  // Refused before any request.
+  {
+    const noFlag = await run(["SMD-42", "--yes"], matching, { execArgv: START_FLAGS.slice(1) });
+    await ok(() => noFlag.code === 2 && noFlag.calls.length === 0 && noFlag.err.join(" ").includes(START_FLAGS[0]), "a start without one of the three flags is refused before anything is sent, naming it");
+    const risky = await run(["SMD-42", "--yes"], matching, { env: { HTTPS_PROXY: "http://evil" } });
+    await ok(() => risky.code === 2 && risky.calls.length === 0 && risky.err.join(" ").includes("HTTPS_PROXY"), "a proxy in the environment is refused before anything is sent");
+    const noKey = await run(["--list"], matching, { argv: ["--list", "--key-file", join(root, "absent.key")] });
+    await ok(() => noKey.code === 2 && noKey.calls.length === 0 && noKey.err.join(" ").includes("deploy/operator-key.ts"), "no key file: refused, pointing at the command that makes one");
+    const loose = join(root, "loose.key");
+    writeFileSync(loose, KEY, { mode: 0o644 });
+    chmodSync(loose, 0o644);
+    const looseRun = await run(["--list", "--key-file", loose], matching);
+    await ok(() => looseRun.code === 2 && looseRun.calls.length === 0 && looseRun.err.join(" ").includes("chmod 600") && neverShown(looseRun), "a key file others can read is refused, its value not shown");
+    const link = join(root, "link.key");
+    symlinkSync(keyFile, link);
+    const linkRun = await run(["--list", "--key-file", link], matching);
+    await ok(() => linkRun.code === 2 && linkRun.calls.length === 0 && linkRun.err.join(" ").includes("link"), "a key file that is a link is refused");
+    const bad = join(root, "bad.key");
+    writeSecret(bad, `${KEY.toUpperCase()}\n`);
+    const badRun = await run(["--list", "--key-file", bad], matching);
+    await ok(() => badRun.code === 2 && badRun.calls.length === 0 && neverShown(badRun) && !badRun.all.includes(KEY.toUpperCase()), "a key not of keygen.ts's shape (upper case) is refused, its value not shown");
+    rmSync(join(runnerDir, "linear.key"));
+    const noLinear = await run(["SMD-42", "--yes"], matching);
+    const listNoLinear = await run(["--list"], matching);
+    writeSecret(join(runnerDir, "linear.key"), `${LINEAR_KEY}\n`);
+    await ok(() => noLinear.code === 2 && noLinear.calls.length === 0 && noLinear.err.join(" ").includes("linear.key") && listNoLinear.code === 0, "an approval needs the runner's Linear key, refused before anything is sent without it; a listing doesn't");
+    writeFileSync(join(runnerDir, "config.json"), JSON.stringify({ ...config, restUrl: null }), { mode: 0o600 });
+    const noUrl = await run(["--list"], matching);
+    writeFileSync(join(runnerDir, "config.json"), JSON.stringify(config), { mode: 0o600 });
+    await ok(() => noUrl.code === 2 && noUrl.calls.length === 0 && noUrl.err.join(" ").includes("restUrl"), "a config with no restUrl is refused");
+  }
+
+  // Approve.
+  {
+    const r = await run(["SMD-42"], matching);
+    const post = r.posts[0];
+    await ok(() => r.code === 0 && r.posts.length === 1 && post.url === "https://brain.example/api/v1/approvals/SMD-42" && post.method === "POST", "approved: one POST to the ticket's approvals on the config's brain");
+    await ok(() => post.body && (post.body as Record<string, string>).title_sha256 === sha256Text(TITLE) && (post.body as Record<string, string>).description_sha256 === sha256Text(DESC), "the pins are sha256 of the title and description Linear answered");
+    await ok(() => (post.body as Record<string, string>).policy === DEFAULT_POLICY && (post.body as Record<string, string>).reasons.includes("2026-12-22"), "the default policy and reasons, dated");
+    await ok(() => r.calls.filter((c) => !c.url.startsWith("https://api.linear.app/")).every((c) => c.headers["x-brain-key"] === KEY) && r.calls.filter((c) => c.url.startsWith("https://api.linear.app/")).every((c) => !Object.values(c.headers).includes(KEY)), "the operator key goes to the brain alone, in its header; Linear never sees it");
+    await ok(() => r.calls.every((c) => !c.url.includes(KEY)) && neverShown(r), "no key in a URL or in anything printed");
+    await ok(() => r.asked.length === 1 && r.asked[0].includes("SMD-42") && r.all.includes(TITLE) && r.all.includes("Line two") && r.all.includes("<U+001B>") && !r.all.includes("\u001b"), "it asks once, after showing the title and description, a control character shown as <U+001B>");
+    await ok(() => r.out.some((l) => l.includes("approved by maintainer (operator)")), "it says who approved, and the key's kind");
+
+    const yes = await run(["SMD-42", "--yes", "--policy", "docs", "--reasons", "small and clear"], matching);
+    await ok(() => yes.code === 0 && yes.asked.length === 0 && (yes.posts[0]?.body as Record<string, string>)?.policy === "docs" && (yes.posts[0]?.body as Record<string, string>)?.reasons === "small and clear", "--yes asks nothing; --policy and --reasons are sent as given");
+    const no = await run(["SMD-42"], matching, { ask: async () => "n" });
+    const eof = await run(["SMD-42"], matching, { ask: async () => null });
+    await ok(() => no.code === 1 && no.posts.length === 0 && eof.code === 1 && eof.posts.length === 0 && eof.err.join(" ").includes("--yes"), "a no, or no terminal to ask on, sends nothing");
+
+    const nullDesc = await run(["SMD-42", "--yes"], { issue: issue({ description: null }), copy: copyOf(TITLE, "") });
+    await ok(() => nullDesc.code === 0 && (nullDesc.posts[0]?.body as Record<string, string>)?.description_sha256 === sha256Text(""), "no description pins sha256 of the empty string, as migration 174 hashes it");
+
+    const lag = await run(["SMD-42", "--yes"], { issue: issue({ description: "edited" }), copy: copyOf(TITLE, DESC) });
+    await ok(() => lag.code === 1 && lag.posts.length === 0 && lag.err.join(" ").includes("description") && lag.err.join(" ").includes("next pass"), "a copy behind Linear's text sends nothing and says which part differs and to wait for board-sync");
+    const noCopy = await run(["SMD-42", "--yes"], { issue: issue(), copy: { problem: "board-sync holds no copy of this ticket", problemCode: "no_copy" } });
+    await ok(() => noCopy.code === 1 && noCopy.posts.length === 0 && noCopy.err.join(" ").includes("no_copy"), "no copy in the brain sends nothing, naming the problem");
+    const gone = await run(["SMD-42", "--yes"], { issue: null, linearErrors: ["Entity not found: Issue"], copy: copyOf(TITLE, DESC) });
+    await ok(() => gone.code === 1 && gone.calls.every((c) => c.url.startsWith("https://api.linear.app/")) && gone.err.join(" ").includes("Entity not found"), "a ticket Linear doesn't hold: nothing asked of the brain, Linear's words said");
+    const other = await run(["SMD-42", "--yes"], { issue: issue({ identifier: "SMD-43" }), copy: copyOf(TITLE, DESC) });
+    await ok(() => other.code === 1 && other.posts.length === 0, "Linear answering another ticket sends nothing");
+
+    const notDecider = await run(["SMD-42", "--yes"], { ...matching, approve: { status: 403, body: { code: "REFUSED_NOT_A_DECIDER", retryable: false, key: "claude-code", kind: "agent", message: "the key is no decider" } } });
+    await ok(() => notDecider.code === 1 && notDecider.err.join(" ").includes("REFUSED_NOT_A_DECIDER") && notDecider.err.join(" ").includes("kind: agent"), "a key that isn't operator kind is refused with the brain's own code and the key's kind");
+    const raced = await run(["SMD-42", "--yes"], { ...matching, approve: { status: 409, body: { code: "APPROVAL_TEXT_DIFFERS", differs: ["title"], message: "the copy differs" } } });
+    await ok(() => raced.code === 1 && raced.err.join(" ").includes("APPROVAL_TEXT_DIFFERS") && raced.err.join(" ").includes("title"), "a copy that moved between the read and the POST: the brain's refusal said, which part");
+    const unchanged = await run(["SMD-42", "--yes"], { ...matching, approve: { status: 200, body: { outcome: "unchanged", approval: approval(), replaced: null, copy: null, provenance: null } } });
+    await ok(() => unchanged.code === 0 && unchanged.out.some((l) => l.includes("nothing written")), "the same approval again is unchanged, and said so");
+    const echoed = await run(["SMD-42", "--yes"], { ...matching, approve: { status: 500, body: { code: "INTERNAL", message: `boom ${KEY}` } } });
+    await ok(() => echoed.code === 1 && neverShown(echoed) && echoed.err.join(" ").includes("<the key>"), "a key a server echoes back is masked in what is printed");
+    const down = await run(["SMD-42", "--yes"], matching, { fetch: async (url) => { if (url.startsWith("https://api.linear.app/")) throw new Error("connect ECONNREFUSED"); return new Response("{}"); } });
+    await ok(() => down.code === 1 && down.err.join(" ").includes("ECONNREFUSED"), "a request that fails ends 1, saying why");
+  }
+
+  // Withdraw and list.
+  {
+    const w = await run(["--withdraw", "smd-42"], matching);
+    await ok(() => w.code === 0 && w.posts.length === 1 && w.posts[0].method === "DELETE" && w.posts[0].url === "https://brain.example/api/v1/approvals/SMD-42" && w.posts[0].body === undefined && w.out[0].includes("withdrew 1"), "withdraw: one DELETE with no body, the count withdrawn said");
+    const none = await run(["--withdraw", "SMD-42"], { ...matching, withdraw: { status: 200, body: { outcome: "nothing_to_withdraw", withdrawn: [] } } });
+    await ok(() => none.code === 0 && none.out[0].includes("nothing to withdraw"), "nothing to withdraw is said");
+    const l = await run(["--list"], matching);
+    await ok(() => l.code === 0 && l.calls.length === 1 && l.calls[0].url === "https://brain.example/api/v1/approvals" && l.out.some((s) => s.includes("SMD-42 by maintainer (operator)") && s.includes("live")), "--list reads the open approvals, one line each");
+    const one = await run(["--list", "SMD-42"], { ...matching, list: { status: 200, body: { ticket: "SMD-42", copy: copyOf(TITLE, DESC), approvals: [approval({ live: false, notLive: ["closed"], closedAt: "2026-12-22T11:00:00.000Z", closeReason: "withdrawn" })], historyTruncated: false, closedMore: 0 } } });
+    await ok(() => one.code === 0 && one.calls[0].url.endsWith("?ticket=SMD-42") && one.out.some((s) => s.includes("not live (closed)") && s.includes("withdrawn")), "--list <ticket> reads its history, a closed approval said closed and why");
+    const hostile = await run(["--list"], { ...matching, list: { status: 200, body: { ticket: null, approvals: [approval({ policy: "p\u001b]0;owned\u0007" })], truncated: true, nextBeforeSeq: 1 } } });
+    await ok(() => hostile.code === 0 && !hostile.all.includes("\u001b") && hostile.out.some((s) => s.includes("more open approvals")), "a policy holding control characters is shown escaped; a truncated listing says so");
+  }
+
+  rmSync(root, { recursive: true, force: true });
+  console.log(`${passed} passed, ${failed} failed`);
+  console.log(failed ? `${failed} failed` : "all passed");
+  return failed ? 1 : 0;
+}
+
+if (import.meta.main) {
+  process.exit(
+    await main({
+      argv: process.argv.slice(2),
+      env: process.env,
+      runnerDir: RUNNER_DIR,
+      home: homedir(),
+      execArgv: process.execArgv,
+      cwd: process.cwd(),
+      fetch,
+      ask: askTerminal,
+      now: () => new Date(),
+      out: (s) => console.log(s),
+      err: (s) => console.error(s),
+    }),
+  );
+}
