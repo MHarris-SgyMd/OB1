@@ -2530,8 +2530,12 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
 
   // Through a plugin's own ctx.call its labels are its own, and only its own: another plugin's call is refused them.
   const { contextFor: ctxOf, hookPrincipal: hookOf } = await import("./core/plugins.ts");
+  const { TOOL_NAMES: TOOL_NAMES_ALL } = await import("./tools.ts");
+  // These rows reach the core through ctx.call as each principal would: each context is declared with the principal's
+  // own scope and every core call, so its bound (SMD-5498) is that scope and lists every call, as before declarations.
+  const everyCall = (p: { scope: string }) => ({ scope: p.scope as "read" | "capture" | "write", calls: TOOL_NAMES_ALL });
   type PlugOut = { ok: boolean; value?: Record<string, unknown>; refusal?: Record<string, unknown> };
-  const asPlugin = (name: string) => ctxOf(name, { core: direct, principal: hookOf(name) });
+  const asPlugin = (name: string) => ctxOf(name, { core: direct, principal: hookOf(name) }, everyCall(hookOf(name)));
   const ownCapture = await asPlugin("agent-memory").call("capture_thought", { content: "[13] a plugin's own labelled thought", source: "agent-memory", metadata: { agent_memory_provenance: "generated" } }) as PlugOut;
   const plugOwnId = String(ownCapture.value?.id ?? "00000000-0000-4000-8000-000000005384");
   const [ownLabels] = await sql`SELECT metadata->>'source' AS source, metadata->>'agent_memory_provenance' AS provenance FROM thoughts WHERE id = ${plugOwnId}::uuid`;
@@ -2544,7 +2548,7 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
     `a plugin's own ctx.call captures under its name and its keys; another plugin's call is refused them, nothing written (${JSON.stringify(ownCapture)} | ${JSON.stringify(ownLabels)} | ${JSON.stringify(crossSource.refusal)} | ${JSON.stringify(crossKey.refusal)})`);
   // …and patches them, under a write key (review pass 1: no row held the update's exemption).
   const writePrincipal = { name: "writer", scope: "write", keyHash: "" } as unknown as Parameters<typeof direct.updateThought>[0];
-  const asPluginWriting = (name: string) => ctxOf(name, { core: direct, principal: writePrincipal });
+  const asPluginWriting = (name: string) => ctxOf(name, { core: direct, principal: writePrincipal }, everyCall(writePrincipal));
   const ownPatch = await asPluginWriting("agent-memory").call("update_thought", { id: plugOwnId, metadata_patch: { agent_memory_type: "decision" } }) as PlugOut;
   const crossPatch = await asPluginWriting("readwise").call("update_thought", { id: plugOwnId, metadata_patch: { agent_memory_provenance: "user_confirmed" } }) as PlugOut;
   const [patchedLabels] = await sql`SELECT metadata->>'agent_memory_type' AS type, metadata->>'agent_memory_provenance' AS provenance FROM thoughts WHERE id = ${plugOwnId}::uuid`;
@@ -2689,8 +2693,12 @@ console.log("\n[14] Open items through both doors (migration 117, SMD-3665 PR 2)
   // the plugin stamped on the envelope by the call and never an argument; it moves the due time and states a priority
   // on it; another plugin's hook may not touch it; with no row it opens nothing (ITEM_UNATTRIBUTED, no agent id).
   const { contextFor, hookPrincipal } = await import("./core/plugins.ts");
-  const hm2 = contextFor("home-maintenance", { core: direct, principal: hookPrincipal("home-maintenance") });
-  const fc = contextFor("family-calendar", { core: direct, principal: hookPrincipal("family-calendar") });
+  const { TOOL_NAMES: TOOL_NAMES_ALL } = await import("./tools.ts");
+  // These rows reach the core through ctx.call as each principal would: each context is declared with the principal's
+  // own scope and every core call, so its bound (SMD-5498) is that scope and lists every call, as before declarations.
+  const everyCall = (p: { scope: string }) => ({ scope: p.scope as "read" | "capture" | "write", calls: TOOL_NAMES_ALL });
+  const hm2 = contextFor("home-maintenance", { core: direct, principal: hookPrincipal("home-maintenance") }, everyCall(hookPrincipal("home-maintenance")));
+  const fc = contextFor("family-calendar", { core: direct, principal: hookPrincipal("family-calendar") }, everyCall(hookPrincipal("family-calendar")));
   type Out = { ok: boolean; value?: Record<string, unknown>; refusal?: Record<string, unknown> };
   const rowOpen = await hm2.call("open_item", { text: "omicron: replace the furnace filter", plugin_row: "task-7", due_at: "2026-11-01" }) as Out;
   const rowItem = rowOpen.value?.item as (I & { plugin: { name: string; row: string } | null }) | undefined;
@@ -2703,19 +2711,19 @@ console.log("\n[14] Open items through both doors (migration 117, SMD-3665 PR 2)
   // 117 decides, and a plugin row's item is the plugin's (review pass 1).
   const away = { name: "cap-away", scope: "capture", keyHash: "", agentUnresolved: "unreachable" } as unknown as Parameters<typeof direct.openItem>[0];
   const awayDirect = await direct.openItem(away, { text: "omicron: while the registry is away" } as never);
-  const awayPlugin = await contextFor("home-maintenance", { core: direct, principal: away }).call("open_item", { text: "omicron: a plugin row while the registry is away", plugin_row: "task-8" }) as Out;
+  const awayPlugin = await contextFor("home-maintenance", { core: direct, principal: away }, everyCall(away)).call("open_item", { text: "omicron: a plugin row while the registry is away", plugin_row: "task-8" }) as Out;
   // Review pass 2: decided after 117 answers. The hook key, its id not given, through a plugin on an item it opened
   // (no plugin row): told to retry, never a final "not yours"; through the plugin on its row's item, set_priority goes.
   const hookAway = { name: "hook", scope: "capture", keyHash: "", agentUnresolved: "unreachable" } as unknown as Parameters<typeof direct.openItem>[0];
-  const ownAway = await contextFor("home-maintenance", { core: direct, principal: hookAway }).call("update_item", { id: hookId, owner: "while away" }) as Out;
-  const prioAway = await contextFor("home-maintenance", { core: direct, principal: hookAway }).call("set_priority", { kind: "item", key: rowId, level: 2 }) as Out;
+  const ownAway = await contextFor("home-maintenance", { core: direct, principal: hookAway }, everyCall(hookAway)).call("update_item", { id: hookId, owner: "while away" }) as Out;
+  const prioAway = await contextFor("home-maintenance", { core: direct, principal: hookAway }, everyCall(hookAway)).call("set_priority", { kind: "item", key: rowId, level: 2 }) as Out;
   // SMD-3780: the registry set up wrong, or refusing, is final on the same item, each with its cause (claims' [10] and
   // priority's [11] read the set-up-wrong case too); and a read key's principal reaching a writer is READ_ONLY_KEY
   // naming the key, whether the core or 117 refuses it.
   const hookMisconfigured = { ...(hookAway as object), agentUnresolved: "misconfigured" } as unknown as Parameters<typeof direct.openItem>[0];
-  const ownMisconfigured = await contextFor("home-maintenance", { core: direct, principal: hookMisconfigured }).call("update_item", { id: hookId, owner: "while set up wrong" }) as Out;
+  const ownMisconfigured = await contextFor("home-maintenance", { core: direct, principal: hookMisconfigured }, everyCall(hookMisconfigured)).call("update_item", { id: hookId, owner: "while set up wrong" }) as Out;
   const hookRefused = { ...(hookAway as object), agentUnresolved: "refused" } as unknown as Parameters<typeof direct.openItem>[0];
-  const ownRefused = await contextFor("home-maintenance", { core: direct, principal: hookRefused }).call("update_item", { id: hookId, owner: "while refused" }) as Out;
+  const ownRefused = await contextFor("home-maintenance", { core: direct, principal: hookRefused }, everyCall(hookRefused)).call("update_item", { id: hookId, owner: "while refused" }) as Out;
   const readerDirect = await direct.openItem({ name: "reader", scope: "read", keyHash: "" } as unknown as Parameters<typeof direct.openItem>[0], { text: "omicron: a read key's item" } as never);
   const [stamp] = await sql`SELECT plugin, plugin_row FROM open_items WHERE item_id = ${rowId}::uuid`;
   assert(rowOpen.ok && rowItem?.plugin?.name === "home-maintenance" && rowItem.plugin.row === "task-7" && stamp?.plugin === "home-maintenance"
@@ -8757,6 +8765,128 @@ console.log("\n[45] What correcting a thought touches, through both doors (SMD-3
   } finally {
     // The citing note first: an active citation keeps its source from being deleted (042).
     for (const id of [reading, note, mention, deeper, summary, root]) if (id) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+  }
+}
+
+console.log("\n[46] The versions a capture read (SMD-5645 PR 1): capture_thought's derived_from_versions has the server write the new thought's support record, every derived_from source in no set (migration 182) at the version given (or its version now, where none is), coverage unknown, reading state none, so thought_impact reads it exact; a version keyed by a client_key follows it to its thought; a re-capture of another's text writes no record; a source moved since its version refuses the record and the thought stays read through derived_from; a capture-only key gets the record over the sources that exist and is told nothing of it, whether its text was new or not; beside support, or naming a source derived_from does not, it is refused before anything is written");
+{
+  type Rec = { found?: boolean; origin?: string; coverage?: string; state?: string; entries?: { sourceId: string; relation: string; set: number | null }[] };
+  const ins = async (content: string) => String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, '{}'::jsonb) RETURNING id`)[0].id);
+  const fpOf = async (id: string) => String((await sql`SELECT COALESCE(content_fingerprint, content_fingerprint_of(content)) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
+  const recordOf = async (id: string) => (await sql`SELECT payload FROM thought_facets WHERE thought_id = ${id}::uuid AND kind = 'support' AND valid_until IS NULL AND superseded_by IS NULL`)[0]?.payload as
+    { coverage: string; entries: { source_id: string; source_fingerprint: string; relation: string; set: number | null }[]; writer: { name?: string; scope?: string } } | undefined;
+  const made: string[] = [];
+  try {
+    const a = await ins("[46] versions: the design note"), b = await ins("[46] versions: the review of it");
+    made.push(a, b);
+    const fpA = await fpOf(a), fpB = await fpOf(b);
+
+    // A writer's capture: the record written, a at the version given, b (none given) at its version now, in no set.
+    const w = await rest("POST", "/v1/thoughts", { content: "[46] versions: a summary of the note and its review", derived_from: [a, b], derived_from_versions: { [a.toUpperCase()]: fpA.toUpperCase() } });
+    const wid = String(w.body.id); made.push(wid);
+    const wRec = await recordOf(wid);
+    const wSupport = (await rest("GET", `/v1/thoughts/${wid}/support`, undefined, KEYS.reader)).body as Rec;
+    const impact = (await rest("GET", `/v1/thoughts/${a}/impact`, undefined, KEYS.reader)).body as { entries: { id: string; via: string; exact: boolean; version: string | null }[] };
+    const viaA = impact.entries.find((e) => e.id === wid);
+    assert(w.status === 201 && (w.body.support as { ok?: boolean; unchanged?: boolean } | null)?.ok === true
+        && wRec?.coverage === "unknown" && wRec.entries.length === 2 && wRec.entries.every((e) => e.relation === "derived_from" && e.set === null)
+        && wRec.entries.find((e) => e.source_id === a)?.source_fingerprint === fpA && wRec.entries.find((e) => e.source_id === b)?.source_fingerprint === fpB
+        && wSupport.origin === "support" && wSupport.state === "none"
+        && viaA?.via === "support" && viaA.exact === true && viaA.version === "current",
+      `a writer's capture with versions: the server writes the record, both sources in no set, relation derived_from, the one given at its version (sent in capitals) and the other at its version now, coverage unknown; it reads state none (listed, not judged), and thought_impact reads the summary exact on the note (${JSON.stringify({ status: w.status, support: w.body.support, rec: wRec?.entries, via: viaA })})`);
+
+    // The note edited, then a capture naming its old version: the record refused SOURCE_MOVED, none written, the thought
+    // read through its derived_from; the writer is told so in its reply's support.
+    await sql`UPDATE thoughts SET content = '[46] versions: the design note, revised', content_fingerprint = content_fingerprint_of('[46] versions: the design note, revised') WHERE id = ${a}::uuid`;
+    const moved = await rest("POST", "/v1/thoughts", { content: "[46] versions: a summary written from the old note", derived_from: [a], derived_from_versions: { [a]: fpA } });
+    const mid = String(moved.body.id); made.push(mid);
+    const movedSupport = (await rest("GET", `/v1/thoughts/${mid}/support`, undefined, KEYS.reader)).body as Rec;
+    assert(moved.status === 201 && (moved.body.support as { ok?: boolean; error?: string } | null)?.error === "SOURCE_MOVED" && (await recordOf(mid)) === undefined
+        && movedSupport.origin === "derived_from",
+      `a source moved since the version given: no record (SOURCE_MOVED, said to a writer), the summary read through its derived_from (${JSON.stringify([moved.status, moved.body.support, movedSupport.origin])})`);
+
+    // A capture-only key: its derived_from trimmed to what exists, the record written over that, written as the key's;
+    // told nothing of it, over REST and MCP, and the same reply for a re-capture of the same text, which writes nothing.
+    const ghost = "46000000-0000-4000-8000-0000000000ff";
+    const fpA2 = await fpOf(a);
+    const hookBody = { content: "[46] versions: the hook's session summary", source: "claude-code", derived_from: [a, ghost], derived_from_versions: { [a]: fpA2, [ghost]: fpA2 } };
+    const hooked = await rest("POST", "/v1/thoughts", hookBody, KEYS.hook);
+    const hid = String(hooked.body.id); made.push(hid);
+    const hRec = await recordOf(hid);
+    const again = await rest("POST", "/v1/thoughts", hookBody, KEYS.hook);
+    const viaMcp = await mcp("capture_thought", { ...hookBody, content: "[46] versions: the hook's other session summary" }, KEYS.hook);
+    const mcpId = String((viaMcp.sc as { id?: string }).id ?? ""); if (mcpId) made.push(mcpId);
+    // Review pass 3: the versions a capture-only key sends are compared, not dropped: its capture naming the note's
+    // version from before the edit above writes no record (SOURCE_MOVED, unsaid to it), where the version now does.
+    const staleHook = await rest("POST", "/v1/thoughts", { content: "[46] versions: the hook's summary of the note as it was", source: "claude-code", derived_from: [a], derived_from_versions: { [a]: fpA } }, KEYS.hook);
+    const staleId = String(staleHook.body.id); made.push(staleId);
+    const staleRecord = await recordOf(staleId);
+    const recordsOnHid = Number((await sql`SELECT count(*)::int AS n FROM thought_facets WHERE thought_id = ${hid}::uuid AND kind = 'support'`)[0].n);
+    assert(hooked.status === 201 && hooked.body.support === null && again.status === 201 && again.body.support === null && String(again.body.id) === hid
+        && JSON.stringify(Object.keys(hooked.body).sort()) === JSON.stringify(Object.keys(again.body).sort())
+        && hRec?.entries.length === 1 && hRec.entries[0].source_id === a && hRec.entries[0].source_fingerprint === fpA2 && hRec.writer.scope === "capture"
+        && recordsOnHid === 1 && (viaMcp.sc as { support?: unknown }).support === null && !viaMcp.isError && (await recordOf(mcpId))?.entries.length === 1
+        && staleHook.status === 201 && staleHook.body.support === null && staleRecord === undefined,
+      `a capture-only key: the record written over the sources that exist (the absent one trimmed, as its derived_from is), stamped as the key's; its reply says nothing of it, the same keys for a fresh capture and a re-capture, which writes no second record; through MCP alike; and a version it names from before an edit is compared, so no record is written, unsaid (${JSON.stringify({ fresh: hooked.body.support, again: again.body.support, rec: hRec?.entries.length, writer: hRec?.writer, records: recordsOnHid })})`);
+
+    // Review pass 1. A reader names a source by its client_key: the version given under that name follows it to the
+    // thought. A capture-only key names one in capitals, its version too: both lowered, the version given recorded.
+    // A writer re-capturing a text another thought holds, with versions: no record on that thought, support null.
+    const keyedName = "46000000-0000-4000-8000-0000000000aa";
+    const keyed = String((await rest("POST", "/v1/thoughts", { content: "[46] versions: a note copied from another brain", client_key: keyedName })).body.id); made.push(keyed);
+    const fpKeyed = await fpOf(keyed);
+    const byKey = await rest("POST", "/v1/thoughts", { content: "[46] versions: a summary naming its source by client_key", derived_from: [keyedName], derived_from_versions: { [keyedName]: fpKeyed } });
+    made.push(String(byKey.body.id));
+    await sql`UPDATE thoughts SET content = '[46] versions: a note copied from another brain, revised', content_fingerprint = content_fingerprint_of('[46] versions: a note copied from another brain, revised') WHERE id = ${keyed}::uuid`;
+    const byKeyMoved = await rest("POST", "/v1/thoughts", { content: "[46] versions: a summary naming its source by client_key, after the edit", derived_from: [keyedName], derived_from_versions: { [keyedName]: fpKeyed } });
+    made.push(String(byKeyMoved.body.id));
+    const fpB2 = await fpOf(b);
+    const capsHook = await rest("POST", "/v1/thoughts", { content: "[46] versions: the hook's summary naming in capitals", derived_from: [b.toUpperCase()], derived_from_versions: { [b.toUpperCase()]: fpB2.toUpperCase() } }, KEYS.hook);
+    const capsId = String(capsHook.body.id); made.push(capsId);
+    // Captured through REST, so the brain holds its fingerprint and the second capture finds it (a raw insert leaves it null).
+    const bare = String((await rest("POST", "/v1/thoughts", { content: "[46] versions: a note no record names" })).body.id); made.push(bare);
+    const recaptured = await rest("POST", "/v1/thoughts", { content: "[46] versions: a note no record names", derived_from: [b], derived_from_versions: { [b]: fpB2 } });
+    const recordsOnBare = Number((await sql`SELECT count(*)::int AS n FROM thought_facets WHERE thought_id = ${bare}::uuid AND kind = 'support'`)[0].n);
+    // One source named twice, in two cases: one entry, so 173's once-in-no-set rule does not refuse the record.
+    const dup = await rest("POST", "/v1/thoughts", { content: "[46] versions: a summary naming its source twice", derived_from: [b, b.toUpperCase()], derived_from_versions: { [b]: fpB2 } });
+    made.push(String(dup.body.id));
+    const dupRec = await recordOf(String(dup.body.id));
+    assert((byKey.body.support as { ok?: boolean } | null)?.ok === true && (await recordOf(String(byKey.body.id)))?.entries[0]?.source_id === keyed
+        && (byKeyMoved.body.support as { error?: string } | null)?.error === "SOURCE_MOVED"
+        && (await recordOf(capsId))?.entries[0]?.source_id === b && (await recordOf(capsId))?.entries[0]?.source_fingerprint === fpB2
+        && String(recaptured.body.id) === bare && recaptured.body.support === null && recordsOnBare === 0
+        && (dup.body.support as { ok?: boolean } | null)?.ok === true && dupRec?.entries.length === 1,
+      `a version keyed by a client_key follows it to the thought it names (recorded, then refused SOURCE_MOVED once that thought is edited, so the version given was the one compared); a capture-only key's name and version in capitals are lowered and recorded; a writer's re-capture of a text another thought holds writes no record there; one source named twice is one entry (${JSON.stringify([byKey.body.support, byKeyMoved.body.support, recaptured.body.support, recordsOnBare, dup.body.support])})`);
+
+    // Review pass 2: a caller's own support record may name a derived_from source in no set beside a set (migration
+    // 182), and is judged on its sets alone: the consulted source is listed, and never makes a set fall.
+    const mixed = await rest("POST", "/v1/thoughts", { content: "[46] versions: a conclusion resting on one source, another consulted",
+      support: { entries: [{ source_id: a, relation: "supports", set: 1 }, { source_id: b, relation: "derived_from", set: null }], coverage: "complete" } });
+    made.push(String(mixed.body.id));
+    const mixedRead = (await rest("GET", `/v1/thoughts/${String(mixed.body.id)}/support`, undefined, KEYS.reader)).body as Rec & { sets?: { set: number }[] };
+    assert((mixed.body.support as { ok?: boolean } | null)?.ok === true && mixedRead.state === "supported" && mixedRead.sets?.length === 1
+        && mixedRead.entries?.find((e) => e.sourceId === b)?.set === null,
+      `a caller's support record names a derived_from source in no set beside set 1: written, judged on set 1 alone, the consulted source listed in no set (${JSON.stringify([mixed.status, mixed.body.support, mixedRead.state, mixedRead.sets])})`);
+
+    // Refused before anything is written: beside support; a name derived_from does not hold; a fingerprint not hex.
+    const before = Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[46] versions: refused%'`)[0].n);
+    const withSupport = await rest("POST", "/v1/thoughts", { content: "[46] versions: refused beside support", derived_from: [b], derived_from_versions: { [b]: fpB }, support: { entries: [{ source_id: b, relation: "supports", set: 1 }], coverage: "complete" } });
+    const stray = await rest("POST", "/v1/thoughts", { content: "[46] versions: refused, a stray name", derived_from: [b], derived_from_versions: { [a]: fpA } });
+    const strayMcp = await mcp("capture_thought", { content: "[46] versions: refused, a stray name over MCP", derived_from: [b], derived_from_versions: { [a]: fpA } }, KEYS.hook);
+    const badFp = await rest("POST", "/v1/thoughts", { content: "[46] versions: refused, not hex", derived_from: [b], derived_from_versions: { [b]: "z".repeat(64) } });
+    // Two versions of one source (review pass 1): one name in two cases, from a capture-only key; and for a reader, an
+    // id and the client_key of one thought.
+    const twoCases = await rest("POST", "/v1/thoughts", { content: "[46] versions: refused, two cases", derived_from: [b], derived_from_versions: { [b]: fpB, [b.toUpperCase()]: "0".repeat(64) } }, KEYS.hook);
+    const twoNames = await rest("POST", "/v1/thoughts", { content: "[46] versions: refused, two names", derived_from: [keyed, keyedName], derived_from_versions: { [keyed]: fpKeyed, [keyedName]: "0".repeat(64) } });
+    const after = Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[46] versions: refused%'`)[0].n);
+    assert(withSupport.status === 400 && withSupport.body.code === "REFUSED_DERIVED_VERSIONS" && withSupport.body.reason === "with_support"
+        && stray.status === 400 && stray.body.code === "REFUSED_DERIVED_VERSIONS" && stray.body.reason === "not_in_derived_from" && stray.body.value === a
+        && strayMcp.isError === true && (strayMcp.sc as { code?: string }).code === "REFUSED_DERIVED_VERSIONS" && strayMcp.text.includes("which `derived_from` does not")
+        && badFp.status === 400 && badFp.body.code === "REFUSED_INPUT" && before === 0 && after === 0
+        && twoCases.status === 400 && twoCases.body.reason === "two_versions" && twoNames.status === 400 && twoNames.body.reason === "two_versions" && twoNames.body.value === keyed,
+      `refused before any write: beside support (with_support), a name derived_from does not hold (not_in_derived_from, the name said; a capture-only key's own argument, over MCP too), a fingerprint not hex (REFUSED_INPUT), and two versions of one source, by two cases of a name or two names of a thought (two_versions) (${JSON.stringify([withSupport.status, withSupport.body.reason, stray.body.reason, (strayMcp.sc as { code?: string }).code, badFp.status, after, twoCases.body.reason, twoNames.body.reason])})`);
+  } finally {
+    for (const id of made.reverse()) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
   }
 }
 

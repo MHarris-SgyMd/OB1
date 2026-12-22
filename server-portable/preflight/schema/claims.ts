@@ -608,8 +608,13 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
                             ('support_of', (SELECT p.prosrc LIKE '%ob1:support-reads-forgotten-sources%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.support_of(uuid)'))),
                             ('support_dependents', (SELECT p.prosrc LIKE '%ob1:support-reads-forgotten-sources%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.support_dependents(uuid,integer)'))),
                             ('thought_support_entries', pg_get_viewdef(to_regclass('public.thought_support_entries')) LIKE '%ob1_forget_stripped%')
-                          ) x(n, ok) WHERE x.ok IS NOT TRUE) AS before_181`)
-      .then((r) => r as (GrantsRow & { has_view: boolean; has_181: boolean; before_181: string[] })[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+                          ) x(n, ok) WHERE x.ok IS NOT TRUE) AS before_181,
+                   -- 182 (SMD-5645): the two bodies that admit a derived_from source in no set, by their marker.
+                   ARRAY(SELECT x.n FROM (VALUES
+                            ('thought_facets_validate', (SELECT p.prosrc LIKE '%ob1:derived-from-in-no-set%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.thought_facets_validate()'))),
+                            ('record_support', (SELECT p.prosrc LIKE '%ob1:derived-from-in-no-set%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.record_support(uuid,jsonb)')))
+                          ) x(n, ok) WHERE x.ok IS NOT TRUE) AS before_182`)
+      .then((r) => r as (GrantsRow & { has_view: boolean; has_181: boolean; before_181: string[]; before_182: string[] })[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
     const sp = Array.isArray(sRows) ? sRows[0] : null;
     const missing = sp ? [...sp.missing, ...(sp.has_view ? [] : ["the view thought_support_entries"])] : [];
     if (!sp) {
@@ -619,11 +624,23 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
     } else if (missing.length) {
       add("support", "fail", `migration 173's ${missing.join(", ")} missing under 173's signature; capture_thought's and update_thought's support, thought_support and thought_dependents call them`,
           ledgerRemedy("173", "Apply db/migrations/173_support_records.sql."));
-    } else if (sp.has_181 && sp.before_181.length) {
+    } else if ((sp.has_181 && sp.before_181.length) || (sp.before_182.length && !(ledgerRead && !ledger.has("182")))) {
       // 173 applied by hand where 181 stands (SMD-5472): the reads are 173's again, and a source a forget stripped
-      // from a thought's derived_from vanishes from them instead of reading forgotten.
-      add("support", "warn", `${sp.before_181.join(", ")} ${sp.before_181.length === 1 ? "is" : "are"} 173's where 181 stands: a re-applied 173 put ${sp.before_181.length === 1 ? "it" : "them"} back, so a source a forget stripped from a thought's derived_from vanishes from the support reading instead of reading forgotten`,
-          ledgerRemedy("181", "Apply db/migrations/181_forget_and_support.sql."));
+      // from a thought's derived_from vanishes from them instead of reading forgotten. And 182 (SMD-5645, review pass
+      // 3): the validator and record_support without 182's marker refuse a derived_from source in no set, so every
+      // record the server writes from a capture's derived_from_versions is refused (BAD_RECORD), a capture-only key
+      // told nothing. Said where 182 stands or cannot be told from the ledger (a ledger read that stops before 182 is
+      // 182 not yet applied, the ledger row's to say); 173 re-applied over both says both, its remedy 181 then 182.
+      const reads181 = sp.has_181 && sp.before_181.length > 0;
+      const before182 = sp.before_182.length > 0 && !(ledgerRead && !ledger.has("182"));
+      const said181 = reads181 ? `${sp.before_181.join(", ")} ${sp.before_181.length === 1 ? "is" : "are"} 173's where 181 stands: a re-applied 173 put ${sp.before_181.length === 1 ? "it" : "them"} back, so a source a forget stripped from a thought's derived_from vanishes from the support reading instead of reading forgotten` : "";
+      const said182 = before182
+        ? `${sp.before_182.join(" and ")} ${sp.before_182.length === 1 ? "is" : "are"} from before migration 182 (182 not applied, or 173 re-applied by hand over it): a capture's derived_from_versions record names its sources in no set, which ${sp.before_182.length === 1 ? "it refuses" : "they refuse"}, so it is not written (BAD_RECORD; a capture-only key is told nothing)`
+        : "";
+      const APPLY_182 = "Apply db/migrations/182_derived_from_no_set.sql.";
+      add("support", "warn", [said181, said182].filter(Boolean).join("; and "),
+          reads181 ? ledgerRemedy("181", `Apply db/migrations/181_forget_and_support.sql.${before182 ? " Then apply db/migrations/182_derived_from_no_set.sql — it last defines thought_facets_validate and record_support, which 173 put back too." : ""}`)
+            : ledgerRemedy("182", APPLY_182));
     } else if (sp.ungranted?.length) {
       // support_dependents reads thought_facets and thoughts alone; support_of reads thought_facets, the
       // supersession pointers and the forgotten ledger; record_support reads all three (support_of among them)
