@@ -242,7 +242,7 @@ A ticket the runner takes meets every criterion below. The runner checks the fir
 * **The key.** `deploy/operator-key.ts` makes one on a stack that has none, as SETUP.md's "Configure" says. It writes the key to `~/.config/open-brain/operator.key` (0600) and nowhere else. On stable, run it with stable's env file and the compose command stable runs (its release overlay included); a command that is not the stack's own is refused.
 * **Approving.** `approve.ts <ticket>`:
   1. reads the ticket's title and description from Linear with the runner's own `linear.key`, which is the text the runner hashes at each tick;
-  2. shows them, and compares them with the brain's copy. When the copy is behind, it sends nothing and says to wait for board-sync's next pass;
+  2. shows them, and compares them with the brain's copy. When the copy is behind, it sends nothing and says to wait for board-sync's next pass. It reads the runner's own run records too, as the approval rule does: while the runner's draft PR on the ticket is open, or within ten minutes of its last run's end, an approval wouldn't count, so it sends nothing and says from when one would;
   3. asks, then approves with both hashes pinned, so the brain approves the text that was shown or refuses.
 
   `--policy` defaults to `maintainer`. `--reasons` defaults to a line timed to the second, so approving a ticket again replaces its approval with a new time, as a ticket the runner has run needs (an `unchanged` answer keeps the old time, and says so). `--yes` skips the question.

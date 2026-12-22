@@ -13,7 +13,9 @@
  * read of Linear (its `linear.key`), the text the runner hashes at each tick; they are shown, and once you say yes they
  * are pinned by their sha256 (`title_sha256`, `description_sha256`), so the brain approves that text or refuses. Before
  * it asks, it compares them with the brain's copy (board-sync's, which lags Linear by up to a pass): where they differ,
- * it sends nothing and says to wait for the copy, since the brain would refuse the pins.
+ * it sends nothing and says to wait for the copy, since the brain would refuse the pins. It reads the runner's own run
+ * records too (approvals.ts `lastRuns`, the rule's own read): while the runner's draft PR on the ticket is open, or
+ * within the rule's ten minutes of its last run's end, an approval wouldn't count, so it sends nothing and says when.
  *
  * The brain is the runner's own, the config's `restUrl` (the stable brain's REST core). The key is the operator's, at
  * `--key-file` (by default ~/.config/open-brain/operator.key, which deploy/operator-key.ts writes): a regular file of
@@ -31,7 +33,10 @@ import { join, resolve } from "node:path";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { linearClient, type Gql } from "../../db/linear-api.ts";
 import { KEY_FILES, RUNNER_DIR, START_FLAGS, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, startFlagsProblem } from "./dry-run.ts";
+import { lastRuns } from "./approvals.ts";
+import { APPROVAL_CLOCK_MARGIN_MS } from "./select.ts";
 import { SAFE_REQUEST, TIME_LIMITS, sha256Text, type Config, type Fetch } from "./facts.ts";
+import { DEFAULT_STATE, startRecord, updateRecord, runDir } from "./record.ts";
 import { isObject, printable, shownText } from "./guard.ts";
 
 const START = `bun ${START_FLAGS.join(" ")} scripts/agent-runner/approve.ts`;
@@ -60,6 +65,8 @@ export type Io = {
   argv: string[];
   env: Record<string, string | undefined>;
   runnerDir: string;
+  /** The runner's state, where its run records are (record.ts DEFAULT_STATE). */
+  state: string;
   home: string;
   execArgv: string[];
   cwd: string;
@@ -124,10 +131,13 @@ export function parseArgs(argv: string[]): Opts | { error: string } {
   const m = mode as Mode;
   if (m.kind !== "approve" && (o.policy !== null || o.reasons !== null || o.yes)) return { error: "--policy, --reasons and --yes are for an approval" };
   // Counted in UTF-16 units, as the server's schema counts them (zod's max): an emoji is two.
-  if (o.policy !== null && (o.policy.trim() === "" || o.policy.length > 100)) return { error: "--policy is 1 to 100 characters (an emoji counts two)" };
-  if (o.reasons !== null && (o.reasons.trim() === "" || o.reasons.length > 1000)) return { error: "--reasons is 1 to 1000 characters (an emoji counts two)" };
+  if (o.policy !== null && (visible(o.policy) === "" || o.policy.length > 100)) return { error: "--policy is 1 to 100 characters (an emoji counts two)" };
+  if (o.reasons !== null && (visible(o.reasons) === "" || o.reasons.length > 1000)) return { error: "--reasons is 1 to 1000 characters (an emoji counts two)" };
   return { mode: m, ...o };
 }
+
+/** A text as the server keeps it (174, core/approvals.ts cleanText): with the marks that don't show deleted and white space closed; "" is none. */
+const visible = (s: string): string => s.replace(/[\u00AD\u200B\u2060\uFEFF]/g, "").replace(/\s+/g, " ").trim();
 
 /** The operator's key from its file, refused unless the file is private and the key of keygen.ts's shape; never shown. */
 export function readOperatorKey(path: string): string {
@@ -146,12 +156,13 @@ function fail(message: string): never {
 type Answer = { status: number; body: unknown };
 
 /** One call on the brain's REST core: the key in its header, never followed past a redirect, under the request's time limit. */
-export function brainCall(fetchImpl: Fetch, base: string, key: string): (method: "GET" | "POST" | "DELETE", path: string, body?: unknown) => Promise<Answer> {
+export function brainCall(fetchImpl: Fetch, base: string, key: string, mask: (s: string) => string = (s) => s): (method: "GET" | "POST" | "DELETE", path: string, body?: unknown) => Promise<Answer> {
   return async (method, path, body) => {
     const headers: Record<string, string> = { "x-brain-key": key, Accept: "application/json" };
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const res = await fetchImpl(`${base}${path}`, { ...SAFE_REQUEST, method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(TIME_LIMITS.request) });
-    const text = await res.text();
+    // Masked whole, before anything is parsed or cut: a key cut in two by a shortened line would no longer match.
+    const text = mask(await res.text());
     try {
       return { status: res.status, body: JSON.parse(text) };
     } catch {
@@ -250,10 +261,11 @@ export async function main(io: Io): Promise<number> {
   if (!cfg.restUrl) return refuse("the runner's config names no restUrl, the stable brain's REST core: the approvals are made there");
   const base = cfg.restUrl.replace(/\/+$/, "");
   const fetchSafe = noRedirect(io.fetch);
-  const call = brainCall(fetchSafe, base, key);
-  // A key a server echoed is still never printed (review of the dry run's rule: every answer is masked).
+  // A key a server echoed is still never printed (review of the dry run's rule: every answer is masked), and is masked
+  // in each answer whole, before it is cut.
   const secrets = [key, linearKey].filter((k): k is string => !!k);
   const mask = (s: string) => secrets.reduce((t, k) => t.split(k).join("<a key>"), s);
+  const call = brainCall(fetchSafe, base, key, mask);
   const say = (s: string) => io.out(mask(s));
   const sayErr = (s: string) => io.err(mask(s));
   try {
@@ -316,6 +328,32 @@ export async function main(io: Io): Promise<number> {
     if (differs.length) {
       sayErr(shownText(`approve: the brain's copy (of Linear's ${copy.linearUpdatedAt ?? "unknown time"}) differs from this text in its ${differs.join(" and ")}: board-sync hasn't copied the edit yet, and the brain would refuse the pins. Run this again after its next pass. Nothing sent`, 400));
       return 1;
+    }
+    // The runner's own runs on the ticket, as its rule reads them (select.ts approvalVerdict).
+    const runs = lastRuns(io.state);
+    if ("unreadable" in runs) say(shownText(`note: the runner's run records can't be read (${runs.unreadable}), so whether it ran ${mode.ticket} lately isn't checked; the runner holds every ticket while they can't be read`, 300));
+    else {
+      const held = runs.held.get(mode.ticket);
+      const last = runs.last.get(mode.ticket);
+      if (held) {
+        sayErr(shownText(`approve: ${held}, so the runner holds ${mode.ticket} whatever its approvals. Nothing sent`, 300));
+        return 1;
+      }
+      if (last && last.endsAt === null) {
+        sayErr(shownText(`approve: the runner's run ${last.run} on ${mode.ticket} is published and its draft PR open: an approval given now won't count after the PR ends. Nothing sent`, 300));
+        return 1;
+      }
+      if (last && last.endsAt !== null) {
+        const from = Date.parse(last.endsAt) + APPROVAL_CLOCK_MARGIN_MS;
+        if (!Number.isFinite(from)) {
+          sayErr(shownText(`approve: when the runner's run ${last.run} on ${mode.ticket} ended can't be read, so no approval would count. Nothing sent`, 300));
+          return 1;
+        }
+        if (io.now().getTime() <= from) {
+          sayErr(shownText(`approve: the runner's run ${last.run} on ${mode.ticket} ended at ${last.endsAt}; it counts an approval given more than ${APPROVAL_CLOCK_MARGIN_MS / 60_000} minutes after, from ${new Date(from + 1000).toISOString()}. Run this again then. Nothing sent`, 300));
+          return 1;
+        }
+      }
     }
     if (!parsed.yes) {
       const answer = await io.ask(`Approve this text of ${mode.ticket} for the agent runner? [y/N] `);
@@ -386,6 +424,7 @@ async function selfCheck(): Promise<number> {
   const KEY = "ab".repeat(32);
   const LINEAR_KEY = "lin_api_" + "Q".repeat(40);
   const keyFile = DEFAULT_KEY_FILE(home);
+  const state = DEFAULT_STATE(home);
   const writeSecret = (p: string, v: string) => {
     writeFileSync(p, v, { mode: 0o600 });
     chmodSync(p, 0o600);
@@ -430,7 +469,7 @@ async function selfCheck(): Promise<number> {
       return json(404, { error: "no such route in the stub" });
     };
     const io: Io = {
-      argv, env: {}, runnerDir, home, execArgv: [...START_FLAGS], cwd: root, fetch: fetchStub,
+      argv, env: {}, runnerDir, state, home, execArgv: [...START_FLAGS], cwd: root, fetch: fetchStub,
       ask: async (q) => { asked.push(q); return "y"; }, now: () => new Date("2026-12-22T12:00:00Z"),
       out: (s) => out.push(s), err: (s) => err.push(s), ...over,
     };
@@ -447,12 +486,13 @@ async function selfCheck(): Promise<number> {
   // The arguments.
   {
     const errs: string[] = [];
-    const code = await main({ argv: ["--bogus"], env: {}, runnerDir: root, home: root, execArgv: [], cwd: root, fetch: async () => new Response(""), ask: async () => null, now: () => new Date(), out: () => {}, err: (s) => errs.push(s) });
+    const code = await main({ argv: ["--bogus"], env: {}, runnerDir: root, state: root, home: root, execArgv: [], cwd: root, fetch: async () => new Response(""), ask: async () => null, now: () => new Date(), out: () => {}, err: (s) => errs.push(s) });
     await ok(() => code === 2 && errs.length === 2 && errs[0].includes("unknown option --bogus") && errs[1] === USAGE, "a refused argument is said on one line, and the usage after it whole");
   }
   await ok(() => "error" in parseArgs([]) && "error" in parseArgs(["smd"]) && "error" in parseArgs(["SMD-1", "SMD-2"]) && "error" in parseArgs(["--withdraw"]) && "error" in parseArgs(["--list", "--withdraw", "SMD-1"]), "no ticket, a malformed one, two, --withdraw without one, and two modes are refused");
   await ok(() => "error" in parseArgs(["--withdraw", "SMD-1", "--yes"]) && "error" in parseArgs(["--list", "--policy", "p"]) && "error" in parseArgs(["SMD-1", "--policy", "x".repeat(101)]) && "error" in parseArgs(["SMD-1", "--reasons", " "]) && "error" in parseArgs(["SMD-1", "--bogus"]), "--yes and --policy away from an approval, a policy past 100 characters, blank reasons and an unknown option are refused");
   await ok(() => "error" in parseArgs(["SMD-0042"]) && "error" in parseArgs(["S-1"]) && "error" in parseArgs([`${"A".repeat(17)}-1`]) && "error" in parseArgs(["--withdraw", "SMD-0"]) && !("error" in parseArgs(["AB-1"])) && !("error" in parseArgs([`${"A".repeat(16)}-1234567890`])), "a ticket key is held to the brain's rule: a team key of 2 to 16, a number with no leading zero");
+  await ok(() => "error" in parseArgs(["SMD-1", "--policy", "\u200B\u200B"]) && "error" in parseArgs(["SMD-1", "--reasons", " \uFEFF "]), "a policy or reasons of marks that don't show alone are refused, as the server would keep none");
   await ok(() => "error" in parseArgs(["SMD-1", "--policy", "\u{1F600}".repeat(51)]) && !("error" in parseArgs(["SMD-1", "--policy", "\u{1F600}".repeat(50)])), "--policy's 100 is counted in UTF-16 units, as the server's schema counts it: 51 emoji are refused, 50 taken");
   await ok(() => {
     const p = parseArgs([" smd-42 ", "--policy", "docs", "--yes"]);
@@ -536,10 +576,30 @@ async function selfCheck(): Promise<number> {
     await ok(() => agentDecider.code === 0 && agentDecider.out.some((l) => l.includes("counts only an operator's approval")) && !r.out.some((l) => l.includes("counts only")), "a declared decider of agent kind is approved, with a note that the runner counts only an operator's; an operator's has none");
     const schema = await run(["SMD-42", "--yes"], { ...matching, approve: { status: 400, body: { code: "REFUSED_INPUT", issues: [{ path: ["policy"], message: "Too big" }] } } });
     await ok(() => schema.code === 1 && schema.err.join(" ").includes("REFUSED_INPUT") && schema.err.join(" ").includes("Too big"), "a schema refusal says its issues");
+    const longEcho = await run(["SMD-42", "--yes"], { ...matching, approve: { status: 500, body: { code: "INTERNAL", message: `${"x".repeat(360)}${KEY}` } } });
+    await ok(() => longEcho.code === 1 && !longEcho.all.includes(KEY.slice(0, 16)), "a key echoed where the printed line is cut is masked before the cut: not even its head is printed");
     const echoed = await run(["SMD-42", "--yes"], { ...matching, approve: { status: 500, body: { code: "INTERNAL", message: `boom ${KEY} and ${LINEAR_KEY}` } } });
     await ok(() => echoed.code === 1 && neverShown(echoed) && echoed.err.join(" ").split("<a key>").length === 3, "a key a server echoes back, the operator's or the runner's Linear key, is masked in what is printed");
     const down = await run(["SMD-42", "--yes"], matching, { fetch: async (url) => { if (url.startsWith("https://api.linear.app/")) throw new Error("connect ECONNREFUSED"); return new Response("{}"); } });
     await ok(() => down.code === 1 && down.err.join(" ").includes("ECONNREFUSED"), "a request that fails ends 1, saying why");
+  }
+
+  // The runner's own runs on the ticket.
+  {
+    const rec = (run: string, ticket: string, set: (r: import("./record.ts").RunRecord) => void) => {
+      startRecord(state, { run, ticket, base: "b", branch: `agent/${ticket.toLowerCase()}-x` });
+      updateRecord(runDir(state, run), set);
+    };
+    rec("2026-12-22T10-00-00-000Z", "SMD-42", (r) => { r.startedAt = "2026-12-22T10:00:00.000Z"; r.outcome = "work-failure"; r.endedAt = "2026-12-22T11:55:00.000Z"; });
+    const soon = await run(["SMD-42", "--yes"], matching);
+    const later = await run(["SMD-42", "--yes"], matching, { now: () => new Date("2026-12-22T12:05:01Z") });
+    await ok(() => soon.code === 1 && soon.posts.length === 0 && soon.err.join(" ").includes("from 2026-12-22T12:05:01") && later.code === 0 && later.posts.length === 1, "within ten minutes of the runner's last run's end nothing is sent, saying from when an approval counts; after, it is approved");
+    rec("2026-12-22T11-00-00-000Z", "SMD-42", (r) => { r.startedAt = "2026-12-22T11:00:00.000Z"; r.pr = 7; r.outcome = null; });
+    const open = await run(["SMD-42", "--yes"], matching, { now: () => new Date("2026-12-23T12:00:00Z") });
+    await ok(() => open.code === 1 && open.posts.length === 0 && open.err.join(" ").includes("draft PR open"), "while the runner's draft PR on the ticket is open nothing is sent");
+    const otherTicket = await run(["SMD-42", "--yes"], { ...matching, issue: issue() }, { argv: ["SMD-42", "--yes"], state: join(root, "no-state") });
+    await ok(() => otherTicket.code === 0, "with no run records at all, the ticket is approved");
+    rmSync(state, { recursive: true, force: true });
   }
 
   // Withdraw and list.
@@ -570,6 +630,7 @@ if (import.meta.main) {
       argv: process.argv.slice(2),
       env: process.env,
       runnerDir: RUNNER_DIR,
+      state: DEFAULT_STATE(homedir()),
       home: homedir(),
       execArgv: process.execArgv,
       cwd: process.cwd(),

@@ -6,9 +6,11 @@
  *   1. guards: no key file yet; a name of keygen.ts's alphabet that neither MCP_ACCESS_KEYS nor the registry knows (the
  *      registry reads a known name as a rotation, and set_agent_kind would reclassify it); one MCP_ACCESS_KEYS line on
  *      one line, whose entries parse as the servers parse them; and the compose command the stack's own: its api is
- *      there (`ps -q api`), and compose's `--dry-run up -d api` would recreate or create nothing, so the recreate in
- *      step 4 changes the api's keys alone (a command missing one of the stack's files, a release's overlay say, would
- *      put another api in its place);
+ *      there (`ps -q api`), and compose's `--dry-run up -d api`, asked for plain progress, says the api is running and
+ *      would recreate or create nothing, so the recreate in step 4 changes the api's keys alone (a command missing one of
+ *      the stack's files, a release's overlay say, would put another api in its place). The dry run reads what that up
+ *      would touch, the api and what it depends on: a file that changes only other services (the proxy's /api route)
+ *      passes, and the up leaves those services as they are;
  *   2. the key: 32 random bytes as hex, keygen.ts's way, written to the key file (0600, made new, never through a link)
  *      and nowhere else, never printed;
  *   3. the env file: a copy (0600) under ~/.local/share/open-brain/backups, then `<name>:write:<sha256>` appended to
@@ -20,9 +22,13 @@
  *   5. the registry: set_agent_kind(<name>, 'operator'), and the kind read back.
  *
  * A failure in steps 2 to 4, or an interrupt (SIGINT, SIGTERM) there, puts the env file back, recreates the api and
- * removes the key file, in this process's own flow: an interrupt is noted, the step it came in ends, and the undo
- * follows, each part of it tried whatever the one before did, and said. From step 5 the key stands: a failed or
- * interrupted classification is said with the psql call to make by hand.
+ * removes the key file this run made, in this process's own flow: an interrupt is noted, the step it came in ends, and
+ * the undo follows, each part of it tried whatever the one before did, and said. The env file is put back only while it
+ * still holds this run's edit, and nothing else's. From step 5 the key stands: a classification that isn't read back is said,
+ * interrupted or not, with the psql call to make by hand. Each command has a time limit (the up 10 minutes, the rest a minute), so
+ * a hung one fails its step. The compose command's children share this process's group, so a terminal's Ctrl-C reaches
+ * them too: the step they were in fails, and a second Ctrl-C can end the undo's own up, which then says to run the
+ * stack's up again.
  *
  *   bun --no-env-file deploy/operator-key.ts --env-file deploy/.env [--name maintainer] [--key-file PATH] -- <compose command…>
  *   bun deploy/operator-key.ts --self-check
@@ -35,8 +41,8 @@
  * --no-env-file: Bun loads a `.env` in the working directory into this process's environment, which the compose
  * command inherits, and compose reads the shell's values over the env file's. Without it the command is refused.
  *
- * Exit 0 with the key made and classified, 1 when a step failed (what was undone said), 130 when interrupted (undone
- * likewise), 2 for a refused argument, start or guard, with nothing changed.
+ * Exit 0 with the key made and classified, 1 when a step failed (what was undone said), 130 or 143 when interrupted by
+ * SIGINT or SIGTERM (undone likewise), 2 for a refused argument, start or guard, with nothing changed.
  */
 
 import { randomBytes } from "node:crypto";
@@ -67,12 +73,15 @@ export type Io = {
   execArgv: string[];
   home: string;
   cwd: string;
-  /** Runs a command: `quiet` keeps its output from the terminal (and returns it); `stdin` is written to it, then closed. */
-  run: (cmd: string[], opts: { quiet: boolean; stdin?: string }) => Promise<Ran>;
+  /**
+   * Runs a command: `quiet` keeps its output from the terminal (and returns it); `stdin` is written to it, then closed;
+   * `env` is laid over this process's environment; past `timeoutMs` it is killed and ends 124.
+   */
+  run: (cmd: string[], opts: { quiet: boolean; stdin?: string; env?: Record<string, string>; timeoutMs: number }) => Promise<Ran>;
   sleep: (ms: number) => Promise<void>;
   now: () => Date;
-  /** Calls `noted` at each SIGINT or SIGTERM until the returned function is called; the process is not ended by them meanwhile. */
-  onInterrupt: (noted: () => void) => () => void;
+  /** Calls `noted` with the signal's exit code (130 for SIGINT, 143 for SIGTERM) at each one until the returned function is called; the process is not ended by them meanwhile. */
+  onInterrupt: (noted: (exitCode: number) => void) => () => void;
   out: (s: string) => void;
   err: (s: string) => void;
 };
@@ -131,9 +140,23 @@ export function withEntry(text: string, entry: string): string | { error: string
   return lines.join("\n");
 }
 
-/** Whether compose's `--dry-run` output says it would recreate or create a container: the command is not the stack's own. */
-export function dryRunChanges(output: string): string[] {
-  return output.split("\n").map((l) => l.trim()).filter((l) => /^Container \S+ (Recreate|Create)\b/.test(l));
+/** The time limits: the api's up, and every other command. */
+export const UP_TIMEOUT_MS = 600_000;
+export const RUN_TIMEOUT_MS = 60_000;
+
+/**
+ * What compose's `--dry-run up -d api` says, read with plain progress: `changes`, each line saying a container would be
+ * recreated or created (the command is not the stack's own), and `apiRunning`, whether a line says the api's container
+ * is running, the positive control: output this doesn't read (another progress form, a quiet one, nothing) has none, so
+ * it refuses rather than passing. As measured on Docker Compose v5.8.1 (podman compose), 2026-12-22: ` Container
+ * <project>-api-1 Running` for the stack's own command, ` Container <project>-postgres-1 Recreate` for another file set.
+ */
+export function readDryRun(output: string): { changes: string[]; apiRunning: boolean } {
+  const lines = output.split("\n").map((l) => l.trim());
+  return {
+    changes: lines.filter((l) => /\bContainer\s+\S+\s+(Recreated?|Creat(e|ed|ing))\b/.test(l)),
+    apiRunning: lines.some((l) => /\bContainer\s+\S*-api-\d+\s+Running\b/.test(l)),
+  };
 }
 
 /** Runs the steps; see the header. */
@@ -157,7 +180,7 @@ export async function main(io: Io): Promise<number> {
   const { name, compose } = parsed;
   const envFile = resolve(io.cwd, parsed.envFile);
   const keyFile = parsed.keyFile ? resolve(io.cwd, parsed.keyFile) : DEFAULT_KEY_FILE(io.home);
-  const psql = (sql: string) => io.run([...compose, "exec", "-T", "postgres", "psql", "-U", "postgres", "-d", "openbrain", "-XAt", "-v", "ON_ERROR_STOP=1", "-c", sql], { quiet: true });
+  const psql = (sql: string) => io.run([...compose, "exec", "-T", "postgres", "psql", "-U", "postgres", "-d", "openbrain", "-XAt", "-v", "ON_ERROR_STOP=1", "-c", sql], { quiet: true, timeoutMs: RUN_TIMEOUT_MS });
 
   // 1. Guards: nothing is changed until they pass.
   io.out("== 1  guards");
@@ -176,41 +199,54 @@ export async function main(io: Io): Promise<number> {
   const records = parseKeyRecords(at.inner);
   if (records.problems.length) return refuse(`MCP_ACCESS_KEYS has ${records.problems.length} entr${records.problems.length === 1 ? "y" : "ies"} the servers refuse: fix the file first (the entries are not printed)`);
   if (records.keys.some((k) => k.name === name)) return refuse(`MCP_ACCESS_KEYS already lists ${name}: choose another --name`);
-  const api = await io.run([...compose, "ps", "-q", "api"], { quiet: true });
+  const api = await io.run([...compose, "ps", "-q", "api"], { quiet: true, timeoutMs: RUN_TIMEOUT_MS });
   if (api.code !== 0 || !api.stdout.trim()) return refuse(`the compose command finds no api container (ps exited ${api.code}): is the stack up, and is the command its own?`);
-  const dry = await io.run([...compose, "--dry-run", "up", "-d", "api"], { quiet: true });
-  if (dry.code !== 0) return refuse(`compose's --dry-run up -d api exited ${dry.code} (its words are not printed, since they can quote the env file's values): this needs Docker Compose 2.17 or later`);
-  const changes = dryRunChanges(`${dry.stdout}\n${dry.stderr}`);
-  if (changes.length) return refuse(`the compose command is not the stack's own as it runs now: an up of the api would ${changes.join("; ")}. Give the command the stack was brought up with (its files, profiles and project), or bring the stack up to date first`);
+  // Plain progress and no colour, whatever the caller's environment sets: the form readDryRun reads.
+  const dry = await io.run([...compose, "--dry-run", "up", "-d", "api"], { quiet: true, env: { COMPOSE_PROGRESS: "plain", COMPOSE_ANSI: "never" }, timeoutMs: RUN_TIMEOUT_MS });
+  if (dry.code !== 0) return refuse(`compose's --dry-run up -d api exited ${dry.code} (its words are not printed, since they can quote the env file's values): the command may be wrong, or its compose may have no --dry-run (Docker Compose has it from 2.17)`);
+  const read = readDryRun(`${dry.stdout}\n${dry.stderr}`);
+  if (read.changes.length) return refuse(`the compose command is not the stack's own as it runs now: an up of the api would ${read.changes.join("; ")}. Give the command the stack was brought up with (its files, profiles and project), or bring the stack up to date first`);
+  if (!read.apiRunning) return refuse("compose's dry run of up -d api said nothing this reads as the api running (a --progress in the command, or a compose whose output differs): give the command without --progress, as the stack's up is run");
   const known = await psql(`SELECT count(*) FROM ob1_agents WHERE label = '${name}'`);
   if (known.code !== 0) return refuse(`the registry could not be read through the compose command (psql exited ${known.code}): is the stack up, and is the command its own?`);
   if (known.stdout.trim() !== "0") return refuse(`the registry already has an agent named ${name} (a known name reads as a rotation): choose another --name`);
   io.out(`no key file, no entry and no agent named ${name}; MCP_ACCESS_KEYS has ${records.keys.length} entries; the compose command's up would change nothing as the stack stands`);
 
   // From here an interrupt is noted, never obeyed mid-step: the flow below ends the step and undoes.
-  let interrupted = false;
-  const offInterrupt = io.onInterrupt(() => {
+  let interrupted = 0;
+  const offInterrupt = io.onInterrupt((exitCode) => {
     if (!interrupted) io.err("operator-key: interrupted: ending this step, then undoing what was done");
-    interrupted = true;
+    interrupted ||= exitCode;
   });
   let keyMade = false;
   let envChanged = false;
   const backups = BACKUPS(io.home);
   const stamp = io.now().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
   const copy = join(backups, `${basename(real)}-pre-operator-key-${stamp}`);
+  /** The env file as this run wrote it: the undo puts the copy back only over this, never over another hand's edit. */
+  let written: string | null = null;
   /** Puts back what steps 2 to 4 changed, each part tried whatever the one before did, and says what it could not. */
   const undo = async (): Promise<void> => {
     if (envChanged) {
+      let restored = false;
       try {
-        replaceFile(real, readFileSync(copy, "utf8"));
-        io.err(`operator-key: ${envFile} put back from ${copy}`);
+        if (readFileSync(real, "utf8") !== written) {
+          io.err(`operator-key: ${envFile} was changed by another hand since this run's edit, so it was NOT put back: remove the ${name} entry from MCP_ACCESS_KEYS by hand (the file before this run is ${copy}), then run the stack's up`);
+        } else {
+          replaceFile(real, readFileSync(copy, "utf8"));
+          restored = true;
+          io.err(`operator-key: ${envFile} put back from ${copy}`);
+        }
       } catch (e) {
         io.err(`operator-key: ${envFile} was NOT put back (${(e as Error).message}): copy ${copy} over it by hand, then run the stack's up`);
       }
-      const up = await io.run([...compose, "up", "-d", "api"], { quiet: false });
-      io.err(up.code === 0 ? "operator-key: the api recreated on the file put back" : `operator-key: the api's recreate after the restore exited ${up.code}: run the stack's up again`);
+      if (restored) {
+        const up = await io.run([...compose, "up", "-d", "api"], { quiet: false, timeoutMs: UP_TIMEOUT_MS });
+        io.err(up.code === 0 ? "operator-key: the api recreated on the file put back" : `operator-key: the api's recreate after the restore exited ${up.code}: run the stack's up again`);
+      }
     }
-    if (keyMade || existsSync(keyFile)) {
+    // Only the file this run made: another run's, made between the guard and this run's open, is that run's.
+    if (keyMade) {
       try {
         rmSync(keyFile, { force: true });
         io.err(`operator-key: ${keyFile} removed; the key was never usable`);
@@ -220,10 +256,10 @@ export async function main(io: Io): Promise<number> {
     }
   };
   const failed = async (m: string): Promise<number> => {
-    io.err(`operator-key: ${interrupted ? "interrupted" : m}`);
+    io.err(`operator-key: ${interrupted ? `interrupted${m ? `; ${m}` : ""}` : m}`);
     await undo();
     offInterrupt();
-    return interrupted ? 130 : 1;
+    return interrupted || 1;
   };
 
   try {
@@ -253,22 +289,23 @@ export async function main(io: Io): Promise<number> {
     chmodSync(copy, 0o600);
     if (readFileSync(real, "utf8") !== text) return await failed(`${envFile} changed since it was read: run this again`);
     replaceFile(real, edited);
+    written = edited;
     envChanged = true;
     io.out(`MCP_ACCESS_KEYS: ${records.keys.length} entries -> ${records.keys.length + 1}; the file before is ${copy} (0600)`);
-    const cfg = await io.run([...compose, "config", "--quiet"], { quiet: true });
+    const cfg = await io.run([...compose, "config", "--quiet"], { quiet: true, timeoutMs: RUN_TIMEOUT_MS });
     if (interrupted) return await failed("");
     if (cfg.code !== 0) return await failed(`compose refuses the edited env file (exit ${cfg.code}; its words are not printed, since they can quote the file's values: \`${compose.join(" ")} config --quiet\` prints them)`);
 
     // 4. The api, and whoami from inside it.
     io.out("== 4  the api");
-    const up = await io.run([...compose, "up", "-d", "api"], { quiet: false });
+    const up = await io.run([...compose, "up", "-d", "api"], { quiet: false, timeoutMs: UP_TIMEOUT_MS });
     if (interrupted) return await failed("");
     if (up.code !== 0) return await failed(`the api's recreate exited ${up.code}`);
     const deadline = io.now().getTime() + WHOAMI_WAIT_MS;
     let last = "no answer";
     let who: { status: number; name: unknown } | null = null;
     while (io.now().getTime() < deadline) {
-      const r = await io.run([...compose, "exec", "-T", "api", "bun", "-e", WHOAMI_SCRIPT], { quiet: true, stdin: `${key}\n` });
+      const r = await io.run([...compose, "exec", "-T", "api", "bun", "-e", WHOAMI_SCRIPT], { quiet: true, stdin: `${key}\n`, timeoutMs: RUN_TIMEOUT_MS });
       if (interrupted) return await failed("");
       if (r.code !== 0) last = `the api's container answered no exec (exit ${r.code})`;
       else {
@@ -291,15 +328,16 @@ export async function main(io: Io): Promise<number> {
   } catch (e) {
     return await failed(`a step failed: ${(e as Error).message}`);
   }
-  offInterrupt();
 
-  // 5. The registry: from here the key stands.
+  // 5. The registry: from here the key stands. The handler stays, so an interrupt here is said too.
   io.out("== 5  the registry");
+  // What landed decides, not whether a signal came: a classification read back operator is done, interrupted or not.
   const kind = await psql(`SELECT set_agent_kind('${name}', 'operator')->>'ok'`);
-  const read = kind.code === 0 ? await psql(`SELECT kind FROM ob1_agents WHERE label = '${name}'`) : null;
-  if (kind.code !== 0 || kind.stdout.trim() !== "true" || read?.stdout.trim() !== "operator") {
-    io.err(`operator-key: the key stands, but it was not classified operator. Run: ${compose.join(" ")} exec -T postgres psql -U postgres -d openbrain -c "SELECT set_agent_kind('${name}', 'operator')"`);
-    return 1;
+  const kindRead = kind.code === 0 ? await psql(`SELECT kind FROM ob1_agents WHERE label = '${name}'`) : null;
+  offInterrupt();
+  if (kind.code !== 0 || kind.stdout.trim() !== "true" || kindRead?.stdout.trim() !== "operator") {
+    io.err(`operator-key: ${interrupted ? "interrupted: " : ""}the key stands, but its classification as operator was not read back. Run: ${compose.join(" ")} exec -T postgres psql -U postgres -d openbrain -c "SELECT set_agent_kind('${name}', 'operator')"`);
+    return interrupted || 1;
   }
   io.out(`${name}: kind operator`);
   io.out(`done. Approve with: bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/approve.ts <ticket>${parsed.keyFile ? ` --key-file ${keyFile}` : ""}`);
@@ -370,13 +408,19 @@ async function selfCheck(): Promise<number> {
   await ok(() => withEntry("MCP_ACCESS_KEYS=a:read:x,\n", "n:write:c") === "MCP_ACCESS_KEYS=a:read:x,n:write:c\n" && withEntry("export MCP_ACCESS_KEYS=''\n", "n:write:c") === "export MCP_ACCESS_KEYS='n:write:c'\n" && withEntry('MCP_ACCESS_KEYS="a:read:x, "\n', "n:write:c") === 'MCP_ACCESS_KEYS="a:read:x,n:write:c"\n', "unquoted with a trailing comma, an empty quoted export, and a trailing comma and space each take the entry once");
   await ok(() => withEntry("A=1\r\nMCP_ACCESS_KEYS=a:read:x\r\nB=2\r\n", "n:write:c") === "A=1\r\nMCP_ACCESS_KEYS=a:read:x,n:write:c\r\nB=2\r\n", "a file with CRLF line ends keeps the edited line's \\r");
   await ok(() => "error" in (withEntry("A=1\n", "e") as object) && "error" in (withEntry("MCP_ACCESS_KEYS=a\nMCP_ACCESS_KEYS=b\n", "e") as object) && "error" in (withEntry('MCP_ACCESS_KEYS="a,\nb"\n', "e") as object) && "error" in (withEntry("MCP_ACCESS_KEYS=a # me\n", "e") as object), "no line, two lines, a value across lines and a comment are refused, to be added by hand");
-  await ok(() => dryRunChanges(" Container x-api-1 Running \n Container x-postgres-1 Running ").length === 0 && dryRunChanges(" Container x-api-1 Running \n Container x-postgres-1 Recreate \n Container x-postgres-1 Recreated ").length === 1 && dryRunChanges(" Container x-api-1 Create ").length === 1, "compose's dry run reads as a change only where a container would be recreated or created (as measured on podman's compose, 2026-12-22)");
+  {
+    const own = readDryRun(" Container ob1-5658-api-1 Running \n Container ob1-5658-postgres-1 Running \n Container ob1-5658-migrate-1 Started ");
+    const other = readDryRun(" Container ob1-5658-api-1 Running \n Container ob1-5658-postgres-1 Recreate \n Container ob1-5658-postgres-1 Recreated ");
+    await ok(() => own.apiRunning && own.changes.length === 0 && other.apiRunning && other.changes.length === 2, "compose's dry run as measured on podman's compose, 2026-12-22: the stack's own command reads as the api running and no change; another file set as a recreate");
+    await ok(() => ["DRY-RUN MODE -  Container x-postgres-1  Recreate", "Container x-api-1   Creating", "Container x-api-1 Created", " Container x-api-1 Create "].every((l) => readDryRun(`Container x-api-1 Running\n${l}`).changes.length === 1), "a recreate or a create reads as a change whatever the spacing or a prefix, in each of its words");
+    await ok(() => !readDryRun("").apiRunning && !readDryRun('{"id":"Container x-api-1","status":"Recreate"}').apiRunning && !readDryRun(" Container x-mcp-1 Running ").apiRunning && !readDryRun(" Container x-api-1 Recreate ").apiRunning, "nothing, a json progress line, another service running, or the api recreated is no positive control: such output refuses");
+  }
 
-  type Signal = "up" | "whoami" | "config";
+  type Signal = "up" | "whoami" | "config" | "classify";
   type World = {
     known?: string; psqlCode?: number; configCode?: number; upCodes?: number[]; ps?: string; dryRun?: { code: number; out: string };
     whoami?: (stdin: string, env: string) => { status: number; name: string | null } | "exec-fails"; kindOk?: string; kindRead?: string;
-    signalAt?: Signal; loseBackup?: boolean; editDuringGuards?: string;
+    signalAt?: Signal; signalCode?: number; loseBackup?: boolean; editDuringGuards?: string; keyFileDuringGuards?: string; editAfterWrite?: string;
   };
   let n = 0;
   const sandbox = () => {
@@ -393,34 +437,44 @@ async function selfCheck(): Promise<number> {
   const run = async (s: ReturnType<typeof sandbox>, world: World, argv?: string[], over: Partial<Io> = {}) => {
     const calls: string[][] = [];
     const stdins: string[] = [];
+    const envs: (Record<string, string> | undefined)[] = [];
     const out: string[] = [];
     const err: string[] = [];
     let ups = 0;
-    let noted: (() => void) | null = null;
+    let noted: ((exitCode: number) => void) | null = null;
     let t = Date.parse("2026-12-22T12:00:00Z");
-    const signal = (at: Signal) => { if (world.signalAt === at && noted) noted(); };
+    const signal = (at: Signal) => { if (world.signalAt === at && noted) noted(world.signalCode ?? 130); };
     const io: Io = {
       argv: argv ?? ["--env-file", s.envFile, "--", "stub-compose", "-p", "x"],
       execArgv: ["--no-env-file"], home: s.home, cwd: s.dir,
       run: async (cmd, opts) => {
         calls.push(cmd);
         if (opts.stdin !== undefined) stdins.push(opts.stdin);
+        envs.push(opts.env);
         const rest = cmd.slice(3).join(" ");
         const ran = (code: number, stdout = ""): Ran => ({ code, stdout, stderr: "" });
         if (rest === "ps -q api") return ran(0, world.ps ?? "abc123\n");
         if (rest === "--dry-run up -d api") {
           if (world.editDuringGuards) writeFileSync(s.envFile, world.editDuringGuards);
+          if (world.keyFileDuringGuards) {
+            mkdirSync(dirname(s.keyFile), { recursive: true });
+            writeFileSync(s.keyFile, world.keyFileDuringGuards, { mode: 0o600 });
+          }
           return { code: world.dryRun?.code ?? 0, stdout: "", stderr: world.dryRun?.out ?? " Container x-api-1 Running \n Container x-postgres-1 Running \n" };
         }
         if (rest.startsWith("exec -T postgres psql")) {
           const sql = cmd.at(-1) as string;
           if (sql.startsWith("SELECT count(*)")) return ran(world.psqlCode ?? 0, `${world.known ?? "0"}\n`);
-          if (sql.startsWith("SELECT set_agent_kind")) return ran(0, `${world.kindOk ?? "true"}\n`);
+          if (sql.startsWith("SELECT set_agent_kind")) {
+            signal("classify");
+            return ran(0, `${world.kindOk ?? "true"}\n`);
+          }
           if (sql.startsWith("SELECT kind")) return ran(0, `${world.kindRead ?? "operator"}\n`);
           return ran(3);
         }
         if (rest === "config --quiet") {
           if (world.loseBackup) rmSync(BACKUPS(s.home), { recursive: true, force: true });
+          if (world.editAfterWrite) writeFileSync(s.envFile, `${readFileSync(s.envFile, "utf8")}${world.editAfterWrite}`);
           signal("config");
           return ran(world.configCode ?? 0);
         }
@@ -444,7 +498,7 @@ async function selfCheck(): Promise<number> {
     const code = await main(io);
     const all = [...out, ...err].join("\n");
     const keyText = existsSync(s.keyFile) ? readFileSync(s.keyFile, "utf8").trim() : null;
-    return { code, calls, stdins, out, err, all, keyText, env: readFileSync(s.envFile, "utf8") };
+    return { code, calls, stdins, envs, out, err, all, keyText, env: readFileSync(s.envFile, "utf8") };
   };
   const backupsOf = (s: ReturnType<typeof sandbox>) => (existsSync(BACKUPS(s.home)) ? readdirSync(BACKUPS(s.home)) : []);
   const label = (c: string[]) => (c.slice(3, 5).join(" ") === "exec -T" ? (c[5] === "api" ? "whoami" : `psql ${/^SELECT (count|set_agent_kind|kind)/.exec(String(c.at(-1)))?.[1]}`) : c.slice(3).join(" "));
@@ -463,6 +517,7 @@ async function selfCheck(): Promise<number> {
     await ok(() => JSON.stringify(order) === JSON.stringify(["ps -q api", "--dry-run up -d api", "psql count", "config --quiet", "up -d api", "whoami", "psql set_agent_kind", "psql kind"]), `the order: the api there, the dry run, the registry guard, config, up, whoami, classify, read back (${order.join(" → ")})`);
     await ok(() => r.calls.every((c) => c[0] === "stub-compose" && c[1] === "-p" && c[2] === "x"), "every command is the given compose command's");
     await ok(() => r.stdins.length === 1 && r.stdins[0] === `${key}\n`, "whoami is handed the new key on its standard input, and the stub answered only because the env file lists its hash");
+    await ok(() => r.envs[1]?.COMPOSE_PROGRESS === "plain" && r.envs[1]?.COMPOSE_ANSI === "never" && r.calls[1].slice(3).join(" ") === "--dry-run up -d api", "the dry run is asked for plain progress and no colour, whatever the caller's environment sets");
     await ok(() => !r.all.includes(key) && !r.calls.some((c) => c.join(" ").includes(key)), "the key is in no command's arguments and nothing printed");
     const again = await run(s, {});
     await ok(() => again.code === 2 && again.err.join(" ").includes("exists already") && again.calls.length === 0, "run again: refused at the key file, nothing asked");
@@ -492,7 +547,8 @@ async function selfCheck(): Promise<number> {
     const noApi = await run(s, { ps: "" });
     const notOwn = await run(s, { dryRun: { code: 0, out: " Container x-api-1 Running \n Container x-postgres-1 Recreate \n Container x-postgres-1 Recreated \n" } });
     const noDry = await run(s, { dryRun: { code: 1, out: "unknown flag: --dry-run" } });
-    await ok(() => noApi.code === 2 && noApi.err.join(" ").includes("no api container") && notOwn.code === 2 && notOwn.err.join(" ").includes("Container x-postgres-1 Recreate") && noDry.code === 2 && noDry.err.join(" ").includes("2.17") && !noDry.all.includes("unknown flag"), "no api container, a compose command whose up would recreate a container, and a compose with no --dry-run are refused (compose's words not printed)");
+    const quiet = await run(s, { dryRun: { code: 0, out: "" } });
+    await ok(() => noApi.code === 2 && noApi.err.join(" ").includes("no api container") && notOwn.code === 2 && notOwn.err.join(" ").includes("Container x-postgres-1 Recreate") && noDry.code === 2 && noDry.err.join(" ").includes("2.17") && !noDry.all.includes("unknown flag") && quiet.code === 2 && quiet.err.join(" ").includes("--progress"), "no api container, a compose command whose up would recreate a container, a compose with no --dry-run, and a dry run that says nothing it reads are refused (compose's words not printed)");
     writeFileSync(s.envFile, `MCP_ACCESS_KEYS=laptop:write:nothex\n`);
     const broken = await run(s, {});
     await ok(() => broken.code === 2 && broken.err.join(" ").includes("servers refuse") && !broken.all.includes("nothex"), "entries the servers refuse are refused, not printed");
@@ -500,7 +556,7 @@ async function selfCheck(): Promise<number> {
     symlinkSync(join(s.dir, "absent"), join(s.dir, "dangling"));
     const dangling = await run(s, {}, ["--env-file", s.envFile, "--key-file", join(s.dir, "dangling"), "--", "stub-compose", "-p", "x"]);
     await ok(() => dangling.code === 2 && dangling.err.join(" ").includes("exists already"), "a key file path that is a dangling link is refused, never written through");
-    await ok(() => [noFlag, listed, knownAgent, down, noApi, notOwn, noDry, broken, dangling].every((r) => r.keyText === null && !r.calls.some((c) => c.includes("config") || c.includes("up") && !c.includes("--dry-run"))) && readFileSync(s.envFile, "utf8") === ENV && backupsOf(s).length === 0, "every refusal leaves no key file, the env file as it was, no backup, and no config or up run");
+    await ok(() => [noFlag, listed, knownAgent, down, noApi, notOwn, noDry, quiet, broken, dangling].every((r) => r.keyText === null && !r.calls.some((c) => c.includes("config") || c.includes("up") && !c.includes("--dry-run"))) && readFileSync(s.envFile, "utf8") === ENV && backupsOf(s).length === 0, "every refusal leaves no key file, the env file as it was, no backup, and no config or up run");
   }
 
   // Failures and interrupts in steps 2 to 4 undo what was done.
@@ -513,6 +569,7 @@ async function selfCheck(): Promise<number> {
     ["an interrupt during config", { signalAt: "config" as const }, 130, 1],
     ["an interrupt during the up, the up ending 130", { signalAt: "up" as const, upCodes: [130, 0] }, 130, 2],
     ["an interrupt during whoami, while whoami takes the key", { signalAt: "whoami" as const }, 130, 2],
+    ["a SIGTERM during whoami", { signalAt: "whoami" as const, signalCode: 143 }, 143, 2],
   ] as [string, World, number, number][]) {
     const s = sandbox();
     const r = await run(s, world);
@@ -523,7 +580,7 @@ async function selfCheck(): Promise<number> {
     const s = sandbox();
     const r = await run(s, { loseBackup: true, configCode: 1 });
     const ups = r.calls.filter((c) => c.slice(3).join(" ") === "up -d api").length;
-    await ok(() => r.code === 1 && r.err.some((l) => l.includes("NOT put back")) && ups === 1 && r.keyText === null, "a restore that fails (the backup gone) is said, and the undo goes on: the api recreated, the key file removed");
+    await ok(() => r.code === 1 && r.err.some((l) => l.includes("NOT put back") && l.includes("by hand")) && ups === 0 && r.keyText === null, "a restore that fails (the backup gone) is said, with what to do by hand, and the undo goes on: the key file removed, and no recreate on a file still holding the entry");
   }
   {
     const s = sandbox();
@@ -531,11 +588,29 @@ async function selfCheck(): Promise<number> {
     await ok(() => r.code === 1 && r.err.some((l) => l.includes("changed since it was read")) && r.env === `${ENV}LATER=1\n` && r.keyText === null && !r.calls.some((c) => c.slice(3).join(" ") === "config --quiet"), "an env file edited by another hand after the guards read it is not overwritten: the key file removed, nothing else run");
   }
 
+  {
+    const s = sandbox();
+    const r = await run(s, { keyFileDuringGuards: "another run's key\n" });
+    await ok(() => r.code === 1 && r.keyText === "another run's key" && r.env === ENV && !r.err.some((l) => l.includes("removed")), "a key file another run made after the guard: this run fails at its open and leaves that file alone");
+  }
+  {
+    const s = sandbox();
+    const r = await run(s, { configCode: 1, editAfterWrite: "LATER=1\n" });
+    const ups = r.calls.filter((c) => c.slice(3).join(" ") === "up -d api").length;
+    await ok(() => r.code === 1 && r.env.endsWith("LATER=1\n") && r.env.includes("maintainer:write:") && r.err.some((l) => l.includes("changed by another hand")) && ups === 0 && r.keyText === null, "an env file edited by another hand after this run's edit is not overwritten by the undo: said, with the entry to remove, and no recreate");
+  }
+
   // Step 5: the key stands.
   {
     const s = sandbox();
     const r = await run(s, { kindRead: "agent" });
     await ok(() => r.code === 1 && r.keyText !== null && r.env !== ENV && r.err.join(" ").includes("set_agent_kind('maintainer', 'operator')"), "a classification that doesn't read back operator: the key stands, and the psql call to make is said");
+    const s2 = sandbox();
+    const i = await run(s2, { signalAt: "classify" });
+    await ok(() => i.code === 0 && i.keyText !== null && i.out.some((l) => l.includes("kind operator")), "an interrupt during a classification that lands and reads back operator: done, exit 0, since what landed decides");
+    const s3 = sandbox();
+    const j = await run(s3, { signalAt: "classify", kindOk: "false" });
+    await ok(() => j.code === 130 && j.keyText !== null && j.err.join(" ").includes("interrupted: the key stands") && j.err.join(" ").includes("set_agent_kind('maintainer', 'operator')"), "an interrupt during a classification that doesn't land: the key stands, and the interrupt and the psql call to make are said, exit 130");
   }
 
   // The real process: the file as `bun` runs it, a stub compose on PATH.
@@ -588,23 +663,32 @@ if (import.meta.main) {
       home: homedir(),
       cwd: process.cwd(),
       run: async (cmd, opts) => {
-        const p = Bun.spawn(cmd, { stdin: opts.stdin !== undefined ? "pipe" : "ignore", stdout: opts.quiet ? "pipe" : "inherit", stderr: opts.quiet ? "pipe" : "inherit" });
+        const p = Bun.spawn(cmd, { stdin: opts.stdin !== undefined ? "pipe" : "ignore", stdout: opts.quiet ? "pipe" : "inherit", stderr: opts.quiet ? "pipe" : "inherit", env: { ...process.env, ...opts.env } });
+        let timedOut = false;
+        const timer = setTimeout(() => {
+          timedOut = true;
+          p.kill();
+        }, opts.timeoutMs);
         if (opts.stdin !== undefined && p.stdin && typeof p.stdin !== "number") {
           p.stdin.write(opts.stdin);
           await p.stdin.end();
         }
         // Both pipes read at once, so a child filling one while the other is read can't stall.
         const [stdout, stderr] = opts.quiet ? await Promise.all([new Response(p.stdout as ReadableStream).text(), new Response(p.stderr as ReadableStream).text()]) : ["", ""];
-        return { code: await p.exited, stdout, stderr };
+        const code = await p.exited;
+        clearTimeout(timer);
+        return { code: timedOut ? 124 : code, stdout, stderr };
       },
       sleep: (ms) => Bun.sleep(ms),
       now: () => new Date(),
       onInterrupt: (noted) => {
-        process.on("SIGINT", noted);
-        process.on("SIGTERM", noted);
+        const int = () => noted(130);
+        const term = () => noted(143);
+        process.on("SIGINT", int);
+        process.on("SIGTERM", term);
         return () => {
-          process.off("SIGINT", noted);
-          process.off("SIGTERM", noted);
+          process.off("SIGINT", int);
+          process.off("SIGTERM", term);
         };
       },
       out: (s) => console.log(s),
