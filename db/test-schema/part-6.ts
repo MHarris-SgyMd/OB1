@@ -6818,7 +6818,7 @@ console.log("\n[163] Migration 180: forget_thought and support records (SMD-5472
     let cached: string;
     try { cached = await reapply(file).then(() => "applied", (e) => String((e as Error).message) + " | " + String((e as { hint?: string }).hint ?? "")); }
     finally { await db.exec(`ALTER SEQUENCE ${seq} CACHE 1`); }
-    assert(/needs thought_audit\.seq's sequence to hand out one value at a time \(CACHE 1\)[^|]* caches 20/.test(cached),
+    assert(/needs thought_audit\.seq's sequence to hand out one value at a time \(CACHE 1\)[^|]* caches 20 \| As the schema's owner: ALTER SEQUENCE \S+ CACHE 1; then run bun migrate\.ts again/.test(cached),
       `a cached audit sequence is refused by name (${cached.slice(0, 200)})`);
 
     // The helper runs as its owner, its search_path pinned, EXECUTE PUBLIC's: a role with no privilege on the audit log
