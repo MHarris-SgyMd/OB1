@@ -768,7 +768,8 @@ field. `plan_context`'s hits carry none (SMD-5233), nor do `search` and
 `search_thoughts`, `search_thoughts_keyword`, `list_thoughts` and `fetch` give
 each result its `window`, migration 183's reading of the valid window 179 put
 on the row: `from` (its stated start, else when it was captured), `until`
-(when it stopped holding, null while open, never before `from`) and
+(when it stopped holding, null while open; where a pointer closed it, never
+before `from`) and
 `closedBy` (the thought it closed at: the earliest-starting thought whose
 pointer names it, ties by the lower id, where `supersededBy` names the
 newest; null while open). A closed window is a label:

@@ -7434,9 +7434,9 @@ console.log("\n[166] Migration 183: the valid window on the reads — ob1_window
       `the validity read's window and ob1_windows_of's agree for every thought at every state: open, closed, a stated start with a tie, a pointer cleared before the pass, reopened, closed again (${compared} compared; ${parted.join(" | ").slice(0, 400)})`);
     // …and the validity read stands with the function gone (review pass 1: it called the function, and every
     // validity and revalidate call failed where the pages answer window: null).
-    await db.exec(`ALTER FUNCTION ob1_windows_of(uuid[]) RENAME TO ob1_windows_of_away_165`);
+    await db.exec(`ALTER FUNCTION ob1_windows_of(uuid[]) RENAME TO ob1_windows_of_away_166`);
     let without: V[] | string = "not read";
-    try { without = await read([A]); } catch (e) { without = (e as Error).message; } finally { await db.exec(`ALTER FUNCTION ob1_windows_of_away_165(uuid[]) RENAME TO ob1_windows_of`); }
+    try { without = await read([A]); } catch (e) { without = (e as Error).message; } finally { await db.exec(`ALTER FUNCTION ob1_windows_of_away_166(uuid[]) RENAME TO ob1_windows_of`); }
     assert(Array.isArray(without) && without[0].validity?.window?.closed_by === B && without[0].validity?.state === "superseded",
       `the validity read answers with its window where ob1_windows_of is gone: the rule is written out in its body (${typeof without === "string" ? without : J(without[0]?.validity?.window)})`);
     const ghost = "00000000-0000-4000-8000-0000000001a4";

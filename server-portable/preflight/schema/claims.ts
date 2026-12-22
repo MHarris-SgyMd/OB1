@@ -854,7 +854,14 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
           : { what: "ob1_windows_of(uuid[]) is closed to the server's role: every search, list and fetch result carries window: null, where the validity tool carries the window",
               remedy: GRANT_MARK_READ }
         : null;
-      const said = [tables, mark, window, pages].filter((x) => x !== null);
+      // Review pass 2: the ledger records the window reads' file and neither its function nor thought_validity's window
+      // stands (both taken back by hand): the pages carry window: null and the validity tool none, which no row above
+      // says, since each reads one piece against the other.
+      const gone = ledger.has(WINDOW_READS_FILE.slice(0, 3)) && !vl.has_windows && !vl.has_window
+        ? { what: `the ledger records ${WINDOW_READS_FILE.slice(0, 3)}, and neither its ob1_windows_of(uuid[]) nor thought_validity's window stands: every search, list and fetch result carries window: null, and the validity tool carries none`,
+            remedy: ledgerRemedy(WINDOW_READS_FILE.slice(0, 3), APPLY_149_WINDOW) }
+        : null;
+      const said = [tables, mark, window, pages, gone].filter((x) => x !== null);
       if (said.length) add("validity", "warn", `${tables ? "" : "thought_validity present, but "}${said.map((x) => x.what).join("; and ")}`, said.map((x) => x.remedy).join(" "));
       else add("validity", "ok", "thought_validity present; the server's role reads every table it reads");
     }

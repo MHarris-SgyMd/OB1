@@ -41,7 +41,7 @@ PR 2a of SMD-2011. The maintainer split PR 2 at its plan (2026-12-22): this PR i
 - test-schema [166] holds 183: the rule, the lag, the validity read's window beside an unmoved state, 165's body unchanged but for the window's three pieces, and a re-apply that changes nothing.
 - [150] now applies 165 itself, since 183 is the shipped read.
 
-**Review passes.** One pass, three readers (a cold read, a definitions and agent walkthrough, and a run-it reader over both doors), found one defect: the validity read failed whole without the pages' window function.
+**Review passes.** Two passes. The first (a cold read, a definitions and agent walkthrough, and a run-it reader over both doors) found one defect: the validity read failed whole without the pages' window function. The second (a reader of the first pass's fixes and of the merge with main, and an operator upgrading a filled brain to 183) found preflight silent where the ledger records 183 and neither of its pieces stands.
 
 | Pass | Finding | Caught | Fix |
 | --- | --- | --- | --- |
@@ -50,5 +50,7 @@ PR 2a of SMD-2011. The maintainer split PR 2 at its plan (2026-12-22): this PR i
 | 1 | The line promised a reopening for a closed window no pointer names, which an end written by hand never gets | cold-read | the line reworded |
 | 1 | A superseded thought's open window read, in the validity text, as contradicting its state | walkthrough | the line says the pass has not closed it yet |
 | 1 | The mutant that drops a failed read's catch crashed test-server rather than failing a row | mutant | [50]'s row catches a throw |
+| 2 | The ledger recorded 183, its function and thought_validity's window both gone, and preflight read ok | run-it | the validity row warns, the re-run its remedy |
+| 2 | An end the guard admits and JavaScript cannot read (an unsigned five-digit year) read as Expired | cold-read | read as not ended |
 
 **Follow-ups.** SMD-5664: fetch and search_thoughts_keyword carry no `supersededBy`, so before the window pass a superseded thought shows nothing there, and after it `closedBy` is the only pointer they give.

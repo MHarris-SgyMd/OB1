@@ -3395,12 +3395,13 @@ beside the state, moving none, by the same rule written out in its body, so
 the read needs no function beside `thoughts` (test-schema holds the two to
 one answer). A window lags its pointer until sleep's pass runs, so until then
 `closed_by` can be NULL on a closed window or name another thought than the
-one `until` came from; `until` is never before `from`. No grant changes: both
+one `until` came from; where the pass closed it, `until` is never before
+`from`. No grant changes: both
 read `thoughts` alone, and preflight's validity row warns where
 `ob1_windows_of` is missing or closed to the server's role (every page then
 carries `window: null`). 183 is `thought_validity`'s
 last definer: 149, 154 or 165 applied by hand over it puts back a read with
-no window, and preflight's remedies name it. A re-apply is a no-op.
+no window, and preflight's validity row says so. A re-apply is a no-op.
 test-schema [166].
 
 Migration 157 has the agenda name a blocked item at or above its first row's

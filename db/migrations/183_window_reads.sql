@@ -38,10 +38,11 @@
 --      PR 3's to decide.
 --
 -- THE WINDOW'S EDGES
---   `until` is never before `from` (179's clamp): where every thought
---   naming it began before it did, its window closes where it opened, a
---   window of no length, and closed_by's start is before `until`. With
---   sleep off, no window closes.
+--   Where the pass closed it, `until` is never before `from` (179's
+--   clamp): where every thought naming it began before it did, its window
+--   closes where it opened, a window of no length, and closed_by's start is
+--   before `until`. An end written by hand is whatever 179's check allows,
+--   and is never queued. With sleep off, no window closes.
 --
 -- THE LAG
 --   The window is the pass's (179): it closes at sleep's next idle poll or
@@ -152,7 +153,7 @@ AS $$
 $$;
 
 COMMENT ON FUNCTION ob1_windows_of(uuid[]) IS
-  'Each thought asked for that stands, with its valid window (SMD-2011): valid_from, else created_at (Work 6''s default, stated where the window is read); valid_until, NULL while open; closed_by, the earliest-starting thought (valid_from, else created_at; ties by id) whose supersedes names it, the one ob1_window_close_of takes the close from (not 068''s newest), NULL while the window is open. A thought not found has no row. until is never before from: where the thoughts naming it all began earlier, the window closes where it opened. The window lags its pointer until sleep''s window pass runs (179), and closed_by is read from the pointers standing at the call, so until then it can be null on a closed window or name a thought other than the one until came from. The rule the server''s labels read; thought_validity writes the same rule out. STABLE, SECURITY INVOKER. Migration 183 / SMD-2011.';
+  'Each thought asked for that stands, with its valid window (SMD-2011): valid_from, else created_at (Work 6''s default, stated where the window is read); valid_until, NULL while open; closed_by, the earliest-starting thought (valid_from, else created_at; ties by id) whose supersedes names it, the one ob1_window_close_of takes the close from (not 068''s newest), NULL while the window is open. A thought not found has no row. Where the pass closed it, until is never before from: where the thoughts naming it all began earlier, the window closes where it opened. The window lags its pointer until sleep''s window pass runs (179), and closed_by is read from the pointers standing at the call, so until then it can be null on a closed window or name a thought other than the one until came from. The rule the server''s labels read; thought_validity writes the same rule out. STABLE, SECURITY INVOKER. Migration 183 / SMD-2011.';
 
 -- ---------------------------------------------------------------------------
 -- 2. thought_validity — 165's body, carried whole, with the window

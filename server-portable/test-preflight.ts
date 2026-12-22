@@ -3804,7 +3804,7 @@ else {
   const THEN_WINDOWS_067 = ` Then apply db/migrations/${WINDOWS_067}: it last defines thought_validity (${MARK_067.slice(0, 3)}'s read, with the valid window beside the validity state), so ${MARK_067.slice(0, 3)} applied by hand leaves a read without the window.`;
   const WHY_067 = "151 last defines rebuild_derived (on 150's body, and so 067's), derivation_descendants and ob1_record_derivation, which 063 also holds, so 067 alone leaves bodies that requeue no stale tags row and know no settled part: a moved text sets no pending part stale and a part's write is refused;";
   assert(pre067.code === 0 && /!  lineage\s+every derived row has its lineage row, but rebuild_derived is from before 067 \(063 re-applied by hand over it\): a proposal the consolidation pass settled is kept as a person's decision on a later text move, so the pair is never judged again \(SMD-2297\)/.test(pre067.out)
-         && fix(pre067.out, "lineage").includes(`${CHAIN_067}, then db/migrations/${MARK_067} — ${WHY_067} ${STALE_PARTS_067.slice(0, 3)} amends three catalog comments 151 writes, which 151 alone leaves naming no removal of a part; and ${MARK_067.slice(0, 3)} last defines thought_validity, which ${STALE_PARTS_067.slice(0, 3)} also defines, so ${STALE_PARTS_067.slice(0, 3)} applied by hand leaves a validity read without the partly settled mark until ${MARK_067.slice(0, 3)} follows it (bun migrate.ts --reapply runs every file in order).${THEN_DECISIONS_067}${THEN_WINDOWS_067}`),
+         && fix(pre067.out, "lineage").includes(`${CHAIN_067}, then db/migrations/${MARK_067} — ${WHY_067} ${STALE_PARTS_067.slice(0, 3)} amends three catalog comments 151 writes, which 151 alone leaves naming no removal of a part; and ${MARK_067.slice(0, 3)} defines thought_validity, which ${STALE_PARTS_067.slice(0, 3)} also defines, so ${STALE_PARTS_067.slice(0, 3)} applied by hand leaves a validity read without the partly settled mark until ${MARK_067.slice(0, 3)} follows it (bun migrate.ts --reapply runs every file in order).${THEN_DECISIONS_067}${THEN_WINDOWS_067}`),
          `063 re-applied over 067 is a warning on rebuild_derived, naming 067, then the settled parts' file, the last definer of the three bodies 063 put back, then the stale parts' file, which amends three comments that file writes, then the partly settled file, the validity read's last definer, and after the chain the part decisions' file, the decision's, and last the window reads' file, the validity read's last definer since (${(pre067.out.split("\n").find((l) => /^\s*[✓✗!·]\s+lineage\s/.test(l)) ?? "").trim().slice(0, 200)}; ${fix(pre067.out, "lineage").trim().slice(0, 300)})`);
   // On a brain from before the parts' file, where the migrator applies it in its turn, the remedy is 067 then 150,
   // which last defines rebuild_derived there (SMD-2298).
@@ -4578,6 +4578,25 @@ else {
              && validityLine(pagesClosed.out).startsWith("!  validity") && validityLine(pagesClosed.out).includes("ob1_windows_of(uuid[]) is closed to the server's role: every search, list and fetch result carries window: null")
              && fix(pagesClosed.out, "validity").includes("GRANT EXECUTE ON FUNCTION <name> TO <role>") && !fix(pagesClosed.out, "validity").includes("db/migrations/"),
              `…and with the window reads' body standing, its function missing warns naming that file, and closed to the server's role warns with the grant (${validityLine(pagesMissing.out).slice(0, 160)} | ${validityLine(pagesClosed.out).slice(0, 160)})`);
+      // Review pass 2: the ledger records the window reads' file and neither piece stands (its function dropped, the
+      // partly settled file applied by hand over it): a warning, the re-run its remedy. Each row above reads one piece
+      // against the other, so this state read ok.
+      const windowLedgerAbsent = (await claims`SELECT to_regclass('schema_migrations') IS NULL AS absent`)[0].absent as boolean;
+      if (windowLedgerAbsent) await claims.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
+      const windowRowAdded = (await claims.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('${WINDOW_READS_FILE}', 'test') ON CONFLICT DO NOTHING RETURNING name`)).length > 0;
+      let bothGone: { out: string } = { out: "(not run)" };
+      try {
+        await claims.unsafe("DROP FUNCTION ob1_windows_of(uuid[])");
+        await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === PARTLY_SETTLED_FILE });
+        bothGone = await run({ ...SQL_ENV, DATABASE_URL: LIVE });
+      } finally {
+        await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === WINDOW_READS_FILE });
+        if (windowLedgerAbsent) await claims.unsafe(`DROP TABLE schema_migrations`);
+        else if (windowRowAdded) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '${WINDOW_READS_FILE}' AND sha256 = 'test'`);
+      }
+      assert(validityLine(bothGone.out).startsWith("!  validity") && validityLine(bothGone.out).includes(`the ledger records ${WINDOW_READS_FILE.slice(0, 3)}, and neither its ob1_windows_of(uuid[]) nor thought_validity's window stands`)
+             && /The ledger records that migration but the schema installed is older/.test(fix(bothGone.out, "validity")),
+             `…and where the ledger records the window reads' file and neither its function nor the validity read's window stands, a warning whose remedy is the re-run (${validityLine(bothGone.out).slice(0, 200)} | ${fix(bothGone.out, "validity").trim().slice(0, 120)})`);
       // The lineage census reads the parts too (PR 2b-2): a role that may not is told so in the coverage, the check
       // standing, where its read unasked made the whole row a skip; a brain without the table has no such clause.
       const lineageLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+lineage\s/.test(l))?.trim() ?? "(no lineage row)";

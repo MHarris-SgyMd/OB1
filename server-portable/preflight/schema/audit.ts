@@ -96,7 +96,7 @@ const THEN_WINDOW_READS = ` Then apply db/migrations/${WINDOW_READS_FILE}: it la
  * thought, the part decisions' form of the decision, and 183's window read.
  */
 const apply067 = (hasParts: boolean, hasPartsOn: boolean, hasPartDecisions: boolean, hasWindows: boolean): string =>
-  (!hasParts ? APPLY_067 : `${hasPartsOn ? APPLY_067_MARK : APPLY_067_PARTS}${hasPartDecisions ? THEN_PART_DECISIONS : ""}${hasPartsOn && hasWindows ? THEN_WINDOW_READS : ""}`);
+  (!hasParts ? APPLY_067 : `${hasPartsOn ? (hasWindows ? APPLY_067_MARK.replace("165 last defines thought_validity", "165 defines thought_validity") : APPLY_067_MARK) : APPLY_067_PARTS}${hasPartDecisions ? THEN_PART_DECISIONS : ""}${hasPartsOn && hasWindows ? THEN_WINDOW_READS : ""}`);
 
 /** The most capture rows without content the `audit events` census derives one by one; above it the line says "at least" and the pass is the remedy (SMD-2115). */
 const PAYLOAD_CENSUS_BOUND = 2000;

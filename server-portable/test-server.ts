@@ -16945,6 +16945,11 @@ console.log("\n[50] The valid window on each result (SMD-2011 PR 2a, migration 1
       && say.expiredLine({ window: { ...CLOSED, until: "2026-06-01T00:00:00.000Z" } }, at2026)?.startsWith("⚠ Expired ") === true
       && say.expiredLine({ window: { ...CLOSED, until: "infinity" } }, at2026)?.startsWith("⚠ Valid until ") === true && say.expiredLine({ window: { ...CLOSED, until: "-infinity" } }, at2026)?.startsWith("⚠ Expired ") === true,
     "an end still ahead reads Valid until, one at or before now Expired; infinity never ends and -infinity has");
+  // Review pass 2: a time the guard admits that JavaScript cannot read (an unsigned five-digit year, an hours-only
+  // offset) is not ended: it read as Expired.
+  assert(say.expiredLine({ window: { ...CLOSED, until: "10000-01-01T00:00:00+00:00" } }, at2026)?.startsWith("⚠ Valid until ") === true
+      && say.expiredLine({ window: { ...CLOSED, until: "2030-01-01T00:00:00+05" } }, at2026)?.startsWith("⚠ Valid until ") === true,
+    `a time JavaScript cannot read is not ended (${say.expiredLine({ window: { ...CLOSED, until: "10000-01-01T00:00:00+00:00" } }, at2026)})`);
   // Of no window's shape, read as not read: no line.
   const bad = [{ from: "Friday", until: null, closedBy: null }, { from: null, until: "soon", closedBy: B }, { from: null, until: null, closedBy: B }, { from: null, until: CLOSED.until, closedBy: "not-a-uuid" }, { until: null, closedBy: null }, "w", 7];
   assert(bad.every((w) => say.expiredLine({ window: w }) === null), "a window of no window's shape (a time that is none, a closer beside an open window, no from, not an object) gives no line");

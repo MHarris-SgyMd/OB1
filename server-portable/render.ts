@@ -541,9 +541,16 @@ export function expiredLine(h: { window?: unknown }, now: number = Date.now()): 
   const word = windowEnded(r.until, now) ? "⚠ Expired" : "⚠ Valid until";
   return r.closedBy ? `${word} ${r.until} — closed by ${r.closedBy}` : `${word} ${r.until} — no thought names it now (where its pointer was cleared, sleep's next window pass reopens it)`;
 }
-/** Whether a window's end has come: a time at or before now; `infinity`, never; `-infinity`, always. */
-const windowEnded = (until: string, now: number): boolean =>
-  until === "-infinity" || (until !== "infinity" && !(Date.parse(until) > now));
+/**
+ * Whether a window's end has come: a time at or before now; `infinity`, never; `-infinity`, always. A time the guard
+ * admits that JavaScript cannot read (a five-digit year unsigned, an hours-only offset) is not ended (review pass 2:
+ * it read as ended, so a far end printed Expired).
+ */
+const windowEnded = (until: string, now: number): boolean => {
+  if (until === "-infinity") return true;
+  const at = Date.parse(until);
+  return until !== "infinity" && !Number.isNaN(at) && at <= now;
+};
 /** The reply's note where a result's window was not read: its closed window, if any, is not labelled. */
 const WINDOWS_UNREAD = "⚠ Valid windows not read for some results: a thought whose window closed carries no `⚠ Expired` line there.";
 const WINDOWS_UNREAD_TITLE = "[window not read] ";
