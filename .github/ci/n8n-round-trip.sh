@@ -64,8 +64,6 @@ fi
 : "${OB1_SMOKE_CAPTURE_KEY:?OB1_SMOKE_CAPTURE_KEY is not set: .github/ci/full-stack-up.sh mints it}"
 
 OUT=${ROUND_TRIP_OUT:-${RUNNER_TEMP:-/tmp}/n8n-round-trip}
-# No slash at its end: a file is written beside this directory, by its name.
-OUT=${OUT%/}
 ENV_FILE=${ROUND_TRIP_ENV_FILE:-$PWD/.env}
 KIT=$(cd ../evals && pwd)/n8n-round-trip.ts
 HOP=ob1-round-trip-hop
@@ -255,29 +253,38 @@ fi
   echo "from the seed's end to the timing: $(($(now) - seeded_epoch)) s"
 } | tee -a "$OUT/facts.txt"
 
-code=0
+caller_code=0
 log_code=0
 kit_code=0
 kit_printed=yes
-on_egress --rm -e ROUND_TRIP_READ_KEY "$image" --no-install /n8n-round-trip.ts --time --calls "$CALLS" --rounds "$ROUNDS" --n8n-started "$n8n_started" ${n8n_healthy:+--n8n-healthy "$n8n_healthy"} --settle-asked "$SETTLE" --run "$run" > "$OUT/timings.json" || code=$?
-if [ -s "$OUT/timings.json" ]; then
+# A timings file is whole when it is one JSON value that holds its list of
+# turns and, for the kit's answer, what was read of n8n's log as well. An empty
+# file, a part of one, or any other value is not.
+whole_timings() {
+  [ -s "$1" ] && host_bun -e 'const t = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); if (!Array.isArray(t?.timings) || (process.argv[2] === "with-the-log" && !t.eventLog)) process.exit(1)' "$1" "${2:-}" 2> /dev/null
+}
+on_egress --rm -e ROUND_TRIP_READ_KEY "$image" --no-install /n8n-round-trip.ts --time --calls "$CALLS" --rounds "$ROUNDS" --n8n-started "$n8n_started" ${n8n_healthy:+--n8n-healthy "$n8n_healthy"} --settle-asked "$SETTLE" --run "$run" > "$OUT/timings.json" || caller_code=$?
+code=$caller_code
+if whole_timings "$OUT/timings.json"; then
   # n8n's own time for each workflow run, from its event log (SMD-5639): every
   # file of it, the ones n8n has rotated too, through a pipe to the kit, which
-  # prints each run's milliseconds and three counts and nothing else of it.
-  # The log holds payloads, so it is never printed and never written to a
-  # file outside n8n's container. The kit prints the timings again with the
-  # workflow runs, to a file beside the directory that is kept and not in it.
-  # That file takes the caller's file's place only when it is one whole JSON
-  # value, which is how the kit prints its answer. If the kit left nothing,
-  # or a part, the caller's timings stay as they are, the report says the log
-  # was not read, and the step fails whatever status the kit gave. A step cut
-  # off here leaves the caller's timings, whole, under their own name.
+  # prints each run's milliseconds, a count of the log's lines, of the lines not
+  # read and of the two workflows' runs, and nothing else of it. The log holds
+  # payloads, so it is never printed and never written to a file outside n8n's
+  # container. The kit prints the timings again with the workflow runs, to a
+  # file of its own in the kept directory, timings.with-workflow-runs.json.
+  # That file takes the caller's file's place only when it is whole. If the kit
+  # left nothing, a part, or something that is no timings file, the caller's
+  # timings stay as they are, the report says the log was not read, and the
+  # step fails whatever status the kit gave. A step cut off here leaves the
+  # caller's timings, whole, under their own name, and may leave the kit's
+  # file beside them, empty or whole.
   #
   # The kit's status is the one that counts: it is non-zero when a batch of a
   # turn that was a timing was not read, whatever stopped the log reaching it.
   # docker exec's own status is said and decides nothing, since a red run whose
   # n8n is gone has no batch to read.
-  with_runs="$OUT.with-workflow-runs.json"
+  with_runs="$OUT/timings.with-workflow-runs.json"
   set +e
   docker exec "$n8n_container" sh -c 'cat /home/node/.n8n/n8nEventLog*.log' | host_bun "$KIT" --workflow-runs "$OUT/timings.json" > "$with_runs"
   statuses=("${PIPESTATUS[@]}")
@@ -285,7 +292,7 @@ if [ -s "$OUT/timings.json" ]; then
   kit_code=${statuses[1]}
   log_code=$kit_code
   [ "${statuses[0]}" -eq 0 ] || echo "docker exec exited ${statuses[0]} as it read n8n's event log out of n8n's container"
-  if [ -s "$with_runs" ] && host_bun -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' "$with_runs" 2> /dev/null; then
+  if whole_timings "$with_runs" with-the-log; then
     mv "$with_runs" "$OUT/timings.json"
   else
     kit_printed=no
@@ -294,12 +301,19 @@ if [ -s "$OUT/timings.json" ]; then
   fi
   { host_bun "$KIT" --report "$OUT/timings.json"; echo; echo '```'; cat "$OUT/facts.txt"; echo '```'; } | tee "$OUT/report.md"
   [ -z "${GITHUB_STEP_SUMMARY:-}" ] || cat "$OUT/report.md" >> "$GITHUB_STEP_SUMMARY"
+else
+  # The caller prints its timings whole at its end, a failed call or not. With
+  # no whole timings there is no log to read them against and no report.
+  [ "$code" -ne 0 ] || code=1
+  echo "::error title=n8n round trip::the caller left no whole timings (it exited $caller_code): there is nothing to report"
 fi
-[ "$code" -eq 0 ] || echo "::error title=n8n round trip::the caller exited $code: a call failed, or the timing did not run"
-if [ "$log_code" -ne 0 ] && [ "$kit_printed" = yes ]; then
-  echo "::error title=n8n round trip::a batch's workflow runs were not read from n8n's event log (the kit exited $log_code): the report says which batch and why, beside the whole call's figures as the caller timed them"
-elif [ "$log_code" -ne 0 ]; then
+[ "$caller_code" -eq 0 ] || echo "::error title=n8n round trip::the caller exited $caller_code: a call failed, or the timing did not run"
+if [ "$kit_printed" = no ]; then
   echo "::error title=n8n round trip::the kit left no whole answer as it read n8n's event log (it exited $kit_code): the report has the caller's timings alone and names no batch, and the lines above the report may say what stopped the kit"
+elif [ "$log_code" -eq 1 ]; then
+  echo "::error title=n8n round trip::a batch's workflow runs were not read from n8n's event log: the report says which batch and why, beside the whole call's figures as the caller timed them"
+elif [ "$log_code" -ne 0 ]; then
+  echo "::error title=n8n round trip::the kit printed its answer and then exited $kit_code as it read n8n's event log: the report is written from that answer"
 fi
 [ "$code" -eq 0 ] || exit "$code"
 exit "$log_code"

@@ -35,7 +35,10 @@
 # log is piped to the kit, which keeps each run's milliseconds, a count of
 # the log's lines, of the lines not read and of the two workflows' runs, and
 # nothing else of it. A batch it could not read fails the step after the
-# report is written. A run says its own address, what started it and on which ref,
+# report is written. n8n keeps about 40 MB of that log, some 9,000 workflow
+# runs where the defaults make 2,520: with `calls` or `rounds` raised far
+# enough the first turns' events are gone and the run ends failed, though
+# every call answered. A run says its own address, what started it and on which ref,
 # which runner it had and its CPU, how
 # long n8n's image took to pull and n8n to be healthy from its start, and how
 # long after n8n's start and after its being healthy the timing began. Each
@@ -53,7 +56,7 @@ on:
   workflow_dispatch:
     inputs:
       calls:
-        description: "Timed calls a turn, one at a time and again eight at a time"
+        description: "Timed calls a turn, one at a time and again eight at a time (past about 1,000 at two rounds n8n's event log no longer holds the first turns, and the run ends failed: the kit's README says more)"
         required: false
         default: "300"
       rounds:
