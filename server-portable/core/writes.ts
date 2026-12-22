@@ -942,10 +942,11 @@ async function recordSupportOf(ctx: Ctx, principal: Principal, thought: string, 
  * row's derived_from holds (a capture-only key's trimmed to those that exist, before the write) in no set (182),
  * relation derived_from, at the version given, or with none at the version it holds now (record_support's rule for an
  * omitted fingerprint), coverage unknown: listed at its version and not judged, as derived_from is read (support
- * records' rows 9 and 17: derived_from means consulted; the maintainer, 2026-12-22). A source that
- * moved since the version given refuses the record (173's SOURCE_MOVED), and none is written: the thought stays read
- * through its derived_from (decision A). Null where none is written: a re-capture (or a database before 035, which
- * cannot say), no source left, or more than 200 sources once each is named once. The answer is writeSupport's; capture() keeps it from a key that cannot read.
+ * records' rows 9 and 17: derived_from means consulted; the maintainer, 2026-12-22). A source that moved since the
+ * version given refuses the record (173's SOURCE_MOVED), and none is written: the thought stays read through its
+ * derived_from (decision A, changes/smd-5645-pr-1.md). Null where none is written: a re-capture (or a database before
+ * 035, which cannot say), no source left, or more than 200 sources once each is named once. The answer is
+ * writeSupport's; capture() keeps it from a key that cannot read.
  */
 async function derivedRecord(ctx: Ctx, principal: Principal, captured: { id: string; existed?: boolean }, sources: string[] | undefined, versions: Map<string, string>, textWritten: string): Promise<Awaited<ReturnType<typeof writeSupport>> | null> {
   // existed absent (a database before 035) says nothing of whether the row is new: nothing is written.

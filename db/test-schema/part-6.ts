@@ -7255,7 +7255,7 @@ console.log("\n[165] Migration 182: a derived_from source in no set (SMD-5645) â
     const again = await record(d, [{ source_id: a, relation: "derived_from", set: null }, { source_id: b, relation: "derived_from", set: null }]);
     const twice = await record(d, [{ source_id: a, relation: "derived_from", set: null }, { source_id: a.toUpperCase(), relation: "derived_from", set: null }]);
     assert(again.ok === true && again.unchanged === true && twice.ok === false && twice.error === "BAD_RECORD" && /named once in a set: entry 2 names .* again in no set/.test(twice.reason ?? ""),
-      `the same record again is unchanged; one source twice in no set is refused BAD_RECORD, naming it (${J({ again, twice })})`);
+      `the same record again is unchanged; one source twice in no set is refused BAD_RECORD, its reason naming the second entry (${J({ again, twice })})`);
     // Every other relation still needs a set, a contradicting source still none; a numbered derived_from is a set still.
     const supportsNoSet = await record(d, [{ source_id: a, relation: "supports", set: null }]);
     const contradictsSet = await record(d, [{ source_id: a, relation: "contradicts", set: 1 }]);

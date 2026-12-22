@@ -2911,7 +2911,7 @@ argument writes it and two tools read it, over REST and MCP alike:
   coverage `unknown`. In no set, a source is listed at its version and not judged, as
   `derived_from` is read (`docs/support-records.md` rows 9 and 17: it means
   consulted), so the record reads state none and `thought_impact` reads the thought
-  exact. A source moved since its version is refused (`SOURCE_MOVED`), no record is
+  exact. A source moved since its version refuses the record (`SOURCE_MOVED`), none is
   written, and the thought stays read through its `derived_from`. A re-capture writes
   none, as it writes no `derived_from`; nor does a capture of more than 200 sources. A
   capture-only key's sources are trimmed to those that exist, as its `derived_from`

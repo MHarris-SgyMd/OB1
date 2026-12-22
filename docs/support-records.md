@@ -1,6 +1,6 @@
 # Support records: what a derived thought rests on, and which sources suffice (SMD-3896)
 
-A design record. **The maintainer decided its four choices on 2026-12-17**, before it was built (rows 1 to 4), a fifth the same day, which a review of the first pull request raised (row 11), a sixth on 2026-12-18, which its third review raised (row 9), four more on 2026-12-18 for the second pull request (rows 12 to 15), and two on 2026-12-19 for the third (rows 16 and 17). Rows 5 to 8 and 10 are the shapes the first pull request chose inside them. Migration 173 builds rows 1, 2 and 5 to 11 in SQL; the second pull request builds rows 3 and 12 to 15, the write argument and the reads; the third builds rows 16 and 17, the writers; row 4 is the split into pull requests. "Order" maps each piece to its pull request.
+A design record. **The maintainer decided its four choices on 2026-12-17**, before it was built (rows 1 to 4), a fifth the same day, which a review of the first pull request raised (row 11), a sixth on 2026-12-18, which its third review raised (row 9), four more on 2026-12-18 for the second pull request (rows 12 to 15), two on 2026-12-19 for the third (rows 16 and 17), and one on 2026-12-22 for SMD-5645, which replaces row 17 for the session-capture hook (row 18). Rows 5 to 8 and 10 are the shapes the first pull request chose inside them. Migration 173 builds rows 1, 2 and 5 to 11 in SQL; the second pull request builds rows 3 and 12 to 15, the write argument and the reads; the third builds rows 16 and 17, the writers; row 4 is the split into pull requests. "Order" maps each piece to its pull request.
 
 ## Terms
 
@@ -67,7 +67,7 @@ Measured on stable, read-only, 2026-12-17: 412 of 5,660 thoughts carry `derived_
 
 ## The writers (SMD-3896 PR 3)
 
-Rows 16 and 17. Each writer sends its record after the thought's own write, in a short write of its own (row 12): never inside a transaction that already holds a thought's row.
+Rows 16, 17 and 18. Each writer sends its record after the thought's own write, in a short write of its own (row 12): never inside a transaction that already holds a thought's row.
 
 | Writer | Relation | Sets | Coverage | Recipe | Where |
 |---|---|---|---|---|---|
@@ -113,6 +113,8 @@ One function, `ob1_forget_stripped`, reads the ledger, the forgets' windows and 
 | SMD-3896 PR 1 | Rows 1, 2 and 5 to 11 in SQL (migration 173), the `support` grant group and this record | — |
 | SMD-3896 PR 2 | The write argument on capture and `update_thought`, the reads over MCP and REST, and preflight's row for the group (built: "The server") | PR 1 |
 | SMD-3896 PR 3 | The thought writers that run: bio-profile, the dated sections' two writers, `capture_deliverable` and the session-summary skill (built: "The writers") | PR 2 |
+| SMD-5645 PR 1 | Row 18: a `derived_from` source in no set (migration 182), and the server's record from a capture's `derived_from_versions` | SMD-3896 |
+| SMD-5645 PRs 2 and 3 | The session-capture hook sends the versions it read; a backfill of the derived thoughts with no record | SMD-5645 PR 1 |
 
 ## Related
 

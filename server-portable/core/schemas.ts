@@ -118,7 +118,8 @@ const AGENDA_SCOPE = z.string().min(1).max(200).refine(NO_NUL, "may not hold a N
 // write as BAD_RECORD. The once-in-a-set rule is asked again once the sources are named (writes.ts supportTwice, review
 // pass 2): an id and a client_key can name one thought. Every rule is the validator's: 1 to 200 entries; a source by
 // a thought id; a relation of the five; a set a whole number 1 to 200, null or absent for contradicts, which is in no
-// set, and for derived_from, which may be (182, SMD-5645: a source consulted, listed and not judged); a source at most once in a set (the id in any case); coverage complete or unknown; a recipe exactly
+// set, and for derived_from, which may be (182, SMD-5645: a source consulted, listed and not judged); a source at
+// most once in a set (the id in any case); coverage complete or unknown; a recipe exactly
 // {model, prompt_version}; no other key. A text is non-blank, holds no NUL and no lone surrogate (jsonb refuses both,
 // a fault), and is at most 200 characters, past which no fingerprint or model name runs.
 const SUPPORT_TEXT = z.string().max(200).refine((v) => v.trim() !== "", "may not be blank").refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate");
@@ -1554,7 +1555,7 @@ export const SPECS = {
   thought_dependents: {
     title: "Thought Dependents",
     description:
-      "Read what rests on one thought, one level deep: each thought whose support record names it as a source (`origin` support, with the entry's `relation`, its `set` — null for contradicts — and the record's `facetId`, one row per entry), and each thought whose derived_from names it and that has no record (`origin` derived_from, `relation` derived_from, `set` and `facetId` null) — for a forgotten thought, each one its forget stripped it from, no write of that derived_from since. " +
+      "Read what rests on one thought, one level deep: each thought whose support record names it as a source (`origin` support, with the entry's `relation`, its `set` — null for contradicts and for a derived_from source in no set — and the record's `facetId`, one row per entry), and each thought whose derived_from names it and that has no record (`origin` derived_from, `relation` derived_from, `set` and `facetId` null) — for a forgotten thought, each one its forget stripped it from, no write of that derived_from since. " +
       `Ordered by thought id, then set; \`limit\` rows, 1 to ${DEPENDENTS_MAX} (default ${DEPENDENTS_DEFAULT}), and \`truncated\` true when more stand beyond them. ` +
       "A derived_from id is found as stored: every writer of the brain's stores it lower-case, and one a raw write stored in upper case is not found here (thought_support reads it). " +
       `Refused: a limit over ${DEPENDENTS_MAX}, by the input's own rule (REFUSED_INPUT over REST, 400).`,

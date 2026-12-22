@@ -8788,7 +8788,7 @@ console.log("\n[46] The versions a capture read (SMD-5645 PR 1): capture_thought
       `a writer's capture with versions: the server writes the record, both sources in no set, relation derived_from, the one given at its version (sent in capitals) and the other at its version now, coverage unknown; it reads state none (listed, not judged), and thought_impact reads the summary exact on the note (${JSON.stringify({ status: w.status, support: w.body.support, rec: wRec?.entries, via: viaA })})`);
 
     // The note edited, then a capture naming its old version: the record refused SOURCE_MOVED, none written, the thought
-    // read through its derived_from; the reader is told so in support.
+    // read through its derived_from; the writer is told so in its reply's support.
     await sql`UPDATE thoughts SET content = '[46] versions: the design note, revised', content_fingerprint = content_fingerprint_of('[46] versions: the design note, revised') WHERE id = ${a}::uuid`;
     const moved = await rest("POST", "/v1/thoughts", { content: "[46] versions: a summary written from the old note", derived_from: [a], derived_from_versions: { [a]: fpA } });
     const mid = String(moved.body.id); made.push(mid);

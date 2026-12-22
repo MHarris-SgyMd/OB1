@@ -141,8 +141,8 @@ const THEN_169_UNDER_173 = " Then apply db/migrations/169_parent_of_link.sql —
  * 182 last defines thought_facets_validate and record_support (on 173's bodies, a derived_from source in no set:
  * SMD-5645). 173 applied by hand alone puts back a validator and a writer that refuse such an entry, and so every
  * record the server writes from a capture's derived_from_versions; 042, 134 and 169 put back the validator alone. So
- * wherever a remedy names 173 it names 182 after it, where 182 stands (either body's sentinel, or the ledger) and the ledger, if
- * read, records it, and 173's and 169's tails then say what each still last defines.
+ * wherever a remedy names 173 it names 182 after it, where 182 stands (either body's sentinel, or the ledger) and the
+ * ledger, if read, records it, and 173's and 169's tails then say what each still last defines.
  */
 const THEN_182 = " Then apply db/migrations/182_derived_from_no_set.sql — it last defines thought_facets_validate and record_support (on 173's bodies, with a derived_from source in no set), which 173 also holds, and 042, 134 and 169 the validator, so any of them applied alone puts back a validator that refuses a derived_from source in no set, and every record the server writes from a capture's derived_from_versions with it";
 const THEN_173_UNDER_182 = " Then apply db/migrations/173_support_records.sql — it holds thought_facets_validate and record_support, which 182 last defines";

@@ -693,10 +693,10 @@ BEGIN
   END IF;
 
   -- The record as stored: each source id lower-case, an omitted (null or
-  -- empty) source_fingerprint stamped from the source now, a contradicting
-  -- entry's missing set written null; the thought's fingerprint now; the
-  -- writer stamped; a null recipe dropped. Any other key the caller sent is
-  -- kept, for the validator to refuse.
+  -- empty) source_fingerprint stamped from the source now, a contradicting or
+  -- derived_from entry's missing set written null (182); the thought's
+  -- fingerprint now; the writer stamped; a null recipe dropped. Any other key
+  -- the caller sent is kept, for the validator to refuse.
   v_payload := (p_record - 'writer')
     || jsonb_build_object(
          'entries', (SELECT jsonb_agg(
