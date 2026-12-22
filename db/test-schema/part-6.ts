@@ -6755,10 +6755,71 @@ console.log("\n[163] Migration 180: forget_thought and support records (SMD-5472
       await tx.query(`SELECT set_config('ob1.reinstate_forgotten', 'on', true)`);
       await tx.query(`INSERT INTO thoughts (id, content, metadata) VALUES ($1::uuid, $2, '{"source":"test"}'::jsonb)`, [X15, x15text]);
     });
+    // An older windowless row whose id sorts first (review pass 6): a window matched by thought alone, ORDER BY id, would
+    // land on it every run, not by the luck of two random ids.
+    await db.query(`INSERT INTO thought_forgotten (id, thought_id, forgotten_at, evidence) VALUES ($1::uuid, $2::uuid, now() - interval '1 day', '{}'::jsonb)`,
+      [`00000000-${X15.slice(9)}`, X15]);
     await forget(X15);
     const rows15 = await q<{ w: boolean }>(`SELECT EXISTS (SELECT 1 FROM thought_forget_windows w WHERE w.ledger_id = g.id) AS w FROM thought_forgotten g WHERE g.thought_id = $1::uuid ORDER BY g.forgotten_at`, [X15]);
-    assert(read(p14) === `${B14}:standing ${A14}:forgotten` && J_(rows15.map((r) => r.w)) === J_([false, true]),
+    assert(read(p14) === `${B14}:standing ${A14}:forgotten` && J_(rows15.map((r) => r.w)) === J_([false, false, true]),
       `a page the forget re-rendered reads its forgotten source (${read(p14)}); a second forget's window is its own ledger row's, not an older windowless one's (${J_(rows15.map((r) => r.w))})`);
+
+    // Review pass 6: a forget that records no window made after 180's (144's wrapper re-applied by hand, or the body
+    // called directly; here its window row removed): its strip of K is no later write for the pair 180's forget left,
+    // so A still reads forgotten beside B.
+    const [A16, B16] = [await thought("a source forgotten with a window"), await thought("a source forgotten without one")];
+    const K16 = await thought("derived from both", { derived_from: [A16, B16] });
+    await forget(A16);
+    await forget(B16);
+    await db.query(`DELETE FROM thought_forget_windows WHERE ledger_id IN (SELECT id FROM thought_forgotten WHERE thought_id = $1::uuid)`, [B16]);
+    const k16 = await of(K16);
+    assert(read(k16).split(" ").sort().join(" ") === [`${A16}:forgotten`, `${B16}:forgotten`].sort().join(" "),
+      `a windowless forget's strip, after a windowed one, is no later write for the windowed one's pair: both sources read forgotten (${read(k16)})`);
+
+    // Review pass 6, the inference (what a brain upgraded to 180 reads for every forget before it), each forget's window
+    // removed. (a) K17 from [A17, B17], both forgotten: B17's strip is no later write for A17's pair, so both read
+    // forgotten. (b) K18 from [A18, B18]: in one transaction, forget A18, write it back with B18, then write B18 alone; the
+    // strip is the removal before A18's delete, so both writes come after it and A18 is let go.
+    const windowless = async (...ids: string[]) =>
+      db.query(`DELETE FROM thought_forget_windows WHERE ledger_id IN (SELECT id FROM thought_forgotten WHERE thought_id = ANY($1::uuid[]))`, [ids]);
+    const [A17, B17] = [await thought("a first source forgotten before 180"), await thought("a second one")];
+    const K17 = await thought("derived from both, read by inference", { derived_from: [A17, B17] });
+    await forget(A17);
+    await forget(B17);
+    await windowless(A17, B17);
+    const [A18, B18] = [await thought("a source forgotten before 180, then written back"), await thought("K18's kept source")];
+    const K18 = await thought("K18", { derived_from: [A18, B18] });
+    await db.transaction(async (tx) => {
+      await tx.query(`SELECT forget_thought($1::uuid, $2::jsonb)`, [A18, ACT]);
+      await tx.query(`UPDATE thoughts SET derived_from = $2::jsonb WHERE id = $1::uuid`, [K18, J_([A18, B18])]);
+      await tx.query(`UPDATE thoughts SET derived_from = $2::jsonb WHERE id = $1::uuid`, [K18, J_([B18])]);
+    });
+    await windowless(A18);
+    const [k17, k18] = [await of(K17), await of(K18)];
+    // (c) The window's lower bound: C19 from [A19, B19]; forget A19; then, in one transaction, C19 set to [B19, D19] and
+    // B19 forgotten. The write is in B19's transaction but before B19's window, so it is a later write for A19: C19
+    // reads D19 and B19 forgotten, A19 let go.
+    const [A19, B19, D19] = [await thought("C19's first source"), await thought("C19's second source"), await thought("what C19 takes on")];
+    const C19 = await thought("C19", { derived_from: [A19, B19] });
+    await forget(A19);
+    await db.transaction(async (tx) => {
+      await tx.query(`UPDATE thoughts SET derived_from = $2::jsonb WHERE id = $1::uuid`, [C19, J_([B19, D19])]);
+      await tx.query(`SELECT forget_thought($1::uuid, $2::jsonb)`, [B19, ACT]);
+    });
+    const c19 = await of(C19);
+    assert(read(k17).split(" ").sort().join(" ") === [`${A17}:forgotten`, `${B17}:forgotten`].sort().join(" ")
+        && read(k18) === `${B18}:standing` && read(c19) === `${D19}:standing ${B19}:forgotten`,
+      `by inference, another forget's strip is no later write (K17 ${read(k17)}) and writes after the forget in its transaction are (K18 ${read(k18)}); a write in another forget's transaction before its window is a later write (C19 ${read(c19)})`);
+
+    // 180 refuses an audit sequence that caches values, naming the remedy that mends it (review pass 6: the generic
+    // re-apply hint could not).
+    const seq = (await one<{ s: string }>(`SELECT pg_get_serial_sequence('thought_audit', 'seq') AS s`)).s;
+    await db.exec(`ALTER SEQUENCE ${seq} CACHE 20`);
+    let cached: string;
+    try { cached = await reapply(file).then(() => "applied", (e) => String((e as Error).message) + " | " + String((e as { hint?: string }).hint ?? "")); }
+    finally { await db.exec(`ALTER SEQUENCE ${seq} CACHE 1`); }
+    assert(/needs thought_audit\.seq's sequence to hand out one value at a time \(CACHE 1\)[^|]* caches 20/.test(cached),
+      `a cached audit sequence is refused by name (${cached.slice(0, 200)})`);
 
     // The helper runs as its owner, its search_path pinned, EXECUTE PUBLIC's: a role with no privilege on the audit log
     // reads support_of through it, and one with none on the ledger reads support_dependents.
