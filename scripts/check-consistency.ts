@@ -139,8 +139,9 @@
  *      by exactly one `## Record` (`## FORK` before SMD-3765, never both),
  *      nothing between them, the record running to the end of the file with
  *      its first line the plain title (no heading
- *      mark, nothing on the second line, ending in every listed ticket — 17b
- *      reads a released ticket from that title) and no numbered heading of its
+ *      mark, nothing on the second line, ending in every listed ticket and no
+ *      other — 17b reads a released ticket from that title, and counts its
+ *      records against its entries, SMD-4645) and no numbered heading of its
  *      own — the release step assigns the number and writes the heading
  *      (SMD-1804, SMD-1917); the rules are scripts/fragments.ts's
  *      fragmentProblems, which the release step runs too; the file's name,
@@ -152,7 +153,10 @@
  *      dated and descending, only the six headings, compare links resolve); each
  *      released version pairs both ways with releases.json and the numbered
  *      change files' titles (prose, which names pending tickets, is not a
- *      source); a migration inside a released range keeps the sha the release
+ *      source), and by count: a ticket has at least as many entries in its
+ *      version's section as titles ending in it among the release's records
+ *      (releases.json's `changes`), since a ticket may have several (SMD-4645);
+ *      a migration inside a released range keeps the sha the release
  *      froze; and
  *      migration 044's schema_version equals db/version.mjs's BRAIN_VERSION
  *      (SMD-1804); and server-portable/version.ts is exactly what
@@ -628,7 +632,13 @@
  *      the wiki's Test-counts page only if its upload ends first, unnamed
  *      when it does not, a need with no counts is named on every page as
  *      having none, and a name uploaded twice fails on main alone
- *      (SMD-3709). Its probe pins what it refuses and passes
+ *      (SMD-3709). And a job that runs a suite counting through report()
+ *      (one importing db/test-support.ts's createAssert, itself or through
+ *      modules of its own, found by check 34's reader of what a step runs)
+ *      sets OB1_TEST_COUNTS, so the rules above hold its upload and its need,
+ *      unless SUITES_NOT_COUNTED names the suite with why: such a job set no
+ *      counts, and the page did not say its rows were missing (SMD-3740).
+ *      Its probe pins what it refuses and passes
  *  51. .github/ci/changes.sh cuts brain-checks.yml at its jobs as Bun reads
  *      it: its jobs are the file's, in order, each job's block parses alone
  *      to the job the whole file holds, and what lies outside the jobs to the
@@ -4812,6 +4822,7 @@ function checkFragments() {
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\nmigrations: 045\n---\n\n## Changelog\nx (SMD-1)\n\n## FORK\ny (SMD-1)\n", "a scalar `migrations:` (read as none, it passed while the cut refused \"migration 000\" — SMD-1870)"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\nbody\n\n## FORK\nA title (SMD-1)\n\nbody\n", "both `## Record` and `## FORK`, one record under two names (SMD-3765)"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title\n\nbody\n", "a `## Record` title that omits its ticket"],
+    ["---\ntype: added\nbump: minor\ntickets: [SMD-3306]\n---\n\n## Changelog\nx (SMD-3306)\n\n## Record\nA title (SMD-2726 / 3306)\n\nbody\n", "a `## Record` title ending in a ticket the front matter does not list, a record the release pairing would count with no entry (SMD-4645)"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Notes\nkept nowhere\n\n## Record\nA title (SMD-1)\n\nbody\n", "a section between the Changelog and `## Record`"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\n", "an empty `## Record`"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n", "no record section at all"],
@@ -5081,59 +5092,133 @@ function checkChangelogShape() {
 }
 checkChangelogShape();
 
-/** Tickets appearing in each released `## [X.Y.Z]` section of a changelog. */
+const ticketsNamedIn = (text: string) => new Set([...text.matchAll(/\bSMD-(\d+)\b/g)].map((m) => `SMD-${m[1]}`));
+/**
+ * The entries of a changelog section, each as the tickets it names. An entry is
+ * a list item at the line's start (`- `, as the release step writes one, or
+ * `* `, `+ `) with the lines Markdown reads as its own: those that follow it up
+ * to a blank line, and after one an indented line, until a heading or the next
+ * item. So an entry a hand edit wrapped is still one entry, and prose between the
+ * headings is none.
+ */
+function changelogEntries(section: string) {
+  const entries: string[] = [];
+  let open = false, blank = false;
+  for (const line of section.split("\n").slice(1)) {
+    if (/^[-*+]\s/.test(line)) { entries.push(line); open = true; blank = false; }
+    else if (/^#{1,6}\s/.test(line)) open = false;
+    else if (!line.trim()) blank = true;
+    else if (open && (!blank || /^\s/.test(line))) { entries[entries.length - 1] += `\n${line}`; blank = false; }
+    else open = false;
+  }
+  return entries.map(ticketsNamedIn);
+}
+/** Each released `## [X.Y.Z]` section of a changelog: the tickets it names anywhere, and its entries. */
 function releasedChangelogTickets(text: string) {
-  const out = new Map<string, Set<string>>();
+  const out = new Map<string, { tickets: Set<string>; entries: Set<string>[] }>();
   for (const part of text.split(/^## /m).slice(1)) {
     const title = part.split("\n", 1)[0].trim();
     if (!title.startsWith("[") || title === "[Unreleased]") continue;
     const vm = /^\[([^\]]+)\]/.exec(title);
     if (!vm) continue; // a `## [` heading with no `]`: checkChangelogShape has reported it; reading vm[1] threw and hid every violation (SMD-1870)
-    out.set(vm[1], new Set([...part.matchAll(/\bSMD-(\d+)\b/g)].map((m) => `SMD-${m[1]}`)));
+    out.set(vm[1], { tickets: ticketsNamedIn(part), entries: changelogEntries(part) });
   }
   return out;
 }
+/** A numbered change file as 17b reads it: its number, and the tickets its title ends in. */
+type ReleasedRecord = { n: number; tickets: readonly string[] };
 /**
  * 17b: each release pairs both ways. releases.json is the machine record the
  * assembler writes; CHANGELOG.md is the page; changes/ holds the records. A
  * released version must appear in all three with the same tickets: a CHANGELOG
  * entry whose ticket has no numbered change file, or a release whose version or tickets
  * the changelog does not match, is drift the assembler would have to have caused.
+ * And by count (SMD-4645): the release step writes one entry for each record it
+ * numbers, naming its fragment's front-matter tickets, which check 16 holds the
+ * record's title to end in, no more and no fewer; and a ticket may have several
+ * records in one release (SMD-4630), so an entry lost from a ticket that keeps
+ * another leaves the set whole. For each ticket of the release, the section has
+ * at least as many entries naming it as the release's range of numbered records
+ * (`changes`) has titles ending in it. A ticket the section does not name at all
+ * is the set's finding, said once.
  * A no-op until the first release (releases.json is []).
  */
-function pairingProblems(releases: readonly { version: string; tickets?: readonly string[] }[], changelogText: string, forkTickets: Set<string>) {
+function pairingProblems(releases: readonly { version: string; tickets?: readonly string[]; changes?: readonly number[] }[], changelogText: string, records: readonly ReleasedRecord[]) {
   const problems: string[] = [];
   const cl = releasedChangelogTickets(changelogText);
+  const recordTickets = new Set(records.flatMap((c) => c.tickets));
   // releases.json carries the full version (`1.0.0+upstream.<sha>`); a CHANGELOG
   // section title carries the core (`[1.0.0]`) — the assembler writes both, so
   // the pairing compares cores (found by assembling a release on a copy of the
   // tree: the first cut failed its own check both ways, SMD-1917).
   const core = (v: string) => String(v).split("+")[0];
   for (const r of releases) {
-    if (!cl.has(core(r.version))) { problems.push(`release ${r.version} (releases.json) has no [${core(r.version)}] section in CHANGELOG.md`); continue; }
-    const clTickets = cl.get(core(r.version))!; // has() just tested
+    if (!cl.has(core(r.version))) { problems.push(`release ${r.version} (releases.json) has no [${core(r.version)}] section in CHANGELOG.md (SMD-1804)`); continue; }
+    const { tickets: clTickets, entries } = cl.get(core(r.version))!; // has() just tested
     const rTickets = new Set(r.tickets ?? []);
-    for (const t of rTickets) if (!clTickets.has(t)) problems.push(`release ${r.version} lists ${t} but its CHANGELOG section does not`);
-    for (const t of clTickets) if (!rTickets.has(t)) problems.push(`CHANGELOG [${r.version}] names ${t} but releases.json does not`);
-    for (const t of rTickets) if (!forkTickets.has(t)) problems.push(`release ${r.version} lists ${t} but no numbered change file's title names it — the release step did not number its fragment`);
+    for (const t of rTickets) if (!clTickets.has(t)) problems.push(`release ${r.version} lists ${t} but its CHANGELOG section does not (SMD-1804)`);
+    for (const t of clTickets) if (!rTickets.has(t)) problems.push(`CHANGELOG [${r.version}] names ${t} but releases.json does not (SMD-1804)`);
+    for (const t of rTickets) if (!recordTickets.has(t)) problems.push(`release ${r.version} lists ${t} but no numbered change file's title names it — the release step did not number its fragment (SMD-1804)`);
+    if (!r.changes) { problems.push(`release ${r.version} records no range of change numbers (\`changes\`) in releases.json, so its records cannot be counted against its CHANGELOG entries — the release step writes one (SMD-1860, SMD-4645)`); continue; }
+    const [lo, hi] = r.changes;
+    const numbers = new Map<string, number[]>();
+    for (const c of records) if (c.n >= lo && c.n <= hi) for (const t of new Set(c.tickets)) if (rTickets.has(t)) numbers.set(t, [...(numbers.get(t) ?? []), c.n]);
+    for (const [t, ns] of numbers) {
+      if (!clTickets.has(t)) continue; // the set's finding above
+      const k = entries.filter((e) => e.has(t)).length;
+      if (k < ns.length) problems.push(`release ${r.version} has ${ns.length} numbered record${ns.length === 1 ? "" : "s"} of ${t} (change${ns.length === 1 ? "" : "s"} ${ns.join(", ")}) but ${k} ${k === 1 ? "entry" : "entries"} of its CHANGELOG section ${k === 1 ? "names" : "name"} it — the release step writes an entry for each record, so ${ns.length - k === 1 ? "one was" : `${ns.length - k} were`} lost by a later edit or merge of CHANGELOG.md: put ${ns.length - k === 1 ? "it" : "them"} back from the cut's commit (SMD-1804, SMD-4645)`);
+    }
   }
   const known = new Set(releases.map((r) => core(r.version)));
-  for (const v of cl.keys()) if (!known.has(v)) problems.push(`CHANGELOG has a released [${v}] with no releases.json entry`);
+  for (const v of cl.keys()) if (!known.has(v)) problems.push(`CHANGELOG has a released [${v}] with no releases.json entry (SMD-1804)`);
   return problems;
 }
 function checkChangelogForkPairing() {
-  const fork = new Set(["SMD-1"]);
-  const clGood = "## [1.0.0] - 2026-09-30\n### Added\n- x (SMD-1)\n";
-  if (pairingProblems([{ version: "1.0.0", tickets: ["SMD-1"] }], clGood, fork).length) fail(SELF, "check 17b false-positives on a matched release");
-  if (pairingProblems([{ version: "1.0.0+upstream.9543c29", tickets: ["SMD-1"] }], clGood, fork).length) fail(SELF, "check 17b false-positives on a matched release whose releases.json version carries the +upstream build metadata (its own probe)");
-  for (const [rel, cl, forks, why] of [
-    [[{ version: "1.0.0", tickets: ["SMD-1"] }], "## [1.0.0] - 2026-09-30\n- x (SMD-2)\n", fork, "a ticket in releases.json missing from the changelog"],
-    [[{ version: "1.0.0", tickets: ["SMD-1"] }], "## [Unreleased]\n", fork, "a release with no CHANGELOG section of its version (and no other section to blame)"],
-    [[{ version: "1.0.0", tickets: ["SMD-1", "SMD-2"] }], "## [1.0.0] - 2026-09-30\n- x (SMD-1)\n", new Set(["SMD-1", "SMD-2"]), "a release ticket the CHANGELOG section omits (its other ticket present, so only that branch fires)"],
-    [[{ version: "1.0.0", tickets: ["SMD-1"] }], "## [1.0.0] - 2026-09-30\n- x (SMD-1)\n- y (SMD-2)\n", new Set(["SMD-1", "SMD-2"]), "a changelog ticket missing from releases.json"],
-    [[{ version: "1.0.0", tickets: ["SMD-9"] }], "## [1.0.0] - 2026-09-30\n- x (SMD-9)\n", fork, "a released ticket with no FORK section"],
-    [[], "## [1.0.0] - 2026-09-30\n- x (SMD-1)\n", fork, "a changelog release with no releases.json entry"],
-  ] as const) if (pairingProblems(rel, cl, forks).length === 0) fail(SELF, `check 17b no longer catches ${why} (its own probe)`);
+  const one: ReleasedRecord[] = [{ n: 1, tickets: ["SMD-1"] }];
+  const two: ReleasedRecord[] = [{ n: 1, tickets: ["SMD-1"] }, { n: 2, tickets: ["SMD-2"] }];
+  const twice: ReleasedRecord[] = [{ n: 1, tickets: ["SMD-1"] }, { n: 2, tickets: ["SMD-1"] }]; // one ticket, two pull requests' records (SMD-4630)
+  const V1 = "## [1.0.0] - 2026-09-30\n";
+  const clGood = `${V1}### Added\n- x (SMD-1)\n`;
+  if (pairingProblems([{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 1] }], clGood, one).length) fail(SELF, "check 17b false-positives on a matched release");
+  if (pairingProblems([{ version: "1.0.0+upstream.9543c29", tickets: ["SMD-1"], changes: [1, 1] }], clGood, one).length) fail(SELF, "check 17b false-positives on a matched release whose releases.json version carries the +upstream build metadata (its own probe)");
+  for (const [rel, cl, recs, why] of [
+    [[{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 1] }], `${V1}- x (SMD-2)\n`, one, "a ticket in releases.json missing from the changelog"],
+    [[{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 1] }], "## [Unreleased]\n", one, "a release with no CHANGELOG section of its version (and no other section to blame)"],
+    [[{ version: "1.0.0", tickets: ["SMD-1", "SMD-2"], changes: [1, 2] }], `${V1}- x (SMD-1)\n`, two, "a release ticket the CHANGELOG section omits (its other ticket present, so only that branch fires)"],
+    [[{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 1] }], `${V1}- x (SMD-1)\n- y (SMD-2)\n`, two, "a changelog ticket missing from releases.json"],
+    [[{ version: "1.0.0", tickets: ["SMD-9"], changes: [2, 2] }], `${V1}- x (SMD-9)\n`, one, "a released ticket with no numbered record"],
+    [[], `${V1}- x (SMD-1)\n`, one, "a changelog release with no releases.json entry"],
+  ] as const) if (pairingProblems(rel, cl, recs).length === 0) fail(SELF, `check 17b no longer catches ${why} (its own probe)`);
+  // The count (SMD-4645): what it lets pass, and what it alone catches — every set above whole, so a probe that
+  // fails does so by the count's own finding.
+  type Probe = [why: string, releases: { version: string; tickets: string[]; changes?: [number, number] }[], cl: string, records: ReleasedRecord[]];
+  const counted: Probe[] = [
+    ["a ticket's two records, an entry for each under two headings", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 2] }], `${V1}### Added\n- x (SMD-1)\n\n### Fixed\n- y (SMD-1 PR 2)\n`, twice],
+    ["one record of two tickets, one entry naming both", [{ version: "1.0.0", tickets: ["SMD-1", "SMD-2"], changes: [1, 1] }], `${V1}- x (SMD-1, SMD-2)\n`, [{ n: 1, tickets: ["SMD-1", "SMD-2"] }]],
+    ["two entries wrapped by hand, the ticket on each one's second line, indented and not", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 2] }], `${V1}- x\n  (SMD-1)\n- y\n(SMD-1)\n`, twice],
+    ["two entries, the ticket in the first one's indented second paragraph", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 2] }], `${V1}- x\n\n  (SMD-1)\n\n- y (SMD-1)\n`, twice],
+    ["a record whose title ends in a ticket its release does not list, which its entry may not name (the fragment rule refuses such a title; the count reads the release's own tickets)", [{ version: "1.0.0", tickets: ["SMD-3306"], changes: [1, 1] }], `${V1}- x (SMD-3306)\n`, [{ n: 1, tickets: ["SMD-2726", "SMD-3306"] }]],
+    ["a ticket's records in two releases, each counted to its own", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 1] }, { version: "1.1.0", tickets: ["SMD-1"], changes: [2, 2] }], `## [1.1.0] - 2026-10-01\n- y (SMD-1)\n\n${V1}- x (SMD-1)\n\n[Unreleased]: u\n`, twice],
+  ];
+  for (const [why, rel, cl, recs] of counted) {
+    const got = pairingProblems(rel, cl, recs);
+    if (got.length) fail(SELF, `check 17b false-positives on ${why}: ${got.join("; ")} (its own probe)`);
+  }
+  const short: Probe[] = [
+    ["a ticket's two records with one entry left (SMD-4645's loss)", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 2] }], `${V1}### Added\n- x (SMD-1)\n`, twice],
+    ["a ticket's two records with one entry naming it twice", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 2] }], `${V1}- x (SMD-1), and its second pull request (SMD-1)\n`, twice],
+    ["a ticket's two records with one entry, the ticket named again in prose", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 2] }], `${V1}Both of SMD-1's pull requests.\n\n### Added\n- x (SMD-1)\n`, twice],
+    ["a ticket's two records with one entry, the other's text a paragraph after a blank line", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 2] }], `${V1}- x (SMD-1)\n\ny (SMD-1)\n`, twice],
+  ];
+  for (const [why, rel, cl, recs] of short) {
+    const got = pairingProblems(rel, cl, recs);
+    if (got.length !== 1 || !got[0].startsWith("release 1.0.0 has 2 numbered records of SMD-1 (changes 1, 2) but 1 entry of its CHANGELOG section names it")) fail(SELF, `check 17b's count no longer catches ${why}, alone: it reports ${JSON.stringify(got)} (its own probe)`);
+  }
+  // A title's ticket its release does not list, which the section names in prose: the set's finding, and no count of it.
+  const outside = pairingProblems([{ version: "1.0.0", tickets: ["SMD-3306"], changes: [1, 1] }], `${V1}Read beside SMD-2726.\n\n- x (SMD-3306)\n`, [{ n: 1, tickets: ["SMD-2726", "SMD-3306"] }]);
+  if (outside.length !== 1 || !outside[0].startsWith("CHANGELOG [1.0.0] names SMD-2726 but releases.json does not")) fail(SELF, `check 17b's count reads a ticket its release does not list: for one a record's title ends in and the section names in prose it reports ${JSON.stringify(outside)}, where the set's finding is the one (its own probe)`);
+  const noRange = pairingProblems([{ version: "1.0.0", tickets: ["SMD-1"] }], clGood, one);
+  if (noRange.length !== 1 || !noRange[0].includes("records no range of change numbers")) fail(SELF, `check 17b lets a release with no \`changes\` pass uncounted: it reports ${JSON.stringify(noRange)} (its own probe)`);
   // A malformed heading is check 17a's finding; the ticket reader skips it rather than throwing on it (a TypeError here hid every violation, SMD-1870).
   let skipped = false;
   try { skipped = releasedChangelogTickets("## [Unreleased]\n\n## [1.0.0 - 2026-09-30\n- x (SMD-1)\n").size === 0; } catch { /* the TypeError the guard removes */ }
@@ -5146,10 +5231,10 @@ function checkChangelogForkPairing() {
   // step's title name every front-matter ticket). Neither FORK.md's text nor a
   // change file's body is a source: both name pending tickets in prose, which
   // would let a release that left a fragment unnumbered pass — the drift this
-  // catches (SMD-1917).
-  const recordTickets = new Set<string>();
-  for (const c of changesOnDisk().numbered) for (const t of ticketsOf(c.heading?.title ?? "")) recordTickets.add(t);
-  for (const p of pairingProblems(readReleases(), readFileSync(clPath, "utf8"), recordTickets)) fail("CHANGELOG.md", `${p} (SMD-1804)`);
+  // catches (SMD-1917). The number is the file name's, which a release's
+  // `changes` range counts in (check 15 holds the heading to it).
+  const records = changesOnDisk().numbered.map((c) => ({ n: c.n, tickets: ticketsOf(c.heading?.title ?? "") }));
+  for (const p of pairingProblems(readReleases(), readFileSync(clPath, "utf8"), records)) fail("CHANGELOG.md", p);
 }
 checkChangelogForkPairing();
 
@@ -10764,8 +10849,8 @@ type SuiteRun = { path: string; where: string };
 /**
  * A script a step runs: every directory it may run from (the step's, then each a `cd` names), its own flags, the
  * environment the step and the command give it, and where. Where its failure fails nothing though the step's would
- * (a suite in the background, SMD-4722), `unheld` says why, and check 34 reports it. Checks 35 and 44 read every
- * run, held or not (review pass 2).
+ * (a suite in the background, SMD-4722), `unheld` says why, and check 34 reports it. Checks 35, 44 and 50 read every
+ * run, held or not (review pass 2, SMD-3740).
  */
 type ScriptRun = { dirs: string[]; script: string; args: string; env: Record<string, string>; job: string; where: string; unheld?: string };
 /**
@@ -11891,11 +11976,22 @@ checkCheckNumbers();
  * - it sets OB1_TEST_COUNTS in its own env and uploads that file or its directory, the paths compared as written;
  * - a job that sets OB1_TEST_COUNTS uploads counts, and nothing sets or clears it in the workflow's env or a step's,
  *   nor names it in a run but to read it (`$OB1_TEST_COUNTS`, `${…}`, `env.…`, so a read in another language is
- *   refused too; `#` lines aside), which this check does not read.
+ *   refused too; `#` lines aside), which this check does not read;
+ * - a job that runs a suite counting through report() sets OB1_TEST_COUNTS in its own env, so the rules above hold its
+ *   upload and its need (SMD-3740). A job that set neither passed: its suites wrote no line, and the page, naming only
+ *   the needed jobs that sent none, did not say their rows were missing. What a job runs is check 34's reader's
+ *   (scriptRunsIn: bun or node on a script, from the step's or job's working-directory or a `cd`'s, in each matrix
+ *   cell), and a tracked script it runs counts when it imports createAssert from db/test-support.ts, by name or the
+ *   module whole (`* as`, `export *`), or imports a tracked module of its own that does, at any depth
+ *   (countsThroughReport): a test-* suite, or an eval that reports, as eval-write-path.ts --gate does. One that imports
+ *   it but reports no counts is named in SUITES_NOT_COUNTED with why.
  * Not read: a name built wholly by an expression, an upload's `if:`, the download's `path:` against the directory the
  * page is read from, a matrix's include entries beside its axes, a matrix job's counts name equal to another job's,
  * and a set through JavaScript's `process.env.OB1_TEST_COUNTS`: the page names a needed job that succeeded and sent
- * no counts, and a second upload of one name fails at upload. Its probe pins what it refuses and passes.
+ * no counts, and a second upload of one name fails at upload. Nor a run check 34 does not count (in a job or step
+ * whose failure is ignored, after `|| true`, inside `sh -c` or a script a step calls), an import that is dynamic or
+ * names a module other than by its path or its path less `.ts`, nor whether a suite that imports createAssert calls
+ * report() on the run a step makes. Its probe pins what it refuses and passes.
  */
 const COUNTS_PUBLISHER = "publish-test-counts";
 const COUNTS_ENV = "OB1_TEST_COUNTS";
@@ -11939,7 +12035,90 @@ function matrixNameHolds(key: string, matrix: unknown, name: string): boolean {
 /** A run's line, a `#` line aside, that names OB1_TEST_COUNTS but as a read: a set, an unset (`env -u` glued to it too), a `$GITHUB_ENV` line, a read in another language, or a word for it. */
 const NAMES_COUNTS = new RegExp(`(?:(?<![$\\w{.])|(?<=\\s-u))${COUNTS_ENV}\\b`);
 const namesCountsInRun = (run: string) => run.split("\n").some((l) => !l.trim().startsWith("#") && NAMES_COUNTS.test(l));
-function testCountsProblems(text: string): string[] {
+/** The module whose createAssert gives the report() that appends a suite run's counts to OB1_TEST_COUNTS. */
+const COUNTS_SOURCE = "db/test-support.ts";
+/**
+ * Scripts that import createAssert but report no counts, each with why: a job may run one and set no OB1_TEST_COUNTS
+ * (SMD-3740). An entry naming no script in the tree, with no reason, or for one whose imports no longer reach
+ * createAssert fails, as SUITES_NOT_RUN's do.
+ */
+const SUITES_NOT_COUNTED: Record<string, string> = {};
+/** The scripts check 34 reads a step running, by their extension. */
+const SCRIPT_FILE = /\.(?:ts|mts|mjs|js|cjs)$/;
+/** A comment, in an import's bindings. */
+const JS_COMMENT = /\/\/[^\n]*|\/\*[^]*?\*\//g;
+/**
+ * A static import or re-export at a line's start: `type ` when it is type-only, its bindings (a list across lines
+ * and its comments too), and the module it names. A statement in a template's text at a line's start reads as one,
+ * the loud direction.
+ */
+const MODULE_FROM = /^[ \t]*(?:import|export)[ \t]+(type[ \t]+)?((?:[\w$\s{},*]|\/\/[^\n]*|\/\*[^]*?\*\/)*?)\s*\bfrom\s*["']([^"'\n]+)["']/gm;
+/** Bindings that take createAssert from a module: by name (renamed or not, not as a type), or the module whole (after a default too). */
+const TAKES_CREATE_ASSERT = /(?:^|,)\s*\*|[{,]\s*createAssert\b/;
+/**
+ * Whether a script counts through report(), given each tracked script's text by its path from the root (undefined
+ * for none): whether it imports createAssert from db/test-support.ts, or imports a tracked module that does, at any
+ * depth. An import is followed when it is a value import or re-export of a relative path, naming the module as
+ * written or less `.ts`; an `import type` and a package are not.
+ */
+function countsThroughReport(source: (rel: string) => string | undefined): (rel: string) => boolean {
+  const read = new Map<string, { direct: boolean; deps: string[] }>();
+  const importsOf = (rel: string) => {
+    const known = read.get(rel);
+    if (known) return known;
+    const found = { direct: false, deps: [] as string[] };
+    for (const m of (source(rel) ?? "").matchAll(MODULE_FROM)) {
+      if (m[1] || !/^\.\.?\//.test(m[3])) continue;
+      const target = posix.normalize(posix.join(posix.dirname(rel), m[3]));
+      // db/test-support.ts named as written or less `.ts`, as any module is followed; not followed into, since only
+      // its createAssert counts.
+      if (target === COUNTS_SOURCE || `${target}.ts` === COUNTS_SOURCE) found.direct ||= TAKES_CREATE_ASSERT.test(m[2].replace(JS_COMMENT, ""));
+      else {
+        const file = [target, `${target}.ts`].find((p) => source(p) !== undefined);
+        if (file) found.deps.push(file);
+      }
+    }
+    read.set(rel, found);
+    return found;
+  };
+  return (rel) => {
+    // A walk of its own for each script, so a cycle among its modules is read whole.
+    const seen = new Set<string>();
+    const walk = (r: string): boolean => {
+      if (seen.has(r)) return false;
+      seen.add(r);
+      const { direct, deps } = importsOf(r);
+      return direct || deps.some(walk);
+    };
+    return source(rel) !== undefined && walk(rel);
+  };
+}
+/** The scripts each job's steps run that count through report(), at each path check 34's reader resolves them to, SUITES_NOT_COUNTED's aside: sorted, by job key. */
+function countingSuites(doc: unknown, reports: (rel: string) => boolean, notCounted: Record<string, string>): Map<string, string[]> {
+  const byJob = new Map<string, Set<string>>();
+  for (const r of scriptRunsIn(WORKFLOW, doc)) {
+    for (const d of r.dirs) {
+      const path = posix.normalize(posix.join(d, r.script));
+      if (Object.hasOwn(notCounted, path) || !reports(path)) continue;
+      byJob.set(r.job, (byJob.get(r.job) ?? new Set<string>()).add(path));
+    }
+  }
+  return new Map([...byJob].map(([job, paths]) => [job, [...paths].sort()]));
+}
+/** What a SUITES_NOT_COUNTED entry that no longer holds says. */
+function notCountedProblems(notCounted: Record<string, string>, source: (rel: string) => string | undefined, reports: (rel: string) => boolean): string[] {
+  return Object.entries(notCounted).flatMap(([path, why]) =>
+    source(path) === undefined ? [`SUITES_NOT_COUNTED names ${path}, which is no script in the tree — take it off the list (check 50, SMD-3740)`]
+    : !why.trim() ? [`SUITES_NOT_COUNTED names ${path} with no reason — say why it reports no counts (check 50, SMD-3740)`]
+    : !reports(path) ? [`SUITES_NOT_COUNTED names ${path}, whose imports no longer reach createAssert in ${COUNTS_SOURCE}, so no job need set ${COUNTS_ENV} for it — take it off the list (check 50, SMD-3740)`]
+    : []);
+}
+/**
+ * What check 50 refuses in a workflow's text. `reports` says whether a script counts through report()
+ * (countsThroughReport), and `notCounted` names those a job may run with no counts. Left out, as the probe's
+ * SMD-3709 cases leave them, no script counts.
+ */
+function testCountsProblems(text: string, reports: (rel: string) => boolean = () => false, notCounted: Record<string, string> = {}): string[] {
   let doc: unknown;
   try { doc = Bun.YAML.parse(text); } catch (e) { return [`does not parse: ${(e as Error).message} — check 50 cannot read which jobs upload suite counts (SMD-3709)`]; }
   const jobs = mapping(mapping(doc)?.jobs);
@@ -11958,13 +12137,16 @@ function testCountsProblems(text: string): string[] {
   if (mapping(mapping(doc)?.env)?.[COUNTS_ENV] !== undefined) problems.push(`sets ${COUNTS_ENV} in the workflow's env, which this check does not read — move it to each counts job's own env:, beside the upload that takes it (check 50, SMD-3709)`);
   const needs = typeof publisher.needs === "string" ? [publisher.needs] : Array.isArray(publisher.needs) ? publisher.needs.filter((n): n is string => typeof n === "string") : [];
   const counted = new Set<string>();
+  const counting = countingSuites(doc, reports, notCounted);
   for (const [key, job] of all) {
     const uploads = stepsUsing(job, "actions/upload-artifact").filter((w) => typeof w.name === "string" && w.name.startsWith(COUNTS_ARTIFACT));
     const counts = mapping(job.env)?.[COUNTS_ENV];
     const matrix = mapping(job.strategy)?.matrix;
     const want = matrix ? matrixCountsName(key, matrix) : `${COUNTS_ARTIFACT}${key}`;
-    // A counts job: one that uploads counts or sets OB1_TEST_COUNTS, so it keeps the variable in its own env.
-    const countsJob = uploads.length > 0 || counts !== undefined;
+    const suites = counting.get(key) ?? [];
+    // A counts job: one that uploads counts, sets OB1_TEST_COUNTS or runs a suite that counts through report(), so
+    // it keeps the variable in its own env.
+    const countsJob = uploads.length > 0 || counts !== undefined || suites.length > 0;
     const instead = countsJob ? "set it in the job's own env: alone" : "a job that uploads no counts sets it nowhere";
     for (const s of Array.isArray(job.steps) ? job.steps : []) {
       const step = mapping(s);
@@ -11973,7 +12155,9 @@ function testCountsProblems(text: string): string[] {
     }
     if (countsJob) counted.add(key);
     if (!uploads.length) {
-      if (counts !== undefined) problems.push(`job ${key} sets ${COUNTS_ENV} but uploads no ${COUNTS_ARTIFACT}… artifact, so its suites' counts never reach the page — upload that file or its directory with actions/upload-artifact, named ${want} (a name built wholly by an expression is not read)${needs.includes(key) ? "" : `, and add the job to ${COUNTS_PUBLISHER}' needs`}, or drop the variable from a job that runs no suites (check 50, SMD-3709)`);
+      // A job that runs counting suites is told what a counts job holds; one that sets the variable, to upload.
+      if (suites.length && (typeof counts !== "string" || !counts)) problems.push(`job ${key} runs ${suites.join(", ")}, whose imports reach createAssert in ${COUNTS_SOURCE}, but sets no ${COUNTS_ENV} in its own env:, so report() writes no line of theirs and the wiki's Test-counts page does not say their rows are missing — set it there to a file, and upload that file or its directory with actions/upload-artifact, named ${want}${needs.includes(key) ? "" : `, adding the job to ${COUNTS_PUBLISHER}' needs`}; or name a suite that reports no counts in SUITES_NOT_COUNTED with why (check 50, SMD-3740)`);
+      else if (counts !== undefined) problems.push(`job ${key} sets ${COUNTS_ENV} but uploads no ${COUNTS_ARTIFACT}… artifact, so its suites' counts never reach the page — upload that file or its directory with actions/upload-artifact, named ${want} (a name built wholly by an expression is not read)${needs.includes(key) ? "" : `, and add the job to ${COUNTS_PUBLISHER}' needs`}${suites.length ? "" : ", or drop the variable from a job that runs no suites"} (check 50, SMD-3709)`);
       continue;
     }
     const name = uploads[0].name as string;
@@ -11986,7 +12170,7 @@ function testCountsProblems(text: string): string[] {
     const paths = typeof uploads[0].path === "string" ? uploads[0].path.split("\n").map((p) => p.trim().replace(/\/+$/, "")) : [];
     if (!paths.includes(counts) && !paths.includes(posix.dirname(counts))) problems.push(`job ${key} uploads ${name} from ${JSON.stringify(uploads[0].path ?? null)}, which, compared as written, is neither its ${COUNTS_ENV}, ${counts}, nor that file's directory, so this check cannot tell the artifact holds its counts — upload ${posix.dirname(counts)}/ (check 50, SMD-3709)`);
   }
-  // A need that sets OB1_TEST_COUNTS but uploads nothing has its message above, which says to upload.
+  // A need that sets OB1_TEST_COUNTS or runs a counting suite, but uploads nothing, has its message above, which says to upload.
   for (const n of needs) if (!counted.has(n)) problems.push(`job ${COUNTS_PUBLISHER} needs ${n}, which uploads no ${COUNTS_ARTIFACT}… artifact, so every page names it as a job that reported no counts — its needs are the jobs that upload them (check 50, SMD-3709)`);
   return problems;
 }
@@ -12008,7 +12192,7 @@ function checkTestCountsPublished() {
   // What each refusal says, naming its job, as a probe case expects it: each runs to its advice where one can go wrong.
   const notNeeded = (k: string, name = `test-counts-${k}`) => `job ${k} uploads ${name} but publish-test-counts does not need it, so its rows reach the page only if its upload ends before the download, and the page does not say they are missing — add it to publish-test-counts' needs (`;
   const noEnv = (k: string, name = `test-counts-${k}`) => `job ${k} uploads ${name} but sets no OB1_TEST_COUNTS in its own env:, the file report() in db/test-support.ts appends its suites' counts to, which this check reads there alone — set it there, to the file the job uploads or a file directly in the directory it uploads (`;
-  const noUpload = (k: string, want = `test-counts-${k}`, needed = true) => `job ${k} sets OB1_TEST_COUNTS but uploads no test-counts-… artifact, so its suites' counts never reach the page — upload that file or its directory with actions/upload-artifact, named ${want} (a name built wholly by an expression is not read)${needed ? "" : ", and add the job to publish-test-counts' needs"}, or drop the variable from a job that runs no suites (`;
+  const noUpload = (k: string, want = `test-counts-${k}`, needed = true, runsNone = true) => `job ${k} sets OB1_TEST_COUNTS but uploads no test-counts-… artifact, so its suites' counts never reach the page — upload that file or its directory with actions/upload-artifact, named ${want} (a name built wholly by an expression is not read)${needed ? "" : ", and add the job to publish-test-counts' needs"}${runsNone ? ", or drop the variable from a job that runs no suites" : ""} (`;
   const extra = (n: string) => `job publish-test-counts needs ${n}, which uploads no test-counts-… artifact, so every page names it as a job that reported no counts — its needs are the jobs that upload them (`;
   const inRun = (k: string, uploads = true) => `job ${k} names OB1_TEST_COUNTS in a step's run other than as $OB1_TEST_COUNTS, \${OB1_TEST_COUNTS…} or env.OB1_TEST_COUNTS: a set, an unset, a $GITHUB_ENV line, a read in another language or a word for it, which this check does not read — ${uploads ? "set it in the job's own env: alone" : "a job that uploads no counts sets it nowhere"}, and write the word otherwise (`;
   const inStep = (k: string, uploads = true) => `job ${k} sets or clears OB1_TEST_COUNTS in a step's env, which this check does not read (a suite a test spawns adds a row of its own, or none when its line repeats one, so no step need clear it) — ${uploads ? "set it in the job's own env: alone" : "a job that uploads no counts sets it nowhere"} (`;
@@ -12118,7 +12302,81 @@ function checkTestCountsPublished() {
   const wrong = cases.map(([why, text, says]) => ({ why, says, got: testCountsProblems(text) }))
     .filter((c) => c.got.length !== c.says.length || c.says.some((s, i) => !c.got[i].includes(s)));
   if (wrong.length) fail(SELF, `check 50 no longer reads its probe as written: ${JSON.stringify(wrong)} — each case's why says what it holds (SMD-3709)`);
-  for (const msg of testCountsProblems(readFileSync(join(ROOT, WORKFLOW), "utf8"))) fail(WORKFLOW, msg);
+
+  // A job that runs a suite counting through report() (SMD-3740), read over a tree of scripts as the repository's are.
+  const TREE: Record<string, string> = {
+    "db/test-support.ts": "export function createAssert() {}\n",
+    "db/test-a.ts": 'import { createAssert } from "./test-support.ts";\n',
+    "db/test-b.ts": 'import {\n  resetSchema, // the schema\'s reset\n  createAssert as made,\n} from "./test-support.ts";\n',
+    "db/test-c.ts": 'import { seededRandom, type BooleanAssert } from "./test-support.ts";\nimport type { createAssert } from "./test-support.ts";\n',
+    "db/test-exempt.ts": 'import { createAssert } from "./test-support.ts";\n',
+    "server/test-d.ts": 'import { cycle } from "./more.ts";\nimport { check } from "./helpers";\n',
+    "server/more.ts": 'export { cycle } from "./test-d.ts";\n',
+    "server/helpers.ts": 'export * from "../db/test-support.ts";\n',
+    "x/test-e.mjs": 'import * as support from "../db/test-support.ts";\n',
+    "x/test-f.ts": 'import { createAssert } from "test-support";\n',
+    "x/test-g.ts": 'writeFileSync(f, `import { createAssert } from "../db/test-support.ts";`);\n',
+    "x/test-h.ts": 'import support, * as all from "../db/test-support.ts";\n',
+    "x/test-i.ts": 'import { createAssert } from "../db/test-support";\n',
+    "x/test-j.ts": 'import { resetSchema } from "../db/test-support";\n',
+  };
+  const tree = (rel: string): string | undefined => (Object.hasOwn(TREE, rel) ? TREE[rel] : undefined);
+  const reads = countsThroughReport(tree);
+  // By name, renamed in a list across lines with a comment, the module whole (after a default too), from
+  // db/test-support named less .ts, and through a helper named less .ts past a cycle; not as a type, other bindings
+  // alone (less .ts too), a package, nor a template's text mid-line.
+  const READ_COUNTING = ["db/test-a.ts", "db/test-b.ts", "db/test-exempt.ts", "server/helpers.ts", "server/more.ts", "server/test-d.ts", "x/test-e.mjs", "x/test-h.ts", "x/test-i.ts"];
+  const readCounting = Object.keys(TREE).filter(reads).sort();
+  if (JSON.stringify(readCounting) !== JSON.stringify(READ_COUNTING)) fail(SELF, `check 50 no longer reads exactly ${JSON.stringify(READ_COUNTING)} of its probe's tree as counting through report() (read ${JSON.stringify(readCounting)}) (SMD-3740)`);
+  const EXEMPT = { "db/test-exempt.ts": "reports no counts" };
+  const RUNS = "      - run: bun db/test-b.ts && bun db/test-a.ts\n";
+  const unreported = (k: string, suites: string, want = `test-counts-${k}`, needed = false) => `job ${k} runs ${suites}, whose imports reach createAssert in db/test-support.ts, but sets no OB1_TEST_COUNTS in its own env:, so report() writes no line of theirs and the wiki's Test-counts page does not say their rows are missing — set it there to a file, and upload that file or its directory with actions/upload-artifact, named ${want}${needed ? "" : ", adding the job to publish-test-counts' needs"}; or name a suite that reports no counts in SUITES_NOT_COUNTED with why (check 50, SMD-3740)`;
+  const countingCases: [string, string, string[]][] = [
+    ["a job that runs counting suites with no OB1_TEST_COUNTS, refused naming the job and its suites", wf(counts("a"), plain("b", RUNS), publish("[a]")), [unreported("b", "db/test-a.ts, db/test-b.ts")]],
+    ["the same suites in a counts job", wf(counts("a", { steps: RUNS }), publish("[a]")), []],
+    ["an exempt suite in a job with no counts", wf(counts("a"), plain("b", "      - run: bun db/test-exempt.ts\n"), publish("[a]")), []],
+    ["suites that import test-support but not createAssert, or its types alone, or a template naming it", wf(counts("a"), plain("b", "      - run: bun db/test-c.ts; bun x/test-f.ts; bun x/test-g.ts\n"), publish("[a]")), []],
+    ["a suite importing createAssert from db/test-support named less .ts, refused; one importing another binding so, not", wf(counts("a"), plain("b", "      - run: bun x/test-i.ts; bun x/test-j.ts\n"), publish("[a]")), [unreported("b", "x/test-i.ts")]],
+    ["a suite through a cd, a helper of its own and a module the mjs reads whole, in a matrix's cells", wf(counts("a"), plain("m", "      - working-directory: db\n        run: (cd ../server && bun test-d.ts) && bun ../x/test-e.mjs\n", MATRIX), publish("[a]")), [unreported("m", "server/test-d.ts, x/test-e.mjs", `test-counts-m-${SHARD}`)]],
+    ["a needed job that runs a counting suite and uploads none, told to set and upload it, not to leave the needs", wf(counts("a"), plain("b", RUNS), publish("[a, b]")), [unreported("b", "db/test-a.ts, db/test-b.ts", "test-counts-b", true)]],
+    ["a counting job whose OB1_TEST_COUNTS is empty, told to set it", wf(counts("a"), plain("b", RUNS, EMPTY), publish("[a]")), [unreported("b", "db/test-a.ts, db/test-b.ts")]],
+    ["a counting job that sets OB1_TEST_COUNTS and uploads none, told to upload and not to drop it", wf(counts("a"), plain("b", RUNS, ENV), publish("[a]")), [noUpload("b", "test-counts-b", false, false)]],
+    ["a counting job that uploads its counts but sets no OB1_TEST_COUNTS, told that alone", wf(counts("a"), counts("b", { env: "", steps: RUNS }), publish("[a, b]")), [noEnv("b")]],
+    ["a counting job that clears OB1_TEST_COUNTS in a step, told to keep it in the job's env and to set it", wf(counts("a"), plain("b", `${RUNS}        env:\n          OB1_TEST_COUNTS: ""\n`), publish("[a]")), [inStep("b"), unreported("b", "db/test-a.ts, db/test-b.ts")]],
+    ["a counting suite after || true, which the suites' reader does not count as run, not read", wf(counts("a"), plain("b", "      - run: bun db/test-a.ts || true\n"), publish("[a]")), []],
+  ];
+  const wrongCounting = countingCases.map(([why, text, says]) => ({ why, says, got: testCountsProblems(text, reads, EXEMPT) }))
+    .filter((c) => c.got.length !== c.says.length || c.says.some((s, i) => !c.got[i].includes(s)));
+  if (wrongCounting.length) fail(SELF, `check 50 no longer reads its counting-suite probe as written: ${JSON.stringify(wrongCounting)} — each case's why says what it holds (SMD-3740)`);
+  const listCases: [string, Record<string, string>, string[]][] = [
+    ["an entry for a counting suite, with why", EXEMPT, []],
+    ["an entry for no script in the tree", { "db/test-gone.ts": "why" }, ["which is no script in the tree"]],
+    ["an entry with no reason", { "db/test-exempt.ts": " " }, ["with no reason"]],
+    ["an entry for a script that does not count", { "db/test-c.ts": "why" }, ["whose imports no longer reach createAssert"]],
+  ];
+  const wrongList = listCases.map(([why, list, says]) => ({ why, says, got: notCountedProblems(list, tree, reads) }))
+    .filter((c) => c.got.length !== c.says.length || c.says.some((s, i) => !c.got[i].includes(s)));
+  if (wrongList.length) fail(SELF, `check 50 no longer reads its SUITES_NOT_COUNTED probe as written: ${JSON.stringify(wrongList)} (SMD-3740)`);
+
+  // The repository: each tracked script's text, read once when an import or a run reaches it.
+  const scripts = new Set(citationFiles().filter((rel) => SCRIPT_FILE.test(rel)));
+  const texts = new Map<string, string>();
+  const source = (rel: string): string | undefined => {
+    if (!scripts.has(rel)) return undefined;
+    if (!texts.has(rel)) texts.set(rel, readFileSync(join(ROOT, rel), "utf8"));
+    return texts.get(rel);
+  };
+  const reports = countsThroughReport(source);
+  const text = readFileSync(join(ROOT, WORKFLOW), "utf8");
+  for (const msg of testCountsProblems(text, reports, SUITES_NOT_COUNTED)) fail(WORKFLOW, msg);
+  for (const msg of notCountedProblems(SUITES_NOT_COUNTED, source, reports)) fail(SELF, msg);
+  // A suite run from a step's working-directory, one from a cd, and one in a matrix whose import list spans lines:
+  // were any missed, the reading is broken, not the tree clean. A workflow that does not parse is reported above.
+  let counting = new Map<string, string[]>();
+  try { counting = countingSuites(Bun.YAML.parse(text), reports, SUITES_NOT_COUNTED); } catch { return; }
+  for (const [job, suite] of [["db-schema", "db/test-schema.ts"], ["data-layer", "server-portable/test-preflight.ts"], ["db-live", "db/test-search-path.ts"]]) {
+    if (!counting.get(job)?.includes(suite)) fail(SELF, `check 50 does not read ${suite} as a suite ${job} runs that counts through report() — the reading is broken, not the tree clean (SMD-3740)`);
+  }
 }
 checkTestCountsPublished();
 
@@ -12818,7 +13076,7 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["scripts/agent-runner/README.md", { fork: { why: KEPT.SENSE, lines: 1 }, name: { why: KEPT.BOARD, lines: 1 } }],
   ["scripts/assemble-release.ts", { fork: [{ why: KEPT.IDENT, lines: 2 }, { why: KEPT.HISTORY, lines: 4 }] }],
   ["scripts/changes-index.ts", { fork: { why: KEPT.HISTORY, lines: 1 } }],
-  ["scripts/check-consistency.ts", { fork: { why: KEPT.SELF, lines: 64 }, name: { why: KEPT.SELF, lines: 2 } }],
+  ["scripts/check-consistency.ts", { fork: { why: KEPT.SELF, lines: 55 }, name: { why: KEPT.SELF, lines: 2 } }],
   ["scripts/ci-step-times.ts", { fork: { why: KEPT.SENSE, lines: 2 } }],
   ["scripts/fragments.ts", { fork: [{ why: KEPT.HISTORY, lines: 8 }, { why: KEPT.IDENT, lines: 5 }] }],
   ["scripts/mechanism-yield.ts", { fork: { why: KEPT.HISTORY, lines: 2 } }],
