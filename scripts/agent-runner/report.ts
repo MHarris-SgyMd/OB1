@@ -11,7 +11,8 @@
  *     what CI's first go at the commit the runner pushed came to.
  *
  * The command writes nothing, takes no lock (a record is replaced whole, by rename), and reads no key but that read
- * token. A read of GitHub that fails leaves its fields `unread`, said under the summary; what the record kept of
+ * token. It waits for what it printed to leave before it exits, so a report piped to another command arrives whole
+ * (`Io.outDone`, SMD-5579). A read of GitHub that fails leaves its fields `unread`, said under the summary; what the record kept of
  * GitHub's word when the PR ended stands in (`kept`), else the record's own word where it has one (`prEnd`, `ci`),
  * counted apart where it means less. `--no-github` reads the records alone.
  *

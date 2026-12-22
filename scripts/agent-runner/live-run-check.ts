@@ -940,10 +940,10 @@ export async function selfCheck(): Promise<number> {
     await ok(() => planText.includes("step 0:   no run records yet"), "the plan says what step 0 would find: here, no run records yet (cut 3b-3d)");
     // What the plan printed is waited for, once, after it is out and before it returns (SMD-5579): it prints the
     // ticket's Verify items and named ids whole, with no bound on either. The stand-in is done a turn later, so a plan
-    // that only calls it, and doesn't wait, returns before it is.
+    // that only calls it, and doesn't wait, returns before it is. While it waits the bare repository is free: a reader
+    // that never reads holds the plan's exit, not a tick's run.
     const planWaited: string[] = [];
     const planWaitOut: string[] = [];
-    // While it waits the bare repository is free: a reader that never reads holds the plan's exit, not a tick's run.
     const planWait = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: planWaitOut, rules: [rule("draft", "In Review")], outDone: async () => {
       const free = lockBareRepo(join(planState, "repo.git"));
       if (free.ok) free.release();

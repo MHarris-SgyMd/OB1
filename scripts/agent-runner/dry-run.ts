@@ -371,8 +371,8 @@ export function safeJson(value: unknown): string {
  * empty write made after the output came back with it cut (SMD-5374 PR 2, review pass 1; SMD-5579 review pass 3).
  * `console.log` and `console.error` lost nothing in the same measurements, which no documentation of Bun's
  * promises: the commands that print through them have no wait. A reader that leaves early (`| head -1`) doesn't
- * hold the end: the command still exits, with 0 (measured on both). Used by live-run.ts (--states and --plan) and
- * report.ts.
+ * hold the end: the command still exits, with 0 (measured on the Mac and on Linux). Used by live-run.ts (--states
+ * and --plan) and report.ts.
  */
 export const streamEnded = (stream: { end: (done: () => void) => unknown }): (() => Promise<void>) => () => new Promise<void>((done) => { stream.end(() => done()); });
 

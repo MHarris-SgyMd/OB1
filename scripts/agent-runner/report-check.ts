@@ -840,8 +840,8 @@ export async function selfCheck(): Promise<number> {
       // process's own Io (`processIo`) on directories made here. Into the pipes Bun.spawnSync itself makes nothing is
       // lost with no wait at all (measured, SMD-5374 PR 2), so a row read that way would hold nothing. 400 finished
       // records make a document of some 333,000 bytes: without the wait it is cut at 64 to 128 KiB, on the Mac and
-      // on Linux alike (`| /bin/cat` got 81,920). Fewer records would not hold it: a row of 100 (about 85,000 characters)
-      // passed with the wait taken out (review pass 1).
+      // on Linux alike (`| /bin/cat` got 81,920). Fewer records would not hold it: a row of 100 (about 85,000
+      // characters) passed with the wait taken out (review pass 1).
       const many = dirs(null);
       for (let i = 0; i < 400; i++) {
         const run = `2026-12-14T15-${String(Math.floor(i / 60)).padStart(2, "0")}-${String(i % 60).padStart(2, "0")}-000Z`;
@@ -853,7 +853,7 @@ export async function selfCheck(): Promise<number> {
       const piped = Bun.spawnSync(["/bin/sh", "-c", '"$0" "$@" | /bin/cat', ...start], { stdio: ["ignore", "pipe", "pipe"], timeout: 120_000 });
       const got = piped.stdout.toString();
       let whole: { reports?: unknown[]; summary?: { runs?: number } } | null = null;
-      try { whole = JSON.parse(got); } catch { whole = null; }
+      try { whole = JSON.parse(got); } catch { /* a cut document: whole stays null */ }
       ok(!piped.exitedDueToTimeout && got.length > 200_000 && whole?.reports?.length === 400 && whole.summary?.runs === 400, `--json on 400 records through a shell's pipe arrives whole: ${got.length} characters, ${whole === null ? "NOT JSON" : `${whole.reports?.length} reports`} (it ends ${JSON.stringify(got.slice(-40))}${piped.exitedDueToTimeout ? ", ended at the row's limit of 120 s" : ""}: ${piped.stderr.toString().slice(0, 200)})`);
       // A reader that leaves after one line: the command still ends, and with 0 (measured: Bun doesn't hold the end
       // for a reader that is gone). The shell says the command's own exit on stderr, past head's, as its last line:
