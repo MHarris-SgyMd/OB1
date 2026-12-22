@@ -3813,11 +3813,12 @@ else {
          `…and on a brain where the read of the parts on a thought does not stand, the chain ends at the stale parts' file, the part decisions' file after it as before (${pre067NoRead ? fix(pre067NoRead.out, "lineage").trim().slice(0, 200) : "preflight did not run"})`);
   // SMD-4446 PR 3b-1. On a brain from before the part decisions' file, where the seven-argument decision does not
   // stand, nothing follows the chain: the migrator applies the file in its turn, and its guard would refuse a hand
-  // apply ahead of 166's helpers.
+  // apply ahead of 166's helpers. Such a brain is from before the window reads' file too (SMD-2011 PR 2a), so its
+  // function is away for the run as well, or the remedy would name that file after the chain.
   const SEVEN_067 = "uuid, text, text, jsonb, boolean, text, timestamptz";
-  await parts067.unsafe(`ALTER FUNCTION review_settled_part(${SEVEN_067}) RENAME TO review_settled_part_away`);
+  await parts067.unsafe(`ALTER FUNCTION review_settled_part(${SEVEN_067}) RENAME TO review_settled_part_away; ALTER FUNCTION ob1_windows_of(uuid[]) RENAME TO ob1_windows_of_away`);
   let pre067NoDecisions: Awaited<ReturnType<typeof run>> | null = null;
-  try { pre067NoDecisions = await run(SQL_ENV); } catch { /* said by the row below */ } finally { await parts067.unsafe(`ALTER FUNCTION review_settled_part_away(${SEVEN_067}) RENAME TO review_settled_part`); }
+  try { pre067NoDecisions = await run(SQL_ENV); } catch { /* said by the row below */ } finally { await parts067.unsafe(`ALTER FUNCTION review_settled_part_away(${SEVEN_067}) RENAME TO review_settled_part; ALTER FUNCTION ob1_windows_of_away(uuid[]) RENAME TO ob1_windows_of`); }
   assert(pre067NoDecisions !== null && pre067NoDecisions.code === 0 && fix(pre067NoDecisions.out, "lineage").includes(`${CHAIN_067}, then db/migrations/${MARK_067} — `)
          && !fix(pre067NoDecisions.out, "lineage").includes("_part_decisions.sql") && !fix(pre067NoDecisions.out, "lineage").includes("Then apply"),
          `…and on a brain where the seven-argument decision does not stand, the chain is the whole remedy: the part decisions' file is not named (${pre067NoDecisions ? fix(pre067NoDecisions.out, "lineage").trim().slice(-160) : "preflight did not run"})`);
@@ -4716,13 +4717,17 @@ else {
         `…and both of one kind: two functions away are each named, with the files and no grant, as one away has none; two closed are each named, with the grant and no file (${twoAway ? validityLine(twoAway.out).slice(60, 200) : "preflight did not run"} | ${twoClosed ? validityLine(twoClosed.out).slice(60, 200) : "preflight did not run"})`);
       // …and the warning is for a thought_validity that carries the mark. A read from before it (a brain between the
       // parts' table and the mark's file), with 164's function away, has no mark to read: its row is ok. A function
-      // of that name without the mark's sentinel stands in for the older read here.
+      // of that name without the mark's sentinel stands in for the older read here. Such a brain is from before the
+      // window reads' file too (SMD-2011 PR 2a), so its function is away for the run as well, or the row would warn
+      // that the read is from before that file.
       let noMarkBody: { out: string } | null = null;
       await claims.unsafe(`ALTER FUNCTION thought_validity(uuid[]) RENAME TO thought_validity_away_pf;
         CREATE FUNCTION thought_validity(p_ids uuid[]) RETURNS jsonb LANGUAGE sql STABLE AS $f$ SELECT jsonb_build_object('ok', true, 'cap', 100, 'thoughts', '[]'::jsonb) $f$;
-        ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away_pf`);
+        ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away_pf;
+        ALTER FUNCTION ob1_windows_of(uuid[]) RENAME TO ob1_windows_of_away_pf`);
       try { noMarkBody = await run({ ...SQL_ENV, DATABASE_URL: LIVE }); } catch { /* said by the row below */ } finally {
-        await claims.unsafe(`ALTER FUNCTION settled_parts_on_away_pf(uuid[], int) RENAME TO settled_parts_on; DROP FUNCTION thought_validity(uuid[]); ALTER FUNCTION thought_validity_away_pf(uuid[]) RENAME TO thought_validity`);
+        await claims.unsafe(`ALTER FUNCTION settled_parts_on_away_pf(uuid[], int) RENAME TO settled_parts_on; DROP FUNCTION thought_validity(uuid[]); ALTER FUNCTION thought_validity_away_pf(uuid[]) RENAME TO thought_validity;
+          ALTER FUNCTION ob1_windows_of_away_pf(uuid[]) RENAME TO ob1_windows_of`);
       }
       assert(noMarkBody !== null && /✓  validity\s+thought_validity present; the server's role reads every table it reads/.test(noMarkBody.out) && !noMarkBody.out.includes("the read under its partly settled mark"),
         `…and a thought_validity that carries no mark is not told its mark cannot be read, with 164's function away: its row is ok (${noMarkBody ? validityLine(noMarkBody.out).slice(0, 120) : "preflight did not run"})`);
