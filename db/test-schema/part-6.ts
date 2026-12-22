@@ -12,9 +12,10 @@
  */
 
 import { readFileSync } from "node:fs";
+import pg from "pg";
 import { createHash } from "node:crypto";
 import { EMBEDDING_MODEL } from "../config.mjs";
-import { grantStatements } from "../grants.mjs";
+import { EXTRACTION_TRIGGER_WRITES, grantStatements } from "../grants.mjs";
 import { stripSqlComments } from "../sql-rules.mjs";
 import { join } from "node:path";
 import { COLUMN_COMMENT_SQL, FUNCTION_COMMENT_SQL, TABLE_COMMENT_SQL } from "../test-support.ts";
@@ -27,7 +28,7 @@ import {
 } from "./support.ts";
 
 const db = await partBrain(import.meta.url);
-const { q, one, src, refused, reapply, functionsNamed, restoreShipped } = brainHelpers(db);
+const { q, one, src, refused, reapply, functionsNamed, restoreShipped, captureAs } = brainHelpers(db);
 
 console.log("\n[143] Migration 158: a work claim says whose move it is — work_claim_waits, one row a stamp, with its checks, its index and a guard that refuses every change; an unstamped claim read from its lease (a live week's lease as waiting on the maintainer, since unknown) or as unknown; the holder, with its key and token, stamping work or maintainer, with a note and the work it waits behind; a stamp no renewal (the lease, renewed_at and renewals as they were); a stamp that says nothing new not written; another key, another token or none refused CLAIM_NOT_YOURS; an operator key by its agent id parking and lifting, any other refused NOT_OPERATOR; a park standing over the holder's stamps until lifted; a week's lease read over a work stamp more than a day old; a caller not the holder answered, never raised at; a holder now ingested stamping; an ended claim taking no stamp; a malformed state or behind raising; a row written directly held by the guard; the claim's jsonb carrying no state; a re-apply keeping every stamp (SMD-4596)");
 {
@@ -6159,6 +6160,339 @@ console.log("\n[161] Migration 177: what correcting a thought touches (SMD-3897)
     // The lineage rows a thought's delete leaves (061 drops a thought's chunks, entities, vector and metadata rows alone).
     await db.exec(`DELETE FROM derivations WHERE produced_by LIKE '[161]%'`).catch(() => undefined);
     await db.exec(`DELETE FROM ob1_agents WHERE label LIKE '[161]%'`).catch(() => undefined);
+  }
+}
+
+console.log("\n[162] Migration 179: a thought's valid window on its row — valid_from and valid_until on thoughts with their check, the queue, its trigger, the rule, the pass, and the audit trigger and the projector carried with the window, each commented naming 179 and holding its sentinel; a pointer set at capture, by update_thought, by a reviewer's accept and by a raw write queues the older thought and the pass closes its window at the earliest start naming it, never before its own; moved when the earliest goes, reopened when none is left — an unlink, the lapse of a capture-scoped pointer, a delete of the newer thought; the window lagging its pointer until the pass runs; each close an update event of its own whose diff is the window alone, under the caller's actor, the row's text untouched; a raw write of the window an event, a capture's window projected; a row another transaction holds queued again, never waited on; a thought deleted counted gone; the limit refused out of range; the migration queueing every thought a pointer names; a re-apply keeping every window; a re-point reopening the thought it left; a superseder's start, or the thought's own, moving the close; a close leaving updated_at, a raw write of the window moving it and a replay writing the same stamp back; the queue's INSERT and the pass's grants carried; a held row queued again at its first time; a thought's repeats taken with it; the pass marking its own events whatever its caller's actor, and giving that actor back (SMD-2011)");
+{
+  type Pass = { taken: number; thoughts: number; closed: number; reopened: number; moved: number; unchanged: number; gone: number; held: number; queued: number };
+  const file = files.find((f) => /^\d{3}_valid_window\.sql$/.test(f)) ?? "no NNN_valid_window.sql";
+  const J = (v: unknown) => JSON.stringify(v);
+  const agent = async (seed: string, label: string, scope: string) => (await one<{ r: { agent_id: string } }>(`SELECT resolve_agent($1, $2, $3) AS r`, [seed.repeat(64), label, scope])).r.agent_id;
+  const PASS_ACTOR = { via: "db/sleep.ts", background: "windows" };
+  const pass = async (limit = 500): Promise<Pass> => {
+    let r: Pass | undefined;
+    await db.transaction(async (tx) => {
+      await tx.query(`SELECT set_config('ob1.actor', $1, true)`, [J(PASS_ACTOR)]);
+      r = (await tx.query<{ r: Pass }>(`SELECT ob1_close_windows($1::int) AS r`, [limit])).rows[0].r;
+    });
+    return r!;
+  };
+  /** Runs the pass until nothing is left queued, 20 times at most. */
+  const drain = async () => { for (let i = 0; i < 20 && (await pass(10000)).queued > 0; i++); };
+  const until = async (id: string) => (await one<{ u: string | null }>(`SELECT valid_until::text AS u FROM thoughts WHERE id = $1::uuid`, [id])).u;
+  /** Whether a thought's valid_until is exactly another's start (valid_from, else created_at). */
+  const closedAt = async (id: string, by: string) => (await one<{ ok: boolean }>(
+    `SELECT a.valid_until IS NOT DISTINCT FROM COALESCE(b.valid_from, b.created_at) AS ok FROM thoughts a, thoughts b WHERE a.id = $1::uuid AND b.id = $2::uuid`, [id, by])).ok;
+  /** Whether a thought's valid_until is its own created_at: a close held to its own start. */
+  const closedAtOwnStart = async (id: string) => (await one<{ ok: boolean }>(`SELECT valid_until = created_at AS ok FROM thoughts WHERE id = $1::uuid`, [id])).ok;
+  const updatedAt = async (id: string) => (await one<{ u: string }>(`SELECT updated_at::text AS u FROM thoughts WHERE id = $1::uuid`, [id])).u;
+  const queued = async (id: string) => (await one<{ n: number }>(`SELECT count(*)::int AS n FROM ob1_window_queue WHERE thought_id = $1::uuid`, [id])).n;
+  const lastEvent = async (id: string) => (await one<{ diff: Record<string, unknown>; actor_name: string | null; ctx: Record<string, unknown> | null; action: string }>(
+    `SELECT diff, actor_name, actor_context AS ctx, action FROM thought_audit WHERE thought_id = $1::uuid ORDER BY seq DESC LIMIT 1`, [id]));
+  const link = async (id: string, to: string | null, actor: Record<string, unknown>) =>
+    one(`SELECT update_thought($1::uuid, NULL, NULL, NULL, NULL, NULL, $2::jsonb, NULL, $3::jsonb, NULL)`, [id, J(actor), J({ supersedes: to })]);
+  const raised = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return "no raise"; } catch (e) { return (e as Error).message; } };
+  const cap = captureAs(162);
+  try {
+    await reapply(file.slice(0, 3));
+    // What the sections before this one queued, and the re-apply's backfill, drained first.
+    await drain();
+
+    // The shape: the columns and their check, the queue, its trigger, the rule and the pass, the two bodies carried.
+    const comment = async (sig: string) => (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [sig])).c ?? "";
+    const cols = await q<{ c: string; t: string; n: string }>(`SELECT column_name AS c, data_type AS t, is_nullable AS n FROM information_schema.columns
+      WHERE table_name = 'thoughts' AND column_name IN ('valid_from', 'valid_until') ORDER BY 1`);
+    const check = (await one<{ d: string | null }>(`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conrelid = 'thoughts'::regclass AND conname = 'thoughts_valid_window_check'`))?.d ?? "";
+    const trg = (await one<{ d: string | null }>(`SELECT pg_get_triggerdef(oid) AS d FROM pg_trigger WHERE tgname = 'thoughts_window_queue' AND tgrelid = 'thoughts'::regclass`))?.d ?? "";
+    const tableNote = (await one<{ c: string | null }>(`SELECT obj_description('ob1_window_queue'::regclass, 'pg_class') AS c`)).c ?? "";
+    const colNotes = await q<{ c: string | null }>(`SELECT col_description('thoughts'::regclass, attnum) AS c FROM pg_attribute WHERE attrelid = 'thoughts'::regclass AND attname IN ('valid_from', 'valid_until')`);
+    const sigs = ["thoughts_queue_window()", "ob1_window_close_of(uuid)", "ob1_close_windows(integer)", "ob1_project_thought_event(uuid, vector, text, boolean)", "thoughts_write_audit()"];
+    const notes = await Promise.all(sigs.map(comment));
+    assert(J(cols) === J([{ c: "valid_from", t: "timestamp with time zone", n: "YES" }, { c: "valid_until", t: "timestamp with time zone", n: "YES" }])
+        && /\(valid_from IS NULL\) OR \(valid_until IS NULL\) OR \(valid_from <= valid_until\)/.test(check)
+        && /AFTER INSERT OR DELETE OR UPDATE OF supersedes, valid_from, created_at ON public\.thoughts FOR EACH ROW EXECUTE FUNCTION thoughts_queue_window\(\)/.test(trg)
+        && /179 \/ SMD-2011/.test(tableNote) && colNotes.length === 2 && colNotes.every((r) => /179 \/ SMD-2011/.test(r.c ?? ""))
+        && notes.every((n) => /179 (\/ |\()SMD-2011/.test(n)),
+      `two nullable timestamptz columns, the window's check, the queue trigger on INSERT, DELETE and UPDATE OF supersedes, valid_from, created_at, and the table, columns and five functions commented naming 179 (${J(cols)}; ${check}; ${trg}; ${sigs.filter((_, i) => !/179 (\/ |\()SMD-2011/.test(notes[i])).join(", ")})`);
+    assert(/ob1:window-queued-on-pointer/.test(await src("thoughts_queue_window()")) && /ob1:window-pass-waits-on-no-row/.test(await src("ob1_close_windows(integer)"))
+        && /ob1:valid-window-projected/.test(await src("ob1_project_thought_event(uuid, vector, text, boolean)")) && /ob1:valid-window-in-the-diff/.test(await src("thoughts_write_audit()"))
+        && /ob1:projection-checked-against-its-event/.test(await src("thoughts_write_audit()")) && /ob1:capture-event-carries-content/.test(await src("thoughts_write_audit()")),
+      "each body holds its sentinel, and the audit trigger carried whole keeps 060's and 055's");
+
+    const HOOK = { name: "hook-162", agent_id: await agent("8", "hook-162", "capture"), via: "test-door", scope: "capture" };
+    const WRITER = { name: "writer-162", agent_id: await agent("9", "writer-162", "write"), via: "test-door" };
+    const REVIEWER = { name: "consolidate-162", via: "consolidate", session: "job-162" };
+
+    // A capture's pointer: queued, the window open until the pass, then closed at the newer thought's start.
+    const A = await cap("[162] the deploy runs on Fridays", WRITER);
+    const B = await cap("[162] the deploy runs on Tuesdays now", WRITER, A);
+    const lagging = await until(A);
+    const q1 = await queued(A);
+    const p1 = await pass();
+    assert(lagging === null && q1 === 1, `a capture naming A as supersedes queues A once, and A's window is open until the pass runs (queued ${q1}, until ${lagging})`);
+    assert(p1.closed === 1 && p1.taken === 1 && p1.queued === 0 && await closedAt(A, B),
+      `the pass closes A's window at B's start, the queue then empty (${J(p1)})`);
+    const ev = await lastEvent(A);
+    const [{ content: aText }] = await q<{ content: string }>(`SELECT content FROM thoughts WHERE id = $1::uuid`, [A]);
+    assert(ev.action === "update" && J(Object.keys(ev.diff)) === J(["valid_until"]) && (ev.diff.valid_until as { before: unknown }).before === null
+        && ev.actor_name === null && ev.ctx?.background === "windows" && aText === "[162] the deploy runs on Fridays",
+      `…an update event of its own whose diff is the window alone, under the caller's actor (no key's name, marked background), the text untouched (${J(ev)})`);
+    const again = await pass();
+    assert(again.taken === 0 && again.closed + again.reopened + again.moved === 0, `a pass with nothing queued moves nothing (${J(again)})`);
+
+    // update_thought: a later thought pointed at A leaves the close at the earliest; the earliest unlinked moves it; none left reopens it.
+    const D = await cap("[162] the deploy runs on Wednesdays", WRITER);
+    await link(D, A, WRITER);
+    const p2 = await pass();
+    assert(p2.unchanged === 1 && await closedAt(A, B), `a later thought naming A too leaves the close at the earliest start (${J(p2)})`);
+    await link(B, null, WRITER);
+    const p3 = await pass();
+    assert(p3.moved === 1 && await closedAt(A, D), `B unlinked, the close moves to D's start (${J(p3)})`);
+    await link(D, null, WRITER);
+    const p4 = await pass();
+    const reopenEv = await lastEvent(A);
+    assert(p4.reopened === 1 && await until(A) === null && (reopenEv.diff.valid_until as { after: unknown }).after === null,
+      `no pointer left, the window reopens, its event's after null (${J(p4)})`);
+
+    // A reviewer's accept, then the lapse: the hook's pointer onto its own thought closes it; a taking lapses the pointer, reopening it.
+    const W = await cap("[162] the writer's rota: weekly", WRITER);
+    const C = await cap("[162] the hook's rota: daily", HOOK);
+    const N = await cap("[162] the hook's next word on the rota", HOOK, C);
+    const proposal = await one<{ id: string }>(`SELECT record_supersession_proposal($1::uuid, $2::uuid, 'newer_supersedes_older', 0.9, '[162]', 0.9, 'consolidate:stub@p162') AS id`, [W, C]);
+    const p5 = await pass();
+    assert(p5.closed === 1 && await closedAt(C, N), `the hook's capture-scoped pointer closes C's window (${J(p5)})`);
+    const accepted = await one<{ r: { ok: boolean } }>(`SELECT review_supersession_proposal($1::uuid, 'accept', NULL, NULL, $2::jsonb, false) AS r`, [proposal.id, J(REVIEWER)]);
+    const nPointer = (await one<{ s: string | null }>(`SELECT supersedes::text AS s FROM thoughts WHERE id = $1::uuid`, [N])).s;
+    const p6 = await pass();
+    assert(accepted.r.ok === true && nPointer === null && p6.closed === 1 && p6.reopened === 1 && await until(C) === null && await closedAt(W, C),
+      `the accept closes W's window at C's start, and the lapse of N's pointer reopens C's (${J(p6)}; N's pointer ${nPointer})`);
+
+    // A raw pointer write queues too; a delete of the newer thought reopens; a pointer onto a newer thought closes at its own start.
+    const E = await cap("[162] the cache holds an hour", WRITER);
+    const F = await cap("[162] the cache holds a day", WRITER);
+    await db.query(`UPDATE thoughts SET supersedes = $1::uuid WHERE id = $2::uuid`, [E, F]);
+    const p7 = await pass();
+    assert(p7.closed === 1 && await closedAt(E, F), `a raw write of a pointer queues its thought, and the pass closes it (${J(p7)})`);
+    await one(`SELECT delete_thought($1::uuid, $2::jsonb, false)`, [F, J(WRITER)]);
+    const p8 = await pass();
+    assert(p8.reopened === 1 && await until(E) === null, `a delete of the newer thought reopens the older one's window (${J(p8)})`);
+    const backOld = await cap("[162] an older note", WRITER);
+    const backNew = await cap("[162] a newer note", WRITER);
+    await link(backOld, backNew, WRITER);
+    await pass();
+    assert(await closedAtOwnStart(backNew), "a pointer onto a newer thought closes it at its own start, never before");
+
+    // The window in the log: a raw write is an event; a capture's window is projected and held by the check.
+    await db.query(`UPDATE thoughts SET valid_from = created_at - interval '1 day' WHERE id = $1::uuid`, [backOld]);
+    const rawEv = await lastEvent(backOld);
+    assert(J(Object.keys(rawEv.diff)) === J(["valid_from"]) && (rawEv.diff.valid_from as { before: unknown }).before === null,
+      `a raw write of valid_from is an update event naming it (${J(rawEv.diff)})`);
+    const rawEnd = await cap("[162] a thought whose end a raw write states", WRITER);
+    await db.query(`UPDATE thoughts SET valid_until = created_at + interval '1 day' WHERE id = $1::uuid`, [rawEnd]);
+    const rawEndEv = await lastEvent(rawEnd);
+    assert(rawEndEv.action === "update" && J(Object.keys(rawEndEv.diff)) === J(["valid_until"]) && (rawEndEv.diff.valid_until as { before: unknown; after: unknown }).before === null
+        && typeof (rawEndEv.diff.valid_until as { after: unknown }).after === "string",
+      `…and so is a raw write of valid_until (${J(rawEndEv.diff)})`);
+    // Review pass 2: only the window pass's own event keeps updated_at. A raw write of the window moves it (001's stamp,
+    // its event's time), and a replay of that event writes the same stamp back, so a fold matches the live row.
+    const rawStamp = await one<{ moved: boolean; ev: string; at: string }>(`SELECT t.updated_at = a.created_at AS moved, a.id::text AS ev, a.created_at::text AS at
+        FROM thoughts t JOIN LATERAL (SELECT id, created_at FROM thought_audit WHERE thought_id = t.id ORDER BY seq DESC LIMIT 1) a ON true WHERE t.id = $1::uuid`, [rawEnd]);
+    let foldStamp = "not run";
+    await db.transaction(async (tx) => {
+      await tx.exec(`SET LOCAL session_replication_role = replica`);
+      await tx.query(`UPDATE thoughts SET updated_at = '2000-01-01T00:00:00Z' WHERE id = $1::uuid`, [rawEnd]);
+      await tx.exec(`SET LOCAL session_replication_role = origin`);
+      await tx.query(`SELECT ob1_project_thought_event($1::uuid, NULL, NULL, true)`, [rawStamp.ev]);
+      foldStamp = (await tx.query<{ ok: boolean }>(`SELECT updated_at = $2::timestamptz AS ok FROM thoughts WHERE id = $1::uuid`, [rawEnd, rawStamp.at])).rows[0].ok ? "the event's time" : "another time";
+      await tx.rollback();
+    });
+    assert(rawStamp.moved && foldStamp === "the event's time" && /ob1:window-close-keeps-updated-at/.test(await src("ob1_project_thought_event(uuid, vector, text, boolean)")),
+      `a raw write of the window moves updated_at to its event's time, and a replay of it writes the same stamp back (${rawStamp.moved} | ${foldStamp})`);
+    const p9 = await pass();
+    assert(p9.taken === 1 && p9.unchanged === 1
+        && await closedAtOwnStart(backNew),
+      `…and the naming row's start moving queues the thought it names, which the pass reads again: still closed at its own start (${J(p9)})`);
+    const evId = (await one<{ id: string }>(`SELECT ob1_append_thought_event(gen_random_uuid(), 'capture', 'codex', $1::jsonb, NULL) AS id`,
+      [J({ content: "[162] a captured window", metadata: { source: "codex" }, valid_from: "2026-01-01T00:00:00Z", valid_until: "2026-06-01T00:00:00Z" })])).id;
+    await one(`SELECT ob1_project_thought_event($1::uuid)`, [evId]);
+    const projected = await one<{ f: string; u: string }>(`SELECT t.valid_from::text AS f, t.valid_until::text AS u FROM thoughts t JOIN thought_audit a ON a.thought_id = t.id WHERE a.id = $1::uuid`, [evId]);
+    assert(/^2026-01-01/.test(projected.f) && /^2026-06-01/.test(projected.u), `a capture event's window is projected onto the row (${J(projected)})`);
+    // The check holds a projection to its event's window: a row written under an event's id with another window is
+    // refused, an update's after and a capture's value alike.
+    const projectByHand = (ev: string, tid: string, write: string) => raised(`DO $$ BEGIN PERFORM set_config('ob1.projecting', '${ev}', true); PERFORM set_config('ob1.projecting_thought', '${tid}', true);
+      ${write} END $$`);
+    const X = await cap("[162] a thought a hand-set projection writes", WRITER);
+    const upEv = (await one<{ id: string }>(`SELECT ob1_append_thought_event($1::uuid, 'update', 'codex', $2::jsonb, NULL) AS id`,
+      [X, J({ valid_until: { before: null, after: "2026-01-01T00:00:00Z" } })])).id;
+    const diverged = await projectByHand(upEv, X, `UPDATE thoughts SET valid_until = '2027-01-01T00:00:00Z' WHERE id = '${X}'::uuid;`);
+    const capEv = (await one<{ id: string }>(`SELECT ob1_append_thought_event(gen_random_uuid(), 'capture', 'codex', $1::jsonb, NULL) AS id`,
+      [J({ content: "[162] a capture projected by hand", metadata: { source: "codex" }, valid_until: "2026-01-01T00:00:00Z" })])).id;
+    const capTid = (await one<{ t: string }>(`SELECT thought_id::text AS t FROM thought_audit WHERE id = $1::uuid`, [capEv])).t;
+    const capDiverged = await projectByHand(capEv, capTid, `INSERT INTO thoughts (id, content, content_fingerprint, metadata, valid_until) VALUES ('${capTid}'::uuid, '[162] a capture projected by hand', content_fingerprint_of('[162] a capture projected by hand'), '{"source": "codex"}'::jsonb, '2027-01-01T00:00:00Z');`);
+    // The controls: the same hand projections, each writing its event's own window, go through.
+    const upOk = (await one<{ id: string }>(`SELECT ob1_append_thought_event($1::uuid, 'update', 'codex', $2::jsonb, NULL) AS id`,
+      [X, J({ valid_until: { before: null, after: "2026-01-01T00:00:00Z" } })])).id;
+    const agreed = await projectByHand(upOk, X, `UPDATE thoughts SET valid_until = '2026-01-01T00:00:00Z' WHERE id = '${X}'::uuid;`);
+    const capOk = (await one<{ id: string }>(`SELECT ob1_append_thought_event(gen_random_uuid(), 'capture', 'codex', $1::jsonb, NULL) AS id`,
+      [J({ content: "[162] a capture projected by hand, agreeing", metadata: { source: "codex" }, valid_until: "2026-01-01T00:00:00Z" })])).id;
+    const capOkTid = (await one<{ t: string }>(`SELECT thought_id::text AS t FROM thought_audit WHERE id = $1::uuid`, [capOk])).t;
+    const capAgreed = await projectByHand(capOk, capOkTid, `INSERT INTO thoughts (id, content, content_fingerprint, metadata, valid_until) VALUES ('${capOkTid}'::uuid, '[162] a capture projected by hand, agreeing', content_fingerprint_of('[162] a capture projected by hand, agreeing'), '{"source": "codex"}'::jsonb, '2026-01-01T00:00:00Z');`);
+    assert(/diverges from its update event/.test(diverged) && /diverges from its capture event/.test(capDiverged) && agreed === "no raise" && capAgreed === "no raise",
+      `a projection that writes another window than its event's is refused, an update and a capture alike, and one writing its event's own goes through (${diverged.slice(0, 120)} | ${capDiverged.slice(0, 120)} | ${agreed.slice(0, 120)} | ${capAgreed.slice(0, 120)})`);
+    assert(/window does not|valid_window_check/.test(await raised(`UPDATE thoughts SET valid_until = valid_from - interval '1 day' WHERE id = (SELECT thought_id FROM thought_audit WHERE id = $1::uuid)`, [evId])),
+      "a window that ends before it begins is refused by the check");
+
+    // Review pass 1's rows, each a mutant [162] missed: a re-point reopens the thought it left; a superseder's raw
+    // created_at move and its valid_from each move the close; the thought's own start moving queues it; a thought
+    // with no pointer and an open window queued is unchanged, no event; a close leaves updated_at; a replay of a
+    // window event writes the window.
+    const R3 = await cap("[162] a note about a different office", WRITER);
+    const R1 = await cap("[162] the old office is on Elm Street", WRITER);
+    const R2 = await cap("[162] the office moved to Oak Street", WRITER, R1);
+    await pass();
+    const r1Stamp = await updatedAt(R1);
+    await link(R2, R3, WRITER);
+    const pRe = await pass();
+    assert(pRe.reopened === 1 && pRe.closed === 1 && await until(R1) === null && await closedAt(R3, R2),
+      `a pointer re-pointed reopens the thought it left and closes the one it names (${J(pRe)})`);
+    const R4 = await cap("[162] the office is on Oak Street, says the lease", WRITER, R3);
+    await pass();
+    await db.query(`UPDATE thoughts SET created_at = (SELECT created_at FROM thoughts WHERE id = $2::uuid) + ((SELECT created_at FROM thoughts WHERE id = $3::uuid) - (SELECT created_at FROM thoughts WHERE id = $2::uuid)) / 2 WHERE id = $1::uuid`, [R4, R3, R2]);
+    const pCreated = await pass();
+    assert(pCreated.moved === 1 && await closedAt(R3, R4) && !(await closedAt(R3, R2)),
+      `a superseder's created_at moving before the earliest queues the thought it names, whose close moves to it (${J(pCreated)})`);
+    const T1 = await cap("[162] the policy holds", WRITER);
+    const T2 = await cap("[162] the policy changed", WRITER, T1);
+    await db.query(`UPDATE thoughts SET valid_from = (SELECT created_at FROM thoughts WHERE id = $2::uuid) + ((SELECT created_at FROM thoughts WHERE id = $1::uuid) - (SELECT created_at FROM thoughts WHERE id = $2::uuid)) / 2 WHERE id = $1::uuid`, [T2, T1]);
+    const pFrom = await pass();
+    assert(pFrom.closed === 1 && await closedAt(T1, T2)
+        && (await one<{ ok: boolean }>(`SELECT a.valid_until < b.created_at AS ok FROM thoughts a, thoughts b WHERE a.id = $1::uuid AND b.id = $2::uuid`, [T1, T2])).ok,
+      `a superseder's valid_from, set before its created_at, is where the window closes (${J(pFrom)})`);
+    const own = await cap("[162] a thought whose own start moves", WRITER);
+    const ownBy = await cap("[162] its successor", WRITER, own);
+    await pass();
+    await db.query(`UPDATE thoughts SET created_at = (SELECT created_at FROM thoughts WHERE id = $2::uuid) + interval '1 minute' WHERE id = $1::uuid`, [own, ownBy]);
+    const pOwn = await pass();
+    assert(pOwn.moved === 1 && await closedAtOwnStart(own),
+      `a thought's own start moving past its close queues it, and the close follows its start (${J(pOwn)})`);
+    const lone = await cap("[162] a thought nothing supersedes", WRITER);
+    const loneEvents = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thought_audit WHERE thought_id = $1::uuid`, [lone])).n;
+    await db.query(`INSERT INTO ob1_window_queue (thought_id) VALUES ($1::uuid)`, [lone]);
+    const pLone = await pass();
+    assert(pLone.unchanged === 1 && pLone.closed + pLone.reopened + pLone.moved === 0
+        && (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thought_audit WHERE thought_id = $1::uuid`, [lone])).n === loneEvents,
+      `a queued thought with no pointer and an open window is unchanged, and no event is written (${J(pLone)})`);
+    const r1Now = await updatedAt(R1);
+    assert(r1Now === r1Stamp, `a window the pass moves leaves the row's updated_at where it was (${r1Stamp} → ${r1Now})`);
+    const closeEv = await one<{ id: string; after: string }>(`SELECT id::text, diff->'valid_until'->>'after' AS after FROM thought_audit WHERE thought_id = $1::uuid AND diff ? 'valid_until' ORDER BY seq DESC LIMIT 1`, [T1]);
+    let replayed = "not run";
+    await db.transaction(async (tx) => {
+      await tx.query(`UPDATE thoughts SET valid_until = NULL WHERE id = $1::uuid`, [T1]);
+      await tx.query(`SELECT ob1_project_thought_event($1::uuid, NULL, NULL, true)`, [closeEv.id]);
+      replayed = (await tx.query<{ ok: boolean }>(`SELECT valid_until = $2::timestamptz AS ok FROM thoughts WHERE id = $1::uuid`, [T1, closeEv.after])).rows[0].ok ? "rebuilt" : "not rebuilt";
+      await tx.rollback();
+    });
+    assert(replayed === "rebuilt", `a replay of a window event writes the window back onto the row (${replayed})`);
+
+    // The grants: a capture naming no pointer needs no INSERT on the queue; 179 carries the queue's INSERT to a role
+    // inserting into thoughts, and the pass's four to a role deleting work claims.
+    const GROLE = "ob1_test_179_writer", WROLE = "ob1_test_179_worker";
+    await db.exec(`CREATE ROLE ${GROLE} NOLOGIN; CREATE ROLE ${WROLE} NOLOGIN`);
+    for (const st of [`GRANT USAGE ON SCHEMA public TO ${GROLE}`, ...grantStatements(GROLE, { groups: ["capture"] }), ...EXTRACTION_TRIGGER_WRITES.map((w) => `GRANT ${w.privilege} ON ${w.table} TO ${GROLE}`), `GRANT SELECT ON ob1_config TO ${GROLE}`, `REVOKE ALL ON ob1_window_queue FROM ${GROLE}`]) await db.exec(st);
+    const captureAsWriter = async (text: string, payload: Record<string, unknown>) => {
+      try {
+        await db.transaction(async (tx) => {
+          await tx.exec(`SET LOCAL ROLE ${GROLE}`);
+          await tx.query(`SELECT upsert_thought($1::text, $2::jsonb, NULL)`, [text, J(payload)]);
+        });
+        return "captured";
+      } catch (e) { return `raised: ${(e as Error).message.split("\n")[0]}`; }
+    };
+    const plain = await captureAsWriter("[162] a capture by a role without the queue", { metadata: { source: "codex" } });
+    const pointed = await captureAsWriter("[162] a pointer by a role without the queue", { metadata: { source: "codex" }, supersedes: A });
+    await db.exec(`GRANT DELETE ON thought_work_claims TO ${WROLE}`);
+    await reapply(file.slice(0, 3));
+    const privs = await one<{ wi: boolean; wu: boolean; ki: boolean; ku: boolean; ks: boolean; kd: boolean }>(`SELECT
+        has_table_privilege('${GROLE}', 'ob1_window_queue', 'INSERT') AS wi, has_table_privilege('${GROLE}', 'ob1_window_queue', 'UPDATE') AS wu,
+        has_table_privilege('${WROLE}', 'ob1_window_queue', 'INSERT') AS ki, has_table_privilege('${WROLE}', 'ob1_window_queue', 'UPDATE') AS ku,
+        has_table_privilege('${WROLE}', 'ob1_window_queue', 'SELECT') AS ks, has_table_privilege('${WROLE}', 'ob1_window_queue', 'DELETE') AS kd`);
+    await db.exec(`DROP OWNED BY ${GROLE}; DROP ROLE ${GROLE}; DROP OWNED BY ${WROLE}; DROP ROLE ${WROLE}`);
+    await drain();
+    assert(plain === "captured" && /permission denied for table ob1_window_queue/.test(pointed),
+      `a capture naming no pointer needs no INSERT on the queue; one naming a pointer does (${plain} | ${pointed})`);
+    assert(privs.wi && !privs.wu && privs.ki && privs.ku && privs.ks && privs.kd,
+      `179 carries the queue's INSERT to a role inserting into thoughts, and SELECT, INSERT, UPDATE and DELETE to one deleting work claims (${J(privs)})`);
+
+    // A row another transaction holds is queued again, never waited on.
+    const H = await cap("[162] the held thought", WRITER);
+    const H2 = await cap("[162] the held thought's successor", WRITER, H);
+    await db.query(`UPDATE ob1_window_queue SET queued_at = now() - interval '3 hours' WHERE thought_id = $1::uuid`, [H]);
+    const name = (await one<{ d: string }>(`SELECT current_database() AS d`)).d;
+    const u = new URL(process.env.DATABASE_URL ?? ""); u.pathname = `/${name}`;
+    const other = new pg.Client({ connectionString: u.toString() });
+    await other.connect();
+    let heldPass: Pass | undefined;
+    try {
+      await other.query("BEGIN");
+      await other.query("SELECT 1 FROM thoughts WHERE id = $1::uuid FOR NO KEY UPDATE", [H]);
+      await db.query(`SET statement_timeout = '5s'`);
+      heldPass = await pass();
+    } finally {
+      await db.query(`RESET statement_timeout`);
+      await other.query("ROLLBACK").catch(() => {});
+      await other.end();
+    }
+    const requeuedAt = (await one<{ old: boolean }>(`SELECT min(queued_at) < now() - interval '2 hours' AS old FROM ob1_window_queue WHERE thought_id = $1::uuid`, [H])).old;
+    assert(heldPass?.held === 1 && heldPass.queued === 1 && await until(H) === null && requeuedAt === true,
+      `a row another transaction holds is queued again at the time it was first queued, the pass not waiting (${J(heldPass)}; kept its age ${requeuedAt})`);
+    const p10 = await pass();
+    assert(p10.closed === 1 && await closedAt(H, H2), `…and taken once it is free (${J(p10)})`);
+    // Review pass 3: a thought's repeats behind the limit are taken with it, so a row queued after them is next; the
+    // pass marks its own events, whatever actor its caller set, and gives the caller's actor back.
+    const F1 = await cap("[162] a thought named a hundred times over", WRITER);
+    const F2 = await cap("[162] the successor of the thought named a hundred times", WRITER, F1);
+    await db.query(`INSERT INTO ob1_window_queue (thought_id) SELECT $1::uuid FROM generate_series(1, 60)`, [F1]);
+    const after = await cap("[162] a thought queued behind the repeats", WRITER);
+    const afterBy = await cap("[162] the one that supersedes it", WRITER, after);
+    const pFlood = await pass(10);
+    assert(pFlood.taken >= 61 && pFlood.queued === 1 && await closedAt(F1, F2),
+      `the pass takes every row naming a thought it takes, so the row queued behind its 61 repeats is next (${J(pFlood)})`);
+    const pNext = await pass(10);
+    assert(pNext.closed === 1 && await closedAt(after, afterBy), `…and the next call closes it (${J(pNext)})`);
+    const M1 = await cap("[162] a thought a pass run by hand closes", WRITER);
+    const mStamp = await updatedAt(M1);
+    await cap("[162] its successor, closed by hand", WRITER, M1);
+    let byHand = { actor: "", ctx: null as Record<string, unknown> | null, stamp: "" };
+    await db.transaction(async (tx) => {
+      await tx.query(`SELECT set_config('ob1.actor', $1, true)`, [J({ name: "an operator at psql" })]);
+      await tx.query(`SELECT ob1_close_windows(500)`);
+      const actor = (await tx.query<{ a: string }>(`SELECT current_setting('ob1.actor', true) AS a`)).rows[0].a;
+      const ev = (await tx.query<{ ctx: Record<string, unknown> | null }>(`SELECT actor_context AS ctx FROM thought_audit WHERE thought_id = $1::uuid ORDER BY seq DESC LIMIT 1`, [M1])).rows[0];
+      const stamp = (await tx.query<{ u: string }>(`SELECT updated_at::text AS u FROM thoughts WHERE id = $1::uuid`, [M1])).rows[0].u;
+      byHand = { actor, ctx: ev.ctx, stamp };
+    });
+    assert(byHand.ctx?.background === "windows" && byHand.stamp === mStamp && J(JSON.parse(byHand.actor)) === J({ name: "an operator at psql" })
+        && /ob1:window-pass-marks-its-events/.test(await src("ob1_close_windows(integer)")),
+      `a pass run under another actor still marks its events background 'windows', leaves updated_at, and gives the caller's actor back (${J(byHand)})`);
+    // A thought deleted is counted gone.
+    await db.query(`INSERT INTO ob1_window_queue (thought_id) VALUES (gen_random_uuid())`);
+    const p11 = await pass();
+    assert(p11.gone === 1, `a queued thought that is not there is counted gone (${J(p11)})`);
+
+    // The limit, and the migration's backfill: every thought a pointer names queued; a re-apply keeps every window.
+    const limits = await Promise.all([0, 10001].map((n) => raised(`SELECT ob1_close_windows($1::int)`, [n])));
+    assert(limits.every((m) => /limit is a number of queued rows from 1 to 10000/.test(m)), `a limit out of range is refused (${limits.join(" | ")})`);
+    const before = J(await q(`SELECT id, valid_until FROM thoughts ORDER BY id`));
+    await db.exec(`DELETE FROM ob1_window_queue`);
+    await reapply(file.slice(0, 3));
+    const targets = await q<{ id: string }>(`SELECT DISTINCT supersedes::text AS id FROM thoughts WHERE supersedes IS NOT NULL ORDER BY 1`);
+    const inQueue = await q<{ id: string }>(`SELECT DISTINCT thought_id::text AS id FROM ob1_window_queue ORDER BY 1`);
+    const p12 = await pass();
+    assert(targets.length > 0 && J(targets) === J(inQueue) && p12.closed + p12.reopened + p12.moved === 0 && J(await q(`SELECT id, valid_until FROM thoughts ORDER BY id`)) === before,
+      `the migration queues every thought a pointer names, and on a brain already passed a re-apply moves no window (${targets.length} named, ${inQueue.length} queued; ${J(p12)})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
   }
 }
 
