@@ -2756,8 +2756,9 @@ back from the forget ledger, whose `irreproducible[]` names the thought, after
 `derived_from`'s own entries, reading `forgotten`. So `[A, B]` with A forgotten
 lists A forgotten and B standing, as with A deleted (A gone), and `[X]` with X
 forgotten reads origin `derived_from`, not none. A later write is honoured: once
-the thought's `derived_from` has changed after the forget (an audited update),
-the stripped source is no longer listed. One function reads the ledger and the
+the thought's `derived_from` has changed after the forget stripped it (an
+audited update inserted after the strip, by the audit log's order), the
+stripped source is no longer listed. One function reads the ledger and the
 audit log for the three reads, `ob1_forget_stripped(thought, source)`, run as
 its owner with its `search_path` pinned, so the reads need no privilege on
 either. 144's wrapper is carried whole with the one step after the body, its

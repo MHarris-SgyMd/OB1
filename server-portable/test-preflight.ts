@@ -3746,8 +3746,8 @@ else {
   await claims.unsafe(bodyFrom("134_", "thought_facets_validate"));
   const link134 = await run(SQL_ENV);
   assert(link134.code === 0 && /^!\s+link words\s+thought_facets_validate is from before migration 169 \(169 not yet applied, an earlier file re-applied by hand over it, or an older tree's --reapply\): every parent_of link a write states is refused, and the whole write with it \(SMD-5218\)$/.test(linkRow(link134.out))
-         && /→ Apply db\/migrations\/169_parent_of_link\.sql\. Then apply db\/migrations\/\d{3}_support_records\.sql — it last defines thought_facets_validate/.test(fix(link134.out, "link words")),
-         `134 re-applied by hand over 169 warns on the validator alone, naming 169, then 173, which last defines the validator (${linkRow(link134.out)} | ${fix(link134.out, "link words").trim()})`);
+         && /→ Apply db\/migrations\/169_parent_of_link\.sql\. Then apply db\/migrations\/\d{3}_support_records\.sql — it last defines thought_facets_validate[^\n]*\. Then apply db\/migrations\/179_forget_and_support\.sql — it last defines forget_thought/.test(fix(link134.out, "link words")),
+         `134 re-applied by hand over 169 warns on the validator alone, naming 169, then 173, which last defines the validator, then 179, which last defines the support reads 173 holds (SMD-5472) (${linkRow(link134.out)} | ${fix(link134.out, "link words").trim()})`);
   // SMD-3896 review pass 1: 173 is named after 169 only where it stands and the ledger, if read, records it. On a
   // brain before 173 (its record_support absent, no ledger) the remedy names 169 alone; and so where a ledger is read
   // and stops before both.

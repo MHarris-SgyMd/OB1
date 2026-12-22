@@ -6189,10 +6189,12 @@ console.log("\n[162] Migration 179: forget_thought and support records (SMD-5472
       `SELECT p.prosrc AS src, p.prosecdef AS def, p.proconfig AS cfg, has_function_privilege('public', p.oid, 'EXECUTE') AS pub, obj_description(p.oid, 'pg_proc') AS c
          FROM pg_proc p WHERE p.oid = 'forget_thought(uuid, jsonb, boolean)'::regprocedure`);
     const path = (w.cfg ?? []).find((x) => x.startsWith("search_path=")) ?? "";
+    // pg_temp last and only last: one earlier would let a caller's temp table stand in (review pass 2).
+    const tempLast = (cfg: string[] | null) => { const p = (cfg ?? []).find((x) => x.startsWith("search_path="))?.slice("search_path=".length).split(", ") ?? []; return p.length > 1 && p[p.length - 1] === "pg_temp" && !p.slice(0, -1).includes("pg_temp"); };
     const idx = (await one<{ d: string | null }>(`SELECT indexdef AS d FROM pg_indexes WHERE indexname = 'thought_forgotten_irreproducible_idx'`))?.d ?? "";
     const comments = await q<{ c: string | null }>(`SELECT obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid IN ('support_of(uuid)'::regprocedure, 'support_dependents(uuid, integer)'::regprocedure)`);
     const viewComment = (await one<{ c: string | null }>(`SELECT obj_description('thought_support_entries'::regclass, 'pg_class') AS c`)).c ?? "";
-    assert(w.src.includes("ob1:forget-definer") && w.src.includes("ob1:forget-lists-support-dependents") && w.def && /, pg_temp$/.test(path) && !w.pub
+    assert(w.src.includes("ob1:forget-definer") && w.src.includes("ob1:forget-lists-support-dependents") && w.def && tempLast(w.cfg) && !w.pub
         && /support_dependents\[\]/.test(w.c) && (await src("support_of(uuid)")).includes("ob1:support-reads-forgotten-sources")
         && /USING gin \(\(\(evidence -> 'irreproducible'::text\)\)\)$/.test(idx)
         && comments.length === 2 && comments.every((r) => /179 \/ SMD-5472/.test(r.c ?? "")) && /179, SMD-5472/.test(viewComment),
@@ -6254,7 +6256,7 @@ console.log("\n[162] Migration 179: forget_thought and support records (SMD-5472
     assert(J_(fw.irreproducible) === J_([Wr]) && read(wOf) === `${B3}:standing` && wOf.origin === "support" && !(await viewOf(Wr)).some((s) => s.startsWith(A3))
         && read(rOf) === `${A4}:forgotten` && rOf.entries.length === 1 && viewAll > 0 && J_(await viewOf(Rr)) === J_([`${A4}:derived_from:derived_from:-:unknown`])
         && J_(await viewOf(Z)) === J_([`${X}:derived_from:derived_from:-:unknown`, `00000000-0000-4000-8000-000000000162:derived_from:derived_from:-:unknown`].sort()),
-      `a thought with an active record reads through it alone (Wr: ${read(wOf)}); a source derived_from names again is listed once, by support_of and the view (Rr: ${read(rOf)}); a ledger element that is no id is left out and the view reads on`);
+      `a thought with an active record reads through it alone (Wr: ${read(wOf)}); a source derived_from names again was written since, so the ledger gives no pair and derived_from lists it once, by support_of and the view (Rr: ${read(rOf)}); a ledger element that is no id is left out and the view reads on`);
 
     // support_dependents alike (review pass 1): Wr, which reads through its record, is not listed for A3; Rr, whose
     // derived_from names A4 again, once; the raw ledger row's non-id element left out, its child listed.
@@ -6294,6 +6296,43 @@ console.log("\n[162] Migration 179: forget_thought and support records (SMD-5472
     assert(read(uBefore) === `${Uk}:standing ${Ux}:forgotten` && read(uEdited) === read(uBefore) && uViewEdited.some((x) => x.startsWith(Ux)) && uDepEdited.includes(`${U}:derived_from`) && uAfter.origin === "none" && J_(await viewOf(U)) === "[]" && J_(await dependents(Ux)) === "[]",
       `a later write of derived_from is honoured: before it U reads ${read(uBefore)}, and after an edit of its text alone the same; after it origin none, the view and support_dependents empty (${uAfter.origin})`);
 
+    // "Since" is the audit log's order (seq), not created_at, a transaction's start (review pass 2): a write in the
+    // forget's own transaction, after it, shares its created_at and is a later write all the same. K1 derived from [Ax,
+    // C1]: forget Ax, then set [C1, C2], one transaction: C1 and C2 alone. K2 from [Ay]: forget Ay (emptied), then [C1].
+    const [Ax, Ay, C1, C2] = [await thought("a source forgotten mid-transaction"), await thought("another"), await thought("a first kept source"), await thought("a second kept source")];
+    const K1 = await thought("derived from a source and a kept one", { derived_from: [Ax, C1] });
+    const K2 = await thought("derived from a lone source", { derived_from: [Ay] });
+    await db.transaction(async (tx) => {
+      await tx.query(`SELECT forget_thought($1::uuid, $2::jsonb)`, [Ax, ACT]);
+      await tx.query(`UPDATE thoughts SET derived_from = $2::jsonb WHERE id = $1::uuid`, [K1, J_([C1, C2])]);
+      await tx.query(`SELECT forget_thought($1::uuid, $2::jsonb)`, [Ay, ACT]);
+      await tx.query(`UPDATE thoughts SET derived_from = $2::jsonb WHERE id = $1::uuid`, [K2, J_([C1])]);
+    });
+    const [k1, k2] = [await of(K1), await of(K2)];
+    // Forget A3x; set K3 to [B3y, D3y] (a later write for A3x); forget B3y: B3y's strip is no write for B3y's own pair, and
+    // A3x stays let go: K3 reads D3y and B3y forgotten.
+    const [A3x, B3y, D3y] = [await thought("a source K3 lets go"), await thought("a source K3 takes on, then forgotten"), await thought("what K3 keeps")];
+    const K3 = await thought("derived from a source, then rewritten", { derived_from: [A3x, D3y] });
+    await forget(A3x);
+    await db.query(`UPDATE thoughts SET derived_from = $2::jsonb WHERE id = $1::uuid`, [K3, J_([B3y, D3y])]);
+    await forget(B3y);
+    const k3 = await of(K3);
+    assert(read(k1) === [C1, C2].map((x) => `${x}:standing`).join(" ") && read(k2) === `${C1}:standing`
+        && read(k3) === `${D3y}:standing ${B3y}:forgotten` && !(await dependents(A3x)).some((x) => x.startsWith(K3)) && (await dependents(B3y)).includes(`${K3}:derived_from`),
+      `a write after the forget in the forget's own transaction is a later write (by seq, not created_at): K1 ${read(k1)}, K2 ${read(k2)}; a rewrite then a second forget: K3 ${read(k3)}, A3x let go, B3y forgotten`);
+
+    // The strip is the forget's own event (at its forgotten_at), not the last removal of the source: forget S7, write
+    // it back with X7, then write X7 alone. Both writes come after the strip, so S7 is let go; taking the second write's
+    // removal for the strip would keep it.
+    const [S7, X7] = [await thought("a source forgotten, written back, then dropped"), await thought("what stays")];
+    const K7 = await thought("derived from the source and what stays", { derived_from: [S7, X7] });
+    await forget(S7);
+    await db.query(`UPDATE thoughts SET derived_from = $2::jsonb WHERE id = $1::uuid`, [K7, J_([S7, X7])]);
+    await db.query(`UPDATE thoughts SET derived_from = $2::jsonb WHERE id = $1::uuid`, [K7, J_([X7])]);
+    const k7 = await of(K7);
+    assert(read(k7) === `${X7}:standing` && !(await dependents(S7)).some((x) => x.startsWith(K7)),
+      `the strip is the forget's own event, not the last removal: a source written back and dropped again by later writes is let go (${read(k7)})`);
+
     // The helper runs as its owner, its search_path pinned, EXECUTE PUBLIC's: a role with no privilege on the audit log
     // reads support_of through it, and one with none on the ledger reads support_dependents.
     const hp = await one<{ def: boolean; cfg: string[] | null; pub: boolean; c: string }>(
@@ -6304,9 +6343,7 @@ console.log("\n[162] Migration 179: forget_thought and support records (SMD-5472
     try {
       await db.transaction(async (tx) => {
         await tx.exec(`SET LOCAL ROLE ${ROLE}`);
-        const r = (await tx.query<{ r: Of }>(`SELECT support_of($1::uuid) AS r`, [P])).rows[0].r;
-        await tx.exec(`REVOKE SELECT ON thought_forgotten FROM ${ROLE}`).catch(() => undefined);
-        asReader = read(r);
+        asReader = read((await tx.query<{ r: Of }>(`SELECT support_of($1::uuid) AS r`, [P])).rows[0].r);
       });
     } catch (e) { asReader = `raised: ${(e as Error).message.split("\n")[0]}`; }
     await db.exec(`REVOKE SELECT ON thought_forgotten FROM ${ROLE}`);
@@ -6318,7 +6355,7 @@ console.log("\n[162] Migration 179: forget_thought and support records (SMD-5472
       });
     } catch (e) { depAsReader = `raised: ${(e as Error).message.split("\n")[0]}`; }
     await db.exec(`DROP OWNED BY ${ROLE}; DROP ROLE ${ROLE}`);
-    assert(hp.def && (hp.cfg ?? []).some((x) => /^search_path=.*, pg_temp$/.test(x)) && hp.pub && /Migration 179 \/ SMD-5472\.$/.test(hp.c)
+    assert(hp.def && tempLast(hp.cfg) && hp.pub && /Migration 179 \/ SMD-5472\.$/.test(hp.c)
         && asReader === `${B}:standing ${Af}:forgotten` && depAsReader === J_([`${Z}:derived_from`]),
       `ob1_forget_stripped runs as its owner, pinned, PUBLIC's: a role with no audit privilege reads support_of (${asReader}), one with no ledger privilege support_dependents (${depAsReader})`);
 
