@@ -1340,6 +1340,9 @@ export async function forgetThought(ctx: Ctx, principal: Principal, { id: name, 
   let first: { id: string; key: string | null; result: Extract<ForgetResult, { ok: true }> } | undefined;
   let refused: { id: string; result: Extract<ForgetResult, { ok: false }> } | undefined;
   const also: string[] = [];
+  // Every copy's support dependents (181, SMD-5472): the ledger keeps irreproducible[] for each copy, but nothing keeps
+  // these, so the reply carries the union or they are lost (review pass 1).
+  const resting = new Set<string>();
   const missed: NonNullable<Forgotten["notForgotten"]> = [];
   // Refused before the first thought forgotten, holding its text: named too if a later one is (review pass 5).
   const heldBefore: { id: string; code: string }[] = [];
@@ -1348,7 +1351,7 @@ export async function forgetThought(ctx: Ctx, principal: Principal, { id: name, 
       // The thought's own key before its forget redacts it: the reply names it.
       const key = canRead(principal) ? await store.clientKeyOf(id) : null;
       const r = await store.forgetThought({ id, actor, detach });
-      if (r.ok) { first = { id, key, result: r }; missed.push(...heldBefore); continue; }
+      if (r.ok) { first = { id, key, result: r }; for (const t of r.supportDependents) resting.add(t); missed.push(...heldBefore); continue; }
       // A refusal that leaves a text here outranks FORGOTTEN, which outranks NOT_FOUND: a call sent again after a
       // partial forget, its first thought forgotten already, answers what still holds the text, never "nothing is
       // left" (review pass 4).
@@ -1361,7 +1364,7 @@ export async function forgetThought(ctx: Ctx, principal: Principal, { id: name, 
     // is said rather than lost; one forgotten already, or no longer there, is nothing left.
     try {
       const r = await store.forgetThought({ id, actor, detach });
-      if (r.ok) also.push(id);
+      if (r.ok) { also.push(id); for (const t of r.supportDependents) resting.add(t); }
       else if (r.error !== "NOT_FOUND" && r.error !== "FORGOTTEN") missed.push({ id, code: r.error });
     } catch (e) {
       // FAILED, its SQLSTATE beside it: a code is a word the reply's values keep (review pass 3: 57P01 read null).
@@ -1385,6 +1388,7 @@ export async function forgetThought(ctx: Ctx, principal: Principal, { id: name, 
   const { ok: _ok, ...evidence } = first.result;
   return ok({
     ...evidence,
+    supportDependents: [...resting].sort(),
     ...(first.id !== lower ? { byClientKey: lower } : {}),
     ...(first.key && first.key !== lower ? { clientKey: first.key } : {}),
     ...(also.length ? { alsoForgotten: also } : {}),

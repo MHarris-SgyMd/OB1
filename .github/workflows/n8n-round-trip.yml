@@ -30,7 +30,17 @@
 #
 # The timings are on the run's summary page and in its `n8n-round-trip`
 # artifact (timings.json with every timed call's milliseconds, report.md,
-# facts.txt). A run says its own address, which runner it had and its CPU, how
+# facts.txt). Since SMD-5639 they have n8n's own time for each workflow run
+# beside the whole call's, read from n8n's event log after the timing: the
+# log is piped to the kit, which keeps each run's milliseconds, a count of
+# the log's lines, of the lines not read and of the two workflows' runs, the
+# log's earliest and latest stamps where a batch's count does not match, and
+# nothing else of it. A batch it could not read fails the step after the
+# report is written. n8n keeps about 40 MB of that log, some 9,000 workflow
+# runs where the defaults make 2,520: with `calls` or `rounds` raised far
+# enough the first turns' events are gone and the run ends failed, though
+# every call answered. A run says its own address, what started it and on
+# which ref, which runner it had and its CPU, how
 # long n8n's image took to pull and n8n to be healthy from its start, and how
 # long after n8n's start and after its being healthy the timing began. Each
 # one-at-a-time p95 has an interval beside it, which allows for chance among
@@ -47,7 +57,7 @@ on:
   workflow_dispatch:
     inputs:
       calls:
-        description: "Timed calls a turn, one at a time and again eight at a time"
+        description: "Timed calls a turn, one at a time and again eight at a time (past about 1,000 at two rounds n8n's event log no longer holds the first turns, and the run ends failed: the kit's README says more)"
         required: false
         default: "300"
       rounds:
@@ -91,7 +101,8 @@ jobs:
       # Bun on the runner, for provision.ts and the kit's --load and --report;
       # the hop and the caller run in the stack's own image. Neither script
       # needs a package installed: their imports are the repository's own files
-      # and Bun's built-ins.
+      # and Bun's built-ins. Since SMD-5639 the script also runs the kit's
+      # --workflow-runs with it, and reads its clock in milliseconds by it.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.3"

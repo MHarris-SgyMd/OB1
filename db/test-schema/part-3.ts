@@ -332,9 +332,10 @@ console.log("\n[62] Migration 068: node_state reads a stored projection kept cur
            (SELECT prosrc FROM pg_proc WHERE oid = 'node_lifecycle()'::regprocedure) AS "lifeBody",
            (SELECT prosrc FROM pg_proc WHERE oid = 'node_state(uuid[])'::regprocedure) AS "stateBody",
            (SELECT prorows::int FROM pg_proc WHERE oid = 'search_thoughts_hybrid(vector, text, float, int, jsonb, float, float)'::regprocedure) AS rows`);
-  // 144's ob1_forget_leftovers is the one ob1_* definer by design (SMD-1723 PR 2: preflight reads every store a forget
-  // reaches as its owner); 068's projection is none.
-  const secdef = (await q<{ n: number }>(`SELECT count(*)::int AS n FROM pg_proc WHERE proname LIKE 'ob1\\_%' AND proname <> 'ob1_forget_leftovers' AND prosecdef`))[0].n;
+  // 144's ob1_forget_leftovers and 181's ob1_forget_stripped are the ob1_* definers by design (SMD-1723 PR 2: preflight
+  // reads every store a forget reaches as its owner; SMD-5472: the support reads read the ledger and the audit log
+  // through it as its owner); 068's projection is none.
+  const secdef = (await q<{ n: number }>(`SELECT count(*)::int AS n FROM pg_proc WHERE proname LIKE 'ob1\\_%' AND proname NOT IN ('ob1_forget_leftovers', 'ob1_forget_stripped') AND prosecdef`))[0].n;
   assert(await cols("ob1_ticket_head") === "issue_key uuid, issue text, head_id uuid, status text, status_type text, synced_at text"
       && await cols("ob1_superseded_by") === "old_id uuid, new_id uuid" && cat.fks === 0
       && /md5\(\(metadata ->> 'issue'::text\)\)\)::uuid\)+ WHERE \(metadata \? 'issue'::text\)/.test(cat.idx ?? "")
@@ -462,9 +463,9 @@ console.log("\n[62] Migration 068: node_state reads a stored projection kept cur
           kind = "savepoint";
           const [a, b] = await some(2);
           await db.transaction(async (tx) => {
-            await tx.exec(`SAVEPOINT s56`);
+            await tx.exec(`SAVEPOINT s62`);
             await tx.query(`UPDATE thoughts SET metadata = $2::jsonb WHERE id = $1`, [a, JSON.stringify(meta())]);
-            await tx.exec(`ROLLBACK TO SAVEPOINT s56`);
+            await tx.exec(`ROLLBACK TO SAVEPOINT s62`);
             wrote = ((await tx.query(`UPDATE thoughts SET metadata = metadata || $2::jsonb WHERE id = $1`, [b, JSON.stringify(meta())])).affectedRows ?? 0) > 0;
           });
         }
@@ -506,16 +507,29 @@ console.log("\n[62] Migration 068: node_state reads a stored projection kept cur
     `a writable CTE and a MERGE that delete a thought and update its successor into another ticket leave that ticket's head the successor, and the projection 058's formulas' rows (${moved.join("; ")})`);
 
   // The plan a caller gets: node_state pulled up, the dependency joins gone,
-  // and primary-key probes from the caller's ids available.
+  // and primary-key probes from the caller's ids available. On tables this
+  // small the planner chooses a probe or a scan by the row estimates, which are
+  // whatever the last ANALYZE or VACUUM left, autovacuum's included, at a moment
+  // no run controls. Once on CI the probed plan scanned ob1_superseded_by. With
+  // sequential scans on, an estimate for it of five rows or none gives that plan;
+  // which estimate CI's run had is not known (SMD-5638). So the three tables are
+  // analyzed here, and the estimates are the tables as they stand. The probed plan
+  // has sequential scans off too, besides hash and merge joins: were the
+  // sequences above to leave ob1_superseded_by at five rows or fewer (no run has;
+  // 14 to 31 were seen), the ANALYZE alone would still scan it. Each probe must
+  // carry its Index Cond, so a full scan of the index is not taken for one.
   const plan = async (sql: string) => (await q<{ "QUERY PLAN": string }>(`EXPLAIN (COSTS OFF) ${sql}`)).map((r) => r["QUERY PLAN"]).join("\n");
   const joinSql = `SELECT w.id, s.open, s.superseded_by, s.status_type, s.synced_at FROM (SELECT id FROM thoughts LIMIT 5) w LEFT JOIN node_state(NULL) s ON s.thought_id = w.id`;
+  await db.exec(`ANALYZE thoughts, ob1_ticket_head, ob1_superseded_by`);
   const free = await plan(joinSql);
-  await db.exec(`SET enable_hashjoin = off; SET enable_mergejoin = off`);
+  await db.exec(`SET enable_hashjoin = off; SET enable_mergejoin = off; SET enable_seqscan = off`);
   const probed = await plan(joinSql);
-  await db.exec(`RESET enable_hashjoin; RESET enable_mergejoin`);
+  await db.exec(`RESET enable_hashjoin; RESET enable_mergejoin; RESET enable_seqscan`);
+  const probes = (index: string) => probed.split("\n").map((l) => l.trim()).some((l, i, ls) =>
+    new RegExp(`^(->\\s+)?(Index Scan using ${index} |Bitmap Index Scan on ${index}$)`).test(l) && /^Index Cond: /.test(ls[i + 1] ?? ""));
   assert(!/CTE Scan|WindowAgg|Subquery Scan on (s|l|d|nm)\b|Function Scan on node_|thought_facets|thought_sources/.test(free)
-      && /Index Scan (using|on) thoughts_pkey/.test(probed) && /ob1_ticket_head_pkey/.test(probed) && /ob1_superseded_by_pkey/.test(probed),
-    `joined for its lifecycle and superseded_by columns, node_state is pulled into the caller: no CTE, no window, no dependency scan; with hash and merge joins off it is primary-key probes into thoughts and both tables (${probed.split("\n").map((l) => l.trim()).filter((l) => /Index Scan/.test(l)).join(" | ")})`);
+      && probes("thoughts_pkey") && probes("ob1_ticket_head_pkey") && probes("ob1_superseded_by_pkey"),
+    `joined for its lifecycle and superseded_by columns, node_state is pulled into the caller: no CTE, no window, no dependency scan; with hash and merge joins and sequential scans off it is primary-key probes, each with its Index Cond, into thoughts and both tables (${probed.split("\n").map((l) => l.trim()).filter((l) => /Scan|Index Cond/.test(l)).join(" | ")})`);
 
   // The grant: the capture group writes and reads the projection; without it a
   // ticket write is refused on the projection, and a plain capture is not. Capture
@@ -1084,9 +1098,9 @@ console.log("\n[65] Migration 071: node_state's dependency columns read the ids 
           const held = await sources();
           const [b] = await some(1);
           await db.transaction(async (tx) => {
-            await tx.exec(`SAVEPOINT s63`);
+            await tx.exec(`SAVEPOINT s65`);
             if (held.length) await tx.query(`DELETE FROM thought_sources WHERE thought_id = $1`, [pick(held).id]);
-            await tx.exec(`ROLLBACK TO SAVEPOINT s63`);
+            await tx.exec(`ROLLBACK TO SAVEPOINT s65`);
             wrote = ((await tx.query(`UPDATE thoughts SET metadata = metadata || jsonb_build_object('status_type', $2::text) WHERE id = $1`, [b, pick(TYPES)])).affectedRows ?? 0) > 0;
           });
         }
@@ -1154,9 +1168,9 @@ console.log("\n[65] Migration 071: node_state's dependency columns read the ids 
   const probed = await plan(listed);
   await db.exec(`RESET enable_seqscan`);
   await db.exec(`SET plan_cache_mode = force_generic_plan`);
-  await db.exec(`PREPARE s63_keyed(uuid[]) AS SELECT * FROM node_state($1)`);
-  const generic = await plan(`EXECUTE s63_keyed('{${some5.join(",")}}')`);
-  await db.exec(`DEALLOCATE s63_keyed; RESET plan_cache_mode`);
+  await db.exec(`PREPARE s65_keyed(uuid[]) AS SELECT * FROM node_state($1)`);
+  const generic = await plan(`EXECUTE s65_keyed('{${some5.join(",")}}')`);
+  await db.exec(`DEALLOCATE s65_keyed; RESET plan_cache_mode`);
   const seqs = [...probed.matchAll(/Seq Scan on (\w+)/g)].map((m) => m[1]);
   assert(!/CTE ticket_of|CTE deps|\$1 IS NULL/.test(constant) && /thought_facets/.test(constant)
       && seqs.every((t) => !["thoughts", "thought_facets", "thought_sources", "ob1_source_gate", "ob1_ticket_head", "ob1_superseded_by"].includes(t))
@@ -5171,7 +5185,9 @@ console.log("\n[94] Migration 105: Linear's duplicate status type known and sett
   for (const [id, key] of [[dup, "DUP-2"], [open, "DUP-1"]]) await q(`SELECT record_thought_source($1::uuid, 'linear', $2, $2, 'text/markdown')`, [id, key]);
   await q(`SELECT record_source_links($1::uuid, 'linear', '[{"relation": "blocked_by", "target": "DUP-2"}]'::jsonb)`, [open]);
   type S = { id: string; open: boolean | null; blocked: boolean | null; blockers: string[] | null; unknown: string[] | null };
-  const state = async () => new Map((await q<S>(`SELECT thought_id::text AS id, open, blocked, blockers, unknown_blockers AS unknown FROM node_state(ARRAY[$1, $2, $3]::uuid[])`, [dup, open, note])).map((r) => [r.id, r]));
+  // Ordered: the row after the re-apply compares two reads as lists, and
+  // without an ORDER BY their order is the plan's (SMD-5648).
+  const state = async () => new Map((await q<S>(`SELECT thought_id::text AS id, open, blocked, blockers, unknown_blockers AS unknown FROM node_state(ARRAY[$1, $2, $3]::uuid[]) ORDER BY thought_id`, [dup, open, note])).map((r) => [r.id, r]));
   const gateOf = async () => (await q<{ g: boolean | null }>(`SELECT gates AS g FROM ob1_source_gate WHERE thought_id = $1`, [dup]))[0]?.g ?? null;
   const drift = async () => (await q<{ n: number }>(`SELECT count(*)::int AS n FROM ob1_node_projection_drift()`))[0].n;
   const now = await state();

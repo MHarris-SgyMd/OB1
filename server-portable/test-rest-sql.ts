@@ -685,6 +685,19 @@ console.log("\n[3] Every write: the same reply through either door, the ids each
       && fgr.content[0].text === fgm.text && same(fgr.structuredContent, fgm.sc) && fgGone[0].rows === 0 && fgGone[0].led === 2,
     `forget_thought: the REST answer is the evidence, both thoughts gone and in the ledger, and the same reply as MCP's (${fg.status}; first difference: ${firstDiff(fgr.structuredContent, fgm.sc)})`);
 
+  // 181 (SMD-5472): the forget lists the thought a support record rests on it by, its entry kept and read forgotten;
+  // and the support read of a thought whose derived_from the forget stripped still lists the source, read forgotten.
+  const fsSrc = String((await rest("POST", "/v1/thoughts", { content: "eta: a source a record rests on", source: "rest-suite" })).body.id);
+  const fsDep = String((await rest("POST", "/v1/thoughts", { content: "eta: resting on the source by a record", source: "rest-suite" })).body.id);
+  const fsKid = String((await sql`SELECT (upsert_thought(${"eta: derived from the source"}::text, ${{ metadata: { source: "rest-suite" }, derived_from: [fsSrc] }}::jsonb, NULL::vector)->>'id') AS id`)[0].id);
+  await sql`SELECT record_support(${fsDep}::uuid, ${{ entries: [{ source_id: fsSrc, relation: "supports", set: 1 }], coverage: "complete" }}::jsonb)`;
+  const fs = await rest("POST", `/v1/thoughts/${fsSrc}/forget`, { confirm: fsSrc });
+  const [kidSupport, depSupport] = [await rest("GET", `/v1/thoughts/${fsKid}/support`), await rest("GET", `/v1/thoughts/${fsDep}/support`)];
+  const entriesOf = (b: Record<string, unknown>) => ((b.entries ?? []) as { sourceId: string; sourceState: string }[]).map((e) => `${e.sourceId}:${e.sourceState}`).join(" ");
+  assert(fs.status === 200 && same(fs.body.supportDependents, [fsDep]) && same(fs.body.irreproducible, [fsKid])
+      && entriesOf(kidSupport.body) === `${fsSrc}:forgotten` && kidSupport.body.origin === "derived_from" && entriesOf(depSupport.body) === `${fsSrc}:forgotten`,
+    `forget_thought lists the thought a record rests on it by (supportDependents) beside the one whose derived_from it stripped; both read the source forgotten (${JSON.stringify({ dep: fs.body.supportDependents, kid: entriesOf(kidSupport.body), rec: entriesOf(depSupport.body) })})`);
+
   // reset_capture_stamp (SMD-2744): the operator's alone, so the writer is
   // classified for it here and unclassified after. Each door resets the
   // hook's own row, which nothing settled: the same "nothing to reset".
