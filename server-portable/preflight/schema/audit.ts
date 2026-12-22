@@ -84,13 +84,13 @@ const APPLY_067_MARK = `${APPLY_067_CHAIN}, then db/migrations/165_partly_settle
 // shared.ts's docblock on PART_DECISIONS_FILE says why this sentence follows 151.
 const THEN_PART_DECISIONS = ` Then apply db/migrations/${PART_DECISIONS_FILE}: it last defines review_settled_part, under one more argument, and 151 applied by hand makes its six-argument form again beside that one, where a decision called with six arguments or fewer is refused as not unique.`;
 
-// SMD-2011 PR 2a: where 180's window read stands (ob1_windows_of), the chain's 165 is no longer thought_validity's last
+// SMD-2011 PR 2a: where 181's window read stands (ob1_windows_of), the chain's 165 is no longer thought_validity's last
 // definer, and 165 applied by hand puts back a read without the valid window.
 const THEN_WINDOW_READS = ` Then apply db/migrations/${WINDOW_READS_FILE}: it last defines thought_validity (165's read, with the valid window beside the validity state), so 165 applied by hand leaves a read without the window.`;
 
 /**
  * 067's by-hand remedy, by what the schema holds: the parts' table (151), 164's read of the parts standing on a
- * thought, the part decisions' form of the decision, and 180's window read.
+ * thought, the part decisions' form of the decision, and 181's window read.
  */
 const apply067 = (hasParts: boolean, hasPartsOn: boolean, hasPartDecisions: boolean, hasWindows: boolean): string =>
   (!hasParts ? APPLY_067 : `${hasPartsOn ? APPLY_067_MARK : APPLY_067_PARTS}${hasPartDecisions ? THEN_PART_DECISIONS : ""}${hasPartsOn && hasWindows ? THEN_WINDOW_READS : ""}`);

@@ -3270,7 +3270,7 @@ and capture groups among them. The reads that label a closed window, a
 valid-now flag and a `valid_at` read are SMD-2011's next PR. A re-apply
 moves no window. test-schema [162].
 
-Migration 180 puts the valid window on the reads (SMD-2011's PR 2a).
+Migration 181 puts the valid window on the reads (SMD-2011's PR 2a).
 `ob1_windows_of(ids)` gives each thought's window as the reads state it:
 `valid_from`, else `created_at` (an unknown start read as the capture's
 time), `valid_until`, NULL while open, and `closed_by`, the thought whose
@@ -3281,10 +3281,10 @@ search_thoughts_keyword, list_thoughts and fetch carry `window`), and
 `thought_validity`, carried whole from 165, carries it under `validity`
 beside the state, moving none. A window lags its pointer until sleep's pass
 runs, so `closed_by` is NULL on a closed window no pointer names any more.
-No grant changes: both read `thoughts` alone. 180 is `thought_validity`'s
+No grant changes: both read `thoughts` alone. 181 is `thought_validity`'s
 last definer: 149, 154 or 165 applied by hand over it puts back a read with
 no window, and preflight's remedies name it. A re-apply is a no-op.
-test-schema [163].
+test-schema [164].
 
 Migration 157 has the agenda name a blocked item at or above its first row's
 level (SMD-4594's second PR). A blocks link takes the blocked item off the

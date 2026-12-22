@@ -149,7 +149,7 @@ const APPLY_149_WINDOW = `Apply db/migrations/${WINDOW_READS_FILE} — it last d
 
 /**
  * 149's by-hand remedy, by what the schema holds: the parts' table (151), 164's read of the parts standing on a
- * thought, and 180's window read (SMD-2011 PR 2a), whose file is then the read's last definer.
+ * thought, and 181's window read (SMD-2011 PR 2a), whose file is then the read's last definer.
  */
 const apply149 = (hasParts: boolean, hasPartsOn: boolean, hasWindows: boolean): string =>
   (!hasParts ? APPLY_149 : !hasPartsOn ? APPLY_149_PARTS : hasWindows ? APPLY_149_WINDOW : APPLY_149_MARK);
@@ -807,8 +807,8 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
         ? { what: `the read under its partly settled mark cannot run: ${[missing.length ? `${missing.join(", ")} missing` : "", closed.length ? `${closed.join(", ")} closed to the server's role` : ""].filter(Boolean).join("; ")}. The validity tool answers partly settled not read, and fetch and the search and list pages answer settled: null`,
             remedy: [missing.length ? ledgerRemedy(MARK_READ_FILE.slice(0, 3), APPLY_MARK_READ) : "", closed.length ? GRANT_MARK_READ : ""].filter(Boolean).join(" ") }
         : null;
-      // SMD-2011 PR 2a: 180's window read stands, and thought_validity is a body from before it (149, 154 or 165
-      // applied by hand over 180): the validity tool carries no window, where the pages label one.
+      // SMD-2011 PR 2a: 181's window read stands, and thought_validity is a body from before it (149, 154 or 165
+      // applied by hand over 181): the validity tool carries no window, where the pages label one.
       const window = vl.has_windows && !vl.has_window
         ? { what: `thought_validity is from before ${WINDOW_READS_FILE.slice(0, 3)} (an earlier file applied by hand over it): the validity tool answers with no valid window, where the search and list pages and fetch carry one`,
             remedy: ledgerRemedy(WINDOW_READS_FILE.slice(0, 3), APPLY_149_WINDOW) }

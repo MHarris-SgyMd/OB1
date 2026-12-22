@@ -8747,7 +8747,7 @@ console.log("\n[45] What correcting a thought touches, through both doors (SMD-3
   }
 }
 
-console.log("\n[46] The valid window through both doors (SMD-2011 PR 2a, migration 180): a thought two newer thoughts supersede reads an open window until sleep's pass runs, then its window closed at the earlier one's start, closed by that one, where `supersededBy` names the newer; list_thoughts', search_thoughts', search_thoughts_keyword's and fetch's results and the validity read carry the same window; MCP's text says it on an `⚠ Expired` line and fetch's title marks it; an open window says nothing");
+console.log("\n[46] The valid window through both doors (SMD-2011 PR 2a, migration 181): a thought two newer thoughts supersede reads an open window until sleep's pass runs, then its window closed at the earlier one's start, closed by that one, where `supersededBy` names the newer; list_thoughts', search_thoughts', search_thoughts_keyword's and fetch's results and the validity read carry the same window; MCP's text says it on an `⚠ Expired` line and fetch's title marks it; an open window says nothing");
 {
   type Win = { from: string | null; until: string | null; closedBy: string | null };
   const ins = async (content: string, created: string, supersedes: string | null = null) =>

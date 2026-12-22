@@ -5373,9 +5373,9 @@ const validityPartsMore = (m: MarkReading | undefined, parts: number): string[] 
   return more > 0 ? [`  partly settled: ${more} more settled part(s) (the value lists ${listed < parts ? `the first ${listed} of the ${parts}` : "them"})`] : [];
 };
 /**
- * The valid window beside the validity state (migration 180, SMD-2011 PR 2a), by the pages' reading (windowRead): when
+ * The valid window beside the validity state (migration 181, SMD-2011 PR 2a), by the pages' reading (windowRead): when
  * it began (valid_from, else the capture's time) and, where it closed, when and by which thought. Nothing where the
- * answer carries none (a brain before 180, a core of another release); not read where the thought went during the call
+ * answer carries none (a brain before 181, a core of another release); not read where the thought went during the call
  * or the window is of no shape this server reads. It moves no state.
  */
 const validityWindowLines = (t: ValidityFound): string[] => {
