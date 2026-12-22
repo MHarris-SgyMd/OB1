@@ -528,8 +528,8 @@ export async function drainWrites(cfg) {
 
 /**
  * What a brain's forget left for a person to review there — the thoughts derived from it, those a support record rests
- * on it by, the pages, the standing twins
- * that keep the text — as ids, so the log names them; the first brain's reply names only its own (review pass 7).
+ * on it by, the pages, the standing twins that keep the text — as ids, so the log names them; the first brain's reply
+ * names only its own (review pass 7).
  */
 function forgetReview(sc) {
   const ids = (k) => (Array.isArray(sc?.[k]) ? sc[k].filter((x) => typeof x === "string") : []);

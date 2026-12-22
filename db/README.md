@@ -2761,23 +2761,22 @@ inserted after the forget's window, by the audit log's order), the stripped
 source is no longer listed. Each forget records its window, the audit log's
 sequence before and after its body ran (`thought_forget_windows`), so every
 event the forget wrote, its strip and a page it re-rendered alike, is its own
-and no later write; a forget from before 180 has none and is read by
-inference, as is one made with 144's wrapper re-applied by hand, whose strip
-is no later write for another forget either. `ob1_forget_stripped(thought, source)` reads the ledger, the
-windows and the audit log for the three reads, run as its owner with its
-`search_path` pinned, so the reads need no privilege on any of them; it asks
-each pair of `ob1_forget_pair_stands`, so the probes go by index. 144's
-wrapper is carried whole with a read of the audit log's sequence before the
-body and two steps after it (the window and the list), its `search_path`
-pinned again; 180 refuses a schema whose audit sequence caches values (every
-value handed out one at a time is what makes a window hold its forget's
-events); 173's three reads are carried whole
-with the ledger's branch; indexes on the ledger's `irreproducible[]` and
-`forgotten_at` serve the lookups. The view computes every pair on each read,
-a cost no server call pays today. Preflight's forget definer and support rows
-warn where 144 or 173 applied by hand put an older body back, and every
-remedy that applies 144 or 173 names 180 after it. Needs 008, 042, 050, 139,
-144 and 173, refusing by name without them; a re-apply is a no-op.
+and no later write; a forget from before 180 has none and is read by inference,
+as is one made with 144's wrapper re-applied by hand, whose strip is no later
+write for another forget either. `ob1_forget_stripped(thought, source)` reads
+the ledger, the windows and the audit log for the three reads, run as its owner
+with its `search_path` pinned, so the reads need no privilege on any of them; it
+asks each pair of `ob1_forget_pair_stands`, so the probes go by index. 144's
+wrapper is carried whole with a read of the audit log's sequence before the body
+and two steps after it (the window and the list), its `search_path` pinned
+again; 180 refuses a schema whose audit sequence caches values (every value
+handed out one at a time is what makes a window hold its forget's events); 173's
+three reads are carried whole with the ledger's branch; indexes on the ledger's
+`irreproducible[]` and `forgotten_at` serve the lookups. The view computes every
+pair on each read, a cost no server call pays today. Preflight's forget definer
+and support rows warn where 144 or 173 applied by hand put an older body back,
+and every remedy that applies 144 or 173 names 180 after it. Needs 008, 042,
+050, 139, 144 and 173, refusing by name without them; a re-apply is a no-op.
 test-schema [163], test-live [6m].
 
 Migration 177 answers what correcting a thought touches (SMD-3897 PR 1). What
@@ -2879,7 +2878,8 @@ states and reads the thought unknown; an element naming the thought itself or
 not a thought id is left out (each cast guarded, so a raw non-id never makes a
 read throw), and one with nothing left reads none; no stored row changes. A
 forgotten source falls in a record, and since 180 reads forgotten in a
-`derived_from` reading too, read back from the ledger (SMD-5472). `support_dependents(source, limit)` is the reverse
+`derived_from` reading too, read back from the ledger (SMD-5472).
+`support_dependents(source, limit)` is the reverse
 lookup, through a GIN index on the entries and 025's index on `derived_from`
 (an id as stored: an upper-case one a raw write left is not found there). The new
 **support** grant group holds the writes and the view. Needs 016, 025, 042, 053,

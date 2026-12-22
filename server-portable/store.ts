@@ -1507,9 +1507,9 @@ export type DeleteResult =
  * `irreproducible` the thoughts derived from it (their derived_from stripped of
  * it), `supportDependents` the thoughts whose active support record names it
  * (180, SMD-5472: their entries kept, read forgotten) and `pages` the pages a
- * person reviews, `twins` the standing thoughts that keep the same text, `source` the
- * record it was ingested as (its identity hashed), `outside` the copies
- * beyond the brain's reach.
+ * person reviews, `twins` the standing thoughts that keep the same text,
+ * `source` the record it was ingested as (its identity hashed), `outside` the
+ * copies beyond the brain's reach.
  */
 export type ForgetEvidence = {
   id: string; forgottenAt: string; gone: boolean; orphanEntities: number;

@@ -717,7 +717,7 @@ const FUNCTIONS = [
   // 177 (SMD-3897): what correcting a thought touches — the walk and its paged report.
   "thought_impact_walk(uuid, text, integer, integer)",
   "thought_impact(uuid, text, integer, integer, text, integer)",
-  // 180 (SMD-5472): the sources a forget stripped that stand stripped, run as its owner.
+  // 180 (SMD-5472): the sources a forget stripped that stand stripped, run as its owner, and one pair's question, run as its caller.
   "ob1_forget_stripped(uuid, uuid)",
   "ob1_forget_pair_stands(uuid, uuid, timestamp with time zone, uuid)",
 ];

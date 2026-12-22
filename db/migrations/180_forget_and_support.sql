@@ -29,10 +29,10 @@
 --      derived_from it stripped). 144's wrapper is carried whole with a read
 --      of the audit log's sequence before the body and two steps after it
 --      (the window, decision 5, and the list), under the body's
---      transaction; its search_path
---      is pinned again, as 144 pins it, since a replace resets every SET
---      clause; the grants stay with the function. The ledger row is
---      unchanged: the records themselves keep the id.
+--      transaction; its search_path is pinned again, as 144 pins it, since
+--      a replace resets every SET clause; the grants stay with the
+--      function. The ledger row is unchanged: the records themselves keep
+--      the id.
 --   3. 139's strip stays. The forget ledger already keeps each forget's
 --      irreproducible[] (bio-profile reads it back the same way, SMD-3896).
 --      support_of, thought_support_entries and support_dependents read it:
@@ -44,18 +44,19 @@
 --      [X] reads origin derived_from, X forgotten, not none. A source
 --      derived_from names again was written there after the strip, so the
 --      ledger gives no pair for it (a raw write of the id in another case is
---      read twice, once as derived_from's cast reads it). A source standing again
---      under its id (reinstated) is read as it stands. A later write is
+--      read twice, once as derived_from's cast reads it). A source standing
+--      again under its id (reinstated) is read as it stands. A later write is
 --      honoured (the maintainer, 2026-12-21, review pass 1): once the
 --      thought's derived_from has been written after the forget stripped it
 --      (an update event in the audit log naming derived_from, inserted after
 --      the forget's window, by seq: a transaction's created_at is its start,
 --      so two that overlap invert it, review pass 2; another forget's own
---      work is no write), the stripped source is no longer listed: update_thought's
---      provenance, and bio-profile rewriting a profile's sources, say what
---      the thought rests on now. A write that changes nothing leaves no audit
---      event, and is not one: clearing a derived_from the forget already
---      emptied says nothing the reading can see.
+--      work is no write), the stripped source is no longer listed:
+--      update_thought's provenance, and bio-profile rewriting a profile's
+--      sources, say what the thought rests on now. A write that changes
+--      nothing leaves no audit event, and is not one: clearing a
+--      derived_from the forget already emptied says nothing the reading can
+--      see.
 --   4. One function reads the ledger and the audit log for all three:
 --      ob1_forget_stripped(thought, source), the (child, source) pairs that
 --      stand stripped. It runs as its owner, its search_path pinned as 144
@@ -70,14 +71,16 @@
 --      the body inserted lies in the window (its strip, and a page it
 --      re-rendered without a section), so none is taken for a later write,
 --      and none needs telling apart: a later write is one after the window,
---      an event in another forget's window that forget's own. Inferring the
---      strip from the events had a corner each review pass found. A forget
---      from before 180 has no window and is read by inference (the strip its
---      last removal of the source before its first delete of it that follows
---      a removal).
+--      an event in another forget's window and transaction that forget's own
+--      (review pass 5), as is the strip of a forget with no window (review
+--      pass 6). Inferring the strip from the events had a corner each review
+--      pass found. A forget with no window (one from before 180, or one made
+--      after it by 144's wrapper re-applied by hand or by the body called
+--      directly) is read by inference (the strip its last removal of the
+--      source before its first delete of it that follows a removal).
 --   6. Two indexes on the ledger: its irreproducible[], for support_of's
 --      lookup one thought at a time, and its forgotten_at, for the
---      inference's exemption (review pass 3).
+--      exemptions of another forget's strip (review pass 3).
 --
 -- NOT HERE
 --   * The view computes every pair on each read, its filter applied after:
@@ -90,17 +93,18 @@
 --     server-portable (not a migration).
 --
 -- SAFETY
---   One table, two indexes and two functions added; three functions and one view replaced
---   with their signatures and columns; no row written or rewritten. MINOR under
---   MAINTAINING.md's versioning. test-schema [163], test-live [6m].
+--   One table, two indexes and two functions added; three functions and one
+--   view replaced with their signatures and columns; no row written or
+--   rewritten. MINOR under MAINTAINING.md's versioning. test-schema [163],
+--   test-live [6m].
 --
 -- Prerequisites
 --   008 (thought_audit), 050 (its seq), 042 (thought_facet_active), 139
---   (thought_forgotten), 144
---   (ob1_forget_thought_body and its wrapper) and 173 (support_of,
---   support_dependents, the view, the support entries' index). Each is
---   refused by name when missing. Applied by `bun db/migrate.ts`. Re-applied:
---   the table and the indexes kept, the functions and the view replaced as they were.
+--   (thought_forgotten), 144 (ob1_forget_thought_body and its wrapper) and
+--   173 (support_of, support_dependents, the view, the support entries'
+--   index). Each is refused by name when missing. Applied by
+--   `bun db/migrate.ts`. Re-applied: the table and the indexes kept, the
+--   functions and the view replaced as they were.
 -- =============================================================================
 
 -- Refused up front, by name, on a schema the ledger records but does not hold
@@ -154,12 +158,12 @@ END
 $cache$;
 
 -- ---------------------------------------------------------------------------
--- 1. The ledger's index for the reading
+-- 1. The ledger's indexes and each forget's window
 -- ---------------------------------------------------------------------------
 -- support_of asks, for one thought, which forgets listed it irreproducible.
 CREATE INDEX IF NOT EXISTS thought_forgotten_irreproducible_idx
   ON thought_forgotten USING gin ((evidence->'irreproducible'));
--- The exemption asks which ledger rows were written at an event's created_at
+-- The exemptions ask which ledger rows were written at an event's created_at
 -- (review pass 3: with no index, a scan of the ledger each probe).
 CREATE INDEX IF NOT EXISTS thought_forgotten_at_idx ON thought_forgotten (forgotten_at);
 COMMENT ON INDEX thought_forgotten_at_idx IS
@@ -169,9 +173,10 @@ COMMENT ON INDEX thought_forgotten_at_idx IS
 -- below, one row a ledger row. Every event the forget's body writes falls in
 -- it, the strip and anything else (a page re-rendered without a section), so
 -- the reading need not guess which event was the strip: a later write is one
--- inserted after the window, and an event in another forget's window is that
--- forget's own work. A ledger row written before 180 has none, and is read
--- as before (ob1_forget_pair_stands' inference).
+-- inserted after the window, and an event in another forget's window and
+-- transaction is that forget's own work. A ledger row with none (one written
+-- before 180, or after it by 144's wrapper re-applied by hand) is read by
+-- ob1_forget_pair_stands' inference.
 CREATE TABLE IF NOT EXISTS thought_forget_windows (
   ledger_id uuid   PRIMARY KEY,
   seq_lo    bigint NOT NULL,
@@ -284,21 +289,14 @@ COMMENT ON FUNCTION forget_thought(uuid, jsonb, boolean) IS
 -- two that overlap (review pass 2): a later write is an update event of
 -- child's naming derived_from inserted after the forget's window (review
 -- pass 4), another forget's own work on child (inside its window and in its
--- transaction, review pass 5) excepted, so forgetting B after A leaves A
--- stripped, not written. A forget from before 180 has no window, and is read
--- by inference (ob1_forget_pair_stands says how). A derived_from that names
--- a stripped source again was written after the strip, so the pair is gone
--- and no reader need ask whether derived_from names it.
--- Runs as its owner, search_path pinned as 144 pins forget_thought's, so the
--- three support reads need no privilege on the ledger or the audit log
--- beyond what they held before 180: it gives ids alone, which support_of
--- gives anyone it answers. EXECUTE stays PUBLIC's, as every reader's is.
--- p_thought: one child's sources (the ledger's index); p_source: one
--- source's children (the ledger's thought_id index); neither: every pair
--- (the view); p_thought wins when both are given. Each pair is asked of
--- ob1_forget_pair_stands, so its audit probes go by thought_audit's
--- thought_id index. A ledger element that is not an id is left out, its cast
--- guarded; a pair is given once, standing if any of its ledger rows stands.
+-- transaction, review pass 5, or the strip of one with no window, review
+-- pass 6) excepted, so forgetting B after A leaves A stripped, not written.
+-- A forget with no window (one from before 180, or one made after it by
+-- 144's wrapper re-applied by hand) is read by inference
+-- (ob1_forget_pair_stands says how). A derived_from that names a stripped
+-- source again was written after the strip, so the pair is gone and no
+-- reader need ask whether derived_from names it.
+
 -- One pair's question, asked once a pair so each probe goes by thought_audit's
 -- thought_id index (review pass 3): does (child, source), stripped by the
 -- forget whose ledger row is p_ledger, at p_at, stand?
@@ -306,10 +304,13 @@ COMMENT ON FUNCTION forget_thought(uuid, jsonb, boolean) IS
 --     write is child's update event naming derived_from inserted after the
 --     window's end, and not inside the window of another forget whose ledger
 --     row lists child, in its transaction (that forget's own work), nor the
---     strip of one whose ledger row has no window (read as below). Every event the forget's body
---     wrote is inside its window, so none is taken for a later write (a page
---     re-rendered without a section, review pass 4).
---   * A ledger row from before 180 has no window, and is read by inference:
+--     strip of one whose ledger row has no window (read as below). Every
+--     event the forget's body wrote is inside its window, so none is taken
+--     for a later write (a page re-rendered without a section, review
+--     pass 4).
+--   * A ledger row with no window (a forget from before 180, or one made after
+--     it by 144's wrapper re-applied by hand or by the body called directly)
+--     is read by inference:
 --     the strip is child's update event at p_at removing source from
 --     derived_from, the last inserted before the first delete event of
 --     source at p_at that follows a removal (139 strips before it deletes);
@@ -353,7 +354,9 @@ BEGIN
                             AND a.diff->'derived_from'->'before' @> jsonb_build_array(s.thought_id::text)
                             AND NOT COALESCE(a.diff->'derived_from'->'after' @> jsonb_build_array(s.thought_id::text), false)));
   END IF;
-  -- A ledger row from before 180: the inference.
+  -- A ledger row with no window (one from before 180, or made after it by
+  -- 144's wrapper re-applied by hand or by the body called directly): the
+  -- inference.
   SELECT min(a.seq) INTO v_first
     FROM thought_audit a
    WHERE a.thought_id = p_child AND a.action = 'update' AND a.created_at = p_at
@@ -395,6 +398,16 @@ $path$;
 COMMENT ON FUNCTION ob1_forget_pair_stands(uuid, uuid, timestamptz, uuid) IS
   'Whether the pair (p_child, p_source) stripped by the forget whose ledger row is p_ledger, at p_at, stands stripped (SMD-5472). With that forget''s window (thought_forget_windows, since 180): no update event of p_child''s naming derived_from inserted after the window, other forgets'' own work on p_child (inside their windows and in their transactions, or the strip of one with no window) excepted. Without one (a forget from before 180, or one 144''s wrapper made where it was re-applied by hand), by inference: the strip is p_child''s update event at p_at removing p_source, the last before the first delete event of p_source there that follows a removal, and a later write an event with a greater seq (or, with no strip found, one created after p_at), another forget''s strip excepted. One pair a call, so its probes go by thought_audit''s thought_id index. Called by ob1_forget_stripped as its owner; run as its caller, EXECUTE PUBLIC''s; search_path pinned with pg_temp last. STABLE. Migration 180 / SMD-5472.';
 
+-- Runs as its owner, search_path pinned as 144 pins forget_thought's, so the
+-- three support reads need no privilege on the ledger or the audit log
+-- beyond what they held before 180: it gives ids alone, which support_of
+-- gives anyone it answers. EXECUTE stays PUBLIC's, as every reader's is.
+-- p_thought: one child's sources (the ledger's index); p_source: one
+-- source's children (the ledger's thought_id index); neither: every pair
+-- (the view); p_thought wins when both are given. Each pair is asked of
+-- ob1_forget_pair_stands, so its audit probes go by thought_audit's
+-- thought_id index. A ledger element that is not an id is left out, its cast
+-- guarded; a pair is given once, standing if any of its ledger rows stands.
 CREATE OR REPLACE FUNCTION ob1_forget_stripped(p_thought uuid DEFAULT NULL, p_source uuid DEFAULT NULL)
 RETURNS TABLE (child uuid, source uuid)
 LANGUAGE plpgsql
@@ -447,7 +460,7 @@ END
 $path$;
 
 COMMENT ON FUNCTION ob1_forget_stripped(uuid, uuid) IS
-  'The (child, source) pairs a forget stripped and that stand stripped (SMD-5472): a forget of source listed child in its irreproducible[] (139 stripped source from child''s derived_from), and that pair stands (ob1_forget_pair_stands: no update event of child''s naming derived_from inserted after that forget''s window, by thought_audit''s seq, another forget''s own work excepted, or, for a forget from before 180, after its inferred strip; a later write is honoured, review passes 1 to 6). p_thought: that child''s sources; p_source: that source''s children; neither: every pair; p_thought wins when both are given. Each pair once; a ledger element that is no id left out. SECURITY DEFINER, its search_path pinned with pg_temp last, so support_of, thought_support_entries and support_dependents read the ledger and the audit log through it with no privilege of their own on either; EXECUTE PUBLIC''s: it gives ids alone. STABLE. Migration 180 / SMD-5472.';
+  'The (child, source) pairs a forget stripped and that stand stripped (SMD-5472): a forget of source listed child in its irreproducible[] (139 stripped source from child''s derived_from), and that pair stands (ob1_forget_pair_stands: no update event of child''s naming derived_from inserted after that forget''s window, by thought_audit''s seq, another forget''s own work excepted, or, for a forget with no window (one from before 180, or one 144''s wrapper made where it was re-applied by hand), after its inferred strip; a later write is honoured, review passes 1 to 6). p_thought: that child''s sources; p_source: that source''s children; neither: every pair; p_thought wins when both are given. Each pair once; a ledger element that is no id left out. SECURITY DEFINER, its search_path pinned with pg_temp last, so support_of, thought_support_entries and support_dependents read the ledger and the audit log through it with no privilege of their own on either; EXECUTE PUBLIC''s: it gives ids alone. STABLE. Migration 180 / SMD-5472.';
 
 -- ---------------------------------------------------------------------------
 -- 4. The support reading reads a forgotten source back from the ledger

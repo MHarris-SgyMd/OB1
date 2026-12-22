@@ -6496,7 +6496,7 @@ console.log("\n[162] Migration 179: a thought's valid window on its row — vali
   }
 }
 
-console.log("\n[163] Migration 180: forget_thought and support records (SMD-5472) — forget's answer lists in support_dependents[] the thoughts whose active support record names the forgotten thought, beside irreproducible[] (the derived_from it stripped), the entries kept and read forgotten; the support reading reads a source a forget stripped from derived_from back from the ledger: [A, B] with A forgotten lists A forgotten and B standing, as with A deleted (A gone), [X] reads origin derived_from and X forgotten, not none; the view and support_dependents alike; a thought with an active record reads through it alone; a source derived_from names again listed once; a ledger element that is no id left out; the wrapper still runs as its owner, its search_path pinned, PUBLIC refused; the ledger's index; each comment; a re-apply a no-op");
+console.log("\n[163] Migration 180: forget_thought and support records (SMD-5472) — forget's answer lists in support_dependents[] the thoughts whose active support record names the forgotten thought, beside irreproducible[] (the derived_from it stripped), the entries kept and read forgotten; the support reading reads a source a forget stripped from derived_from back from the ledger: [A, B] with A forgotten lists A forgotten and B standing, as with A deleted (A gone), [X] reads origin derived_from and X forgotten, not none; the view and support_dependents alike; a thought with an active record reads through it alone; a source derived_from names again listed once; a ledger element that is no id left out; a later write of derived_from honoured, by the audit log's seq after the forget's window, another forget's own work excepted, or by inference for a forget with no window; a cached audit sequence refused; the wrapper still runs as its owner, its search_path pinned, PUBLIC refused; the ledger's indexes; each comment; a re-apply a no-op");
 {
   // By name, not number: main may take the number.
   const file = files.find((f) => f.endsWith("_forget_and_support.sql")) ?? "no NNN_forget_and_support.sql";
@@ -6668,7 +6668,8 @@ console.log("\n[163] Migration 180: forget_thought and support records (SMD-5472
     assert(read(k7) === `${X7}:standing` && !(await dependents(S7)).some((x) => x.startsWith(K7)),
       `the strip is the forget's own event, not the last removal: a source written back and dropped again by later writes is let go (${read(k7)})`);
 
-    // Review pass 3. (a) The exemption asks that the other forget listed this child: C from [A8, B8, X8]; forget A8;
+    // Review pass 3 (each forget here has its window since review pass 4; K18 below holds K9's row by inference). (a)
+    // The exemption asks that the other forget listed this child: C from [A8, B8, X8]; forget A8;
     // then, in one transaction, C's derived_from set to [X8] (dropping B8) and B8 forgotten, whose ledger row does not
     // list C. The write is a later write for A8 all the same: C reads X8 alone. (b) The strip is the forget's own,
     // inserted before its delete of the source: in one transaction, forget A9, write it back to K9 with B9, then write
@@ -6739,7 +6740,7 @@ console.log("\n[163] Migration 180: forget_thought and support records (SMD-5472
     // Review pass 5. (a) A page re-rendered by the forget, its section on [A14, C14] deleted: the page's derived_from
     // moves twice inside the forget's window (the strip, then the re-render), its own work, so A14 reads forgotten. (b) A
     // window is the new ledger row's, not an older windowless one's: X15 forgotten, its window removed (as before 180),
-    // reinstated, forgotten again: the second ledger row has the window, the first none.
+    // reinstated, forgotten again: the newest ledger row has the window, the older none.
     const [A14, B14, C14] = [await thought("a page's forgotten source"), await thought("a page's standing source"), await thought("a source beside it in one section")];
     const pg = (await one<{ r: Record<string, unknown> }>(`SELECT upsert_page($1, $2) AS r`, [`[163]-page-${A14.slice(0, 8)}`, "[163] a page built on a forgotten thought"])).r;
     const P14 = String(pg.page_id ?? pg.id);
