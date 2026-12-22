@@ -3431,7 +3431,7 @@ console.log("\n[9] The printed hook carries no secret; --check tells a capture k
   const dry = await run(["--dry-run", CLAUDE_T]);
   assert(dry.code === 0 && dry.out.startsWith(`--- ${VERSION_LINE}: what it would send; nothing is sent\n\nSession summary — claude-code`) && /would send: source=claude-code, derived_from=3 id/.test(dry.out) && /secret scan: clean/.test(dry.out), "--dry-run prints the summary and what it would send");
   // Review pass 6 (mutant: a null word named lived): a summary whose header lists no ticket names no word.
-  assert(new RegExp(`^--- would send: source=claude-code, derived_from=3 id\\(s\\)(?: \\[[^\\]]*\\])?, metadata\\.hook_version=${META_VERSION.replaceAll(".", "\\.")}$`, "m").test(dry.out), `…a header listing no ticket names no metadata.tickets_from, and the line names metadata.hook_version, which every summary carries (SMD-4378 review pass 1) (${dry.out.split("\n").find((l) => l.startsWith("--- would send"))})`);
+  assert(new RegExp(`^--- would send: source=claude-code, derived_from=3 id\\(s\\)(?: \\[[^\\]]*\\])?, derived_from_versions=0, metadata\\.hook_version=${META_VERSION.replaceAll(".", "\\.")}$`, "m").test(dry.out), `…a header listing no ticket names no metadata.tickets_from, and the line names metadata.hook_version, which every summary carries (SMD-4378 review pass 1) (${dry.out.split("\n").find((l) => l.startsWith("--- would send"))})`);
   assert(!/Checkpoint:/.test(dry.out), "…with no checkpoint line: a dry run has no event");
   // SMD-4292: the dry run's line per episode lists the tickets as the text would send them, so a ticket-shaped password
   // a blanked ask held is printed nowhere, the segmentation's lines included.
@@ -3473,7 +3473,7 @@ console.log("\n[9] The printed hook carries no secret; --check tells a capture k
   // Review pass 5 (mutants: the line naming no word, or always `asks`, lived): each episode's would-send line names its
   // word, as its payload carries it; one with no ticket in its header names none.
   const sends = dryEp.out.split("\n").filter((l) => l.startsWith("--- would send"));
-  const sentWords = sends.map((l) => l.replace(/^.*derived_from=[0-9]+ id\(s\)(?: \[[^\]]*\])?/, ""));
+  const sentWords = sends.map((l) => l.replace(/^.*derived_from=[0-9]+ id\(s\)(?: \[[^\]]*\])?(?:, derived_from_versions=[0-9]+)?/, ""));
   assert(JSON.stringify(sentWords) === JSON.stringify(["place", "asks", "asks", "place"].map((w) => `, metadata.tickets_from=${w}, metadata.hook_version=${META_VERSION}`)),
     `--dry-run's would-send line names each episode's metadata.tickets_from (SMD-3306 review pass 5: ${JSON.stringify(sentWords)})`);
   const dryEpCp = await run(["--dry-run", EPISODES_T, "--event", "PreCompact", "--trigger", "manual"]);
@@ -7756,6 +7756,22 @@ try {
       && r5p.id && sent5p.length === 2 && sent5p[1].derived_from_versions === undefined && JSON.stringify(sent5p[1].derived_from) === JSON.stringify([uuid(161), uuid(163)]) && /versions dropped/.test(r5p.note ?? "")
       && sent6 && sent6.derived_from === undefined && sent6.derived_from_versions === undefined,
     `a brain refusing the versions — the argument named, coded or in prose alone, whose words hold derived_from's, or its map coded — gets the summary again with derived_from whole and no versions, the note saying so; a payload with no sources sends no versions (${JSON.stringify([r4.note, r5.note, r5p.note])})`);
+
+  // A coded refusal is mended as its code says, even where its words quote the argument's name; the words name the
+  // versions only for a code no rule knows (review pass 3, cold read: read first, a derived refusal dropped the versions
+  // and its retry, refused the same, had nothing left to drop). Every source dropped takes the map with it.
+  const vq = (code, positions) => verdictOf({ isError: true, structuredContent: { code, retryable: false, ...(positions ? { positions } : {}) } }, "Refused: derived_from[0] names no thought, so its derived_from_versions entry goes too; metadata kept.").mend;
+  const atAll = received.length;
+  const rAll = await postCapture(cfg16, { text: "[[refuse-derived-old]] summary losing every source", harness: "claude-code", derived_from: [uuid(161), uuid(162)], derived_from_versions: { [uuid(161)]: F("c") } });
+  const sentAll = received.slice(atAll).map((x) => x.args);
+  assert(vq("DERIVED_FROM_MISSING", [0]) === "derived" && vq("REFUSED_SUPERSEDES_UNKNOWN") === "supersedes" && vq("REFUSED_METADATA_SHAPE") === "metadata" && vq("REFUSED_DERIVED_VERSIONS") === "versions" && vq("REFUSED_INPUT") === "versions"
+      && rAll.id && sentAll.length === 2 && sentAll[0].derived_from_versions && sentAll[1].derived_from === undefined && !("derived_from_versions" in sentAll[1]),
+    `a coded refusal quoting the argument's name is mended as its code says, the words naming the versions for an unknown code alone; every source dropped takes the map (${JSON.stringify([vq("DERIVED_FROM_MISSING", [0]), vq("REFUSED_METADATA_SHAPE"), vq("REFUSED_INPUT"), sentAll[1]])})`);
+
+  // --dry-run says the count it would send, 0 where no source has a version: the map is sent all the same (review pass 3).
+  const dryV = await spawnScript(["--dry-run", T16]), dryB = await spawnScript(["--dry-run", T16b]);
+  assert(/derived_from=5 id\(s\)[^\n]*, derived_from_versions=2,/.test(dryV.out) && /derived_from=3 id\(s\)[^\n]*, derived_from_versions=0,/.test(dryB.out),
+    `--dry-run's line counts the versions it would send, 0 beside sources none of which printed one (${[dryV.out, dryB.out].map((o) => (o.match(/derived_from_versions=\d+/) ?? ["none"])[0]).join(" | ")})`);
 
   // prepare() queues them: the payload of a session that read versioned hits carries them for its derived_from.
   const pv = prepare({ session_id: "s-versions-16", transcript_path: T16, cwd: "/repo/proj", hook_event_name: "SessionEnd" });

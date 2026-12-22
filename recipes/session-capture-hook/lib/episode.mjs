@@ -70,7 +70,7 @@ function emptySummary(n = 0) {
   // `assistant` holds the episode's assistant messages, the most recent kept
   // (LIMITS.modelMsgs), for the opt-in model summary alone (SMD-2014); it never
   // reaches a derived payload, so a session with the option off is byte-identical.
-  // `versions` holds the version each retrieved thought was read at, by its id, the last read of it kept (SMD-5645 PR 2).
+  // `versions` holds the version each retrieved thought was read at, by its id, the last read of it kept, or none once a later read printed none or the session edited it (SMD-5645 PR 2).
   return { harness: "", sessionId: "", title: "", cwd: "", branch: "", roots: new Set(), prompts: [], outcome: "", assistant: [], files: new Set(), commits: 0, prs: [], retrieved: new Set(), captured: new Set(), versions: new Map(), first: "", last: "", pushed: false, checkpoint: undefined, n, named: new Set(), about: new Set(), opened: undefined, closed: undefined, episodes: [] };
 }
 

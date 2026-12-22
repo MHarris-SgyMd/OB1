@@ -158,13 +158,16 @@ export function verdictOf(result, text) {
     // The shape refusals took a code in SMD-2283 (before it they were prose the
     // rules below read): each mends the pointer its prose named, so the hook
     // drops and retries exactly what it did before.
-    // SMD-5645 PR 2: the versions refused — the map's own refusal, or any final refusal naming the argument — mended
-    // by dropping them; asked first, since the argument's name holds derived_from's. (A brain from before the argument
-    // refuses nothing: its MCP server strips it unread.)
-    const mend = (sc.code === "REFUSED_DERIVED_VERSIONS" || (sc.retryable !== true && /derived_from_versions/.test(text))) ? "versions"
+    // SMD-5645 PR 2: the versions refused — the map's own code, or a final refusal of another code naming the
+    // argument (REFUSED_INPUT, a strict parse) — mended by dropping them. The words are read after every known code, so
+    // a coded derived, supersedes or metadata refusal quoting the argument's name is mended as its code says (review
+    // pass 3: read first, it dropped the versions, and the retry, refused the same, had nothing left to drop). (A brain
+    // from before the argument refuses nothing: its MCP server strips it unread.)
+    const mend = sc.code === "REFUSED_DERIVED_VERSIONS" ? "versions"
       : (sc.code === "DERIVED_FROM_MISSING" || sc.code === "REFUSED_DERIVED_FROM_SHAPE") ? "derived"
       : (sc.code === "REFUSED_SUPERSEDES_UNKNOWN" || sc.code === "REFUSED_SUPERSEDES_OWNERSHIP" || sc.code === "REFUSED_SUPERSEDES_SHAPE") ? "supersedes"
       : sc.code === "REFUSED_METADATA_SHAPE" ? "metadata"
+      : (sc.retryable !== true && /derived_from_versions/.test(text)) ? "versions"
         : (sc.retryable !== true && sc.code !== "EMBEDDING_PROVIDER_ERROR" && /metadata/.test(text)) ? "metadata" // a coded metadata REFUSAL a later server might send — mended by the prose beside the code; gated on non-retryable so a transient that merely mentions metadata is kept whole, as the prose path is (SMD-2168 review passes 1–2), and never on EMBEDDING_PROVIDER_ERROR, whose provider's words may say metadata (SMD-2892)
           : null;
     return { code: sc.code, retryable: sc.retryable === true, mend, positions, on: sc.code === "SUPERSEDES_UNJUDGED" ? "supersedes" : undefined };
