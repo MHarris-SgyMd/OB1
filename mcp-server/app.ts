@@ -425,6 +425,8 @@ const WORDS: Record<ToolName, Words> = {
   // Support records (SMD-3896 PR 2): the id asked for, which an id that is no thought answers without.
   thought_support: { render: (o, input: Input<"thought_support">) => say.renderThoughtSupport(o, input.id), fault: readFault() },
   thought_dependents: { render: (o, input: Input<"thought_dependents">) => say.renderThoughtDependents(o, input.id), fault: readFault() },
+  // What correcting a thought touches (SMD-3897 PR 2): the id asked for, which an id that is no thought answers without.
+  thought_impact: { render: (o, input: Input<"thought_impact">) => say.renderThoughtImpact(o, input.id), fault: readFault() },
   // The agenda (SMD-3669).
   agenda: { render: (o) => say.renderAgenda(o), fault: readFault(() => say.weightSettingHint) },
   // plan_context (SMD-2684).

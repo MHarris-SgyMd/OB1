@@ -17,8 +17,9 @@
  * once its lock and transactions are defined. Each takes what it reads of the
  * run as arguments; none holds state of its own between calls.
  *
- * The migrate image (db/Dockerfile) copies it beside migrate.ts. It imports
- * only modules migrate.ts imports, so the image needs no other file.
+ * The migrate image (db/Dockerfile) copies it beside migrate.ts, and
+ * plugin-logins.mjs for it alone (SMD-4745): every other module it imports,
+ * migrate.ts imports too.
  */
 
 import type { SQL } from "bun";
@@ -27,15 +28,17 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   LOCK_TIMEOUT_S,
+  migrationNameProblem,
+  substituteMigration,
+} from "./config.mjs";
+import {
   PLUGIN_NAME_RE,
   SHARED_PLUGIN_LOGIN,
-  migrationNameProblem,
   pluginForeignOwned,
   pluginIdents,
   pluginLoginPassword,
   pluginLoginUrl,
-  substituteMigration,
-} from "./config.mjs";
+} from "./plugin-logins.mjs";
 import { quoteIdent } from "./plan-config.mjs";
 import { migrationSha } from "./version.mjs";
 import type { Writer } from "./cli.ts";
@@ -62,7 +65,7 @@ export interface RunContext {
   begin: <T>(fn: (tx: SQL) => Promise<T>) => Promise<T>;
 }
 
-/** An enabled plugin's migrations (SMD-2310): its schema, its role and its login role (db/config.mjs's pluginIdents), and its files in order. */
+/** An enabled plugin's migrations (SMD-2310): its schema, its role and its login role (db/plugin-logins.mjs's pluginIdents), and its files in order. */
 export type PluginMigrations = { name: string; schema: string; role: string; login: string; files: { name: string; sql: string; sha: string }[] };
 
 /**

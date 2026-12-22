@@ -11,7 +11,8 @@
  *     what CI's first go at the commit the runner pushed came to.
  *
  * The command writes nothing, takes no lock (a record is replaced whole, by rename), and reads no key but that read
- * token. A read of GitHub that fails leaves its fields `unread`, said under the summary; what the record kept of
+ * token. It waits for what it printed to leave before it exits, so a report piped to another command arrives whole
+ * (`Io.outDone`, SMD-5579). A read of GitHub that fails leaves its fields `unread`, said under the summary; what the record kept of
  * GitHub's word when the PR ended stands in (`kept`), else the record's own word where it has one (`prEnd`, `ci`),
  * counted apart where it means less. `--no-github` reads the records alone.
  *
@@ -37,7 +38,7 @@ import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { claimsDir, tokenState } from "./claims.ts";
-import { RUNNER_DIR, START_FLAGS, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, safeJson, shown, startFlagsProblem } from "./dry-run.ts";
+import { RUNNER_DIR, START_FLAGS, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, safeJson, shown, startFlagsProblem, streamEnded } from "./dry-run.ts";
 import type { Fetch } from "./facts.ts";
 import { central } from "./gates.ts";
 import { PUSH_BRANCH, botLogin, prReads, type PrReads } from "./github.ts";
@@ -804,6 +805,8 @@ export type Io = {
   fetch: Fetch;
   /** The time the report is made at (the self-check's, when it gives one): what is left beside a run is a rule broken only once the run is at rest. */
   now?: () => Date;
+  /** Resolves once everything `out` was given has left the process: the report waits for it before it returns (SMD-5579). The real one ends stdout (`processIo`), so `out` is not called after it; `err` may be. */
+  outDone?: () => Promise<void>;
   out: (s: string) => void;
   err: (s: string) => void;
 };
@@ -932,22 +935,32 @@ export async function main(io: Io): Promise<number> {
   if (unreadable.length > 0) notes.push(`${unreadable.length} record(s) couldn't be read, and are in no number below: ${names(unreadable)}`);
   const summary = summaryOf(reports);
   io.out(mask(opts["--json"] ? safeJson({ madeAt: now.toISOString(), since: since ?? null, notes, notRead: NOT_READ, reports, summary, keptReports: { note: USAGE_NOTE, readings } }) : render(reports, summary, notes)));
+  // The report grows with the runs of 90 days: a process that exits with a pipe's buffer full loses its end, so
+  // `report.ts --json | jq` read a cut document (SMD-5579). Waited for before the exit. Every path that prints a
+  // report reaches this wait; nothing goes to `out` after it, which a pipe, a terminal or a socket would drop
+  // silently, exit 0 (review pass 2). `err` may still be written.
+  await io.outDone?.();
   return 0;
 }
 
-if (import.meta.main) {
+/**
+ * The real process's `Io`, for two starts: this file's start block, and a self-check's script that starts the report
+ * as the real start does, on directories of its own. Its `outDone` (dry-run.ts `streamEnded`) ends stdout.
+ */
+export function processIo(): Io {
   const { stdout, stderr } = process;
-  process.exit(
-    await main({
-      argv: process.argv.slice(2),
-      env: process.env,
-      runnerDir: RUNNER_DIR,
-      stateDir: DEFAULT_STATE(homedir()),
-      home: homedir(),
-      execArgv: process.execArgv,
-      fetch: (url: string, init?: RequestInit) => globalThis.fetch(url, init),
-      out: (s) => stdout.write(`${s}\n`),
-      err: (s) => stderr.write(`${s}\n`),
-    }),
-  );
+  return {
+    argv: process.argv.slice(2),
+    env: process.env,
+    runnerDir: RUNNER_DIR,
+    stateDir: DEFAULT_STATE(homedir()),
+    home: homedir(),
+    execArgv: process.execArgv,
+    fetch: (url: string, init?: RequestInit) => globalThis.fetch(url, init),
+    out: (s) => stdout.write(`${s}\n`),
+    outDone: streamEnded(stdout),
+    err: (s) => stderr.write(`${s}\n`),
+  };
 }
+
+if (import.meta.main) process.exit(await main(processIo()));

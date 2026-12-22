@@ -7,6 +7,8 @@
  * is select.ts's; the readers are facts.ts's; the README beside this file has the config and the criteria. After the
  * selection it reads for rework too (SMD-5325, rework-reads.ts): the agent-rework board, the runner's run records and
  * claims' token files, and each reached PR's feedback through GitHub's GraphQL API, and shows those verdicts first.
+ * And it reads whose words each ticket holds (SMD-5001 PR 3, text-provenance.ts): its text's class from the stable
+ * brain, and a check on GitHub of each source a trusted class rests on; the selection reads none of it.
  *
  *   bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/dry-run.ts   # the config in ~/.config/open-brain/agent-runner/
  *     … --config <path> reads another config, and … --json prints the verdicts as JSON
@@ -74,6 +76,7 @@ import { briefNeighbours } from "./brief.ts";
 import { ownClaimsFrom } from "./near-records.ts";
 import { MIRROR_TICKETS, mirrorPlan } from "./mirror.ts";
 import { APPROVAL_PAGES, approvalOf, attemptEnd, lastRuns, readApprovalFacts, readApprovals, readTicketApprovals } from "./approvals.ts";
+import { checkSources, newBudget, PROVENANCE_TICKETS, provenanceLines, readTextProvenance, SOURCE_CHECKS, type ProvenanceRead, type SourceCheck } from "./text-provenance.ts";
 import {
   HIDDEN_TEXT,
   boardReasons,
@@ -362,6 +365,20 @@ export function safeJson(value: unknown): string {
   return out;
 }
 
+/**
+ * A command's `outDone` for a real stream: the stream ended, and its end waited for. A process that calls
+ * `process.exit` right after `stream.write` loses what a pipe hasn't taken yet, with exit 0: on Bun 1.4.3, macOS
+ * and Linux alike, 400,000 bytes written into a shell's pipe arrived as 64 to 128 KiB on stdout (up to 192 KiB on
+ * stderr), the number the pipe's and the reader's, not Bun's (`| wc -c` 131,072, `| cat` 81,920, a reader that
+ * sleeps first 65,536; SMD-5579). Ending the stream is what waits, for every write before it; the callback of an
+ * empty write made after the output came back with it cut (SMD-5374 PR 2, review pass 1; SMD-5579 review pass 3).
+ * `console.log` and `console.error` lost nothing in the same measurements, which no documentation of Bun's
+ * promises: the commands that print through them have no wait. A reader that leaves early (`| head -1`) doesn't
+ * hold the end: the command still exits, with 0 (measured on the Mac and on Linux). Used by live-run.ts (--states
+ * and --plan) and report.ts.
+ */
+export const streamEnded = (stream: { end: (done: () => void) => unknown }): (() => Promise<void>) => () => new Promise<void>((done) => { stream.end(() => done()); });
+
 /** What the dry run reads through: Linear, a command runner, fetch, and the keys it already read. */
 export type Deps = {
   gql: Gql;
@@ -387,15 +404,24 @@ export type Deps = {
    * main asks, for a person, and so does the tick, whose mirror takes the label off them (PR 2b, mirror.ts).
    */
   listLabelled?: boolean;
+  /**
+   * Whether to read whose words each ticket holds (SMD-5001 PR 3, text-provenance.ts): its text's class from the
+   * brain, and a check of each GitHub source the class rests on unchecked. The dry run's main asks, for a person; the
+   * tick doesn't, since the checks spend GitHub's limit and the runner counts an operator's approval alone until
+   * SMD-5002, whose approvals read no provenance.
+   */
+  provenance?: boolean;
 };
 /**
  * The dry run's answer: every verdict, why claims or approvals couldn't be read (when they couldn't), the ticket a run
  * would take, the board its verdicts were read from and the approvals they were held to (the tick takes its tickets
  * from them, cut 3c-2b; SMD-5000 PR 2a). `labelled`, when asked for, is the tickets labelled `agent-ready` that no
  * approval counts for. `rework`, when it was read, is the rework rule's verdicts (SMD-5325) apart from those: nothing
- * else in the answer reads them.
+ * else in the answer reads them. `provenance`, when asked for, is each ticket's text class and its GitHub sources'
+ * checks (SMD-5001 PR 3), and `provenanceNote` why the reads stopped or how many tickets went unread; the selection
+ * reads neither until SMD-5002.
  */
-export type DryRun = { tickets: number; claimsNote: string | null; approvalsNote: string | null; taken: string | null; verdicts: Verdict[]; board: Board; approvals: ApprovalFacts; labelled?: string[]; labelledNote?: string; rework?: ReworkRead };
+export type DryRun = { tickets: number; claimsNote: string | null; approvalsNote: string | null; taken: string | null; verdicts: Verdict[]; board: Board; approvals: ApprovalFacts; labelled?: string[]; labelledNote?: string; rework?: ReworkRead; provenance?: Record<string, { read: ProvenanceRead; checks: SourceCheck[] }>; provenanceNote?: string };
 
 /**
  * Gathers the facts and applies the rule. Reads only: every request is a GET or a GraphQL query, and none follows a
@@ -441,6 +467,27 @@ export async function dryRun(cfg: Config, deps: Deps): Promise<DryRun> {
     } catch (e) {
       out.labelledNote = `the labelled tickets couldn't be read: ${String((e as Error)?.message ?? e).slice(0, 200)}`;
     }
+  }
+  // Whose words each ticket holds (SMD-5001 PR 3), when asked: read after the selection and apart from it, which
+  // reads none of it until SMD-5002. A read that fails is said under its ticket; GitHub's checks share one budget.
+  if (deps.provenance && approvalsNote === null) {
+    out.provenance = {};
+    const budget = newBudget(deps.keys.github);
+    // The ticket a run would take first, then the rest in the verdicts' order (review pass 1: past the cap the one taken
+    // went unread).
+    for (const v of [...verdicts].sort((a, b) => Number(b.take) - Number(a.take)).slice(0, PROVENANCE_TICKETS)) {
+      // The text the approval binds, by its hashes, when the ticket passed on one; else board-sync's copy (review pass 1).
+      const read = await readTextProvenance(deps.fetch, cfg, deps.keys.brain, v.identifier, v.approval ? { titleSha256: v.approval.titleSha256, descriptionSha256: v.approval.descriptionSha256 } : null);
+      // A trusted text's sources alone are checked: no check makes an outside text trusted (review pass 1).
+      out.provenance[v.identifier] = { read, checks: !("unreadable" in read) && read.class === "trusted" ? await checkSources(deps.fetch, cfg, deps.keys.github, read.unchecked, budget) : [] };
+      // No REST URL, key or route for the brain, or a request that failed: no later read does better, so they stop (a hung
+      // brain costs one time limit).
+      if ("unreadable" in read && read.final) {
+        out.provenanceNote = `whose words a ticket holds stopped after ${v.identifier}, as ${read.unreadable}`;
+        break;
+      }
+    }
+    if (out.provenanceNote === undefined && verdicts.length > PROVENANCE_TICKETS) out.provenanceNote = `whose words a ticket holds was read for the first ${PROVENANCE_TICKETS} tickets alone, of ${verdicts.length}`;
   }
   if (!deps.rework) return out;
   // After the selection, on its own reads, and apart from its answer. A rework read that fails says so in one note:
@@ -524,12 +571,16 @@ export function render(r: DryRun, cfg: Config, on?: RunsOn): string {
   ];
   if (r.approvalsNote) lines.push(`Approvals can't be read: ${shown(r.approvalsNote, 300)}.`);
   if (r.claimsNote) lines.push(`Claims can't be read: ${shown(r.claimsNote, 300)}.`);
+  if (r.provenance) lines.push("Whose words each ticket holds (SMD-5001) is read for a person, under each ticket: the selection reads none of it until SMD-5002, and an operator's approval reads none.");
   for (const v of r.verdicts) {
     lines.push(`  ${shown(v.identifier, 20).padEnd(10)} ${v.take ? "take" : "skip"}  ${shown(v.title, 120)}`);
     if (v.approval) lines.push(`      ${approvalLine(v.approval)}`);
     for (const why of v.reasons) lines.push(`      - ${shown(why, 300)}`);
     for (const note of v.notes ?? []) lines.push(`      note: ${shown(note, 300)}`);
+    const p = r.provenance?.[v.identifier];
+    if (p) for (const l of provenanceLines(p.read, p.checks)) lines.push(`      ${shown(l, 400)}`);
   }
+  if (r.provenanceNote) lines.push(`Provenance: ${shown(r.provenanceNote, 300)}.`);
   lines.push(r.taken ? `A run would take ${shown(r.taken, 20)}.` : `A run would take nothing${r.approvalsNote ? ", since approvals can't be read" : r.claimsNote ? ", since claims can't be read" : r.tickets ? ": every ticket has a reason above" : ""}.`);
   if (r.labelledNote) lines.push(`${shown(r.labelledNote, 300)}.`);
   if (r.labelled !== undefined && !r.approvalsNote) {
@@ -640,7 +691,7 @@ export async function main(io: Io): Promise<number> {
       if (hasAclEntry(ls.stdout)) return refuse("an access control list is on the runner's directory, config or a key, and one can grant what the mode doesn't: remove it (chmod -N)");
     }
     const safeFetch = noRedirect(io.fetch);
-    const result = await dryRun(cfg, { gql: linearClient(keys.linear, safeFetch, { timeoutMs: TIME_LIMITS.linear }), run, fetch: safeFetch, keys: { brain: keys.brain, github: keys.github }, rework: { state: DEFAULT_STATE(io.home), runnerDir: io.runnerDir }, own: { state: DEFAULT_STATE(io.home), runnerDir: io.runnerDir }, listLabelled: true });
+    const result = await dryRun(cfg, { gql: linearClient(keys.linear, safeFetch, { timeoutMs: TIME_LIMITS.linear }), run, fetch: safeFetch, keys: { brain: keys.brain, github: keys.github }, rework: { state: DEFAULT_STATE(io.home), runnerDir: io.runnerDir }, own: { state: DEFAULT_STATE(io.home), runnerDir: io.runnerDir }, listLabelled: true, provenance: true });
     // The board the verdicts were read from, and the approvals they were held to, are for the tick (cut 3c-2b, SMD-5000
     // PR 2a): neither --json nor the text prints them. Each verdict carries the approval it passed on, and the approvals'
     // functions would read as nothing in JSON (review pass 2).
@@ -1651,6 +1702,53 @@ async function selfCheck(): Promise<number> {
     const failingLabelled: Gql = async <T>(query: string) => (query === LABELLED_QUERY ? { data: null as T, errors: [{ message: "refused" }] } : gql<T>(query));
     const noList = await dryRun(cfg, { own: NO_RECORDS, gql: failingLabelled, run, fetch: fetchStub, keys: { brain: SENTINEL, github: GH_TOKEN }, listLabelled: true });
     await ok(() => noList.labelled === undefined && noList.labelledNote?.startsWith("the labelled tickets couldn't be read") === true && noList.taken === result.taken && render(noList, cfg).includes("the labelled tickets couldn't be read") && !render(noList, cfg).includes("would mirror"), "a labelled read that fails is a note: the verdicts stand, and no mirror is said (SMD-5000 PR 2b review pass 1)");
+    // SMD-5001 PR 3: whose words each ticket holds, read when asked (the dry run's main asks; the tick doesn't): the
+    // brain's class of each ticket's text (the approved text's, by its hashes, where a ticket passed on an approval),
+    // and the GitHub check of each source a trusted class rests on unchecked.
+    const provSent: string[] = [];
+    const SHA40 = "abc1234" + "0".repeat(33);
+    const provCfg = { ...cfg, maintainerGithubLogin: "the-maintainer" } as Config;
+    const provBody = (t: string, cls: unknown) => ({ ticket: t, copy: { title_sha256: "a".repeat(64), description_sha256: "b".repeat(64), copied_at: T0, linear_updated_at: null }, text: { titleSha256: "a".repeat(64), descriptionSha256: "b".repeat(64), from: "copy" }, class: cls, records: [], historyTruncated: false, more: 0 });
+    const provFetchOf = (noRoute: boolean): Fetch => (u, init) => {
+      if (u.startsWith("http://127.0.0.1:8010/api/v1/provenance/")) {
+        provSent.push(u);
+        if (noRoute) return Promise.resolve(json({ code: "NO_ROUTE" }, 404));
+        const t = decodeURIComponent(u.slice(u.lastIndexOf("/") + 1).split("?")[0]);
+        if (t === "SMD-11") return Promise.resolve(json({}, 500));
+        return Promise.resolve(json(provBody(t, t === "SMD-10"
+          ? { class: "trusted", by: "sources", records: 1, why: "every source trusted, the GitHub ones for the runner to check", outside: [], unchecked: [{ kind: "pr", ref: "MHarris-SgyMd/OB1#12" }, { kind: "commit", ref: SHA40 }] }
+          : t === "SMD-12" ? { class: "outside", by: "sources", records: 1, why: "https://x: a source of kind url counts as outside", outside: [{ record: null, kind: "url", ref: "https://x", writer: "w", why: "a source of kind url counts as outside" }], unchecked: [{ kind: "pr", ref: "77" }] }
+          : { class: "unknown", by: null, records: 0, why: "no provenance record for this text", outside: [], unchecked: [] })));
+      }
+      if (u === "https://api.github.com/repos/MHarris-SgyMd/OB1/pulls/12") { provSent.push(u); return Promise.resolve(json({ number: 12, state: "closed", merged_at: T0, base: { ref: "main" }, user: { login: "a-stranger" } })); }
+      if (u === `https://api.github.com/repos/MHarris-SgyMd/OB1/compare/main...${SHA40}?per_page=1`) { provSent.push(u); return Promise.resolve(json({ status: "behind", merge_base_commit: { sha: SHA40 } })); }
+      return fetchStub(u, init);
+    };
+    const withProv = await dryRun(provCfg, { own: NO_RECORDS, gql, run, fetch: provFetchOf(false), keys: { brain: SENTINEL, github: GH_TOKEN }, provenance: true });
+    const provText = render(withProv, provCfg);
+    const p10 = withProv.provenance?.["SMD-10"];
+    const reads = provSent.filter((u) => u.includes("/v1/provenance/"));
+    await ok(() => withProv.taken === result.taken && p10 !== undefined && !("unreadable" in p10.read) && p10.read.class === "trusted" && p10.checks.map((c) => c.verdict).join() === "fails,holds"
+      && provText.includes("A run would take SMD-10.")
+      && provText.includes("Whose words each ticket holds (SMD-5001) is read for a person, under each ticket: the selection reads none of it until SMD-5002, and an operator's approval reads none.")
+      && provText.includes(`      its text is trusted (by its records' sources): every source trusted, the GitHub ones for the runner to check; but of its 2 GitHub sources, 1 fails, so an agent decider's approval of it would not count, once SMD-5002 counts one\n      GitHub source pr MHarris-SgyMd/OB1#12: FAILS (an agent decider's approval of this text would not count, once SMD-5002 counts one), #12 was opened by a-stranger, not under the maintainer's login (the-maintainer)\n      GitHub source commit ${SHA40}: holds, ${SHA40} is on main`)
+      && provText.includes("      its text's provenance can't be read: ticket_text_provenance answered 500 for SMD-11")
+      && provText.includes("      its text is unknown: no provenance record for this text"),
+      "asked, the dry run says once that the selection reads none of it, and gives each ticket's text class and each GitHub source's check under its verdict, a read that fails said there; the selection is the same");
+    await ok(() => reads.length === withProv.verdicts.length && reads[0].startsWith("http://127.0.0.1:8010/api/v1/provenance/SMD-10?title_sha256=")
+      && reads.every((u) => u.includes("?") === Boolean(withProv.verdicts.find((v) => v.identifier === decodeURIComponent(u.slice(u.lastIndexOf("/") + 1).split("?")[0]))?.approval))
+      && provSent.filter((u) => u.startsWith("https://api.github.com/")).length === 2 && withProv.provenance?.["SMD-12"]?.checks.length === 0
+      && result.provenance === undefined && !sent.some((s) => s.url.includes("/v1/provenance/")) && !render(result, cfg).includes("its text is") && !render(result, cfg).includes("Whose words"),
+      "the ticket a run would take is read first; each ticket that passed on an approval (here, all) has the text it binds read by the approval's hashes; GitHub is asked only of a trusted text's sources, an outside text's left unchecked; not asked (as the tick doesn't), nothing is read or said");
+    provSent.length = 0;
+    const noRoute = await dryRun(provCfg, { own: NO_RECORDS, gql, run, fetch: provFetchOf(true), keys: { brain: SENTINEL, github: GH_TOKEN }, provenance: true });
+    await ok(() => provSent.length === 1 && noRoute.provenanceNote === "whose words a ticket holds stopped after SMD-10, as http://127.0.0.1:8010/api has no ticket_text_provenance route (a release before SMD-5001 PR 2)"
+      && render(noRoute, provCfg).includes("Provenance: whose words a ticket holds stopped after SMD-10, as http://127.0.0.1:8010/api has no ticket_text_provenance route"),
+      "a brain with no provenance route is asked once: the reads stop, and the note says after which ticket and why");
+    await ok(() => withProv.verdicts.length <= PROVENANCE_TICKETS && withProv.provenanceNote === undefined
+      && render({ ...withProv, provenanceNote: `whose words a ticket holds was read for the first ${PROVENANCE_TICKETS} tickets alone, of 25` }, provCfg).includes(`Provenance: whose words a ticket holds was read for the first ${PROVENANCE_TICKETS} tickets alone, of 25.`)
+      && SOURCE_CHECKS === 30,
+      "within PROVENANCE_TICKETS no note; past it the note counting the rest is said; SOURCE_CHECKS is the docs' 30");
     const noClaimOps = sent.length;
     const claimless = await dryRun(cfg, { own: NO_RECORDS, gql, run, fetch: (u, init) => (u.startsWith("http://127.0.0.1:8010/api/v1/claims?") ? Promise.resolve(json({}, 404)) : fetchStub(u, init)), keys: { brain: SENTINEL, github: GH_TOKEN } });
     await ok(() => claimless.claimsNote !== null && claimless.taken === null && !sent.slice(noClaimOps).some((s) => s.url.includes("/v1/claims/neighbours")), "a brain with no claim operations, whose neighbours could be read, is not asked them: claims unreadable, a run takes nothing");

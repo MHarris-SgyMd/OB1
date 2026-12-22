@@ -588,10 +588,14 @@ not wait on it.
   the machine is not thereby cleared.
 - **Before a figure goes into the record,** `evals/README.md` asks for at
   least two runs at the defaults, each a dispatch of its own, and one with
-  `settle_seconds` at 1800. That is the brief of the kit's author for
-  SMD-5545's second pull request, not a rule decided. The timing step's
-  limit leaves room for that wait. `docs/brain-coordinator.md` has the bar,
-  and what the bar should be is the maintainer's.
+  `settle_seconds` at 1800 only if those disagree with each other. The
+  maintainer agreed that on 2026-12-21, for that day's runs. The timing
+  step's limit leaves room for that wait. `docs/brain-coordinator.md` has
+  the bar, which is read against the one-at-a-time p95, and since
+  2026-12-21 its form for SMD-5507's step (answers 7 and 11): the step fails on n8n's own
+  run of the one-step workflow, from its start to its end, and reports the
+  whole round trip against 100 ms. The figure it fails on is the
+  maintainer's to set.
 
 ---
 

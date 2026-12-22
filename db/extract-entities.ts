@@ -163,21 +163,20 @@
  * apart from a prefix, whenever at least one other window parsed; a thought
  * none of whose windows parsed is failed as malformed. So a model that
  * answers a large share of windows malformed writes partial rows, not failed
- * ones, and the run watches the share instead (SMD-2266, db/config.mjs's
- * malformedAlarm): when more than a fifth of at least 48 answers — one per
- * window of each thought that returned — were malformed, it says on stderr
- * that the model is likely at fault and exits 3, ahead of the 1 of rows
- * failed, leased or pending. A --follow process judges blocks of 48 or more
- * after each pass drains the pool, so one started on a backlog says nothing
- * until the backlog is done (try a new model with --limit 48 first); stopped
- * by a signal it exits 0, and at its --limit with a block tripped, 3. A
- * thought's own share is not judged: a reference list is its text's fault,
- * not the model's. A
- * rate limit, a server error or a lost connection is neither: the worker
- * pauses and retries — a stop wakes the pause, and the thought goes back to
- * the pool (SMD-2401) — and stops if the provider stays down, leaving its
- * leases to return to the pool rather than marking thoughts failed for it. A content
- * edit that lands while a thought is being extracted makes
+ * ones, and the run watches the share instead (SMD-2266,
+ * db/extract-config.mjs's malformedAlarm): when more than a fifth of at least
+ * 48 answers — one per window of each thought that returned — were malformed,
+ * it says on stderr that the model is likely at fault and exits 3, ahead of the
+ * 1 of rows failed, leased or pending. A --follow process judges blocks of 48
+ * or more after each pass drains the pool, so one started on a backlog says
+ * nothing until the backlog is done (try a new model with --limit 48 first);
+ * stopped by a signal it exits 0, and at its --limit with a block tripped, 3. A
+ * thought's own share is not judged: a reference list is its text's fault, not
+ * the model's. A rate limit, a server error or a lost connection is neither:
+ * the worker pauses and retries — a stop wakes the pause, and the thought goes
+ * back to the pool (SMD-2401) — and stops if the provider stays down, leaving
+ * its leases to return to the pool rather than marking thoughts failed for it.
+ * A content edit that lands while a thought is being extracted makes
  * `record_thought_entities` refuse with stale=true; the trigger has already
  * re-queued the thought, so the worker moves on and the pool redoes it.
  *
@@ -242,7 +241,7 @@ import { chatStartRefusal, claimNumbers, cliNumbers, failedRows, FollowedPasses,
 import { commandLine, flagList, optionReader, type Writer } from "./cli.ts";
 import { callFault, claimWorker, passRun, recordFailedAndStop, releaseFinished, setBackAborted, type FaultHost, type ReleaseHost } from "./claim-loop.ts";
 import { databaseUrl, type SessionSettings } from "./connect.ts";
-import { EXTRACT_MALFORMED_ALARM_MIN, EXTRACT_MALFORMED_ALARM_SHARE, malformedAlarm } from "./config.mjs";
+import { EXTRACT_MALFORMED_ALARM_MIN, EXTRACT_MALFORMED_ALARM_SHARE, malformedAlarm } from "./extract-config.mjs";
 import type { MalformedBlock, PassStamper } from "./pass-stamp.ts";
 import { counts, leftOutRow, partialKinds, partialRow, printCounts, printGraph, printPartials, printStatus, readSince, returnRows, unvouched, UNVOUCHED_WORDS, type Counts, type StatusContext } from "./extract-status.ts";
 
@@ -1555,14 +1554,14 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
   /**
    * The alarm's lines for the answers since the last judgement, when there are
    * at least EXTRACT_MALFORMED_ALARM_MIN of them and more than the share were
-   * malformed (SMD-2266, db/config.mjs's malformedAlarm): the verdict, then what
-   * to check and retry. Undefined otherwise. Either way they are judged, and the
-   * next judgement starts after them. The first judgement of a run that returned
-   * rows for failing (--retry-*) is of documents chosen for it, so it is not told
-   * they are not at fault, and a follower's later blocks, new captures, are
-   * (review passes 1 and 2). The models named are those that answered the
-   * block, the escalation's when it took a runaway (SMD-2000); the retries named
-   * are for the kinds of row the run left.
+   * malformed (SMD-2266, db/extract-config.mjs's malformedAlarm): the verdict,
+   * then what to check and retry. Undefined otherwise. Either way they are
+   * judged, and the next judgement starts after them. The first judgement of a
+   * run that returned rows for failing (--retry-*) is of documents chosen for
+   * it, so it is not told they are not at fault, and a follower's later blocks,
+   * new captures, are (review passes 1 and 2). The models named are those that
+   * answered the block, the escalation's when it took a runaway (SMD-2000); the
+   * retries named are for the kinds of row the run left.
    */
   function judge(): string | undefined {
     const n = answers - judged.answers;
@@ -1580,7 +1579,7 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
     alarms++;
     const models = esc ? `OB1_METADATA_MODEL (${cfg.metadataModel}) and OB1_EXTRACT_ESCALATE_MODEL (${WINDOWING.escalateModel}), which answered the runaways of ${esc} thought(s)` : `OB1_METADATA_MODEL (${cfg.metadataModel})`;
     const retries = [leftOut ? "--retry-left-out re-reads the partial rows" : "", failed ? "--retry-failed re-reads the failed ones" : ""].filter(Boolean).join(" and ");
-    return `  ${bad} of ${FOLLOW ? `the follower's last ${n} answers` : `the ${n} answers this run`} were ${MALFORMED_WINDOWS_MARK} — more than ${Math.round(EXTRACT_MALFORMED_ALARM_SHARE * 100)}% of at least ${EXTRACT_MALFORMED_ALARM_MIN} (db/config.mjs, EXTRACT_MALFORMED_ALARM_SHARE): ` +
+    return `  ${bad} of ${FOLLOW ? `the follower's last ${n} answers` : `the ${n} answers this run`} were ${MALFORMED_WINDOWS_MARK} — more than ${Math.round(EXTRACT_MALFORMED_ALARM_SHARE * 100)}% of at least ${EXTRACT_MALFORMED_ALARM_MIN} (db/extract-config.mjs, EXTRACT_MALFORMED_ALARM_SHARE): ` +
       (chosen
         ? `the ${returned} row(s) this run returned were chosen for failing or leaving windows out, so their documents may be at fault; if not, the model is.`
         : "the model, not the documents, is likely at fault — documents it can answer only in part, such as reference lists, leave out far fewer.") +

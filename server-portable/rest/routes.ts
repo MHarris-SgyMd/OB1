@@ -244,6 +244,8 @@ export const ROUTES: { [K in ToolName]: Route<K> } = {
   // Support records (SMD-3896 PR 2, migration 173): a thought's support and its dependents, each by the thought's id in the path.
   thought_support: { method: "GET", path: "/v1/thoughts/{id}/support", ok: 200, call: CALLS.thought_support },
   thought_dependents: { method: "GET", path: "/v1/thoughts/{id}/dependents", ok: 200, call: CALLS.thought_dependents },
+  // What correcting a thought touches (SMD-3897 PR 2, migration 177): the thought in the path; the version, bounds and cursor in the query.
+  thought_impact: { method: "GET", path: "/v1/thoughts/{id}/impact", ok: 200, call: CALLS.thought_impact },
   verify_deliverable: { method: "POST", path: "/v1/deliverables/{id}/verifications", ok: 200, call: CALLS.verify_deliverable },
   // Ticket approvals (SMD-5000 PR 1b, migration 174): a ticket by its key in the path; the read's ticket and cursor in the query.
   approve_ticket: { method: "POST", path: "/v1/approvals/{ticket}", ok: 200, call: CALLS.approve_ticket },
