@@ -28,7 +28,7 @@
 import { fragmentFor } from "./gate.ts";
 import { passedOver, type IsOwn } from "./near.ts";
 import { TICKET_ID, neighbourWords, type NeighboursRead } from "./select.ts";
-import { feedbackText, showsNoText, type FeedbackText } from "./feedback-html.ts";
+import { feedbackText, type FeedbackText } from "./feedback-html.ts";
 import { hiddenIn, hiddenInTicket, textSelectorIn } from "./text.ts";
 import type { FeedbackItem } from "./rework.ts";
 
@@ -339,12 +339,13 @@ function feedbackKind(item: FeedbackItem): string {
 
 /**
  * An item's walked text (feedback-html.ts `feedbackText`), or why it can't be carried: the walk's refusal, or a text
- * that shows nothing (blank, or images alone; the maintainer's call 1, 2026-12-21) where the item's Markdown isn't
- * empty. An item whose Markdown is empty passes with its empty text, as on `main` (review pass 3).
+ * that shows nothing (`showsText` false: blank, or images alone, in a list, a quote or a table too; the maintainer's
+ * call 1, 2026-12-21, and review pass 4) where the item's Markdown isn't empty. An item whose Markdown is empty
+ * passes with its empty text, as on `main` (review pass 3).
  */
 function walkedText(item: FeedbackItem): FeedbackText {
   const walked = feedbackText(item.html ?? "");
-  if (walked.ok && item.body.trim() !== "" && showsNoText(walked.text)) return { ok: false, reason: "nothing GitHub shows as text, an image alone say: the maintainer can say it in words" };
+  if (walked.ok && item.body.trim() !== "" && !walked.showsText) return { ok: false, reason: "nothing GitHub shows as text, an image alone say: the maintainer can say it in words" };
   return walked;
 }
 
@@ -352,9 +353,10 @@ function walkedText(item: FeedbackItem): FeedbackText {
  * The model's text of one feedback item (SMD-5327 PR 2b-2): what feedback-html.ts builds from GitHub's `bodyHTML`
  * (`FeedbackItem.html`), never the Markdown, so nothing the page hides reaches the model and code, a link's target, a
  * commit's full id and a suggestion's lines do. The brief's feedback (`feedbackBlock`) and the findings that resume the
- * worker (run.ts `roundResumeFindings`) both read it. Call `feedbackProblem` first: this assumes the item passed, and
- * throws, naming the walk's refusal, for one that wouldn't (review pass 1), so no caller briefs an empty text where
- * the maintainer wrote one.
+ * worker (run.ts `roundResumeFindings`) both read it. Call `feedbackProblem` first: this assumes the item passed. It
+ * throws, naming the reason, only where `walkedText` refuses the item (the walk's refusal, or a text that shows
+ * nothing; review pass 1), so no caller briefs an empty text where the maintainer wrote one; an item `feedbackProblem`
+ * refuses for another reason (a character that doesn't show, a file's name) it gives as it is (review pass 4).
  */
 export function feedbackModelText(item: FeedbackItem): string {
   const walked = walkedText(item);

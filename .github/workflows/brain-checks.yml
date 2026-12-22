@@ -548,9 +548,11 @@ jobs:
       # GitHub's bodyHTML by a whitelist walk (feedback-html.ts) — every
       # element it reads, every refusal (math, a drawn block, a closed
       # details, a hiding attribute or class, HTML not read whole, an
-      # unknown reference, a 40-space run in code, a table or a suggestion,
-      # images alone), the selector's strip in prose and refusal in code.
-      # No key, no network.
+      # unknown reference, a run of 40 columns of white space before more
+      # text or an indentation of 80 in code, a suggestion or a table laid
+      # out as a grid), whether the page shows any text (images alone are
+      # refused in brief.ts), the selector's strip in prose and refusal in
+      # code. No key, no network.
       - name: The agent runner's feedback walk
         run: bun scripts/agent-runner/feedback-html-check.ts --self-check
       # SMD-3614: the wiki's Test-counts page from the jobs' count lines, on

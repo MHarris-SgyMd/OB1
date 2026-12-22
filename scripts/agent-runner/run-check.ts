@@ -2890,7 +2890,7 @@ export async function selfCheck(): Promise<number> {
       ok(JSON.stringify(found) === JSON.stringify([
         "R2 (the maintainer's review): Tighten the test. — the review's answer: open — the name is unchanged",
         "R3 (the maintainer's line comment on scripts/x.ts line 12): \u{1F468}\u{200D}\u{1F4BB} Off by one: `i < n`. — the review left it unanswered",
-        "R4 (the maintainer's line comment on scripts/y  z.ts): And here, as in [9c1fc10dfa6e1b2a3c4d5e6f7a8b9c0d1e2f3a4b](https://github.com/o/r/commit/9c1fc10dfa6e1b2a3c4d5e6f7a8b9c0d1e2f3a4b). — the review's answer: open — half of it",
+        "R4 (the maintainer's line comment on scripts/y  z.ts): And here, as in [9c1fc10dfa6e1b2a3c4d5e6f7a8b9c0d1e2f3a4b](<https://github.com/o/r/commit/9c1fc10dfa6e1b2a3c4d5e6f7a8b9c0d1e2f3a4b>). — the review's answer: open — half of it",
         "a new problem the review found: a new bug at g.ts:9",
       ]), `each item answered open or left unanswered, then each new problem, resumes the worker, one line each; an addressed item, and an answer to an item past the last, doesn't; each item's text as the walk builds it from its HTML (a code span kept, a commit's full id), never its Markdown, its whitespace folded, its file carried as given (review pass 9, PR 2b-2) (${JSON.stringify(found)})`);
       const done = parseSecondReview(ITEMS.map((_, i) => `${C} R${i + 1}: addressed`).join("\n"), ITEMS.length, C, "R");
