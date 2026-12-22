@@ -769,24 +769,25 @@ field. `plan_context`'s hits carry none (SMD-5233), nor do `search` and
 each result its `window`, migration 183's reading of the valid window 179 put
 on the row: `from` (its stated start, else when it was captured), `until`
 (when it stopped holding, null while open; where a pointer closed it, never
-before `from`) and
-`closedBy` (the thought it closed at: the earliest-starting thought whose
-pointer names it, ties by the lower id, where `supersededBy` names the
-newest; null while open). A closed window is a label:
-the thought is returned all the same, and nothing ranks by it. Over MCP a
-closed window adds `⚠ Expired <when> — closed by <id>` after the Superseded
-line (`⚠ Valid until` where the end is still to come), and `fetch` starts its
-title `[expired <when>]` (or `[valid until <when>]`) after the other marks.
+before `from`) and `closedBy` (the thought it closed at: the earliest-starting
+thought whose pointer names it, ties by the lower id, where `supersededBy`
+names the newest; null while open). A closed window is a label: the thought is
+returned all the same, and nothing ranks by it. Over MCP a closed window adds
+`⚠ Expired <when> — closed by <id>` after the Superseded line (`⚠ Valid until`
+where the end is still to come), and `fetch`'s title carries `[expired <when>]`
+(or `[valid until <when>]`) after its other marks.
 `fetch` and `search_thoughts_keyword` carry no `supersededBy`: there
 `closedBy` is the thought the window closed at, not the current replacement.
 The window closes at sleep's next window pass after a pointer is set, not with
 the write, so a thought superseded since reads an open window until then; one
 whose pointers were cleared reads a closed window with no `closedBy`, and the
-line says no thought names it (the pass reopens it; an end written by hand is
-never queued). With sleep off no window closes. One read a page, after the
-page's own (`ob1_windows_of`, whose rule `validity` writes out); where it fails every result
-carries `window: null`, the log says why once a reason, and over MCP the page
-says windows were not read (`[window not read]` in `fetch`'s title).
+line says no thought names it (where a pointer was cleared, the next pass
+reopens it; an end written by hand is never queued, and stays). With sleep off
+no window closes. One read a page, after the page's own (`ob1_windows_of`,
+whose rule `validity` writes out); where it fails every result carries
+`window: null` and the log says why, once a reason (a result whose thought
+went between the two reads carries it too), and over MCP the page says
+windows were not read (`[window not read]` in `fetch`'s title).
 `plan_context`'s hits and `search`'s results carry none. `validity` carries
 the same window beside the validity state, moving none.
 

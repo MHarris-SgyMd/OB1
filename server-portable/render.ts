@@ -3950,7 +3950,8 @@ const fetchedMarked = (v: FetchedThought): FetchedThought => {
   // helper's rule widened).
   const settled = read ? { settled: read.parts.map((p) => { const notice = ingestedNotice({ trust: p.by.trust }); return notice ? { ...p, shownBy: `${notice}\n\n${p.shownBy}`, by: otherMarked(p.by) } : p; }), ...(read.more > 0 ? { settledMore: read.more } : {}) } : read === null ? { settled: null } : {};
   // SMD-3900 PR 2: the version by the pages' reading (versionRead): null where it is of no version's shape.
-  // SMD-2011 PR 2a: the valid window by the pages' reading, and a closed one said in the title, the last of the marks.
+  // SMD-2011 PR 2a: the valid window by the pages' reading, and a closed one said in the title, the last of the marks
+  // (`[window not read]` where it was not read).
   const valid = windowRead(v);
   const expired = valid === null ? WINDOWS_UNREAD_TITLE : valid?.until ? `[${windowEnded(valid.until, Date.now()) ? "expired" : "valid until"} ${valid.until}] ` : "";
   return { ...rest, ...versionField(v), ...windowField(v), ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${parts ? `[settled in part: ${parts}] ` : read === null ? SETTLED_UNREAD_TITLE : ""}${expired}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(read === null ? { settledNote: unfit ? SETTLED_UNFIT_COMPAT : SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;

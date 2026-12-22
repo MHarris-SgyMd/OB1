@@ -1,14 +1,15 @@
 // The valid window on each result (SMD-2011 PR 2a): search_thoughts', search_thoughts_keyword's, list_thoughts' and
 // fetch's results each carry `window`, {from, until, closedBy}, as migration 183's ob1_windows_of reads it, the rule
-// thought_validity reads too. `from` is the thought's valid_from, else its created_at (Work 6's default, said where
-// the window is read); `until` is when it stopped holding, null while open; `closedBy` is the earliest-starting
-// thought whose supersedes names it, the one the close was taken from (179's ob1_window_close_of), not 068's newest,
-// which `supersededBy` names. The default read labels a closed window and keeps the thought (SMD-2011, decided
-// 2026-10-13); PR 2b's valid_now and valid_at filter by it on request.
+// thought_validity writes out too (test-schema [166] holds the two to one answer). `from` is the thought's
+// valid_from, else its created_at (Work 6's default, said where the window is read); `until` is when it stopped
+// holding, null while open; `closedBy` is the earliest-starting thought whose supersedes names it, the one the close
+// was taken from (179's ob1_window_close_of), not 068's newest, which `supersededBy` names. The default read labels a
+// closed window and keeps the thought (SMD-2011, decided 2026-10-13); PR 2b's valid_now and valid_at filter by it on
+// request.
 //
 // The window is sleep's window pass's (179): it closes at the pass after a pointer moves, so a thought superseded
-// since reads `supersededBy` with an open window until then, and one whose pointer was cleared reads a closed window
-// with no `closedBy`.
+// since the last pass reads `supersededBy` with an open window until the next, and one whose pointer was cleared
+// reads a closed window with no `closedBy`.
 //
 // Best-effort, as the other labels are: a read that fails (a brain before 183 among them) gives every result
 // `window: null`, and the log says why, once a reason until a read succeeds. It labels and never ranks.

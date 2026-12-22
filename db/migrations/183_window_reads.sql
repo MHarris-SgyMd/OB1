@@ -30,16 +30,16 @@
 --      thoughts it must read anyway (review pass 1: calling (1), a brain
 --      whose function was dropped or closed to the role failed every
 --      validity and revalidate call, where the pages answer `window: null`).
---      test-schema holds the two to one answer. A field beside the state, as
---      165's partly settled mark is: no state, found level or record reads
---      it. A window is closed by sleep's pass where a pointer names the
---      thought, which then reads superseded already; whether a stated end
---      with no pointer (PR 3) leaves a thought out of the eligible read is
---      PR 3's to decide.
+--      test-schema [166] holds the two to one answer. A field beside the
+--      state, as 165's partly settled mark is: no state, found level or
+--      record reads it. A window is closed by sleep's pass where a pointer
+--      names the thought, which then reads superseded already; whether a
+--      stated end with no pointer (PR 3) leaves a thought out of the
+--      eligible read is PR 3's to decide.
 --
 -- THE WINDOW'S EDGES
 --   Where the pass closed it, `until` is never before `from` (179's
---   clamp): where every thought naming it began before it did, its window
+--   clamp): where a thought naming it began before it did, its window
 --   closes where it opened, a window of no length, and closed_by's start is
 --   before `until`. An end written by hand is whatever 179's check allows,
 --   and is never queued. With sleep off, no window closes.
@@ -59,8 +59,10 @@
 --   No grant changes. Both functions are SECURITY INVOKER and read thoughts
 --   alone, which every role that reads a thought holds; PUBLIC executes the
 --   new one, as it does the brain's other read functions. Preflight's
---   validity row warns where it is missing or closed to the server's role:
---   every page then carries `window: null`.
+--   validity row warns where the new function is missing or closed to the
+--   server's role (every page then carries `window: null`), where
+--   thought_validity is a body from before 183 (the validity read carries
+--   no window), and where the ledger records 183 and neither stands.
 --
 -- SAFETY
 --   One function added and one redefined with its signature unchanged. No
@@ -153,7 +155,7 @@ AS $$
 $$;
 
 COMMENT ON FUNCTION ob1_windows_of(uuid[]) IS
-  'Each thought asked for that stands, with its valid window (SMD-2011): valid_from, else created_at (Work 6''s default, stated where the window is read); valid_until, NULL while open; closed_by, the earliest-starting thought (valid_from, else created_at; ties by id) whose supersedes names it, the one ob1_window_close_of takes the close from (not 068''s newest), NULL while the window is open. A thought not found has no row. Where the pass closed it, until is never before from: where the thoughts naming it all began earlier, the window closes where it opened. The window lags its pointer until sleep''s window pass runs (179), and closed_by is read from the pointers standing at the call, so until then it can be null on a closed window or name a thought other than the one until came from. The rule the server''s labels read; thought_validity writes the same rule out. STABLE, SECURITY INVOKER. Migration 183 / SMD-2011.';
+  'Each thought asked for that stands, with its valid window (SMD-2011): valid_from, else created_at (Work 6''s default, stated where the window is read); valid_until, NULL while open; closed_by, the earliest-starting thought (valid_from, else created_at; ties by id) whose supersedes names it, the one ob1_window_close_of takes the close from (not 068''s newest), NULL while the window is open. A thought not found has no row. Where the pass closed it, until is never before from: where a thought naming it began earlier, the window closes where it opened. The window lags its pointer until sleep''s window pass runs (179), and closed_by is read from the pointers standing at the call, so until then it can be null on a closed window or name a thought other than the one until came from. The rule the server''s labels read; thought_validity writes the same rule out. STABLE, SECURITY INVOKER. Migration 183 / SMD-2011.';
 
 -- ---------------------------------------------------------------------------
 -- 2. thought_validity — 165's body, carried whole, with the window

@@ -2512,8 +2512,9 @@ export class SqlStore implements ThoughtStore {
   async windowsAmong(ids: string[]): Promise<Record<string, ThoughtWindow>> {
     const valid = idList(ids);
     if (valid.length === 0) return {};
-    // SMD-2011 PR 2a: 183's one rule, which thought_validity reads too, so a label and the validity read never
-    // disagree. It throws on a brain before 183: core/windows.ts says so once and labels every row not read.
+    // SMD-2011 PR 2a: 183's rule, which thought_validity writes out too (test-schema [166] holds the two to one
+    // answer), so a label and the validity read agree. It throws on a brain before 183: core/windows.ts says so once
+    // and labels every row not read.
     const rows = await this.sql`
       SELECT w.thought_id::text AS id, w.valid_from, w.valid_until, w.closed_by::text AS closed_by
         FROM ob1_windows_of(${this.sql.array(valid, "TEXT")}::uuid[]) w`;

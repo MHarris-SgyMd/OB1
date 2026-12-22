@@ -2499,7 +2499,7 @@ console.log("\n[150] Migration 165: the validity read's partly settled mark — 
   await restoreShipped("thought_validity", "settled_parts_on", "record_settled_part", "review_settled_part", "record_supersession_proposal", "update_thought");
   // SMD-2011 PR 2a: the window reads' file (183) last defines thought_validity now, carrying this file's body whole with
   // the valid window beside the state ([166] holds that nothing else moved). This section holds this file's own read:
-  // it applies the file over the shipped one here, its rows put this file back where they put the shipped read back,
+  // it applies the file over the shipped one here, the rows that put the shipped read back put this file back instead,
   // and the finally restores the shipped read.
   await reapply(file.slice(0, 4));
   // Review pass 7: the bound that sentence names is the read's own setting, read from the catalog once the shipped
@@ -2922,7 +2922,8 @@ console.log("\n[150] Migration 165: the validity read's partly settled mark — 
       `with the read of the parts away, a call that found no thought, an id that is none, an empty list or nulls alone, answers with no reason in its envelope, the read not made for it; a call that found a thought beside that id still names the state; put back, the mark is read (${noneFound})`);
 
     // Review pass 2: preflight's by-hand remedy for a missing read names one file, the last definer the brain can take.
-    // This file alone, where the function is gone, gives the read as shipped, its source and its comment. And the
+    // This file alone, where the function is gone, gives its own read, its source and its comment (the read this
+    // section holds since SMD-2011 PR 2a; the window reads' file is the shipped one). And the
     // stale parts' file alone gives what 149 and then that file give, which is the remedy between 151 and 164.
     const sourceNow = async () => { const r = await one<{ s: string; c: string | null }>(`SELECT p.prosrc AS s, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid = $1::regprocedure`, [SIG]); return `${r.s}\n--\n${String(r.c)}`; };
     const shippedSource = await sourceNow();
@@ -7327,7 +7328,7 @@ console.log("\n[166] Migration 183: the valid window on the reads — ob1_window
         && new RegExp(`Migration ${NUM} / SMD-2011\\.$`).test(winComment) && new RegExp(`Since migration ${NUM} \\(SMD-2011\\) validity carries window beside its state`).test(valComment)
         && /validity:\{state, found, records, settled, window\}/.test(valComment)
         && /ob1:window-closed-by-the-earliest/.test(await src("ob1_windows_of(uuid[])")) && /ob1:validity-carries-the-window/.test(await src("thought_validity(uuid[])")),
-      `ob1_windows_of and thought_validity: defined by this file alone, STABLE and SECURITY INVOKER, commented naming ${NUM}, each with its sentinel (${J(meta)}; ${lastDefinerOf("thought_validity")})`);
+      `ob1_windows_of and thought_validity: the two functions this file defines, STABLE and SECURITY INVOKER, commented naming ${NUM}, each with its sentinel (${J(meta)}; ${lastDefinerOf("thought_validity")})`);
 
     // Nothing else of thought_validity moves: this file's is the partly settled file's verbatim but for the window's
     // three pieces, each taken out by its own text, a piece not found counting against the row ([150]'s rule), and
@@ -7424,21 +7425,22 @@ console.log("\n[166] Migration 183: the valid window on the reads — ob1_window
     assert(cleared.valid_until === "2026-01-15T00:00:00Z" && cleared.closed_by === null && reopened.valid_until === null && reopened.closed_by === null,
       `a closed window whose pointers are cleared stays closed with no closed_by until the pass reopens it (${J({ cleared, reopened })})`);
 
-    // thought_validity carries the window beside the state, the rule's own (timestamps in jsonb's form); an id that
-    // is no thought has none; and nothing else of the answer moves: the partly settled file applied again answers as
-    // this file does less the one key, every state the same.
+    // Closed again: B's pointer set back on A, the pass closes A's window by B; the two reads agreed at every state.
     await db.query(`UPDATE thoughts SET supersedes = $2::uuid WHERE id = $1::uuid`, [B, A]);
     await drain();
     await agree("closed again", [A, B, C]);
     assert(compared === 18 && parted.length === 0,
       `the validity read's window and ob1_windows_of's agree for every thought at every state: open, closed, a stated start with a tie, a pointer cleared before the pass, reopened, closed again (${compared} compared; ${parted.join(" | ").slice(0, 400)})`);
-    // …and the validity read stands with the function gone (review pass 1: it called the function, and every
-    // validity and revalidate call failed where the pages answer window: null).
+    // …and the validity read stands with the function gone (review pass 1: it called the function, so with that
+    // dropped or closed to the role every validity and revalidate call failed, where the pages answer window: null).
     await db.exec(`ALTER FUNCTION ob1_windows_of(uuid[]) RENAME TO ob1_windows_of_away_166`);
     let without: V[] | string = "not read";
     try { without = await read([A]); } catch (e) { without = (e as Error).message; } finally { await db.exec(`ALTER FUNCTION ob1_windows_of_away_166(uuid[]) RENAME TO ob1_windows_of`); }
     assert(Array.isArray(without) && without[0].validity?.window?.closed_by === B && without[0].validity?.state === "superseded",
       `the validity read answers with its window where ob1_windows_of is gone: the rule is written out in its body (${typeof without === "string" ? without : J(without[0]?.validity?.window)})`);
+    // thought_validity carries the window beside the state, the rule's own (timestamps in jsonb's form); an id that
+    // is no thought has none; and nothing else of the answer moves: the partly settled file applied again answers as
+    // this file does less the one key, every state the same.
     const ghost = "00000000-0000-4000-8000-0000000001a4";
     const withWindow = await read([A, B, ghost]);
     const ruleA = await win(A);

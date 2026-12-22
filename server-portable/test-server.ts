@@ -16892,7 +16892,7 @@ console.log("\n[49] What correcting a thought touches in the core and the words 
 }
 
 
-console.log("\n[50] The valid window on each result (SMD-2011 PR 2a, migration 183): the core's read asks the store once for a page's ids, each labelled with its window, an id it did not give null, a page whose read failed null and said once a reason; the reply's `⚠ Expired` line on a closed window, with the thought that closed it or the pass's reopening, none on an open one, a note where a window was not read; each value's field by the same reading, one of no window's shape null; fetch's title; the validity read's window parsed beside the state and its line; the guard holding the window's times and id; the descriptions");
+console.log("\n[50] The valid window on each result (SMD-2011 PR 2a, migration 183): the core's read asks the store once for a page's ids, each labelled with its window, an id it did not give null, a page whose read failed null and said once a reason; the reply's `⚠ Expired` line on a closed window, with the thought that closed it or, where none names it, the pass's reopening of a cleared pointer, none on an open one, a note where a window was not read; each value's field by the same reading, one of no window's shape null; fetch's title; the validity read's window parsed beside the state and its line; the guard holding the window's times and id; the descriptions");
 {
   const { windowsOf, windowLabel, WINDOW_LABEL } = await import("./core/windows.ts");
   const { labelReadAgain } = await import("./store.ts");
@@ -16912,7 +16912,7 @@ console.log("\n[50] The valid window on each result (SMD-2011 PR 2a, migration 1
   const none = await windowsOf(storeOf({}), []);
   assert(same(asks[0], [A, B]) && asks.length === 1 && calls === callsBefore && same(none, {}) && same(windowLabel(read, A), { window: CLOSED })
       && same(windowLabel(read, B), { window: null }) && same(windowLabel(read, A.toUpperCase()), { window: CLOSED }),
-    `the store is asked once for the page's ids, each labelled with its window, an id it did not give null, in any case; no rows ask nothing (${JSON.stringify(read)})`);
+    `the store is asked once for the page's ids, each labelled with its window, an id it did not give null, an id in either letter case alike; no rows ask nothing (${JSON.stringify(read)})`);
 
   // A read that fails: every result null, said once a reason until a read succeeds; then said again.
   const realError = console.error, said: string[] = [];
@@ -16931,12 +16931,12 @@ console.log("\n[50] The valid window on each result (SMD-2011 PR 2a, migration 1
       && said[0].includes("window: the valid window read failed (42883)") && said[0].includes("results carry window: null") && said[2].includes("(XX000)"),
     `a failed read labels every result null and says why once a reason, again after a read succeeds (${said.length}: ${said.map((x) => x.slice(0, 60)).join(" | ")})`);
 
-  // The line: a closed window, when and by which thought; a closed one no thought names now, the pass's reopening;
-  // none for an open one, one not read, or a result with none.
+  // The line: a closed window, when and by which thought; a closed one no thought names now, said so, the pass's
+  // reopening only where its pointer was cleared; none for an open one, one not read, or a result with none.
   assert(say.expiredLine({ window: CLOSED }) === `⚠ Expired 2026-02-01T00:00:00.000Z — closed by ${B}`
       && say.expiredLine({ window: LAGGING }) === "⚠ Expired 2026-02-01T00:00:00.000Z — no thought names it now (where its pointer was cleared, sleep's next window pass reopens it)"
       && say.expiredLine({ window: OPEN }) === null && say.expiredLine({ window: null }) === null && say.expiredLine({}) === null,
-    "the Expired line names when and the closer, or the pass's reopening where no thought names it; none for an open window, one not read, or a result with none");
+    "the Expired line names when and the closer, or, where no thought names it, says so and that the pass reopens it only where its pointer was cleared; none for an open window, one not read, or a result with none");
   // Review pass 1: an end still ahead of the clock (a superseder whose stated start is to come) is not expired yet: the
   // line says `⚠ Valid until`, an end at or before now `⚠ Expired`, `infinity` never ended and `-infinity` always.
   const AHEAD = { from: "2026-01-01T00:00:00.000Z", until: "2030-01-01T00:00:00.000Z", closedBy: B };
@@ -16946,13 +16946,13 @@ console.log("\n[50] The valid window on each result (SMD-2011 PR 2a, migration 1
       && say.expiredLine({ window: { ...CLOSED, until: "infinity" } }, at2026)?.startsWith("⚠ Valid until ") === true && say.expiredLine({ window: { ...CLOSED, until: "-infinity" } }, at2026)?.startsWith("⚠ Expired ") === true,
     "an end still ahead reads Valid until, one at or before now Expired; infinity never ends and -infinity has");
   // Review pass 2: a time the guard admits that JavaScript cannot read (an unsigned five-digit year, an hours-only
-  // offset) is not ended: it read as Expired.
+  // offset) is not ended: before this pass it read as Expired.
   assert(say.expiredLine({ window: { ...CLOSED, until: "10000-01-01T00:00:00+00:00" } }, at2026)?.startsWith("⚠ Valid until ") === true
       && say.expiredLine({ window: { ...CLOSED, until: "2030-01-01T00:00:00+05" } }, at2026)?.startsWith("⚠ Valid until ") === true,
     `a time JavaScript cannot read is not ended (${say.expiredLine({ window: { ...CLOSED, until: "10000-01-01T00:00:00+00:00" } }, at2026)})`);
   // Of no window's shape, read as not read: no line.
   const bad = [{ from: "Friday", until: null, closedBy: null }, { from: null, until: "soon", closedBy: B }, { from: null, until: null, closedBy: B }, { from: null, until: CLOSED.until, closedBy: "not-a-uuid" }, { until: null, closedBy: null }, "w", 7];
-  assert(bad.every((w) => say.expiredLine({ window: w }) === null), "a window of no window's shape (a time that is none, a closer beside an open window, no from, not an object) gives no line");
+  assert(bad.every((w) => say.expiredLine({ window: w }) === null), "a window of no window's shape (a time that is none, a closer beside an open window, a closer that is no id, no from, not an object) gives no line");
 
   // The pages. search_thoughts: the line after the Superseded line; the value's field by the same reading; a hit with
   // none neither; the note where a window was not read.
@@ -16988,7 +16988,7 @@ console.log("\n[50] The valid window on each result (SMD-2011 PR 2a, migration 1
   const fAhead = fetched({ ...CLOSED, until: "9999-01-01T00:00:00.000Z" });
   assert(same(fClosed.window, CLOSED) && fClosed.title === "[expired 2026-02-01T00:00:00.000Z] t" && same(fOpen.window, OPEN) && fOpen.title === "t" && fAhead.title === "[valid until 9999-01-01T00:00:00.000Z] t"
       && fNull.window === null && fNull.title === "[window not read] t" && fBad.window === null && fBad.title === "[window not read] t" && !("window" in fNone) && fNone.title === "t",
-    `fetch: the window by the pages' reading, a closed one in the title, one not read or of no shape said there and null, none where the core sent none (${JSON.stringify([fClosed.title, fNull.title, fNone.title])})`);
+    `fetch: the window by the pages' reading, a closed one in the title, an end still to come as valid until, one not read or of no shape said there and null, none where the core sent none (${JSON.stringify([fClosed.title, fNull.title, fNone.title])})`);
 
   // The guard: the window's times and closer held to their shapes under `window` alone; search's own window keeps its keys.
   const guarded = say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: true, hits: [hit(A, { window: CLOSED })], facts: NO_FACTS, window: { syncedAt: "2026-12-01T00:00:00.000Z" }, priority: null } } as never, true);
@@ -17015,7 +17015,7 @@ console.log("\n[50] The valid window on each result (SMD-2011 PR 2a, migration 1
     `the validity read's window: parsed beside the state, times in the API's form, closed_by as closedBy; absent left out, null kept, a closer beside an open window refused (${JSON.stringify(vClosed.window)} ${refusedShape})`);
   const vText = say.renderValidity({ ok: true, value: { cap: 100, thoughts: [parsed({ from: "2026-01-01T00:00:00+00:00", until: "2026-02-01T00:00:00+00:00", closed_by: B }), parsed({ from: "2026-01-01T00:00:00+00:00", until: null, closed_by: null }, C), parsed({ from: "2026-01-01T00:00:00+00:00", until: null, closed_by: null }, "20110000-0000-4000-8000-0000000000d4", "unchallenged")] } } as never).content[0].text;
   assert(vText.includes(`  window: valid from 2026-01-01T00:00:00.000Z until 2026-02-01T00:00:00.000Z, closed by ${B}`) && vText.includes("  window: valid from 2026-01-01T00:00:00.000Z, open (sleep's window pass has not closed it)") && vText.split("\n").filter((l) => l === "  window: valid from 2026-01-01T00:00:00.000Z, open").length === 1,
-    `the validity tool's text: a window line under the state, closed with its closer, open, or open on a superseded thought said as not yet closed by the pass (${vText.split("\n").filter((l) => l.includes("window:")).join(" | ")})`);
+    `the validity tool's text: a window line under the state: closed with its closer; open on a superseded thought, saying sleep's window pass has not closed it; open on an unchallenged one, bare (${vText.split("\n").filter((l) => l.includes("window:")).join(" | ")})`);
 
   // The descriptions say what the window holds, on the four reads and the validity read.
   const { SPECS } = await import("./core/schemas.ts");
@@ -17024,7 +17024,7 @@ console.log("\n[50] The valid window on each result (SMD-2011 PR 2a, migration 1
       && /Each hit carries its valid `window`/.test(d("search_thoughts_keyword")) && /It carries no `supersededBy`: `closedBy` is the thought the window closed at, not the current replacement/.test(d("search_thoughts_keyword"))
       && /never before `from`/.test(d("search_thoughts")) && /with sleep off it never closes/.test(d("search_thoughts")) && /`⚠ Valid until` for an end still to come/.test(d("search_thoughts")) && /Each item carries its valid `window`/.test(d("list_thoughts"))
       && /and `window` as search_thoughts' hits do; a closed window marks its title `\[expired <when>\]`/.test(d("fetch")) && /validity carries its valid window/.test(d("validity")) && /it moves no state/.test(d("validity")),
-    "the descriptions say what `window` holds and that it lags its pointer, on the four reads and the validity read");
+    "the descriptions say what `window` holds, its Expired and Valid until lines, that it lags its pointer and with sleep off never closes, and that keyword's hits carry no supersededBy, on the four reads and the validity read");
 }
 
 report();

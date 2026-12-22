@@ -88,7 +88,8 @@ const APPLY_067_MARK = `${APPLY_067_CHAIN}, then db/migrations/165_partly_settle
 const THEN_PART_DECISIONS = ` Then apply db/migrations/${PART_DECISIONS_FILE}: it last defines review_settled_part, under one more argument, and 151 applied by hand makes its six-argument form again beside that one, where a decision called with six arguments or fewer is refused as not unique.`;
 
 // SMD-2011 PR 2a: where 183's window read stands (ob1_windows_of), the chain's 165 is no longer thought_validity's last
-// definer, and 165 applied by hand puts back a read without the valid window.
+// definer, and 165 applied by hand puts back a read without the valid window: there the chain's sentence says 165
+// defines it, not last defines it, and this sentence follows.
 const THEN_WINDOW_READS = ` Then apply db/migrations/${WINDOW_READS_FILE}: it last defines thought_validity (165's read, with the valid window beside the validity state), so 165 applied by hand leaves a read without the window.`;
 
 /**

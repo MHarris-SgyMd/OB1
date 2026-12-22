@@ -3378,15 +3378,16 @@ trigger's insert. Preflight's `window pass` row checks that the bodies stand
 and reads what the queue holds. It warns once the oldest row is a day old:
 sleep is not running, its pass stopped, or one period has held it that long.
 Sleep wants every group (`migrate.ts --grant <role>`), the pass the worker
-and capture groups among them. The reads that label a closed window, a
-valid-now flag and a `valid_at` read are SMD-2011's next PR. A re-apply
+and capture groups among them. The reads label a closed window since 183;
+a valid-now flag and a `valid_at` read are SMD-2011's next PR. A re-apply
 moves no window. test-schema [162].
 
 Migration 183 puts the valid window on the reads (SMD-2011's PR 2a).
 `ob1_windows_of(ids)` gives each thought's window as the reads state it:
-`valid_from`, else `created_at` (an unknown start read as the capture's
-time), `valid_until`, NULL while open, and `closed_by`, the thought whose
-start closed it: the earliest-starting thought whose `supersedes` names it,
+its start, `valid_from`, else `created_at` (an unknown start read as the
+capture's time); its end, `valid_until`, NULL while open; and `closed_by`,
+the thought whose start closed it: the earliest-starting thought whose
+`supersedes` names it,
 the one 179's rule takes the close from, where 068's `ob1_superseded_by`
 names the newest. The server's labels read it (search_thoughts,
 search_thoughts_keyword, list_thoughts and fetch carry `window`), and
@@ -3394,15 +3395,15 @@ search_thoughts_keyword, list_thoughts and fetch carry `window`), and
 beside the state, moving none, by the same rule written out in its body, so
 the read needs no function beside `thoughts` (test-schema holds the two to
 one answer). A window lags its pointer until sleep's pass runs, so until then
-`closed_by` can be NULL on a closed window or name another thought than the
+`closed_by` can be NULL on a closed window or name a thought other than the
 one `until` came from; where the pass closed it, `until` is never before
-`from`. No grant changes: both
-read `thoughts` alone, and preflight's validity row warns where
-`ob1_windows_of` is missing or closed to the server's role (every page then
-carries `window: null`). 183 is `thought_validity`'s
-last definer: 149, 154 or 165 applied by hand over it puts back a read with
-no window, and preflight's validity row says so. A re-apply is a no-op.
-test-schema [166].
+`from`. No grant changes: both read the window from `thoughts` alone.
+Preflight's validity row warns where `ob1_windows_of` is missing or closed to
+the server's role beside a body that carries the window (every page then
+carries `window: null`), and where the ledger records 183 and neither piece
+stands. 183 is `thought_validity`'s last definer: 149, 154 or 165 applied by
+hand over it puts back a read with no window, and preflight's validity row
+says so. A re-apply is a no-op. test-schema [166].
 
 Migration 157 has the agenda name a blocked item at or above its first row's
 level (SMD-4594's second PR). A blocks link takes the blocked item off the
