@@ -2,9 +2,9 @@
  * config.d.mts — types for config.mjs.
  *
  * config.mjs is plain JavaScript on purpose: it is imported by `migrate.ts`
- * (Bun), by `preflight.ts` (Bun and Node), and read by shell tooling, so keeping
- * it dependency-free and un-compiled means there is exactly one definition of the
- * embedding contract and no build step between the runner and the server.
+ * (Bun) and by `preflight.ts` (Bun and Node), so keeping it dependency-free and
+ * un-compiled means there is exactly one definition of the embedding contract
+ * and no build step between the runner and the server.
  *
  * The cost is that a TypeScript consumer sees `any`, which `tsc --noEmit` rejects
  * under `noImplicitAny`. This file is that missing half. CI's typecheck reads
@@ -64,61 +64,6 @@ export function resolveChunkTokens(
   model: string,
   fallback: number
 ): { tokens: number; threshold: number; from: ChunkTokensFrom; window: number | undefined; capped: boolean };
-
-/**
- * Served context of the chat models the extraction pass runs on (SMD-1879).
- * Measured local models only; a hosted model is absent until measured.
- */
-export const KNOWN_CHAT_MODEL_WINDOW: Record<string, number>;
-/** The extraction prompt's rules and delimiter with an empty thought, 398 tokens. */
-export const EXTRACT_PROMPT_TOKENS: number;
-/** Answer tokens budgeted per estimated input token, 3 (the 7B's 95th percentile was 1.6; the 27B answers short dense notes at 3.5–9.4×). */
-export const EXTRACT_OUTPUT_RATIO: number;
-/** Added to every output budget, 1,536: a short thought dense with names draws a long answer whatever its length. */
-export const EXTRACT_OUTPUT_FLOOR: number;
-/** Tokens reserved for what a window carries beside its text: the part marker and, when on, the header. */
-export const EXTRACT_MARKER_TOKENS: number;
-/** `max_tokens` for an extraction call over this many estimated tokens of thought text. */
-export function extractOutputBudget(inputTokens: number): number;
-/** The most thought text one call carries in a served context of `window` tokens, with the rules, the marker and its answer budget beside it. */
-export function extractWindowThatFits(window: number): number;
-/** The served context a window of `tokens` needs — the inverse of extractWindowThatFits. */
-export function extractContextNeeded(tokens: number): number;
-/** Whether an extraction window after the first carries the thought's opening line; decided by measurement. */
-export const EXTRACT_WINDOW_HEADER: boolean;
-/** Whether a budgeted extraction call that ran to its budget is retried once with a frequency penalty; decided by measurement. */
-export const EXTRACT_RETRY_RUNAWAY: boolean;
-/** Whether a budgeted extraction call's answer is streamed and aborted before its budget: at RUNAWAY_REPEATS copies of one item (SMD-1960), or once it ends in TOKEN_REPEATS copies of one unit (SMD-2449). */
-export const EXTRACT_STREAM_ABORT: boolean;
-/** Where an extraction window came from: the variable, the model's served context, or the fallback. */
-export type ExtractWindowFrom = "OB1_EXTRACT_CHUNK_TOKENS" | "window" | "default";
-/**
- * Estimated tokens of thought text per extraction call: OB1_EXTRACT_CHUNK_TOKENS when a
- * positive number; else what a KNOWN_CHAT_MODEL_WINDOW model's context holds beside the
- * rules and an answer at the output ratio, never above `fallback`; else `fallback`.
- * `capped` says the context would have allowed more than the fallback.
- */
-export function resolveExtractWindow(
-  raw: string | undefined,
-  model: string,
-  fallback: number
-): { tokens: number; from: ExtractWindowFrom; window: number | undefined; capped: boolean; unfit: boolean };
-/** The smallest window a served context is derived into, 64; a context that holds less gets the default and `unfit`. */
-export const EXTRACT_MIN_WINDOW_TOKENS: number;
-/** The most windows one thought is extracted in by default, 24; over it the thought is extracted over its first windows, succeeded with a caveat (SMD-2240). */
-export const EXTRACT_MAX_WINDOWS: number;
-/** The share of a run's extraction answers, one a window, past which malformed ones read as the model at fault, a fifth (SMD-2266). */
-export const EXTRACT_MALFORMED_ALARM_SHARE: number;
-/** The fewest answers a run judges that share over, 48. */
-export const EXTRACT_MALFORMED_ALARM_MIN: number;
-/** Whether `malformed` of a run's `answers` are more than EXTRACT_MALFORMED_ALARM_SHARE of at least EXTRACT_MALFORMED_ALARM_MIN. */
-export function malformedAlarm(answers: number, malformed: number): boolean;
-/** The command that starts a long-running worker again, from its heartbeat's worker and job (SMD-2261). */
-export function restartCommand(worker: "board-sync" | "extract" | "consolidate" | "sleep" | "reembed" | "retag", job: string | null): string;
-/** What mends the start refusal that ended the sleep scheduler, by its kind; "" for one not of the list (SMD-2752). `worker`, the follower's, where its remedy differs (a re-embed follower's embedding endpoint, SMD-2679; a re-tag follower's key and model, retag.ts's to switch, SMD-2298). */
-export function startRefusalRemedy(kind: string, worker?: string): string;
-/** OB1_EXTRACT_MAX_WINDOWS when a positive safe integer once floored, else EXTRACT_MAX_WINDOWS; `from` says which. */
-export function resolveExtractMaxWindows(raw: string | undefined): { windows: number; from: "OB1_EXTRACT_MAX_WINDOWS" | "default" };
 
 /** Models whose cards claim Matryoshka training, so truncation is supported. */
 export const MRL_MODELS: Set<string>;
@@ -233,18 +178,6 @@ export const PUBLIC_THOUGHTS_EXISTS: string;
 export const LOCK_TIMEOUT_S: number;
 /** What is wrong with a listing of migration files — a name not NNN_name.sql, or two sharing a number — or null; one rule for migrate.ts at load and the consistency checker on push. */
 export function migrationNameProblem(names: string[]): string | null;
-/** A plugin's name: lower-case words joined by single hyphens (SMD-2310). */
-export const PLUGIN_NAME_RE: RegExp;
-/** A plugin's own Postgres schema, the role that owns it and the login role its SQL runs on: `plugin_<name>`, `ob1_plugin_<name>`, `ob1_plugins_<name>`, hyphens read as underscores (SMD-2310, SMD-2756). */
-export function pluginIdents(name: string): { schema: string; role: string; login: string };
-/** The one login role every plugin's SQL ran on before SMD-2756, SET on every plugin role: the migrator retires it. */
-export const SHARED_PLUGIN_LOGIN: string;
-/** A plugin's login password: the hex HMAC-SHA256 of its login role's name under OB1_PLUGIN_DB_PASSWORD (SMD-2756). */
-export function pluginLoginPassword(secret: string, name: string): string;
-/** `url` as the plugin's login role with its derived password, every other part kept. */
-export function pluginLoginUrl(url: string, name: string, secret: string): string;
-/** What in a plugin's schema its role does not own — relations, routines, types — each with the ALTER keyword that hands it back and its owner; none for a missing role (SMD-2310). */
-export function pluginForeignOwned(sql: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>, schema: string, role: string): Promise<{ kind: string; ident: string; owner: string }[]>;
 
 /** Numeric per-component version floor; "0.10.0" is at least 0.8.0 here, unlike as strings. */
 export function versionAtLeast(version: string, major: number, minor?: number, patch?: number): boolean;
@@ -264,39 +197,12 @@ export const LOCAL_PROVIDER_SERVICES: readonly string[];
 /** Is this hostname the local machine or its private network? Empty is not local. */
 export function isLocalHostname(host: string, serviceNames?: string[]): boolean;
 
-/**
- * One object's requirement in ROLE_GRANTS: the privileges a group needs on it,
- * and what introduced the need — a migration number, or for the `community`
- * group the schemas/ file. Exactly one of `table`, `view`, `sequence` or
- * `function` is set; a function is named with its argument types (SMD-1796).
- */
-export type RoleGrant = { table?: string; view?: string; sequence?: string; function?: string; privileges: readonly string[]; since: string };
-/** The groups ROLE_GRANTS is keyed by. */
-export type RoleGrantGroup = "capture" | "server" | "worker" | "extraction" | "structure" | "querylog" | "jobs" | "pages" | "claims" | "closedclaims" | "priority" | "items" | "deliverables" | "support" | "community" | "recipes";
-/**
- * Privileges Daemonic Brain's SECURITY INVOKER functions need to run as their
- * caller, grouped by the role that needs each group — tables for the
- * migrations' own groups; tables, sequences and functions for the community
- * schemas'. The single spelling read by preflight's `write privileges` check,
- * `migrate.ts --grant`, and db/README.md.
- */
-export const ROLE_GRANTS: Readonly<Record<RoleGrantGroup, readonly RoleGrant[]>>;
-/** The advisory lock every `migrate.ts --grant` and `db/login-role.ts` take (SMD-2289). */
-export const GRANT_LOCK: string;
 /** The session advisory lock a `migrate.ts` run takes before it writes anything (SMD-3379). */
 export const MIGRATE_LOCK: string;
 /** Who holds MIGRATE_LOCK in this database, read without taking it: `pid`, `backend_start`; `$1` is MIGRATE_LOCK. */
 export const MIGRATE_LOCK_HOLDER_SQL: string;
 /** The sleep scheduler's exit on a migration seen, which db/supervise.ts restarts at once (SMD-3379 PR 1c-1). */
 export const MIGRATION_EXIT: 75;
-/** The order groups are issued and documented in; a plain `migrate.ts --grant <role>` issues them all. */
-export const ROLE_GRANT_GROUPS: readonly RoleGrantGroup[];
-/** Groups a release removed, each with why: `migrate.ts --groups` refuses one by name (`sleep`, SMD-3315). */
-export const RETIRED_GRANT_GROUPS: Readonly<Record<string, string>>;
-/** The (table, privilege) pairs the core capture/edit/search path needs unconditionally — preflight's refusal set. */
-export const CAPTURE_WRITES: readonly { table: string; privilege: string; since: string }[];
-/** The (table, privilege) pairs 016's enqueue trigger adds to the capture path while ob1_config.entity_extraction_key is set, and 113's while ob1_config.subject_pool_key names a pool — thought_work_claims SELECT/INSERT/UPDATE, upserted as the caller (INSERT … ON CONFLICT DO UPDATE reads the conflict). */
-export const EXTRACTION_TRIGGER_WRITES: readonly { table: string; privilege: string; since: string }[];
 /** The opt-in query log (migration 034, SMD-1295): the one spelling of its env flag, table/function names, tool sets, and retention window, shared by server, preflight and tests. */
 export const QUERY_LOG: Readonly<{
   flag: "OB1_QUERY_LOG";
@@ -312,26 +218,3 @@ export const QUERY_LOG: Readonly<{
 export function queryLogEnabled(env: Record<string, string | undefined> | undefined | null): boolean;
 /** prune_query_log's retention window in days, from OB1_QUERY_LOG_RETENTION_DAYS or the default. */
 export function queryLogRetentionDays(env: Record<string, string | undefined> | undefined | null): number;
-/** A ROLE_GRANTS row's object — its kind and name (a function's name carries its argument types). */
-export type GrantObject = { kind: "table" | "view" | "sequence" | "function"; name: string };
-export function grantObjectOf(row: RoleGrant): GrantObject;
-/** Every object named across the given groups (default: all), in group/list order, de-duplicated by name. */
-export function grantedObjects(groups?: readonly string[]): GrantObject[];
-/** Every table named across the given groups (default: all), in group/list order, de-duplicated. */
-export function grantedTables(groups?: readonly string[]): string[];
-/** Every view named across the given groups (default: all), in order, de-duplicated. */
-export function grantedViews(groups?: readonly string[]): string[];
-/** Every sequence named across the given groups (default: all), in order, de-duplicated. */
-export function grantedSequences(groups?: readonly string[]): string[];
-/** Every function (with argument types) named across the given groups (default: all), in order, de-duplicated. */
-export function grantedFunctions(groups?: readonly string[]): string[];
-/** One SELECT returning { kind, name, present } for each object, in order — to_regclass for tables and sequences, to_regprocedure for functions; runs under Bun's SQL and PGlite alike. */
-export function grantPresenceSql(objects: readonly GrantObject[]): string;
-/** GRANT statements giving `role` the privileges the given groups need; `present` (object names) skips absent objects; the role is quoted. */
-export function grantStatements(role: string, opts?: { groups?: readonly string[]; present?: Set<string> | null }): string[];
-/** The groups' rows merged per object, privileges in a stable order — the one list grantStatements issues and grantVerifySql checks. */
-export function mergedGrants(groups?: readonly string[], present?: Set<string> | null): { kind: GrantObject["kind"]; name: string; privileges: string[] }[];
-/** Every ROLE_GRANTS row in group/list order, NOT merged by name — check-consistency's per-group privilege comparison reads it (SMD-1471). */
-export function grantRows(groups?: readonly RoleGrantGroup[]): { group: RoleGrantGroup; kind: GrantObject["kind"]; name: string; privileges: string[] }[];
-/** One SELECT returning { kind, name, privilege, held } for USAGE on schema public and every privilege in `merged` — what a GRANT by a grantor without grant option silently fails to give (SMD-1796). */
-export function grantVerifySql(role: string, merged: readonly { kind: string; name: string; privileges: readonly string[] }[]): string;

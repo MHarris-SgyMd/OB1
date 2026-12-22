@@ -1066,14 +1066,34 @@ export function waitingPartsSql(pending?: string): string {
 }
 
 /**
+ * The newer thoughts of stale proposals a run pools again under its own key (067; `$1`, the pass's key): a pair both
+ * sides of which have a vector, the thought's claim under the key absent or succeeded, and the thought not one the
+ * pool rule adds itself. `leaves`: the reader is a judge-mode pass that reads the parts, and leaves a pair that
+ * holds an undecided one to a decide-mode pass (db/consolidate-review.ts's staleRepoolSql says why of each term).
+ * Here since SMD-4446 PR 4's review pass 1, for the sleep scheduler too: it read consolidation's pool as drained
+ * while a proposal waited stale with no claim, which a request (175's rejudge_supersession_proposal) leaves on an
+ * idle brain, as a rebuild's requeue under another judge's key always did.
+ */
+export function staleToPoolSql(leaves: boolean): string {
+  return `SELECT DISTINCT p.newer_id AS id
+    FROM supersession_proposals p
+    JOIN thoughts t ON t.id = p.newer_id AND t.embedding IS NOT NULL
+    JOIN thoughts o ON o.id = p.older_id AND o.embedding IS NOT NULL
+    LEFT JOIN thought_work_claims c ON c.thought_id = p.newer_id AND c.work_type = $1
+   WHERE p.status = 'stale' AND (c.thought_id IS NULL OR c.status = 'succeeded')
+     AND p.newer_id NOT IN (SELECT consolidation_pool($1))${leaves ? `
+     AND NOT ${pairHoldsPartSql("p")}` : ""}`;
+}
+
+/**
  * The thoughts a decide-mode pass pools again for a part that waits, `$1` its key (a function, not a constant: the
  * text reads names of ./consolidate.ts, which loads beside this module): the newer thought of each such
  * part, where both sides have a vector, no proposal holds the part, and the thought's claim under the key is finished
  * or absent (a failed claim is --retry-failed's, as for a stale proposal). One definition for the pass's pool step,
  * its dry run and its tickets line, and for the sleep scheduler's read of consolidation's work (db/sleep.ts): what
  * the pool step would pool for a part is work the scheduler must see, or no period begins for it and one ends
- * before the pass has pooled it (review pass 1). A thought the same step pools again for a stale proposal judged
- * under another key is not read here, and the scheduler does not see it (SMD-4561).
+ * before the pass has pooled it (review pass 1). A thought the same step pools again for a stale proposal is
+ * staleToPoolSql's, above, which the scheduler reads beside this (SMD-4561's work, done in SMD-4446 PR 4).
  */
 export function partsToPoolSql(): string {
   return `SELECT DISTINCT w.newer_id AS id FROM (${waitingPartsSql()}) w
@@ -1225,7 +1245,7 @@ export function decideKeyModels(key: string): { decider: string; writer: string;
 
 /**
  * Whether a brain has the parts' store, and whether the role asking may read it: `has`, `reads`. The server group and
- * the worker group hold SELECT on settled_parts since 151 (db/config.mjs); a role that reads the proposals through
+ * the worker group hold SELECT on settled_parts since 151 (db/grants.mjs); a role that reads the proposals through
  * another group does not, and a status that read the parts unasked would fail where it ran before.
  * And `lists`: whether the brain holds the parts' listing (163), by the six arguments the read calls it with
  * (part-listing.ts's listParts), which a status line asks before it names --parts. A column of this one statement,

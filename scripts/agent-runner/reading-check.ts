@@ -90,6 +90,9 @@ export async function selfCheck(): Promise<number> {
     startRecord(state, { run: RUN, ticket: "SMD-9", base: OTHER, branch: BRANCH });
     const dir = runDir(state, RUN);
     updateRecord(dir, (r) => {
+      // A fixed start, as the readings' clocks are (LATER, LATER_STILL): startRecord's own, the real clock, came within
+      // a run's length of LATER_STILL on 2026-12-20, and a run started then read as maybe at work, not as long started.
+      r.startedAt = "2026-12-14T14:00:00.000Z";
       r.head = HEAD;
       r.step = "gate";
       r.workEndedAt = "2026-12-14T15:30:00.000Z";

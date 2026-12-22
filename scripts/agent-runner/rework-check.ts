@@ -5,8 +5,8 @@
  *   bun scripts/agent-runner/rework-check.ts --self-check
  */
 
-import { FEEDBACK_BOUNDS, feedbackFor, labelProof, reworkReasons, selectRework, type FeedbackItem, type PrFeedback, type PublishedRun, type ReworkFacts, type ReworkRules } from "./rework.ts";
-import { labelReasons, type HistoryEntry, type Ticket } from "./select.ts";
+import { FEEDBACK_BOUNDS, feedbackFor, labelProof, lastAddWrittenOf, reworkReasons, selectRework, type FeedbackItem, type PrFeedback, type PublishedRun, type ReworkFacts, type ReworkRules } from "./rework.ts";
+import type { HistoryEntry, Ticket } from "./select.ts";
 
 const MAINTAINER = "11111111-2222-3333-4444-555555555555";
 const OTHER = "99999999-8888-7777-6666-555555555555";
@@ -21,6 +21,9 @@ const add = (iso: string, labels: string[], actor: string | null = MAINTAINER, m
 const ticket = (id: string, more: Partial<Ticket> = {}): Ticket => ({
   identifier: id,
   title: `ticket ${id}`,
+  // The rework board reads no description, so no text hash is held to anything here (SMD-5000 PR 2a).
+  titleSha256: "",
+  descriptionSha256: null,
   priority: 3,
   createdAt: "2026-12-01T00:00:00Z",
   stateType: "started",
@@ -101,11 +104,11 @@ export async function selfCheck(): Promise<number> {
     ok(has(reasons(ticket("SMD-1", { history: [...ticket("SMD-1").history, add("2026-12-14T12:30:00Z", [], OTHER, { titleChanged: true })] })), "title changed"), "a title edit after it, by anyone, voids it");
     ok(has(reasons(ticket("SMD-1", { history: [add("2026-12-10T09:00:00Z", ["L-ready"])] })), "shows no one adding agent-rework"), "a label with no add in the history is refused");
     ok(has(reasons(ticket("SMD-1", { historyComplete: false })), "can't be checked whole"), "a history read short is refused");
-    // labelProof is labelReasons's rule: on agent-ready, they agree on the reasons the proof gives.
+    // labelProof read agent-ready as select.ts's labelReasons did, until SMD-5000 PR 2a moved the ready rule onto an
+    // approval in the brain: on any label it still names an add by another and a text edit after it.
     const t = ticket("SMD-9", { history: [add("2026-12-10T09:00:00Z", ["L-ready"], OTHER), add("2026-12-10T10:00:00Z", [], OTHER, { titleChanged: true })] });
     const proof = labelProof(t, "L-ready", "agent-ready", MAINTAINER).reasons;
-    const select = labelReasons({ ...t, labelIds: ["L-ready"] }, { readyLabelId: "L-ready", handedBackLabelId: "L-handed", maintainerId: MAINTAINER });
-    ok(proof.length === 2 && proof.every((p) => select.includes(p)), "labelProof gives select.ts labelReasons's words for agent-ready");
+    ok(proof.length === 2 && proof.some((p) => p.includes("not the maintainer")) && proof.some((p) => p.includes("title changed")), "labelProof, on any label, names an add by another and a title edit after it");
   });
 
   await section("agent-ready and agent-handed-back", () => {
@@ -116,6 +119,11 @@ export async function selfCheck(): Promise<number> {
     const after = { ...ciPair, history: [add("2026-12-10T09:00:00Z", ["L-ready"]), add("2026-12-14T12:00:00Z", ["L-rework"]), add("2026-12-14T13:00:00Z", ["L-handed"])] };
     ok(has(reasons(ticket("SMD-1", after), facts({ runs: [run({ ciFailed: true })] })), "added after agent-rework"), "a handed-back added after agent-rework is skipped");
     ok(has(reasons(ticket("SMD-1", { labelIds: ["L-ready", "L-rework", "L-handed"] })), "both agent-ready and agent-handed-back"), "both ready and handed-back is skipped");
+    // The runner's own key puts agent-ready on: by the label mirror while the ticket is in Backlog (mirror.ts, through
+    // board.ts setReadyLabel, SMD-5000 PR 2b), or by its move to In Progress (board.ts moveToInProgress, SMD-5000 PR 2a),
+    // as its own user or an app. Only its order before agent-rework is read (review pass 11).
+    const byRunner = [add("2026-12-10T09:00:00Z", ["L-ready"], "U-runner"), add("2026-12-10T09:00:00Z", ["L-ready"], null, { botActor: "agent-runner" })];
+    ok(byRunner.every((ready) => reasons(ticket("SMD-1", { history: [ready, add("2026-12-14T12:00:00Z", ["L-rework"])] })).length === 0), "agent-ready added by the runner, its own user or an app, then agent-rework by the maintainer, is taken");
   });
 
   await section("the board", () => {
@@ -161,6 +169,31 @@ export async function selfCheck(): Promise<number> {
     ok(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ author: "mharris-sgymd" })]) })).length === 0, "the maintainer's login matches whatever its case");
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item(), item({ editedAt: "2026-12-14T12:30:00Z" })]) })), "edited 1 piece(s) of feedback after agent-rework"), "a comment edited after the label voids it");
     ok(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ editedAt: "2026-12-14T11:30:00Z" })]) })).length === 0, "one edited before the label stands");
+    // SMD-5327 PR 2b review pass 4 (the maintainer's call, replacing pass 3's): the label vouches up to its add's own
+    // time (12:00). Its entry, written again at 13:00, may hold a change Linear folded in, a re-add or not, so the
+    // maintainer's feedback made or edited from 12:00 to 13:00 holds the ticket, never vouched for.
+    const FOLDED = "where Linear may have folded in another change: take agent-rework off and add it again a few minutes after your last change to the ticket, so Linear writes a new entry; a re-add folded into the same entry keeps the hold";
+    const rewritten = ticket("SMD-1", { history: [add("2026-12-10T09:00:00Z", ["L-ready"]), add("2026-12-14T12:00:00Z", ["L-rework"], MAINTAINER, { updatedAt: "2026-12-14T13:00:00Z" })] });
+    const between = selectRework([rewritten], facts({ feedback: pr([item(), item({ at: "2026-12-14T12:30:00Z", body: "and the docs" })]) }), RULES)[0];
+    ok(!between.take && between.reasons.some((r) => r.includes("1 piece(s) of the maintainer's feedback made or edited after agent-rework's add (2026-12-14T12:00:00.000Z) and by its entry's latest write (2026-12-14T13:00:00.000Z), ") && r.endsWith(FOLDED)) && between.feedback === null, `a comment made after the add (12:00) and before its entry's last write (13:00) holds the ticket, the reason naming both times and how to get out: a new entry, since a re-add folded into the same one keeps the hold (review pass 5; ${JSON.stringify(between.reasons)})`);
+    // Review pass 5: the span's end is inclusive; only what the window would count holds (made after `since`, with a
+    // body).
+    ok(has(reasons(rewritten, facts({ feedback: pr([item(), item({ at: "2026-12-14T13:00:00Z", body: "at the write" })]) })), FOLDED), "a comment made exactly at the entry's latest write holds the ticket: the span's end is in it");
+    // Review pass 12: the span's start is not in it. A comment made exactly at the add (12:00) is the window's, which
+    // ends at the add inclusive, not the fold's.
+    const atAdd = feedbackFor(pr([item({ at: "2026-12-14T12:00:00Z", body: "at the add" })]), RULES, Date.parse("2026-12-14T10:00:00Z"), Date.parse("2026-12-14T12:00:00Z"), Date.parse("2026-12-14T13:00:00Z"));
+    ok(atAdd.reasons.length === 0 && atAdd.items.length === 1 && atAdd.items[0]!.body === "at the add" && reasons(rewritten, facts({ feedback: pr([item({ at: "2026-12-14T12:00:00Z", body: "at the add" })]) })).length === 0, `a comment made exactly at agent-rework's add is in the round's items, with no fold reason: the span's start is not in it (${JSON.stringify(atAdd.reasons)})`);
+    ok(reasons(rewritten, facts({ feedback: pr([item(), item({ at: "2026-12-14T09:00:00Z", editedAt: "2026-12-14T12:30:00Z" })]) })).length === 0, "a comment made before the window's start (the PR's opening, 10:00) and edited in the span holds nothing: it is no round's, so its edits void nothing");
+    ok(reasons(rewritten, facts({ feedback: pr([item(), item({ kind: "review", body: "", reviewState: "APPROVED", at: "2026-12-14T12:30:00Z" })]) })).length === 0, "an approving review with an empty body in the span holds nothing, as the window counts no empty-bodied review");
+    ok(has(reasons(rewritten, facts({ feedback: pr([item({ editedAt: "2026-12-14T12:30:00Z" })]) })), FOLDED), "and so does an edit made there");
+    const after = reasons(rewritten, facts({ feedback: pr([item({ editedAt: "2026-12-14T13:30:00Z" })]) }));
+    ok(has(after, "edited 1 piece(s) of feedback after agent-rework") && !has(after, FOLDED), "an edit after that last write voids the label, as any edit after the add, and is no fold");
+    ok(reasons(rewritten, facts({ feedback: pr([item(), item({ at: "2026-12-14T13:30:00Z", body: "for the next round" })]) })).length === 0, "a comment after that last write is the next round's, and holds nothing");
+    ok(!has(reasons(ticket("SMD-1"), facts({ feedback: pr([item(), item({ at: "2026-12-14T12:30:00Z" })]) })), FOLDED), "with the entry never written again, a comment after the add folds into nothing");
+    // Review pass 4: an older add of the label written after the last one moves the span's end too.
+    const olderRewritten = ticket("SMD-1", { history: [add("2026-12-10T09:00:00Z", ["L-ready"]), add("2026-12-14T08:00:00Z", ["L-rework"], MAINTAINER, { updatedAt: "2026-12-14T13:00:00Z" }), add("2026-12-14T12:00:00Z", ["L-rework"])] });
+    ok(lastAddWrittenOf(olderRewritten, "L-rework") === Date.parse("2026-12-14T13:00:00Z"), "an older add (08:00) written at 13:00, the last add at 12:00: the folded span ends at 13:00");
+    ok(has(reasons(olderRewritten, facts({ feedback: pr([item(), item({ at: "2026-12-14T12:30:00Z" })]) })), FOLDED), "so a comment at 12:30 there holds the ticket");
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ at: "2026-12-14T09:00:00Z" })]) })), "no feedback from the maintainer since"), "feedback from before the PR opened is not this round's");
     ok(has(reasons(ticket("SMD-1"), facts({ runs: [run({ lastReadAt: "2026-12-14T11:30:00Z" })] })), "no feedback from the maintainer since"), "nor from before the last round read its feedback");
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ at: "2026-12-14T12:30:00Z" })]) })), "no feedback from the maintainer since"), "feedback after the label's last add is not vouched for");
@@ -272,7 +305,7 @@ export async function selfCheck(): Promise<number> {
     const byTree = reasons(ticket("SMD-1"), counted({ worktrees: [{ path: "/w/pr-100", branch: "agent/smd-1-x", sha: "a".repeat(40) }] }));
     ok(has(byTree, "worktree /w/pr-100") && feedbackReads === 0, "a ticket a worktree on its branch holds makes no feedback read (PR 2 review pass 7)");
     const noHead = reasons(ticket("SMD-1"), counted({}, [run({ pushedHead: "" })]));
-    ok(noHead.join() === "its published run's record (r1) names no pushed head, so whose push its PR's head is can't be told" && feedbackReads === 0, "a published record with no head is held for that, before any read (PR 2 review pass 7)");
+    ok(noHead.join() === "its published run's record (r1) names no pushed head it can read (none written, or a round's entry unreadable), so whose push its PR's head is can't be told" && feedbackReads === 0, "a published record with no head is held for that, before any read (PR 2 review pass 7)");
     const odd = reasons(ticket("SMD-1"), facts({ runs: [run({ tokenKept: false, tokenOdd: true })] }));
     ok(odd.join() === "its published run's (r1) claim's token can't be read: its path is there but isn't a file" && has(reasons(ticket("SMD-1"), facts({ runs: [run({ tokenKept: false })] })), "no longer keeps its claim's token"), "a token path that is there but isn't a file is said as unreadable, a gone one as gone (PR 2 review pass 8)");
     const during = facts({ runs: [run({ lastReadAt: "2026-12-14T11:30:00Z" })], feedback: pr([item({ at: "2026-12-14T11:45:00Z" })]) });
@@ -299,6 +332,16 @@ export async function selfCheck(): Promise<number> {
     ok(has(reasons(ticket("SMD-1"), facts({ feedback: pr([item({ editedAt: "not a time" })]) })), "can't place"), "an edit time that can't be read holds it");
     ok(has(reasons(ticket("SMD-1", { blockersComplete: false })), "more relations"), "a ticket with more relations than read holds it");
     ok(has(reasons(ticket("SMD-1", { title: "x" + String.fromCodePoint(0x200b) })), "don't show"), "a title with a hidden character holds it");
+    // SMD-5327 PR 2b review pass 9: the title is read as the brief reads a ticket (text.ts hiddenInTicket), as on main,
+    // so an emoji with no selector or joiner is taken, and one holding either is held, as the brief would refuse it.
+    ok(["Fix the \u{1F6A7} banner", "a \u{1F469}\u{1F3FD} wave", "Fix the \u{26A0} banner"].every((title) => reasons(ticket("SMD-1", { title })).length === 0), "a title with an emoji shown as one by default, a skin tone, or a text character with no selector is taken");
+    ok(["a \u{1F468}\u{200D}\u{1F4BB} task", "step 1\u{FE0F}\u{20E3}", "Fix the \u{26A0}\u{FE0F} banner", "Fix\u{200D}it", "step 1\u{FE0F}"].every((title) => has(reasons(ticket("SMD-1", { title })), "don't show")), "a ZWJ sequence, a keycap, a text character's selector, a joiner after a letter, or a lone selector holds it, as the brief would refuse its ticket (review pass 9)");
+    // Review pass 5: hiddenInTicket lets a tab and line breaks through, for a description; a title holding one is held,
+    // as select.ts's board check holds a first run's.
+    ok(["Fix\tit", "Fix\nit", "Fix\rit"].every((title) => has(reasons(ticket("SMD-1", { title })), "don't show")), "a title with a tab, a newline or a carriage return holds it");
+    // Review pass 10 (the maintainer's call (a)): the title is read exactly as main read it, so U+1D159, U+16FE4 and a
+    // lone surrogate, which main's HIDDEN_TEXT lets through, are taken; SMD-5580 holds them later.
+    ok(["Fix\u{1D159}it", "Fix\u{16FE4}it", "Fix\uD800it", "Fix\uDFFF"].every((title) => reasons(ticket("SMD-1", { title })).length === 0), "a title with U+1D159, U+16FE4 or a lone surrogate is taken, as on main (review pass 10)");
   });
 
   await section("the order", () => {

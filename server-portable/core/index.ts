@@ -21,7 +21,12 @@ import * as relations from "./relations.ts";
 import * as graph from "./graph.ts";
 import * as items from "./items.ts";
 import * as deliverables from "./deliverables.ts";
+import * as approvals from "./approvals.ts";
+import * as textProvenance from "./text-provenance.ts";
 import * as validityRead from "./validity.ts";
+import * as revalidateRead from "./revalidate.ts";
+import * as supportRead from "./support.ts";
+import * as impactRead from "./impact.ts";
 import * as agendaRead from "./agenda.ts";
 import * as reviewRead from "./review.ts";
 import * as planRead from "./plan.ts";
@@ -122,7 +127,17 @@ export function createCore(deps: CoreDeps) {
     captureDeliverable: bind(ctx, deliverables.captureDeliverable),
     verifyDeliverable: bind(ctx, deliverables.verifyDeliverable),
     deliverableHistory: bind(ctx, deliverables.deliverableHistory),
+    approveTicket: bind(ctx, approvals.approveTicket),
+    withdrawTicketApproval: bind(ctx, approvals.withdrawTicketApproval),
+    ticketApprovals: bind(ctx, approvals.ticketApprovals),
+    recordTicketText: bind(ctx, textProvenance.recordTicketText),
+    withdrawTicketText: bind(ctx, textProvenance.withdrawTicketText),
+    ticketTextProvenance: bind(ctx, textProvenance.ticketTextProvenance),
     validity: bind(ctx, validityRead.validity),
+    revalidate: bind(ctx, revalidateRead.revalidate),
+    thoughtSupport: bind(ctx, supportRead.thoughtSupport),
+    thoughtDependents: bind(ctx, supportRead.thoughtDependents),
+    thoughtImpact: bind(ctx, impactRead.thoughtImpact),
     agenda: bind(ctx, agendaRead.agenda),
     planContext: bind(ctx, planRead.planContext),
     /**

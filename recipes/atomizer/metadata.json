@@ -1,12 +1,12 @@
 {
   "name": "Atomizer",
-  "description": "Split compound multi-topic thoughts into atomic single-topic thoughts via an LLM (OpenRouter by default, Anthropic, or Claude CLI), with additional Gmail re-atomization, correspondent backfill, and pipeline audit tooling.",
+  "description": "Split compound multi-topic thoughts into atomic single-topic thoughts via an LLM (OpenRouter by default, or the Anthropic API), with additional Gmail re-atomization, correspondent backfill, and pipeline audit tooling.",
   "category": "recipes",
   "author": {
     "name": "Alan Shurafa",
     "github": "alanshurafa"
   },
-  "version": "1.2.0",
+  "version": "1.3.0",
   "requires": {
     "open_brain": true,
     "services": ["OpenRouter (or Anthropic API)"],
@@ -16,5 +16,5 @@
   "difficulty": "intermediate",
   "estimated_time": "45 minutes",
   "created": "2026-04-21",
-  "updated": "2026-12-17"
+  "updated": "2026-12-19"
 }

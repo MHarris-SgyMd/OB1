@@ -2,19 +2,18 @@
  * part-2.ts — db/test-schema.ts's sections [44]–[59] (SMD-4732).
  *
  * db/test-schema.ts runs the parts in order, each on a database of its own, and reports one total;
- * `bun test-schema/part-2.ts` from db/ runs this part alone and reports it as its own variant.
+ * `./with-postgres.sh bun test-schema/part-2.ts` from db/ runs this part alone and reports it as its own variant.
  * Its database is partBrain()'s: every migration applied once, as [1] leaves one.
  * support.ts has the helpers the sections share.
  */
 
-import { PGlite } from "@electric-sql/pglite";
-import { vector } from "@electric-sql/pglite/vector";
-import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
+import { openBrain } from "../suite-database.ts";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { EMBEDDING_DIM, EMBEDDING_MODEL } from "../config.mjs";
 import {
-  EMBEDDING_DIM, EMBEDDING_MODEL, grantPresenceSql, grantStatements, grantVerifySql, mergedGrants, grantedFunctions,
-  grantedObjects, grantedSequences, grantedTables, grantedViews, RETIRED_GRANT_GROUPS, ROLE_GRANT_GROUPS, ROLE_GRANTS,
-} from "../config.mjs";
+  grantPresenceSql, grantStatements, grantVerifySql, mergedGrants, grantedFunctions, grantedObjects,
+  grantedSequences, grantedTables, grantedViews, RETIRED_GRANT_GROUPS, ROLE_GRANT_GROUPS, ROLE_GRANTS,
+} from "../grants.mjs";
 import {
   UPDATE_THOUGHT_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE,
 } from "../plan-config.mjs";
@@ -43,7 +42,7 @@ const { q, one, src, refused, reapply, fpOf, functionsNamed, restoreShipped } = 
 
 // ── 44. db/graph-centrality.ts — the counts, the ladder, the control, the lifecycle, startability ──
 //
-// The script's exported SQL builders run here under PGlite through a Runner, so
+// The script's exported SQL builders run here on the suite's brain through a Runner, so
 // the text the CLI sends is the text asserted. A small graph whose every count
 // is known by construction: the subject, three neighbours that separate under
 // each ranking, one numeric-noise entity (SMD-1935) that must count nowhere,
@@ -1300,8 +1299,8 @@ console.log("\n[47] Migration 052: thought_changes — one page of the log, olde
   const arr = (v: unknown): string[] => Array.isArray(v) ? v.map(String) : typeof v === "string" ? v.replace(/^\{|\}$/g, "").split(",").filter(Boolean) : [];
   const ts = (r: Row) => new Date(r.created_at as string).getTime();
   const changes = (args: string, params: unknown[] = []) => q<Row>(`SELECT * FROM thought_changes(${args})`, params);
-  // PGlite's now() is millisecond-grained ([9]'s lesson): a few ms between writes keeps
-  // each statement's row on its own tick, so the order asserted is the mechanism's, not the clock's.
+  // Separate transactions do not promise distinct now() ([9]'s lesson, learned on PGlite's millisecond clock): a few ms
+  // between writes keeps each statement's row on its own tick, so the order asserted is the mechanism's, not the clock's.
   const tick = () => new Promise((r) => setTimeout(r, 3));
   const cap = async (content: string, envelope: Record<string, unknown>, at = 1) =>
     String((await one<{ r: { id: string } }>(`SELECT upsert_thought($1::text, $2::jsonb, $3::vector) AS r`, [content, JSON.stringify(envelope), unit(at)])).r.id);
@@ -1716,7 +1715,7 @@ console.log("\n[50] Every recipe schema applies to a migrated brain carrying the
   // [40]'s model on the files check 12 reaches since SMD-1810: the fourteen
   // under extensions/ and recipes/ that carried per-user policies on
   // auth.uid(), GRANTs TO service_role or authenticated, one REFERENCES
-  // auth.users and three `EXECUTE 'GRANT …'` strings. A third PGlite:
+  // auth.users and three `EXECUTE 'GRANT …'` strings. A third brain:
   // ops-views.sql reads columns enhanced-thoughts adds to `thoughts`, and its
   // two guarded views exist only over entity-extraction's tables, so the
   // community files go first and all seven views are measured.
@@ -1746,7 +1745,7 @@ console.log("\n[50] Every recipe schema applies to a migrated brain carrying the
   assert(contribFiles.every((f) => treeSql.includes(f)) && unlistedSql.every((f) => f.startsWith("recipes/") || f.startsWith("extensions/_template/plugin/")) && treeIsms.length === 0,
     `no .sql under extensions/ or recipes/ runs a Supabase-ism — the ${contribFiles.length} listed files and the ${unlistedSql.length} a brain does not apply as a schema, all of those under recipes/ or the extension template's plugin (${treeIsms.length}: ${treeIsms.slice(0, 4).join("; ") || "none"})`);
 
-  const xdb = new PGlite({ extensions: { vector, pg_trgm } });
+  const xdb = await openBrain();
   for (const f of files) await xdb.exec(subst(readFileSync(join(MIGRATIONS, f), "utf8")));
   const { roles: xRoles, authSchema } = (await xdb.query<{ roles: number; authSchema: boolean }>(
     `SELECT (SELECT count(*)::int FROM pg_roles WHERE rolname IN ('authenticated', 'anon', 'service_role')) AS roles, to_regnamespace('auth') IS NOT NULL AS "authSchema"`)).rows[0];
@@ -2512,15 +2511,16 @@ console.log("\n[53] A role migrate.ts --grant set up runs the entity writer (an 
   assert(migrationGroups.includes("structure") && migrationGroups.includes("capture") && !migrationGroups.includes("community") && !namedTables.has("entities"),
     `the migrations' groups are the ones dated by migration number (${migrationGroups.join(", ")}), so a community-only table (entities) is not counted as named`);
   // Since 166 one table is the migrator's alone and named by no group: ob1_function_forms, which only the migrator's
-  // grant helpers read and write (SMD-4742).
-  const migratorTables = ["ob1_function_forms"];
+  // grant helpers read and write (SMD-4742). Since 181, thought_forget_windows, which only the owner reads and writes,
+  // through forget_thought's wrapper and ob1_forget_stripped, both SECURITY DEFINER (SMD-5472): no role needs a grant.
+  const migratorTables = ["ob1_function_forms", "thought_forget_windows"];
   const publicTables = (await q<{ t: string }>(`SELECT tablename AS t FROM pg_tables WHERE schemaname = 'public' ORDER BY 1`)).map((r) => r.t);
   const ungranted = publicTables.filter((t) => !namedTables.has(t) && !migratorTables.includes(t));
   assert(ungranted.length === 0 && namedTables.has("schema_migrations") && migratorTables.every((t) => publicTables.includes(t) && !namedTables.has(t)),
-    `every table in the migrated schema is named by one of the migrations' ROLE_GRANTS groups, and so is migrate.ts's ledger, but for 166's ob1_function_forms, which is the migrator's alone and named by none (unnamed: ${ungranted.join(", ") || "none"})`);
+    `every table in the migrated schema is named by one of the migrations' ROLE_GRANTS groups, and so is migrate.ts's ledger, but for 166's ob1_function_forms, the migrator's alone, and 181's thought_forget_windows, the owner's alone, named by none (unnamed: ${ungranted.join(", ") || "none"})`);
   // The community row for 016's mention table is issued on every migrated
   // brain, so it is held to the extraction row's privileges, no wider and now
-  // no narrower (config.mjs, the schemas/entity-extraction comment).
+  // no narrower (grants.mjs, the schemas/entity-extraction comment).
   const mentionPrivs = (group: string) => (mergedGrants([group]).find((g) => g.name === "thought_entities")?.privileges ?? []).join(", ");
   assert(mentionPrivs("community") === mentionPrivs("extraction") && mentionPrivs("extraction") === "SELECT, INSERT, UPDATE, DELETE",
     `the community and extraction rows grant the mention table alike (${mentionPrivs("community")} / ${mentionPrivs("extraction")})`);
@@ -2530,7 +2530,7 @@ console.log("\n[53] A role migrate.ts --grant set up runs the entity writer (an 
   const present = new Set((await q<{ name: string; present: boolean }>(grantPresenceSql(grantedObjects()))).filter((r) => r.present).map((r) => r.name));
   for (const s of [`GRANT USAGE ON SCHEMA public TO "${ROLE}";`, ...grantStatements(ROLE, { present })]) await db.exec(s);
   const notHeld = (await q<{ name: string; privilege: string; held: boolean }>(grantVerifySql(ROLE, mergedGrants(undefined, present)))).filter((r) => !r.held);
-  assert(notHeld.length === 0 && present.has("thought_sources"), `the role holds everything --grant issues over the ${present.size} objects present (not held: ${notHeld.map((r) => `${r.privilege} on ${r.name}`).join(", ") || "none"})`);
+  assert(notHeld.length === 0 && present.has("thought_sources"), `the role holds everything every group grants over the ${present.size} objects present (not held: ${notHeld.map((r) => `${r.privilege} on ${r.name}`).join(", ") || "none"})`);
 
   // As the role: the result, or the error's first line.
   const asRole = async (sql: string, params: unknown[] = []): Promise<{ r: J | null; err: string }> => {
@@ -2787,8 +2787,9 @@ console.log("\n[54] Migration 058: node_state — the five functions' columns in
 // query's zeros); what 0.25 does to an exact-literal hit; the window and its
 // exactness, both branches; the clamp; the coverage columns; node_state's
 // dependency joins dropped from the plan; the grant the server group now
-// holds; a replay over a reshape. The tie-break's teeth on real Postgres are
-// test-live [27]'s, where the join does not hand rows over in order.
+// holds; a replay over a reshape. The tie-break's teeth are test-live [27]'s:
+// this section's small plans hand the rows to the sort in the hybrid's order,
+// so a tie-break by that order is invisible here.
 console.log("\n[55] Migration 059: search_thoughts_current — the hybrid with settled and superseded thoughts ranked below current ones, on request: the contract, the hybrid's rows when nothing is demoted, who is demoted and by exactly what, an exact-literal hit's cost, the window, and the server group's grant (SMD-2255)");
 {
   await db.exec(`DELETE FROM thoughts`);
@@ -3057,8 +3058,8 @@ console.log("\n[56] Migration 060: the write functions append then project — t
   assert(!/set_config\('ob1\.event', COALESCE/.test(two) && !/set_config\('ob1\.event', COALESCE/.test(three) && !/set_config\('ob1\.event', COALESCE/.test(upd) && (two.match(/set_config\('ob1\.event', ''/g) ?? []).length === 1 && (upd.match(/set_config\('ob1\.event', ''/g) ?? []).length === 1 && (dlt.match(/set_config\('ob1\.event', ''/g) ?? []).length === 1,
     "no body sets the event for the trigger any more; every body clears it once — 046's anti-inheritance rule");
   const trigs = (await q<{ n: string; d: string }>(`SELECT tgname AS n, pg_get_triggerdef(oid) AS d FROM pg_trigger WHERE tgrelid = 'thoughts'::regclass AND NOT tgisinternal ORDER BY tgname`));
-  assert(trigs.map((t) => t.n).join(",") === "priority_close_on_thought_delete,thoughts_audit,thoughts_client_key_set_once,thoughts_close_relations,thoughts_delete_clears_event,thoughts_drop_derivations,thoughts_entity_extraction,thoughts_guard_citation_sources,thoughts_node_projection_delete,thoughts_node_projection_insert,thoughts_node_projection_truncate,thoughts_node_projection_update,thoughts_node_source_gate_update,thoughts_record_vector_lineage,thoughts_refuse_forgotten,thoughts_snapshot_embedding,thoughts_stamp_actor,thoughts_subject_pool,thoughts_updated_at",
-    `nineteen triggers on thoughts — 060 adds the snapshot's, 061 the vector lineage's and the drop after a delete, 068 the node_state projection's four ([62]), 071 the gate's status move ([65]), 084 the relations' close after a delete ([74]), 112 the client_key's set-once ([100]), 113 the subject pool's ([101]), 136 the priority statements' close after a delete ([123]), 139 the refusal of a forgotten text ([129]), and none is renamed (${trigs.map((t) => t.n).join(", ")})`);
+  assert(trigs.map((t) => t.n).join(",") === "priority_close_on_thought_delete,thoughts_audit,thoughts_client_key_set_once,thoughts_close_relations,thoughts_delete_clears_event,thoughts_drop_derivations,thoughts_entity_extraction,thoughts_guard_citation_sources,thoughts_node_projection_delete,thoughts_node_projection_insert,thoughts_node_projection_truncate,thoughts_node_projection_update,thoughts_node_source_gate_update,thoughts_record_vector_lineage,thoughts_refuse_forgotten,thoughts_snapshot_embedding,thoughts_stamp_actor,thoughts_subject_pool,thoughts_updated_at,thoughts_window_queue",
+    `twenty triggers on thoughts — 060 adds the snapshot's, 061 the vector lineage's and the drop after a delete, 068 the node_state projection's four ([62]), 071 the gate's status move ([65]), 084 the relations' close after a delete ([74]), 112 the client_key's set-once ([100]), 113 the subject pool's ([101]), 136 the priority statements' close after a delete ([123]), 139 the refusal of a forgotten text ([129]), 179 the window's queue ([162]), and none is renamed (${trigs.map((t) => t.n).join(", ")})`);
   assert(/AFTER INSERT OR UPDATE ON public\.thoughts FOR EACH ROW EXECUTE FUNCTION ob1_snapshot_embedding\(\)/.test(trigs.find((t) => t.n === "thoughts_snapshot_embedding")?.d ?? ""), `the snapshot trigger fires after every insert and update, bound to no column (a probe that drops one keeps it) (${trigs.find((t) => t.n === "thoughts_snapshot_embedding")?.d})`);
   const cols = (await q<{ c: string; t: string }>(`SELECT column_name AS c, udt_name AS t FROM information_schema.columns WHERE table_name = 'ob1_embedding_snapshot' ORDER BY ordinal_position`)).map((c) => `${c.c}:${c.t}`).join(",");
   assert(cols === "content_fingerprint:text,embedding_model:text,embedding:vector,dims:int4,taken_at:timestamptz", `the snapshot's five columns (${cols})`);
@@ -3098,15 +3099,10 @@ console.log("\n[56] Migration 060: the write functions append then project — t
     } catch { /* rolled back on purpose */ }
     assert(before === 0 && mid === 0 && after === 1, `the drop-the-projector control: an appended event alone makes no row, the projector makes it (${before}/${mid}/${after})`);
   }
-  // 2- and 4-argument forms.
+  // The 2-argument form (the 4-argument one is driven below, after the snapshot's counts).
   const b2 = (await one<{ r: { id: string } }>(`SELECT upsert_thought('060: a 2-argument capture', $1::jsonb) AS r`, [JSON.stringify({ metadata: { source: "mcp" }, actor: ACTOR })])).r;
   ev = await eventsOf(b2.id); row = await rowOf(b2.id);
   assert(ev.length === 1 && ev[0].diff.content === "060: a 2-argument capture" && row.vec === null && row.label === null && (await snapshots()) === 1, "the 2-argument form appends a capture event and projects a row without a vector; nothing enters the snapshot");
-  // The 4-argument form is read, not driven with windows: PGlite's build
-  // crashes on the chunk INSERT (a WASM out-of-bounds, not a Postgres error —
-  // [43]'s note); test-live drives the windowed capture and an edit with
-  // windows against a real server.
-  assert(/upsert_thought\(p_content, p_payload, p_embedding\)/.test(four) && /DELETE FROM thought_chunks WHERE thought_id = v_id/.test(four), "the 4-argument form delegates to the 3-argument body — one capture event — and writes its windows after");
   const b4 = await cap("060: a capture the delete probe below takes", 2);
 
   // The deltas: an identical re-capture writes nothing; a re-capture with a
@@ -3126,6 +3122,20 @@ console.log("\n[56] Migration 060: the write functions append then project — t
   row = await rowOf(a.id); snap = await snapshotOf(fpA);
   assert(again.existed === true && (await audits()) === n && row.vec === unit(5) && row.updated_at === stampBefore && snap.vec === unit(5) && snap.taken_at >= snapBefore.taken_at && (await snapshots()) === 2,
     "a vector onto a row that has one is a refresh: the vector and the snapshot move, no event, no updated_at (delta 3)");
+  // The 4-argument form, driven with windows (read from its source until SMD-5549: PGlite crashed on the chunk
+  // INSERT). It delegates to the 3-argument body — one capture event, the row projected, its vector a third in the
+  // snapshot — and writes its windows after. An edit with windows is one update event and replaces them.
+  const windowsOf = async (id: string) => (await q<{ c: string }>(`SELECT content AS c FROM thought_chunks WHERE thought_id = $1::uuid ORDER BY chunk_index`, [id])).map((r) => r.c).join(",");
+  const b4w = (await one<{ r: { id: string; chunks: number } }>(`SELECT upsert_thought('060: a windowed capture', $1::jsonb, $2::vector, $3::jsonb) AS r`,
+    [JSON.stringify({ metadata: { source: "mcp" }, actor: ACTOR, embedding_model: MODEL }), unit(3), JSON.stringify([{ content: "w0", embedding: unit(3) }, { content: "w1", embedding: unit(4) }])])).r;
+  ev = await eventsOf(b4w.id); row = await rowOf(b4w.id);
+  assert(b4w.chunks === 2 && ev.length === 1 && ev[0].action === "capture" && ev[0].diff.content === "060: a windowed capture" && row.vec === unit(3) && row.label === MODEL && (await snapshots()) === 3 && (await windowsOf(b4w.id)) === "w0,w1",
+    `the 4-argument form appends one capture event, projects the row with its vector and label, and writes its windows after (${b4w.chunks} chunks, ${ev.length} event, ${await windowsOf(b4w.id)})`);
+  const e4w = await edit(b4w.id, "060: a windowed capture, edited", null, 5, { chunks: [{ content: "e0", embedding: unit(5) }] });
+  ev = await eventsOf(b4w.id);
+  assert(e4w.ok === true && ev.length === 2 && ev[1].action === "update" && ev[1].diff.content !== undefined && (await windowsOf(b4w.id)) === "e0",
+    `…and an edit with windows is one update event that replaces them (${JSON.stringify(e4w)}, ${ev.map((x) => x.action).join(",")}, ${await windowsOf(b4w.id)})`);
+  await del(b4w.id);
   n = await audits();
   again = await cap("060: a 2-argument capture", 6);
   ev = await eventsOf(b2.id); row = await rowOf(b2.id);
@@ -3523,7 +3533,7 @@ console.log("\n[56] Migration 060: the write functions append then project — t
       return "";
     } catch (e) { return (e as Error).message === "rollback" ? "" : (e as Error).message; }
   };
-  assert((await asCapture()) === "", `the capture group as db/config.mjs states it (with the extraction trigger's reads beside) captures, edits and deletes through the projector (${await asCapture()})`);
+  assert((await asCapture()) === "", `the capture group as db/grants.mjs states it (with the extraction trigger's reads beside) captures, edits and deletes through the projector (${await asCapture()})`);
   await db.exec(`REVOKE INSERT, UPDATE ON ob1_embedding_snapshot FROM ob1_test_capture`);
   msg = await asCapture();
   assert(/permission denied for table ob1_embedding_snapshot/.test(msg), `without the snapshot writes the capture fails inside the trigger (${msg.slice(0, 80)})`);
@@ -3604,9 +3614,51 @@ console.log("\n[57] Migration 061: lineage for every derived artifact — one de
   assert([three, four, upd, rteSrc, rspSrc, vt].every((b) => RECORDS.test(b)) && !RECORDS.test(two), "the sentinel stands in the five redefined bodies and the vector trigger's, and not in the 2-argument form 061 leaves");
   assert(/ob1:capture-appends-then-projects/.test(three) && /ob1:capture-appends-then-projects/.test(upd) && !/ob1:capture-appends-then-projects/.test(four) && /ob1:vector-replaces-chunks/.test(three) && /ob1:name-gate/.test(rteSrc) && /ob1:structured-wins/.test(rteSrc) && /ob1:unchanged-edit-not-duplicate/.test(upd),
     "060's, 022's, 018's, 056's and 053's sentinels are carried in the bodies 061 redefines");
-  assert(/upsert_thought\(p_content, p_payload, p_embedding\)/.test(four) && /DELETE FROM derivations WHERE artifact_kind = 'chunks'/.test(four) && /DELETE FROM derivations WHERE artifact_kind = 'chunks'/.test(three) && /DELETE FROM derivations WHERE artifact_kind = 'chunks'/.test(upd)
-      && /ob1_record_derivation\('chunks'/.test(four) && /ob1_record_derivation\('chunks'/.test(upd) && !/ob1_record_derivation\('chunks'/.test(three),
-    "the 4-argument form still delegates to the 3-argument body; each body that replaces or drops the windows drops their row, and the two that write windows record their set — PGlite cannot drive the chunk INSERT, so the record line is read here and run in test-live [30] (run-it, third review pass)");
+  // The windows' row, driven (read from the bodies until SMD-5549: PGlite crashed on the chunk INSERT; test-live [30]
+  // still drives it through Bun.sql with lineage.ts's recipe). The 4-argument form delegates and records the set it
+  // writes, from the envelope's recipe or the label alone marked undeclared; an edit with windows records its set under
+  // 'edit' at the new text; an edit of the text without windows, and a re-capture at another label, drop the row with
+  // the windows.
+  {
+    const W = (n: number) => JSON.stringify(Array.from({ length: n }, (_, k) => ({ content: `w${k}`, embedding: unit(k) })));
+    const capW = async (content: string, at: number, n: number, chunks: Record<string, unknown> | null) =>
+      (await one<{ r: { id: string; fingerprint: string; chunks: number } }>(`SELECT upsert_thought($1::text, $2::jsonb, $3::vector, $4::jsonb) AS r`,
+        [content, JSON.stringify({ metadata: { source: "mcp" }, actor: ACTOR, embedding_model: MODEL, ...(chunks ? { lineage: { chunks } } : {}) }), unit(at), W(n)])).r;
+    const editW = async (id: string, content: string, at: number, n: number) =>
+      (await one<{ r: EditR }>(`SELECT update_thought($1::uuid, $2::text, NULL::jsonb, $3::vector, $4::jsonb, NULL::timestamptz, $5::jsonb, $6::text) AS r`,
+        [id, content, unit(at), n > 0 ? W(n) : null, JSON.stringify(ACTOR), MODEL])).r;
+    // What a drop leaves: the windows' row, by whom, and the windows.
+    const left = async (id: string) =>
+      `${(await rowOf(id, "chunks"))?.by ?? "no row"}, ${(await one<{ c: number }>(`SELECT count(*)::int AS c FROM thought_chunks WHERE thought_id = $1::uuid`, [id])).c} windows`;
+    const RECIPE = { deterministic: true, params: { tokens: 300, overlap: 37 } };
+    const d = await capW("061: a windowed capture, its recipe declared", 1, 2, RECIPE);
+    const dRow = await rowOf(d.id, "chunks");
+    assert(d.chunks === 2 && dRow?.by === "capture" && JSON.stringify(dRow.inputs) === JSON.stringify([d.id]) && JSON.stringify(dRow.fps) === JSON.stringify([d.fingerprint]) && sameJson(dRow.recipe, { ...RECIPE, count: 2 }),
+      `the 4-argument form records the window set it writes, under 'capture', from the envelope's recipe with the count (${JSON.stringify(dRow)})`);
+    const u = await capW("061: a windowed capture, no recipe declared", 2, 1, null);
+    const uRow = await rowOf(u.id, "chunks");
+    assert(u.chunks === 1 && uRow?.by === "capture" && sameJson(uRow.recipe, { deterministic: true, declared: false, model: MODEL, count: 1 }),
+      `…and with none declared, the label alone, marked undeclared (${JSON.stringify(uRow?.recipe)})`);
+    const e = await editW(d.id, "061: a windowed capture, its recipe declared, edited", 3, 3);
+    const eRow = await rowOf(d.id, "chunks");
+    assert(e.ok === true && eRow?.by === "edit" && JSON.stringify(eRow.fps) === JSON.stringify([await fp("061: a windowed capture, its recipe declared, edited")]) && sameJson(eRow.recipe, { deterministic: true, declared: false, model: MODEL, count: 3 }),
+      `an edit with windows records its set under 'edit' at the new text (${JSON.stringify(eRow)})`);
+    const bare = await editW(d.id, "061: a windowed capture, edited again, no windows", 4, 0);
+    const dLeft = await left(d.id);
+    assert(bare.ok === true && dLeft === "no row, 0 windows", `…an edit of the text without windows drops the windows and their row (${dLeft})`);
+    await cap("061: a windowed capture, no recipe declared", 5, { embedding_model: "061-another-model" });
+    const uLeft = await left(u.id);
+    assert(uLeft === "no row, 0 windows", `…and so does a re-capture under another label, through the 3-argument form (022) (${uLeft})`);
+    // The 4-argument form with an empty set, at the row's own label: the 3-argument body keeps the windows (022), and
+    // the 4-argument form's own DELETEs take them and their row; a set with windows would replace the row whatever.
+    const same = await capW("061: a windowed capture, no recipe declared", 6, 1, null);
+    const before = await left(same.id);
+    const emptied = await capW("061: a windowed capture, no recipe declared", 6, 0, null);
+    const sameLeft = await left(same.id);
+    assert(before === "capture, 1 windows" && emptied.chunks === 0 && sameLeft === "no row, 0 windows",
+      `…and a 4-argument re-capture with no windows at the same label drops the windows and their row (${before}; ${emptied.chunks} chunks written; then ${sameLeft})`);
+    await db.query(`DELETE FROM thoughts WHERE id = ANY($1::uuid[])`, [[d.id, u.id]]);
+  }
   const trigs = (await q<{ n: string; d: string }>(`SELECT tgname AS n, pg_get_triggerdef(oid) AS d FROM pg_trigger WHERE tgrelid = 'thoughts'::regclass AND NOT tgisinternal AND tgname IN ('thoughts_record_vector_lineage', 'thoughts_drop_derivations') ORDER BY tgname`));
   assert(trigs.length === 2 && /AFTER DELETE ON public\.thoughts FOR EACH ROW EXECUTE FUNCTION ob1_drop_thought_derivations\(\)/.test(trigs[0].d) && /AFTER INSERT OR UPDATE ON public\.thoughts FOR EACH ROW EXECUTE FUNCTION ob1_record_vector_lineage\(\)/.test(trigs[1].d),
     `the two triggers on thoughts: the drop after a delete, the vector's after every insert and update, bound to no column (${trigs.map((t) => t.d).join(" | ")})`);
@@ -3843,6 +3895,11 @@ console.log("\n[58] Migration 063: rebuild_derived — the walk over the lineage
   const cap = async (content: string, at: number | null, extra: Record<string, unknown> = {}) =>
     (await one<{ r: { id: string; fingerprint: string; existed: boolean } }>(`SELECT upsert_thought($1::text, $2::jsonb, $3::vector) AS r`,
       [content, JSON.stringify({ metadata: { source: "mcp" }, actor: ACTOR, embedding_model: at === null ? undefined : MODEL, ...extra }), at === null ? null : unit(at)])).r;
+  // The same capture with n windows, through the 4-argument form: it writes them and records their set.
+  const capW = async (content: string, at: number, n: number, extra: Record<string, unknown> = {}) =>
+    (await one<{ r: { id: string; fingerprint: string; existed: boolean; chunks: number } }>(`SELECT upsert_thought($1::text, $2::jsonb, $3::vector, $4::jsonb) AS r`,
+      [content, JSON.stringify({ metadata: { source: "mcp" }, actor: ACTOR, embedding_model: MODEL, ...extra }), unit(at),
+       JSON.stringify(Array.from({ length: n }, (_, k) => ({ content: `w${k}`, embedding: unit(at) })))])).r;
   const rte = async (id: string, key: string, ents: unknown[], fingerprint: string | null = null, recipe: Record<string, unknown> | null = { deterministic: false, model: "stub" }) =>
     (await one<{ r: { ok: boolean; error?: string; pruned_entities?: number } }>(`SELECT record_thought_entities($1::uuid, $2::text, $3::jsonb, '[]'::jsonb, $4::text, NULL::uuid, $5::jsonb) AS r`,
       [id, key, JSON.stringify(ents), fingerprint, recipe === null ? null : JSON.stringify(recipe)])).r;
@@ -3900,9 +3957,9 @@ console.log("\n[58] Migration 063: rebuild_derived — the walk over the lineage
 
   // The fixture: an older thought B and a newer A sharing Alice (B captured
   // three days earlier, so 029's candidate rule admits the pair), Bob on A
-  // alone, a structured pass on A, a window set on A by hand (PGlite cannot
-  // run the 4-argument insert), the extractor's tags on A, a pending proposal
-  // on the pair, a child C derived from A.
+  // alone, a structured pass on A, a window set on A (captured with it, through
+  // the 4-argument form), the extractor's tags on A, a pending proposal on the
+  // pair, a child C derived from A.
   const META = { deterministic: false, model: "stub-meta", prompt_version: 1, prompt_hash: "sha256:0063" };
   // B's capture names its agent (010's id, which ob1_actor_agent_id reads
   // from the actor's agent_id), so its vector row carries one — the tooth
@@ -3911,10 +3968,9 @@ console.log("\n[58] Migration 063: rebuild_derived — the walk over the lineage
   const AGENT = (await one<{ id: string }>(`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = 'op-key'`)).id;
   const B = await cap("063: the older note about Alice", 1, { metadata: { source: "mcp", type: "note" }, actor: { ...ACTOR, agent_id: AGENT }, lineage: { metadata: META } });
   await db.query(`UPDATE thoughts SET created_at = now() - interval '3 days' WHERE id = $1::uuid`, [B.id]);
-  const A = await cap("063: the newer note about Alice and Bob", 2, { metadata: { source: "mcp", type: "note", topics: ["people"] }, lineage: { metadata: META } });
+  const A = await capW("063: the newer note about Alice and Bob", 2, 2, { metadata: { source: "mcp", type: "note", topics: ["people"] }, lineage: { metadata: META } });
   const C = await cap("063: a synthesis of the newer note", 3, { derived_from: [A.id] });
-  await db.query(`INSERT INTO thought_chunks (thought_id, chunk_index, content, embedding) VALUES ($1::uuid, 0, 'w0', $2::vector), ($1::uuid, 1, 'w1', $2::vector)`, [A.id, unit(2)]);
-  await one(`SELECT ob1_record_derivation('chunks', $1::uuid, ARRAY[$1::uuid], ARRAY[$2::text], 'capture', '{"deterministic": true, "count": 2}'::jsonb) AS r`, [A.id, A.fingerprint]);
+  assert(A.chunks === 2, `A is captured with its two windows (${A.chunks})`);
   assert((await rte(B.id, OLD_KEY, [{ name: "Alice", type: "person", confidence: 0.9 }])).ok && (await rte(A.id, OLD_KEY, [{ name: "Alice", type: "person", confidence: 0.9 }, { name: "Bob", type: "person", confidence: 0.9 }])).ok
       && (await rte(A.id, "source:test", [{ name: "Open Brain", type: "project", confidence: 1 }], null, { deterministic: true, system: "test" })).ok, "the extractions stand");
   const pid = (await one<{ id: string | null }>(`SELECT record_supersession_proposal($1::uuid, $2::uuid, 'newer_supersedes_older', 0.9, 'because', 0.8, $3::text, NULL, NULL, NULL, '{"deterministic": false, "model": "stub-judge"}'::jsonb) AS id`, [B.id, A.id, JUDGE])).id!;
@@ -4002,7 +4058,7 @@ console.log("\n[58] Migration 063: rebuild_derived — the walk over the lineage
   assert(r.rebuilt === 1 && vecAfter.fps.join() === movedFp && vecAfter.since === null && vecAfter.at > vecBefore.at && (await one<{ v: string }>(`SELECT embedding::text AS v FROM thoughts WHERE id = $1::uuid`, [A.id])).v === unit(7),
     `a snapshot row with the text's own vector at the model re-derives the vector: the refresh writes it, the trigger re-records the row at the moved text and the mark is gone (${counts(r)})`);
   assert(r.enqueued === 1 && r.marked === 2 && (await claimsOf(A.id)).includes(`${REEMBED}:pending`), `…the windows still wait for the reembed pool, the tags for none (${counts(r)})`);
-  assert((await rowOf(A.id, "chunks"))!.why === "edit" && (await rowOf(A.id, "metadata"))!.why === "edit", "…and a second request leaves the first's reason on the rows already marked (the sweep would otherwise rename an edit)");
+  assert((await rowOf(A.id, "chunks"))?.why === "edit" && (await rowOf(A.id, "metadata"))?.why === "edit", "…and a second request leaves the first's reason on the rows already marked (the sweep would otherwise rename an edit)");
   await rebuild(A.id, "once more");
   assert((await one<{ c: number }>(`SELECT count(*)::int AS c FROM thought_audit WHERE thought_id = $1::uuid`, [A.id])).c === auditN, "neither the refresh (060's projection refresh) nor a rebuild that only enqueues and marks appends an event");
 
@@ -4079,9 +4135,8 @@ console.log("\n[58] Migration 063: rebuild_derived — the walk over the lineage
   // caller passes included, while a fingerprint a standing thought holds
   // stays; the proposal and the vector's and tags' rows are counted for the
   // cascade; the child is irreproducible; the row still stands.
-  await cap("063: the newer note about Alice and Bob, rewritten", 2, { metadata: { source: "mcp", type: "note", topics: ["people"] } });
-  await db.query(`INSERT INTO thought_chunks (thought_id, chunk_index, content, embedding) VALUES ($1::uuid, 0, 'w0', $2::vector)`, [A.id, unit(2)]);
-  await one(`SELECT ob1_record_derivation('chunks', $1::uuid, ARRAY[$1::uuid], ARRAY[$2::text], 'capture', '{"deterministic": true, "count": 1}'::jsonb) AS r`, [A.id, movedFp]);
+  const reW = await capW("063: the newer note about Alice and Bob, rewritten", 2, 1, { metadata: { source: "mcp", type: "note", topics: ["people"] } });
+  assert(reW.id === A.id && reW.existed === true && reW.fingerprint === movedFp && reW.chunks === 1, `A re-captured at its moved text with one window (${JSON.stringify(reW)})`);
   await db.query(`INSERT INTO ob1_embedding_snapshot (content_fingerprint, embedding_model, embedding, dims) VALUES ('063-old-fp', $1, $2::vector, $3)`, [MODEL, unit(4), EMBEDDING_DIM]);
   // B's text moves raw AFTER the proposal recorded it, so the proposal row
   // carries B's OLD fingerprint at B's position and no standing thought holds
@@ -4168,9 +4223,9 @@ console.log("\n[59] Migration 064: the page store — a page is a thought whose 
   const linOf = async (id: string) => one<Lin>(`SELECT input_ids::text[] AS inputs, input_fingerprints AS fps, produced_by AS by, recipe, produced_at::text AS at FROM derivations WHERE artifact_kind = 'section' AND artifact_id = $1::uuid`, [id]);
   const eventsOf = async (id: string) => q<{ action: string; c: boolean; d: boolean }>(`SELECT action, diff ? 'content' AS c, diff ? 'derived_from' AS d FROM thought_audit WHERE thought_id = $1::uuid ORDER BY seq`, [id]);
   const render = async (id: string, at: string | null = null) => (await one<{ r: string | null }>(`SELECT render_page($1::uuid, $2::timestamptz) AS r`, [id, at])).r;
-  // PGlite's clock is the host's, at millisecond resolution: a write in the
-  // same millisecond as the mark would read as at or before it, so the mark
-  // waits for the clock to move before the next write (run-it, the build).
+  // A write at the mark's own instant would read as at or before it (PGlite's
+  // millisecond clock gave one, the build's run-it), so the mark waits for the
+  // clock to move before the next write.
   const now = async () => { const t = (await one<{ t: string }>(`SELECT clock_timestamp()::text AS t`)).t; await new Promise((r) => setTimeout(r, 5)); return t; };
   const count = async (sql: string, params: unknown[] = []) => Number((await one<{ c: number }>(sql, params)).c);
   const page = async (slug: string, title: string, kind = "topic", meta: Record<string, unknown> = {}, actor: string | null = null, sup: string | null = null) =>

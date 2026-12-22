@@ -26,10 +26,13 @@ import { parseSince } from "./since.ts";
 import { fetchedThreads, type FetchedThread } from "./threads.ts";
 import { relationsLabel, relationsOf, relationsResult } from "./relations.ts";
 import { settledLabel, settledOnFetch, settledOnPage, settledResult } from "./settled.ts";
+import { versionLabel, versionsOf } from "./versions.ts";
+import { eligibilityAmong, keepEligible, type LeftOut } from "./eligible-read.ts";
 import { SCAN_DEFAULT, SCAN_MAX, type Input } from "./schemas.ts";
 import { weightsRefused } from "./weights.ts";
 import { itemKey, marksOn, type Markable, type MarkItem } from "./marks.ts";
 import { faultCode, readFailedLine } from "../sqlstate.ts";
+import { priorityWindow } from "./search-window.ts";
 
 // ── The one search operation ─────────────────────────────────────────────────
 
@@ -300,9 +303,10 @@ export async function search(ctx: Ctx, principal: Principal, { query }: Input<"s
  * fetch's thought: ChatGPT's compat shape, its claims where a ticket it names is claimed, and `threads` where it stands
  * in a work thread (SMD-3306 PR 7a-2a) — the thought it continues and the one continuing it in each, null when they
  * could not be read — and `settled` where an accepted settled part stands on it (SMD-4446 PR 3c): each statement of
- * its text a later record settled, the words that show it and the thought they are from, null when not read.
+ * its text a later record settled, the words that show it and the thought they are from, null when not read; and its
+ * `version`, the version it was read at (SMD-3900 PR 2), null when not given.
  */
-export type FetchedThought = { id: string; title: string; text: string; url: string; metadata: Record<string, unknown>; threads?: FetchedThread[] | null } & ReturnType<typeof claimedResult> & ReturnType<typeof relationsResult> & ReturnType<typeof priorityResult> & ReturnType<typeof settledResult>;
+export type FetchedThought = { id: string; title: string; text: string; url: string; metadata: Record<string, unknown>; threads?: FetchedThread[] | null } & ReturnType<typeof versionLabel> & ReturnType<typeof claimedResult> & ReturnType<typeof relationsResult> & ReturnType<typeof priorityResult> & ReturnType<typeof settledResult>;
 
 export async function fetchThought(ctx: Ctx, principal: Principal, { id }: Input<"fetch">): Promise<Outcome<FetchedThought>> {
   const store = await ctx.store();
@@ -310,7 +314,7 @@ export async function fetchThought(ctx: Ctx, principal: Principal, { id }: Input
   if (!thought) return refuse({ code: "NOT_FOUND", retryable: false, id });
   // Click-through relevance (034): the caller opened this id after a
   // search. Only on a hit — a fetch of a missing id labels nothing.
-  const [, claimed, threads, related, priority, settled] = await Promise.all([ctx.logActions(principal, [{ tool: "fetch", targetId: id }]), claimedOf(store, principal, [thought]), fetchedThreads(store, thought.id), relationsOf(store, [thought], RELATIONS_FETCHED, true), priorityOf(store, [thought]), settledOnFetch(store, thought)]);
+  const [, claimed, threads, related, priority, settled, versions] = await Promise.all([ctx.logActions(principal, [{ tool: "fetch", targetId: id }]), claimedOf(store, principal, [thought]), fetchedThreads(store, thought.id), relationsOf(store, [thought], RELATIONS_FETCHED, true), priorityOf(store, [thought]), settledOnFetch(store, thought), versionsOf(store, [thought])]);
   return ok({
     id: thought.id,
     title: thoughtTitle(thought.content, thought.created_at),
@@ -321,6 +325,9 @@ export async function fetchThought(ctx: Ctx, principal: Principal, { id }: Input
       created_at: thought.created_at,
       updated_at: thought.updated_at,
     },
+    // SMD-3900 PR 2: the version it was read at, for revalidate; null where it was not read. Always given, so a client
+    // holding versions finds the field on every fetch.
+    ...versionLabel(versions, thought.id),
     ...claimedResult(claimed, thought.id),
     // SMD-2726: its judged relations, only where it has some, as `claimed` rides.
     ...relationsResult(related, thought.id),
@@ -350,10 +357,12 @@ export type QueryFacts = Pick<ThoughtHybridMatch, "needles" | "needleCounts" | "
  * (SMD-4446 PR 3c-2), null when not read.
  */
 export type SearchHit = Pick<ThoughtHybridMatch, "id" | "content" | "metadata" | "created_at" | "similarity" | "matchedNeedles" | "score" | "fused" | "demoted"> & { supersededBy: string | null; moved: Moved[] | null; movedNotRead: number } & ReturnType<typeof claimedLabel> & ReturnType<typeof relationsLabel> & ReturnType<typeof priorityLabel> & ReturnType<typeof settledLabel>;
+/** A search_thoughts hit: a labelled hit with the version it was read at (SMD-3900 PR 2), which plan_context's hits do not carry. */
+export type SearchThoughtsHit = SearchHit & ReturnType<typeof versionLabel>;
 export type SearchThoughtsResult = {
   query: string;
   preferCurrent: boolean;
-  hits: SearchHit[];
+  hits: SearchThoughtsHit[];
   /**
    * The query's facts: from the first hit, or — when nothing was returned —
    * from a one-row probe with no threshold, unfiltered, so the facts are the
@@ -367,6 +376,8 @@ export type SearchThoughtsResult = {
   priority: PriorityRanking | null;
   /** Present only when the provider did not answer for the query, and the hits are its exact matches alone (SMD-2891). */
   vectorFailed?: QueryVectorFailed;
+  /** Present only under the eligible mode (SMD-3900 PR 3): what it left out of the window it read, by reason. */
+  leftOut?: LeftOut;
 };
 
 const factsOf = (r: ThoughtHybridMatch | undefined): QueryFacts | null =>
@@ -522,8 +533,9 @@ export const claimedResult = (all: Record<string, ClaimedHit> | null, id: string
 
 // ── priority_weight and min_priority (SMD-3668) ─────────────────────────────
 
-/** The matches a priority-ranked search reads: prefer_current's window, min(100, 4 × limit) (077). */
-export const priorityWindow = (limit: number) => Math.min(100, 4 * limit);
+// The matches a priority-ranked or eligible search reads, min(100, 4 × limit): its own module, with no imports
+// (SMD-3900 PR 4), re-exported here for the callers that read it from this file.
+export { priorityWindow };
 
 /**
  * What a priority-ranked search did (SMD-3668): its weight and floor, how many matches it read, kept, and found a known
@@ -947,7 +959,7 @@ export async function labelHitsRead(ctx: Ctx, principal: Principal, data: readon
 }
 
 export async function searchThoughts(ctx: Ctx, principal: Principal, input: Input<"search_thoughts">): Promise<Outcome<SearchThoughtsResult>> {
-  const { query, limit, threshold, recency_weight, prefer_current, min_trust, priority_weight, min_priority } = input;
+  const { query, limit, threshold, recency_weight, prefer_current, min_trust, priority_weight, min_priority, eligible } = input;
   // The call's own weights (SMD-4193): none given, or an empty set, is the defaults.
   const weights = input.weights && Object.keys(input.weights).length ? input.weights : undefined;
   // SMD-3668: a weight above 0 or a floor reads a window and its priorities; neither is today's search, untouched.
@@ -955,29 +967,44 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
   // SMD-4193: a call's own weights reweigh that read; with no ranking nothing would read them, so they are refused,
   // before the search runs, rather than ignored.
   if (weights !== undefined && !ranked) return refuse({ code: "REFUSED_WEIGHTS", retryable: false, problem: "unranked", message: "weights given without priority_weight above 0 or min_priority", named: [] });
-  const window = ranked ? priorityWindow(limit) : limit;
+  // SMD-3900 PR 3: the eligible mode reads the ranking's window too, so the page it keeps is full where the window
+  // holds enough thoughts fit to act on; like a ranked search it is not logged, a replay running it without the rule.
+  const window = ranked || eligible ? priorityWindow(limit) : limit;
   // parseFilter refuses a shape jsonb should not run.
   const f = searchFilter(input);
   if ("refusal" in f) return refuse(f.refusal);
   // The one search op, hybrid arm (SMD-1490): it gates the query
   // (SMD-1903), embeds it, runs the filter and logs.
-  const r = await runSearch(ctx, principal, { tool: "search_thoughts", arm: "hybrid", query, limit: window, threshold, recencyWeight: recency_weight, filter: f.filter, preferCurrent: prefer_current, minTrust: min_trust, unlogged: ranked });
+  const r = await runSearch(ctx, principal, { tool: "search_thoughts", arm: "hybrid", query, limit: window, threshold, recencyWeight: recency_weight, filter: f.filter, preferCurrent: prefer_current, minTrust: min_trust, unlogged: ranked || eligible });
   if (r.refusal) return refuse(r.refusal);
   let data = r.rows;
+  let leftOut: LeftOut | undefined;
+  // What the window read, before the mode's filter. The priority ranking reads the priorities of all of it and orders
+  // the fit, so its `read` and `known` are of one set, the window, whatever the mode left out (review pass 3: passes 1
+  // and 2 gave `read` the window's and `known` the fit's, and an emptied window no read at all).
+  const windowRows = data;
+  // The rule over the window, before the ranking and the cut to `limit`: what it leaves out is no candidate for either.
+  // A literal-only answer (the provider away) is judged alike: the verdict reads no vector.
+  if (eligible && data.length) {
+    const judged = keepEligible(data, await eligibilityAmong(await ctx.store(), data.map((t) => t.id)));
+    data = judged.kept;
+    leftOut = judged.leftOut;
+    if (!ranked) data = data.slice(0, limit);
+  } else if (eligible) leftOut = { read: 0, kept: 0, total: 0, reasons: [] };
   let priority: PriorityRanking | null = null;
   // A ranked search reads its window's own thoughts, which rank it, and refuses on a failed read, as PR 1's did. Its
   // label then reads the tickets of the page it keeps, best-effort, reusing the window's answers (SMD-3668 PR 2, review
   // pass 1: a window read of every ticket its rows name read up to 900 the page never shows, and could fail the search
   // on one). An unranked search reads its page's, best-effort, beside the claims.
   let labels: Promise<Record<string, PriorityHit> | null> | null = null;
-  if (ranked && data.length) {
+  if (ranked && windowRows.length) {
     const store = await ctx.store();
     // The blend's scale is the brain's own (SMD-4194): read beside the window, and only when a weight blends; a floor
     // alone at weight 0 never divides. The window read's failure is the one said when both fail (review pass 1: on a
     // brain before 122 the span's failed first, and the hint named 128 alone).
     // A call's own weights (SMD-4193) read the window and scale the blend: 131's span under them, 128's without.
     const blends = priority_weight > 0;
-    const [allRead, spanRead] = await Promise.allSettled([readPriorities(store, data, { tickets: false, ...(weights === undefined ? {} : { weights }) }), blends ? store.prioritySpan(weights) : Promise.resolve(1)]);
+    const [allRead, spanRead] = await Promise.allSettled([readPriorities(store, windowRows, { tickets: false, ...(weights === undefined ? {} : { weights }) }), blends ? store.prioritySpan(weights) : Promise.resolve(1)]);
     // 122's refusal of the weights (22023, naming the weight), from either read: the caller's to mend, not a fault.
     for (const s of [allRead, spanRead]) {
       const bad = s.status === "rejected" ? weightsRefused(s.reason, weights) : null;
@@ -986,12 +1013,13 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
     if (allRead.status === "rejected") throw allRead.reason;
     if (spanRead.status === "rejected") throw spanRead.reason;
     const all = allRead.value, span = spanRead.value;
-    const prio = prioritiesOf(all, data);
-    const read = data.length;
+    const prio = prioritiesOf(all, windowRows);
+    const read = windowRows.length;
     data = rankByPriority(data, prio, priority_weight, min_priority ?? null, limit, span);
     labels = priorityOf(store, data, all.by, weights);
     priority = { weight: priority_weight, min: min_priority ?? null, window, read, kept: data.length, known: Object.values(prio).filter((p) => p.known).length, weights: weights ?? null, span: blends ? span : null };
   } else if (ranked) {
+    // No priority was read: the window held none.
     priority = { weight: priority_weight, min: min_priority ?? null, window, read: 0, kept: 0, known: 0, weights: weights ?? null, span: null };
   }
   const failed = r.vectorFailed ? { vectorFailed: r.vectorFailed } : {};
@@ -1008,7 +1036,7 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
     // Without a vector the facts are answerWithoutVector's (SMD-2891).
     const facts = r.vectorFailed ? (r.facts ?? null) : factsOf((await (await ctx.store()).hybridThoughts({ query, embedding: r.embedding, threshold: -1, limit: 1, filter: {} }))[0]);
     // A floor that kept none of the window's matches says so (SMD-3668): the facts are still the query's.
-    return ok({ query, preferCurrent: prefer_current, hits: [], facts, window: null, priority, ...failed });
+    return ok({ query, preferCurrent: prefer_current, hits: [], facts, window: null, priority, ...failed, ...(leftOut ? { leftOut } : {}) });
   }
 
   // 025 (SMD-1253): which of these hits a newer thought has superseded,
@@ -1017,15 +1045,19 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
   // SMD-2255), priced by eval-supersession.ts. A hit ranked beside the
   // version that replaced it is the failure this ticket is about — say so
   // on the row rather than let it pass as current.
+  // SMD-3900 PR 2: the version each hit was read at, read beside its labels (labelHits is plan_context's too, whose
+  // hits carry none).
+  const [hits, versions] = await Promise.all([labelHits(ctx, principal, data, labels), versionsOf(await ctx.store(), data)]);
   return ok({
     query,
     preferCurrent: prefer_current,
-    hits: await labelHits(ctx, principal, data, labels),
+    hits: hits.map((h) => ({ ...h, ...versionLabel(versions, h.id) })),
     // A text match has no literal-only reading: unknown, not false (review pass 6).
     facts: r.vectorFailed?.matched === "text" ? { ...factsOf(data[0])!, literalOnly: null } : factsOf(data[0]),
     window: data[0].window ?? null,
     priority,
     ...failed,
+    ...(leftOut ? { leftOut } : {}),
   });
 }
 
@@ -1054,11 +1086,11 @@ export async function searchThoughtsKeyword(ctx: Ctx, principal: Principal, inpu
 
 // ── list_thoughts and list_supersession_proposals ────────────────────────────
 
-export type ListedThought = ThoughtListItem & { supersededBy: string | null } & ReturnType<typeof claimedLabel> & ReturnType<typeof relationsLabel> & ReturnType<typeof priorityLabel> & ReturnType<typeof settledLabel>;
+export type ListedThought = ThoughtListItem & { supersededBy: string | null } & ReturnType<typeof versionLabel> & ReturnType<typeof claimedLabel> & ReturnType<typeof relationsLabel> & ReturnType<typeof priorityLabel> & ReturnType<typeof settledLabel>;
 /** A page (SMD-2995): the thoughts, the sort they are in, and the cursor for the next page — null when no more follow. */
-export type ListThoughtsResult = { thoughts: ListedThought[]; sort: ListSort; cursor: string | null };
+export type ListThoughtsResult = { thoughts: ListedThought[]; sort: ListSort; cursor: string | null; leftOut?: LeftOut };
 
-export async function listThoughts(ctx: Ctx, principal: Principal, { limit, type, topic, person, days, said_by, actor, min_trust, has_metadata, sort, after }: Input<"list_thoughts">): Promise<Outcome<ListThoughtsResult>> {
+export async function listThoughts(ctx: Ctx, principal: Principal, { limit, type, topic, person, days, said_by, actor, min_trust, has_metadata, sort, after, eligible }: Input<"list_thoughts">): Promise<Outcome<ListThoughtsResult>> {
   // SMD-2995: the cursor is decided here, before any call: a string that is no
   // cursor of this tool's, or one made under the other sort, is refused, the
   // sort it was made under named so the caller can pass it.
@@ -1082,12 +1114,23 @@ export async function listThoughts(ctx: Ctx, principal: Principal, { limit, type
     throw e;
   }
   const cursor = page.next ? listCursor(sort, page.next.at, page.next.id) : null;
-  if (!page.thoughts.length) return ok({ thoughts: [], sort, cursor });
+  // SMD-3900 PR 3: under the eligible mode the page leaves out what the rule leaves out; the cursor is the page's as
+  // read, so the walk goes on past the thoughts it left out, and a page may be short, or empty with a cursor.
+  let rows = page.thoughts;
+  let leftOut: LeftOut | undefined;
+  if (eligible) {
+    const judged = rows.length ? keepEligible(rows, await eligibilityAmong(await ctx.store(), rows.map((t) => t.id))) : { kept: rows, leftOut: { read: 0, kept: 0, total: 0, reasons: [] } };
+    rows = judged.kept;
+    leftOut = judged.leftOut;
+  }
+  const mode = leftOut ? { leftOut } : {};
+  if (!rows.length) return ok({ thoughts: [], sort, cursor, ...mode });
   // 025 (SMD-1253): mark the listed thoughts a newer thought supersedes,
   // and name the replacement — the same label search_thoughts prints.
   const store = await ctx.store();
-  const [superseded, claimed, related, prioritised, settled] = await Promise.all([store.supersededAmong(page.thoughts.map((t) => t.id)), claimedOf(store, principal, page.thoughts), relationsOf(store, page.thoughts), priorityOf(store, page.thoughts), settledOnPage(store, page.thoughts)]);
-  return ok({ thoughts: page.thoughts.map((t) => ({ ...t, supersededBy: superseded[t.id] ?? null, ...claimedLabel(claimed, t.id), ...relationsLabel(related, t.id), ...priorityLabel(prioritised, t.id), ...settledLabel(settled, t.id) })), sort, cursor });
+  // SMD-3900 PR 2: and the version each was read at.
+  const [superseded, claimed, related, prioritised, settled, versions] = await Promise.all([store.supersededAmong(rows.map((t) => t.id)), claimedOf(store, principal, rows), relationsOf(store, rows), priorityOf(store, rows), settledOnPage(store, rows), versionsOf(store, rows)]);
+  return ok({ thoughts: rows.map((t) => ({ ...t, supersededBy: superseded[t.id] ?? null, ...versionLabel(versions, t.id), ...claimedLabel(claimed, t.id), ...relationsLabel(related, t.id), ...priorityLabel(prioritised, t.id), ...settledLabel(settled, t.id) })), sort, cursor, ...mode });
 }
 
 /**

@@ -1642,7 +1642,8 @@ console.log("\n[10c] Who wrote it, over MCP: a hit says By: <key> (kind) from th
   const both = await call("search_thoughts", { query: "theta schedule", limit: 10, threshold: -1 });
   assert(/\nBy: op-key \(operator\) · trust operator\n/.test(blockOf(both, /operator typed/)) && /\nBy: bot-key \(agent\) · trust agent\n/.test(blockOf(both, /agent concluded/)),
     `each hit says who wrote it, from the key that made the write (${both.replace(/\n/g, " ⏎ ").slice(0, 400)})`);
-  assert(/\nID: [0-9a-f-]{36}\n(⚠[^\n]*\n)?Captured: [^\n]*\nType: [^\n]*\nBy: /.test(both), "…on its own line under Type:, so the ID: line is still the id alone and [8]'s reach through it holds");
+  // SMD-3900 PR 2: the hit's version on its own line under the id.
+  assert(/\nID: [0-9a-f-]{36}\nVersion: fingerprint [0-9a-fA-F]{64}, [^\n]*\n(⚠[^\n]*\n)?Captured: [^\n]*\nType: [^\n]*\nBy: /.test(both), "…on its own line under Type:, so the ID: line is still the id alone and [8]'s reach through it holds");
   const onlyOp = await call("search_thoughts", { query: "theta schedule", limit: 10, threshold: -1, said_by: "operator" });
   assert(/operator typed/.test(onlyOp) && !/agent concluded/.test(onlyOp) && /^Found 1 thought/.test(onlyOp), `said_by: operator returns the operator's row and not the agent's (${onlyOp.split("\n")[0]})`);
   const onlyBot = await call("search_thoughts_keyword", { query: "theta", actor: "bot-key" });
@@ -3101,7 +3102,7 @@ console.log("\n[14] brain_info and the keyed /health body read the live database
 
     // A server role granted capture and server — no worker group — reads the
     // queue: the server group's SELECT on supersession_proposals (SMD-2680).
-    const { grantStatements } = await import("../db/config.mjs");
+    const { grantStatements } = await import("../db/grants.mjs");
     await sql.unsafe(`DROP ROLE IF EXISTS e2e_server_only`);
     await sql.unsafe(`CREATE ROLE e2e_server_only LOGIN PASSWORD 'server'`);
     await sql.unsafe(`GRANT USAGE ON SCHEMA public TO e2e_server_only`);
@@ -3547,6 +3548,9 @@ const wordless = (v: unknown, at = ""): string[] => {
   // value carries beside its text. Spelled here apart from the guard's, as the pass key's rule is: a name of printable
   // characters with no space, and a note on one line with no control character, within the listing's cut of 400 code
   // points and its mark.
+  // A result's version (SMD-3900 PR 2): its content fingerprint, 64 hex digits in either case, which carries no word;
+  // spelled here apart from the guard's FINGERPRINT, under the field it rides in alone.
+  if (typeof v === "string" && /(?:^|\.)version\.fingerprint$/.test(at)) return /^[0-9a-f]{64}$/i.test(v) ? [] : [at];
   if (typeof v === "string" && /^parts\[\d+\]\.reviewer\.name$/.test(at)) return /^[!-~]{1,200}$/.test(v) ? [] : [at];
   if (typeof v === "string" && /^parts\[\d+\]\.reviewNote$/.test(at)) return !/[\x00-\x1f\x7f]/.test(v) && [...v].length <= 401 ? [] : [at];
   if (typeof v === "string") return SHAPE.test(v) ? [] : [at || "(root)"];
@@ -4550,6 +4554,41 @@ console.log("\n[23] A search the provider does not answer for is answered by the
   }
 }
 
+console.log("\n[23b] The eligible mode during a provider outage (SMD-3900 PR 3): search_thoughts with eligible: true answers by its exact matches alone and says so, and leaves out the fixtures it leaves out with the provider up: the superseded one, counted");
+{
+  const sql = new SQL({ url: URL_, max: 1 });
+  const MARK = "ELIG-3900";
+  const fit = String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${`[23b] ${MARK} the lease runs a week`}, '{}'::jsonb) RETURNING id`)[0].id);
+  const old = String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${`[23b] ${MARK} the lease runs a day`}, '{}'::jsonb) RETURNING id`)[0].id);
+  const newer = String((await sql`INSERT INTO thoughts (content, metadata, supersedes) VALUES (${`[23b] ${MARK} the lease runs a fortnight`}, '{}'::jsonb, ${old}::uuid) RETURNING id`)[0].id);
+  type LeftOut = { read: number; kept: number; total: number; reasons: { axis: string; state: string; count: number }[] };
+  const q = `what ${MARK} says`;
+  const ids = (r: { sc?: Record<string, unknown> }) => ((r.sc?.hits ?? []) as { id: string }[]).map((h) => h.id).filter((h) => [fit, old, newer].includes(h)).sort().join();
+  try {
+    const plain = await result("search_thoughts", { query: q });
+    const up = await result("search_thoughts", { query: q, eligible: true });
+    stubDown = "refused";
+    const down = await result("search_thoughts", { query: q, eligible: true });
+    stubDown = null;
+    // A search under the mode is not logged, as a ranked one is not: a replay would run it without the rule. The plain
+    // search of the same query is.
+    const [{ n: logged }] = await sql`SELECT count(*)::int AS n FROM query_log WHERE kind = 'search' AND tool = 'search_thoughts' AND query = ${q}` as { n: number }[];
+    assert(!plain.isError && logged === 1, `the plain search is logged and the two under the mode are not (${logged} row(s) for the query)`);
+    const lUp = up.sc?.leftOut as LeftOut | undefined, lDown = down.sc?.leftOut as LeftOut | undefined;
+    const why = (l: LeftOut | undefined) => (l?.reasons ?? []).map((r) => `${r.axis}:${r.state}=${r.count}`).join(",");
+    assert(!up.isError && !down.isError && /Semantic search is unavailable/.test(down.text) && down.sc?.vectorFailed === "provider_unreachable" && down.text.includes("Eligible mode: only thoughts fit to act on; 1 of the")
+        && ids(down) === [fit, newer].sort().join() && ids(up) === ids(down) && why(lDown) === "validity:superseded=1" && lDown?.total === 1 && lDown.read === 3
+        // With the provider up the search reaches other sections' thoughts by meaning too, so its count is its own;
+        // the fixtures it keeps and leaves out are the outage's.
+        && (lUp?.total ?? 0) >= 1 && why(lUp).includes("validity:superseded="),
+      `during an outage the eligible reply says it is literal-only, and leaves out the superseded thought as with the provider up (${why(lUp)} | ${why(lDown)}; ${/Eligible mode[^\n]*/.exec(down.text)?.[0] ?? "no line"})`);
+  } finally {
+    stubDown = null;
+    await sql`DELETE FROM thoughts WHERE id = ANY(${sql.array([newer, fit, old], "TEXT")}::uuid[])`;
+    await sql.close();
+  }
+}
+
 console.log("\n[24] A client_key names a thought on every brain: a keyed capture keeps it, the same key again returns that thought and writes nothing, a key equal to a thought's id names that thought; update_thought, delete_thought, supersedes and derived_from take the key where no id matches; metadata and a patch cannot set it; a capture-only key is refused it and its names stay ids; a text's row keeping another key keeps it; one thought per key (SMD-3314, migration 112)");
 {
   const sql = new SQL({ url: URL_, max: 1 });
@@ -4914,6 +4953,68 @@ console.log("\n[27] plan_context's deadline over a provider that never answers (
         && row?.arm === "literal" && JSON.stringify(row.filter) === "{}" && row.ids.includes(note) && row.result_items.some((i: { key: string }) => i.key === "KES-1"),
       `answered in ${Math.round(ms)} ms: the embedding stopped before the deadline, the exact match found, said as the deadline; the board read in the reserve; arm literal (${JSON.stringify(row?.filter)} | ${text.split("\n").find((l) => l.startsWith("## Knowledge"))})`);
   } finally {
+    await sql.close();
+  }
+}
+
+console.log("\n[28] thought_impact over MCP, backed by SQL (SMD-3897 PR 2, migration 177): the real server answers what correcting a thought touches, the open item raised from it first, its summary and citing note after, a note that only mentions it left out and the coverage line said; a server role granted capture and server alone, without the items group, answers the same walk with the item left out and named unread, the walk not complete");
+{
+  const sql = new SQL({ url: URL_, max: 1 });
+  const { grantStatements } = await import("../db/grants.mjs");
+  const ins = async (content: string, derived: string[] | null = null) =>
+    String((await sql`INSERT INTO thoughts (content, metadata, derived_from) VALUES (${content}, '{}'::jsonb, ${derived}::jsonb) RETURNING id`)[0].id);
+  const made: string[] = [];
+  let role = false;
+  try {
+    const root = await ins("[28] impact: the release plan");
+    const summary = await ins("[28] impact: the plan in brief", [root]);
+    const note = await ins("[28] impact: a note citing the plan");
+    const mention = await ins(`[28] impact: a note that names ${root} and nothing more`);
+    made.push(note, mention, summary, root);
+    await sql`SELECT record_citation(${note}::uuid, ${root}::uuid, 'per the plan', 'stated')`;
+    // Opened through the server, which passes its key as the item's maker.
+    await call("open_item", { text: "[28] impact: move the date", origin_thought: root });
+    const [{ id: item }] = await sql`SELECT item_id::text AS id FROM open_items WHERE origin_thought_id = ${root}::uuid` as { id: string }[];
+
+    // The real server over MCP: the item first, then the two thoughts; the mention left out; the coverage said.
+    const text = await call("thought_impact", { id: root });
+    const lines = text.split("\n");
+    const entries = lines.filter((l) => l.startsWith("- "));
+    assert(lines[0] === `What correcting ${root} touches: 3 rows — 1 item (1 open or proposed), 2 thoughts, 0 relations, 0 artifacts; 3 thoughts walked, this one among them, to depth 1.`
+        && lines[1] === "Complete: walked to its end, every record kind read."
+        && lines[2].startsWith("Recorded dependencies only")
+        && entries[0] === `- item ${item} (open), raised from ${root} (depth 1)` && entries.length === 3
+        && entries.some((l) => l === `- thought ${summary} rests on ${root} by its derived_from (depth 1)`)
+        && entries.some((l) => l.startsWith(`- thought ${note} cites ${root} by citation `) && l.endsWith("(stated) (depth 1)"))
+        && !text.includes(`- thought ${mention}`),
+      `the real server lists the item first, then the summary and the citing note, and not the note that only names the thought; the coverage line is said (${lines.slice(0, 4).join(" | ")})`);
+
+    // A role holding the capture and server groups, not items: the walk answers, the item left out and named.
+    await sql.unsafe(`DROP ROLE IF EXISTS e2e_impact_server`);
+    await sql.unsafe(`CREATE ROLE e2e_impact_server LOGIN PASSWORD 'server'`);
+    role = true;
+    await sql.unsafe(`GRANT USAGE ON SCHEMA public TO e2e_impact_server`);
+    for (const st of grantStatements("e2e_impact_server", { groups: ["capture", "server"] })) await sql.unsafe(st);
+    const env: Record<string, string | undefined> = { ...process.env, DATABASE_URL: URL_.replace(/\/\/[^@]*@/, "//e2e_impact_server:server@") };
+    const store = await createStore(env as never);
+    try {
+      const core = createCore({ env: () => env as never, store: async () => store, door: "open-brain" });
+      const { z } = await import("zod");
+      const { SPECS } = await import("./core/schemas.ts");
+      const r = await core.thoughtImpact({ name: "e2e", scope: "read", keyHash: "h" } as never, z.object(SPECS.thought_impact.inputSchema).parse({ id: root }) as never);
+      const v = r.ok && r.value.found ? r.value : null;
+      assert(v !== null && v.complete === false && v.cut === "none" && JSON.stringify(v.unread) === '["item"]' && v.counts.items === 0 && v.counts.thoughts === 2
+          && !v.entries.some((e) => e.id === item),
+        `under a role without the items group the walk answers, the item left out, item named unread, not complete (${JSON.stringify(v && { unread: v.unread, counts: v.counts, complete: v.complete })})`);
+    } finally {
+      await store.close();
+    }
+  } finally {
+    for (const id of made) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+    if (role) {
+      await sql.unsafe(`DROP OWNED BY e2e_impact_server`);
+      await sql.unsafe(`DROP ROLE e2e_impact_server`);
+    }
     await sql.close();
   }
 }

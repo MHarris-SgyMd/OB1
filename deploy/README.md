@@ -4174,7 +4174,8 @@ them with the rest: the coordinator is one of the stack's default services.
   run takes it (a thought whose lease lapses three times is recorded failed).
 - **Refusals.** A configuration refusal exits 2: no key, a key
   `MCP_ACCESS_KEYS` does not hold, a revoked key or one whose scope is no
-  caller's (`forward`), a setting that is not a number the CLI takes, an egress
+  caller's (`forward`, `run`, `coordinate`), a setting that is not a number
+  the CLI takes, an egress
   policy that would refuse every call (`OB1_LLM_LOCAL` unset against a host
   Ollama), or (`extract`) a model or prompt version other than the one the
   brain's extraction key records. So does a provider that refuses the
@@ -4274,7 +4275,8 @@ supersede which"):
 reviewer: a person, or an agent's write key through the
 `review_supersession_proposal` tool (SMD-3338), the proposal recording
 the key (its kind too, once you classify it). One whose text moved under
-it (a stale row) is judged again by the next pass, which settles it
+it, or that an operator asked for with `consolidate.ts --rejudge <id>`
+(a stale row), is judged again by the next pass, which settles it
 unless the conflict still stands, when it waits for a reviewer again
 (067). `--list` shows the queue. `--accept <id>` or `--reject <id>`
 decides one, with `--note` giving your reason; the tool takes the same

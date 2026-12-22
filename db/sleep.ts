@@ -645,7 +645,7 @@ import { resolveEmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { DEFAULT_MAX_WAIT_S, installBackgroundSlots, MAX_MAX_WAIT_S, shareOf, slotsSettingFrom } from "../server-portable/slots.ts";
 import { watchPassCalls } from "../server-portable/model-call.ts";
 import { extractionKey, windowingFor } from "../server-portable/entities.ts";
-import { consolidatePassKey, isDecideKey, PARTS_STORE_SQL, type PartsStoreRow, partsToPoolSql } from "../server-portable/consolidate-decide.ts";
+import { consolidatePassKey, isDecideKey, PARTS_STORE_SQL, type PartsStoreRow, partsToPoolSql, staleToPoolSql } from "../server-portable/consolidate-decide.ts";
 import { budgetWords, heldWords, NAME_CHARS, REEMBED_DOWN, reembedKeyUnfit, retagKeyUnfit, shellWord, SLEEP_HELD_NAMED, SLEEP_HOLD_WHY, SLEEP_STALLED_JOIN, STALE_AFTER_INTERVALS, type ReembedBackoff, type ReembedDown, type ReembedThoughtWait, type SleepAside, type SleepHeld, type SleepHold, type SleepHoldWhy } from "../server-portable/brain-info.ts";
 import { run as runExtract, STALL_FLOOR_MS } from "./extract-entities.ts";
 import { JUDGE_TIMEOUT_S, run as runConsolidate } from "./consolidate.ts";
@@ -659,7 +659,8 @@ import { orphanCensus, sweepOrphans, type SweepResult } from "./rebuild.ts";
 import { databaseUnavailable, outageWait, PERMANENT_REFUSALS, throughOutage, type StartRefusal, type StartResult } from "./worker-bootstrap.ts";
 import { liveGate, MAX_WORKERS, sleepUnless, stopOnSignals, STOPPED_EARLY, type Admit, type InHandAbort, type PassStop } from "./lease.ts";
 import { MIN_STAMP_EVERY_S, passStamper, type MalformedBlock, type PassOutcome, type PassStamper, type SleepMark } from "./pass-stamp.ts";
-import { embeddingContract, MIGRATE_LOCK, MIGRATE_LOCK_HOLDER_SQL, MIGRATION_EXIT, startRefusalRemedy } from "./config.mjs";
+import { embeddingContract, MIGRATE_LOCK, MIGRATE_LOCK_HOLDER_SQL, MIGRATION_EXIT } from "./config.mjs";
+import { startRefusalRemedy } from "./pass-remedies.mjs";
 import { reembedKey, RETAG_BACKLOG_AS_KEY_SQL, retagHoldWays, retagKey } from "./pass-keys.mjs";
 import { commandLine, consoleWriter, flagList, numberProblem, optionReader, type Writer } from "./cli.ts";
 import { closeThenExit, databaseUrl, databaseUrlProblem, NO_DATABASE_URL, openSql, type SessionSettings } from "./connect.ts";
@@ -853,6 +854,12 @@ const MAX_POLL_S = 60;
 export const PRIORITY_REVIEW_EVERY_MS = 6 * 3600 * 1000;
 /** A failed review is tried again after this, not the whole interval (review pass 1). */
 const PRIORITY_REVIEW_RETRY_MS = 10 * 60 * 1000;
+/** The window pass's rows a call (SMD-2011): ob1_close_windows' own default. */
+const WINDOW_LIMIT = 500;
+/** The window pass's calls a run at most: a backlog past WINDOW_LIMIT × WINDOW_ROUNDS is the next run's. */
+const WINDOW_ROUNDS = 10;
+/** A failed window pass is tried again after this. */
+const WINDOW_RETRY_MS = 10 * 60 * 1000;
 /** A pass's statement_timeout: a statement past it is cancelled (57014), and the pass is held until a restart (N9). 0 is none. */
 const DEFAULT_STATEMENT_TIMEOUT_S = 300;
 /** A pass's work_mem: Postgres's own default, which a server SMD-1499 sizes up would otherwise hand the background passes too. */
@@ -1204,9 +1211,9 @@ const backlogCut = (sql: SQL, since: string, job: string) =>
  * A pass's pool, read as its own --status reads it: extraction's universe is
  * every thought (enqueue_thoughts adds those with no row under the key);
  * consolidation's is migration 029's consolidation_pool; the subject sweep's,
- * subjectsPool's. Under a decide-mode key consolidation's `unpooled` also
- * counts the thoughts its pool step would pool again for a settled part that
- * waits (below). Extraction's with `backlogSince` (ISO text of the
+ * subjectsPool's. Consolidation's `unpooled` also counts the thoughts its
+ * pool step would pool again: for a stale proposal, in either mode, and under
+ * a decide-mode key for a settled part that waits (below). Extraction's with `backlogSince` (ISO text of the
  * database's clock: a period's start), not claims only, carries
  * `backlogLeft`: whether a thought captured before the period is still to
  * extract, backlogCut's exceptions aside (SMD-4468): every neighbour of a
@@ -1238,10 +1245,18 @@ async function poolOf(sql: SQL, pass: PassName, job: string, stalledUnder?: stri
   // a thought with no claim under the key yet that holds such a part, by this read and by the pool's, until the
   // pass has pooled it: the number said is one high for it, and the period begins all the same. A judge-mode pass
   // pools nothing for a part, so its key reads none; nor does a claims-only read.
+  //
+  // So are the thoughts it would pool again for a stale proposal (SMD-4446 PR 4, review pass 1), in either mode:
+  // a request (175) queues no claim for the proposal it sets stale, and one a rebuild requeued under another judge's
+  // key has none under this one. Unread, an idle brain read drained with such a proposal waiting, and no period
+  // began for it. The pass's own read (staleToPoolSql), a judge-mode pass that reads the parts leaving the pairs
+  // it leaves. One count over both reads, a thought that is in each counted once.
   let forParts = 0;
-  if (pass === "consolidate" && !claimsOnly && isDecideKey(job)) {
+  if (pass === "consolidate" && !claimsOnly) {
     const [store] = (await sql.unsafe(PARTS_STORE_SQL)) as PartsStoreRow[];
-    if (store.has && store.reads) forParts = Number(((await sql.unsafe(`SELECT count(*)::int AS n FROM (${partsToPoolSql()}) w`, [job])) as { n: number }[])[0].n);
+    const reads = Boolean(store.has) && Boolean(store.reads), decide = isDecideKey(job);
+    const again = [`SELECT id FROM (${staleToPoolSql(!decide && reads)}) s`, ...(decide && reads ? [`SELECT id FROM (${partsToPoolSql()}) w`] : [])];
+    forParts = Number(((await sql.unsafe(`SELECT count(*)::int AS n FROM (${again.join(" UNION ")}) x`, [job])) as { n: number }[])[0].n);
   }
   // One statement, so one snapshot: read apart, a claim made between the two
   // reads counted neither claimed nor unpooled, and a pool just being claimed
@@ -1512,7 +1527,8 @@ const ago = (now: Date, t: Date | null): string => (t ? `${Math.max(0, Math.roun
  * refusal).
  */
 function refusedLine(pass: PassName, kind: StartRefusal | undefined, ends: string): string {
-  // The other kinds' own words name their fix; preflight's row gives every kind's (db/config.mjs, SMD-2752).
+  // The other kinds' own words name their fix; preflight's row gives every
+  // kind's (db/pass-remedies.mjs, SMD-2752).
   const remedy = kind === "key" || kind === "identity" ? `; ${startRefusalRemedy(kind)}` : "";
   return `  ${pass}'s start is refused${kind ? ` (${kind})` : ""} — ${ends}: fix what it names, then start the service again${remedy}`;
 }
@@ -2028,6 +2044,69 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
   // A dry run writes nothing, so it reviews nothing, and says nothing of it (review pass 2: it said the role lacked grants).
   let reviews = reviewRead === "yes" && !opts.dryRun;
   if (reviewRead !== "yes" && !opts.dryRun) err(`  priority review: ${reviewRead === "missing" ? "ob1_priority_review is not on this brain (migration 142 not applied)" : "this role lacks what it takes (EXECUTE on ob1_priority_review, the priority group's grant on priority_findings, SELECT on thought_audit, thought_entities, thought_facets, open_items, ob1_ticket_head, priority_weight_settings, thought_sources and thoughts, TEMP on the database)"} — the periods propose no priority finding; a running scheduler takes it up once restarted`);
+  // The window pass's function (179, SMD-2011) and what it takes, read once as the sweep's is: EXECUTE on it, the
+  // queue's rows, and the write it makes (an update event appended and projected). Without them the polls close no
+  // window, said once.
+  const windowRead = await atStart(async () => (await sql`
+    SELECT CASE WHEN to_regprocedure('ob1_close_windows(integer)') IS NULL THEN 'missing'
+                WHEN has_function_privilege('ob1_close_windows(integer)', 'EXECUTE')
+                 AND has_table_privilege('ob1_window_queue', 'SELECT') AND has_table_privilege('ob1_window_queue', 'INSERT')
+                 AND has_table_privilege('ob1_window_queue', 'UPDATE') AND has_table_privilege('ob1_window_queue', 'DELETE')
+                 AND has_table_privilege('thoughts', 'UPDATE')
+                 AND has_table_privilege('thought_audit', 'INSERT') THEN 'yes' ELSE 'denied' END AS s`)[0].s as "yes" | "missing" | "denied");
+  if (windowRead === null) { err(STOPPED_EARLY); return 130; }
+  /** Whether the polls run the window pass: off for this process once a call is refused its privilege. A dry run writes nothing. */
+  let windows = windowRead === "yes" && !opts.dryRun;
+  if (windowRead === "denied" && !opts.dryRun) err("  window pass: this role lacks what it takes (EXECUTE on ob1_close_windows, the worker group's SELECT, INSERT, UPDATE and DELETE on ob1_window_queue, the capture group's UPDATE on thoughts and INSERT on thought_audit; sleep's other steps want every group: cd db && bun migrate.ts --grant <role>) — no supersession closes a window; a running scheduler takes it up once restarted");
+  /** When the window pass last failed, so a failing call is tried again only after WINDOW_RETRY_MS (0: never failed). */
+  let windowFailedAt = 0;
+  /**
+   * The window pass (SMD-2011): ob1_close_windows() over what the queue holds, at each idle poll and at a period's
+   * start, up to WINDOW_ROUNDS calls of WINDOW_LIMIT rows — a pointer set, moved or cleared closes or reopens the
+   * older thought's valid_until here, as an update event of its own. No model, no work claim; its events are marked
+   * background (actor_context.background), so they pause nothing, and carry no key's name (the pass is no key's).
+   * One statement a call on a connection of its own, held to a minute and its locks to half of one; the function
+   * waits on no thought's row (SKIP LOCKED), only on 068's buckets. A courtesy, as the re-derive sweep is: a failure
+   * is said and tried again after WINDOW_RETRY_MS; a call refused its privilege (42501) or a function gone (42883)
+   * ends the pass for this process. It speaks only when it moved a window. An empty queue is read on the scheduler's
+   * own pool first, so an idle poll opens nothing.
+   */
+  const windowPass = async (): Promise<void> => {
+    if (!windows || stopping || (windowFailedAt && Date.now() - windowFailedAt < WINDOW_RETRY_MS)) return;
+    // An empty queue — most polls — costs one read on the scheduler's own pool, not a connection and a write
+    // transaction (review pass 1). A read that fails goes on to the call, which says why.
+    const pending = await sql`SELECT EXISTS (SELECT 1 FROM ob1_window_queue) AS p`.then((r) => Boolean((r as { p: boolean }[])[0]?.p), () => true);
+    if (!pending) return;
+    const client = openSql(url, { max: 1, session: { ...SESSION, statement_timeout: "60s", lock_timeout: "30s" } });
+    const actor = JSON.stringify({ via: "db/sleep.ts", background: "windows" });
+    const sum = { closed: 0, reopened: 0, moved: 0, held: 0, queued: 0 };
+    try {
+      for (let round = 0; round < WINDOW_ROUNDS && !stopping && !onStop.signal.aborted; round++) {
+        const [row] = await client.begin(async (tx) => {
+          await tx`SELECT set_config('ob1.actor', ${actor}, true)`;
+          return tx`SELECT ob1_close_windows(${WINDOW_LIMIT}::int) AS r`;
+        });
+        const r = row.r as { taken: number; closed: number; reopened: number; moved: number; held: number; queued: number };
+        sum.closed += r.closed; sum.reopened += r.reopened; sum.moved += r.moved; sum.held += r.held; sum.queued = r.queued;
+        if (r.taken < WINDOW_LIMIT || r.queued === 0) break;
+      }
+      windowFailedAt = 0;
+      if (sum.closed + sum.reopened + sum.moved > 0) {
+        out(`  [windows] ${sum.closed} closed, ${sum.reopened} reopened, ${sum.moved} moved${sum.held ? `; ${sum.held} held by a writer, queued again` : ""}; ${sum.queued} queued`);
+      }
+    } catch (e) {
+      const code = (e as { errno?: string }).errno;
+      if (code === "42501" || code === "42883") {
+        windows = false;
+        err(`  window pass: ${(e as Error).message} — the window pass stops for this process${code === "42501" ? "; grant the role every group, as sleep's other steps want (cd db && bun migrate.ts --grant <role>), and restart the scheduler" : ""}`);
+      } else {
+        windowFailedAt = Date.now();
+        err(`  window pass: ${(e as Error).message} — tried again in ${WINDOW_RETRY_MS / 60_000} minutes`);
+      }
+    } finally {
+      await client.close().catch(() => {});
+    }
+  };
   /** When the priority review last ran, or is next due after a failure (0: due now). */
   let reviewedAt = 0;
   const REVIEW_EVERY_MS = opts.priorityReviewEveryMs ?? PRIORITY_REVIEW_EVERY_MS;
@@ -3190,6 +3269,8 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
       if (await outsideNow()) return null;
       // The priority review, at most once an interval, whether or not a pass has work (SMD-3671).
       await priorityReview();
+      // The window pass, every poll: a pointer's window closes while the brain is idle (SMD-2011).
+      await windowPass();
       // A model switch's record put right while idle — a --switch-model run by hand, which writes no audited row —
       // read each poll, as a period reads it: the next read whole takes up re-embed's backlog.
       if (reembedAside !== null) {
@@ -3553,6 +3634,8 @@ async function sleepWith(sql: SQL, url: string, opts: SleepOptions, n: Numbers, 
     if (swept === "woken") return "woken";
     // The priority review after it, at most once an interval (SMD-3671); a stop during it starts no pass.
     await priorityReview();
+    // The window pass after it (SMD-2011); a stop during it starts no pass.
+    await windowPass();
     if (stopping) return stopped();
     // ── The pause (SMD-3379 PR 1c-3b) ──────────────────────────────────────
     // A live write closes this period's gate: the passes stay up and wait at it

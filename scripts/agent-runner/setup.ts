@@ -1,3 +1,4 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
 /**
  * setup.ts — place and check the runner's identities (SMD-4089): the agent-kind brain key, the Linear key, the
  * Anthropic API key, the GitHub App's private key, and an optional GitHub read token for the dry run's lookups, each in
@@ -8,23 +9,28 @@
  * The secret is read from the clipboard (pbpaste) or, with --stdin, from stdin; it never passes on the command line,
  * and no command here echoes it.
  *
- *   bun scripts/agent-runner/setup.ts dirs                       # make the directory (0700), idempotent
- *   bun scripts/agent-runner/setup.ts install linear            # copy the key to the clipboard first; this reads it
- *   bun scripts/agent-runner/setup.ts install brain --stdin     # or read the key from stdin
- *   bun scripts/agent-runner/setup.ts install github-app        # the App's private key (.pem), from the clipboard or --stdin
- *   bun scripts/agent-runner/setup.ts verify                    # each secret present, 0600, right shape, what the
- *                                                               # probe stamp says of its binary and install, and the job
- *   bun scripts/agent-runner/setup.ts claude <path>             # the runner's own copy of that Claude Code (SMD-4491)
- *   bun scripts/agent-runner/setup.ts checkout [--commit <sha>] # the runner's own checkout, made or moved (SMD-4491),
- *                                                               # its run-time packages installed (SMD-5376)
- *   bun scripts/agent-runner/setup.ts check-github-app          # the App as decision 13 needs it, and the rulesets
- *                                                               # its first publish waits on (network; gh for rulesets)
- *   bun scripts/agent-runner/setup.ts schedule [--publish]      # the launchd job, a tick every 15 minutes (cut 3c-3)
- *   bun scripts/agent-runner/setup.ts unschedule [--now]        # the job unloaded and its plist deleted
- *   bun scripts/agent-runner/setup.ts --self-check              # offline
+ * Each command is started as the dry run is, reading no ambient config and fetching no package an import can't find,
+ * and refuses a start without those three flags (startRefusal; SMD-5376 PR 2b):
  *
- * Run it as the dry run is, reading no ambient config and fetching no package an import can't find:
- *   bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/setup.ts …
+ *   bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/setup.ts <command>
+ *
+ *   dirs                        # make the directory (0700), idempotent
+ *   install linear              # copy the key to the clipboard first; this reads it
+ *   install brain --stdin       # or read the key from stdin
+ *   install github-app          # the App's private key (.pem), from the clipboard or --stdin
+ *   verify                      # each secret present, 0600, right shape, what the probe stamp says of its binary
+ *                               # and install, and the job
+ *   claude <path>               # the runner's own copy of that Claude Code (SMD-4491)
+ *   checkout [--commit <sha>]   # the runner's own checkout, made or moved (SMD-4491), its run-time packages
+ *                               # installed (SMD-5376)
+ *   check-github-app            # the App as decision 13 needs it, and the rulesets its first publish waits on
+ *                               # (network; gh for rulesets)
+ *   schedule [--publish]        # the launchd job, a tick every 15 minutes (cut 3c-3)
+ *   unschedule [--now]          # the job unloaded and its plist deleted
+ *
+ * The self-check alone needs no flag: it runs offline, on fixtures of its own.
+ *
+ *   bun scripts/agent-runner/setup.ts --self-check
  */
 
 import { spawnSync } from "node:child_process";
@@ -57,7 +63,7 @@ import { KEY_FILES, KEY_SHAPES, noRedirect, parseConfig, privateDirProblem, read
 import { NOT_JSON, SAFE_REQUEST, TIME_LIMITS, jsonOf, type Config, type Fetch } from "./facts.ts";
 import { APP_KEY_FILE, APP_PERMISSIONS, PEM_SHAPE, appJwt, botLogin, canSign, installationRepos, installationToken, revokeToken, said, type App } from "./github.ts";
 import { fixtureGit } from "./fixture-git.ts";
-import { START_FLAGS } from "./guard.ts";
+import { START_FLAGS, startFlagsProblem } from "./guard.ts";
 import { isDefaultLimits, limitsText, limitsWarnings } from "./gates.ts";
 import type { GitRun } from "./gate.ts";
 import { CLAUDE_DIR, INSTALL_DIR, INSTALL_MAKING, INSTALL_REF, TIDY_PENDING, claudeVersion, copyClaude, hostNow, makeInstall, packagesLine, runPackagesProblem, scriptsProblem, stampReport } from "./install.ts";
@@ -2087,6 +2093,40 @@ export function selfCheck(): number {
       installValue(dir, "linear", FAKE.linear);
       ok((statSync(join(dir, "linear.key")).mode & 0o777) === 0o600, "an existing 0644 key is rewritten 0600");
     });
+
+    section("every command but the self-check refuses a start without the runner's three flags (startRefusal, SMD-5376 PR 2b)", () => {
+      const COMMANDS = ["dirs", "install", "verify", "claude", "checkout", "check-github-app", "schedule", "unschedule"];
+      ok(COMMANDS.every((c) => startRefusal(c, [...START_FLAGS]) === null) && startRefusal("--self-check", []) === null, "started with the three, no command is refused; the self-check is not refused with none, as CI starts it");
+      ok([["--smol", "--hot", "--watch"], ["--no-env-file", "--config=/dev/null.toml", "--no-install"], [] as string[]].every((flags) => [...COMMANDS, undefined, "no-such-command"].every((c) => startRefusal(c, flags) !== null)) && startRefusal("--self-check=x", []) !== null && startRefusal("--self-checks", []) !== null, "three flags that are not the three, a flag that only begins as one of them, and none at all are each refused; and an argument that only begins as --self-check is no self-check");
+      for (const flag of START_FLAGS) {
+        const lacking = START_FLAGS.filter((f) => f !== flag);
+        ok([...COMMANDS, undefined, "no-such-command", "--help"].every((c) => startRefusal(c, lacking) !== null && startRefusal(c, lacking) === startFlagsProblem(lacking)) && (startFlagsProblem(lacking) ?? "").includes(`(this start had no ${flag})`), `a start with every flag but ${flag} is refused whatever the command, none and one this file doesn't have among them, in the one check's words`);
+      }
+      const told = usage();
+      const S = `bun ${START_FLAGS.join(" ")} scripts/agent-runner/setup.ts`;
+      ok(told === ["usage:", `  ${S} dirs`, `  ${S} install <${WHICHES.join("|")}> [--stdin]`, `  ${S} verify`, `  ${S} claude <path to a Claude Code binary>`, `  ${S} checkout [--commit <full commit id>]`, `  ${S} check-github-app`, `  ${S} schedule [--publish]`, `  ${S} unschedule [--now]`, "  bun scripts/agent-runner/setup.ts --self-check   (the self-check alone needs no flag)"].join("\n") && COMMANDS.every((c) => told.includes(`\n  ${S} ${c}`)), "the usage, word for word: each of the eight commands as it is started, with the three flags and its arguments, and the self-check with none, its line saying so");
+      // The command's own block, started for real: on a home of this check's own, with `dirs`, which makes a directory
+      // under that home and no more, with a command this file doesn't have, and with none. A refused start has run no
+      // command. Bun's own cache is kept out of that home, so the home shows what a start made: nothing when it is
+      // refused, and the directory under the control.
+      const home = join(root, "start-home");
+      mkdirSync(home, { mode: 0o700 });
+      const made = join(home, ".config", "open-brain", "agent-runner");
+      const started = (flags: readonly string[], ...args: string[]): { code: number | null; out: string; err: string } => {
+        const r = Bun.spawnSync([process.execPath, ...flags, join(import.meta.dir, "setup.ts"), ...args], { cwd: home, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, TMPDIR: root, NO_COLOR: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" }, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 60_000, killSignal: "SIGKILL" });
+        return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString().trim() };
+      };
+      const saidFor = (flags: readonly string[]): string => `${startFlagsProblem(flags)}\n${usage()}`;
+      const refusedStarts = START_FLAGS.map((flag) => started(START_FLAGS.filter((f) => f !== flag), "dirs"));
+      ok(refusedStarts.every((r, k) => r.code === 2 && r.out === "" && r.err === saidFor(START_FLAGS.filter((f) => f !== START_FLAGS[k]))) && readdirSync(home).length === 0, `\`dirs\` started for real with any one of the three flags gone exits 2 on the one check's words and then the usage, and has made nothing under its home (${refusedStarts.map((r) => r.code).join(", ")})`);
+      const bareStarts = [started([], "dirs"), started([], "dirs", "--self-check"), started([]), started(START_FLAGS.slice(0, 1), "dirs")];
+      ok(bareStarts.every((r) => r.code === 2 && r.out === "") && bareStarts.slice(0, 3).every((r) => r.err === saidFor([])) && bareStarts[3].err === saidFor(START_FLAGS.slice(0, 1)) && readdirSync(home).length === 0, `so is \`dirs\` with no flag at all, as the README gave it until this change, with --self-check written after it, with one flag of the three, and a start with no command and no flag: nothing made (${bareStarts.map((r) => r.code).join(", ")})`);
+      const unknownBare = started(START_FLAGS.slice(0, 2), "no-such-command");
+      const unknownWhole = started(START_FLAGS, "no-such-command");
+      ok(unknownBare.code === 2 && unknownBare.err === saidFor(START_FLAGS.slice(0, 2)) && unknownWhole.code === 2 && unknownWhole.err === usage(), "a command this file doesn't have is told the flags first, and the usage alone once it has them");
+      const flagged = started(START_FLAGS, "dirs");
+      ok(flagged.code !== 2 && existsSync(join(made, "claims")), `the control: with the three, the same \`dirs\` on the same home makes the directory, so the refusal is what kept it unmade (exit ${flagged.code})`);
+    });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -2105,6 +2145,37 @@ const realLaunchctl: Launchctl = (args) => {
   return { code: r.status, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
 };
 
+/**
+ * What a start with no command, or one this file doesn't have, is told, and what follows a refusal: each command, as
+ * it is started.
+ */
+export function usage(): string {
+  const start = `bun ${START_FLAGS.join(" ")} scripts/agent-runner/setup.ts`;
+  return `usage:
+  ${start} dirs
+  ${start} install <${WHICHES.join("|")}> [--stdin]
+  ${start} verify
+  ${start} claude <path to a Claude Code binary>
+  ${start} checkout [--commit <full commit id>]
+  ${start} check-github-app
+  ${start} schedule [--publish]
+  ${start} unschedule [--now]
+  bun scripts/agent-runner/setup.ts --self-check   (the self-check alone needs no flag)`;
+}
+
+/**
+ * Why a start of this file is refused, or null: every command but the self-check needs the runner's three flags
+ * (guard.ts startFlagsProblem). `setup.ts` holds the keys' directory and moves the install, and is started by hand: a
+ * `.env` or a `bunfig.toml` where the operator stands can load code into it, and without the third flag Bun fetches a
+ * package it can't find (SMD-5376 PR 2b). The self-check reads no key and no state, and CI starts it bare. Asked
+ * before any command is acted on, whatever the command, none and one this file doesn't have among them: a start that
+ * is refused has run no command, with no directory made and no key read. It is no boundary: Bun has read the `.env`
+ * and the `bunfig.toml` by then, and the refusal makes such a start fail aloud.
+ */
+export function startRefusal(cmd: string | undefined, execArgv: readonly string[]): string | null {
+  return cmd === "--self-check" ? null : startFlagsProblem(execArgv);
+}
+
 if (import.meta.main) {
   const [cmd, ...rest] = process.argv.slice(2);
   const fail = (msg: string): never => {
@@ -2112,6 +2183,9 @@ if (import.meta.main) {
     process.exit(2);
   };
 
+  // With the usage after it: the refusal names the flags, and the usage shows where they go.
+  const refused = startRefusal(cmd, process.execArgv);
+  if (refused !== null) fail(`${refused}\n${usage()}`);
   if (cmd === "--self-check") process.exit(selfCheck());
 
   if (cmd === "dirs") {
@@ -2244,14 +2318,5 @@ if (import.meta.main) {
     process.exit(done.ok ? 0 : 1);
   }
 
-  fail(`usage:
-  bun scripts/agent-runner/setup.ts dirs
-  bun scripts/agent-runner/setup.ts install <${WHICHES.join("|")}> [--stdin]
-  bun scripts/agent-runner/setup.ts verify
-  bun scripts/agent-runner/setup.ts claude <path to a Claude Code binary>
-  bun scripts/agent-runner/setup.ts checkout [--commit <full commit id>]
-  bun scripts/agent-runner/setup.ts check-github-app
-  bun scripts/agent-runner/setup.ts schedule [--publish]
-  bun scripts/agent-runner/setup.ts unschedule [--now]
-  bun scripts/agent-runner/setup.ts --self-check`);
+  fail(usage());
 }

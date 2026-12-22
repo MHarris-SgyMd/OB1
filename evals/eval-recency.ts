@@ -51,7 +51,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadEnv } from "./env.ts";
-import { embed, parseSpec } from "./lib.ts";
+import { embed, parseSpec, toVector } from "./lib.ts";
 import { loadLinearCorpus, insertLinearThought, linearThoughtId, linearVectorCachePath, cachedDocumentVectors, type LinearDoc } from "./linear-corpus.ts";
 import { strideSample } from "./identifiers.ts";
 import { requireDatabaseUrl, resetSchema } from "../db/test-support.ts";
@@ -72,8 +72,6 @@ const SETTINGS: Setting[] = [
   { name: "as shipped — 10 results, threshold 0.5, what search and search_thoughts send", n: 10, threshold: 0.5 },
   { name: "unbounded — 100 results, threshold −1, comparable to eval-real", n: 100, threshold: -1 },
 ];
-
-const lit = (v: number[]) => `[${v.join(",")}]`;
 
 // ── Load: bodies as thoughts, with real vectors and real dates ───────────────
 
@@ -96,7 +94,7 @@ const { vectors: titleVectors, embedded: titlesEmbedded } = await cachedDocument
 });
 await resetSchema(URL_, { dim: DIM, model: spec.name });
 const sql = new SQL({ url: URL_, max: 4 });
-for (const d of docs) await insertLinearThought(sql, d, lit(vectors[d.id]), body(d), d.createdAt);
+for (const d of docs) await insertLinearThought(sql, d, toVector(vectors[d.id]), body(d), d.createdAt);
 await sql.unsafe("VACUUM ANALYZE thoughts");
 const loaded = new Set<string>((await sql`SELECT metadata->>'issue' AS issue FROM thoughts`).map((r: { issue: string }) => r.issue));
 console.log(`  loaded ${loaded.size} thoughts (${embedded} bodies and ${titlesEmbedded} titles embedded now, the rest from cache) in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
@@ -147,7 +145,7 @@ const blendExpr = (w: number, h: number) => `recency_score(1 - (embedding <=> $1
 // (The narrow-window arm below uses the same function over the nearest 4N.)
 
 async function raw(q: Query): Promise<Raw> {
-  const qv = lit(titleVectors[q.want]);
+  const qv = toVector(titleVectors[q.want]);
   const out: Raw = { fn: {}, was: {}, oracle: {}, narrow: {} };
   for (const s of SETTINGS) {
     out.fn[s.name] = {};

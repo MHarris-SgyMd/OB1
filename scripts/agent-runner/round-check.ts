@@ -29,7 +29,7 @@ const TICKET = "SMD-9";
 const MAINTAINER = "11111111-2222-3333-4444-555555555555";
 const RULES: ReworkRules = { reworkLabelId: "L-rework", readyLabelId: "L-ready", handedBackLabelId: "L-handed", maintainerId: MAINTAINER, maintainerLogin: "MHarris-SgyMd", botLogins: ["ob1-agent-runner[bot]"], rounds: 2, runnerHolder: "agent-runner" };
 const add = (iso: string, labels: string[]): HistoryEntry => ({ createdAt: iso, updatedAt: iso, actorId: MAINTAINER, botActor: null, addedLabelIds: labels, updatedDescription: false, titleChanged: false });
-const ticketFor = (): Ticket => ({ identifier: TICKET, title: "ticket SMD-9", priority: 3, createdAt: "2026-12-01T00:00:00Z", stateType: "started", stateName: "In Progress", assigneeId: null, delegateId: null, labelIds: ["L-ready", "L-rework"], history: [add("2026-12-10T09:00:00Z", ["L-ready"]), add("2026-12-17T12:00:00Z", ["L-rework"])], historyComplete: true, blockers: [], blockersComplete: true });
+const ticketFor = (): Ticket => ({ identifier: TICKET, title: "ticket SMD-9", titleSha256: "", descriptionSha256: null, priority: 3, createdAt: "2026-12-01T00:00:00Z", stateType: "started", stateName: "In Progress", assigneeId: null, delegateId: null, labelIds: ["L-ready", "L-rework"], history: [add("2026-12-10T09:00:00Z", ["L-ready"]), add("2026-12-17T12:00:00Z", ["L-rework"])], historyComplete: true, blockers: [], blockersComplete: true });
 
 export async function selfCheck(): Promise<number> {
   let passed = 0;
@@ -297,6 +297,27 @@ export async function selfCheck(): Promise<number> {
       // Review pass 3: each round number once, the list's last entry for it.
       const twice = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, null, "no"), round(1, "2026-12-15T12:00:00Z", true, P1, "yes")] }), "file", true);
       ok(twice.rounds === 1 && twice.pushedHead === P1 && twice.lastReadAt === "2026-12-15T12:00:00Z", `two entries for round 1 count one round, the later entry's (${JSON.stringify(twice)})`);
+      // PR 2b review pass 3 (the maintainer's call, 2026-12-18): a round that ended `again` (agent-rework added again
+      // mid-round) counts not toward the cap, though its session started; one that wrote a head is counted all the same.
+      const again: ReworkRound = { ...round(2, "2026-12-16T10:00:00Z", true, null), again: true, endedAt: "2026-12-16T11:00:00Z", ended: "agent-rework added again" };
+      const withAgain = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), again] }), "file", true);
+      ok(withAgain.rounds === 1 && withAgain.pushedHead === P1 && withAgain.lastReadAt === "2026-12-15T10:00:00Z", `a round that ended \`again\` is no round toward the cap, and moves neither the head nor the window (${JSON.stringify(withAgain)})`);
+      const capHeld = (r: ReturnType<typeof publishedRun>) => reworkFirstReasons(ticketFor(), [r], RULES).reasons.some((x) => x.includes("the most limits.reworkRounds allows"));
+      ok(!capHeld(withAgain) && capHeld(publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), round(2, "2026-12-16T10:00:00Z", true, null)] }), "file", true)), "so a second round that ended `again` leaves the cap of 2 open, where the same round without it reaches the cap");
+      const againHead = publishedRun(rec({ rounds: [{ ...again, pushedHead: P2, pushed: "no" }] }), "file", true);
+      ok(againHead.rounds === 1, "a round marked `again` that wrote a head is counted all the same, so its push is read");
+      // An entry that isn't an object (null, a string) makes them unreadable too, never skipped (the second tidy).
+      const notObject = [null, "x"].map((x) => publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), x] as never }), "file", true));
+      ok(notObject.every((p) => p.pushedHead === "" && reworkFirstReasons(ticketFor(), [p], { ...RULES, rounds: 5 }).reasons.some((r) => r.includes("a round's entry unreadable"))), `an entry that isn't an object, null or a string, makes the rounds unreadable and holds the ticket (${JSON.stringify(notObject.map((p) => p.pushedHead))})`);
+      // Review pass 4: the next round's number is past every entry's, counted or not.
+      ok(withAgain.lastN === 2 && withAgain.rounds === 1 && publishedRun(rec({ rounds: [round(3, "2026-12-16T10:00:00Z", false, null)] }), "file", true).lastN === 3, `the highest entry's number is kept apart from the rounds counted, an \`again\` round's and one never started included (${JSON.stringify(withAgain)})`);
+      // Review pass 12: an entry whose number isn't a whole number from 1 within 2^53 makes the rounds unreadable, never
+      // skipped: the head the runner last pushed is unknown, and the rule holds the ticket.
+      const malformed = [1.5, 0, -3, 1e308].map((n) => publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), round(n, "2026-12-16T10:00:00Z", true, P2)] }), "file", true));
+      const malformedHeld = malformed.map((p) => reworkFirstReasons(ticketFor(), [p], { ...RULES, rounds: 5 }).reasons);
+      ok(malformed.every((p) => p.pushedHead === "" && p.pushUnsettled === undefined && p.lastN === undefined) && malformedHeld.every((h) => h.length === 1 && h[0]!.includes("a round's entry unreadable")), `an entry numbered 1.5, 0, -3 or 1e308 makes the rounds unreadable and holds the ticket for that alone (${JSON.stringify(malformedHeld)})`);
+      const whole = publishedRun(rec({ rounds: [round(1, "2026-12-15T10:00:00Z", true, P1), round(2, "2026-12-16T10:00:00Z", true, P2)] }), "file", true);
+      ok(JSON.stringify(whole) === JSON.stringify(two) && whole.lastN === 2 && reworkFirstReasons(ticketFor(), [whole], { ...RULES, rounds: 5 }).reasons.length === 0, "entries of whole numbers from 1 read as before");
     });
 
   } catch (e) {

@@ -9,7 +9,7 @@
 
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { authenticate, bearerOf, canRead, CLIENT_SCOPES, hashKey, headerKeys, parseKeyRecords, queryOf, type AuthConfig, type Principal } from "../auth.ts";
+import { authenticate, bearerOf, canRead, CLIENT_SCOPES, hashKey, headerKeys, isClientScope, parseKeyRecords, queryOf, type AuthConfig, type Principal } from "../auth.ts";
 import type { AgentOutcome } from "../agents.ts";
 import { HEALTH_DEADLINE_MS, SPECS, type Core } from "../core/index.ts";
 import { failure, refusalValue, RETRY_AFTER_SECONDS, type Refusal } from "../core/refusal.ts";
@@ -94,10 +94,10 @@ const STANDING_INPUT = z.object({
 
 /**
  * The digests of the keys a caller may present, as the key list holds them now: each listed key of a caller's scope,
- * and the old single key's. A forwarder's key is no caller's.
+ * and the old single key's. A service's key (a forwarder's, a run key, the coordinator's) is no caller's.
  */
 function callerDigests(cfg: AuthConfig): Set<string> {
-  const digests = new Set(cfg.MCP_ACCESS_KEYS ? parseKeyRecords(cfg.MCP_ACCESS_KEYS).keys.filter((k) => CLIENT_SCOPES.includes(k.scope)).map((k) => k.sha256) : []);
+  const digests = new Set(cfg.MCP_ACCESS_KEYS ? parseKeyRecords(cfg.MCP_ACCESS_KEYS).keys.filter((k) => isClientScope(k.scope)).map((k) => k.sha256) : []);
   if (cfg.MCP_ACCESS_KEY) digests.add(hashKey(cfg.MCP_ACCESS_KEY));
   return digests;
 }
@@ -975,13 +975,14 @@ const wholeFor = <R = Refusal>(p: Principal, r: R): { refusal?: R } => (p.act ? 
  * What a key that cannot read is told of its capture: the fields the MCP tool
  * gives it (render.ts's capture value) — the id, whether its embedding was
  * made, its chunks and context failures, and the word for a provider that did
- * not answer it (SMD-2888) — and not the provider's address, the egress
+ * not answer it (SMD-2888), and `support` (null: SMD-3896's record is refused
+ * such a key) — and not the provider's address, the egress
  * gate's reasons or the extractor's tags (the maintainer's call, SMD-2284
  * review pass 1). A reader is told the whole value.
  */
 type Captured = Extract<Awaited<ReturnType<Core["capture"]>>, { ok: true }>["value"];
 const capturedFor = (p: Principal, v: Captured): object =>
-  canRead(p) ? v : { id: v.id, ...(v.existed === undefined ? {} : { existed: v.existed }), embeddingCall: v.embeddings.allowed, chunks: v.chunks, contextFailures: v.contextFailures, ...(v.vectorFailed ? { vectorFailed: v.vectorFailed.reason } : {}) };
+  canRead(p) ? v : { id: v.id, ...(v.existed === undefined ? {} : { existed: v.existed }), embeddingCall: v.embeddings.allowed, chunks: v.chunks, contextFailures: v.contextFailures, ...(v.vectorFailed ? { vectorFailed: v.vectorFailed.reason } : {}), support: v.support };
 
 /**
  * Where this server's routes sit in the URL its caller used: "" on the mesh,

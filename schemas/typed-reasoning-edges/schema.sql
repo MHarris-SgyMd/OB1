@@ -172,7 +172,7 @@ CREATE TRIGGER trg_thought_edges_updated_at
 -- other on a plain-Postgres brain: readable by its owner and the roles granted.
 -- Grant the role your server connects as instead — from db/:
 --   bun migrate.ts --url postgres://… --grant <role>
--- issues db/config.mjs ROLE_GRANTS' `community` group, which covers this file's
+-- issues db/grants.mjs ROLE_GRANTS' `community` group, which covers this file's
 -- table (SELECT, INSERT, UPDATE, DELETE), its bigserial sequence (USAGE,
 -- SELECT — an INSERT needs it) and EXECUTE on thought_edges_upsert below.
 -- Row-level security: SMD-1716.

@@ -24,6 +24,29 @@
  * found" is a floor (`writtenProblems`): the README, the design page and the files of `WRITTEN_IN_CODE` must be
  * among those read and write the three out, or the row fails.
  *
+ * And every start of a file that refuses, as these files write one, carries the three (SMD-5376 PR 2b,
+ * `writtenStarts`): `bun`, then `setup.ts`'s path and a command, was twelve lines of the README, each one a reader
+ * pastes and the command refuses. A start the file takes with no flag is let be, by the file (`REFUSING`): a
+ * `--self-check` or a `--help`, where the file has one and the word comes first after the file; what follows that
+ * word is not read, but for a second start on the line. A start built in code must not name one of the files in the
+ * first `${…}` after `bun` (`builtStarts`): the tick's own refusal gave `setup.ts verify` so, and no reading of text
+ * saw it. That reader knows the one shape; what each built start prints is pinned by a row of its own file's check.
+ *
+ * The reading is of the forms these files are written in and is no parser of a shell line. Not read: a start with no
+ * path (`cd` there first; limits.ts tells of two so, in a comment) or with its path cut short (probes.ts's usage of
+ * its one probe); one with a line break, an option's value as a word of its own, or an option with a quote in it,
+ * between `bun` and the file; one that is not the word `bun` (`bunx`, a variable); a path with a blank in it, a file
+ * named in another case or without its `.ts`; and a command named in a sentence without `bun`, which is a name. Under
+ * "none refused" are two counts, each asked exactly (`README_SETUP_STARTS`, `README_BARE_STARTS`): a README line
+ * rewritten in a form that is not read is a line fewer, and a line added is one more, so the number is set with the
+ * line. To name a refused start on purpose, in a warning, write it without `bun`. This file writes no such line
+ * itself: its probes are put together from parts.
+ *
+ * Its first rows are of the start a self-check makes of itself with the flags (install.ts `startedAgainWithFlags`,
+ * SMD-5374 PR 2): they are here because this check never makes that start, so its exit is its own, and first
+ * because the measure below ends the check early where it can't be made. Their script is started with this check's
+ * own environment, its PATH changed: it asks no registry, having no package to find.
+ *
  * A check of its own because it needs a loopback socket. A sandbox that denies loopback, as a worker's does, can't
  * run it, and the dry run's self-check stays one such a sandbox can. CI runs it. Nothing here reaches the real
  * registry: the children get an environment of this check's own.
@@ -35,6 +58,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { START_FLAGS, startFlagsProblem } from "./guard.ts";
+import { CHECK_RESTARTED } from "./install.ts";
 
 /** A package no install holds and no registry has a reason to serve. */
 const MISSING_PACKAGE = "ob1-agent-runner-self-check-no-such-package";
@@ -55,10 +79,11 @@ function nodeModulesAbove(dir: string): string[] {
 /** The runner's README, from this file. */
 const RUNNER_README = join(import.meta.dir, "README.md");
 /**
- * The files whose code writes the flags out in a string (a usage line, a `--help`, a refusal's command): they must be
+ * The files that write the flags out: in a string of their code (a usage line, a `--help`, a refusal's command) or,
+ * where START_FLAGS builds that string, in the first line (`suites.ts`) and a comment too (`setup.ts`). They must be
  * among the files read, or the reading read no code.
  */
-const WRITTEN_IN_CODE = ["tick.ts", "live-run.ts", "probes.ts", "suites.ts"].map((f) => join(import.meta.dir, f));
+const WRITTEN_IN_CODE = ["tick.ts", "live-run.ts", "probes.ts", "suites.ts", "setup.ts"].map((f) => join(import.meta.dir, f));
 /**
  * The runner's design page, from this file: written as one path, so the checker's reading of which code names a
  * document sees it (check 47).
@@ -75,6 +100,92 @@ export function shortForms(text: string, flags: readonly string[]): string[] {
   const found: string[] = [];
   for (let at = text.indexOf(head); at >= 0; at = text.indexOf(head, at + 1)) {
     if (!text.startsWith(whole, at)) found.push(text.slice(Math.max(0, text.lastIndexOf("\n", at) + 1), at + head.length + 30).trim().slice(-160));
+  }
+  return found;
+}
+
+/**
+ * The files whose commands refuse a start without the flags (the seven of SMD-5376 PR 1, and PR 2b's two), each with
+ * the arguments it takes with none. Written by hand from each file's own command: `setup.ts` has no `--help`, and the
+ * checks' probe, the guard and `suites.ts` have neither. A row holds the names to the directory, and each word to the
+ * file's own text and to `BARE_WORDS`: that a file writes a word somewhere says little, every option being so
+ * written. A file or a word added here moves with it: the sentence of the README, and of the design page, that says
+ * which commands refuse and what each takes bare; the line of the self-check's `lines` for that file and word, which
+ * is read with this list; `README_BARE_STARTS`, where the README then gives the start; the file's own rows; and, for
+ * a tenth file, the 9 the row asks for. A third bare word goes into `BARE_WORDS` first, and into the row that holds
+ * that list to two.
+ */
+export const REFUSING: Readonly<Record<string, readonly string[]>> = {
+  "dry-run.ts": ["--self-check", "--help"],
+  "tick.ts": ["--self-check", "--help"],
+  "live-run.ts": ["--self-check", "--help"],
+  "report.ts": ["--self-check", "--help"],
+  "probes.ts": ["--self-check", "--help"],
+  "setup.ts": ["--self-check"],
+  "checks-probe.ts": [],
+  "guard.ts": [],
+  "suites.ts": [],
+};
+
+/** The only arguments a refusing file takes with no flag. */
+export const BARE_WORDS: readonly string[] = ["--self-check", "--help"];
+/**
+ * The README's whole starts of `setup.ts`, and its starts of the nine taken with no flag, counted: what stands under
+ * "none refused". The row asks for each number exactly. One fewer, and a line was dropped, rewritten in a form the
+ * reading doesn't see or, a bare one, given the flags; one more, and a line was added: the number is set with the
+ * line. A count is all it is: a line added and another rewritten unread in one change leave it as it was.
+ */
+export const README_SETUP_STARTS = 16;
+export const README_BARE_STARTS = 4;
+
+/**
+ * A start as a text writes it: the file, its line from `bun` on (cut short), whether its options hold the three, and
+ * whether the file takes it with none.
+ */
+export type WrittenStart = { file: string; line: string; whole: boolean; excused: boolean };
+
+/**
+ * Each start of a refusing file that `text` writes: `bun`, a `run` or none, the options before the file, and the file
+ * by a path that ends in `scripts/agent-runner/<file>` (quoted or not, with a directory before it or none, a `//` in
+ * it, or a `./` before `scripts` or before the file's name). A period after the file ends a sentence; `<file>.bak` is
+ * another file. What follows on its line is looked at and not taken, so a second start on the line is read too.
+ *
+ * `whole` when the options hold each of `flags`, in any order. `excused` when the first word after the file, a blank
+ * between them, is one `refusing` lists for it, whole. The word ends at a blank, a quote or a backtick, a `)` or a
+ * `]`, a shell's `;`, `|`, `&` or `>`, the line's end, or a period or a comma that a blank or the line's end follows,
+ * so `--self-check=x`, `--help-me` and `--self-check,verify` are not it. The list is short on purpose and errs to a
+ * refusal that names the line: a bare word followed by a string's `\n`, by a colon, or by a period and then a closing
+ * quote or bracket is read as refused, though the start works. Write a blank or a backtick after the word.
+ */
+export function writtenStarts(text: string, flags: readonly string[], refusing: Readonly<Record<string, readonly string[]>>): WrittenStart[] {
+  const found: WrittenStart[] = [];
+  for (const m of text.matchAll(/\bbun[ \t]+(?:run[ \t]+)?((?:-[^\s`"']+[ \t]+)*)["']?(?:[^\s`]*\/)?scripts\/+agent-runner\/+(?:\.\/+)*([a-z-]+\.ts)(?![\w-]|\.\w)["']?(?=([^\n`]{0,60}))/g)) {
+    const file = m[2] as string;
+    if (!Object.hasOwn(refusing, file)) continue;
+    const options = (m[1] as string).trim().split(/[ \t]+/);
+    const next = /^[ \t]+(-[\w-]+)(?=$|[\s"');|&>\]]|[.,](?:\s|$))/.exec(m[3] as string)?.[1] ?? "";
+    found.push({ file, line: (m[0] + (m[3] as string)).trim().slice(0, 120), whole: flags.every((f) => options.includes(f)), excused: (refusing[file] as readonly string[]).includes(next) });
+  }
+  return found;
+}
+
+/** Of those, the ones a reader pastes and the command refuses. */
+export const refusedStarts = (starts: readonly WrittenStart[]): string[] => starts.filter((s) => !s.whole && !s.excused).map((s) => s.line);
+
+/**
+ * The starts a `.ts` text builds in a template: `bun`, one blank, and a `${…}` that names one of the refusing files
+ * in double quotes, by its name alone or at the end of a path (the shape the install's own printed commands have).
+ * What such a line prints has no flag before the file. A piece that holds the flags too is refused all the same, and
+ * so is a start with a `--self-check` after it: a built start is given the flags whatever follows. What follows is
+ * looked at and not taken, so a second one on a line is read. One shape alone: the flags given short, the file by a
+ * constant, a concatenation and `${process.execPath}` for `bun` are not read. What a built start prints is pinned by
+ * its own file's check: tick-check.ts holds the tick's, setup.ts and live-run-check.ts the install's, and
+ * schedule-check.ts the job's.
+ */
+export function builtStarts(text: string, refusing: Readonly<Record<string, readonly string[]>>): string[] {
+  const found: string[] = [];
+  for (const m of text.matchAll(/\bbun \$\{([^}]*)\}(?=([^`\n]{0,40}))/g)) {
+    if (Object.keys(refusing).some((f) => (m[1] as string).includes(`"${f}"`) || (m[1] as string).includes(`/${f}"`))) found.push((m[0] + (m[2] as string)).slice(0, 120));
   }
   return found;
 }
@@ -106,6 +217,52 @@ export async function selfCheck(): Promise<number> {
     return failed ? 1 : 0;
   };
 
+  console.log("A self-check that needs the flags starts itself again with them, once (install.ts startedAgainWithFlags)");
+  // On a script of a few lines, so that a break in the helper can start no chain of checks; and in this check, which
+  // never starts itself again: in one that does, a helper that lost its start's exit would turn these rows' own
+  // failure into a pass (review pass 2). Where it has the flags the script notes the start in a file, prints its
+  // argument, a word of its environment and whether its mark names its parent, says a line on stderr, and exits 7
+  // (or ends itself by a signal when asked); where the start it made of itself exited 7, it exits 70. It is started
+  // with a PATH that holds no bun, so the start it makes is of this Bun by its own path.
+  let restartDir: string | null = null;
+  try {
+    restartDir = mkdtempSync(join(tmpdir(), "obr-restart-"));
+  } catch (e) {
+    ok(false, `a temp directory for the restart's script: none could be made (${String((e as Error)?.message ?? e).slice(0, 200)})`);
+  }
+  if (restartDir !== null) try {
+    const script = join(restartDir, "restart.ts");
+    const starts = join(restartDir, "starts");
+    writeFileSync(script, [
+      'import { appendFileSync } from "node:fs";',
+      `import { startedAgainWithFlags } from ${JSON.stringify(join(import.meta.dir, "install.ts"))};`,
+      "const again = startedAgainWithFlags();",
+      "if (again !== null) process.exit(again === 7 ? 70 : again);",
+      'appendFileSync(process.argv[3], "x");',
+      "console.log(`flagged, with ${process.argv[2]} and ${process.env.OBR_RESTART_WORD}, its mark its parent's: ${process.env." + CHECK_RESTARTED + " === String(process.ppid)}`);",
+      'console.error("flagged, and said on stderr");',
+      'if (process.argv[2] === "a signal") process.kill(process.pid, "SIGKILL");',
+      "process.exit(7);",
+    ].join("\n"));
+    const started = (arg: string, env: Record<string, string>): { code: number | null; out: string; err: string; starts: number } => {
+      writeFileSync(starts, "");
+      const r = Bun.spawnSync([process.execPath, script, arg, starts], { stdio: ["ignore", "pipe", "pipe"], timeout: CHILD_MS, env: { ...(process.env as Record<string, string>), PATH: "/nonexistent", OBR_RESTART_WORD: "a word", ...env } });
+      return { code: r.exitCode, out: r.stdout.toString(), err: `${r.stderr.toString()}${r.exitedDueToTimeout ? ` (ended at this check's limit, ${CHILD_MS / 1000} s)` : ""}`, starts: readFileSync(starts, "utf8").length };
+    };
+    const bare = started("an argument", {});
+    ok(bare.code === 70 && bare.out === "flagged, with an argument and a word, its mark its parent's: true\n" && bare.err === "flagged, and said on stderr\n" && bare.starts === 1, `a self-check started without the flags starts itself again with them, once, with its arguments, its environment and the mark that names it, its output and its errors where the first start's go, and gives that start's exit (exit ${bare.code}, ${bare.starts} start(s): ${(bare.out + bare.err).slice(0, 200)})`);
+    const marked = started("an argument", { [CHECK_RESTARTED]: String(process.pid) });
+    ok(marked.code === 2 && marked.starts === 0 && marked.out === "" && marked.err.includes(`${CHECK_RESTARTED} is set to its parent's pid`), `one started without them whose mark names its own parent, as the start a self-check made of itself is, refuses and starts nothing more (exit ${marked.code}, ${marked.starts} start(s))`);
+    // Pid 0 is no process's parent, wherever this runs (a "1" here would be the parent itself in a container whose
+    // first process this check is; review pass 2).
+    const inherited = started("an argument", { [CHECK_RESTARTED]: "0" });
+    ok(inherited.code === 70 && inherited.starts === 1, `a mark that names another process, as one inherited from a restarted check above it, refuses nothing: the start is made (exit ${inherited.code}: ${inherited.err.slice(0, 160)}; review pass 1)`);
+    const ended = started("a signal", {});
+    ok(ended.code === 1 && ended.starts === 1 && ended.err.includes("SIGKILL"), `a start of itself that a signal ended gives a failing exit, and the signal is said (exit ${ended.code}: ${ended.err.slice(0, 400)})`);
+  } finally {
+    rmSync(restartDir, { recursive: true, force: true });
+  }
+
   console.log("Started with the runner's flags, Bun fetches no package an import can't find");
   ok(START_FLAGS.includes(NO_INSTALL) && START_FLAGS.length === 3, `the runner's start flags are three, ${NO_INSTALL} among them`);
 
@@ -134,6 +291,87 @@ export async function selfCheck(): Promise<number> {
   ok(written.unread.length === 0 && written.short.length === 0, written.unread.length
     ? `how the flags are written down could not be read: ${written.unread.join(" and ")} must be here and write the three out, and ${written.unread.length === 1 ? "was" : "were"} not read or ${written.unread.length === 1 ? "doesn't" : "don't"}`
     : `no file of the runner's, nor its design page, writes the two older flags, one after the other, without the rest (${files.length} files read)${written.short.length ? `: ${written.short.slice(0, 5).join(" | ")}` : ""}`);
+
+  // Every start of a file that refuses carries the three, or is one the file takes with none (SMD-5376 PR 2b:
+  // setup.ts's twelve README lines had no flag).
+  const at = (file: string, prefix = ""): string => `${prefix}scripts/agent-runner/${file}`;
+  const NAMES = Object.keys(REFUSING);
+  const [SETUP, TICK, SUITES] = ["setup.ts", "tick.ts", "suites.ts"];
+  const lines: [string, string][] = [
+    [`bun ${at(SETUP)} verify`, "refused"],
+    [`bun ${whole} ${at(SETUP)} verify`, "whole"],
+    [`bun ${[...START_FLAGS].reverse().join(" ")} --smol ${at(SETUP)} verify`, "whole"],
+    [`bun --no-install ${at(SETUP)} verify`, "refused"],
+    [`bun --no-env-file --no-install ${at(SETUP)} verify`, "refused"],
+    [`bun ${at(SETUP)} ${whole} verify`, "refused"],
+    [`bun run ${at(SETUP)} verify`, "refused"],
+    [`bun  \t${at(SETUP)} verify`, "refused"],
+    [`bun "${at(SETUP, "$R/")}" verify`, "refused"],
+    [`bun ${at(TICK, "/x/install/")} --claude y`, "refused"],
+    [`bun ${at(SETUP)} --self-check`, "excused"],
+    [`bun ${at(SETUP)} --self-check dirs`, "excused"],
+    [`bun ${at(SETUP)} --help`, "refused"],
+    [`bun ${at(SETUP)} --self-checks`, "refused"],
+    [`bun ${at(SETUP)} --self-check=x`, "refused"],
+    [`bun ${at(SETUP)} verify --self-check`, "refused"],
+    [`bun ${at(TICK)} --help`, "excused"],
+    [`bun ${at(SUITES)} --self-check`, "refused"],
+    [`bun ${at("brief-check.ts")}`, "unread"],
+    [`bun ${at("setup.tsx")} verify`, "unread"],
+    [`bun ${at("setup.ts.bak")} verify`, "unread"],
+    [`Then run bun ${at(SETUP)}.`, "refused"],
+    [`bun ${whole} ${at(SETUP)} dirs && bun ${at(SETUP)} verify`, "whole+refused"],
+    [`bun ${at(TICK)} --help | head -1; bun ${at(TICK)} --publish`, "excused+refused"],
+    [`bun run  ${at(SETUP)} verify`, "refused"],
+    [`bun -i ${at(SETUP)} verify`, "refused"],
+    [`bun ${START_FLAGS[0]}  ${START_FLAGS[1]}\t${START_FLAGS[2]} ${at(SETUP)} verify`, "whole"],
+    [`bun ${START_FLAGS[0]} ${START_FLAGS[1]}.toml ${START_FLAGS[2]} ${at(SETUP)} verify`, "refused"],
+    [`bun '${at(SETUP, "/x/")}' verify`, "refused"],
+    [`bun "$R"/${at(SETUP)} verify`, "refused"],
+    [`bun ${["scripts", "", "agent-runner", ".", SETUP].join("/")} verify`, "refused"],
+    [`bun "${at(SETUP, "$R/")}" --self-check`, "excused"],
+    [`bun ${at(SETUP)} --self-check.`, "excused"],
+    [`(bun ${at(TICK)} --help)`, "excused"],
+    [`bun "${at(SETUP)}" verify`, "refused"],
+    [`bun ${whole} '${at(SETUP)}' verify`, "whole"],
+    [`bun "${at(TICK)}" --help`, "excused"],
+    [`bun ${at(SETUP)} --self-check,verify`, "refused"],
+    [`bun "${at(SETUP)}"--self-check`, "refused"],
+  ];
+  const read = lines.map(([line, want]): string => {
+    const got = writtenStarts(line, START_FLAGS, REFUSING);
+    const kind = got.map((s) => (s.whole ? "whole" : s.excused ? "excused" : "refused")).join("+") || "unread";
+    return kind === want && refusedStarts(got).length === want.split("+").filter((k) => k === "refused").length ? "" : `${JSON.stringify(line)} read as ${kind}, ${refusedStarts(got).length} refused, not ${want}`;
+  }).filter((l) => l !== "");
+  const shown = refusedStarts(writtenStarts(`Say: bun ${at(SETUP)} verify now\nand more`, START_FLAGS, REFUSING));
+  ok(read.length === 0 && shown.length === 1 && shown[0] === `bun ${at(SETUP)} verify now`, `${read.length ? `${read.length} of ${lines.length} lines misread (${read.slice(0, 4).join(" | ")}; a line that names a real file is read with REFUSING as it stands): ` : ""}the reader of written starts reads ${lines.length} lines as written here: a start with no flag, with one, with two, with one that only begins as one of the three, with the three after the file, through \`run\`, after two blanks, by a path in quotes of either kind, a directory in them or none, or after a quoted word, with a \`//\` in it or a \`./\` before the file's name, and at a sentence's end is refused; the three in any order, among others, with two blanks or a tab between, is whole; a --self-check or a --help, where the file has one, is let be, a sentence's period or a \`)\` after it, and a word that only begins as one, runs on past a comma, has no blank before it or comes after a command is not; a second start on a line is read after a whole or an excused one; a file that refuses nothing, or only begins as one that does, is not read; and a refused start is shown with the words after it on its line${shown.length === 1 && shown[0] === `bun ${at(SETUP)} verify now` ? "" : ` (shown as ${JSON.stringify(shown)})`}`);
+  ok(NAMES.every((f) => refusedStarts(writtenStarts(`bun ${at(f)} an-argument`, START_FLAGS, REFUSING)).length === 1), "and reads each of the nine by its name, a hyphen in three of them");
+  const builtBare = "bun $" + `{join(import.meta.dir, "${SETUP}")} verify`;
+  const builtWhole = "bun $" + `{START_FLAGS.join(" ")} $` + `{join(import.meta.dir, "${SETUP}")} verify`;
+  ok(builtStarts(`${builtBare}\n${builtWhole}\nbun $` + "{shownText(first)}: said", REFUSING).length === 1 && builtStarts(builtBare, REFUSING)[0] === builtBare && builtStarts(`${builtWhole}; or ${builtBare}`, REFUSING).length === 1 && builtStarts("bun $" + `{first} ${builtBare}`, REFUSING).length === 1 && NAMES.every((f) => builtStarts("bun $" + `{join(import.meta.dir, "${f}")} x`, REFUSING).length === 1) && builtStarts("bun $" + `{shownText(join(here, "scripts/agent-runner/${SETUP}"), 4096)} checkout`, REFUSING).length === 1 && builtStarts("bun $" + `{join(here, "scripts/agent-runner/my-${SETUP}")} x\nbun $` + `{join(here, "scripts/agent-runner/${SETUP}.bak")} x`, REFUSING).length === 0, "the reader of starts built in code finds a template that names one of the nine in the first piece after `bun`, each of the nine by its name, one at the end of a path, and one right after another on its line, and neither one whose first piece is the flags, nor one that names none of them, nor one whose file only ends as one of the nine or goes on after it");
+  // The nine, held to the directory: the files that are started and are no self-check of another file.
+  const started = readdirSync(import.meta.dir).filter((f) => f.endsWith(".ts") && !f.endsWith("-check.ts") && readFileSync(join(import.meta.dir, f), "utf8").includes("import.meta.main")).sort();
+  const firstLine = `#!/usr/bin/env -S bun ${whole}\n`;
+  const nine = NAMES.filter((f) => existsSync(join(import.meta.dir, f))).map((f) => ({ f, text: readFileSync(join(import.meta.dir, f), "utf8") }));
+  const nineWrong = [
+    ...started.filter((f) => !NAMES.includes(f)).map((f) => `${f} is read as a file that can be started (its text holds import.meta.main) and is not in REFUSING`),
+    ...NAMES.filter((f) => !started.includes(f)).map((f) => `${f} is in REFUSING and is not read here as a file that can be started (a .ts file, no -check.ts, whose text holds import.meta.main)`),
+    ...nine.filter((n) => !n.text.includes("startFlagsProblem")).map((n) => `${n.f} does not name startFlagsProblem`),
+    ...nine.filter((n) => !n.text.startsWith(firstLine)).map((n) => `${n.f} does not begin with the line that starts it with the three`),
+    ...nine.flatMap((n) => (REFUSING[n.f] as readonly string[]).filter((word) => !BARE_WORDS.includes(word) || !n.text.includes(`"${word}"`)).map((word) => `${n.f} is listed with ${word}, which is no bare word or not one the file writes in double quotes`)),
+    ...(BARE_WORDS.join() === "--self-check,--help" ? [] : [`BARE_WORDS is ${BARE_WORDS.join(", ")}, and this row holds it to --self-check and --help`]),
+  ];
+  ok(nineWrong.length === 0 && nine.length === 9, `the nine files whose commands refuse are the files of this directory that can be started and are no check of another (${started.length} found, and this row asks for 9); each names the one check, begins with the line that starts it with the three, and is said to take with none only a --self-check or a --help, which it writes${nineWrong.length ? `: ${nineWrong.length} not so, among them ${nineWrong.slice(0, 6).join("; ")}` : ""}`);
+  const starts = files.flatMap((f) => writtenStarts(f.text, START_FLAGS, REFUSING).map((start) => ({ ...start, in: f.name.split("/").slice(-2).join("/") })));
+  const refused = files.flatMap((f) => refusedStarts(writtenStarts(f.text, START_FLAGS, REFUSING)).map((line) => `${f.name.split("/").slice(-2).join("/")}: ${line}`));
+  const built = files.filter((f) => f.name.endsWith(".ts")).flatMap((f) => builtStarts(f.text, REFUSING).map((line) => `${f.name.split("/").slice(-2).join("/")}: ${line}`));
+  const inReadme = starts.filter((start) => start.in === "agent-runner/README.md");
+  const setupWhole = inReadme.filter((start) => start.file === SETUP && start.whole).length;
+  const bare = inReadme.filter((start) => start.excused && !start.whole).length;
+  const counted = setupWhole === README_SETUP_STARTS && bare === README_BARE_STARTS;
+  ok(refused.length === 0 && built.length === 0 && counted, refused.length + built.length > 0 || counted
+    ? `every start of the nine that the reading finds in a file of the runner's or its design page carries the three or is one the file takes with none, and none is built in code in the shape read (${starts.length} starts read in ${files.length} files; of the README's, ${setupWhole} are of ${SETUP} with the three, README_SETUP_STARTS being ${README_SETUP_STARTS}, and ${bare} are taken with no flag, README_BARE_STARTS being ${README_BARE_STARTS})${refused.length + built.length ? `: ${refused.length + built.length} not so, among them ${[...refused, ...built].slice(0, 5).join(" | ")}. In a written start, a --self-check or a --help that REFUSING lists for the file is let be as the first word after it (writtenStarts says where the word ends); a start built in code is given the flags whatever follows; to name a refused start on purpose, write it without \`bun\`` : ""}`
+    : `the README's starts are not as counted: ${setupWhole} of ${SETUP} with the three where README_SETUP_STARTS says ${README_SETUP_STARTS}, and ${bare} taken with no flag where README_BARE_STARTS says ${README_BARE_STARTS}. One fewer: a line was dropped, rewritten in a form the reading doesn't see or, a bare one, given the flags. One more: a line was added. Put the line back, or set the number, in this file`);
 
   let root: string;
   try {

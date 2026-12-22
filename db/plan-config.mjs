@@ -11,11 +11,12 @@
  * defines a function or a column comment, and the recognisers of a shipped
  * body; and the settings that reach every role and the database's row of them.
  *
- * Moved out of config.mjs (SMD-4745), which imports seven of these names back
- * for migrationValues and grantStatements. It imports nothing. Every image that
- * copies config.mjs copies it beside it: the server's
- * (server-portable/Dockerfile), the migrator's (db/Dockerfile) and the
- * orchestration runner's (deploy/orchestration/runner.Dockerfile).
+ * Moved out of config.mjs (SMD-4745), which imports six of these names back
+ * for migrationValues; grants.mjs imports quoteIdent for grantStatements.
+ * plan-config.mjs imports nothing. Every image that copies config.mjs copies
+ * it beside it: the server's (server-portable/Dockerfile), the migrator's
+ * (db/Dockerfile) and the orchestration runner's
+ * (deploy/orchestration/runner.Dockerfile).
  */
 
 /**
@@ -210,7 +211,7 @@ export async function pinPublicFirst(sql) {
  * The bounds as this session sees them: `current_setting` per name, NULL for
  * a placeholder pgvector has not defined yet. One SQL text, with the names
  * inlined as literals (they are this module's constants, not input), so a
- * caller on any client — Bun.sql, PGlite — can run it with `unsafe`/`query`.
+ * caller on any client — Bun.sql, the schema suite's brain — can run it with `unsafe`/`query`.
  */
 export const BOUNDS_IN_FORCE_SQL =
   `SELECT n AS name, current_setting(n, true) AS value FROM unnest(ARRAY[${HNSW_BOUNDS.map((n) => `'${n}'`).join(", ")}]) AS n`;
@@ -833,8 +834,8 @@ export function parseSetConfig(cfg) {
  * returns none (migration 001 then creates it into the first schema on the
  * path). Returns the schema it added, or null.
  *
- * Bun.sql only (a tagged-template client); PGlite loads pgvector into the path
- * itself and does not need this.
+ * Bun.sql only (a tagged-template client); the schema suite's brains, which
+ * create pgvector in `public` through the migrations, do not need this.
  */
 export async function alignVectorSearchPath(sql) {
   const rows = await sql`

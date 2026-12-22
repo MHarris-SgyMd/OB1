@@ -22,10 +22,15 @@ declares HNSW settings that older pgvector rejects.
   refuses, changing nothing, where the path reaches a brain's ledger in another
   schema and `public` holds no brain, or `public` cannot come first
   (test-upgrade [23]).
-- To run `test-schema.ts`: nothing else. It uses PGlite, which is real PostgreSQL
-  17 compiled to WASM — no daemon, no container. Its sections are being cut
-  into parts in `test-schema/`, each on a database of its own (SMD-4732); the
-  file runs the parts in order, and `bun test-schema/part-N.ts` runs one alone.
+- To run `test-schema.ts` or `test-replay.ts`: podman or docker, for a
+  throwaway PostgreSQL 16, the stack's (`./with-postgres.sh bun test-schema.ts`).
+  Each brain is a database it creates and drops on that server
+  (`suite-database.ts`, which refuses any server that is not fresh); they ran on
+  PGlite, PostgreSQL 17 in WASM, until SMD-5549. test-schema's sections are in parts in
+  `test-schema/`, each on a database of its own (SMD-4732); the file runs the
+  parts in order, and `./with-postgres.sh bun test-schema/part-N.ts` runs one
+  alone. A new migration's section goes at the end of the last part, as
+  `test-schema.ts`'s header says.
 - To run `test-live.ts`: podman or docker, for a throwaway container, and
   `bun install` in `../server-portable` as well as here: its [9], like
   `test-search-path.ts`, runs `server-portable/preflight.ts` from that
@@ -284,7 +289,7 @@ only when the core's are clean:
   NOINHERIT, no superuser, holding `SET` on its own plugin's role and nothing
   else. Its password is derived from `OB1_PLUGIN_DB_PASSWORD`, the one secret
   in `deploy/.env`: the hex HMAC-SHA256 of the role's name under it,
-  trimmed as the servers read it (`db/config.mjs`'s `pluginLoginPassword`). A run makes the role with that
+  trimmed as the servers read it (`db/plugin-logins.mjs`'s `pluginLoginPassword`). A run makes the role with that
   password when it is missing, and never changes an existing role's password:
   the servers log in with the one it was made with. A run that would apply a
   plugin's file, or make its login role, without the secret is refused before
@@ -306,7 +311,7 @@ only when the core's are clean:
     (roles are the cluster's, not the dump's), where the dump's
     `ALTER … OWNER` fails. A run that names the plugin makes the role and
     hands it back the schema and every table, view, sequence, routine and
-    type in it that another role owns (`db/config.mjs`'s
+    type in it that another role owns (`db/plugin-logins.mjs`'s
     `pluginForeignOwned`). An `ALTER … OWNER` needs the migrator to own the
     object, or be a superuser.
 - **How a file runs.** Each file runs in its own transaction on the login
@@ -386,11 +391,11 @@ guards against the accident (`plugins/README.md`).
 
 ## Expected outcome
 
-`bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
+`./with-postgres.sh bun test-schema.ts` prints `N assertions: N passed, 0 failed` and `PASS`. The
 wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page has N as main's last run counted it (SMD-3614).
-Against a real database, `bun migrate.ts` reports one hundred and seventy-three (173) migrations applied, and
-`\d thoughts` shows ten columns and thirteen indexes — twelve of our own plus
+Against a real database, `bun migrate.ts` reports one hundred and eighty-one (181) migrations applied, and
+`\d thoughts` shows twelve columns and thirteen indexes — twelve of our own plus
 the primary key, which `\d` also lists. Twelve with `OB1_TRGM_INDEX=off`. `\d
 thought_chunks` shows five columns since 013 added `context`.
 
@@ -419,7 +424,7 @@ thought_chunks` shows five columns since 013 added `context`.
 | `019_match_thoughts_plan_and_rows.sql` | `match_thoughts` redefined with `SET enable_seqscan = off` beside 014's scan mode, and `ROWS 10`; `search_thoughts_keyword` redefined with `ROWS 25`; both bodies carried verbatim. At the shipped width a vector is TOASTed and the planner's seq-scan estimate never counts the detoast reads, so wherever the heap is small — every brain up to some tens of thousands of thoughts, and the ceiling at every size — it chose a sequential scan of the chunk table and, above the default count, of `thoughts`: five to twenty times the buffers the index reads (upstream #469, measured by `bench-plan.ts` at 1,000 to 100,000 rows). The `ROWS` clauses give every composing query the estimate 017's JIT finding was priced without; they live in the defining statements because `CREATE OR REPLACE` resets them | Daemonic Brain |
 | `020_match_thoughts_recency.sql` | `match_thoughts(…, recency_weight float DEFAULT 0, half_life_days float DEFAULT 90)`: the rows are ordered by a new `score` column — `recency_score()`, `similarity · (1 − w) + 0.5^(age_days / half_life) · w`, equal to `similarity` at weight 0, then by id — computed over the candidates the HNSW scan already produced, with the threshold still on the raw similarity and the candidate window four times wider under a weight. The 4-argument function is **dropped**, not overloaded (a second form beside it would make every 4-argument call `function is not unique`); `search_thoughts_hybrid` likewise, redefined to pass the weight through and rank its vector arm on `score`. 019's clauses carried, and each old function's ACL replayed across the DROP. Measured on the corpus (`evals/eval-recency.ts`): a weight lowers MRR on a relevance task at every setting, so the default stays 0 and the ChatGPT `search` sends 0 | Daemonic Brain; upstream `schemas/recency-boosted-match-thoughts` for the formula |
 | `021_embedding_model_per_row.sql` | `thoughts.embedding_model` — the model that produced each vector, written by the same statement as the vector (the label follows the vector; NULL is unknown, and the only backfill is from evidence — a row a finished pass wrote and nothing wrote since is labelled from its claim). `upsert_thought` reads it from the payload envelope beside the actor; `update_thought` takes it as an eighth parameter, the 7-argument form **dropped** first (an overload beside it would make every 7-argument call `function is not unique`), the old ACL replayed. `reembed.ts` builds its pool from the rows not at the target under the model's own key (every thought under a `--job` backfill key) and returns a finished row whose thought moved; preflight's `vector models` reads the corpus by label and `edit signature` checks the form — see below | Daemonic Brain |
-| `022_capture_replaces_chunks.sql` | The 3-arg `upsert_thought` redefined (021's body; the row's label read and the row locked before the write, one block added): a re-capture's chunk rows stay while the label vouches for them — the row's vector labelled with a model and the arriving vector labelled with the same one — and go otherwise (a label unknown on either side, or another model); no vector arriving keeps them. Until then a thought captured with windows and re-captured through that form — the path every chunkless capture takes: both stores, the Edge Function server, any PostgREST caller — kept the windows of a vector it no longer had, and since 021 under a label that said it was at the new model. No column, no signature change, no backfill (a stale window cannot be told from a live one; a `--job` pass regenerates them — and a brain upgraded through 021 without a finished pass should run one first: an unlabelled row's windows go on its first chunkless re-capture, since nothing vouches for them). The DELETE runs as the calling role, which needs DELETE on `thought_chunks`; the row is locked `FOR NO KEY UPDATE`, ordered against `update_thought` and not against the foreign keys' `KEY SHARE`. The body carries the `ob1:vector-replaces-chunks` sentinel, which preflight's `atomic capture` warns without — 021 re-applied by hand puts 021's body back — and `write privileges` refuses a role missing any of the capture path's table privileges (`thought_chunks` DELETE among them; see [Grants for a capturing role](#grants-for-a-capturing-role)), printing the GRANT | Daemonic Brain |
+| `022_capture_replaces_chunks.sql` | The 3-arg `upsert_thought` redefined (021's body; the row's label read and the row locked before the write, one block added): a re-capture's chunk rows stay while the label vouches for them — the row's vector labelled with a model and the arriving vector labelled with the same one — and go otherwise (a label unknown on either side, or another model); no vector arriving keeps them. Until then a thought captured with windows and re-captured through that form — the path every chunkless capture takes: both stores, the Edge Function server, any PostgREST caller — kept the windows of a vector it no longer had, and since 021 under a label that said it was at the new model. No column, no signature change, no backfill (a stale window cannot be told from a live one; a `--job` pass regenerates them — and a brain upgraded through 021 without a finished pass should run one first: an unlabelled row's windows go on its first chunkless re-capture, since nothing vouches for them). The DELETE runs as the calling role, which needs DELETE on `thought_chunks`; the row is locked `FOR NO KEY UPDATE`, ordered against `update_thought` and not against the foreign keys' `KEY SHARE`. The body carries the `ob1:vector-replaces-chunks` sentinel, which preflight's `atomic capture` warns without — 021 re-applied by hand puts 021's body back — and `write privileges` refuses a role missing any of the capture path's table privileges (`thought_chunks` DELETE among them; see [Grants for a capturing role](#grants-for-a-capturing-role)), printing the GRANT. Held by `test-schema.ts` [23], by `server-portable/test-chunking.ts` [5b] through the server (found by the windows, and not by an old window's after a label change), and by `test-upgrade.ts` [5], which shows the defect at 021 before applying 022 over it | Daemonic Brain |
 | `023_content_fingerprint_backfill.sql` | 003's missing half. `backfill_content_fingerprints(p_limit integer DEFAULT NULL)`, called once by the file: every thought without a fingerprint whose normalised text no row holds takes it, and of each group sharing one text the oldest (`created_at`, then id) takes it while the rest stay NULL, the state 018 leaves after a pass — the pairs list marks the row holding the key; a row whose key another row holds — the same text under a fingerprint, or a stale key — stays NULL, and no existing key is touched. Until then a capture of a legacy row's text inserted a second row (`ON CONFLICT` cannot see a NULL), silently, on every brain from before 003 or loaded around `upsert_thought`. The function scans before the lock, then locks `thoughts` `IN EXCLUSIVE MODE` for its transaction (writers and `update_thought`'s row lock wait, readers do not; `lock_timeout` 10 s; READ COMMITTED, as 018's lock) and re-checks the rows it found by index — still NULL, still the text that was hashed, the key still free — which is what lets a capture waiting on it merge instead of doubling and an edit be told `duplicate_of` instead of raising 23505; stop both 015 consumers first (a re-embed pass, an entity-extraction worker), since every writer into a table referencing `thoughts` waits on the lock and would wait out its lease; it holds the `updated_at` trigger (the fingerprint is not an edit) and writes no audit row. The UPDATE is not HOT — the column is indexed — so every row written is entered into every index, the HNSW one included; measured, see the header. It returns the rows it found waiting, so a loop until 0 is exact; `p_limit` (at least 1) bounds a call — each call its own transaction, since the lock is held to commit — and the file's own call takes `{{BACKFILL_LIMIT}}`, NULL unless `OB1_BACKFILL_LIMIT` is in the migrator's environment at that invocation (validated in `config.mjs`, forwarded by the compose migrate service), which a brain with millions of legacy rows sets to take one batch at upgrade and the rest by hand. It adds `ob1_fp_backfill_idx`, a partial expression index over exactly the rows without a key, so the scan is an ordered walk that a batch's LIMIT stops early and preflight's probe on every start reads the index rather than the heap; on a fingerprinted brain it is empty. Run again after a load that inserted into `thoughts` directly, which preflight's `fingerprint backfill` says when | Daemonic Brain |
 
 Migrations 024 onward are described in `changes/`, one numbered change each
@@ -430,7 +435,7 @@ Migrations 024 onward are described in `changes/`, one numbered change each
 045 SMD-1490, 046 SMD-1730, 047 SMD-1492, 048 SMD-1804, 049 SMD-1298, 050 SMD-1726,
 051 SMD-1804, 052 SMD-1296, 053 SMD-1867, 054 SMD-2090, 055 SMD-2115, 056 SMD-1935, 057 SMD-1804,
 058 SMD-2074, 059 SMD-2255, 060 SMD-2116, 061 SMD-1731, 062 SMD-1804, 063 SMD-1732, 064 SMD-1812, 065 SMD-2300, 066 SMD-2292, 067 SMD-2297,
-068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896).
+068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000, 175 SMD-4446, 176 SMD-5001, 177 SMD-3897, 178 SMD-5632, 179 SMD-2011, 180 SMD-5500, 181 SMD-5472).
 
 Migration 044 records `schema_version` in `ob1_config` — the version the brain was
 migrated under (`MAJOR.MINOR.PATCH`, plain from 2.0.0, SMD-3317; the releases before
@@ -448,7 +453,7 @@ that writes its version as the last file of the range it freezes: 048 writes
 `1.8.0+upstream.9543c29`, the ninth (`084..089`), and 103 writes
 `1.9.0+upstream.9543c29`, the tenth (`090..103`), and 121 writes
 `2.0.0`, the eleventh (`104..121`), the first plain version (SMD-3317), and 146 writes
-`2.1.0`, the twelfth (`122..146`), and 147 writes `2.2.0`, the thirteenth (`147..147`), and 168 writes `2.3.0`, the fourteenth (`148..168`). `preflight` prints the
+`2.1.0`, the twelfth (`122..146`), and 147 writes `2.2.0`, the thirteenth (`147..147`), and 168 writes `2.3.0`, the fourteenth (`148..168`), and 178 writes `2.4.0`, the fifteenth (`169..178`). `preflight` prints the
 value beside the ledger's highest migration and warns when a server is older than
 the brain, or a brain has run past its version's range. Both are introduced by a
 fragment or a cut rather than a hand-numbered change, so they are named here by
@@ -492,7 +497,9 @@ read tool, no update, no delete; `recipes/session-capture-hook`). The column is
 key would have landed without its agent id. Named by ticket for the same reason
 as 044 (SMD-1298). The fourth scope, `forward` (SMD-2284: no caller's; the MCP
 server's key when it forwards a client's to the REST core), is not added to the
-CHECK: `migrate.ts --reapply` runs 049 again, whose `ADD CONSTRAINT` would then
+CHECK, nor are the run path's two, `run` and `coordinate` (SMD-5499), which are
+sent as none the same way: `migrate.ts --reapply` runs 049 again, whose
+`ADD CONSTRAINT` would then
 fail on a `forward` row. `agents.ts` sends a forwarder's scope as none, so
 `resolve_agent()` records it NULL on first sight — which the CHECK admits — and
 the key gets its agent id and its revocation when the REST core's forwarder
@@ -843,7 +850,7 @@ CHECKs widened; `consolidation_candidates` yields the pair again;
 `record_supersession_proposal` replaces the stale row in place, back to
 pending, when the pass finds the conflict again; a pair the pass no longer
 finds in conflict is the pass's to settle since 067, below; a reviewer may
-decide a stale row sooner, accepting it with `p_force` or rejecting it —
+decide a stale row sooner, accepting it (with `p_force` where a text has moved) or rejecting it —
 `consolidate.ts --list stale`); the
 tags are marked and, since 150, requeued under the re-tag key
 `db/retag.ts` recorded (`ob1_config.retag_key`; with none recorded, marked
@@ -2735,6 +2742,159 @@ preflight's `forgotten` row names; it reads each store once, as its owner. A re-
 `forget definer` row says so. Needs 139 and 142; a re-apply is a no-op. test-schema [131], test-upgrade
 [20ci].
 
+Migration 181 brings `forget_thought` and support records together (SMD-5472).
+`forget_thought` (139) predates support records (173): its `irreproducible[]`
+lists the thoughts whose `derived_from` it strips, and through 173's reading of
+`derived_from` a stripped source vanished, where a deleted one, left in
+`derived_from`, reads `gone`. The maintainer's decisions, 2026-12-21: a support
+entry naming a forgotten source is kept (an id, not the text) and reads
+`forgotten`, its set fallen; forget's answer gains `support_dependents[]`, the
+thoughts whose active support record names it, for a person to review, beside
+`irreproducible[]`; and 139's strip stays, while `support_of`,
+`thought_support_entries` and `support_dependents` read each stripped source
+back from the forget ledger, whose `irreproducible[]` names the thought, after
+`derived_from`'s own entries, reading `forgotten`. So `[A, B]` with A forgotten
+lists A forgotten and B standing, as with A deleted (A gone), and `[X]` with X
+forgotten reads origin `derived_from`, not none. A later write is honoured: once
+the thought's `derived_from` has changed after the forget (an audited update
+inserted after the forget's window, by the audit log's order), the stripped
+source is no longer listed. Each forget records its window, the audit log's
+sequence before and after its body ran (`thought_forget_windows`), so every
+event the forget wrote, its strip and a page it re-rendered alike, is its own
+and no later write; a forget from before 181 has none and is read by inference,
+as is one made with 144's wrapper re-applied by hand, whose strip is no later
+write for another forget either. `ob1_forget_stripped(thought, source)` reads
+the ledger, the windows and the audit log for the three reads, run as its owner
+with its `search_path` pinned, so the reads need no privilege on any of them; it
+asks each pair of `ob1_forget_pair_stands`, so the probes go by index. 144's
+wrapper is carried whole with a read of the audit log's sequence before the body
+and two steps after it (the window and the list), its `search_path` pinned
+again; 181 refuses a schema whose audit sequence caches values (every value
+handed out one at a time is what makes a window hold its forget's events); 173's
+three reads are carried whole with the ledger's branch; indexes on the ledger's
+`irreproducible[]` and `forgotten_at` serve the lookups. The view computes every
+pair on each read, a cost no server call pays today. Preflight's forget definer
+and support rows warn where 144 or 173 applied by hand put an older body back,
+and every remedy that applies 144 or 173 names 181 after it. Needs 008, 042,
+050, 139, 144 and 173, refusing by name without them; a re-apply is a no-op.
+test-schema [164], test-live [6m].
+
+Migration 180 records runs (SMD-5500, the first build step of SMD-3477's
+runs: `docs/brain-coordinator.md`). A run is one call of a plugin operation,
+hook or task carried out as an n8n workflow, and `coordinator_runs` holds one
+row per run, written by the REST core alone: the sha256 of the run's id (128
+random bits, a bearer secret while the run is open), the caller's principal
+(the key's name, scope, key digest, agent id and the key that forwarded it;
+`hook:<plugin>` and `task:<plugin>`, service principals with no key, alone
+hold no key digest), the declaration (kind, plugin, name), the bound, the class
+(`live`, or `background` for every hook's and task's run), the deadline, the
+parent of a child run, the state (`open`, then `succeeded`, `refused`,
+`failed`, `unavailable` or `outcome_unknown`), its timings (`opened_at`,
+`fetched_at` when a handle was first spent, `ended_at` when the coordinator
+reported n8n's end, `closed_at`) and on failure a code and the failing node's
+name. No column is free text or JSON beyond a name's or a code's shape, so a
+run's row holds no brain content. `coordinator_run_inputs` holds an open run's
+input (row 15: it goes by reference), the run's id in the clear so a fetch
+after an `api` restart still answers it (row 16), held to be the id the digest
+was taken from, and the current handle's digest, when it was made and spent,
+and how many the run has had; a retry's new handle replaces the last. The
+constraints and triggers hold, for the owner too, short of DDL that drops or
+disables a trigger: a run is opened open, before its deadline and not in the
+future; a hook's or a task's run is a root whose caller is its own plugin's
+`hook:`/`task:` principal, and a keyless caller's run is background; a child's
+parent is a run already opened (not one a later row of the same `INSERT`
+makes, whose foreign key Postgres checks only at the statement's end), an open
+root within its deadline, of another plugin, with the same caller and class, a
+deadline no earlier than the child's and a bound no narrower; what made a run
+never changes; its `fetched_at` is set once, to the time a handle of its
+input row was spent, however the write is made; a keyed caller's run is bound
+within its key's scope, and a hook's run is bound capture; a run whose handle
+was spent cannot close `unavailable` (that says nothing ran); its end's report
+only moves forward, before the close and after it (a retry's execution ends
+after the first's, and a report may come after the close); no close, end,
+handle or spend is in the future, nor a close before the fetch, nor a handle
+made before the run opened, and the opening and the deadline are finite; an
+open run past its deadline, by the clock, can only be closed; a run closes once
+(sentinel `ob1:run-closes-once`), after which only the end's report and the
+failing node's name are recorded, the name once; closing a run deletes its input
+row in the same statement (sentinel `ob1:run-input-goes-with-close`); an input
+row is written only for a run already opened, open and within its deadline,
+under a share lock on the run's row, and changes only to spend its handle
+(which stamps the run's `fetched_at` the first time) or to replace it, its
+input compared as text (jsonb's equality takes 1 and 1.00 alike); the close and
+an input's write are refused under REPEATABLE READ and SERIALIZABLE, where a
+close would not see an input committed after its snapshot (115's rule); only a
+closed run's row, and its input's, is deleted; TRUNCATE is refused on both. A
+close takes the run's row and then the input's, a spend the reverse, so the
+two at once can deadlock (one refused, nothing broken) unless the REST core's
+close locks the input's row first (SMD-5501). The REST core also stamps every
+time with `clock_timestamp()` (SMD-5501), as the two defaults do: a
+transaction's `now()` can precede a run opened or a handle made since, and a
+sweep refused for one run closes none. `prune_coordinator_runs(days)` (7 by
+default) deletes the runs closed longer ago, a root once every child of it is
+closed and as old. The `runs` group grants the four DML verbs on both tables to
+the REST core's role and no other group grants them; a plain `--grant` leaves
+it out, and nothing is carried to a role granted before 180. No server calls
+them yet: SMD-5501 opens, resolves and closes runs, and adds preflight's row.
+Needs nothing beyond Postgres's `sha256()`; a re-apply keeps every row.
+test-schema [163], test-upgrade [20dh].
+
+Migration 177 answers what correcting a thought touches (SMD-3897 PR 1). What
+rests on a thought was recorded five ways, each with its own read one level deep
+or none: support records and `derived_from` children (173's `support_dependents`),
+lineage rows (063's `derivation_descendants`, which lists `derived_from` children
+without following them), citations (042) and open items raised from a thought
+(117), which no read took as dependents. `thought_impact_walk(thought,
+fingerprint, max_depth, work_cap)` walks them level by level with a walk-global
+seen set (026's shape, sentinel `ob1:impact-walk-bounded`), so a cycle, which 173
+allows, ends there. It follows the edges a correction can break: an active
+support record's entry (exact, at the source fingerprint recorded), an active
+citation, and `derived_from` where no active record stands (loose), and a lineage
+row whose artifact is another thought, which no producer writes today. It lists,
+without following: the open items raised from every thought it lists, any status;
+the root's judged relations and thread edges, either side, as context (the
+maintainer's decision, 2026-12-21; related, evolves and duplicate, not a
+`distinct` verdict, which is a pair judged unrelated); and each lineage row
+whose artifact is not another thought once, a thought's own on that thought,
+another on the lowest input the walk reached first, a legacy one said (a row
+whose artifact is another thought is that thought's edge, listed where the
+thought is first found).
+An exact entry's version reads `replaced` (it rests on the root at the
+fingerprint asked about), `current` or `earlier`. Depth is clamped 1..10 (5 by
+default), the rows 1..10000; a last row of class `walk` says the cut (`none`;
+`depth`, a thought at the bound has a dependent not yet seen; `work`, which
+outranks `depth`), the depth reached, the thoughts visited and the kinds the
+role cannot read. The thought and artifact probes run once per frontier
+thought, through a `LATERAL` subquery fenced by `OFFSET 0`, so each is one
+index probe (given the whole frontier, a plan made for its values read every
+support record and citation: 2 s for a fan of 100 on 104,000 thoughts). A
+thought already seen is left out by a hashed `NOT IN`, and each probe's rows go
+into a `MATERIALIZED` CTE, sorted and cut to one row more than the bound leaves
+room for (an `ORDER BY … LIMIT` over the probe itself had the planner walk a
+btree in id order: 56 s for a fan of 1,000); a probe still reads every dependent
+of its frontier. Both functions run with `jit = off`, as 017's and 040's do: a
+per-thought probe's estimate carried every statement past `jit_above_cost`.
+`thought_impact(thought, fingerprint, max_depth, work_cap, after, limit)` is the
+report: every row ordered action-first (open and proposed items, settled items,
+thoughts, relations, artifacts; then depth and id), one page of `limit` (1..500,
+100 by default) after the cursor `after`, which is an entry's key (only its
+shape is checked: the server binds a cursor to its walk), and `next`; with
+`complete`, `cut`, counts of rows by class (a thought reached by two edges at
+its level counts twice) and `unread`. Each page walks again, so no entry repeats
+while the rows stand still; a row written between pages may be missed, or listed
+again once it moves in the order (an item set done between pages is listed open,
+then done). A role that cannot read `thought_facets` gets no support, citation
+or relation rows (`derived_from` listed as it stands), one without `derivations`
+no lineage, one without `open_items` no items, each named in `unread`; the
+capture group reads all but `open_items`, which the items and priority groups
+read, and no grant changes. A mention records no dependency and is not reported.
+`{forgotten: true}` for a forgotten thought, NULL for an id that is no thought,
+`BAD_CURSOR` as a value. The `thought_impact` tool serves it over MCP and REST
+(SMD-3897 PR 2; `server-portable/README.md`, What correcting a thought touches),
+and preflight's `impact` row checks it. Needs 016, 025, 042, 061, 084, 117, 139
+and 173, refusing by name without them; a re-apply is a no-op. test-schema
+[161].
+
 Migration 173 adds support records for derived thoughts (SMD-3896 PR 1;
 [docs/support-records.md](../docs/support-records.md)). A thought's sources were a
 flat `derived_from` list: no relation, no version, every source required. A
@@ -2777,8 +2937,9 @@ and, for a thought with no record, each `derived_from` element in no set
 states and reads the thought unknown; an element naming the thought itself or
 not a thought id is left out (each cast guarded, so a raw non-id never makes a
 read throw), and one with nothing left reads none; no stored row changes. A
-forgotten source falls in a record but vanishes from a `derived_from` reading,
-which 139 strips (SMD-5472). `support_dependents(source, limit)` is the reverse
+forgotten source falls in a record, and since 181 reads forgotten in a
+`derived_from` reading too, read back from the ledger (SMD-5472).
+`support_dependents(source, limit)` is the reverse
 lookup, through a GIN index on the entries and 025's index on `derived_from`
 (an id as stored: an upper-case one a raw write left is not found there). The new
 **support** grant group holds the writes and the view. Needs 016, 025, 042, 053,
@@ -3067,6 +3228,145 @@ already. Needs 046 and 115; a re-apply is a no-op. The REST and MCP operation
 is `set_claim_waiting`, and `list_claims` and the `claimed` label read the state
 (SMD-4596's second PR; server-portable/README.md, Work claims). test-schema [143],
 test-upgrade [20cu].
+
+Migration 174 makes a ticket's approval for the agent runner a record in the
+brain (SMD-5000's first PR). The runner read Linear's history for who added the
+`agent-ready` label and whether the text changed since, which only a person could
+give, said nothing of why, and took a personal API key's add as its user's own.
+`ticket_approvals` holds each approval: the ticket, sha256 of its title and of
+its description (a null one as the empty string) as board-sync copied them into
+`thought_sources` byte for byte from Linear's API, when that copy was written and
+the issue's `updatedAt` in it, a policy and reasons (free text, shown as data),
+and the decider stamped from the envelope (name, agent id, registry kind, whether
+a declaration named it), never from an argument. `approve_ticket` admits a key
+with an agent id, whose envelope states the `write` scope, that is of operator
+kind by its agent id or named by a standing declaration in `approval_deciders`
+(`declare_approval_decider`, the operator's by psql, as `declare_priority_source`):
+refused `APPROVAL_UNATTRIBUTED`, `READ_ONLY_KEY` (no scope stated, as for a read
+key, or another; fail closed, as 116's writers), `NOT_A_DECIDER` (with the key's
+kind and agent id) and `NO_ACTIVE_KEY` (its agent holds no key not revoked); a
+ticket with no readable copy is `NO_BOARD_COPY` (with the copy's problem code),
+and a hash the caller pinned that the copy does not match is `TEXT_DIFFERS`,
+naming the title or the description. The same approval again is `unchanged`;
+another closes the decider's open one as replaced. `withdraw_ticket_approval`
+closes every open approval on the ticket when an operator key calls it, and the
+key's own when any other key does. `ticket_approvals(issue)` reads a ticket's
+open approvals and its newest 100 closed ones with the copy's hashes, each
+`live` (open, its agent a decider now and holding a key not revoked) or saying
+why not, and `matches_copy`, `closed_more` counting the older closed ones left
+out (`history_truncated`); with no issue, the open approvals on every ticket,
+the newest first, a page of 1000, `truncated` and `next_before_seq` when more
+are open, which `ticket_approvals(NULL, before_seq)` reads. A copy problem
+carries a `problem_code` (`no_copy`, `media_type`, `not_json`, `shape`).
+Append-only but for closing a window, both tables, by trigger. Revoked means
+`ob1_agent_keys.revoked_at`: a key only taken out of `MCP_ACCESS_KEYS` leaves
+its agent's approvals live until they are withdrawn. A withdrawn declaration, or
+the agent's last key revoked, suspends its open approvals, and a later
+declaration, or a key not revoked again, revives them; a row records the agent,
+not the key, so after a leaked key withdraw the agent's approvals. The rules
+bind callers of the functions: a role holding the claims group can write
+`ticket_approvals` directly, as 116's group can its own. The claims group's
+grants on both tables are carried to every role holding INSERT on `work_claims`
+(140's and 158's carry; PUBLIC passed over), so a role granted before 174 needs
+no `--grant` again; board-sync's role, which holds SELECT and UPDATE there, gets
+nothing. The runner reads them in SMD-5000's PR 2, hashing Linear's text at each
+tick. Needs 008, 010, 046, 053, 061 and 115; a re-apply keeps every row and
+grant. test-schema [158], test-upgrade [20de].
+
+Migration 176 records where a ticket's text came from (SMD-5001's first PR).
+Since 174 an agent key the operator names a decider may approve a ticket for the
+agent runner, and this repo is public: an agent that files a ticket from a PR
+body or a comment someone else wrote, and then approves it, makes outside text
+the runner's instructions. Linear cannot say whose text it is, since a personal
+API key and a session filing through the Linear connector act as the maintainer.
+`ticket_text_provenance` holds a key's word on one text of a ticket, named by
+174's two hashes, read from board-sync's copy or given by the writer (so a
+session records a ticket it has just filed, before the copy): the sources it
+drew on (`{kind, ref}`, at most 50, cleaned), a note, and the writer stamped
+from the envelope (name, agent id, registry kind). `record_ticket_text` admits
+a key with an agent id whose envelope states `write` and whose agent holds a key
+not revoked (refused `PROVENANCE_UNATTRIBUTED`, `READ_ONLY_KEY`,
+`NO_ACTIVE_KEY`, and with no hashes and no copy `NO_BOARD_COPY`); the same
+record again is `unchanged`, another by the same writer of the same text
+replaces it. `withdraw_ticket_text(id)` closes one: an operator key any, any
+other key its own. `ticket_text_provenance(issue)` reads the class of the
+copied text (or of the text two hashes name) and the ticket's records: that
+text's open records whole, and the newest 100 of the rest, `more` counting
+those left out. The class, `ob1_text_class`, by the maintainer's rule of
+2026-12-19: `trusted` by an open record citing no source whose writer is of
+operator kind when it wrote and now, and holds a key not revoked, whatever any
+other record says (only this record, never Linear's history, says the text is
+the maintainer's); else `outside` if any open record is (a writer of neither
+operator nor agent kind, an agent citing nothing, a source outside), `trusted`
+when at least one counts and none is outside, `unknown` when none counts. A
+writer's kind is the lower of the kind its record stored and the kind now, so a
+key reclassified up leaves its earlier records where they were, as 073 leaves
+its thoughts' trust. A writer whose every key is revoked can no longer make a
+text trusted, but its outside records still taint it. Sources are spelt one way
+per known kind (a sha and a thought id lower-cased, a ticket key upper-cased, a
+pull request's bare `#` dropped and its `owner/repo` lower-cased), so one given
+two ways is one. The reply to a record of the copy's text says when the copy was
+made and the Linear time it held: a writer who read the text names it by its
+hashes. A thought source is trusted at operator trust (073's stamp), else
+outside; a commit and a pull request (`#` required after `owner/repo`) count
+toward trusted and are listed `unchecked`, for the runner to check (SMD-5001's
+PR 3); a cited ticket is trusted when its copied text is trusted by its own
+records, one level only, since each level reads up to 50 sources a record; any
+other kind is outside. The read stops at the tenth outside source. 176 carries
+174's `approve_ticket` and `ob1_approval_read` whole with one change each, read
+for a decider not of operator kind alone: such a decider approving text that is
+not trusted is refused `UNTRUSTED_TEXT`, its outcomes carrying the class as
+`provenance`, and its approval is not live (`untrusted_text`) while its text is
+not trusted, the read showing `text_class` and `text_unchecked`, the GitHub
+sources the runner is to check (SMD-5001 PR 3; the runner's dry run checks them;
+nothing gates on them until SMD-5002). The decider's kind there is the lower of
+the kind stored on the approval and the kind now, as a writer's is. An
+operator's approval reads no provenance, as before. Append-only but for closing
+a window, by trigger. The claims group gains `SELECT, INSERT, UPDATE` on the
+table, carried as 174's grants are. Once 176 is applied, every agent approval
+given before it reads not live, its text having no record, until a record makes
+the text trusted (the operator's vouch, or a record citing trusted sources); the
+operator's own approval of the ticket is live meanwhile. Needs 008, 010, 046,
+073, 115 and 174; a re-apply keeps every row.
+test-schema [160], test-upgrade [20dg].
+
+Migration 179 gives a thought a valid window on its row (SMD-2011's first PR).
+`thoughts` gains `valid_from` and `valid_until`, NULL by default: an unknown
+start is read as `created_at`, and an unset end is open. The log carries the
+window as it carries a pointer: an update event that moves either records
+`{before, after}` in its diff, and the audit trigger derives that diff for a
+raw write, so a raw write of the window is an event; the projector writes it
+back from the diff, so a fold rebuilds it. A `supersedes` pointer closes the
+older thought's window at the earliest start among the thoughts naming it
+(never before the thought's own start), and a cleared pointer reopens it. The
+close is not made inside the write that moves the pointer: the row trigger
+`thoughts_window_queue` queues the older thought in `ob1_window_queue`, and
+`ob1_close_windows`, which `sleep.ts` runs at each idle poll and each period's
+start, closes or reopens each queued window as an update event of its own.
+The pass marks its events background `windows` itself, over whatever actor
+its caller set (sleep's names no key). It takes every queued row naming a
+thought it takes, and queues a thought whose row another transaction holds
+again, at the time it was first queued. A close leaves the row's
+`updated_at`, so a client's `if_unchanged_since` does not read stale for it (a
+raw or stated window write moves it, as any edit does). It does move the
+thought's newest audit seq, so SMD-3900's revalidate answers a thought
+superseded since as moved once the pass has closed its window, and
+`thought_changes` says "valid window" for it.
+Closing it in the writer would lock the older thought, and 104's lock order
+has a delete of the newer one and another key's edit of the older one wait on
+each other; the pass takes rows with `SKIP LOCKED` and waits on no thought.
+So a window lags its pointer until the pass runs. The migration queues every
+thought a pointer names: the pass's first run is the backfill. 179 carries
+the queue's `INSERT` to every role inserting into `thoughts`, and the pass's
+`SELECT, INSERT, UPDATE, DELETE` to every role deleting work claims (a row
+lock needs `UPDATE`); a write that queues nothing never reaches the
+trigger's insert. Preflight's `window pass` row checks that the bodies stand
+and reads what the queue holds. It warns once the oldest row is a day old:
+sleep is not running, its pass stopped, or one period has held it that long.
+Sleep wants every group (`migrate.ts --grant <role>`), the pass the worker
+and capture groups among them. The reads that label a closed window, a
+valid-now flag and a `valid_at` read are SMD-2011's next PR. A re-apply
+moves no window. test-schema [162].
 
 Migration 157 has the agenda name a blocked item at or above its first row's
 level (SMD-4594's second PR). A blocks link takes the blocked item off the
@@ -3443,7 +3743,7 @@ as 115's writers do. `sync-linear.ts` calls it after each pass, `--dry-run` and
 `--only` included and `--audit` not. EXECUTE is revoked from PUBLIC, the first core
 function so held, and granted by the **closedclaims** group (EXECUTE on the
 function, SELECT and UPDATE on `work_claims`); the server never calls it. A
-plain `migrate.ts --grant <role>` issues every group, this one included: grant a
+plain `migrate.ts --grant <role>` issues every group but **runs** (180), this one included: grant a
 server's role by `--groups` to keep it out. Soft: board-sync without the group
 says so once per run and goes on. Needs 058 (`node_settled_types`, with 105's
 `duplicate`), 068 and 115; a re-apply is a no-op. test-schema [106] (the tickets released and
@@ -3552,14 +3852,20 @@ windowed capture fails on `thought_chunks`, and 008's audit trigger fails on
 its `service_role` holds default privileges on the public schema, which is why
 the hosted path never hits this.)
 
-`db/config.mjs`'s `ROLE_GRANTS` is the machine-readable list; this table is the
+`db/grants.mjs`'s `ROLE_GRANTS` is the machine-readable list; this table is the
 same one, grouped by what the role does. Preflight's `write privileges` check
 refuses a server role missing any of the **capture** group; `migrate.ts --grant`
-issues every group at once, or with `--groups
+issues every group at once but **runs** (below), or with `--groups
 capture,worker,…` those alone (SMD-2289). The full set a plain `--grant` issues
 includes **closedclaims**, the release of a closed ticket's claims that board-sync
 alone calls (118): a role granted by `--groups` without it cannot call that
-release, and one granted by a plain `--grant` can.
+release, and one granted by a plain `--grant` can. It leaves out **runs**
+(180, SMD-5500), the REST core's runs and their inputs, since a run's input is
+brain content and its run id a bearer secret: the group is in `db/grants.mjs`'s
+`NAMED_ONLY_GRANT_GROUPS`, issued only when `--groups` names it, so the
+plain `--grant` every other role is given here holds nothing on either table.
+Grant the REST core's role `--groups` with `runs` among them; `--exact` with a
+plain `--grant` revokes it.
 `--groups` revokes nothing; `--exact` adds the
 revoke, in the grant's own transaction: a member of another role or an owner
 of anything is refused, then what an ACL grants the role on a
@@ -3569,7 +3875,7 @@ holds anything else (named by catalog and database); then the groups are
 granted, so what it holds here is theirs — which is how a role granted the
 **sleep** group before 2.0.0 loses its `SELECT` on `query_log`: the group is
 retired (SMD-3315), `--groups` refuses its name, and a plain `--grant … --exact`
-leaves the role every group's privileges and no read of the log.
+leaves the role every group's privileges but **runs**'s and no read of the log.
 Every `--grant`, and `login-role.ts`,
 holds one advisory lock, so two at once in one database queue. `db/login-role.ts --role <name> --password-env <VAR>`
 creates or updates the LOGIN role itself (not a superuser, owning nothing,
@@ -3603,6 +3909,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `thought_facets` (042) | `SELECT, UPDATE` — the delete guard reads the citations that name a thought and, detaching, writes them, on every delete |
 | | `subject_repo_settings` (153) | `SELECT` — the operator's subject-key repository (SMD-3887): `record_thought_subjects`, run as the caller, reads it to scope a bare `pr:` or `version:` key it writes, and the thread read resolves a bare key by it (SMD-3887 PR 3b-1). 153 carries it to every role reading or writing `thought_facets` |
 | | `ob1_agents` (046) | `SELECT` — the audit trigger reads the key's kind on every write that carries an actor (SMD-1730) |
+| | `ob1_window_queue` (179) | `INSERT` — the queue trigger runs as the caller on every write that sets, moves or clears a `supersedes` pointer, and on a delete of a row holding one or named by one, and queues the thought whose valid window may move (SMD-2011). A write that moves no window returns before the insert, so without it those writes alone fail. 179 carries it to every role inserting into `thoughts` |
 | | `ob1_embedding_snapshot` (060) | `SELECT, INSERT, UPDATE` — the snapshot trigger upserts the row's vector under its key on every write of a vector, a label or a key (SMD-2116). `ob1_project_thought_event` and `ob1_refresh_thought_vector` keep PUBLIC's EXECUTE, as the SECURITY INVOKER writers that call them require; the audit trigger holds what either may do, and a replay is the owner's |
 | | `derivations` (061) | `SELECT, INSERT, UPDATE, DELETE` — the vector lineage trigger upserts the vector's row (and deletes it when the vector is cleared) on every write; the write functions upsert the windows' and the tags' rows and delete a replaced set's; `record_thought_entities` and `record_supersession_proposal` write theirs as the caller too, so the workers' role reads the same row (SMD-1731) |
 | | `ob1_ticket_head` (068) | `SELECT, INSERT, UPDATE, DELETE` — 068's triggers reconcile the node_state projection as the writer on a write that moves an issue key, a ticket's status or watermark, or a `supersedes` pointer, and `node_lifecycle()` reads it (SMD-2256); a plain capture never touches it |
@@ -3624,6 +3931,7 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `ob1_config` (006) | `SELECT, INSERT, UPDATE` — the read too: reembed reads the model and its job keys, and a role given this group should not need the server group's key writes for it (SMD-2289) |
 | | `supersession_proposals` (029) | `SELECT, INSERT, UPDATE` |
 | | `settled_parts` (151) | `SELECT, INSERT, UPDATE, DELETE` — the pass's settled parts (SMD-4446; decide version 6 writes them): `record_settled_part` and `review_settled_part` run as the caller, and `rebuild_derived` sets a part stale as it does a proposal. `DELETE` is the write's, and a proposal's write has no need of it: an undecided part that is stale, or pending at other texts, is deleted when its statement is judged again, and the judgement recorded as another row. Since 154 it is the settle's too: where the pass calls it, `settle_stale_part` removes an undecided part that is no longer a judgement of its texts. 151 carries `SELECT, UPDATE` to every role holding both on `supersession_proposals`, and `INSERT, DELETE` to one holding `INSERT` there besides |
+| | `ob1_window_queue` (179) | `SELECT, INSERT, UPDATE, DELETE` — sleep's window pass (SMD-2011): `ob1_close_windows` takes queued rows `FOR UPDATE SKIP LOCKED` (a row lock needs `UPDATE`) and deletes them, and queues a thought again when another transaction holds its row. The event it appends and the row it projects are the capture group's writes. 179 carries these to every role deleting work claims |
 | | `ob1_embedding_snapshot` (063) | `DELETE` — `rebuild_derived`'s forget arm removes the snapshot rows at a leaving thought's fingerprints (SMD-1732); `rebuild.ts` and, later, SMD-1723's forget run it. Here and not in capture, so no server role granted before 063 fails preflight over it |
 | | `schema_migrations` (the migrator's ledger, before 001) | `SELECT` — `reembed.ts` reads it on every start to name the migration a brain lacks, and `sleep.ts` at its start and each poll for a migration (SMD-3379 PR 1c-1); without it every pass under a `--grant` role stopped at "permission denied" (SMD-2289, measured as the orchestration runner's role) |
 | **extraction** — the entity-extraction worker, a structured pass for its `source:` mentions, and since 162 the server's role, whose `record_thought_mentions` writes a caller's statement as a structured pass and prunes as the pass does, sparing an entity an open priority statement rests on by this group's `SELECT` on `priority_assertions` (SMD-3339; preflight's `thought mentions` row). Its re-queue of a withdrawn mention acts only while entity extraction is on, with the claims' grants the capture path then holds; a role holding the claims' `UPDATE` without their `SELECT` faults every withdrawal (SMD-5196), additionally | `ob1_entities` (016) | `SELECT, INSERT, UPDATE, DELETE` |
@@ -3645,6 +3953,9 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | **claims** — work claims (115, SMD-3597): a role whose clients claim work through `claim_work`, `renew_work_claim` and `release_work_claim`, or read it through `list_work_claims` (SECURITY INVOKER; PUBLIC's EXECUTE, as every core function but 118's release, 144's forget_thought and ob1_forget_leftovers, and 166's two migrator helpers). The holder's kind is read from `ob1_agents`, the **capture** group's `SELECT`. Each renewal that lands, by `renew_work_claim` or `claim_work` with the holder's token, counts one in `work_claims.renewals` (152, SMD-4540; NULL for a claim made before 152, uncounted): the table's `UPDATE`, which the group holds. Since 167 (SMD-5193) a claim records where its holder works, `worktree`, `branch` and `session`, written by `fill_work_claim_place` (the holder's key and token; each field given replacing the claim's own, the latest winning) right after a claim or renewal lands: the table's `UPDATE`, which the group holds; a claim made before 167 starts NULL, until its holder's next claim or renewal that passes a place. The per-holder cap (140, SMD-3606): `claim_work` reads `work_claim_cap_settings` on every new claim, and `set_work_claim_cap` writes it, a trigger holding the write to an operator key by its agent id. Soft: a role without it gets a permission error (42501) naming the table on the calls, and nothing else | `work_claims` (115; no `DELETE` — an ended claim stays as history) | `SELECT, INSERT, UPDATE` |
 | | `work_claim_cap_settings` (140; the operator's cap, one standing row, history after — a DELETE and TRUNCATE refused by trigger, for the owner too) | `SELECT, INSERT, UPDATE` |
 | | `work_claim_waits` (158, SMD-4596; the stamps of whose move a claim is, written through `set_work_claim_waiting` and read through `ob1_work_claim_waiting` — an UPDATE, a DELETE while the claim's row stands, and TRUNCATE refused by trigger, for the owner too; the identity `id` needs no sequence grant) | `SELECT, INSERT` |
+| | `ticket_approvals` (174, SMD-5000; a decider's approval of a ticket for the agent runner, written through `approve_ticket` and `withdraw_ticket_approval` and read through `ticket_approvals` — append-only but for closing a window: any other UPDATE, a DELETE and TRUNCATE refused by trigger, for the owner too; the identity `seq` needs no sequence grant. The copy of the ticket's text is read from `thought_sources` and a key's revocation from `ob1_agent_keys`, the **server** group's `SELECT`s) | `SELECT, INSERT, UPDATE` |
+| | `approval_deciders` (174; `SELECT` alone, so a server role cannot name a decider — `declare_approval_decider` is the operator's, as `set_agent_kind`) | `SELECT` |
+| | `ticket_text_provenance` (176, SMD-5001; a key's word on where one text of a ticket came from, written through `record_ticket_text` and `withdraw_ticket_text` and read through `ticket_text_provenance`, `approve_ticket` and `ticket_approvals` — append-only but for closing a window: any other UPDATE, a DELETE and TRUNCATE refused by trigger, for the owner too; the identity `seq` needs no sequence grant. A cited thought's trust is read from `thoughts`, the **server** group's `SELECT`) | `SELECT, INSERT, UPDATE` |
 | **closedclaims** — board-sync's role (SMD-3600): `sync-linear.ts` ends every unreleased claim on a ticket the brain records as settled through `release_closed_ticket_claims` (118), a core function whose EXECUTE is not PUBLIC's. It reads `ob1_ticket_head`, `thoughts` and `ob1_agents`, the **capture** group's `SELECT`s. Soft: without it board-sync says so once per run, and the claims stay until their holders release them | `release_closed_ticket_claims(text, boolean, jsonb)` (118) | `EXECUTE` |
 | | `work_claims` (115) | `SELECT, UPDATE` |
 | **priority** — priority assertions (116, SMD-3663): a role whose clients state priorities through `assert_priority` and `clear_priority`, or read them through `priority_of` and `priority_history` (SECURITY INVOKER; PUBLIC's EXECUTE); board-sync's role, which states Linear's priorities on the tickets, and an ingester's, which states its records' (SMD-3666). The maker's kind is read from `ob1_agents`, and a thought's and a ticket's existence from `thoughts` and `ob1_ticket_head`, the **capture** group's `SELECT`. Soft: a role without it gets a permission error (42501) naming the table on the calls, and nothing else | `priority_assertions` (116; append-only but for closing a window — any other UPDATE, a DELETE and TRUNCATE refused by trigger, for the owner too; the identity `seq` needs no sequence grant) | `SELECT, INSERT, UPDATE` |
@@ -3662,11 +3973,13 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | sequence `deliverable_events_seq_seq` (134; the trigger draws each event's `seq` itself, under the deliverable's lock, by `nextval`, which the identity's own draw does not need) | `USAGE` |
 | | `thought_facets` (042; the `deliverable` facet, the events' projection, written and replaced — INSERT only the **structure** group grants otherwise; Postgres grants it per table, so the group writes any facet kind, as structure does) | `SELECT, INSERT, UPDATE` |
 | | `subject_repo_settings` (153; the operator's subject-key repository, SMD-3887 — 153 carries `SELECT` to every role reading or writing thought_facets, this group's among them, so a role provisioned from the list holds what one carried at the upgrade does; its writes are the **structure** group's alone) | `SELECT` |
-| **support** — support records (173, SMD-3896): a role whose clients record what a derived thought rests on through `record_support`, or read it through `support_of`, `support_dependents` and the `thought_support_entries` view (SECURITY INVOKER; PUBLIC's EXECUTE). A thought's existence and its KEY SHARE locks are the **capture** group's. Soft: the server first calls them in SMD-3896 PR 2, whose preflight row checks the group; a role without it gets a permission error (42501) naming the table or the view on the calls, and nothing else | `thought_facets` (042; the `support` facet, closed, written and named when a new record replaces it — INSERT only the **structure** and **deliverables** groups grant otherwise; Postgres grants it per table, so the group writes any facet kind, as those do) | `SELECT, INSERT, UPDATE` |
+| **support** — support records (173, SMD-3896): a role whose clients record what a derived thought rests on through `record_support`, or read it through `support_of`, `support_dependents` and the `thought_support_entries` view (SECURITY INVOKER; PUBLIC's EXECUTE). A thought's existence and its KEY SHARE locks are the **capture** group's. The server calls them since SMD-3896 PR 2 — capture_thought's and update_thought's `support`, `thought_support` and `thought_dependents` — and preflight's `support` row checks the group. Soft: for a role holding the capture group and neither structure nor deliverables (whose `INSERT` on `thought_facets` covers the record's write), without it `update_thought` with `support` alone fails with a permission error (42501) naming the table, and a capture's or an edit's record is not written — the thought stands, its reply's `support` saying `UNAVAILABLE`, `no_support_grant`, not retryable until the group is granted (SMD-3896 PR 2's review passes 1 and 2) — and nothing else: the reads answer, as the capture group holds every table they read. Since SMD-3896 PR 3 three `db/` writers call `record_support` too, each after its own write. `sync-linear.ts`'s dated sections and `ingest-records.ts`'s derived parts run as roles holding the **structure** group, whose `INSERT` on `thought_facets`, with the capture group's `SELECT` and `UPDATE` there and its reads of the pointers and the ledger, covers all `record_support` writes and reads: they need no `support` group. `bio-profile.ts` writes as its URL's role, which needs this group unless it holds structure or deliverables; without any of them it says its record was not written (`UNAVAILABLE`, `no_support_grant`), the profile standing | `thought_facets` (042; the `support` facet, closed, written and named when a new record replaces it — INSERT only the **structure** and **deliverables** groups grant otherwise; Postgres grants it per table, so the group writes any facet kind, as those do) | `SELECT, INSERT, UPDATE` |
 | | `subject_repo_settings` (153; 153 carries `SELECT` to every role reading or writing thought_facets, this group's among them; its writes are the **structure** group's alone) | `SELECT` |
 | | `ob1_superseded_by` (068; whether a source is superseded, which `support_of` reads — the **capture** group holds it too) | `SELECT` |
 | | `thought_forgotten` (139; whether a source or the thought was forgotten — the **capture** group holds it too) | `SELECT` |
 | | view `thought_support_entries` (173; every record's entries, and `derived_from` listed in no set where a thought has none — a view needs its own `SELECT`) | `SELECT` |
+| **runs** — coordinator runs (180, SMD-5500): the REST core's alone. It opens and closes each run of a plugin operation, hook or task as an n8n workflow, keeps an open run's input and its one-time handle, and deletes closed runs past retention through `prune_coordinator_runs` (SECURITY INVOKER; PUBLIC's EXECUTE). No other group grants either table, so no other role reads a run's input, and a plain `--grant` leaves the group out (`NAMED_ONLY_GRANT_GROUPS`): only a role granted with `--groups` naming it holds it. Nothing is carried to a role granted before 180, since no server calls the tables yet; SMD-5501's preflight row will name the group. Both tables' triggers hold their rules for the owner too, short of DDL that drops or disables a trigger: a run closes once, an open run past its deadline can only be closed, closing a run deletes its input row, a close and an input's write are refused above READ COMMITTED, and only a closed run is deleted (TRUNCATE refused). The identity `seq` needs no sequence grant | `coordinator_runs` (180; a row per run: the run id's digest, the caller, the declaration, the bound, the class, the deadline, the parent, the state, the timings, and on failure a code and a node's name; no brain content) | `SELECT, INSERT, UPDATE, DELETE` |
+| | `coordinator_run_inputs` (180; an open run's input, its id in the clear and its current handle's digest, deleted as the run closes) | `SELECT, INSERT, UPDATE, DELETE` |
 | **community** — the schemas under `schemas/`, applied by hand beside the migrations (SMD-1796). Upstream's files granted these to Supabase's `service_role` and enabled RLS with a policy for it; neither exists off Supabase, so the files grant nothing now and this group does — the privileges upstream gave its service role, plus what Supabase's default privileges hid: `USAGE` on a `BIGSERIAL` column's sequence, and `EXECUTE` on a function `REVOKE`d `FROM PUBLIC`. Issued for whichever files you have applied; the rest are skipped and named | `thought_audit` (schemas/thought-audit — 008's table; upstream's `SELECT, INSERT`, kept) | `SELECT, INSERT` |
 | | view `thought_provenance` (schemas/thought-audit, `author-session-id.sql` — a view over `thoughts`, which needs its own `SELECT`) | `SELECT` |
 | | `openbrain_agents`, `agent_memory_keys` (schemas/per-agent-identity) | `SELECT, INSERT, UPDATE, DELETE` |
@@ -3714,7 +4027,8 @@ a superuser), after the migrations are applied:
 bun migrate.ts --url ... --grant your_role
 ```
 
-`--grant` issues exactly the list above,
+`--grant` issues exactly the list above but the **runs** rows, which only
+`--groups` naming `runs` issues,
 for the tables, views, sequences and
 functions that exist, in one transaction — and before committing it asks the
 catalog whether the role now holds each privilege, because a grantor that holds
@@ -4259,7 +4573,7 @@ and (relation, from, to) — highest confidence kept, aliases unioned — before
 `record_thought_entities` applies its own rule, so a subject named in every
 window is one entity and one mention. Every call carries `max_tokens`, an
 answer budget sized to the text it sends (three times the estimated tokens plus
-1,536, `db/config.mjs` — over every legitimate answer measured on `qwen2.5:7b`
+1,536, `db/extract-config.mjs` — over every legitimate answer measured on `qwen2.5:7b`
 and `qwen3.8:27b`), so an answer that will not end is cut in about a minute rather than
 running to the model's context and the worker's timeout — and a call cut that
 way is made once more with a frequency penalty (`RUNAWAY_PENALTY`, 0.5), which
@@ -4325,9 +4639,9 @@ each window's own answer in `parts` beside the merged one. Why, measured:
 
 **A thought over the bound is extracted over its prefix (SMD-2240).** One
 thought is extracted in at most `OB1_EXTRACT_MAX_WINDOWS` windows (24 unset,
-`db/config.mjs`'s `EXTRACT_MAX_WINDOWS`; a window's runaway retry is a second
-call) — ~29,000 estimated tokens of text at the default window, and under
-twice that at most for a thought of more than one window, since `chunk.ts`
+`db/extract-config.mjs`'s `EXTRACT_MAX_WINDOWS`; a window's runaway retry is a
+second call) — ~29,000 estimated tokens of text at the default window, and
+under twice that at most for a thought of more than one window, since `chunk.ts`
 fills a window with whole words and the last may run past the size. The bound
 was sized at four times the longest thought on the maintainer's brain; ingested
 documents broke that, and on one pass 8 of 53 thoughts (PDFs and pages of 26
@@ -4435,8 +4749,8 @@ windowed thought with any window parsed is succeeded, a model answering many
 windows malformed writes partial rows, not failed ones. So the run counts its
 answers, one per window sent of each thought that returned (a timeout's
 earlier windows are not counted), and when more than a fifth of at least 48
-were not JSON of the expected shape (`db/config.mjs`'s `malformedAlarm`) it
-says so on stderr in two lines:
+were not JSON of the expected shape (`db/extract-config.mjs`'s `malformedAlarm`)
+it says so on stderr in two lines:
 - the first says the model, not the documents, is likely at fault, and names
   `OB1_METADATA_MODEL`, and `OB1_EXTRACT_ESCALATE_MODEL` when it answered
   runaways; a run of `--retry-failed`, `--retry-partial` or `--retry-left-out`
@@ -5134,7 +5448,7 @@ guesses), 3 when the subject IS an entity — by id, name, alias or merged-in
 name — that the numeric rule excluded (`--keep-numeric` would rank it), 2 for a
 usage error, a brain without 016 or 058 (or whose 058 knows other status types
 than the script) or a query that failed — never 1 for a failure or an
-exclusion. `test-schema.ts` [44] runs the script's own SQL under PGlite over a
+exclusion. `test-schema.ts` [44] runs the script's own SQL on its brain over a
 graph whose every count is known by construction, and its edges-on and
 edges-off orders differ at every position; [54] holds 058's functions to the
 contract a second reader relies on.
@@ -6602,6 +6916,67 @@ Needs 016, 151 and 166, refusing by name without 166's helpers, 151's table
 or a column of it the decision reads; a re-apply is a no-op. test-schema
 [155], test-upgrade [20dc].
 
+Migration 175 lets an operator ask for a pending proposal's pair to be judged
+again (SMD-4446 PR 4). A pair that holds a proposal is no candidate while the
+proposal is pending, accepted or rejected, and until this file a pending row
+went stale only when a text of its pair moved (`rebuild_derived`, or its
+`--force` for every derived row of a thought at once). So a pass that judges
+otherwise than the one that wrote a pending row never reached its pair:
+decide version 6 names a pair's settled parts, and the pending whole-thought
+proposals version 5 left held their pairs from it. The maintainer marked 32
+of those on the canary right about a part and wrong about the whole thought
+(2026-11-19), and they were left pending for this.
+
+`rejudge_supersession_proposal(id)` sets one pending row `stale`, under the
+supersession lock, and writes nothing else.
+
+- **The status alone moves.** The verdict, the reason, the confidence, the
+  judge key and both fingerprints stay as judged until the pass replaces or
+  settles the row. No reviewer is recorded, and a note is left as it is.
+- **Nothing is queued and no lineage row is marked.** Every run of the pass
+  pools the newer thought of each stale row under its own key (067), and a
+  claim queued under the row's key, as a rebuild queues one, would wait
+  under a key no pass may hold any more. The sleep scheduler counts such a
+  thought among consolidation's work, so a period begins for it on a brain
+  with nothing else to do. An idle scheduler finds it at its next whole read
+  of the work, not at a poll: every `--rescan` seconds (an hour by default),
+  or sooner once a vector arrives. The request shows in no claim, which is
+  all a poll between reads looks at (SMD-5534).
+- **A decided row is refused as a value,** `NOT_PENDING` with its status: a
+  person's decision, and the pass's own rejection too, which a text move
+  reopens. `NOT_FOUND` for an id of no proposal. A row already stale answers
+  `stands`, and nothing is written. A row that is pending under the locks
+  and is not the judgement the request found (its `judged_at` has moved)
+  answers `judged`: the pass replaced it while the call waited, which is the
+  judgement asked for.
+- **What follows is the pass's, unchanged:** the thought's pairs are judged
+  again; a conflict found again at the floor replaces the row in place,
+  pending under the pass's key; anything else settles it, rejected with the
+  pass's note, which says the judgement was asked for where no text of the
+  pair has moved since the row was judged. A decide-mode pass of version 6
+  records the pair's settled parts first.
+- **A stale row at the texts it was judged at is accepted without force:**
+  the accept reads the fingerprints, not the status.
+- **Who asked is not recorded.** The request decides nothing, and the
+  judgement that follows is recorded under the pass that makes it.
+- **The CLI refuses a pair the candidate rule no longer admits,** before
+  the request is made: the pass settles such a stale row with no judgement
+  of its texts, and its rejection is not reopened on request. It reads the
+  rule's terms for that one pair (a side superseded, a lineage pair, linked
+  tickets, no shared entity, the day rule, the similarity floor), not the
+  rule's function, which ranks every neighbour of the newer thought and
+  leaves out a pair whose proposal is pending. The migration's own function
+  asks nothing of the pair: the rule's floor is a run's flag.
+- **`consolidate.ts --rejudge <proposal id>` is its one caller.** No REST
+  operation or MCP tool makes the request, and the operator GUI has no
+  control for it.
+
+No grant changes: the function runs as its caller and updates one row of
+`supersession_proposals`, which the worker and server groups hold `UPDATE`
+on. Needs 029 and 063, refusing by name without the status CHECK that
+admits `stale`; a re-apply is a no-op. test-schema [159], test-upgrade
+[20df].
+
 ### `consolidate.ts`
 
 ```bash
@@ -6617,6 +6992,7 @@ bun consolidate.ts --url … --list [<status>|relations] --key <judge key>   # o
 bun consolidate.ts --url … --list <status> [--key <judge key>] --after <cursor>   # the next page: the line a capped page printed (110)
 bun consolidate.ts --url … --accept <id> [--direction newer|older] [--note "…"]
 bun consolidate.ts --url … --reject <id> [--note "…"]
+bun consolidate.ts --url … --rejudge <id>                  # a pending proposal set stale (175): the next run judges its pair again, then replaces or settles it
 bun consolidate.ts --url … --parts [pending|accepted|rejected|stale|all]   # the settled parts (151), oldest judged first, each with its two quotes in their thoughts' texts as they stand (163)
 bun consolidate.ts --url … --parts [<status>] [--key <judge key>] --after <cursor>   # one pass's alone, and the next page: the line a capped page printed
 bun consolidate.ts --url … --accept-part <part-id> --was <status> [--was-at <time>] [--note "…"] [--force]   # decide a settled part (171): --was its status as --parts showed it, --was-at its `decided at:` time
@@ -6624,7 +7000,7 @@ bun consolidate.ts --url … --reject-part <part-id> --was <status> [--was-at <t
 bun consolidate.ts --url … --stale [DAYS]          # entities quiet for DAYS (90; at most 2000000, inside Postgres's timestamp range)
 #   --k N (3)  --min-sim F (0.6)  --min-confidence F (0.5)
 #   --workers N (2; at most 2147483647: a connection each and a spare, Bun's pool max of 2^31)  --batch N (1; at most 2147483647, claim_thoughts' int)  --ttl SECONDS (900)  --heartbeat SECONDS (60, or a third of the lease; at least 1, and the lease must cover two)  --timeout SECONDS (120, per model call — this flag, as extract-entities.ts's, not OB1_LLM_TIMEOUT; at most 9007199254740, a call signal's range)
-bun consolidate.ts --url … --accept <id> --force            # a thought edited since judged, a stale row, or a lineage pair (070)
+bun consolidate.ts --url … --accept <id> --force            # a thought edited since judged (pending or stale), or a lineage pair (070)
 ```
 
 **The cost, stated up front.** Up to `--k` calls to the metadata model per
@@ -6689,7 +7065,7 @@ an edit of `derived_from`) can still land between the guard and the decision, as
 it can just after. A reject says what it undid of an accept (not a pointer that
 was there before it, nor a capture-only pointer its lapse cleared) and when it
 replaces an earlier reject. Each check is refused by name
-(`REFUSED_EDITED_SINCE` — a stale row's text moved too — `REFUSED_LINEAGE_PAIR`,
+(`REFUSED_EDITED_SINCE` — as a stale row's text most often has — `REFUSED_LINEAGE_PAIR`,
 `REFUSED_WRITER`), and `force: true` waives those three on an accept, as
 `--force` does, and nothing else; a direction or force on a reject, and a note
 beginning with the pass's marker, are refused as the CLI refuses them. Any write
@@ -6702,9 +7078,22 @@ is frozen. A read or capture key does not see the tool. The review function runs
 as the caller, so the server's role needs the server group's `UPDATE` on
 `supersession_proposals` (Grants, below).
 
-**Stale rows (063, 067).** A pending proposal whose text moved under the
+**Stale rows (063, 067, 175).** A pending proposal whose text moved under the
 verdict is set `stale` by `rebuild_derived` (an edit, a supersession, a
-forget) and its newer thought requeued under the key that judged it. A stale
+forget) and its newer thought requeued under the key that judged it.
+`--rejudge <id>` sets one pending proposal stale on request, whether or not
+its texts have moved (175, above): the way a pass reaches a pair that an
+earlier pass's pending proposal holds. It queues nothing, calls no model and takes no
+`--note`; a decided proposal is refused, exit 1, and so is a pair the
+candidate rule no longer admits (the reason named, the row left pending):
+the pass would settle it with no judgement, below. The pair is read first,
+by the rule's own terms, with no write and no lock; the request is then one
+statement. Its line says where the row
+stands against the pass's pool, as `--list stale` does. A request that waits
+behind the pass's replacement of the row is told the pair was judged again,
+and writes nothing. The request resolves no worker key:
+it records nobody. `--list stale` gives `--force` on a stale row's
+accept only where a text has moved, as on a pending row's. A stale
 row is the next pass's work whatever key wrote it, but for one on a pair that
 holds an undecided settled part, which a judge-mode pass leaves to a
 decide-mode pass (below): every run re-pools each
@@ -6899,8 +7288,8 @@ stale, which is a rebuild's mark, or pending at a text that has moved.
   (`db/sleep.ts`), with the thoughts not yet in its pool: no claim row
   shows them until the pass's pool step has run. So a whole read begins a
   period for them, and a period does not end before the pass has pooled
-  them. It does not count a thought the same step pools again for a stale
-  proposal judged under another key (SMD-4561).
+  them. It counts the thoughts the same step pools again for a stale
+  proposal too, in either mode (SMD-4561's work, done with migration 175).
 
 A judge-mode pass names no part and removes none. A pair that holds an
 undecided part, pending or stale, whatever its texts, is a decide-mode
@@ -6979,7 +7368,7 @@ it has no heartbeat to say otherwise.
 
 **Verified.** `test-schema.ts` [28] holds the candidate rule's every exclusion,
 the one write, the review path's states and refusals with the audit row, the
-queue and staleness against PGlite; `test-live.ts` [16] runs the worker end to
+queue and staleness on its brain; `test-live.ts` [16] runs the worker end to
 end against a stub judge — the audited accept under the key's name, the reject
 that clears, a cleared claim table not re-proposing a decided pair, the pool
 picking up a thought extracted since. `test-store-sql` [10] covers the tool's
@@ -8282,6 +8671,24 @@ step 4) is still the plan. One run writes one subject's profile:
   write. The database URL is the authority, as for every `db/` script: the
   worker key names the writer, and a read-scoped one writes too, where the
   vendored worker took only a dry run from it.
+- **Its support record** (SMD-3896 PR 3, `docs/support-records.md`), written
+  once the profile's write has committed, in a write of its own as the worker
+  key: relation `summarises` for each source the model was given this run, all
+  in set 1 — the profile rests on all of them, so a source superseded or gone
+  makes it read unsupported: a source it rests on has been replaced — and
+  `assumes`, in the same set, for a source the previous profile carries that
+  this run did not send. Running it again reads what the brain holds then; the
+  source selection does not leave a superseded row out, so a superseded source
+  is read again and the record stays unsupported until that selection filters
+  it. Coverage `complete` only when the model read no previous profile and every
+  source fits, else `unknown` (a previous profile's text may carry what no
+  listed source holds); past 200 entries this run's sources are kept first,
+  then the carried newest first by the source thought's `created_at` (an undated
+  one last), as many as fit (`derived_from` is stored sorted by id, so its order
+  says nothing of age; a source sent again is this run's). The recipe names the
+  model and `BIO_PROFILE_PROMPT_VERSION`, bumped by hand when what the model is
+  asked changes. A refused record, or one the brain cannot take (before 173, or
+  a role without the `support` group), is said and the profile stands, exit 0.
 - **Its record:** the thought's own audit row, a summary on stdout, and, on a
   brain that has `schemas/entity-extraction`'s `consolidation_log` (the
   maintainer's call, 2026-12-03), a row there.
@@ -8932,9 +9339,9 @@ the round trip swamps it — which is why the two are measured apart).
 OB1_BENCH_SCALES=1000000 ./with-postgres.sh bun bench-querylog.ts
 ```
 
-Without a container it does nothing (`requireDatabaseUrl`); PGlite's tiny tables
-would seq-scan whatever the index, which is why the prune teeth live here and not in
-`test-schema.ts` (which asserts only that the index exists).
+Without a container it does nothing (`requireDatabaseUrl`); `test-schema.ts`'s tiny
+tables would seq-scan whatever the index, which is why the prune teeth live here and
+not there (it asserts only that the index exists).
 
 ### bench-hnsw.ts
 
@@ -9378,7 +9785,13 @@ An item may yield **derived items** (`Ingested.derived`, SMD-2059): parts that
 are thoughts of their own — a Linear ticket's dated sections — each with its
 own identity, canonical, text, links and facets, written after the parent
 under its scope and watermark with `derived_from` the row that holds the
-parent's identity, whichever writer's it is.
+parent's identity, whichever writer's it is. Once a part's transaction has
+committed, its support record is written as the run's actor (SMD-3896 PR 3;
+"A ticket's dated sections" below): the run's last lines count them
+(`support records of the derived parts (SMD-3896, as ingest-records):
+written N, unchanged N, …`), name each refusal, and say a fault every part
+meets once (`UNAVAILABLE`: a role short of the grants, say).
+On a brain before 173 none is written, and the run says so.
 
 **Items from a file (SMD-2136).** The third adapter is not a map but a seam:
 `ingest-items.ts` reads a file of items already mapped — one JSON object per
@@ -9624,7 +10037,7 @@ path; without `--tier` the ingester stamps `stable`) — a real test of the
 re-embed path, not a cost.
 
 **`--replay` / `--diff`** are the *live* half of the replay gate (SMD-1295, whose
-`db/test-replay.ts` is the offline, model-free, fixture-vector half CI runs), and
+`db/test-replay.ts` is the model-free, fixture-vector half CI runs on a throwaway Postgres), and
 they reach the two brains over HTTP, never Postgres (SMD-2875). `--from` and
 `--to` are each brain's MCP URL or connector name, read with a key as
 `--compare` reads one (`--from-key`/`--to-key`, else a connector's own header or
@@ -9991,6 +10404,27 @@ head row is settled — a ticket whose text another thought holds gets none, and
 `--dry-run` counts none — and a part whose parent no row holds yet carries no
 `derived_from` until a run finds one. A brain from before this change gains
 its parts as each ticket next moves, or all at once from one `--full` pass.
+Each part's **support record** (SMD-3896 PR 3, `docs/support-records.md`)
+names the ticket's row alone: `derived_from` it, in set 1, coverage
+`complete`, no recipe. Both writers send it once the part's row stands —
+captured, edited, patched or as it was — in a short write of its own, never
+inside the part's write (`record_support` takes the supersession advisory lock
+before the rows), as that writer's actor: this tool through its store, the
+ingester after the record's own transaction has committed. The same record
+again writes nothing, so a visit to an unchanged part answers `unchanged`; a
+ticket whose text moved writes its parts' records again, naming the row's new
+version. A refused record, or one the brain cannot take, is said and counted,
+and the pass goes on: the part stands without it. A refusal is the record's
+own, said beside each part; a fault every part meets
+alike (`UNAVAILABLE`: a role short of the grants) is said once a pass. This
+tool's pass report counts the records by outcome (`sections' support records
+(SMD-3896): written N, unchanged N, refused <code> N, not written <reason> N`,
+the fault's line beside it), under `--quiet` too, as it says its errors; the
+importer's last lines count them likewise. 173 is asked once, at the start: a
+brain migrated while board-sync runs is seen once it is restarted (the
+coordinator recreated). A section written before this change gains its record
+when its ticket next moves in Linear, or on a `--full` pass: after upgrading,
+run one (`bun db/sync-linear.ts --url … --full`).
 
 **Structure on a brain from before 053.** A scheduled pass fetches only the
 missing and stale tickets, so the rows a brain already held gain their
@@ -10199,7 +10633,8 @@ bun board-findings.ts --url … --cap 2     # the 24-hour ceiling this run appli
   since it was last asserted. A settle reopened before 091 left no time, and
   that finding reads by its state now, which can only understate the rate;
   `--report` names 091 on a brain without it;
-  **open** — a proposal pending, or stale (a text moved) and not settled
+  **open** — a proposal pending, or stale (a text moved, or a rejudge was
+  asked) and not settled
   since it was last asserted, waiting on a re-judge or a reviewer, or a
   relation standing; or **unanswered**, open past `--days` (30), counted
   from the post — a finding the judge asserts again late in the window
@@ -10230,7 +10665,7 @@ wiki's [Test-counts](https://github.com/MHarris-SgyMd/OB1/wiki/Test-counts)
 page, which Brain Checks writes on every push to main (SMD-3614).
 
 ```bash
-bun test-schema.ts                          # PGlite, no container
+./with-postgres.sh bun test-schema.ts       # the migrations section by section, on a throwaway PostgreSQL 16 (on PGlite until SMD-5549)
 ./with-postgres.sh bun test-live.ts         # real server, throwaway container (fewer assertions when a group is skipped — PostgreSQL 18, JIT off)
 OB1_LIVE_SHARD=rest ./with-postgres.sh bun test-live.ts     # one shard, as its Brain Checks cell runs it — [1] and every section SHARDS does not list (SMD-3048)
 OB1_LIVE_SHARD=sleep ./with-postgres.sh bun test-live.ts    # the shards SHARDS lists in test-live.ts, each its own cell
@@ -10665,22 +11100,25 @@ server runs on a managed database. It exists because of SMD-1632: over the
 suite's near-equidistant vectors (orthogonal unit axes, every pair at cosine
 distance 1.0) pgvector's neighbour-selection heuristic keeps few edges and the
 graph is not connected, so a search misses a live row its own vector matches —
-which is what flaked `test-live.ts` [7] before SMD-1574 moved its reads to the
-exact branch. `test-live.ts` [17] drives it: the walk misses most axes of an
-orthogonal corpus and none of a random one, and every row the decoder calls
-unreachable is one the walk misses. A random, production-shaped corpus is fully
-reachable; `REINDEX` does not clear the degenerate case (a rebuild of an
-equidistant graph is no more reachable), so it is not the remedy the finding
-first assumed. See change 85 (SMD-1632) and MAINTAINING.md's known issues.
+which is what flaked `test-live.ts` [7] (since removed, SMD-5600) before
+SMD-1574 moved its reads to the exact branch. `test-live.ts` [17] drives it: the
+walk misses most axes of an orthogonal corpus and none of a random one, and
+every row the decoder calls unreachable is one the walk misses. A random,
+production-shaped corpus is fully reachable; `REINDEX` does not clear the
+degenerate case (a rebuild of an equidistant graph is no more reachable), so it
+is not the remedy the finding first assumed. See change 85 (SMD-1632) and
+MAINTAINING.md's known issues.
 
 ### What only the live suite can catch
 
 - **The migration runner.** `migrate.ts` talks to a server over TCP with `Bun.sql`.
-  PGlite is not a server, so the ledger, `--dry-run` and drift
+  `test-schema.ts` applies the files itself (and PGlite, which it ran on until
+  SMD-5549, was not a server), so the ledger, `--dry-run` and drift
   detection were untested until `test-live.ts` existed.
 - **Driver-level parameter binding.** The double-encoding bug below is invisible to
   a test that writes SQL literals. It only appears when a client binds a JS value
-  to a `jsonb` parameter.
+  to a `jsonb` parameter, as `Bun.sql` does; `test-schema.ts` binds through
+  node-postgres, which does not.
 - **The planner.** Whether HNSW is actually chosen, rather than merely present.
   [5] shows the index is reachable; [5c] shows it is chosen: the unfiltered
   branch's own statement, read from the catalog and run under the function's
@@ -10707,7 +11145,7 @@ first assumed. See change 85 (SMD-1632) and MAINTAINING.md's known issues.
   renewed deadline receives its rows on their second attempt. [9] then runs
   `reembed.ts` with 600 ms embeddings, sixteen per claim and a 6 s lease
   renewed every second — a batch near ten seconds, well past its lease — and no
-  row reaches a second worker. PGlite
+  row reaches a second worker. A schema-suite brain
   has one connection, so two sequential claims there are disjoint whether or
   not `SKIP LOCKED` does anything.
 - **Two legacy twins fingerprinted at once.** [6b] holds one connection's
@@ -10819,21 +11257,6 @@ first assumed. See change 85 (SMD-1632) and MAINTAINING.md's known issues.
   `duplicate_of` the older twin rather than raising 23505. `reembed.ts
   --status` lists the same one group before and after. `test-upgrade.ts` [6]
   shows the doubling at 022 before applying 023 over it, then the merge.
-- **The windows stay while the label vouches for them** (migration 022). [7]
-  captures a thought at `old-model` with two windows through the 4-argument
-  form and finds it by its second window; re-captured with the same text
-  through the 3-argument form at the same model it keeps the windows and is
-  found by the window and by the new vector; at another model it has no
-  windows, is no longer found by the old window's axis and is found by the
-  new vector's; a re-capture with no vector keeps the windows with the vector
-  and its label. The found-by reads filter on a metadata key only that
-  thought carries, so `match_thoughts`'s exact branch answers them and no
-  HNSW walk decides (SMD-1574). The walk had missed live rows outright: over
-  the suite's tied unit-axis vectors pgvector's graph is not connected and a
-  search cannot reach them, which [17] reproduces and `hnsw-graph.ts` reads
-  from the index (SMD-1632); [4], [11] and [15] moved to the exact branch for
-  the same reason. `test-upgrade.ts` [5] shows the defect at 021
-  before applying 022 over it, then both halves of the rule.
 - **The re-embed, end to end.** [9] runs `reembed.ts` as a subprocess against a
   stub provider: refused without `--switch-model`, then two workers over
   thirty-eight rows including three chunked ones (one of whose whole-content
@@ -10916,7 +11339,8 @@ first assumed. See change 85 (SMD-1632) and MAINTAINING.md's known issues.
 
 ### What test-schema.ts asserts
 
-`bun test-schema.ts` applies every migration to a real PostgreSQL 17 in-process and
+`test-schema.ts` applies every migration to a throwaway PostgreSQL 16 (to PostgreSQL 17 in-process,
+PGlite, until SMD-5549) and
 asserts 749 properties (at migration 032), including:
 
 - every migration applies, **and applies twice without error**
@@ -11106,7 +11530,7 @@ asserts 749 properties (at migration 032), including:
 - **`graph-centrality.ts` counts what it says it counts** (SMD-1938): over a
   graph built by `record_thought_entities` with every count known — a
   subject, three neighbours, a numeric-named `person`, a merged entity — the
-  script's exported SQL runs through PGlite: mentions, degree and support as
+  script's exported SQL runs on its brain: mentions, degree and support as
   the header defines them, the numeric entity in no list and no count and in
   every one when kept, the merged name resolving through `merged_from`, the
   ladder's five outcomes (id, exact, alias, fuzzy, none) and its stop for a
@@ -11124,14 +11548,15 @@ asserts 749 properties (at migration 032), including:
   filter and counted, the caveat carrying the freshness and the counts, and
   decay beside a filter refused (SMD-1994)
 
-One thing this suite deliberately does NOT assert: that a context survives a
-capture, an edit and a payload that omits it. Writing chunk rows through the
-4-argument `upsert_thought` crashes PGlite's WASM build in this process —
-`received invalid response: 0` when the payload is bound as a parameter, `Out of
-bounds memory access` when it is inlined — and it reproduces with migrations
-001-012 applied and no 013, at any position in the file, on a second instance as
-well as the shared one. So it is the harness rather than the migration, and the
-round trip is asserted in `test-live.ts` [7] against a real server instead.
+That a chunk's context survives a capture, an edit and a payload that omits it
+is asserted here, in [14], since SMD-5549. Until then the suite ran on PGlite,
+whose WASM build crashed on any chunk row written through the 4-argument
+`upsert_thought` (`received invalid response: 0` when the payload was bound as a
+parameter, `Out of bounds memory access` when it was inlined), so [14] read both
+functions' source and the round trip lived in `test-live.ts` [7] alone.
+SMD-5600 removed [7]: through Bun.sql, the server's windowed captures are
+`server-portable/test-chunking.ts`'s and `test-chunk-context.ts`'s, and an edit
+carrying a window's context is `test-live.ts` [28]'s.
 
 ### The double-encoding trap
 
@@ -11150,9 +11575,9 @@ default — are unaffected.
 
 ## Caveats
 
-- **Not yet run against a managed Postgres.** Verified against PGlite (PostgreSQL 17
-  in WASM) *and* a real `pgvector/pgvector:0.8.6-pg16` container, but neither is RDS or
-  Neon. Run `--dry-run` first against the real target.
+- **Not yet run against a managed Postgres.** Verified against a real
+  `pgvector/pgvector:0.8.6-pg16` container (and PGlite, PostgreSQL 17 in WASM, until
+  SMD-5549), but neither is RDS or Neon. Run `--dry-run` first against the real target.
 - **HNSW index build time is not represented.** On an empty table it is instant; on
   a populated one it is not. Build it after a bulk load, not before — and with
   `maintenance_work_mem` sized for the graph, which a parallel build keeps in

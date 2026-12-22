@@ -12,12 +12,6 @@
  * suiteEnds() and partEnds() report it: a part has no report() to end the run early.
  */
 
-import { PGlite } from "@electric-sql/pglite";
-import { vector } from "@electric-sql/pglite/vector";
-// Migration 011 does CREATE EXTENSION pg_trgm. PGlite ships contrib extensions as
-// separate bundles that have to be handed in at construction — without this the
-// migration does not merely skip the index, it raises and [1] fails.
-import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,7 +23,8 @@ import {
   migrationValues,
   substituteMigration,
 } from "../config.mjs";
-import { createAssert } from "../test-support.ts";
+import { createAssert, oneHot } from "../test-support.ts";
+import { closeEngine, engineName, openBrain, type Brain } from "../suite-database.ts";
 
 /** db/, which the sections' paths are joined from. */
 export const HERE = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -60,11 +55,9 @@ export function subst(sql: string, trgm = DEFAULT_TRGM_INDEX): string {
 const tally = createAssert();
 export const assert = tally.assert;
 
-/** A unit vector of EMBEDDING_DIM width that is `1` at one position and 0 elsewhere. */
+/** A unit vector of EMBEDDING_DIM width that is `1` at one position and 0 elsewhere; a position outside the width throws (`oneHot`). */
 export function unit(at: number): string {
-  const v = new Array(EMBEDDING_DIM).fill(0);
-  v[at] = 1;
-  return `[${v.join(",")}]`;
+  return oneHot(EMBEDDING_DIM, at);
 }
 /** A unit vector of EMBEDDING_DIM width spanning two axes, so cosine similarity is strictly between. */
 export function blend(a: number, b: number, wa: number, wb: number): string {
@@ -78,6 +71,10 @@ export const files = readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql")).s
 
 /** The parts that have opened in this process, and those that have ended, by file name (partBrain, partEnds). */
 const started = new Set<string>(), ended = new Set<string>();
+/** Files outside the parts that partBrain() refused, so partEnds() adds no second row for one. */
+const refusedFiles = new Set<string>();
+/** Whether a file is a part: directly in db/test-schema/. */
+const isPartFile = (path: string): boolean => dirname(path) === join(HERE, "test-schema");
 /**
  * The suite's files beside this one that have not opened in this process: every `.ts` file in db/test-schema/ but
  * support.ts, a declaration file, a dotfile (Finder's, an editor's) and anything not a file. Each is a part, which
@@ -90,19 +87,16 @@ function partsNotRun(): string[] {
   return readdirSync(dir).filter((f) => f.endsWith(".ts") && !f.endsWith(".d.ts") && !f.startsWith(".") && f !== "support.ts" && statSync(join(dir, f)).isFile() && !started.has(f)).sort();
 }
 
-/** An empty database with the extensions the migrations create: part 1's, which [1] migrates. */
-function newBrain(): PGlite {
-  return new PGlite({ extensions: { vector, pg_trgm } });
-}
 /**
  * A database as [1] leaves one: every migration applied once, in order (SMD-4732). The parts after the first each take
  * one, so no part reads what another part's sections left in theirs. A file that fails to apply is a failed row, named,
  * and the rest still apply, as in [1]: a part run alone, with no [1], fails on that row rather than throwing here
  * (whether its sections then reach the tally depends on what they call). A file that applies adds no row, so a run's
- * total is the one-file suite's.
+ * total is the one-file suite's. Not exported: a part takes its database from partBrain(), and db/test-schema.ts holds
+ * no section, so a section put there again, on a freshBrain() of its own, fails the db typecheck. The brain is the
+ * caller's, opened (partBrain).
  */
-export async function freshBrain(): Promise<PGlite> {
-  const db = newBrain();
+async function freshBrain(db: Brain): Promise<Brain> {
   for (const f of files) {
     try {
       await db.exec(subst(readFileSync(join(MIGRATIONS, f), "utf8")));
@@ -117,37 +111,58 @@ export async function freshBrain(): Promise<PGlite> {
  * `const db = await partBrain(import.meta.url)`. Every migration applied once (freshBrain), or, for part 1, whose [1]
  * applies them and asserts each, an empty database (`{ migrated: false }`). It prints the part's name, so a log shows
  * which file the sections after it are in. suiteEnds() fails a row for a part that never opened, and for one that
- * opened and did not end.
+ * opened and did not end. A file not directly in db/test-schema/ that calls it fails a row: db/test-schema.ts holds no
+ * section.
  */
-export async function partBrain(url: string, { migrated = true } = {}): Promise<PGlite> {
-  const name = basename(fileURLToPath(url));
-  started.add(name);
-  console.log(`\n── db/test-schema/${name}, on a database of its own ──`);
-  return migrated ? await freshBrain() : newBrain();
+export async function partBrain(url: string, { migrated = true } = {}): Promise<Brain> {
+  const path = fileURLToPath(url), name = basename(path), inParts = isPartFile(path);
+  // A file outside the parts is no part: one failed row, and suiteEnds() does not hold it to partEnds() as well.
+  if (inParts) started.add(name);
+  else {
+    refusedFiles.add(path);
+    assert(false, `${path} opened a database with partBrain(), which only a part directly in db/test-schema/ does: a new migration's section goes at the end of the last part, as db/test-schema.ts's header says`);
+  }
+  // Opened before its line is printed, so the line names the server's version, which the first open reads.
+  const db = await openBrain();
+  console.log(`\n── ${inParts ? `db/test-schema/${name}` : path}, on a database of its own, on ${engineName()} ──`);
+  return migrated ? await freshBrain(db) : db;
 }
 /**
  * A part's last statement, `await partEnds(db, import.meta)`: mark the part ended, close its database, and when the
  * part runs alone, report its tally as its own variant, `part N, width W`, which sets the exit code; imported by the
- * entry, the entry reports.
+ * entry, the entry reports. A file outside the parts closes its database, fails a row (one partBrain() refused
+ * already has its row) and marks no part ended, so the entry's suiteEnds() still holds every part. It reports only
+ * when it is run alone and is not the entry, so its failed row sets the exit code; the entry reports in suiteEnds().
  */
-export async function partEnds(db: PGlite, meta: ImportMeta): Promise<void> {
-  ended.add(basename(fileURLToPath(meta.url)));
+export async function partEnds(db: Brain, meta: ImportMeta): Promise<void> {
+  const path = fileURLToPath(meta.url), name = basename(path);
   await db.close();
-  if (meta.main) tally.report(`part ${basename(fileURLToPath(meta.url)).replace(/^part-|\.ts$/g, "")}, width ${EMBEDDING_DIM}`);
+  if (meta.main) await closeEngine();
+  if (!isPartFile(path)) {
+    if (!refusedFiles.has(path)) {
+      assert(false, `${path} called partEnds(), which only a part directly in db/test-schema/ does: a new migration's section goes at the end of the last part, as db/test-schema.ts's header says`);
+    }
+    if (meta.main && path !== join(HERE, "test-schema.ts")) tally.report(`outside the parts, width ${EMBEDDING_DIM}`);
+    return;
+  }
+  ended.add(name);
+  if (meta.main) tally.report(`part ${name.replace(/^part-|\.ts$/g, "")}, width ${EMBEDDING_DIM}`);
 }
 /**
- * The entry's last statement, `suiteEnds(\`width ${EMBEDDING_DIM}\`)`: a failed row for each part that did not open
- * (one the entry does not import, imports where it never runs, or whose name was mistyped) and for each that opened
- * and did not end (one imported with no `await` that outlasted the entry), then the report, as the variant given. A row
- * only on a fault, so a passing run's total is the sections'. Not held: a part that exits the process of itself.
+ * The entry's last statement, `await suiteEnds(\`width ${EMBEDDING_DIM}\`)`: a failed row for each part that did not
+ * open (one the entry does not import, imports where it never runs, or whose name was mistyped) and for each that
+ * opened and did not end (one imported with no `await` that outlasted the entry), then the report, as the variant
+ * given. A row only on a fault, so a passing run's total is the sections'. Not held: a part that exits the process of
+ * itself.
  */
-export function suiteEnds(variant: string): never {
+export async function suiteEnds(variant: string): Promise<never> {
   for (const f of partsNotRun()) {
     assert(false, `db/test-schema/${f} ran: every .ts file there but support.ts is a part, which opens with partBrain(), and this process never opened this one — import it in db/test-schema.ts, with \`await\`, where the import runs`);
   }
   for (const f of [...started].filter((f) => !ended.has(f)).sort()) {
     assert(false, `db/test-schema/${f} ran to its end before the report: it opened and had not ended. A part ends with \`await partEnds(db, import.meta)\`, and the entry imports it with \`await\``);
   }
+  await closeEngine();
   return tally.report(variant);
 }
 
@@ -319,9 +334,11 @@ function _refusals(d: LastDefiner, r: Restored, file: string): void {
  * review_priority_finding, each with the override step or kind (SMD-5390),
  * and needs no entry: the one other function each file defines (138's
  * ob1_priority_closed_json, 142's ob1_priority_activity) only that file
- * holds, so no re-apply reverts it.
+ * holds, so no re-apply reverts it. 176 is 174's approve_ticket and
+ * ob1_approval_read, held to the text's class (SMD-5001), and carries 174: a
+ * restore of either re-runs 174, whose helpers 176's bodies call, then 176.
  */
-const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"] };
+const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"], "176": ["174"], "181": ["144", "173"] };
 /** The text of the file that last defines `fn`: [20] reads its `requires:` header, as migrate.ts does. */
 export function lastDefinerText(fn: string): string {
   return readFileSync(join(MIGRATIONS, lastDefinerFile(fn)), "utf8");
@@ -330,7 +347,7 @@ export function lastDefinerText(fn: string): string {
 /**
  * The helpers that work on one part's database. Each part binds its own: `const { q, one } = brainHelpers(db)`.
  */
-export function brainHelpers(db: PGlite) {
+export function brainHelpers(db: Brain) {
   /**
    * The query helpers over `db` that the sections share, declared once here (SMD-4309). A section that needs another
    * shape declares its own under the same name, and its own wins inside that section.

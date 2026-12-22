@@ -25,7 +25,8 @@
 import { SQL } from "bun";
 import { createAssert, dropSchema, pollUntil, requireDatabaseUrl } from "../db/test-support.ts";
 import { hashKey } from "./auth.ts";
-import { EMBEDDING_DIM, EMBEDDING_MODEL, pluginIdents } from "../db/config.mjs";
+import { EMBEDDING_DIM, EMBEDDING_MODEL } from "../db/config.mjs";
+import { pluginIdents } from "../db/plugin-logins.mjs";
 import { PLUGINS as REGISTRY } from "../plugins/registry.ts";
 import { keepsMark, listSource, shoppingItems } from "../plugins/meal-planning/index.ts";
 import { INGESTED_NOTICE } from "./core/filter.ts";
@@ -3533,6 +3534,21 @@ console.log("\n[agent-memory] write-back through capture_thought, recall through
   const elsewhere = await am("recall", rq({ workspace_id: "ws-other", schema_version: "openbrain.openclaw.recall.v1" }), { as: KEYS.reader });
   assert(ids(capped).length === 2 && ids(elsewhere).join() === otherWorkspace?.memory_id && elsewhere.body.schema_version === "openbrain.openclaw.recall_response.v1",
     `…max_items caps it; another workspace recalls its own memory of the shared thought, OpenClaw's alias answered in kind (${ids(capped).length}, ${ids(elsewhere).join()})`);
+  // SMD-3900 PR 3: scope.eligible passes the core's eligible mode on. A memory whose thought another thought supersedes
+  // is recalled as ever by default, and left out under the mode; the superseding thought removed after.
+  {
+    const target = mems(all).find((m) => m.memory_id !== c?.memory_id && m.thought_id);
+    const newer = target?.thought_id ? (await one<{ id: string }>(sql`INSERT INTO thoughts (content, metadata, supersedes) VALUES ('[agent-memory] eligible: the newer word', '{}'::jsonb, ${target.thought_id}::uuid) RETURNING id::text AS id`)).id : null;
+    try {
+      const asEver = await am("recall", rq({ scope: { include_unconfirmed: true } }), { as: KEYS.reader });
+      const fit = await am("recall", rq({ scope: { include_unconfirmed: true, eligible: true } }), { as: KEYS.reader });
+      assert(target !== undefined && newer !== null && asEver.status === 200 && ids(asEver).includes(target.memory_id) && fit.status === 200 && !ids(fit).includes(target.memory_id)
+          && ids(fit).length === ids(asEver).length - 1,
+        `scope.eligible passes the core's eligible mode on: a memory whose thought is superseded is recalled by default and left out under the mode, the rest as they were (${ids(asEver).length}, ${ids(fit).length})`);
+    } finally {
+      if (newer) await sql`DELETE FROM thoughts WHERE id = ${newer}::uuid`;
+    }
+  }
   const traced = await rest("POST", "/v1/plugins/agent-memory/recall", rq({ scope: { include_unconfirmed: true } }), KEYS.writer);
   const requestId = String(traced.body.request_id);
   const items = !UUID.test(requestId) ? { n: -1 } : await one<{ n: number }>(sql`SELECT count(*)::int AS n FROM plugin_agent_memory.recall_items i JOIN plugin_agent_memory.recall_traces t ON t.id = i.trace_id WHERE t.request_id = ${requestId}::uuid`);

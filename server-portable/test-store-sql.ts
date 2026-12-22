@@ -1688,7 +1688,7 @@ try {
          && /^ruled out no_function: no settled_parts_on is on this brain: /.test(lateGone) && backBoth.join() === "read 2,read 2",
     `on a brain without the read, a store that had just read gets Postgres's refusal once, naming the function; after that, and for a store that asks first, the catalog rules the read out and no statement is sent; the function back, both read at their next read (${gone.map((g) => g.slice(0, 28)).join(" | ")} | ${lateGone.slice(0, 28)} | ${backBoth.join()})`);
   // A role without the parts' table, as a server's role granted before the group held it: the same two steps.
-  const { grantStatements } = await import("../db/config.mjs");
+  const { grantStatements } = await import("../db/grants.mjs");
   await admin6.unsafe(`DROP ROLE IF EXISTS smd4446_no_parts`);
   await admin6.unsafe(`CREATE ROLE smd4446_no_parts LOGIN PASSWORD 'none'`);
   await admin6.unsafe(`GRANT USAGE ON SCHEMA public TO smd4446_no_parts`);
@@ -2427,7 +2427,7 @@ console.log("\n[20c] A claim's waiting state through the store (SMD-4596 PR 2, m
     }
 
     // A role holding the claims group's older grants alone (158's header, WHO READS): work_claims, not work_claim_waits.
-    const { grantStatements } = await import("../db/config.mjs");
+    const { grantStatements } = await import("../db/grants.mjs");
     await admin.unsafe(`DROP ROLE IF EXISTS smd4596_older_grants`);
     await admin.unsafe(`CREATE ROLE smd4596_older_grants LOGIN PASSWORD 'older'`);
     await admin.unsafe(`GRANT USAGE ON SCHEMA public TO smd4596_older_grants`);
@@ -2527,7 +2527,7 @@ console.log("\n[20d] The review list through the store (SMD-4596 PR 3, migration
         `on a brain before 159 the read is a fault, 42883, which the hint answers with the migration; put back, it reads again (${String(gone).slice(0, 90)})`);
 
       // The server's groups with the claims group: the list answers. Without SELECT on work_claim_waits, then on work_claims: a fault naming the table and the fix.
-      const { grantStatements } = await import("../db/config.mjs");
+      const { grantStatements } = await import("../db/grants.mjs");
       await admin.unsafe(`DROP ROLE IF EXISTS smd4596_list_role`);
       await admin.unsafe(`CREATE ROLE smd4596_list_role LOGIN PASSWORD 'lister'`);
       await admin.unsafe(`GRANT USAGE ON SCHEMA public TO smd4596_list_role`);
@@ -3023,7 +3023,7 @@ console.log("\n[25] claimedNeighbours reads the claimed tickets near a page's ti
     // PR 2 review pass 1: the waiting state gone from under a store that remembered it readable (a grant revoked). The
     // read under a deadline runs again without it, in what is left of that one deadline, and answers the same notes,
     // each claim's state null and the answer saying why; no real-Postgres row met this path before.
-    const { grantStatements } = await import("../db/config.mjs");
+    const { grantStatements } = await import("../db/grants.mjs");
     await admin.unsafe(`DROP ROLE IF EXISTS smd4517_neighbour_reader`);
     await admin.unsafe(`CREATE ROLE smd4517_neighbour_reader LOGIN PASSWORD 'neighbour'`);
     // The cleanup opens as the role is made (PR 2 review pass 4): a grant that fails still drops it.

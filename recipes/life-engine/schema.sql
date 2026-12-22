@@ -163,7 +163,7 @@ COMMENT ON TABLE life_engine_state IS 'Key-value store for Life Engine runtime s
 -- tables' owner — the skill's own writes, where it connects as anything else.
 -- Removed. Grant the role your server connects as instead — from db/:
 --   bun migrate.ts --url postgres://… --grant <role>
--- issues db/config.mjs ROLE_GRANTS' `recipes` group, which covers this file's
+-- issues db/grants.mjs ROLE_GRANTS' `recipes` group, which covers this file's
 -- six tables (SELECT, INSERT, UPDATE, DELETE); a role that owns the tables
 -- needs nothing. Row-level security in Daemonic Brain: SMD-1716.
 

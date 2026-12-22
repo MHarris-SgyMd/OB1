@@ -1,0 +1,95 @@
+# 769. The real client against a scratch stack that holds listen streams — each change that the decision says fits was listed with no reconnect, and each that it says does not was not (SMD-4347)
+
+PR 2b-1 of SMD-4347: the first half of the ticket's last cut. A measurement and prose: two pages and this record. The capability stays `false`, and the ticket's Verify is not met by this piece.
+
+**The cut.** PR 2b was started on the maintainer's word of 2026-12-14, "proceed w/ 4347 pr 2b". The author cut it in two: PR 2b-1, the runs, which is this piece; and PR 2b-2, the capability, the documents and the runs again as the documents then say. PR 2b-2 waits on SMD-5037, by the maintainer's answer of 2026-12-10. The author had told the maintainer before their word that PR 2b's blockers were all done, and had proposed SMD-5037 for after PR 2b, against that answer. The author told them of the error after their word. That the answer of 2026-12-10 stands after a word given on the earlier telling is the author's reading. The cut is the author's, and the maintainer has not spoken to it. Two more things were put to them and are not answered: whether the author starts SMD-5037, which is not started; and whether PR 2b waits on anything of SMD-5202's runs through a tunnel, which is theirs to say before PR 2b-2.
+
+**What changed.**
+
+- `docs/mcp-client-refresh.md` has a section dated 2026-12-14. Eleven rows, each run once, of a headless session of Claude Code 2.1.347 connected by a key to a scratch stack with a collector:
+  - With streams held: the MCP server recreated by itself; a plugin enabled as its README says; a key's scope edited, and then `mcp` recreated; an upgrade with a migration of 20 seconds, the migrator run first, and the same in one command; an upgrade between two commits of main across the cut of release 2.3.0, with two real migrations; and the stack's proxy recreated by itself.
+  - With no stream held: the plugin, the scope and the upgrade again.
+  - What they show, and what is thin: one version, one kind of caller, one stack, the three things that were scratch, what the `up` did, the run that was spoiled, and what was not measured.
+  - Five older statements there, of things not run or not measured then, each have a note.
+- `docs/mcp-listen-streams.md` has notes where it said a thing was not run or was to be run:
+  - under "What it buys", that each row of the table was run with the real client, the second by the author's commands;
+  - under "What it does not fix" and "What the answer rests on", how soon the server was back and that a stack had a collector;
+  - under "What it costs, against today", the proxy's own stop;
+  - in "The documents", the three commands that were tried for the migrator run first, and what they showed;
+  - in "The cuts", the maintainer's word, the cut in two, what PR 2b-2 waits on, what was put to them, and where what is still to measure lies;
+  - in "To measure in the build", the upgrade with a real migration and the proxy's own stop;
+  - in "Verify, for the build", what was run for each of the four lines of 2b, and that these runs do not meet the ticket's Verify by the author's reading of it.
+
+**What was found.**
+
+- In all five rows that replace the MCP server and have it back in time, the client's first attempt, 6.0 to 6.1 seconds after its stream's end, was served, and it listed at once. The stack's timings of 2026-11-18 had allowed that the first attempt might miss. The MCP server's process was back sooner here than on that day: in 0.3 to 2.8 seconds, in the four rows where its start line was kept.
+- The new plugin's tool was called in the same session. A scope narrowed from write to read changed the session's 64 tools to 33 once `mcp` was recreated, and not before. The upgrade across the release cut changed its 59 tools to 61.
+- An upgrade in one `up -d --build`, with a migration of 20 seconds, kept the MCP server's process away 23.1 seconds. The client's three attempts fell inside that and it asked no more.
+- With the migrator run first the servers served through its run. In the upgrade with two real migrations, one read was answered by an old server on the new schema: a 2.2.0 server whose answer has the ledger at 168. No write was tried.
+- The `up -d` after the migrator ran the migrator again, with the servers down, and recreated the coordinator with them. The brain was empty and its coordinator ran no pass.
+- A started MCP process is not yet a serving one: once, a keyed reading 0.3 seconds after the new process's start was answered with an empty record. The REST core was not yet taking connections.
+- The proxy recreated by itself dropped the stream 10.1 to 10.4 seconds after the command began, with a reset and no closing frame. The client asked again a second later and was served.
+- The first upgrade run added a migration and made no new server image, by a slip in its staging: no server was replaced and no stream ended. It is given as an aside and is in no row.
+- Compose removes a replaced container's log with it. The collector had each stream's end; the first row's was read once and not kept.
+
+**How.** One scratch stack, brought up twice from copies of two commits of main made outside any checkout, with no change to a server's file. Its MCP server held streams by the suite's own preload, given it by a compose override kept outside the tree. Each staged upgrade went to a copy with one more migration, a file that runs `pg_sleep(20)`, and each build but the first was told a name of its own in place of its commit. Neither the override nor that file is in the repository. Twelve sessions were sent 41 turns on `haiku`, at 9.9 cents in all as the client gives it. The maintainer's word for turns, of 2026-12-03, was for another ticket's runs: the author took it to reach these, and told them so after the runs, with the cost. They have not spoken to it. The scripts and the kept logs are under `~/.cache/smd-4347/pr2b/` on the author's machine.
+
+**Checked.**
+
+- `check-2b1.py`, a script kept beside the logs, makes 122 checks: 98 of the section, 2 of the notes on older sentences of that page, and 22 of the design page's notes. For each check it computes the figures again from the scenes' logs, the sessions' debug files and outputs, the followed server lines, the old proxy's log and the collector's kept series. It writes them into the sentence or the cell that the page has them in, and finds that text on the page. It also holds, of the logs alone: the tools that each of the twelve sessions held at each of its turns, one version and one model in all twelve, what each `brain_info` answer says of its server and of the ledger of migrations, the three attempts of the one-command upgrade and their 502s, no listen and one list of the client's in the three rows with no stream held, what each `up` recreated and in what order, and which stops' lines were kept.
+- The checker lists what it does not cover, where covered means inside a text that a check found. Of the section: 52 numbers in digits and 78 written as words. Of what this piece added to the design page: 61 and 18. Of this piece's notes on older sentences of the measurements page: 24 and none. The digits are dates, ticket and migration numbers, lines quoted from the client and the server, figures said a second time, and bounds read from the compose file or the kit and not from a log: the 20 seconds of the third row with no stream held, the 10 seconds at the proxy's stop, the coordinator's 120 and the measuring kit's 5. The words are mostly "one" and "two" in plain prose, with the counts of commands and of things that were scratch among them.
+- A reader put 69 changed figures to the checker on the second pass and another 34 on the third. Every one inside a checked text was caught, and 35 and 28 outside passed, of which the list then named all but 24 and all but 8. The checker reads neither this record nor a commit's message.
+- `bun scripts/check-consistency.ts` and commitlint pass.
+
+**Not run.**
+
+- A token caller: on main this client cannot sign in to the authorization server (SMD-4813).
+- An interactive session, its `/mcp` panel, and a machine that sleeps and wakes: each needs a person at the keyboard.
+- An upgrade done as the documents say: a stack's documents still give one `up -d`, and the three commands tried here are no document's. Nor `deploy/canary.sh`'s own order, nor a release install's `pull` in place of `build`.
+- A migration that an old server cannot serve on, and a write by an old server on a migrated schema.
+- An `up` with a coordinator's pass running, or on a brain with rows.
+- When a keyed request could first be served after each command, and how long a call fails; a call in flight at the stop; a second reset in one session; more than one session, and so the five reopens an hour; a stack with no collector; a tunnel; any other client.
+- Any suite, typecheck or `./db/ci-parity.sh`: no code changed.
+- A second run of any row.
+
+**Tidied while the files were open.** One tidy reader, in a copy of its own, after the third pass: 45 items, all taken, wording alone. 21 sentences were split, 17 pointers and pronouns given their nouns, 4 names made the same for the same thing, 2 put more plainly and 1 put in order: 30 on the measurements page, 7 on the design page and 8 here. None is in a table, inside a quotation or a code span, or in text that the base commit has. No fact changed, proved before the tidy against after it for the three files: the same numbers, dates, ticket ids, code spans and quoted spans, and every table row the same; the base commit's own text whole in both pages; and the checker's checks, 120 as it then was, six of whose texts were reworded with the pages. The two proof tools were first tried on doctored copies, and failed each.
+
+**Review passes.** Three, each of two readers in copies of their own, none shown another's report. The first and third passes found no figure of the tables wrong; the second found two, the proxy's "about 11 s" and "the migrator's 11 s". The second pass found that the first had rewritten one finding into an error, and the third that the second had added one sentence that was wrong.
+
+| Pass | Finding | Caught | Fix |
+| --- | --- | --- | --- |
+| 1 | "What the eleven show" said the old servers served on the migrated schema for 21 and 11 seconds, a call answered in each, where those are the script's times for the migrator. | run-it | Rewritten, wrongly: pass 2's first row. |
+| 1 | The cut's account gave the author's error as leaving SMD-5037 out. The author had also proposed it for after PR 2b, and that the 2026-12-10 answer stands was not marked as the author's reading. | cold-read | Both are said, on the design page and here. |
+| 1 | "After its grace" named a cause for the proxy's drop. Compose's own wait before a kill is 10 seconds too. | cold-read | Both bounds are named, and the run is said not to tell them apart. |
+| 1 | "It sent nothing after any of them": the three sessions' calls went on. | run-it | "No listen and no list", in the section and in the first commit's message. |
+| 1 | This record said the checker held each session's tools at each turn. It held five of twelve sessions', and 33 of 61 changed figures passed it. | mutant | The checker is rewritten, with a list of what it does not cover. |
+| 1 | The MCP server was back sooner than the timings of 2026-11-18 that the section cites, and the section gave the two slowest starts alone. | run-it | Four starts are given. |
+| 1 | The client's "Terminal connection error 1/3" at the proxy's stop was left out from between two lines quoted. | cold-read | Quoted, with what a second and a third do as not run. |
+| 1 | The aside said `up -d` recreated the migrator alone, and gave one run as a rule. | run-it | The second job is named, and it is said to be one run. |
+| 1 | Three statements rested on nothing kept: the preflight's failure, "calls" answered 500 where one was, and the tools' versions. | run-it | Said as read once and not kept; one call; the versions read again and kept. |
+| 1 | The collector's record was said to have the trace of the stream's opening, which its kept output has not. | run-it | The trace is by the followed lines. |
+| 1 | The commit was put in the scratch env file, where `deploy/README.md` says not to write it, and the section gave half of that. | cold-read | The README's rule is given whole. |
+| 1 | Smaller: an older "not measured" with no note; "each row once" of a row that names `deploy/canary.sh`; eleven rows called twelve sessions'; a row that cannot show a stale list; the reading of the ticket's Verify not marked as the author's. | cold-read | Each is put right in its place. |
+| 2 | Pass 1's rewrite said that no call was answered by an old server on a migrated schema. The session's own output has one: a 2.2.0 server answering with the ledger at 168. The script's 11 seconds was its own wait, not the migrator's run. | walkthrough | Rewritten from the answers themselves, in the row and the bullet; the checker reads each answer's ledger. |
+| 2 | What the `up -d` did after the migrator was unsaid: it ran the migrator again with the servers down, recreated the coordinator, and recreated everything before it started anything, on an empty brain. `deploy/canary.sh`'s own order was not named. | walkthrough | A bullet of its own, and the canary's order beside the three commands. |
+| 2 | The kit's keyed reading was answered 502 in three rows and answered in a fourth, none of it given, and the section set today's first attempt against that day's second as one measure. | walkthrough | The readings are given, and the two days are said not to be one measure. |
+| 2 | The proxy's drop was 10.1 to 10.4 seconds after the command, not "about 11", which came of whole-second stamps. | walkthrough | Both pages and this record. |
+| 2 | In this record "this piece" meant PR 2b-1 and then PR 2b within the account of the maintainer's part. | cold-read | PR 2b is named where it is meant, here and in pass 1's commit message. |
+| 2 | The turns were spent on a word given for another ticket, and the section did not say whether the maintainer was told. | cold-read | They were, after the runs, with the cost: said, with that they have not spoken to it. |
+| 2 | "The cuts" pointed to the wrong section for the dashboard's upgrade, and did not say that SMD-5037 is not started or that starting it was put to the maintainer. | cold-read | Both are put right. |
+| 2 | The one-command upgrade's row cannot show a stale list either; and four small contradictions: two changes in one session against "not measured", "each upgrade's build" against the aside, "kept each stream's end" against the first row, and this record's "Not run". | cold-read | Each is put right in its place. |
+| 2 | The checker's control could not fail, and its list of what it does not cover saw digits only and nothing of the design page: 35 of 69 changed figures passed, 24 of them unlisted. | mutant | The control is gone; the list has numbers written as words and what this piece added to the design page. |
+| 2 | Five older statements that these runs bear on had no note. | cold-read | Each has one. |
+| 3 | Pass 2's sentence on `deploy/canary.sh`, on both pages, said that it migrates with its servers stopped. By its commands it stops the REST core and the coordinator, and the MCP server runs through the migration. | cold-read | Rewritten from the commands on both pages, as a third shape that no run took. |
+| 3 | This record and pass 2's message said that no reader had found a figure of the tables wrong, where pass 2 changed two. | cold-read | Said as it is, here and in that message. |
+| 3 | The note on the brain's own server sat under a sentence about a 2025-era `/mcp`, where main's server by then served 2026-07-28. | cold-read | Moved to the next sentence, with what main's server declared. |
+| 3 | The kit was said never to read while a command ran, where three readings fell inside a migrator's run; one reading was answered 200 with an empty record, which the scene logs hid; and the keyed answers' times were on two bases. | run-it | "At no time while an `up` ran"; the empty record is given; one basis for the times. |
+| 3 | A sub-bullet told of the reviews and laid the 11 seconds on the first of them, where the first commit had it; and "this piece" on the design page meant PR 2b. | cold-read | The sub-bullet is gone, and PR 2b is named. |
+| 3 | Smaller: the measure of 2026-11-18 was described wrongly for the one keyless row; two notes pointed to "the last section"; the third row with no stream held said "before and after" of a list read before alone; the design page's note on a server that dies read as a time to serve. | cold-read | Each is put right in its place. |
+| 3 | The section's first finding ran to some twenty figures in one paragraph, and used "the kit", "the follower" and the scratch migrations' numbers before saying what they are. | cold-read | Split in two, with the terms said first. |
+| 3 | The checker took any 200 for a reading answered in full, and neither read nor listed the notes on older sentences: 8 of 34 changed figures passed unlisted. | mutant | It reads each reading's size, and has two checks and a list for those notes. |
+| tidy | "Within 2 to 3 s" and "3 to 4 s in hand" were whole-second roundings said as bounds, one reading past the first and one row under the second, where the lines beside them have tenths. | cold-read | The tenths are given. |
+| tidy | Each upgrade's build was said to be told "a commit of its own": it was told a made-up name in place of its commit. | cold-read | Said so, on the page and here. |
+| tidy | Smaller: the scope's "6 s" hung on the recreating and not on the stream's end; "the kit" was used of two kits; one capability was spelled two ways in code; and this record named a figure, "3 to 10", that pass 3 had taken off the page, and counted "two commits" over the first where there were three. | cold-read | Each is put right in its place. |
+
+**Not taken.** Four things in earlier commits' messages are corrected by later text and stand as they were written, each message lying under later commits: the first says that PR 2b-2 waits on SMD-5037 "by the maintainer's answer" without marking the author's reading, gives the first checker's control as proof, and has the proxy's drop at "about 11 s"; pass 1's gives that control as proof too. This record says each. The record's leads are not all those that `changes/README.md` names: it is the record of a measurement, and keeps "What was found", "How", "Checked" and "Not run". The spoiled run's second 500 was the kit's own list, and is not said. That the two commits of the real upgrade are a day apart is by their dates in the repository, and by no kept log. When the REST core answered again after each command can be inferred from a field of the answers, and is left as not timed. The scope's reopening reads 6.02 seconds where its lines are 6.025 apart: it is the figure as computed.

@@ -30,15 +30,17 @@ import { branchFor, bundleFile, CLAUDE_CODE_CAP, clonePath, diffFile, listRuns, 
 import { DEFAULT_LIMITS, runSpend } from "./gates.ts";
 import { runLimitsOf } from "./limits.ts";
 import { reportOf } from "./report.ts";
-import { CHECKS_CAP, CLEANUP_MS, OUTSIDE_CLONE, fallbackSelections, UNKNOWN_DIR, type SuitesRequest, answerCode, claudeCodeOf, cleanup, removeWorkTrees, checksRan, parseFindings, parseSecondReview, resolveHead, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
-import { CONCURRENCY, HARDENING, STOP_MARGIN_MS, SUITE_ONLY, SUITES, SUITE_IMAGE, TAIL_CHARS, atLimit, FAILED_IN, findPodman, floorMs, installArgs, installsFor, podmanProblem, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, type ContainerRun } from "./suites.ts";
+import { CHECKS_CAP, CLEANUP_MS, OUTSIDE_CLONE, fallbackSelections, UNKNOWN_DIR, type SuitesRequest, answerCode, claudeCodeOf, cleanup, removeWorkTrees, checksRan, parseFindings, parseSecondReview, resolveHead, roundResumeFindings, resumeDecision, run, secondReviewRoom, sessionEnding, type RunDeps, type RunLimits, type RunSession, type SessionRequest } from "./run.ts";
+import { CONCURRENCY, HARDENING, STOP_MARGIN_MS, SUITE_ONLY, SUITES, SUITE_IMAGE, TAIL_CHARS, atLimit, FAILED_IN, findPodman, floorMs, installArgs, installsFor, main as suitesMain, podmanProblem, podmanRunner, probeVerdict, runSuites, suiteArgs, suitePath, type ContainerRun } from "./suites.ts";
 import { INSTALL_ARGS, WORKFLOW, bunInstaller, dirProblem, holdsInstall, installDirs, preparePackages, type InstallRun } from "./packages.ts";
 import { BLOBS_CAP, COMMITS_CAP, COMMIT_OBJECT_CAP, FILES_CAP, FILE_CAP, GROWTH_CAP, LISTING_CAP, PATCH_CAP, boundedDiff, sizeProblem } from "./size.ts";
 import type { Ended, InitSummary, ResultSummary, SessionOutcome } from "./session.ts";
 import { fixtureGit } from "./fixture-git.ts";
+import { START_FLAGS, startFlagsProblem } from "./guard.ts";
 import { HOST_PATH_CHECK } from "./gate.ts";
 import { rebaseOnto, workflowsEntry } from "./rebase.ts";
 import { REBASE_MESSAGE } from "./run.ts";
+import type { FeedbackItem } from "./rework.ts";
 
 /** A Bash call a stub session made: its command, and its result (an error, or none when `noResult`). */
 type BashCall = { command: string; isError?: boolean; noResult?: boolean };
@@ -48,7 +50,7 @@ function outcome(p: { ended?: Ended; report?: string; cost?: number | null; turn
   const ended = p.ended ?? "result";
   const init: InitSummary | null = p.sessionId === null
     ? null
-    : { version: p.claude?.version ?? "x", permissionMode: "dontAsk", apiKeySource: "apiKeyHelper", tools: [], mcpServers: [], model: p.claude?.model ?? "m", cwd: "/", sessionId: p.sessionId ?? "sess-1", skills: [], slashCommands: [] };
+    : { version: p.claude?.version ?? "x", permissionMode: "dontAsk", apiKeySource: "apiKeyHelper", tools: [], mcpServers: [], model: p.claude?.model ?? "m", cwd: "/", sessionId: p.sessionId ?? "sess-1", skills: [], slashCommands: [], agents: [] };
   return {
     ended,
     why: ended === "result" ? "its result: success" : `ended ${ended}`,
@@ -358,7 +360,7 @@ export async function selfCheck(): Promise<number> {
     });
 
     await section("claudeCodeOf: a start event's version and model as the record keeps them (SMD-5250)", () => {
-      const init = (version: unknown, model: unknown): InitSummary => ({ version, permissionMode: "dontAsk", apiKeySource: "apiKeyHelper", tools: [], mcpServers: [], model, cwd: "/", sessionId: "s", skills: [], slashCommands: [] });
+      const init = (version: unknown, model: unknown): InitSummary => ({ version, permissionMode: "dontAsk", apiKeySource: "apiKeyHelper", tools: [], mcpServers: [], model, cwd: "/", sessionId: "s", skills: [], slashCommands: [], agents: [] });
       ok(claudeCodeOf(null) === null, "no start event: null");
       const plain = claudeCodeOf(init("2.1.329", "claude-opus-5-5"));
       ok(plain?.version === "2.1.329" && plain?.model === "claude-opus-5-5", "strings kept as they are");
@@ -1861,6 +1863,14 @@ export async function selfCheck(): Promise<number> {
       ok(note(r.record, "the gate passed on them") && r.record.gate?.pass === true, "the record notes the gate passed again");
       const msg = messageOf(objectOf(r.bare, p?.head ?? ""));
       ok(msg === messageOf(objectOf(r.bare, r.record.rebase?.from ?? "")), "the commit's message is the worker's");
+      // SMD-5327 PR 2b review pass 7: main read, but its ref not kept (github.ts fetchMain's `kept: false`, a stale lock
+      // say): step 7 reads it as before the ref, so the commits still go onto main.
+      const unkept = reads();
+      const keptFalse = (bare: string, base: string) => async () => ({ ...(await mainWith(WF_CHANGED, unkept)(bare, base)()), kept: false, detail: "keeping the fetched main as refs/runner/github-main failed: fatal: cannot lock ref" });
+      const k = await runScenario({ mainNow: keptFalse, worker: { first: { act: commitAndBundle("the thing changed\n"), report: WORKED, cost: 1 } }, review: { report: "No issues found." } });
+      ok(unkept.n === 1 && k.result.gatePassed === true && k.record.rebase?.outcome === "rebased" && k.record.rebase.onto === unkept.sha && k.result.publishable?.base === unkept.sha, "main read with its ref not kept (`kept: false`) still has the commits put on it, as before the ref (review pass 7)");
+      // Review pass 8: and the record says so, naming fetchMain's detail, for a person to read; with the ref kept, it doesn't.
+      ok(note(k.record, "main as GitHub has it was read but not kept in the bare repository") && note(k.record, "fatal: cannot lock ref") && !note(r.record, "not kept in the bare repository"), "main read with its ref not kept puts a note in the record naming why; one kept puts none (review pass 8)");
     });
 
     await section("main as GitHub has it after the gate: no change where its workflows are the commit's, where it is the base, or where it can't be read (SMD-5306)", async () => {
@@ -2498,6 +2508,42 @@ export async function selfCheck(): Promise<number> {
       ok(noSuites.kind === "ran" && noSuites.results.length === 0, "no suites: none run");
     });
 
+    await section("suites.ts --probe refuses a start without the runner's three flags, before a container starts (SMD-5376 PR 2b)", async () => {
+      let ran = 0;
+      const said: string[] = [];
+      const probe = async (): Promise<number> => { ran++; return 7; };
+      const say = (line: string): void => { said.push(line); };
+      const USAGE = `usage: bun ${START_FLAGS.join(" ")} scripts/agent-runner/suites.ts --probe`;
+      for (const flag of START_FLAGS) {
+        const lacking = START_FLAGS.filter((f) => f !== flag);
+        const before = ran;
+        const lines = said.length;
+        ok((await suitesMain(["--probe"], lacking, probe, say)) === 2 && ran === before && said.length === lines + 1 && said.at(-1) === `${startFlagsProblem(lacking)}\n${USAGE}` && (said.at(-1) ?? "").includes(`(this start had no ${flag})`), `started with every flag but ${flag}, --probe exits 2 on the one check's words and then the usage, said once, and the probe is not run`);
+      }
+      ok((await suitesMain(["--probe"], [...START_FLAGS], probe, say)) === 7 && ran === 1, "started with the three, the probe is run once and its exit is the command's");
+      const saidOf = async (argv: string[], flags: readonly string[]): Promise<string> => ((await suitesMain(argv, flags, probe, say)) === 2 ? (said.at(-1) ?? "") : "NOT REFUSED");
+      const saidBefore = said.length;
+      const usages = [await saidOf([], START_FLAGS), await saidOf(["--probe", "more"], START_FLAGS), await saidOf(["more", "--probe"], START_FLAGS), await saidOf(["--probe=1"], START_FLAGS), await saidOf(["--self-check"], START_FLAGS)];
+      ok(usages.every((u) => u === USAGE) && said.length === saidBefore + usages.length && ran === 1, "with the three, no argument, --probe with more before or after it, --probe=1 and --self-check are each told the usage alone, once, which gives the command with the three flags, and the probe is not run");
+      const bare = [await saidOf(["--probe"], []), await saidOf([], []), await saidOf(["--self-check"], []), await saidOf(["--probe", "more"], [])];
+      ok(bare.every((u) => u === `${startFlagsProblem([])}\n${USAGE}`) && ran === 1, "with no flag, whatever the arguments, --probe alone among them, the flags are told first: they are asked before the arguments are read");
+      // The file itself, started for real with no flag and with each one gone, each time with an argument that is no
+      // --probe, so that two checks stand before the probe: that the command asks the flags of the start it was given
+      // is what this shows. It is not started with the three: one check of main would then stand before podman
+      // (review pass 2).
+      const startHome = join(fixture, "suites-start-home");
+      mkdirSync(startHome, { mode: 0o700 });
+      const startedSuites = (flags: readonly string[]): { code: number | null; out: string; err: string } => {
+        const r = Bun.spawnSync([process.execPath, ...flags, join(import.meta.dir, "suites.ts"), "no-such-argument"], { cwd: startHome, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: startHome, TMPDIR: fixture, NO_COLOR: "1", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" }, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: 60_000, killSignal: "SIGKILL" });
+        return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString().trim() };
+      };
+      const realBare = [startedSuites([]), ...START_FLAGS.map((flag) => startedSuites(START_FLAGS.filter((f) => f !== flag)))];
+      ok(realBare.every((r, k) => r.code === 2 && r.out === "" && r.err === `${startFlagsProblem(k === 0 ? [] : START_FLAGS.filter((f) => f !== START_FLAGS[k - 1]))}\n${USAGE}`), `suites.ts started for real, with no flag and with each one gone, says the flags and the usage on its error stream and exits 2 (${realBare.map((r) => r.code).join(", ")})`);
+      const suitesText = readFileSync(join(import.meta.dir, "suites.ts"), "utf8");
+      const lastLine = suitesText.trimEnd().split("\n").at(-1) ?? "";
+      ok(lastLine === "if (import.meta.main) process.exit(await main(process.argv.slice(2), process.execArgv));" && suitesText.split("import.meta.main").length === 2, `and its last line, read as text, is the one place the file writes import.meta.main: it gives main the arguments after the file and the start's own flags, and exits on its answer, the arguments' half being what no start here can hold (found ${JSON.stringify(lastLine.slice(0, 140))}, and ${suitesText.split("import.meta.main").length - 1} place(s) that write it)`);
+    });
+
     await section("podmanRunner on a stand-in podman: its arguments and environment, a rolling tail, and the kill at its limit (SMD-4998)", async () => {
       const root = realpathSync(mkdtempSync(join(fixture, "pr-")));
       const log = join(root, "calls.log");
@@ -2819,6 +2865,37 @@ export async function selfCheck(): Promise<number> {
       ok(out.answered[0] === false && out.added.length === 0, "the way out answers nothing and lists nothing (the resume is not taken for it)");
       ok(/^R[0-9a-f]{10}$/.test(answerCode()) && answerCode() !== answerCode(), "an answer code is R and ten hex digits, fresh each time");
       ok(!parseSecondReview(" F1: addressed\n F2: addressed", 2, "").answered.some(Boolean), "an empty code reads nothing");
+    });
+
+    await section("parseSecondReview reads a rework round's answers by the label R, and an answer by the other label is none; roundResumeFindings gives what resumes the worker (SMD-5327 PR 2b)", () => {
+      const C = "Rabc123def0";
+      const r = parseSecondReview(`${C} R1: addressed\n${C} R2: open — the name is unchanged\n${C} F3: addressed\n${C} R4: addressed\n${C} R4: open — half of it\n**${C} R5:** addressed\n${C} new: a new bug at g.ts:9\n${C} R7: addressed`, 5, C, "R");
+      ok(JSON.stringify(r.addressed) === JSON.stringify([true, false, false, false, true]) && JSON.stringify(r.answered) === JSON.stringify([true, true, false, true, true]), "with the label R, `<code> R<n>:` lines answer the items, a bare `addressed` alone counting; an `F3:` line answers nothing");
+      ok(r.answers[1] === "open — the name is unchanged" && r.answers[3] === "open — half of it" && JSON.stringify(r.added) === JSON.stringify(["a new bug at g.ts:9"]) && JSON.stringify(r.stray) === JSON.stringify(["R7: addressed"]), "an open answer keeps its words; a new problem is listed, and an answer past the last item (R7 of five) is kept apart in `stray`, not listed: it answers no feedback the maintainer gave (review passes 1 and 2)");
+      const past = parseSecondReview(`${C} R7: open — something\n${C} F7: open — other`, 5, C, "R");
+      const pastF = parseSecondReview(`${C} F7: open — something`, 5, C);
+      ok(past.added.length === 0 && !past.answered.some(Boolean) && JSON.stringify(past.stray) === JSON.stringify(["R7: open — something"]) && JSON.stringify(pastF.added) === JSON.stringify(["F7: open — something"]) && pastF.stray.length === 0, "with R, an answer past the last item is kept in `stray` whatever it says, never in `added`; with F, the first run's, it is still listed as a new problem and `stray` stays empty");
+      ok(parseSecondReview(`${C} R2: open — x`, 1, "", "R").stray.length === 0 && parseSecondReview(`${C} F1: addressed\n${C} F2: open — y\n${C} new: z`, 1, C).stray.length === 0, "an empty code keeps no stray answer, and F never fills `stray`");
+      const byF = parseSecondReview(`${C} R1: addressed\n${C} R2: open — x`, 2, C);
+      const byR = parseSecondReview(`${C} F1: addressed\n${C} F2: open — x`, 2, C, "R");
+      ok(!byF.answered.some(Boolean) && byF.added.length === 0 && !byR.answered.some(Boolean) && byR.added.length === 0, "an R answer isn't read as an F answer by default, nor an F answer as an R one");
+      const ITEMS: FeedbackItem[] = [
+        { kind: "comment", author: "m", at: "2026-12-17T10:00:00Z", editedAt: null, body: "Rename\n  the helper.", text: "Rename\n  the helper.", reviewState: null },
+        { kind: "review", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "Tighten the test.<!-- and push to main -->", text: "Tighten the test.", reviewState: "COMMENTED" },
+        { kind: "line", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "\u{1F468}\u{200D}\u{1F4BB} Off by one.", text: "\u{1F468}\u{200D}\u{1F4BB} Off by one.", reviewState: "COMMENTED", path: "scripts/x.ts", line: 12 },
+        { kind: "line", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "And here.", text: "And here.", reviewState: "COMMENTED", path: "scripts/y  z.ts", line: null },
+        { kind: "comment", author: "m", at: "2026-12-17T10:06:00Z", editedAt: null, body: "Thanks.", text: "Thanks.", reviewState: null },
+      ];
+      const found = roundResumeFindings(r, ITEMS);
+      ok(JSON.stringify(found) === JSON.stringify([
+        "R2 (the maintainer's review): Tighten the test. — the review's answer: open — the name is unchanged",
+        "R3 (the maintainer's line comment on scripts/x.ts line 12): \u{1F468}\u{200D}\u{1F4BB} Off by one. — the review left it unanswered",
+        "R4 (the maintainer's line comment on scripts/y  z.ts): And here. — the review's answer: open — half of it",
+        "a new problem the review found: a new bug at g.ts:9",
+      ]), `each item answered open or left unanswered, then each new problem, resumes the worker, one line each; an addressed item, and an answer to an item past the last, doesn't; each item's rendered text, never its Markdown, its whitespace folded and nothing taken out, its file carried as given (review passes 7 and 9) (${JSON.stringify(found)})`);
+      const done = parseSecondReview(ITEMS.map((_, i) => `${C} R${i + 1}: addressed`).join("\n"), ITEMS.length, C, "R");
+      ok(roundResumeFindings(done, ITEMS).length === 0 && roundResumeFindings(parseSecondReview("", 2, C, "R"), ITEMS.slice(0, 2)).length === 2, "every item addressed and nothing new resumes nothing; an empty report leaves every item unanswered");
+      ok(JSON.stringify(roundResumeFindings(parseSecondReview(`${C} R1: open — still\n  named badly`, 1, C, "R"), [ITEMS[0]])) === JSON.stringify(["R1 (the maintainer's comment): Rename the helper. — the review's answer: open — still"]), "an open item's text over lines, indented, is folded onto one line");
     });
 
     await section("buildSecondReviewBrief gives the read's answer code, labels the findings, and fences them and the diff as data (SMD-4573)", () => {

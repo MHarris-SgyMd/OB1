@@ -24,13 +24,17 @@ import type { Lineage } from "./lineage.ts";
 import type { JobSink } from "./jobs.ts";
 import { withSpan, withStoreSpan } from "./spans.ts";
 import type { Change, Status } from "./stated-status.ts";
-import { PLUGIN_NAME_RE } from "../db/config.mjs";
+import { PLUGIN_NAME_RE } from "../db/plugin-logins.mjs";
 import { isRecord } from "./is-record.ts";
 import { sqlState } from "./sqlstate.ts";
 import { FINDING_INPUT_ERRORS, isFindingKind, isFindingStatus, isOverrideStep, PRIORITY_KINDS, type FindingInputError, type FindingKind, type FindingStatus, type OverrideStep, type PriorityKind } from "./priority-kinds.ts";
 import type { ItemAnswer, ItemListRow, ItemRecord, ItemStatus } from "./open-items.ts";
 import type { DeliverableAnswer, DeliverableRecord, VerifyStatus } from "./deliverables.ts";
+import type { ApprovalsRead, ApproveAnswer, TextSource, WithdrawAnswer } from "./approvals.ts";
+import type { ProvenanceRead, RecordTextAnswer, WithdrawTextAnswer } from "./text-provenance.ts";
 import type { ValidityAnswer } from "./validity.ts";
+import type { SupportDependent, SupportRead, SupportRecordInput, SupportWrite } from "./support.ts";
+import type { ImpactRead } from "./impact.ts";
 
 export type ThoughtMatch = {
   id: string;
@@ -313,6 +317,14 @@ export type ThoughtListItem = {
   metadata: Record<string, unknown>;
   created_at: string | null;
 };
+
+/** A row a read returned, as it returned it, for its version (thoughtVersions, SMD-3900 PR 2). */
+export type VersionAsk = { id: string; content: string; metadata: Record<string, unknown> };
+/**
+ * thoughtVersions' answer: per id still as read, its fingerprint and newest audit seq (null where its log holds no
+ * event, and wherever the log may not be read: `auditUnread`).
+ */
+export type VersionsRead = { versions: Record<string, { fingerprint: string; seq: number | null }>; auditUnread: boolean };
 
 /**
  * list_thoughts' order (SMD-2995): by `created_at`, ties by id, in
@@ -784,7 +796,7 @@ export const PROPOSAL_VERDICT_WORDS = ["newer_supersedes_older", "older_supersed
  */
 export type SupersessionProposal = {
   id: string;
-  /** `stale` since migration 063: rebuild_derived found a text moved under a pending verdict; the next consolidation pass replaces the row when it proposes the pair again, and settles one it does not (SMD-1732). */
+  /** `stale` since migration 063: rebuild_derived found a text moved under a pending verdict, or since 175 an operator asked for the pair to be judged again (rejudge_supersession_proposal); the next consolidation pass replaces the row when it proposes the pair again, and settles one it does not (SMD-1732). */
   status: (typeof PROPOSAL_STATUS_WORDS)[number];
   verdict: (typeof PROPOSAL_VERDICT_WORDS)[number];
   confidence: number;
@@ -1492,15 +1504,17 @@ export type DeleteResult =
  * page_sections, query_log_rows, priority_statements, priority_findings,
  * item_reasons, item_proposals, item_events, items, deliverable_events,
  * audit_events), `gone` that the row was deleted before the call,
- * `irreproducible` the thoughts derived from it and `pages` the pages a person
- * reviews, `twins` the standing thoughts that keep the same text, `source` the
- * record it was ingested as (its identity hashed), `outside` the copies
- * beyond the brain's reach.
+ * `irreproducible` the thoughts derived from it (their derived_from stripped of
+ * it), `supportDependents` the thoughts whose active support record names it
+ * (181, SMD-5472: their entries kept, read forgotten) and `pages` the pages a
+ * person reviews, `twins` the standing thoughts that keep the same text,
+ * `source` the record it was ingested as (its identity hashed), `outside` the
+ * copies beyond the brain's reach.
  */
 export type ForgetEvidence = {
   id: string; forgottenAt: string; gone: boolean; orphanEntities: number;
   removed: Record<string, number>;
-  irreproducible: string[]; pages: string[]; twins: string[];
+  irreproducible: string[]; supportDependents: string[]; pages: string[]; twins: string[];
   source: { system: string; identitySha256: string } | null;
   itemIds: string[]; proposalIds: string[]; outside: string[];
 };
@@ -1638,6 +1652,8 @@ export function normaliseForget(r: unknown): ForgetResult {
       orphanEntities: count(o.orphan_entities),
       removed,
       irreproducible: ids(o.irreproducible),
+      // 181 (SMD-5472); a brain before it answers no such key, read as none.
+      supportDependents: ids(o.support_dependents),
       pages: ids(o.pages),
       twins: ids(o.twins),
       source: src && typeof src.system === "string" && typeof src.identity_sha256 === "string" ? { system: src.system, identitySha256: src.identity_sha256 } : null,
@@ -1940,6 +1956,8 @@ export { PRIORITY_KINDS };
 // a value re-exported both ways was an import cycle).
 export type { ItemAnswer, ItemListRow, ItemProposal, ItemRecord, ItemStatus, OpenItem, OpenItemEvent } from "./open-items.ts";
 export type { Deliverable, DeliverableAnswer, DeliverableEvent, DeliverableRecord, DeliverableStatus, DeliverableVerification, VerifyStatus } from "./deliverables.ts";
+export type { Approval, ApprovalCopy, ApprovalDecider, ApprovalsRead, ApproveAnswer, CopyProblem, CopyProblemOf, NotLiveReason, TextClass, TextOutside, TextSource, WithdrawAnswer } from "./approvals.ts";
+export type { ProvenanceRead, ProvenanceRecord, ProvenanceWriter, RecordedText, RecordTextAnswer, TextFrom, WithdrawTextAnswer } from "./text-provenance.ts";
 /**
  * One priority assertion as 116's ob1_priority_json answers it (SMD-3664): the
  * item, the level and times, the reason (the maker's free text, data), the
@@ -2755,8 +2773,9 @@ export type AgendaItem = {
    * The claimed tickets near it (SMD-4517 PR 2), a note that never moves its place: the core reads it beside the
    * agenda (core/neighbours.ts neighboursOf), for tickets alone; an open item's is empty. Null when the read did not
    * answer (out of time, failed, or not asked where claims cannot be read); absent from the store's own answer, and
-   * from a board ticket past the reply's first 15. The nearest come first, one link ahead of two; among the equally
-   * near, one holding a lapsed claim first; and a lapsed claim first among a neighbour's claims (review pass 3).
+   * from a board ticket past the reply's first 15. One link away alone (SMD-5415: not two links away through a
+   * settled ticket, which claimed_neighbours lists); one holding a lapsed claim first; and a lapsed claim first among a
+   * neighbour's claims (review pass 3).
    */
   claimedNeighbours?: AgendaNeighbour[] | null;
 };
@@ -4028,10 +4047,66 @@ export interface ThoughtStore {
   /** One deliverable's record (134's deliverable_history), in one statement. */
   deliverableHistory(thought: string): Promise<DeliverableRecord>;
   /**
+   * Ticket approvals (SMD-5000 PR 1b, migration 174): approve_ticket and withdraw_ticket_approval, one statement each,
+   * the actor as the decider's envelope with the write scope stated (174 refuses any other, READ_ONLY_KEY), and
+   * ticket_approvals, which takes no actor. The database decides every rule and answers refusals as values; a malformed
+   * argument's raise (22023) is ApprovalInputRefused, any other raise the store's fault. A database before 174 throws.
+   */
+  approveTicket(opts: { ticket: string; policy?: string; reasons?: string; titleSha256?: string; descriptionSha256?: string; actor?: Actor }): Promise<ApproveAnswer>;
+  withdrawTicketApproval(opts: { ticket: string; actor?: Actor }): Promise<WithdrawAnswer>;
+  /** One ticket's approvals (with `ticket`), or a page of every ticket's open ones (without; `beforeSeq` the cursor). */
+  ticketApprovals(opts: { ticket?: string; beforeSeq?: number }): Promise<ApprovalsRead>;
+  /**
+   * Ticket text provenance (SMD-5001 PR 2, migration 176): record_ticket_text and withdraw_ticket_text, one statement
+   * each, the actor as the writer's envelope with the write scope stated (176 reads the key through 174's
+   * ob1_approval_actor and refuses any other, READ_ONLY_KEY), and ticket_text_provenance, which takes no actor. The
+   * database decides every rule and answers refusals as values; a malformed argument's raise (22023) is
+   * ProvenanceInputRefused, any other raise the store's fault. A database before 176 throws.
+   */
+  recordTicketText(opts: { ticket: string; sources?: TextSource[]; note?: string; titleSha256?: string; descriptionSha256?: string; actor?: Actor }): Promise<RecordTextAnswer>;
+  withdrawTicketText(opts: { id: string; actor?: Actor }): Promise<WithdrawTextAnswer>;
+  /** One ticket's records and the class of a text: the one its two hashes name, or with neither board-sync's copy. */
+  ticketTextProvenance(opts: { ticket: string; titleSha256?: string; descriptionSha256?: string }): Promise<ProvenanceRead>;
+  /**
    * Thoughts on three axes (149's thought_validity, SMD-3887), in one statement: the ids as given, the database
    * de-duplicating, capping and answering in their order. A brain before 149 throws.
    */
   thoughtValidity(ids: string[]): Promise<ValidityAnswer>;
+  /**
+   * The versions of the thoughts a read returned (SMD-3900 PR 2), in one statement: each one's fingerprint and newest
+   * audit seq as thought_validity reads them (migration 165: the stored key, else the text's; the log's highest seq,
+   * null where it holds none), for each row whose text and metadata are still those the read returned. A row moved
+   * since, or gone, is absent: its version would be of a text or a stamp the reader did not see. Where the audit log
+   * may not be read, every seq is null and `auditUnread` says so, as validity's `unread` names `audit`. Throws on any
+   * other failure: the caller's label is best-effort.
+   */
+  thoughtVersions(rows: readonly VersionAsk[]): Promise<VersionsRead>;
+  /**
+   * Support records (SMD-3896 PR 2, migration 173). recordSupport: record_support in a short transaction of its own,
+   * after the thought's write (the maintainer, 2026-12-18): ob1.actor set to the key's envelope with its scope, so the
+   * record's writer is stamped from the key, then the call. `textWritten`, where the record names no fingerprint: the
+   * text the call's own write just wrote, whose fingerprint (content_fingerprint_of, the hash record_support compares)
+   * the record then names, so an edit landing between the two writes is refused THOUGHT_MOVED, not stamped (review
+   * pass 1). Its refusals are values; it raises on a fault, an answer it does not read among them (writes.ts's
+   * supportFault names which). supportOf: support_of, one statement. supportDependents: support_dependents with the
+   * limit given, one statement. A brain before 173 throws.
+   */
+  recordSupport(opts: { thought: string; record: SupportRecordInput; actor?: Actor; scope: "write" | "capture" | undefined; textWritten?: string }): Promise<SupportWrite>;
+  /**
+   * A thought's version as record_support reads it (SMD-3896 PR 2, review pass 1): its updated_at (created_at for one
+   * never edited) and its fingerprint, the stored key else its text's own (COALESCE(content_fingerprint,
+   * content_fingerprint_of(content)), 173's and validity's rule), in one read; null when no thought has the id. What
+   * update_thought's `support` checks if_unchanged_since against, and names as the record's fingerprint.
+   */
+  thoughtVersion(id: string): Promise<{ at: string | null; fingerprint: string } | null>;
+  supportOf(thought: string): Promise<SupportRead>;
+  supportDependents(source: string, limit: number): Promise<SupportDependent[]>;
+  /**
+   * What correcting a thought touches (SMD-3897 PR 2, migration 177): thought_impact, one statement, with the version
+   * asked about, the bounds, 177's key to continue after (null for the first page) and the page's size, its answer
+   * read by impact.ts's normaliseImpact. A brain before 177 throws, as one before 173 does for the support reads.
+   */
+  thoughtImpact(thought: string, opts: { fingerprint: string | null; maxDepth: number; workCap: number; after: string | null; limit: number }): Promise<ImpactRead>;
   /** A thought's derived_from (025), lower-cased, or null when it names none or the thought is not there: whether a thought capture_deliverable left is its own (SMD-1715 PR 2). */
   derivedFromOf(id: string): Promise<string[] | null>;
   /**
@@ -4378,7 +4453,7 @@ export type StoreEnv = {
   DATABASE_URL?: string;
   /** "sql", the only store, or unset. `postgrest` is refused by name (SMD-3152). */
   OB1_STORE?: string;
-  /** The secret each plugin's login role's password is derived from (db/config.mjs's pluginLoginPassword, SMD-2310, SMD-2756); unset, a plugin's tables are refused. */
+  /** The secret each plugin's login role's password is derived from (db/plugin-logins.mjs's pluginLoginPassword, SMD-2310, SMD-2756); unset, a plugin's tables are refused. */
   OB1_PLUGIN_DB_PASSWORD?: string;
 };
 
@@ -4444,7 +4519,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   matchThoughts: true, keywordThoughts: true, hybridThoughts: true, literalFacts: true, textThoughts: true, getThought: true, listThoughts: true, countThoughts: true,
   listThoughtIds: true, listVectorless: true, mendLock: false, listLoggedSearches: true, workerStatus: true, heartbeats: true, retryFailed: true, releaseStaleLeases: true, dryRunClaim: true,
   statsSummary: true, databaseFacts: true, pageThoughtMeta: true, captureThought: true, updateThought: true, deleteThought: true, forgetThought: true, textForgottenAt: true, thoughtsKeyed: true, clientKeyOf: true,
-  resetCaptureStamp: true, recordThoughtMentions: true, reviewProposal: true, reviewSettledPart: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, thoughtValidity: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
+  resetCaptureStamp: true, recordThoughtMentions: true, reviewProposal: true, reviewSettledPart: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, approveTicket: true, withdrawTicketApproval: true, ticketApprovals: true, recordTicketText: true, withdrawTicketText: true, ticketTextProvenance: true, thoughtValidity: true, thoughtVersions: true, recordSupport: true, thoughtVersion: true, supportOf: true, supportDependents: true, thoughtImpact: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
   prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, pendingMarksOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, thoughtEntities: true, findEntities: true, entityPage: true, listEntities: true, entityCounts: true, entityPath: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, registryKind: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
 };
