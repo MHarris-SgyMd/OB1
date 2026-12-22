@@ -11,9 +11,12 @@ import { openBrain } from "../suite-database.ts";
 import { readdirSync, readFileSync } from "node:fs";
 import {
   DEFAULT_TRGM_INDEX, EMBEDDING_DIM, EMBEDDING_MODEL, QUERY_LOG, migrationValues, substituteMigration,
-  DEFAULT_CHUNK_CONTEXT, resolveBackfillLimit, grantPresenceSql, grantStatements, grantVerifySql, mergedGrants,
-  grantedFunctions, grantedObjects, grantedSequences, grantedTables, grantedViews, ROLE_GRANT_GROUPS,
+  DEFAULT_CHUNK_CONTEXT, resolveBackfillLimit,
 } from "../config.mjs";
+import {
+  grantPresenceSql, grantStatements, grantVerifySql, mergedGrants, grantedFunctions, grantedObjects,
+  grantedSequences, grantedTables, grantedViews, ROLE_GRANT_GROUPS,
+} from "../grants.mjs";
 import {
   DB_LEVEL_SETTINGS_SQL, HNSW_SEEDS, HNSW_SEED_MAX_SCAN_TUPLES, MATCH_COUNT_CEILING, MATCH_THOUGHTS_SIGNATURE,
   MATCH_THOUGHTS_SIGNATURE_6, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, ROUTE_ESTIMATE_MIN_PAGES, ROUTE_SAMPLE_PAGES,
@@ -1155,8 +1158,10 @@ console.log("\n[14] Migration 013 declares chunk context without disturbing anyt
    * a payload without it. Until SMD-5549 this suite ran on PGlite, whose WASM
    * build crashed on any chunk row written through the 4-argument
    * `upsert_thought`, so this section read both functions' source for the
-   * column and left the behaviour to `db/test-live.ts` [7]. That section
-   * stays: it drives the same writes through Bun.sql, the server's driver.
+   * column and left the behaviour to `db/test-live.ts` [7], which SMD-5600
+   * removed: through Bun.sql, the server's windowed captures are
+   * server-portable's test-chunking and test-chunk-context, and an edit
+   * carrying a window's context is test-live [28]'s.
    */
   await db.exec(`DELETE FROM thoughts`);
   const col = await db.query<{ data_type: string; is_nullable: string }>(
@@ -4113,12 +4118,16 @@ console.log("\n[35] Migration 035: a re-capture writes no provenance — the env
   // Through the 4-argument form `existed` passes beside `chunks`: it delegates
   // and appends to the inner return. (Read from its source until SMD-5549:
   // PGlite crashed on a windowed capture through that form.)
-  const windowed = async (vec: number) =>
-    (await db.query<{ r: R }>(`SELECT upsert_thought('035 a windowed note', '{"metadata":{}}'::jsonb, $1::vector, $2::jsonb) AS r`,
-      [unit(vec), JSON.stringify([{ content: "w", embedding: unit(vec) }])])).rows[0].r;
-  const w1 = await windowed(0), w2 = await windowed(1);
-  assert(w1.existed === false && w1.chunks === 1 && w2.id === w1.id && w2.existed === true && w2.chunks === 1,
-    `the 4-argument form says existed beside chunks: false on a first capture, true on a re-capture (${JSON.stringify([w1.existed, w1.chunks, w2.existed, w2.chunks])})`);
+  const windowed = async (vec: number, payload: Record<string, unknown> = { metadata: {} }) =>
+    (await db.query<{ r: R }>(`SELECT upsert_thought('035 a windowed note', $1::jsonb, $2::vector, $3::jsonb) AS r`,
+      [JSON.stringify(payload), unit(vec), JSON.stringify([{ content: "w", embedding: unit(vec) }])])).rows[0].r;
+  // The re-capture names another pointer, as the servers' calls can: through the 4-argument form, as through the
+  // 3-argument one above, it writes none and returns the row's own (test-live [13] held this through Bun.sql until
+  // SMD-5600).
+  const w1 = await windowed(0, { metadata: {}, supersedes: a.id }), w2 = await windowed(1, { metadata: {}, supersedes: c.id });
+  const w1Pointer = (await prov(w1.id)).s;
+  assert(w1.existed === false && w1.chunks === 1 && w2.id === w1.id && w2.existed === true && w2.chunks === 1 && w2.supersedes === a.id && w1Pointer === a.id,
+    `the 4-argument form says existed beside chunks — false on a first capture, true on a re-capture — and a re-capture naming another supersedes writes none and returns the row's own (${JSON.stringify([w1.existed, w1.chunks, w2.existed, w2.chunks, w2.supersedes, w1Pointer])})`);
   // Validation still runs on a dedup: the envelope is checked before the
   // write is known to be one.
   let raised = "";

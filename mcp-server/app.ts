@@ -414,6 +414,10 @@ const WORDS: Record<ToolName, Words> = {
   approve_ticket: { render: (o) => say.renderApproveTicket(o), fault: writeFault("approve_ticket failed: ") },
   withdraw_ticket_approval: { render: (o) => say.renderWithdrawTicketApproval(o), fault: writeFault("withdraw_ticket_approval failed: ") },
   ticket_approvals: { render: (o) => say.renderTicketApprovals(o), fault: readFault() },
+  // Ticket text provenance (SMD-5001 PR 2, migration 176).
+  record_ticket_text: { render: (o) => say.renderRecordTicketText(o), fault: writeFault("record_ticket_text failed: ") },
+  withdraw_ticket_text: { render: (o) => say.renderWithdrawTicketText(o), fault: writeFault("withdraw_ticket_text failed: ") },
+  ticket_text_provenance: { render: (o) => say.renderTicketTextProvenance(o), fault: readFault() },
   // The validity read (SMD-3887 PR 2b).
   validity: { render: (o) => say.renderValidity(o), fault: readFault() },
   // The revalidation read (SMD-3900 PR 1).
@@ -421,6 +425,8 @@ const WORDS: Record<ToolName, Words> = {
   // Support records (SMD-3896 PR 2): the id asked for, which an id that is no thought answers without.
   thought_support: { render: (o, input: Input<"thought_support">) => say.renderThoughtSupport(o, input.id), fault: readFault() },
   thought_dependents: { render: (o, input: Input<"thought_dependents">) => say.renderThoughtDependents(o, input.id), fault: readFault() },
+  // What correcting a thought touches (SMD-3897 PR 2): the id asked for, which an id that is no thought answers without.
+  thought_impact: { render: (o, input: Input<"thought_impact">) => say.renderThoughtImpact(o, input.id), fault: readFault() },
   // The agenda (SMD-3669).
   agenda: { render: (o) => say.renderAgenda(o), fault: readFault(() => say.weightSettingHint) },
   // plan_context (SMD-2684).

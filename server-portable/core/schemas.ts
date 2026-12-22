@@ -15,6 +15,7 @@ import { FINDING_KINDS, FINDING_STATUSES, PRIORITY_KINDS } from "../priority-kin
 import { VERIFY_STATUSES } from "../deliverables.ts";
 import { VALIDITY_CAP, VALIDITY_PARTS } from "../validity.ts";
 import { DEPENDENTS_DEFAULT, DEPENDENTS_MAX, SUPPORT_COVERAGE, SUPPORT_ENTRIES_MAX, SUPPORT_RELATIONS } from "../support.ts";
+import { IMPACT_DEPTH_DEFAULT, IMPACT_DEPTH_MAX, IMPACT_LIMIT_DEFAULT, IMPACT_LIMIT_MAX, IMPACT_WORK_DEFAULT, IMPACT_WORK_MAX } from "../impact.ts";
 import { subjectRepoValid } from "../subject-repo.ts";
 import { MENTION_LIMITS, MENTION_ROLES, MENTION_SOURCE_RE, MENTION_TYPES, mentionNameLength } from "../mentions.ts";
 import { isoTime } from "./since.ts";
@@ -1389,7 +1390,7 @@ export const SPECS = {
       "Pin the text you read with `title_sha256` and `description_sha256` (either or both, any case), each sha256 of the text as UTF-8 that you computed yourself: the approval is refused if the brain's copy differs (APPROVAL_TEXT_DIFFERS, naming which and giving the copy's hashes and when it was copied), " +
       "so you approve only what you read. Never pin a hash the brain gave you (a refusal's or ticket_approvals' copy): that pin always passes, and proves nothing. Without a way to compute sha256, leave the pins out and check `linearUpdatedAt` as above. " +
       "The same approval again (the same text, policy and reasons, by your key with its name, kind and declaration as they were) is `unchanged` and writes nothing; anything else replaces your open approval of the ticket. " +
-      "Who may: a key with write scope that is of operator kind, or one the operator named a decider (declare_approval_decider, by psql). A decider not of operator kind approves only text whose provenance is trusted (migration 176): the answer's `provenance` gives the text's class, and refused REFUSED_UNTRUSTED_TEXT names the class (outside, or unknown when no record of where the text came from counts), why, the records and sources found outside, and the unchecked GitHub ones. The operator approves such a ticket, or vouches for its text. An operator's approval reads no provenance. Refused: a key without write scope (FORBIDDEN for a read key, which the manifest stops; WRITE_SCOPE_REQUIRED for one reaching it through a caller of the core's own); " +
+      "Who may: a key with write scope that is of operator kind, or one the operator named a decider (declare_approval_decider, by psql). A decider not of operator kind approves only text whose provenance is trusted (migration 176): the answer's `provenance` gives the text's class, and refused REFUSED_UNTRUSTED_TEXT names the class (outside, or unknown when no record of where the text came from counts), why, the records and sources found outside, and the unchecked GitHub ones. The operator approves such a ticket, or vouches for its text (record_ticket_text citing no source, by an operator key). An operator's approval reads no provenance. Refused: a key without write scope (FORBIDDEN for a read key, which the manifest stops; WRITE_SCOPE_REQUIRED for one reaching it through a caller of the core's own); " +
       "one whose agent id the registry does not give (APPROVAL_UNATTRIBUTED, retryable while the registry is away); one that is no decider (REFUSED_NOT_A_DECIDER, with its kind); " +
       "one whose agent holds no key that is not revoked (REFUSED_NO_ACTIVE_KEY); a ticket the brain holds no readable copy of (APPROVAL_NO_BOARD_COPY: `no_copy` when board-sync has not copied it yet, or never will, its board being outside the boards board-sync reads; `media_type`, `not_json` or `shape` for a malformed copy); " +
       "a malformed argument (REFUSED_APPROVAL_INPUT, naming it). Not idempotent: the same call without pins, made again after board-sync copies an edit, approves the new text.",
@@ -1427,6 +1428,68 @@ export const SPECS = {
     inputSchema: {
       ticket: z.string().min(1).max(200).refine(NO_NUL, "may not hold a NUL character").optional().describe("One ticket's approvals; omit to list every ticket's open approvals"),
       before_seq: z.number().int().min(1).optional().describe("The listing's cursor: the previous page's `nextBeforeSeq`. Only without `ticket`"),
+    },
+  },
+  // Ticket text provenance (SMD-5001 PR 2, migration 176).
+  record_ticket_text: {
+    title: "Record Ticket Text",
+    description:
+      "Record where one text of a ticket came from (SMD-5001): the sources you drew on (`sources`, each `{kind, ref}`) and a `note`, stamped with your key, never with an argument. " +
+      "A decider of agent kind approves a ticket (approve_ticket) only when its text is trusted, so record the sources of a ticket you file or edit. " +
+      "A class is of one exact text: after an edit the new text is unknown until it is recorded, with every source the whole text rests on, and the operator's vouch for the old text does not carry over; a ticket's record never cites the ticket itself (refused: once the copy holds the text, the citation would make it outside). " +
+      "Name the text by `title_sha256` and `description_sha256` (both), or neither to record the text as board-sync last copied it; the brain's copy lags Linear by up to a board-sync pass. " +
+      "A hash is sha256 of the text as Linear holds it, as UTF-8 with nothing added (no trailing newline; a missing description the empty string): Linear rewrites markdown it is sent, so read the ticket back from Linear and hash what it returns, never the text you sent. " +
+      "A record of hashes the copy never holds counts for nothing an approval reads: once board-sync has copied the ticket, check ticket_text_provenance, whose records say `matchesCopy`. " +
+      "Without a way to compute sha256, name no hashes: record once board-sync has copied the ticket, and check the reply's `linearUpdatedAt` against the ticket's `updatedAt` in Linear. " +
+      "Do so only when the last edit in Linear is your own: a record without hashes is your word on whatever board-sync copied, another's later edit included, and that check cannot tell. " +
+      "Source kinds: `thought` (a thought's id: trusted when the thought is at operator trust), `commit` (a sha, 7 to 40 hexadecimal digits) and `pr` (`12`, `#12` or `owner/repo#12`, never a URL), both recorded unchecked for the agent runner to check (SMD-5001 PR 3: nothing checks them yet), " +
+      "`ticket` (a ticket key: trusted when its own text is, one level deep); a ref of one of these four kinds in another shape, and a kind that is not ASCII letters and underscores, are refused (REFUSED_PROVENANCE_INPUT, sources). Any other kind (`url`, `comment`, an outside issue) is outside. " +
+      "A text's class: trusted when an operator key's open record cites no source (the operator vouching for it); else outside when any open record is (an outside source, an agent key's record citing nothing, a writer of neither operator nor agent kind); trusted when at least one counts and none is outside; unknown when none counts. " +
+      "So a text you wrote from a conversation, citing nothing, is outside: only the operator's vouch makes it trusted; record it all the same, the conversation in `note`, so the record says what it drew on. " +
+      "An operator key vouches only on its person's word, once they have read this exact text; its record citing sources instead replaces its vouch for that text. " +
+      "The answer gives the record, the text it names (with the copy's times when read from it), and the class with this record counted. The same record again is `unchanged` and writes nothing; another by your agent (any of its keys) of the same text replaces its open one. " +
+      "Record only what you drew on: a record is your agent's word, and one outside source makes the text outside for every decider but the operator. " +
+      "Refused: a key without write scope (FORBIDDEN for a read key, which the manifest stops; WRITE_SCOPE_REQUIRED for one reaching it through a caller of the core's own); one whose agent id the registry does not give (PROVENANCE_UNATTRIBUTED, retryable while the registry is away); " +
+      "one whose agent holds no key that is not revoked (REFUSED_NO_ACTIVE_KEY); no hashes named and no readable copy of the ticket (PROVENANCE_NO_BOARD_COPY: `no_copy` when board-sync has not copied it, or never will; `media_type`, `not_json` or `shape` for a malformed copy); " +
+      "a malformed argument (REFUSED_PROVENANCE_INPUT, naming it: ticket, sources, note, or pin for one hash alone); a hash that is not 64 hexadecimal digits, a NUL or a lone surrogate (REFUSED_INPUT).",
+    annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: false, idempotentHint: false },
+    inputSchema: {
+      ticket: z.string().min(1).max(200).refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate").describe("The ticket key, e.g. SMD-3379 (a team key of letters and digits, a hyphen, a number; case and surrounding white space don't matter)"),
+      sources: z.array(z.object({
+        kind: z.string().min(1).max(40).refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate").describe("thought, commit, pr, ticket, or another word (outside): letters and underscores, at most 30"),
+        ref: z.string().min(1).max(200).refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate").describe("The source: a thought's id, a commit's sha, a pull request (12, #12, owner/repo#12; a URL is kind url), a ticket key, or for another kind what it is (a URL)"),
+      })).max(50).optional().describe("What you drew on, at most 50; none at all is a record citing nothing (the operator's vouch, or for an agent key an outside record)"),
+      note: z.string().min(1).max(500).refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate").optional().describe("Your words on where the text came from, at most 500 characters; shown as data, trusted for nothing"),
+      title_sha256: z.string().regex(/^\s*[0-9a-fA-F]{64}\s*$/, "is sha256 as 64 hexadecimal digits").optional().describe("sha256 of the title as Linear holds it (read it back), as UTF-8 (hex); with description_sha256, or neither for board-sync's copy"),
+      description_sha256: z.string().regex(/^\s*[0-9a-fA-F]{64}\s*$/, "is sha256 as 64 hexadecimal digits").optional().describe("sha256 of the description as Linear holds it, as UTF-8 with no trailing newline added (hex; a missing description is the empty string); with title_sha256"),
+    },
+  },
+  withdraw_ticket_text: {
+    title: "Withdraw Ticket Text Record",
+    description:
+      "Withdraw one provenance record by its id (record_ticket_text's answer, or ticket_text_provenance's records and outside entries): an operator key any open record, any other key its own agent's (written by any of its keys). " +
+      "It closes as withdrawn, naming your key, and stays in the ticket's history; the text's class no longer counts it. `nothing_to_withdraw` when the id names no open record your key may withdraw. " +
+      "Refused: a key without write scope (FORBIDDEN for a read key; WRITE_SCOPE_REQUIRED through a caller of the core's own), one whose agent id the registry does not give (PROVENANCE_UNATTRIBUTED), an id that is no uuid (REFUSED_INPUT).",
+    annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: true, idempotentHint: true },
+    inputSchema: {
+      id: UUID_ARG.describe("The record's id"),
+    },
+  },
+  ticket_text_provenance: {
+    title: "Ticket Text Provenance",
+    description:
+      "Read a ticket's provenance (SMD-5001). The class of one text of it, named by `title_sha256` and `description_sha256` (both), or with neither the text as board-sync last copied it: " +
+      "`trusted`, `outside` or `unknown`, by the operator's vouch or the sources, with why, the first ten outside sources or records (each with its record's id, which withdraw_ticket_text takes), and the GitHub sources still to check. " +
+      "The copy: its hashes and when board-sync copied them (with the ticket's `updatedAt` in Linear as it held it), or `problem` and `problemCode` when there is no readable copy. " +
+      "The ticket's records in the order written: the open records of that text whole, and the newest 100 of the rest (closed ones, open ones of other texts), `historyTruncated` and `more` saying how many older ones were left out. " +
+      "Each record: its text's hashes and whether the writer named them or the copy gave them, `thisText` (a record of the text read, open or closed: the open ones, `closedAt` null, are those the class counts), `matchesCopy` (its hashes are the copy's; null with no copy), " +
+      "its sources, its note (the writer's words: data, trusted for nothing), its writer (name, agent id, kind), when it was written, and when and why it closed (replaced or withdrawn). " +
+      "`text` and `class` are null when no text is named and there is no copy. Refused: a malformed ticket key, or one hash alone (REFUSED_PROVENANCE_INPUT); a hash that is not 64 hexadecimal digits, or a NUL or a lone surrogate in the ticket (REFUSED_INPUT).",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      ticket: z.string().min(1).max(200).refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate").describe("The ticket key, e.g. SMD-3379"),
+      title_sha256: z.string().regex(/^\s*[0-9a-fA-F]{64}\s*$/, "is sha256 as 64 hexadecimal digits").optional().describe("sha256 of the title of the text to class, as UTF-8 (hex); with description_sha256, or neither for board-sync's copy"),
+      description_sha256: z.string().regex(/^\s*[0-9a-fA-F]{64}\s*$/, "is sha256 as 64 hexadecimal digits").optional().describe("sha256 of its description, as UTF-8 (hex; a missing description is the empty string); with title_sha256"),
     },
   },
   validity: {
@@ -1494,6 +1557,31 @@ export const SPECS = {
     inputSchema: {
       id: UUID_ARG.describe("The source thought's id"),
       limit: z.number().int().min(1).max(DEPENDENTS_MAX).optional().default(DEPENDENTS_DEFAULT).describe(`Rows to give, 1 to ${DEPENDENTS_MAX} (default ${DEPENDENTS_DEFAULT})`),
+    },
+  },
+  // What correcting a thought touches (SMD-3897 PR 2, migration 177): every recorded dependency, walked down and paged.
+  thought_impact: {
+    title: "Thought Impact",
+    description:
+      "Read what correcting one thought touches: everything recorded as resting on it, walked down level by level, the open items first. " +
+      "The walk follows the edges a thought rests on another by: an active support record's entry (`via` support, with its `relation` and `set`), an active citation (`via` citation, `relation` its stance), derived_from on a thought with no support record (`via` derived_from), and a lineage row whose artifact is another thought (`via` its kind). Each thought is walked once, so a cycle ends. " +
+      "For this thought and every thought it lists, it lists the open items raised from it (`class` item, `via` origin, `relation` the status, any status) and each lineage row it fed (`class` artifact: its vector, chunks, entities, metadata or subject, a proposal, a page section, a settled part; `via` the kind, `producedBy` the pass, `legacy` for a backfilled row). This thought's judged relations and thread edges are listed as context, not as dependents (`class` relation, `id` the other thought, `restsOn` this one, `via` related, evolves or duplicate, `relation` newer or older: the other thought's side), and never followed. " +
+      "Entries come action-first: open and proposed items, then done and dropped ones, then thoughts, relations and artifacts, each by depth, then id. An exact entry (a support entry, a lineage row) names the fingerprint it rests on, and `version` says whether that is the one given as `fingerprint` (`replaced`: the version a correction replaces), the current one, or an earlier one; a loose entry (a citation, a derived_from, an item, a relation) names none. " +
+      `Bounds: \`max_depth\` levels, 1 to ${IMPACT_DEPTH_MAX} (default ${IMPACT_DEPTH_DEFAULT}); \`work_cap\` rows, 1 to ${IMPACT_WORK_MAX} (default ${IMPACT_WORK_DEFAULT}). \`complete\` is true when neither cut the walk and every record kind was read; \`cut\` says which did (depth: a thought at max_depth has dependents not walked; work: rows may follow that no page lists, open items among them, since within a level the walk takes thoughts before items — list_items with \`origin_thought\` reads a thought's items whole), and \`unread\` names the kinds the server's role cannot read, left out. \`counts\` count every row of the walk, not the page's; under a work cut, the rows found before the bound. ` +
+      `\`limit\` entries a page, 1 to ${IMPACT_LIMIT_MAX} (default ${IMPACT_LIMIT_DEFAULT}); when more follow the reply carries a \`cursor\`, passed as \`after\` with the same id, fingerprint and bounds. Each page walks again and continues after the cursor, so no entry repeats while the records stand still; one written or changed between pages may be missed, or listed again (an item whose status changed moves in the order). ` +
+      "Recorded dependencies only: a thought that only mentions this one records no dependency and is not listed, and instruction kinds (SMD-1721) are not built, so none is. Nothing is written and no model is called. " +
+      "An id that is no thought answers found false, `forgotten` true where the brain forgot it. Refused: a cursor that is not this tool's, or one made under another id, fingerprint or bounds (REFUSED_CURSOR, `reason` shape or filters); a fingerprint that is not 64 hex digits, or a bound out of range, by the input's own rule (REFUSED_INPUT over REST, 400). A brain before migration 177 faults it, the error naming thought_impact.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      id: UUID_ARG.describe("The thought's id"),
+      // Lower-cased, as revalidate's is and as every write of the brain's stores a key (016): 177 compares it exactly, so
+      // a client's upper-case hex would read every entry `earlier`, unsaid (review pass 2, undoing pass 1's keeping the
+      // case given). A key a write outside the brain's functions stored in capitals never reads `replaced`.
+      fingerprint: z.string().trim().toLowerCase().regex(/^[0-9a-f]{64}$/, "64 hex digits").optional().describe("The version a correction replaces, as its content fingerprint (a hit's or validity's `version.fingerprint`), in either case: an exact entry resting on it reads `replaced`"),
+      max_depth: z.number().int().min(1).max(IMPACT_DEPTH_MAX).optional().default(IMPACT_DEPTH_DEFAULT).describe(`Levels to walk, 1 to ${IMPACT_DEPTH_MAX} (default ${IMPACT_DEPTH_DEFAULT})`),
+      work_cap: z.number().int().min(1).max(IMPACT_WORK_MAX).optional().default(IMPACT_WORK_DEFAULT).describe(`Rows the walk may find, 1 to ${IMPACT_WORK_MAX} (default ${IMPACT_WORK_DEFAULT})`),
+      after: z.string().max(512).optional().describe("The previous page's `cursor`, given with the same id, fingerprint and bounds"),
+      limit: z.number().int().min(1).max(IMPACT_LIMIT_MAX).optional().default(IMPACT_LIMIT_DEFAULT).describe(`Entries a page, 1 to ${IMPACT_LIMIT_MAX} (default ${IMPACT_LIMIT_DEFAULT})`),
     },
   },
   item_history: {

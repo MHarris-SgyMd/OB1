@@ -92,7 +92,7 @@ A section written before this change gains its record when its ticket next moves
 - **Forget and support records**: SMD-5472. A forgotten source falls in a support record: its entry stays, an id and not the text, and reads `forgotten`. But it vanishes from a `derived_from` reading, because `forget_thought` (139) strips its id from other thoughts' `derived_from`: `[A, B]` with A forgotten lists B alone, and `[X]` with X forgotten reads origin none. Forget's `irreproducible[]` lists those `derived_from` thoughts, but not the thoughts whose support records name the source.
 - **Foreign sources** (SMD-3272 is not built). Every source is a local thought id.
 - **Trust** through these records: SMD-1734.
-- **The impact walk** over the reverse lookup: SMD-3897.
+- **The impact walk** over the reverse lookup: SMD-3897. Migration 177's `thought_impact` walks support entries, citations and `derived_from` down past one level, with the open items and lineage rows of each thought it reaches; the `thought_impact` tool serves it over MCP and REST (SMD-3897 PR 2).
 
 ## Order
 

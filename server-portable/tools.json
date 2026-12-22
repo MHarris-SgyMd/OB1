@@ -98,6 +98,10 @@
       "scope": "read"
     },
     {
+      "name": "ticket_text_provenance",
+      "scope": "read"
+    },
+    {
       "name": "validity",
       "scope": "read"
     },
@@ -111,6 +115,10 @@
     },
     {
       "name": "thought_dependents",
+      "scope": "read"
+    },
+    {
+      "name": "thought_impact",
       "scope": "read"
     },
     {
@@ -243,6 +251,14 @@
     },
     {
       "name": "withdraw_ticket_approval",
+      "scope": "write"
+    },
+    {
+      "name": "record_ticket_text",
+      "scope": "write"
+    },
+    {
+      "name": "withdraw_ticket_text",
       "scope": "write"
     },
     {

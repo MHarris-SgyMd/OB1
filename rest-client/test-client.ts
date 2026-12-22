@@ -177,12 +177,18 @@ console.log("\n[3] Every operation through the client: its input arrives as the 
     approve_ticket: { ticket: "SMD-3379", policy: "docs & tests", reasons: "small, clear & read whole?", title_sha256: "a".repeat(64), description_sha256: "B".repeat(64) },
     withdraw_ticket_approval: { ticket: "SMD-3379" },
     ticket_approvals: { before_seq: 42 },
+    // Ticket text provenance (SMD-5001 PR 2): the ticket in the path, the sources and note in the body with characters a query or path would mangle; the read's pins in the query; a record by its id in the path.
+    record_ticket_text: { ticket: "SMD-3379", sources: [{ kind: "pr", ref: "owner/repo#12" }, { kind: "url", ref: "https://example.com/a?b=c&d" }], note: "drew on #12 & more?", title_sha256: "a".repeat(64), description_sha256: "B".repeat(64) },
+    withdraw_ticket_text: { id: ID },
+    ticket_text_provenance: { ticket: "SMD-3379", title_sha256: "a".repeat(64), description_sha256: "b".repeat(64) },
     validity: { ids: [ID] },
     // The revalidation read (SMD-3900 PR 1): each id with the version held rides the body.
     revalidate: { thoughts: [{ id: ID, fingerprint: "a".repeat(64), seq: 7 }, { id: ID }] },
     // Support records (SMD-3896 PR 2): the thought in the path, the limit in the query.
     thought_support: { id: ID },
     thought_dependents: { id: ID, limit: 7 },
+    // What correcting a thought touches (SMD-3897 PR 2): the thought in the path; the version, bounds and a cursor with characters a query would mangle in the query.
+    thought_impact: { id: ID, fingerprint: "c".repeat(64), max_depth: 3, work_cap: 50, after: "a+b/c=?&d", limit: 7 },
     // The agenda (SMD-3669): its scope and flags ride the query string.
     agenda: { source: "linear", project: "Retrieval & more?", label: "bug", holder: "mine", limit: 7, include_blocked: true, include_claimed: true, include_proposed: true },
     // plan_context (SMD-2684): the request rides the body.

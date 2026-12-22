@@ -49,7 +49,9 @@ import type { ItemProposal, OpenItem, OpenItemEvent } from "./open-items.ts";
 import type { CaptureDeliverableCode, CaptureDeliverableResult, CaptureSummary, DeliverableHistoryCode, DeliverableHistoryResult, VerifyDeliverableCode, VerifyDeliverableResult } from "./core/deliverables.ts";
 import type { Deliverable, DeliverableEvent, DeliverableVerification } from "./deliverables.ts";
 import type { ApproveTicketCode, ApproveTicketResult, TicketApprovalsCode, TicketApprovalsResult, WithdrawTicketApprovalCode, WithdrawTicketApprovalResult } from "./core/approvals.ts";
-import type { Approval } from "./approvals.ts";
+import type { Approval, TextClass, TextSource } from "./approvals.ts";
+import type { ProvenanceRecord, ProvenanceWriter } from "./text-provenance.ts";
+import type { RecordTicketTextCode, RecordTicketTextResult, TicketTextProvenanceCode, TicketTextProvenanceResult, WithdrawTicketTextCode, WithdrawTicketTextResult } from "./core/text-provenance.ts";
 import type { ValidityCode, ValidityResult } from "./core/validity.ts";
 import type { HitVersion } from "./core/versions.ts";
 import type { LeftOut, ReasonCount } from "./core/eligible-read.ts";
@@ -58,6 +60,8 @@ import type { RevalidateCode, RevalidateResult, RevalidatedThought } from "./cor
 import { reasonWords } from "./core/eligible.ts";
 import type { ThoughtDependentsCode, ThoughtDependentsResult, ThoughtSupportCode, ThoughtSupportResult } from "./core/support.ts";
 import { DEPENDENTS_MAX, type SupportFault, type SupportWrite } from "./support.ts";
+import type { ThoughtImpactCode, ThoughtImpactResult } from "./core/impact.ts";
+import { IMPACT_DEPTH_MAX, IMPACT_WORK_MAX, type ImpactEntry } from "./impact.ts";
 import { MARK_READ_FAILED, type MarkUnread, type ValidityFound, type ValidityPart, type ValidityRecord, type ValidityThought } from "./validity.ts";
 import { closedBySync, TAKEN_OVER, type ClaimLapse, type ClaimWorkCode, type ClaimWorkResult, type SetClaimWaitingCode, type SetClaimWaitingResult, type CapSet, type CapSetCode, type HolderRelease, type HolderReleaseCode, type ListClaimsResult, type ReleaseClaimCode, type ReleaseClaimResult, type RenewClaimCode, type RenewClaimResult } from "./core/claims.ts";
 import type { ListenEndCode, ListenEndOrdered } from "./core/listen.ts";
@@ -2150,7 +2154,7 @@ const grantGroup = (group: "server" | "capture"): string => `add the ${group} gr
 const PARTS_OF_BOTH = ` — this server's database role may not list the settled parts: ${grantGroup("server")}, which holds SELECT on settled_parts and on supersession_proposals`;
 /**
  * What the hint says for each of the four tables the listing reads, by the table Postgres names in the denial. The
- * group each names is one that holds SELECT on the table in db/config.mjs's ROLE_GRANTS, which test-server [38]
+ * group each names is one that holds SELECT on the table in db/grants.mjs's ROLE_GRANTS, which test-server [38]
  * holds it to, and each sentence whole.
  */
 const PARTS_DENIED = new Map<string, string>([
@@ -5070,7 +5074,7 @@ const approvalRefusal = (r: Refusal) =>
         ? "No record of where its text came from counts: there is none, or each was written by a key now revoked. "
         : `What is outside: ${r.outside.slice(0, 3).map((e) => quoted(`${e.ref ?? e.writer ?? "a record"}: ${e.why}`, 160)).join("; ")}`
           + (r.outside.length > 3 ? `; and ${r.outside.length - 3} more, each with its record id in the refusal's value` : "") + ". ")
-      + "Ask the operator to approve the ticket, or to vouch for its text."
+      + "Ask the operator to approve the ticket, or to vouch for its text (record_ticket_text citing no source, by an operator key)."
   : `Refused (${r.code}).`;
 
 export const renderApproveTicket = (o: Outcome<ApproveTicketResult, ApproveTicketCode>): Reply => render(o, (v) =>
@@ -5099,6 +5103,74 @@ export const renderTicketApprovals = (o: Outcome<TicketApprovalsResult, TicketAp
       ...v.approvals.map((a) => `- ${approvalLine(a)}; ${approvalState(a)}`),
     ].join("\n"),
   approvalRefusal, AS_JSON);
+
+// ── Ticket text provenance (SMD-5001 PR 2, migration 176) ──────────────────────
+// The value is the answer's JSON (AS_JSON), as the approvals' is: a runner and a filing session read record ids, hashes
+// and sources from it, and a guard that held each string to a token would null the refs and names they read. The text
+// quotes the words another key gave — the first five sources' refs, a note — on one line, cut, and prints a source's
+// kind and a key's name cleaned to one line and cut, as the approvals print a decider's (review passes 2 and 3).
+const sourceText = (x: TextSource) => `${oneLine(snipText(x.kind, 30))} ${quoted(x.ref, 80)}`;
+const sourcesText = (xs: TextSource[]) =>
+  xs.length ? `citing ${xs.slice(0, 5).map(sourceText).join(", ")}${xs.length > 5 ? ` and ${xs.length - 5} more` : ""}` : "citing no source";
+const writerText = (w: ProvenanceWriter) => `${oneLine(snipText(w.name, 80))}${w.kind ? ` (${oneLine(snipText(w.kind, 20))})` : " (of no kind)"}`;
+const recordLine = (r: ProvenanceRecord) =>
+  `record ${r.id} by ${writerText(r.writer)} at ${r.recordedAt}, ${sourcesText(r.sources)}${r.note ? `: ${quoted(r.note, 160)}` : ""}`
+  + ` (title ${r.titleSha256.slice(0, 12)}…, description ${r.descriptionSha256.slice(0, 12)}…, ${r.textFrom === "copy" ? "from board-sync's copy" : "as the writer named it"})`;
+/**
+ * A record's state in the read: closed and why, or open; "of another text" only when a text was read, named or the
+ * copy's (176 answers thisText false for every record when it read none: review pass 1); and whether its hashes are
+ * the copy's.
+ */
+const recordState = (r: ProvenanceRecord, textRead: boolean) =>
+  (r.closedAt ? `closed ${r.closedAt}, ${r.closeReason}${r.closeReason === "replaced" && r.closedBy ? ` by ${r.closedBy}` : ""}${r.withdrawnBy ? ` by ${oneLine(snipText(r.withdrawnBy.name, 80))}` : ""}`
+    : textRead && r.thisText === false ? "open, of another text" : "open")
+  + (r.matchesCopy === false ? "; its hashes are not the copy's" : "");
+/** A text's class in words: the class, by whom, why (the database's words, quoted), the first three outside, and what is still to check. */
+const classText = (c: TextClass) =>
+  `${c.class}${c.by === "operator" ? " (the operator vouched for it)" : c.by === "sources" ? ` (by the sources of ${c.records ?? 0} record${c.records === 1 ? "" : "s"})` : ""}: ${quoted(c.why, 200)}`
+  + (c.outside.length ? `; outside: ${c.outside.slice(0, 3).map((e) => `${e.record ? `record ${e.record} ` : ""}${quoted(`${e.ref ?? e.writer ?? "a record"}: ${e.why}`, 160)}`).join("; ")}${c.outside.length > 3 ? `; and ${c.outside.length - 3} more in the value` : ""}` : "")
+  + (c.unchecked.length ? `; resting on ${uncheckedSources(c.unchecked.length)}` : "");
+/** What changes a class that is not trusted, said once under the read's class (review passes 1 and 2). */
+const classRemedy = (c: TextClass) =>
+  c.class === "outside" ? "A record is withdrawn (withdraw_ticket_text, by its id, by its own agent or the operator) only when it was made in error: an outside source the text drew on stays, and the operator decides, approving the ticket or vouching for its text (record_ticket_text citing no source, by an operator key)."
+  : c.class === "unknown" ? "The agent that wrote the text records what it drew on (record_ticket_text); or the operator approves the ticket, or vouches for its text (record_ticket_text citing no source, by an operator key)."
+  : null;
+const provenanceRefusal = (r: Refusal) =>
+  r.code === "WRITE_SCOPE_REQUIRED" ? `Refused: ${oneLine(snipText(r.key, 80))} has no write scope; a ticket's text is recorded, and a record withdrawn, by a write key alone.`
+  : r.code === "PROVENANCE_UNATTRIBUTED"
+    ? r.retryable ? "Refused for now: the agent registry is away, and a record names an agent, never a name. Try again shortly."
+    : r.cause === "registry_unknown" ? "Refused: the registry gives your key no agent id, and a record names an agent, never a name. An operator registers the key (set_agent_kind, by psql)."
+    : "Refused: the agent registry cannot answer this server until an operator acts, and a record names an agent."
+  : r.code === "REFUSED_NO_ACTIVE_KEY" ? `Refused: ${oneLine(snipText(r.key, 80))}'s agent holds no key that is not revoked, so its record would not count.`
+  : r.code === "PROVENANCE_NO_BOARD_COPY"
+    ? r.problem === "no_copy" ? `Refused: you named no hashes, and the brain holds no copy of ${oneLine(snipText(r.ticket, 40))}'s text to record. Name the text by title_sha256 and description_sha256, each of the text as Linear holds it, or record once board-sync has copied the ticket.`
+    : `Refused: you named no hashes, and the brain's copy of ${oneLine(snipText(r.ticket, 40))} is not one a record can read (${r.problem}). Name the text by its two hashes, of the text as Linear holds it, or wait for board-sync's next copy.`
+  : r.code === "REFUSED_PROVENANCE_INPUT" ? `Refused: ${oneLine(snipText(r.message, 300))}`
+  : `Refused (${r.code}).`;
+
+export const renderRecordTicketText = (o: Outcome<RecordTicketTextResult, RecordTicketTextCode>): Reply => render(o, (v) =>
+  `${v.outcome === "unchanged" ? "Already recorded, unchanged" : v.replaced ? `Recorded, replacing your earlier record ${v.replaced}` : "Recorded"}: ${v.record.ticket}'s ${recordLine(v.record)}. `
+  + (v.text.from === "copy" ? `The text is board-sync's copy of ${v.text.copiedAt}${v.text.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(v.text.linearUpdatedAt, 40)}` : ""}: if the ticket was edited since, this records the older text. `
+    : "You named the text by its hashes: once board-sync has copied the ticket, ticket_text_provenance says whether they are the copy's (matchesCopy). A hash of what you sent rather than what Linear holds never is, and a record of it counts for nothing an approval reads. ")
+  + `With it counted, the text is ${classText(v.class)}.`,
+  provenanceRefusal, AS_JSON);
+
+export const renderWithdrawTicketText = (o: Outcome<WithdrawTicketTextResult, WithdrawTicketTextCode>): Reply => render(o, (v) =>
+  v.outcome === "nothing_to_withdraw" || !v.record ? "Nothing to withdraw: no open record by that id that your key may withdraw (its own agent's, or, for an operator, any)."
+  : `Withdrew ${v.record.ticket}'s ${recordLine(v.record)}; it stays in the ticket's history, and its text's class no longer counts it.`,
+  provenanceRefusal, AS_JSON);
+
+export const renderTicketTextProvenance = (o: Outcome<TicketTextProvenanceResult, TicketTextProvenanceCode>): Reply => render(o, (v) =>
+  [
+    "problem" in v.copy ? `${v.ticket}: the brain holds no readable copy of its text (${v.copy.problemCode}).` : `${v.ticket}: its text as board-sync copied it at ${v.copy.copiedAt}${v.copy.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(v.copy.linearUpdatedAt, 40)}` : ""} (title ${v.copy.titleSha256.slice(0, 12)}…, description ${v.copy.descriptionSha256.slice(0, 12)}…).`,
+    v.text && v.class
+      ? `The ${v.text.from === "copy" ? "copy's text" : `text you named (title ${v.text.titleSha256.slice(0, 12)}…, description ${v.text.descriptionSha256.slice(0, 12)}…)`} is ${classText(v.class)}.`
+        + (classRemedy(v.class) ? ` ${classRemedy(v.class)}` : "")
+      : "No text to class: name one by title_sha256 and description_sha256.",
+    v.records.length ? `Records, oldest first (${v.records.length}${v.historyTruncated ? `; ${v.more} older ones not shown` : ""}):` : "No records.",
+    ...v.records.map((r) => `- ${recordLine(r)}; ${recordState(r, v.text !== null)}`),
+  ].join("\n"),
+  provenanceRefusal, AS_JSON);
 
 // ── The validity read (SMD-3887 PR 2b, migration 149) ─────────────────────────
 // The value is the read's JSON (AS_JSON): each axis's records are data a client reads. The text gives each thought's
@@ -5435,3 +5507,56 @@ export const renderThoughtDependents = (o: Outcome<ThoughtDependentsResult, Thou
     : [`Resting on ${id}, ${counted(v.dependents.length, "row", "rows")}${!v.truncated ? "" : v.dependents.length < DEPENDENTS_MAX ? `; more stand beyond these (raise \`limit\`, up to ${DEPENDENTS_MAX})` : `; more stand beyond these, past the ${DEPENDENTS_MAX} one read gives`}:`,
        ...v.dependents.map((d) => (d.origin === "support" ? `- ${d.thoughtId}: its support record ${d.facetId}, ${d.relation}${d.set === null ? ", in no set" : `, set ${d.set}`}` : `- ${d.thoughtId}: its derived_from`))].join("\n"),
   unknownRefusal, AS_JSON);
+
+// ── What correcting a thought touches (SMD-3897 PR 2, migration 177) ─────────
+// The value is the read's JSON (AS_JSON), as the support reads' are: ids, words, counts and the cursor. The text says
+// the walk's reach and cut, what it covers, and each entry on a line: what depends, on what, by which record and edge.
+
+/** An exact entry's version in words: the one asked about, the source's current one, or an earlier one. */
+const impactVersion = (e: ImpactEntry) => (e.version === "replaced" ? "at the version being replaced" : e.version === "current" ? "at the current version" : e.version === "earlier" ? "at an earlier version" : "");
+/** How an entry depends, from its class and edge. A record's id is said where there is one. */
+function impactLine(e: ImpactEntry): string {
+  const rec = e.recordId ? ` ${e.recordId}` : "";
+  const at = impactVersion(e);
+  const tail = `${at ? `, ${at}` : ""} (depth ${e.depth})`;
+  switch (e.class) {
+    case "item": return `- item ${e.id} (${e.relation}), raised from ${e.restsOn}${tail}`;
+    case "thought":
+      return e.via === "support" ? `- thought ${e.id} rests on ${e.restsOn} by its support record${rec}: ${e.relation ?? "no relation"}${e.set === null ? ", in no set" : `, set ${e.set}`}${tail}`
+        : e.via === "citation" ? `- thought ${e.id} cites ${e.restsOn} by citation${rec}${e.relation ? ` (${e.relation})` : ""}${tail}`
+        : e.via === "derived_from" ? `- thought ${e.id} rests on ${e.restsOn} by its derived_from${tail}`
+        : `- thought ${e.id} rests on ${e.restsOn} by lineage row${rec} (${e.via})${tail}`;
+    // Which of the pair is the older is said of the other thought by name, with no verb that runs one way (review pass
+    // 4: "X is judged evolves to Y, the older of the two" read as Y the older).
+    case "relation": return `- relation (context, not followed): ${e.id}, the ${e.relation === "older" ? "older" : e.relation === "newer" ? "newer" : "unplaced"} thought of a pair judged ${e.via} with ${e.restsOn}, by${rec || " no record"}${tail}`;
+    case "artifact": return `- artifact ${e.id}: ${e.via} of ${e.restsOn}, lineage row${rec}${e.producedBy ? ` by ${quoted(e.producedBy, 80)}` : ""}${e.legacy ? ", legacy (backfilled)" : ""}${tail}`;
+  }
+}
+
+/** thought_impact's reply. `id` is the one asked for: an id that is no thought answers found false and names none. */
+export const renderThoughtImpact = (o: Outcome<ThoughtImpactResult, ThoughtImpactCode>, id: string): Reply => render(o, (v) => {
+  if (!v.found) return v.forgotten ? `Thought ${id} was forgotten (forget_thought): what rests on it is not read.` : `No thought has the id ${id}.`;
+  const c = v.counts;
+  // Review pass 4: under a work cut the counts are what the walk found before the bound, not the whole; a version given
+  // that is not the thought's current one is said, with the current one, since every entry at the current version then
+  // does not rest on the one given.
+  const head = `What correcting ${v.thoughtId} touches${v.cut === "work" ? ", as far as the work bound let the walk go" : ""}: ${counted(v.rows, "row", "rows")} — ${counted(c.items, "item", "items")} (${c.liveItems} open or proposed), ${counted(c.thoughts, "thought", "thoughts")}, ${counted(c.relations, "relation", "relations")}, ${counted(c.artifacts, "artifact", "artifacts")}${c.legacy ? ` (${c.legacy} from legacy lineage rows)` : ""}; ${counted(v.visited, "thought", "thoughts")} walked, this one among them, to depth ${v.reachedDepth}${!v.replaced ? "" : v.replaced === v.fingerprint ? `; version being replaced ${v.replaced}, its current one` : `; version being replaced ${v.replaced}, not its current one (now ${v.fingerprint ?? "unread"})`}.`;
+  // Advice a client can take (review pass 1): a bound already at its maximum is not offered to be raised. A depth cut
+  // lists the deepest thoughts' items and artifacts one level past the bound, as 177 does, so that level is named. A
+  // work cut is spent in the walk's order, thoughts before items within a level, so the level it cut loses its open
+  // items before its thoughts, the root's own at the first level: said, with the read that gives a thought's items whole (pass 3).
+  const reach = v.cut === "work"
+    ? `Cut at the work bound (${v.workCap} rows): rows may follow that no page lists, open items among them, since within a level the walk takes thoughts before items. ${v.workCap < IMPACT_WORK_MAX ? `Raise \`work_cap\` (up to ${IMPACT_WORK_MAX}); or` : "To read the rest,"} list_items with \`origin_thought\` gives a thought's own items whole, and a listed thought's own impact (its id as \`id\`) what lies under it.`
+    : v.cut === "depth"
+      ? `Cut at the depth bound (${v.maxDepth}): a thought at depth ${v.maxDepth} has dependents not walked; its items and artifacts are listed, at depth ${v.maxDepth + 1}. ${v.maxDepth < IMPACT_DEPTH_MAX ? `Raise \`max_depth\` (up to ${IMPACT_DEPTH_MAX}).` : "Read a thought at that depth on its own (its id as \`id\`) for what lies under it."}`
+      : v.unread.length ? "Walked to its end." : "Complete: walked to its end, every record kind read.";
+  const unread = v.unread.length ? [`Not read, so left out: ${v.unread.join(", ")} (the server's role cannot read their records).`] : [];
+  const coverage = "Recorded dependencies only: a thought that only mentions this one is not listed (a search for its id finds those), and instruction kinds (SMD-1721) are not built.";
+  const entries = v.entries.length ? [`Entries, open items first (${v.entries.length} on this page):`, ...v.entries.map(impactLine)]
+    : v.rows ? ["No entry stands past the cursor now: a record changed since that page. Read again from the start."] : ["Nothing rests on it."];
+  const more = v.cursor ? [`More follow. Cursor: ${v.cursor} — pass it as \`after\` with the same id, fingerprint and bounds. Each page walks again: an edit between pages may repeat or miss a row.`] : [];
+  return [head, reach, ...unread, coverage, ...entries, ...more].join("\n");
+}, (r) => r.code === "REFUSED_CURSOR" ? r.reason === "filters"
+    ? "Refused: that cursor was made for another walk — pass it with the id, fingerprint, max_depth and work_cap of the page that ended with it, or leave out `after` to start from the first page."
+    : "Refused: `after` is not a thought_impact cursor — pass the `cursor` the previous page ended with, as it was given."
+  : unknownRefusal(r), AS_JSON);

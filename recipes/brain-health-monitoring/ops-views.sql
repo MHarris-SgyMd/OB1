@@ -168,7 +168,7 @@ END$$;
 -- for pgrst. Removed, the three EXECUTE strings with them.
 -- Grant the role your server connects as instead — from db/:
 --   bun migrate.ts --url postgres://… --grant <role>
--- issues db/config.mjs ROLE_GRANTS' `recipes` group, which covers the seven
+-- issues db/grants.mjs ROLE_GRANTS' `recipes` group, which covers the seven
 -- ops_* views (SELECT), each issued only once its view exists; a role that
 -- owns the tables needs nothing. Row-level security in Daemonic Brain:
 -- SMD-1716.

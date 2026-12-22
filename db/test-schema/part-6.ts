@@ -14,7 +14,8 @@
 import { readFileSync } from "node:fs";
 import pg from "pg";
 import { createHash } from "node:crypto";
-import { EMBEDDING_MODEL, EXTRACTION_TRIGGER_WRITES, grantStatements } from "../config.mjs";
+import { EMBEDDING_MODEL } from "../config.mjs";
+import { EXTRACTION_TRIGGER_WRITES, grantStatements } from "../grants.mjs";
 import { stripSqlComments } from "../sql-rules.mjs";
 import { join } from "node:path";
 import { COLUMN_COMMENT_SQL, FUNCTION_COMMENT_SQL, TABLE_COMMENT_SQL } from "../test-support.ts";
@@ -5723,6 +5724,442 @@ console.log("\n[160] Migration 176: ticket text provenance — the table comment
       `a re-apply keeps every record as it was (${reapplied.slice(0, 80)})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  }
+}
+
+console.log("\n[161] Migration 177: what correcting a thought touches (SMD-3897) — thought_impact_walk walks down every recorded dependency of a thought with a walk-global seen set (sentinel ob1:impact-walk-bounded): a support record's entry, a citation and derived_from followed, a thought with a record read through it alone; the open items raised from every thought listed, any status; the root's judged relations and thread edges, either side, listed once and never followed; each lineage row once, a legacy one said; an exact entry's version replaced, current or earlier; a mention not reported; thought_impact orders the rows action-first (live items, settled items, thoughts, relations, artifacts), pages them by a cursor that repeats nothing, says a cut by the depth bound (the deepest thoughts' items still listed) and by the work bound, reads a cycle once, names what a role cannot read, answers NULL, forgotten and BAD_CURSOR as values, the same twice; each comment; a re-apply a no-op");
+{
+  // By name, not number: main may take the number.
+  const file = files.find((f) => f.endsWith("_thought_impact.sql")) ?? "no NNN_thought_impact.sql";
+  type Entry = { class: string; depth: number; id: string; rests_on: string; via: string; relation: string | null; set: number | null; exact: boolean;
+                 fingerprint: string | null; version: string | null; record_id: string | null; legacy: boolean | null; produced_by: string | null; key: string };
+  type Report = { thought_id: string; fingerprint: string; replaced: string | null; max_depth: number; work_cap: number; complete: boolean; cut: string;
+                  reached_depth: number; visited: number; rows: number; counts: Record<string, number>; unread: string[]; entries: Entry[]; next: string | null };
+  const WALK = "thought_impact_walk(uuid, text, integer, integer)", REPORT = "thought_impact(uuid, text, integer, integer, text, integer)";
+  const thought = async (content: string, extra: Record<string, unknown> = {}) =>
+    (await db.query<{ r: { id: string } }>(`SELECT upsert_thought($1::text, $2::jsonb, NULL::vector) AS r`, [`[161] ${content}`, JSON.stringify({ metadata: { source: "test" }, ...extra })])).rows[0].r.id;
+  const fp = async (id: string) => (await db.query<{ f: string }>(`SELECT COALESCE(content_fingerprint, content_fingerprint_of(content)) AS f FROM thoughts WHERE id = $1::uuid`, [id])).rows[0].f;
+  const support = async (id: string, entries: { source_id: string; relation: string; set: number | null }[]) => {
+    const r = (await db.query<{ r: { ok: boolean; error?: string } }>(`SELECT record_support($1::uuid, $2::jsonb) AS r`, [id, JSON.stringify({ entries, coverage: "complete" })])).rows[0].r;
+    if (!r.ok) throw new Error(`record_support(${id}) answered ${JSON.stringify(r)}`);
+  };
+  const impact = async (id: string, o: { fp?: string | null; depth?: number | null; cap?: number | null; after?: string | null; limit?: number | null } = {}) =>
+    (await db.query<{ r: Report | null }>(`SELECT thought_impact($1::uuid, $2, $3, $4, $5, $6) AS r`, [id, o.fp ?? null, o.depth ?? null, o.cap ?? null, o.after ?? null, o.limit ?? null])).rows[0].r;
+  const report = async (id: string, o: Parameters<typeof impact>[1] = {}) => { const r = await impact(id, o); if (!r || !("entries" in r)) throw new Error(`thought_impact(${id}) answered ${JSON.stringify(r)}`); return r; };
+  const line = (e: Entry) => `${e.class}:${e.depth}:${e.via}`;
+  const J = (x: unknown) => JSON.stringify(x);
+  // A judged relation (or, given its judge and key, a thread edge) from one thought to another: the facet's id.
+  const relate = async (from: string, target: string, relation: string, judged: Record<string, unknown> = { judge_key: "[161]" }) =>
+    (await one<{ id: string }>(`INSERT INTO thought_facets (thought_id, kind, payload) VALUES ($1::uuid, 'relation', $2::jsonb) RETURNING id::text`, [from, J({ relation, target, ...judged })])).id;
+  const closeFacet = (id: string) => db.query(`UPDATE thought_facets SET valid_until = now() WHERE id = $1::uuid`, [id]);
+  // A lineage row, each input at its fingerprint now.
+  const derive = async (kind: string, artifact: string, inputs: string[], pass: string, recipe: Record<string, unknown> = { deterministic: false }) => {
+    const fps: string[] = [];
+    for (const input of inputs) fps.push(await fp(input));
+    await one(`SELECT ob1_record_derivation($1, $2::uuid, $3::uuid[], $4::text[], $5, $6::jsonb) AS r`, [kind, artifact, inputs, fps, pass, J(recipe)]);
+  };
+  // A statement run as another role, in a transaction of its own: its rows; and its answer, or what it raised.
+  const asRole = async <T extends Record<string, unknown>>(role: string, sql: string, params: unknown[] = []) => {
+    let rows: T[] = [];
+    await db.transaction(async (tx) => { await tx.exec(`SET LOCAL ROLE ${role}`); rows = (await tx.query<T>(sql, params)).rows; });
+    return rows;
+  };
+  const answerAs = async (role: string, sql: string, params: unknown[] = []): Promise<unknown> => {
+    try { return (await asRole<{ r: unknown }>(role, sql, params))[0].r; } catch (e) { return `raised: ${(e as Error).message.split("\n")[0]}`; }
+  };
+  try {
+    await restoreShipped("thought_impact_walk", "thought_impact");
+    await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[161] op', 'operator')`);
+    const OP = { name: "[161] op", agent_id: (await one<{ id: string }>(`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = '[161] op'`)).id, scope: "write" };
+
+    // The shape: two functions, STABLE, commented naming the file, the walk carrying its sentinel.
+    const shape = await q<{ n: string; v: string; c: string | null }>(
+      `SELECT p.oid::regprocedure::text AS n, p.provolatile::text AS v, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.proname IN ('thought_impact_walk', 'thought_impact') ORDER BY 1`);
+    const jitOff = (await q<{ n: number }>(`SELECT count(*)::int AS n FROM pg_proc WHERE proname IN ('thought_impact_walk', 'thought_impact') AND proconfig @> ARRAY['jit=off']`))[0].n;
+    assert(shape.length === 2 && shape.every((r) => r.v === "s" && /Migration 177 \/ SMD-3897\.$/.test(r.c ?? "")) && (await src(WALK)).includes("ob1:impact-walk-bounded") && jitOff === 2,
+      `two functions, each STABLE, run with jit off and commented naming migration 177, the walk carrying ob1:impact-walk-bounded (${shape.map((r) => `${r.n} ${r.v}`).join("; ")})`);
+
+    // The fixture: a root R; a summary S resting on R and on Q through a support record (which also carries a
+    // derived_from naming R: the record replaces it); a note C citing R; a digest D derived from R, and D2 derived
+    // from D; open items raised from R, live and settled, and an open one from D; a chunk set of R's and a legacy
+    // metadata row; a judged relation from N to R and one from R to an older O; a note M naming R's id in its text alone.
+    const R = await thought("the root claim"), Q = await thought("a second source");
+    const S = await thought("a summary of the root and the second source", { derived_from: [R] });
+    await support(S, [{ source_id: R, relation: "summarises", set: 1 }, { source_id: Q, relation: "summarises", set: 1 }]);
+    const C = await thought("a note citing the root");
+    await one(`SELECT record_citation($1::uuid, $2::uuid, 'the root says so', 'stated') AS r`, [C, R]);
+    const D = await thought("a digest of the root", { derived_from: [R] });
+    const D2 = await thought("a digest of the digest", { derived_from: [D] });
+    const M = await thought(`a note that names ${R} and nothing more`);
+    const N = await thought("a newer note on the root's subject"), O = await thought("an older note the root follows");
+    for (const [on, target, word] of [[N, R, "related"], [R, O, "evolves"]] as const)
+      await relate(on, target, word);
+    const fR = await fp(R);
+    // What the root's own side holds and is no context: a closed related facet naming O2 and a distinct verdict on O3.
+    const O2 = await thought("a note the root was once judged related to"), O3 = await thought("a note the root was judged apart from");
+    await closeFacet(await relate(R, O2, "related"));
+    await relate(R, O3, "distinct");
+    // A relation's lineage row, as record_thought_relation writes one (its inputs the older and the newer): the
+    // relation is listed, the row never as an artifact. And a proposal fed by Q and R, the root its second input.
+    const nRel = (await one<{ id: string }>(`SELECT id::text FROM thought_facets WHERE thought_id = $1::uuid AND kind = 'relation'`, [N])).id;
+    await derive("relation", nRel, [R, N], "[161] judge");
+    const qrow = "00000000-0000-4000-8000-0000000e0161";
+    await derive("proposal", qrow, [Q, R], "[161] consolidate");
+    await derive("chunks", R, [R], "[161] capture", { deterministic: true, count: 1 });
+    await derive("metadata", R, [R], "[161] metadata", { deterministic: true, legacy: true });
+    const item = async (text: string, origin: string, proposed = false) => String((((await one<{ r: Record<string, unknown> }>(`SELECT open_item($1, NULL, NULL, $2::uuid, NULL, $4::boolean, $3::jsonb) AS r`, [`[161] ${text}`, origin, J(OP), proposed])).r).item as Record<string, unknown>).id);
+    const itemR = await item("check the root again", R), itemDone = await item("the root's settled task", R), itemD = await item("the digest's follow-up", D);
+    const itemDropped = await item("the root's dropped task", R);
+    const itemProposed = await item("a task the root suggests", R, true);
+    await db.query(`SELECT set_item_status($1, 'done', NULL, $2::jsonb)`, [itemDone, J(OP)]);
+    await db.query(`SELECT set_item_status($1, 'dropped', NULL, $2::jsonb)`, [itemDropped, J(OP)]);
+    // What no longer stands names R and is not reported: X's first record (replaced by one naming Q alone), a closed
+    // citation of C2's, a closed relation of N2's, and N3's distinct verdict (a pair judged unrelated, 102).
+    const X = await thought("a thought that once rested on the root"), C2 = await thought("a note whose citation of the root was withdrawn");
+    await support(X, [{ source_id: R, relation: "supports", set: 1 }]);
+    await support(X, [{ source_id: Q, relation: "supports", set: 1 }]);
+    await closeFacet((await one<{ r: { id: string } }>(`SELECT record_citation($1::uuid, $2::uuid, 'once said', 'stated') AS r`, [C2, R])).r.id);
+    const N2 = await thought("a note once judged related to the root"), N3 = await thought("a note judged apart from the root");
+    await closeFacet(await relate(N2, R, "related"));
+    await relate(N3, R, "distinct");
+    // A lineage row whose artifact is another thought, L: a thought row, exact, followed.
+    const L = await thought("a thought a pass derived from the root");
+    await derive("section", L, [R], "[161] writer");
+    // A lineage row fed by C and D, both at depth 1: listed once, at depth 2, on the lower of the two.
+    const twin = "00000000-0000-4000-8000-0000000b0161";
+    await derive("proposal", twin, [C, D], "[161] consolidate");
+    // A lineage row fed by R and by D, which the walk reaches at two levels: listed once, on R.
+    const pair = "00000000-0000-4000-8000-0000000a0161";
+    await derive("proposal", pair, [R, D], "[161] consolidate");
+
+    const all = await report(R);
+    const ids = (cls: string) => all.entries.filter((e) => e.class === cls).map((e) => `${e.id}:${e.via}`);
+    const classes = all.entries.map((e) => e.class);
+    const firstOf = (c: string) => classes.indexOf(c), lastOf = (c: string) => classes.lastIndexOf(c);
+    const byKey = [...all.entries].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)).map((e) => e.key);
+    assert(all.complete === true && all.cut === "none" && all.unread.length === 0 && all.next === null && all.rows === all.entries.length && all.reached_depth === 2 && all.visited === 6
+        && all.fingerprint === fR && all.thought_id === R,
+      `the walk from the root is complete, uncut, nothing unread, one page, two levels deep, six thoughts visited with the root (${J({ complete: all.complete, cut: all.cut, unread: all.unread, rows: all.rows, reached: all.reached_depth, visited: all.visited })})`);
+    const byId = (a: string, b: string) => (a < b ? -1 : 1);
+    const expectItems = [...[`${itemR}:open:1`, `${itemProposed}:proposed:1`].sort(byId), `${itemD}:open:2`, ...[`${itemDone}:done:1`, `${itemDropped}:dropped:1`].sort(byId)];
+    assert(J(all.entries.filter((e) => e.class === "item").map((e) => `${e.id}:${e.relation}:${e.depth}`)) === J(expectItems),
+      `the items come first, live (open and proposed) before settled (done and dropped), each by depth then id: the root's two live items, the digest's at its depth plus one, then the root's settled two (${J(ids("item"))})`);
+    const thoughts = all.entries.filter((e) => e.class === "thought");
+    const expectThoughts = [[C, "citation", 1], [D, "derived_from", 1], [S, "support", 1], [L, "section", 1], [D2, "derived_from", 2]] as const;
+    assert(J(thoughts.map((e) => `${e.id}:${e.via}:${e.depth}`).sort()) === J(expectThoughts.map(([id, via, d]) => `${id}:${via}:${d}`).sort())
+        && thoughts.every((e) => e.rests_on === (e.id === D2 ? D : R)) && !all.entries.some((e) => e.id === M) && !all.entries.some((e) => e.id === Q)
+        && thoughts.filter((e) => e.depth === 1).map((e) => e.id).join() === [C, D, S, L].sort().join() && ![X, C2].some((id) => all.entries.some((e) => e.id === id)),
+      `the thoughts: C by its citation, D by derived_from, S by its support record alone (not again by its derived_from) and L by a lineage row whose artifact it is, at depth 1 in id order; D2 through D at depth 2; M, which names the root only in its text, Q, a fellow source, X, whose record naming the root was replaced, and C2, whose citation was closed, not reported (${J(thoughts.map(line))})`);
+    const sE = thoughts.find((e) => e.id === S)!, cE = thoughts.find((e) => e.id === C)!, dE = thoughts.find((e) => e.id === D)!, lE = thoughts.find((e) => e.id === L)!;
+    assert(sE.exact === true && sE.relation === "summarises" && sE.set === 1 && sE.fingerprint === fR && sE.version === "current" && cE.exact === false && cE.relation === "stated"
+        && cE.version === null && dE.exact === false && dE.fingerprint === null && dE.version === null
+        && lE.exact === true && lE.fingerprint === fR && lE.version === "current" && lE.produced_by === "[161] writer" && !!lE.record_id,
+      `S's entry is exact, summarises in set 1, at the root's fingerprint, current; L's lineage row exact and current, its pass and row named; C's citation and D's derived_from are loose, with no version (${J([sE, cE, dE].map((e) => [e.via, e.exact, e.relation, e.set, e.version]))})`);
+    const rels = all.entries.filter((e) => e.class === "relation");
+    assert(J(rels.map((e) => `${e.id}:${e.via}:${e.relation}:${e.depth}`).sort()) === J([`${N}:related:newer:1`, `${O}:evolves:older:1`].sort()) && !all.entries.some((e) => e.class === "thought" && (e.id === N || e.id === O)) && ![N2, N3].some((id) => all.entries.some((e) => e.id === id)),
+      `the root's two relations are listed at depth 1, N newer and related, O older and evolved from, and neither is walked; N2's closed relation and N3's distinct verdict are not listed (${J(rels.map(line))})`);
+    const arts = all.entries.filter((e) => e.class === "artifact");
+    const chunks = arts.find((e) => e.via === "chunks" && e.id === R), meta = arts.find((e) => e.via === "metadata" && e.id === R && e.produced_by === "[161] metadata");
+    assert(!!chunks && chunks.exact && chunks.version === "current" && chunks.legacy === false && chunks.produced_by === "[161] capture" && !!meta && meta.legacy === true
+        && all.counts.legacy === arts.filter((e) => e.legacy).length && all.counts.legacy >= 1 && new Set(arts.map((e) => e.record_id)).size === arts.length
+        && J(arts.filter((e) => e.id === pair).map((e) => `${e.via}:${e.rests_on}:${e.depth}`)) === J([`proposal:${R}:1`])
+        && J(arts.filter((e) => e.id === twin).map((e) => `${e.via}:${e.rests_on}:${e.depth}`)) === J([`proposal:${[C, D].sort()[0]}:2`])
+        && !arts.some((e) => e.id === L),
+      `the root's chunk set is listed exact and current, the backfilled metadata row legacy and counted apart, each lineage row once: the proposal fed by R and D on R alone, at depth 1, and the one fed by C and D, both at depth 1, on the lower of the two at depth 2; L's row, whose artifact is a thought, a thought row and not an artifact (${J(arts.map((e) => `${e.via}:${e.produced_by}:${e.legacy}`))})`);
+    assert(lastOf("item") < firstOf("thought") && lastOf("thought") < firstOf("relation") && lastOf("relation") < firstOf("artifact") && J(all.entries.map((e) => e.key)) === J(byKey)
+        && J(Object.entries(all.counts).sort()) === J(Object.entries({ items: 5, live_items: 3, thoughts: 5, relations: 2, artifacts: arts.length, legacy: all.counts.legacy }).sort()),
+      `ordered action-first, items, thoughts, relations, artifacts, by key, and counted by class (${J(all.counts)})`);
+    // What each row names: S's record, C's citation, each item, each relation's facet and the root it rests on; the
+    // proposal fed by Q and R on R at R's fingerprint; no relation's lineage row and nothing the root's own side holds
+    // closed or judged apart.
+    const facetOf = async (thought: string, kind: string) => (await q<{ id: string }>(`SELECT id::text FROM thought_facets WHERE thought_id = $1::uuid AND kind = $2 AND valid_until IS NULL ORDER BY id`, [thought, kind])).map((r) => r.id);
+    const rEO = (await q<{ id: string }>(`SELECT id::text FROM thought_facets WHERE thought_id = $1::uuid AND kind = 'relation' AND payload->>'target' = $2`, [R, O])).map((r) => r.id);
+    const qE = arts.find((e) => e.id === qrow);
+    assert(sE.record_id === (await facetOf(S, "support"))[0] && cE.record_id === (await facetOf(C, "citation"))[0]
+        && all.entries.filter((e) => e.class === "item").every((e) => e.record_id === e.id && e.rests_on === (e.id === itemD ? D : R))
+        && J(rels.map((e) => e.record_id).sort()) === J([nRel, ...rEO].sort()) && rels.every((e) => e.rests_on === R)
+        && qE?.rests_on === R && qE?.fingerprint === fR && qE?.version === "current"
+        && !arts.some((e) => e.via === "relation") && ![O2, O3].some((id) => all.entries.some((e) => e.id === id)),
+      `each row names its record (S's record, C's citation, each item, each relation's facet) and what it rests on; the proposal fed by Q and R is listed on R at R's fingerprint, not Q's; a relation's lineage row is no artifact; the root's closed relation and its distinct verdict are not listed (${J({ q: qE?.fingerprint === fR, relRows: arts.filter((e) => e.via === "relation").length })})`);
+
+    // A version asked about: the root's own fingerprint passed as the one replaced reads replaced; once the root is
+    // edited, an entry still at the old fingerprint reads earlier, and replaced again when the old one is asked about.
+    const asked = await report(R, { fp: fR });
+    await db.query(`UPDATE thoughts SET content = $2, content_fingerprint = content_fingerprint_of($2) WHERE id = $1::uuid`, [R, "[161] the root claim, corrected"]);
+    const [moved, movedAsked] = [await report(R), await report(R, { fp: fR })];
+    const v = (r: Report, id: string, via: string) => r.entries.find((e) => e.id === id && e.via === via)?.version;
+    assert(asked.replaced === fR && v(asked, S, "support") === "replaced" && v(asked, R, "chunks") === "replaced" && moved.fingerprint !== fR && v(moved, S, "support") === "earlier"
+        && v(moved, R, "chunks") === "earlier" && v(movedAsked, S, "support") === "replaced" && v(moved, D2, "derived_from") === null,
+      `the version: replaced at the fingerprint asked about, earlier once the root moved, replaced again when the old one is asked, none on a loose entry (${J([v(asked, S, "support"), v(moved, S, "support"), v(movedAsked, S, "support")])})`);
+
+    // The same rows give the same report.
+    assert(J(await report(R)) === J(moved), "two reports on the same rows are identical");
+
+    // Paging: two entries a page, followed to the end, is the one page's entries in order, none repeated.
+    const pages: Entry[] = [];
+    let after: string | null = null, turns = 0;
+    do { const p = await report(R, { limit: 2, after }); pages.push(...p.entries); after = p.next; turns++; } while (after !== null && turns < 50);
+    const firstPage = await report(R, { limit: 2 });
+    const misshapen = await impact(R, { after: `9${moved.entries[0].key.slice(1)}` });
+    assert(J(pages.map((e) => e.key)) === J(moved.entries.map((e) => e.key)) && new Set(pages.map((e) => e.key)).size === pages.length && turns === Math.ceil(moved.entries.length / 2)
+        && firstPage.rows === moved.rows && J(firstPage.counts) === J(moved.counts) && J(misshapen) === J({ ok: false, error: "BAD_CURSOR" }),
+      `paged two at a time, the ${turns} pages give the whole report's ${moved.entries.length} entries in its order, none twice, the last page's next null; a page's rows and counts are the whole walk's; a key whose class field is out of range is BAD_CURSOR`);
+
+    // The depth bound: one level lists D and not D2, says the cut, and still lists the item raised from D.
+    const shallow = await report(R, { depth: 1 });
+    assert(shallow.cut === "depth" && shallow.complete === false && shallow.max_depth === 1 && shallow.reached_depth === 1 && shallow.entries.some((e) => e.id === D) && !shallow.entries.some((e) => e.id === D2)
+        && shallow.entries.some((e) => e.id === itemD && e.depth === 2),
+      `at depth 1 the walk lists D, not D2, says it was cut by the depth bound, and still lists the item raised from D (${J({ cut: shallow.cut, reached: shallow.reached_depth })})`);
+    // A work cut outranks a depth cut: at depth 1 with room for level 1 and one row more, the probe past the bound
+    // finds D2 (a depth cut) and the deepest thoughts' item and proposal row overflow the room: work.
+    const both = await report(R, { depth: 1, cap: shallow.entries.filter((e) => e.depth === 1).length + 1 });
+    assert(both.cut === "work" && both.complete === false && both.rows === shallow.entries.filter((e) => e.depth === 1).length + 1,
+      `cut by both bounds at once, the report says work, which outranks depth (${both.cut})`);
+    // A thought with nothing resting on it is complete at depth 1: its walk ends at level 1, before any probe past the
+    // bound (the A-B cycle at depth 1, below, is the walk that probes past the bound and finds nothing new).
+    const leaf = await report(D2, { depth: 1 });
+    assert(leaf.cut === "none" && leaf.complete === true, `a thought with no dependent is complete at depth 1 (${leaf.cut})`);
+
+    // The work bound: three rows, the cut said; the rows emitted are the first three of the level's fixed order.
+    const capped = await report(R, { cap: 3 });
+    const walkRows = await q<{ c: string; id: string }>(`SELECT dependent_class AS c, dependent_id::text AS id FROM thought_impact_walk($1::uuid, NULL, 5, 3)`, [R]);
+    assert(capped.cut === "work" && capped.complete === false && capped.rows === 3 && capped.work_cap === 3 && walkRows.length === 4 && walkRows.slice(0, 3).every((r) => r.c === "thought") && walkRows[3].c === "walk"
+        && capped.reached_depth === 1 && capped.visited === 1,
+      `at a work bound of three rows the walk emits three, thoughts first, then its walk row, and the report says it was cut by the work bound at depth 1, the root alone walked to a level's end (${J(walkRows.map((r) => r.c))})`);
+    // The bound's edges: exactly the rows is complete, one fewer is cut; a bound that level 1 fills exactly cuts at
+    // level 2 with nothing of it emitted, having reached depth 1.
+    const level1 = moved.entries.filter((e) => e.depth === 1).length;
+    const [exact, short, filled] = [await report(R, { cap: moved.rows }), await report(R, { cap: moved.rows - 1 }), await report(R, { cap: level1 })];
+    assert(exact.complete === true && exact.cut === "none" && exact.rows === moved.rows && short.cut === "work" && short.rows === moved.rows - 1
+        && filled.cut === "work" && filled.rows === level1 && filled.entries.every((e) => e.depth === 1) && filled.reached_depth === 1 && filled.visited === 1 + moved.entries.filter((e) => e.class === "thought" && e.depth === 1).length,
+      `a work bound of exactly the ${moved.rows} rows is complete, one fewer is cut; one that level 1's ${level1} rows fill is cut at level 2, depth 1 reached and its thoughts walked (${J([exact.cut, short.cut, filled.cut, filled.reached_depth, filled.visited])})`);
+
+    // One kind alone one row past the room: each probe keeps a row more than the room, so the cut is seen. P has two
+    // derived_from children and nothing else, P2 two open items and nothing else; at a bound of one row each is cut,
+    // and at two complete.
+    const P = await thought("a parent of two digests");
+    await thought("the first digest of the parent", { derived_from: [P] });
+    await thought("the second digest of the parent", { derived_from: [P] });
+    const P2 = await thought("a thought that raised two tasks");
+    await item("the first task", P2);
+    await item("the second task", P2);
+    const [p1, p2, q1, q2] = [await report(P, { cap: 1 }), await report(P, { cap: 2 }), await report(P2, { cap: 1 }), await report(P2, { cap: 2 })];
+    assert(p1.cut === "work" && p1.rows === 1 && p2.cut === "none" && p2.rows === 2 && q1.cut === "work" && q1.rows === 1 && q2.cut === "none" && q2.rows === 2,
+      `a level whose one kind is one row past the room is cut, the thoughts' probe and the items' alike, and complete with room for both (${J([p1.cut, p2.cut, q1.cut, q2.cut])})`);
+
+    // Every bound cuts the walk at the same rows as the walk without one: on a second root whose every probe finds two
+    // rows or more (two derived_from children, a record naming the root in two sets, two lineage rows whose artifacts
+    // are thoughts, two relations, three items, three lineage rows of its own, and a child with a child and an item),
+    // each work bound from one row to all of them emits exactly the unbounded walk's first rows, and paging the
+    // report one entry at a time gives its one page, every key distinct.
+    const R2 = await thought("a second root");
+    const E1 = await thought("the second root's first digest", { derived_from: [R2] });
+    await thought("the second root's second digest", { derived_from: [R2] });
+    await thought("a digest of the first digest", { derived_from: [E1] });
+    await item("the first digest's task", E1);
+    const F2 = await thought("a thought resting on the second root twice over");
+    await support(F2, [{ source_id: R2, relation: "supports", set: 1 }, { source_id: R2, relation: "assumes", set: 2 }]);
+    for (const n of ["first", "second"]) {
+      const g = await thought(`the second root's ${n} written section`);
+      await derive("section", g, [R2], `[161] writer ${n}`);
+    }
+    for (const word of ["related", "evolves"]) {
+      const h = await thought(`a note ${word} to the second root`);
+      await relate(h, R2, word);
+    }
+    for (const t of ["one", "two", "three"]) await item(`the second root's task ${t}`, R2);
+    for (const kind of ["chunks", "entities", "metadata"])
+      await derive(kind, R2, [R2], "[161] pass", { deterministic: true });
+    const walkOf = async (cap: number) => (await q<{ c: string; d: number; id: string | null; par: string | null; via: string; rec: string | null; set: number | null }>(
+      `SELECT dependent_class AS c, depth AS d, dependent_id::text AS id, rests_on::text AS par, via, record_id::text AS rec, set_no AS set FROM thought_impact_walk($1::uuid, NULL, 5, $2)`, [R2, cap]));
+    const full = await walkOf(10000);
+    const fullRows = full.filter((r) => r.c !== "walk").map((r) => J(r));
+    const misses: string[] = [];
+    for (let cap = 1; cap <= fullRows.length; cap++) {
+      const w = await walkOf(cap);
+      const rows = w.filter((r) => r.c !== "walk").map((r) => J(r)), cut = w[w.length - 1].via;
+      if (J(rows) !== J(fullRows.slice(0, cap)) || cut !== (cap < fullRows.length ? "work" : "none")) misses.push(`${cap}:${cut}`);
+    }
+    const one2 = await report(R2);
+    const paged: Entry[] = [];
+    let after2: string | null = null, turns2 = 0;
+    do { const p = await report(R2, { limit: 1, after: after2 }); paged.push(...p.entries); after2 = p.next; turns2++; } while (after2 !== null && turns2 < 100);
+    assert(misses.length === 0 && fullRows.length >= 16 && one2.complete && J(paged.map((e) => e.key)) === J(one2.entries.map((e) => e.key)) && new Set(one2.entries.map((e) => e.key)).size === one2.entries.length
+        && one2.entries.filter((e) => e.class === "thought" && e.via === "support").map((e) => e.set).sort().join() === "1,2",
+      `each work bound from 1 to ${fullRows.length} emits the unbounded walk's first rows and says the cut, and paged one at a time the ${one2.entries.length} entries are the one page's, every key distinct, the record's two sets two entries (${misses.slice(0, 5).join(" ")})`);
+
+    // A probe is cut short only when it alone holds two rows or more past the room the level began with, so each
+    // probe gets a root of its own with four rows of its kind or more and nothing else: at every bound the walk emits
+    // the unbounded walk's first rows, so a probe that kept the wrong rows would show.
+    const prefixMisses = async (root: string) => {
+      const run = async (cap: number) => (await q<{ c: string; id: string | null; par: string | null; via: string; rec: string | null; set: number | null }>(
+        `SELECT dependent_class AS c, dependent_id::text AS id, rests_on::text AS par, via, record_id::text AS rec, set_no AS set FROM thought_impact_walk($1::uuid, NULL, 5, $2)`, [root, cap]));
+      const whole = (await run(10000)).filter((r) => r.c !== "walk").map((r) => J(r));
+      const out: string[] = [];
+      for (let cap = 1; cap <= whole.length; cap++) {
+        const rows = (await run(cap)).filter((r) => r.c !== "walk").map((r) => J(r));
+        if (J(rows) !== J(whole.slice(0, cap))) out.push(String(cap));
+      }
+      return { rows: whole.length, misses: out };
+    };
+    const kindRoots: Record<string, string> = {};
+    const four = [1, 2, 3, 4];
+    kindRoots.derived_from = await thought("a root of four digests");
+    for (const n of four) await thought(`digest ${n} of four`, { derived_from: [kindRoots.derived_from] });
+    kindRoots.support = await thought("a root four records rest on");
+    for (const n of four) await support(await thought(`record ${n} of four`), [{ source_id: kindRoots.support, relation: "supports", set: 1 }]);
+    kindRoots.sets = await thought("a root one record names in four sets");
+    await support(await thought("a record naming its source in four sets"), four.map((n) => ({ source_id: kindRoots.sets, relation: "supports", set: n })));
+    kindRoots.citation = await thought("a root four notes cite");
+    for (const n of four) await one(`SELECT record_citation($1::uuid, $2::uuid, 'cited', 'stated') AS r`, [await thought(`citing note ${n} of four`), kindRoots.citation]);
+    kindRoots.lineage = await thought("a root four written thoughts come from");
+    const written: string[] = [];
+    for (const n of four) {
+      written.push(await thought(`written thought ${n} of four`));
+      await derive("section", written[n - 1], [kindRoots.lineage], `[161] writer ${n}`);
+    }
+    // Rows that tie on the artifact and the input: one of another kind, and three of one kind by three passes. A
+    // probe keeps one row past the room, so a wrong order shows only once a tie holds three rows: reversed, a pair
+    // moves each row one place, still kept.
+    for (const [kind, pass] of [["part", "[161] parts"], ["section", "[161] writer again"], ["section", "[161] writer third"]])
+      await derive(kind, written[0], [kindRoots.lineage], pass);
+    kindRoots.item = await thought("a root that raised four tasks");
+    for (const n of four) await item(`task ${n} of four`, kindRoots.item);
+    kindRoots.relation = await thought("a root four notes relate to");
+    const relNotes: string[] = [];
+    for (const n of four) {
+      relNotes.push(await thought(`related note ${n} of four`));
+      await relate(relNotes[n - 1], kindRoots.relation, "related");
+    }
+    // Rows that tie on the other thought, the first note: three thread edges from it (three keys), which tie on the
+    // word too, and the root's own related facet naming it, which pairs with the note's related one.
+    for (const key of ["ticket:SMD-91611", "ticket:SMD-91612", "ticket:SMD-91613"])
+      await relate(relNotes[0], kindRoots.relation, "evolves", { judge_key: "thread:v1", key });
+    await relate(kindRoots.relation, relNotes[0], "related");
+    // Four proposals, their ids sorting after the root's, and six rows of the root's own, which tie on the thought
+    // (three of them entities rows by three passes, which tie on the kind too).
+    kindRoots.artifact = await thought("a root four proposals were judged on");
+    for (const n of four)
+      await derive("proposal", `ffffffff-ffff-4fff-bfff-fffffffd016${n}`, [kindRoots.artifact], "[161] judge");
+    for (const [kind, pass] of [["chunks", "[161] pass"], ["entities", "[161] pass"], ["entities", "[161] pass b"], ["entities", "[161] pass c"], ["metadata", "[161] pass"], ["vector", "[161] pass"]])
+      await derive(kind, kindRoots.artifact, [kindRoots.artifact], pass, { deterministic: true });
+    const relReport = await report(kindRoots.relation);
+    const perKind: string[] = [];
+    if (relReport.counts.relations !== relReport.entries.filter((e) => e.class === "relation").length || relReport.counts.relations !== 8) perKind.push(`relation counts ${relReport.counts.relations}`);
+    for (const [kind, root] of Object.entries(kindRoots)) { const m = await prefixMisses(root); if (m.rows < 4 || m.misses.length) perKind.push(`${kind}: ${m.rows} rows, bounds ${m.misses.join(",") || "-"}`); }
+    // The derived_from probe a role without thought_facets runs (its own statement): every bound, as that role.
+    const NARROW = "ob1_161_narrow";
+    await db.exec(`DROP ROLE IF EXISTS ${NARROW}; CREATE ROLE ${NARROW}; GRANT SELECT ON thoughts TO ${NARROW}`);
+    const asNarrow = async (cap: number) =>
+      (await asRole(NARROW, `SELECT dependent_class AS c, dependent_id::text AS id, rests_on::text AS par, via FROM thought_impact_walk($1::uuid, NULL, 5, $2) WHERE dependent_class <> 'walk'`, [kindRoots.derived_from, cap])).map((r) => J(r));
+    const narrowWhole = await asNarrow(10000), narrowMisses: number[] = [];
+    for (let cap = 1; cap <= narrowWhole.length; cap++) if (J(await asNarrow(cap)) !== J(narrowWhole.slice(0, cap))) narrowMisses.push(cap);
+    await db.exec(`DROP OWNED BY ${NARROW}; DROP ROLE ${NARROW}`);
+    if (narrowWhole.length !== 4 || narrowMisses.length) perKind.push(`derived_from without thought_facets: ${narrowWhole.length} rows, bounds ${narrowMisses.join(",") || "-"}`);
+    assert(perKind.length === 0, `each probe alone, four rows of its kind or more, with rows that tie on the first keys (support, one record's four sets, citation, derived_from, and derived_from as a role without thought_facets, lineage thought, item, relation, artifact): every bound emits the unbounded walk's first rows (${perKind.join("; ")})`);
+
+    // A chain that holds what the rows above do not (review pass 3): V; V1 resting on V by a support record, V2 on
+    // V1 the same way, so an exact row at depth 2 reads its version against V1, not the root; W resting on V by a
+    // record and a citation (one thought, two edges, visited once) and citing V1 as well (already seen at level 2);
+    // Y a thought a backfilled lineage row of V's writes (legacy on a thought row); Dup a duplicate verdict on V; Z
+    // derived from V whose record, naming another, is closed, so derived_from counts again.
+    const V = await thought("a third root"), V1 = await thought("resting on the third root");
+    await support(V1, [{ source_id: V, relation: "supports", set: 1 }]);
+    const V2 = await thought("resting on what rests on the third root");
+    await support(V2, [{ source_id: V1, relation: "supports", set: 1 }]);
+    const W = await thought("resting on the third root twice over");
+    await support(W, [{ source_id: V, relation: "assumes", set: 1 }]);
+    await one(`SELECT record_citation($1::uuid, $2::uuid, 'per the third root', 'stated') AS r`, [W, V]);
+    await one(`SELECT record_citation($1::uuid, $2::uuid, 'per its dependent', 'stated') AS r`, [W, V1]);
+    const Y = await thought("a thought a backfill wrote from the third root");
+    await derive("section", Y, [V], "[161] backfill", { deterministic: false, legacy: true });
+    const Dup = await thought("a copy of the third root");
+    await relate(Dup, V, "duplicate");
+    // Z2 derived from V with an active citation (a facet that is no support record); K derived from V and V1 (a
+    // diamond: found at level 1, not again at level 2); Y2 a thought a lineage row fed by Q and V writes, V its second
+    // input with its own fingerprint.
+    const Z2 = await thought("derived from the third root, citing another", { derived_from: [V] });
+    await one(`SELECT record_citation($1::uuid, $2::uuid, 'per the second source', 'stated') AS r`, [Z2, Q]);
+    const K = await thought("derived from the third root and what rests on it", { derived_from: [V, V1] });
+    const Y2 = await thought("a thought written from two sources");
+    await derive("section", Y2, [Q, V], "[161] two inputs");
+    const Z = await thought("derived from the third root, its record withdrawn", { derived_from: [V] });
+    await support(Z, [{ source_id: Q, relation: "supports", set: 1 }]);
+    const zHidden = (await report(V)).entries.some((e) => e.id === Z);
+    await db.query(`UPDATE thought_facets SET valid_until = now() WHERE thought_id = $1::uuid AND kind = 'support' AND valid_until IS NULL`, [Z]);
+    const fV1 = await fp(V1);
+    const vr = await report(V), vrAsked = await report(V, { fp: fV1 });
+    const at = (r: Report, id: string, via: string) => r.entries.find((e) => e.id === id && e.via === via);
+    assert(at(vr, V2, "support")?.depth === 2 && at(vr, V2, "support")?.version === "current" && at(vrAsked, V2, "support")?.version === "current"
+        && vr.entries.filter((e) => e.id === W).map((e) => `${e.via}:${e.depth}`).sort().join() === "citation:1,support:1" && vr.visited === 9
+        && at(vr, Z2, "derived_from")?.depth === 1 && vr.entries.filter((e) => e.id === K).map((e) => `${e.via}:${e.depth}`).join() === "derived_from:1"
+        && at(vr, Y2, "section")?.fingerprint === (await fp(V)) && at(vr, Y2, "section")?.version === "current"
+        && vr.counts.thoughts === vr.entries.filter((e) => e.class === "thought").length && vr.counts.thoughts > new Set(vr.entries.filter((e) => e.class === "thought").map((e) => e.id)).size
+        && vr.counts.legacy === vr.entries.filter((e) => e.legacy).length && vr.counts.legacy >= 1
+        && at(vr, Y, "section")?.legacy === true && at(vr, Dup, "duplicate")?.relation === "newer"
+        && !zHidden && at(vr, Z, "derived_from")?.depth === 1,
+      `the third root: V2's record at depth 2 reads current against V1 (and stays current when V1's fingerprint is the one asked about, which replaces the root's alone); W listed twice at depth 1 (its record and its citation), not again for its citation of V1, and walked once (visited nine: V, V1, W, Y, Z, Z2, K, Y2, V2); Z2, whose facet is a citation, listed by derived_from; K, derived from V and V1, listed once; Y2's row at V's fingerprint, its second input; counts of rows (W's two count twice; Y's legacy thought row counted); Y's row legacy; the duplicate verdict listed; Z hidden by its record and listed by derived_from once the record is closed (${J({ v2: at(vr, V2, "support")?.version, asked: at(vrAsked, V2, "support")?.version, w: vr.entries.filter((e) => e.id === W).map((e) => e.via), visited: vr.visited, zHidden })})`);
+
+    // A cycle: A rests on B and B on A (173 allows it). Each is listed once and the walk is complete; without the
+    // seen set the pair would repeat to the depth bound.
+    const A = await thought("one half of a cycle"), B = await thought("the other half of a cycle");
+    await support(B, [{ source_id: A, relation: "supports", set: 1 }]);
+    await support(A, [{ source_id: B, relation: "supports", set: 1 }]);
+    const cyc = await report(A, { depth: 10 });
+    // At depth 1 the probe past the bound finds only A, already seen: no cut.
+    const cycShallow = await report(A, { depth: 1 });
+    assert(cyc.complete === true && cyc.cut === "none" && J(cyc.entries.filter((e) => e.class === "thought").map((e) => `${e.id}:${e.depth}`)) === J([`${B}:1`]) && cyc.visited === 2
+        && cycShallow.cut === "none" && cycShallow.complete === true,
+      `a cycle: from A, B listed once at depth 1, A not again, the walk complete at depth 10, and at depth 1 too, the probe past the bound finding only A, already seen (${J(cyc.entries.filter((e) => e.class === "thought").map(line))})`);
+
+    // A role that cannot read thought_facets or open_items: those kinds left out and named, derived_from listed as it
+    // stands (S, whose record cannot be read, now by its derived_from), the report incomplete.
+    const ROLE = "ob1_161_reader";
+    await db.exec(`DROP ROLE IF EXISTS ${ROLE}; CREATE ROLE ${ROLE}; GRANT SELECT ON thoughts, derivations TO ${ROLE}`);
+    const narrow = await answerAs(ROLE, `SELECT thought_impact($1::uuid) AS r`, [R]);
+    // The same role on an id that is no thought: NULL, not a refusal by the forgotten ledger it cannot read.
+    const narrowGone = await answerAs(ROLE, `SELECT thought_impact('00000000-0000-4000-8000-0000000c0161'::uuid) AS r`);
+    assert(narrowGone === null, `a role that cannot read thought_forgotten asking about an id that is no thought is answered NULL (${J(narrowGone)})`);
+    await db.exec(`DROP OWNED BY ${ROLE}; DROP ROLE ${ROLE}`);
+    // A role that reads everything but derivations: lineage named unread, no artifact and no lineage thought (L).
+    await db.exec(`DROP ROLE IF EXISTS ${ROLE}; CREATE ROLE ${ROLE}; GRANT SELECT ON thoughts, thought_facets, open_items, subject_repo_settings TO ${ROLE}`);
+    const noLineage = await answerAs(ROLE, `SELECT thought_impact($1::uuid) AS r`, [R]);
+    await db.exec(`DROP OWNED BY ${ROLE}; DROP ROLE ${ROLE}`);
+    const nl = noLineage as Report;
+    assert(typeof noLineage !== "string" && J(nl.unread) === J(["lineage"]) && !nl.entries.some((e) => e.class === "artifact" || e.id === L) && nl.entries.some((e) => e.id === S && e.via === "support") && nl.counts.items === 5,
+      `a role reading all but derivations: lineage named unread, no artifact and no lineage thought, the support record and the items read (${typeof noLineage === "string" ? noLineage : J(nl.unread)})`);
+    const nr = narrow as Report;
+    assert(typeof narrow !== "string" && J(nr.unread) === J(["support", "citation", "relation", "item"]) && nr.complete === false && nr.cut === "none"
+        && J(nr.entries.filter((e) => e.class === "thought" && e.depth === 1).map((e) => `${e.id}:${e.via}`).sort()) === J([`${D}:derived_from`, `${S}:derived_from`, `${L}:section`].sort())
+        && !nr.entries.some((e) => e.class === "item" || e.class === "relation") && nr.entries.some((e) => e.class === "artifact")
+        && nr.entries.filter((e) => e.via === "derived_from").every((e) => e.exact === false && e.version === null),
+      `a role reading thoughts and derivations alone: support, citation, relation and item named unread, D and S listed by derived_from and L by its lineage row, no item or relation, the artifacts listed, incomplete (${typeof narrow === "string" ? narrow : J(nr.unread)})`);
+
+    // As values: NULL for an id that is no thought and for NULL, {forgotten: true} for a forgotten one, BAD_CURSOR.
+    const gone = "00000000-0000-4000-8000-000000000161";
+    const forgotten = "00000000-0000-4000-8000-000000000177";
+    await db.query(`INSERT INTO thought_forgotten (thought_id, evidence) VALUES ($1::uuid, '{}'::jsonb)`, [forgotten]);
+    const nullAns = (await db.query<{ r: unknown }>(`SELECT thought_impact(NULL::uuid) AS r`)).rows[0].r;
+    assert((await impact(gone)) === null && nullAns === null && J(await impact(forgotten)) === J({ forgotten: true }) && J(await impact(R, { after: "not a key" })) === J({ ok: false, error: "BAD_CURSOR" })
+        && (await q(`SELECT 1 FROM thought_impact_walk($1::uuid)`, [gone])).length === 0,
+      "an id that is no thought and NULL answer NULL (the walk nothing), a forgotten one {forgotten: true}, a cursor that is no key BAD_CURSOR");
+    // The ledger row stays: thought_forgotten is append-only (139), and its id names no thought.
+
+    // A re-apply is a no-op: the bodies and the comments as they were, one form of each.
+    const bodies = async () => J([await src(WALK), await src(REPORT),
+      (await q<{ c: string | null }>(`SELECT obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.proname IN ('thought_impact_walk', 'thought_impact') ORDER BY p.oid::regprocedure::text`)).map((r) => r.c)]);
+    const before = await bodies();
+    let reapplied: string;
+    try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
+    assert(reapplied === file && (await bodies()) === before && (await functionsNamed("thought_impact_walk")) === 1 && (await functionsNamed("thought_impact")) === 1,
+      `a re-apply is a no-op: both bodies and comments as they were, one form of each (${reapplied.slice(0, 80)})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    await db.exec(`DELETE FROM open_items WHERE text LIKE '[161]%'; DELETE FROM thoughts WHERE content LIKE '[161]%'`).catch(() => undefined);
+    // The lineage rows a thought's delete leaves (061 drops a thought's chunks, entities, vector and metadata rows alone).
+    await db.exec(`DELETE FROM derivations WHERE produced_by LIKE '[161]%'`).catch(() => undefined);
+    await db.exec(`DELETE FROM ob1_agents WHERE label LIKE '[161]%'`).catch(() => undefined);
   }
 }
 

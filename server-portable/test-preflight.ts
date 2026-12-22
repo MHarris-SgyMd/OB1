@@ -926,6 +926,15 @@ else {
       // 174's approvals (SMD-5000 PR 1b): on the whole brain the three functions and the claims group's grants on its two tables.
       assert(/✓  approvals\s+approve_ticket, withdraw_ticket_approval and ticket_approvals present; the server's role holds the claims group's grants on ticket_approvals and approval_deciders/.test(whole.out),
              `on a whole brain the approvals row is ok: 174's three functions and the claims group's grants on its two tables (${whole.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim()})`);
+      // 176's provenance (SMD-5001 PR 2): the three functions and the claims group's grants on its table; one of them
+      // missing is a fail naming it and 176's file, the server not starting.
+      assert(/✓  text provenance\s+record_ticket_text, withdraw_ticket_text and ticket_text_provenance present; the server's role holds the claims group's grants on ticket_text_provenance/.test(whole.out),
+             `on a whole brain the text provenance row is ok: 176's three functions and the claims group's grants on its table (${whole.out.split("\n").find((l) => /\btext provenance\s/.test(l))?.trim()})`);
+      await ticket.unsafe("ALTER FUNCTION withdraw_ticket_text(uuid, jsonb) RENAME TO withdraw_ticket_text_away");
+      let noWithdraw: { code: number; out: string };
+      try { noWithdraw = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE }); } finally { await ticket.unsafe("ALTER FUNCTION withdraw_ticket_text_away(uuid, jsonb) RENAME TO withdraw_ticket_text"); }
+      assert(noWithdraw.code === 1 && /text provenance\s+migration 176's withdraw_ticket_text\(uuid,jsonb\) missing under 176's signature; the provenance tools call them/.test(noWithdraw.out) && /176_ticket_text_provenance\.sql/.test(noWithdraw.out),
+             `withdraw_ticket_text missing under 176's signature: does not start, naming it and 176's file (exit ${noWithdraw.code}; ${noWithdraw.out.split("\n").find((l) => /\btext provenance\s/.test(l))?.trim().slice(0, 160)})`);
       // 143 redefined list_work_claims with the eight-argument keyset-cursor signature; its own, not 115's four, is what the check reads now.
       await ticket.unsafe("ALTER FUNCTION list_work_claims(text[], text, boolean, integer, text, text, timestamptz, uuid) RENAME TO list_work_claims_away");
       const missing = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
@@ -3154,7 +3163,7 @@ else {
   // A board count refused — EXECUTE on 079's predicate revoked from PUBLIC —
   // under a role holding the capture and server groups: the row warns with
   // that grant and never shows the count as none (review pass 3).
-  const { grantStatements } = await import("../db/config.mjs");
+  const { grantStatements } = await import("../db/grants.mjs");
   await claims.unsafe("DROP ROLE IF EXISTS pf_board");
   await claims.unsafe("CREATE ROLE pf_board LOGIN PASSWORD 'board'");
   await claims.unsafe("GRANT USAGE ON SCHEMA public TO pf_board");
@@ -4313,7 +4322,7 @@ else {
   // thought_chunks or INSERT thought_audit, fails every windowed capture and the
   // audit trigger on every capture — so preflight refuses it, naming each
   // missing privilege with its GRANT. `migrate.ts --grant` then issues the whole
-  // documented set (db/config.mjs's ROLE_GRANTS, the one spelling); granted, the
+  // documented set (db/grants.mjs's ROLE_GRANTS, the one spelling); granted, the
   // role starts and a real windowed capture and an edit through it succeed. A
   // full apply first, onto the schema dropped above, so upsert_thought is the
   // shipped 4-argument form. A role is cluster-wide and dropSchema
@@ -4389,10 +4398,23 @@ else {
              `…and the approval writes it lacks are a warning naming each, the two writers alone failing for it, with its own remedy (${missingBoth.out.split("\n").find((l) => /!  approvals\s/.test(l))?.trim().slice(0, 220)})`);
       // With UPDATE granted, INSERT alone missing breaks approve_ticket alone: a withdrawal only closes (review pass 1).
       let insertOnly: { out: string };
-      await claims.unsafe("GRANT UPDATE ON ticket_approvals TO ob1_pf_capture");
-      try { insertOnly = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("REVOKE UPDATE ON ticket_approvals FROM ob1_pf_capture"); }
+      await claims.unsafe("GRANT UPDATE ON ticket_approvals, ticket_text_provenance TO ob1_pf_capture");
+      try { insertOnly = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("REVOKE UPDATE ON ticket_approvals, ticket_text_provenance FROM ob1_pf_capture"); }
       assert(/!  approvals\s+the server's role holds no ticket_approvals INSERT: approve_ticket fails naming the table, and nothing else does/.test(insertOnly.out),
              `…and with UPDATE granted, INSERT alone missing breaks approve_ticket alone, the withdrawal not named failing (${insertOnly.out.split("\n").find((l) => /!  approvals\s/.test(l))?.trim().slice(0, 160)})`);
+      // 176's provenance (SMD-5001 PR 2): the same role lacks the claims group's writes on ticket_text_provenance, each
+      // named, the two writers failing (a record is read FOR UPDATE), the claims group the fix; with UPDATE granted,
+      // INSERT alone breaks record_ticket_text alone; and without SELECT every provenance tool fails, and an approval
+      // by a decider not of operator kind.
+      assert(/!  text provenance\s+the server's role holds no ticket_text_provenance INSERT, ticket_text_provenance UPDATE: record_ticket_text and withdraw_ticket_text fail naming the table, and nothing else does/.test(missingBoth.out)
+             && /Grant the claims group \(SMD-5001\): cd db && bun migrate\.ts --url <the owner's connection string> --grant <role> --groups claims/.test(missingBoth.out)
+             && /!  text provenance\s+the server's role holds no ticket_text_provenance INSERT: record_ticket_text fails naming the table, and nothing else does/.test(insertOnly.out),
+             `…and the provenance writes it lacks are a warning naming each, the two writers failing, with its own remedy; with UPDATE granted, INSERT alone breaks record_ticket_text alone (${[missingBoth, insertOnly].map((r) => r.out.split("\n").find((l) => /!  text provenance\s/.test(l))?.trim().slice(0, 140)).join(" | ")})`);
+      let noTextSelect: { out: string };
+      await claims.unsafe("REVOKE SELECT ON ticket_text_provenance FROM ob1_pf_capture");
+      try { noTextSelect = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT SELECT ON ticket_text_provenance TO ob1_pf_capture"); }
+      assert(/!  text provenance\s+the server's role holds no ticket_text_provenance SELECT, ticket_text_provenance INSERT, ticket_text_provenance UPDATE: every provenance tool, approve_ticket by a decider not of operator kind, and ticket_approvals whole wherever such a decider's approval is open, fail naming the table, and nothing else does/.test(noTextSelect.out),
+             `…and without SELECT every provenance tool fails, and an approval by a decider not of operator kind, said so (${noTextSelect.out.split("\n").find((l) => /!  text provenance\s/.test(l))?.trim().slice(0, 200)})`);
       // 173's support group (SMD-3896 PR 2): soft too — the role reads every table and the view (its setup's SELECT ON
       // ALL TABLES), so the writes it lacks are named and the support write alone fails; the reads hold. thought_facets'
       // UPDATE is the capture group's too, so not "nothing else fails" (review pass 3): every delete fails.
@@ -5310,6 +5332,42 @@ else {
              && /^✓\s+support\s/.test(supportLine(supportBack.out)),
              `granted, the support row is ok; a function of 173's gone fails naming it and 173's file; all gone with no ledger is a skip; all gone where the ledger records 173 fails, the remedy the re-run; put back, ok again (${[okRun, oneAway, allAway, allAwayRecorded, supportBack].map((r) => supportLine(r.out).slice(0, 90)).join(" | ")})`);
 
+      // 177's impact read (SMD-3897 PR 2): the role reads every table the walk reads, ok. Then 177's two functions as the
+      // owner holds them, renamed away and put back: one gone fails naming it and 177's file; both gone with no ledger, a
+      // skip (177 not applied); both gone where the ledger records 177, a failure whose remedy is the re-run. And the role
+      // without open_items: a warning naming the item dependents left out, never a failure.
+      const impactLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+impact\s{2,}\S/.test(l))?.trim() ?? "(no impact row)";
+      const IMPACT_FNS = [["thought_impact", "(uuid, text, integer, integer, text, integer)"], ["thought_impact_walk", "(uuid, text, integer, integer)"]] as const;
+      const away177 = async (which: readonly (typeof IMPACT_FNS)[number][], recorded: boolean, env: Record<string, string> = SQL_ENV) => {
+        const s = new SQL({ url: LIVE, max: 1 });
+        for (const [name, args] of which) await s.unsafe(`ALTER FUNCTION ${name}${args} RENAME TO ${name}_away177`);
+        if (recorded) await s.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()); INSERT INTO schema_migrations (name, sha256) VALUES ('177_thought_impact.sql', 'test')`);
+        try { return await run(env); } finally {
+          if (recorded) await s.unsafe("DROP TABLE schema_migrations");
+          for (const [name, args] of which) await s.unsafe(`ALTER FUNCTION ${name}_away177${args} RENAME TO ${name}`);
+          await s.close();
+        }
+      };
+      const walkAway = await away177([IMPACT_FNS[1]], false);
+      const bothAway = await away177(IMPACT_FNS, false);
+      const bothAwayRecorded = await away177(IMPACT_FNS, true);
+      // Review pass 1: one function there and the other not is 177 applied, a failure even where the role cannot read
+      // the ledger (made after the role's grant, so it holds no SELECT there), never the ledger-unread warning.
+      const walkAwayUnread = await away177([IMPACT_FNS[1]], true, { ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+      const readsItems = Boolean((await claims`SELECT has_table_privilege('ob1_pf_capture', 'open_items', 'SELECT') AS r`)[0].r);
+      let noImpactItems: { out: string };
+      await claims.unsafe("REVOKE SELECT ON open_items FROM ob1_pf_capture");
+      try { noImpactItems = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { if (readsItems) await claims.unsafe("GRANT SELECT ON open_items TO ob1_pf_capture"); }
+      assert(readsItems && /^✓\s+impact\s+thought_impact and thought_impact_walk present; the server's role reads every table the walk reads$/.test(impactLine(okRun.out))
+             && /^✗\s+impact\s+migration 177's thought_impact_walk\(uuid,text,integer,integer\) missing beside the other; the thought_impact tool faults on every call$/.test(impactLine(walkAway.out))
+             && /177_thought_impact\.sql/.test(fix(walkAway.out, "impact"))
+             && /^✗\s+impact\s+migration 177's thought_impact_walk\(uuid,text,integer,integer\) missing beside the other/.test(impactLine(walkAwayUnread.out))
+             && /^·\s+impact\s+not checked — thought_impact does not exist \(migration 177 not applied\)/.test(impactLine(bothAway.out))
+             && /^✗\s+impact\s+migration 177's thought_impact_walk\(uuid,text,integer,integer\) and thought_impact\(uuid,text,integer,integer,text,integer\) missing though the ledger records 177/.test(impactLine(bothAwayRecorded.out))
+             && /The ledger records that migration but the schema installed is older/.test(fix(bothAwayRecorded.out, "impact"))
+             && /^!\s+impact\s+the server's role cannot SELECT open_items: thought_impact answers without the item dependents, naming them in unread, and never reads complete$/.test(impactLine(noImpactItems.out))
+             && /open_items the items group's/.test(fix(noImpactItems.out, "impact")),
+             `granted every table, the impact row is ok; the walk gone fails naming it and 177's file, under a role that cannot read the ledger too; both gone with no ledger is a skip; both gone where the ledger records 177 fails, the remedy the re-run; open_items unreadable warns, naming the item dependents left out (${[okRun, walkAway, walkAwayUnread, bothAway, bothAwayRecorded, noImpactItems].map((r) => impactLine(r.out).slice(0, 120)).join(" | ")})`);
       // The real proof: a windowed capture and an edit with content run through
       // the role. The 4-argument upsert_thought DELETEs then INSERTs
       // thought_chunks (both privileges, even the DELETE of zero rows), and the
