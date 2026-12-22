@@ -28,7 +28,7 @@
 import { fragmentFor } from "./gate.ts";
 import { passedOver, type IsOwn } from "./near.ts";
 import { TICKET_ID, neighbourWords, type NeighboursRead } from "./select.ts";
-import { feedbackText } from "./feedback-html.ts";
+import { feedbackText, showsNoText, type FeedbackText } from "./feedback-html.ts";
 import { hiddenIn, hiddenInTicket, textSelectorIn } from "./text.ts";
 import type { FeedbackItem } from "./rework.ts";
 
@@ -338,14 +338,26 @@ function feedbackKind(item: FeedbackItem): string {
 }
 
 /**
+ * An item's walked text (feedback-html.ts `feedbackText`), or why it can't be carried: the walk's refusal, or a text
+ * that shows nothing (blank, or images alone; the maintainer's call 1, 2026-12-21) where the item's Markdown isn't
+ * empty. An item whose Markdown is empty passes with its empty text, as on `main` (review pass 3).
+ */
+function walkedText(item: FeedbackItem): FeedbackText {
+  const walked = feedbackText(item.html ?? "");
+  if (walked.ok && item.body.trim() !== "" && showsNoText(walked.text)) return { ok: false, reason: "nothing GitHub shows as text, an image alone say: the maintainer can say it in words" };
+  return walked;
+}
+
+/**
  * The model's text of one feedback item (SMD-5327 PR 2b-2): what feedback-html.ts builds from GitHub's `bodyHTML`
  * (`FeedbackItem.html`), never the Markdown, so nothing the page hides reaches the model and code, a link's target, a
  * commit's full id and a suggestion's lines do. The brief's feedback (`feedbackBlock`) and the findings that resume the
  * worker (run.ts `roundResumeFindings`) both read it. Call `feedbackProblem` first: this assumes the item passed, and
- * throws, naming the walk's refusal, for one that wouldn't (review pass 1), so no caller briefs an empty text.
+ * throws, naming the walk's refusal, for one that wouldn't (review pass 1), so no caller briefs an empty text where
+ * the maintainer wrote one.
  */
 export function feedbackModelText(item: FeedbackItem): string {
-  const walked = feedbackText(item.html ?? "");
+  const walked = walkedText(item);
   if (!walked.ok) throw new Error(`feedbackModelText: the walk refuses this item (it holds ${walked.reason}); feedbackProblem must refuse it first`);
   return walked.text;
 }
@@ -368,9 +380,9 @@ function feedbackBlock(item: FeedbackItem): string {
  *   - whose body is not empty, with no HTML from GitHub (`html` absent or null): the read is incomplete, and the body
  *     is never read in its place;
  *   - whose HTML the walk refuses (`feedbackText`): among others, an element off its whitelist, math or a block the
- *     page draws from its source, a closed `<details>`, an attribute or class that hides text, HTML not read whole,
- *     or a text that is blank or images alone; feedback-html.ts says each, at the function that refuses ("Decided
- *     by the maintainer, 2026-12-21");
+ *     page draws from its source, a closed `<details>`, an attribute or class that hides text, HTML not read whole;
+ *     feedback-html.ts says each, at the function that refuses ("Decided by the maintainer, 2026-12-21");
+ *   - whose walked text is blank or images alone though its Markdown isn't empty (`walkedText`);
  *   - whose walked text or Markdown, or a line comment's file, holds a character that doesn't show (text.ts
  *     `hiddenIn`, where ordinary emoji pass); whose file holds a text character's lone U+FE0F (`textSelectorIn`),
  *     which may show nothing, or a tab or a line break, which the round's findings can't carry on their one line.
@@ -380,7 +392,7 @@ export function feedbackProblem(items: FeedbackItem[]): string | null {
   for (const [i, item] of items.entries()) {
     const label = `the maintainer's feedback R${i + 1}`;
     if (item.body.trim() !== "" && typeof item.html !== "string") return `${label} has no HTML as GitHub renders it (bodyHTML) though its Markdown isn't empty, so the read is incomplete`;
-    const walked = feedbackText(item.html ?? "");
+    const walked = walkedText(item);
     if (!walked.ok) return `${label} holds ${walked.reason}`;
     const where: [string, string][] = [["text", walked.text], ["Markdown", item.body], ...(item.path === undefined ? [] : [["file's name", item.path] as [string, string]])];
     for (const [name, t] of where) {

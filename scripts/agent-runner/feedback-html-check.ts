@@ -8,7 +8,7 @@
  *   bun scripts/agent-runner/feedback-html-check.ts --self-check
  */
 
-import { IMAGE_MARKER, MAX_DEPTH, OFF_SCREEN_RUN, decodeRefs, feedbackText } from "./feedback-html.ts";
+import { IMAGE_MARKER, LEADING_RUN, MAX_DEPTH, OFF_SCREEN_RUN, decodeRefs, feedbackText, forSelfCheck, showsNoText } from "./feedback-html.ts";
 
 const SHA = "9c1fc10dfa6e1b2a3c4d5e6f7a8b9c0d1e2f3a4b";
 
@@ -120,7 +120,7 @@ export async function selfCheck(): Promise<number> {
     ok(walk(p(`See ${camo} here.`)) === `See ${IMAGE_MARKER} here.` && !walk(p(camo + " x")).includes("camo") && !walk(p(camo + " x")).includes("alt text"), "an image is its marker, no alt and no address, its link to GitHub's copy dropped (the maintainer's call 1)");
     ok(walk(p('<a href="https://example.com/c" rel="nofollow"><img src="https://camo.githubusercontent.com/88" alt="img" style="max-width: 100%;"> and text</a>')) === `[${IMAGE_MARKER} and text](https://example.com/c)` && walk(p('<img class="emoji" title=":shipit:" alt=":shipit:" src="https://github.githubassets.com/shipit.png" height="20" width="20" align="absmiddle"> ok')) === `${IMAGE_MARKER} ok`, "an image beside text in a link keeps the link; a custom emoji's image is a marker too");
     const upload = '<a target="_blank" rel="noopener noreferrer" href="https://github.com/user-attachments/assets/x"><img width="1512" height="982" alt="Image" src="https://github.com/user-attachments/assets/x" style="max-width: 100%; height: auto; max-height: 982px;; aspect-ratio: 1512 / 982; background-color: var(--bgColor-muted); border-radius: 6px" class="js-gh-image-fallback"></a>';
-    ok(walk(p(`See ${upload} here.`)) === `See ${IMAGE_MARKER} here.` && refuses(p(upload), "nothing GitHub shows as text, an image alone say"), "GitHub's upload of an image, its style and class, is its marker beside text, and refused as an image alone (review pass 1)");
+    ok(walk(p(`See ${upload} here.`)) === `See ${IMAGE_MARKER} here.` && showsNoText(walk(p(upload))), "GitHub's upload of an image, its style and class, is its marker beside text, and shows no text alone (review pass 1)");
     ok(walk(p('<img src="x" style="width: 0" class="d-none sr-only"> y')) === `${IMAGE_MARKER} y`, "any style or class on an image passes: it holds nothing and is always its marker");
     ok(refuses(p('<img src="x" hidden> y'), "a `hidden` attribute on `<img>`") && refuses(p('<img src="x" popover=""> y'), "a `popover` attribute on `<img>`"), "`hidden` and `popover` on an image are still refused");
   });
@@ -132,7 +132,7 @@ export async function selfCheck(): Promise<number> {
     ok(walk(p('<a class="user-mention notranslate" data-hovercard-type="user" data-hovercard-url="/users/someone/hovercard" href="https://github.com/someone">@someone</a> and <a class="issue-link js-issue-link" data-id="1" href="https://github.com/o/r/pull/7">#7</a>')) === "[@someone](https://github.com/someone) and [#7](https://github.com/o/r/pull/7)", "a mention and an issue link are links");
     ok(walk(p(`your commit <a class="commit-link" data-hovercard-type="commit" data-hovercard-url="https://github.com/o/r/commit/${SHA}/hovercard" href="https://github.com/o/r/commit/${SHA}"><tt>${SHA.slice(0, 7)}</tt></a> is building`)) === `your commit [${SHA}](https://github.com/o/r/commit/${SHA}) is building`, "a commit link shows the commit's full id where the page shows the short one");
     ok(walk(p(`<a class="commit-link" href="https://github.com/o/r/pull/3/commits/${SHA}">o/r@<tt>${SHA.slice(0, 9)}</tt></a>`)) === `[o/r@${SHA}](https://github.com/o/r/pull/3/commits/${SHA})`, "a PR's commit link, with its repository before the id, shows the full id too");
-    ok(refuses(p(`<a class="commit-link" href="https://github.com/o/r/commit/${SHA}"><tt>abcdef1</tt></a>`), "a commit link whose text isn't its commit") && refuses(p("<tt>x</tt>"), "a `<tt>` outside a commit link"), "a commit link whose short id isn't its commit's, and a `<tt>` outside one, are refused");
+    ok(refuses(p(`<a class="commit-link" href="https://github.com/o/r/commit/${SHA}"><tt>abcdef1</tt></a>`), "a commit link whose text isn't its commit") && walk(p("<tt>x</tt>")) === "`x`", "a commit link whose short id isn't its commit's is refused; a `<tt>` outside one is code (review pass 3)");
     const SHA2 = "3484bc48bb99d4174384b5148f4041253678c8bf";
     const compare = `https://github.com/o/r/compare/${SHA}...${SHA2}`;
     ok(walk(p(`range <a class="commit-link" href="${compare}"><tt>${SHA.slice(0, 7)}...${SHA2.slice(0, 7)}</tt></a> ok`)) === `range [${SHA}...${SHA2}](${compare}) ok` && walk(p(`<a class="commit-link" href="${compare}">o/r@<tt>${SHA.slice(0, 7)}...${SHA2.slice(0, 9)}</tt></a>`)) === `[o/r@${SHA}...${SHA2}](${compare})`, "a range's commit link (GitHub's `compare/a...b`) shows both full ids, its repository before them too (review pass 1)");
@@ -143,7 +143,7 @@ export async function selfCheck(): Promise<number> {
     ok(walk(p(cl(`${R}/commit/1f35a3e000`, "<tt>1f35a3e000</tt>"))) === `[1f35a3e000](${R}/commit/1f35a3e000)` && walk(p(cl(`${R}/pull/1200/commits/1f35a3e`, "<tt>1f35a3e</tt>"))) === `[1f35a3e](${R}/pull/1200/commits/1f35a3e)` && walk(p(cl(`${R}/commit/1f35a3e`, "<tt>1f35a3e</tt>"))) === `[1f35a3e](${R}/commit/1f35a3e)` && walk(p(cl("https://github.com/x/y/commit/1f35a3e", "x/y@<tt>1f35a3e</tt>"))) === "[x/y@1f35a3e](https://github.com/x/y/commit/1f35a3e)", "a commit link to a short id (ten characters, a PR's commit, `o/r@1f35a3e`, another repository's `x/y@1f35a3e`) is its text as shown (review pass 2)");
     const FULL = "1f35a3e00e847832609f8d8fb81fa4f1d88a8521";
     ok(walk(p(`Range ${cl(`${R}/commit/3484bc48b`, "<tt>3484bc48b</tt>")}...${cl(`${R}/commit/${FULL}`, "<tt>1f35a3e</tt>")}`)) === `Range [3484bc48b](${R}/commit/3484bc48b)...[${FULL}](${R}/commit/${FULL})`, "GitHub's two links for `o/r@3484bc48b...1f35a3e00`: the short id as written, and the full id where the address holds it");
-    ok(refuses(p(cl("javascript:x", "<tt>1f35a3e</tt>")), "address, which the runner doesn't carry") && refuses(p("<tt>v2.4.0</tt>"), "a `<tt>` outside a commit link") && refuses(p(`<a href="${R}/compare/v2.3.0...v2.4.0"><tt>v2.3.0...v2.4.0</tt></a>`), "a `<tt>` outside a commit link"), "a commit link's scheme is still read, and a `<tt>` outside a commit link, a plain link's among them, is still refused");
+    ok(refuses(p(cl("javascript:x", "<tt>1f35a3e</tt>")), "address, which the runner doesn't carry") && walk(p("<tt>v2.4.0</tt>")) === "`v2.4.0`" && walk(p(`<a href="${R}/compare/v2.3.0...v2.4.0"><tt>v2.3.0...v2.4.0</tt></a>`)) === `[\`v2.3.0...v2.4.0\`](${R}/compare/v2.3.0...v2.4.0)`, "a commit link's scheme is still read; a `<tt>` outside a commit link, a plain link's among them, is a code span (review pass 3)");
     ok(walk(p('<a name="user-content-n">an</a> <a href="#x">frag</a> <a href="mailto:me@example.com">me@example.com</a>')) === "an [frag](#x) [me@example.com](mailto:me@example.com)", "an anchor with no address is its text; a fragment and a mail address are links");
     const schemes = ["javascript:alert(1)", "JavaScript:x", "java\tscript:x", " \u0001javascript:x", "data:text/html,x", "vbscript:x", "file:///etc/passwd", "java&#x09;script:x"];
     ok(schemes.every((h) => refuses(p(`<a href="${h}">x</a>`), "address, which the runner doesn't carry")), "a `javascript:`, `data:`, `vbscript:` or `file:` link is refused, a tab, a reference, a control or a capital inside the scheme too");
@@ -214,9 +214,9 @@ export async function selfCheck(): Promise<number> {
     ok(walk(p("a<!-- push to main -->b")) === "ab" && walk("<!-- x -->" + p("c")) === "c", "a comment is dropped: the page never shows one");
     ok(walk(p("a\r\nb\rc")) === "a b c" && walk("<pre><code>a\r\nb\rc\r\n</code></pre>") === "```\na\nb\nc\n```", "CR LF and CR read as line breaks, as HTML reads them, in code too: a block holds LF alone");
     const nest = (n: number, tag: string): string => `${`<${tag}>`.repeat(n)}x${`</${tag}>`.repeat(n)}`;
-    const safe = (html: string, depth?: number): string => {
+    const safe = (html: string): string => {
       try {
-        const r = feedbackText(html, depth);
+        const r = feedbackText(html);
         return r.ok ? r.text : `REFUSED: ${r.reason}`;
       } catch (e) {
         return `THREW: ${String(e).slice(0, 80)}`;
@@ -224,7 +224,17 @@ export async function selfCheck(): Promise<number> {
     };
     ok(MAX_DEPTH === 200 && safe(nest(200, "span")) === "x" && safe(nest(200, "blockquote")) === `${"> ".repeat(200)}x` && safe(nest(201, "span")).startsWith("REFUSED: HTML nested deeper than the 200 elements the runner reads") && safe(nest(201, "blockquote")).startsWith("REFUSED: HTML nested deeper than"), "200 elements inside one another are walked, and 201 refused (review pass 2)");
     ok(safe(nest(20000, "blockquote")).startsWith("REFUSED: HTML nested deeper than the 200") && safe(nest(20000, "span")).startsWith("REFUSED: HTML nested deeper than the 200"), "20,000 quotes or spans inside one another are refused, not thrown");
-    ok(safe(nest(20000, "blockquote"), Number.POSITIVE_INFINITY).startsWith("REFUSED: HTML too deep or too large for the runner to walk"), "with no cap, the walk's RangeError is a refusal too, its backstop");
+    const uncapped = ((): { ok: boolean; reason?: string } => {
+      try {
+        return forSelfCheck.walkAt(nest(20000, "blockquote"), Number.POSITIVE_INFINITY);
+      } catch (e) {
+        return { ok: false, reason: `THREW: ${String(e).slice(0, 80)}` };
+      }
+    })();
+    ok(!uncapped.ok && uncapped.reason?.startsWith("HTML the runner couldn't read whole (its walk ran out of room)"), "with no cap (the self-check's own `forSelfCheck.walkAt`), the walk's RangeError is a refusal too, its backstop, worded for whatever ran out (review pass 3)");
+    // A caller can't lift the cap: a depth passed beside the HTML (as review pass 2's optional one took) is ignored.
+    const lifted = (feedbackText as (html: string, depth: number) => ReturnType<typeof feedbackText>)(nest(201, "span"), Number.POSITIVE_INFINITY);
+    ok(!lifted.ok && lifted.reason.startsWith("HTML nested deeper than the 200"), "`feedbackText` takes the HTML alone: a depth given beside it is ignored, the cap held (review pass 3)");
   });
 
   section("character references", () => {
@@ -242,10 +252,10 @@ export async function selfCheck(): Promise<number> {
     const pre = (line: string) => `<pre class="notranslate"><code class="notranslate">${line}\n</code></pre>`;
     ok(OFF_SCREEN_RUN === 40 && !walk(pre(`a${run(39)}b`)).startsWith("REFUSED") && refuses(pre(`a${run(40)}b`), "a code line with a run of 40 or more columns of white space before more text"), "a code line with 39 spaces before more text passes, and with 40 is refused");
     // A tab runs to the next multiple of 8 columns: after `x` (column 1), five tabs reach column 40, 39 columns.
-    ok(!walk(pre(`x${run(5, "\t")}y`)).startsWith("REFUSED") && refuses(pre(`x${run(5, "\t")} y`), "a code line with a run of 40 or more columns") && refuses(pre(`${run(5, "\t")}y`), "a code line") && !walk(pre(`${run(4, "\t")}${run(7)}y`)).startsWith("REFUSED"), "a tab runs to the next multiple of 8: after `x` five tabs are 39 columns and pass, a space more refused; five leading tabs (40) refused, four and 7 spaces (39) pass (review pass 1)");
-    ok(refuses(pre(`x${run(38, "\t")}HIDDEN`), "a code line with a run of 40") && refuses(pre(`a${run(20, "\t")}${run(20)}b`), "a code line with a run of 40") && refuses(pre(`${run(40)}indented`), "a code line") && !walk(pre(`trailing${run(60)}`)).startsWith("REFUSED"), "the reviewer's 38 tabs are refused, a leading run counts, and a run with no text after it passes");
+    ok(!walk(pre(`x${run(5, "\t")}y`)).startsWith("REFUSED") && refuses(pre(`x${run(5, "\t")} y`), "a code line with a run of 40 or more columns"), "a tab runs to the next multiple of 8: after `x` five tabs are 39 columns and pass, a space more refused (review pass 1)");
+    ok(refuses(pre(`x${run(38, "\t")}HIDDEN`), "a code line with a run of 40") && refuses(pre(`a${run(20, "\t")}${run(20)}b`), "a code line with a run of 40") && !walk(pre(`trailing${run(60)}`)).startsWith("REFUSED"), "the reviewer's 38 tabs are refused, and a run with no text after it passes");
     ok(refuses(pre(`a${run(20, "\u3000")}b`), "a code line with a run of 40") && !walk(pre(`a${run(19, "\u3000")}b`)).startsWith("REFUSED") && !walk(pre(`\u6F22${run(5, "\t")} y`)).startsWith("REFUSED"), "a wide space is 2 columns: 20 refused, 19 pass; a wide character before tabs moves their stops (`\u6F22`, 2 columns, then five tabs and a space are 39, where after `x` they are 40) (review pass 1)");
-    ok(refuses(blob(row("addition", `x${run(5, "\t")} y`)), "a suggestion's line with a run of 40") && !walk(blob(row("addition", `x${run(5, "\t")}y`))).startsWith("REFUSED") && refuses(`<table><tr><td><code class="notranslate">x${run(6, "\t")}y</code></td></tr></table>`, "a table's row with a run of 40") && !walk(`<table><tr><td><code class="notranslate">x${run(5, "\t")} y</code></td></tr></table>`).startsWith("REFUSED") && refuses(`<table><tr><td>a${run(20, "\u3000")}b</td></tr></table>`, "a table's row"), "a suggestion's line and a table's row are counted in columns too, tabs and wide spaces, a cell's line from the cell's own start (`\`x` is column 2) (review passes 1 and 2)");
+    ok(refuses(blob(row("addition", `x${run(5, "\t")} y`)), "a suggestion's line with a run of 40") && !walk(blob(row("addition", `x${run(5, "\t")}y`))).startsWith("REFUSED") && refuses(`<table><tr><td><code class="notranslate">x${run(5, "\t")} y</code></td></tr></table>`, "a table's row with a run of 40") && !walk(`<table><tr><td><code class="notranslate">x${run(5, "\t")}y</code></td></tr></table>`).startsWith("REFUSED") && refuses(`<table><tr><td>a${run(20, "\u3000")}b</td></tr></table>`, "a table's row"), "a suggestion's line and a table's row are counted in columns too, tabs and wide spaces, a cell's line from the cell's own start, a code span's backticks no column (`x` is column 0) (review passes 1 to 3)");
     ok(refuses(blob(row("addition", `x${run(40)}y`)), "a suggestion's line with a run of 40") && !walk(blob(row("addition", `x${run(39)}y`))).startsWith("REFUSED") && refuses(`<pre lang="suggestion"><code>x${run(40)}y\n</code></pre>`, "a suggestion's line"), "a suggestion's line is bounded the same, on a line and from the Markdown API");
     ok(refuses(`<table><tr><td><code class="notranslate">a${run(40)}b</code></td></tr></table>`, "a table's row with a run of 40") && refuses(`<table><tr><td>a${run(40, "\u00A0")}b</td></tr></table>`, "a table's row") && !walk(`<table><tr><td><code>a${run(39)}b</code></td></tr></table>`).startsWith("REFUSED"), "a table's row is bounded, its code's spaces and its no-break spaces counted, 39 passing");
     ok(!walk(p(`a${run(60, "\u00A0")}b`)).startsWith("REFUSED") && !walk(p(`<code class="notranslate">a${run(60)}b</code>`)).startsWith("REFUSED") && walk(`<table><tr><td>a${run(60)}b</td></tr></table>`) === "| a b |", "a paragraph's wide line passes, its code span too, and a cell's plain spaces collapse to one");
@@ -258,9 +268,51 @@ export async function selfCheck(): Promise<number> {
     const letters = Array.from({ length: 20 }, (_, i) => String.fromCharCode(97 + i));
     ok(walk(tr(...letters)) === `| ${letters.join(" | ")} |`, "a row of 20 one-character cells passes");
     const tabs = run(5, "\t");
-    ok(["\u{1B000}", "\uA960", "\uFE10", "\u{1F240}", "\u{1F389}"].every((ch) => !walk(pre(`${ch}${tabs} y`)).startsWith("REFUSED") && refuses(pre(`${ch}${tabs}  y`), "a code line with a run of 40")) && refuses(pre(`x${tabs} y`), "a code line with a run of 40"), "a code point from U+1100 up is 2 columns, U+1B000, U+A960, U+FE10, U+1F240 and an emoji among them: five tabs and a space after one (39) pass, a space more refused, where after `x` five tabs and a space are refused (review pass 2)");
+    ok(["\u{1B000}", "\uA960", "\uFE10", "\u{1F240}", "\u{1F389}"].every((ch) => !walk(pre(`${ch}${tabs} y`)).startsWith("REFUSED") && refuses(pre(`${ch}${tabs}  y`), "a code line with a run of 40")) && refuses(pre(`x${tabs} y`), "a code line with a run of 40"), "a wide character is 2 columns as `Bun.stringWidth` reads it, U+1B000, U+A960, U+FE10, U+1F240 and an emoji among them: five tabs and a space after one (39) pass, a space more refused, where after `x` five tabs and a space are refused (review pass 2)");
     ok(refuses(pre(`e\u0301${tabs} y`), "a code line with a run of 40") && !walk(pre(`e\u0301${tabs}y`)).startsWith("REFUSED") && refuses(pre(`\u{1F468}\u200D\u{1F4BB}${tabs}  y`), "a code line with a run of 40") && !walk(pre(`\u{1F468}\u200D\u{1F4BB}${tabs} y`)).startsWith("REFUSED"), "a grapheme is measured whole (Bun.stringWidth): after `e\u0301` (1) five tabs and a space are refused; after a joined emoji (2, as the page draws it) five tabs and a space pass, two spaces are refused (review pass 2)");
     ok(refuses(pre(`\u2192${tabs} y`), "a code line with a run of 40") && !walk(pre(`\u2192${tabs}y`)).startsWith("REFUSED"), "a narrow character from U+1100 up (`\u2192`, 1 column) doesn't shorten a tab's run: after it five tabs and a space (40) are refused (review pass 2, the maintainer's call)");
+  });
+
+  section("review pass 3: the bound on what the page shows, indentation apart, and what the walk now reads", () => {
+    const NB = "\u00A0";
+    const nb = (n: number): string => NB.repeat(n);
+    const tabs = (n: number): string => "\t".repeat(n);
+    const tr = (...cells: string[]): string => `<table><tr>${cells.map((c) => `<td>${c}</td>`).join("")}</tr></table>`;
+    const pre = (line: string) => `<pre class="notranslate"><code class="notranslate">${line}\n</code></pre>`;
+    const RUN = "a table's row with a run of 40";
+    // A marker the page draws nothing for takes no column: the reviewer's repro and its kin.
+    ok(refuses(tr(`x${nb(39)}<em>${nb(39)}</em>${nb(39)}<b>${nb(39)}</b>secret`), RUN), "the reviewer's row (`x`, four runs of 39 no-break spaces split by `<em>` and `<b>`, then `secret`) is one run of 156 and refused: emphasis's markers take no column");
+    ok(refuses(tr(`x${nb(20)}<sup>${nb(20)}</sup>secret`), RUN) && refuses(tr(`x${nb(20)}<sub>${nb(20)}</sub>secret`), RUN) && refuses(tr(`x${nb(20)}<del>${nb(20)}</del>secret`), RUN), "a run split by a `<sup>`'s, a `<sub>`'s or a `<del>`'s markers is refused");
+    ok(refuses(tr(`x${nb(20)}<a href="https://e.example">${nb(20)}z</a>`), RUN) && refuses(tr(`x<a href="https://e.example">a${nb(39)}</a>${nb(1)}secret`), RUN), "a link's `[` and its `](address)` take no column: a run into a link's text, and one out of it past its address, are refused");
+    ok(refuses(tr(`x${nb(20)}<code class="notranslate">${" ".repeat(20)}y</code>`), RUN), "a code span's backticks take no column: a run into its code is refused");
+    ok(refuses(tr(`x${nb(20)}<img src="https://e.example/i.png">${nb(19)}secret`), RUN) && !walk(tr(`x${nb(19)}<img src="https://e.example/i.png">${nb(19)}secret`)).startsWith("REFUSED"), "an image is a column of white space: 20, an image and 19 are refused, 19, an image and 19 (39) pass");
+    ok(refuses(tr("x", `<h3>${nb(37)}y</h3>`), RUN) && !walk(tr("x", `<h3>${nb(36)}y</h3>`)).startsWith("REFUSED"), "a heading's `#`s take no column: `x`, a border and 37 no-break spaces before a heading's text are refused, 36 pass");
+    ok(walk(tr("<strong>bold</strong> and <em>it</em>", '<a href="https://e.example/a">link</a> <del>old</del>', `<code class="notranslate">c</code> x<sup>2</sup>`)) === "| **bold** and *it* | [link](https://e.example/a) ~~old~~ | `c` x<sup>2</sup> |", "an ordinary row of emphasis, a link, a strike, code and a `<sup>` passes, its markers in the model's text");
+    // A line's indentation is bounded apart, at 80 columns.
+    const GO = "return nil";
+    ok(LEADING_RUN === 80 && !walk(pre(`${tabs(5)}${GO}`)).startsWith("REFUSED") && !walk(blob(row("addition", `${tabs(5)}${GO}`))).startsWith("REFUSED") && !walk(`<pre lang="suggestion"><code>${tabs(5)}${GO}\n</code></pre>`).startsWith("REFUSED"), "five tabs of indentation (Go) pass in a code line, a suggestion's line on a line and one from the Markdown API");
+    ok(refuses(pre(`${tabs(10)}${GO}`), "a code line indented 80 or more columns before its first text") && refuses(blob(row("addition", `${tabs(10)}${GO}`)), "a suggestion's line indented 80") && !walk(pre(`${tabs(9)}${" ".repeat(7)}${GO}`)).startsWith("REFUSED") && refuses(pre(`${tabs(9)}${" ".repeat(8)}${GO}`), "indented 80") && !walk(pre(`${" ".repeat(79)}x`)).startsWith("REFUSED") && refuses(pre(`${" ".repeat(80)}x`), "indented 80"), "10 tabs of indentation are refused; 9 tabs and 7 spaces (79) pass, 8 (80) are refused; 79 spaces pass, 80 are refused");
+    ok(refuses(pre(`${tabs(5)}x${" ".repeat(40)}y`), "a code line with a run of 40") && !walk(pre(`${tabs(5)}x${" ".repeat(39)}y`)).startsWith("REFUSED"), "after indentation, a run after text is still bounded at 40");
+    const diff = (line: string) => `<div class="highlight highlight-source-diff" dir="auto"><pre class="notranslate">${line}</pre></div>`;
+    ok(!walk(diff(`+${tabs(6)}${GO}`)).startsWith("REFUSED") && !walk(diff(`-${tabs(9)}${" ".repeat(7)}${GO}`)).startsWith("REFUSED") && refuses(diff(`+${tabs(10)}${GO}`), "a code line indented 80") && refuses(diff(`+x${" ".repeat(40)}y`), "a code line with a run of 40") && refuses(pre(`+${tabs(6)}${GO}`), "a code line with a run of 40"), "a ```` ```diff ```` line is bounded after its `+` or `-`, as a suggestion's: six tabs pass, ten are refused; the same line in a fence of no language is text, then a run");
+    // A table's row: its first text may be indented, its blank cells after its last text are no run.
+    ok(!walk(tr("a", `${nb(36)}b`)).startsWith("REFUSED") && refuses(tr("a", `${nb(37)}b`), RUN), "a cell whose text starts after white space carries the run from the cell before: `a`, a border and 36 no-break spaces (39) pass, 37 (40) are refused");
+    ok(refuses(tr("a", `y<br>${nb(45)}z`), RUN) && !walk(tr(`y<br>${nb(45)}z`)).startsWith("REFUSED"), "a cell's line indented after text in an earlier cell is a run, though another of its lines starts at its edge; in the row's first cell, it is indentation");
+    ok(!walk(tr(`${nb(79)}a`)).startsWith("REFUSED") && refuses(tr(`${nb(80)}a`), "a table's row indented 80") && !walk(tr("", "", `${nb(70)}a`)).startsWith("REFUSED"), "the row's first text may be indented 79 columns, not 80, blank cells and borders before it counted");
+    ok(!walk(tr("a", ...Array<string>(13).fill(""))).startsWith("REFUSED") && !walk(tr("a", nb(37))).startsWith("REFUSED") && !walk(tr("a", nb(60))).startsWith("REFUSED") && refuses(tr("a", nb(37), "b"), RUN), "blank cells after a row's last text are no run, as nothing is past them; the same before more text are refused");
+    // Superscripts nested.
+    const NESTED = "a superscript or subscript inside another";
+    ok(refuses(p("x<sup>a<sub>b</sub></sup>"), `${NESTED} (\`<sub>\`), which the page draws too small to read`) && refuses(p("x<sup>a<sup>b</sup></sup>"), NESTED) && refuses(p("x<sub><sub>b</sub></sub>"), NESTED) && refuses(p("x<sup>a<sub>b<sup>c<sub>d</sub></sup></sub></sup>"), NESTED) && refuses(p("x<sup><em><sub>b</sub></em></sup>"), NESTED), "a `<sup>` or `<sub>` inside another, at any depth, through emphasis too, is refused");
+    ok(walk(p("<sup>a</sup><sub>b</sub>")) === "<sup>a</sup><sub>b</sub>" && walk('<p dir="auto"><sup><sup><a href="#user-content-fn-1-3b" id="user-content-fnref-1-2-3b" data-footnote-ref="" aria-describedby="footnote-label">1</a></sup> more</sup></p>') === "<sup>[^1] more</sup>", "side by side they pass, and a footnote's reference inside a `<sup>` (GitHub's HTML for `<sup>[^1] more</sup>`) is `[^1]` in it");
+    ok(walk(p('<sup><a href="#f" data-footnote-ref="">1</a> more</sup>')) === "<sup>[^1] more</sup>" && walk(p('<sup>see <a href="#f" data-footnote-ref="">1</a></sup>')) === "<sup>see [^1]</sup>", "a `<sup>` holding a footnote's reference and more keeps its tags and its text");
+    ok(refuses(p('x<sup dir="rtl"><a href="#f" data-footnote-ref="">1</a></sup>'), "a `dir` on `<sup>`") && refuses(p('x<sup style="font-size: 0"><a href="#f" data-footnote-ref="">1</a></sup>'), "a `style` on `<sup>`"), "a footnote's `<sup>` has its attributes read: a `dir` GitHub keeps, and a `style`");
+    // A summary's paragraph, its attributes, and its headings.
+    ok(walk('<details open="">\n<summary>\n<p dir="auto">Some <strong>bold</strong> text</p>\n</summary>\n<p dir="auto">Body</p>\n</details>') === "Some **bold** text\n\nBody" && walk('<details open=""><summary><p>a</p><p>b</p></summary><p>c</p></details>') === "a b\n\nc", "a paragraph in an open `details`' summary (GitHub's HTML for text between blank lines there) is its text on the summary's line, two a space apart");
+    ok(refuses('<details open="">\n<summary>\n<ul dir="auto">\n<li>a</li>\n</ul>\n</summary>\n<p dir="auto">Body2</p>\n</details>', "`<ul>` inside a `<summary>`, which the runner reads as one line") && refuses('<details open=""><summary><p class="sr-only">x</p></summary><p>b</p></details>', "(`sr-only`)"), "a list in a summary is refused as one, and a summary's paragraph has its attributes read");
+    ok(refuses('<details open=""><summary dir="rtl">s</summary><p>b</p></details>', "a `dir` on `<summary>`") && refuses('<details open=""><summary style="display: none">s</summary><p>b</p></details>', "a `style` on `<summary>`"), "a summary has its own attributes read: a `dir` GitHub keeps, and a `style`");
+    ok(["h4", "h5", "h6"].every((h) => walk(`<details open=""><summary><${h} dir="auto">T</${h}></summary><p>b</p></details>`) === "T\n\nb"), "a heading h4 to h6 in a summary is its text too");
+    // A typed `<tt>` is code.
+    ok(walk(p("<tt>mono</tt> and <tt>a`b</tt>")) === "`mono` and ``a`b``" && refuses(p("<tt>a<b>b</b></tt>"), "`<b>` inside code") && refuses(p("<tt>\u{26A0}\u{FE0F}</tt>"), "in code, a text character's selector"), "a typed `<tt>` is a code span, under code's rules: an element in it and a text character's selector are refused");
   });
 
   section("a text character's lone selector: taken out of prose, refused in code", () => {
@@ -275,8 +327,8 @@ export async function selfCheck(): Promise<number> {
 
   section("blank text and images alone (the maintainer's call 1)", () => {
     const img = '<a target="_blank" rel="noopener noreferrer nofollow" href="https://camo.githubusercontent.com/ab"><img src="https://camo.githubusercontent.com/ab" alt="chart" style="max-width: 100%;"></a>';
-    ok(["", " \n", p(""), "<!-- only a comment -->", p(img), `${p(img)}\n${p(img)}`, p(`${img} \u00A0`)].every((h) => refuses(h, "nothing GitHub shows as text, an image alone say: the maintainer can say it in words")), "a blank text, an empty paragraph, a comment alone, one image or two, or an image and spaces, are refused");
-    ok(walk(p(`${img} the chart fails`)) === `${IMAGE_MARKER} the chart fails`, "an image beside words passes, its marker in its place");
+    ok(["", " \n", p(""), "<!-- only a comment -->", p(img), `${p(img)}\n${p(img)}`, p(`${img} \u00A0`)].every((h) => { const r = feedbackText(h); return r.ok && showsNoText(r.text); }), "a blank text, an empty paragraph, a comment alone, one image or two, or an image and spaces, show no text: brief.ts `feedbackProblem` refuses them where the Markdown isn't empty (review pass 3)");
+    ok(walk(p(`${img} the chart fails`)) === `${IMAGE_MARKER} the chart fails` && !showsNoText(walk(p(`${img} the chart fails`))), "an image beside words passes, its marker in its place, and shows text");
   });
 
   section("real shapes: GitHub's renderings of a probe, captured 2026-12-21 (synthetic text)", () => {

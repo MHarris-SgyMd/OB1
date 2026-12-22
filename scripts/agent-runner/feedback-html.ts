@@ -23,13 +23,21 @@ import { textSelectorIn, withoutTextSelectors } from "./text.ts";
 export const IMAGE_MARKER = "[an image, not carried]";
 
 /**
- * The fewest columns of white space, in a code line, a suggestion's line or a table's row, before more text on the
- * same line, that refuse the item (the maintainer's call 3, 2026-12-21): GitHub scrolls such a line sideways, so its
- * end can sit out of view. Any white space but a line break counts, a no-break space among it; a tab runs to the next
- * multiple of 8 columns from the line's start, and a character takes the columns `width` gives (`measure`). A table's
- * row counts its borders and blank cells as white space too (`rowMeasure`, review pass 2).
+ * The fewest columns of white space, in a code line, a suggestion's line or a table's row, after text and before more
+ * text on the same line, that refuse the item (the maintainer's call 3, 2026-12-21): GitHub scrolls such a line
+ * sideways, so its end can sit out of view. Any white space but a line break counts, a no-break space among it; a tab
+ * runs to the next multiple of 8 columns from the line's start, and a character takes the columns `width` gives
+ * (`measure`). A table's row counts its borders and blank cells as white space too (`rowMeasure`, review pass 2), and
+ * is measured on what the page shows of it, a marker the page draws nothing for taking no width (review pass 3).
  */
 export const OFF_SCREEN_RUN = 40;
+
+/**
+ * The fewest columns of white space at a line's start, before its first text, that refuse the item (review pass 3,
+ * the maintainer's call, changing call 3): code is indented, five tabs deep in Go, so a line's indentation is bounded
+ * apart from a run after text, and wider: 10 tabs or 80 spaces.
+ */
+export const LEADING_RUN = 80;
 
 /** The most elements the walk reads open inside one another (review pass 2): deeper HTML is refused, not walked. */
 export const MAX_DEPTH = 200;
@@ -230,9 +238,28 @@ type Seg = { t: "text"; s: string } | { t: "raw"; s: string } | { t: "br" };
 
 /**
  * Where the walk is: inside a task's item, a commit link (its full id, a range's two, or none where its address holds
- * no full id, review pass 2), or a footnote.
+ * no full id, review pass 2), a footnote, or a `<sup>` or a `<sub>` (review pass 3).
  */
-type Ctx = { task?: boolean; commit?: string[]; footnote?: boolean };
+type Ctx = { task?: boolean; commit?: string[]; footnote?: boolean; script?: boolean };
+
+/**
+ * A marker the model reads where the page shows something else (review pass 3): emphasis's `*`, a `<sup>`'s tags, a
+ * link's brackets and address, a code span's backticks, a heading's `#`, a commit's full id where the page shows the
+ * short one, an image's marker. The walk writes each as `mark(model, shown)`, so one string carries both: `modelOf`
+ * gives the model's text, `shownOf` what the page shows, which the off-screen bound measures (`rowMeasure`), so a
+ * marker can't split a run of white space the page draws whole. The three delimiters are lone surrogates, which the
+ * walk's text never holds: `feedbackText` refuses one in the HTML, and `decodeRefs` a reference to one. A marker never
+ * holds another.
+ */
+const OPEN = "\uDFFD";
+const MID = "\uDFFE";
+const CLOSE = "\uDFFF";
+const mark = (model: string, shown = ""): string => `${OPEN}${model}${MID}${shown}${CLOSE}`;
+const MARKED = /\uDFFD([^\uDFFD-\uDFFF]*)\uDFFE([^\uDFFD-\uDFFF]*)\uDFFF/gu;
+const modelOf = (s: string): string => s.replace(MARKED, "$1");
+const shownOf = (s: string): string => s.replace(MARKED, "$2");
+/** A marker as a segment. */
+const markSeg = (model: string, shown = ""): Seg => ({ t: "raw", s: mark(model, shown) });
 
 /**
  * Segments as one line or a few: prose's runs of HTML white space become one space, none at a line's start, end or
@@ -262,13 +289,16 @@ function flatten(segs: Seg[]): string {
 /** Elements the walk reads as blocks; the rest of the whitelist is inline. */
 const BLOCK = new Set(["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "ul", "ol", "hr", "pre", "table", "markdown-accessiblity-table", "details", "section"]);
 
-/** A code span: delimiters longer than any run of backticks inside, padded by a space where the code begins or ends with one. */
+/**
+ * A code span: delimiters longer than any run of backticks inside, padded by a space where the code begins or ends
+ * with one. The delimiters are markers: the page shows the code alone.
+ */
 function codeSpan(code: string): string {
   if (code === "") return "";
   const run = Math.max(0, ...[...code.matchAll(/`+/g)].map((m) => m[0].length));
   const tick = "`".repeat(run + 1);
   const pad = code.startsWith("`") || code.endsWith("`") || (code.startsWith(" ") && code.endsWith(" ") && code.trim() !== "") ? " " : "";
-  return `${tick}${pad}${code}${pad}${tick}`;
+  return `${mark(tick + pad)}${code}${mark(pad + tick)}`;
 }
 
 /** A colour swatch GitHub draws inside a code span naming a colour: its exact style, nothing inside it. */
@@ -318,13 +348,16 @@ const width = (grapheme: string): number => Bun.stringWidth(grapheme);
 /** A line's graphemes, so a joined emoji or a letter and its marks are measured as one. */
 const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
-/** What a line spans, in columns: its widest run of white space before more text, its first and last text, and all of it. */
+/**
+ * What a line spans, in columns: its widest run of white space after text and before more text, where its first text
+ * begins (-1 for none; the white space before it is the line's indentation) and its last ends, and all of it.
+ */
 type Measure = { run: number; start: number; end: number; width: number };
 
 /**
  * A line's measure in display columns: a tab runs to the next multiple of 8 from the line's start, any other
  * character takes its `width`. White space is any but a line break. A run with no text after it is no run: nothing
- * sits past it. `start` is where the first text begins (-1 for none), `end` where the last text ends.
+ * sits past it. The white space before the first text is the line's indentation, `start`, never a `run` (review pass 3).
  */
 function measure(line: string): Measure {
   let col = 0;
@@ -337,7 +370,7 @@ function measure(line: string): Measure {
     const next = ch === "\t" ? (Math.floor(col / 8) + 1) * 8 : col + width(ch);
     if (white && from < 0) from = col;
     if (!white) {
-      if (from >= 0) run = Math.max(run, col - from);
+      if (from >= 0 && start >= 0) run = Math.max(run, col - from);
       from = -1;
       if (start < 0) start = col;
       end = next;
@@ -347,32 +380,46 @@ function measure(line: string): Measure {
   return { run, start, end, width: col };
 }
 
-/** Refuses a line with a run of OFF_SCREEN_RUN columns of white space before more text (the maintainer's call 3). */
-function offScreen(line: string, what: string): void {
-  if (measure(line).run >= OFF_SCREEN_RUN) refuse(`${what} with a run of ${OFF_SCREEN_RUN} or more columns of white space before more text, which the page may scroll out of view, ${UNSEEN}`);
+/**
+ * Refuses a line that may hold text out of view (the maintainer's call 3, and review pass 3's): a run of
+ * OFF_SCREEN_RUN columns of white space after text and before more, or an indentation of LEADING_RUN columns before
+ * its first text. Where the line's start sits after other text on the page (a table's cell after one of text),
+ * `indented` is false and its indentation is a run like any other.
+ */
+function offScreen(line: string, what: string, indented = true): void {
+  const m = measure(line);
+  const run = indented ? m.run : Math.max(m.run, m.start);
+  if (run >= OFF_SCREEN_RUN) refuse(`${what} with a run of ${OFF_SCREEN_RUN} or more columns of white space before more text, which the page may scroll out of view, ${UNSEEN}`);
+  if (indented && m.start >= LEADING_RUN) refuse(`${what} indented ${LEADING_RUN} or more columns before its first text, which the page may scroll out of view, ${UNSEEN}`);
 }
 
 /**
- * A table's row as the bound measures it (review pass 2): each cell as one span of its widest line's columns, white
- * where none of its lines holds text and between its text's first column and last, and each border between two cells
- * as 3 columns of white space. So a run carries on across borders and blank cells, as the page lays them side by side,
- * and a cell of a blank line between two of text counts its width. Each line of a cell is measured on its own first,
- * from the cell's start.
+ * A table's row as the bound measures it (review pass 2), on what the page shows of each cell (`shownOf`, review pass
+ * 3): each cell as one span of its widest line's columns, white where none of its lines holds text and between its
+ * text's first column and last, and each border between two cells as 3 columns of white space. So a run carries on
+ * across borders and blank cells, as the page lays them side by side, and a cell of a blank line between two of text
+ * counts its width. The row's first text may be indented as a line's (`LEADING_RUN`): only blank cells and borders
+ * lie before it. Its last text ends the row: blank cells after it are no run. Each line of a cell is measured on its
+ * own first, from the cell's start, its indentation a run where text in an earlier cell sits before it.
  */
 function rowMeasure(cells: string[]): void {
-  const spans = cells.map((text) => {
-    const lines = text.split("\n").map((l) => {
-      offScreen(l, "a table's row");
-      return measure(l);
-    });
+  let textBefore = false;
+  const spans = cells.map((cell) => {
+    const lines = shownOf(cell)
+      .split("\n")
+      .map((l) => {
+        offScreen(l, "a table's row", !textBefore);
+        return measure(l);
+      });
     const across = Math.max(0, ...lines.map((m) => m.width));
     const shown = lines.filter((m) => m.start >= 0);
     if (shown.length === 0) return " ".repeat(across);
+    textBefore = true;
     const start = Math.min(...shown.map((m) => m.start));
     const end = Math.max(...shown.map((m) => m.end));
     return " ".repeat(start) + "x".repeat(end - start) + " ".repeat(across - end);
   });
-  offScreen(`| ${spans.join("   ")} |`, "a table's row");
+  offScreen(spans.join("   "), "a table's row");
 }
 
 /** The plain text of an element and its children, for a check of what it says (a footnote's number, an alert's title). */
@@ -412,14 +459,15 @@ const COMPARE_HREF = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/
  * shows the full id where the page shows the short one, and a range's link both full ids. A commit link whose address
  * holds no full id (a short id, a tag's or a branch's range, review pass 2) shows its text as the page does, beside
  * its address. A footnote's reference is `[^n]`; a footnote's way back is dropped, inside a footnote alone. A link
- * with no `href` (an anchor) is its text.
+ * with no `href` (an anchor) is its text. The page shows a link's text alone, an autolink's address, and a footnote's
+ * number: the brackets and the address are markers (review pass 3).
  */
 function link(el: El, ctx: Ctx): Seg[] {
   checkAttrs(el);
   if (el.attrs.has("data-footnote-ref")) {
     const n = plainText(el, []);
     if (!/^[0-9]{1,4}$/.test(n)) refuse(`a footnote's reference that isn't its number, ${UNREAD}`);
-    return [{ t: "raw", s: `[^${n}]` }];
+    return [markSeg(`[^${n}]`, n)];
   }
   if (el.attrs.has("data-footnote-backref")) {
     if (!ctx.footnote || !/^↩(?:[0-9]{1,4})?$/.test(plainText(el, ["sup"]).replace(/ /g, ""))) refuse(`a footnote's way back holding more than its arrow, ${UNSEEN}`);
@@ -435,23 +483,25 @@ function link(el: El, ctx: Ctx): Seg[] {
     commit = one ? [one[1]] : range ? [range[1], range[2]] : [];
   }
   const inner = inline(el.children, { ...ctx, commit });
-  const text = flatten(inner);
+  const text = modelOf(flatten(inner));
   if (text.replaceAll(IMAGE_MARKER, "").trim() === "") return inner;
   if (text === href) return [{ t: "raw", s: href }];
-  return [{ t: "raw", s: "[" }, ...inner, { t: "raw", s: `](${href})` }];
+  return [markSeg("["), ...inner, markSeg(`](${href})`)];
 }
 
-/** Emphasis: its markers around its content, none around nothing. */
-function wrap(el: El, mark: string, ctx: Ctx, close = mark): Seg[] {
+/** Emphasis: its markers around its content, none around nothing. The page draws no marker (review pass 3). */
+function wrap(el: El, open: string, ctx: Ctx, close = open): Seg[] {
   checkAttrs(el);
   const inner = inline(el.children, ctx);
   if (flatten(inner) === "") return inner;
-  return [{ t: "raw", s: mark }, ...inner, { t: "raw", s: close }];
+  return [markSeg(open), ...inner, markSeg(close)];
 }
 
 /**
  * A `<sup>` or a `<sub>`, written as it is around its content (review pass 2: `O(n<sup>2</sup>)` read as `O(n2)`),
- * but a footnote's reference GitHub wraps in a `<sup>`, which is `[^n]` alone.
+ * but a footnote's reference GitHub wraps in a `<sup>`, which is `[^n]` alone, inside another `<sup>` too (GitHub's
+ * HTML for `<sup>[^1] more</sup>`). One inside another (review pass 3) refuses the item: each level is drawn smaller,
+ * and four alternating levels are 3.5 pixels high.
  */
 function script(el: El, ctx: Ctx): Seg[] {
   const shown = el.children.filter((c) => c.kind === "el" || /[^ \t\n\f\r]/.test(decodeRefs(c.raw)));
@@ -459,7 +509,19 @@ function script(el: El, ctx: Ctx): Seg[] {
     checkAttrs(el);
     return inline(el.children, ctx);
   }
-  return wrap(el, `<${el.tag}>`, ctx, `</${el.tag}>`);
+  if (ctx.script) refuse(`a superscript or subscript inside another (${tagName(el.tag)}), which the page draws too small to read, ${UNSEEN}`);
+  return wrap(el, `<${el.tag}>`, { ...ctx, script: true }, `</${el.tag}>`);
+}
+
+/**
+ * A code span, `<code>` or a typed `<tt>` outside a commit link (review pass 3: GitHub keeps one, drawn as code): its
+ * text exactly, under code's rules (an element in it but GitHub's spans refused, a text character's selector refused).
+ */
+function codeEl(el: El): Seg[] {
+  checkAttrs(el);
+  const code = codeText(el);
+  codeSelector(code);
+  return [{ t: "raw", s: codeSpan(code) }];
 }
 
 /** Inline content as segments: prose has a text character's lone U+FE0F taken out (a shortcode's emoji among it). */
@@ -488,22 +550,19 @@ function inlineEl(el: El, ctx: Ctx): Seg[] {
     case "s":
     case "strike":
       return wrap(el, "~~", ctx);
-    case "code": {
-      checkAttrs(el);
-      const code = codeText(el);
-      codeSelector(code);
-      return [{ t: "raw", s: codeSpan(code) }];
-    }
+    case "code":
+      return codeEl(el);
     case "tt": {
       // A commit link's short id (GitHub's `<tt>`), shown as the full id the link names; a range's `a...b`, as both;
-      // as the page shows it where the link's address holds no full id (`v2.3.0...v2.4.0`, a short id).
+      // as the page shows it where the link's address holds no full id (`v2.3.0...v2.4.0`, a short id). Outside a
+      // commit link, a typed `<tt>` is code (review pass 3).
+      if (ctx.commit === undefined) return codeEl(el);
       checkAttrs(el);
-      if (ctx.commit === undefined) refuse(`a \`<tt>\` outside a commit link, ${UNREAD}`);
       const shown = plainText(el, []);
-      if (ctx.commit!.length === 0) return [{ t: "raw", s: shown }];
+      if (ctx.commit.length === 0) return [{ t: "raw", s: shown }];
       const shorts = shown.split("...");
-      if (shorts.length !== ctx.commit!.length || shorts.some((s, i) => !/^[0-9a-f]{7,40}$/.test(s) || !ctx.commit![i].startsWith(s))) refuse(`a commit link whose text isn't its commit, ${UNSEEN}`);
-      return [{ t: "raw", s: ctx.commit!.join("...") }];
+      if (shorts.length !== ctx.commit.length || shorts.some((s, i) => !/^[0-9a-f]{7,40}$/.test(s) || !ctx.commit![i].startsWith(s))) refuse(`a commit link whose text isn't its commit, ${UNSEEN}`);
+      return [markSeg(ctx.commit.join("..."), shown)];
     }
     case "a":
       return link(el, ctx);
@@ -520,9 +579,10 @@ function inlineEl(el: El, ctx: Ctx): Seg[] {
       return inline(el.children, ctx);
     case "img":
       // An image holds nothing and is always its marker, so any style or class on it passes (GitHub's upload carries
-      // both, review pass 1); `hidden` and `popover` are refused on it as anywhere.
+      // both, review pass 1); `hidden` and `popover` are refused on it as anywhere. The bound reads it as a column of
+      // white space (review pass 3): it may draw nothing, so it never splits a run.
       checkAttrs(el, { style: () => true, classes: classes(el) });
-      return [{ t: "raw", s: IMAGE_MARKER }];
+      return [markSeg(IMAGE_MARKER, " ")];
     case "input":
       checkAttrs(el);
       if (!ctx.task || (attr(el, "type") ?? "").toLowerCase() !== "checkbox") refuse(`an \`<input>\` outside a task list's item, ${UNREAD}`);
@@ -594,7 +654,8 @@ function block(el: El, ctx: Ctx, lang?: string): string {
     case "h6": {
       checkAttrs(el);
       const s = flatten(inline(el.children, ctx));
-      return s === "" ? "" : `${"#".repeat(Number(el.tag[1]))} ${s}`;
+      // The page draws the heading larger, not its `#`s (review pass 3).
+      return s === "" ? "" : `${mark(`${"#".repeat(Number(el.tag[1]))} `)}${s}`;
     }
     case "hr":
       checkAttrs(el);
@@ -655,7 +716,8 @@ const PLAIN_LANG = /^[A-Za-z0-9_+.#-]{1,40}$/;
  * `c#`, `foo.bar`); one that isn't plain (```` ```{r} ````, review pass 2) is a fence with no language, as GitHub shows
  * plain code. One it draws from its source (`DRAWN_LANGS`, by exact name in any case, white space around it trimmed)
  * refuses the item. GitHub wraps a block it draws in a `section` the walk refuses too, so the name is a second guard,
- * not the first.
+ * not the first. A diff's line (```` ```diff ````, or `patch`, which GitHub highlights as one) is bounded after its
+ * first `-`, `+` or space, as a suggestion's line is (review pass 3): its indentation is the code's.
  */
 function codeBlock(el: El, lang?: string): string {
   checkAttrs(el);
@@ -667,12 +729,16 @@ function codeBlock(el: El, lang?: string): string {
   codeSelector(code);
   const lines = code.replace(/\n$/, "").split("\n");
   if (given === "suggestion") return suggestion(code === "" ? [] : lines.map((l) => `+${l}`));
-  for (const l of lines) offScreen(l, "a code line");
+  const diff = /^(?:diff|patch)$/i.test(lang ?? named ?? "");
+  for (const l of lines) offScreen(diff && /^[-+ ]/.test(l) ? l.slice(1) : l, "a code line");
   const fence = fenceFor(code);
   return `${fence}${lang ?? named ?? ""}\n${lines.join("\n")}\n${fence}`;
 }
 
-/** A suggestion as the model reads it: a line saying so, then its lines in a `diff` fence, `-` before each old and `+` before each new. */
+/**
+ * A suggestion as the model reads it: a line saying so, then its lines in a `diff` fence, `-` before each old and `+`
+ * before each new. Each line is bounded on its code alone, its `-` or `+` left out, its indentation the code's.
+ */
 function suggestion(lines: string[]): string {
   for (const l of lines) offScreen(l.slice(1), "a suggestion's line");
   const fence = fenceFor(lines.join("\n"));
@@ -804,7 +870,7 @@ const cellText = (text: string): string => text.replace(/(\\*)\|/g, (_, b: strin
 /**
  * A table: a `| a | b |` line for each row, a `| --- |` line after the head's rows, each cell's content on its row
  * (`cellText`). A row with a run of white space before more text is refused (the maintainer's call 3), its borders
- * and blank cells counted as white space (`rowMeasure`): a wide table scrolls sideways. A head that isn't the table's
+ * and blank cells counted as white space, its markers none (`rowMeasure`): a wide table scrolls sideways. A head that isn't the table's
  * first part, or a second head, is refused: the page draws a head on top, wherever the HTML puts it (review pass 1).
  */
 function table(el: El, ctx: Ctx): string {
@@ -819,7 +885,7 @@ function table(el: El, ctx: Ctx): string {
       return blocks(cell.children, ctx).join("\n");
     });
     rowMeasure(cells);
-    lines.push(`| ${cells.map(cellText).join(" | ")} |`);
+    lines.push(`| ${cells.map((c) => cellText(modelOf(c))).join(" | ")} |`);
   };
   onlyElements(el).forEach((part, i) => {
     // A second head is never the first part either.
@@ -835,9 +901,10 @@ function table(el: El, ctx: Ctx): string {
 }
 
 /**
- * An open `details`: its summary as a line, then its body. A heading in the summary (GitHub's HTML for a Markdown
- * heading written there, `<summary><h3>T</h3></summary>`, review pass 2) is its text on that line. A closed one
- * refuses the item: the page hides its body.
+ * An open `details`: its summary as a line, then its body. A heading or a paragraph in the summary (GitHub's HTML
+ * for a Markdown heading written there, `<summary><h3>T</h3></summary>`, review pass 2, and for text between blank
+ * lines there, `<summary><p>T</p></summary>`, review pass 3) is its text on that line, a space after it; any other
+ * block there, a list say, refuses the item. A closed one refuses the item: the page hides its body.
  */
 function details(el: El, ctx: Ctx): string {
   checkAttrs(el);
@@ -849,9 +916,10 @@ function details(el: El, ctx: Ctx): string {
   if (head?.kind === "el" && head.tag === "summary") {
     checkAttrs(head);
     const line = head.children.flatMap((c): Node[] => {
-      if (c.kind !== "el" || !/^h[1-6]$/.test(c.tag)) return [c];
+      if (c.kind !== "el" || !BLOCK.has(c.tag)) return [c];
+      if (c.tag !== "p" && !/^h[1-6]$/.test(c.tag)) refuse(`${tagName(c.tag)} inside a \`<summary>\`, which the runner reads as one line, ${UNREAD}`);
       checkAttrs(c);
-      return c.children;
+      return [...c.children, { kind: "text", raw: " " }];
     });
     const s = flatten(inline(line, ctx));
     if (s !== "") parts.push(s);
@@ -902,29 +970,46 @@ function section(el: El, ctx: Ctx): string {
 
 // ── The walk ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
+/** Whether a walked text shows nothing as text: blank, or image markers alone (the maintainer's call 1). */
+export const showsNoText = (text: string): boolean => text.replaceAll(IMAGE_MARKER, "").trim() === "";
+
 /**
  * The model's text of one feedback item's `bodyHTML`, or why it can't be carried (worded to follow "holds"). Line
  * breaks as HTML reads them (CR LF and CR as LF) first. The text then holds no text character's lone U+FE0F: one in
  * prose is taken out, one in code has refused the item, and one the walk couldn't place (split across elements)
- * refuses it. A text that is blank, or nothing but image markers, refuses it (the maintainer's call 1). A RangeError
- * the walk hits (its stack, or a string past its limit) refuses the item too, a backstop to `MAX_DEPTH` (review
- * pass 2). `maxDepth` is the self-check's alone, to reach that backstop.
+ * refuses it. A text that is blank, or nothing but image markers (`showsNoText`), is given as it is: brief.ts
+ * `feedbackProblem` refuses it where the item's Markdown isn't empty (the maintainer's call 1, review pass 3). HTML
+ * nested deeper than `MAX_DEPTH` is refused.
  */
-export function feedbackText(html: string, maxDepth = MAX_DEPTH): FeedbackText {
+export function feedbackText(html: string): FeedbackText {
+  return walkAt(html, MAX_DEPTH);
+}
+
+/**
+ * The walk, its depth cap given. A RangeError it hits (its stack, or a string past its limit) refuses the item too,
+ * a backstop to the cap (review pass 2), worded for whatever ran out (review pass 3).
+ */
+function walkAt(html: string, maxDepth: number): FeedbackText {
   try {
     // The tokenizer reads UTF-8, so it would turn a lone surrogate (which a string read from JSON can hold) into U+FFFD,
-    // which shows: refused first, as feedbackProblem refuses one anywhere else (text.ts `hiddenIn`).
+    // which shows: refused first, as feedbackProblem refuses one anywhere else (text.ts `hiddenIn`). The walk's own
+    // markers (`mark`) rest on it.
     const lone = /\p{Cs}/u.exec(html);
     if (lone) refuse(`<U+${lone[0].charCodeAt(0).toString(16).toUpperCase()}> in its HTML, a lone surrogate, a character that doesn't show`);
     const root = parse(html.replace(/\r\n?/g, "\n"), maxDepth);
-    const text = blocks(root.children, {}).join("\n\n");
-    if (text.replaceAll(IMAGE_MARKER, "").trim() === "") refuse("nothing GitHub shows as text, an image alone say: the maintainer can say it in words");
+    const text = modelOf(blocks(root.children, {}).join("\n\n"));
     const s = textSelectorIn(text);
     if (s) refuse(`${s}, a text character's selector the runner couldn't place in prose or code, which may show nothing: the maintainer can drop it`);
     return { ok: true, text };
   } catch (e) {
     if (e instanceof Refused) return { ok: false, reason: e.message };
-    if (e instanceof RangeError) return { ok: false, reason: `HTML too deep or too large for the runner to walk, ${UNREAD}` };
+    if (e instanceof RangeError) return { ok: false, reason: `HTML the runner couldn't read whole (its walk ran out of room), ${UNREAD}` };
     throw e;
   }
 }
+
+/**
+ * For feedback-html-check.ts alone, never a caller's: the walk at a depth cap of the check's choosing, so the check
+ * can reach the RangeError backstop that `MAX_DEPTH` keeps `feedbackText` from.
+ */
+export const forSelfCheck = { walkAt };
