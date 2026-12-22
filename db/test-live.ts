@@ -32195,9 +32195,9 @@ if (want("38")) {
     // one-shot's first read closes that thought's window, said in a [windows] line, its event marked background and
     // carrying no key's name. The pointer is written and put back under a background actor, so it is no live write.
     {
-      const background = async (text: string, a: string, b: string | null) => sql.begin(async (tx) => {
+      const background = async (text: string, ...params: string[]) => sql.begin(async (tx) => {
         await tx`SELECT set_config('ob1.actor', ${JSON.stringify({ name: "op-sleep-windows", background: "test" })}, true)`;
-        await tx.unsafe(text, b === null ? [a] : [a, b]);
+        await tx.unsafe(text, params);
       });
       const [older, newer] = (await sql`SELECT id::text AS id FROM thoughts t
           WHERE t.supersedes IS NULL AND NOT EXISTS (SELECT 1 FROM thoughts s WHERE s.supersedes = t.id) ORDER BY t.created_at, t.id LIMIT 2`) as { id: string }[];
@@ -32212,7 +32212,7 @@ if (want("38")) {
           && win.at_newer === true && win.actor_name === null && win.bg === "windows",
         `a one-shot run's first read closes the window a pointer queued, said in a [windows] line, its event background and no key's (exit ${winCode}; ${lines.filter((l) => /windows/.test(l)).map((l) => l.trim()).join(" | ") || "no windows line"}; ${JSON.stringify(win)})`);
       // Put back, the window reopened, so the cases after this one read the brain they did.
-      await background(`UPDATE thoughts SET supersedes = NULL WHERE id = $1::uuid`, newer.id, null);
+      await background(`UPDATE thoughts SET supersedes = NULL WHERE id = $1::uuid`, newer.id);
       await sql.begin(async (tx) => {
         await tx`SELECT set_config('ob1.actor', ${JSON.stringify({ background: "test" })}, true)`;
         await tx`SELECT ob1_close_windows(10000)`;

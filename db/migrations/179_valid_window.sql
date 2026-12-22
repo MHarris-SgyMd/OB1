@@ -35,18 +35,20 @@
 --      trigger thoughts_window_queue (AFTER INSERT, UPDATE OF supersedes,
 --      valid_from, created_at, or DELETE on thoughts) queues the thought a
 --      pointer names when the pointer is set, moved, cleared or its row
---      deleted, and a pointed-at thought whose own start moved. Every writer
---      reaches it: the three write functions through the projector, the
---      lapse, a raw write, 025's ON DELETE SET NULL, a fold. A plain INSERT
---      with no unique key: a writer never waits on the queue.
+--      deleted, or that row's start moved, and a pointed-at thought whose own
+--      start moved. Every writer reaches it: the three write functions
+--      through the projector, the lapse, a raw write, 025's ON DELETE SET
+--      NULL, a fold. A plain INSERT with no unique key: a writer never waits
+--      on the queue.
 --   4. ob1_window_close_of(id): where the window should close — the earliest
 --      start (valid_from, else created_at) among the thoughts whose pointer
 --      names it, never before the thought's own start; NULL (open) when no
 --      pointer names it.
 --   5. ob1_close_windows(limit): the pass. Takes up to `limit` queued rows
---      (FOR UPDATE SKIP LOCKED, deleted as taken), and for each thought
---      locks its row FOR NO KEY UPDATE SKIP LOCKED — a row another
---      transaction holds is queued again, never waited on — and, when
+--      (FOR UPDATE SKIP LOCKED, deleted as taken, with every other row naming
+--      a thought taken), and for each thought locks its row FOR NO KEY
+--      UPDATE SKIP LOCKED — a row another transaction holds is queued again
+--      at its first queued_at, never waited on — and, when
 --      ob1_window_close_of differs from its valid_until, appends an update
 --      event whose diff is {valid_until: {before, after}} under the caller's
 --      ob1.actor and projects it. Returns what it did. sleep.ts runs it.
@@ -213,7 +215,7 @@ DECLARE
   v_new      timestamptz;
   v_source   text;
   v_ev       uuid;
-  v_first    jsonb;   -- each id's earliest queued_at among the rows taken
+  v_first    jsonb;   -- each id's earliest queued_at among the rows taken and their repeats
   v_actor    text := current_setting('ob1.actor', true);
   n_closed   integer := 0;
   n_reopened integer := 0;
@@ -249,8 +251,11 @@ BEGIN
     RETURNING q.thought_id, q.queued_at
   )
   SELECT v_rows + count(*),
-         COALESCE(v_first, '{}'::jsonb) || COALESCE((SELECT jsonb_object_agg(d.thought_id, d.first) FROM (SELECT thought_id, min(queued_at) AS first FROM dup GROUP BY thought_id) d
-                                                    WHERE NOT COALESCE(v_first, '{}'::jsonb) ? d.thought_id::text OR d.first < (v_first->>d.thought_id::text)::timestamptz), '{}'::jsonb)
+         COALESCE(v_first, '{}'::jsonb)
+           || COALESCE((SELECT jsonb_object_agg(d.thought_id, d.first)
+                          FROM (SELECT thought_id, min(queued_at) AS first FROM dup GROUP BY thought_id) d
+                         WHERE NOT COALESCE(v_first, '{}'::jsonb) ? d.thought_id::text
+                            OR d.first < (v_first->>d.thought_id::text)::timestamptz), '{}'::jsonb)
     INTO v_rows, v_first FROM dup;
   -- ob1:window-pass-marks-its-events — a CONTRACT SENTINEL, not prose (the
   -- 014 convention); test-schema [162] reads it. The pass's events are its
@@ -317,7 +322,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION ob1_close_windows(integer) IS
-  'The window pass (SMD-2011): takes up to p_limit rows of ob1_window_queue (1 to 10000, default 500; FOR UPDATE SKIP LOCKED, deleted as taken, with every other row naming a thought taken), its events marked background ''windows'' over the caller''s ob1.actor (restored after), and for each thought named locks its row FOR NO KEY UPDATE SKIP LOCKED — one another transaction holds is queued again at its first queued_at (held), one gone is counted (gone) — and, when ob1_window_close_of differs from its valid_until, appends an update event with diff {valid_until: {before, after}} under the caller''s ob1.actor and projects it. Returns {taken, thoughts, closed, reopened, moved, unchanged, gone, held, queued}: queued is what the queue holds after. Waits on no thought''s row. db/sleep.ts runs it with its writes marked background. Migration 179 / SMD-2011.';
+  'The window pass (SMD-2011): takes up to p_limit rows of ob1_window_queue (1 to 10000, default 500; FOR UPDATE SKIP LOCKED, deleted as taken, with every other row naming a thought taken), its events marked background ''windows'' over the caller''s ob1.actor (restored after), and for each thought named locks its row FOR NO KEY UPDATE SKIP LOCKED — one another transaction holds is queued again at its first queued_at (held), one gone is counted (gone) — and, when ob1_window_close_of differs from its valid_until, appends an update event with diff {valid_until: {before, after}} and projects it. Returns {taken, thoughts, closed, reopened, moved, unchanged, gone, held, queued}: queued is what the queue holds after. Waits on no thought''s row. db/sleep.ts runs it with its writes marked background. Migration 179 / SMD-2011.';
 
 -- ---------------------------------------------------------------------------
 -- 5. The projector (060's, carried whole): the window from the diff.
@@ -844,8 +849,8 @@ $grant$;
 
 -- ---------------------------------------------------------------------------
 -- 8. The backfill is the pass's first run: every thought a pointer names,
---    queued. The pass closes each window as an event of its own under the
---    actor it runs as; the migration writes no event.
+--    queued. The pass closes each window as an event of its own, marked
+--    background 'windows'; the migration writes no event.
 -- ---------------------------------------------------------------------------
 INSERT INTO ob1_window_queue (thought_id)
 SELECT DISTINCT t.supersedes FROM thoughts t

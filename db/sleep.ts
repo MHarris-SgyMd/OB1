@@ -855,7 +855,7 @@ export const PRIORITY_REVIEW_EVERY_MS = 6 * 3600 * 1000;
 const PRIORITY_REVIEW_RETRY_MS = 10 * 60 * 1000;
 /** The window pass's rows a call (SMD-2011): ob1_close_windows' own default. */
 const WINDOW_LIMIT = 500;
-/** The window pass's calls a poll at most: a backlog past WINDOW_LIMIT × WINDOW_ROUNDS is the next poll's. */
+/** The window pass's calls a run at most: a backlog past WINDOW_LIMIT × WINDOW_ROUNDS is the next run's. */
 const WINDOW_ROUNDS = 10;
 /** A failed window pass is tried again after this. */
 const WINDOW_RETRY_MS = 10 * 60 * 1000;

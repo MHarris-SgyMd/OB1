@@ -356,8 +356,8 @@ export async function check(ctx: Context, s: Base) {
     // what 169 still last defines.
     const last173 = laterFiles.has173 && byHand("173") ? [THEN_173] : [];
     const last169 = laterFiles.has169 && byHand("169") ? [last173.length > 0 ? THEN_169_UNDER_173 : THEN_169, ...last173] : [];
-    // 179 last, after any remedy that names 060 (SMD-2011): it last defines the audit trigger and the projector 060
-    // holds. 046's and 055's remedies name 060, and 042's delete remedy too (THEN_060_DELETE).
+    // 179 last, after any remedy that names 060 (SMD-2011; THEN_179 says why): 060's own, 046's, 055's, and 042's
+    // delete remedy (THEN_060_DELETE).
     const last179 = laterFiles.has179 && byHand("179") ? [THEN_179] : [];
     const applied = migration === "046" ? chain(THEN_055, ...(writers ? [THEN_073] : []), ...forget, ...last162, ...last179)
       : migration === "055" ? chain(THEN_060, ...(writers ? [THEN_073_AFTER_055] : []), ...forget, ...last162, ...last179)

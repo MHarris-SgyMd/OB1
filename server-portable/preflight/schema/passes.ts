@@ -966,9 +966,9 @@ export async function check(ctx: Context, s: Base & Pick<EmbeddingOut, "columnWi
     add("threads", r.status, r.detail, r.fix);
   }
 
-  // The valid window (SMD-2011, migration 179): whether the three bodies that keep it stand — the audit trigger and
-  // the projector carry it (060 re-applied by hand puts back bodies that drop it), and the queue trigger feeds the
-  // pass — and what the pass has still to take, the oldest row's age beside it. A queue, not a fault: sleep drains
+  // The valid window (SMD-2011, migration 179): whether what keeps it stands — the audit trigger's and the projector's
+  // bodies carry it (060 re-applied by hand puts back bodies that drop it), and the queue trigger feeds the pass — and
+  // what the pass has still to take, the oldest row's age beside it. A queue, not a fault: sleep drains
   // it; a brain where nothing runs sleep keeps its windows where they were. Never a failure: every read works on the
   // window it finds.
   try {
@@ -1015,10 +1015,10 @@ export async function check(ctx: Context, s: Base & Pick<EmbeddingOut, "columnWi
   }
 }
 
-/** How old the window queue's oldest row may be before the row says nothing drains it: a day, past any sleep period. */
+/** How old the queue's oldest row may be before the row says nothing drains it: a day, past a usual work period. */
 const WINDOW_STALE_S = 86_400;
 
-/** A queue row's age in words: seconds, minutes, hours or days, whichever is first under its next. */
+/** A queue row's age in words: in seconds, minutes, hours or days, the largest unit it holds two of. */
 function fmtAge(s: number): string {
   if (s < 120) return `${s} s`;
   if (s < 7200) return `${Math.round(s / 60)} min`;
