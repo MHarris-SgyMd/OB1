@@ -471,15 +471,19 @@ async function time(o: TimeOptions): Promise<void> {
 /**
  * One workflow run as n8n's event log has it: the execution's id, the workflow's name and id, and the stamps, in
  * milliseconds since 1970, of its `n8n.workflow.started` event and of its end event, with which kind that was
- * (`success`, `failed`, `crashed`, `cancelled`). Nothing else of the log is kept: a payload can hold a run's data.
+ * (`success`, `failed`, `crashed`, `cancelled`). `odd` is true of a run the log gives two starts, two ends, or
+ * two names or workflow ids: n8n writes one of each, so such a run is not read and not resolved. Nothing else of
+ * the log is kept: a payload can hold a run's data.
  */
-type LoggedRun = { id: string; workflow: string; workflowId: string; started: number | null; ended: number | null; end: string | null };
-type EventLog = {
+export type LoggedRun = { id: string; workflow: string; workflowId: string; started: number | null; ended: number | null; end: string | null; odd: boolean };
+export type EventLog = {
   /**
    * The log's lines; the ones that could not be read (no JSON, no time, or a workflow's start or end that names
    * no execution); and the earliest stamp of any line.
    */
   lines: number; unread: number; first: number | null;
+  /** The latest stamp of any line. */
+  last: number | null;
   runs: LoggedRun[];
 };
 
@@ -491,9 +495,9 @@ type EventLog = {
  * is text or a number. The log is n8n's own file and no published contract: this reads it as
  * n8n 2.40.6 writes it.
  */
-function readEventLog(text: string): EventLog {
+export function readEventLog(text: string): EventLog {
   const byId = new Map<string, LoggedRun>();
-  let lines = 0, unread = 0, first: number | null = null;
+  let lines = 0, unread = 0, first: number | null = null, last: number | null = null;
   for (const line of text.split("\n")) {
     if (!line) continue;
     lines++;
@@ -502,6 +506,7 @@ function readEventLog(text: string): EventLog {
     const at = e && typeof e === "object" && typeof e.ts === "string" ? Date.parse(e.ts) : NaN;
     if (!Number.isFinite(at)) { unread++; continue; }
     if (first === null || at < first) first = at;
+    if (last === null || at > last) last = at;
     // Every field is taken only as text or a number: any other value is left where it is and never turned to text.
     const kind = typeof e!.eventName === "string" ? /^n8n\.workflow\.(started|success|failed|crashed|cancelled)$/.exec(e!.eventName)?.[1] : undefined;
     if (!kind) continue;
@@ -511,20 +516,37 @@ function readEventLog(text: string): EventLog {
     // A workflow's start or end that names no execution is a line this cannot use: counted with the unread.
     if (!id) { unread++; continue; }
     let run = byId.get(id);
-    if (!run) byId.set(id, run = { id, workflow: said(payload.workflowName), workflowId: said(payload.workflowId), started: null, ended: null, end: null });
-    // A run has one start and one end. Were a log to hold two of either, the earlier stamp is taken, so that the
-    // answer does not turn on the order the log's files were read in.
-    if (kind === "started") { if (run.started === null || at < run.started) run.started = at; }
-    else if (run.ended === null || at < run.ended) { run.ended = at; run.end = kind; }
+    if (!run) byId.set(id, run = { id, workflow: "", workflowId: "", started: null, ended: null, end: null, odd: false });
+    // A run's name and workflow id are taken from whichever of its lines has them, whatever order the lines come
+    // in. A run has one start, one end and one name: a second of any marks it odd, and a batch that holds it is
+    // not read. The earlier stamp is the one kept, so that what is kept does not turn on the order of the text.
+    const name = said(payload.workflowName), workflowId = said(payload.workflowId);
+    if (name && run.workflow && name !== run.workflow) run.odd = true;
+    if (workflowId && run.workflowId && workflowId !== run.workflowId) run.odd = true;
+    run.workflow ||= name;
+    run.workflowId ||= workflowId;
+    if (kind === "started") {
+      if (run.started !== null) run.odd = true;
+      if (run.started === null || at < run.started) run.started = at;
+    } else {
+      if (run.ended !== null) run.odd = true;
+      if (run.ended === null || at < run.ended) { run.ended = at; run.end = kind; }
+    }
   }
-  return { lines, unread, first, runs: [...byId.values()] };
+  return { lines, unread, first, last, runs: [...byId.values()] };
 }
 
 /**
  * n8n's own time for one batch's workflow runs, start to end in whole milliseconds as n8n stamps them, or why it
  * was not read.
  */
-type WorkflowRuns = { n: number; p50: number; p95: number; max: number; samples: number[] } | { notRead: string };
+export type WorkflowRuns = { n: number; p50: number; p95: number; max: number; samples: number[] } | { notRead: string };
+
+/**
+ * What is read of a batch to find its workflow runs: how many of its calls answered and how many failed, and its
+ * clock. A `Summary` has them; a caller that is not this kit's `--time` needs nothing more.
+ */
+export type BatchClock = { n: number; failed: number; from?: number; to?: number };
 
 /**
  * The workflow runs of one batch: the named workflow's runs whose start is inside the batch's own clock, at or
@@ -534,11 +556,18 @@ type WorkflowRuns = { n: number; p50: number; p95: number; max: number; samples:
  * batch's clock may begin on that same millisecond, and a run stamped there is the next batch's. They must be as many as the batch's calls, each ended in success and none before its own start, or
  * the batch is not read: no figure is made from a part of them.
  *
+ * This and `readEventLog` are exported, the only two things here that are, for the step SMD-5507 builds: they
+ * take any workflow's name and any batch's clock, where `--workflow-runs` and the report know this kit's two
+ * workflows and its turns alone.
+ *
  * What this rests on, and cannot see: that the caller's container and n8n's read one clock, as two containers
- * on one host do. The check is a count. Were the clocks apart by more than the pause between batches, a batch
- * could be given a neighbour's runs in place of its own, as many and each a success, and read.
+ * on one host do. The check is a count, and a turn's batches follow one another with no pause: a one-at-a-time
+ * clock ends on the millisecond the in-flight clock begins. What keeps a neighbour's run out is the room at a
+ * clock's edges, some milliseconds (evals/README.md has it measured). Were the clocks apart by more, a batch could
+ * take a neighbour's run at one edge and lose its own at the other, and where the count still matched it would
+ * be read.
  */
-function workflowRunsOf(log: EventLog, workflow: string, batch: Summary): WorkflowRuns {
+export function workflowRunsOf(log: EventLog, workflow: string, batch: BatchClock): WorkflowRuns {
   if (batch.failed > 0) return { notRead: "the batch had a failed call" };
   if (typeof batch.from !== "number" || typeof batch.to !== "number") return { notRead: "the timings hold no clock for the batch" };
   if (log.lines === 0) return { notRead: "n8n's event log had no line: it was not there, or could not be read from n8n's container" };
@@ -546,10 +575,14 @@ function workflowRunsOf(log: EventLog, workflow: string, batch: Summary): Workfl
   const runs = log.runs.filter((r) => r.workflow === workflow && r.started !== null && r.started >= from && r.started < to);
   // Two workflows under the name, both run inside this clock: which one a call reached cannot be told. A run of
   // another id under the name at another time, a workflow deleted and made again, is not this batch's concern.
+  if (runs.some((r) => r.odd)) return { notRead: "a workflow run of the batch has two starts, two ends or two names in the log" };
   if (new Set(runs.map((r) => r.workflowId)).size > 1) return { notRead: "more than one workflow under the name ran inside the batch's clock" };
   if (runs.length !== batch.n) {
-    const later = log.first !== null && log.first > from;
-    return { notRead: `${runs.length} workflow run(s) started inside the batch's clock, for ${batch.n} call(s)${later ? ": the log's first line is later than the batch's start, and n8n keeps a set number of the log's files, so older ones may be gone" : ""}` };
+    // Why a count may be short, where the log's own ends say: it begins after the batch did, or ends before it.
+    const later = log.first !== null && log.first > from, sooner = log.last !== null && log.last < to;
+    const hint = later ? ": the log's first line is later than the batch's start, and n8n keeps a set number of the log's files, so older ones may be gone"
+      : sooner ? ": the log's last line is earlier than the batch's end, so it may have been read before n8n had written all of it, or cut short" : "";
+    return { notRead: `${runs.length} workflow run(s) started inside the batch's clock, for ${batch.n} call(s)${hint}` };
   }
   const unended = runs.filter((r) => r.end !== "success").length;
   if (unended) return { notRead: `${unended} of the batch's workflow runs did not end in success by the log` };
@@ -562,6 +595,12 @@ function workflowRunsOf(log: EventLog, workflow: string, batch: Summary): Workfl
 
 /** The workflows' names by the shape that reaches them; the other shapes reach no n8n. */
 const workflowOf = (shape: Shape): string | null => (shape in WORKFLOWS ? WORKFLOWS[shape as keyof typeof WORKFLOWS].name : null);
+
+/**
+ * Why a timings file's workflow runs cannot be read at all, or null: this reads the two timing workflows' runs,
+ * by their names, and a file no turn of which reaches either would pass with nothing read and nothing said.
+ */
+const unreadable = (t: Timings): string | null => (Array.isArray(t?.timings) && t.timings.some((x) => workflowOf(x.shape)) ? null : `no turn of the timings file reaches a workflow this kit times (${Object.values(WORKFLOWS).map((w) => `"${w.name}"`).join(", ")}): its workflow runs are not read`);
 
 /**
  * The timings with n8n's own time beside each n8n turn's two batches, and what was read of the log. `missing`
@@ -650,7 +689,7 @@ function report(t: Timings): string {
       "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
       ...n8nTurns.map((x) => `| ${x.round} | \`${x.shape}\` | ${cellsOf(x).join(" | ")} |`),
       "",
-      `A workflow run's time is n8n's own, by its event log: from the event that the workflow started to the event that it ended, in whole milliseconds as n8n stamps them. It is part of the whole call, which the caller times. A batch's workflow runs are the ones that started inside the batch's own clock, which is the caller's and is taken to be n8n's too, the two being containers on one host. They are read only when they are as many as the batch's calls and each ended in success. The event log is no published contract of n8n's: ${t.eventLog.lines === 0 ? "no line of it reached the kit for this run" : `it was read as this run's n8n writes it (${t.eventLog.lines} line(s), ${t.eventLog.unread} of them not read; ${t.eventLog.workflowRuns} workflow run(s) of the two workflows)`}.`,
+      `A workflow run's time is n8n's own, by its event log: from the event that the workflow started to the event that it ended, in whole milliseconds as n8n stamps them. It is part of the whole call, which the caller times. A batch's workflow runs are the ones that started inside the batch's own clock, which is the caller's and is taken to be n8n's too, the two being containers on one host. They are read only when they are as many as the batch's calls and each ended in success. No figure is set for the workflow run, and this report holds it to none. The event log is no published contract of n8n's: ${t.eventLog.lines === 0 ? "no line of it reached the kit for this run" : `it was read as this run's n8n writes it (${t.eventLog.lines} line(s), ${t.eventLog.unread} of them not read; ${t.eventLog.workflowRuns} workflow run(s) of the two workflows)`}.`,
       "",
     );
     const unread = n8nTurns.filter(isTiming).flatMap((x) => ([["one at a time", x.workflowRuns?.oneAtATime], [`${t.atATime} at a time`, x.workflowRuns?.atATime]] as const).flatMap(([which, w]) => (!w || "notRead" in w ? [`- Round ${x.round} \`${x.shape}\`, ${which}: the workflow runs were not read: ${w ? w.notRead : "the file has none for it"}.`] : [])));
@@ -724,7 +763,7 @@ function sideBySide(runs: Timings[]): string {
     `With ${inFlight.length === 1 ? inFlight[0] : "each run's own number"} in flight, the workflow run by n8n's event log: p50 / p95 / the longest, in whole milliseconds.`,
     "",
     ...table(n8n, (t, x) => (t.eventLog ? own(x.workflowRuns?.atATime) : "log not read")),
-    "A column is one run's round, and a cell one shape's turn in it: \"no timing\" is a turn with a failed call or no p95, \"not there\" a turn the file does not have. What is timed stands in for part of the path the bar is set for, so a count at or under the bar here does not show the built path under it.",
+    "A column is one run's round, and a cell one shape's turn in it: \"no timing\" is a turn with a failed call or no p95, \"not there\" a turn the file does not have, \"not read\" a batch whose workflow runs the kit could not read (that run's own report says why), and \"log not read\" a file n8n's event log was not read for. What is timed stands in for part of the path the bar is set for, so a count at or under the bar here does not show the built path under it.",
     "",
   ];
   const red = runs.filter((t) => failuresIn(t.timings) > 0).length;
@@ -890,6 +929,7 @@ async function selfCheck(): Promise<void> {
   let marked = -1;
   const turn = await timeShape(fake(7), { warm: 7, calls: 21, atATime: 3 }, () => { marked = calls; });
   expect("a shape's turn is its warming calls one at a time, then its calls one at a time, then as many again with the asked number in flight", calls === 49 && marked === 7 && inFlight.slice(0, 28).every((n) => n === 1) && Math.max(...inFlight.slice(28)) === 3 && most === 3 && turn.warm.n + turn.warm.failed === 7 && turn.oneAtATime.n + turn.oneAtATime.failed === 21 && turn.atATime.n + turn.atATime.failed === 21);
+  expect("a turn's three batches each have a clock of their own, one after another: the warming calls', then the one-at-a-time calls', then the calls' in flight", [turn.warm, turn.oneAtATime, turn.atATime].every((b) => typeof b.from === "number" && typeof b.to === "number" && b.from < b.to) && turn.warm.to! <= turn.oneAtATime.from! && turn.oneAtATime.to! <= turn.atATime.from!);
   const part = (f: number): Summary => ({ ...summarise([1], 1, []), failed: f });
   expect("a run's failed calls are every turn's, warming and eight at a time among them", failuresIn([{ round: 1, shape: "one", what: "", loadBefore: "", warmFailed: 1, oneAtATime: part(20), atATime: part(300) }, { round: 1, shape: "two", what: "", loadBefore: "", warmFailed: 0, oneAtATime: part(0), atATime: part(4000) }]) === 4321 && failuresIn([]) === 0);
 
@@ -1044,13 +1084,13 @@ async function selfCheck(): Promise<void> {
   ];
   // As `cat` gives a rotated log: a later file before an earlier one, cut inside run 3, so its end comes before its
   // start in the text; with lines that are no event between.
-  const logged = readEventLog([...windowLines.slice(11), "not an event { sk-planted-in-a-bad-line", "", '{"eventName":"n8n.workflow.started","payload":{"executionId":"77"}}', "null", '{"ts":"yesterday","eventName":"n8n.workflow.started","payload":{"executionId":"78"}}', ...windowLines.slice(0, 11)].join("\n") + "\n");
+  const logged = readEventLog([...windowLines.slice(11), "not an event { sk-planted-in-a-bad-line", "", '{"eventName":"n8n.workflow.started","payload":{"executionId":"77"}}', "null", '{"ts":"yesterday","eventName":"n8n.workflow.started","payload":{"executionId":"78"}}', event("n8n.workflow.started", 10, { workflowName: WORKFLOWS.one.name }), ...windowLines.slice(0, 11)].join("\n") + "\n");
   const byIdOrder = (log: EventLog) => JSON.stringify([...log.runs].sort((a, b) => Number(a.id) - Number(b.id)));
   const run2 = logged.runs.find((r) => r.id === "2"), run3 = logged.runs.find((r) => r.id === "3"), run4 = logged.runs.find((r) => r.id === "4");
   expect("the event log is read a line an event: a workflow run's start is its started event and not the audit line before it, its end its end event", logged.runs.length === 10 && run2?.started === T0 + 1000 && run2.ended === T0 + 1009 && run2.end === "success" && run2.workflow === "Round trip: one brain call" && run2.workflowId === WF_IDS.one && run4?.workflow === "Round trip: two brain calls" && run4.ended === T0 + 1577);
   expect("the order its files come in changes nothing: a run whose end comes before its start in the text is read whole, and the runs are the same as from the log in its own order", run3?.started === T0 + 1300 && run3.ended === T0 + 1312 && run3.end === "success" && byIdOrder(logged) === byIdOrder(readEventLog(windowLines.join("\n"))) && byIdOrder(logged) === byIdOrder(readEventLog([...windowLines].reverse().join("\n"))));
-  expect("a line that is no JSON, or has no time, or starts a workflow run and names no execution, is counted and not read; a blank line is not a line; the log's first stamp is its earliest line's, a confirm's too", logged.lines === windowLines.length + 4 && logged.unread === 4 && logged.first === T0 - 500 && !logged.runs.some((r) => r.id === "77" || r.id === "78"));
-  expect("nothing of the log is kept but ids, the workflows' names and times: no payload's other value, no node's name, no unread line", !JSON.stringify(logged).includes("sk-planted") && Object.keys(run2 ?? {}).sort().join() === "end,ended,id,started,workflow,workflowId");
+  expect("a line that is no JSON, or has no time, or starts a workflow run and names no execution, is counted and not read; a blank line is not a line; the log's first stamp is its earliest line's, a confirm's too, and its last its latest", logged.lines === windowLines.length + 5 && logged.unread === 5 && logged.first === T0 - 500 && logged.last === T0 + 3606 && !logged.runs.some((r) => r.id === "77" || r.id === "78"));
+  expect("nothing of the log is kept but ids, the workflows' names and times: no payload's other value, no node's name, no unread line", !JSON.stringify(logged).includes("sk-planted") && Object.keys(run2 ?? {}).sort().join() === "end,ended,id,odd,started,workflow,workflowId" && logged.runs.every((r) => !r.odd));
   const kindLines = [
     ...runLines("one", 1, 0, 5, "failed"), ...runLines("one", 2, 10, 5, "crashed"), ...runLines("one", 3, 20, 5, "cancelled"), ...runLines("one", 4, 30, null), event("n8n.workflow.custom.note", 31, of("one", 4)),
     ...runLines("one", 5, 40, 5), event("n8n.workflow.failed", 99, of("one", 5)), event("n8n.workflow.started", 98, of("one", 5)),
@@ -1061,7 +1101,8 @@ async function selfCheck(): Promise<void> {
   const kinds = readEventLog(kindLines.join("\n"));
   const endings = (log: EventLog) => [...log.runs].sort((a, b) => Number(a.id) - Number(b.id)).map((r) => `${r.id} ${r.end} ${r.ended === null ? "none" : r.ended - T0}`).join();
   expect("a workflow run's end is said for what it was and a run with no end event has none; an event whose name only holds, begins or resembles a workflow event's is none; an id given as a number and as text is one run; and a start or end that names no execution is counted unread", endings(kinds) === "1 failed 5,2 crashed 15,3 cancelled 25,4 null none,5 success 45,6 success 66" && kinds.runs.length === 6 && kinds.unread === 2);
-  expect("were a log to hold two starts or two ends of one run, the earlier of each is taken with its own kind, whichever comes first in the text", kinds.runs.find((r) => r.id === "5")?.started === T0 + 40 && endings(readEventLog([...kindLines].reverse().join("\n"))) === endings(kinds) && readEventLog([...kindLines].reverse().join("\n")).runs.find((r) => r.id === "5")?.started === T0 + 40 && readEventLog([event("n8n.workflow.started", 98, of("one", 5)), event("n8n.workflow.started", 40, of("one", 5))].join("\n")).runs[0].started === T0 + 40);
+  expect("a run the log gives two starts or two ends is marked odd and no other run is, whichever order the text has them in", kinds.runs.filter((r) => r.odd).map((r) => r.id).join() === "5" && readEventLog([...kindLines].reverse().join("\n")).runs.filter((r) => r.odd).map((r) => r.id).join() === "5");
+  expect("of two starts or two ends the earlier of each is the one kept, with its own kind, whichever comes first in the text", kinds.runs.find((r) => r.id === "5")?.started === T0 + 40 && endings(readEventLog([...kindLines].reverse().join("\n"))) === endings(kinds) && readEventLog([...kindLines].reverse().join("\n")).runs.find((r) => r.id === "5")?.started === T0 + 40 && readEventLog([event("n8n.workflow.started", 98, of("one", 5)), event("n8n.workflow.started", 40, of("one", 5))].join("\n")).runs[0].started === T0 + 40);
   // Fields of every other kind where text is looked for: none may throw, and none may be turned to text and kept.
   const odd = [
     JSON.stringify({ ts: stampOf(1), eventName: { toString: null }, payload: of("one", 1) }),
@@ -1073,10 +1114,12 @@ async function selfCheck(): Promise<void> {
     JSON.stringify({ ts: { sk: "sk-planted-in-a-stamp" }, eventName: "n8n.workflow.started", payload: of("one", 8) }),
     '{"ts":"' + stampOf(7) + '","eventName":"n8n.workflow.started","payload":{"executionId":9,"workflowName":{"toString":null,"valueOf":null},"__proto__":{"executionId":10}}}',
     "[1,2,3]", "7", '"text"', "true",
+    JSON.stringify({ ts: stampOf(8), eventName: "n8n.workflow.started", payload: { executionId: true, workflowName: true } }),
+    JSON.stringify({ ts: stampOf(9), eventName: "n8n.workflow.success" }),
   ];
   // A reading that throws is a failed row here, not a self-check that stops.
-  const oddLog = (() => { try { return readEventLog(odd.join("\n")); } catch { return { lines: -1, unread: -1, first: null, runs: [] } as EventLog; } })();
-  expect("a field that is neither text nor a number is not read and not kept, whatever it is, and no line stops the reading", oddLog.lines === 12 && oddLog.unread === 8 && oddLog.runs.map((r) => `${r.id}:${r.workflow}:${r.workflowId}`).join() === "7::,9::" && !JSON.stringify(oddLog).includes("sk-planted") && oddLog.first === T0 + 1);
+  const oddLog = (() => { try { return readEventLog(odd.join("\n")); } catch { return { lines: -1, unread: -1, first: null, last: null, runs: [] } as EventLog; } })();
+  expect("a field that is neither text nor a number is not read and not kept, be it an object, a list, a boolean, nothing or no payload at all, and no line stops the reading", oddLog.lines === 14 && oddLog.unread === 10 && oddLog.runs.map((r) => `${r.id}:${r.workflow}:${r.workflowId}`).join() === "7::,9::" && !JSON.stringify(oddLog).includes("sk-planted") && oddLog.first === T0 + 1);
   expect("each workflow carries its own name, the one its runs are found by, and the two names differ", workflow("one").name === WORKFLOWS.one.name && workflow("two").name === WORKFLOWS.two.name && new Set<string>(Object.values(WORKFLOWS).map((w) => w.name)).size === 2);
 
   // A batch's clock runs from its `from` to just before its `to`: here from +1000 to just before +2001.
@@ -1089,17 +1132,32 @@ async function selfCheck(): Promise<void> {
   expect("of twenty workflow runs p50 is the tenth, p95 the nineteenth and the longest the twentieth", JSON.stringify({ ...twenty, samples: [] }) === '{"n":20,"p50":10,"p95":19,"max":20,"samples":[]}' && !("notRead" in twenty) && twenty.samples[0] === 20 && twenty.samples[19] === 1);
   expect("a batch is not read, and why is said, when its runs are not as many as its calls, when it had a failed call, when the timings hold no clock for it, and when it had no call", why(workflowRunsOf(logged, WORKFLOWS.one.name, windowed({ n: 5 }))) === "4 workflow run(s) started inside the batch's clock, for 5 call(s)" && why(workflowRunsOf(logged, WORKFLOWS.one.name, windowed({ n: 3 }))) === "4 workflow run(s) started inside the batch's clock, for 3 call(s)" && why(workflowRunsOf(logged, WORKFLOWS.one.name, windowed({ failed: 1 }))) === "the batch had a failed call" && why(workflowRunsOf(logged, WORKFLOWS.one.name, windowed({ from: undefined }))) === "the timings hold no clock for the batch" && why(workflowRunsOf(logged, WORKFLOWS.one.name, windowed({ to: undefined }))) === "the timings hold no clock for the batch" && why(workflowRunsOf(logged, WORKFLOWS.one.name, windowed({ n: 0, from: T0 + 5000, to: T0 + 6000 }))) === "the batch had no call");
   const NO_LINE = "n8n's event log had no line: it was not there, or could not be read from n8n's container";
-  expect("a log with no line at all is said to be that; a log of lines that are no event, or of other events alone, is a count that does not match", why(workflowRunsOf(readEventLog(""), WORKFLOWS.one.name, windowed({}))) === NO_LINE && why(workflowRunsOf(readEventLog("\n\n"), WORKFLOWS.one.name, windowed({}))) === NO_LINE && why(workflowRunsOf(readEventLog(confirmLine), WORKFLOWS.one.name, windowed({}))) === "0 workflow run(s) started inside the batch's clock, for 4 call(s)" && why(workflowRunsOf(readEventLog("junk\nmore junk"), WORKFLOWS.one.name, windowed({}))) === "0 workflow run(s) started inside the batch's clock, for 4 call(s)");
-  expect("of several reasons the first is said: a failed call before a missing clock, a missing clock before an empty log, and a count that does not match before a run that did not end", why(workflowRunsOf(readEventLog(""), WORKFLOWS.one.name, windowed({ failed: 1, from: undefined }))) === "the batch had a failed call" && why(workflowRunsOf(readEventLog(""), WORKFLOWS.one.name, windowed({ from: undefined }))) === "the timings hold no clock for the batch");
+  const ENDS_EARLY = ": the log's last line is earlier than the batch's end, so it may have been read before n8n had written all of it, or cut short";
+  expect("a log with no line at all is said to be that; a log of lines that are no event, or of other events alone, is a count that does not match", why(workflowRunsOf(readEventLog(""), WORKFLOWS.one.name, windowed({}))) === NO_LINE && why(workflowRunsOf(readEventLog("\n\n"), WORKFLOWS.one.name, windowed({}))) === NO_LINE && why(workflowRunsOf(readEventLog(confirmLine), WORKFLOWS.one.name, windowed({}))) === `0 workflow run(s) started inside the batch's clock, for 4 call(s)${ENDS_EARLY}` && why(workflowRunsOf(readEventLog("junk\nmore junk"), WORKFLOWS.one.name, windowed({}))) === "0 workflow run(s) started inside the batch's clock, for 4 call(s)");
+  expect("of several reasons the first is said: a failed call before a missing clock, and a missing clock before an empty log", why(workflowRunsOf(readEventLog(""), WORKFLOWS.one.name, windowed({ failed: 1, from: undefined }))) === "the batch had a failed call" && why(workflowRunsOf(readEventLog(""), WORKFLOWS.one.name, windowed({ from: undefined }))) === "the timings hold no clock for the batch");
   const rotated = readEventLog([...runLines("one", 5, 1600, 10), ...runLines("one", 6, 2000, 40)].join("\n"));
   const MAY_BE_GONE = ": the log's first line is later than the batch's start, and n8n keeps a set number of the log's files, so older ones may be gone";
   const fromItsStart = readEventLog([event("n8n.node.finished", 1000, {}), ...runLines("one", 5, 1600, 10)].join("\n"));
-  expect("a log whose first line is later than the batch's start is said to be one whose older files may be gone; one that begins before the batch, or on its first millisecond, is not", why(workflowRunsOf(rotated, WORKFLOWS.one.name, windowed({}))) === `2 workflow run(s) started inside the batch's clock, for 4 call(s)${MAY_BE_GONE}` && !why(workflowRunsOf(logged, WORKFLOWS.one.name, windowed({ n: 5 }))).includes("may be gone") && fromItsStart.first === T0 + 1000 && why(workflowRunsOf(fromItsStart, WORKFLOWS.one.name, windowed({}))) === "1 workflow run(s) started inside the batch's clock, for 4 call(s)");
+  expect("a log whose first line is later than the batch's start is said to be one whose older files may be gone; one that begins before the batch, or on its first millisecond, is not", why(workflowRunsOf(rotated, WORKFLOWS.one.name, windowed({}))) === `2 workflow run(s) started inside the batch's clock, for 4 call(s)${MAY_BE_GONE}` && !why(workflowRunsOf(logged, WORKFLOWS.one.name, windowed({ n: 5 }))).includes("may be gone") && fromItsStart.first === T0 + 1000 && why(workflowRunsOf(fromItsStart, WORKFLOWS.one.name, windowed({}))) === `1 workflow run(s) started inside the batch's clock, for 4 call(s)${ENDS_EARLY}`);
+  const cutAtItsTail = readEventLog([confirmLine, ...runLines("one", 2, 1000, 9), ...runLines("one", 3, 1300, 12)].join("\n"));
+  const wholeAtItsTail = readEventLog([confirmLine, ...runLines("one", 2, 1000, 9), event("n8n.node.finished", 2001, {})].join("\n"));
+  expect("a log whose last line is earlier than the batch's end is said to be one that may have been read too soon or cut short; one that goes on to the batch's end is not; and a log that begins late is said for that first", why(workflowRunsOf(cutAtItsTail, WORKFLOWS.one.name, windowed({}))) === `2 workflow run(s) started inside the batch's clock, for 4 call(s)${ENDS_EARLY}` && cutAtItsTail.last === T0 + 1312 && why(workflowRunsOf(wholeAtItsTail, WORKFLOWS.one.name, windowed({}))) === "1 workflow run(s) started inside the batch's clock, for 4 call(s)" && why(workflowRunsOf(rotated, WORKFLOWS.one.name, windowed({ to: T0 + 9000 }))) === `2 workflow run(s) started inside the batch's clock, for 4 call(s)${MAY_BE_GONE}`);
   const unendedLog = readEventLog([...runLines("one", 1, 1000, 9), ...runLines("one", 2, 1300, 9, "failed"), ...runLines("one", 3, 1600, null), ...runLines("one", 4, 1900, 9)].join("\n"));
   const twins = readEventLog([...runLines("one", 1, 1000, 9), event("n8n.workflow.started", 1300, { executionId: 2, workflowId: "another", workflowName: WORKFLOWS.one.name }), event("n8n.workflow.success", 1310, { executionId: 2, workflowId: "another", workflowName: WORKFLOWS.one.name })].join("\n"));
   const backwards = readEventLog([...runLines("one", 1, 1000, 9), ...runLines("one", 2, 1300, -10)].join("\n"));
-  expect("no figure is made from a part of a batch: a run that failed or has no end leaves it not read, and so does a run stamped as ended before it started", why(workflowRunsOf(unendedLog, WORKFLOWS.one.name, windowed({}))) === "2 of the batch's workflow runs did not end in success by the log" && why(workflowRunsOf(unendedLog, WORKFLOWS.one.name, windowed({ n: 5 }))) === "4 workflow run(s) started inside the batch's clock, for 5 call(s)" && why(workflowRunsOf(backwards, WORKFLOWS.one.name, windowed({ n: 2 }))) === "a workflow run of the batch ended before it started by the log's stamps" && why(workflowRunsOf(backwards, WORKFLOWS.one.name, windowed({ n: 1, to: T0 + 1200 }))) === "read");
-  expect("two workflows under the name that both ran inside a batch's clock leave it not read, whatever its count; one that ran at another time does not", why(workflowRunsOf(twins, WORKFLOWS.one.name, windowed({ n: 2 }))) === "more than one workflow under the name ran inside the batch's clock" && why(workflowRunsOf(twins, WORKFLOWS.one.name, windowed({ n: 1 }))) === "more than one workflow under the name ran inside the batch's clock" && why(workflowRunsOf(twins, WORKFLOWS.one.name, windowed({ n: 1, to: T0 + 1200 }))) === "read" && why(workflowRunsOf(twins, WORKFLOWS.two.name, windowed({ n: 0 }))) === "the batch had no call");
+  const ODD = "a workflow run of the batch has two starts, two ends or two names in the log";
+  const zeroLong = readEventLog([...runLines("one", 1, 1000, 0), ...runLines("one", 2, 1300, -1)].join("\n"));
+  const twoStarts = [...runLines("one", 1, 1200, 9), event("n8n.workflow.started", 1500, of("one", 1)), ...runLines("one", 2, 1700, 9)];
+  const twoEndsOnOneStamp = [...runLines("one", 1, 1200, 9), event("n8n.workflow.failed", 1209, of("one", 1))];
+  const laterEnd = [...runLines("one", 1, 1200, 9), event("n8n.workflow.failed", 1900, of("one", 1))];
+  const acrossBatches = readEventLog([...runLines("one", 1, 1200, 9), event("n8n.workflow.started", 3200, of("one", 1)), ...runLines("one", 2, 3300, 9)].join("\n"));
+  const bothWays = (lines: string[], batch: Summary) => [lines, [...lines].reverse()].map((l) => why(workflowRunsOf(readEventLog(l.join("\n")), WORKFLOWS.one.name, batch))).join(" | ");
+  expect("a batch that holds a run with two starts or two ends is not read, whichever order the text has them in, an end on the very stamp of the other too: no figure is made by choosing one", bothWays(twoStarts, windowed({ n: 2 })) === `${ODD} | ${ODD}` && bothWays(twoEndsOnOneStamp, windowed({ n: 1 })) === `${ODD} | ${ODD}` && bothWays(laterEnd, windowed({ n: 1 })) === `${ODD} | ${ODD}` && why(workflowRunsOf(acrossBatches, WORKFLOWS.one.name, windowed({ n: 1 }))) === ODD && why(workflowRunsOf(acrossBatches, WORKFLOWS.one.name, windowed({ n: 2, from: T0 + 3000, to: T0 + 4000 }))).startsWith("1 workflow run(s) started inside the batch's clock, for 2 call(s)"));
+  const named = (id: number, at: number, startName: string | undefined, endName: string | undefined) => [event("n8n.workflow.started", at, { executionId: id, workflowId: startName ? WF_IDS.one : undefined, workflowName: startName }), event("n8n.workflow.success", at + 9, { executionId: id, workflowId: endName ? WF_IDS.one : undefined, workflowName: endName })];
+  expect("a run's name is taken from whichever of its lines has it, whatever order they come in, and a run whose lines carry two names is not read", bothWays(named(1, 1200, undefined, WORKFLOWS.one.name), windowed({ n: 1 })) === "read | read" && bothWays(named(1, 1200, WORKFLOWS.one.name, undefined), windowed({ n: 1 })) === "read | read" && bothWays(named(1, 1200, WORKFLOWS.one.name, WORKFLOWS.one.name), windowed({ n: 1 })) === "read | read" && bothWays([...runLines("one", 1, 1200, 9), ...named(2, 1400, WORKFLOWS.one.name, undefined)], windowed({ n: 2 })) === "read | read" && why(workflowRunsOf(readEventLog(named(1, 1200, WORKFLOWS.one.name, WORKFLOWS.two.name).join("\n")), WORKFLOWS.one.name, windowed({ n: 1 }))) === ODD && readEventLog([event("n8n.workflow.started", 1200, of("one", 1)), event("n8n.workflow.success", 1209, { executionId: 1, workflowId: "another", workflowName: WORKFLOWS.one.name })].join("\n")).runs[0].odd && !readEventLog([event("n8n.workflow.started", 1200, of("one", 1)), event("n8n.workflow.success", 1209, of("one", 1))].join("\n")).runs[0].odd);
+  expect("a run of no length is read as one of 0 ms, and a run stamped as ended a millisecond before it started is refused", why(workflowRunsOf(zeroLong, WORKFLOWS.one.name, windowed({ n: 1, to: T0 + 1200 }))) === "read" && JSON.stringify(workflowRunsOf(zeroLong, WORKFLOWS.one.name, windowed({ n: 1, to: T0 + 1200 }))) === '{"n":1,"p50":0,"p95":0,"max":0,"samples":[0]}' && why(workflowRunsOf(zeroLong, WORKFLOWS.one.name, windowed({ n: 2 }))) === "a workflow run of the batch ended before it started by the log's stamps");
+  expect("no figure is made from a part of a batch: a run that failed or has no end leaves it not read, and so does a run stamped as ended before it started", why(workflowRunsOf(unendedLog, WORKFLOWS.one.name, windowed({}))) === "2 of the batch's workflow runs did not end in success by the log" && why(workflowRunsOf(unendedLog, WORKFLOWS.one.name, windowed({ n: 5 }))) === `4 workflow run(s) started inside the batch's clock, for 5 call(s)${ENDS_EARLY}` && why(workflowRunsOf(backwards, WORKFLOWS.one.name, windowed({ n: 2 }))) === "a workflow run of the batch ended before it started by the log's stamps" && why(workflowRunsOf(backwards, WORKFLOWS.one.name, windowed({ n: 1, to: T0 + 1200 }))) === "read");
+  expect("two workflows under the name that both ran inside a batch's clock leave it not read, whatever its count; one that ran after the clock, or before it, does not", why(workflowRunsOf(twins, WORKFLOWS.one.name, windowed({ n: 2 }))) === "more than one workflow under the name ran inside the batch's clock" && why(workflowRunsOf(twins, WORKFLOWS.one.name, windowed({ n: 1 }))) === "more than one workflow under the name ran inside the batch's clock" && why(workflowRunsOf(twins, WORKFLOWS.one.name, windowed({ n: 1, to: T0 + 1200 }))) === "read" && why(workflowRunsOf(twins, WORKFLOWS.one.name, windowed({ n: 1, from: T0 + 1200 }))) === "read" && why(workflowRunsOf(twins, WORKFLOWS.two.name, windowed({ n: 0 }))) === "the batch had no call");
 
   // The timings with their workflow runs: twenty calls a batch, each turn ten seconds after the last. A batch's
   // twenty times are all different, so that its p50, its p95 and its longest are three values: for `one` 1 to 20
@@ -1123,7 +1181,7 @@ async function selfCheck(): Promise<void> {
   const flightSeen = [...IN_FLIGHT].reverse();
   expect("each n8n turn gets its two batches' workflow runs, the warming runs in neither, and a turn that reaches no n8n gets none", whole.missing === 0 && JSON.stringify(turnOf(whole.timings, 1, "one").workflowRuns) === JSON.stringify({ oneAtATime: { n: 20, p50: 10, p95: 19, max: 20, samples: TIMES.one }, atATime: { n: 20, p50: 39, p95: 48, max: 49, samples: flightSeen } }) && JSON.stringify(turnOf(whole.timings, 2, "two").workflowRuns?.oneAtATime) === JSON.stringify({ n: 20, p50: 20, p95: 38, max: 40, samples: TIMES.two }) && !("workflowRuns" in turnOf(whole.timings, 1, "core")) && !("workflowRuns" in turnOf(whole.timings, 2, "hop-core")));
   expect("what was read of the log is kept as counts: its lines, the ones not read, and the two workflows' runs, one known by its start or its end alone among them, and no other workflow's", JSON.stringify(whole.timings.eventLog) === '{"lines":679,"unread":1,"workflowRuns":170}' && whole.timings.timings.length === 8 && whole.timings.run === small.run);
-  expect("a turn keeps everything else it had: the time it began, its batches, its load", whole.timings.timings.every((x, i) => x.began === small.timings[i].began && x.loadBefore === small.timings[i].loadBefore && x.oneAtATime === small.timings[i].oneAtATime && x.warmFailed === 0) && report(whole.timings).includes("| 1 | caller → hop → n8n: trigger → two brain calls → answer | +41 s | 20 | 40.0 | 99.9 |"));
+  expect("a turn keeps everything else it had: the time it began, its two batches, its load", whole.timings.timings.every((x, i) => x.began === small.timings[i].began && x.loadBefore === small.timings[i].loadBefore && x.oneAtATime === small.timings[i].oneAtATime && x.atATime === small.timings[i].atATime && x.warmFailed === 0) && report(whole.timings).includes("| 1 | caller → hop → n8n: trigger → two brain calls → answer | +41 s | 20 | 40.0 | 99.9 |"));
   // Round 2's `two` is the seventh turn timed: its second one-at-a-time run's lines are taken out.
   const gap = smallLines.map((lines, i) => (i === 6 ? [...lines.slice(0, 12), ...lines.slice(16)] : lines)).flat().join("\n");
   const holed = withWorkflowRuns(small, readEventLog(gap));
@@ -1139,15 +1197,15 @@ async function selfCheck(): Promise<void> {
   expect("beside the bar the workflow runs listed are those of the turns that were timings, as the whole call's are", lineOf(report(holedRed.timings), "two").endsWith("1 more turn(s) had a failed call or no p95 and is not counted. A turn at or under the bar here does not show the built path under it. The workflow run's own p95 in that turn, in ms by n8n's event log: 38."));
   const readText = report(whole.timings);
   expect("with the log read, the report has a row for each n8n turn and no other, the whole call's p50 and p95 beside the workflow run's p50, p95 and longest, each its own figure, one at a time and in flight", readText.includes("| Round | Shape | One at a time, the whole call: p50 | p95 | the workflow run: p50 | p95 | max | 8 at a time, the whole call: p50 | p95 | the workflow run: p50 | p95 | max |") && readText.includes("| 1 | `one` | 40.0 | 60.0 | 10 | 19 | 20 | 200.0 | 300.0 | 39 | 48 | 49 |") && readText.includes("| 2 | `two` | 40.0 | 100.0 | 20 | 38 | 40 | 200.0 | 300.0 | 39 | 48 | 49 |") && readText.split("\n").filter((l) => /^\| [12] \| `/.test(l)).length === 4 && !readText.includes("was not read") && !readText.includes("were not read"));
-  const PARAGRAPH = "A workflow run's time is n8n's own, by its event log: from the event that the workflow started to the event that it ended, in whole milliseconds as n8n stamps them. It is part of the whole call, which the caller times. A batch's workflow runs are the ones that started inside the batch's own clock, which is the caller's and is taken to be n8n's too, the two being containers on one host. They are read only when they are as many as the batch's calls and each ended in success. The event log is no published contract of n8n's: ";
-  expect("the report says what a workflow run's time is, whose clock a batch's runs are found by, that the log is no contract of n8n's, and what was read of it", readText.includes(`${PARAGRAPH}it was read as this run's n8n writes it (679 line(s), 1 of them not read; 170 workflow run(s) of the two workflows).`));
+  const PARAGRAPH = "A workflow run's time is n8n's own, by its event log: from the event that the workflow started to the event that it ended, in whole milliseconds as n8n stamps them. It is part of the whole call, which the caller times. A batch's workflow runs are the ones that started inside the batch's own clock, which is the caller's and is taken to be n8n's too, the two being containers on one host. They are read only when they are as many as the batch's calls and each ended in success. No figure is set for the workflow run, and this report holds it to none. The event log is no published contract of n8n's: ";
+  expect("the report says what a workflow run's time is, whose clock a batch's runs are found by, that no figure is set for it, that the log is no contract of n8n's, and what was read of it", readText.includes(`${PARAGRAPH}it was read as this run's n8n writes it (679 line(s), 1 of them not read; 170 workflow run(s) of the two workflows).`));
   const emptyText = report(withWorkflowRuns(small, readEventLog("")).timings);
-  expect("a log of which no line reached the kit is said to be that, and every batch says so", emptyText.includes(`${PARAGRAPH}no line of it reached the kit for this run.`) && !emptyText.includes("it was read as") && emptyText.split("\n").filter((l) => l.endsWith(`the workflow runs were not read: ${NO_LINE}.`)).length === 8 && withWorkflowRuns(small, readEventLog("")).missing === 8);
+  expect("a log of which no line reached the kit is said to be that, and every batch says so; a log of one line that is no event is said to have been read, with its counts", emptyText.includes(`${PARAGRAPH}no line of it reached the kit for this run.`) && !emptyText.includes("it was read as") && emptyText.split("\n").filter((l) => l.endsWith(`the workflow runs were not read: ${NO_LINE}.`)).length === 8 && withWorkflowRuns(small, readEventLog("")).missing === 8 && report(withWorkflowRuns(small, readEventLog("not an event")).timings).includes(`${PARAGRAPH}it was read as this run's n8n writes it (1 line(s), 1 of them not read; 0 workflow run(s) of the two workflows).`));
   expect("each line beside the bar ends with the workflow run's own p95 of its turns, and not its longest", lineOf(readText, "one").endsWith(`${CAVEAT} The workflow run's own p95 in those turns, in ms by n8n's event log: 19, 19.`) && lineOf(readText, "two").endsWith(`${CAVEAT} The workflow run's own p95 in those turns, in ms by n8n's event log: 38, 38.`) && lineOf(report({ ...whole.timings, rounds: 1, timings: whole.timings.timings.filter((x) => x.round === 1) }), "one").endsWith("The workflow run's own p95 in that turn, in ms by n8n's event log: 19."));
   const holedText = report(holed.timings), flightGapText = report(flightGap.timings);
   expect("a batch whose workflow runs were not read is marked in its row and beside the bar, and why is said in a line of its own, for a batch in flight too", holedText.includes("| 2 | `two` | 40.0 | 100.0 | not read | not read | not read | 200.0 | 300.0 | 39 | 48 | 49 |") && lineOf(holedText, "two").endsWith("in ms by n8n's event log: 38, not read.") && holedText.includes(`- Round 2 \`two\`, one at a time: the workflow runs were not read: ${NINETEEN}.`) && holedText.split("\n").filter((l) => l.includes("were not read")).length === 1 && flightGapText.includes("| 1 | `one` | 40.0 | 60.0 | 10 | 19 | 20 | 200.0 | 300.0 | not read | not read | not read |") && flightGapText.includes(`- Round 1 \`one\`, 8 at a time: the workflow runs were not read: ${NINETEEN}.`) && flightGapText.split("\n").filter((l) => l.includes("were not read")).length === 1 && lineOf(flightGapText, "one").endsWith("in ms by n8n's event log: 19, 19."));
   const holedRedText = report(holedRed.timings);
-  expect("a turn that is no timing is marked so in every cell of the second table, the workflow run's too, and is not listed among the batches not read", holedRedText.includes("| 2 | `two` | no timing | no timing | no timing | no timing | no timing | no timing | no timing | no timing | no timing | no timing |") && holedRedText.includes("| 1 | `two` | 40.0 | 99.9 | 20 | 38 | 40 | 200.0 | 300.0 | 39 | 48 | 49 |") && !holedRedText.includes("were not read"));
+  expect("a turn that is no timing is marked so in every cell of the second table, the workflow run's too, and is not listed among the batches not read", holedRedText.split("\n").includes("| 2 | `two` | no timing | no timing | no timing | no timing | no timing | no timing | no timing | no timing | no timing | no timing |") && holedRedText.includes("| 1 | `two` | 40.0 | 99.9 | 20 | 38 | 40 | 200.0 | 300.0 | 39 | 48 | 49 |") && !holedRedText.includes("were not read"));
   // A report that throws is a failed row here, not a self-check that stops.
   const tried = (make: () => string) => { try { return make(); } catch { return "the report threw"; } };
   const unkept = tried(() => report({ ...crafted, eventLog: { lines: 5, unread: 0, workflowRuns: 0 } }));
@@ -1160,6 +1218,14 @@ async function selfCheck(): Promise<void> {
   expect("a turn that ended after its warming calls is said where the report opens, one turn or more, and its row is no timing with its failed calls", oneEarly.startsWith("### The n8n round trip (SMD-5545)\n\n**30 call(s) failed, so this run is red: count it for neither shape.** A turn with a failed call, a warming one too, is no timing and is marked below. 1 turn(s) ended after the warming calls, every one of which had failed: the timed calls of that turn were not made.\n") && twoEarly.includes("**60 call(s) failed, so this run is red: count it for neither shape.** A turn with a failed call, a warming one too, is no timing and is marked below. 2 turn(s) ended after the warming calls, every one of which had failed: the timed calls of those turns were not made.") && oneEarly.includes("| 1 | caller → hop → n8n: trigger → two brain calls → answer | +41 s | 0 | no timing | no timing | no timing | no timing | 0 | no timing | no timing | no timing | 30 | 0.1 0.4 0.3 |") && !sad.includes("ended after the warming calls"));
   const earlyRuns = withWorkflowRuns(withTwo((x) => (x.round === 1 ? { ...x, warmFailed: 30, endedEarly: true, oneAtATime: noCalls, atATime: noCalls } : x), small), readEventLog(smallLines.flat().join("\n")));
   expect("a turn that ended early has no batch to read, which is said for what it is and is not counted missing, and it is still marked as ended early", earlyRuns.missing === 0 && why(turnOf(earlyRuns.timings, 1, "two").workflowRuns!.oneAtATime) === "the turn ended after its warming calls, so the batch was not made" && why(turnOf(earlyRuns.timings, 1, "two").workflowRuns!.atATime) === "the turn ended after its warming calls, so the batch was not made" && why(turnOf(earlyRuns.timings, 2, "two").workflowRuns!.oneAtATime) === "read" && turnOf(earlyRuns.timings, 1, "two").endedEarly === true && turnOf(earlyRuns.timings, 1, "two").warmFailed === 30);
+
+  expect("a timings file no turn of which reaches a timed workflow is refused, with the names looked for, and one that has such a turn is not", unreadable(small) === null && unreadable(crafted) === null && unreadable({ ...crafted, timings: crafted.timings.filter((x) => x.shape === "core" || x.shape === "hop-core") }) === 'no turn of the timings file reaches a workflow this kit times ("Round trip: one brain call", "Round trip: two brain calls"): its workflow runs are not read' && unreadable({ ...crafted, timings: crafted.timings.map((x) => ({ ...x, shape: "example" as Shape })) }) !== null && unreadable({ ...crafted, timings: [] }) !== null && unreadable({} as Timings) !== null);
+
+  // The reader as another step would use it: a workflow of another name, and a batch that is four fields. That
+  // the two functions are exported is read from this file's own text: a file cannot import itself while it runs.
+  const exported = [...readFileSync(fileURLToPath(import.meta.url), "utf8").matchAll(/^export (?:async )?(?:function|const|class|let|var) (\w+)/gm)].map((m) => m[1]);
+  const exampleLines = [0, 1, 2].flatMap((k) => [event("n8n.workflow.started", 1100 + k * 100, { executionId: k + 1, workflowId: "wfExample", workflowName: "Example: one step" }), event("n8n.workflow.success", 1100 + k * 100 + 5 + k, { executionId: k + 1, workflowId: "wfExample", workflowName: "Example: one step" })]);
+  expect("the reader's two functions are exported for another step and nothing else of the kit is; it reads a workflow of any name for a batch given as its count, its failures and its clock", exported.sort().join() === "readEventLog,workflowRunsOf" && JSON.stringify(workflowRunsOf(readEventLog(exampleLines.join("\n")), "Example: one step", { n: 3, failed: 0, from: T0 + 1000, to: T0 + 2000 })) ==='{"n":3,"p50":6,"p95":7,"max":7,"samples":[5,6,7]}' && why(workflowRunsOf(readEventLog(exampleLines.join("\n")), WORKFLOWS.one.name, { n: 3, failed: 0, from: T0 + 1000, to: T0 + 2000 })).startsWith("0 workflow run(s)"));
 
   // Several runs side by side: the first with its workflow runs read, the second without, the third red.
   const redRun = asRead(withTwo((x) => (x.round === 2 ? { ...x, warmFailed: 3 } : x)));
@@ -1183,7 +1249,7 @@ async function selfCheck(): Promise<void> {
   const lacking: Timings = { ...crafted, atATime: 4, rounds: 3, timings: [...crafted.timings.filter((x) => !(x.round === 2 && x.shape === "core")), { ...turnOf(crafted, 1, "one"), round: 3 }] };
   const uneven = sideBySide([crafted, lacking]);
   expect("a file's row order changes nothing; a turn a file lacks is said not to be there, a run with a third round has a third column, and runs with other numbers in flight are headed so", sideBySide([crafted, reversed]) === sideBySide([crafted, crafted]) && rowOf(uneven, "Shape")[0] === "| Shape | Run 1, round 1 | Run 1, round 2 | Run 2, round 1 | Run 2, round 2 | Run 2, round 3 |" && rowOf(uneven, "`core`")[0] === "| `core` | 40.0 / 60.0 (55.0 to 67.0) | 40.0 / 60.0 (55.0 to 67.0) | 40.0 / 60.0 (55.0 to 67.0) | not there | not there |" && rowOf(uneven, "`one`")[0].endsWith("| 40.0 / 60.0 (55.0 to 67.0) |") && uneven.includes("With each run's own number in flight, the whole call: p50 / p95, in milliseconds.") && side.includes("With 8 in flight, the whole call: p50 / p95, in milliseconds.") && uneven.includes("| A turn's calls: warming, one at a time, in flight together | 30, 300, 300 with 8 in flight | 30, 300, 300 with 4 in flight |"));
-  expect("side by side says how a cell is read and that the stand-in shows nothing of the built path, and pools no turn", side.includes("A column is one run's round, and a cell one shape's turn in it: \"no timing\" is a turn with a failed call or no p95, \"not there\" a turn the file does not have. What is timed stands in for part of the path the bar is set for, so a count at or under the bar here does not show the built path under it.") && side.includes("One at a time, the whole call: p50 / p95 (p95's interval), in milliseconds.") && side.includes("One at a time, the workflow run by n8n's event log: p50 / p95 / the longest, in whole milliseconds as n8n stamps them.") && side.includes("With 8 in flight, the workflow run by n8n's event log: p50 / p95 / the longest, in whole milliseconds.") && uneven.includes("With each run's own number in flight, the workflow run by n8n's event log: p50 / p95 / the longest, in whole milliseconds.") && !side.includes("pooled"));
+  expect("side by side says how a cell is read and that the stand-in shows nothing of the built path, and pools no turn", side.includes("A column is one run's round, and a cell one shape's turn in it: \"no timing\" is a turn with a failed call or no p95, \"not there\" a turn the file does not have, \"not read\" a batch whose workflow runs the kit could not read (that run's own report says why), and \"log not read\" a file n8n's event log was not read for. What is timed stands in for part of the path the bar is set for, so a count at or under the bar here does not show the built path under it.") && side.includes("One at a time, the whole call: p50 / p95 (p95's interval), in milliseconds.") && side.includes("One at a time, the workflow run by n8n's event log: p50 / p95 / the longest, in whole milliseconds as n8n stamps them.") && side.includes("With 8 in flight, the workflow run by n8n's event log: p50 / p95 / the longest, in whole milliseconds.") && uneven.includes("With each run's own number in flight, the workflow run by n8n's event log: p50 / p95 / the longest, in whole milliseconds.") && !side.includes("pooled"));
 
   // The flags.
   const refused = (argv: string[]) => { const p = parseArgs(argv); return "refused" in p ? p.refused : ""; };
@@ -1218,7 +1284,10 @@ if (import.meta.main) {
   } else if (mode === "--workflow-runs") {
     // The log comes on stdin and goes no further: what is printed is the timings, with each batch's workflow
     // runs as milliseconds and a count of the log's lines.
-    const { timings, missing } = withWorkflowRuns(JSON.parse(readFileSync(rest[0], "utf8")) as Timings, readEventLog(await Bun.stdin.text()));
+    const timed = JSON.parse(readFileSync(rest[0], "utf8")) as Timings;
+    const refusal = unreadable(timed);
+    if (refusal) { console.error(refusal); process.exit(2); }
+    const { timings, missing } = withWorkflowRuns(timed, readEventLog(await Bun.stdin.text()));
     console.log(JSON.stringify(timings));
     console.error(`n8n's event log: ${timings.eventLog?.lines} line(s), ${timings.eventLog?.unread} of them not read, ${timings.eventLog?.workflowRuns} workflow run(s) of the two workflows; ${missing} batch(es) of the turns that were timings not read`);
     if (missing) process.exit(1);

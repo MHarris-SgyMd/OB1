@@ -32,9 +32,10 @@
 # artifact (timings.json with every timed call's milliseconds, report.md,
 # facts.txt). Since SMD-5639 they have n8n's own time for each workflow run
 # beside the whole call's, read from n8n's event log after the timing: the
-# log is piped to the kit, which keeps each run's milliseconds and nothing
-# else of it, and a batch it could not read fails the step after the report
-# is written. A run says its own address, what started it and on which ref,
+# log is piped to the kit, which keeps each run's milliseconds, a count of
+# the log's lines, of the lines not read and of the two workflows' runs, and
+# nothing else of it. A batch it could not read fails the step after the
+# report is written. A run says its own address, what started it and on which ref,
 # which runner it had and its CPU, how
 # long n8n's image took to pull and n8n to be healthy from its start, and how
 # long after n8n's start and after its being healthy the timing began. Each

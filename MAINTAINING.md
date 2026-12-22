@@ -574,7 +574,8 @@ not wait on it.
   fails, after the report is written, when n8n's event log could not be
   read for a batch (SMD-5639): that run is not red, its whole-call figures
   stand, and the report says which batch and why (or, if the kit itself
-  stopped, only that the log was not read: the job's log has why). A step
+  stopped or left no whole answer, only that the log was not read: the
+  job's log may say why, just above the report). A step
   that
   failed before the timing leaves no summary: read its log. If n8n's image is
   slow to pull or is refused, say so on SMD-5545, or on a new ticket once it
@@ -591,8 +592,8 @@ not wait on it.
   log, read after the timing, gives n8n's own time for each workflow run,
   from its start to its end in whole milliseconds, and the report has it
   beside the whole call for each n8n turn. The log is piped to the kit and
-  nothing of it is kept but those milliseconds and three counts of its
-  lines. It is n8n's own file and no
+  nothing of it is kept but those milliseconds and three counts: its lines,
+  the lines not read, and the two workflows' runs. It is n8n's own file and no
   published contract: after n8n's pin moves, read a run's report before
   trusting that table.
 - **What a run says of itself:** its address, what started it and on which

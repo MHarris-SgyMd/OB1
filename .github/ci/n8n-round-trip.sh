@@ -64,6 +64,8 @@ fi
 : "${OB1_SMOKE_CAPTURE_KEY:?OB1_SMOKE_CAPTURE_KEY is not set: .github/ci/full-stack-up.sh mints it}"
 
 OUT=${ROUND_TRIP_OUT:-${RUNNER_TEMP:-/tmp}/n8n-round-trip}
+# No slash at its end: a file is written beside this directory, by its name.
+OUT=${OUT%/}
 ENV_FILE=${ROUND_TRIP_ENV_FILE:-$PWD/.env}
 KIT=$(cd ../evals && pwd)/n8n-round-trip.ts
 HOP=ob1-round-trip-hop
@@ -255,18 +257,21 @@ fi
 
 code=0
 log_code=0
+kit_code=0
 kit_printed=yes
 on_egress --rm -e ROUND_TRIP_READ_KEY "$image" --no-install /n8n-round-trip.ts --time --calls "$CALLS" --rounds "$ROUNDS" --n8n-started "$n8n_started" ${n8n_healthy:+--n8n-healthy "$n8n_healthy"} --settle-asked "$SETTLE" --run "$run" > "$OUT/timings.json" || code=$?
 if [ -s "$OUT/timings.json" ]; then
   # n8n's own time for each workflow run, from its event log (SMD-5639): every
   # file of it, the ones n8n has rotated too, through a pipe to the kit, which
-  # keeps each run's start and end and nothing else. The log holds payloads,
-  # so it is never printed and never written to a file outside n8n's
-  # container. The kit prints the timings again with the workflow runs, to a
-  # file beside the directory that is kept and not in it, which then takes the
-  # caller's file's place. If the kit prints nothing, the caller's timings
-  # stay as they are and the report says the log was not read. A step cut off
-  # here leaves the caller's timings, whole, under their own name.
+  # prints each run's milliseconds and three counts and nothing else of it.
+  # The log holds payloads, so it is never printed and never written to a
+  # file outside n8n's container. The kit prints the timings again with the
+  # workflow runs, to a file beside the directory that is kept and not in it.
+  # That file takes the caller's file's place only when it is one whole JSON
+  # value, which is how the kit prints its answer. If the kit left nothing,
+  # or a part, the caller's timings stay as they are, the report says the log
+  # was not read, and the step fails whatever status the kit gave. A step cut
+  # off here leaves the caller's timings, whole, under their own name.
   #
   # The kit's status is the one that counts: it is non-zero when a batch of a
   # turn that was a timing was not read, whatever stopped the log reaching it.
@@ -277,9 +282,16 @@ if [ -s "$OUT/timings.json" ]; then
   docker exec "$n8n_container" sh -c 'cat /home/node/.n8n/n8nEventLog*.log' | host_bun "$KIT" --workflow-runs "$OUT/timings.json" > "$with_runs"
   statuses=("${PIPESTATUS[@]}")
   set -e
-  log_code=${statuses[1]}
+  kit_code=${statuses[1]}
+  log_code=$kit_code
   [ "${statuses[0]}" -eq 0 ] || echo "docker exec exited ${statuses[0]} as it read n8n's event log out of n8n's container"
-  if [ -s "$with_runs" ]; then mv "$with_runs" "$OUT/timings.json"; else kit_printed=no; rm -f "$with_runs"; fi
+  if [ -s "$with_runs" ] && host_bun -e 'JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))' "$with_runs" 2> /dev/null; then
+    mv "$with_runs" "$OUT/timings.json"
+  else
+    kit_printed=no
+    rm -f "$with_runs"
+    [ "$log_code" -ne 0 ] || log_code=1
+  fi
   { host_bun "$KIT" --report "$OUT/timings.json"; echo; echo '```'; cat "$OUT/facts.txt"; echo '```'; } | tee "$OUT/report.md"
   [ -z "${GITHUB_STEP_SUMMARY:-}" ] || cat "$OUT/report.md" >> "$GITHUB_STEP_SUMMARY"
 fi
@@ -287,7 +299,7 @@ fi
 if [ "$log_code" -ne 0 ] && [ "$kit_printed" = yes ]; then
   echo "::error title=n8n round trip::a batch's workflow runs were not read from n8n's event log (the kit exited $log_code): the report says which batch and why, beside the whole call's figures as the caller timed them"
 elif [ "$log_code" -ne 0 ]; then
-  echo "::error title=n8n round trip::the kit exited $log_code reading n8n's event log and printed nothing: the report has the caller's timings alone and names no batch, and the lines above the report say what stopped the kit"
+  echo "::error title=n8n round trip::the kit left no whole answer as it read n8n's event log (it exited $kit_code): the report has the caller's timings alone and names no batch, and the lines above the report may say what stopped the kit"
 fi
 [ "$code" -eq 0 ] || exit "$code"
 exit "$log_code"
