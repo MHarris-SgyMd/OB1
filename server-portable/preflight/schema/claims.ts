@@ -596,14 +596,14 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
                    ARRAY(SELECT g.o || ' ' || g.p FROM (VALUES ${SUPPORT_GRANTS.map(([o, p]) => `('${o}', '${p}')`).join(", ")}) g(o, p)
                           -- CASE, not OR, as the deliverables row's: the text form raises for an object not there.
                           WHERE CASE WHEN to_regclass('public.' || g.o) IS NULL THEN true ELSE NOT has_table_privilege('public.' || g.o, g.p) END) AS ungranted,
-                   -- 180 (SMD-5472): its helper stands; the reads that should call it, by their marker and the view's text.
-                   to_regprocedure('public.ob1_forget_stripped(uuid, uuid)') IS NOT NULL AS has_180,
+                   -- 181 (SMD-5472): its helper stands; the reads that should call it, by their marker and the view's text.
+                   to_regprocedure('public.ob1_forget_stripped(uuid, uuid)') IS NOT NULL AS has_181,
                    ARRAY(SELECT x.n FROM (VALUES
                             ('support_of', (SELECT p.prosrc LIKE '%ob1:support-reads-forgotten-sources%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.support_of(uuid)'))),
                             ('support_dependents', (SELECT p.prosrc LIKE '%ob1:support-reads-forgotten-sources%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.support_dependents(uuid,integer)'))),
                             ('thought_support_entries', pg_get_viewdef(to_regclass('public.thought_support_entries')) LIKE '%ob1_forget_stripped%')
-                          ) x(n, ok) WHERE x.ok IS NOT TRUE) AS before_180`)
-      .then((r) => r as (GrantsRow & { has_view: boolean; has_180: boolean; before_180: string[] })[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+                          ) x(n, ok) WHERE x.ok IS NOT TRUE) AS before_181`)
+      .then((r) => r as (GrantsRow & { has_view: boolean; has_181: boolean; before_181: string[] })[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
     const sp = Array.isArray(sRows) ? sRows[0] : null;
     const missing = sp ? [...sp.missing, ...(sp.has_view ? [] : ["the view thought_support_entries"])] : [];
     if (!sp) {
@@ -613,11 +613,11 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
     } else if (missing.length) {
       add("support", "fail", `migration 173's ${missing.join(", ")} missing under 173's signature; capture_thought's and update_thought's support, thought_support and thought_dependents call them`,
           ledgerRemedy("173", "Apply db/migrations/173_support_records.sql."));
-    } else if (sp.has_180 && sp.before_180.length) {
-      // 173 applied by hand where 180 stands (SMD-5472): the reads are 173's again, and a source a forget stripped
+    } else if (sp.has_181 && sp.before_181.length) {
+      // 173 applied by hand where 181 stands (SMD-5472): the reads are 173's again, and a source a forget stripped
       // from a thought's derived_from vanishes from them instead of reading forgotten.
-      add("support", "warn", `${sp.before_180.join(", ")} ${sp.before_180.length === 1 ? "is" : "are"} 173's where 180 stands: a re-applied 173 put ${sp.before_180.length === 1 ? "it" : "them"} back, so a source a forget stripped from a thought's derived_from vanishes from the support reading instead of reading forgotten`,
-          ledgerRemedy("180", "Apply db/migrations/180_forget_and_support.sql."));
+      add("support", "warn", `${sp.before_181.join(", ")} ${sp.before_181.length === 1 ? "is" : "are"} 173's where 181 stands: a re-applied 173 put ${sp.before_181.length === 1 ? "it" : "them"} back, so a source a forget stripped from a thought's derived_from vanishes from the support reading instead of reading forgotten`,
+          ledgerRemedy("181", "Apply db/migrations/181_forget_and_support.sql."));
     } else if (sp.ungranted?.length) {
       // support_dependents reads thought_facets and thoughts alone; support_of reads thought_facets, the
       // supersession pointers and the forgotten ledger; record_support reads all three (support_of among them)

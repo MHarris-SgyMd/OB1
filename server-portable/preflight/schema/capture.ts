@@ -89,14 +89,14 @@ const THEN_139 = ` Then apply db/migrations/139_forget_thought.sql and db/migrat
 const THEN_139_ALONE = ` Then apply db/migrations/139_forget_thought.sql — ${FORGET_GATE_WHY}`;
 
 /**
- * 180 (SMD-5472) last defines forget_thought (144's wrapper, with the support records resting on a forgotten thought
+ * 181 (SMD-5472) last defines forget_thought (144's wrapper, with the support records resting on a forgotten thought
  * listed), support_of, support_dependents and thought_support_entries (173's, reading a source a forget stripped
- * back from the ledger): 144 or 173 applied by hand puts back a body without that. So wherever 180 stands, a remedy
- * that applies 144 or 173 names 180 after it; 139's tail then says what 144 still does (THEN_139_UNDER_180).
+ * back from the ledger): 144 or 173 applied by hand puts back a body without that. So wherever 181 stands, a remedy
+ * that applies 144 or 173 names 181 after it; 139's tail then says what 144 still does (THEN_139_UNDER_181).
  */
-const THEN_180 = " Then apply db/migrations/180_forget_and_support.sql — it last defines forget_thought, support_of, support_dependents and thought_support_entries, which 144 and 173 also hold, so 144 or 173 applied alone puts back a forget that names no support record resting on the forgotten thought, or a support reading in which a source a forget stripped from derived_from vanishes";
+const THEN_181 = " Then apply db/migrations/181_forget_and_support.sql — it last defines forget_thought, support_of, support_dependents and thought_support_entries, which 144 and 173 also hold, so 144 or 173 applied alone puts back a forget that names no support record resting on the forgotten thought, or a support reading in which a source a forget stripped from derived_from vanishes";
 
-const THEN_139_UNDER_180 = ` Then apply db/migrations/139_forget_thought.sql and db/migrations/144_forget_thought_definer.sql — ${FORGET_GATE_WHY}; and 144 last defines ob1_forgetting and makes forget_thought run as its owner, which 139 also holds, so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks`;
+const THEN_139_UNDER_181 = ` Then apply db/migrations/139_forget_thought.sql and db/migrations/144_forget_thought_definer.sql — ${FORGET_GATE_WHY}; and 144 last defines ob1_forgetting and makes forget_thought run as its owner, which 139 also holds, so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks`;
 
 /**
  * 073 also holds upsert_thought, which 080 last defines (SMD-2539), and
@@ -320,7 +320,7 @@ export async function check(ctx: Context, s: Base) {
                  EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                           WHERE n.nspname = 'public' AND p.proname = 'ob1_close_windows') AS has179,
                  EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-                          WHERE n.nspname = 'public' AND p.proname = 'ob1_forget_stripped') AS has180`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean; has169: boolean; has173: boolean; has179: boolean; has180: boolean }[];
+                          WHERE n.nspname = 'public' AND p.proname = 'ob1_forget_stripped') AS has181`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean; has169: boolean; has173: boolean; has179: boolean; has181: boolean }[];
   /** The refusal trigger is from before 139 where 139's table stands: every forget fails. */
   const gateBehind = laterFiles.has139 && !laterFiles.gate139;
   /**
@@ -353,10 +353,10 @@ export async function check(ctx: Context, s: Base) {
     // holds what each made (laterFiles), as APPLY_067_PARTS names 151:
     // on a brain before 139 its guard would refuse a hand apply, and an
     // unread ledger cannot say which brain this is.
-    // 180 after 144 and after 173 (SMD-5472), where it stands: it last defines forget_thought, which 144 holds, and
+    // 181 after 144 and after 173 (SMD-5472), where it stands: it last defines forget_thought, which 144 holds, and
     // the support reads 173 holds.
-    const last180 = laterFiles.has180 && byHand("180") ? [THEN_180] : [];
-    const forget = laterFiles.has139 ? (laterFiles.has144 ? (last180.length > 0 ? [THEN_139_UNDER_180, ...last180] : [THEN_139]) : [THEN_139_ALONE]) : [];
+    const last181 = laterFiles.has181 && byHand("181") ? [THEN_181] : [];
+    const forget = laterFiles.has139 ? (laterFiles.has144 ? (last181.length > 0 ? [THEN_139_UNDER_181, ...last181] : [THEN_139]) : [THEN_139_ALONE]) : [];
     // 073's files likewise where 073 stands, and the ledger, if read,
     // records it (review pass 1: by the ledger alone, an unread one
     // named them on a brain at 053, where 073's guard refuses).
@@ -369,7 +369,7 @@ export async function check(ctx: Context, s: Base) {
     // went with a hand-applied 053).
     // 173 after 169 (SMD-3896): it last defines the validator 042, 134 and 169 hold, so 169's tail then says
     // what 169 still last defines.
-    const last173 = laterFiles.has173 && byHand("173") ? [THEN_173, ...last180] : [];
+    const last173 = laterFiles.has173 && byHand("173") ? [THEN_173, ...last181] : [];
     const last169 = laterFiles.has169 && byHand("169") ? [last173.length > 0 ? THEN_169_UNDER_173 : THEN_169, ...last173] : [];
     // 179 last, after any remedy that names 060 (SMD-2011; THEN_179 says why): 060's own, 046's, 055's, and 042's
     // delete remedy (THEN_060_DELETE).
@@ -391,8 +391,8 @@ export async function check(ctx: Context, s: Base) {
       : migration === "042" && (last162.length > 0 || last169.length > 0 || last179.length > 0) ? chain(...last162, ...last169, ...last179)
       : (migration === "079" || migration === "134") && last169.length > 0 ? chain(...last169)
       : migration === "169" && last173.length > 0 ? chain(...last173)
-      // 144 and 173 themselves (the forget definer row's and the support row's remedies): 180 after each.
-      : (migration === "144" || migration === "173") && last180.length > 0 ? chain(...last180)
+      // 144 and 173 themselves (the forget definer row's and the support row's remedies): 181 after each.
+      : (migration === "144" || migration === "173") && last181.length > 0 ? chain(...last181)
       // Likewise 073 before 080: the migrator applies 080 after it on a
       // brain whose ledger stops before 080 (SMD-2539).
       : migration === "073" && byHand("080") ? chain(THEN_080) : apply;

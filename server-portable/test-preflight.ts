@@ -900,14 +900,14 @@ else {
       const reset = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
       await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("144") });
       const wrapper144 = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
-      // 180 (SMD-5472) last defines the wrapper: 144 alone puts back one that lists no support dependents.
-      await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^180_/.test(f) });
+      // 181 (SMD-5472) last defines the wrapper: 144 alone puts back one that lists no support dependents.
+      await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^181_/.test(f) });
       const restored = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
       assert(reset.code === 0 && /!  forget definer\s+forget_thought runs as its caller, not its owner/.test(reset.out) && /144_forget_thought_definer\.sql/.test(reset.out)
-          && /Then apply db\/migrations\/180_forget_and_support\.sql — it last defines forget_thought/.test(fix(reset.out, "forget definer"))
-          && /!  forget definer\s+forget_thought is 144's wrapper where 180 stands: a re-applied 144 put it back/.test(wrapper144.out) && /180_forget_and_support\.sql/.test(fix(wrapper144.out, "forget definer"))
+          && /Then apply db\/migrations\/181_forget_and_support\.sql — it last defines forget_thought/.test(fix(reset.out, "forget definer"))
+          && /!  forget definer\s+forget_thought is 144's wrapper where 181 stands: a re-applied 144 put it back/.test(wrapper144.out) && /181_forget_and_support\.sql/.test(fix(wrapper144.out, "forget definer"))
           && /✓  forget definer\s/.test(restored.out),
-             `139 re-applied: forget_thought its caller's, a warning naming 144 then 180; 144 re-applied: a warning naming 180 (its wrapper lists no support dependents); 180 re-applied: ok (${rowOf(wrapper144.out, "forget definer").slice(0, 120)})`);
+             `139 re-applied: forget_thought its caller's, a warning naming 144 then 181; 144 re-applied: a warning naming 181 (its wrapper lists no support dependents); 181 re-applied: ok (${rowOf(wrapper144.out, "forget definer").slice(0, 120)})`);
     } finally {
       await fg.close();
     }
@@ -3495,11 +3495,11 @@ else {
   // 055 and 060, the writers' last definers, then 139 and 144 (SMD-5098: it
   // said 055 last defined the refusal trigger and named nothing after 060).
   const audit046Fix = fix(reapplied025.out, "audit events");
-  assert([...audit046Fix.matchAll(/db\/migrations\/(\d{3})_\w+\.sql/g)].map((m) => m[1]).join(" ") === "046 055 060 073 080 148 139 144 180 162 179"
+  assert([...audit046Fix.matchAll(/db\/migrations\/(\d{3})_\w+\.sql/g)].map((m) => m[1]).join(" ") === "046 055 060 073 080 148 139 144 181 162 179"
       && /Then apply db\/migrations\/055_capture_event_payload\.sql and db\/migrations\/060_append_then_project\.sql — 055 puts the payload arm in the amendment gate and 060 last defines the audit trigger, which 046 also holds, so 046 alone puts back a trigger that records no payload and a gate with no payload arm\. Then apply db\/migrations\/073_/.test(audit046Fix)
-      && /— 139 last defines the refusal trigger [^\n]* so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks\. Then apply db\/migrations\/180_forget_and_support\.sql — it last defines forget_thought[^\n]*?\. Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]* \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(audit046Fix)
+      && /— 139 last defines the refusal trigger [^\n]* so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks\. Then apply db\/migrations\/181_forget_and_support\.sql — it last defines forget_thought[^\n]*?\. Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]* \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(audit046Fix)
       && !/055 last defines/.test(audit046Fix),
-    `…046's remedy, with no ledger, names 055 and 060, then 073, 080 and 148, then 139 and 144, then 180 (SMD-5472), then 162 (SMD-3339), then 179 (SMD-2011) (${audit046Fix.trim().slice(0, 600)})`);
+    `…046's remedy, with no ledger, names 055 and 060, then 073, 080 and 148, then 139 and 144, then 181 (SMD-5472), then 162 (SMD-3339), then 179 (SMD-2011) (${audit046Fix.trim().slice(0, 600)})`);
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("046") });
   // 046 re-applied over 055 puts 046's audit trigger back: the event shape is
   // whole, the payload is not — a warning naming 055 (SMD-2115); 055
@@ -3516,11 +3516,11 @@ else {
   // hand put back a gate that refuses every forget).
   const namedFiles = (line: string) => [...line.matchAll(/db\/migrations\/(\d{3})_\w+\.sql/g)].map((m) => m[1]).join(" ");
   const audit055Fix = fix(pre055.out, "audit events");
-  assert(namedFiles(audit055Fix) === "055 060 073 080 148 139 144 180 162 179"
-      && /— 139 last defines the refusal trigger \(055's, with the arm under which a forget redacts a forgotten thought's audit rows\), which 008, 046 and 055 also hold, so any of them applied alone puts back a gate that refuses that redaction and every forget fails; and 144 last defines ob1_forgetting and makes forget_thought run as its owner, which 139 also holds, so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks\. Then apply db\/migrations\/180_forget_and_support\.sql — it last defines forget_thought[^\n]*?\. Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]* \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(audit055Fix)
+  assert(namedFiles(audit055Fix) === "055 060 073 080 148 139 144 181 162 179"
+      && /— 139 last defines the refusal trigger \(055's, with the arm under which a forget redacts a forgotten thought's audit rows\), which 008, 046 and 055 also hold, so any of them applied alone puts back a gate that refuses that redaction and every forget fails; and 144 last defines ob1_forgetting and makes forget_thought run as its owner, which 139 also holds, so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks\. Then apply db\/migrations\/181_forget_and_support\.sql — it last defines forget_thought[^\n]*?\. Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]* \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(audit055Fix)
       && /; and 073 last defines the three stamp functions 055 also holds, so 055 alone puts back stamps that write no trust\. Then apply/.test(audit055Fix)
       && audit055Fix.split("bun migrate.ts --reapply").length === 2,
-    `…and with no ledger the 055 remedy names 060, the writers' last definers with 073's stamps, then 139 and 144, then 180 (SMD-5472), then 162 (SMD-3339) and 179 (SMD-2011), saying the order once (${audit055Fix.trim().slice(0, 600)})`);
+    `…and with no ledger the 055 remedy names 060, the writers' last definers with 073's stamps, then 139 and 144, then 181 (SMD-5472), then 162 (SMD-3339) and 179 (SMD-2011), saying the order once (${audit055Fix.trim().slice(0, 600)})`);
   // 046's gate refuses the redaction every forget makes, and 139's table
   // stands: the row says every forget fails (SMD-5098).
   assert(/!  audit events\s+[^\n]*; and the refusal trigger's body is from before 139 \(055, 046 or an earlier file re-applied by hand\): it refuses the UPDATE with which a forget redacts the forgotten thought's audit rows, so every forget fails/.test(pre055.out),
@@ -3558,13 +3558,13 @@ else {
   // apply there (review pass 1).
   const no073 = await schemaHeld("ALTER FUNCTION ob1_declared_trust(jsonb, jsonb, jsonb) RENAME TO ob1_declared_trust_held", "ALTER FUNCTION ob1_declared_trust_held(jsonb, jsonb, jsonb) RENAME TO ob1_declared_trust");
   const no073Fix = fix(no073.out, "audit events");
-  assert(namedFiles(no073Fix) === "055 060 139 144 180 162 179",
+  assert(namedFiles(no073Fix) === "055 060 139 144 181 162 179",
     `…and one without 073's ob1_declared_trust is told no 073, 080 or 148 (${no073Fix.trim().slice(0, 400)})`);
   // Without 162's record_thought_mentions, as on a brain before 162 whose ledger this role cannot read: no 162,
   // whose guard would refuse a hand apply there, and which the migrator applies in its turn (review pass 4).
   const no162 = await schemaHeld("ALTER FUNCTION record_thought_mentions(uuid, text, jsonb, jsonb) RENAME TO record_thought_mentions_held", "ALTER FUNCTION record_thought_mentions_held(uuid, text, jsonb, jsonb) RENAME TO record_thought_mentions");
   const no162Fix = fix(no162.out, "audit events");
-  assert(namedFiles(no162Fix) === "055 060 073 080 148 139 144 180 179",
+  assert(namedFiles(no162Fix) === "055 060 073 080 148 139 144 181 179",
     `…and one without 162's record_thought_mentions is told no 162 (${no162Fix.trim().slice(0, 400)})`);
   // 046 re-applied over 060 puts 046's WRITERS back too: the row written first,
   // the trigger deriving the event after it. The capture pair, the edit and
@@ -3587,9 +3587,9 @@ else {
   // alone, and followed by hand left every forget failing.
   const pre060Fix = fix(pre060.out, "audit events");
   assert(/; and the refusal trigger's body is from before 139 \(055, 046 or an earlier file re-applied by hand\)[^\n]*every forget fails/.test(row(pre060.out, "audit events"))
-      && namedFiles(pre060Fix) === "060 073 080 148 139 144 180 162 179"
+      && namedFiles(pre060Fix) === "060 073 080 148 139 144 181 162 179"
       && /; and 073 last defines the three stamp functions 055 also holds, so 055 alone puts back stamps that write no trust\. Then apply db\/migrations\/139_/.test(pre060Fix),
-    `…and 055's gate came back with it: the row says every forget fails, and 060's remedy names 139 and 144 after the writers, then 180 (SMD-5472), then 162, which last defines a function each of 060 and 139 holds (SMD-3339), then 179 (SMD-2011) (${pre060Fix.trim().slice(0, 400)})`);
+    `…and 055's gate came back with it: the row says every forget fails, and 060's remedy names 139 and 144 after the writers, then 181 (SMD-5472), then 162, which last defines a function each of 060 and 139 holds (SMD-3339), then 179 (SMD-2011) (${pre060Fix.trim().slice(0, 400)})`);
   // Restored with 139 and 144 too: 055 re-applied put its gate back. And 141 and 162 after 060, 061 and 139: they last
   // define record_thought_entities, ob1_thought_events_in_order and ob1_audit_redacted_diff (SMD-3339). And 179: it
   // last defines the audit trigger and the projector, which 060 also holds (SMD-2011).
@@ -3748,8 +3748,8 @@ else {
   await claims.unsafe(bodyFrom("134_", "thought_facets_validate"));
   const link134 = await run(SQL_ENV);
   assert(link134.code === 0 && /^!\s+link words\s+thought_facets_validate is from before migration 169 \(169 not yet applied, an earlier file re-applied by hand over it, or an older tree's --reapply\): every parent_of link a write states is refused, and the whole write with it \(SMD-5218\)$/.test(linkRow(link134.out))
-         && /→ Apply db\/migrations\/169_parent_of_link\.sql\. Then apply db\/migrations\/\d{3}_support_records\.sql — it last defines thought_facets_validate[^\n]*\. Then apply db\/migrations\/180_forget_and_support\.sql — it last defines forget_thought/.test(fix(link134.out, "link words")),
-         `134 re-applied by hand over 169 warns on the validator alone, naming 169, then 173, which last defines the validator, then 180, which last defines the support reads 173 holds (SMD-5472) (${linkRow(link134.out)} | ${fix(link134.out, "link words").trim()})`);
+         && /→ Apply db\/migrations\/169_parent_of_link\.sql\. Then apply db\/migrations\/\d{3}_support_records\.sql — it last defines thought_facets_validate[^\n]*\. Then apply db\/migrations\/181_forget_and_support\.sql — it last defines forget_thought/.test(fix(link134.out, "link words")),
+         `134 re-applied by hand over 169 warns on the validator alone, naming 169, then 173, which last defines the validator, then 181, which last defines the support reads 173 holds (SMD-5472) (${linkRow(link134.out)} | ${fix(link134.out, "link words").trim()})`);
   // SMD-3896 review pass 1: 173 is named after 169 only where it stands and the ledger, if read, records it. On a
   // brain before 173 (its record_support absent, no ledger) the remedy names 169 alone; and so where a ledger is read
   // and stops before both.
@@ -4133,8 +4133,8 @@ else {
   const censusGate = await run(SQL_ENV);
   await claims.unsafe(gateDef);
   assert(/!  audit events\s+1 key\(s\) with no kind \(unclassified-key\)[^\n]*; and the refusal trigger's body is from before 139 \(055, 046 or an earlier file re-applied by hand\)[^\n]*every forget fails/.test(censusGate.out)
-      && /SELECT backfill_thought_audit_events\(\);[^\n]* Then, apply db\/migrations\/139_forget_thought\.sql, then db\/migrations\/144_forget_thought_definer\.sql — [^\n]*every guard that asks\. Then apply db\/migrations\/180_forget_and_support\.sql — it last defines forget_thought[^\n]*?\. Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]* \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(fix(censusGate.out, "audit events")),
-    `…and with the gate alone stale the census line says every forget fails, its remedy naming 139 then 144 after the backfill, then 180, then 162 (${fix(censusGate.out, "audit events").trim().slice(0, 400)})`);
+      && /SELECT backfill_thought_audit_events\(\);[^\n]* Then, apply db\/migrations\/139_forget_thought\.sql, then db\/migrations\/144_forget_thought_definer\.sql — [^\n]*every guard that asks\. Then apply db\/migrations\/181_forget_and_support\.sql — it last defines forget_thought[^\n]*?\. Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]* \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(fix(censusGate.out, "audit events")),
+    `…and with the gate alone stale the census line says every forget fails, its remedy naming 139 then 144 after the backfill, then 181, then 162 (${fix(censusGate.out, "audit events").trim().slice(0, 400)})`);
   await claims.unsafe(`SELECT set_agent_kind('unclassified-key', 'agent')`);
   assert(/✓  audit events\s+046's event shape present/.test((await run(SQL_ENV)).out), "…and classified, the check is ok again");
   // A key retired through revoke_agent_key (010) can never write again: its
@@ -4180,8 +4180,8 @@ else {
   const payloadGate = await run(SQL_ENV);
   await claims.unsafe(gateDef);
   assert(/!  audit events\s+046's event shape present and every key classified, but 2 capture event\(s\) carry no content[^\n]*until it runs; and the refusal trigger's body is from before 139 [^\n]*every forget fails/.test(payloadGate.out)
-      && /^\s*→ As the owner \(the pass amends thought_audit\), SELECT backfill_thought_payloads\(\);[^\n]* Then, apply db\/migrations\/139_forget_thought\.sql, then db\/migrations\/144_forget_thought_definer\.sql — [^\n]*every guard that asks\. Then apply db\/migrations\/180_forget_and_support\.sql — it last defines forget_thought[^\n]*?\. Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]* \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(fix(payloadGate.out, "audit events")),
-    `…and with the gate alone stale beside them, the payload line says every forget fails, its remedy naming 139 then 144 after the pass, then 180, then 162 (${fix(payloadGate.out, "audit events").trim().slice(0, 400)})`);
+      && /^\s*→ As the owner \(the pass amends thought_audit\), SELECT backfill_thought_payloads\(\);[^\n]* Then, apply db\/migrations\/139_forget_thought\.sql, then db\/migrations\/144_forget_thought_definer\.sql — [^\n]*every guard that asks\. Then apply db\/migrations\/181_forget_and_support\.sql — it last defines forget_thought[^\n]*?\. Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]* \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(fix(payloadGate.out, "audit events")),
+    `…and with the gate alone stale beside them, the payload line says every forget fails, its remedy naming 139 then 144 after the pass, then 181, then 162 (${fix(payloadGate.out, "audit events").trim().slice(0, 400)})`);
   const [{ r: payloadPass }] = (await claims`SELECT backfill_thought_payloads() AS r`) as { r: { rows: number; from_row: number; unrecoverable: number; awaiting: number } }[];
   assert(payloadPass.rows === 1 && payloadPass.from_row === 1 && payloadPass.unrecoverable === 1 && payloadPass.awaiting === 1, `the pass fills the row whose thought stands (from the live row) and reports the other as unrecoverable (${JSON.stringify(payloadPass)})`);
   const payloadAfter = await run(SQL_ENV);
@@ -4216,9 +4216,9 @@ else {
   const [{ gate, definer }] = (await claims`SELECT (SELECT prosrc FROM pg_proc WHERE proname = 'thought_audit_refuse_mutation') AS gate,
                                                    (SELECT prosecdef FROM pg_proc WHERE proname = 'forget_thought') AS definer`) as { gate: string; definer: boolean }[];
   const afterRemedy = await run(SQL_ENV);
-  // Eleven since 179 (SMD-2011) and 180 (SMD-5472): 180 last defines forget_thought, 144's wrapper followed by 180's.
-  assert(pre046Files.length === 11 && pre046Files[8] === "db/migrations/180_forget_and_support.sql" && /✓  audit events\s+046's event shape present/.test(afterRemedy.out) && /✓  window pass/.test(afterRemedy.out) && /ob1:audit-amend-redacts-forgotten-only/.test(gate) && definer === true,
-    `…and the remedy's ${pre046Files.length} files, applied in its order, put the column and the trigger back (060's body over 055's over 046's — SMD-2115, SMD-2116), the refusal trigger 139's with the redact arm and forget_thought 180's (144's wrapper), run as its owner, and 179's window pass row ok (SMD-5098, SMD-2011; gate ${/ob1:audit-amend-redacts-forgotten-only/.test(gate) ? "139's" : "not 139's"}, definer ${definer})`);
+  // Eleven since 179 (SMD-2011) and 181 (SMD-5472): 181 last defines forget_thought, 144's wrapper followed by 181's.
+  assert(pre046Files.length === 11 && pre046Files[8] === "db/migrations/181_forget_and_support.sql" && /✓  audit events\s+046's event shape present/.test(afterRemedy.out) && /✓  window pass/.test(afterRemedy.out) && /ob1:audit-amend-redacts-forgotten-only/.test(gate) && definer === true,
+    `…and the remedy's ${pre046Files.length} files, applied in its order, put the column and the trigger back (060's body over 055's over 046's — SMD-2115, SMD-2116), the refusal trigger 139's with the redact arm and forget_thought 181's (144's wrapper), run as its owner, and 179's window pass row ok (SMD-5098, SMD-2011; gate ${/ob1:audit-amend-redacts-forgotten-only/.test(gate) ? "139's" : "not 139's"}, definer ${definer})`);
   // SMD-2011 (179): the window queue's oldest row a day old says nothing drains it — a warning naming sleep and its
   // groups; the same row fresh is ok, its age said; the queue empty reads empty.
   {
@@ -4245,10 +4245,10 @@ else {
   const gateOnly = await run(SQL_ENV);
   const gateOnlyFix = fix(gateOnly.out, "audit events");
   assert(/!  audit events\s+046's event shape present and every key classified, 055's payload in every capture event and 060's check on every projected row, but the refusal trigger's body is from before 139 \(055, 046 or an earlier file re-applied by hand\): it refuses the UPDATE with which a forget redacts the forgotten thought's audit rows, so every forget fails/.test(gateOnly.out)
-      && /→ Apply db\/migrations\/139_forget_thought\.sql, then db\/migrations\/144_forget_thought_definer\.sql — 144 last defines ob1_forgetting and makes forget_thought run as its owner, which 139 also holds, so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks\. Then apply db\/migrations\/180_forget_and_support\.sql — it last defines forget_thought[^\n]*?\. Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]* \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(gateOnlyFix),
-    `…and with every body but 055's gate shipped, the row warns that every forget fails, naming 139 then 144, then 180, then 162 (${row(gateOnly.out, "audit events").trim().slice(0, 300)} ${gateOnlyFix.trim().slice(0, 300)})`);
+      && /→ Apply db\/migrations\/139_forget_thought\.sql, then db\/migrations\/144_forget_thought_definer\.sql — 144 last defines ob1_forgetting and makes forget_thought run as its owner, which 139 also holds, so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks\. Then apply db\/migrations\/181_forget_and_support\.sql — it last defines forget_thought[^\n]*?\. Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]* \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(gateOnlyFix),
+    `…and with every body but 055's gate shipped, the row warns that every forget fails, naming 139 then 144, then 181, then 162 (${row(gateOnly.out, "audit events").trim().slice(0, 300)} ${gateOnlyFix.trim().slice(0, 300)})`);
   for (const f of gateOnlyFix.match(/db\/migrations\/\d{3}_\w+\.sql/g) ?? []) await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (g) => `db/migrations/${g}` === f });
-  assert(/✓  audit events\s+046's event shape present/.test((await run(SQL_ENV)).out), "…and 139 then 144, then 180, then 162, applied as printed, are the shipped gate again");
+  assert(/✓  audit events\s+046's event shape present/.test((await run(SQL_ENV)).out), "…and 139 then 144, then 181, then 162, applied as printed, are the shipped gate again");
   await claims.unsafe("UPDATE thoughts SET embedding = NULL");
 
   // 093's kept windows hang off the claims (SMD-2694): a brain before 015 has neither.
@@ -5337,16 +5337,16 @@ else {
              && /The ledger records that migration but the schema installed is older/.test(fix(allAwayRecorded.out, "support"))
              && /^✓\s+support\s/.test(supportLine(supportBack.out)),
              `granted, the support row is ok; a function of 173's gone fails naming it and 173's file; all gone with no ledger is a skip; all gone where the ledger records 173 fails, the remedy the re-run; put back, ok again (${[okRun, oneAway, allAway, allAwayRecorded, supportBack].map((r) => supportLine(r.out).slice(0, 90)).join(" | ")})`);
-      // 180 (SMD-5472) last defines support_of, support_dependents and the view: 173's remedy names 180 after it, and
-      // 173 applied by hand where 180 stands is a warning naming 180, gone once 180 is applied again.
+      // 181 (SMD-5472) last defines support_of, support_dependents and the view: 173's remedy names 181 after it, and
+      // 173 applied by hand where 181 stands is a warning naming 181, gone once 181 is applied again.
       await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^173_/.test(f) });
       const reads173 = await run(SQL_ENV);
-      await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^180_/.test(f) });
-      const reads180 = await run(SQL_ENV);
-      assert(/Then apply db\/migrations\/180_forget_and_support\.sql — it last defines forget_thought, support_of, support_dependents and thought_support_entries/.test(fix(oneAway.out, "support"))
-             && /^!\s+support\s+support_of, support_dependents, thought_support_entries are 173's where 180 stands: a re-applied 173 put them back/.test(supportLine(reads173.out))
-             && /180_forget_and_support\.sql/.test(fix(reads173.out, "support")) && /^✓\s+support\s/.test(supportLine(reads180.out)),
-             `173's remedy names 180 after it; 173 applied by hand where 180 stands warns naming the three reads and 180; 180 applied again, ok (${[reads173, reads180].map((r) => supportLine(r.out).slice(0, 110)).join(" | ")})`);
+      await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^181_/.test(f) });
+      const reads181 = await run(SQL_ENV);
+      assert(/Then apply db\/migrations\/181_forget_and_support\.sql — it last defines forget_thought, support_of, support_dependents and thought_support_entries/.test(fix(oneAway.out, "support"))
+             && /^!\s+support\s+support_of, support_dependents, thought_support_entries are 173's where 181 stands: a re-applied 173 put them back/.test(supportLine(reads173.out))
+             && /181_forget_and_support\.sql/.test(fix(reads173.out, "support")) && /^✓\s+support\s/.test(supportLine(reads181.out)),
+             `173's remedy names 181 after it; 173 applied by hand where 181 stands warns naming the three reads and 181; 181 applied again, ok (${[reads173, reads181].map((r) => supportLine(r.out).slice(0, 110)).join(" | ")})`);
 
       // 177's impact read (SMD-3897 PR 2): the role reads every table the walk reads, ok. Then 177's two functions as the
       // owner holds them, renamed away and put back: one gone fails naming it and 177's file; both gone with no ledger, a

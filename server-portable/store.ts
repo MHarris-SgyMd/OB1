@@ -1506,7 +1506,7 @@ export type DeleteResult =
  * audit_events), `gone` that the row was deleted before the call,
  * `irreproducible` the thoughts derived from it (their derived_from stripped of
  * it), `supportDependents` the thoughts whose active support record names it
- * (180, SMD-5472: their entries kept, read forgotten) and `pages` the pages a
+ * (181, SMD-5472: their entries kept, read forgotten) and `pages` the pages a
  * person reviews, `twins` the standing thoughts that keep the same text,
  * `source` the record it was ingested as (its identity hashed), `outside` the
  * copies beyond the brain's reach.
@@ -1652,7 +1652,7 @@ export function normaliseForget(r: unknown): ForgetResult {
       orphanEntities: count(o.orphan_entities),
       removed,
       irreproducible: ids(o.irreproducible),
-      // 180 (SMD-5472); a brain before it answers no such key, read as none.
+      // 181 (SMD-5472); a brain before it answers no such key, read as none.
       supportDependents: ids(o.support_dependents),
       pages: ids(o.pages),
       twins: ids(o.twins),

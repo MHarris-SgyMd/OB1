@@ -332,7 +332,7 @@ console.log("\n[62] Migration 068: node_state reads a stored projection kept cur
            (SELECT prosrc FROM pg_proc WHERE oid = 'node_lifecycle()'::regprocedure) AS "lifeBody",
            (SELECT prosrc FROM pg_proc WHERE oid = 'node_state(uuid[])'::regprocedure) AS "stateBody",
            (SELECT prorows::int FROM pg_proc WHERE oid = 'search_thoughts_hybrid(vector, text, float, int, jsonb, float, float)'::regprocedure) AS rows`);
-  // 144's ob1_forget_leftovers and 180's ob1_forget_stripped are the ob1_* definers by design (SMD-1723 PR 2: preflight
+  // 144's ob1_forget_leftovers and 181's ob1_forget_stripped are the ob1_* definers by design (SMD-1723 PR 2: preflight
   // reads every store a forget reaches as its owner; SMD-5472: the support reads read the ledger and the audit log
   // through it as its owner); 068's projection is none.
   const secdef = (await q<{ n: number }>(`SELECT count(*)::int AS n FROM pg_proc WHERE proname LIKE 'ob1\\_%' AND proname NOT IN ('ob1_forget_leftovers', 'ob1_forget_stripped') AND prosecdef`))[0].n;

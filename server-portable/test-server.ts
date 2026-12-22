@@ -6461,17 +6461,17 @@ console.log("\n[23c] forget_thought's reply and fault: the item and proposal ids
       && /the same text is refused if captured again/.test(plain.content[0].text) && !/refused if captured again/.test(twinned.content[0].text)
       && new RegExp(`lands on them rather than being refused: ${TW}`).test(twinned.content[0].text),
     `the values carry the item and proposal ids; the text promises a refusal only when no twin keeps the text (${JSON.stringify({ itemIds: sc.itemIds, proposalIds: sc.proposalIds })})`);
-  // 180 (SMD-5472): the thoughts a support record rests on it by, said and carried as ids; a brain before 180 answers
+  // 181 (SMD-5472): the thoughts a support record rests on it by, said and carried as ids; a brain before 181 answers
   // no such key, read as none.
   const SD = "00000000-0000-4000-8000-0000000017f1";
   const rested = renderForget({ ok: true, value: { ...evidence, supportDependents: [SD] } } as never);
   const rsc = rested.structuredContent as Record<string, unknown>;
-  const read180 = normaliseForget({ ok: true, id: T, forgotten_at: "2026-11-16T00:00:00Z", removed: {}, support_dependents: [SD] });
+  const read181 = normaliseForget({ ok: true, id: T, forgotten_at: "2026-11-16T00:00:00Z", removed: {}, support_dependents: [SD] });
   const readOld = normaliseForget({ ok: true, id: T, forgotten_at: "2026-11-16T00:00:00Z", removed: {} });
   assert(new RegExp(`Resting on it by a support record, for you to review — each record still names it, read as forgotten, so any set it was in no longer stands: ${SD}`).test(rested.content[0].text)
       && JSON.stringify(rsc.supportDependentIds) === JSON.stringify([SD]) && !/Resting on it by a support record/.test(plain.content[0].text)
-      && read180.ok && JSON.stringify(read180.supportDependents) === JSON.stringify([SD]) && readOld.ok && JSON.stringify(readOld.supportDependents) === "[]",
-    `the thoughts a support record rests on it by are said and carried as supportDependentIds; none, no line; a brain before 180's answer reads none (${JSON.stringify(rsc.supportDependentIds)})`);
+      && read181.ok && JSON.stringify(read181.supportDependents) === JSON.stringify([SD]) && readOld.ok && JSON.stringify(readOld.supportDependents) === "[]",
+    `the thoughts a support record rests on it by are said and carried as supportDependentIds; none, no line; a brain before 181's answer reads none (${JSON.stringify(rsc.supportDependentIds)})`);
   const tableHint = forgetHint("permission denied for table thought_audit");
   const fnHint = forgetHint("permission denied for function forget_thought");
   assert(/apply migration 144/.test(tableHint) && /--url <the owner's connection string> --grant <role> --groups server/.test(fnHint) && forgetHint("connection refused") === "",
@@ -6494,7 +6494,7 @@ console.log("\n[23c] forget_thought's reply and fault: the item and proposal ids
     assert(closed.ok && JSON.stringify(closed.value.notForgotten) === JSON.stringify([{ id: D, code: "FAILED" }]),
       `a forget's fault with the driver's code alone is FAILED with no errno (${JSON.stringify(closed.ok ? closed.value.notForgotten : closed)})`);
   }
-  // A forget of a name that is two thoughts, each with its own support dependents (180, SMD-5472): the reply carries the
+  // A forget of a name that is two thoughts, each with its own support dependents (181, SMD-5472): the reply carries the
   // union, sorted, since the ledger keeps neither copy's (review pass 1).
   {
     const { createCore: coreOver } = await import("./core/index.ts");

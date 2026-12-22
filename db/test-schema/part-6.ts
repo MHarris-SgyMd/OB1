@@ -6496,15 +6496,15 @@ console.log("\n[162] Migration 179: a thought's valid window on its row — vali
   }
 }
 
-console.log("\n[163] Migration 180: forget_thought and support records (SMD-5472) — forget's answer lists in support_dependents[] the thoughts whose active support record names the forgotten thought, beside irreproducible[] (the derived_from it stripped), the entries kept and read forgotten; the support reading reads a source a forget stripped from derived_from back from the ledger: [A, B] with A forgotten lists A forgotten and B standing, as with A deleted (A gone), [X] reads origin derived_from and X forgotten, not none; the view and support_dependents alike; a thought with an active record reads through it alone; a source derived_from names again listed once; a ledger element that is no id left out; a later write of derived_from honoured, by the audit log's seq after the forget's window, another forget's own work excepted, or by inference for a forget with no window; a cached audit sequence refused; the wrapper still runs as its owner, its search_path pinned, PUBLIC refused; the ledger's indexes; each comment; a re-apply a no-op");
+console.log("\n[164] Migration 181: forget_thought and support records (SMD-5472) — forget's answer lists in support_dependents[] the thoughts whose active support record names the forgotten thought, beside irreproducible[] (the derived_from it stripped), the entries kept and read forgotten; the support reading reads a source a forget stripped from derived_from back from the ledger: [A, B] with A forgotten lists A forgotten and B standing, as with A deleted (A gone), [X] reads origin derived_from and X forgotten, not none; the view and support_dependents alike; a thought with an active record reads through it alone; a source derived_from names again listed once; a ledger element that is no id left out; a later write of derived_from honoured, by the audit log's seq after the forget's window, another forget's own work excepted, or by inference for a forget with no window; a cached audit sequence refused; the wrapper still runs as its owner, its search_path pinned, PUBLIC refused; the ledger's indexes; each comment; a re-apply a no-op");
 {
   // By name, not number: main may take the number.
   const file = files.find((f) => f.endsWith("_forget_and_support.sql")) ?? "no NNN_forget_and_support.sql";
   type J = Record<string, unknown>;
   type Of = { origin: string; state: string; entries: { source_id: string; relation: string; set: number | null; source_state: string }[]; sets: { set: number; standing: boolean }[] };
-  const ACT = JSON.stringify({ name: "[163] op" });
+  const ACT = JSON.stringify({ name: "[164] op" });
   const thought = async (content: string, extra: Record<string, unknown> = {}) =>
-    (await db.query<{ r: { id: string } }>(`SELECT upsert_thought($1::text, $2::jsonb, NULL::vector) AS r`, [`[163] ${content}`, JSON.stringify({ metadata: { source: "test" }, ...extra })])).rows[0].r.id;
+    (await db.query<{ r: { id: string } }>(`SELECT upsert_thought($1::text, $2::jsonb, NULL::vector) AS r`, [`[164] ${content}`, JSON.stringify({ metadata: { source: "test" }, ...extra })])).rows[0].r.id;
   const support = async (id: string, entries: { source_id: string; relation: string; set: number | null }[]) => {
     const r = (await db.query<{ r: { ok: boolean } }>(`SELECT record_support($1::uuid, $2::jsonb) AS r`, [id, JSON.stringify({ entries, coverage: "complete" })])).rows[0].r;
     if (!r.ok) throw new Error(`record_support(${id}) answered ${JSON.stringify(r)}`);
@@ -6519,7 +6519,7 @@ console.log("\n[163] Migration 180: forget_thought and support records (SMD-5472
     await restoreShipped("forget_thought", "support_of", "support_dependents");
 
     // The shape: the wrapper carries both markers, runs as its owner with its search_path pinned (pg_temp last) and
-    // PUBLIC refused; support_of carries the ledger's marker; the index; each comment names 180.
+    // PUBLIC refused; support_of carries the ledger's marker; the index; each comment names 181.
     const w = await one<{ src: string; def: boolean; cfg: string[] | null; pub: boolean; c: string }>(
       `SELECT p.prosrc AS src, p.prosecdef AS def, p.proconfig AS cfg, has_function_privilege('public', p.oid, 'EXECUTE') AS pub, obj_description(p.oid, 'pg_proc') AS c
          FROM pg_proc p WHERE p.oid = 'forget_thought(uuid, jsonb, boolean)'::regprocedure`);
@@ -6532,8 +6532,8 @@ console.log("\n[163] Migration 180: forget_thought and support records (SMD-5472
     assert(w.src.includes("ob1:forget-definer") && w.src.includes("ob1:forget-lists-support-dependents") && w.def && tempLast(w.cfg) && !w.pub
         && /support_dependents\[\]/.test(w.c) && (await src("support_of(uuid)")).includes("ob1:support-reads-forgotten-sources")
         && /USING gin \(\(\(evidence -> 'irreproducible'::text\)\)\)$/.test(idx)
-        && comments.length === 2 && comments.every((r) => /180 \/ SMD-5472/.test(r.c ?? "")) && /180, SMD-5472/.test(viewComment),
-      `forget_thought carries 144's marker and 180's, runs as its owner, its search_path pinned with pg_temp last (${path}), PUBLIC refused; support_of reads the ledger; the ledger's index; the comments name 180`);
+        && comments.length === 2 && comments.every((r) => /181 \/ SMD-5472/.test(r.c ?? "")) && /181, SMD-5472/.test(viewComment),
+      `forget_thought carries 144's marker and 181's, runs as its owner, its search_path pinned with pg_temp last (${path}), PUBLIC refused; support_of reads the ledger; the ledger's index; the comments name 181`);
 
     // Forget A: S rests on A by a record, F2 by derived_from. The answer lists S in support_dependents and F2 in
     // irreproducible; S's entry stays, reads forgotten and its set falls.
@@ -6623,7 +6623,7 @@ console.log("\n[163] Migration 180: forget_thought and support records (SMD-5472
     await forget(Ux);
     const uBefore = await of(U);
     // An edit of U's text alone is no write of its derived_from: the source stays listed.
-    await db.query(`UPDATE thoughts SET content = $2, content_fingerprint = content_fingerprint_of($2) WHERE id = $1::uuid`, [U, "[163] derived from both, its text edited"]);
+    await db.query(`UPDATE thoughts SET content = $2, content_fingerprint = content_fingerprint_of($2) WHERE id = $1::uuid`, [U, "[164] derived from both, its text edited"]);
     const uEdited = await of(U);
     const [uViewEdited, uDepEdited] = [await viewOf(U), await dependents(Ux)];
     await db.query(`UPDATE thoughts SET derived_from = NULL WHERE id = $1::uuid`, [U]);
@@ -6709,7 +6709,7 @@ console.log("\n[163] Migration 180: forget_thought and support records (SMD-5472
     // (a) A delete, a forget and a rewrite of K12, one transaction: the rewrite comes after the forget's window, a later
     // write. (b) Forget A13, write it back to K13 (reinstated), forget it again, one transaction: two ledger rows at one
     // forgotten_at, each with its own window, the re-add between them; A13 reads forgotten. (c) A pair whose window is
-    // gone (a forget from before 180 has none) reads the same by inference.
+    // gone (a forget from before 181 has none) reads the same by inference.
     const [G12, Y12] = [await thought("a source deleted then forgotten in one transaction"), await thought("what K12 is rewritten to")];
     const K12 = await thought("K12", { derived_from: [G12] });
     await db.transaction(async (tx) => {
@@ -6735,20 +6735,20 @@ console.log("\n[163] Migration 180: forget_thought and support records (SMD-5472
     const pLegacy = read(await of(P));
     assert(read(k12) === `${Y12}:standing` && read(k13) === `${B13}:standing ${A13}:forgotten` && windows13.length === 2 && windows13.every((w) => BigInt(w.lo) < BigInt(w.hi))
         && BigInt(windows13[0].hi) <= BigInt(windows13[1].lo) && pLegacy === pBefore && pBefore === `${B}:standing ${Af}:forgotten`,
-      `each forget's window: a delete, a forget and a rewrite in one transaction honour the rewrite (K12 ${read(k12)}); forgotten twice in one transaction, two windows, the source forgotten (K13 ${read(k13)}); a pair with no window (as before 180) reads the same by inference (${pLegacy})`);
+      `each forget's window: a delete, a forget and a rewrite in one transaction honour the rewrite (K12 ${read(k12)}); forgotten twice in one transaction, two windows, the source forgotten (K13 ${read(k13)}); a pair with no window (as before 181) reads the same by inference (${pLegacy})`);
 
     // Review pass 5. (a) A page re-rendered by the forget, its section on [A14, C14] deleted: the page's derived_from
     // moves twice inside the forget's window (the strip, then the re-render), its own work, so A14 reads forgotten. (b) A
-    // window is the new ledger row's, not an older windowless one's: X15 forgotten, its window removed (as before 180),
+    // window is the new ledger row's, not an older windowless one's: X15 forgotten, its window removed (as before 181),
     // reinstated, forgotten again: the newest ledger row has the window, the older none.
     const [A14, B14, C14] = [await thought("a page's forgotten source"), await thought("a page's standing source"), await thought("a source beside it in one section")];
-    const pg = (await one<{ r: Record<string, unknown> }>(`SELECT upsert_page($1, $2) AS r`, [`[163]-page-${A14.slice(0, 8)}`, "[163] a page built on a forgotten thought"])).r;
+    const pg = (await one<{ r: Record<string, unknown> }>(`SELECT upsert_page($1, $2) AS r`, [`[164]-page-${A14.slice(0, 8)}`, "[164] a page built on a forgotten thought"])).r;
     const P14 = String(pg.page_id ?? pg.id);
     await one(`SELECT write_page_section($1::uuid, 's1', 'one', 'generated', NULL, '{}'::jsonb, $2::uuid[]) AS r`, [P14, [A14, C14]]);
     await one(`SELECT write_page_section($1::uuid, 's2', 'two', 'generated', NULL, '{}'::jsonb, $2::uuid[]) AS r`, [P14, [B14]]);
     await forget(A14);
     const p14 = await of(P14);
-    const X15 = await thought("a source forgotten before 180, reinstated, forgotten again");
+    const X15 = await thought("a source forgotten before 181, reinstated, forgotten again");
     const x15text = (await one<{ c: string }>(`SELECT content AS c FROM thoughts WHERE id = $1::uuid`, [X15])).c;
     await forget(X15);
     await db.query(`DELETE FROM thought_forget_windows WHERE ledger_id IN (SELECT id FROM thought_forgotten WHERE thought_id = $1::uuid)`, [X15]);
@@ -6765,8 +6765,8 @@ console.log("\n[163] Migration 180: forget_thought and support records (SMD-5472
     assert(read(p14) === `${B14}:standing ${A14}:forgotten` && J_(rows15.map((r) => r.w)) === J_([false, false, true]),
       `a page the forget re-rendered reads its forgotten source (${read(p14)}); a second forget's window is its own ledger row's, not an older windowless one's (${J_(rows15.map((r) => r.w))})`);
 
-    // Review pass 6: a forget that records no window made after 180's (144's wrapper re-applied by hand, or the body
-    // called directly; here its window row removed): its strip of K is no later write for the pair 180's forget left,
+    // Review pass 6: a forget that records no window made after 181's (144's wrapper re-applied by hand, or the body
+    // called directly; here its window row removed): its strip of K is no later write for the pair 181's forget left,
     // so A still reads forgotten beside B.
     const [A16, B16] = [await thought("a source forgotten with a window"), await thought("a source forgotten without one")];
     const K16 = await thought("derived from both", { derived_from: [A16, B16] });
@@ -6777,18 +6777,18 @@ console.log("\n[163] Migration 180: forget_thought and support records (SMD-5472
     assert(read(k16).split(" ").sort().join(" ") === [`${A16}:forgotten`, `${B16}:forgotten`].sort().join(" "),
       `a windowless forget's strip, after a windowed one, is no later write for the windowed one's pair: both sources read forgotten (${read(k16)})`);
 
-    // Review pass 6, the inference (what a brain upgraded to 180 reads for every forget before it), each forget's window
+    // Review pass 6, the inference (what a brain upgraded to 181 reads for every forget before it), each forget's window
     // removed. (a) K17 from [A17, B17], both forgotten: B17's strip is no later write for A17's pair, so both read
     // forgotten. (b) K18 from [A18, B18]: in one transaction, forget A18, write it back with B18, then write B18 alone; the
     // strip is the removal before A18's delete, so both writes come after it and A18 is let go.
     const windowless = async (...ids: string[]) =>
       db.query(`DELETE FROM thought_forget_windows WHERE ledger_id IN (SELECT id FROM thought_forgotten WHERE thought_id = ANY($1::uuid[]))`, [ids]);
-    const [A17, B17] = [await thought("a first source forgotten before 180"), await thought("a second one")];
+    const [A17, B17] = [await thought("a first source forgotten before 181"), await thought("a second one")];
     const K17 = await thought("derived from both, read by inference", { derived_from: [A17, B17] });
     await forget(A17);
     await forget(B17);
     await windowless(A17, B17);
-    const [A18, B18] = [await thought("a source forgotten before 180, then written back"), await thought("K18's kept source")];
+    const [A18, B18] = [await thought("a source forgotten before 181, then written back"), await thought("K18's kept source")];
     const K18 = await thought("K18", { derived_from: [A18, B18] });
     await db.transaction(async (tx) => {
       await tx.query(`SELECT forget_thought($1::uuid, $2::jsonb)`, [A18, ACT]);
@@ -6812,7 +6812,7 @@ console.log("\n[163] Migration 180: forget_thought and support records (SMD-5472
         && read(k18) === `${B18}:standing` && read(c19) === `${D19}:standing ${B19}:forgotten`,
       `by inference, another forget's strip is no later write (K17 ${read(k17)}) and writes after the forget in its transaction are (K18 ${read(k18)}); a write in another forget's transaction before its window is a later write (C19 ${read(c19)})`);
 
-    // 180 refuses an audit sequence that caches values, naming the remedy that mends it (review pass 6: the generic
+    // 181 refuses an audit sequence that caches values, naming the remedy that mends it (review pass 6: the generic
     // re-apply hint could not).
     const seq = (await one<{ s: string }>(`SELECT pg_get_serial_sequence('thought_audit', 'seq') AS s`)).s;
     await db.exec(`ALTER SEQUENCE ${seq} CACHE 20`);
@@ -6846,7 +6846,7 @@ console.log("\n[163] Migration 180: forget_thought and support records (SMD-5472
       });
     } catch (e) { depAsReader = `raised: ${(e as Error).message.split("\n")[0]}`; }
     await db.exec(`DROP OWNED BY ${ROLE}; DROP ROLE ${ROLE}`);
-    assert(hp.def && tempLast(hp.cfg) && hp.pub && !pair.def && tempLast(pair.cfg) && pair.pub && /Migration 180 \/ SMD-5472\.$/.test(hp.c)
+    assert(hp.def && tempLast(hp.cfg) && hp.pub && !pair.def && tempLast(pair.cfg) && pair.pub && /Migration 181 \/ SMD-5472\.$/.test(hp.c)
         && asReader === `${B}:standing ${Af}:forgotten` && depAsReader === J_([`${Z}:derived_from`]),
       `ob1_forget_stripped runs as its owner, pinned, PUBLIC's; ob1_forget_pair_stands, which it calls, as its caller, pinned: a role with no audit privilege reads support_of (${asReader}), one with no ledger privilege support_dependents (${depAsReader})`);
 
@@ -6883,7 +6883,7 @@ console.log("\n[163] Migration 180: forget_thought and support records (SMD-5472
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
   } finally {
-    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[163]%'`).catch(() => undefined);
+    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[164]%'`).catch(() => undefined);
   }
 }
 
