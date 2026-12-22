@@ -6,7 +6,8 @@
  * both servers serve it — a REST route behind the scope gate over a stub core,
  * an OpenAPI entry with its output schema, a whoami entry, an MCP tool a key
  * sees only where its scope reaches — and a disabled one in none of them.
- * ctx.call reaches a core operation as the caller, within its operation's bound (SMD-5498).
+ * ctx.call reaches a core operation as the caller, within its operation's
+ * bound (SMD-5498).
  *
  *   bun test-plugins.ts
  */
@@ -420,7 +421,8 @@ console.log("\n[5] ctx.call: a core operation as the caller within the operation
   calls.length = 0;
   out = await runOperation(captureNote, { core, principal: reader }, { text: "hello" });
   assert(out.ok && out.value.outcome === "FORBIDDEN" && calls.length === 0, `a read key, which the route refuses before any handler, has no bound in a capture operation: FORBIDDEN, the core never ran (${JSON.stringify(out)})`);
-  // A declaration past its own scope (the load refuses one in a manifest; a bound narrowed further, as a child run's, reaches it).
+  // A declaration past its own scope (the load refuses one in a manifest; a bound narrowed further, as a child run's would
+  // be, reaches it). Asserted below, with the bare hook's call.
   const past = await contextFor("probe-kit", { core, principal: writer }, { scope: "read", calls: ["capture_thought"] }).call("capture_thought", { content: "x" });
   // ctx.bound says the bound: a write key in a read operation gets read and the declared calls; no bound where the key does not cover it.
   const boundOfWrite = contextFor("probe-kit", { core, principal: writer }, { scope: "read", calls: ["fetch"] }).bound;
@@ -431,7 +433,7 @@ console.log("\n[5] ctx.call: a core operation as the caller within the operation
   let kept: PluginContext | null = null;
   const keeper = definePlugin({ name: "probe-kit", title: "P", description: "D", operations: { keep: operation({ title: "t", description: "d", scope: "capture", method: "POST", path: "/keep", calls: ["capture_thought"], input: {}, output: {}, async handler(ctx) { kept = ctx; return ok({}); } }) } });
   await runOperation(loadPlugins("probe-kit", [keeper])[0].operations[0], { core, principal: writer }, {});
-  // Answered, never thrown: a rejection from a timer would go unhandled and stop the server (review pass 2).
+  // Answered, never thrown: a rejection from a timer would go unhandled and stop the server (SMD-5498 PR 1 review pass 2).
   const lateAnswer = async (ctx: PluginContext | null) => { try { return JSON.stringify(await ctx?.call("capture_thought", { content: "after the request" })); } catch (e) { return `threw: ${(e as Error).message}`; } };
   const late = await lateAnswer(kept);
   // And when the handler throws after keeping it: closed all the same.
@@ -448,7 +450,7 @@ console.log("\n[5] ctx.call: a core operation as the caller within the operation
   const hooked = await runHook(loadPlugins("probe-kit", [quietHook])[0].hooks[0], { core, secret: "s" }, { headers: {}, query: {}, body: new Uint8Array(), text: "" });
   assert(hooked.status === 200 && (hooked.body as { code?: string } | undefined)?.code === "CALL_NOT_DECLARED" && calls.length === 0,
     `a loaded hook that lists no calls, run through runHook, is refused its capture CALL_NOT_DECLARED, the core never ran (${JSON.stringify(hooked.body)})`);
-  // A hook that declares none.
+  // The bare hook: a hook's principal through contextFor alone, declaring no calls.
   const bareHook = await contextFor("probe-kit", { core, principal: hookPrincipal("probe-kit") }, { scope: "capture", calls: [] }).call("capture_thought", { content: "x" });
   assert(!past.ok && past.refusal.code === "FORBIDDEN" && (past.refusal as { needs?: string }).needs === "capture" && !bareHook.ok && bareHook.refusal.code === "CALL_NOT_DECLARED" && calls.length === 0,
     `a call a read bound lists past its scope: FORBIDDEN, needs capture; a hook's undeclared capture: CALL_NOT_DECLARED; the core never ran (${JSON.stringify([past, bareHook])})`);

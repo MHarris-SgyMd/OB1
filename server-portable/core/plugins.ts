@@ -336,7 +336,7 @@ export function contextFor(plugin: string, { core, principal, track }: OpDeps, d
   const bound = boundOf(principal, declared);
   // Open until closeContext: an operation's context closes as its handler settles, so a ctx.call through one a
   // plugin kept past its request (module state, a timer) reaches the core no more with that request's caller and
-  // bound (review pass 1). ctx.call alone: ctx.db, ctx.model and ctx.caller are the caller's, as ever.
+  // bound (SMD-5498 PR 1 review pass 1). Only ctx.call closes: ctx.db, ctx.model and ctx.caller stay the caller's.
   let open = true;
   // The caller as the core sees it on a call: its name, key and agent on the audit row, the bound's scope.
   const acting = bound ? ({ ...principal, scope: bound.scope } as Principal) : principal;
@@ -354,7 +354,7 @@ export function contextFor(plugin: string, { core, principal, track }: OpDeps, d
     bound: bound ? { scope: bound.scope, calls: [...bound.calls] } : null,
     call: async <K extends ToolName>(name: K, input: unknown) => {
       // Answered, never thrown: a call from a timer would reject with no one to catch it, and an unhandled rejection
-      // stops the server and every client with it (review pass 2).
+      // stops the server and every client with it (SMD-5498 PR 1 review pass 2).
       if (!open) {
         console.error(`ctx.call: ${plugin} called ${String(name)} through a context kept past its request; refused CONTEXT_CLOSED`);
         return { ok: false as const, refusal: { code: "CONTEXT_CLOSED" as const, retryable: false as const, call: name } };
@@ -364,7 +364,7 @@ export function contextFor(plugin: string, { core, principal, track }: OpDeps, d
       const allowed = boundAllows(bound, name);
       // Logged here, for a plugin's own call as for an SDK helper's: a plugin may answer a refusal as something else
       // (the example answers a refused fetch NO_SUCH_THOUGHT), and only the log then says a declaration is missing
-      // (review pass 3).
+      // (SMD-5498 PR 1 review pass 3).
       if (allowed === "undeclared") {
         console.error(`ctx.call: ${plugin} called ${name}, which its operation or hook does not list in calls; refused CALL_NOT_DECLARED`);
         return { ok: false as const, refusal: { code: "CALL_NOT_DECLARED" as const, retryable: false as const, call: name } };

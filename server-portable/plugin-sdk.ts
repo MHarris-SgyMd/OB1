@@ -85,7 +85,7 @@ export type CallRefusedInput = { ok: false; refusal: { code: "REFUSED_INPUT"; re
 
 /** What a handler runs against. */
 export interface PluginContext {
-  /** The caller: its key's name, and its key's own scope, wider than the bound's where its key is. */
+  /** The caller: its key's name, and its key's own scope, which can be wider than the bound's. */
   readonly caller: Caller;
   /**
    * The bound ctx.call works within (SMD-5498): the scope its calls run with, the caller's intersected with the
@@ -101,14 +101,15 @@ export interface PluginContext {
    * declaration lists (`calls`). A call it does not list is refused
    * (CALL_NOT_DECLARED), and so is every write a read operation tries, since
    * the load refuses a read operation listing one. One past the bound's scope
-   * is refused (FORBIDDEN), as a REST route or an MCP tool refuses it. Either
-   * is logged. A call through a context kept past its request is refused
-   * (CONTEXT_CLOSED). The call runs with the bound's scope: the core answers as it answers a key of that scope (a
-   * capture operation's capture_thought tells what a capture key is told,
-   * whatever key called it), and the audit row names the caller. Then the
-   * operation's own schema. The only way a plugin reaches the brain's
-   * thoughts. Its answer is the operation's whole value, so an operation's
-   * output schema should declare no more than its caller may see.
+   * is refused (FORBIDDEN), as a REST route or an MCP tool refuses it. A call
+   * through a context kept past its request is refused (CONTEXT_CLOSED). Each
+   * of the three is logged. A call let through runs with the bound's scope:
+   * the core answers as it answers a key of that scope (a capture operation's
+   * capture_thought tells what a capture key is told, whatever key called it),
+   * and the audit row names the caller. Its input is held to the core
+   * operation's own schema (REFUSED_INPUT). The only way a plugin reaches the
+   * brain's thoughts. Its answer is the operation's whole value, so an
+   * operation's output schema should declare no more than its caller may see.
    */
   call<K extends ToolName>(name: K, input: CoreInput<K>): Promise<CoreAnswer<K> | CallForbidden | CallUndeclared | CallClosed | CallRefusedInput>;
   /**
@@ -573,9 +574,10 @@ const asItemText = (s: string) => s.replace(/\s+/gu, " ").trim();
  *
  * Called after the plugin's own transaction commits, so it never fails the plugin's write: a refusal or a fault is
  * answered `failed`, and the row's next keep (the plugin's sync operation) repairs it.
+ *
+ * The operation that calls it lists open_item, and update_item and set_item_status where it moves an existing item
+ * or settles or reopens one (SMD-5498): ctx.call refuses a call its operation does not list.
  */
-// The operation that calls it lists open_item, and update_item and set_item_status where it moves an existing item
-// or settles or reopens one (SMD-5498): ctx.call refuses a call its operation does not list.
 export async function keepRowItem(ctx: Pick<PluginContext, "call">, want: RowItem): Promise<RowItemKept> {
   const failed = (refusal: { code: string }): RowItemKept => ({ did: "failed", code: refusal.code, item: null });
   try {
@@ -640,8 +642,9 @@ export type ItemPriorityKept = { did: "asserted" | "unchanged" | "cleared" | "no
  * (docs/priority.md, "A plugin"); the same again is `unchanged`, nothing written. The due time is the item's own
  * (recurrence belongs to the item, not the statement), so none is stated. Called after the row's item is kept, and,
  * as keepRowItem does, it never fails the plugin's write: a refusal or a fault is answered `failed`.
+ *
+ * The operation that calls it lists set_priority and clear_priority (SMD-5498).
  */
-// The operation that calls it lists set_priority and clear_priority (SMD-5498).
 export async function keepItemPriority(ctx: Pick<PluginContext, "call">, itemId: string, said: RowPriority): Promise<ItemPriorityKept> {
   try {
     const level = levelOf(said.scale, said.value, { chosen: said.chosen });

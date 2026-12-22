@@ -2518,8 +2518,8 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
   // Through a plugin's own ctx.call its labels are its own, and only its own: another plugin's call is refused them.
   const { contextFor: ctxOf, hookPrincipal: hookOf } = await import("./core/plugins.ts");
   const { TOOL_NAMES: TOOL_NAMES_ALL } = await import("./tools.ts");
-  // These rows reach the core through ctx.call as each principal would: declared with its own scope and every core
-  // call, the bound (SMD-5498) is the principal's scope and lists all, as ctx.call stood before declarations.
+  // These rows reach the core through ctx.call as each principal would: each context is declared with the principal's
+  // own scope and every core call, so its bound (SMD-5498) is that scope and lists every call, as before declarations.
   const everyCall = (p: { scope: string }) => ({ scope: p.scope as "read" | "capture" | "write", calls: TOOL_NAMES_ALL });
   type PlugOut = { ok: boolean; value?: Record<string, unknown>; refusal?: Record<string, unknown> };
   const asPlugin = (name: string) => ctxOf(name, { core: direct, principal: hookOf(name) }, everyCall(hookOf(name)));
@@ -2681,8 +2681,8 @@ console.log("\n[14] Open items through both doors (migration 117, SMD-3665 PR 2)
   // on it; another plugin's hook may not touch it; with no row it opens nothing (ITEM_UNATTRIBUTED, no agent id).
   const { contextFor, hookPrincipal } = await import("./core/plugins.ts");
   const { TOOL_NAMES: TOOL_NAMES_ALL } = await import("./tools.ts");
-  // These rows reach the core through ctx.call as each principal would: declared with its own scope and every core
-  // call, the bound (SMD-5498) is the principal's scope and lists all, as ctx.call stood before declarations.
+  // These rows reach the core through ctx.call as each principal would: each context is declared with the principal's
+  // own scope and every core call, so its bound (SMD-5498) is that scope and lists every call, as before declarations.
   const everyCall = (p: { scope: string }) => ({ scope: p.scope as "read" | "capture" | "write", calls: TOOL_NAMES_ALL });
   const hm2 = contextFor("home-maintenance", { core: direct, principal: hookPrincipal("home-maintenance") }, everyCall(hookPrincipal("home-maintenance")));
   const fc = contextFor("family-calendar", { core: direct, principal: hookPrincipal("family-calendar") }, everyCall(hookPrincipal("family-calendar")));
