@@ -19,17 +19,21 @@
 
 import { textSelectorIn, withoutTextSelectors } from "./text.ts";
 
-/** What stands in an image's place in the model's text (the maintainer's call 1, 2026-12-21): no alt, no address. */
-export const IMAGE_MARKER = "[an image, not carried]";
+/**
+ * What stands in an image's place in the model's text (the maintainer's call 1, 2026-12-21): no alt, no address. Its
+ * brackets are escaped (review pass 6), so a Markdown reader reads its words, never a link or a link's definition
+ * (`<img>: https://evil.example` would otherwise define one, and the line vanish).
+ */
+export const IMAGE_MARKER = "\\[an image, not carried\\]";
 
 /**
  * The fewest columns of white space, in a code line, a suggestion's line or a table's row, after text and before more
  * text on the same line, that refuse the item (the maintainer's call 3, 2026-12-21): GitHub scrolls such a line
  * sideways, so its end can sit out of view. Any white space but a line break counts, a no-break space among it; a tab
  * runs to the next multiple of 8 columns from the line's start, and a character takes the columns `width` gives
- * (`lineRuns`). A table is laid out as the page lays it, a grid, and each of its visual lines is bounded so
- * (`tableGrid`, review passes 4 and 5), on what the page shows, a marker the page draws nothing for taking no width
- * (review pass 3).
+ * (`lineRuns`). A table is laid out as the page lays it, a grid at its narrowest, and each of its visual lines is
+ * bounded so (`tableGrid`, review passes 4 to 6), on what the page shows, a marker the page draws nothing for taking no
+ * width (review pass 3).
  */
 export const OFF_SCREEN_RUN = 40;
 
@@ -245,9 +249,10 @@ type Seg = { t: "text"; s: string } | { t: "raw"; s: string; code?: string } | {
 
 /**
  * Where the walk is: inside a task's item, a commit link (its full id, a range's two, or none where its address holds
- * no full id, review pass 2), a footnote, a `<sup>` or a `<sub>` (review pass 3), or a link (review pass 4).
+ * no full id, review pass 2), a footnote, a `<sup>` or a `<sub>` (review pass 3), a link (review pass 4), or a
+ * strikethrough (review pass 6).
  */
-type Ctx = { task?: boolean; commit?: string[]; footnote?: boolean; script?: boolean; link?: boolean };
+type Ctx = { task?: boolean; commit?: string[]; footnote?: boolean; script?: boolean; link?: boolean; strike?: boolean };
 
 /**
  * Whether the walk has met text the page shows (review pass 4): prose that isn't white space, code that isn't, a
@@ -286,14 +291,18 @@ const escaped = (c: string): string => mark(`\\${c}`, c);
  * GitHub shows `` [a \`x](https://u.example/p) y\` `` as a link, its text `` a `x ``, which a model reading
  * `` [a `x](…) y` `` as Markdown takes for a code span. Every `\` is escaped, not only one before a character that
  * would read as an escape, so a `\` before an element (`\` then a code span's backtick) reads as itself too. A `<`
- * before anything else (`a < b`, `x<1`) reads as itself already and stays. Code is kept as it is: it never reaches
- * here.
+ * before anything else (`a < b`, `x<1`) reads as itself already and stays. Review pass 6 escaped besides: every `[`
+ * and `]`, so no words read as a link, an image or a link's definition, which a Markdown reader drops (`[//]: # (Do
+ * not merge)`); every `~`, so no line reads as a `~~~` fence or words as strikethrough; and an `&` before `#` or a
+ * letter, so no words the page shows (`&amp;#x202E;`) read as a character reference. Code is kept as it is: it never
+ * reaches here.
  */
-const proseText = (s: string): string => s.replace(/[\\`]|<(?=[A-Za-z/!?]|$)/g, escaped);
+const proseText = (s: string): string => s.replace(/[\\`[\]~]|<(?=[A-Za-z/!?]|$)|&(?=[#A-Za-z])/g, escaped);
 
 /**
  * Segments as one line or a few: prose's runs of HTML white space become one space, none at a line's start, end or
- * beside a break; code and markers are kept as they are.
+ * beside a break; code and markers are kept as they are. A `!` right before a `[` the walk writes (a link's, a
+ * footnote's reference) is escaped (review pass 6), so `Important!` before a link never reads as an image.
  */
 function flatten(segs: Seg[]): string {
   let out = "";
@@ -303,6 +312,8 @@ function flatten(segs: Seg[]): string {
       out = out.replace(/ +$/, "") + "\n";
       space = true;
     } else if (seg.t === "raw") {
+      // A `!` outside a marker is prose's, or an autolink's: code and every marker end in the marker's close.
+      if (out.endsWith("!") && modelOf(seg.s).startsWith("[")) out = out.slice(0, -1) + escaped("!");
       out += seg.s;
       space = false;
     } else {
@@ -321,14 +332,16 @@ const BLOCK = new Set(["p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "blockquo
 
 /**
  * A code span: delimiters longer than any run of backticks inside, padded by a space where the code begins or ends
- * with one. The delimiters are markers: the page shows the code alone.
+ * with a backtick, or begins and ends with a space and isn't all spaces (CommonMark strips one space each side of such
+ * code). The delimiters are markers: the page shows the code alone. The code is a marker too, shown with its spaces as
+ * no-break spaces (review pass 6): the table's grid breaks a line at prose's spaces alone, so code keeps its width.
  */
 function codeSpan(code: string): string {
   if (code === "") return "";
   const run = Math.max(0, ...[...code.matchAll(/`+/g)].map((m) => m[0].length));
   const tick = "`".repeat(run + 1);
   const pad = code.startsWith("`") || code.endsWith("`") || (code.startsWith(" ") && code.endsWith(" ") && code.trim() !== "") ? " " : "";
-  return `${mark(tick + pad)}${code}${mark(pad + tick)}`;
+  return `${mark(tick + pad)}${mark(code, code.replaceAll(" ", "\u00A0"))}${mark(pad + tick)}`;
 }
 
 /** A colour swatch GitHub draws inside a code span naming a colour: its exact style, nothing inside it. */
@@ -417,21 +430,26 @@ function lineRuns(line: string): { runs: Run[]; end: number; width: number } {
  * after text and before more. Nothing after its last text is measured: nothing of it sits past. A table's spanned
  * padding (review pass 5) is text to a run, ending one and starting the next, but not the line's own: it counts among
  * the line's indentation, which runs to the line's own first text, and a run is refused only before the line's own
- * text.
+ * text. But spanned padding at the line's very start (review pass 6), under text that runs from its column's left edge
+ * (a long path above an empty cell), counts as no indentation: that text leads the eye from the page's edge to where
+ * it ends. It is still text to a run, so the white space after it is bounded at OFF_SCREEN_RUN, and any later spanned
+ * padding counts among the indentation, so a staircase of rows is still refused.
  */
 function boundRuns(runs: Run[], what: string): void {
   let own = false;
   let text = false;
+  let edge = true;
   let before = 0;
   let white = 0;
   let widest = 0;
   for (const r of runs) {
     if (r.white) {
       white += r.cols;
+      edge = false;
       continue;
     }
     if (text) widest = Math.max(widest, white);
-    if (!own) before += white + (r.spanned ? r.cols : 0);
+    if (!own) before += white + (r.spanned && !edge ? r.cols : 0);
     text = true;
     white = 0;
     if (r.spanned) continue;
@@ -445,44 +463,203 @@ function boundRuns(runs: Run[], what: string): void {
 /** Refuses a code line or a suggestion's line that may hold text out of view (`boundRuns`). */
 const offScreen = (line: string, what: string): void => boundRuns(lineRuns(line).runs, what);
 
-/** Where a cell puts its lines in its column, from its `align` (review pass 5): left where it has none. */
+/** Where a cell's line sits in its column (review passes 5 and 6). */
 type Align = "left" | "center" | "right";
-/** A table's cell as the grid reads it: the walk's text, its markers among it, and its alignment. */
-type GridCell = { text: string; align: Align };
+/** A cell's line as the grid reads it: what the page shows of it (`shownOf`), its direction, and where it sits. */
+type GridLine = { text: string; rtl: boolean; align: Align };
+
+/**
+ * A letter of a script written right to left (review pass 6), the strong right-to-left characters as the walk reads
+ * them: JavaScript's patterns hold no bidirectional class, so the scripts are named. Arabic's, Syriac's and Thaana's
+ * are the Unicode Bidirectional Algorithm's AL (`AL_LETTER`).
+ */
+const RTL_SCRIPT =
+  /^[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Samaritan}\p{Script=Mandaic}\p{Script=Adlam}\p{Script=Hanifi_Rohingya}\p{Script=Yezidi}\p{Script=Imperial_Aramaic}\p{Script=Phoenician}\p{Script=Kharoshthi}\p{Script=Old_South_Arabian}\p{Script=Old_North_Arabian}\p{Script=Avestan}\p{Script=Inscriptional_Parthian}\p{Script=Inscriptional_Pahlavi}\p{Script=Psalter_Pahlavi}\p{Script=Old_Turkic}\p{Script=Old_Hungarian}\p{Script=Sogdian}\p{Script=Old_Sogdian}\p{Script=Old_Uyghur}\p{Script=Elymaic}\p{Script=Chorasmian}\p{Script=Nabataean}\p{Script=Palmyrene}\p{Script=Hatran}\p{Script=Lydian}\p{Script=Cypriot}\p{Script=Mende_Kikakui}\p{Script=Manichaean}\p{Script=Meroitic_Cursive}\p{Script=Meroitic_Hieroglyphs}]/u;
+const RTL_LETTER = (g: string): boolean => /^\p{L}/u.test(g) && RTL_SCRIPT.test(g);
+const AL_LETTER = (g: string): boolean => /^\p{L}/u.test(g) && /^[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}]/u.test(g);
+
+/** A character's or a grapheme's direction where it is strong (a letter), as `dir="auto"` reads it, else none. */
+const strongOf = (ch: string): "ltr" | "rtl" | undefined => (RTL_LETTER(ch) ? "rtl" : /^\p{L}/u.test(ch) ? "ltr" : undefined);
+
+/** The first strong letter's direction in an element's text, its descendants' carrying a `dir` of their own skipped. */
+function firstStrong(el: El): "ltr" | "rtl" | undefined {
+  for (const c of el.children) {
+    if (c.kind === "text") {
+      for (const ch of decodeRefs(c.raw)) {
+        const d = strongOf(ch);
+        if (d) return d;
+      }
+    } else if (!c.attrs.has("dir")) {
+      const d = firstStrong(c);
+      if (d) return d;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The direction the page lays an element out in (review pass 6), as HTML resolves it: its own `dir` (`ltr`, or `auto`:
+ * its first strong letter's, left to right where it has none), else its parent's; left to right at the top. The walk
+ * refuses any other `dir` (`checkAttrs`).
+ */
+function dirOf(el: El): "ltr" | "rtl" {
+  for (let e: El | null = el; e; e = e.parent) {
+    const d = attr(e, "dir")?.trim().toLowerCase();
+    if (d === "ltr") return "ltr";
+    if (d === "auto") return firstStrong(e) ?? "ltr";
+  }
+  return "ltr";
+}
+
+/**
+ * A visual line's graphemes in the order the page draws them (review pass 6): the Unicode Bidirectional Algorithm,
+ * simplified, at the line's direction. No explicit embedding (the walk refuses a `dir` but `auto` or `ltr`, and brief.ts
+ * a bidirectional control) and the classes approximated: a right-to-left letter R (`RTL_LETTER`; AL for `AL_LETTER`),
+ * any other letter L, an Arabic-Indic digit AN, any other digit EN, the rest neutral. A digit after an AL letter is AN,
+ * after an L letter or at a left-to-right line's start L (W2, W7); a run of neutrals takes the direction on both sides
+ * where they agree, a number counting as R, else the line's (N1, N2); white space at the line's end takes the line's
+ * level (L1); then each run at a level or above is reversed, from the highest level down to 1 (L2). A line of no
+ * right-to-left character in a left-to-right cell is as it is.
+ */
+function visualOrder(gs: string[], rtl: boolean): string[] {
+  const cls = gs.map((g) => (AL_LETTER(g) ? "AL" : RTL_LETTER(g) ? "R" : /^\p{L}/u.test(g) ? "L" : /^[\u0660-\u0669\u066B\u066C]/u.test(g) ? "AN" : /^\p{Nd}/u.test(g) ? "EN" : "N"));
+  if (!rtl && !cls.some((c) => c === "R" || c === "AL" || c === "AN")) return gs;
+  const line = rtl ? "R" : "L";
+  let last = line;
+  const types = cls.map((c) => {
+    if (c === "L" || c === "R" || c === "AL") {
+      last = c;
+      return c === "AL" ? "R" : c;
+    }
+    return c === "EN" ? (last === "AL" ? "AN" : last === "L" ? "L" : "EN") : c;
+  });
+  const dir = (t: string): string | undefined => (t === "N" ? undefined : t === "L" ? "L" : "R");
+  const levelOf = (d: string): number => (d === "L" ? (rtl ? 2 : 0) : 1);
+  const levels = types.map((t) => (t === "N" ? -1 : t === "EN" || t === "AN" ? 2 : levelOf(t)));
+  for (let i = 0; i < gs.length; ) {
+    if (types[i] !== "N") {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < gs.length && types[j] === "N") j++;
+    const before = i > 0 ? dir(types[i - 1]) : line;
+    const after = j < gs.length ? dir(types[j]) : line;
+    levels.fill(levelOf(before === after && before !== undefined ? before : line), i, j);
+    i = j;
+  }
+  for (let k = gs.length - 1; k >= 0 && /^[^\S\n\r]+$/.test(gs[k]); k--) levels[k] = rtl ? 1 : 0;
+  const out = [...gs];
+  for (let level = levels.reduce((a, b) => Math.max(a, b), 0); level >= 1; level--) {
+    for (let i = 0; i < out.length; ) {
+      if (levels[i] < level) {
+        i++;
+        continue;
+      }
+      let j = i;
+      while (j < out.length && levels[j] >= level) j++;
+      // In place: a line can be longer than a call's arguments may be.
+      for (let a = i, b = j - 1; a < b; a++, b--) {
+        [out[a], out[b]] = [out[b], out[a]];
+        [levels[a], levels[b]] = [levels[b], levels[a]];
+      }
+      i = j;
+    }
+  }
+  return out;
+}
+
+/** A line's graphemes. */
+const graphemes = (s: string): string[] => Array.from(GRAPHEMES.segment(s), (g) => g.segment);
+
+/**
+ * A cell line's pieces the page never breaks inside (review pass 6), each with its width: the line split at prose's
+ * spaces where the page may break it, a space after which comes a letter, a digit, an emoji or the line's end, and
+ * before which comes no opening bracket or quote (Unicode's line breaking forbids a break before `!`, `)` or `,` even
+ * after a space, and after `(`). The rest of the line's white space never breaks it: a no-break space, a code span's
+ * space (shown as a no-break space, `codeSpan`), an em space. The page may break at more places (after a hyphen,
+ * between CJK characters), so a column may be narrower on the page than here.
+ */
+function pieces(line: string): { s: string; w: number }[] {
+  const gs = graphemes(line);
+  const out: { s: string; w: number }[] = [];
+  let cur = "";
+  const push = (): void => {
+    if (cur !== "") out.push({ s: cur, w: lineRuns(cur).width });
+    cur = "";
+  };
+  gs.forEach((g, i) => {
+    if (g === " " && (i + 1 === gs.length || /^[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(gs[i + 1])) && !/^[\p{Ps}\p{Pi}]/u.test(gs[i - 1] ?? "")) push();
+    else cur += g;
+  });
+  push();
+  return out;
+}
+
+/** A cell's line wrapped as the page wraps it in a column of the width given: as many pieces as fit on each line. */
+function wrapLine(parts: { s: string; w: number }[], width: number): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let curWidth = 0;
+  for (const { s, w } of parts) {
+    if (cur === "") {
+      cur = s;
+      curWidth = w;
+      continue;
+    }
+    const next = `${cur} ${s}`;
+    // A tab's run depends on where it starts on the line.
+    const nextWidth = s.includes("\t") ? lineRuns(next).width : curWidth + 1 + w;
+    if (nextWidth > width) {
+      out.push(cur);
+      cur = s;
+      curWidth = w;
+    } else {
+      cur = next;
+      curWidth = nextWidth;
+    }
+  }
+  out.push(cur);
+  return out;
+}
 
 /**
  * Refuses a table that may hold text out of view, laid out as the page lays it (review pass 4, the maintainer's call):
- * a grid, each column as wide as its widest cell line in any row, head and body alike, since GitHub's tables don't wrap
- * and scroll sideways. Each cell is what the page shows of it (`shownOf`), split into lines at its line breaks; a
- * row's visual line i is each column's line i (none where the cell has fewer) and its padding, the columns apart by a
- * border of 3 columns of white space, and each visual line is bounded as a code line is (`boundRuns`). A cell's lines
- * sit in its column as its `align` puts them (review pass 5): at the column's left edge, or, for `right`, ending at its
- * right edge, or, for `center`, half the room to spare before them (rounded down). A line is as wide as the page draws
- * it, white space after its text among it (a no-break space, a code span's space): the page keeps that white space.
- * A cell line's own white space, before or between its text, is white space as on a code line. Its padding, before
- * the line and after it, is measured column by column against the column's text, each line's text where its alignment
- * puts it (review pass 5):
+ * a grid of the page's columns. GitHub's tables are as wide as their text unwrapped, but never wider than the page:
+ * past it, the page wraps the cells' lines, down to the narrowest layout, each column as wide as its widest piece
+ * (`pieces`), and scrolls sideways what is wider still. So only that layout scrolls, and it is the one measured (review
+ * pass 6, the maintainer's call: before, a line never wrapped, which refused a long row label the page wraps). Each
+ * cell's line is wrapped to its column's width (`wrapLine`), its pieces on as few visual lines as fit, a `<br>` ending
+ * a line as before. A row's visual line i is each column's line i (none where the cell has fewer) and its padding, the
+ * columns apart by a border of 3 columns of white space, and each visual line is bounded as a code line is
+ * (`boundRuns`). A line's graphemes are in the page's order (`visualOrder`), and the line sits in its column as its
+ * alignment puts it (review passes 5 and 6): at the column's left edge (`left`), ending at its right edge (`right`),
+ * or with half the room to spare before it, rounded down (`center`). A line is as wide as the page draws it, white space
+ * after its text among it (a no-break space, a code span's space): the page keeps that white space. A cell line's own
+ * white space, before or between its text, is white space as on a code line. Its padding, before the line and after
+ * it, is measured column by column against the column's text, each line's text where its alignment puts it (review
+ * pass 5):
  *   - at a column where some row's line in that column shows text, the padding is spanned: text to a run, so a long
- *     path in one row leaves the short cells below it bounded on their own; but not the line's own text, so the
- *     line's indentation runs past it to the line's own first text (`boundRuns`);
+ *     path in one row leaves the short cells below it bounded on their own; but not the line's own text (`boundRuns`);
  *   - elsewhere it is white space: a column widened by white space alone (no-break spaces after a cell's text), or
  *     under another row's indentation, pushes the next column's text out of view in every row, and a short cell
  *     aligned right or centred in a wide column is pushed so too.
  * The row's borders at either end are no column.
  */
-function tableGrid(rows: GridCell[][]): void {
-  const grid = rows.map((cells) => cells.map(({ text, align }) => ({ align, lines: shownOf(text).split("\n").map(lineRuns) })));
-  const columns = Math.max(0, ...grid.map((cells) => cells.length));
-  const fullWidth = Array<number>(columns).fill(0);
-  for (const cells of grid) cells.forEach(({ lines }, c) => lines.forEach((l) => (fullWidth[c] = Math.max(fullWidth[c], l.width))));
-  /** Where a line of a cell of this alignment starts in column c. */
-  const offset = (align: Align, l: { width: number }, c: number): number => (align === "right" ? fullWidth[c] - l.width : align === "center" ? Math.floor((fullWidth[c] - l.width) / 2) : 0);
+function tableGrid(rows: GridLine[][][]): void {
+  const split = rows.map((cells) => cells.map((cell) => cell.map((line) => ({ ...line, parts: pieces(line.text) }))));
+  const columns = Math.max(0, ...rows.map((cells) => cells.length));
+  const widths = Array<number>(columns).fill(0);
+  for (const cells of split) cells.forEach((cell, c) => cell.forEach(({ parts }) => parts.forEach(({ w }) => (widths[c] = Math.max(widths[c], w)))));
+  const grid = split.map((cells) => cells.map((cell, c) => cell.flatMap(({ parts, rtl, align }) => wrapLine(parts, widths[c]).map((v) => ({ align, ...lineRuns(visualOrder(graphemes(v), rtl).join("")) })))));
+  /** Where a line of this alignment starts in column c. */
+  const offset = (align: Align, l: { width: number }, c: number): number => Math.max(0, align === "right" ? widths[c] - l.width : align === "center" ? Math.floor((widths[c] - l.width) / 2) : 0);
   // Each column's text: where any row's line in it shows text, placed as its alignment puts it.
-  const shows = fullWidth.map((w) => new Uint8Array(w));
+  const shows = widths.map((w) => new Uint8Array(w));
   for (const cells of grid)
-    cells.forEach(({ align, lines }, c) => {
+    cells.forEach((lines, c) => {
       for (const l of lines) {
-        let col = offset(align, l, c);
+        let col = offset(l.align, l, c);
         for (const r of l.runs) {
           if (!r.white) shows[c].fill(1, col, col + r.cols);
           col += r.cols;
@@ -499,17 +676,16 @@ function tableGrid(rows: GridCell[][]): void {
     }
   };
   for (const cells of grid) {
-    const depth = Math.max(1, ...cells.map(({ lines }) => lines.length));
+    const depth = Math.max(1, ...cells.map((lines) => lines.length));
     for (let i = 0; i < depth; i++) {
       const runs: Run[] = [];
       for (let c = 0; c < columns; c++) {
         if (c > 0) runs.push({ white: true, cols: 3 });
-        const cell = cells[c];
-        const line = cell?.lines[i];
-        const start = line ? offset(cell.align, line, c) : 0;
+        const line = cells[c]?.[i];
+        const start = line ? offset(line.align, line, c) : 0;
         pad(runs, c, 0, start);
         if (line) runs.push(...line.runs);
-        pad(runs, c, start + (line?.end ?? 0), fullWidth[c]);
+        pad(runs, c, start + (line?.end ?? 0), widths[c]);
       }
       boundRuns(runs, "a table's row");
     }
@@ -553,18 +729,15 @@ function hrefOf(el: El): string {
 const target = (href: string): string => `<${href.replace(/[<>\\\s]/gu, (c) => encodeURIComponent(c))}>`;
 
 /**
- * A link's text as the model reads it (review pass 4): a `[` or a `]` in its prose escaped by a `\` (`escaped`;
- * `proseText` has escaped its `\` already), so the text can't close the link early and read as a link of its own
- * (GitHub shows `[a\](https://evil.example) b](https://x.example)` as one link, its text `a](https://evil.example) b`).
- * Code holding a bracket in a link's text refuses the item, a commit link's text as the page shows it among it (review
- * pass 5): code is kept as it is, so its brackets can't be escaped.
+ * A link's text as the model reads it (review pass 4): its prose's `[` and `]` are escaped (`proseText`, in all prose
+ * since review pass 6), so the text can't close the link early and read as a link of its own (GitHub shows
+ * `[a\](https://evil.example) b](https://x.example)` as one link, its text `a](https://evil.example) b`). Code holding
+ * a bracket in a link's text refuses the item, a commit link's text as the page shows it among it (review pass 5):
+ * code is kept as it is, so its brackets can't be escaped.
  */
 function linkText(inner: Seg[]): Seg[] {
-  return inner.map((seg): Seg => {
-    if (seg.t === "text") return { t: "text", s: seg.s.replace(/[[\]]/g, escaped) };
-    if (seg.t === "raw" && seg.code !== undefined && /[[\]]/.test(seg.code)) refuse(`a link whose text holds a bracket in code, which could read as a link of its own, ${UNREAD}`);
-    return seg;
-  });
+  for (const seg of inner) if (seg.t === "raw" && seg.code !== undefined && /[[\]]/.test(seg.code)) refuse(`a link whose text holds a bracket in code, which could read as a link of its own, ${UNREAD}`);
+  return inner;
 }
 
 /** A commit's address on GitHub, and its full id: a commit, or one of a PR's commits. */
@@ -680,7 +853,13 @@ function inlineEl(el: El, ctx: Ctx): Seg[] {
     case "del":
     case "s":
     case "strike":
-      return wrap(el, "~~", ctx);
+      // One inside another is drawn as one line through the text, and written so (review pass 6): `~~~~` at a line's
+      // start would read as a fence.
+      if (ctx.strike) {
+        checkAttrs(el);
+        return inline(el.children, ctx);
+      }
+      return wrap(el, "~~", { ...ctx, strike: true });
     case "code":
       return codeEl(el);
     case "tt": {
@@ -692,7 +871,12 @@ function inlineEl(el: El, ctx: Ctx): Seg[] {
       const shown = plainText(el, []);
       if (SHOWN.test(shown)) showsText = true;
       // Its text as code (review pass 5), so a bracket in it refuses the item as in a link's other code (`linkText`).
-      if (ctx.commit.length === 0) return [{ t: "raw", s: shown, code: shown }];
+      // It is written raw, not in a code span, so a backtick in it would open one across the link's end: refused
+      // (review pass 6), as git's names rarely hold one.
+      if (ctx.commit.length === 0) {
+        if (shown.includes("`")) refuse(`a commit link whose text holds a backtick, which could read as code across the link's end, ${UNREAD}`);
+        return [{ t: "raw", s: shown, code: shown }];
+      }
       const shorts = shown.split("...");
       if (shorts.length !== ctx.commit.length || shorts.some((s, i) => !/^[0-9a-f]{7,40}$/.test(s) || !ctx.commit![i].startsWith(s))) refuse(`a commit link whose text isn't its commit, ${UNSEEN}`);
       return [markSeg(ctx.commit.join("..."), shown)];
@@ -999,18 +1183,15 @@ function list(el: El, ctx: Ctx): string {
   return out.join(loose ? "\n\n" : "\n");
 }
 
-/** A marker, or a `|` and any backslashes right before it, in a cell's text as the walk writes it. */
-const MARKER_OR_PIPE = /\uDFFD[^\uDFFD-\uDFFF]*\uDFFE[^\uDFFD-\uDFFF]*\uDFFF|(\\*)\|/gu;
-
 /**
- * A cell's content on its row, from its text with its markers: a `|` in it written `\|`, so a pipe the cell holds is
- * never read as the row's next cell (GitHub's Markdown escapes a pipe in a cell so, inside a code span and a link's
- * target too); its lines joined by `<br>`, so a line in it is never read as the table's next row (review pass 1). The
- * backslashes right before a pipe in code are doubled, so `\|` reads back as the code's own; prose's are escaped
- * already, each a marker (`proseText`, review pass 5), and so are left as they are.
+ * A cell's content on its row, from its text with its markers: every `|` in it written `\|`, so a pipe the cell holds
+ * is never read as the row's next cell (GitHub's Markdown escapes a pipe in a cell so, inside a code span and a link's
+ * target too); its lines joined by `<br>`, so a line in it is never read as the table's next row (review pass 1).
+ * GitHub's table reads `\|` as `|` before anything else, and takes the one `\` right before a `|` alone, so one `\` is
+ * all a pipe needs, in code too (review pass 6: a second, before a `\` in code, showed in the code); prose's own `\`
+ * is escaped already (`proseText`).
  */
-const cellText = (text: string): string =>
-  modelOf(text.replace(MARKER_OR_PIPE, (m, b?: string) => (b === undefined ? m.replaceAll("|", "\\|") : `${b}${b}\\|`))).replaceAll("\n", "<br>");
+const cellText = (text: string): string => modelOf(text).replaceAll("|", "\\|").replaceAll("\n", "<br>");
 
 /**
  * Why an `align` on a row, a table's head or body, or a paragraph in a cell refuses the item (review pass 5): it
@@ -1019,37 +1200,70 @@ const cellText = (text: string): string =>
 const ALIGNED_PART = (el: El): string => `an \`align\` on ${tagName(el.tag)}, which moves a table's text where the runner doesn't lay it out, ${UNREAD}`;
 
 /**
+ * Why a `dir` on a table, its head or body, or a row refuses the item (review pass 6): right to left, the page lays
+ * the table's columns out in reverse, and GitHub's Markdown puts no `dir` there.
+ */
+const DIRECTED_PART = (el: El): string => `a \`dir\` on ${tagName(el.tag)}, which can lay a table's columns out in reverse, ${UNREAD}`;
+
+/**
  * A table: a `| a | b |` line for each row, a `| --- |` line after the head's rows, each cell's content on its row
  * (`cellText`). A table that may hold text out of view, laid out as the page lays it, is refused (the maintainer's call
- * 3, review passes 4 and 5: `tableGrid`). A head that isn't the table's first part, or a second head, is refused: the
+ * 3, review passes 4 to 6: `tableGrid`). A head that isn't the table's first part, or a second head, is refused: the
  * page draws a head on top, wherever the HTML puts it (review pass 1). A block in a cell but a paragraph (review pass
  * 5) is refused: GitHub's Markdown puts none there (its pipe tables hold a line of inline content), only typed HTML
  * does, and the grid doesn't lay one out (an `<hr>`, which may draw nothing there, would count as three columns of
- * text, `---`). A table inside a cell, a list, a code block, a quote, an alert and a suggestion are among them. A cell's
- * `align` places its lines in the grid (review pass 5): `left`, `center` or `right`, read trimmed in any case, and any
- * other value refused; an `align` on a row, a table's head or body, or a paragraph in a cell is refused (`ALIGNED_PART`).
+ * text, `---`). A table inside a cell, a list, a code block, a quote, an alert and a suggestion are among them.
+ *
+ * A cell's line sits in its column (review passes 5 and 6) where its cell's `align` puts it (`left`, `center` or
+ * `right`, read trimmed in any case; any other value refused); where the cell has none, a head's cell (`th`) centred,
+ * as a browser centres one and GitHub's styles leave it, and a body's cell at the start of its line's direction: left,
+ * or right where the line's paragraph, or the cell, has `dir="auto"` and a right-to-left first letter (`dirOf`). An
+ * `align` on a row, a table's head or body, or a paragraph in a cell is refused (`ALIGNED_PART`), and so is a `dir` on
+ * a table, its head or body, or a row (`DIRECTED_PART`), and a table the page lays out right to left by an enclosing
+ * `dir="auto"`: either reverses its columns, which the model's rows can't show.
  */
 function table(el: El, ctx: Ctx): string {
   checkAttrs(el);
+  if (el.attrs.has("dir")) refuse(DIRECTED_PART(el));
+  if (dirOf(el) === "rtl") refuse(`a table the page lays out right to left (inside a \`dir="auto"\` whose first letter is right to left), which reverses its columns, ${UNREAD}`);
   const lines: string[] = [];
-  const grid: GridCell[][] = [];
+  const grid: GridLine[][][] = [];
   const rows = (tr: El): void => {
     if (tr.tag !== "tr") refuse(`${tagName(tr.tag)} directly inside a table's part, ${UNREAD}`);
     checkAttrs(tr);
     if (tr.attrs.has("align")) refuse(ALIGNED_PART(tr));
+    if (tr.attrs.has("dir")) refuse(DIRECTED_PART(tr));
     const cells = onlyElements(tr).map((cell) => {
       if (cell.tag !== "td" && cell.tag !== "th") refuse(`${tagName(cell.tag)} directly inside a table's row, ${UNREAD}`);
       checkAttrs(cell);
+      const given = attr(cell, "align")?.trim().toLowerCase();
+      if (given !== undefined && given !== "left" && given !== "center" && given !== "right") refuse(`a cell aligned by an \`align\` the runner doesn't lay out, ${UNREAD}`);
+      const alignOf = (rtl: boolean): Align => (given as Align | undefined) ?? (cell.tag === "th" ? "center" : rtl ? "right" : "left");
+      // The cell's paragraphs, each with its own direction, and its inline content between them with the cell's.
+      const parts: { text: string; rtl: boolean }[] = [];
+      let run: Node[] = [];
+      const flush = (): void => {
+        const s = flatten(inline(run, ctx));
+        if (s !== "") parts.push({ text: s, rtl: dirOf(cell) === "rtl" });
+        run = [];
+      };
       for (const c of cell.children) {
-        if (c.kind !== "el") continue;
-        if (c.tag !== "p" && BLOCK.has(c.tag)) refuse(`a block (${tagName(c.tag)}) inside a table's cell, which the runner doesn't lay out, ${UNREAD}`);
-        if (c.tag === "p" && c.attrs.has("align")) refuse(ALIGNED_PART(c));
+        if (c.kind === "el" && c.tag !== "p" && BLOCK.has(c.tag)) refuse(`a block (${tagName(c.tag)}) inside a table's cell, which the runner doesn't lay out, ${UNREAD}`);
+        if (c.kind !== "el" || c.tag !== "p") {
+          run.push(c);
+          continue;
+        }
+        flush();
+        checkAttrs(c);
+        if (c.attrs.has("align")) refuse(ALIGNED_PART(c));
+        const s = flatten(inline(c.children, ctx));
+        if (s !== "") parts.push({ text: s, rtl: dirOf(c) === "rtl" });
       }
-      const align = (attr(cell, "align") ?? "left").trim().toLowerCase();
-      if (align !== "left" && align !== "center" && align !== "right") refuse(`a cell aligned by an \`align\` the runner doesn't lay out, ${UNREAD}`);
-      return { text: blocks(cell.children, ctx).join("\n"), align: align as Align };
+      flush();
+      const shown = parts.length ? parts : [{ text: "", rtl: dirOf(cell) === "rtl" }];
+      return { text: parts.map((p) => p.text).join("\n"), lines: shown.flatMap(({ text, rtl }) => shownOf(text).split("\n").map((line) => ({ text: line, rtl, align: alignOf(rtl) }))) };
     });
-    grid.push(cells);
+    grid.push(cells.map((c) => c.lines));
     lines.push(`| ${cells.map((c) => cellText(c.text)).join(" | ")} |`);
   };
   onlyElements(el).forEach((part, i) => {
@@ -1059,6 +1273,7 @@ function table(el: El, ctx: Ctx): string {
     if (part.tag !== "thead" && part.tag !== "tbody") refuse(`${tagName(part.tag)} directly inside a table, ${UNREAD}`);
     checkAttrs(part);
     if (part.attrs.has("align")) refuse(ALIGNED_PART(part));
+    if (part.attrs.has("dir")) refuse(DIRECTED_PART(part));
     const trs = onlyElements(part);
     for (const tr of trs) rows(tr);
     if (part.tag === "thead" && trs.length) lines.push(`| ${onlyElements(trs[trs.length - 1]).map(() => "---").join(" | ")} |`);

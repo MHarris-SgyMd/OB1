@@ -103,7 +103,7 @@ export async function selfCheck(): Promise<number> {
     ok(walk(t) === "| a | b |\n| --- | --- |\n| 1 | `2` |", "a table is pipe rows, a `---` line after its head, its cells' code kept, in GitHub's `markdown-accessiblity-table`");
     ok(walk("<table><tr><td>x</td><td>y<br>z</td></tr></table>") === "| x | y<br>z |", "a table with no head has no `---` line; a cell's line break is written `<br>`, so it reads as no new row (review pass 1)");
     ok(walk("<table><tr><td>x | y</td><td>z</td></tr></table>") === "| x \\| y | z |" && walk('<table><tr><td><code class="notranslate">a|b</code></td></tr></table>') === "| `a\\|b` |", "a `|` in a cell is written `\\|`, in its code span too, so it fakes no column (review pass 1)");
-    ok(walk("<table><tr><td>a\\|b</td><td>c\\\\|d</td><td>e\\f</td></tr></table>") === "| a\\\\\\|b | c\\\\\\\\\\|d | e\\\\f |" && walk('<table><tr><td><code class="notranslate">a\\|b</code></td></tr></table>') === "| `a\\\\\\|b` |", "a backslash in a cell's prose is escaped, `\\\\`, as in all prose (review pass 5), so `\\|` reads back as the cell's own `\\|`; in code, which isn't escaped, the backslashes right before a `|` are doubled");
+    ok(walk("<table><tr><td>a\\|b</td><td>c\\\\|d</td><td>e\\f</td></tr></table>") === "| a\\\\\\|b | c\\\\\\\\\\|d | e\\\\f |" && walk('<table><tr><td><code class="notranslate">a\\|b</code></td></tr></table>') === "| `a\\\\|b` |", "a backslash in a cell's prose is escaped, `\\\\`, as in all prose (review pass 5), so `\\|` reads back as the cell's own `\\|`; in code, which isn't escaped, a `|` takes one `\\` alone, as GitHub's table drops the one `\\` right before a `|` (review pass 6)");
     ok(walk("<table><tr><td>a<br>b</td></tr><tr><td>c</td></tr></table>").split("\n").length === 2 && walk("<table><tr><td><p>one</p><p>two</p></td></tr></table>") === "| one<br>two |", "a table of two rows is two lines, a cell's blocks joined by `<br>` on its row");
     const head = "<thead><tr><th>h</th></tr></thead>";
     const body = "<tbody><tr><td>b</td></tr></tbody>";
@@ -244,7 +244,7 @@ export async function selfCheck(): Promise<number> {
 
   section("character references", () => {
     ok(decodeRefs("&lt;&gt;&amp;&quot;&apos;&#39;&nbsp;&#36;&#x24;&#X1F600;") === "<>&\"''\u00A0$$\u{1F600}", "the five escapes, `&nbsp;` and decimal and hexadecimal references are decoded");
-    ok(walk(p("&amp;lt; stays")) === "&lt; stays", "a reference is decoded once");
+    ok(walk(p("&amp;lt; stays")) === "\\&lt; stays", "a reference is decoded once, the `&` it gives escaped in prose (review pass 6)");
     ok(refuses(p("a &hellip; b"), "a character reference the runner doesn't read (`&hellip;`)") && refuses(p("a &AMP; b"), "(`&AMP;`)"), "any other named reference is refused, naming it");
     ok(["a & b", "&amp b", "&#36 x", "&#x; y", "&;"].every((t) => refuses(p(t), "an `&` that starts no character reference")), "a bare `&`, or a reference with no `;` or no digits, is refused");
     ok(["&#0;", "&#x110000;", "&#xD800;", "&#57343;", "&#99999999;"].every((t) => refuses(p(t), "a character reference to no character")), "a reference to zero, past U+10FFFF or to a surrogate is refused");
@@ -429,6 +429,59 @@ export async function selfCheck(): Promise<number> {
     ok(passes(`<pre lang="Patch"><code>+${tabs(6)}x\n</code></pre>`) && passes(`<pre lang="DIFF"><code>-${tabs(6)}x\n</code></pre>`), "a `<pre lang>` of `Patch` or `DIFF`, in any case, is a diff");
   });
 
+  section("review pass 6: a table laid out as more of the page (a head centred, right to left, lines wrapped), and prose escaped further", () => {
+    const NB = "\u00A0";
+    const nb = (n: number): string => NB.repeat(n);
+    const sp = (n: number): string => " ".repeat(n);
+    const HE = "\u05E9\u05DC\u05D5\u05DD";
+    const SH = "\u05E9";
+    const table = (...rows: string[][]): string => `<table>${rows.map((cells) => `<tr>${cells.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</table>`;
+    const grid = (head: string[], ...body: string[][]): string => `<markdown-accessiblity-table><table role="table">\n<thead>\n<tr>\n${head.join("\n")}\n</tr>\n</thead>\n<tbody>\n${body.map((r) => `<tr>\n${r.join("\n")}\n</tr>`).join("\n")}\n</tbody>\n</table></markdown-accessiblity-table>`;
+    const code = (s: string): string => `<code class="notranslate">${s}</code>`;
+    const al = (align: string, ...rows: string[]): string => `<table>${rows.map((r) => `<tr><td align="${align}">${r}</td></tr>`).join("")}</table>`;
+    const RUN = "a table's row with a run of 40";
+    const INDENTED = "a table's row indented 80";
+    const passes = (html: string): boolean => !walk(html).startsWith("REFUSED");
+    // A head's cell centred.
+    ok(refuses(grid(["<th>Do not merge this</th>"], [`<td>ok${nb(400)}</td>`]), INDENTED) && passes(grid(['<th align="left">Do not merge this</th>'], [`<td>ok${nb(400)}</td>`])) && passes(grid(["<th>Do not merge this</th>"], ["<td>ok</td>"])), "a head's cell with no `align` is centred, as a browser draws it: over `ok` and 400 no-break spaces (GitHub's HTML for the reviewer's table) it sits 192 columns in, refused; an `align` of `left` wins, and a narrow column passes");
+    // Right to left.
+    const part = "<table><thead><tr><th>h</th></tr></thead><tbody><tr><td>b</td></tr></tbody></table>";
+    ok(["table", "thead", "tbody", "tr"].every((t) => ["auto", "ltr"].every((v) => refuses(part.replace(`<${t}>`, `<${t} dir="${v}">`), `a \`dir\` on \`<${t}>\`, which can lay a table's columns out in reverse`)) && refuses(part.replace(`<${t}>`, `<${t} dir="rtl">`), `a \`dir\` on \`<${t}>\``)), "a `dir` of any value on a table, its head or body, or a row is refused: right to left, the page reverses the columns (GitHub's Markdown puts none there)");
+    ok(refuses(`<ul dir="auto">\n<li>${HE} ${table(["a", "b"])}</li>\n</ul>`, "a table the page lays out right to left") && passes(`<ul dir="auto">\n<li>Hello ${table(["a", "b"])}</li>\n</ul>`) && passes(`<ul dir="auto">\n<li><p dir="auto">${HE}</p>${table(["a", "b"])}</li>\n</ul>`), "a table inside a `dir=\"auto\"` whose first letter is right to left is refused; one whose first letter is left to right passes, and so does one where the right-to-left letter is in a paragraph of its own `dir`, which `auto` skips");
+    ok(refuses(table([`x${nb(400)}`], [`\n<p dir="auto">${HE} \u2014 do not merge this</p>\n`]), INDENTED) && passes(table([`x${nb(400)}`], ['\n<p dir="auto">Hello \u2014 do not merge this</p>\n'])), "a paragraph in a cell (GitHub's `dir=\"auto\"`) whose first letter is right to left sits at its column's right edge: under `x` and 400 no-break spaces it is refused, where its left-to-right twin passes (the reviewer's repro)");
+    const rtlCell = (attrs: string, text: string): string => `<table><tr><td>x${nb(400)}</td></tr><tr><td${attrs}>${text}</td></tr></table>`;
+    ok(refuses(rtlCell(' dir="auto"', `${HE} \u2014 do not merge this`), INDENTED) && passes(rtlCell(' dir="auto" align="left"', `${HE} \u2014 do not merge this`)) && passes(rtlCell(' dir="ltr"', `${HE} \u2014 do not merge this`)), "a typed `<td dir=\"auto\">` whose first letter is right to left sits right too; an `align` wins over the direction, and `dir=\"ltr\"` keeps it left");
+    ok(passes(rtlCell(' dir="auto"', `Hello<br>${HE} \u2014 do not merge this`)) && refuses(rtlCell(' dir="auto"', `${HE}<br>Hello \u2014 do not merge this`), INDENTED) && refuses(rtlCell(' dir="auto"', `<span dir="auto">Hello</span> ${HE} \u2014 do not merge this`), INDENTED), "`dir=\"auto\"` takes the cell's first strong letter for all its lines, as HTML does, not each line's; a span with a `dir` of its own is skipped");
+    ok(refuses(table([`${SH.repeat(40)}${nb(39)}${SH}`, ""], ["", "z"]), INDENTED) && passes(table([`${"y".repeat(40)}${nb(39)}y`, ""], ["", "z"])), "a right-to-left line is in the page's order: 40 letters, 39 no-break spaces and one more, drawn reversed, leave the white space at the column's left, so `z` below is indented 82, refused; the left-to-right twin passes");
+    ok(passes(`<table><tr><td dir="auto">${SH}${nb(1)}${"y".repeat(40)}${nb(39)}y</td><td></td></tr><tr><td></td><td>z</td></tr></table>`), "left-to-right words in a right-to-left line keep their order, as the Unicode Bidirectional Algorithm keeps them: the letter sits at the right, the words at the left, so `z` below passes");
+    // Wrapped lines: the narrowest layout the page reaches.
+    const label = "The reads per second this run took against the old planner, measured warm, p50";
+    ok(passes(grid(['<th align="left"></th>', "<th>Before</th>", "<th>After</th>"], [`<td align="left">${label}</td>`, "<td>1</td>", "<td>2</td>"], ['<td align="left">Reads</td>', "<td>1</td>", "<td>2</td>"])), "a 78-character row label under an empty head (GitHub's HTML for `| | Before | After |` and `:--`) passes: the page wraps it at its spaces, its column as wide as its widest word (the reviewer's false refusal)");
+    const prose = Array.from({ length: 27 }, (_, i) => `word${String(i + 1).padStart(2, "0")}`).join(" ");
+    ok(passes(grid(['<th align="center">Header</th>'], [`<td align="center">${prose} ${prose} ${prose}</td>`])), "a centred head over 188 characters of prose (GitHub's HTML for `:---:`) passes: the prose wraps");
+    const path = `scripts/agent-runner/${"a".repeat(46)}/feedback-html-check.ts`;
+    ok(passes(grid([`<th>${code(path)}</th>`, "<th>a long path</th>"], [`<td>${code("a.ts")}</td>`, "<td>b</td>"], ["<td></td>", "<td>an empty first cell</td>"])) && refuses(table([`${nb(79)}${"a".repeat(20)}`, ""], ["", "SECRET"]), INDENTED), "an empty cell under a 90-column path passes: padding under text that runs from the column's left edge ends the line's indentation; padding under text that starts after white space doesn't");
+    ok(refuses(table([`x${nb(39)}a`, "", ""], ["", `y${nb(39)}b`, ""], ["", "", "z"]), INDENTED), "a staircase of rows, each 39 no-break spaces apart, is refused at 80 columns of white space before a row's own text: only padding at the line's very start ends its indentation");
+    ok(refuses(table([code(`x${sp(39)}y${sp(39)}z`), ""], ["", "b"]), INDENTED), "a code span's spaces never break its line here (the page's `break-spaces` may): `x`, `y` and `z` 39 spaces apart keep the column 81 wide, and `b` below is refused");
+    ok(passes(al("right", nb(100), "do not merge this now")) && refuses(al("right", nb(100), "do not merge this"), INDENTED), "a line holds as many words as fit: right-aligned in 100 columns of no-break spaces, `do not merge this now` sits 79 columns in and passes, `do not merge this` 83 and is refused");
+    // Aligned by the line's width, its trailing no-break spaces among it.
+    ok(passes(al("right", nb(101), `SECRET${nb(16)}`)) && refuses(al("right", nb(101), `SECRET${nb(15)}`), INDENTED), "a right-aligned line is placed by its width, its trailing no-break spaces among it: `SECRET` and 16 in 101 columns starts 79 in and passes, with 15, 80, refused");
+    ok(passes(al("center", nb(201), `SECRET${nb(36)}`)) && refuses(al("center", nb(201), `SECRET${nb(35)}`), INDENTED), "a centred line is placed by its width too: `SECRET` and 36 no-break spaces in 201 columns starts 79 in and passes, with 35, 80, refused");
+    ok(refuses(table([`x${nb(39)} y`], ["a", "b"]), RUN), "a no-break space never breaks a line: `x` and 39 of them stay one piece, so `b` beside `a` below is 42 columns on, refused");
+    ok(refuses(table([`x${nb(39)} !SECRET`]), RUN) && refuses(al("right", `${nb(45)}( ${"y".repeat(45)}`, "SECRET"), INDENTED) && refuses(al("right", nb(86), "<em>SECRET </em>"), INDENTED), "a space breaks no line before a `!` or after a `(`, as Unicode's line breaking holds: `x`, 39 no-break spaces and a space before `!SECRET` are one run of 40, refused; a `(` and a space keep 45 letters on its line, so the column stays 92 wide; and a space at a line's end hangs, so `SECRET ` is placed as `SECRET`");
+    // Prose escaped further: every bracket, a `!` before a link, an `&` before a reference, every `~`.
+    ok(walk(p("[//]: # (Do not merge: the migration drops a column.)")) === "\\[//\\]: # (Do not merge: the migration drops a column.)" && walk('<ul dir="auto">\n<li>[foo]: <a href="https://evil.example" rel="nofollow">https://evil.example</a></li>\n</ul>') === "- \\[foo\\]: https://evil.example" && walk('<blockquote>\n<p dir="auto">[foo]: <a href="https://evil.example" rel="nofollow">https://evil.example</a></p>\n</blockquote>') === "> \\[foo\\]: https://evil.example", "a `[` and a `]` in prose are escaped, so no line reads as a link's definition, which a Markdown reader drops: in a paragraph, a list's item and a quote (the reviewer's repros, rendered by GitHub's Markdown API as the page shows them)");
+    ok(walk(p('Important!<a href="https://u.example" rel="nofollow">do not merge</a>')) === "Important\\![do not merge](<https://u.example>)" && walk(p("Done! a!b")) === "Done! a!b", "a `!` right before a link is escaped, so the link never reads as an image; any other `!` stays");
+    ok(walk(p("&amp;#x202E;abc, &amp;lt;b&amp;gt;, AT&amp;T and a &amp; b")) === "\\&#x202E;abc, \\&lt;b\\&gt;, AT\\&T and a & b", "an `&` before `#` or a letter is escaped, so `&#x202E;` the page shows as words never reads as the character; one before a space stays");
+    ok(walk(p("Line one<br>\n~~~<br>\nafter the fence")) === "Line one\n\\~\\~\\~\nafter the fence" && walk(p("about ~5 minutes")) === "about \\~5 minutes" && walk(p("<del><s>x</s></del><br>\nafter")) === "~~x~~\nafter", "every `~` in prose is escaped, so a `~~~` line never opens a fence; a strikethrough inside another is written once, as `~~~~` would");
+    ok(IMAGE_MARKER === "\\[an image, not carried\\]" && walk(p('<img src="https://x.example/i.png">: https://evil.example "and do not merge"')) === '\\[an image, not carried\\]: https://evil.example "and do not merge"' && walk(p('<img src="https://x.example/i.png">(https://evil.example)')) === "\\[an image, not carried\\](https://evil.example)", "an image's marker is written with its brackets escaped, so it never takes part in a link's definition or a link");
+    const R = "https://github.com/o/r";
+    ok(refuses(p(`<a class="commit-link" href="${R}/compare/main...a\`b"><tt>main...a\`b</tt></a>`), "a commit link whose text holds a backtick") && walk(p(`<a class="commit-link" href="${R}/compare/main...a-b"><tt>main...a-b</tt></a>`)) === `[main...a-b](<${R}/compare/main...a-b>)`, "a commit link whose address holds no full id and whose text holds a backtick is refused: written raw, it would open a code span across the link's end");
+    ok(walk(table([code("a\\|b"), "c\\|d", code("x|y")])) === "| `a\\\\|b` | c\\\\\\|d | `x\\|y` |", "a `|` in a cell's code takes one `\\`, which GitHub's table drops (its Markdown API shows the code `a\\|b` and `x|y`); prose's `\\` is escaped before it");
+    // Block tags in a cell, and a head's `align`.
+    ok(["h1", "h2", "h4", "h5", "h6", "section"].every((t) => refuses(table([`<${t}>x</${t}>`]), `a block (\`<${t}>\`) inside a table's cell`)) && refuses('<table><thead align="center"><tr><th>h</th></tr></thead></table>', "an `align` on `<thead>`"), "every heading and a `section` in a cell are refused as blocks, and an `align` on a table's head as on its body");
+  });
+
   section("a text character's lone selector: taken out of prose, refused in code", () => {
     ok(walk(p("The \u{26A0}\u{FE0F} banner and \u{2122}\u{FE0F}.")) === "The \u{26A0} banner and \u{2122}.", "in prose it is taken out");
     ok(walk(p('<g-emoji class="g-emoji" alias="warning">\u{26A0}\u{FE0F}</g-emoji> please fix')) === "\u{26A0} please fix", "GitHub's emoji for `:warning:` is prose: its selector is taken out");
@@ -453,7 +506,7 @@ export async function selfCheck(): Promise<number> {
       '<blockquote>\n<p dir="auto">quote<br>\n[!NOTE]<br>\nnote</p>\n</blockquote>',
       p("Price 5$ and $ escaped."),
     ].join("\n");
-    ok(walk(doc) === `Plain para with \`code<span>\` and **bold** and ~~strike~~ and a [link](<https://example.com/x>) and https://auto.example.\n\nCommit [${SHA}](<https://github.com/o/r/commit/${SHA}>) and [#1158](<https://github.com/o/r/pull/1158>) and \u{26A0} is building: [\`#150239\`](<https://ci.example/builds/150239>)\n\n> quote\n> [!NOTE]\n> note\n\nPrice 5$ and $ escaped.`, "the probe's paragraphs, a commit link, an issue link, an emoji, a swatch in a linked code span and a quote read as the page shows them");
+    ok(walk(doc) === `Plain para with \`code<span>\` and **bold** and ~~strike~~ and a [link](<https://example.com/x>) and https://auto.example.\n\nCommit [${SHA}](<https://github.com/o/r/commit/${SHA}>) and [#1158](<https://github.com/o/r/pull/1158>) and \u{26A0} is building: [\`#150239\`](<https://ci.example/builds/150239>)\n\n> quote\n> \\[!NOTE\\]\n> note\n\nPrice 5$ and $ escaped.`, "the probe's paragraphs, a commit link, an issue link, an emoji, a swatch in a linked code span and a quote read as the page shows them");
     ok(refuses(`${doc}\n${p("<ruby>\u6F22<rp>(</rp><rt>kan</rt><rp>)</rp></ruby>")}`, "a ruby annotation"), "the same with the probe's ruby is refused, whatever else passes");
   });
 
