@@ -97,6 +97,9 @@ console.log("\n[3] thoughts table matches docs/01-getting-started.md");
     // thought it replaces (self-FK). Both nullable. SMD-1253. See [25].
     derived_from: "jsonb",
     supersedes: "uuid",
+    // 179: the valid window, NULL by default (SMD-2011). See [162].
+    valid_from: "timestamp with time zone",
+    valid_until: "timestamp with time zone",
   };
   for (const [col, type] of Object.entries(expected)) {
     assert(shape[col] === type, `${col} is ${type}${shape[col] === type ? "" : ` (got ${shape[col]})`}`);

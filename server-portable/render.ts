@@ -2324,6 +2324,10 @@ function renderChange(c: AuditChange, n: number): string {
     const bare = c.metadataKeys.length === 0;
     if (c.changed.includes("metadata") && (keys.length || bare)) parts.push(bare ? "metadata" : `metadata: ${keys.map((k) => snipText(k, 40)).join(", ")}`);
     if (c.changed.includes("embedding_present")) parts.push("embedding");
+    // 179 (SMD-2011): the valid window — the window pass closing, moving or reopening it as a supersedes pointer
+    // names the thought or stops naming it, or a raw write of either end.
+    const windowEnds = (["valid_from", "valid_until"] as const).filter((k) => c.changed.includes(k));
+    if (windowEnds.length) parts.push(`valid window (${windowEnds.join(", ")})`);
     if (parts.length) lines.push(`   ${parts.join("; ")}`);
     // 046: an unchanged edit that declared a stance, cites or a window is an
     // event with an empty diff — say so rather than print a bare header.
@@ -5039,9 +5043,9 @@ const approvalLine = (a: Approval) =>
   + `${a.policy ? ` under ${quoted(a.policy, 80)}` : ""}${a.reasons ? `: ${quoted(a.reasons, 160)}` : ""}`
   + ` (title ${a.titleSha256.slice(0, 12)}…, description ${a.descriptionSha256.slice(0, 12)}…, as copied ${a.textCopiedAt}`
   + `${a.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(a.linearUpdatedAt, 40)}` : ""})`;
-/** The GitHub sources a text rests on, which nothing checks until SMD-5001 PR 3 gives the runner its check. */
+/** The GitHub sources a text rests on, which the runner's dry run checks (SMD-5001 PR 3); nothing gates on them until SMD-5002. */
 const uncheckedSources = (n: number) =>
-  `${n} GitHub source${n === 1 ? "" : "s"} the runner is to check before it takes the ticket (SMD-5001 PR 3; nothing checks them yet)`;
+  `${n} GitHub source${n === 1 ? "" : "s"} the runner is to check before it takes the ticket (SMD-5001 PR 3; the runner's dry run checks them; nothing gates on them until SMD-5002)`;
 const approvalState = (a: Approval) =>
   a.closedAt ? `closed ${a.closedAt}, ${a.closeReason}${a.withdrawnBy ? ` by ${oneLine(snipText(a.withdrawnBy.name, 80))}` : ""}`
   : a.live === undefined ? "open"
