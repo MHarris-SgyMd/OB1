@@ -168,7 +168,14 @@ export function readDryRun(output: string): { changes: string[]; apiRunning: boo
  * filling one while the other is read can't stall.
  */
 export async function spawnRun(cmd: string[], opts: { quiet: boolean; stdin?: string; env?: Record<string, string>; timeoutMs: number }, limits: { graceMs: number; drainMs: number } = { graceMs: 5_000, drainMs: 10_000 }): Promise<Ran> {
-  const p = Bun.spawn(cmd, { stdin: opts.stdin !== undefined ? "pipe" : "ignore", stdout: opts.quiet ? "pipe" : "inherit", stderr: opts.quiet ? "pipe" : "inherit", env: { ...process.env, ...opts.env } });
+  let p: ReturnType<typeof Bun.spawn>;
+  try {
+    p = Bun.spawn(cmd, { stdin: opts.stdin !== undefined ? "pipe" : "ignore", stdout: opts.quiet ? "pipe" : "inherit", stderr: opts.quiet ? "pipe" : "inherit", env: { ...process.env, ...opts.env } });
+  } catch (e) {
+    // A command that can't be started (not on PATH, not executable) ends 127, as a shell says it: a step's failure,
+    // and at the guards a refusal with nothing changed, never a throw.
+    return { code: 127, stdout: "", stderr: `${cmd[0]} could not be started (${(e as NodeJS.ErrnoException).code ?? "an error"})` };
+  }
   let timedOut = false;
   let kill: ReturnType<typeof setTimeout> | undefined;
   let drain: ReturnType<typeof setTimeout> | undefined;
@@ -678,8 +685,9 @@ async function selfCheck(): Promise<number> {
     const t1 = Date.now();
     const held = await spawnRun(["/bin/sh", "-c", "sleep 4 & wait"], { quiet: true, timeoutMs: 300 }, { graceMs: 200, drainMs: 500 });
     const t2 = Date.now();
+    const missing = await spawnRun(["/nonexistent/ob1-no-such-compose", "ps"], { quiet: true, timeoutMs: 5_000 });
     const quick = await spawnRun(["/bin/sh", "-c", "read x; echo got $x; echo err >&2; exit 3"], { quiet: true, stdin: "it\n", env: { OB1_X: "1" }, timeoutMs: 5_000 });
-    await ok(() => deaf.code === 124 && t1 - t0 < 2_500 && held.code === 124 && t2 - t1 < 3_000 && quick.code === 3 && quick.stdout === "got it\n" && quick.stderr === "err\n", `spawnRun holds its limit hard: a child deaf to SIGTERM killed (${t1 - t0} ms), a grandchild's pipes not waited on (${t2 - t1} ms), both 124; a child within it keeps its code, stdin and both pipes`);
+    await ok(() => deaf.code === 124 && t1 - t0 < 2_500 && held.code === 124 && t2 - t1 < 3_000 && quick.code === 3 && quick.stdout === "got it\n" && quick.stderr === "err\n" && missing.code === 127 && missing.stderr.includes("could not be started"), `spawnRun holds its limit hard: a child deaf to SIGTERM killed (${t1 - t0} ms), a grandchild's pipes not waited on (${t2 - t1} ms), both 124; a child within it keeps its code, stdin and both pipes; one that can't be started ends 127`);
   }
 
   // The real process: the file as `bun` runs it, a stub compose on PATH.
@@ -716,6 +724,15 @@ async function selfCheck(): Promise<number> {
     await ok(() => code === 0 && /^[0-9a-f]{64}$/.test(key) && readFileSync(s.envFile, "utf8").includes(`maintainer:write:${hashKey(key)}`) && !`${stdout}${stderr}`.includes(key) && !calls.includes(key), `the real process with a stub compose: made, the entry written, the key never printed nor in an argument (exit ${code}${code ? `: ${stderr.trim().slice(0, 200)}` : ""})`);
     await ok(() => readFileSync(stdinLog, "utf8") === `${key}\n`, "the real process hands whoami the key on the exec's standard input");
     await ok(() => calls.includes("-p proj up -d api") && calls.includes("-p proj --dry-run up -d api") && calls.includes("-p proj exec -T postgres psql -U postgres -d openbrain"), "the stub compose was handed the stack's arguments before each of its own");
+  }
+  {
+    // The real process with a compose command that can't be started: refused at the guards, exit 2, nothing changed.
+    const s = sandbox();
+    const p = Bun.spawn(["bun", "--no-env-file", join(import.meta.dir, "operator-key.ts"), "--env-file", s.envFile, "--", "/nonexistent/ob1-no-such-compose", "-p", "proj"], {
+      cwd: s.dir, env: { PATH: process.env.PATH ?? "", HOME: s.home }, stdout: "pipe", stderr: "pipe",
+    });
+    const [, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    await ok(() => code === 2 && stderr.includes("no api container") && stderr.includes("127") && !existsSync(s.keyFile) && readFileSync(s.envFile, "utf8") === ENV, `the real process with a compose command that can't be started: refused at the guards, exit 2, nothing changed (exit ${code})`);
   }
   {
     // A real SIGTERM to the real process during step 4's up: the handler maps it to 143, and the flow undoes.
