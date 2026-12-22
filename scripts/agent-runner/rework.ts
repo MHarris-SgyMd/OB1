@@ -113,10 +113,10 @@ export type FeedbackItem = {
   body: string;
   /**
    * The HTML GitHub renders from it (GraphQL `bodyHTML`, sanitised by GitHub), from which feedback-html.ts builds what
-   * a round's model reads (brief.ts `feedbackModelText`, in `feedbackSection` and run.ts `roundResumeFindings`; SMD-5327
-   * PR 2b-2): what the maintainer saw on the PR, code, links and a suggestion's lines kept, and nothing the page hides.
-   * Null or absent when GitHub gave none, which `feedbackProblem` refuses for an item whose body isn't empty: the read
-   * is incomplete, and the body is never read in its place.
+   * a round's model reads (brief.ts `feedbackModelText`, in `feedbackSection` and run.ts `roundResumeFindings`;
+   * SMD-5327 PR 2b-2): what the maintainer saw on the PR, code, links and a suggestion's lines kept, and nothing the
+   * page hides. Null or absent when GitHub gave none, which `feedbackProblem` refuses for an item whose body isn't
+   * empty: the read is incomplete, and the body is never read in its place.
    */
   html?: string | null;
   /**

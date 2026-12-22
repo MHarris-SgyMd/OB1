@@ -33,8 +33,9 @@
  *   - The walk's forms, each the maintainer's call or the walk's design: an image is its marker, a link of images alone
  *     the images; a commit link's short id is the full id the walk writes; a wrapper (`<div>`, GitHub's table wrapper,
  *     an open `<details>`) is none, a summary a paragraph, a heading or paragraph in it its text; an alert is a quote
- *     whose first paragraph is `[!KIND]`, as a reader with no alerts shows the walk's text; a suggestion is `Suggested
- *     change:` and a code block of its lines; a strikethrough inside another is one; a cell's paragraphs are its lines.
+ *     whose first paragraph is `[!KIND]`, then a line break and the body's first paragraph where the body starts with
+ *     one, as a reader with no alerts shows the walk's text; a suggestion is `Suggested change:` and a code block of
+ *     its lines; a strikethrough inside another is one; a cell's paragraphs are its lines.
  *   - Footnotes, which Bun's reader lacks, as words (`footnotesAsWords`): GitHub's `<sup>` around a reference alone and
  *     its ways back are none.
  *   - A table with no head, which Markdown can't write: the walk's pipe lines are given the delimiter row a reader
@@ -466,8 +467,9 @@ export type ReadBack = { verdict: "same" } | { verdict: "differs"; page: string;
 
 /**
  * One item's read-back: the page's view of its HTML (CR LF and CR read as LF, as the walk reads them) against the view
- * of `text` rendered by Bun's Markdown, footnotes as words and a table's `\|` as GitHub's reader takes it. `text` is the walk's text with its guard marks read (feedback-html.ts
- * `GUARD_OPEN`), or, in the self-check's own rows, a text standing in for it.
+ * of `text` rendered by Bun's Markdown, footnotes as words and a table's `\|` as GitHub's reader takes it. `text` is
+ * the walk's text with its guard marks read (feedback-html.ts `GUARD_OPEN`), or, in the self-check's own rows, a text
+ * standing in for it.
  */
 export function readBack(html: string, text: string): ReadBack {
   const md = (Bun as { markdown?: { html?: (s: string, o: object) => string } }).markdown;

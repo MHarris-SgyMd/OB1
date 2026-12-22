@@ -4,12 +4,12 @@
  *
  * A rework round briefs a model with the maintainer's feedback on its draft PR. GraphQL's `bodyText` is the rendered
  * HTML's text nodes, so it holds what the page hides (a closed `<details>`, a ruby's `<rp>`, a diagram's source) and
- * loses what the page shows by markup (code, a commit's full id, a link's target, a task's state, a suggestion's lines).
- * So the round reads `bodyHTML` instead, and this module walks it by a whitelist: each element GitHub's Markdown gives
- * is rendered as the Markdown a model reads, and anything else, or anything that can hide text the page shows, refuses
- * the item with a reason. The walk is pure: no network, no file, no clock. Last, its text is read back as Markdown and
- * compared with what the page shows (feedback-roundtrip.ts `readBack`, review pass 10, the maintainer's call), and an
- * item whose text a reader would take for other Markdown is refused, whatever escape the walk missed.
+ * loses what the page shows by markup (code, a commit's full id, a link's target, a task's state, a suggestion's
+ * lines). So the round reads `bodyHTML` instead, and this module walks it by a whitelist: each element GitHub's
+ * Markdown gives is rendered as the Markdown a model reads, and anything else, or anything that can hide text the page
+ * shows, refuses the item with a reason. The walk is pure: no network, no file, no clock. Last, its text is read back
+ * as Markdown and compared with what the page shows (feedback-roundtrip.ts `readBack`, review pass 10, the maintainer's
+ * call), and an item whose text a reader would take for other Markdown is refused, whatever escape the walk missed.
  *
  * The HTML is read with Bun's `HTMLRewriter` (lol-html), a streaming tokenizer, not a tree builder: it reports an
  * element that is never closed with no end tag, and an implicit close under the closer's name (a `<td>` closed by
@@ -74,14 +74,14 @@ type Node = El | Txt;
 /** A tag's name as a reason may show it: a plain name, never the HTML's own words. */
 const tagName = (tag: string): string => (/^[a-z][a-z0-9-]{0,40}$/.test(tag) ? `\`<${tag}>\`` : "an element");
 
-// ── Reading the HTML ───────────────────────────────────────────────────────────────────────────────────────────────
+// ── Reading the HTML ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 /**
  * The HTML as a tree, or a refusal. Each element is pushed when it opens and popped by its own end tag: an end tag of
  * another name (an implicit close), one that comes while another is open, or an element left open at the end refuses
  * it, as does a self-closed element HTML reads as open (`<span/>`), a doctype, an attribute given twice, and an element
  * opened inside `maxDepth` others (review pass 2: the walk recurses once or more for each, and 20,000 overflowed its
- * stack). Comments are dropped: the page never shows one. A text node's chunks are joined before its references are read.
+ * stack). Comments are dropped: the page shows none. A text node's chunks are joined before its references are read.
  */
 function parse(html: string, maxDepth: number): El {
   const root: El = { kind: "el", tag: "#root", attrs: new Map(), children: [], parent: null };
@@ -155,9 +155,9 @@ const NAMED: Record<string, string> = { lt: "<", gt: ">", amp: "&", quot: '"', a
 
 /**
  * A raw text or attribute value with its character references read: the five escapes GitHub's HTML uses, `&nbsp;`,
- * and a decimal or hexadecimal reference to a Unicode scalar value, each ended by `;`. Any other `&` refuses the item (a
- * named reference the walk doesn't know, one with no `;`, or a bare `&`, which GitHub's HTML never holds). A reference
- * to a character that doesn't show is decoded, and `feedbackProblem`'s read of the walk's text refuses it.
+ * and a decimal or hexadecimal reference to a Unicode scalar value, each ended by `;`. Any other `&` refuses the item
+ * (a named reference the walk doesn't know, one with no `;`, or a bare `&`, which GitHub's HTML never holds). A
+ * reference to a character that doesn't show is decoded, and `feedbackProblem`'s read of the walk's text refuses it.
  */
 export function decodeRefs(raw: string): string {
   if (!raw.includes("&")) return raw;
@@ -181,9 +181,12 @@ export function decodeRefs(raw: string): string {
   return out + raw.slice(i);
 }
 
-// ── What may hide text ────────────────────────────────────────────────────────────────────────────────────────────────
+// ── What may hide text ───────────────────────────────────────────────────────────────────────────────────────────────
 
-/** A class GitHub's styles hide an element by (the maintainer's call 2): `sr-only`, any holding `hidden`, `d-none` and its sizes, `invisible`, `show-on-focus`. */
+/**
+ * A class GitHub's styles hide an element by (the maintainer's call 2): `sr-only`, any holding `hidden`, `d-none` and
+ * its sizes, `invisible`, `show-on-focus`.
+ */
 const hidingClass = (c: string): boolean => c === "sr-only" || c.includes("hidden") || /^d(?:-[a-z]+)?-none$/.test(c) || c === "invisible" || c === "show-on-focus";
 
 /**
@@ -311,7 +314,7 @@ const CODE_SPACE = "\uDFFC";
 const GUARD_OPEN = "\uDFFA";
 const GUARD_CLOSE = "\uDFFB";
 const GUARDED = /\uDFFA([^\uDFFA\uDFFB]*)\uDFFB/gu;
-/** A character escaped by a `\`, which the page doesn't show: a marker, so the escape takes no column (review pass 5). */
+/** A character escaped by a `\` the page doesn't show: a marker, so the escape takes no column (review pass 5). */
 const escaped = (c: string): string => mark(`\\${c}`, c);
 
 /**
@@ -431,7 +434,8 @@ const SWATCH_STYLE = /^background-color: (?:#[0-9A-Fa-f]{3,8}|rgba?\([0-9 ,.%]{1
 /**
  * Code's text exactly as GitHub gives it: its text, through the spans GitHub's highlighting wraps it in, and a code
  * block's one `<code>`. A colour swatch (an empty span of GitHub's exact style) adds nothing. Any other element
- * inside code refuses the item; a text character's lone U+FE0F in it does too, since code is kept byte for byte.
+ * inside code refuses the item; a text character's lone U+FE0F in it does too, by its callers' `codeSelector`, since
+ * code is kept byte for byte.
  */
 function codeText(el: El): string {
   let out = "";
@@ -622,14 +626,14 @@ function dirOf(el: El): "ltr" | "rtl" {
 
 /**
  * A visual line's graphemes in the order the page draws them (review pass 6): the Unicode Bidirectional Algorithm,
- * simplified, at the line's direction. No explicit embedding (the walk refuses a `dir` but `auto` or `ltr`, and brief.ts
- * a bidirectional control), and no isolate: a `dir` on an inline element is ignored, its text ordered with the line's.
- * The classes are Unicode's (`bidiClass`, review pass 8): a strong right-to-left character R (AL among it), a strong
- * left-to-right one L, an Arabic number AN, a European number EN, the rest neutral. An EN after an L character, or at
- * a left-to-right line's start, is L (W7; review pass 7 dropped W2's AL, as AN and EN take one level and direction
- * here); a run of neutrals takes the direction on both sides where they agree, a number counting as R, else the line's
- * (N1, N2), which gives white space at the line's end the line's level, as L1 would (review pass 7 dropped L1's own
- * step); then each run at a level or above is reversed, from the highest level down to 1 (L2). A line of no
+ * simplified, at the line's direction. No explicit embedding (the walk refuses a `dir` but `auto` or `ltr`, and
+ * brief.ts a bidirectional control), and no isolate: a `dir` on an inline element is ignored, its text ordered with the
+ * line's. The classes are Unicode's (`bidiClass`, review pass 8): a strong right-to-left character R (AL among it), a
+ * strong left-to-right one L, an Arabic number AN, a European number EN, the rest neutral. An EN after an L character,
+ * or at a left-to-right line's start, is L (W7; review pass 7 dropped W2's AL, as AN and EN take one level and
+ * direction here); a run of neutrals takes the direction on both sides where they agree, a number counting as R, else
+ * the line's (N1, N2), which gives white space at the line's end the line's level, as L1 would (review pass 7 dropped
+ * L1's own step); then each run at a level or above is reversed, from the highest level down to 1 (L2). A line of no
  * right-to-left character and no AN in a left-to-right cell is as it is.
  */
 function visualOrder(gs: string[], rtl: boolean): string[] {
@@ -829,7 +833,7 @@ function tableGrid(rows: GridLine[][][]): void {
   }
 }
 
-/** The plain text of an element and its children, for a check of what it says (a footnote's number, an alert's title). */
+/** The plain text of an element and its children, to check what it says (a footnote's number, an alert's title). */
 function plainText(el: El, allowed: readonly string[]): string {
   return el.children
     .map((c) => {
@@ -1003,11 +1007,9 @@ function codeEl(el: El): Seg[] {
 
 /**
  * Inline content as segments: prose has a text character's lone U+FE0F taken out (a shortcode's emoji among it), and
- * escaped by a `\` (`proseText`): every `\` and backtick, and a `<` that could start a tag (review pass 5); every `[`,
- * `]` and `~`, and an `&` before `#` or a letter (review pass 6) or at the text's end (review pass 7); every `*`, and
- * a `_` but between two letters or digits (review pass 9). A `!` right before a link's or a footnote's `[` is escaped
- * where the line is joined (`flatten`, review pass 6), and so is a line's start a reader would read as a block
- * (`lineStarts`, review pass 9).
+ * is escaped by a `\` as `proseText` says. A `!` right before a link's or a footnote's `[` is escaped where the line is
+ * joined (`flatten`, review pass 6), and so is a line's start a reader would read as a block (`lineStarts`, review
+ * pass 9).
  */
 function inline(nodes: Node[], ctx: Ctx): Seg[] {
   const out: Seg[] = [];
@@ -1053,8 +1055,8 @@ function inlineEl(el: El, ctx: Ctx): Seg[] {
       const shown = plainText(el, []);
       if (SHOWN.test(shown)) showsText = true;
       // Its text as prose (review pass 8), escaped as all prose is (`proseText`), so no `[`, `]`, backtick, `&` or `<`
-      // in a ref's name reads as a link, a code span or a character reference. Review passes 5 and 6 refused a bracket
-      // or a backtick in it instead, written raw, and let an `&` through.
+      // in a ref's name reads as a link, a code span, a tag or a character reference. Review passes 5 and 6 refused a
+      // bracket or a backtick in it instead, written raw, and let an `&` through.
       if (ctx.commit.length === 0) return [{ t: "text", s: proseText(shown) }];
       const shorts = shown.split("...");
       if (shorts.length !== ctx.commit.length || shorts.some((s, i) => !/^[0-9a-f]{7,40}$/.test(s) || !ctx.commit![i].startsWith(s))) refuse(`a commit link whose text isn't its commit, ${UNSEEN}`);
@@ -1212,8 +1214,8 @@ function block(el: El, ctx: Ctx, lang?: string, edge: Edge = {}): string {
 
 /**
  * A `div`: a suggestion (`js-suggested-changes-blob`), an alert (`markdown-alert`), the wrapper of a highlighted code
- * block (`highlight`, its `highlight-source-<lang>` the fence's language, none where it isn't plain, review pass 2),
- * or a plain wrapper of blocks. A wrapper naming two languages refuses the item.
+ * block (`highlight`, its `highlight-source-<lang>` or `highlight-text-<lang>` the fence's language, none where it
+ * isn't plain, review pass 2), or a plain wrapper of blocks. A wrapper naming two languages refuses the item.
  */
 function div(el: El, ctx: Ctx, edge: Edge): string {
   const cls = classes(el);
@@ -1228,7 +1230,7 @@ function div(el: El, ctx: Ctx, edge: Edge): string {
   return blocks(el.children, ctx, undefined, edge).join("\n\n");
 }
 
-/** A fence's language GitHub draws in the browser from its source (a diagram, a map, a model, math): refused by name. */
+/** A fence's language GitHub draws in the browser from its source (a diagram, map, model, math): refused by name. */
 const DRAWN_LANGS = new Set(["mermaid", "geojson", "topojson", "stl", "math"]);
 /** A plain language name, as a `<pre lang>` may carry one into the fence. */
 const PLAIN_LANG = /^[A-Za-z0-9_+.#-]{1,40}$/;
@@ -1629,9 +1631,9 @@ export function feedbackText(html: string): FeedbackText {
  */
 function walkAt(html: string, maxDepth: number): FeedbackText & { read?: string } {
   try {
-    // The tokenizer reads UTF-8, so it would turn a lone surrogate (which a string read from JSON can hold) into U+FFFD,
-    // which shows: refused first, as feedbackProblem refuses one anywhere else (text.ts `hiddenIn`). The walk's own
-    // markers (`mark`) rest on it.
+    // The tokenizer reads UTF-8, so it would turn a lone surrogate (which a string read from JSON can hold) into
+    // U+FFFD, which shows: refused first, as feedbackProblem refuses one anywhere else (text.ts `hiddenIn`). The walk's
+    // own markers (`mark`) rest on it.
     const lone = /\p{Cs}/u.exec(html);
     if (lone) refuse(`<U+${lone[0].charCodeAt(0).toString(16).toUpperCase()}> in its HTML, a lone surrogate, a character that doesn't show`);
     const read = html.replace(/\r\n?/g, "\n");
