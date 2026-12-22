@@ -37,6 +37,11 @@ import { quoteIdent } from "./plan-config.mjs";
  * to the same groups — a check-consistency check asserts the README names each
  * table.
  *
+ * A row's `since` is the migration that creates its object, or the recipe's
+ * or schema's directory whose SQL does. A row whose requirement a later
+ * migration brought, on an object made earlier, is listed with why in
+ * check-consistency's SINCE_AFTER_CREATION; check 68 holds both (SMD-2378).
+ *
  * Privileges are the DML a group's functions actually run, no more: SELECT where
  * a function reads, and only the write verbs its statements use.
  */

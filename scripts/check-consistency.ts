@@ -851,6 +851,24 @@
  *      such a main stops before it claims anything. Held here, so the pull
  *      request that would add one finds it first; an address passes. Its
  *      probes pin the reader it shares with the runner
+ *  68. each db/grants.mjs ROLE_GRANTS row's `since` names what creates its
+ *      object (SMD-2378). A three-digit `since` is a file under
+ *      db/migrations/, and the first migration whose text, comments blanked,
+ *      creates the row's table, view, sequence (by CREATE SEQUENCE, or as a
+ *      serial or identity column's) or function (by its argument types) is
+ *      that one; unless SINCE_AFTER_CREATION lists the row, by group and
+ *      object, with its `since`, what creates the object first (an earlier
+ *      migration, or a file the migrator runs) and the requirement the later
+ *      migration brought, which that migration must name outside its
+ *      comments. An entry no such row matches fails as stale. A `recipes/…`
+ *      or `schemas/…` `since` is a directory one of whose .sql files creates
+ *      the object. `migrate.ts --grant` issues by what a brain holds and
+ *      test-schema reads `since` for its shape, so the jobs row set to 068
+ *      passed every suite. Its probes: the jobs row at 068 and at 070, a row
+ *      for a table nothing creates, a listed row moved, a stale entry, and
+ *      the readers' shapes. Not held: a CREATE inside a string literal, read
+ *      as one; an ALTER TABLE's serial column; a function's argument type
+ *      spelled by an alias the reader does not know
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -17014,6 +17032,235 @@ function checkClaudeMdImports() {
   fail(`CLAUDE.md:${line}`, `holds "@${found.path}", which the agent runner refuses as an import: its sessions load this file as user memory, and Claude Code reads a CLAUDE.md's \`@path\` imports from anywhere and sends them to the model. A code span or fence counts too, though Claude Code skips it, so write a package as \`types/node\` and a handle without its @; an address (name@host) passes (check 67, SMD-5562)`);
 }
 checkClaudeMdImports();
+
+// ── 68: each ROLE_GRANTS row's since names what creates its object (SMD-2378) ──
+//
+// SMD-2302's review pass 6 set the jobs row's `since` to "068", one before the migration that creates the table, and
+// every suite passed: `migrate.ts --grant` issues by what a brain holds, not by `since`, and test-schema reads `since`
+// for its shape alone. A wrong one still misleads the docs and any reader of a group as there since a migration, and
+// one before its table claims the grant on brains that cannot hold it. Read from the files as text, so no database.
+
+/** A ROLE_GRANTS row as check 68 reads it: its group, its object, and its `since`. */
+type GrantSinceRow = { group: string; kind: string; name: string; since: string };
+/** A .sql file as check 68 reads it: its path, its text with comments blanked, and the objects it creates (grantSinceKey's keys). */
+type GrantSinceFile = { path: string; text: string; creates: Set<string> };
+
+/**
+ * The rows whose `since` is a later migration than the one that creates their object, by group and object: the
+ * `since` the row carries, what creates the object first (a migration's number, or a file the migrator runs), and the
+ * requirement the later migration brought. grants.mjs's rows name "the migration that introduced the requirement",
+ * and for these that is not the object's own. A new row whose `since` is not its object's migration goes here, why
+ * and all, or takes that migration as its `since`.
+ */
+const SINCE_AFTER_CREATION: Readonly<Record<string, { since: string; created: string; why: string }>> = {
+  "capture\tob1_agents": { since: "046", created: "010", why: "046's audit trigger reads a key's kind on every write" },
+  "server\tforget_thought(uuid, jsonb, boolean)": { since: "144", created: "139", why: "144 revoked its EXECUTE from PUBLIC" },
+  "worker\tob1_embedding_snapshot": { since: "063", created: "060", why: "063's rebuild_derived deletes a leaving thought's snapshot rows" },
+  "worker\tschema_migrations": { since: "001", created: "db/migrate.ts", why: "the migrator's ledger, which it creates before it applies 001" },
+  "extraction\tpriority_assertions": { since: "136", created: "116", why: "136's delete trigger closes a pruned entity's statements as the pass's role" },
+  "extraction\tpriority_current": { since: "136", created: "116", why: "136's delete trigger re-projects a pruned entity's statements as the pass's role" },
+  "structure\tthought_facets": { since: "053", created: "042", why: "053's record_source_links inserts link facets" },
+  "closedclaims\twork_claims": { since: "118", created: "115", why: "118's release_closed_ticket_claims ends a closed ticket's claims" },
+};
+
+/** A type as a function's signature holds it: lower case, no typmod, one name for each alias the repository writes. */
+const GRANT_SINCE_TYPE_ALIASES: Readonly<Record<string, string>> = {
+  timestamptz: "timestamp with time zone", timestamp: "timestamp without time zone", timetz: "time with time zone",
+  time: "time without time zone", int: "integer", int4: "integer", int8: "bigint", int2: "smallint", bool: "boolean",
+  float8: "double precision", float4: "real", varchar: "character varying", char: "character", decimal: "numeric",
+};
+const GRANT_SINCE_MULTIWORD_TYPE = /^(?:double precision|character varying|bit varying|(?:timestamp|time) with(?:out)? time zone)(?:\[\])*$/;
+/** `text` split at its commas outside parentheses and brackets. */
+function grantSinceSplit(text: string): string[] {
+  const out: string[] = [];
+  let depth = 0, from = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "(" || c === "[") depth++;
+    else if (c === ")" || c === "]") depth--;
+    else if (c === "," && depth === 0) { out.push(text.slice(from, i)); from = i + 1; }
+  }
+  out.push(text.slice(from));
+  return out.map((p) => p.trim()).filter(Boolean);
+}
+/** The argument types of a parameter list, as to_regprocedure takes them: OUT parameters, names, defaults and typmods dropped. */
+function grantSinceSignature(params: string): string[] {
+  const out: string[] = [];
+  for (const raw of grantSinceSplit(params)) {
+    let p = raw.replace(/\s*(?:\bDEFAULT\b|=)[\s\S]*$/i, "").trim();
+    const mode = /^(IN|OUT|INOUT|VARIADIC)\s+/i.exec(p);
+    if (mode) { if (mode[1].toUpperCase() === "OUT") continue; p = p.slice(mode[0].length); }
+    const lower = p.toLowerCase().replace(/\([^)]*\)/g, "").replace(/\s*\[\s*\d*\s*\]/g, "[]").replace(/\s+/g, " ").trim();
+    const words = lower.split(" ");
+    const type = (words.length === 1 || GRANT_SINCE_MULTIWORD_TYPE.test(lower) ? lower : words.slice(1).join(" ")).replace(/^"?public"?\./, "");
+    const array = /(?:\[\])*$/.exec(type)?.[0] ?? "";
+    const base = type.slice(0, type.length - array.length);
+    out.push((GRANT_SINCE_TYPE_ALIASES[base] ?? base) + array);
+  }
+  return out;
+}
+/** The key an object is created and looked up under: its kind and name, a function's with its normalized argument types. */
+function grantSinceKey(kind: string, name: string): string {
+  const m = /^([a-z_][a-z0-9_]*)\s*(?:\(([\s\S]*)\))?$/i.exec(name.trim());
+  if (!m) return `${kind}\t${name}`;
+  return kind === "function" ? `function\t${m[1].toLowerCase()}(${grantSinceSignature(m[2] ?? "").join(", ")})` : `${kind}\t${m[1].toLowerCase()}`;
+}
+/** The text between the parenthesis at `open` and the one that closes it, or null. */
+function grantSinceParens(text: string, open: number): string | null {
+  let depth = 0;
+  for (let i = open; i < text.length; i++) {
+    if (text[i] === "(") depth++;
+    else if (text[i] === ")" && --depth === 0) return text.slice(open + 1, i);
+  }
+  return null;
+}
+/**
+ * A .sql file read for what it creates in public: each CREATE TABLE, VIEW, SEQUENCE or FUNCTION, and each sequence
+ * a serial or identity column of a CREATE TABLE owns (`<table>_<column>_seq`). Comments are blanked and nothing
+ * else, so a CREATE inside a DO block counts, as the guarded views of recipes/lint-sweep need. A statement's
+ * parentheses are read with its literals blanked (sqlMasked, whose offsets are the file's), or, where that blanked
+ * them as a body's, as they stand. A file that is not SQL (db/migrate.ts, whose ledger is a statement in a template
+ * string) is read as it stands: SQL's comment marks in TypeScript (a `--flag`, a `/*` glob) blank what follows them.
+ */
+function grantSinceFile(path: string, raw: string): GrantSinceFile {
+  const text = path.endsWith(".sql") ? stripSqlComments(raw) : raw;
+  const masked = sqlMasked(raw);
+  const creates = new Set<string>();
+  const inParens = (open: number) => grantSinceParens(masked[open] === "(" ? masked : text, open);
+  const publicName = (schema: string | undefined) => schema === undefined || schema.toLowerCase() === "public";
+  const NAME = String.raw`(?:"?([a-z_][a-z0-9_]*)"?\.)?"?([a-z_][a-z0-9_]*)"?`;
+  for (const [kind, head] of [
+    ["table", String.raw`(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?`],
+    ["view", String.raw`(?:OR\s+REPLACE\s+)?(?:RECURSIVE\s+)?(?:MATERIALIZED\s+)?VIEW\s+(?:IF\s+NOT\s+EXISTS\s+)?`],
+    ["sequence", String.raw`(?:UNLOGGED\s+)?SEQUENCE\s+(?:IF\s+NOT\s+EXISTS\s+)?`],
+  ] as const) {
+    for (const m of text.matchAll(new RegExp(String.raw`\bCREATE\s+${head}${NAME}(?![\w$"])`, "gi"))) {
+      if (!publicName(m[1])) continue;
+      const name = m[2].toLowerCase();
+      creates.add(`${kind}\t${name}`);
+      if (kind !== "table") continue;
+      const open = text.slice(m.index + m[0].length).search(/\S/) + m.index + m[0].length;
+      if (text[open] !== "(") continue;
+      for (const col of grantSinceSplit(inParens(open) ?? "")) {
+        const c = /^"?([a-z_][a-z0-9_]*)"?\s+([\s\S]*)$/i.exec(col);
+        if (!c || /^(?:CONSTRAINT|PRIMARY|UNIQUE|CHECK|FOREIGN|EXCLUDE|LIKE)$/i.test(c[1])) continue;
+        if (/^(?:(?:small|big)serial|serial[248]?)\b/i.test(c[2]) || /\bGENERATED\s+(?:ALWAYS|BY\s+DEFAULT)\s+AS\s+IDENTITY\b/i.test(c[2])) creates.add(`sequence\t${name}_${c[1].toLowerCase()}_seq`);
+      }
+    }
+  }
+  for (const m of text.matchAll(new RegExp(String.raw`\bCREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+${NAME}\s*\(`, "gi"))) {
+    if (!publicName(m[1])) continue;
+    const params = inParens(m.index + m[0].length - 1);
+    if (params !== null) creates.add(grantSinceKey("function", `${m[2]}(${params})`));
+  }
+  return { path, text, creates };
+}
+/**
+ * What is wrong with each row's `since`, read against the migrations (in apply order), the .sql files of a recipe's
+ * or a schema's directory, and a file SINCE_AFTER_CREATION names; and each stale entry of `later`. Pure, so the
+ * probes can run it on rows and files written for the purpose.
+ */
+function grantSinceProblems(rows: readonly GrantSinceRow[], migrations: readonly GrantSinceFile[], scoped: (dir: string) => readonly GrantSinceFile[], other: (path: string) => GrantSinceFile | null, later = SINCE_AFTER_CREATION): string[] {
+  const out: string[] = [];
+  for (const { group, kind, name, since } of rows) {
+    const what = `the ${group} group's ${kind} \`${name}\` (since "${since}")`;
+    const key = grantSinceKey(kind, name);
+    const listed = later[`${group}\t${name}`];
+    if (/^\d{3}$/.test(since)) {
+      const own = migrations.find((f) => f.path.startsWith(`${since}_`));
+      if (!own) { out.push(`${what}: db/migrations/ holds no ${since}_*.sql`); continue; }
+      const creators = migrations.filter((f) => f.creates.has(key)).map((f) => f.path.slice(0, 3));
+      const first = creators[0];
+      if (listed) {
+        const bare = name.replace(/\(.*$/, "");
+        if (listed.since !== since) out.push(`${what}: SINCE_AFTER_CREATION lists it at since "${listed.since}" (${listed.why}), not "${since}" — move the entry with the row, or drop it if the row now names its object's own migration`);
+        else if (/^\d{3}$/.test(listed.created)) {
+          if (first !== listed.created) out.push(`${what}: SINCE_AFTER_CREATION says migration ${listed.created} creates it first, but ${first ? `${first} does` : "no migration does"}`);
+          else if (!(Number(listed.created) < Number(since))) out.push(`${what}: SINCE_AFTER_CREATION's entry names a creator, ${listed.created}, not earlier than its since — drop the entry`);
+          else if (!new RegExp(String.raw`(?<![\w$])${bare}(?![\w$])`, "i").test(own.text)) out.push(`${what}: SINCE_AFTER_CREATION says ${since} brought the requirement (${listed.why}), but migration ${since} names the ${kind} nowhere outside its comments`);
+        } else {
+          const by = other(listed.created);
+          if (first) out.push(`${what}: SINCE_AFTER_CREATION says ${listed.created} creates it, but migration ${first} does`);
+          else if (!by) out.push(`${what}: SINCE_AFTER_CREATION says ${listed.created} creates it, and there is no such file`);
+          else if (!by.creates.has(key)) out.push(`${what}: SINCE_AFTER_CREATION says ${listed.created} creates it, which it does not`);
+        }
+        continue;
+      }
+      if (!first) out.push(`${what}: no migration creates it — a row's since is the migration that creates its object`);
+      else if (Number(since) < Number(first)) out.push(`${what}: migration ${first} is the first to create it, so the row claims the grant on brains before ${first}, which cannot hold it`);
+      else if (first !== since) out.push(`${what}: migration ${first} creates it, not ${since} — set since to ${first}, or, where ${since} brought a requirement on an object made earlier, list the row in SINCE_AFTER_CREATION with why`);
+    } else if (/^(?:recipes|schemas)\/[a-z0-9][a-z0-9-]*$/.test(since)) {
+      const files = scoped(since);
+      if (!files.length) out.push(`${what}: ${since} holds no .sql file git tracks`);
+      else if (!files.some((f) => f.creates.has(key))) out.push(`${what}: no .sql file under ${since} creates it (${files.map((f) => f.path).join(", ")})`);
+    } else out.push(`${what}: since is neither a migration's three digits nor a recipes/ or schemas/ directory`);
+  }
+  for (const entry of Object.keys(later)) {
+    if (!rows.some((r) => `${r.group}\t${r.name}` === entry && /^\d{3}$/.test(r.since))) out.push(`SINCE_AFTER_CREATION lists ${entry.replace("\t", "'s ")}, which no ROLE_GRANTS row with a migration's since is — drop the stale entry`);
+  }
+  return out;
+}
+async function checkGrantSince() {
+  const grants = await import("../db/grants.mjs");
+  const rows: GrantSinceRow[] = grants.ROLE_GRANT_GROUPS.flatMap((group) => grants.ROLE_GRANTS[group].map((row) => ({ group, ...grants.grantObjectOf(row), since: row.since })));
+  const migrations = MIGRATION_TEXTS.map(([f, t]) => grantSinceFile(f, t));
+  const dirs = new Map<string, GrantSinceFile[]>();
+  const scoped = (dir: string): GrantSinceFile[] => {
+    let files = dirs.get(dir);
+    if (files) return files;
+    let names: string[] = [];
+    try {
+      names = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", dir], { cwd: ROOT, encoding: "utf8", maxBuffer: Infinity })
+        .split("\0").filter((f) => f.endsWith(".sql") && existsSync(join(ROOT, f))).sort();
+    } catch (e) {
+      fail(SELF, `check 68 could not list ${dir}'s .sql files (git ls-files: ${(e as Error).message.split("\n")[0]}) (SMD-2378)`);
+    }
+    files = names.map((f) => grantSinceFile(f, readFileSync(join(ROOT, f), "utf8")));
+    dirs.set(dir, files);
+    return files;
+  };
+  const other = (path: string) => (existsSync(join(ROOT, path)) ? grantSinceFile(path, readFileSync(join(ROOT, path), "utf8")) : null);
+
+  // The readers' shapes, on files written for the purpose: [why, rows, the number of problems].
+  const files = [
+    grantSinceFile("001_a.sql", "CREATE TABLE t (\n  id bigserial PRIMARY KEY,\n  n bigint GENERATED ALWAYS AS IDENTITY,\n  s text DEFAULT 'a, b serial',\n  CONSTRAINT t_n CHECK (n > 0)\n);\nCREATE FUNCTION f(p_a uuid) RETURNS int LANGUAGE sql AS $$ SELECT 1 $$;\n-- CREATE TABLE u (id int);\nCREATE TABLE other.w (id int);\n"),
+    grantSinceFile("002_b.sql", "CREATE OR REPLACE FUNCTION public.f(p_a uuid, p_at timestamp with time zone DEFAULT now(), OUT r int)\nRETURNS int LANGUAGE sql AS $$ SELECT 1 $$;\nDO $$ BEGIN CREATE TABLE IF NOT EXISTS u (id int); END $$;\nCREATE OR REPLACE VIEW v AS SELECT 1;\n"),
+  ];
+  const row = (kind: string, name: string, since: string): GrantSinceRow => ({ group: "g", kind, name, since });
+  const shapes: [string, GrantSinceRow[], number][] = [
+    ["a bigserial column's sequence is its table's migration's", [row("sequence", "t_id_seq", "001")], 0],
+    ["an identity column's sequence is too", [row("sequence", "t_n_seq", "001")], 0],
+    ["a column with no serial or identity owns no sequence", [row("sequence", "t_s_seq", "001")], 1],
+    ["a function is matched by its argument types", [row("function", "f(uuid)", "001")], 0],
+    ["an overload with OUT and a default, a multiword type spelled by its alias", [row("function", "f(uuid, timestamptz)", "002")], 0],
+    ["a since before the overload's own migration", [row("function", "f(uuid, timestamptz)", "001")], 1],
+    ["a CREATE in a comment is none, one inside a DO block is one", [row("table", "u", "002")], 0],
+    ["a table first created earlier than its since, unlisted", [row("table", "t", "002")], 1],
+    ["a table in another schema is not public's", [row("table", "w", "001")], 1],
+    ["a view, and a since with no migration file", [row("view", "v", "002"), row("view", "v", "003")], 1],
+  ];
+  const shapeWrong = shapes.filter(([, rs, n]) => grantSinceProblems(rs, files, () => [], () => null, {}).length !== n).map(([why]) => why);
+  if (shapeWrong.length) fail(SELF, `check 68 no longer reads these probes as written: ${shapeWrong.join("; ")} (SMD-2378)`);
+
+  // The tree's rows changed one way each, the mutants SMD-2378's Verify names first: each is one problem. Judged on a
+  // clean tree alone: where the tree has problems of its own, those are reported below, and a mutant of a row already
+  // wrong adds nothing.
+  const found = grantSinceProblems(rows, migrations, scoped, other);
+  const swap = (group: string, name: string, since: string) => rows.map((r) => (r.group === group && r.name === name ? { ...r, since } : r));
+  const mutants: [string, GrantSinceRow[], typeof SINCE_AFTER_CREATION][] = [
+    ["the jobs row's since set to 068, before 069 creates the table", swap("jobs", "jobs", "068"), SINCE_AFTER_CREATION],
+    ["the jobs row's since set to 070, after", swap("jobs", "jobs", "070"), SINCE_AFTER_CREATION],
+    ["a row for a table no migration creates", [...rows, { group: "jobs", kind: "table", name: "jobs_never_created", since: "069" }], SINCE_AFTER_CREATION],
+    ["a listed row's since set to its object's own migration, its entry left", swap("capture", "ob1_agents", "010"), SINCE_AFTER_CREATION],
+    ["an entry no row matches", rows, { ...SINCE_AFTER_CREATION, "jobs\tjobs_archive": { since: "069", created: "068", why: "a probe" } }],
+    ["a recipe's row moved to a directory none of whose files creates it", swap("recipes", "life_engine_state", "recipes/lint-sweep"), SINCE_AFTER_CREATION],
+  ];
+  const mutantWrong = found.length ? [] : mutants.map(([why, rs, later]) => [why, grantSinceProblems(rs, migrations, scoped, other, later).length] as const).filter(([, n]) => n !== 1);
+  if (mutantWrong.length) fail(SELF, `check 68 does not find exactly one problem in each of these mutants of the tree: ${mutantWrong.map(([why, n]) => `${why} (${n})`).join("; ")} (SMD-2378)`);
+
+  for (const msg of found) fail("db/grants.mjs", `ROLE_GRANTS: ${msg} (check 68, SMD-2378)`);
+}
+await checkGrantSince();
 
 // No display-time filter. One excused `_template` violations, for a placeholder
 // link that contributionDirs() has skipped since the filter was written — so
