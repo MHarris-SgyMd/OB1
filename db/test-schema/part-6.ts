@@ -7231,7 +7231,7 @@ console.log("\n[164] Migration 181: forget_thought and support records (SMD-5472
   }
 }
 
-console.log("\n[165] Migration 182: the agent decider's rule (SMD-5605) — ob1_agent_decider_rule commented naming 182 and 176's two carried naming it; an agent's record citing an unrelated operator-trust thought makes a text trusted by its sources, and a declared agent decider is refused AGENT_DECIDER_RULE (no_operator_record), so is one on a text an agent recorded from a vouched ticket; an operator-kind key's record of the sources lets it approve, a worker agent's record beside it counting for nothing against it; the decider's own agent's record refused (decider_recorded_text, naming the record), both words at once; a vouched text approved beside the decider's agent's record, citing a trusted source or an outside one; a text not trusted refused UNTRUSTED_TEXT (the rule NULL on it); an operator approving any text; the read: not live under the rule's words once the operator's record is withdrawn or the decider's agent records, live again once each is undone; an operator-kind writer whose keys are all revoked, or reclassified down, no operator record; a record of an earlier text neither counting nor stopping it; a ticket the operator's record cites held to the same rule (review pass 1): trusted by a worker agent's record alone, or recorded by the decider's own agent, refused cited_ticket_breaks_rule naming it, vouched or recorded by an operator approved, and an approval not live once a cited ticket's vouch is withdrawn and the decider's agent's record alone keeps it trusted; review pass 2: the first 10 breaking tickets in their records' order, after the decider's clause; an approval of text turned outside not live for untrusted_text alone; two of the rule's words in the read after 174's; a withdrawn citing record citing nothing; a cited ticket with no copy breaking the rule by a direct call; one class read and one rule read an approval; a re-apply a no-op");
+console.log("\n[166] Migration 183: the agent decider's rule (SMD-5605) — ob1_agent_decider_rule commented naming 183 and 176's two carried naming it; an agent's record citing an unrelated operator-trust thought makes a text trusted by its sources, and a declared agent decider is refused AGENT_DECIDER_RULE (no_operator_record), so is one on a text an agent recorded from a vouched ticket; an operator-kind key's record of the sources lets it approve, a worker agent's record beside it counting for nothing against it; the decider's own agent's record refused (decider_recorded_text, naming the record), both words at once; a vouched text approved beside the decider's agent's record, citing a trusted source or an outside one; a text not trusted refused UNTRUSTED_TEXT (the rule NULL on it); an operator approving any text; the read: not live under the rule's words once the operator's record is withdrawn or the decider's agent records, live again once each is undone; an operator-kind writer whose keys are all revoked, or reclassified down, no operator record; a record of an earlier text neither counting nor stopping it; a ticket the operator's record cites held to the same rule (review pass 1): trusted by a worker agent's record alone, or recorded by the decider's own agent, refused cited_ticket_breaks_rule naming it, vouched or recorded by an operator approved, and an approval not live once a cited ticket's vouch is withdrawn and the decider's agent's record alone keeps it trusted; review pass 2: the first 10 breaking tickets in their records' order, after the decider's clause; an approval of text turned outside not live for untrusted_text alone; two of the rule's words in the read after 174's; a withdrawn citing record citing nothing; a cited ticket with no copy breaking the rule by a direct call; one class read and one rule read an approval; a re-apply a no-op");
 {
   type J = Record<string, unknown>;
   type Cls = { class: string; by: string | null; why: string };
@@ -7242,13 +7242,13 @@ console.log("\n[165] Migration 182: the agent decider's rule (SMD-5605) — ob1_
   const J = (v: unknown) => JSON.stringify(v);
   try {
     await reapply(file);
-    const labels = ["[165] op", "[165] op2", "[165] op3", "[165] op4", "[165] bot", "[165] worker"];
-    await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[165] op', 'operator'), ('[165] op2', 'operator'), ('[165] op3', 'operator'), ('[165] op4', 'operator'), ('[165] bot', 'agent'), ('[165] worker', 'agent')`);
+    const labels = ["[166] op", "[166] op2", "[166] op3", "[166] op4", "[166] bot", "[166] worker"];
+    await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[166] op', 'operator'), ('[166] op2', 'operator'), ('[166] op3', 'operator'), ('[166] op4', 'operator'), ('[166] bot', 'agent'), ('[166] worker', 'agent')`);
     const idOf = async (label: string) => (await db.query<{ id: string }>(`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = $1`, [label])).rows[0].id;
-    for (const l of labels) await db.query(`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES ($1, $2::uuid)`, [hex(`[165] key ${l}`), await idOf(l)]);
+    for (const l of labels) await db.query(`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES ($1, $2::uuid)`, [hex(`[166] key ${l}`), await idOf(l)]);
     const as = async (label: string) => ({ name: label, agent_id: await idOf(label), scope: "write" });
-    const OP = await as("[165] op"), OP2 = await as("[165] op2"), OP3 = await as("[165] op3"), OP4 = await as("[165] op4"), BOT = await as("[165] bot"), WORKER = await as("[165] worker");
-    await db.query(`SELECT declare_approval_decider('[165] bot')`);
+    const OP = await as("[166] op"), OP2 = await as("[166] op2"), OP3 = await as("[166] op3"), OP4 = await as("[166] op4"), BOT = await as("[166] bot"), WORKER = await as("[166] worker");
+    await db.query(`SELECT declare_approval_decider('[166] bot')`);
 
     const thought = async (content: string, actor: object) => {
       let id = "";
@@ -7259,9 +7259,9 @@ console.log("\n[165] Migration 182: the agent decider's rule (SMD-5605) — ob1_
       return id;
     };
     const ticket = async (issue: string, title: string) => {
-      const t = await thought(`${issue} — [165] a ticket`, OP);
+      const t = await thought(`${issue} — [166] a ticket`, OP);
       await db.query(`SELECT record_thought_source($1::uuid, 'linear', $2, $3, 'application/vnd.linear.issue+json')`,
-        [t, issue, J({ identifier: issue, title, description: "[165]", updatedAt: "2026-12-22T10:00:00.000Z" })]);
+        [t, issue, J({ identifier: issue, title, description: "[166]", updatedAt: "2026-12-22T10:00:00.000Z" })]);
     };
     const record = async (actor: object, issue: string, sources: unknown) =>
       (await db.query<{ r: Ans }>(`SELECT record_ticket_text($1, $2::jsonb, p_actor => $3::jsonb) AS r`, [issue, J(sources), J(actor)])).rows[0].r;
@@ -7270,13 +7270,13 @@ console.log("\n[165] Migration 182: the agent decider's rule (SMD-5605) — ob1_
     const approvalBy = async (issue: string, decider: { name: string }) =>
       (await db.query<{ r: { approvals: Approval[] } }>(`SELECT ticket_approvals($1) AS r`, [issue])).rows[0].r.approvals.find((a) => a.decider.name === decider.name)!;
 
-    // The shape: the rule commented naming 182, and 176's two carried naming it.
+    // The shape: the rule commented naming 183, and 176's two carried naming it.
     const named = (await db.query<{ n: string }>(`SELECT p.proname AS n FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace
-       WHERE s.nspname = 'public' AND obj_description(p.oid, 'pg_proc') ILIKE '%182 / SMD-5605%' ORDER BY 1`)).rows.map((r) => r.n);
+       WHERE s.nspname = 'public' AND obj_description(p.oid, 'pg_proc') ILIKE '%183 / SMD-5605%' ORDER BY 1`)).rows.map((r) => r.n);
     assert(J(named) === J(["approve_ticket", "ob1_agent_decider_rule", "ob1_approval_read"]),
-      `the rule commented naming 182, and 176's approve_ticket and ob1_approval_read carried naming it (${named.join(", ")})`);
+      `the rule commented naming 183, and 176's approve_ticket and ob1_approval_read carried naming it (${named.join(", ")})`);
 
-    const opThought = await thought("[165] the maintainer's note on something else", OP);
+    const opThought = await thought("[166] the maintainer's note on something else", OP);
     for (const [k, title] of [["SMD-9301", "Laundered through a thought"], ["SMD-9302", "The vouched ticket"], ["SMD-9303", "Laundered through a ticket"],
       ["SMD-9304", "An operator recorded it"], ["SMD-9305", "The decider's agent recorded it"], ["SMD-9306", "Only the decider's agent"],
       ["SMD-9307", "Vouched, the decider's agent too"], ["SMD-9308", "Not trusted"], ["SMD-9309", "An operator's keys revoked"], ["SMD-9310", "An operator reclassified"]] as const) {
@@ -7343,7 +7343,7 @@ console.log("\n[165] Migration 182: the agent decider's rule (SMD-5605) — ob1_
 
     // The read: not live under the rule's words once the operator's record is withdrawn, live again once it is recorded again;
     // not live once the decider's agent records, live again once it withdraws.
-    const op4rec = (await db.query<{ id: string }>(`SELECT id::text FROM ticket_text_provenance WHERE issue = 'SMD-9304' AND writer_name = '[165] op2' AND closed_at IS NULL`)).rows[0].id;
+    const op4rec = (await db.query<{ id: string }>(`SELECT id::text FROM ticket_text_provenance WHERE issue = 'SMD-9304' AND writer_name = '[166] op2' AND closed_at IS NULL`)).rows[0].id;
     await withdraw(OP2, op4rec);
     const noOp = await approvalBy("SMD-9304", BOT);
     await record(OP2, "SMD-9304", [{ kind: "thought", ref: opThought }]);
@@ -7423,9 +7423,9 @@ console.log("\n[165] Migration 182: the agent decider's rule (SMD-5605) — ob1_
 
     // A cited ticket is read only through a record the class counts: one by a writer whose keys are all revoked counts
     // for nothing (176), so the ticket it cites neither breaks the rule nor holds it.
-    await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[165] gone', 'agent')`);
-    await db.query(`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES ($1, $2::uuid)`, [hex("[165] key gone"), await idOf("[165] gone")]);
-    const GONE = await as("[165] gone");
+    await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[166] gone', 'agent')`);
+    await db.query(`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES ($1, $2::uuid)`, [hex("[166] key gone"), await idOf("[166] gone")]);
+    const GONE = await as("[166] gone");
     await ticket("SMD-9322", "An operator recorded it; a revoked writer's record cites a worker-trusted ticket");
     await record(OP2, "SMD-9322", [{ kind: "thought", ref: opThought }]);
     await record(GONE, "SMD-9322", [{ kind: "ticket", ref: "SMD-9313" }]);
@@ -7467,9 +7467,9 @@ console.log("\n[165] Migration 182: the agent decider's rule (SMD-5605) — ob1_
     await withdraw(OP2, op44.record!.id);
     await record(BOT, "SMD-9344", [{ kind: "thought", ref: opThought }]);
     const two44 = await approvalBy("SMD-9344", BOT);
-    await db.query(`SELECT declare_approval_decider('[165] bot', false)`);
+    await db.query(`SELECT declare_approval_decider('[166] bot', false)`);
     const three44 = await approvalBy("SMD-9344", BOT);
-    await db.query(`SELECT declare_approval_decider('[165] bot')`);
+    await db.query(`SELECT declare_approval_decider('[166] bot')`);
     assert(ok44.outcome === "approved" && J(two44.not_live) === J(["no_operator_record", "decider_recorded_text"])
         && J(three44.not_live) === J(["not_a_decider", "no_operator_record", "decider_recorded_text"]),
       `the read gives two of the rule's words at once, after 174's not_a_decider (${J(two44.not_live)}, ${J(three44.not_live)})`);
@@ -7492,7 +7492,7 @@ console.log("\n[165] Migration 182: the agent decider's rule (SMD-5605) — ob1_
     assert(J(direct?.rules) === J(["cited_ticket_breaks_rule"]) && J(direct?.tickets) === J(["SMD-9399"]),
       `a cited ticket with no copy breaks the rule, fail closed, even under a class passed as trusted (${J(direct)})`);
 
-    // The read classes each approval's text once and reads the rule once (review pass 2: unfenced, 182's read classed it
+    // The read classes each approval's text once and reads the rule once (review pass 2: unfenced, 183's read classed it
     // six times an approval and read the rule twice).
     let calls: { f: string; n: number }[] = [];
     await db.transaction(async (tx) => {

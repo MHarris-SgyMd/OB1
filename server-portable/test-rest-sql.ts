@@ -8525,7 +8525,7 @@ console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migrati
     assert(untrustedRest.status === 403 && untrustedRest.body.code === "REFUSED_UNTRUSTED_TEXT" && untrustedRest.body.textClass === "unknown" && untrustedRest.body.ticket === T2
         && untrustedMcp.isError && untrustedMcp.text.includes("text is unknown") && untrustedMcp.text.includes("only an operator key approves text that is not trusted"),
       `a declared agent approving text nothing records is refused 403 REFUSED_UNTRUSTED_TEXT, the class unknown, over both doors (${untrustedRest.status} ${untrustedRest.body.code} ${untrustedRest.body.textClass}; ${untrustedMcp.text.slice(0, 80)})`);
-    // 182 (SMD-5605): the agent records the text itself, citing an operator-trust thought, so the text is trusted by
+    // 183 (SMD-5605): the agent records the text itself, citing an operator-trust thought, so the text is trusted by
     // its sources; no operator key recorded it, and its own agent did, so it is refused 403 naming both, over both doors.
     let opNote = "";
     await sql.begin(async (tx) => {
