@@ -311,10 +311,15 @@ there.
 - **Any 502 becomes a bare 404 on that brain's host alone.** That covers a
   brain that is down, and also a running brain whose own proxy answers 502,
   such as while its server restarts. An unknown host gets the edge's 404.
-- **The edge deletes `X-Brain-Forwarder` and `X-OB1-Legacy-Route`** from each
-  request. A brain's proxy treats the first as its own, and a v1.x brain's
-  server read the second as its legacy route's (a v2.0.0 brain ignores it);
-  the edge deletes it for the older brains it can front.
+- **The edge deletes `X-Brain-Forwarder`, `X-Brain-Run` and
+  `X-OB1-Legacy-Route`** from each request. A brain's proxy treats the first
+  as its own. The second is a run's id, which only n8n inside a brain's stack
+  presents (SMD-5497). A v1.x brain's server read the third as its legacy
+  route's (a v2.0.0 brain ignores it); the edge deletes it for the older
+  brains it can front.
+- **The edge does not route `/api/v1/run-input`** or anything under it, on
+  any brain's host: that is the fetch of a run's input, served inside a
+  brain's stack only (SMD-5497). Such a request gets the edge's 404.
 - **Sign-in (OAuth) is not served through the edge yet. Keys are.** Each
   brain's host on the edge would be its origin, with its challenge, its
   discovery documents and its authorization server its own. But MCP SDK v2
@@ -1157,6 +1162,7 @@ paths today:
 | --- | --- |
 | `/auth` and everything under it, `/.well-known/oauth-authorization-server/auth`, `/.well-known/openid-configuration/auth`, the bare `/.well-known/oauth-authorization-server` | `auth` (`--profile auth`), as `auth.ob1.internal` on the `mesh` network — the issuer, sign-in, registration and the three discovery documents outside the issuer's path (the bare one is the only one Claude Code reads). Only while it answers: with the profile off, the server stopped or still starting, the proxy's own bodiless 404, so an origin without it says "no OAuth here" as before. Its own answers pass through untouched, the registration cap's 503 and `Retry-After` included |
 | `/api` and everything under it | the proxy's bodiless 404 by default. With `compose.api-public.yaml` named (below), `api` — the REST core, as `api.ob1.internal` on the `mesh` network — with `/api` stripped: `/api/v1/stats` reaches it as `/v1/stats`, and the links it answers carry `/api` back |
+| `/api/v1/run-input` and everything under it | the proxy's bodiless 404, whether `compose.api-public.yaml` is named or not: its router leaves this path out. It is the fetch of a run's input, which the REST core serves inside the stack only (SMD-5497; the route is SMD-5501's) |
 | `/hooks` and everything under it | the proxy's bodiless 404 by default. With `compose.hooks-public.yaml` named ("Plugins' webhooks" below), `api` — the REST core — path kept: `/hooks/<plugin>/<name>` is a plugin's inbound webhook, served only for a plugin `OB1_HOOKS` names (SMD-2310) |
 | `/mcp` and everything under it | `mcp` — the MCP server built on the REST core (SMD-2287), as `mcp.ob1.internal` on the `mesh` network: the MCP endpoint (POST), `GET /mcp/health`, `/mcp/worker-status`, `/mcp/jobs/<id>`; `GET /mcp` is its 405. Every tool is a call on the REST core, the caller's key beside this server's own forward key |
 | `/dashboard` and everything under it | `app` — the operator GUI (SMD-2280), as `app.ob1.internal` on the `mesh` network, path kept: sign in with a read or write access key, then the brain's counts and newest thoughts, every thought a page at a time by its filters, search by meaning or by exact text, what changed, supersession proposals, settled parts, the worker queue and the query log, its status (`brain_info`), any thought and an enabled plugin's pages, each read from the REST core under that key. Key sign-in is off here while `COMPOSE_PROFILES` names `auth`, and on only at the break-glass port (`dashboard/README.md`). While `app` is stopped or starting, the proxy's own 502 |
@@ -1578,7 +1584,9 @@ a stack with the `auth` profile also carries the authorization server's tokens:
 "Tokens at the REST core", SMD-2286), never from `?key=`, so a client of `/api` needs a header; a URL-only connector stays
 on `/mcp`. The proxy deletes `x-brain-forwarder` on the way in: a request's
 carrier (SMD-2284) is named only from inside the stack, where the MCP server
-names itself when it forwards a key (SMD-2287's `mcp-server/`). For the same
+names itself when it forwards a key (SMD-2287's `mcp-server/`). It deletes
+`x-brain-run`, a run's id, too, and does not route `/api/v1/run-input`, the
+fetch of a run's input: n8n presents both inside the stack only (SMD-5497). For the same
 reason the one route a forwarder's key reaches alone,
 `POST /v1/callers/standing` (SMD-4493), is not reached through `/api`: it
 reads that header. Inside the stack whoever holds the forwarder's key can ask
@@ -1641,8 +1649,9 @@ sent to `/api/hooks/…` is the REST core's 404.
   signature is over the bytes. It takes POST alone. A plugin with no secret
   set is answered 503 before its handler runs, and a handler's fault is
   `FAILED` to the sender, its message in the REST core's log alone.
-- **The proxy.** It deletes `x-brain-forwarder` on the way in, as `/api`'s
-  route does.
+- **The proxy.** It deletes `x-brain-forwarder` and `x-brain-run` on the way
+  in, as `/api`'s route does. The path is kept, so nothing under `/hooks`
+  reaches the fetch of a run's input (SMD-5497).
 - **No rate limit.** Nothing limits the rate of deliveries: a sender that
   floods a webhook is the plugin's to refuse.
 - **Turning it off.** Keep naming the file on every `up` that names the proxy,

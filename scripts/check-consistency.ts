@@ -9282,15 +9282,24 @@ const PROXY_ROUTE_TABLE = "http:\n  routers:\n"
   + "  services:\n" + routeService("mcp", `http://${meshName("mcp")}.:8000`)
   + routeService("auth", "http://auth.ob1.internal.:3000")
   + routeService("app", "http://app.ob1.internal.:8000");
-/** compose.api-public.yaml's route table, byte for byte, as Bun.YAML reads the block. */
+/**
+ * The fetch of a run's input (SMD-5497): the REST core's RUN_INPUT_PATH, read from its text, so the tables that leave
+ * it out are held to the route it serves (SMD-5501) and move with it. Served inside the stack only (docs/brain-coordinator.md,
+ * row 16): the /api overlay's router and each of the edge's brains' leave out it and everything under it.
+ */
+const RUN_INPUT_PATH = /^export const RUN_INPUT_PATH = "(\/[^"]+)";$/m.exec(readFileSync(join(ROOT, "server-portable", "rest", "app.ts"), "utf8"))?.[1] ?? "";
+if (!RUN_INPUT_PATH) fail("server-portable/rest/app.ts", "holds no `export const RUN_INPUT_PATH = \"/…\";` line — check 28 holds the /api overlay's and the edge's tables to leave that path out (SMD-5497)");
+/** The part of a public router's rule that leaves the fetch of a run's input out, under /api (SMD-5497). */
+const NO_RUN_INPUT = ` && !(Path(\`/api${RUN_INPUT_PATH}\`) || PathPrefix(\`/api${RUN_INPUT_PATH}/\`))`;
+/** compose.api-public.yaml's route table, byte for byte, as Bun.YAML reads the block: /api less the fetch of a run's input, the forwarder slot and a run's id deleted. */
 const API_ROUTE_TABLE = "http:\n  routers:\n"
-  + routeRouter("api-public", "Path(`/api`) || PathPrefix(`/api/`)", 36, "api-no-forwarder, api-strip", "api")
-  + "  middlewares:\n    api-no-forwarder:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: \"\"\n    api-strip:\n      stripPrefix:\n        prefixes: [\"/api\"]\n"
+  + routeRouter("api-public", `(Path(\`/api\`) || PathPrefix(\`/api/\`))${NO_RUN_INPUT}`, 36, "api-no-forwarder, api-strip", "api")
+  + "  middlewares:\n    api-no-forwarder:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: \"\"\n          X-Brain-Run: \"\"\n    api-strip:\n      stripPrefix:\n        prefixes: [\"/api\"]\n"
   + "  services:\n" + routeService("api", `http://${meshName("api")}.:8000`);
-/** compose.hooks-public.yaml's route table (SMD-2310), byte for byte, as Bun.YAML reads the block: /hooks/ to the REST core, path kept. */
+/** compose.hooks-public.yaml's route table (SMD-2310), byte for byte, as Bun.YAML reads the block: /hooks/ to the REST core, path kept (so it never reaches the fetch of a run's input), the forwarder slot and a run's id deleted (SMD-5497). */
 const HOOKS_ROUTE_TABLE = "http:\n  routers:\n"
   + routeRouter("hooks-public", "PathPrefix(`/hooks/`)", 36, "hooks-no-forwarder", "hooks")
-  + "  middlewares:\n    hooks-no-forwarder:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: \"\"\n"
+  + "  middlewares:\n    hooks-no-forwarder:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: \"\"\n          X-Brain-Run: \"\"\n"
   + "  services:\n" + routeService("hooks", `http://${meshName("api")}.:8000`);
 /** compose.grafana-public.yaml's route table (SMD-1849 PR 3a), byte for byte, as Bun.YAML reads the block: /grafana to the observability profile's Grafana, path kept; its 502 — the profile off, the container stopped or starting — a bare 404. */
 const GRAFANA_ROUTE_TABLE = "http:\n  routers:\n"
@@ -9845,6 +9854,11 @@ const ROUTE_TABLE_PROBES: [string, string, string, string][] = [
   ["compose.host-ports.yaml naming the project behind a percent-escaped !%21binary key (measured, pass 7)", "compose.host-ports.yaml", "\nservices:\n", "\n!%21binary bmFtZQ==: open-brain-canary\n\nservices:\n"],
   ["compose.api-public.yaml defining a second config, which a later overlay could mount", "compose.api-public.yaml", "\nconfigs:\n  proxy-api-route:\n", "\nconfigs:\n  extra-routes:\n    content: \"http: {}\"\n  proxy-api-route:\n"],
   ["compose.api-public.yaml's config made external beside its content", "compose.api-public.yaml", "    content: *api-route\n", "    content: *api-route\n    external: true\n"],
+  // A run's id and the fetch of a run's input are inside the stack only (SMD-5497).
+  ["compose.api-public.yaml's table not deleting X-Brain-Run", "compose.api-public.yaml", "            X-Brain-Run: \"\"\n      api-strip:\n", "      api-strip:\n"],
+  ["compose.api-public.yaml's router serving the fetch of a run's input", "compose.api-public.yaml", "        rule: \"(Path(`/api`) || PathPrefix(`/api/`)) && !(Path(`/api/v1/run-input`) || PathPrefix(`/api/v1/run-input/`))\"\n", "        rule: \"Path(`/api`) || PathPrefix(`/api/`)\"\n"],
+  ["compose.hooks-public.yaml's table not deleting X-Brain-Run", "compose.hooks-public.yaml", "            X-Brain-Run: \"\"\n    services:\n", "    services:\n"],
+  ["compose.hooks-public.yaml stripping /hooks, so /hooks/v1/run-input reaches the fetch of a run's input", "compose.hooks-public.yaml", "        middlewares: [hooks-no-forwarder]\n        service: hooks\n    middlewares:\n", "        middlewares: [hooks-no-forwarder, hooks-strip]\n        service: hooks\n    middlewares:\n      hooks-strip:\n        stripPrefix:\n          prefixes: [\"/hooks\"]\n"],
   ["compose.host-ports.yaml including a file this check does not read", "compose.host-ports.yaml", "\nservices:\n", "\ninclude: [debug/extra.yaml]\n\nservices:\n"],
   ["compose.host-ports.yaml putting the mesh on another project's network (pass 3)", "compose.host-ports.yaml", "\nnetworks:\n  postgres-port: {}\n", "\nnetworks:\n  postgres-port: {}\n  mesh:\n    name: someone-elses_mesh\n    external: true\n"],
   // Another service taking the proxy's traffic (SMD-2685; SMD-2658's review pass 3 ran each live).
@@ -9975,6 +9989,8 @@ function readmePathRows(readme: string): PathRow[] | string {
 }
 /** A router's paths, as its rule names them: each `Path(…)` and `PathPrefix(…)` literal, a trailing slash dropped, once each. */
 const rulePaths = (rule: string) => [...new Set([...rule.matchAll(/Path(?:Prefix)?\(`([^`]+)`\)/g)].map((m) => m[1].length > 1 ? m[1].replace(/\/$/, "") : m[1]))];
+/** A router's rule split at its ` && !(…)`, the paths it routes and the paths it leaves out (SMD-5497): none left out where it has no such part. */
+const ruleParts = (rule: string) => { const cut = rule.indexOf(" && !("); return cut < 0 ? { paths: rulePaths(rule), out: [] as string[] } : { paths: rulePaths(rule.slice(0, cut)), out: rulePaths(rule.slice(cut)) }; };
 /** Where deploy/README.md's path table and the route tables disagree, one line each (empty when they agree). */
 function pathTableProblems(readme: string, tables: readonly (readonly [file: string, table: string])[]): string[] {
   const rows = readmePathRows(readme);
@@ -9984,10 +10000,17 @@ function pathTableProblems(readme: string, tables: readonly (readonly [file: str
   for (const [file, table] of tables) {
     const http = (Bun.YAML.parse(table) as { http: { routers: Record<string, { rule: string; service: string }>; services?: Record<string, { loadBalancer: { servers: { url: string }[] } }> } }).http;
     for (const [name, router] of Object.entries(http.routers)) {
-      const paths = rulePaths(router.rule);
+      const { paths, out: leftOut } = ruleParts(router.rule);
       for (const p of paths) {
         routed.add(p);
         if (!rows.some((r) => r.paths.includes(p))) out.push(`names no row for \`${p}\`, which ${file}'s router ${name} routes`);
+      }
+      // A path the router leaves out (SMD-5497) is answered by no backend of its: its row says 404 and names the file.
+      for (const p of leftOut) {
+        routed.add(p);
+        const row = rows.find((r) => r.paths.includes(p));
+        if (!row) out.push(`names no row for \`${p}\`, which ${file}'s router ${name} leaves out`);
+        else if (!/\b404\b/.test(row.answer) || !row.answer.includes(`\`${file}\``)) out.push(`\`${p}\`'s row does not say 404 and name \`${file}\`, whose router ${name} leaves it out`);
       }
       const row = rows.find((r) => r.paths.includes(paths[0]));
       if (!row) continue;
@@ -10009,6 +10032,8 @@ const PATH_TABLE_PROBES: [string, string, string, string][] = [
   ["an overlay's row not naming its file", "With `compose.hooks-public.yaml` named", "With the hooks overlay named", "does not name `compose.hooks-public.yaml`"],
   ["a noop@internal router's row not saying 404", "| `/register`, `/authorize`, `/token` | the proxy's bodiless 404:", "| `/register`, `/authorize`, `/token` | the proxy, refused:", "`/register`'s row does not say 404"],
   ["the table's header renamed", "| Path | Answered by |", "| Route | Answered by |", 'has no "| Path | Answered by |" table'],
+  ["a left-out path's row dropped", "| `/api/v1/run-input` and everything under it |", "| the fetch of a run's input |", "names no row for `/api/v1/run-input`"],
+  ["a left-out path's row not saying 404", "| `/api/v1/run-input` and everything under it | the proxy's bodiless 404", "| `/api/v1/run-input` and everything under it | refused", "`/api/v1/run-input`'s row does not say 404"],
 ];
 function checkPathTable() {
   const rel = "deploy/README.md";
@@ -14376,8 +14401,8 @@ const EDGE_COMPOSE = {
 /** What deploy/edge/edge.ts renders for deploy/edge/brains.example.yaml in a shape, byte for byte. */
 const edgeRouteTable = (dial: string, entrypoints: string) => "http:\n  routers:\n"
   + `    _edge-probe:\n      rule: "Host(\`_edge.localhost\`)"\n      entryPoints: [${entrypoints}]\n      service: noop@internal\n`
-  + ["canary", "stable"].map((b) => `    ${b}:\n      rule: "Host(\`${b}.localhost\`)"\n      entryPoints: [${entrypoints}]\n      middlewares: [edge-strip, brain-absent]\n      service: ${b}\n`).join("")
-  + "  middlewares:\n    edge-strip:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: \"\"\n          X-OB1-Legacy-Route: \"\"\n"
+  + ["canary", "stable"].map((b) => `    ${b}:\n      rule: "Host(\`${b}.localhost\`)${NO_RUN_INPUT}"\n      entryPoints: [${entrypoints}]\n      middlewares: [edge-strip, brain-absent]\n      service: ${b}\n`).join("")
+  + "  middlewares:\n    edge-strip:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: \"\"\n          X-Brain-Run: \"\"\n          X-OB1-Legacy-Route: \"\"\n"
   + routeErrors("brain-absent", "502")
   + "  services:\n" + [["canary", 8011], ["stable", 8010]].map(([b, p]) => routeService(String(b), `http://${dial}:${p}`)).join("");
 const EDGE_ROUTE_TABLE = { bridge: edgeRouteTable("host.containers.internal.", "web"), host: edgeRouteTable("127.0.0.1", "web, web6") } as const;
@@ -14422,7 +14447,10 @@ const EDGE_PROBES: [string, "compose.yaml" | "edge.ts" | "files", string, string
   ["the engine's socket mounted into the host shape's edge", "compose.yaml", "      - ./dynamic:/etc/traefik/dynamic:ro,z\n    labels:\n      ob1.edge-routes-sha256: ${EDGE_ROUTES_SHA256:-unrendered}\n      ob1.edge-addresses: \"127.0.0.1:${EDGE_PORT:-8090},[::1]:${EDGE_PORT:-8090},127.0.0.1:${EDGE_PING_PORT:-8091}\"\n", "      - ./dynamic:/etc/traefik/dynamic:ro,z\n      - /var/run/docker.sock:/var/run/docker.sock:ro\n    labels:\n      ob1.edge-routes-sha256: ${EDGE_ROUTES_SHA256:-unrendered}\n      ob1.edge-addresses: \"127.0.0.1:${EDGE_PORT:-8090},[::1]:${EDGE_PORT:-8090},127.0.0.1:${EDGE_PING_PORT:-8091}\"\n"],
   ["the edge trusting a PROXY line from the private ranges", "compose.yaml", "      TRAEFIK_ENTRYPOINTS_WEB_ADDRESS: \":8000\"\n", "      TRAEFIK_ENTRYPOINTS_WEB_ADDRESS: \":8000\"\n      TRAEFIK_ENTRYPOINTS_WEB_PROXYPROTOCOL_TRUSTEDIPS: \"10.0.0.0/8\"\n"],
   ["the edge's table not deleting X-Brain-Forwarder", "edge.ts", "          X-Brain-Forwarder: \\\"\\\"\\n", ""],
-  ["the edge's table routing a brain by path, beside its host", "edge.ts", "rule: \"Host(\\`${b.name}.${r.domain}\\`)\"", "rule: \"Host(\\`${b.name}.${r.domain}\\`) || PathPrefix(\\`/${b.name}\\`)\""],
+  ["the edge's table routing a brain by path, beside its host", "edge.ts", "rule: \"Host(\\`${b.name}.${r.domain}\\`) && !(", "rule: \"(Host(\\`${b.name}.${r.domain}\\`) || PathPrefix(\\`/${b.name}\\`)) && !("],
+  // A run's id and the fetch of a run's input are inside the stack only (SMD-5497).
+  ["the edge's table not deleting X-Brain-Run", "edge.ts", "          X-Brain-Run: \\\"\\\"\\n", ""],
+  ["the edge's table serving the fetch of a run's input", "edge.ts", "${r.domain}\\`) && !(Path(\\`/api/v1/run-input\\`) || PathPrefix(\\`/api/v1/run-input/\\`))", "${r.domain}\\`)"],
   ["the bridge shape dialling a brain's mesh name", "edge.ts", "bridge: \"host.containers.internal.\"", "bridge: \"mcp.ob1.internal.\""],
 ];
 async function checkEdge() {

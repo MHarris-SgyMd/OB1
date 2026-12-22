@@ -100,14 +100,17 @@ export function parseRegistry(text: string): { registry?: Registry; problems: st
  *  from Traefik's router miss without asking a brain whose own proxy may answer that same miss (review pass 2). */
 export const PROBE_HOST = (domain: string) => `_edge.${domain}`;
 
-/** The edge's route table for a registry and shape: its probe router, then a router by host per brain, its two middlewares, its service at the shape's dial host. No comment: Traefik renders the file as a Go template first. */
+/** The edge's route table for a registry and shape: its probe router, then a router by host per brain, its two middlewares, its service at the shape's dial host. No comment: Traefik renders the file as a Go template first.
+ *  A brain's router leaves out the fetch of a run's input (`/api/v1/run-input`, the REST core's RUN_INPUT_PATH under
+ *  /api), which is served inside the stack only, so it falls to Traefik's own 404; and edge-strip deletes a run's id
+ *  (`X-Brain-Run`) with the forwarder slot, as the brain's own /api and /hooks routes do (SMD-5497). */
 export function renderRoutes(r: Registry, shape: Shape): string {
   const probe = `    _edge-probe:\n      rule: "Host(\`${PROBE_HOST(r.domain)}\`)"\n      entryPoints: [${ENTRYPOINTS[shape]}]\n      service: noop@internal\n`;
-  const routers = probe + r.brains.map((b) => `    ${b.name}:\n      rule: "Host(\`${b.name}.${r.domain}\`)"\n      entryPoints: [${ENTRYPOINTS[shape]}]\n      middlewares: [edge-strip, brain-absent]\n      service: ${b.name}\n`).join("");
+  const routers = probe + r.brains.map((b) => `    ${b.name}:\n      rule: "Host(\`${b.name}.${r.domain}\`) && !(Path(\`/api/v1/run-input\`) || PathPrefix(\`/api/v1/run-input/\`))"\n      entryPoints: [${ENTRYPOINTS[shape]}]\n      middlewares: [edge-strip, brain-absent]\n      service: ${b.name}\n`).join("");
   const services = r.brains.map((b) => `    ${b.name}:\n      loadBalancer:\n        servers:\n          - url: "http://${DIAL[shape]}:${b.port}"\n`).join("");
   return "http:\n  routers:\n" + routers
     + "  middlewares:\n"
-    + "    edge-strip:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: \"\"\n          X-OB1-Legacy-Route: \"\"\n"
+    + "    edge-strip:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: \"\"\n          X-Brain-Run: \"\"\n          X-OB1-Legacy-Route: \"\"\n"
     + "    brain-absent:\n      errors:\n        status: [\"502\"]\n        service: noop@internal\n        statusRewrites:\n          \"502\": 404\n"
     + "  services:\n" + services;
 }
@@ -386,7 +389,8 @@ async function selfCheck() {
     ["the ping on the edge's own port is refused", /where its ping would be a route/.test(problems("edge:\n  port: 9000\n  ping_port: 9000\nbrains:\n  a:\n    port: 9001\n"))],
     ["not YAML, or not a mapping, is refused", /does not parse/.test(problems("brains: [\n")) && /not one YAML mapping/.test(problems("- a\n"))],
     ["the bridge table dials host.containers.internal, the host table 127.0.0.1, each at the brain's port", ex !== undefined && renderRoutes(ex, "bridge").includes('url: "http://host.containers.internal.:8011"') && renderRoutes(ex, "host").includes('url: "http://127.0.0.1:8010"') && !renderRoutes(ex, "host").includes("host.containers.internal")],
-    ["each brain's router is its host alone, with the strip and the 404 for a brain that is down", ex !== undefined && ex.brains.every((b) => renderRoutes(ex, "bridge").includes(`    ${b.name}:\n      rule: "Host(\`${b.name}.localhost\`)"\n      entryPoints: [web]\n      middlewares: [edge-strip, brain-absent]\n      service: ${b.name}\n`))],
+    ["each brain's router is its host, less the fetch of a run's input, with the strip and the 404 for a brain that is down", ex !== undefined && ex.brains.every((b) => renderRoutes(ex, "bridge").includes(`    ${b.name}:\n      rule: "Host(\`${b.name}.localhost\`) && !(Path(\`/api/v1/run-input\`) || PathPrefix(\`/api/v1/run-input/\`))"\n      entryPoints: [web]\n      middlewares: [edge-strip, brain-absent]\n      service: ${b.name}\n`))],
+    ["the strip deletes the forwarder slot, a run's id and the legacy route's marker, and sets nothing", (() => { if (!ex) return false; const m = (Bun.YAML.parse(renderRoutes(ex, "host")) as { http: { middlewares: Record<string, { headers?: { customRequestHeaders?: Record<string, string> } }> } }).http.middlewares["edge-strip"]; return Object.keys(m).join() === "headers" && Object.entries(m.headers?.customRequestHeaders ?? {}).map(([k, v]) => `${k}=${v}`).join() === "X-Brain-Forwarder=,X-Brain-Run=,X-OB1-Legacy-Route="; })()],
     ["the table is YAML Traefik reads: the probe router, a router and a service per brain, the two middlewares, nothing else", (() => { if (!ex) return false; const t = Bun.YAML.parse(renderRoutes(ex, "bridge")) as { http: { routers: object; services: object; middlewares: object } }; return Object.keys(t).join() === "http" && Object.keys(t.http.routers).join() === "_edge-probe,canary,stable" && Object.keys(t.http.services).join() === "canary,stable" && Object.keys(t.http.middlewares).join() === "edge-strip,brain-absent"; })()],
     ["the table holds no comment and no Go template", ex !== undefined && !/#|\{\{/.test(renderRoutes(ex, "bridge"))],
     ["podman machine on macOS is the bridge shape; rootless, or on Linux, is no shape", decideShape(facts({ runtime: "podman", engine: "podman", platform: "darwin" })).shape === "bridge" && decideShape(facts({ engine: "podman", platform: "darwin", rootless: true })).shape === undefined && decideShape(facts({ engine: "podman", platform: "linux" })).shape === undefined],
