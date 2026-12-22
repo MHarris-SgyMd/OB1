@@ -2717,6 +2717,89 @@ if (want("6l")) {
   }
 }
 
+if (want("6m")) {
+  console.log("\n[6m] A later write against a forget, on two connections: \"since\" is the audit log's order of insertion, not a transaction's start — a writer whose transaction began before the forget and wrote its thought's derived_from after the forget committed is a later write, the stripped source let go; and a write that committed while the forget's transaction stood open, before its strip, is no later write, the source read forgotten (review pass 2); and a write landing after a delete and a forget in one transaction, or inside another forget's window while that forget waits on its lock, is a later write all the same (review passes 4 and 5; migration 181, SMD-5472)");
+  const mk = async (label: string, derived: string[] = []) =>
+    ((await sql`SELECT upsert_thought(${`[6m] ${label}`}, ${{ metadata: { source: "test" }, ...(derived.length ? { derived_from: derived } : {}) }}::jsonb, ${unit(7)}::vector) AS r`)[0].r as { id: string }).id;
+  const readOf = async (t: string) => (((await sql`SELECT support_of(${t}::uuid) AS r`)[0].r as { entries: { source_id: string; source_state: string }[] }).entries)
+    .map((e) => `${e.source_id}:${e.source_state}`).join(" ");
+  const connW = racer();
+  await connW.unsafe("SET statement_timeout = '8s'");
+  try {
+    // Arm 1 — the writer's transaction begins (its created_at fixed there), the forget commits, then the writer sets
+    // K's derived_from and commits: its event is stamped before the forget's, inserted after its strip.
+    {
+      const a = await mk("a source forgotten while a writer's transaction stands open"), c = await mk("what the writer sets"), k = await mk("derived from the source", [a]);
+      await connW.unsafe("BEGIN");
+      await connW`SELECT now()`;
+      await sql`SELECT forget_thought(${a}::uuid, NULL::jsonb, false)`;
+      await connW`UPDATE thoughts SET derived_from = ${[c]}::jsonb WHERE id = ${k}::uuid`;
+      await connW.unsafe("COMMIT");
+      const read = await readOf(k);
+      assert(read === `${c}:standing`, `a write from a transaction begun before the forget, landing after it, is a later write: K reads ${read}, the forgotten source let go`);
+    }
+    // Arm 2 — the forget's transaction begins (its forgotten_at fixed there), a writer sets K to [A, C] and commits,
+    // then the forget strips A: the write is stamped after the forget's start, inserted before its strip.
+    {
+      const a = await mk("a source a writer names before the forget strips it"), c = await mk("a source the writer adds"), k = await mk("derived from the source alone", [a]);
+      await connW.unsafe("BEGIN");
+      await connW`SELECT now()`;
+      await sql`UPDATE thoughts SET derived_from = ${[a, c]}::jsonb WHERE id = ${k}::uuid`;
+      await connW`SELECT forget_thought(${a}::uuid, NULL::jsonb, false)`;
+      await connW.unsafe("COMMIT");
+      const read = await readOf(k);
+      assert(read === `${c}:standing ${a}:forgotten`, `a write committed while the forget's transaction stood open, before its strip, is no later write: K reads ${read}`);
+    }
+    // Arm 3 — the writer's transaction begins, then one transaction deletes A and forgets it (the delete before the
+    // strip, review pass 4), then the writer sets K's derived_from and commits: a later write all the same.
+    {
+      const a = await mk("a source deleted and forgotten while a writer's transaction stands open"), c = await mk("what the writer sets after it"), k = await mk("derived from the deleted source", [a]);
+      await connW.unsafe("BEGIN");
+      await connW`SELECT now()`;
+      await sql.begin(async (tx) => {
+        await tx`SELECT delete_thought(${a}::uuid, NULL::jsonb, false)`;
+        await tx`SELECT forget_thought(${a}::uuid, NULL::jsonb, false)`;
+      });
+      await connW`UPDATE thoughts SET derived_from = ${[c]}::jsonb WHERE id = ${k}::uuid`;
+      await connW.unsafe("COMMIT");
+      const read = await readOf(k);
+      assert(read === `${c}:standing`, `a write landing after a delete and a forget in one transaction is a later write: K reads ${read}`);
+    }
+    // Arm 4 — a real write inside another forget's window (review pass 5): C from [A, B]; A forgotten. Then a session
+    // holds the supersession lock, so forget(B) reads its window's start and waits; meanwhile C is rewritten to [B, D]
+    // and commits; the lock goes, and forget(B) strips C. The rewrite is a later write for A, not forget(B)'s own work:
+    // C reads D, B forgotten, and A let go.
+    {
+      const a = await mk("a first source of C"), b = await mk("a second source of C, forgotten while C is rewritten"), d = await mk("what C is rewritten to take on");
+      const c = await mk("C, derived from two", [a, b]);
+      await sql`SELECT forget_thought(${a}::uuid, NULL::jsonb, false)`;
+      const connL = racer();
+      const connF = racer();
+      await connF.unsafe("SET statement_timeout = '8s'");
+      try {
+        await connL.unsafe("BEGIN");
+        await connL`SELECT pg_advisory_xact_lock(hashtext('ob1:supersession-review'))`;
+        const f2 = (async () => { await connF`SELECT forget_thought(${b}::uuid, NULL::jsonb, false)`; })();
+        const waited = (await Promise.race([f2.then(() => "settled"), Bun.sleep(400).then(() => "waiting")])) === "waiting";
+        await sql`UPDATE thoughts SET derived_from = ${[b, d]}::jsonb WHERE id = ${c}::uuid`;
+        await connL.unsafe("COMMIT");
+        await f2;
+        const read = await readOf(c);
+        assert(waited && read === `${d}:standing ${b}:forgotten`,
+          `a write landing inside another forget's window, while that forget waits on its lock, is a later write all the same: C reads ${read} (the forget waited: ${waited})`);
+      } finally {
+        try { await connL.unsafe("ROLLBACK"); } catch { /* none */ }
+        await connL.close();
+        await connF.close();
+      }
+    }
+  } finally {
+    try { await connW.unsafe("ROLLBACK"); } catch { /* no transaction in progress */ }
+    await connW.close();
+    await sql`DELETE FROM thoughts WHERE content LIKE '[6m]%'`;
+  }
+}
+
 // ── 8. thought_work_claims under real concurrency (migration 015) ────────────
 //
 // The property the table exists for cannot be shown on one connection: two

@@ -6453,7 +6453,7 @@ console.log("\n[23c] forget_thought's reply and fault: the item and proposal ids
   const { renderForget, forgetHint } = await import("./render.ts");
   const { normaliseForget } = await import("./store.ts");
   const T = "00000000-0000-4000-8000-000000001723", I = "00000000-0000-4000-8000-0000000017a1", P = "00000000-0000-4000-8000-0000000017b1", TW = "00000000-0000-4000-8000-0000000017c1";
-  const evidence = { id: T, forgottenAt: "2026-11-16T00:00:00.000Z", gone: false, orphanEntities: 0, removed: { audit_events: 2 }, irreproducible: [], pages: [], twins: [] as string[], source: null, itemIds: [I], proposalIds: [P], outside: [] };
+  const evidence = { id: T, forgottenAt: "2026-11-16T00:00:00.000Z", gone: false, orphanEntities: 0, removed: { audit_events: 2 }, irreproducible: [], supportDependents: [] as string[], pages: [], twins: [] as string[], source: null, itemIds: [I], proposalIds: [P], outside: [] };
   const plain = renderForget({ ok: true, value: evidence } as never);
   const twinned = renderForget({ ok: true, value: { ...evidence, twins: [TW] } } as never);
   const sc = plain.structuredContent as Record<string, unknown>;
@@ -6461,6 +6461,17 @@ console.log("\n[23c] forget_thought's reply and fault: the item and proposal ids
       && /the same text is refused if captured again/.test(plain.content[0].text) && !/refused if captured again/.test(twinned.content[0].text)
       && new RegExp(`lands on them rather than being refused: ${TW}`).test(twinned.content[0].text),
     `the values carry the item and proposal ids; the text promises a refusal only when no twin keeps the text (${JSON.stringify({ itemIds: sc.itemIds, proposalIds: sc.proposalIds })})`);
+  // 181 (SMD-5472): the thoughts a support record rests on it by, said and carried as ids; a brain before 181 answers
+  // no such key, read as none.
+  const SD = "00000000-0000-4000-8000-0000000017f1";
+  const rested = renderForget({ ok: true, value: { ...evidence, supportDependents: [SD] } } as never);
+  const rsc = rested.structuredContent as Record<string, unknown>;
+  const read181 = normaliseForget({ ok: true, id: T, forgotten_at: "2026-11-16T00:00:00Z", removed: {}, support_dependents: [SD] });
+  const readOld = normaliseForget({ ok: true, id: T, forgotten_at: "2026-11-16T00:00:00Z", removed: {} });
+  assert(new RegExp(`Resting on it by a support record, for you to review — each record still names it, read as forgotten, so any set it was in no longer stands: ${SD}`).test(rested.content[0].text)
+      && JSON.stringify(rsc.supportDependentIds) === JSON.stringify([SD]) && !/Resting on it by a support record/.test(plain.content[0].text)
+      && read181.ok && JSON.stringify(read181.supportDependents) === JSON.stringify([SD]) && readOld.ok && JSON.stringify(readOld.supportDependents) === "[]",
+    `the thoughts a support record rests on it by are said and carried as supportDependentIds; none, no line; a brain before 181's answer reads none (${JSON.stringify(rsc.supportDependentIds)})`);
   const tableHint = forgetHint("permission denied for table thought_audit");
   const fnHint = forgetHint("permission denied for function forget_thought");
   assert(/apply migration 144/.test(tableHint) && /--url <the owner's connection string> --grant <role> --groups server/.test(fnHint) && forgetHint("connection refused") === "",
@@ -6482,6 +6493,21 @@ console.log("\n[23c] forget_thought's reply and fault: the item and proposal ids
     }) as never }).forgetThought({ name: "op", scope: "write", keyHash: "h" } as never, { id: N, confirm: N } as never);
     assert(closed.ok && JSON.stringify(closed.value.notForgotten) === JSON.stringify([{ id: D, code: "FAILED" }]),
       `a forget's fault with the driver's code alone is FAILED with no errno (${JSON.stringify(closed.ok ? closed.value.notForgotten : closed)})`);
+  }
+  // A forget of a name that is two thoughts, each with its own support dependents (181, SMD-5472): the reply carries the
+  // union, sorted, since the ledger keeps neither copy's (review pass 1).
+  {
+    const { createCore: coreOver } = await import("./core/index.ts");
+    const N = "00000000-0000-4000-8000-0000000017e3", D = "00000000-0000-4000-8000-0000000017e4";
+    const S1 = "00000000-0000-4000-8000-0000000017f3", S2 = "00000000-0000-4000-8000-0000000017f2";
+    const two = await coreOver({ env: () => ({}) as never, door: "test", store: async () => ({
+      thoughtsNamed: async () => new Map([[N, N]]),
+      thoughtsKeyed: async () => [D],
+      clientKeyOf: async () => null,
+      forgetThought: async ({ id }: { id: string }) => ({ ok: true, ...evidence, id, itemIds: [], proposalIds: [], supportDependents: id === N ? [S1] : [S1, S2] }),
+    }) as never }).forgetThought({ name: "op", scope: "write", keyHash: "h" } as never, { id: N, confirm: N } as never);
+    assert(two.ok && JSON.stringify(two.value.supportDependents) === JSON.stringify([S2, S1].sort()) && JSON.stringify(two.value.alsoForgotten) === JSON.stringify([D]),
+      `a forget of two copies carries both copies' support dependents, once each and sorted (${JSON.stringify(two.ok ? two.value.supportDependents : two)})`);
   }
   // A forget whose name is three thoughts: the first forgotten, the second refused REPLAYING, the third a fault — each
   // its own transaction, so the first stays forgotten and the other two are named, not lost (review pass 2).

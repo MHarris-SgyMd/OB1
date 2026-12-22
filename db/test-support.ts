@@ -109,6 +109,11 @@ const TABLES = [
   "ticket_text_provenance",
   // 179's window queue (SMD-2011): no foreign key either way — a thought deleted since is counted gone.
   "ob1_window_queue",
+  // 180's coordinator runs (SMD-5500): the inputs reference the runs, and a run
+  // its parent, so the inputs first. Their CASCADE takes their triggers; the
+  // trigger functions and the retention are in FUNCTIONS.
+  "coordinator_run_inputs",
+  "coordinator_runs",
   // 132's operator's weights (SMD-4193 PR 2): no foreign key either way; its CASCADE takes its triggers.
   "priority_weight_settings",
   // 142's priority findings (SMD-3671): no foreign key either way — a finding names its statements by id.
@@ -129,6 +134,8 @@ const TABLES = [
   // it records thoughts that are gone — so its place is free. Its CASCADE takes
   // its triggers.
   "thought_forgotten",
+  // 181 (SMD-5472): each forget's window in the audit log.
+  "thought_forget_windows",
   // 060's vector snapshot (SMD-2116): keyed by (content_fingerprint,
   // embedding_model), no foreign key either way — a row outlives the
   // thought it came from on purpose — so its place in the order is free.
@@ -716,6 +723,15 @@ const FUNCTIONS = [
   // 177 (SMD-3897): what correcting a thought touches — the walk and its paged report.
   "thought_impact_walk(uuid, text, integer, integer)",
   "thought_impact(uuid, text, integer, integer, text, integer)",
+  // 180 (SMD-5500): coordinator runs — the four trigger functions and retention.
+  "ob1_coordinator_runs_guard()",
+  "ob1_coordinator_run_closed()",
+  "ob1_coordinator_run_inputs_guard()",
+  "ob1_coordinator_run_fetched()",
+  "prune_coordinator_runs(integer)",
+  // 181 (SMD-5472): the sources a forget stripped that stand stripped, run as its owner, and one pair's question, run as its caller.
+  "ob1_forget_stripped(uuid, uuid)",
+  "ob1_forget_pair_stands(uuid, uuid, timestamp with time zone, uuid)",
 ];
 
 /**

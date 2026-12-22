@@ -27,7 +27,7 @@
  */
 
 import { SQL } from "bun";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
@@ -6479,7 +6479,7 @@ console.log("\n[20ci] Migration 144: onto a populated brain at the file before i
     });
     return id;
   };
-  // Roles made at 142: one granted every group a plain migrate.ts --grant issues (the objects there), one that may
+  // Roles made at 142: one granted every group (the objects there, so none of 180's runs group), one that may
   // delete a thought, one that may only read.
   const ROLE = "ob1_upgrade_144_granted";
   await sql.unsafe(`CREATE ROLE ${ROLE} NOLOGIN; GRANT USAGE ON SCHEMA public TO ${ROLE};
@@ -9025,6 +9025,135 @@ console.log("\n[20dg] Migration 176: onto a populated brain at the file before i
     for (const r of ROLES) await sql.unsafe(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${r}') THEN EXECUTE 'DROP OWNED BY ${r}'; EXECUTE 'DROP ROLE ${r}'; END IF; END $$`);
     await sql.close();
     await sqlA.close();
+  }
+}
+
+console.log("\n[20dh] Migration 180: onto a populated brain at the file before it — applied, the two tables' columns, constraints, indexes, triggers, comments and grants and the five functions the same as a fresh brain's; nothing carried to a role granted every group before the file; a plain migrate.ts --grant leaving the runs group out and --groups naming it issuing it; a close and an input's write on two connections ordered by the run's lock: an input written while a close is uncommitted waits for it and is refused, a close sent while an input's write is uncommitted waits for it and then deletes that input; a re-apply keeps every row (SMD-5500)");
+{
+  const theRuns = MIGRATIONS.find((f) => /^\d{3}_coordinator_runs\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const sql = await brainBefore(theRuns);
+  const sqlA = new SQL({ url: URL_, max: 1 });
+  const sqlW = new SQL({ url: URL_, max: 1 });
+  let fresh: SQL | null = null;
+  const ROLES = ["ob1_upgrade_runs_every_group"];
+  const sha = (b: Buffer) => createHash("sha256").update(b).digest();
+  const KEY = createHash("sha256").update("upgrade runs key", "utf8").digest("hex");
+  type Run = { id: Buffer; digest: Buffer };
+  const newRun = (): Run => { const id = randomBytes(16); return { id, digest: sha(id) }; };
+  const open = (db: SQL, r: Run) => db`INSERT INTO coordinator_runs (id_sha256, caller_name, caller_scope, caller_key_sha256, plugin, declaration_kind, declaration, bound, class, deadline)
+    VALUES (${r.digest}, 'upgrade caller', 'write', ${KEY}, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute')`;
+  const input = (db: SQL, r: Run) => db`INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256) VALUES (${r.digest}, ${r.id}, ${{ name: "upgrade contact" }}, ${sha(randomBytes(16))})`;
+  const close = (db: SQL, r: Run) => db`UPDATE coordinator_runs SET state = 'succeeded', closed_at = now() WHERE id_sha256 = ${r.digest}`;
+  const inputs = async (r: Run) => Number((await sqlW`SELECT count(*)::int AS n FROM coordinator_run_inputs WHERE run_sha256 = ${r.digest}`)[0].n);
+  // Wait, by the catalog and not a fixed sleep, until connection `pid` waits on a lock; false after 10 s.
+  const waitsOnLock = async (pid: number) => {
+    for (let i = 0; i < 200; i++) {
+      if ((await sqlW`SELECT wait_event_type = 'Lock' AS w FROM pg_stat_activity WHERE pid = ${pid}`)[0]?.w === true) return true;
+      await Bun.sleep(50);
+    }
+    return false;
+  };
+  // The two tables' and five functions' shape, as the catalog gives it: what a fresh brain and an upgraded one must share.
+  const SHAPE = `
+    SELECT 'col' AS k, c.relname || '.' || a.attname AS n, format_type(a.atttypid, a.atttypmod) || ' ' || a.attnotnull::text || ' ' || coalesce(pg_get_expr(d.adbin, d.adrelid), '') || ' ' || a.attidentity::text || ' ' || coalesce(col_description(c.oid, a.attnum), '') AS v
+      FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped LEFT JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+     WHERE c.relname IN ('coordinator_runs', 'coordinator_run_inputs')
+    UNION ALL SELECT 'con', conrelid::regclass::text || '.' || conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid IN ('coordinator_runs'::regclass, 'coordinator_run_inputs'::regclass)
+    UNION ALL SELECT 'idx', i.relname, pg_get_indexdef(i.oid) || ' ' || coalesce(obj_description(i.oid, 'pg_class'), '') FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid WHERE x.indrelid IN ('coordinator_runs'::regclass, 'coordinator_run_inputs'::regclass)
+    UNION ALL SELECT 'trg', tgname, pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid IN ('coordinator_runs'::regclass, 'coordinator_run_inputs'::regclass) AND NOT tgisinternal
+    UNION ALL SELECT 'tbl', relname, coalesce(obj_description(oid, 'pg_class'), '') || ' ' || coalesce(relacl::text, '') FROM pg_class WHERE relname IN ('coordinator_runs', 'coordinator_run_inputs')
+    UNION ALL SELECT 'fn', oid::regprocedure::text, md5(pg_get_functiondef(oid)) || ' ' || coalesce(obj_description(oid, 'pg_proc'), '') || ' ' || coalesce(proacl::text, '')
+      FROM pg_proc WHERE proname IN ('ob1_coordinator_runs_guard', 'ob1_coordinator_run_closed', 'ob1_coordinator_run_inputs_guard', 'ob1_coordinator_run_fetched', 'prune_coordinator_runs')
+    ORDER BY 1, 2`;
+  const shape = async (db: SQL) => JSON.stringify(await db.unsafe(SHAPE));
+  try {
+    // Before 180: a thought, and a role granted every group as a brain at the file before holds them (an object a later
+    // file adds is skipped, as migrate.ts --grant skips it).
+    await sql`INSERT INTO thoughts (content) VALUES ('upgrade 180: a thought before the file')`;
+    for (const r of ROLES) await sql.unsafe(`CREATE ROLE ${r} NOLOGIN; GRANT USAGE ON SCHEMA public TO ${r}`);
+    const presentBefore = new Set(((await sql.unsafe(grantPresenceSql(grantedObjects(ROLE_GRANT_GROUPS)))) as { name: string; present: boolean }[])
+      .filter((r) => r.present).map((r) => r.name));
+    for (const st of grantStatements(ROLES[0], { groups: ROLE_GRANT_GROUPS, present: presentBefore })) await sql.unsafe(st);
+
+    const applied = await applyMigrations(URL_, { ...OPTS, only: (f) => f === theRuns }).then(() => "applied", (e: Error) => e.message);
+    const upgraded = await shape(sql);
+    const carried = Number((await sql`SELECT count(*)::int AS n FROM unnest(ARRAY['coordinator_runs', 'coordinator_run_inputs']) t, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) p
+      WHERE has_table_privilege(${ROLES[0]}, t, p)`)[0].n);
+    const thoughts = Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content = 'upgrade 180: a thought before the file'`)[0].n);
+    assert(applied === "applied" && thoughts === 1 && carried === 0,
+      `applied onto a populated brain, its thought kept; nothing carried to a role granted every group before the file (${applied.slice(0, 80)}, ${carried} privileges)`);
+
+    // migrate.ts --grant: a plain grant leaves the runs group out; --groups naming it issues it.
+    for (const r of ["ob1_upgrade_runs_plain", "ob1_upgrade_runs_named"]) await sql.unsafe(`DROP ROLE IF EXISTS ${r}; CREATE ROLE ${r} NOLOGIN`);
+    const plain = await migrate("--grant", "ob1_upgrade_runs_plain");
+    const named = await migrate("--grant", "ob1_upgrade_runs_named", "--groups", "capture,server,runs");
+    const privsOf = async (role: string) => String((await sql`SELECT coalesce(string_agg(t || ':' || p, ',' ORDER BY t, p), '') AS p FROM unnest(ARRAY['coordinator_runs', 'coordinator_run_inputs']) t,
+      unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) p WHERE has_table_privilege(${role}, t, p)`)[0].p);
+    const plainPrivs = await privsOf("ob1_upgrade_runs_plain"), namedPrivs = await privsOf("ob1_upgrade_runs_named");
+    const plainCapture = Boolean((await sql`SELECT has_table_privilege('ob1_upgrade_runs_plain', 'thoughts', 'INSERT') AS c`)[0].c);
+    for (const r of ["ob1_upgrade_runs_plain", "ob1_upgrade_runs_named"]) await sql.unsafe(`DROP OWNED BY ${r}; DROP ROLE ${r}`);
+    assert(plain.code === 0 && named.code === 0 && plainPrivs === "" && plainCapture && namedPrivs.split(",").length === 8,
+      `a plain migrate.ts --grant gives a role every other group's privileges and none on either runs table; --groups naming runs gives all four on both (exit ${plain.code}/${named.code}; plain: ${plainPrivs || "none"}; named: ${namedPrivs})`);
+
+    // An input written while a close is uncommitted waits for the close, then is refused: the run is closed.
+    const pidA = Number((await sqlA`SELECT pg_backend_pid() AS p`)[0].p);
+    const X = newRun();
+    await open(sql, X);
+    let xWaited = false;
+    let xInput: Promise<string> = Promise.resolve("not sent");
+    await sql.begin(async (tx) => {
+      await close(tx, X);
+      xInput = input(sqlA, X).then(() => "written", (e: Error) => e.message.split("\n")[0]);
+      xWaited = await waitsOnLock(pidA);
+    });
+    const xAnswer = await xInput;
+    assert(xWaited && /only for an open run within its deadline/.test(xAnswer) && (await inputs(X)) === 0,
+      `an input written while the run's close is uncommitted waits on the run's lock, then is refused, the run being closed (${xWaited}, ${xAnswer.slice(0, 80)})`);
+
+    // A close sent while an input's write is uncommitted waits for it, then deletes that input.
+    const pidMain = Number((await sql`SELECT pg_backend_pid() AS p`)[0].p);
+    const Y = newRun();
+    await open(sql, Y);
+    let yWaited = false;
+    let yClose: Promise<string> = Promise.resolve("not sent");
+    await sqlA.begin(async (tx) => {
+      await input(tx, Y);
+      yClose = close(sql, Y).then(() => "closed", (e: Error) => e.message.split("\n")[0]);
+      yWaited = await waitsOnLock(pidMain);
+    });
+    const yAnswer = await yClose;
+    assert(yWaited && yAnswer === "closed" && (await inputs(Y)) === 0,
+      `a close sent while an input's write is uncommitted waits on the run's lock, then closes the run and deletes that input (${yWaited}, ${yAnswer}, ${await inputs(Y)} left)`);
+
+    // A re-apply keeps every row: an open run and its input as they were.
+    const Z = newRun();
+    await open(sql, Z);
+    await input(sql, Z);
+    const snap = async () => JSON.stringify([await sql`SELECT encode(id_sha256, 'hex') AS id, state, closed_at::text FROM coordinator_runs ORDER BY seq`,
+      await sql`SELECT encode(run_sha256, 'hex') AS id, input, handles_made FROM coordinator_run_inputs ORDER BY 1`]);
+    const before = await snap();
+    const again = await applyMigrations(URL_, { ...OPTS, only: (f) => f === theRuns }).then(() => "applied", (e: Error) => e.message);
+    assert(again === "applied" && (await snap()) === before && (await shape(sql)) === upgraded,
+      `a re-apply keeps every run and input as it was, and the shape (${again.slice(0, 80)})`);
+
+    // A fresh brain holds the same shape: columns, constraints, indexes, triggers, comments, grants and functions.
+    await sql`UPDATE coordinator_runs SET state = 'outcome_unknown', closed_at = now() WHERE state = 'open'`;
+    await sql.close();
+    await sqlA.close();
+    await resetSchema(URL_, OPTS);  // every migration, as [21] after this expects the full brain
+    fresh = new SQL({ url: URL_, max: 1 });
+    const freshShape = await shape(fresh);
+    assert(freshShape === upgraded && JSON.parse(upgraded).length > 40,
+      `a fresh brain holds the same tables, constraints, indexes, triggers, comments, grants and functions as the upgraded one (${JSON.parse(upgraded).length} catalog rows${freshShape === upgraded ? "" : `; first difference near ${[...freshShape].findIndex((ch, i) => ch !== upgraded[i])}`})`);
+  } catch (e) {
+    assert(false, `[20dh] ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    const cleanup = fresh ?? sqlW;
+    for (const r of ROLES) await cleanup.unsafe(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${r}') THEN EXECUTE 'DROP OWNED BY ${r}'; EXECUTE 'DROP ROLE ${r}'; END IF; END $$`);
+    await sql.close();
+    await sqlA.close();
+    await sqlW.close();
+    if (fresh) await fresh.close();
   }
 }
 
