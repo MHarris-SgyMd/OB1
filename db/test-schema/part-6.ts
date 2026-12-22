@@ -6840,11 +6840,11 @@ console.log("\n[163] Migration 180: coordinator runs (SMD-5500) — two tables, 
   }
 }
 
-console.log("\n[164] Migration 181: a derived_from source in no set (SMD-5645) — the validator admits a derived_from entry with set null, as a contradicting one, and nothing else in no set; record_support writes such an entry's omitted set null, compares it, reads the record state none, and says no consulted source fell a set; a source still at most once in no set; a numbered derived_from still a set; each comment; a re-apply a no-op");
+console.log("\n[165] Migration 182: a derived_from source in no set (SMD-5645) — the validator admits a derived_from entry with set null, as a contradicting one, and nothing else in no set; record_support writes such an entry's omitted set null, compares it, reads the record state none, and says no consulted source fell a set; a source still at most once in no set; a numbered derived_from still a set; each comment; a re-apply a no-op");
 {
   const file = files.find((f) => /^\d{3}_derived_from_no_set\.sql$/.test(f)) ?? "no NNN_derived_from_no_set.sql";
   const J = (v: unknown) => JSON.stringify(v);
-  const thought = async (content: string) => (await one<{ id: string }>(`INSERT INTO thoughts (content, metadata) VALUES ($1, '{}'::jsonb) RETURNING id::text AS id`, [`[164] ${content}`])).id;
+  const thought = async (content: string) => (await one<{ id: string }>(`INSERT INTO thoughts (content, metadata) VALUES ($1, '{}'::jsonb) RETURNING id::text AS id`, [`[165] ${content}`])).id;
   type Answer = { ok: boolean; error?: string; reason?: string; state?: string; sets?: number; fallen?: { source_id: string }[]; unchanged?: boolean };
   const record = async (id: string, entries: Record<string, unknown>[], coverage = "unknown") =>
     (await one<{ r: Answer }>(`SELECT record_support($1::uuid, $2::jsonb) AS r`, [id, J({ entries, coverage })])).r;
@@ -6889,10 +6889,10 @@ console.log("\n[164] Migration 181: a derived_from source in no set (SMD-5645) �
     const before = J(await q(`SELECT id, payload FROM thought_facets WHERE kind = 'support' ORDER BY id`));
     await reapply(file.slice(0, 3));
     assert(/ob1:derived-from-in-no-set/.test(validatorSrc) && /ob1:derived-from-in-no-set/.test(writerSrc) && /ob1:support-facet/.test(validatorSrc) && /ob1:link-facet/.test(validatorSrc)
-        && /derived_from: a source consulted, in no set, listed and not judged/.test(vNote) && /\b181\b/.test(vNote)
-        && /A derived_from entry may be in no set since 181/.test(rNote)
+        && /derived_from: a source consulted, in no set, listed and not judged/.test(vNote) && /\b182\b/.test(vNote)
+        && /A derived_from entry may be in no set since 182/.test(rNote)
         && J(await q(`SELECT id, payload FROM thought_facets WHERE kind = 'support' ORDER BY id`)) === before,
-      `the validator and the writer carry 181's sentinel, the validator its earlier ones; both comments say a derived_from source may be in no set; a re-apply changes no stored record`);
+      `the validator and the writer carry 182's sentinel, the validator its earlier ones; both comments say a derived_from source may be in no set; a re-apply changes no stored record`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
   }

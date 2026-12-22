@@ -118,7 +118,7 @@ const AGENDA_SCOPE = z.string().min(1).max(200).refine(NO_NUL, "may not hold a N
 // write as BAD_RECORD. The once-in-a-set rule is asked again once the sources are named (writes.ts supportTwice, review
 // pass 2): an id and a client_key can name one thought. Every rule is the validator's: 1 to 200 entries; a source by
 // a thought id; a relation of the five; a set a whole number 1 to 200, null or absent for contradicts, which is in no
-// set, and for derived_from, which may be (181, SMD-5645: a source consulted, listed and not judged); a source at most once in a set (the id in any case); coverage complete or unknown; a recipe exactly
+// set, and for derived_from, which may be (182, SMD-5645: a source consulted, listed and not judged); a source at most once in a set (the id in any case); coverage complete or unknown; a recipe exactly
 // {model, prompt_version}; no other key. A text is non-blank, holds no NUL and no lone surrogate (jsonb refuses both,
 // a fault), and is at most 200 characters, past which no fingerprint or model name runs.
 const SUPPORT_TEXT = z.string().max(200).refine((v) => v.trim() !== "", "may not be blank").refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate");
