@@ -6369,12 +6369,44 @@ console.log("\n[162] Migration 179: forget_thought and support records (SMD-5472
         && !(await dependents(A8)).some((x) => x.startsWith(C8)) && !(await dependents(A9)).some((x) => x.startsWith(K9)) && (await dependents(A10)).includes(`${K10}:derived_from`),
       `the exemption only for a forget that listed the child (C ${read(c8)}); the strip the forget's own, before its delete: written back and dropped after it (K9 ${read(k9)}), dropped and written back before it (K10 ${read(k10)}); a source deleted before its forget (K11 ${read(k11)})`);
 
+    // Review pass 4: each forget records its window in the audit log, so the reading need not guess the strip.
+    // (a) A delete, a forget and a rewrite of K12, one transaction: the rewrite comes after the forget's window, a later
+    // write. (b) Forget A13, write it back to K13 (reinstated), forget it again, one transaction: two ledger rows at one
+    // forgotten_at, each with its own window, the re-add between them; A13 reads forgotten. (c) A pair whose window is
+    // gone (a forget from before 179 has none) reads the same by inference.
+    const [G12, Y12] = [await thought("a source deleted then forgotten in one transaction"), await thought("what K12 is rewritten to")];
+    const K12 = await thought("K12", { derived_from: [G12] });
+    await db.transaction(async (tx) => {
+      await tx.query(`SELECT delete_thought($1::uuid, $2::jsonb)`, [G12, ACT]);
+      await tx.query(`SELECT forget_thought($1::uuid, $2::jsonb)`, [G12, ACT]);
+      await tx.query(`UPDATE thoughts SET derived_from = $2::jsonb WHERE id = $1::uuid`, [K12, J_([Y12])]);
+    });
+    const [A13, B13] = [await thought("a source forgotten twice in one transaction"), await thought("K13's other source")];
+    const a13text = (await one<{ c: string }>(`SELECT content AS c FROM thoughts WHERE id = $1::uuid`, [A13])).c;
+    const K13 = await thought("K13", { derived_from: [A13, B13] });
+    await db.transaction(async (tx) => {
+      await tx.query(`SELECT forget_thought($1::uuid, $2::jsonb)`, [A13, ACT]);
+      await tx.query(`SELECT set_config('ob1.reinstate_forgotten', 'on', true)`);
+      await tx.query(`INSERT INTO thoughts (id, content, metadata) VALUES ($1::uuid, $2, '{"source":"test"}'::jsonb)`, [A13, a13text]);
+      await tx.query(`SELECT set_config('ob1.reinstate_forgotten', '', true)`);
+      await tx.query(`UPDATE thoughts SET derived_from = $2::jsonb WHERE id = $1::uuid`, [K13, J_([A13, B13])]);
+      await tx.query(`SELECT forget_thought($1::uuid, $2::jsonb)`, [A13, ACT]);
+    });
+    const windows13 = await q<{ lo: string; hi: string }>(`SELECT w.seq_lo::text AS lo, w.seq_hi::text AS hi FROM thought_forget_windows w JOIN thought_forgotten g ON g.id = w.ledger_id WHERE g.thought_id = $1::uuid ORDER BY w.seq_lo`, [A13]);
+    const [k12, k13] = [await of(K12), await of(K13)];
+    const pBefore = read(await of(P));
+    await db.query(`DELETE FROM thought_forget_windows WHERE ledger_id IN (SELECT id FROM thought_forgotten WHERE thought_id = $1::uuid)`, [Af]);
+    const pLegacy = read(await of(P));
+    assert(read(k12) === `${Y12}:standing` && read(k13) === `${B13}:standing ${A13}:forgotten` && windows13.length === 2 && windows13.every((w) => BigInt(w.lo) < BigInt(w.hi))
+        && BigInt(windows13[0].hi) <= BigInt(windows13[1].lo) && pLegacy === pBefore && pBefore === `${B}:standing ${Af}:forgotten`,
+      `each forget's window: a delete, a forget and a rewrite in one transaction honour the rewrite (K12 ${read(k12)}); forgotten twice in one transaction, two windows, the source forgotten (K13 ${read(k13)}); a pair with no window (as before 179) reads the same by inference (${pLegacy})`);
+
     // The helper runs as its owner, its search_path pinned, EXECUTE PUBLIC's: a role with no privilege on the audit log
     // reads support_of through it, and one with none on the ledger reads support_dependents.
     const hp = await one<{ def: boolean; cfg: string[] | null; pub: boolean; c: string }>(
       `SELECT p.prosecdef AS def, p.proconfig AS cfg, has_function_privilege('public', p.oid, 'EXECUTE') AS pub, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid = 'ob1_forget_stripped(uuid, uuid)'::regprocedure`);
     const pair = await one<{ def: boolean; cfg: string[] | null; pub: boolean }>(
-      `SELECT p.prosecdef AS def, p.proconfig AS cfg, has_function_privilege('public', p.oid, 'EXECUTE') AS pub FROM pg_proc p WHERE p.oid = 'ob1_forget_pair_stands(uuid, uuid, timestamptz)'::regprocedure`);
+      `SELECT p.prosecdef AS def, p.proconfig AS cfg, has_function_privilege('public', p.oid, 'EXECUTE') AS pub FROM pg_proc p WHERE p.oid = 'ob1_forget_pair_stands(uuid, uuid, timestamptz, uuid)'::regprocedure`);
     const ROLE = "ob1_162_reader";
     await db.exec(`DROP ROLE IF EXISTS ${ROLE}; CREATE ROLE ${ROLE}; GRANT SELECT ON thoughts, thought_facets, ob1_superseded_by, thought_forgotten, subject_repo_settings TO ${ROLE}`);
     let asReader = "";
@@ -6405,19 +6437,28 @@ console.log("\n[162] Migration 179: forget_thought and support records (SMD-5472
     const fg = await forget(Gd);
     assert(fg.ok === true && fg.gone === true && J_(fg.support_dependents) === J_([S3]), `a thought deleted before its forget: gone, and support_dependents still lists ${S3} (${J_(fg.support_dependents)})`);
 
-    // Answers that are no forget carry no list: NOT_FOUND as it was.
+    // Answers that are no forget carry no list and record no window: NOT_FOUND, and FORGOTTEN for one forgotten already.
+    const windowsBefore = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thought_forget_windows`)).n;
     const nf = await forget("00000000-0000-4000-8000-0000000a0162");
-    assert(nf.ok === false && nf.error === "NOT_FOUND" && !("support_dependents" in nf), `a refusal carries no support_dependents (${J_(nf)})`);
+    const again = await forget(A);
+    const windowsAfter = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thought_forget_windows`)).n;
+    assert(nf.ok === false && nf.error === "NOT_FOUND" && !("support_dependents" in nf) && again.ok === false && again.error === "FORGOTTEN" && !("support_dependents" in again)
+        && windowsAfter === windowsBefore,
+      `a refusal carries no support_dependents and records no window, NOT_FOUND and FORGOTTEN alike (${J_([nf.error, again.error])})`);
 
-    // A re-apply is a no-op: the bodies, the view's definition and the index as they were, one form of each.
-    const bodies = async () => J_([await src("forget_thought(uuid, jsonb, boolean)"), await src("support_of(uuid)"), await src("support_dependents(uuid, integer)"),
+    // A re-apply is a no-op: every body and setting, the view's definition, the indexes and the windows as they were.
+    const HELPERS = ["forget_thought(uuid, jsonb, boolean)", "support_of(uuid)", "support_dependents(uuid, integer)", "ob1_forget_stripped(uuid, uuid)", "ob1_forget_pair_stands(uuid, uuid, timestamptz, uuid)"];
+    const bodies = async () => J_([...(await Promise.all(HELPERS.map((f) => src(f)))),
+      (await q<{ c: string[] | null }>(`SELECT proconfig AS c FROM pg_proc WHERE oid = ANY($1::regprocedure[]) ORDER BY oid::regprocedure::text`, [HELPERS])).map((r) => r.c),
       (await one<{ d: string }>(`SELECT pg_get_viewdef('thought_support_entries'::regclass) AS d`)).d,
-      (await one<{ c: string[] | null }>(`SELECT proconfig AS c FROM pg_proc WHERE oid = 'forget_thought(uuid, jsonb, boolean)'::regprocedure`)).c]);
+      (await q<{ d: string }>(`SELECT indexdef AS d FROM pg_indexes WHERE indexname IN ('thought_forgotten_irreproducible_idx', 'thought_forgotten_at_idx') ORDER BY indexname`)).map((r) => r.d),
+      (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thought_forget_windows`)).n]);
     const before = await bodies();
     let reapplied: string;
     try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
-    assert(reapplied === file && (await bodies()) === before && (await functionsNamed("forget_thought")) === 1 && (await functionsNamed("support_of")) === 1,
-      `a re-apply is a no-op: the bodies, the view, the search_path, one form of each (${reapplied.slice(0, 80)})`);
+    assert(reapplied === file && (await bodies()) === before && (await functionsNamed("forget_thought")) === 1 && (await functionsNamed("support_of")) === 1
+        && (await functionsNamed("ob1_forget_pair_stands")) === 1 && JSON.parse(before)[7].length === 2,
+      `a re-apply is a no-op: the five bodies and their settings, the view, both indexes and the windows, one form of each (${reapplied.slice(0, 80)})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
   } finally {

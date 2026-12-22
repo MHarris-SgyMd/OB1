@@ -2749,6 +2749,21 @@ if (want("6m")) {
       const read = await readOf(k);
       assert(read === `${c}:standing ${a}:forgotten`, `a write committed while the forget's transaction stood open, before its strip, is no later write: K reads ${read}`);
     }
+    // Arm 3 — the writer's transaction begins, then one transaction deletes A and forgets it (the delete before the
+    // strip, review pass 4), then the writer sets K's derived_from and commits: a later write all the same.
+    {
+      const a = await mk("a source deleted and forgotten while a writer's transaction stands open"), c = await mk("what the writer sets after it"), k = await mk("derived from the deleted source", [a]);
+      await connW.unsafe("BEGIN");
+      await connW`SELECT now()`;
+      await sql.begin(async (tx) => {
+        await tx`SELECT delete_thought(${a}::uuid, NULL::jsonb, false)`;
+        await tx`SELECT forget_thought(${a}::uuid, NULL::jsonb, false)`;
+      });
+      await connW`UPDATE thoughts SET derived_from = ${[c]}::jsonb WHERE id = ${k}::uuid`;
+      await connW.unsafe("COMMIT");
+      const read = await readOf(k);
+      assert(read === `${c}:standing`, `a write landing after a delete and a forget in one transaction is a later write: K reads ${read}`);
+    }
   } finally {
     try { await connW.unsafe("ROLLBACK"); } catch { /* no transaction in progress */ }
     await connW.close();

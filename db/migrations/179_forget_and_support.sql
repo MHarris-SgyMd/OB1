@@ -47,9 +47,9 @@
 --      honoured (the maintainer, 2026-12-21, review pass 1): once the
 --      thought's derived_from has been written after the forget stripped it
 --      (an update event in the audit log naming derived_from, inserted after
---      the strip's, by seq: a transaction's created_at is its start, so two
---      that overlap invert it, review pass 2; another forget's strip is no
---      write), the stripped source is no longer listed: update_thought's
+--      the forget's window, by seq: a transaction's created_at is its start,
+--      so two that overlap invert it, review pass 2; another forget's own
+--      work is no write), the stripped source is no longer listed: update_thought's
 --      provenance, and bio-profile rewriting a profile's sources, say what
 --      the thought rests on now. A write that changes nothing leaves no audit
 --      event, and is not one: clearing a derived_from the forget already
@@ -61,30 +61,44 @@
 --      beyond what they held before; EXECUTE stays PUBLIC's (it gives ids
 --      alone, as support_of does). It asks each pair of
 --      ob1_forget_pair_stands, so each pair's audit probes go by
---      thought_audit's thought_id index (review pass 3), and the strip is the
---      forget's own: its last removal of the source before that forget's
---      delete of it.
---   5. Two indexes on the ledger: its irreproducible[], for support_of's
+--      thought_audit's thought_id index (review pass 3).
+--   5. Each forget records its window (review pass 4): the wrapper reads the
+--      audit log's sequence before and after the body and writes both, with
+--      the ledger row the body wrote, to thought_forget_windows. Every event
+--      the body inserted lies in the window (its strip, and a page it
+--      re-rendered without a section), so none is taken for a later write,
+--      and none needs telling apart: a later write is one after the window,
+--      an event in another forget's window that forget's own. Inferring the
+--      strip from the events had a corner each review pass found. A forget
+--      from before 179 has no window and is read by inference (the strip its
+--      last removal of the source before its first delete of it that follows
+--      a removal).
+--   6. Two indexes on the ledger: its irreproducible[], for support_of's
 --      lookup one thought at a time, and its forgotten_at, for the
---      exemption's (review pass 3).
+--      inference's exemption (review pass 3).
 --
 -- NOT HERE
+--   * The view computes every pair on each read, its filter applied after:
+--     0.8 to 2 s on 638,000 audit rows and 6,000 pairs (review pass 4). No
+--     server call reads it; support_of and support_dependents ask one thought
+--     and stay in milliseconds.
 --   * A forgotten source's own text, which an irreproducible or dependent
 --     thought may have absorbed: a person reviews those (139's limit).
 --   * The server's forget reply showing support_dependents: this PR, in
 --     server-portable (not a migration).
 --
 -- SAFETY
---   Two indexes and two functions added; three functions and one view replaced
+--   One table, two indexes and two functions added; three functions and one view replaced
 --   with their signatures and columns; no row written or rewritten. MINOR under
 --   MAINTAINING.md's versioning. test-schema [162], test-live [6m].
 --
 -- Prerequisites
---   008 (thought_audit), 050 (its seq), 042 (thought_facet_active), 139 (thought_forgotten), 144
+--   008 (thought_audit), 050 (its seq), 042 (thought_facet_active), 139
+--   (thought_forgotten), 144
 --   (ob1_forget_thought_body and its wrapper) and 173 (support_of,
 --   support_dependents, the view, the support entries' index). Each is
 --   refused by name when missing. Applied by `bun db/migrate.ts`. Re-applied:
---   the index kept, the functions and the view replaced as they were.
+--   the table and the indexes kept, the functions and the view replaced as they were.
 -- =============================================================================
 
 -- Refused up front, by name, on a schema the ledger records but does not hold
@@ -125,6 +139,23 @@ CREATE INDEX IF NOT EXISTS thought_forgotten_irreproducible_idx
 CREATE INDEX IF NOT EXISTS thought_forgotten_at_idx ON thought_forgotten (forgotten_at);
 COMMENT ON INDEX thought_forgotten_at_idx IS
   'The ledger rows written at a time: ob1_forget_pair_stands asks whether an audit event at that time is another forget''s strip. Migration 179 / SMD-5472.';
+-- Each forget's window in the audit log (review pass 4): the sequence's last
+-- value before and after forget_thought's body ran, written by the wrapper
+-- below, one row a ledger row. Every event the forget's body writes falls in
+-- it, the strip and anything else (a page re-rendered without a section), so
+-- the reading need not guess which event was the strip: a later write is one
+-- inserted after the window, and an event in another forget's window is that
+-- forget's own work. A ledger row written before 179 has none, and is read
+-- as before (ob1_forget_pair_stands' inference).
+CREATE TABLE IF NOT EXISTS thought_forget_windows (
+  ledger_id uuid   PRIMARY KEY,
+  seq_lo    bigint NOT NULL,
+  seq_hi    bigint NOT NULL,
+  CONSTRAINT thought_forget_windows_ordered CHECK (seq_lo <= seq_hi)
+);
+COMMENT ON TABLE thought_forget_windows IS
+  'One row a forget since 179 (SMD-5472): the thought_forgotten row it wrote (ledger_id) and the audit log''s sequence before and after forget_thought''s body ran (seq_lo, seq_hi), so every event the forget wrote lies in (seq_lo, seq_hi]. Written by forget_thought''s wrapper as its owner; read by ob1_forget_pair_stands. No foreign key: the ledger is append-only. Migration 179 / SMD-5472.';
+
 COMMENT ON INDEX thought_forgotten_irreproducible_idx IS
   'Which forgets listed a thought irreproducible (their derived_from stripped of the forgotten id): support_of reads the stripped sources back through it. Migration 179 / SMD-5472.';
 
@@ -151,12 +182,32 @@ DECLARE
   v_saved text[] := '{}';
   v_answer jsonb;
   i int;
+  v_seq    text := pg_get_serial_sequence('thought_audit', 'seq');
+  v_lo     bigint;
+  v_hi     bigint;
 BEGIN
+  -- The audit log's sequence before the body (179): every event the body
+  -- inserts gets a greater seq, whatever other sessions do meanwhile.
+  EXECUTE format('SELECT last_value FROM %s', v_seq) INTO v_lo;
   FOR i IN 1 .. cardinality(c_emptied) LOOP
     v_saved := v_saved || COALESCE(current_setting(c_emptied[i], true), '');
     PERFORM set_config(c_emptied[i], '', true);
   END LOOP;
   v_answer := ob1_forget_thought_body(p_id, p_actor, p_detach);
+  -- ob1:forget-records-its-window (179, SMD-5472, review pass 4) — the
+  -- window the body wrote in, for the ledger row it wrote: the earliest of
+  -- this transaction's rows for the thought with no window yet (a thought
+  -- forgotten twice in one transaction has two).
+  IF v_answer->>'ok' = 'true' THEN
+    EXECUTE format('SELECT last_value FROM %s', v_seq) INTO v_hi;
+    INSERT INTO thought_forget_windows (ledger_id, seq_lo, seq_hi)
+      SELECT g.id, v_lo, v_hi
+        FROM thought_forgotten g
+       WHERE g.thought_id = p_id AND g.forgotten_at = now()
+         AND NOT EXISTS (SELECT 1 FROM thought_forget_windows w WHERE w.ledger_id = g.id)
+       ORDER BY g.id
+       LIMIT 1;
+  END IF;
   -- ob1:forget-lists-support-dependents (179, SMD-5472) — the thoughts whose
   -- active support record names it, for a person to review. Their entries
   -- are kept (the maintainer, 2026-12-21): an id, not its text, as the audit
@@ -226,29 +277,60 @@ COMMENT ON FUNCTION forget_thought(uuid, jsonb, boolean) IS
 -- thought_id index. A ledger element that is not an id is left out, its cast
 -- guarded; a pair is given once, standing if any of its ledger rows stands.
 -- One pair's question, asked once a pair so each probe goes by thought_audit's
--- thought_id index (review pass 3: a single statement over every pair let the
--- planner hash the whole audit log): does (child, source), stripped by the
--- forget at p_at, stand? The strip is child's update event at p_at removing
--- source from derived_from, inserted before that forget's delete of source
--- (139 strips before it deletes): the last such, so a removal earlier in the
--- forget's own transaction is not taken for it, nor one after (review pass
--- 3). A thought deleted before its forget has no delete event there, and its
--- strip is the last removal at p_at. Runs as its caller, which is
--- ob1_forget_stripped's owner; EXECUTE is PUBLIC's, as every core
--- function's: called directly, it reads the ledger and the audit log with
--- the caller's own privileges.
-CREATE OR REPLACE FUNCTION ob1_forget_pair_stands(p_child uuid, p_source uuid, p_at timestamptz)
+-- thought_id index (review pass 3): does (child, source), stripped by the
+-- forget whose ledger row is p_ledger, at p_at, stand?
+--   * A forget since 179 recorded its window (thought_forget_windows): a later
+--     write is child's update event naming derived_from inserted after the
+--     window's end, and not inside the window of another forget whose ledger
+--     row lists child (that forget's own work). Every event the forget's body
+--     wrote is inside its window, so none is taken for a later write (a page
+--     re-rendered without a section, review pass 4).
+--   * A ledger row from before 179 has no window, and is read by inference:
+--     the strip is child's update event at p_at removing source from
+--     derived_from, the last inserted before the first delete event of
+--     source at p_at that follows a removal (139 strips before it deletes);
+--     a later write is an event naming derived_from with a greater seq,
+--     another forget's strip excepted (an event at the forgotten_at of a
+--     ledger row listing child removing that row's source); with no strip to
+--     find, one created after p_at.
+-- Runs as its caller, which is ob1_forget_stripped's owner; EXECUTE is
+-- PUBLIC's, as every core function's: called directly, it reads the ledger,
+-- the windows and the audit log with the caller's own privileges.
+CREATE OR REPLACE FUNCTION ob1_forget_pair_stands(p_child uuid, p_source uuid, p_at timestamptz, p_ledger uuid)
 RETURNS boolean
 LANGUAGE plpgsql
 STABLE
 AS $$
 DECLARE
+  v_hi     bigint;
+  v_first  bigint;
   v_delete bigint;
   v_strip  bigint;
 BEGIN
+  SELECT w.seq_hi INTO v_hi FROM thought_forget_windows w WHERE w.ledger_id = p_ledger;
+  IF FOUND THEN
+    RETURN NOT EXISTS (
+      SELECT 1 FROM thought_audit a
+       WHERE a.thought_id = p_child AND a.action = 'update' AND a.diff ? 'derived_from' AND a.seq > v_hi
+         -- another forget's own work on this child, inside its window
+         AND NOT EXISTS (SELECT 1 FROM thought_forgotten s JOIN thought_forget_windows sw ON sw.ledger_id = s.id
+                          WHERE s.evidence->'irreproducible' ? p_child::text AND a.seq > sw.seq_lo AND a.seq <= sw.seq_hi)
+         -- or another forget's strip from before 179, by inference
+         AND NOT EXISTS (SELECT 1 FROM thought_forgotten s
+                          WHERE s.forgotten_at = a.created_at AND s.evidence->'irreproducible' ? p_child::text
+                            AND NOT EXISTS (SELECT 1 FROM thought_forget_windows sw WHERE sw.ledger_id = s.id)
+                            AND a.diff->'derived_from'->'before' @> jsonb_build_array(s.thought_id::text)
+                            AND NOT COALESCE(a.diff->'derived_from'->'after' @> jsonb_build_array(s.thought_id::text), false)));
+  END IF;
+  -- A ledger row from before 179: the inference.
+  SELECT min(a.seq) INTO v_first
+    FROM thought_audit a
+   WHERE a.thought_id = p_child AND a.action = 'update' AND a.created_at = p_at
+     AND a.diff->'derived_from'->'before' @> jsonb_build_array(p_source::text)
+     AND NOT COALESCE(a.diff->'derived_from'->'after' @> jsonb_build_array(p_source::text), false);
   SELECT min(a.seq) INTO v_delete
     FROM thought_audit a
-   WHERE a.thought_id = p_source AND a.action = 'delete' AND a.created_at = p_at;
+   WHERE a.thought_id = p_source AND a.action = 'delete' AND a.created_at = p_at AND a.seq > v_first;
   SELECT max(a.seq) INTO v_strip
     FROM thought_audit a
    WHERE a.thought_id = p_child AND a.action = 'update' AND a.created_at = p_at
@@ -259,7 +341,6 @@ BEGIN
     SELECT 1 FROM thought_audit a
      WHERE a.thought_id = p_child AND a.action = 'update' AND a.diff ? 'derived_from'
        AND CASE WHEN v_strip IS NOT NULL THEN a.seq > v_strip ELSE a.created_at > p_at END
-       -- another forget's strip of this child is no write
        AND NOT EXISTS (SELECT 1 FROM thought_forgotten s
                         WHERE s.forgotten_at = a.created_at AND s.evidence->'irreproducible' ? p_child::text
                           AND a.diff->'derived_from'->'before' @> jsonb_build_array(s.thought_id::text)
@@ -276,12 +357,12 @@ BEGIN
   IF v_path IS NULL THEN
     RAISE EXCEPTION 'migration 179: the search_path names no schema, so ob1_forget_pair_stands''s could not be pinned';
   END IF;
-  EXECUTE format('ALTER FUNCTION ob1_forget_pair_stands(uuid, uuid, timestamptz) SET search_path = %s, pg_temp', v_path);
+  EXECUTE format('ALTER FUNCTION ob1_forget_pair_stands(uuid, uuid, timestamptz, uuid) SET search_path = %s, pg_temp', v_path);
 END
 $path$;
 
-COMMENT ON FUNCTION ob1_forget_pair_stands(uuid, uuid, timestamptz) IS
-  'Whether the pair (p_child, p_source) a forget at p_at stripped stands stripped (SMD-5472): no update event of p_child''s naming derived_from inserted after that forget''s strip of it (thought_audit''s seq), another forget''s strip of p_child excepted. The strip: p_child''s update event at p_at removing p_source from derived_from, the last inserted before that forget''s delete event of p_source (or the last at p_at, for a thought deleted before its forget); with none to find, an event created after p_at is a later write. One pair a call, so its probes go by thought_audit''s thought_id index. Called by ob1_forget_stripped as its owner; run as its caller, EXECUTE PUBLIC''s; search_path pinned with pg_temp last. STABLE. Migration 179 / SMD-5472.';
+COMMENT ON FUNCTION ob1_forget_pair_stands(uuid, uuid, timestamptz, uuid) IS
+  'Whether the pair (p_child, p_source) stripped by the forget whose ledger row is p_ledger, at p_at, stands stripped (SMD-5472). With that forget''s window (thought_forget_windows, since 179): no update event of p_child''s naming derived_from inserted after the window, other forgets'' own work on p_child (inside their windows, or inferred for one from before 179) excepted. Without one (a forget from before 179), by inference: the strip is p_child''s update event at p_at removing p_source, the last before the first delete event of p_source there that follows a removal, and a later write an event with a greater seq (or, with no strip found, one created after p_at), another forget''s strip excepted. One pair a call, so its probes go by thought_audit''s thought_id index. Called by ob1_forget_stripped as its owner; run as its caller, EXECUTE PUBLIC''s; search_path pinned with pg_temp last. STABLE. Migration 179 / SMD-5472.';
 
 CREATE OR REPLACE FUNCTION ob1_forget_stripped(p_thought uuid DEFAULT NULL, p_source uuid DEFAULT NULL)
 RETURNS TABLE (child uuid, source uuid)
@@ -299,24 +380,24 @@ BEGIN
         FROM thought_forgotten g
        WHERE g.evidence->'irreproducible' ? p_thought::text
          AND g.thought_id <> p_thought
-         AND ob1_forget_pair_stands(p_thought, g.thought_id, g.forgotten_at);
+         AND ob1_forget_pair_stands(p_thought, g.thought_id, g.forgotten_at, g.id);
   ELSIF p_source IS NOT NULL THEN
     RETURN QUERY
       SELECT DISTINCT l.child, p_source
-        FROM (SELECT CASE WHEN c.v ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN c.v::uuid END AS child, g.forgotten_at
+        FROM (SELECT CASE WHEN c.v ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN c.v::uuid END AS child, g.forgotten_at, g.id AS ledger
                 FROM thought_forgotten g
                 CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(g.evidence->'irreproducible') = 'array' THEN g.evidence->'irreproducible' ELSE '[]'::jsonb END) c(v)
                WHERE g.thought_id = p_source) l
        WHERE l.child IS NOT NULL AND l.child <> p_source
-         AND ob1_forget_pair_stands(l.child, p_source, l.forgotten_at);
+         AND ob1_forget_pair_stands(l.child, p_source, l.forgotten_at, l.ledger);
   ELSE
     RETURN QUERY
       SELECT DISTINCT l.child, l.source
-        FROM (SELECT CASE WHEN c.v ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN c.v::uuid END AS child, g.thought_id AS source, g.forgotten_at
+        FROM (SELECT CASE WHEN c.v ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN c.v::uuid END AS child, g.thought_id AS source, g.forgotten_at, g.id AS ledger
                 FROM thought_forgotten g
                 CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(g.evidence->'irreproducible') = 'array' THEN g.evidence->'irreproducible' ELSE '[]'::jsonb END) c(v)) l
        WHERE l.child IS NOT NULL AND l.child <> l.source
-         AND ob1_forget_pair_stands(l.child, l.source, l.forgotten_at);
+         AND ob1_forget_pair_stands(l.child, l.source, l.forgotten_at, l.ledger);
   END IF;
 END;
 $$;
