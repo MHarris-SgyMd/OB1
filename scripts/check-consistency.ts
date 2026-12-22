@@ -886,7 +886,7 @@ import { DISPOSITION_PATH, FACET_SETS, FETCHERS, REGISTRY_PATH, SPEC_PATH, VENDO
 import type { Family, Problem, Registry, Tree } from "./connector-registry.ts";
 import { pinsOf } from "./agent-runner/install-packages.ts";
 import { CATEGORIES, contributionDirs } from "./contributions.ts";
-import { RUN_INPUT_PATH as WORKFLOW_RUN_INPUT_PATH, WORKFLOW_FILE, leastFacts, plantedFailures, problemText, workflowFileProblems, workflowSetProblems } from "../deploy/orchestration/workflow-rules.ts";
+import { LISTED as WORKFLOW_LISTS, RUN_INPUT_PATH as WORKFLOW_RUN_INPUT_PATH, WORKFLOW_FILE, leastFacts, plantedFailures, problemText, workflowFileProblems, workflowSetProblems } from "../deploy/orchestration/workflow-rules.ts";
 import type { ContribDir } from "./contributions.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -10179,7 +10179,11 @@ checkHostIpTemplates();
 //    and no deadline, so the execution timeout is held to be set and each
 //    node's to be within it, not yet to a deadline. No two workflows of the
 //    tree take one trigger path or one name. A workflow is a regular file: a
-//    link or a pipe under that name is refused unread;
+//    link under that name is refused unread, and so would a pipe be by this
+//    check's own read, though the checker hangs on a pipe at another of its
+//    reads all the same. The keys, node types and names the rules read by are
+//    told in plugins/README.md's table, which is held to the module's lists
+//    entry for entry: a list grows only with the page that tells authors of it;
 //  - its GUI pages (SMD-2280 PR 3), which the GUI renders, since a plugin's
 //    directory holds no Svelte: each page its manifest declares has its route
 //    at dashboard/src/routes/plugins/<name><path>/, a +page.svelte and a
@@ -10496,6 +10500,13 @@ const PLUGIN_PAGE_PROBES: [Record<string, string[]>, Record<string, string>, num
   [{ example: ["/notes", "Notes"] }, { "example/notes/+page.svelte": "", "example/notes/+page.server.ts": GATED }, 1],
 ];
 
+/** The rows of plugins/README.md's table of what the workflow rules read: each row's first cell, and the entries its second holds in backticks. */
+function workflowListsIn(readme: string): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const m of readme.matchAll(/^\| ([A-Z][^|`]*?) \| ((?:`[^`|]+`(?:, )?)+) \|$/gm)) out[m[1]] = [...m[2].matchAll(/`([^`]+)`/g)].map((e) => e[1]);
+  return out;
+}
+
 async function checkPlugins() {
   const { migrationNameProblem } = await import("../db/config.mjs");
   const core = coreTables();
@@ -10514,11 +10525,24 @@ async function checkPlugins() {
   // The workflow rules' planted cases (SMD-5502): each breaks the rules it names and no other, and every rule has one of its own.
   for (const f of plantedFailures()) fail(SELF, `check 31's workflow rules, a planted case — ${f}`);
   // The fetch's route is the REST core's to name (SMD-5497's RUN_INPUT_PATH): held to it once the REST core declares one. The read is
-  // probed, so a line it can no longer find is a failure here and not a hold that quietly stopped holding.
+  // probed, and a file that holds the name where the read finds no declaration fails, so a line spelled another way is not read as none.
   const runInputIn = (text: string) => /^export const RUN_INPUT_PATH = "(\/[^"]+)";$/m.exec(text)?.[1];
   if (runInputIn('import x from "y";\nexport const RUN_INPUT_PATH = "/v1/somewhere";\n') !== "/v1/somewhere" || runInputIn('const RUN_INPUT_PATH = "/v1/somewhere";') !== undefined) fail(SELF, "check 31 no longer reads a RUN_INPUT_PATH line as the REST core would declare it");
-  const restRunInput = runInputIn(readFileSync(join(ROOT, "server-portable", "rest", "app.ts"), "utf8"));
+  const restApp = readFileSync(join(ROOT, "server-portable", "rest", "app.ts"), "utf8");
+  const restRunInput = runInputIn(restApp);
+  if (restRunInput === undefined && /\bRUN_INPUT_PATH\b/.test(restApp)) fail("server-portable/rest/app.ts", `names RUN_INPUT_PATH and holds no \`export const RUN_INPUT_PATH = "/…";\` line: check 31 holds the workflow rules' route to that line, and reads no other spelling of it`);
   if (restRunInput !== undefined && restRunInput !== WORKFLOW_RUN_INPUT_PATH) fail("deploy/orchestration/workflow-rules.ts", `its RUN_INPUT_PATH (${WORKFLOW_RUN_INPUT_PATH}) is not server-portable/rest/app.ts's (${restRunInput}): the rules would hold a workflow's fetch to a route the REST core does not serve`);
+  // The lists the rules read by, against the table that tells them in plugins/README.md: the same entries, list for list.
+  const told = workflowListsIn(readFileSync(join(ROOT, "plugins", "README.md"), "utf8"));
+  if (workflowListsIn("| The file | `name`, `nodes` |\n| Node types | `a.b` |\n")["The file"]?.join() !== "name,nodes") fail(SELF, "check 31 no longer reads a row of the README's table of lists");
+  for (const [list, entries] of Object.entries(WORKFLOW_LISTS)) {
+    const page = told[list];
+    if (!page) { fail("plugins/README.md", `"A plugin's workflows" has no row "${list}" in its table of what the rules read: the module's list is ${entries.join(", ")} (check 31, SMD-5502)`); continue; }
+    const missing = entries.filter((e) => !page.includes(e));
+    const extra = page.filter((e) => !entries.includes(e));
+    if (missing.length || extra.length) fail("plugins/README.md", `"A plugin's workflows", row "${list}": ${missing.length ? `lacks ${missing.join(", ")}` : ""}${missing.length && extra.length ? "; " : ""}${extra.length ? `holds ${extra.join(", ")}, which deploy/orchestration/workflow-rules.ts's list does not` : ""} (check 31, SMD-5502)`);
+  }
+  for (const list of Object.keys(told)) if (!Object.hasOwn(WORKFLOW_LISTS, list)) fail("plugins/README.md", `"A plugin's workflows" has a row "${list}" that is no list of deploy/orchestration/workflow-rules.ts's (check 31, SMD-5502)`);
   const base = join(ROOT, "plugins");
   if (!existsSync(base)) return;
   const dirs = readdirSync(base).filter((d) => statSync(join(base, d)).isDirectory() && !d.startsWith(".") && d !== "node_modules");
@@ -10560,13 +10584,13 @@ async function checkPlugins() {
       // A workflow (SMD-5502), read as the declaration that says least until a manifest names its own (above).
       if (/^workflows\/[^/]+$/.test(rel) && WORKFLOW_FILE.test(rel.slice("workflows/".length))) {
         // A regular file alone: a link could name a file outside the plugin, and a pipe would hang the read.
-        if (!lstatSync(f).isFile()) { fail(`${where}/${rel}`, "is not a regular file: a plugin's workflow is a file of its own, not a link or a pipe (check 31, SMD-5502)"); continue; }
+        if (!lstatSync(f).isFile()) { fail(`${where}/${rel}`, "is not a regular file: a plugin's workflow is a file of its own, not a link or a pipe (plugins/README.md, \"A plugin's workflows\"; check 31, SMD-5502)"); continue; }
         const text = readFileSync(f, "utf8");
         for (const h of workflowFileProblems(text, leastFacts(d))) fail(`${where}/${rel}`, `${problemText(h)} (check 31, SMD-5502)`);
         try { workflows.push({ file: `${where}/${rel}`, workflow: JSON.parse(text) }); } catch { /* not JSON: said above */ }
         continue;
       }
-      if (!rel.endsWith(".ts") || rel.endsWith(".d.ts")) { fail(`${where}/${rel}`, "a plugin holds TypeScript, its migrations/*.sql, its workflows/*.json (each named in lower-case words joined by hyphens), a README.md and a metadata.json, nothing else: a file of another kind is code or data this check does not read (check 31, SMD-2310)"); continue; }
+      if (!rel.endsWith(".ts") || rel.endsWith(".d.ts")) { fail(`${where}/${rel}`, "a plugin holds TypeScript, its migrations/*.sql, its workflows/*.json (each named in lower-case words and figures joined by single hyphens), a README.md and a metadata.json, nothing else: a file of another kind is code or data this check does not read (check 31, SMD-2310)"); continue; }
       for (const h of pluginTsProblems(readFileSync(f, "utf8"), core, { testFile: PLUGIN_TEST_FILE.test(rel) })) fail(`${where}/${rel}:${h.line}`, `${h.what} (check 31, SMD-2310)`);
     }
     const problem = migrationNameProblem(migrationFiles);
@@ -10576,7 +10600,7 @@ async function checkPlugins() {
     }
   }
   for (const d of imported.keys()) if (!dirs.includes(d)) fail("plugins/registry.ts", `imports ./${d}/index.ts, which is no plugin directory`);
-  for (const h of workflowSetProblems(workflows)) fail(h.file, `${h.what} (check 31, SMD-5502)`);
+  for (const h of workflowSetProblems(workflows)) fail(h.file, `${problemText(h)} (check 31, SMD-5502)`);
   // The GUI's routes for the pages: one directory each, asking the registry, and none undeclared (SMD-2280 PR 3).
   const routes = join(ROOT, ...PLUGIN_ROUTES.split("/"));
   const files: Record<string, string> = {};
