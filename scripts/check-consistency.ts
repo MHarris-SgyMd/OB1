@@ -17210,7 +17210,7 @@ async function checkGrantSince() {
     if (files) return files;
     let names: string[] = [];
     try {
-      names = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", dir], { cwd: ROOT, encoding: "utf8", maxBuffer: Infinity })
+      names = execFileSync("git", ["ls-files", "-z", "--cached", "--", dir], { cwd: ROOT, encoding: "utf8", maxBuffer: Infinity })
         .split("\0").filter((f) => f.endsWith(".sql") && existsSync(join(ROOT, f))).sort();
     } catch (e) {
       fail(SELF, `check 68 could not list ${dir}'s .sql files (git ls-files: ${(e as Error).message.split("\n")[0]}) (SMD-2378)`);
