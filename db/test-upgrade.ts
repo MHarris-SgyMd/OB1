@@ -6479,7 +6479,7 @@ console.log("\n[20ci] Migration 144: onto a populated brain at the file before i
     });
     return id;
   };
-  // Roles made at 142: one granted every group (the objects there, so none of 179's runs group), one that may
+  // Roles made at 142: one granted every group (the objects there, so none of 180's runs group), one that may
   // delete a thought, one that may only read.
   const ROLE = "ob1_upgrade_144_granted";
   await sql.unsafe(`CREATE ROLE ${ROLE} NOLOGIN; GRANT USAGE ON SCHEMA public TO ${ROLE};
@@ -9028,10 +9028,10 @@ console.log("\n[20dg] Migration 176: onto a populated brain at the file before i
   }
 }
 
-console.log("\n[20dh] Migration 179: onto a populated brain at the file before it — applied, the two tables' columns, constraints, indexes, triggers, comments and grants and the five functions the same as a fresh brain's; nothing carried to a role granted every group before the file; a plain migrate.ts --grant leaving the runs group out and --groups naming it issuing it; a close and an input's write on two connections ordered by the run's lock: an input written while a close is uncommitted waits for it and is refused, a close sent while an input's write is uncommitted waits for it and then deletes that input; a re-apply keeps every row (SMD-5500)");
+console.log("\n[20dh] Migration 180: onto a populated brain at the file before it — applied, the two tables' columns, constraints, indexes, triggers, comments and grants and the five functions the same as a fresh brain's; nothing carried to a role granted every group before the file; a plain migrate.ts --grant leaving the runs group out and --groups naming it issuing it; a close and an input's write on two connections ordered by the run's lock: an input written while a close is uncommitted waits for it and is refused, a close sent while an input's write is uncommitted waits for it and then deletes that input; a re-apply keeps every row (SMD-5500)");
 {
-  const the179 = MIGRATIONS.find((f) => /^\d{3}_coordinator_runs\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  const sql = await brainBefore(the179);
+  const theRuns = MIGRATIONS.find((f) => /^\d{3}_coordinator_runs\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const sql = await brainBefore(theRuns);
   const sqlA = new SQL({ url: URL_, max: 1 });
   const sqlW = new SQL({ url: URL_, max: 1 });
   let fresh: SQL | null = null;
@@ -9067,19 +9067,19 @@ console.log("\n[20dh] Migration 179: onto a populated brain at the file before i
     ORDER BY 1, 2`;
   const shape = async (db: SQL) => JSON.stringify(await db.unsafe(SHAPE));
   try {
-    // Before 179: a thought, and a role granted every group as a brain at the file before holds them (an object a later
+    // Before 180: a thought, and a role granted every group as a brain at the file before holds them (an object a later
     // file adds is skipped, as migrate.ts --grant skips it).
-    await sql`INSERT INTO thoughts (content) VALUES ('upgrade 179: a thought before the file')`;
+    await sql`INSERT INTO thoughts (content) VALUES ('upgrade 180: a thought before the file')`;
     for (const r of ROLES) await sql.unsafe(`CREATE ROLE ${r} NOLOGIN; GRANT USAGE ON SCHEMA public TO ${r}`);
     const presentBefore = new Set(((await sql.unsafe(grantPresenceSql(grantedObjects(ROLE_GRANT_GROUPS)))) as { name: string; present: boolean }[])
       .filter((r) => r.present).map((r) => r.name));
     for (const st of grantStatements(ROLES[0], { groups: ROLE_GRANT_GROUPS, present: presentBefore })) await sql.unsafe(st);
 
-    const applied = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the179 }).then(() => "applied", (e: Error) => e.message);
+    const applied = await applyMigrations(URL_, { ...OPTS, only: (f) => f === theRuns }).then(() => "applied", (e: Error) => e.message);
     const upgraded = await shape(sql);
     const carried = Number((await sql`SELECT count(*)::int AS n FROM unnest(ARRAY['coordinator_runs', 'coordinator_run_inputs']) t, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) p
       WHERE has_table_privilege(${ROLES[0]}, t, p)`)[0].n);
-    const thoughts = Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content = 'upgrade 179: a thought before the file'`)[0].n);
+    const thoughts = Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content = 'upgrade 180: a thought before the file'`)[0].n);
     assert(applied === "applied" && thoughts === 1 && carried === 0,
       `applied onto a populated brain, its thought kept; nothing carried to a role granted every group before the file (${applied.slice(0, 80)}, ${carried} privileges)`);
 
@@ -9132,7 +9132,7 @@ console.log("\n[20dh] Migration 179: onto a populated brain at the file before i
     const snap = async () => JSON.stringify([await sql`SELECT encode(id_sha256, 'hex') AS id, state, closed_at::text FROM coordinator_runs ORDER BY seq`,
       await sql`SELECT encode(run_sha256, 'hex') AS id, input, handles_made FROM coordinator_run_inputs ORDER BY 1`]);
     const before = await snap();
-    const again = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the179 }).then(() => "applied", (e: Error) => e.message);
+    const again = await applyMigrations(URL_, { ...OPTS, only: (f) => f === theRuns }).then(() => "applied", (e: Error) => e.message);
     assert(again === "applied" && (await snap()) === before && (await shape(sql)) === upgraded,
       `a re-apply keeps every run and input as it was, and the shape (${again.slice(0, 80)})`);
 

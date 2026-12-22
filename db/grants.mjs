@@ -85,7 +85,7 @@ export const ROLE_GRANTS = Object.freeze({
     // edit that moves no vector touches the table only under the extractor's
     // recipe (run-it, third review pass; fourth) — so all four are hard here
     // (SMD-1731). The workers' passes write through the same table, and
-    // a plain --grant issues every group but `runs` (179).
+    // a plain --grant issues every group but `runs` (180).
     Object.freeze({ table: "derivations",   privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "061" }),
     // 068's triggers run as the caller on every write of a row carrying an
     // issue key or a supersedes pointer, and reconcile the node_state
@@ -476,19 +476,19 @@ export const ROLE_GRANTS = Object.freeze({
     Object.freeze({ table: "thought_forgotten", privileges: Object.freeze(["SELECT"]), since: "139" }),
     Object.freeze({ view: "thought_support_entries", privileges: Object.freeze(["SELECT"]), since: "173" }),
   ]),
-  // Coordinator runs (179, SMD-5500): the REST core's alone. It opens and
+  // Coordinator runs (180, SMD-5500): the REST core's alone. It opens and
   // closes each run (coordinator_runs), keeps an open run's input and its
   // handle (coordinator_run_inputs), and deletes closed runs past retention
   // through prune_coordinator_runs (SECURITY INVOKER, PUBLIC's EXECUTE): the
   // four DML verbs on both. No other group grants either table, so no other
   // role reads a run's input. A plain `--grant` leaves this group out
   // (NAMED_ONLY_GRANT_GROUPS): the REST core's role is granted it by
-  // `--groups … ,runs`. Nothing is carried to a role granted before 179: no
+  // `--groups … ,runs`. Nothing is carried to a role granted before 180: no
   // server calls these tables yet, and SMD-5501's preflight row will name the
   // group. The identity `seq` needs no sequence grant.
   runs: Object.freeze([
-    Object.freeze({ table: "coordinator_runs",       privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "179" }),
-    Object.freeze({ table: "coordinator_run_inputs", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "179" }),
+    Object.freeze({ table: "coordinator_runs",       privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "180" }),
+    Object.freeze({ table: "coordinator_run_inputs", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "180" }),
   ]),
   // The community schemas under schemas/ (SMD-1796), applied by hand beside the
   // migrations. Upstream's files granted these to Supabase's `service_role`
@@ -598,7 +598,7 @@ export const GRANT_LOCK = "ob1:grants";
 export const ROLE_GRANT_GROUPS = Object.freeze(["capture", "server", "worker", "extraction", "structure", "querylog", "jobs", "pages", "claims", "closedclaims", "priority", "items", "deliverables", "support", "runs", "community", "recipes"]);
 /**
  * Groups a plain `migrate.ts --grant <role>` leaves out, issued only when
- * `--groups` names them. `runs` (179, SMD-5500) holds a run's input (brain
+ * `--groups` names them. `runs` (180, SMD-5500) holds a run's input (brain
  * content) and a bearer run id, which only the REST core's role may read: the
  * repo tells operators to grant every other role with a plain `--grant`, so
  * the plain grant must not carry it (SMD-5500 review pass 1).

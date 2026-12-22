@@ -107,7 +107,7 @@ const TABLES = [
   // record names its ticket by key and its writer by agent id. Its CASCADE
   // takes the helper taking its row type, and its triggers.
   "ticket_text_provenance",
-  // 179's coordinator runs (SMD-5500): the inputs reference the runs, and a run
+  // 180's coordinator runs (SMD-5500): the inputs reference the runs, and a run
   // its parent, so the inputs first. Their CASCADE takes their triggers; the
   // trigger functions and the retention are in FUNCTIONS.
   "coordinator_run_inputs",
@@ -714,7 +714,7 @@ const FUNCTIONS = [
   // 177 (SMD-3897): what correcting a thought touches — the walk and its paged report.
   "thought_impact_walk(uuid, text, integer, integer)",
   "thought_impact(uuid, text, integer, integer, text, integer)",
-  // 179 (SMD-5500): coordinator runs — the four trigger functions and retention.
+  // 180 (SMD-5500): coordinator runs — the four trigger functions and retention.
   "ob1_coordinator_runs_guard()",
   "ob1_coordinator_run_closed()",
   "ob1_coordinator_run_inputs_guard()",

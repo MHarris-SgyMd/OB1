@@ -6162,19 +6162,19 @@ console.log("\n[161] Migration 177: what correcting a thought touches (SMD-3897)
   }
 }
 
-console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, commented naming the file, PUBLIC holding nothing and no group but `runs` granting either; a run opened open, its input written with its first handle live and its id the one the run's digest was taken from; a handle spent once (stamping the run's fetched_at) or replaced; what made a run never changes; an open run's input and row not deleted; closing a run deletes its input in the same statement, a run closes once and after it records only the end's report, moving forward, and the failing node's name, once; an open run past its deadline only closed; no input for a closed run; a child run an open root's, of another plugin, with its caller and class and a deadline within the parent's; a service principal alone keyless; a task's run background; a failure a code's and a name's shape; a child named before its parent, or an input before its run, in one statement refused; no time in the future or infinite, none out of order, and fetched_at a spent handle's time however written; a close and an input's write refused above READ COMMITTED; a run bound within its key's scope, a hook's bound capture and a child's no wider than its parent's; a spent run not closed unavailable; TRUNCATE refused on both; retention deleting the closed runs past it, a root with its children; a role granted the `runs` group opening, spending, closing and pruning on its own privileges; a re-apply keeping every row");
+console.log("\n[163] Migration 180: coordinator runs (SMD-5500) — two tables, commented naming the file, PUBLIC holding nothing and no group but `runs` granting either; a run opened open, its input written with its first handle live and its id the one the run's digest was taken from; a handle spent once (stamping the run's fetched_at) or replaced; what made a run never changes; an open run's input and row not deleted; closing a run deletes its input in the same statement, a run closes once and after it records only the end's report, moving forward, and the failing node's name, once; an open run past its deadline only closed; no input for a closed run; a child run an open root's, of another plugin, with its caller and class and a deadline within the parent's; a service principal alone keyless; a task's run background; a failure a code's and a name's shape; a child named before its parent, or an input before its run, in one statement refused; no time in the future or infinite, none out of order, and fetched_at a spent handle's time however written; a close and an input's write refused above READ COMMITTED; a run bound within its key's scope, a hook's bound capture and a child's no wider than its parent's; a spent run not closed unavailable; TRUNCATE refused on both; retention deleting the closed runs past it, a root with its children; a role granted the `runs` group opening, spending, closing and pruning on its own privileges; a re-apply keeping every row");
 {
   // By name, not number: main may take the number.
   const file = files.find((f) => /^\d{3}_coordinator_runs\.sql$/.test(f)) ?? "no NNN_coordinator_runs.sql";
   const NUM = file.slice(0, 3);
   const hex = (b: Buffer) => b.toString("hex");
   const sha = (b: Buffer) => createHash("sha256").update(b).digest();
-  const KEY = createHash("sha256").update("[162] key", "utf8").digest("hex");
+  const KEY = createHash("sha256").update("[163] key", "utf8").digest("hex");
   type Run = { id: Buffer; digest: string };
   const newRun = (): Run => { const id = randomBytes(16); return { id, digest: hex(sha(id)) }; };
   // A run's row: an operation of professional-crm called with a write key, live, a minute's deadline, unless `o` says else.
   const open = (r: Run, o: Record<string, string | null> = {}) => {
-    const v: Record<string, string | null> = { caller_name: "[162] caller", caller_scope: "write", caller_key_sha256: KEY, plugin: "professional-crm",
+    const v: Record<string, string | null> = { caller_name: "[163] caller", caller_scope: "write", caller_key_sha256: KEY, plugin: "professional-crm",
       declaration_kind: "operation", declaration: "add_contact", bound: "write", class: "live", parent: null, state: "open", ...o };
     return refused(
       `INSERT INTO coordinator_runs (id_sha256, caller_name, caller_scope, caller_key_sha256, plugin, declaration_kind, declaration, bound, class, parent_sha256, state, deadline, opened_at)
@@ -6183,14 +6183,14 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
   };
   const input = (r: Run, handle: Buffer = randomBytes(16), id: Buffer = r.id) => refused(
     `INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256) VALUES (decode($1, 'hex'), decode($2, 'hex'), $3::jsonb, decode($4, 'hex'))`,
-    [r.digest, hex(id), JSON.stringify({ name: "[162] a contact" }), hex(sha(handle))]);
+    [r.digest, hex(id), JSON.stringify({ name: "[163] a contact" }), hex(sha(handle))]);
   const runRow = async (r: Run) => one<{ state: string; fetched_at: string | null; ended_at: string | null; closed_at: string | null; failure_node: string | null }>(
     `SELECT state, fetched_at::text, ended_at::text, closed_at::text, failure_node FROM coordinator_runs WHERE id_sha256 = decode($1, 'hex')`, [r.digest]);
   const inputs = async (r: Run) => (await one<{ n: number }>(`SELECT count(*)::int AS n FROM coordinator_run_inputs WHERE run_sha256 = decode($1, 'hex')`, [r.digest])).n;
   const run = (sql: string, r: Run) => refused(sql.replace(/\$RUN/g, `decode('${r.digest}', 'hex')`));
   const close = (r: Run, state = "succeeded", extra = "") => run(`UPDATE coordinator_runs SET state = '${state}', closed_at = greatest(now(), opened_at)${extra} WHERE id_sha256 = $RUN`, r);
   const J = (x: unknown) => JSON.stringify(x);
-  const ROLES = ["ob1_162_runs", "ob1_162_others"];
+  const ROLES = ["ob1_163_runs", "ob1_163_others"];
   try {
     // The shape: two tables and five functions, each commented naming the file; the sentinels in the guard and the close.
     const tables = await q<{ t: string; c: string | null }>(`SELECT c.relname AS t, obj_description(c.oid, 'pg_class') AS c FROM pg_class c WHERE c.relname IN ('coordinator_runs', 'coordinator_run_inputs') AND c.relkind = 'r' ORDER BY 1`);
@@ -6230,13 +6230,13 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
     const replaced = await run(`UPDATE coordinator_run_inputs SET handle_sha256 = decode('${hex(sha(randomBytes(16)))}', 'hex'), handle_made_at = now(), handle_spent_at = NULL, handles_made = 2 WHERE run_sha256 = $RUN`, A);
     const spentAgain = await run(`UPDATE coordinator_run_inputs SET handle_spent_at = clock_timestamp() WHERE run_sha256 = $RUN`, A);
     const fetchedAfter = (await runRow(A)).fetched_at;
-    const inputMoved = await run(`UPDATE coordinator_run_inputs SET input = '{"name": "[162] another"}'::jsonb WHERE run_sha256 = $RUN`, A);
+    const inputMoved = await run(`UPDATE coordinator_run_inputs SET input = '{"name": "[163] another"}'::jsonb WHERE run_sha256 = $RUN`, A);
     assert(spent === "" && fetched !== null && /changes only to spend its handle, once, or to replace it/.test(spentTwice) && /changes only to spend/.test(miscounted)
         && replaced === "" && spentAgain === "" && fetchedAfter === fetched && /input and id never change/.test(inputMoved),
       `a handle spent once stamps the run's fetched_at; spent again refused; replaced by a new live one counted 2 (3 refused), whose spend leaves fetched_at at the first; the input never changes (${spentTwice.slice(0, 60)} | ${fetched} ${fetchedAfter})`);
 
     // What made a run never changes; an open run's input and row are not deleted.
-    const moved = await Promise.all(["caller_name = '[162] other'", "deadline = deadline + interval '1 hour'", "bound = 'read'", "fetched_at = now() + interval '1 second'"]
+    const moved = await Promise.all(["caller_name = '[163] other'", "deadline = deadline + interval '1 hour'", "bound = 'read'", "fetched_at = now() + interval '1 second'"]
       .map((set) => run(`UPDATE coordinator_runs SET ${set} WHERE id_sha256 = $RUN`, A)));
     const delInput = await run(`DELETE FROM coordinator_run_inputs WHERE run_sha256 = $RUN`, A);
     const delRun = await run(`DELETE FROM coordinator_runs WHERE id_sha256 = $RUN`, A);
@@ -6276,7 +6276,7 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
     const child = (o: Record<string, string | null>) => open(newRun(), { parent: R.digest, plugin: "job-hunt", deadline: "now() + interval '30 seconds'", ...o });
     const ownPlugin = await child({ plugin: "professional-crm" });
     const hookChild = await child({ declaration_kind: "hook", declaration: "events", class: "background", caller_name: "hook:job-hunt", caller_key_sha256: null, caller_scope: "capture", bound: "capture" });
-    const otherCaller = await child({ caller_name: "[162] someone else" });
+    const otherCaller = await child({ caller_name: "[163] someone else" });
     const otherClass = await child({ class: "background" });
     const later = await child({ deadline: "now() + interval '2 minutes'" });
     const good = await open(C, { parent: R.digest, plugin: "job-hunt", deadline: "now() + interval '30 seconds'" });
@@ -6308,17 +6308,17 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
       const P1 = newRun(), C1 = newRun();
       const childFirst = await refused(
         `INSERT INTO coordinator_runs (id_sha256, caller_name, caller_scope, caller_key_sha256, plugin, declaration_kind, declaration, bound, class, deadline, parent_sha256)
-         VALUES (decode($1, 'hex'), '[162] caller', 'write', $3, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute', decode($2, 'hex')),
-                (decode($2, 'hex'), '[162] caller', 'write', $3, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute', NULL)`, [C1.digest, P1.digest, KEY]);
+         VALUES (decode($1, 'hex'), '[163] caller', 'write', $3, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute', decode($2, 'hex')),
+                (decode($2, 'hex'), '[163] caller', 'write', $3, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute', NULL)`, [C1.digest, P1.digest, KEY]);
       const parentFirst = await refused(
         `INSERT INTO coordinator_runs (id_sha256, caller_name, caller_scope, caller_key_sha256, plugin, declaration_kind, declaration, bound, class, deadline, parent_sha256)
-         VALUES (decode($2, 'hex'), '[162] caller', 'write', $3, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute', NULL),
-                (decode($1, 'hex'), '[162] caller', 'write', $3, 'job-hunt', 'operation', 'add_contact', 'write', 'live', now() + interval '30 seconds', decode($2, 'hex'))`, [C1.digest, P1.digest, KEY]);
+         VALUES (decode($2, 'hex'), '[163] caller', 'write', $3, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute', NULL),
+                (decode($1, 'hex'), '[163] caller', 'write', $3, 'job-hunt', 'operation', 'add_contact', 'write', 'live', now() + interval '30 seconds', decode($2, 'hex'))`, [C1.digest, P1.digest, KEY]);
       // A run and its input in one statement, the input first: the run must already be opened.
       const R1 = newRun();
       const cte = await refused(
         `WITH r AS (INSERT INTO coordinator_runs (id_sha256, caller_name, caller_scope, caller_key_sha256, plugin, declaration_kind, declaration, bound, class, deadline)
-           VALUES (decode($1, 'hex'), '[162] caller', 'write', $2, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute') RETURNING 1)
+           VALUES (decode($1, 'hex'), '[163] caller', 'write', $2, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute') RETURNING 1)
          INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256) VALUES (decode($1, 'hex'), decode($3, 'hex'), '{}'::jsonb, decode($4, 'hex'))`,
         [R1.digest, KEY, hex(R1.id), hex(sha(randomBytes(16)))]);
       assert(/a child run's parent is a run already opened/.test(childFirst) && parentFirst === "" && /an input is written for a run already opened/.test(cte),
@@ -6371,7 +6371,7 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
     // The record's callers: a hook's or a task's run is a root of its own plugin's service principal; a keyless caller is background; a hook's run is bound capture; a child's bound no wider.
     {
       const callers = [
-        await open(newRun(), { caller_name: "[162] caller", plugin: "import", declaration_kind: "task", declaration: "nightly", class: "background" }),
+        await open(newRun(), { caller_name: "[163] caller", plugin: "import", declaration_kind: "task", declaration: "nightly", class: "background" }),
         await open(newRun(), { caller_name: "hook:other-plugin", caller_key_sha256: null, caller_scope: "capture", plugin: "slack-capture", declaration_kind: "hook", declaration: "events", bound: "capture", class: "background" }),
         await open(newRun(), { caller_name: "task:import", caller_key_sha256: null, plugin: "professional-crm", class: "live" }),
       ];
@@ -6401,11 +6401,11 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
       let forged = "";
       try {
         await db.transaction(async (tx) => {
-          await tx.exec(`CREATE TEMP TABLE ob1_162_poke (x int) ON COMMIT DROP`);
-          await tx.exec(`CREATE FUNCTION pg_temp.ob1_162_poke() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
+          await tx.exec(`CREATE TEMP TABLE ob1_163_poke (x int) ON COMMIT DROP`);
+          await tx.exec(`CREATE FUNCTION pg_temp.ob1_163_poke() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
             UPDATE public.coordinator_runs SET fetched_at = clock_timestamp() WHERE id_sha256 = decode('${H.digest}', 'hex'); RETURN NULL; END $f$`);
-          await tx.exec(`CREATE TRIGGER ob1_162_poke AFTER INSERT ON ob1_162_poke FOR EACH ROW EXECUTE FUNCTION pg_temp.ob1_162_poke()`);
-          await tx.exec(`INSERT INTO ob1_162_poke VALUES (1)`);
+          await tx.exec(`CREATE TRIGGER ob1_163_poke AFTER INSERT ON ob1_163_poke FOR EACH ROW EXECUTE FUNCTION pg_temp.ob1_163_poke()`);
+          await tx.exec(`INSERT INTO ob1_163_poke VALUES (1)`);
         });
       } catch (e) { forged = (e as Error).message.split("\n")[0]; }
       const unfetched = (await runRow(H)).fetched_at === null;
@@ -6471,7 +6471,7 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
       await db.transaction(async (tx) => {
         await tx.exec(`SET LOCAL ROLE ${ROLES[0]}`);
         await tx.query(`INSERT INTO coordinator_runs (id_sha256, caller_name, caller_scope, caller_key_sha256, plugin, declaration_kind, declaration, bound, class, deadline)
-          VALUES (decode($1, 'hex'), '[162] caller', 'write', $2, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute')`, [G.digest, KEY]);
+          VALUES (decode($1, 'hex'), '[163] caller', 'write', $2, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute')`, [G.digest, KEY]);
         await tx.query(`INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256) VALUES (decode($1, 'hex'), decode($2, 'hex'), '{}'::jsonb, decode($3, 'hex'))`, [G.digest, hex(G.id), hex(sha(randomBytes(16)))]);
         // Stamped by the clock, as the REST core must: the run and its handle were made at clock_timestamp() in this
         // transaction, after its now().

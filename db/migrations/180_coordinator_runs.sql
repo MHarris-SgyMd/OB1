@@ -1,5 +1,5 @@
 -- =============================================================================
--- Migration 179: coordinator runs — a row per run of a plugin operation, hook
+-- Migration 180: coordinator runs — a row per run of a plugin operation, hook
 --                or task as an n8n workflow, and the run's input apart from it
 --                (SMD-5500)
 -- =============================================================================
@@ -140,7 +140,7 @@
 --   triggers' and the retention); nothing existing is changed. MINOR under
 --   MAINTAINING.md's versioning. A run's row holds no brain content; its
 --   input's row holds the input until the run closes, in the brain's own
---   store, as every thought is. test-schema [162], test-upgrade [20dh].
+--   store, as every thought is. test-schema [163], test-upgrade [20dh].
 --
 -- Prerequisites
 --   None beyond the Postgres 15+ db/README.md targets (sha256() since 11,
@@ -215,33 +215,33 @@ CREATE TABLE IF NOT EXISTS coordinator_runs (
                                                                        AND failure_node = btrim(failure_node) AND state IN ('failed', 'outcome_unknown'))))
 );
 COMMENT ON TABLE coordinator_runs IS
-  'One row per run of a plugin operation, hook or task as an n8n workflow (SMD-3477): the run id''s sha256, the caller''s principal, the declaration, the bound, the class, the deadline, the parent of a child run, the state, the timings and, on failure, a code and the failing node''s name. No brain content: the input is in coordinator_run_inputs while the run is open. The REST core is the one writer: it opens and closes each run and deletes closed rows past retention (prune_coordinator_runs). A run closes once; an open run past its deadline can only be closed; only a closed run is deleted. Migration 179 / SMD-5500.';
+  'One row per run of a plugin operation, hook or task as an n8n workflow (SMD-3477): the run id''s sha256, the caller''s principal, the declaration, the bound, the class, the deadline, the parent of a child run, the state, the timings and, on failure, a code and the failing node''s name. No brain content: the input is in coordinator_run_inputs while the run is open. The REST core is the one writer: it opens and closes each run and deletes closed rows past retention (prune_coordinator_runs). A run closes once; an open run past its deadline can only be closed; only a closed run is deleted. Migration 180 / SMD-5500.';
 COMMENT ON COLUMN coordinator_runs.id_sha256 IS
-  'sha256 of the run''s id, 128 random bits (16 bytes). The id is a bearer secret while the run is open, so the row keeps only its digest; the input''s row keeps the id itself until the run closes. Migration 179 / SMD-5500.';
+  'sha256 of the run''s id, 128 random bits (16 bytes). The id is a bearer secret while the run is open, so the row keeps only its digest; the input''s row keeps the id itself until the run closes. Migration 180 / SMD-5500.';
 COMMENT ON COLUMN coordinator_runs.caller_name IS
-  'The caller''s key name, as the REST core authenticated it, or a service principal the core fixes for a webhook''s or a task''s run (hook:<plugin>, task:<plugin>), which alone holds no key digest. A child run carries its parent''s caller. Migration 179 / SMD-5500.';
+  'The caller''s key name, as the REST core authenticated it, or a service principal the core fixes for a webhook''s or a task''s run (hook:<plugin>, task:<plugin>), which alone holds no key digest. A child run carries its parent''s caller. Migration 180 / SMD-5500.';
 COMMENT ON COLUMN coordinator_runs.caller_key_sha256 IS
-  'sha256 (hex) of the caller''s key, as MCP_ACCESS_KEYS holds it and ob1_agent_keys.key_hash names it: what a revocation is checked by at each use. NULL for a service principal alone. Migration 179 / SMD-5500.';
+  'sha256 (hex) of the caller''s key, as MCP_ACCESS_KEYS holds it and ob1_agent_keys.key_hash names it: what a revocation is checked by at each use. NULL for a service principal alone. Migration 180 / SMD-5500.';
 COMMENT ON COLUMN coordinator_runs.bound IS
-  'The scope the run may act with: the caller''s intersected with the declaration''s (docs/brain-coordinator.md, "Identity"), so a keyed caller''s run is bound within its key''s scope. A hook''s run is bound capture, and reaches its own plugin''s data operations whatever their scope by its declaration''s kind, not by this column ("A webhook"); a check holds a hook''s run to capture. Migration 179 / SMD-5500.';
+  'The scope the run may act with: the caller''s intersected with the declaration''s (docs/brain-coordinator.md, "Identity"), so a keyed caller''s run is bound within its key''s scope. A hook''s run is bound capture, and reaches its own plugin''s data operations whatever their scope by its declaration''s kind, not by this column ("A webhook"); a check holds a hook''s run to capture. Migration 180 / SMD-5500.';
 COMMENT ON COLUMN coordinator_runs.fetched_at IS
-  'When a handle of the run was first spent, by the fetch of its input; NULL while none was. Set once, to the time a handle of the run''s input row was spent (any other value is refused; the input row''s trigger sets it): what says whether anything ran after the input''s row is gone, and why an unavailable close is refused once it is set. Migration 179 / SMD-5500.';
+  'When a handle of the run was first spent, by the fetch of its input; NULL while none was. Set once, to the time a handle of the run''s input row was spent (any other value is refused; the input row''s trigger sets it): what says whether anything ran after the input''s row is gone, and why an unavailable close is refused once it is set. Migration 180 / SMD-5500.';
 COMMENT ON COLUMN coordinator_runs.ended_at IS
-  'When the coordinator last reported n8n''s end of an execution of the run. It only moves forward, before the close and after it (a retry''s execution ends after the first''s, and a report may come after the close). Never in the future. Migration 179 / SMD-5500.';
+  'When the coordinator last reported n8n''s end of an execution of the run. It only moves forward, before the close and after it (a retry''s execution ends after the first''s, and a report may come after the close). Never in the future. Migration 180 / SMD-5500.';
 COMMENT ON COLUMN coordinator_runs.failure_code IS
-  'On a refusal, its code; on a failure, the failure''s code. A code''s shape alone (upper-case words joined by underscores), never a body. Migration 179 / SMD-5500.';
+  'On a refusal, its code; on a failure, the failure''s code. A code''s shape alone (upper-case words joined by underscores), never a body. Migration 180 / SMD-5500.';
 COMMENT ON COLUMN coordinator_runs.failure_node IS
-  'The failing node''s name where n8n''s answer gives one (its own answer for a failed run gave none, measured 2026-12-18). A name, at most 128 characters, never a body. Migration 179 / SMD-5500.';
+  'The failing node''s name where n8n''s answer gives one (its own answer for a failed run gave none, measured 2026-12-18). A name, at most 128 characters, never a body. Migration 180 / SMD-5500.';
 
 CREATE INDEX IF NOT EXISTS coordinator_runs_open_deadline ON coordinator_runs (deadline) WHERE state = 'open';
 COMMENT ON INDEX coordinator_runs_open_deadline IS
-  'The open runs by deadline: the runs past their deadline that the REST core must close. Migration 179 / SMD-5500.';
+  'The open runs by deadline: the runs past their deadline that the REST core must close. Migration 180 / SMD-5500.';
 CREATE INDEX IF NOT EXISTS coordinator_runs_closed ON coordinator_runs (closed_at) WHERE state <> 'open';
 COMMENT ON INDEX coordinator_runs_closed IS
-  'The closed runs by when they closed: retention''s read (prune_coordinator_runs). Migration 179 / SMD-5500.';
+  'The closed runs by when they closed: retention''s read (prune_coordinator_runs). Migration 180 / SMD-5500.';
 CREATE INDEX IF NOT EXISTS coordinator_runs_parent ON coordinator_runs (parent_sha256) WHERE parent_sha256 IS NOT NULL;
 COMMENT ON INDEX coordinator_runs_parent IS
-  'A run''s children: the chain a status read shows, and retention''s check that a root''s children are all gone with it. Migration 179 / SMD-5500.';
+  'A run''s children: the chain a status read shows, and retention''s check that a root''s children are all gone with it. Migration 180 / SMD-5500.';
 
 CREATE TABLE IF NOT EXISTS coordinator_run_inputs (
   run_sha256      bytea       PRIMARY KEY REFERENCES coordinator_runs (id_sha256) ON DELETE CASCADE,
@@ -256,15 +256,15 @@ CREATE TABLE IF NOT EXISTS coordinator_run_inputs (
                                                   AND (handle_spent_at IS NULL OR handle_spent_at >= handle_made_at))
 );
 COMMENT ON TABLE coordinator_run_inputs IS
-  'An open run''s input, kept by the REST core and fetched once per handle by the workflow''s first node (docs/brain-coordinator.md, row 15): the run''s digest and its id in the clear (row 16), the input, and the current handle''s digest, when it was made and spent, and how many the run has had. Written only for an open run within its deadline; changes only to spend or replace the handle; deleted when the run closes, by the close itself. Apart from coordinator_runs so a run''s row holds no content. No group but the REST core''s grants it. Migration 179 / SMD-5500.';
+  'An open run''s input, kept by the REST core and fetched once per handle by the workflow''s first node (docs/brain-coordinator.md, row 15): the run''s digest and its id in the clear (row 16), the input, and the current handle''s digest, when it was made and spent, and how many the run has had. Written only for an open run within its deadline; changes only to spend or replace the handle; deleted when the run closes, by the close itself. Apart from coordinator_runs so a run''s row holds no content. No group but the REST core''s grants it. Migration 180 / SMD-5500.';
 COMMENT ON COLUMN coordinator_run_inputs.run_id IS
-  'The run''s id, 16 bytes, in the clear until the run closes (decided 2026-12-21, row 16): a fetch after an api restart answers it. Held to be the id coordinator_runs.id_sha256 was taken from. Migration 179 / SMD-5500.';
+  'The run''s id, 16 bytes, in the clear until the run closes (decided 2026-12-21, row 16): a fetch after an api restart answers it. Held to be the id coordinator_runs.id_sha256 was taken from. Migration 180 / SMD-5500.';
 COMMENT ON COLUMN coordinator_run_inputs.handle_sha256 IS
-  'sha256 of the run''s current handle, 128 random bits, live until handle_spent_at is set. A new handle replaces it (a retry''s execution); a replaced handle''s digest is not kept, so a fetch with it finds nothing. Migration 179 / SMD-5500.';
+  'sha256 of the run''s current handle, 128 random bits, live until handle_spent_at is set. A new handle replaces it (a retry''s execution); a replaced handle''s digest is not kept, so a fetch with it finds nothing. Migration 180 / SMD-5500.';
 
 CREATE UNIQUE INDEX IF NOT EXISTS coordinator_run_inputs_by_handle ON coordinator_run_inputs (handle_sha256);
 COMMENT ON INDEX coordinator_run_inputs_by_handle IS
-  'A fetch finds its run by its handle''s digest alone; one row per handle. Migration 179 / SMD-5500.';
+  'A fetch finds its run by its handle''s digest alone; one row per handle. Migration 180 / SMD-5500.';
 
 REVOKE ALL ON coordinator_runs, coordinator_run_inputs FROM PUBLIC;
 
@@ -416,7 +416,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_coordinator_runs_guard() IS
-  'coordinator_runs'' rules, for the owner too (short of DDL that drops or disables a trigger): a run is opened open, before its deadline and not in the future; a child run''s parent is a run already opened, an open root within its deadline, of another plugin, with the same caller and class, a deadline no earlier and a bound no narrower; what made a run never changes; its fetch time is set once, to a spent handle''s time; its end''s report only moves forward; past its deadline an open run can only be closed; a run is closed under READ COMMITTED, once, after which only the end''s report and the failing node''s name (once) are recorded; no close or end is in the future; only a closed run is deleted; a truncation is refused. Sentinel ob1:run-closes-once. Migration 179 / SMD-5500.';
+  'coordinator_runs'' rules, for the owner too (short of DDL that drops or disables a trigger): a run is opened open, before its deadline and not in the future; a child run''s parent is a run already opened, an open root within its deadline, of another plugin, with the same caller and class, a deadline no earlier and a bound no narrower; what made a run never changes; its fetch time is set once, to a spent handle''s time; its end''s report only moves forward; past its deadline an open run can only be closed; a run is closed under READ COMMITTED, once, after which only the end''s report and the failing node''s name (once) are recorded; no close or end is in the future; only a closed run is deleted; a truncation is refused. Sentinel ob1:run-closes-once. Migration 180 / SMD-5500.';
 
 -- Closing a run deletes its input's row, in the statement that closes it.
 CREATE OR REPLACE FUNCTION ob1_coordinator_run_closed()
@@ -430,7 +430,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_coordinator_run_closed() IS
-  'Deletes a run''s input row as the run closes, in the same statement: the row goes when the run closes, whatever closed it (docs/brain-coordinator.md, row 16). Sentinel ob1:run-input-goes-with-close. Migration 179 / SMD-5500.';
+  'Deletes a run''s input row as the run closes, in the same statement: the row goes when the run closes, whatever closed it (docs/brain-coordinator.md, row 16). Sentinel ob1:run-input-goes-with-close. Migration 180 / SMD-5500.';
 
 CREATE OR REPLACE TRIGGER coordinator_runs_guard
   BEFORE INSERT OR UPDATE OR DELETE ON coordinator_runs
@@ -526,7 +526,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_coordinator_run_inputs_guard() IS
-  'coordinator_run_inputs'' rules, for the owner too (short of DDL that drops or disables a trigger): written under READ COMMITTED, only for a run already opened, open and within its deadline, with its first handle live, under a share lock on the run''s row; its run, id and input (as text) never change; it changes only to spend its handle once or replace it with a new live one, neither in the future, a handle made no earlier than its run opened; deleted only once its run has closed; a truncation refused. Migration 179 / SMD-5500.';
+  'coordinator_run_inputs'' rules, for the owner too (short of DDL that drops or disables a trigger): written under READ COMMITTED, only for a run already opened, open and within its deadline, with its first handle live, under a share lock on the run''s row; its run, id and input (as text) never change; it changes only to spend its handle once or replace it with a new live one, neither in the future, a handle made no earlier than its run opened; deleted only once its run has closed; a truncation refused. Migration 180 / SMD-5500.';
 
 -- A spent handle stamps its run's first fetch.
 CREATE OR REPLACE FUNCTION ob1_coordinator_run_fetched()
@@ -540,7 +540,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_coordinator_run_fetched() IS
-  'Stamps coordinator_runs.fetched_at the first time a handle of the run is spent, so whether anything ran is known after the input''s row is gone (docs/brain-coordinator.md, "What a run must hold"). Migration 179 / SMD-5500.';
+  'Stamps coordinator_runs.fetched_at the first time a handle of the run is spent, so whether anything ran is known after the input''s row is gone (docs/brain-coordinator.md, "What a run must hold"). Migration 180 / SMD-5500.';
 
 CREATE OR REPLACE TRIGGER coordinator_run_inputs_guard
   BEFORE INSERT OR UPDATE OR DELETE ON coordinator_run_inputs
@@ -582,4 +582,4 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION prune_coordinator_runs(integer) IS
-  'Retention: deletes the runs closed more than p_days ago (default 7; at least 1), a root once every child of it is closed and as old, and answers how many. Open runs are never deleted. Run by the REST core, from a setting that names the days (SMD-5501). Migration 179 / SMD-5500.';
+  'Retention: deletes the runs closed more than p_days ago (default 7; at least 1), a root once every child of it is closed and as old, and answers how many. Open runs are never deleted. Run by the REST core, from a setting that names the days (SMD-5501). Migration 180 / SMD-5500.';
