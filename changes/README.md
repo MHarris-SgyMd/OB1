@@ -126,8 +126,7 @@ most of the file, git stops on a conflict instead, and keeping the file
 brings back a pending record with a released record's title. So the pull
 request merges `main`, leaves the numbered file as `main` holds it
 (`git checkout origin/main -- changes/NNN-<slug>.md`), and puts its section
-in `smd-NNNN-<piece>.md`, with a title of its own. It cites the
-released record as the ticket's record, not by its path.
+in `smd-NNNN-<piece>.md`, with a title of its own.
 
 Check 15 holds the name, the title and the cap, and check 16 that the name's
 ticket is one the front matter lists; the landing check refuses a pull
