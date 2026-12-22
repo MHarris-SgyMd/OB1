@@ -3444,6 +3444,17 @@ console.log("\n[16f] A prose value holds each string to the shape its field prom
     assert(/— mentions stated by gmail-repair \(agent\) — ID: 00000000-0000-4000-8000-000000000162\n   entity mentions changed, removed on: "Email from Ana to Ben"/.test(text) && /entity mentions added on: "Email from Ana to Ben"/.test(text) && !/edited|deleted|restated/.test(text),
       `the tool says who stated the mentions and which lists moved, never an edit or a delete (${text.replace(/\n/g, " ⏎ ").slice(0, 300)})`);
   }
+  {
+    // SMD-2011 (179): the window pass's event moves valid_until alone, under no key, from db/sleep.ts. The tool says
+    // the window moved, never "restated — no field changed"; a raw write of both ends names both.
+    const { normaliseChange } = await import("./store.ts");
+    const { renderThoughtChanges: rc } = await import("./render.ts");
+    const raw = (changed: string[]) => ({ id: "00000000-0000-4000-8000-000000002011", created_at: "2026-12-21T22:30:00.000Z", action: "update", thought_id: "00000000-0000-4000-8000-000000000179",
+      actor_name: null, actor_kind: null, origin: "db/sleep.ts", source: "mcp", present: true, head: "the deploy runs on Fridays", changed, metadata_keys: null, supersedes_before: null, supersedes_after: null, derivation: false });
+    const text = rc({ ok: true, value: { changes: [normaliseChange(raw(["valid_until"])), normaliseChange(raw(["valid_from", "valid_until"]))], more: false, bounded: true, since: null, after: null, agent: null, notAgent: null, actions: ["update"], cursor: null } } as never).content[0].text;
+    assert(/ID: 00000000-0000-4000-8000-000000000179\n   valid window \(valid_until\)\n/.test(text) && /\n   valid window \(valid_from, valid_until\)/.test(text) && !/restated — no field changed/.test(text),
+      `a window close reads as the window moving, never as a restatement (${text.replace(/\n/g, " ⏎ ").slice(0, 300)})`);
+  }
 }
 
 console.log("\n[16g] The read side of trust: the By: line's trust, the ingested notice in every body tool, the field beside it, ChatGPT's in-band marks, and the hint (SMD-1724)");
