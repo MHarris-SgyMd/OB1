@@ -105,15 +105,15 @@ export function shortForms(text: string, flags: readonly string[]): string[] {
 }
 
 /**
- * The files whose commands refuse a start without the flags (the seven of SMD-5376 PR 1, PR 2b's two, and SMD-5658's approve.ts), each with
- * the arguments it takes with none. Written by hand from each file's own command: `setup.ts` has no `--help`, and the
- * checks' probe, the guard and `suites.ts` have neither. A row holds the names to the directory, and each word to the
- * file's own text and to `BARE_WORDS`: that a file writes a word somewhere says little, every option being so
- * written. A file or a word added here moves with it: the sentence of the README, and of the design page, that says
- * which commands refuse and what each takes bare; the line of the self-check's `lines` for that file and word, which
- * is read with this list; `README_BARE_STARTS`, where the README then gives the start; the file's own rows; and, for
- * an eleventh file, the 10 the row asks for. A third bare word goes into `BARE_WORDS` first, and into the row that holds
- * that list to two.
+ * The files whose commands refuse a start without the flags (the seven of SMD-5376 PR 1, PR 2b's two, and SMD-5658's
+ * approve.ts), each with the arguments it takes with none. Written by hand from each file's own command: `setup.ts` has
+ * no `--help`, and the checks' probe, the guard and `suites.ts` have neither. A row holds the names to the directory,
+ * and each word to the file's own text and to `BARE_WORDS`: that a file writes a word somewhere says little, every
+ * option being so written. A file or a word added here moves with it: the sentence of the README, and of the design
+ * page, that says which commands refuse and what each takes bare; the line of the self-check's `lines` for that file
+ * and word, which is read with this list; `README_BARE_STARTS`, where the README then gives the start; the file's own
+ * rows; and, for an eleventh file, the 10 the row asks for. A third bare word goes into `BARE_WORDS` first, and into
+ * the row that holds that list to two.
  */
 export const REFUSING: Readonly<Record<string, readonly string[]>> = {
   "dry-run.ts": ["--self-check", "--help"],
@@ -353,16 +353,16 @@ export async function selfCheck(): Promise<number> {
   // The ten, held to the directory: the files that are started and are no self-check of another file.
   const started = readdirSync(import.meta.dir).filter((f) => f.endsWith(".ts") && !f.endsWith("-check.ts") && readFileSync(join(import.meta.dir, f), "utf8").includes("import.meta.main")).sort();
   const firstLine = `#!/usr/bin/env -S bun ${whole}\n`;
-  const nine = NAMES.filter((f) => existsSync(join(import.meta.dir, f))).map((f) => ({ f, text: readFileSync(join(import.meta.dir, f), "utf8") }));
-  const nineWrong = [
+  const ten = NAMES.filter((f) => existsSync(join(import.meta.dir, f))).map((f) => ({ f, text: readFileSync(join(import.meta.dir, f), "utf8") }));
+  const tenWrong = [
     ...started.filter((f) => !NAMES.includes(f)).map((f) => `${f} is read as a file that can be started (its text holds import.meta.main) and is not in REFUSING`),
     ...NAMES.filter((f) => !started.includes(f)).map((f) => `${f} is in REFUSING and is not read here as a file that can be started (a .ts file, no -check.ts, whose text holds import.meta.main)`),
-    ...nine.filter((n) => !n.text.includes("startFlagsProblem")).map((n) => `${n.f} does not name startFlagsProblem`),
-    ...nine.filter((n) => !n.text.startsWith(firstLine)).map((n) => `${n.f} does not begin with the line that starts it with the three`),
-    ...nine.flatMap((n) => (REFUSING[n.f] as readonly string[]).filter((word) => !BARE_WORDS.includes(word) || !n.text.includes(`"${word}"`)).map((word) => `${n.f} is listed with ${word}, which is no bare word or not one the file writes in double quotes`)),
+    ...ten.filter((n) => !n.text.includes("startFlagsProblem")).map((n) => `${n.f} does not name startFlagsProblem`),
+    ...ten.filter((n) => !n.text.startsWith(firstLine)).map((n) => `${n.f} does not begin with the line that starts it with the three`),
+    ...ten.flatMap((n) => (REFUSING[n.f] as readonly string[]).filter((word) => !BARE_WORDS.includes(word) || !n.text.includes(`"${word}"`)).map((word) => `${n.f} is listed with ${word}, which is no bare word or not one the file writes in double quotes`)),
     ...(BARE_WORDS.join() === "--self-check,--help" ? [] : [`BARE_WORDS is ${BARE_WORDS.join(", ")}, and this row holds it to --self-check and --help`]),
   ];
-  ok(nineWrong.length === 0 && nine.length === 10, `the ten files whose commands refuse are the files of this directory that can be started and are no check of another (${started.length} found, and this row asks for 10); each names the one check, begins with the line that starts it with the three, and is said to take with none only a --self-check or a --help, which it writes${nineWrong.length ? `: ${nineWrong.length} not so, among them ${nineWrong.slice(0, 6).join("; ")}` : ""}`);
+  ok(tenWrong.length === 0 && ten.length === 10, `the ten files whose commands refuse are the files of this directory that can be started and are no check of another (${started.length} found, and this row asks for 10); each names the one check, begins with the line that starts it with the three, and is said to take with none only a --self-check or a --help, which it writes${tenWrong.length ? `: ${tenWrong.length} not so, among them ${tenWrong.slice(0, 6).join("; ")}` : ""}`);
   const starts = files.flatMap((f) => writtenStarts(f.text, START_FLAGS, REFUSING).map((start) => ({ ...start, in: f.name.split("/").slice(-2).join("/") })));
   const refused = files.flatMap((f) => refusedStarts(writtenStarts(f.text, START_FLAGS, REFUSING)).map((line) => `${f.name.split("/").slice(-2).join("/")}: ${line}`));
   const built = files.filter((f) => f.name.endsWith(".ts")).flatMap((f) => builtStarts(f.text, REFUSING).map((line) => `${f.name.split("/").slice(-2).join("/")}: ${line}`));

@@ -548,8 +548,8 @@ classification fails or is interrupted, it puts the env file back (unless
 another hand changed it meanwhile, which it says), recreates the api on it and
 removes the key file; if whoami already reached the REST core, the name stays
 registered, and it says to take another `--name` next time. A classification
-that isn't read back is said, with the psql call to make. It writes the raw key to
-`~/.config/open-brain/operator.key` (0600) and never prints it.
+that isn't read back is said, with the psql call to make. It writes the raw key
+to `~/.config/open-brain/operator.key` (0600) and never prints it.
 `scripts/agent-runner/approve.ts` reads the key from that file.
 
 ```bash

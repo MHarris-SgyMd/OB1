@@ -1,7 +1,7 @@
 #!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
 /**
- * approve.ts — the operator's approvals for the agent runner, from a terminal (SMD-5658 PR 1). The runner takes a ticket
- * only on a live approval in the stable brain made with an operator-kind key (SMD-5000); this approves a ticket,
+ * approve.ts — the operator's approvals for the agent runner, from a terminal (SMD-5658 PR 1). The runner takes a
+ * ticket only on a live approval in the stable brain made with an operator-kind key (SMD-5000); this approves a ticket,
  * withdraws its approvals, or lists them, over the brain's REST core, with the operator's key read from its file.
  *
  *   bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/approve.ts SMD-1234 [--policy <p>] [--reasons <r>] [--yes]
@@ -16,11 +16,12 @@
  * it sends nothing and says to wait for the copy, since the brain would refuse the pins. It reads the runner's own run
  * records too (approvals.ts `lastRuns`, the rule's own read). Where the runner holds the ticket whatever its approvals
  * (a record it can't read, its draft PR open, a run with no end recorded: running, or died and not yet settled), it
- * sends nothing; so do records it can't read at all, while which the runner holds every ticket. Otherwise it approves,
+ * sends nothing, as it does where it can't read the records at all, which holds every ticket. Otherwise it approves,
  * then reads the records and the ticket's approvals again as the runner does (approvals.ts `lastRuns`,
  * `readTicketApprovals`) and asks the runner's own rule (select.ts `approvalVerdict`) whether it counts the approval:
- * the brain's stamp against the last run's end on the brain's clock, which the rule's margin is for, the decider's
- * kind, whether the approval is live. One the rule doesn't count is said in the rule's words, and ends 1.
+ * whether it is live, its decider's kind and whether that is the runner's own agent, and the brain's stamp, not this
+ * machine's clock, against the last run's end, with the rule's margin for the drift between the two. One the rule
+ * doesn't count is said in the rule's words, and ends 1.
  *
  * The brain is the runner's own, the config's `restUrl` (the stable brain's REST core). The key is the operator's, at
  * `--key-file` (by default ~/.config/open-brain/operator.key, which deploy/operator-key.ts writes): a regular file of
@@ -29,8 +30,9 @@
  * its kind), which this prints. As the dry run, it starts only with Bun's three start flags and no setting in its
  * environment that could reroute a request, change what TLS trusts, log headers or load code.
  *
- * Exit 0 once done (approved, unchanged, withdrawn, nothing to withdraw, listed), 1 when the brain or Linear refused or
- * failed, or you said no, 2 for a refused option, start, environment, file or key.
+ * Exit 0 once done (approved or unchanged and counted by the rule, withdrawn, nothing to withdraw, listed), 1 when the
+ * brain or Linear refused or failed, the copy or the runner's runs stopped it before sending, the rule doesn't count
+ * the approval, or you said no, 2 for a refused option, start, environment, file or key.
  */
 
 import { homedir, tmpdir } from "node:os";
@@ -346,7 +348,6 @@ export async function main(io: Io): Promise<number> {
     // sent, only what holds the ticket whatever its approvals: no clock is compared here, since the rule compares the
     // brain's (an approval's time is the brain's stamp, and this machine's clock drifts from it).
     const runs = lastRuns(io.state);
-    let last: { run: string; startedAt: string; outcome: string | null; endsAt: string | null } | null = null;
     if ("unreadable" in runs) {
       sayErr(shownText(`approve: the runner's run records can't be read (${runs.unreadable}), and it holds every ticket while they can't: no approval would count. Nothing sent`, 300));
       return 1;
@@ -356,7 +357,7 @@ export async function main(io: Io): Promise<number> {
         sayErr(shownText(`approve: ${held}, so the runner holds ${mode.ticket} whatever its approvals. Nothing sent`, 300));
         return 1;
       }
-      last = runs.last.get(mode.ticket) ?? null;
+      const last = runs.last.get(mode.ticket) ?? null;
       if (last && (!Number.isFinite(Date.parse(last.startedAt)) || (last.endsAt !== null && !Number.isFinite(Date.parse(last.endsAt))))) {
         sayErr(shownText(`approve: when the runner's run ${last.run} on ${mode.ticket} started or ended can't be read, so the runner holds it whatever its approvals. Nothing sent`, 300));
         return 1;
@@ -418,7 +419,7 @@ export async function main(io: Io): Promise<number> {
       sayErr(shownText(`approve: the runner won't count this approval, as its rule reads it now: ${verdict.reasons.join("; ")}.${timed}`, 900));
       return 1;
     }
-    say(shownText(`the runner's rule counts it (as its run records and the brain read now)`, 120));
+    say("the runner's rule counts it (as its run records and the brain read now)");
     return 0;
   } catch (e) {
     sayErr(`approve: a request failed: ${shownText((e as Error)?.message ?? String(e), 200)}`);
@@ -558,7 +559,7 @@ async function selfCheck(): Promise<number> {
     await ok(() => noFlag.code === 2 && noFlag.calls.length === 0 && noFlag.err.join(" ").includes(START_FLAGS[0]), "a start without one of the three flags is refused before anything is sent, naming it");
     const risky = await run(["SMD-42", "--yes"], matching, { env: { HTTPS_PROXY: "http://evil" } });
     await ok(() => risky.code === 2 && risky.calls.length === 0 && risky.err.join(" ").includes("HTTPS_PROXY"), "a proxy in the environment is refused before anything is sent");
-    const noKey = await run(["--list"], matching, { argv: ["--list", "--key-file", join(root, "absent.key")] });
+    const noKey = await run(["--list", "--key-file", join(root, "absent.key")], matching);
     await ok(() => noKey.code === 2 && noKey.calls.length === 0 && noKey.err.join(" ").includes("deploy/operator-key.ts"), "no key file: refused, pointing at the command that makes one");
     const loose = join(root, "loose.key");
     writeFileSync(loose, KEY, { mode: 0o644 });
@@ -641,7 +642,7 @@ async function selfCheck(): Promise<number> {
     const longEcho = await run(["SMD-42", "--yes"], { ...matching, approve: { status: 500, body: { code: "INTERNAL", message: `${"x".repeat(360)}${KEY}` } } });
     await ok(() => longEcho.code === 1 && !longEcho.all.includes(KEY.slice(0, 16)), "a key echoed where the printed line is cut is masked before the cut: not even its head is printed");
     const echoed = await run(["SMD-42", "--yes"], { ...matching, approve: { status: 500, body: { code: "INTERNAL", message: `boom ${KEY} and ${LINEAR_KEY} and ${RUNNER_KEY}` } } });
-    await ok(() => echoed.code === 1 && neverShown(echoed) && !echoed.all.includes(RUNNER_KEY) && echoed.err.join(" ").split("<a key>").length === 4, "a key a server echoes back, the operator's or the runner's Linear key, is masked in what is printed");
+    await ok(() => echoed.code === 1 && neverShown(echoed) && !echoed.all.includes(RUNNER_KEY) && echoed.err.join(" ").split("<a key>").length === 4, "a key a server echoes back, the operator's or either of the runner's, is masked in what is printed");
     const down = await run(["SMD-42", "--yes"], matching, { fetch: async (url) => { if (url.startsWith("https://api.linear.app/")) throw new Error("connect ECONNREFUSED"); return new Response("{}"); } });
     await ok(() => down.code === 1 && down.err.join(" ").includes("ECONNREFUSED"), "a request that fails ends 1, saying why");
   }
@@ -692,8 +693,8 @@ async function selfCheck(): Promise<number> {
     writeFileSync(join(state, "runs", "2026-12-22T09-00-00-000Z", "record.json"), "not json");
     const blind = await run(["SMD-42", "--yes"], stamped("2026-12-22T15:00:00.000Z"));
     await ok(() => blind.code === 1 && blind.posts.length === 0 && blind.err.join(" ").includes("holds every ticket"), "records that can't be read at all hold every ticket, as the rule does: nothing sent");
-    const otherTicket = await run(["SMD-42", "--yes"], { ...matching, issue: issue() }, { argv: ["SMD-42", "--yes"], state: join(root, "no-state") });
-    await ok(() => otherTicket.code === 0, "with no run records at all, the ticket is approved");
+    const noState = await run(["SMD-42", "--yes"], matching, { state: join(root, "no-state") });
+    await ok(() => noState.code === 0,"with no run records at all, the ticket is approved");
     rmSync(state, { recursive: true, force: true });
   }
 

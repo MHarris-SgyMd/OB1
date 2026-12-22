@@ -4,13 +4,13 @@
  * file, a recreated api and a psql call. This does them, in order, and undoes what it did when one fails:
  *
  *   1. guards: no key file yet; a name of keygen.ts's alphabet that neither MCP_ACCESS_KEYS nor the registry knows (the
- *      registry reads a known name as a rotation, and set_agent_kind would reclassify it); one MCP_ACCESS_KEYS line on
- *      one line, whose entries parse as the servers parse them; and the compose command the stack's own: its api is
- *      there (`ps -q api`), and compose's `--dry-run up -d api`, asked for plain progress, says the api is running and
- *      would recreate or create nothing, so the recreate in step 4 changes the api's keys alone (a command missing one of
- *      the stack's files, a release's overlay say, would put another api in its place). The dry run reads what that up
- *      would touch, the api and what it depends on: a file that changes only other services (the proxy's /api route)
- *      passes, and the up leaves those services as they are;
+ *      registry reads a known name as a rotation, and set_agent_kind would reclassify it); one MCP_ACCESS_KEYS line,
+ *      its value on that line alone, whose entries parse as the servers parse them; and the compose command the stack's
+ *      own: its api is there (`ps -q api`), and compose's `--dry-run up -d api`, asked for plain progress, says the api
+ *      is running and would recreate or create nothing, so the recreate in step 4 changes the api's keys alone (a
+ *      command missing one of the stack's files, a release's overlay say, would put another api in its place). The dry
+ *      run reads what that up would touch, the api and what it depends on: a file that changes only other services (the
+ *      proxy's /api route) passes, and the up leaves those services as they are;
  *   2. the key: 32 random bytes as hex, keygen.ts's way, written to the key file (0600, made new, never through a link)
  *      and nowhere else, never printed;
  *   3. the env file: a copy (0600) under ~/.local/share/open-brain/backups, then `<name>:write:<sha256>` appended to
@@ -24,11 +24,11 @@
  * A failure in steps 2 to 4, or an interrupt (SIGINT, SIGTERM) there, puts the env file back, recreates the api and
  * removes the key file this run made, in this process's own flow: an interrupt is noted, the step it came in ends, and
  * the undo follows, each part of it tried whatever the one before did, and said. The env file is put back only while it
- * still holds this run's edit, and nothing else's. From step 5 the key stands: a classification that isn't read back is said,
- * interrupted or not, with the psql call to make by hand. Each command has a time limit (the up 10 minutes, the rest a minute),
- * held hard (spawnRun), so a hung one fails its step. A whoami that reached the REST core leaves the name registered
- * after an undo, as the core registers a key's name at its first request: the undo says so, and a run again takes
- * another --name. The compose command's children share this process's group, so a terminal's Ctrl-C reaches
+ * still holds this run's edit, and nothing else's. From step 5 the key stands: a classification that isn't read back is
+ * said, interrupted or not, with the psql call to make by hand. Each command has a time limit (the up 10 minutes, the
+ * rest a minute), held hard (spawnRun), so a hung one fails its step. A whoami that reached the REST core leaves the
+ * name registered after an undo, as the core registers a key's name at its first request: the undo says so, and a run
+ * again takes another --name. The compose command's children share this process's group, so a terminal's Ctrl-C reaches
  * them too: the step they were in fails, and a second Ctrl-C can end the undo's own up, which then says to run the
  * stack's up again.
  *
@@ -43,8 +43,9 @@
  * --no-env-file: Bun loads a `.env` in the working directory into this process's environment, which the compose
  * command inherits, and compose reads the shell's values over the env file's. Without it the command is refused.
  *
- * Exit 0 with the key made and classified, 1 when a step failed (what was undone said), 130 or 143 when interrupted by
- * SIGINT or SIGTERM (undone likewise), 2 for a refused argument, start or guard, with nothing changed.
+ * Exit 0 with the key made and classified, 1 when a step failed (what was undone said; from step 5, the psql call to
+ * make by hand), 130 or 143 when interrupted by SIGINT or SIGTERM (likewise), 2 for a refused argument, start or
+ * guard, with nothing changed.
  */
 
 import { randomBytes } from "node:crypto";
@@ -60,6 +61,9 @@ export const DEFAULT_KEY_FILE = (home: string): string => join(home, ".config", 
 export const BACKUPS = (home: string): string => join(home, ".local", "share", "open-brain", "backups");
 /** How long the recreated api has to answer whoami with the new key. */
 export const WHOAMI_WAIT_MS = 120_000;
+/** The time limits: the api's up, and every other command. */
+export const UP_TIMEOUT_MS = 600_000;
+export const RUN_TIMEOUT_MS = 60_000;
 const ACCESS_LINE = /^\s*(export\s+)?MCP_ACCESS_KEYS\s*=/;
 /**
  * whoami, asked inside the api's container, of the REST core on its own port: the key read from standard input. It
@@ -82,7 +86,10 @@ export type Io = {
   run: (cmd: string[], opts: { quiet: boolean; stdin?: string; env?: Record<string, string>; timeoutMs: number }) => Promise<Ran>;
   sleep: (ms: number) => Promise<void>;
   now: () => Date;
-  /** Calls `noted` with the signal's exit code (130 for SIGINT, 143 for SIGTERM) at each one until the returned function is called; the process is not ended by them meanwhile. */
+  /**
+   * Calls `noted` with the signal's exit code (130 for SIGINT, 143 for SIGTERM) at each one until the returned function
+   * is called; the process is not ended by them meanwhile.
+   */
   onInterrupt: (noted: (exitCode: number) => void) => () => void;
   out: (s: string) => void;
   err: (s: string) => void;
@@ -113,7 +120,10 @@ export function parseArgs(argv: string[]): Opts | { error: string } | "self-chec
   return { ...o, compose } as Opts;
 }
 
-/** The env file's one MCP_ACCESS_KEYS line: its index, the prefix up to the value, the quote around it, the value inside, and a line end's \r. */
+/**
+ * The env file's one MCP_ACCESS_KEYS line: its index, the prefix up to the value, the quote around it, the value
+ * inside, and a line end's \r.
+ */
 export type AccessLine = { index: number; prefix: string; quote: string; inner: string; cr: string };
 
 /** The MCP_ACCESS_KEYS line of an env file's lines, or why it can't be edited here. */
@@ -141,10 +151,6 @@ export function withEntry(text: string, entry: string): string | { error: string
   lines[at.index] = `${at.prefix}${at.quote}${inner ? `${inner},${entry}` : entry}${at.quote}${at.cr}`;
   return lines.join("\n");
 }
-
-/** The time limits: the api's up, and every other command. */
-export const UP_TIMEOUT_MS = 600_000;
-export const RUN_TIMEOUT_MS = 60_000;
 
 /**
  * What compose's `--dry-run up -d api` says, read with plain progress: `changes`, each line saying a container would be
@@ -226,6 +232,8 @@ export async function main(io: Io): Promise<number> {
   const envFile = resolve(io.cwd, parsed.envFile);
   const keyFile = parsed.keyFile ? resolve(io.cwd, parsed.keyFile) : DEFAULT_KEY_FILE(io.home);
   const psql = (sql: string) => io.run([...compose, "exec", "-T", "postgres", "psql", "-U", "postgres", "-d", "openbrain", "-XAt", "-v", "ON_ERROR_STOP=1", "-c", sql], { quiet: true, timeoutMs: RUN_TIMEOUT_MS });
+  /** How many agents the registry holds under the name: the guard's read, and the undo's after a whoami. */
+  const agentsNamed = () => psql(`SELECT count(*) FROM ob1_agents WHERE label = '${name}'`);
 
   // 1. Guards: nothing is changed until they pass.
   io.out("== 1  guards");
@@ -252,7 +260,7 @@ export async function main(io: Io): Promise<number> {
   const read = readDryRun(`${dry.stdout}\n${dry.stderr}`);
   if (read.changes.length) return refuse(`the compose command is not the stack's own as it runs now: an up of the api would ${read.changes.join("; ")}. Give the command the stack was brought up with (its files, profiles and project), or bring the stack up to date first`);
   if (!read.apiRunning) return refuse("compose's dry run of up -d api said nothing this reads as the api running (a --progress in the command, or a compose whose output differs): give the command without --progress, as the stack's up is run");
-  const known = await psql(`SELECT count(*) FROM ob1_agents WHERE label = '${name}'`);
+  const known = await agentsNamed();
   if (known.code !== 0) return refuse(`the registry could not be read through the compose command (psql exited ${known.code}): is the stack up, and is the command its own?`);
   if (known.stdout.trim() !== "0") return refuse(`the registry already has an agent named ${name} (a known name reads as a rotation): choose another --name`);
   io.out(`no key file, no entry and no agent named ${name}; MCP_ACCESS_KEYS has ${records.keys.length} entries; the compose command's up would change nothing as the stack stands`);
@@ -304,7 +312,7 @@ export async function main(io: Io): Promise<number> {
     // A whoami that reached the REST core with the key registered its name (an agent row, no kind), which the
     // registry keeps: a run again under the name is then refused at the guard. Said, so the next run takes another.
     if (whoamiAsked) {
-      const row = await psql(`SELECT count(*) FROM ob1_agents WHERE label = '${name}'`);
+      const row = await agentsNamed();
       if (row.code !== 0) io.err(`operator-key: whether the registry now holds an agent named ${name} could not be read: if it does, run this again with another --name`);
       else if (row.stdout.trim() !== "0") io.err(`operator-key: the registry now holds an agent named ${name}, made by whoami's request; its key is gone with the file, but the name stays taken: run this again with another --name`);
     }
@@ -357,7 +365,7 @@ export async function main(io: Io): Promise<number> {
     if (up.code !== 0) return await failed(`the api's recreate exited ${up.code}`);
     const deadline = io.now().getTime() + WHOAMI_WAIT_MS;
     let last = "no answer";
-    let who: { status: number; name: unknown } | null = null;
+    let took = false;
     while (io.now().getTime() < deadline) {
       whoamiAsked = true;
       const r = await io.run([...compose, "exec", "-T", "api", "bun", "-e", WHOAMI_SCRIPT], { quiet: true, stdin: `${key}\n`, timeoutMs: RUN_TIMEOUT_MS });
@@ -371,14 +379,14 @@ export async function main(io: Io): Promise<number> {
           last = "whoami's answer was not read";
         }
         if (j && j.status === 200 && j.name === name) {
-          who = { status: 200, name: j.name };
+          took = true;
           break;
         }
         if (j) last = j.status === 200 ? "HTTP 200 naming another key" : j.status === 0 ? "the REST core did not answer" : `HTTP ${j.status}`;
       }
       await io.sleep(2_000);
     }
-    if (!who) return await failed(`whoami did not take the new key within ${WHOAMI_WAIT_MS / 1000} s (last: ${last}): does the compose command read ${envFile}?`);
+    if (!took) return await failed(`whoami did not take the new key within ${WHOAMI_WAIT_MS / 1000} s (last: ${last}): does the compose command read ${envFile}?`);
     io.out(`whoami: ${name}`);
   } catch (e) {
     return await failed(`a step failed: ${(e as Error).message}`);
@@ -557,6 +565,7 @@ async function selfCheck(): Promise<number> {
     return { code, calls, stdins, envs, out, err, all, keyText, env: readFileSync(s.envFile, "utf8") };
   };
   const backupsOf = (s: ReturnType<typeof sandbox>) => (existsSync(BACKUPS(s.home)) ? readdirSync(BACKUPS(s.home)) : []);
+  const upsOf = (r: { calls: string[][] }) => r.calls.filter((c) => c.slice(3).join(" ") === "up -d api").length;
   const label = (c: string[]) => (c.slice(3, 5).join(" ") === "exec -T" ? (c[5] === "api" ? "whoami" : `psql ${/^SELECT (count|set_agent_kind|kind)/.exec(String(c.at(-1)))?.[1]}`) : c.slice(3).join(" "));
 
   // The whole path.
@@ -612,7 +621,7 @@ async function selfCheck(): Promise<number> {
     symlinkSync(join(s.dir, "absent"), join(s.dir, "dangling"));
     const dangling = await run(s, {}, ["--env-file", s.envFile, "--key-file", join(s.dir, "dangling"), "--", "stub-compose", "-p", "x"]);
     await ok(() => dangling.code === 2 && dangling.err.join(" ").includes("exists already"), "a key file path that is a dangling link is refused, never written through");
-    await ok(() => [noFlag, listed, knownAgent, down, noApi, notOwn, noDry, quiet, broken, dangling].every((r) => r.keyText === null && !r.calls.some((c) => c.includes("config") || c.includes("up") && !c.includes("--dry-run"))) && readFileSync(s.envFile, "utf8") === ENV && backupsOf(s).length === 0, "every refusal leaves no key file, the env file as it was, no backup, and no config or up run");
+    await ok(() => [noFlag, listed, knownAgent, down, noApi, notOwn, noDry, quiet, broken, dangling].every((r) => r.keyText === null && !r.calls.some((c) => c.includes("config") || (c.includes("up") && !c.includes("--dry-run")))) && readFileSync(s.envFile, "utf8") === ENV && backupsOf(s).length === 0, "every refusal leaves no key file, the env file as it was, no backup, and no config or up run");
   }
 
   // Failures and interrupts in steps 2 to 4 undo what was done.
@@ -629,13 +638,13 @@ async function selfCheck(): Promise<number> {
   ] as [string, World, number, number][]) {
     const s = sandbox();
     const r = await run(s, world);
-    const ups = r.calls.filter((c) => c.slice(3).join(" ") === "up -d api").length;
+    const ups = upsOf(r);
     await ok(() => r.code === wantCode && r.keyText === null && r.env === ENV && backupsOf(s).length === 1 && ups === wantUps && !r.calls.some((c) => String(c.at(-1)).includes("set_agent_kind")) && r.err.some((l) => l.includes("removed")), `${what}: exit ${wantCode}, the env file put back, the api recreated after it, the key file removed, nothing classified (exit ${r.code}, ${ups} up(s))`);
   }
   {
     const s = sandbox();
     const r = await run(s, { loseBackup: true, configCode: 1 });
-    const ups = r.calls.filter((c) => c.slice(3).join(" ") === "up -d api").length;
+    const ups = upsOf(r);
     await ok(() => r.code === 1 && r.err.some((l) => l.includes("NOT put back") && l.includes("by hand")) && ups === 0 && r.keyText === null, "a restore that fails (the backup gone) is said, with what to do by hand, and the undo goes on: the key file removed, and no recreate on a file still holding the entry");
   }
   {
@@ -652,7 +661,7 @@ async function selfCheck(): Promise<number> {
   {
     const s = sandbox();
     const r = await run(s, { configCode: 1, editAfterWrite: "LATER=1\n" });
-    const ups = r.calls.filter((c) => c.slice(3).join(" ") === "up -d api").length;
+    const ups = upsOf(r);
     await ok(() => r.code === 1 && r.env.endsWith("LATER=1\n") && r.env.includes("maintainer:write:") && r.err.some((l) => l.includes("changed by another hand")) && ups === 0 && r.keyText === null, "an env file edited by another hand after this run's edit is not overwritten by the undo: said, with the entry to remove, and no recreate");
   }
 
