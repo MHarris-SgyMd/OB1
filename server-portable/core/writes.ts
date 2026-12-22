@@ -939,7 +939,7 @@ async function recordSupportOf(ctx: Ctx, principal: Principal, thought: string, 
  * The support record a capture's derived_from_versions asks for (SMD-5645 PR 1, the maintainer's option 1 of
  * 2026-12-22): written by the server after the capture, under the caller's own key as every record is stamped, on a
  * thought the capture made new, as derived_from is written (035: a re-capture writes no provenance). Every source the
- * row's derived_from holds (a capture-only key's trimmed to those that exist, before the write) in no set (180),
+ * row's derived_from holds (a capture-only key's trimmed to those that exist, before the write) in no set (181),
  * relation derived_from, at the version given, or with none at the version it holds now (record_support's rule for an
  * omitted fingerprint), coverage unknown: listed at its version and not judged, as derived_from is read (support
  * records' rows 9 and 17: derived_from means consulted; the maintainer, 2026-12-22). A source that

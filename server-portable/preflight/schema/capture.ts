@@ -128,15 +128,15 @@ const THEN_169 = " Then apply db/migrations/169_parent_of_link.sql — it last d
 const THEN_169_UNDER_173 = " Then apply db/migrations/169_parent_of_link.sql — it last defines consolidation_tickets_linked (on 079's body), which 079 also holds, so 079 applied alone puts back a link rule with no parent_of, a parent and its child judged as unlinked; it holds thought_facets_validate too, which 173 last defines";
 
 /**
- * 180 last defines thought_facets_validate and record_support (on 173's bodies, a derived_from source in no set:
+ * 181 last defines thought_facets_validate and record_support (on 173's bodies, a derived_from source in no set:
  * SMD-5645). 173 applied by hand alone puts back a validator and a writer that refuse such an entry, and so every
  * record the server writes from a capture's derived_from_versions; 042, 134 and 169 put back the validator alone. So
- * wherever a remedy names 173 it names 180 after it, where 180 stands (the validator's sentinel) and the ledger, if
+ * wherever a remedy names 173 it names 181 after it, where 181 stands (the validator's sentinel) and the ledger, if
  * read, records it, and 173's and 169's tails then say what each still last defines.
  */
-const THEN_180 = " Then apply db/migrations/180_derived_from_no_set.sql — it last defines thought_facets_validate and record_support (on 173's bodies, with a derived_from source in no set), which 173 also holds, and 042, 134 and 169 the validator, so any of them applied alone puts back a validator that refuses a derived_from source in no set, and every record the server writes from a capture's derived_from_versions with it";
-const THEN_173_UNDER_180 = " Then apply db/migrations/173_support_records.sql — it last defines support_of and support_dependents, and holds thought_facets_validate and record_support, which 180 last defines";
-const THEN_169_UNDER_180 = " Then apply db/migrations/169_parent_of_link.sql — it last defines consolidation_tickets_linked (on 079's body), which 079 also holds, so 079 applied alone puts back a link rule with no parent_of, a parent and its child judged as unlinked; it holds thought_facets_validate too, which 180 last defines";
+const THEN_181 = " Then apply db/migrations/181_derived_from_no_set.sql — it last defines thought_facets_validate and record_support (on 173's bodies, with a derived_from source in no set), which 173 also holds, and 042, 134 and 169 the validator, so any of them applied alone puts back a validator that refuses a derived_from source in no set, and every record the server writes from a capture's derived_from_versions with it";
+const THEN_173_UNDER_181 = " Then apply db/migrations/173_support_records.sql — it last defines support_of and support_dependents, and holds thought_facets_validate and record_support, which 181 last defines";
+const THEN_169_UNDER_181 = " Then apply db/migrations/169_parent_of_link.sql — it last defines consolidation_tickets_linked (on 079's body), which 079 also holds, so 079 applied alone puts back a link rule with no parent_of, a parent and its child judged as unlinked; it holds thought_facets_validate too, which 181 last defines";
 
 const THEN_173 = " Then apply db/migrations/173_support_records.sql — it last defines thought_facets_validate (on 169's body, so with every facet kind and the parent_of link), which 042, 134 and 169 also hold, so any of them applied alone puts back a validator that refuses every support record a write states, 042's and 134's every parent_of link too, and 042's every link, relation, subject and deliverable facet";
 
@@ -322,7 +322,7 @@ export async function check(ctx: Context, s: Base) {
                           WHERE n.nspname = 'public' AND p.proname = 'ob1_close_windows') AS has179,
                  EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                           WHERE n.nspname = 'public' AND p.proname IN ('thought_facets_validate', 'record_support')
-                            AND p.prosrc LIKE '%ob1:derived-from-in-no-set%') AS has180`) as { has180: boolean; has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean; has169: boolean; has173: boolean; has179: boolean }[];
+                            AND p.prosrc LIKE '%ob1:derived-from-in-no-set%') AS has181`) as { has181: boolean; has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean; has169: boolean; has173: boolean; has179: boolean }[];
   /** The refusal trigger is from before 139 where 139's table stands: every forget fails. */
   const gateBehind = laterFiles.has139 && !laterFiles.gate139;
   /**
@@ -368,14 +368,14 @@ export async function check(ctx: Context, s: Base) {
     // went with a hand-applied 053).
     // 173 after 169 (SMD-3896): it last defines the validator 042, 134 and 169 hold, so 169's tail then says
     // what 169 still last defines.
-    // 180 after 173 (SMD-5645): it last defines the validator and record_support, so 173's and 169's tails then
-    // say what each still last defines. 180 stands where either body carries its sentinel, or the ledger records it:
-    // a hand-applied 042, 134 or 169 puts back the validator without it, the very case this names 180 for (review
+    // 181 after 173 (SMD-5645): it last defines the validator and record_support, so 173's and 169's tails then
+    // say what each still last defines. 181 stands where either body carries its sentinel, or the ledger records it:
+    // a hand-applied 042, 134 or 169 puts back the validator without it, the very case this names 181 for (review
     // pass 2). And where it stands 173 is named before it, record_support there or not.
-    const has180 = laterFiles.has180 || (ledgerRead && ledger.has("180"));
-    const last180 = has180 && byHand("180") ? [THEN_180] : [];
-    const last173 = (laterFiles.has173 || last180.length > 0) && byHand("173") ? [last180.length > 0 ? THEN_173_UNDER_180 : THEN_173, ...last180] : [];
-    const last169 = laterFiles.has169 && byHand("169") ? [last180.length > 0 ? THEN_169_UNDER_180 : last173.length > 0 ? THEN_169_UNDER_173 : THEN_169, ...last173] : [];
+    const has181 = laterFiles.has181 || (ledgerRead && ledger.has("181"));
+    const last181 = has181 && byHand("181") ? [THEN_181] : [];
+    const last173 = (laterFiles.has173 || last181.length > 0) && byHand("173") ? [last181.length > 0 ? THEN_173_UNDER_181 : THEN_173, ...last181] : [];
+    const last169 = laterFiles.has169 && byHand("169") ? [last181.length > 0 ? THEN_169_UNDER_181 : last173.length > 0 ? THEN_169_UNDER_173 : THEN_169, ...last173] : [];
     // 179 last, after any remedy that names 060 (SMD-2011; THEN_179 says why): 060's own, 046's, 055's, and 042's
     // delete remedy (THEN_060_DELETE).
     const last179 = laterFiles.has179 && byHand("179") ? [THEN_179] : [];
@@ -396,7 +396,7 @@ export async function check(ctx: Context, s: Base) {
       : migration === "042" && (last162.length > 0 || last169.length > 0 || last179.length > 0) ? chain(...last162, ...last169, ...last179)
       : (migration === "079" || migration === "134") && last169.length > 0 ? chain(...last169)
       : migration === "169" && last173.length > 0 ? chain(...last173)
-      : migration === "173" && last180.length > 0 ? chain(...last180)
+      : migration === "173" && last181.length > 0 ? chain(...last181)
       // Likewise 073 before 080: the migrator applies 080 after it on a
       // brain whose ledger stops before 080 (SMD-2539).
       : migration === "073" && byHand("080") ? chain(THEN_080) : apply;

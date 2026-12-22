@@ -2901,7 +2901,7 @@ argument writes it and two tools read it, over REST and MCP alike:
   each `derived_from` source, keyed by the name the capture gives it, to the
   fingerprint the caller read (a hit's `Version:` line), in either case. Any key may
   send it, a capture-only key too. After a capture that makes a new thought, the server
-  writes the record: every `derived_from` source in no set (migration 180), relation
+  writes the record: every `derived_from` source in no set (migration 181), relation
   `derived_from`, at the version given or, for a source given none, its version now,
   coverage `unknown`. In no set, a source is listed at its version and not judged, as
   `derived_from` is read (`docs/support-records.md` rows 9 and 17: it means

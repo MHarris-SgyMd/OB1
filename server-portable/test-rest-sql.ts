@@ -8747,7 +8747,7 @@ console.log("\n[45] What correcting a thought touches, through both doors (SMD-3
   }
 }
 
-console.log("\n[46] The versions a capture read (SMD-5645 PR 1): capture_thought's derived_from_versions has the server write the new thought's support record, every derived_from source in no set (migration 180) at the version given (or its version now, where none is), coverage unknown, reading state none, so thought_impact reads it exact; a version keyed by a client_key follows it to its thought; a re-capture of another's text writes no record; a source moved since its version refuses the record and the thought stays read through derived_from; a capture-only key gets the record over the sources that exist and is told nothing of it, whether its text was new or not; beside support, or naming a source derived_from does not, it is refused before anything is written");
+console.log("\n[46] The versions a capture read (SMD-5645 PR 1): capture_thought's derived_from_versions has the server write the new thought's support record, every derived_from source in no set (migration 181) at the version given (or its version now, where none is), coverage unknown, reading state none, so thought_impact reads it exact; a version keyed by a client_key follows it to its thought; a re-capture of another's text writes no record; a source moved since its version refuses the record and the thought stays read through derived_from; a capture-only key gets the record over the sources that exist and is told nothing of it, whether its text was new or not; beside support, or naming a source derived_from does not, it is refused before anything is written");
 {
   type Rec = { found?: boolean; origin?: string; coverage?: string; state?: string; entries?: { sourceId: string; relation: string; set: number | null }[] };
   const ins = async (content: string) => String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, '{}'::jsonb) RETURNING id`)[0].id);
@@ -8832,7 +8832,7 @@ console.log("\n[46] The versions a capture read (SMD-5645 PR 1): capture_thought
       `a version keyed by a client_key follows it to the thought it names (recorded, then refused SOURCE_MOVED once that thought is edited, so the version given was the one compared); a capture-only key's name and version in capitals are lowered and recorded; a writer's re-capture of a text another thought holds writes no record there; one source named twice is one entry (${JSON.stringify([byKey.body.support, byKeyMoved.body.support, recaptured.body.support, recordsOnBare, dup.body.support])})`);
 
     // Review pass 2: a caller's own support record may name a derived_from source in no set beside a set (migration
-    // 180), and is judged on its sets alone: the consulted source is listed, and never makes a set fall.
+    // 181), and is judged on its sets alone: the consulted source is listed, and never makes a set fall.
     const mixed = await rest("POST", "/v1/thoughts", { content: "[46] versions: a conclusion resting on one source, another consulted",
       support: { entries: [{ source_id: a, relation: "supports", set: 1 }, { source_id: b, relation: "derived_from", set: null }], coverage: "complete" } });
     made.push(String(mixed.body.id));
