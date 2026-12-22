@@ -45,7 +45,7 @@ import {
 } from "./support.ts";
 
 const db = await partBrain(import.meta.url, { migrated: false });
-const { q, one, src, refused, reapply, fpOf, functionsNamed, restoreShipped, applyLastDefiner, withoutWalkIndex, shippedWalkIndex } = brainHelpers(db);
+const { q, one, src, refused, reapply, fpOf, functionsNamed, restoreShipped, applyLastDefiner, withoutWalkIndex, shippedWalkIndex, withWalkScans } = brainHelpers(db);
 
 // ── 1. Migrations apply, in order ────────────────────────────────────────────
 
@@ -537,12 +537,20 @@ console.log("\n[8c] above the exact threshold, the walk branch agrees with an ex
     q = unitVector(EMBEDDING_DIM);
     await db.query(`INSERT INTO thoughts (content, metadata, embedding) VALUES ('near but d', '{"kind":"d"}'::jsonb, $1::vector)`, [`[${q.join(",")}]`]);
   });
+  // The statistics a brain in use has. Without them the planner read the
+  // statistics of an earlier section's rows, put this filter at a handful of
+  // rows, and planned the walk as a GIN bitmap and a sort: an exact answer,
+  // so until SMD-2151 this section never walked the index.
+  await db.exec(`ANALYZE thoughts`);
   const matches = await db.query<{ c: number }>(`SELECT count(*)::int AS c FROM thoughts WHERE metadata @> '{"kind":"c"}'`);
   assert(matches.rows[0].c > 1000, `${matches.rows[0].c} matching rows, above the 1,000-row exact threshold — the walk branch`);
 
   let overlap = 0;
   let wrongKind = 0;
   let returned = 0;
+  let walked = 0;
+  // Three calls: from a connection's sixth, plpgsql may plan the walk
+  // generically, and that plan is the bitmap and the sort again (SMD-2468).
   const QUERIES = 3;
   for (let i = 0; i < QUERIES; i++) {
     const qv = `[${(i === 0 ? q : unitVector(EMBEDDING_DIM)).join(",")}]`;
@@ -552,16 +560,22 @@ console.log("\n[8c] above the exact threshold, the walk branch agrees with an ex
     await db.exec(`RESET enable_indexscan`);
     await db.exec(`RESET enable_bitmapscan`);
     const want = new Set(exact.rows.map((r) => r.id));
-    const got = await db.query<{ id: string; metadata: { kind: string } }>(`SELECT id, metadata FROM match_thoughts($1::vector, -1.0, 10, '{"kind":"c"}'::jsonb)`, [qv]);
+    const got = await withWalkScans<{ id: string; metadata: { kind: string } }>(`SELECT id, metadata FROM match_thoughts($1::vector, -1.0, 10, '{"kind":"c"}'::jsonb)`, [qv]);
+    if (got.scans > 0) walked++;
     returned += got.rows.length;
     overlap += got.rows.filter((r) => want.has(r.id)).length;
     wrongKind += got.rows.filter((r) => r.metadata.kind !== "c").length;
   }
+  assert(walked === QUERIES, `each of the ${QUERIES} calls walks thoughts_embedding_idx (${walked} did)`);
   assert(returned === 10 * QUERIES, `the walk returns 10 rows for each of ${QUERIES} queries (got ${returned})`);
   assert(wrongKind === 0, "…every one of them matching the filter");
   // HNSW is approximate; the iterative scan keeps it honest under the filter
-  // but does not make it exact. Random vectors are its hardest case.
-  assert(overlap >= 27, `…and at least 27 of the 30 are the exact top-10 (got ${overlap})`);
+  // but does not make it exact. Random vectors are its hardest case: 039
+  // measured about 7 of 10 exact ids at ef_search 40. Over 200 builds of this
+  // graph at each width these three queries found 24 to 27 of the 30 at 1024
+  // dimensions and 26 to 28 at 768 (SMD-2151); the floor is three under the
+  // least. Without the walk's ORDER BY none would be found but by luck.
+  assert(overlap >= 21, `…and at least 21 of the 30 are the exact top-10 (got ${overlap})`);
 }
 
 // ── 8d. Unscoreable rows do not count towards the walk threshold ─────────────
@@ -571,16 +585,24 @@ console.log("\n[8c] above the exact threshold, the walk branch agrees with an ex
 // must not push a filter over the exact threshold: routed to the walk, a filter
 // whose scoreable matches are fewer than v_fetch runs to the scan bound and
 // returns short (twelfth review pass). The walk is made to fail here on
-// purpose — hnsw.max_scan_tuples clamped to its minimum for the session — so
-// only the exact branch can return every scoreable row.
+// purpose — hnsw.ef_search and hnsw.max_scan_tuples at their minimum for the
+// call, one candidate and one tuple — so only the exact branch can return
+// every scoreable row. The first search is bounded too: unbounded, its 40
+// candidates take it over most of a 305-vector graph before the tuple clamp
+// is read, and it found four or five of the five. And sorting is off for the
+// call, so a walk can only be planned as the index's: with sorting on, the
+// planner chose a sort of the walk's rows, statistics or none (with them it
+// put those rows at some 244), an exact answer neither bound touches. Until SMD-2151 a routing that counted
+// the unscoreable rows still returned all five. The exact branch reads no
+// index and sorts its few rows all the same.
 
 console.log("\n[8d] rows without a vector or chunks do not count towards the walk threshold");
 {
   const { unitVector } = seededRandom(1018);
   await withoutWalkIndex(async () => {
     await db.exec(`DELETE FROM thoughts`);
-    // Enough indexed rows of another kind that a bounded walk cannot stumble on
-    // the wanted ones by luck.
+    // Indexed rows of another kind, so a bounded walk does not stumble on the
+    // wanted ones by luck.
     for (let i = 0; i < 300; i += 100) {
       const values = Array.from({ length: 100 }, (_, k) => `('other ${i + k}', '{"kind":"o"}'::jsonb, '[${unitVector(EMBEDDING_DIM).join(",")}]'::vector)`).join(",");
       await db.exec(`INSERT INTO thoughts (content, metadata, embedding) VALUES ${values}`);
@@ -596,10 +618,10 @@ console.log("\n[8d] rows without a vector or chunks do not count towards the wal
   });
   const matching = await db.query<{ c: number }>(`SELECT count(*)::int AS c FROM thoughts WHERE metadata @> '{"kind":"u"}'`);
   assert(matching.rows[0].c === 1205, `1,205 rows match the filter, 1,200 of them unscoreable (got ${matching.rows[0].c})`);
-  await db.exec(`SET hnsw.max_scan_tuples = 1`);
+  await db.exec(`SET hnsw.ef_search = 1; SET hnsw.max_scan_tuples = 1; SET enable_sort = off`);
   const got = await db.query<{ content: string }>(`SELECT content FROM match_thoughts($1::vector, -1.0, 10, '{"kind":"u"}'::jsonb)`, [`[${unitVector(EMBEDDING_DIM).join(",")}]`]);
-  await db.exec(`RESET hnsw.max_scan_tuples`);
-  assert(got.rows.length === 5, `all five scoreable rows come back through the exact branch (got ${got.rows.length}; a walk clamped to one tuple could not have found them)`);
+  await db.exec(`RESET hnsw.ef_search; RESET hnsw.max_scan_tuples; RESET enable_sort`);
+  assert(got.rows.length === 5, `all five scoreable rows come back through the exact branch (got ${got.rows.length}; a walk bounded to one candidate and one tuple could not have found them)`);
   assert(got.rows.every((r) => r.content.startsWith("scoreable")), "…and only those");
 }
 
@@ -666,6 +688,10 @@ console.log("\n[8e] Migrations 037 and 038: the routing count is gated by a samp
       await db.exec(`INSERT INTO thoughts (content, metadata, embedding) VALUES ${values}`);
     }
   });
+  // So a call routed to the walk would walk the index, and its approximate
+  // answer fail the agreement below; without the statistics the walk was a
+  // GIN bitmap and a sort, exact as the right branch (SMD-2151).
+  await db.exec(`ANALYZE thoughts`);
   const exactTop = async (qv: string, filter: string) => {
     await db.exec(`SET enable_indexscan = off`);
     await db.exec(`SET enable_bitmapscan = off`);

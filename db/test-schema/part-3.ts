@@ -27,7 +27,7 @@ import { PASS_SETTLED_PREFIX } from "../../server-portable/consolidate.ts";
 import { HERE, MIGRATIONS, assert, unit, files, lastDefinerOf, brainHelpers, partBrain, partEnds } from "./support.ts";
 
 const db = await partBrain(import.meta.url);
-const { q, one, src, refused, captureAs, reapply, fpOf, functionsNamed, restoreShipped, applyLastDefiner, withoutWalkIndex } = brainHelpers(db);
+const { q, one, src, refused, captureAs, reapply, fpOf, functionsNamed, restoreShipped, applyLastDefiner, withoutWalkIndex, withWalkScans } = brainHelpers(db);
 
 console.log("\n[60] Migration 066: a derivation and its inputs are never paired for judgement — consolidation_candidates leaves out every thought a thought's derived_from names, from either side (a page and its evidence, a digest and its sources); an unrelated near-duplicate is still listed (SMD-2292)");
 {
@@ -1684,6 +1684,10 @@ console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoug
     return (await tx.query<{ id: string }>(`INSERT INTO thoughts (content, metadata) VALUES ('074 a chunk-only ingested page', '{}'::jsonb) RETURNING id::text AS id`)).rows;
   });
   await db.query(`INSERT INTO thought_chunks (thought_id, chunk_index, content, embedding) VALUES ($1::uuid, 0, 'the page''s one window', $2::vector)`, [chunky.id, walkQs[1]]);
+  // The statistics a brain in use has. Without them the walk was planned from
+  // an earlier section's statistics as a bitmap and a sort, an exact answer,
+  // and never walked the index (SMD-2151).
+  await db.exec(`ANALYZE thoughts`);
   const opCount = (await one<{ c: number }>(`SELECT count(*)::int AS c FROM thoughts WHERE metadata->>'trust' = 'operator'`)).c;
   assert(opCount > 1000, `${opCount} operator rows, above the 1,000-row exact threshold: min_trust operator takes the walk`);
   const viaChunk = await call(walkQs[1], null, "{}", 3);
@@ -1691,17 +1695,21 @@ console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoug
     "the chunk-only ingested page is found through its chunk without min_trust, and the min_trust walk's chunk side leaves it out");
   const nearest = await Promise.all(walkQs.map((qv) => call(qv, null, "{}", 1)));
   assert(nearest.every((r) => r[0]?.t === "ingested"), "without min_trust each walk query's nearest row is the ingested one planted at it");
-  let walkOverlap = 0, walkReturned = 0, walkBelow = 0, walkShort = 0;
+  let walkOverlap = 0, walkReturned = 0, walkBelow = 0, walkShort = 0, walked = 0;
   for (let i = 0; i < 3; i++) {
     const qv = walkQs[i];
     const want = new Set(await oracle(qv, 3, "{}"));
-    const got = await call(qv, "operator", "{}");
+    const { rows: got, scans } = await withWalkScans<{ id: string; t: string | null }>(`SELECT id, metadata->>'trust' AS t FROM match_thoughts($1::vector, -1.0, 10, $2::jsonb, 0.0, 90.0, $3)`, [qv, "{}", "operator"]);
+    if (scans > 0) walked++;
     walkReturned += got.length;
     if (got.length !== 10) walkShort++;
     walkOverlap += got.filter((r) => want.has(r.id)).length;
     walkBelow += got.filter((r) => r.t !== "operator").length;
   }
-  assert(walkReturned === 30 && walkShort === 0 && walkBelow === 0 && walkOverlap >= 27, `the walk returns 10 rows for each of 3 queries, every one the operator's, at least 27 of 30 the exact top-10 (${walkReturned} returned, ${walkOverlap} exact)`);
+  assert(walked === 3, `each of the 3 min_trust operator calls walks thoughts_embedding_idx (${walked} did)`);
+  // Over 200 builds of this graph at each width the three queries found 28 to
+  // 30 of the 30 (SMD-2151); the floor is three under the least.
+  assert(walkReturned === 30 && walkShort === 0 && walkBelow === 0 && walkOverlap >= 25, `the walk returns 10 rows for each of 3 queries, every one the operator's, at least 25 of 30 the exact top-10 (${walkReturned} returned, ${walkOverlap} exact)`);
   // The gate reached: 074 applied with the floor at zero, so a min_trust
   // call samples the heap first; the table is not ten times the threshold,
   // so the collection still runs and the exact branch's answers hold.

@@ -424,10 +424,10 @@ export function brainHelpers(db: Brain) {
    * Run `body` with the walk's HNSW index dropped, then build it again from its
    * own definition. Grown a row at a time the graph was most of [8c]–[8e]'s run
    * time, and a VACUUM under it repaired it at length (SMD-2097: 28.6 s to load
-   * [8c] with it, 1.2 s without, 4.8 s to build it after). No behavioural
-   * assertion of those sections needs the index today — with no ANALYZE the
-   * walk is a GIN bitmap and a sort (SMD-2151) — so the rebuild keeps the
-   * shipped state, which [8e] reads back against the first definition read here.
+   * [8c] with it, 1.2 s without, 4.8 s to build it after). A section whose call
+   * walks runs ANALYZE after it, so the planner reads the rows loaded here and
+   * the walk reads this index (SMD-2151); the rebuild keeps the shipped state,
+   * which [8e] reads back against the first definition read here.
    */
   async function withoutWalkIndex(body: () => Promise<void>): Promise<void> {
     const def = (await db.query<{ def: string }>(`SELECT pg_get_indexdef('thoughts_embedding_idx'::regclass) AS def`)).rows[0].def;
@@ -441,5 +441,19 @@ export function brainHelpers(db: Brain) {
   }
   /** The index's definition the first withoutWalkIndex call read, or null before one. */
   const shippedWalkIndex = () => walkIndexAsShipped;
-  return { q, one, src, refused, captureAs, reapply, fpOf, functionsNamed, restoreShipped, applyLastDefiner, withoutWalkIndex, shippedWalkIndex };
+  /**
+   * One statement's rows and the scans of thoughts_embedding_idx it made, so a row can hold that a call walked the
+   * index and did not answer from a GIN bitmap and a sort (SMD-2151). In one transaction: pg_stat_get_xact_numscans
+   * reads the backend's pending count, which is flushed only when the backend is idle outside a transaction, so the
+   * two reads around the statement differ by its scans alone.
+   */
+  async function withWalkScans<T>(sql: string, params: unknown[] = []): Promise<{ rows: T[]; scans: number }> {
+    return await db.transaction(async (tx) => {
+      const count = async () => (await tx.query<{ n: number }>(`SELECT pg_stat_get_xact_numscans('thoughts_embedding_idx'::regclass)::int AS n`)).rows[0].n;
+      const before = await count();
+      const rows = (await tx.query<T>(sql, params)).rows;
+      return { rows, scans: (await count()) - before };
+    });
+  }
+  return { q, one, src, refused, captureAs, reapply, fpOf, functionsNamed, restoreShipped, applyLastDefiner, withoutWalkIndex, shippedWalkIndex, withWalkScans };
 }
