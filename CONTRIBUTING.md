@@ -322,7 +322,10 @@ than by editing a hand-numbered FORK.md section:
   PR whose change in those directories, test files (`test-*.ts`, `*.test.ts`)
   and Markdown aside, comes with no fragment added or modified; the refusal
   names the files that asked (SMD-1857). The one landing that passes without a fragment is a release
-  cut, which records itself in `releases.json` instead (SMD-1860).
+  cut, which records itself in `releases.json` instead (SMD-1860). It also
+  refuses a PR whose merge changes a numbered record a release carries, as a
+  merge does when a release numbered the record the PR adds to: that PR ships
+  its slice as a new fragment instead (`changes/README.md`; SMD-4656).
 - **A removal names its side of the version contract.** This applies to a
   fragment that removes or renames a URL, route, port or setting in a file a
   release ships, a flag or named value of a command a shipped image runs, or

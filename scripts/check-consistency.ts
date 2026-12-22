@@ -4491,7 +4491,7 @@ function forkLayoutProblems({ entries, indexText, frontText, forkText, citations
     if (!title) continue;
     const other = titled.get(title);
     if (other) at(`${CHANGES_DIR}/${f.name}`, "duplicate-title", NUMBERED_NAME.test(other)
-      ? `has the title of ${CHANGES_DIR}/${other} — a fragment has a title no numbered record has; if it is that record over again, come back by a merge or left by a copy, delete the fragment; if a release cut has just stopped half-way, \`bun scripts/assemble-release.ts\` says how to undo it`
+      ? `has the title of ${CHANGES_DIR}/${other} — a fragment has a title no numbered record has; if it is that record over again, come back by a merge or left by a copy, delete the fragment; if a release cut has just stopped half-way, \`bun scripts/assemble-release.ts\` says whether to undo it or finish it`
       : `and ${CHANGES_DIR}/${other} have one title — each record has a title of its own, which says what its pull request ships; give the newer of the two its own, or delete it if it is the other over again`);
     else titled.set(title, f.name);
   }
@@ -4709,7 +4709,7 @@ function checkForkLayout() {
   const said = forkLayoutProblems({ entries: LAYOUT_ENTRIES(CH(18), ["smd-9-pr-2.md", "---\n" + LONG], ["smd-9.md", "---\n"], ["smd-7-PR2.md", "---\n"], ["smd-5.md", FR("A thing — a consequence (SMD-1)")], ["smd-6.md", FR("Another thing (SMD-6)")], ["smd-6-pr-2.md", FR("Another thing (SMD-6)")]), indexText: INDEX_FOR(LAYOUT_ENTRIES(CH(18))), frontText: "", forkText: "", ceilings: {} }).map((p) => `${p.where} ${p.msg}`);
   const mustSay = [
     `changes/smd-7-PR2.md is neither a numbered change (NNN-<slug>.md: three digits, a dash, lower-case ASCII words) nor a release fragment (${FRAGMENT_NAME_RULE}) — the index cannot list it`,
-    "changes/smd-5.md has the title of changes/018-a-thing.md — a fragment has a title no numbered record has; if it is that record over again, come back by a merge or left by a copy, delete the fragment; if a release cut has just stopped half-way, `bun scripts/assemble-release.ts` says how to undo it",
+    "changes/smd-5.md has the title of changes/018-a-thing.md — a fragment has a title no numbered record has; if it is that record over again, come back by a merge or left by a copy, delete the fragment; if a release cut has just stopped half-way, `bun scripts/assemble-release.ts` says whether to undo it or finish it",
     "changes/smd-6-pr-2.md and changes/smd-6.md have one title — each record has a title of its own, which says what its pull request ships; give the newer of the two its own, or delete it if it is the other over again",
     "changes/smd-9-pr-2.md is 201 lines; a fragment becomes a change file and is held to the same 150 — a review pass is a table row, and a pull request whose ticket's record has no room ships a fragment of its own, smd-NNNN-<piece>.md, and leaves the merged text as it is (changes/README.md)",
   ];
@@ -12318,7 +12318,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     "scripts/agent-runner/run-check.ts": names("a pilot run's review report, quoted verbatim in parseFindings' rows (SMD-5130), names a change record, and its stand-in worker writes one into its fixture clone (SMD-5295); it opens no file of the checkout's"),
     "scripts/assemble-release.ts": reads("the release cut, which the maintainer runs and no CI job does; repo-consistency runs only its --self-check, on fixtures, which opens no file (SMD-5296)"),
     "scripts/changes-index.ts": reads("readChanges and readChangeEntries, which release-artifacts and assemble-release call"),
-    "scripts/check-landing.ts": names("record names in its own cases and messages; it reads git's list of changed paths, not the records"),
+    "scripts/check-landing.ts": names("record names in its own cases, scenes and messages; it reads git's list of changed paths and, through git at the base and the merge, the index block and releases.json, not the checkout's records (SMD-4656)"),
     "scripts/check-migration-edits.ts": names("a fragment's name in one probe of a release cut; it reads git's list of changed paths, not the records (SMD-5347)"),
     "scripts/fragments.ts": names("a record's path pattern and a message; it parses the text its callers read and opens no file"),
     "scripts/release-artifacts.ts": reads("deploy-stack's release rehearsal (--rehearsal) reads every record"),
@@ -12816,7 +12816,7 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["schemas/typed-reasoning-edges/schema.sql", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["schemas/workflow-status/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["scripts/agent-runner/README.md", { fork: { why: KEPT.SENSE, lines: 1 }, name: { why: KEPT.BOARD, lines: 1 } }],
-  ["scripts/assemble-release.ts", { fork: [{ why: KEPT.IDENT, lines: 3 }, { why: KEPT.HISTORY, lines: 4 }] }],
+  ["scripts/assemble-release.ts", { fork: [{ why: KEPT.IDENT, lines: 2 }, { why: KEPT.HISTORY, lines: 4 }] }],
   ["scripts/changes-index.ts", { fork: { why: KEPT.HISTORY, lines: 1 } }],
   ["scripts/check-consistency.ts", { fork: { why: KEPT.SELF, lines: 64 }, name: { why: KEPT.SELF, lines: 2 } }],
   ["scripts/ci-step-times.ts", { fork: { why: KEPT.SENSE, lines: 2 } }],
