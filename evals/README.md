@@ -8462,15 +8462,18 @@ words: runs are found by the workflow's name and the batch's clock, where
 the ticket said by workflow id and paired with the calls; and a batch that
 could not be read fails the job.
 
-- **Which workflow runs are a batch's.** Those of the batch's workflow, by
+- **Which workflow runs are a batch's.** A batch is one of a turn's three
+  sets of calls: the warming ones, the ones made one at a time, and the
+  ones in flight together. The last two are timed, and theirs are the
+  workflow runs read. A batch's runs are those of its workflow, by
   its name, whose start event is stamped at or after the batch's clock
   began and before it ended. The clock is the caller's, read before the
   batch's first call and after its last answer, and a call holds its
   workflow run from before the run's start to after its end. The order of
-  the log's lines and files is not leaned on, nor n8n's running nothing
-  else. The kit knows the workflows' names and n8n makes their ids, so the
-  name is what it looks for; two workflows under the name that both ran
-  inside one batch's clock are refused.
+  the log's lines and files is not leaned on, and n8n may run other
+  workflows meanwhile. The kit knows the workflows' names and n8n makes
+  their ids, so the name is what it looks for; two workflows under the name
+  that both ran inside one batch's clock are refused.
 - **What that rests on, and cannot see.** That the caller's container and
   n8n's read one clock, as two containers on one host do. Nothing in the kit
   checks it. And the check below is a count, not a list of names: a run that
@@ -8492,12 +8495,13 @@ could not be read fails the job.
   gives two starts, two ends, two names or two workflow ids (n8n writes one
   of each, none is chosen between, and such a run counts for each name it
   was given); two workflows under the name inside the clock; a log with no
-  line at all (it could not be read from n8n's container); or a timings
-  file from before the clocks were kept. In a turn that was no timing the
-  reason is in `timings.json` alone, the report marking the whole turn "no
-  timing": a failed call in the batch, or a turn that ended after its
-  warming calls. No figure is made from a part of a batch, and what is read
-  of a log does not turn on the order of its lines.
+  line at all (it was not there, or could not be read from n8n's
+  container); a batch with no call, which `--time` never makes; or a
+  timings file from before the clocks were kept. In a turn that was no
+  timing the reason is in `timings.json` alone, the report marking the
+  whole turn "no timing": a failed call in the batch, or a turn that ended
+  after its warming calls. No figure is made from a part of a batch, and
+  what is read of a log does not turn on the order of its lines.
 - **A count that does not match** is said with four times and no cause: the
   times the log's lines run between, and the two ends of the batch's clock.
   A log that begins after the clock began has lost its older files ("How
@@ -8525,10 +8529,12 @@ could not be read fails the job.
 - **What is kept of the log:** nothing but those milliseconds, and counts of
   its lines, of the lines the kit could not read (no JSON, no time, or a
   workflow's start or end that names no execution) and of the two workflows'
-  runs. An event's payload can hold a run's data, so the log goes through
-  a pipe from n8n's container to the kit and no further: it is never
-  printed, written to a file outside that container or put in the
-  artifact, and a line that cannot be read is counted and not shown.
+  runs. One thing more since the reason for a count that does not match
+  gives its times: the stamps of the log's earliest and latest lines, in
+  that reason alone. An event's payload can hold a run's data, so the log
+  goes through a pipe from n8n's container to the kit and no further: it
+  is never printed, written to a file outside that container or put in
+  the artifact, and a line that cannot be read is counted and not shown.
 - **The log is n8n's own file,** not a published contract. The kit reads it
   as n8n 2.40.6 writes it, the image `deploy/compose.yaml` pins. A later n8n
   may write it otherwise. With an event renamed or left out the batches
@@ -8555,27 +8561,33 @@ could not be read fails the job.
   longer than its call would mean the stamps no longer mark what they did.
 - **How much of it n8n keeps.** n8n starts a new file at 10,240 KB and
   keeps three earlier ones beside the one it is writing (its defaults and
-  its rotation, read in the image and not tried): about 40 MB. The
-  rehearsal's log was 11.2 MB for 2,520 workflow runs, about 4.5 KB a run,
-  so some 9,000 workflow runs fit. A run makes rounds x 2 x (30 + 2 x
-  calls) of them: 2,520 at the defaults, 8,120 with `calls` at 1,000. Past
-  that the first turns' events are gone, and the job ends failed with
-  those batches not read, though every call answered: a job that passed
-  before this change.
+  its rotation, read in the image and not tried): about 40 MB. The last
+  rehearsal's log was 11.2 MB, its two files together, for 2,520 workflow
+  runs, about 4.5 KB a run, so some 9,000 workflow runs fit. A run makes
+  rounds x 2 x (30 + 2 x calls) of them: 2,520 at the defaults, 8,120 with
+  `calls` at 1,000. Past some 9,000 the first turns' events are gone, and
+  the job ends failed with those batches not read, though every call
+  answered: a job that passed before this change. Such a run's whole-call
+  figures stand; for the workflow runs' own, run it with fewer calls.
 - **When a batch is not read** in a turn that was a timing, the report is
   still written, with the whole call's figures as they are, and the script
-  then exits non-zero: the job fails for it, as for a failed step. That is
-  not a red run, which is one with a failed call. Start the workflow again:
-  if a second run reads, the first lost lines; if it does not, see the
-  counts, above. If the kit itself stops before printing, the report has
-  the caller's timings alone and says only that the log was not read; the
-  job's log may say why, just above the report, and a kit that was killed
-  says nothing of its own. A turn that is no timing is marked "no timing" in the
-  second table too, and its batches are not listed as unread. A plain line
-  in the job's log, "docker exec exited N as it read n8n's event log out of
-  n8n's container", says that the command that hands the log over ended
-  badly. It decides nothing by itself: the job fails only if a batch was
-  then not read, or the kit left no whole answer.
+  then exits non-zero: the job fails for it, as for a failed step. Actions
+  shows that job failed, and still it is not what this page calls a red
+  run, which is one with a failed call. Start the workflow again: if a
+  second run reads, the first lost lines; if it does not, see "Telling a
+  changed n8n", above. The event log itself cannot be looked at afterwards:
+  it is in no artifact, and the "Logs on failure" step prints n8n's
+  container log, which is another log. If the kit itself leaves no whole
+  answer, having stopped before it printed or printed a part, the report
+  has the caller's timings alone and says only that the log was not read;
+  the job's log may say why, just above the report, and a kit that was
+  killed says nothing of its own. A turn that is no timing is marked "no
+  timing" in the second table too, and its batches are not listed as
+  unread. A plain line in the job's log, "docker exec exited N as it read
+  n8n's event log out of n8n's container", says that the command that
+  hands the log over ended badly. It decides nothing by itself: the job
+  fails only if a batch was then not read, the kit left no whole answer, or
+  the kit printed its answer and then exited with another status.
 - **Beside the record's figures.** The record's 9 to 12 ms at p95 with one
   brain call and 15 to 20 ms with two were taken by SMD-5545's second
   diagnostic with n8n's statement log on. The kit times with that log off.
@@ -8612,8 +8624,8 @@ could not be read fails the job.
     not read. One of each in one batch cancel when the extra run ended in
     success, and the batch is read with a run that is not a call's own. Two
     entry points on one workflow, timed at once in one clock, are each
-    other's strays. The step needs a batch whose calls it can count, one at
-    a time or known.
+    other's strays. The step needs a batch whose calls it can count: made
+    one at a time, or of a number it knows.
   - **What the step must decide and this does not:** which batch and
     which percentile it fails on, whether one turn over the figure fails
     it or every turn must be, and whether "not read" fails or is only

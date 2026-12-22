@@ -572,10 +572,11 @@ not wait on it.
   opens by saying how many, and it is counted for neither shape. The job
   fails for that or for a failed step, never for a slow figure. It also
   fails, after the report is written, when n8n's event log could not be
-  read for a batch (SMD-5639): that run is not red, its whole-call figures
-  stand, and the report says which batch and why (or, if the kit itself
-  stopped or left no whole answer, only that the log was not read: the
-  job's log may say why, just above the report). A run of many more calls
+  read for a batch (SMD-5639): that run is not red, though Actions shows
+  its job failed, its whole-call figures stand, and the report says which
+  batch and why (or, if the kit itself stopped or left no whole answer,
+  only that the log was not read: the job's log may say why, just above
+  the report). A run of many more calls
   than the defaults ends that way too, n8n keeping only so much of its log
   (`evals/README.md`, "How much of it n8n keeps"). A step that
   failed before the timing leaves no summary: read its log. If n8n's image is
@@ -594,9 +595,10 @@ not wait on it.
   from its start to its end in whole milliseconds, and the report has it
   beside the whole call for each n8n turn. The log is piped to the kit and
   nothing of it is kept but those milliseconds and three counts: its lines,
-  the lines not read, and the two workflows' runs. It is n8n's own file and
-  no published contract: after n8n's pin moves, read a run's report before
-  trusting the workflow runs' times in it.
+  the lines not read, and the two workflows' runs (and, in the reason for a
+  count that does not match, the stamps of its earliest and latest lines).
+  It is n8n's own file and no published contract: after n8n's pin moves,
+  read a run's report before trusting the workflow runs' times in it.
 - **What a run says of itself:** its address, what started it and on which
   ref, the machine's CPUs and image,
   how long n8n's image took to pull and n8n to be healthy from its start, how

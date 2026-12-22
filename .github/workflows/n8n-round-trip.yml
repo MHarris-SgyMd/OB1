@@ -101,7 +101,8 @@ jobs:
       # Bun on the runner, for provision.ts and the kit's --load and --report;
       # the hop and the caller run in the stack's own image. Neither script
       # needs a package installed: their imports are the repository's own files
-      # and Bun's built-ins.
+      # and Bun's built-ins. Since SMD-5639 the script also runs the kit's
+      # --workflow-runs with it, and reads its clock in milliseconds by it.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.3"
