@@ -3083,7 +3083,7 @@ export function renderForget(o: Outcome<Forgotten, ForgetCode>): Reply {
     if (v.alsoForgotten?.length) lines.push(`Also forgotten here, the same thought under that name (a copy deleted before, or one keeping it as its client_key): ${v.alsoForgotten.join(", ")}.`);
     if (v.source) lines.push(`The record it was ingested as (${snipText(v.source.system, 40)}) is left out of every sync, until an operator reinstates it.`);
     if (v.irreproducible.length) lines.push(`Derived from it, for you to review — their prose may have absorbed its text: ${v.irreproducible.join(", ")}.`);
-    if (v.supportDependents.length) lines.push(`Resting on it by a support record, for you to review — each record still names it, read as forgotten, and the set it was in no longer stands: ${v.supportDependents.join(", ")}.`);
+    if (v.supportDependents.length) lines.push(`Resting on it by a support record, for you to review — each record still names it, read as forgotten, so any set it was in no longer stands: ${v.supportDependents.join(", ")}.`);
     if (v.pages.length) lines.push(`Pages to review — an earlier render may hold its text: ${v.pages.join(", ")}.`);
     if (v.twins.length) lines.push(`Standing thoughts that keep the same text (not forgotten), so a capture of it lands on them rather than being refused: ${v.twins.join(", ")}.`);
     if (v.outside.length) lines.push(`Outside the brain's reach: ${v.outside.join("; ")}.`);

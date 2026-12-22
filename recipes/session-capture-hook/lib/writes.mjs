@@ -527,12 +527,14 @@ export async function drainWrites(cfg) {
 }
 
 /**
- * What a brain's forget left for a person to review there — the thoughts derived from it, the pages, the standing twins
+ * What a brain's forget left for a person to review there — the thoughts derived from it, those a support record rests
+ * on it by, the pages, the standing twins
  * that keep the text — as ids, so the log names them; the first brain's reply names only its own (review pass 7).
  */
 function forgetReview(sc) {
   const ids = (k) => (Array.isArray(sc?.[k]) ? sc[k].filter((x) => typeof x === "string") : []);
-  const parts = [["derived from it", ids("irreproducibleIds")], ["pages", ids("pageIds")], ["standing twins keeping its text", ids("twinIds")]]
+  // supportDependentIds: a brain at 179 (SMD-5472) names the thoughts a support record rests on it by; an older one none.
+  const parts = [["derived from it", ids("irreproducibleIds")], ["resting on it by a support record", ids("supportDependentIds")], ["pages", ids("pageIds")], ["standing twins keeping its text", ids("twinIds")]]
     .filter(([, list]) => list.length).map(([what, list]) => `${what}: ${list.slice(0, 5).join(", ")}${list.length > 5 ? ` and ${list.length - 5} more` : ""}`);
   return parts.length ? ` — to review there: ${parts.join("; ")}` : "";
 }

@@ -2755,11 +2755,18 @@ thoughts whose active support record names it, for a person to review, beside
 back from the forget ledger, whose `irreproducible[]` names the thought, after
 `derived_from`'s own entries, reading `forgotten`. So `[A, B]` with A forgotten
 lists A forgotten and B standing, as with A deleted (A gone), and `[X]` with X
-forgotten reads origin `derived_from`, not none. 144's wrapper is carried whole
-with the one step after the body, its `search_path` pinned again; 173's three
-reads are carried whole with the ledger's branch; a GIN index on the ledger's
-`irreproducible[]` serves `support_of`. Needs 042, 139, 144 and 173, refusing by
-name without them; a re-apply is a no-op. test-schema [162].
+forgotten reads origin `derived_from`, not none. A later write is honoured: once
+the thought's `derived_from` has changed after the forget (an audited update),
+the stripped source is no longer listed. One function reads the ledger and the
+audit log for the three reads, `ob1_forget_stripped(thought, source)`, run as
+its owner with its `search_path` pinned, so the reads need no privilege on
+either. 144's wrapper is carried whole with the one step after the body, its
+`search_path` pinned again; 173's three reads are carried whole with the
+ledger's branch; a GIN index on the ledger's `irreproducible[]` serves
+`support_of`. Preflight's forget definer and support rows warn where 144 or
+173 applied by hand put an older body back, and every remedy that applies 144
+or 173 names 179 after it. Needs 008, 042, 139, 144 and 173, refusing by name
+without them; a re-apply is a no-op. test-schema [162].
 
 Migration 177 answers what correcting a thought touches (SMD-3897 PR 1). What
 rests on a thought was recorded five ways, each with its own read one level deep

@@ -41,27 +41,38 @@
 --      forgotten and B standing, state unknown, as with A deleted (A gone);
 --      [X] reads origin derived_from, X forgotten, not none. A source
 --      derived_from names again is not listed twice. A source standing again
---      under its id (reinstated) is read as it stands.
---   4. An index on the ledger's irreproducible[] for support_of's lookup,
+--      under its id (reinstated) is read as it stands. A later write is
+--      honoured (the maintainer, 2026-12-21, review pass 1): once the
+--      thought's derived_from has been written after the forget (an update
+--      event in the audit log whose diff names derived_from, created after
+--      the ledger row's forgotten_at; the forget's own strip is at it), the
+--      stripped source is no longer listed: update_thought's provenance, and
+--      bio-profile rewriting a profile's sources, say what the thought rests
+--      on now. A write that changes nothing leaves no audit event, and is
+--      not one: clearing a derived_from the forget already emptied says
+--      nothing the reading can see.
+--   4. One function reads the ledger and the audit log for all three:
+--      ob1_forget_stripped(thought, source), the (child, source) pairs that
+--      stand stripped. It runs as its owner, its search_path pinned as 144
+--      pins forget_thought's, so the reads need no privilege on either table
+--      beyond what they held before; EXECUTE stays PUBLIC's (it gives ids
+--      alone, as support_of does).
+--   5. An index on the ledger's irreproducible[] for support_of's lookup,
 --      one thought at a time.
 --
 -- NOT HERE
---   * A thought whose derived_from was written anew after the forget still
---     lists the stripped source: the ledger says what was stripped, not what
---     a later writer meant. Nothing writes derived_from of an existing
---     thought but update_thought's provenance argument.
 --   * A forgotten source's own text, which an irreproducible or dependent
 --     thought may have absorbed: a person reviews those (139's limit).
 --   * The server's forget reply showing support_dependents: this PR, in
 --     server-portable (not a migration).
 --
 -- SAFETY
---   One index added; three functions and one view replaced with their
---   signatures and columns; no row written or rewritten. MINOR under
+--   One index and one function added; three functions and one view replaced
+--   with their signatures and columns; no row written or rewritten. MINOR under
 --   MAINTAINING.md's versioning. test-schema [162].
 --
 -- Prerequisites
---   042 (thought_facet_active), 139 (thought_forgotten), 144
+--   008 (thought_audit), 042 (thought_facet_active), 139 (thought_forgotten), 144
 --   (ob1_forget_thought_body and its wrapper) and 173 (support_of,
 --   support_dependents, the view, the support entries' index). Each is
 --   refused by name when missing. Applied by `bun db/migrate.ts`. Re-applied:
@@ -75,6 +86,7 @@ DECLARE
   v_missing text;
 BEGIN
   SELECT string_agg(p.name, ', ' ORDER BY p.ord) INTO v_missing FROM (VALUES
+      (0, '008 (thought_audit)', to_regclass('thought_audit') IS NULL),
       (1, '042 (thought_facet_active)', to_regproc('thought_facet_active') IS NULL),
       (2, '139 (thought_forgotten)', to_regclass('thought_forgotten') IS NULL),
       (3, '144 (ob1_forget_thought_body)', to_regprocedure('ob1_forget_thought_body(uuid, jsonb, boolean)') IS NULL),
@@ -170,7 +182,78 @@ COMMENT ON FUNCTION forget_thought(uuid, jsonb, boolean) IS
   'Forget a thought: remove it and everything in the database holding its text, in one transaction, and return the evidence (migration 139 / SMD-1723). Runs as its owner (migration 144): SECURITY DEFINER, its search_path pinned with pg_temp last, every runtime ob1.* setting but ob1.actor emptied for the call and given back, EXECUTE the server grant group''s (carried from the grants 139''s function held) and not PUBLIC''s; the body is ob1_forget_thought_body. Takes the supersession lock, then the capture''s fingerprint lock for every text it has had (ob1_forget_fingerprints, in order), then the priority lock (116) of every item whose statements it deletes, in key order, then the row, then tries (never waits for) the lock of any text an edit gave it meanwhile; a write racing the forget on another store may land beside it, and a second call sweeps what it left (FORGOTTEN when nothing; ob1_forget_leftovers lists them). An id the log never held: {ok:false, error:NOT_FOUND, id}. A refusal of rebuild_derived''s (REPLAYING) undoes it and is the answer, with the report. Cited by an active citation: {ok:false, error:CITED, id, cited_by, citations}, as delete_thought, unless p_detach, which deletes the citing rows with the rest (detaching by delete_thought first loses the record it was ingested as). A thought deleted before is forgotten from what remains (gone true): its snapshot vectors and every store below. Else: rebuild_derived(id, ''forget'', true, its fingerprints) (windows, entity links, orphaned entities, snapshot vectors); relation facets targeting it, expired or superseded citations of it and citations detached from it deleted; its id stripped from other thoughts'' derived_from (those listed irreproducible); page sections whose evidence names it deleted through delete_page_section, each page re-rendered, and every page whose own log names it listed in pages (its log and its revisions may keep an earlier render); the query log''s result_ids (with their scores) and result_items cleared of it, its action rows deleted; the row deleted through delete_thought; then the priority statements on it, on open items read from it, or taking a due time from either, deleted and re-projected; 142''s priority findings on it or on those items deleted; those items, their events and close proposals (and proposals whose evidence it is) deleted; every bare orphan entity (no mention, edge, priority statement or merge record; in id order, skipping one a writer holds) deleted; its deliverable''s events deleted; every event of it in thought_audit redacted (the redact amendment); a thought_forgotten row written. Forgotten already with nothing left, and no fingerprint the ledger lacks: FORGOTTEN with forgotten_at (and the bare orphans pruned on the way). Returns {ok:true, id, forgotten_at, gone, orphan_entities, removed{relations, inactive_citations, detached_citations, derived_refs, page_sections, query_log_rows, priority_statements, priority_findings, item_reasons, item_proposals, item_events, items, deliverable_events, audit_events}, rebuild, irreproducible[] (thoughts derived from it, its id stripped from their derived_from, for a person to review; the ledger keeps the list, and the support reading reads the stripped id back from it, 179), support_dependents[] (thoughts whose active support record names it, their entries kept and read forgotten, for a person to review; 179, SMD-5472), pages[] (pages to review), twins[] (standing thoughts holding the same text), source ({system, identity_sha256}: the record it was ingested as, which every sync and ingest then leaves out until a row stands there again; null when none, as for a thought deleted before), item_ids[] and proposal_ids[] (the items it took and the close proposals citing it, which a later call reaches again), outside[] (copies beyond the brain)}.';
 
 -- ---------------------------------------------------------------------------
--- 3. The support reading reads a forgotten source back from the ledger
+-- 3. ob1_forget_stripped — which sources a forget stripped, and stand stripped
+-- ---------------------------------------------------------------------------
+-- The pairs (child, source): a forget of source listed child in its
+-- irreproducible[] (it stripped source from child's derived_from), and no
+-- write has set child's derived_from since (the maintainer, 2026-12-21:
+-- honour a later write). The forget's own strip is audited in the forget's
+-- transaction, so at the ledger row's forgotten_at (both now()); a later
+-- write is an update event whose diff names derived_from, created after it,
+-- and not another forget's strip of the same thought (an event at the
+-- forgotten_at of a ledger row listing it): forgetting B after A leaves A
+-- stripped, not written (review pass 1). A derived_from that names a
+-- stripped source again was written after the forget, so the pair is gone
+-- and no reader need ask whether derived_from names it.
+-- Runs as its owner, search_path pinned as 144 pins forget_thought's, so the
+-- three support reads need no privilege on the ledger or the audit log
+-- beyond what they held before 179: it gives ids alone, which support_of
+-- gives anyone it answers. EXECUTE stays PUBLIC's, as every reader's is.
+-- p_thought: one child's sources (the ledger's index); p_source: one
+-- source's children; neither: every pair (the view). A ledger element that
+-- is not an id is left out, its cast guarded; a pair is given once.
+CREATE OR REPLACE FUNCTION ob1_forget_stripped(p_thought uuid DEFAULT NULL, p_source uuid DEFAULT NULL)
+RETURNS TABLE (child uuid, source uuid)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+AS $$
+#variable_conflict use_column
+BEGIN
+  IF p_thought IS NOT NULL THEN
+    RETURN QUERY
+      SELECT DISTINCT p_thought, g.thought_id
+        FROM thought_forgotten g
+       WHERE g.evidence->'irreproducible' ? p_thought::text
+         AND g.thought_id <> p_thought
+         AND NOT EXISTS (SELECT 1 FROM thought_audit a
+                          WHERE a.thought_id = p_thought AND a.action = 'update' AND a.diff ? 'derived_from' AND a.created_at > g.forgotten_at
+                            -- another forget's strip of this thought, at its own forgotten_at, is no write (review pass 1)
+                            AND NOT EXISTS (SELECT 1 FROM thought_forgotten s WHERE s.forgotten_at = a.created_at AND s.evidence->'irreproducible' ? p_thought::text));
+    RETURN;
+  END IF;
+  RETURN QUERY
+    SELECT DISTINCT l.child, l.source
+      FROM (SELECT g.thought_id AS source, g.forgotten_at,
+                   CASE WHEN c.v ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN c.v::uuid END AS child
+              FROM thought_forgotten g
+              CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(g.evidence->'irreproducible') = 'array' THEN g.evidence->'irreproducible' ELSE '[]'::jsonb END) c(v)
+             WHERE p_source IS NULL OR g.thought_id = p_source) l
+     WHERE l.child IS NOT NULL AND l.child <> l.source
+       AND NOT EXISTS (SELECT 1 FROM thought_audit a
+                        WHERE a.thought_id = l.child AND a.action = 'update' AND a.diff ? 'derived_from' AND a.created_at > l.forgotten_at
+                          AND NOT EXISTS (SELECT 1 FROM thought_forgotten s WHERE s.forgotten_at = a.created_at AND s.evidence->'irreproducible' ? l.child::text));
+END;
+$$;
+
+DO $path$
+DECLARE
+  v_path text;
+BEGIN
+  SELECT string_agg(quote_ident(s), ', ' ORDER BY o) INTO v_path
+    FROM unnest(current_schemas(false)) WITH ORDINALITY u(s, o);
+  IF v_path IS NULL THEN
+    RAISE EXCEPTION 'migration 179: the search_path names no schema, so ob1_forget_stripped''s could not be pinned';
+  END IF;
+  EXECUTE format('ALTER FUNCTION ob1_forget_stripped(uuid, uuid) SET search_path = %s, pg_temp', v_path);
+END
+$path$;
+
+COMMENT ON FUNCTION ob1_forget_stripped(uuid, uuid) IS
+  'The (child, source) pairs a forget stripped and that stand stripped (SMD-5472): a forget of source listed child in its irreproducible[] (139 stripped source from child''s derived_from), and no update event of child''s whose diff names derived_from was created after that forget''s forgotten_at, another forget''s strip of child (an event at the forgotten_at of a ledger row listing it) excepted (a later write is honoured; a forget''s strip is at its own forgotten_at). p_thought: that child''s sources; p_source: that source''s children; neither: every pair. Each pair once; a ledger element that is no id left out. SECURITY DEFINER, its search_path pinned with pg_temp last, so support_of, thought_support_entries and support_dependents read the ledger and the audit log through it with no privilege of their own on either; EXECUTE PUBLIC''s: it gives ids alone. STABLE. Migration 179 / SMD-5472.';
+
+-- ---------------------------------------------------------------------------
+-- 4. The support reading reads a forgotten source back from the ledger
 -- ---------------------------------------------------------------------------
 -- 173's bodies, carried whole, each with the ledger's branch.
 
@@ -229,19 +312,15 @@ BEGIN
              WHERE x.u IS NOT NULL AND x.u <> p_thought_id
              GROUP BY x.u) d;
     -- ob1:support-reads-forgotten-sources (179, SMD-5472) — a source
-    -- forget_thought (139) stripped from this thought's derived_from is read
-    -- back from the forget ledger, which lists this thought in that forget's
-    -- irreproducible[]: an entry of its own after derived_from's, by id, so it
-    -- reads forgotten and does not vanish (as a deleted source, left in
-    -- derived_from, reads gone). One derived_from names again is not added
-    -- twice.
+    -- forget_thought (139) stripped from this thought's derived_from, and no
+    -- write of its derived_from since, is read back through
+    -- ob1_forget_stripped: an entry of its own after derived_from's, by id,
+    -- so it reads forgotten and does not vanish (as a deleted source, left in
+    -- derived_from, reads gone). One derived_from names again was written
+    -- since, so the function gives none such.
     SELECT jsonb_agg(jsonb_build_object('source_id', l.id::text, 'source_fingerprint', NULL, 'relation', 'derived_from', 'set', NULL) ORDER BY l.id)
       INTO v_ledger
-      FROM (SELECT DISTINCT g.thought_id AS id
-              FROM thought_forgotten g
-             WHERE g.evidence->'irreproducible' ? p_thought_id::text
-               AND g.thought_id <> p_thought_id
-               AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(v_entries, '[]'::jsonb)) z WHERE z.value->>'source_id' = g.thought_id::text)) l;
+      FROM (SELECT DISTINCT x.source AS id FROM ob1_forget_stripped(p_thought_id, NULL) x) l;
     IF v_ledger IS NOT NULL THEN v_entries := COALESCE(v_entries, '[]'::jsonb) || v_ledger; END IF;
     v_origin := CASE WHEN v_entries IS NULL THEN 'none' ELSE 'derived_from' END;
   END IF;
@@ -311,7 +390,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION support_of(uuid) IS
-  'A thought''s support as it stands (SMD-3896), one level deep: {thought_id, origin (support: its active support record; derived_from: no record, and a derived_from listed as derived_from entries in no set, each id once, an element naming the thought itself or not a thought id left out, and after them, by id, each source a forget stripped from it (139), read back from the ledger, whose irreproducible[] names the thought (179, SMD-5472), so a forgotten source reads forgotten as a deleted one reads gone; none: neither, or a derived_from with no element left), state (for a support record, supported: a set stands; unsupported: sets exist and none stands; none: a record with no set. unknown: origin derived_from, listed, not judged, as the maintainer decided 2026-12-18 — derived_from declares no sets. none: origin none. Never first-hand), coverage (the record''s; unknown for derived_from and none), thought_moved (the thought''s fingerprint now differs from the record''s; null without a record), entries [{source_id, relation, set, source_state}], sets [{set, standing, entries}] in set order, facet_id, writer, recipe, written_at (null without a record)}. source_state: standing; moved (its fingerprint now differs from the one recorded; it still counts; a derived_from entry has none to differ); superseded_here (a thought on the thought''s own supersedes chain: the one it supersedes, that one''s, and so on, walked at most 100 steps; its content lives on in the thought; it still counts); superseded (068''s ob1_superseded_by names a successor), forgotten (139''s ledger) or gone (no row), which fall. A set stands while each of its entries stands, moved or is superseded_here; a contradicting entry is in no set. Reads the sources'' rows and pointers, never their support records, so a cycle cannot loop. NULL for an id that is not a thought, {forgotten: true} for one forgotten. STABLE. Migrations 173 / SMD-3896 and 179 / SMD-5472.';
+  'A thought''s support as it stands (SMD-3896), one level deep: {thought_id, origin (support: its active support record; derived_from: no record, and a derived_from listed as derived_from entries in no set, each id once, an element naming the thought itself or not a thought id left out, and after them, by id, each source a forget stripped from it (139) whose derived_from no write has set since, read back through ob1_forget_stripped (179, SMD-5472), so a forgotten source reads forgotten as a deleted one reads gone; none: neither, or a derived_from with no element left), state (for a support record, supported: a set stands; unsupported: sets exist and none stands; none: a record with no set. unknown: origin derived_from, listed, not judged, as the maintainer decided 2026-12-18 — derived_from declares no sets. none: origin none. Never first-hand), coverage (the record''s; unknown for derived_from and none), thought_moved (the thought''s fingerprint now differs from the record''s; null without a record), entries [{source_id, relation, set, source_state}], sets [{set, standing, entries}] in set order, facet_id, writer, recipe, written_at (null without a record)}. source_state: standing; moved (its fingerprint now differs from the one recorded; it still counts; a derived_from entry has none to differ); superseded_here (a thought on the thought''s own supersedes chain: the one it supersedes, that one''s, and so on, walked at most 100 steps; its content lives on in the thought; it still counts); superseded (068''s ob1_superseded_by names a successor), forgotten (139''s ledger) or gone (no row), which fall. A set stands while each of its entries stands, moved or is superseded_here; a contradicting entry is in no set. Reads the sources'' rows and pointers, never their support records, so a cycle cannot loop. NULL for an id that is not a thought, {forgotten: true} for one forgotten. STABLE. Migrations 173 / SMD-3896 and 179 / SMD-5472.';
 
 CREATE OR REPLACE VIEW thought_support_entries AS
 SELECT f.thought_id,
@@ -355,24 +434,17 @@ SELECT t.id                    AS thought_id,
    AND NOT EXISTS (SELECT 1 FROM thought_facets s WHERE s.thought_id = t.id AND s.kind = 'support' AND thought_facet_active(s))
 UNION ALL
 -- ob1:support-reads-forgotten-sources (179, SMD-5472) — each source a forget
--- stripped from a thought's derived_from, read back from the ledger, whose
--- irreproducible[] names the thought: once per thought and source, not where
--- derived_from names it again, not for a thought with an active support
--- record. A ledger element that is not an id is left out, its cast guarded.
-SELECT l.child, 'derived_from'::text, NULL::uuid, l.source_id, NULL::text, 'derived_from'::text, NULL::int, 'unknown'::text
-  FROM (SELECT DISTINCT g.thought_id AS source_id,
-               CASE WHEN c.v ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN c.v::uuid END AS child
-          FROM thought_forgotten g
-          CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(g.evidence->'irreproducible') = 'array' THEN g.evidence->'irreproducible' ELSE '[]'::jsonb END) c(v)) l
+-- stripped from a thought's derived_from, with no write of that derived_from
+-- since, read back through ob1_forget_stripped (one pair each; none that
+-- derived_from names again, which was written since), not for a thought with
+-- an active support record.
+SELECT l.child, 'derived_from'::text, NULL::uuid, l.source, NULL::text, 'derived_from'::text, NULL::int, 'unknown'::text
+  FROM ob1_forget_stripped(NULL, NULL) l
   JOIN thoughts t ON t.id = l.child
- WHERE l.source_id <> t.id
-   -- COALESCE: a derived_from the forget emptied is NULL, and NOT NULL would
-   -- drop the row it is here to keep.
-   AND NOT COALESCE(jsonb_typeof(t.derived_from) = 'array' AND t.derived_from @> jsonb_build_array(l.source_id::text), false)
-   AND NOT EXISTS (SELECT 1 FROM thought_facets s WHERE s.thought_id = t.id AND s.kind = 'support' AND thought_facet_active(s));
+ WHERE NOT EXISTS (SELECT 1 FROM thought_facets s WHERE s.thought_id = t.id AND s.kind = 'support' AND thought_facet_active(s));
 
 COMMENT ON VIEW thought_support_entries IS
-  'Every thought''s support entries, one row each (SMD-3896): an active support record''s (origin support, facet_id, source_fingerprint, relation, set_no — null for contradicts — and the record''s coverage), and, for a thought with a non-empty derived_from and no active support record, each derived_from element listed, not judged (origin derived_from, facet_id and source_fingerprint null, relation derived_from, set_no null — derived_from declares no set, as the maintainer decided 2026-12-18 — coverage unknown), each id once, but an element naming the thought itself or not a thought id (a raw write can store one; the cast is guarded, so it never makes the view throw); and each source a forget stripped from such a thought''s derived_from (139), read back from the forget ledger whose irreproducible[] names the thought, in the same shape, once (179, SMD-5472). derived_from keeps its meaning and no stored row changes. Migrations 173 / SMD-3896 and 179 / SMD-5472.';
+  'Every thought''s support entries, one row each (SMD-3896): an active support record''s (origin support, facet_id, source_fingerprint, relation, set_no — null for contradicts — and the record''s coverage), and, for a thought with a non-empty derived_from and no active support record, each derived_from element listed, not judged (origin derived_from, facet_id and source_fingerprint null, relation derived_from, set_no null — derived_from declares no set, as the maintainer decided 2026-12-18 — coverage unknown), each id once, but an element naming the thought itself or not a thought id (a raw write can store one; the cast is guarded, so it never makes the view throw); and each source a forget stripped from such a thought''s derived_from (139), with no write of it since, read back through ob1_forget_stripped, in the same shape, once (179, SMD-5472). derived_from keeps its meaning and no stored row changes. Migrations 173 / SMD-3896 and 179 / SMD-5472.';
 
 CREATE OR REPLACE FUNCTION support_dependents(p_source uuid, p_limit int DEFAULT 500)
 RETURNS TABLE (thought_id uuid, origin text, relation text, set_no int, facet_id uuid)
@@ -398,21 +470,18 @@ AS $$
          AND NOT EXISTS (SELECT 1 FROM thought_facets s WHERE s.thought_id = t.id AND s.kind = 'support' AND thought_facet_active(s))
       UNION ALL
       -- ob1:support-reads-forgotten-sources (179, SMD-5472): a forgotten
-      -- source's thoughts, whose derived_from its forget stripped, read back
-      -- from its ledger rows.
+      -- source's thoughts, whose derived_from its forget stripped and no
+      -- write has set since, read back through ob1_forget_stripped (one
+      -- derived_from names again was written since, so the branch above
+      -- lists it and the function does not).
       SELECT t.id, 'derived_from'::text, 'derived_from'::text, NULL::int, NULL::uuid
-        FROM (SELECT DISTINCT CASE WHEN c.v ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN c.v::uuid END AS child
-                FROM thought_forgotten g
-                CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(g.evidence->'irreproducible') = 'array' THEN g.evidence->'irreproducible' ELSE '[]'::jsonb END) c(v)
-               WHERE g.thought_id = p_source) l
+        FROM ob1_forget_stripped(NULL, p_source) l
         JOIN thoughts t ON t.id = l.child
-       WHERE t.id <> p_source
-         AND NOT COALESCE(jsonb_typeof(t.derived_from) = 'array' AND t.derived_from @> jsonb_build_array(p_source::text), false)
-         AND NOT EXISTS (SELECT 1 FROM thought_facets s WHERE s.thought_id = t.id AND s.kind = 'support' AND thought_facet_active(s))
+       WHERE NOT EXISTS (SELECT 1 FROM thought_facets s WHERE s.thought_id = t.id AND s.kind = 'support' AND thought_facet_active(s))
     ) d
    ORDER BY d.thought_id, d.set_no NULLS LAST
    LIMIT LEAST(GREATEST(COALESCE(p_limit, 500), 1), 2000)
 $$;
 
 COMMENT ON FUNCTION support_dependents(uuid, integer) IS
-  'What rests on a thought (SMD-3896): each active support record naming p_source, one row per entry (origin support, its relation, set_no — null for contradicts — and the facet), through thought_facets_support_sources_idx; and each thought but p_source itself whose derived_from names it and that has no active support record (origin derived_from, relation derived_from, set_no null: derived_from declares no set, listed, not judged, as the maintainer decided 2026-12-18), through 025''s idx_thoughts_derived_from, by the id as stored: every public writer stores it lower-case (032''s validate_derived_from), and an upper-case id a raw write stored is read by the view and support_of, which cast it, but not found here; and, for a forgotten p_source, each thought its forget stripped from derived_from with no active support record, read back from the ledger''s irreproducible[] (179, SMD-5472). Ordered by thought_id, then set_no (nulls last); p_limit clamped to 1..2000 (default 500). One level; find_derivatives (025) and derivation_descendants (063) are unchanged. STABLE. Migrations 173 / SMD-3896 and 179 / SMD-5472.';
+  'What rests on a thought (SMD-3896): each active support record naming p_source, one row per entry (origin support, its relation, set_no — null for contradicts — and the facet), through thought_facets_support_sources_idx; and each thought but p_source itself whose derived_from names it and that has no active support record (origin derived_from, relation derived_from, set_no null: derived_from declares no set, listed, not judged, as the maintainer decided 2026-12-18), through 025''s idx_thoughts_derived_from, by the id as stored: every public writer stores it lower-case (032''s validate_derived_from), and an upper-case id a raw write stored is read by the view and support_of, which cast it, but not found here; and, for a forgotten p_source, each thought its forget stripped from derived_from, with no write of it since and no active support record, read back through ob1_forget_stripped (179, SMD-5472). Ordered by thought_id, then set_no (nulls last); p_limit clamped to 1..2000 (default 500). One level; find_derivatives (025) and derivation_descendants (063) are unchanged. STABLE. Migrations 173 / SMD-3896 and 179 / SMD-5472.';

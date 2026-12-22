@@ -6457,7 +6457,7 @@ console.log("\n[23c] forget_thought's reply and fault: the item and proposal ids
   const rsc = rested.structuredContent as Record<string, unknown>;
   const read179 = normaliseForget({ ok: true, id: T, forgotten_at: "2026-11-16T00:00:00Z", removed: {}, support_dependents: [SD] });
   const readOld = normaliseForget({ ok: true, id: T, forgotten_at: "2026-11-16T00:00:00Z", removed: {} });
-  assert(new RegExp(`Resting on it by a support record, for you to review — each record still names it, read as forgotten, and the set it was in no longer stands: ${SD}`).test(rested.content[0].text)
+  assert(new RegExp(`Resting on it by a support record, for you to review — each record still names it, read as forgotten, so any set it was in no longer stands: ${SD}`).test(rested.content[0].text)
       && JSON.stringify(rsc.supportDependentIds) === JSON.stringify([SD]) && !/Resting on it by a support record/.test(plain.content[0].text)
       && read179.ok && JSON.stringify(read179.supportDependents) === JSON.stringify([SD]) && readOld.ok && JSON.stringify(readOld.supportDependents) === "[]",
     `the thoughts a support record rests on it by are said and carried as supportDependentIds; none, no line; a brain before 179's answer reads none (${JSON.stringify(rsc.supportDependentIds)})`);
@@ -6482,6 +6482,21 @@ console.log("\n[23c] forget_thought's reply and fault: the item and proposal ids
     }) as never }).forgetThought({ name: "op", scope: "write", keyHash: "h" } as never, { id: N, confirm: N } as never);
     assert(closed.ok && JSON.stringify(closed.value.notForgotten) === JSON.stringify([{ id: D, code: "FAILED" }]),
       `a forget's fault with the driver's code alone is FAILED with no errno (${JSON.stringify(closed.ok ? closed.value.notForgotten : closed)})`);
+  }
+  // A forget of a name that is two thoughts, each with its own support dependents (179, SMD-5472): the reply carries the
+  // union, sorted, since the ledger keeps neither copy's (review pass 1).
+  {
+    const { createCore: coreOver } = await import("./core/index.ts");
+    const N = "00000000-0000-4000-8000-0000000017e3", D = "00000000-0000-4000-8000-0000000017e4";
+    const S1 = "00000000-0000-4000-8000-0000000017f3", S2 = "00000000-0000-4000-8000-0000000017f2";
+    const two = await coreOver({ env: () => ({}) as never, door: "test", store: async () => ({
+      thoughtsNamed: async () => new Map([[N, N]]),
+      thoughtsKeyed: async () => [D],
+      clientKeyOf: async () => null,
+      forgetThought: async ({ id }: { id: string }) => ({ ok: true, ...evidence, id, itemIds: [], proposalIds: [], supportDependents: id === N ? [S1] : [S1, S2] }),
+    }) as never }).forgetThought({ name: "op", scope: "write", keyHash: "h" } as never, { id: N, confirm: N } as never);
+    assert(two.ok && JSON.stringify(two.value.supportDependents) === JSON.stringify([S2, S1].sort()) && JSON.stringify(two.value.alsoForgotten) === JSON.stringify([D]),
+      `a forget of two copies carries both copies' support dependents, once each and sorted (${JSON.stringify(two.ok ? two.value.supportDependents : two)})`);
   }
   // A forget whose name is three thoughts: the first forgotten, the second refused REPLAYING, the third a fault — each
   // its own transaction, so the first stays forgotten and the other two are named, not lost (review pass 2).

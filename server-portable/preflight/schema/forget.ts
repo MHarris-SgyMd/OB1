@@ -36,8 +36,11 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "ledgerReme
                    (SELECT EXISTS (SELECT 1 FROM unnest(COALESCE(p.proconfig, '{}')) c WHERE c LIKE 'search_path=%pg_temp')
                       FROM pg_proc p WHERE p.oid = to_regprocedure('public.forget_thought(uuid, jsonb, boolean)')) AS pinned,
                    CASE WHEN to_regprocedure('public.forget_thought(uuid, jsonb, boolean)') IS NULL THEN NULL
-                        ELSE has_function_privilege('public.forget_thought(uuid, jsonb, boolean)', 'EXECUTE') END AS may`)
-      .then((r) => r as { has_144: boolean; definer: boolean | null; pinned: boolean | null; may: boolean | null }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+                        ELSE has_function_privilege('public.forget_thought(uuid, jsonb, boolean)', 'EXECUTE') END AS may,
+                   -- 179 (SMD-5472): its helper stands, and the wrapper is 179's, listing the support dependents.
+                   to_regprocedure('public.ob1_forget_stripped(uuid, uuid)') IS NOT NULL AS has_179,
+                   (SELECT p.prosrc LIKE '%ob1:forget-lists-support-dependents%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.forget_thought(uuid, jsonb, boolean)')) AS lists_179`)
+      .then((r) => r as { has_144: boolean; definer: boolean | null; pinned: boolean | null; may: boolean | null; has_179: boolean; lists_179: boolean | null }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
     const fd = Array.isArray(fRows) ? fRows[0] : null;
     if (!fd) {
       add("forget definer", "warn", `could not verify: ${(fRows as Error).message}`, "The check reads forget_thought in pg_proc; the message says why it failed.");
@@ -46,6 +49,9 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "ledgerReme
     } else if (fd.definer !== true || fd.pinned !== true) {
       add("forget definer", "warn", "forget_thought runs as its caller, not its owner: a re-applied 139 put its body back in place of 144's SECURITY DEFINER wrapper, so the forget tool fails for any role but the owner's, naming the first store it may not touch",
           ledgerRemedy("144", "Re-apply db/migrations/144_forget_thought_definer.sql."));
+    } else if (fd.has_179 && fd.lists_179 !== true) {
+      add("forget definer", "warn", "forget_thought is 144's wrapper where 179 stands: a re-applied 144 put it back, so a forget runs as its owner but names no thought whose support record rests on the forgotten one (support_dependents), and nobody is told to review those",
+          ledgerRemedy("179", "Apply db/migrations/179_forget_and_support.sql."));
     } else if (fd.may !== true) {
       add("forget definer", "warn", "the server's role holds no EXECUTE on forget_thought: the forget tool fails naming the function, and nothing else does",
           "Grant the server group (SMD-1723): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups server (db/README.md, Grants for a capturing role).");
