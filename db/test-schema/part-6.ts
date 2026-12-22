@@ -6333,10 +6333,48 @@ console.log("\n[162] Migration 179: forget_thought and support records (SMD-5472
     assert(read(k7) === `${X7}:standing` && !(await dependents(S7)).some((x) => x.startsWith(K7)),
       `the strip is the forget's own event, not the last removal: a source written back and dropped again by later writes is let go (${read(k7)})`);
 
+    // Review pass 3. (a) The exemption asks that the other forget listed this child: C from [A8, B8, X8]; forget A8;
+    // then, in one transaction, C's derived_from set to [X8] (dropping B8) and B8 forgotten, whose ledger row does not
+    // list C. The write is a later write for A8 all the same: C reads X8 alone. (b) The strip is the forget's own,
+    // inserted before its delete of the source: in one transaction, forget A9, write it back to K9 with B9, then write
+    // B9 alone; and, in another, drop A10 from K10, write it back, then forget it. K9 reads B9 (both writes after the
+    // strip); K10 reads B10 and A10 forgotten (the writes before it). (c) A thought deleted before its forget: the
+    // strip is the last removal at its time, and the child reads it forgotten.
+    const [A8, B8, X8] = [await thought("a first source of C"), await thought("a second source of C"), await thought("what C keeps")];
+    const C8 = await thought("C, derived from three", { derived_from: [A8, B8, X8] });
+    await forget(A8);
+    await db.transaction(async (tx) => {
+      await tx.query(`UPDATE thoughts SET derived_from = $2::jsonb WHERE id = $1::uuid`, [C8, J_([X8])]);
+      await tx.query(`SELECT forget_thought($1::uuid, $2::jsonb)`, [B8, ACT]);
+    });
+    const [A9, B9, A10, B10] = [await thought("a source forgotten, then written back"), await thought("K9's kept source"), await thought("a source dropped, written back, then forgotten"), await thought("K10's kept source")];
+    const K9 = await thought("K9", { derived_from: [A9, B9] });
+    const K10 = await thought("K10", { derived_from: [A10, B10] });
+    await db.transaction(async (tx) => {
+      await tx.query(`SELECT forget_thought($1::uuid, $2::jsonb)`, [A9, ACT]);
+      await tx.query(`UPDATE thoughts SET derived_from = $2::jsonb WHERE id = $1::uuid`, [K9, J_([A9, B9])]);
+      await tx.query(`UPDATE thoughts SET derived_from = $2::jsonb WHERE id = $1::uuid`, [K9, J_([B9])]);
+    });
+    await db.transaction(async (tx) => {
+      await tx.query(`UPDATE thoughts SET derived_from = $2::jsonb WHERE id = $1::uuid`, [K10, J_([B10])]);
+      await tx.query(`UPDATE thoughts SET derived_from = $2::jsonb WHERE id = $1::uuid`, [K10, J_([A10, B10])]);
+      await tx.query(`SELECT forget_thought($1::uuid, $2::jsonb)`, [A10, ACT]);
+    });
+    const G11 = await thought("a source deleted, then forgotten, under a digest");
+    const K11 = await thought("K11", { derived_from: [G11] });
+    await db.query(`SELECT delete_thought($1::uuid, $2::jsonb)`, [G11, ACT]);
+    await forget(G11);
+    const [c8, k9, k10, k11] = [await of(C8), await of(K9), await of(K10), await of(K11)];
+    assert(read(c8) === `${X8}:standing` && read(k9) === `${B9}:standing` && read(k10) === `${B10}:standing ${A10}:forgotten` && read(k11) === `${G11}:forgotten`
+        && !(await dependents(A8)).some((x) => x.startsWith(C8)) && !(await dependents(A9)).some((x) => x.startsWith(K9)) && (await dependents(A10)).includes(`${K10}:derived_from`),
+      `the exemption only for a forget that listed the child (C ${read(c8)}); the strip the forget's own, before its delete: written back and dropped after it (K9 ${read(k9)}), dropped and written back before it (K10 ${read(k10)}); a source deleted before its forget (K11 ${read(k11)})`);
+
     // The helper runs as its owner, its search_path pinned, EXECUTE PUBLIC's: a role with no privilege on the audit log
     // reads support_of through it, and one with none on the ledger reads support_dependents.
     const hp = await one<{ def: boolean; cfg: string[] | null; pub: boolean; c: string }>(
       `SELECT p.prosecdef AS def, p.proconfig AS cfg, has_function_privilege('public', p.oid, 'EXECUTE') AS pub, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid = 'ob1_forget_stripped(uuid, uuid)'::regprocedure`);
+    const pair = await one<{ def: boolean; cfg: string[] | null; pub: boolean }>(
+      `SELECT p.prosecdef AS def, p.proconfig AS cfg, has_function_privilege('public', p.oid, 'EXECUTE') AS pub FROM pg_proc p WHERE p.oid = 'ob1_forget_pair_stands(uuid, uuid, timestamptz)'::regprocedure`);
     const ROLE = "ob1_162_reader";
     await db.exec(`DROP ROLE IF EXISTS ${ROLE}; CREATE ROLE ${ROLE}; GRANT SELECT ON thoughts, thought_facets, ob1_superseded_by, thought_forgotten, subject_repo_settings TO ${ROLE}`);
     let asReader = "";
@@ -6355,9 +6393,9 @@ console.log("\n[162] Migration 179: forget_thought and support records (SMD-5472
       });
     } catch (e) { depAsReader = `raised: ${(e as Error).message.split("\n")[0]}`; }
     await db.exec(`DROP OWNED BY ${ROLE}; DROP ROLE ${ROLE}`);
-    assert(hp.def && tempLast(hp.cfg) && hp.pub && /Migration 179 \/ SMD-5472\.$/.test(hp.c)
+    assert(hp.def && tempLast(hp.cfg) && hp.pub && !pair.def && tempLast(pair.cfg) && pair.pub && /Migration 179 \/ SMD-5472\.$/.test(hp.c)
         && asReader === `${B}:standing ${Af}:forgotten` && depAsReader === J_([`${Z}:derived_from`]),
-      `ob1_forget_stripped runs as its owner, pinned, PUBLIC's: a role with no audit privilege reads support_of (${asReader}), one with no ledger privilege support_dependents (${depAsReader})`);
+      `ob1_forget_stripped runs as its owner, pinned, PUBLIC's; ob1_forget_pair_stands, which it calls, as its caller, pinned: a role with no audit privilege reads support_of (${asReader}), one with no ledger privilege support_dependents (${depAsReader})`);
 
     // A thought deleted before its forget (gone): the answer still lists the records resting on it.
     const Gd = await thought("a source deleted, then forgotten");

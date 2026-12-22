@@ -2766,7 +2766,7 @@ either. 144's wrapper is carried whole with the one step after the body, its
 ledger's branch; a GIN index on the ledger's `irreproducible[]` serves
 `support_of`. Preflight's forget definer and support rows warn where 144 or
 173 applied by hand put an older body back, and every remedy that applies 144
-or 173 names 179 after it. Needs 008, 042, 139, 144 and 173, refusing by name
+or 173 names 179 after it. Needs 008, 042, 050, 139, 144 and 173, refusing by name
 without them; a re-apply is a no-op. test-schema [162].
 
 Migration 177 answers what correcting a thought touches (SMD-3897 PR 1). What
@@ -2866,8 +2866,8 @@ and, for a thought with no record, each `derived_from` element in no set
 states and reads the thought unknown; an element naming the thought itself or
 not a thought id is left out (each cast guarded, so a raw non-id never makes a
 read throw), and one with nothing left reads none; no stored row changes. A
-forgotten source falls in a record but vanishes from a `derived_from` reading,
-which 139 strips (SMD-5472). `support_dependents(source, limit)` is the reverse
+forgotten source falls in a record, and since 179 reads forgotten in a
+`derived_from` reading too, read back from the ledger (SMD-5472). `support_dependents(source, limit)` is the reverse
 lookup, through a GIN index on the entries and 025's index on `derived_from`
 (an id as stored: an upper-case one a raw write left is not found there). The new
 **support** grant group holds the writes and the view. Needs 016, 025, 042, 053,

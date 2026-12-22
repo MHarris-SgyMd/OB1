@@ -710,6 +710,7 @@ const FUNCTIONS = [
   "thought_impact(uuid, text, integer, integer, text, integer)",
   // 179 (SMD-5472): the sources a forget stripped that stand stripped, run as its owner.
   "ob1_forget_stripped(uuid, uuid)",
+  "ob1_forget_pair_stands(uuid, uuid, timestamp with time zone)",
 ];
 
 /**
