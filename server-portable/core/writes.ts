@@ -294,8 +294,9 @@ function groundingProblem(g: Grounding, reader: boolean): Refusal | null {
   if (badCite !== undefined) return { code: "REFUSED_CITES_SHAPE", retryable: false, value: badCite };
   if (!reader) {
     if (g.stance === "inferred") return { code: "REFUSED_GROUNDING_SCOPE", retryable: false, argument: "stance" };
-    if (g.cites !== undefined) return { code: "REFUSED_GROUNDING_SCOPE", retryable: false, argument: "cites" };
-    if (g.allow_ungrounded !== undefined) return { code: "REFUSED_GROUNDING_SCOPE", retryable: false, argument: "allow_ungrounded" };
+    // What a reader may send and declares nothing — an empty cites, the override false — is no refusal (review pass 3).
+    if (g.cites?.length) return { code: "REFUSED_GROUNDING_SCOPE", retryable: false, argument: "cites" };
+    if (g.allow_ungrounded === true) return { code: "REFUSED_GROUNDING_SCOPE", retryable: false, argument: "allow_ungrounded" };
   }
   return null;
 }

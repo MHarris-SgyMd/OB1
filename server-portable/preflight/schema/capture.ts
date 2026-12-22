@@ -152,11 +152,12 @@ const THEN_173 = " Then apply db/migrations/173_support_records.sql — it last 
 
 /**
  * 183 (SMD-1733) last defines validate_write_event, the write event's shape rule every writer calls, which 046 holds:
- * 046 applied by hand alone puts back a validator without the grounding rule, so a write that declares its content
- * inferred lands with nothing it rests on. So 046's remedy names 183 last, where 183 stands (ob1_write_event_grounded)
+ * 046 applied by hand alone puts back a validator without the grounding rule and without its override key: the server
+ * still refuses an inferred write resting on nothing, but one the override lets through fails on the unknown key, and a
+ * raw SQL writer's inferred write lands ungrounded. So 046's remedy names 183 last, where 183 stands (ob1_write_event_grounded)
  * and the ledger, if read, records it.
  */
-export const THEN_183 = " Then apply db/migrations/183_grounding_rule.sql — it last defines validate_write_event, which 046 also holds, so 046 applied alone puts back a validator that lets a write declaring its content inferred land with nothing it rests on";
+export const THEN_183 = " Then apply db/migrations/183_grounding_rule.sql — it last defines validate_write_event, which 046 also holds, so 046 applied alone puts back a validator without the grounding rule, under which a write the override lets through fails on a key the shape does not have and a raw SQL writer's inferred write lands with nothing it rests on";
 
 /**
  * 179 (SMD-2011) last defines the audit trigger and the projector, on 060's bodies with the valid window in the diff

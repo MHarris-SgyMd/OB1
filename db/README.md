@@ -485,7 +485,7 @@ and it stamps `backfilled_at`. Preflight's `audit events` counts the keys and
 rows still waiting. `source` keeps its name and now carries one vocabulary, the
 row's own `metadata.source`. The event rides `p_payload.event` on both
 inserting `upsert_thought` forms and a tenth, defaulted `p_event` on
-`update_thought`. Over MCP one key is sent: `capture_thought`'s `trust` (SMD-1724), the content's trust as the write declares it, which since 073 is also the row's (`metadata.trust`, below); nothing sends the rest yet (SMD-1725, 1733).
+`update_thought`. Over MCP `capture_thought` sends `trust` (SMD-1724), the content's trust as the write declares it, which since 073 is also the row's (`metadata.trust`, below); since 183 `capture_thought` and `update_thought` send `stance` and `cites` too (SMD-1733); the window is not sent yet (SMD-1725).
 
 Migration 049 widens `ob1_agent_keys.scope`'s CHECK from `read, write` to
 `read, write, capture` (dropping every CHECK on the column first, whatever name a
@@ -2782,7 +2782,7 @@ test-schema [164], test-live [6m].
 Migration 183 is the grounding rule (SMD-1733). 046 put a stance (`stated`,
 `retrieved`, `inferred`) and `cites` on the write event, and nothing asked an
 inference to cite. `validate_write_event` (046's, carried whole; the one copy
-of the event's shape rule every writer calls) now refuses an event that
+of the event's shape rule, which the write functions call) now refuses an event that
 declares `inferred` with no cites, SQLSTATE `OB007` (`OB005` and `OB006` are
 139's), its message beginning `UNGROUNDED`. One new key, `allow_ungrounded` (a
 boolean), lets such a write through where its evidence is outside the brain;

@@ -3496,7 +3496,7 @@ else {
   // said 055 last defined the refusal trigger and named nothing after 060).
   const audit046Fix = fix(reapplied025.out, "audit events");
   assert([...audit046Fix.matchAll(/db\/migrations\/(\d{3})_\w+\.sql/g)].map((m) => m[1]).join(" ") === "046 055 060 073 080 148 139 144 181 162 179 183"
-      && /Then apply db\/migrations\/183_grounding_rule\.sql — it last defines validate_write_event, which 046 also holds, so 046 applied alone puts back a validator that lets a write declaring its content inferred land with nothing it rests on/.test(audit046Fix)
+      && /Then apply db\/migrations\/183_grounding_rule\.sql — it last defines validate_write_event, which 046 also holds, so 046 applied alone puts back a validator without the grounding rule, under which a write the override lets through fails on a key the shape does not have/.test(audit046Fix)
       && /Then apply db\/migrations\/055_capture_event_payload\.sql and db\/migrations\/060_append_then_project\.sql — 055 puts the payload arm in the amendment gate and 060 last defines the audit trigger, which 046 also holds, so 046 alone puts back a trigger that records no payload and a gate with no payload arm\. Then apply db\/migrations\/073_/.test(audit046Fix)
       && /— 139 last defines the refusal trigger [^\n]* so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks\. Then apply db\/migrations\/181_forget_and_support\.sql — it last defines forget_thought[^\n]*?\. Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]* \(bun migrate\.ts --reapply runs every file in order\)\.\s*$/.test(audit046Fix)
       && !/055 last defines/.test(audit046Fix),
@@ -3511,6 +3511,15 @@ else {
   assert(/!  grounding rule\s+validate_write_event is 046's where 183 stands: a re-applied 046 put it back, so a write the override \(allow_ungrounded\) lets through fails on a key the event's shape does not have, and a raw SQL writer's inferred write lands with nothing it rests on/.test(pre055.out)
       && /Apply db\/migrations\/183_grounding_rule\.sql\./.test(row(pre055.out, "grounding rule") + fix(pre055.out, "grounding rule")),
     `…and 046 re-applied over 183 puts back a validator without the grounding rule: the grounding rule row warns, naming 183 (${row(pre055.out, "grounding rule").trim().slice(0, 240)})`);
+  // …and with 183's function gone too, the brain reads as one before 183: a skip naming 183 (review pass 2; pass 3 moved
+  // it here, under 046's validator, where it is that brain's).
+  {
+    await claims.unsafe(`ALTER FUNCTION ob1_write_event_grounded(jsonb, boolean) RENAME TO ob1_write_event_grounded_held`);
+    let before183: Awaited<ReturnType<typeof run>>;
+    try { before183 = await run(SQL_ENV); } finally { await claims.unsafe(`ALTER FUNCTION ob1_write_event_grounded_held(jsonb, boolean) RENAME TO ob1_write_event_grounded`); }
+    assert(/·  grounding rule\s+not checked — ob1_write_event_grounded does not exist \(migration 183 not applied\)/.test(before183.out),
+      `the grounding rule row is a skip on a brain before 183 (046's validator, no 183 function) (${row(before183.out, "grounding rule").trim().slice(0, 160)})`);
+  }
   assert(/!  audit events\s+046's event shape present and every key classified, but the audit trigger's body is from before 055 \(migration 055 not yet applied, or 046 re-applied by hand\): a capture records no content and an update no key move/.test(pre055.out) && /Apply db\/migrations\/055_capture_event_payload\.sql\. Then apply db\/migrations\/060_append_then_project\.sql — it last defines the audit trigger 055 also holds/.test(pre055.out),
          "…046 re-applied over 055 puts a trigger back that records no payload: the event check warns beside the census — the kind and the event are recorded, the content is not — naming 055 then 060 and both causes (SMD-2115, SMD-2116)");
   // The files a remedy line names, in its order, by number. 046 and 055 each
@@ -4230,14 +4239,15 @@ else {
   assert(pre046Files.length === 12 && pre046Files[8] === "db/migrations/181_forget_and_support.sql" && pre046Files[11] === "db/migrations/183_grounding_rule.sql"
       && /✓  grounding rule\s+validate_write_event refuses a write that declares its content inferred/.test(afterRemedy.out) && /✓  audit events\s+046's event shape present/.test(afterRemedy.out) && /✓  window pass/.test(afterRemedy.out) && /ob1:audit-amend-redacts-forgotten-only/.test(gate) && definer === true,
     `…and the remedy's ${pre046Files.length} files, applied in its order, put the column and the trigger back (060's body over 055's over 046's — SMD-2115, SMD-2116), the refusal trigger 139's with the redact arm and forget_thought 181's (144's wrapper), run as its owner, and 179's window pass row ok (SMD-5098, SMD-2011; gate ${/ob1:audit-amend-redacts-forgotten-only/.test(gate) ? "139's" : "not 139's"}, definer ${definer})`);
-  // SMD-1733 (183): the rule's function gone, as on a brain before 183 — the grounding rule row is a skip, naming 183
-  // (review pass 2: no row read the branch).
+  // SMD-1733 (183): the rule's function gone while 183's validator stands, which calls it — every write carrying an
+  // event fails: a failure naming 183 (review pass 3: it read as a brain before 183, a skip).
   {
     await claims.unsafe(`ALTER FUNCTION ob1_write_event_grounded(jsonb, boolean) RENAME TO ob1_write_event_grounded_held`);
-    let before183: Awaited<ReturnType<typeof run>>;
-    try { before183 = await run(SQL_ENV); } finally { await claims.unsafe(`ALTER FUNCTION ob1_write_event_grounded_held(jsonb, boolean) RENAME TO ob1_write_event_grounded`); }
-    assert(/·  grounding rule\s+not checked — ob1_write_event_grounded does not exist \(migration 183 not applied\)/.test(before183.out),
-      `the grounding rule row is a skip on a brain without 183's function, naming 183 (${row(before183.out, "grounding rule").trim().slice(0, 160)})`);
+    let helperGone: Awaited<ReturnType<typeof run>>;
+    try { helperGone = await run(SQL_ENV); } finally { await claims.unsafe(`ALTER FUNCTION ob1_write_event_grounded_held(jsonb, boolean) RENAME TO ob1_write_event_grounded`); }
+    assert(/✗  grounding rule\s+validate_write_event is 183's but ob1_write_event_grounded does not exist: every write that carries a write event \(a trust or a stance\) fails calling it/.test(helperGone.out)
+        && /183_grounding_rule\.sql/.test(fix(helperGone.out, "grounding rule")),
+      `183's validator without its rule's function fails the grounding rule row, naming 183 (${row(helperGone.out, "grounding rule").trim().slice(0, 160)})`);
   }
   // SMD-2011 (179): the window queue's oldest row a day old says nothing drains it — a warning naming sleep and its
   // groups; the same row fresh is ok, its age said; the queue empty reads empty.

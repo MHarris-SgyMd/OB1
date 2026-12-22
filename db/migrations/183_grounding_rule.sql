@@ -14,7 +14,9 @@
 --
 -- WHAT (the maintainer's decisions, 2026-12-22)
 --   1. validate_write_event (046's, carried whole, the one copy of the event's
---      shape rule every writer calls) refuses an event whose stance is
+--      shape rule, which upsert_thought and update_thought call: a raw write
+--      that sets ob1.event by hand is held to 046's stance CHECK alone, as it
+--      was) refuses an event whose stance is
 --      inferred and whose cites are empty, SQLSTATE OB007 (OB005 and OB006
 --      are 139's), its message beginning UNGROUNDED.
 --   2. The event gains one key, allow_ungrounded (a boolean, write scope at

@@ -7355,13 +7355,13 @@ console.log("\n[166] Migration 183: the grounding rule (SMD-1733) — validate_w
       `update_thought refuses an ungrounded inference, the text left as it was; an edit that changes nothing and declares inferred with cites is recorded, an audit event with its stance and cites (${refusedEdit.slice(0, 60)}; ${restated.n - editAudits} event)`);
 
     // A re-apply is a no-op: both bodies, their comments and settings.
-    const bodies = async () => J_(await q(`SELECT p.oid::regprocedure::text AS f, p.prosrc, p.provolatile, p.proconfig, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p
+    const bodies = async () => J_(await q(`SELECT p.oid::regprocedure::text AS f, p.prosrc, p.provolatile, p.proconfig, p.proacl::text AS acl, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p
                                              WHERE p.oid IN ('validate_write_event(jsonb)'::regprocedure, 'ob1_write_event_grounded(jsonb, boolean)'::regprocedure) ORDER BY 1`));
     const b0 = await bodies();
     let reapplied: string;
     try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
     assert(reapplied === file && (await bodies()) === b0 && (await functionsNamed("validate_write_event")) === 1,
-      `a re-apply is a no-op: both bodies, their volatility, settings and comments (${reapplied.slice(0, 80)})`);
+      `a re-apply is a no-op: both bodies, their volatility, settings, grants and comments (${reapplied.slice(0, 80)})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
   } finally {

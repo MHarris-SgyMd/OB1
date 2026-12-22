@@ -397,6 +397,11 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "gateBehind
       add("grounding rule", "warn", `could not verify: ${g.message}`, "The check reads validate_write_event in pg_proc; the message says why it failed.");
     } else if (g.asks === null) {
       add("grounding rule", "skip", "not checked — validate_write_event does not exist (the audit events row names 046)");
+    } else if (!g.has_183 && g.asks) {
+      // 183's validator stands and its rule's function does not (review pass 3): every write carrying an event — a
+      // trust, a stance — fails calling it.
+      add("grounding rule", "fail", "validate_write_event is 183's but ob1_write_event_grounded does not exist: every write that carries a write event (a trust or a stance) fails calling it",
+          ledgerRemedy("183", "Apply db/migrations/183_grounding_rule.sql."));
     } else if (!g.has_183) {
       add("grounding rule", "skip", "not checked — ob1_write_event_grounded does not exist (migration 183 not applied): a write the override (allow_ungrounded) lets through fails on a key the event's shape does not have");
     } else if (!g.asks) {

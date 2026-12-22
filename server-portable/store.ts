@@ -3265,10 +3265,10 @@ export function captureEnvelope(
   lineage?: Lineage,
   /**
    * Migration 046's write event (SMD-1730), `p_payload.event`: what the write
-   * declares about itself, which validate_write_event checks. The server
-   * declares one key, the content's trust (SMD-1724), which 073 clamps to the
-   * key's kind — a lowering stands, a raise is filed as a claim. Absent: no
-   * `event` key, the key's trust.
+   * declares about itself, which validate_write_event checks: the content's
+   * trust (SMD-1724), which 073 clamps to the key's kind — a lowering stands, a
+   * raise is filed as a claim — and since 183 the stance, the cites and the
+   * override (SMD-1733, writeEventOf). Absent: no `event` key, the key's trust.
    */
   event?: WriteEvent,
   /**

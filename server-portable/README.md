@@ -2978,7 +2978,9 @@ for it, over REST (in the body) and MCP alike:
   (`REFUSED_GROUNDING_SCOPE`, 403, naming the `argument`): its answer would say whether
   a thought it named exists.
 - **The reply** carries `grounding: {stance, restsOn, ungrounded}` when the write
-  declared a stance or cites (`stance` null for cites alone); over MCP a line says it, and the override's line starts `Note:`.
+  declared a stance or cites (`stance` null for cites alone). Over MCP a capture's reply
+  says it on a line of its own, the override's starting `Note:`; an edit's says it in
+  the parentheses of its `Updated …` line.
   The audit event keeps the stance and what the write rests on; an inferred event with
   no cites is one the override let through, which nothing else writes.
 - **An edit** with a stance or cites and nothing else to change is recorded as a
@@ -3189,7 +3191,8 @@ Claude Code, VS Code and Codex show the model `structuredContent` alone when it 
   capture and by an edit's patch alike (`plugin_key` with the `plugin`, SMD-5384); an edit's patch's `source` is
   capture's alphabet once trimmed and lower-cased, and stored so, or null (`bad_source`)), `REFUSED_SOURCE_RESERVED`
   (with the `source`: `linear`, the board's, SMD-3600, or a plugin's name, with the `plugin`, SMD-5384), SMD-1978's pointer
-  codes (`DERIVED_FROM_MISSING` with a reader's `positions`, a reader's `REFUSED_SUPERSEDES_UNKNOWN`,
+  codes (`DERIVED_FROM_MISSING` with a reader's `positions`, a reader's `REFUSED_SUPERSEDES_UNKNOWN`, the grounding
+  rule's `UNGROUNDED`, `CITES_MISSING`, `REFUSED_CITES_SHAPE` and `REFUSED_GROUNDING_SCOPE`, SMD-1733,
   `SUPERSEDES_UNJUDGED`; a capture-only key's `supersedes` it cannot prove its
   own is dropped, not refused, SMD-2473, and a thought another key or board-sync
   has since taken, or that something already supersedes, is not its own, a

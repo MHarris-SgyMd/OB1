@@ -2555,7 +2555,7 @@ function groundingRefusal(r: Refusal, what: "capture" | "edit"): string | null {
   switch (r.code) {
     case "UNGROUNDED":
       if (r.sourcesMissing?.length) return `Refused (UNGROUNDED): the ${what} declares its content \`inferred\`, and the support record's source${r.sourcesMissing.length > 1 ? "s" : ""} ${r.sourcesMissing.join(", ")} name${r.sourcesMissing.length > 1 ? "" : "s"} no thought, so it names nothing it was inferred from. ${nothing} Name sources that exist.`;
-      return `Refused (UNGROUNDED): the ${what} declares its content \`inferred\` and names nothing it was inferred from. ${nothing} Name the thoughts you inferred it from in \`cites\` (or \`derived_from\`, or a support record), declare it \`stated\` if it is a fact said rather than a conclusion, or pass \`allow_ungrounded: true\` where the evidence is outside the brain.`;
+      return `Refused (UNGROUNDED): the ${what} declares its content \`inferred\` and names nothing it was inferred from. ${nothing} Name the thoughts you inferred it from in \`cites\`${what === "capture" ? " (or \`derived_from\`, or a support record)" : " (or a support record)"}, declare it \`stated\` if it is a fact said rather than a conclusion, or pass \`allow_ungrounded: true\` where the evidence is outside the brain.`;
     case "REFUSED_CITES_SHAPE": return `Refused: every \`cites\` entry must be a thought id (the ID: line of a search result) or the client_key a thought keeps, not "${r.value.slice(0, 40)}". ${nothing}`;
     case "CITES_MISSING": return r.named.length
       ? `Refused: ${r.named.map((n) => `cites[${n.position}] (${n.id})`).join(", ")} name${r.named.length > 1 ? "" : "s"} no thought. ${nothing} Each entry must be an existing thought id (the ID: line of a search result).`
@@ -2729,9 +2729,11 @@ function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edi
  * loudly, an inferred write the override let through with none. Cites sent with no stance: what it rests on alone.
  */
 function groundingClause(g: GroundingReport): string {
-  if (g.ungrounded) return "recorded as inferred with nothing it rests on in the brain — let through by allow_ungrounded, as its audit event says";
+  // "declared", not "recorded" (review pass 3): a capture-only key's re-capture of a text already held writes no event
+  // (080's keep), and its reply must read as a fresh capture's.
+  if (g.ungrounded) return "declared inferred with nothing it rests on in the brain — let through by allow_ungrounded, as its audit event says";
   const rests = `resting on ${g.restsOn} thought${g.restsOn === 1 ? "" : "s"}`;
-  return g.stance === null ? `recorded as ${rests}` : `recorded as ${g.stance}${g.restsOn ? `, ${rests}` : ""}`;
+  return g.stance === null ? `declared ${rests}` : `declared ${g.stance}${g.restsOn ? `, ${rests}` : ""}`;
 }
 
 /** capture_thought's value: the id, what the text was (a reader's only), and whether the vector's call was made. */
@@ -2908,7 +2910,7 @@ export function renderCapture(o: Outcome<Captured>): Reply {
     }
     const supported = supportLine(v.support, "capture");
     // The grounding (SMD-1733), its own line: the override's is loud on purpose.
-    if (v.grounding) confirmation += `\n${v.grounding.ungrounded ? "Note: " : ""}${groundingClause(v.grounding).replace(/^r/, "R")}.`;
+    if (v.grounding) confirmation += `\n${v.grounding.ungrounded ? "Note: " : ""}${groundingClause(v.grounding).replace(/^d/, "D")}.`;
     return supported ? `${confirmation}\n\n${supported}` : confirmation;
   }, captureRefusal, safeCapture);
 }
