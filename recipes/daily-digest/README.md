@@ -123,8 +123,12 @@ DAILY DIGEST -- CREDENTIAL TRACKER
 --------------------------------------
 
 FROM YOUR DAEMONIC BRAIN SETUP
-  Postgres URL:          ____________
-  OpenRouter API key:    ____________
+  Brain REST URL:        ____________  (BRAIN_URL — https://<brain-host>/api)
+  Brain access key:      ____________  (BRAIN_KEY — read-scoped, the server's own)
+
+PROVIDER KEY (for generating the summary)
+  OpenRouter API key:    ____________  (your brain's own, if it runs hosted
+                                        models; else a new one)
 
 DELIVERY METHOD
   Email service (Resend/SendGrid): ____________

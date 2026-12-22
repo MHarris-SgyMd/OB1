@@ -31,9 +31,9 @@ The stable `canonical_agent_id` is deliberately separate from each key hash. Tha
 PER-AGENT IDENTITY -- CREDENTIAL TRACKER
 ----------------------------------------
 
-SUPABASE (from your Open Brain setup)
-  Project URL:           ____________
-  Secret key:            ____________
+FROM YOUR DAEMONIC BRAIN SETUP
+  Postgres URL:          ____________  (DATABASE_URL — for psql and migrate.ts)
+  Your server's role:    ____________  (the <role> for migrate.ts --grant)
 
 AGENT KEYS (raw values are shown once, then stored only in your secret manager)
   Agent label:           ____________

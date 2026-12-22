@@ -20,16 +20,21 @@ Copy this block into a text editor and fill it in as you go.
 RECIPE NAME -- CREDENTIAL TRACKER
 --------------------------------------
 
-FROM YOUR OPEN BRAIN SETUP
-  Project URL:           ____________
-  Secret key:            ____________
-  OpenRouter API key:    ____________
+FROM YOUR DAEMONIC BRAIN SETUP (only the lines your recipe reads)
+  Postgres URL:          ____________  (DATABASE_URL — for a schema or a db/ script)
+  Brain REST URL:        ____________  (BRAIN_URL — e.g. http://127.0.0.1:8000/api)
+  Brain access key:      ____________  (BRAIN_KEY — the scope your recipe needs)
+
+PROVIDER KEY (only if your recipe calls a hosted model)
+  OpenRouter API key:    ____________  (your brain's own, if it runs hosted models)
 
 GENERATED DURING SETUP
   (list recipe-specific values: API keys, file paths, etc.)
 
 --------------------------------------
 ```
+
+List only what your recipe reads, by the environment name it reads it as, under the place the reader gets it: their brain's setup, a provider, or another integration's app (a heading of its own, such as `FROM YOUR SLACK CAPTURE APP`). A recipe that works through the AI client's brain connector lists `Daemonic Brain MCP server connected: yes / no` in place of the brain's lines.
 
 ## Steps
 
