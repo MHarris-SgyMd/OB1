@@ -428,10 +428,11 @@ export function brainHelpers(db: Brain) {
    * Run `body` with the walk's HNSW index dropped, then build it again from its
    * own definition. Grown a row at a time the graph was most of [8c]–[8e]'s run
    * time, and a VACUUM under it repaired it at length (SMD-2097: 28.6 s to load
-   * [8c] with it, 1.2 s without, 4.8 s to build it after). A section whose call
-   * walks runs ANALYZE after it, so the planner reads the rows loaded here and
-   * the walk reads this index (SMD-2151); the rebuild keeps the shipped state,
-   * which [8e] reads back against the first definition read here.
+   * [8c] with it, 1.2 s without, 4.8 s to build it after). A section that
+   * needs a walk to read this index runs ANALYZE after it, or pins the plan, so
+   * the planner does not answer from an earlier section's statistics with a
+   * sort (SMD-2151); the rebuild keeps the shipped state, which [8e] reads back
+   * against the first definition read here.
    */
   async function withoutWalkIndex(body: () => Promise<void>): Promise<void> {
     const def = (await db.query<{ def: string }>(`SELECT pg_get_indexdef('thoughts_embedding_idx'::regclass) AS def`)).rows[0].def;

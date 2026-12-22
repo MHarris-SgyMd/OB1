@@ -1685,8 +1685,8 @@ console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoug
   });
   await db.query(`INSERT INTO thought_chunks (thought_id, chunk_index, content, embedding) VALUES ($1::uuid, 0, 'the page''s one window', $2::vector)`, [chunky.id, walkQs[1]]);
   // The statistics a brain in use has. Without them the walk was planned from
-  // an earlier section's statistics as a bitmap and a sort, an exact answer,
-  // and never walked the index (SMD-2151).
+  // an earlier section's statistics as a sort over thoughts_trust_rank_idx, an
+  // exact answer, and never walked the index (SMD-2151).
   await db.exec(`ANALYZE thoughts`);
   const opCount = (await one<{ c: number }>(`SELECT count(*)::int AS c FROM thoughts WHERE metadata->>'trust' = 'operator'`)).c;
   assert(opCount > 1000, `${opCount} operator rows, above the 1,000-row exact threshold: min_trust operator takes the walk`);
