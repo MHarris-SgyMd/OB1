@@ -823,7 +823,7 @@ console.log("\n[64] Migration 070: a proposal standing on a lineage pair is visi
   const spelledInPreflight = () => ["preflight.ts", ...readdirSync(join(PREFLIGHT, "preflight"), { recursive: true }).map(String).filter((f) => f.endsWith(".ts")).map((f) => join("preflight", f))]
     .reduce((n, f) => n + readFileSync(join(PREFLIGHT, f), "utf8").split(PREDICATE).length - 1, 0);
   assert(spelled("../server-portable/proposal-review.ts") === 1 && spelled("consolidate-review.ts") === 1 && spelledInPreflight() === 1 && (await src(SIG)).split("COALESCE(n.derived_from @> jsonb_build_array(o.id::text), false)").length - 1 === 2,
-    `the TypeScript readers spell 066's predicate as the body does — once each in proposal-review.ts (the accept guard), consolidate-review.ts (--status, since SMD-4313) and preflight (the lineage census, now in audit.ts) (${spelled("../server-portable/proposal-review.ts")}, ${spelled("consolidate-review.ts")}, ${spelledInPreflight()})`);
+    `the TypeScript readers spell 066's predicate as the body does — once each in proposal-review.ts (the accept guard), consolidate-review.ts (--status, since SMD-4313) and preflight (the lineage census) (${spelled("../server-portable/proposal-review.ts")}, ${spelled("consolidate-review.ts")}, ${spelledInPreflight()})`);
   // A re-apply of the last definer is a no-op: one form, the flag reading the
   // same. (070 re-applied lands its form beside 110's: [97]'s case.)
   await reapply("110");

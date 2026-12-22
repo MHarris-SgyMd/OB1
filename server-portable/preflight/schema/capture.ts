@@ -199,7 +199,7 @@ export async function check(ctx: Context, s: Base) {
     add("vector extension", "ok", `the vector type resolves${facts.pgvector ? ` (pgvector ${facts.pgvector.version} in schema ${facts.pgvector.schema})` : ""}`);
   } else if (!vec.schema) {
     // Not installed here at all — not this check's failure to raise:
-    // migration 001 runs CREATE EXTENSION, and preflight.ts's schema row
+    // migration 001 runs CREATE EXTENSION, and data-layer.ts's schema row
     // fails an un-migrated database with the migrate command. A skip, so
     // it does not double as an alarming FAIL on a database about to be built.
     add("vector extension", "skip", "pgvector is not installed in this database — migration 001 creates it, and the schema check covers an un-migrated database");

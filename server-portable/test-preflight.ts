@@ -35,9 +35,12 @@ import { METADATA_PROMPT_VERSION } from "./metadata.ts";
 import { pathFix, searchPathSchemas, withPublic, withPublicInOptions } from "./search-path.ts";
 import { apply039, bytesText, MATCH_THOUGHTS_SIGNATURE, MATCH_THOUGHTS_SIGNATURE_6, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, UPDATE_THOUGHT_SIGNATURE } from "../db/plan-config.mjs";
 import { ACCEPTED_CAVEAT_PREFIX, retagKey } from "../db/pass-keys.mjs";
-import { newReport, resolveSettings } from "./preflight/context.ts";
+import { newReport, resolveSettings, type Check } from "./preflight/context.ts";
 import { check as checkKnobs } from "./preflight/knobs.ts";
 import { AREAS, DIRECT_CHECKS } from "./preflight/schema/index.ts";
+import { check as checkDeep } from "./preflight/deep.ts";
+import { check as checkTier } from "./preflight/tier.ts";
+import { report as preflightReport } from "./preflight/report.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const LIVE = process.env.DATABASE_URL;
@@ -242,6 +245,45 @@ if (want("1k")) {
   assert(padded.map((r) => `${r.name}: ${r.status}`).join(", ") === "vector mender: warn, background slots: ok" && /^OB1_VECTOR_MEND_INTERVAL="abc" is not/.test(padded[0].detail)
          && shared.chatEndpoint === shared.embEndpoint && shared.resolvedEmbed.chat === shared.chatEndpoint,
          `…the context trims: a padded mender value is echoed trimmed and a blank re-probe value reads as unset (no row); and one endpoint shared by chat and embeddings is one object (${JSON.stringify(padded.map((r) => r.detail.slice(0, 40)))})`);
+}
+
+if (want("1l")) {
+  console.log("\n[1l] The report, and the --deep and tier modules with nothing to dial, run in-process (SMD-4720 PR 3)");
+  // preflight.ts's last three steps are modules too: deep.ts's probes, tier.ts's rows, and report.ts's printing and
+  // exit code. Without --deep and with no tier's URL set, neither of the first two dials anything.
+  const printed = (rows: Check[], asJson: boolean) => {
+    const lines: string[] = [];
+    const code = preflightReport(rows, asJson, (line) => lines.push(line));
+    return { code, lines };
+  };
+  const rows: Check[] = [
+    { name: "a row", status: "ok", detail: "fine", fix: "never printed" },
+    { name: "a warning", status: "warn", detail: "look", fix: "do this" },
+    { name: "a skip", status: "skip", detail: "later" },
+  ];
+  const fine = printed(rows, false);
+  assert(fine.code === 0 && JSON.stringify(fine.lines) === JSON.stringify([
+    `  ✓  ${"a row".padEnd(26)} fine`, `  !  ${"a warning".padEnd(26)} look`, "     → do this", `  ·  ${"a skip".padEnd(26)} later`, `\n${"─".repeat(52)}`, "preflight OK (1 warning)\n",
+  ]), `a report with no failed row exits 0: a line a row, a fix under each row that is not ok, the warnings counted (${JSON.stringify(fine.lines)})`);
+  const failed = printed([...rows, { name: "a failure", status: "fail", detail: "broken", fix: "mend it" }, { name: "another", status: "fail", detail: "also" }], false);
+  assert(failed.code === 1 && failed.lines.at(-1) === "preflight FAILED — 2 problems\n" && failed.lines.includes("     → mend it"),
+         `…one with a failed row exits 1, its failures counted (${failed.lines.at(-1)?.trim()})`);
+  const json = printed(rows.slice(0, 1), true);
+  assert(json.code === 0 && json.lines.length === 1 && JSON.stringify(JSON.parse(json.lines[0])) === JSON.stringify({ ok: true, checks: rows.slice(0, 1) }),
+         `…and under --json it prints one document: ok, and every row as it was added (${json.lines[0]?.slice(0, 80)})`);
+  const modules = async (env: Record<string, string | undefined>) => {
+    const { results, add } = newReport();
+    const ctx = { ...resolveSettings(env), add, deep: false };
+    await checkDeep(ctx);
+    await checkTier(ctx, results);
+    return results.map((r) => `${r.name}: ${r.status}`);
+  };
+  const none = await modules({});
+  assert(JSON.stringify(none) === JSON.stringify(["embedding provider: skip", "jev tier: skip"]),
+         `without --deep and with no tier's URL: the embedding row's skip and the jev tier's, nothing dialled (${JSON.stringify(none)})`);
+  const urlAlone = await modules({ OB1_CONSOLIDATE_DECIDER_URL: "http://127.0.0.1:1" });
+  assert(JSON.stringify(urlAlone) === JSON.stringify(["embedding provider: skip", "decide tier: warn", "jev tier: skip"]),
+         `…and decide mode's URL with no decider warns that nothing asks it, before the jev tier's row (${JSON.stringify(urlAlone)})`);
 }
 
 if (want("2")) {

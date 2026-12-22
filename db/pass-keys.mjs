@@ -23,7 +23,7 @@
 
 /**
  * A bulk pass's counts, in one phrase — the one db/reembed.ts prints under
- * --status and at the end of a run, and the one server-portable/preflight.ts
+ * --status and at the end of a run, and the one preflight/schema/passes.ts
  * embeds when it reports a re-embed pass unfinished. Defined once so the two
  * cannot describe the same claim rows in two vocabularies (SMD-1024).
  *
