@@ -33,13 +33,14 @@
 # facts.txt). Since SMD-5639 they have n8n's own time for each workflow run
 # beside the whole call's, read from n8n's event log after the timing: the
 # log is piped to the kit, which keeps each run's milliseconds, a count of
-# the log's lines, of the lines not read and of the two workflows' runs, and
+# the log's lines, of the lines not read and of the two workflows' runs, the
+# log's earliest and latest stamps where a batch's count does not match, and
 # nothing else of it. A batch it could not read fails the step after the
 # report is written. n8n keeps about 40 MB of that log, some 9,000 workflow
 # runs where the defaults make 2,520: with `calls` or `rounds` raised far
 # enough the first turns' events are gone and the run ends failed, though
-# every call answered. A run says its own address, what started it and on which ref,
-# which runner it had and its CPU, how
+# every call answered. A run says its own address, what started it and on
+# which ref, which runner it had and its CPU, how
 # long n8n's image took to pull and n8n to be healthy from its start, and how
 # long after n8n's start and after its being healthy the timing began. Each
 # one-at-a-time p95 has an interval beside it, which allows for chance among

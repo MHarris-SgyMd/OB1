@@ -73,13 +73,20 @@
  * event that the workflow started to the event that it ended, in whole milliseconds as n8n stamps them. A batch's
  * workflow runs are its workflow's, by name, that started inside the batch's own clock, at or after its start
  * and before its end. That rests on the caller's container and n8n's reading one clock, as containers on one
- * host do, and nothing here can check it. They must be as many as the batch's calls and each ended in success,
+ * host do, and nothing here can check it. The runs so found must be as many as the batch's calls, none with two
+ * starts, two ends, two names or two workflow ids in the log, each ended in success and none before its start,
  * or the batch is marked not read, with why: no figure is made from a part of them. That check is a count: it
- * cannot tell a run of the batch's own from another that started inside the same clock. Nothing of the log is
- * kept but the executions' ids, the workflows' names and ids, and those two stamps, and of them only the
- * milliseconds between are printed, with three counts (the log's lines, the lines not read, the two workflows'
- * runs): a payload can hold a run's data. It exits 1 when a batch of a turn that was a timing was not read, and
- * refuses, with nothing printed and exit 2, a timings file none of whose turns reaches one of the two workflows.
+ * cannot tell a run of the batch's own from another that started inside the same clock. A batch is not read
+ * either when it had a failed call or no call, when the timings hold no clock for it, when no line of the log
+ * reached the kit, or when two workflows under the name ran inside its clock; and a turn that ended after its
+ * warming calls has no batch to read. Nothing of the log is kept but the executions' ids, the workflows' names
+ * and ids, each run's two stamps with the kind of its end, and the earliest and latest stamp of any line. Of
+ * them only the milliseconds between are printed, with three counts (the log's lines, the lines not read, the
+ * two workflows' runs) and, for a batch whose count does not match, the log's earliest and latest stamps: a
+ * payload can hold a run's data. It exits 1 when a batch of a turn that was a timing was not read, the timings
+ * printed all the same; a timings file that is not there or is no JSON throws, which is 1 too with nothing
+ * printed. It refuses, with nothing printed and exit 2, a timings file none of whose turns reaches one of the
+ * two workflows.
  * The event log is n8n's own file and no published contract; this reads it as n8n 2.40.6 writes it. n8n starts a
  * new file at 10,240 KB and keeps three earlier ones beside it (its defaults and its rotation, read in that
  * image and not tried): about 40 MB, some 9,000 workflow runs of these workflows, where a run at the defaults
@@ -94,18 +101,20 @@
  * side, and no figure here pools them.
  *
  * --report prints a timings file as Markdown: what ran, a table, a second table with the workflow runs' own
- * time beside the whole call's where the event log was read, and for `one` and `two` each turn's one-at-a-time
- * p95 with its interval beside the 100 ms bar. A turn with a failed call or no p95 is marked and not counted,
- * and a run with a failed call is said to be red. The report says where each turn fell and decides nothing about
- * the bar. Given several files it lays them side by side instead: what each run says of itself, then four tables
- * with a column for each run's round (the whole call and the workflow run, each one at a time and in flight),
- * and for `one` and `two` in how many of the runs every turn was at or under the bar.
+ * time beside the whole call's where the event log was read, a line for each batch of a timing that was not
+ * read, with why, and for `one` and `two` each turn's one-at-a-time p95 with its interval beside the 100 ms bar.
+ * A turn with a failed call or no p95 is marked and not counted, and a run with a failed call is said to be red.
+ * The report says where each turn fell and decides nothing about the bar. Given several files it lays them side
+ * by side instead: what each run says of itself, then four tables with a column for each run's round (the whole
+ * call and the workflow run, each one at a time and in flight), and for `one` and `two` in how many of the runs
+ * every turn was at or under the bar.
  *
  * --self-check needs no stack: the percentiles and their interval, the two workflows' and the credentials'
  * shape, what the hop sends and hands back, what each shape dials, how an answer is judged, how a batch, a
  * shape's turn and the rounds count their calls and their failures, a batch's clock and a turn's early end, the
- * shapes' order in a round, how the event log is read and a batch's workflow runs are found or refused, the
- * report's lines, the runs side by side, and the flags' refusals and defaults.
+ * shapes' order in a round, how the event log is read and a batch's workflow runs are found or refused, that
+ * the reader's two functions alone are exported, what --workflow-runs and --report hand the command line to
+ * print, say and exit with, the report's lines, the runs side by side, and the flags' refusals and defaults.
  */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { cpus, tmpdir, totalmem } from "node:os";
@@ -347,7 +356,10 @@ type Timing = {
   began?: string;
   /** True when every warming call failed, so that the turn's timed calls were not made. */
   endedEarly?: boolean;
-  /** n8n's own time for each batch's workflow runs, for a shape that reaches n8n, once --workflow-runs has read them. */
+  /**
+   * n8n's own time for each batch's workflow runs, for a shape that reaches n8n, once --workflow-runs has read
+   * them, or why a batch's were not read.
+   */
   workflowRuns?: { oneAtATime: WorkflowRuns; atATime: WorkflowRuns };
 };
 
@@ -475,8 +487,9 @@ async function time(o: TimeOptions): Promise<void> {
  * give it, in order of spelling; and the stamps, in milliseconds since 1970, of its `n8n.workflow.started` event
  * and of its end event, with which kind that was (`success`, `failed`, `crashed`, `cancelled`). n8n writes one
  * start, one end, one name and one workflow id for a run. `odd` is true of a run the log gives two of any: such a
- * run is not read and nothing is chosen between the two. Nothing else of the log is kept: a payload can hold a
- * run's data.
+ * run is not read, and nor is the batch whose clock holds it. Of two starts or of two ends the earlier stamp is
+ * the one kept here, and the start says only which batch's clock that is: no figure is made by choosing between
+ * the two. Nothing else of the log is kept: a payload can hold a run's data.
  */
 export type LoggedRun = { id: string; workflows: string[]; workflowIds: string[]; started: number | null; ended: number | null; end: string | null; odd: boolean };
 export type EventLog = {
@@ -495,10 +508,11 @@ export type EventLog = {
  * cannot be read is counted and never shown, and no line makes the reading throw: a field is taken only when it
  * is text or a number. The log is n8n's own file and no published contract: this reads it as n8n 2.40.6 writes it.
  *
- * What is read does not turn on the order of the lines, which is the order `cat` gave a rotated log's files in.
- * Each run's lines are gathered whole before anything is said of it: its starts and its ends are counted, its
- * names and workflow ids are kept as sets, and of two stamps the earlier is the one kept (of two ends on one
- * stamp, the kind first in spelling).
+ * What is read of a run does not turn on the order of the lines, which is the order `cat` gave a rotated log's
+ * files in. Each run's lines are gathered whole before anything is said of it: its starts and its ends are
+ * counted, its names and workflow ids are kept as sets, and of two stamps the earlier is the one kept (of two
+ * ends on one stamp, the kind first in spelling). The list of runs alone follows the text, in the order each
+ * run's first start or end comes in it: `workflowRunsOf` puts what it takes of it in the order the runs started.
  */
 export function readEventLog(text: string): EventLog {
   const byId = new Map<string, LoggedRun & { starts: number; ends: number }>();
@@ -556,7 +570,9 @@ export type BatchClock = { n: number; failed: number; from?: number; to?: number
  * whole workflow run and its answer's way back after the last start, so no run of the batch starts on it; the
  * next batch's clock can begin on that same millisecond, and a run stamped there is the next batch's. They must
  * be as many as the batch's calls, none odd, each ended in success and none before its own start, or the batch is
- * not read: no figure is made from a part of them.
+ * not read: no figure is made from a part of them. Nor is a batch read that had a failed call or no call, whose
+ * clock the timings do not hold, whose log had no line, or inside whose clock two workflow ids ran under the
+ * name. Of several reasons one is said, in the order the checks below come in.
  *
  * A count that does not match is said with the times the log's lines run between and the clock's own two ends,
  * and no cause is made out for it: evals/README.md says how those four times are read.
@@ -596,7 +612,7 @@ export function workflowRunsOf(log: EventLog, workflow: string, batch: BatchCloc
   return { n: s.length, p50: percentile(s, 50), p95: percentile(s, 95), max: s[s.length - 1], samples };
 }
 
-/** The workflows' names by the shape that reaches them; the other shapes, and any this kit has none of, reach no n8n. */
+/** The name of the workflow a shape reaches, or null: the others, and any this kit has none of, reach no n8n. */
 const workflowOf = (shape: Shape): string | null => (Object.hasOwn(WORKFLOWS, shape) ? WORKFLOWS[shape as keyof typeof WORKFLOWS].name : null);
 
 /**
@@ -740,10 +756,10 @@ function report(t: Timings): string {
 
 /**
  * Several timings files side by side, in the order given: what each run says of itself, then four tables (the
- * whole call and the workflow run, each one at a time and in flight), each with a column for each run's round,
- * found by round and shape and never by a file's row order, which an even round reverses. A shape is counted at
- * or under the bar in a run only when the run has no failed call and every one of the shape's turns is a timing
- * with a p95 at or under it (evals/README.md's rule).
+ * whole call and the workflow run, each one at a time and in flight), each with a column for each run's round, a
+ * turn's cell found by its round and shape and never by a file's row order, which an even round reverses. A shape
+ * is counted at or under the bar in a run only when the run has no failed call and every one of the shape's turns
+ * is a timing with a p95 at or under it (evals/README.md's rule).
  */
 function sideBySide(runs: Timings[]): string {
   const head = (first: string, cell: (t: Timings, i: number) => string | number) => `| ${first} | ${runs.map(cell).join(" | ")} |`;
@@ -1087,7 +1103,8 @@ async function selfCheck(): Promise<void> {
   expect("with no clock given, a turn's time is the machine's own, written as a time that reads back", byTheMachine.length === 4 && byTheMachine.every((x) => typeof x.began === "string" && x.began.endsWith("Z") && Math.abs(Date.parse(x.began) - Date.now()) < 60_000));
   expect("a turn that ended early is marked, said for what it is with its first failure, and is the run's only failed calls; no other turn is marked", early[2].shape === "core" && early[2].endedEarly === true && coreCalls === 2 && early.filter((x) => "endedEarly" in x).length === 1 && earlySaid[2] === "round 1 core: ended after its warming calls, all 2 of which failed, its timed calls not made — first failure: HTTP 503: down" && earlySaid[1].startsWith("round 1 two: one at a time p50 ") && failuresIn(early) === 2);
 
-  // n8n's event log, crafted: three lines a workflow run and its neighbours, as n8n 2.40.6 writes them.
+  // n8n's event log, crafted in the form n8n 2.40.6 writes: here four lines for a workflow run that ended (the
+  // audit line before its start, its start, a node's start and its end), and its neighbours.
   const T0 = Date.parse("2026-12-19T00:00:00.000Z");
   const WF_IDS = { one: "wfOne000000000001", two: "wfTwo000000000002" };
   const stampOf = (at: number) => new Date(T0 + at).toISOString().replace("Z", "+00:00");
@@ -1146,9 +1163,10 @@ async function selfCheck(): Promise<void> {
   expect("a field that is neither text nor a number is not read and not kept, be it an object, a list, a boolean, nothing or no payload at all, and no line stops the reading", oddLog.lines === 14 && oddLog.unread === 10 && oddLog.runs.map((r) => `${r.id}:${r.workflows.join()}:${r.workflowIds.join()}`).join() === "7::,9::" && !JSON.stringify(oddLog).includes("sk-planted") && oddLog.first === T0 + 1);
   expect("each workflow carries its own name, the one its runs are found by, and the two names differ", workflow("one").name === WORKFLOWS.one.name && workflow("two").name === WORKFLOWS.two.name && new Set<string>(Object.values(WORKFLOWS).map((w) => w.name)).size === 2);
 
-  // A batch's clock runs from its `from` to just before its `to`: here from +1000 to just before +2001.
-  // Any order of a log's lines reads the same. Every oddity above in one log, in forty orders drawn by a fixed
-  // sequence: the runs as kept, their odd marks, and the three counts are the first order's each time.
+  // Any order of a log's lines reads the same. Every oddity above in one log, with five lines more (a second name
+  // for run 3, two ends of two kinds on one stamp, a run named by its end alone), in forty orders drawn by a fixed
+  // sequence: the runs as kept, their odd marks, the two counts and the log's earliest and latest stamps are each
+  // time those of the lines as listed.
   const everyLine = [...windowLines, ...kindLines, ...odd, event("n8n.workflow.started", 1250, { executionId: 3, workflowName: WORKFLOWS.two.name }), event("n8n.workflow.success", 7000, of("one", 70)), event("n8n.workflow.failed", 7000, of("one", 70)), event("n8n.workflow.started", 4000, { executionId: 50 }), event("n8n.workflow.success", 4005, of("two", 50))];
   let seed = 5639;
   const shuffled = () => { const lines = [...everyLine]; for (let i = lines.length - 1; i > 0; i--) { seed = (seed * 1103515245 + 12345) % 2147483648; const j = seed % (i + 1); [lines[i], lines[j]] = [lines[j], lines[i]]; } return lines; };
@@ -1156,6 +1174,7 @@ async function selfCheck(): Promise<void> {
   const inOrder = asKept(readEventLog(everyLine.join("\n")));
   const orders = Array.from({ length: 40 }, () => shuffled());
   expect("what is read of a log does not turn on the order of its lines: forty orders of one log that holds every oddity here give the same runs, the same odd marks and the same counts", orders.every((lines) => asKept(readEventLog(lines.join("\n"))) === inOrder) && new Set(orders.map((lines) => lines.join("\n"))).size === 40 && readEventLog(everyLine.join("\n")).runs.filter((r) => r.odd).length >= 3);
+  // A batch's clock runs from its `from` to just before its `to`: here from +1000 to just before +2001.
   const windowed = (o: Partial<Summary>): Summary => ({ ...summarise([1], 1, []), n: 4, from: T0 + 1000, to: T0 + 2001, ...o });
   const why = (w: WorkflowRuns) => ("notRead" in w ? w.notRead : "read");
   // A reading that throws is a failed row here, not a self-check that stops.
@@ -1327,7 +1346,8 @@ if (import.meta.main) {
   else if (mode === "--report") process.stdout.write(reportCommand(rest.map((file) => JSON.parse(readFileSync(file, "utf8")) as Timings)));
   else if (mode === "--workflow-runs") {
     // The log comes on stdin and goes no further: what is printed is the timings, with each batch's workflow
-    // runs as milliseconds and a count of the log's lines.
+    // runs as milliseconds, three counts of the log and, where a batch's count does not match, the log's
+    // earliest and latest stamps.
     const { stdout, stderr, code } = workflowRunsCommand(readFileSync(rest[0], "utf8"), await Bun.stdin.text());
     if (stdout) console.log(stdout);
     console.error(stderr);

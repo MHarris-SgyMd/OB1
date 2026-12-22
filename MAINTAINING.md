@@ -596,7 +596,7 @@ not wait on it.
   nothing of it is kept but those milliseconds and three counts: its lines,
   the lines not read, and the two workflows' runs. It is n8n's own file and
   no published contract: after n8n's pin moves, read a run's report before
-  trusting that table.
+  trusting the workflow runs' times in it.
 - **What a run says of itself:** its address, what started it and on which
   ref, the machine's CPUs and image,
   how long n8n's image took to pull and n8n to be healthy from its start, how

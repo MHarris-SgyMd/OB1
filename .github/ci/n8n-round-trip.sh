@@ -17,7 +17,10 @@
 # call. The log goes through a pipe from n8n's container to the kit and no
 # further. A batch whose workflow runs the kit could not read is said in the
 # report with why, and the script then exits non-zero after the report is
-# written: the whole call's timings stand.
+# written: the whole call's timings stand. It does so too when the kit left
+# no whole answer, and the report then says of the log only that it was not
+# read. With no whole timings from the caller there is no report, and it
+# exits non-zero as well.
 #
 # It reads, from the environment the step before left ($GITHUB_ENV):
 #   OB1_SMOKE_READ_KEY      a read-scope key of the stack's, for the brain calls
@@ -102,10 +105,10 @@ epoch() {
   echo "$seconds"
 }
 now() { date +%s; }
-# The same in milliseconds, for the wait: `date` has no milliseconds on every
-# system this runs on, so Bun reads the clock, some tens of milliseconds late.
-# Digits or a refusal, as epoch has it: a read that printed nothing would
-# count the wait from 1970 and end it at once.
+# The same in milliseconds, for the wait: not every system this runs on has a
+# `date` that gives them, so Bun reads the clock, some tens of milliseconds
+# late. Digits or a refusal, as epoch has it: a read that printed nothing
+# would count the wait from 1970 and end it at once.
 now_ms() {
   local ms
   ms=$(host_bun -e 'console.log(Date.now())')
@@ -269,7 +272,8 @@ if whole_timings "$OUT/timings.json"; then
   # n8n's own time for each workflow run, from its event log (SMD-5639): every
   # file of it, the ones n8n has rotated too, through a pipe to the kit, which
   # prints each run's milliseconds, a count of the log's lines, of the lines not
-  # read and of the two workflows' runs, and nothing else of it. The log holds
+  # read and of the two workflows' runs, the log's earliest and latest stamps
+  # where a batch's count does not match, and nothing else of it. The log holds
   # payloads, so it is never printed and never written to a file outside n8n's
   # container. The kit prints the timings again with the workflow runs, to a
   # file of its own in the kept directory, timings.with-workflow-runs.json.
