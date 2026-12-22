@@ -4230,6 +4230,15 @@ else {
   assert(pre046Files.length === 12 && pre046Files[8] === "db/migrations/181_forget_and_support.sql" && pre046Files[11] === "db/migrations/183_grounding_rule.sql"
       && /✓  grounding rule\s+validate_write_event refuses a write that declares its content inferred/.test(afterRemedy.out) && /✓  audit events\s+046's event shape present/.test(afterRemedy.out) && /✓  window pass/.test(afterRemedy.out) && /ob1:audit-amend-redacts-forgotten-only/.test(gate) && definer === true,
     `…and the remedy's ${pre046Files.length} files, applied in its order, put the column and the trigger back (060's body over 055's over 046's — SMD-2115, SMD-2116), the refusal trigger 139's with the redact arm and forget_thought 181's (144's wrapper), run as its owner, and 179's window pass row ok (SMD-5098, SMD-2011; gate ${/ob1:audit-amend-redacts-forgotten-only/.test(gate) ? "139's" : "not 139's"}, definer ${definer})`);
+  // SMD-1733 (183): the rule's function gone, as on a brain before 183 — the grounding rule row is a skip, naming 183
+  // (review pass 2: no row read the branch).
+  {
+    await claims.unsafe(`ALTER FUNCTION ob1_write_event_grounded(jsonb, boolean) RENAME TO ob1_write_event_grounded_held`);
+    let before183: Awaited<ReturnType<typeof run>>;
+    try { before183 = await run(SQL_ENV); } finally { await claims.unsafe(`ALTER FUNCTION ob1_write_event_grounded_held(jsonb, boolean) RENAME TO ob1_write_event_grounded`); }
+    assert(/·  grounding rule\s+not checked — ob1_write_event_grounded does not exist \(migration 183 not applied\)/.test(before183.out),
+      `the grounding rule row is a skip on a brain without 183's function, naming 183 (${row(before183.out, "grounding rule").trim().slice(0, 160)})`);
+  }
   // SMD-2011 (179): the window queue's oldest row a day old says nothing drains it — a warning naming sleep and its
   // groups; the same row fresh is ok, its age said; the queue empty reads empty.
   {

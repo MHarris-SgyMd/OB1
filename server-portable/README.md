@@ -2978,7 +2978,7 @@ for it, over REST (in the body) and MCP alike:
   (`REFUSED_GROUNDING_SCOPE`, 403, naming the `argument`): its answer would say whether
   a thought it named exists.
 - **The reply** carries `grounding: {stance, restsOn, ungrounded}` when the write
-  declared a stance; over MCP a line says it, and the override's line starts `Note:`.
+  declared a stance or cites (`stance` null for cites alone); over MCP a line says it, and the override's line starts `Note:`.
   The audit event keeps the stance and what the write rests on; an inferred event with
   no cites is one the override let through, which nothing else writes.
 - **An edit** with a stance or cites and nothing else to change is recorded as a

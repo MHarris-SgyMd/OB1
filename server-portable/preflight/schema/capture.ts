@@ -151,13 +151,6 @@ const THEN_169_UNDER_182 = " Then apply db/migrations/169_parent_of_link.sql —
 const THEN_173 = " Then apply db/migrations/173_support_records.sql — it last defines thought_facets_validate (on 169's body, so with every facet kind and the parent_of link), which 042, 134 and 169 also hold, so any of them applied alone puts back a validator that refuses every support record a write states, 042's and 134's every parent_of link too, and 042's every link, relation, subject and deliverable facet";
 
 /**
- * 179 (SMD-2011) last defines the audit trigger and the projector, on 060's bodies with the valid window in the diff
- * and on the row. 060 applied by hand alone puts back a trigger that records no raw write of the window and checks no
- * projection against it, and a projector that writes no window — a fold loses every close. So a remedy that names 060
- * (046's and 055's name it, and 042's delete remedy) names 179 last, where 179 stands (ob1_close_windows) and the
- * ledger, if read, records it.
- */
-/**
  * 183 (SMD-1733) last defines validate_write_event, the write event's shape rule every writer calls, which 046 holds:
  * 046 applied by hand alone puts back a validator without the grounding rule, so a write that declares its content
  * inferred lands with nothing it rests on. So 046's remedy names 183 last, where 183 stands (ob1_write_event_grounded)
@@ -165,6 +158,13 @@ const THEN_173 = " Then apply db/migrations/173_support_records.sql — it last 
  */
 export const THEN_183 = " Then apply db/migrations/183_grounding_rule.sql — it last defines validate_write_event, which 046 also holds, so 046 applied alone puts back a validator that lets a write declaring its content inferred land with nothing it rests on";
 
+/**
+ * 179 (SMD-2011) last defines the audit trigger and the projector, on 060's bodies with the valid window in the diff
+ * and on the row. 060 applied by hand alone puts back a trigger that records no raw write of the window and checks no
+ * projection against it, and a projector that writes no window — a fold loses every close. So a remedy that names 060
+ * (046's and 055's name it, and 042's delete remedy) names 179 last, where 179 stands (ob1_close_windows) and the
+ * ledger, if read, records it.
+ */
 export const THEN_179 = " Then apply db/migrations/179_valid_window.sql — it last defines the audit trigger and the projector (on 060's bodies, with the valid window), which 060 also holds, so 060 applied alone puts back a trigger that records no raw write of the window and a projector that writes none";
 
 export async function check(ctx: Context, s: Base) {

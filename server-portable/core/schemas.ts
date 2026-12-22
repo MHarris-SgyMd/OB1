@@ -155,7 +155,7 @@ const SUPPORT_INPUT = z.object({
  */
 const STANCE_TEXT =
   "How the content was arrived at: `stated` (a fact said, by you or the user), `retrieved` (read from a source, such as a document or a page) or `inferred` (your own conclusion, drawn from other things). " +
-  "Declare `inferred` for a conclusion you reached, and name what you reached it from: an inferred write that names nothing it rests on — no `cites`, no `derived_from`, no support record source but a contradicting one — is refused UNGROUNDED and nothing is written, unless `allow_ungrounded` is true. " +
+  "Declare `inferred` for a conclusion you reached, and name what you reached it from: an inferred write that names nothing it rests on — no `cites`, no `derived_from` (capture_thought's), no support record source but a contradicting one — is refused UNGROUNDED and nothing is written, unless `allow_ungrounded` is true. " +
   "Recorded on the write's audit event. Omitted: no stance, and the write is refused nothing new. `inferred` needs a key that can read (REFUSED_GROUNDING_SCOPE): a capture-only key's answer would say whether a thought exists.";
 const CITES_TEXT =
   "The thoughts this content was inferred from, by id or by the client_key a thought keeps: what grounds an `inferred` write, beside `derived_from` and a support record's sources. Each must name a thought in the brain (refused CITES_MISSING, naming each position, before anything is written). " +

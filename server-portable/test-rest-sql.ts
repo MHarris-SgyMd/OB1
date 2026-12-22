@@ -32,6 +32,7 @@ import { MENTION_ROLES, MENTION_TYPES } from "./mentions.ts";
 import { REFUSAL_STATUS } from "./rest/app.ts";
 import { TOOL_NAMES } from "./tools.ts";
 import { AGENDA_TOP } from "./core/plan.ts";
+import { groundingEventOf } from "./core/writes.ts";
 import { INFER_PROMPT, INFER_PROMPT_VERSION } from "./priority-infer.ts";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { checkerOver, subjectHash, tokenSettings } from "./oauth-token.ts";
@@ -54,11 +55,13 @@ const { assert, report } = createAssert();
 // ── Stub only the model provider (stubFetch, as test-e2e-sql.ts's) ───────────
 const STUB_BASE = "https://stub.invalid/v1";
 let inferCalls = 0;
+// The embedding calls (SMD-1733 review pass 2): a refusal made before the model calls is seen to make none.
+let embedCalls = 0;
 const realFetch = stubFetch(STUB_BASE, {
   dim: EMBEDDING_DIM,
   axis: axisFor(["alpha", "beta", "gamma"]),
   answer: ({ path, body }) => {
-    if (path.endsWith("/embeddings")) return undefined;
+    if (path.endsWith("/embeddings")) { embedCalls++; return undefined; }
     // The priority inference's call (SMD-3670's [20]): a capture marked "[20]" whose text says "Urgent" reads High on it,
     // due "by Friday"; any other text reads nothing. Counted, so a capture with the knob off is seen to make none.
     if (body.messages?.[0]?.content === INFER_PROMPT) {
@@ -8983,12 +8986,14 @@ console.log("\n[47] The grounding rule through both doors (SMD-1733, migration 1
     const emptyCites = await rest("PATCH", `/v1/thoughts/${note}`, { cites: [] });
     const gone = await ins("[47] grounding: a source deleted before the digest");
     await sql`DELETE FROM thoughts WHERE id = ${gone}::uuid`;
+    const embedsBefore = embedCalls;
     const derivedGone = await rest("POST", "/v1/thoughts", { content: "[47] grounding: a digest of a ghost", stance: "inferred", derived_from: [a, gone] });
+    const embedsSpent = embedCalls - embedsBefore;
     assert(selfCite.status === 422 && selfCite.body.code === "UNGROUNDED"
         && !citesAlone.isError && same(citesAlone.sc.grounding, { stance: null, restsOn: 1, ungrounded: false }) && citesAlone.text.startsWith(`Updated ${note} (recorded as resting on 1 thought).`) && ca?.stance === null && same(ca.cites, [a])
         && emptyCites.status === 400 && emptyCites.body.code === "REFUSED_NOTHING_TO_UPDATE"
-        && derivedGone.status === 422 && derivedGone.body.code === "DERIVED_FROM_MISSING" && same(derivedGone.body.positions, [1]) && await count("[47] grounding: a digest of a ghost") === 0,
-      `an edit citing itself rests on nothing (UNGROUNDED); cites with no stance are recorded and said; an empty cites is nothing to update; an inferred digest whose derived_from names a deleted thought is refused DERIVED_FROM_MISSING by position (${selfCite.status} ${citesAlone.text.slice(0, 80)} ${emptyCites.status} ${derivedGone.status} ${JSON.stringify(derivedGone.body.positions)})`);
+        && derivedGone.status === 422 && derivedGone.body.code === "DERIVED_FROM_MISSING" && same(derivedGone.body.positions, [1]) && embedsSpent === 0 && await count("[47] grounding: a digest of a ghost") === 0,
+      `an edit citing itself rests on nothing (UNGROUNDED); cites with no stance are recorded and said; an empty cites is nothing to update; an inferred digest whose derived_from names a deleted thought is refused DERIVED_FROM_MISSING by position, before any embedding call (${embedsSpent} made; ${selfCite.status} ${citesAlone.text.slice(0, 80)} ${emptyCites.status} ${derivedGone.status} ${JSON.stringify(derivedGone.body.positions)})`);
 
     // Review pass 1, run-it: a stance with a support record and nothing else is an edit (not the record alone), held to
     // the rule; a re-capture citing its own thought rests on nothing; a support record naming no thought, alone, is
@@ -9004,6 +9009,19 @@ console.log("\n[47] The grounding rule through both doors (SMD-1733, migration 1
         && selfRecapture.status === 422 && selfRecapture.body.code === "UNGROUNDED"
         && recordGhost.status === 422 && recordGhost.body.code === "UNGROUNDED" && same(recordGhost.body.sourcesMissing, [gone]) && await count("[47] grounding: resting on a ghost's record") === 0,
       `a stance and a support record alone record the edit, its event grounded on the record's source; a contradicting source alone is refused; a re-capture citing its own thought (by its client_key) rests on nothing; a record naming no thought is refused UNGROUNDED, naming it (${withRecord.status} ${JSON.stringify(wr)} ${contraOnly.status} ${selfRecapture.status} ${recordGhost.status} ${JSON.stringify(recordGhost.body.sourcesMissing)})`);
+
+    // Review pass 2: the event carries the override only as the caller sent it, so the database's rule checks on its own;
+    // an inferred edit of a thought that is not there is refused NOT_FOUND, not told to cite.
+    const shapes = [groundingEventOf({ stance: "inferred" }, [a]), groundingEventOf({ stance: "inferred", allow_ungrounded: true }, []), groundingEventOf({ stance: "stated", allow_ungrounded: false }, [])];
+    const ghostEdit = await rest("PATCH", "/v1/thoughts/47000000-0000-4000-8000-0000000000ff", { stance: "inferred" });
+    const onlySelf = await rest("PATCH", `/v1/thoughts/${note}`, { cites: [note] });
+    const statedAgain = await rest("POST", "/v1/thoughts", { content: "[47] grounding: a keyed source", stance: "stated", derived_from: [gone] });
+    const plainAgain = await rest("POST", "/v1/thoughts", { content: "[47] grounding: a keyed source", derived_from: [gone] });
+    assert(same(shapes, [{ stance: "inferred", cites: [a] }, { stance: "inferred", allow_ungrounded: true }, { stance: "stated" }])
+        && ghostEdit.status === 404 && ghostEdit.body.code === "NOT_FOUND"
+        && onlySelf.status === 400 && onlySelf.body.code === "REFUSED_NOTHING_TO_UPDATE"
+        && statedAgain.status === plainAgain.status && statedAgain.body.code === plainAgain.body.code && same(statedAgain.body.positions, plainAgain.body.positions),
+      `the event carries the override only where the caller sent it; an inferred edit of no thought is refused NOT_FOUND; cites naming only the edit's own thought are nothing to update; a stated re-capture whose derived_from names a deleted thought is answered as one declaring nothing is (${JSON.stringify(shapes)} ${ghostEdit.status} ${String(ghostEdit.body.code)} ${onlySelf.status} ${statedAgain.status}/${plainAgain.status} ${String(statedAgain.body.code)}/${String(plainAgain.body.code)})`);
   } finally {
     for (const id of made) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
     await sql`DELETE FROM thoughts WHERE content LIKE '[47] grounding:%'`;

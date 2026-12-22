@@ -7314,7 +7314,7 @@ console.log("\n[166] Migration 183: the grounding rule (SMD-1733) — validate_w
       `ob1_write_event_grounded is IMMUTABLE and the validator calls it on its normalised event; both comments name 183 (${g.vol})`);
 
     // The rule, asked of the validator alone.
-    const [a1, a2] = [await thought165("a source an inference names"), await thought165("a second source")];
+    const [a1, a2] = [await ownThought("a source an inference names"), await ownThought("a second source")];
     const bare = await raised(`SELECT validate_write_event($1::jsonb)`, [J_({ stance: "inferred" })]);
     const emptyCites = await raised(`SELECT validate_write_event($1::jsonb)`, [J_({ stance: "inferred", cites: [] })]);
     const falseAllow = await raised(`SELECT validate_write_event($1::jsonb)`, [J_({ stance: "inferred", allow_ungrounded: false })]);
@@ -7334,7 +7334,7 @@ console.log("\n[166] Migration 183: the grounding rule (SMD-1733) — validate_w
     const before = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[166]%'`)).n;
     const refusedNew = await raised(captureSql, [`[166] an inference with nothing under it`, J_({ metadata: { source: "test" }, event: { stance: "inferred" } })]);
     const refusedDerived = await raised(captureSql, [`[166] a digest naming its source only in derived_from`, J_({ metadata: { source: "test" }, derived_from: [a1], event: { stance: "inferred" } })]);
-    const stored = await thought165("a text already stored");
+    const stored = await ownThought("a text already stored");
     const storedAudits = (await lastAudit(stored)).n;
     const refusedAgain = await raised(captureSql, [`[166] a text already stored`, J_({ metadata: { source: "test" }, event: { stance: "inferred" } })]);
     const after = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[166]%'`)).n;
@@ -7345,7 +7345,7 @@ console.log("\n[166] Migration 183: the grounding rule (SMD-1733) — validate_w
         && ga.stance === "inferred" && J_(ga.cites) === J_([a1, a2].sort()) && oa.stance === "inferred" && oa.cites === null,
       `upsert_thought refuses an ungrounded inference whole — a new text, one naming its source in derived_from alone (a raw writer names it in cites), and a re-capture of a stored text, writing no row and no audit event; cites ground it, the audit row keeping both; the override's row is inferred with no cites (${refusedNew.slice(0, 60)}; rows ${before}->${after})`);
 
-    const edited = await thought165("a thought an edit restates");
+    const edited = await ownThought("a thought an edit restates");
     const editAudits = (await lastAudit(edited)).n;
     const refusedEdit = await raised(editSql, [edited, "[166] a thought an edit restates, now inferred", J_({ stance: "inferred" })]);
     const unchanged = (await one<{ c: string }>(`SELECT content AS c FROM thoughts WHERE id = $1::uuid`, [edited])).c;
@@ -7367,7 +7367,7 @@ console.log("\n[166] Migration 183: the grounding rule (SMD-1733) — validate_w
   } finally {
     await db.exec(`DELETE FROM thoughts WHERE content LIKE '[166]%'`).catch(() => undefined);
   }
-  async function thought165(content: string): Promise<string> {
+  async function ownThought(content: string): Promise<string> {
     return (await one<{ id: string }>(`SELECT (upsert_thought($1::text, $2::jsonb, NULL::vector))->>'id' AS id`, [`[166] ${content}`, J_({ metadata: { source: "test" } })])).id;
   }
 }

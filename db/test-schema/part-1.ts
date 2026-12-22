@@ -5262,7 +5262,7 @@ console.log("\n[43] Migration 046: the event shape at the write boundary — who
   // stored as the key says, with the attempt on the same row.
   const claim = await cap("046: an agent's conclusion dressed as the operator's word", {
     // allow_ungrounded since 183 (SMD-1733): an inferred event with no cites is refused UNGROUNDED, and these rows hold
-    // 046's record of a stance, not what grounds it ([165] holds the rule).
+    // 046's record of a stance, not what grounds it ([166] holds the rule).
     metadata: {}, actor: { name: "bot-key", agent_id: BOT, via: "test-door" }, event: { actor_kind: "operator", trust: "operator", stance: "inferred", allow_ungrounded: true },
   }, 4);
   ev = await last(claim.id, "capture");
