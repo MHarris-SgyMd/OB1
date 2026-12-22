@@ -8644,6 +8644,109 @@ console.log("\n[44] Ticket text provenance through both doors (SMD-5001 PR 2, mi
   }
 }
 
+console.log("\n[45] What correcting a thought touches, through both doors (SMD-3897 PR 2, migration 177): a report's derived summary, citing note, open item raised from it and chunk set are all reported, the open item first, a note that only mentions it not, the coverage line said; MCP's value is REST's answer; pages walked by the cursor repeat nothing and miss nothing; a walk past its work bound says so and pages on; a depth cut said; a cursor under another walk refused; the same rows the same report twice; a capture key refused");
+{
+  type Entry = { class: string; depth: number; id: string; restsOn: string; via: string; relation: string | null; version: string | null };
+  type Report = { found: boolean; complete: boolean; cut: string; rows: number; counts: Record<string, number>; unread: string[]; entries: Entry[]; cursor: string | null };
+  const ins = async (content: string, derived: string[] | null = null) =>
+    String((await sql`INSERT INTO thoughts (content, metadata, derived_from) VALUES (${content}, '{}'::jsonb, ${derived}::jsonb) RETURNING id`)[0].id);
+  const fpOf = async (id: string) => String((await sql`SELECT COALESCE(content_fingerprint, content_fingerprint_of(content)) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
+  const both = async (id: string, query: Record<string, string | number> = {}, key: string = KEYS.reader) => {
+    const q = new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)])).toString();
+    const args = Object.fromEntries(Object.entries(query).map(([k, v]) => [k, k === "fingerprint" || k === "after" ? v : Number(v)]));
+    return { rest: await rest("GET", `/v1/thoughts/${id}/impact${q ? `?${q}` : ""}`, undefined, key), mcp: await mcp("thought_impact", { id, ...args }, key) };
+  };
+  const body = (a: { body: Record<string, unknown> }) => a.body as unknown as Report;
+  const line = (e: Entry) => `${e.class}:${e.id}:${e.via}`;
+  let root = "", note = "", summary = "", deeper = "", mention = "", item = "", reading = "";
+  try {
+    root = await ins("[45] impact: the quarterly report");
+    summary = await ins("[45] impact: its summary", [root]);
+    deeper = await ins("[45] impact: a digest of the summary", [summary]);
+    note = await ins("[45] impact: a note citing the report");
+    await sql`SELECT record_citation(${note}::uuid, ${root}::uuid, 'the report says so', 'stated')`;
+    mention = await ins(`[45] impact: a note that only mentions ${root}`);
+    const rootFp = await fpOf(root);
+    await sql`SELECT ob1_record_derivation('chunks', ${root}::uuid, ARRAY[${root}]::uuid[], ARRAY[${rootFp}]::text[], 'capture', '{"deterministic": true}'::jsonb)`;
+    const opened = await rest("POST", "/v1/items", { text: "[45] impact: restate the figures", origin_thought: root });
+    item = String(((opened.body.item ?? {}) as { id?: string }).id ?? "");
+
+    // The whole report, one page, through both doors: all four kinds of dependent, the item first; the mention not.
+    const whole = await both(root, { fingerprint: rootFp });
+    const w = body(whole.rest);
+    const ids = w.entries.map((e) => e.id);
+    assert(whole.rest.status === 200 && w.found === true && w.complete === true && w.cut === "none" && w.unread.length === 0 && w.cursor === null
+        && w.entries[0]?.class === "item" && w.entries[0]?.id === item && w.entries[0]?.relation === "open"
+        && w.entries.some((e) => e.class === "thought" && e.id === summary && e.via === "derived_from" && e.depth === 1)
+        && w.entries.some((e) => e.class === "thought" && e.id === note && e.via === "citation" && e.relation === "stated")
+        && w.entries.some((e) => e.class === "thought" && e.id === deeper && e.depth === 2)
+        && w.entries.some((e) => e.class === "artifact" && e.id === root && e.via === "chunks" && e.version === "replaced")
+        && !ids.includes(mention) && w.counts.items === 1 && w.counts.thoughts === 3 && w.counts.artifacts === 1
+        && same(whole.mcp.sc, whole.rest.body)
+        && whole.mcp.text.includes("Recorded dependencies only: a thought that only mentions this one is not listed")
+        && whole.mcp.text.split("\n").find((l) => l.startsWith("- "))?.startsWith(`- item ${item} (open)`) === true,
+      `the report's derived summary, its digest at depth 2, the citing note, the item raised from it (first) and its chunk set at the version being replaced are reported, the note that only mentions it is not, and the walk is complete; MCP's value is REST's answer, its text saying recorded dependencies only (${JSON.stringify(w.entries.map(line)).slice(0, 600)})`);
+
+    // Paged by two: each page's cursor carries the walk, and the pages, read in turn, are the whole report's entries in
+    // its order, none repeated. MCP's page is REST's.
+    const pages: Entry[] = [];
+    let after: string | null = null, n = 0, mcpSame = true;
+    do {
+      const page = await both(root, { fingerprint: rootFp, limit: 2, ...(after ? { after } : {}) });
+      mcpSame &&= same(page.mcp.sc, page.rest.body);
+      pages.push(...body(page.rest).entries);
+      after = body(page.rest).cursor;
+    } while (after && ++n < 10);
+    assert(same(pages.map(line), w.entries.map(line)) && new Set(pages.map(line)).size === pages.length && n === Math.ceil(w.entries.length / 2) - 1 && mcpSame,
+      `read two at a time, the pages are the report's entries in its order, none repeated, through ${n + 1} pages, MCP's page REST's each time (${pages.length} of ${w.entries.length})`);
+
+    // Past its work bound: incomplete, cut by work, with a cursor; the next page continues it, nothing repeated. Past its
+    // depth bound: cut by depth, the deeper digest not listed.
+    const capped = await both(root, { work_cap: 3, limit: 2 });
+    const c1 = body(capped.rest);
+    const c2 = c1.cursor ? body((await both(root, { work_cap: 3, limit: 2, after: c1.cursor })).rest) : null;
+    const shallow = body((await both(root, { max_depth: 1 })).rest);
+    assert(c1.complete === false && c1.cut === "work" && c1.rows === 3 && c1.entries.length === 2 && c1.cursor !== null && c2 !== null && c2.entries.length === 1 && c2.cursor === null
+        && !c1.entries.map(line).includes(line(c2.entries[0])) && capped.mcp.text.includes("Cut at the work bound (3 rows)")
+        && shallow.complete === false && shallow.cut === "depth" && !shallow.entries.some((e) => e.id === deeper),
+      `a walk past its work bound is incomplete, cut by work, with a cursor whose next page continues it without a repeat; a walk past its depth bound is cut by depth, the digest at depth 2 left out (${JSON.stringify([c1.cut, c1.rows, c2?.entries.length, shallow.cut])})`);
+
+    // A cursor read under one walk, passed under another, is refused through both doors; the same rows read twice are
+    // the same report; a capture key is refused, an id that is no thought found false, a fingerprint not 64 hex digits
+    // and a bound out of range the input's to refuse.
+    const otherBounds = await both(root, { work_cap: 4, limit: 2, after: c1.cursor ?? "" });
+    const otherThought = await both(summary, { work_cap: 3, limit: 2, after: c1.cursor ?? "" });
+    const again = await both(root, { fingerprint: rootFp });
+    const hook = await rest("GET", `/v1/thoughts/${root}/impact`, undefined, KEYS.hook);
+    const ghost = await both("45000000-0000-4000-8000-0000000000ff");
+    const badFp = await rest("GET", `/v1/thoughts/${root}/impact?fingerprint=abc`, undefined, KEYS.reader);
+    const deep = await rest("GET", `/v1/thoughts/${root}/impact?max_depth=11`, undefined, KEYS.reader);
+    assert(otherBounds.rest.status === 400 && otherBounds.rest.body.code === "REFUSED_CURSOR" && otherBounds.rest.body.reason === "filters"
+        && otherBounds.mcp.sc.code === "REFUSED_CURSOR" && otherThought.rest.body.reason === "filters"
+        && same(again.rest.body, whole.rest.body)
+        && hook.status === 403 && ghost.rest.status === 200 && same(ghost.rest.body, { found: false, forgotten: false }) && same(ghost.mcp.sc, ghost.rest.body)
+        && badFp.status === 400 && badFp.body.code === "REFUSED_INPUT" && deep.status === 400,
+      `a cursor passed under other bounds is refused REFUSED_CURSOR, filters, through both doors, and one under another thought over REST; the same rows read twice give the same report; a capture key is refused 403; an id that is no thought answers found false; a bad fingerprint and a depth of 11 are refused 400 (${JSON.stringify([otherBounds.rest.status, otherBounds.rest.body.reason, otherThought.rest.body.reason, hook.status, ghost.rest.status, badFp.status, deep.status])})`);
+
+    // Review pass 2: a version a correction replaces, once it is an earlier one. A support record rests on the report at
+    // its fingerprint now; the report's text is then edited through REST. Asked about the old fingerprint, given in
+    // capitals, the record reads `replaced`; asked about none, `earlier`; the report's own fingerprint is the new one.
+    reading = await ins("[45] impact: a reading resting on the report");
+    const [{ r: recorded }] = await sql`SELECT record_support(${reading}::uuid, ${{ entries: [{ source_id: root, relation: "summarises", set: 1 }], coverage: "complete" }}::jsonb) AS r` as { r: { ok: boolean } }[];
+    const edited = await rest("PATCH", `/v1/thoughts/${root}`, { content: "[45] impact: the quarterly report, restated" });
+    const asked = await both(root, { fingerprint: rootFp.toUpperCase() });
+    const unasked = await both(root);
+    const readingIn = (r: Report) => r.entries.find((e) => e.id === reading && e.via === "support");
+    assert(recorded.ok === true && edited.status === 200
+        && readingIn(body(asked.rest))?.version === "replaced" && readingIn(body(unasked.rest))?.version === "earlier"
+        && asked.rest.body.fingerprint !== rootFp && asked.rest.body.replaced === rootFp && same(asked.mcp.sc, asked.rest.body),
+      `after the report is edited, the reading resting on its old text reads replaced when that fingerprint is asked about (in capitals, lowered) and earlier when none is; the report's fingerprint is its new one (${JSON.stringify([recorded, edited.status, readingIn(body(asked.rest))?.version, readingIn(body(unasked.rest))?.version])})`);
+  } finally {
+    // The citing note first: an active citation keeps its source from being deleted (042).
+    for (const id of [reading, note, mention, deeper, summary, root]) if (id) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+  }
+}
+
 apiServer.stop();
 mcpServer.stop();
 await sql.close();

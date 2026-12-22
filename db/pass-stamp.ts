@@ -34,7 +34,7 @@
  * Each stamp writes the whole value: a restarted follower's first stamp carries no block until it judges one. The time is the row's
  * updated_at — now() on the database, so a worker's clock is not read.
  * ob1_config is key/value, so no migration: the `worker` grant group already
- * holds INSERT and UPDATE on it (db/config.mjs ROLE_GRANTS), and a
+ * holds INSERT and UPDATE on it (db/grants.mjs ROLE_GRANTS), and a
  * role without them is told once and the pass goes on — a heartbeat is
  * reporting, never a reason to stop the work.
  *

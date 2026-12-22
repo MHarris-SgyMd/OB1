@@ -8,7 +8,8 @@
  */
 
 import { readFileSync } from "node:fs";
-import { EMBEDDING_MODEL, grantStatements } from "../config.mjs";
+import { EMBEDDING_MODEL } from "../config.mjs";
+import { grantStatements } from "../grants.mjs";
 import { join } from "node:path";
 import { FUNCTION_COMMENT_SQL, TABLE_COMMENT_SQL } from "../test-support.ts";
 import { MIGRATIONS, assert, unit, files, lastDefinerOf, brainHelpers, partBrain, partEnds } from "./support.ts";
