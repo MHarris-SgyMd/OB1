@@ -37,6 +37,7 @@ export default definePlugin({
       title: "Add a thing",
       description: "When an agent should call it.",
       scope: "write",          // read, capture or write
+      calls: [],               // the core operations its handler calls through ctx.call (none here)
       annotations: { destructiveHint: false, openWorldHint: false },
       method: "POST",
       path: "/things",
@@ -54,7 +55,7 @@ export default definePlugin({
 
 Rules (plugins/README.md has them in full). Each says what holds it: the server, which refuses to start on a manifest that breaks it; check 31 or 41, which fail a push; or the maintainer's review alone.
 
-1. **Operations.** Each has a title, a description that says *when* an agent should call it (the agent reads it to choose a tool), a scope, a method and a path under the plugin's, an input and an output as zod shapes, and a handler. *(Review; the server refuses a blank description.)* The MCP tool is named `<slug with _>_<key>`: no two may share a name, and none may take a core tool's. No two of a plugin's routes may match one request (`/items/{id}` beside `/items/latest`). *(The server.)*
+1. **Operations.** Each has a title, a description that says *when* an agent should call it (the agent reads it to choose a tool), a scope, a method and a path under the plugin's, an input and an output as zod shapes, the core operations it calls (`calls`; left out, none), and a handler. *(Review; the server refuses a blank description.)* The MCP tool is named `<slug with _>_<key>`: no two may share a name, and none may take a core tool's. No two of a plugin's routes may match one request (`/items/{id}` beside `/items/latest`). *(The server.)*
 2. **Inputs.** Every field has `.describe()`, which the agent reads. *(Review.)* A GET's or DELETE's fields ride the query string: text, a number, a boolean, or a list of text defaulted to `[]`. Anything else (an object, a nullable, a list of numbers) is a POST's or PATCH's body field. A path field is text. *(The server.)*
 3. **Answers.** A handler returns `ok(value)`, held to the output schema, or `refuse(status, CODE, facts)`: 400, 403, 404, 409 or 422 (or 503, the one retryable refusal, when a service the plugin needs did not answer), an `UPPER_CASE` code, and facts that say what to do next. An output does not transform. *(The server: at start for the output, at the call for a refusal.)* An output declares only what the caller may see. *(Review.)*
 4. **Hints.** A read is read-only already. Mark a tool closed-world (`openWorldHint: false`) when it reaches the plugin's own tables alone, an add `destructiveHint: false`, and a change that overwrites or a delete `destructiveHint: true` (job-hunt's updates are). *(Review.)*
@@ -62,7 +63,7 @@ Rules (plugins/README.md has them in full). Each says what holds it: the server,
 6. **The brain's thoughts** are reached through `ctx.call(name, input)` alone, a core operation called as the caller within the operation's bound: the core operations it lists in `calls`, each within its own scope, and that scope whatever key called it ([plugins/example](../../plugins/example/) shows one; plugins/README.md says the rest). An unlisted call is refused `CALL_NOT_DECLARED`. A row that names a thought holds its id; there are no foreign keys into the core. *(Review; check 31 refuses a core table's name in the plugin's SQL.)* A model is asked through `ctx.model.chat({ system?, user, json? })` alone (the brain's own model and egress gate; plugins/README.md says what it answers).
 7. **Imports and globals.** Import `server-portable/plugin-sdk.ts` and the plugin's own `.ts` files, nothing else. Name no global that reaches past `ctx`: `fetch`, `process`, `Bun`, `globalThis`, `eval`, `import()` and their kin. *(Check 31.)*
 8. **The user.** The brain is one operator's. Keep no `user_id` and scope no row by one: every key that may read sees every row. *(Review.)*
-9. **A row that is a to-do** (a task, a reading-list item still to read) keeps an open item: the SDK's `keepRowItem(ctx, { row, text, due, owner?, done? })`, its operation listing the calls it makes (`open_item`, `update_item`, and `set_item_status` where a row is done or comes round again; `set_priority` and `clear_priority` for `keepItemPriority`), called after the plugin's own transaction commits, with an operation that keeps every row's at once (`sync_open_items`, as home-maintenance and family-calendar have). plugins/README.md, "Held by the maintainer's review", says how. *(Review.)*
+9. **A row that is a to-do** (a task, a reading-list item still to read) keeps an open item: the SDK's `keepRowItem(ctx, { row, text, due, owner?, done? })`, its operation listing the calls it makes (`open_item`, `update_item` when an existing item moves, and `set_item_status` when a row is done or comes round again; `set_priority` and `clear_priority`, both, for `keepItemPriority`), awaited, called after the plugin's own transaction commits, with an operation that keeps every row's at once (`sync_open_items`, as home-maintenance and family-calendar have). plugins/README.md, "Held by the maintainer's review", says how. *(Review.)*
 
 ---
 

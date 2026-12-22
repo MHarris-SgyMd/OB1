@@ -90,8 +90,9 @@ export interface PluginContext {
   /**
    * The bound ctx.call works within (SMD-5498): the scope its calls run with, the caller's intersected with the
    * operation's, and the calls its declaration lists. Null for a caller whose key does not cover the operation, which
-   * the REST core refuses before any handler runs. Branch on `bound.scope`, not `caller.scope`, for what a call may
-   * send: a capture operation's call runs with capture scope whatever key called it.
+   * the REST core refuses before any handler runs. Its scope is the operation's own, whatever key called it, so a
+   * capture operation's call never sends what only a reader may (a `client_key`, `support`): an operation that needs
+   * one is a write operation.
    */
   readonly bound: { readonly scope: PluginScope; readonly calls: readonly ToolName[] } | null;
   /**
