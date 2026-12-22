@@ -3093,6 +3093,7 @@ export function renderForget(o: Outcome<Forgotten, ForgetCode>): Reply {
     if (v.alsoForgotten?.length) lines.push(`Also forgotten here, the same thought under that name (a copy deleted before, or one keeping it as its client_key): ${v.alsoForgotten.join(", ")}.`);
     if (v.source) lines.push(`The record it was ingested as (${snipText(v.source.system, 40)}) is left out of every sync, until an operator reinstates it.`);
     if (v.irreproducible.length) lines.push(`Derived from it, for you to review — their prose may have absorbed its text: ${v.irreproducible.join(", ")}.`);
+    if (v.supportDependents.length) lines.push(`Resting on it by a support record, for you to review — each record still names it, read as forgotten, so any set it was in no longer stands: ${v.supportDependents.join(", ")}.`);
     if (v.pages.length) lines.push(`Pages to review — an earlier render may hold its text: ${v.pages.join(", ")}.`);
     if (v.twins.length) lines.push(`Standing thoughts that keep the same text (not forgotten), so a capture of it lands on them rather than being refused: ${v.twins.join(", ")}.`);
     if (v.outside.length) lines.push(`Outside the brain's reach: ${v.outside.join("; ")}.`);
@@ -3102,7 +3103,7 @@ export function renderForget(o: Outcome<Forgotten, ForgetCode>): Reply {
     ...(v.alsoForgotten?.length ? { alsoForgottenIds: v.alsoForgotten } : {}),
     ...(v.notForgotten?.length ? { notForgotten: v.notForgotten.map((m) => ({ id: m.id, code: m.code })) } : {}),
     // REST's arrays renamed, the guard holding a key ending in Ids to uuids.
-    removed: v.removed, irreproducibleIds: v.irreproducible, pageIds: v.pages, twinIds: v.twins, itemIds: v.itemIds, proposalIds: v.proposalIds,
+    removed: v.removed, irreproducibleIds: v.irreproducible, supportDependentIds: v.supportDependents, pageIds: v.pages, twinIds: v.twins, itemIds: v.itemIds, proposalIds: v.proposalIds,
     ...(v.source ? { source: { system: v.source.system, identitySha256: v.source.identitySha256 } } : {}),
   }));
 }

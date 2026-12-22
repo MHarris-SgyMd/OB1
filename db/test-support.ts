@@ -134,6 +134,8 @@ const TABLES = [
   // it records thoughts that are gone — so its place is free. Its CASCADE takes
   // its triggers.
   "thought_forgotten",
+  // 181 (SMD-5472): each forget's window in the audit log.
+  "thought_forget_windows",
   // 060's vector snapshot (SMD-2116): keyed by (content_fingerprint,
   // embedding_model), no foreign key either way — a row outlives the
   // thought it came from on purpose — so its place in the order is free.
@@ -726,6 +728,9 @@ const FUNCTIONS = [
   "ob1_coordinator_run_inputs_guard()",
   "ob1_coordinator_run_fetched()",
   "prune_coordinator_runs(integer)",
+  // 181 (SMD-5472): the sources a forget stripped that stand stripped, run as its owner, and one pair's question, run as its caller.
+  "ob1_forget_stripped(uuid, uuid)",
+  "ob1_forget_pair_stands(uuid, uuid, timestamp with time zone, uuid)",
 ];
 
 /**
