@@ -35,6 +35,7 @@ import { INGESTED_NOTICE, ingestedNotice, SAID_BY, TRUST } from "./core/filter.t
 import { parseEntitiesCursor, parseEntityCursor, parseListCursor, parsePartsCursor, parseProposalCursor, parseRelationsCursor, parseThoughtEntitiesCursor, parseThreadCursor } from "./core/list-cursor.ts";
 import type { EntityCountsResult, EntityListResult, EntityPathResult, EntityResult, ThoughtEntitiesResult } from "./core/graph.ts";
 import type { EntityNeighbour, EntityPathLink } from "./store.ts";
+import type { ThoughtWindow } from "./store.ts";
 import { judgeKeyText, PASS_KEY_CHARS } from "./pass-key.ts";
 import { adviceFor, type EmbeddingProviderError } from "./core/provider-refusal.ts";
 import { EVIDENCE_LIMITS, failure, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, META_VALUE_MAX, TICKET_META_KEYS_TEXT, ok, refusalValue, type HeldClaim, type Outcome, type Refusal, type RefusalCode } from "./core/refusal.ts";
@@ -197,6 +198,13 @@ function guard(v: unknown, key = ""): unknown {
   // Held here, whatever a picker hands over, to what the text's `note:` line prints: one line, no control character,
   // cut at the listing's bound (snipText).
   if (typeof v === "string" && key === "reviewNote") return snipText(v, PROPOSAL_TEXT_MAX);
+  // A result's valid window (SMD-2011 PR 2a): `from` and `until` times, `closedBy` a thought's uuid. Only under
+  // `window`, and only those three: entity_path's `from` keeps its own rule, and search_thoughts' own `window`
+  // (prefer_current's, 059) its keys' rules.
+  if (key === "window" && v !== null && typeof v === "object" && !Array.isArray(v)) {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" && (k === "from" || k === "until") ? (TIME.test(x) ? x : null)
+      : typeof x === "string" && k === "closedBy" ? (UUID.test(x) ? x : null) : guard(x, k)]));
+  }
   if (typeof v === "string") return (TIME_KEY.test(key) ? TIME : ID_KEY.test(key) ? UUID : TOKEN).test(v) ? v : null;
   if (Array.isArray(v)) return v.map((x) => guard(x, key));
   if (v !== null && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, guard(x, k)]));
@@ -499,6 +507,42 @@ export function versionLine(h: { version?: unknown }): string | null {
   return `Version: fingerprint ${r.fingerprint}, seq ${r.seq === null ? "null (no event in its log)" : r.seq}`;
 }
 
+/**
+ * A result's valid window as the reply reads it (SMD-2011 PR 2a): undefined where the value carries none (plan_context's
+ * hits, a REST core older than this MCP server), null where it was not read or is of no window's shape: `from` and
+ * `until` each a time or null, `closedBy` a uuid or null, and no `closedBy` beside an open window. One reading for the
+ * line and the field.
+ */
+function windowRead(h: { window?: unknown }): ThoughtWindow | null | undefined {
+  if (h.window === undefined) return undefined;
+  const w = h.window as { from?: unknown; until?: unknown; closedBy?: unknown } | null;
+  if (w === null || typeof w !== "object") return null;
+  const time = (x: unknown) => x === null || (typeof x === "string" && TIME.test(x));
+  if (!time(w.from) || !time(w.until) || !(w.closedBy === null || (typeof w.closedBy === "string" && UUID.test(w.closedBy)))) return null;
+  if (w.until === null && w.closedBy !== null) return null;
+  return { from: w.from as string | null, until: w.until as string | null, closedBy: w.closedBy as string | null };
+}
+/** A result's `window` field: only where the value carries one, so plan_context's hits stay as they are. */
+const windowField = (h: { window?: unknown }): { window?: ThoughtWindow | null } => {
+  const r = windowRead(h);
+  return r === undefined ? {} : { window: r };
+};
+/**
+ * A result's `⚠ Expired` line, beside the Superseded line (SMD-2011, decided 2026-12-22): when its valid window closed
+ * and the thought that closed it, the earliest-starting thought naming it, where `Superseded by` names the newest. None
+ * for an open window, or where the value carries none or it was not read (the reply's note says so once).
+ * A closed window no thought names any more (a pointer cleared since sleep's last window pass) says the pass reopens it.
+ */
+export function expiredLine(h: { window?: unknown }): string | null {
+  const r = windowRead(h);
+  if (!r || r.until === null) return null;
+  return r.closedBy ? `⚠ Expired ${r.until} — closed by ${r.closedBy}` : `⚠ Expired ${r.until} — no thought names it now; sleep's next window pass reopens it`;
+}
+/** The reply's note where a result's window was not read: its closed window, if any, is not labelled. */
+const WINDOWS_UNREAD = "⚠ Valid windows not read for some results: a thought whose window closed carries no `⚠ Expired` line there.";
+const WINDOWS_UNREAD_TITLE = "[window not read] ";
+const windowsUnreadNote = (rows: readonly { window?: unknown }[]): string => (rows.some((t) => windowRead(t) === null) ? `\n${WINDOWS_UNREAD}` : "");
+
 const REASON_AXES = new Set(["thought", "validity", "review", "freshness"]);
 /**
  * A reason of the rule's as a reply reads it (eligible.ts's IneligibleReason): an axis it knows, and a state that is a
@@ -562,7 +606,8 @@ const safeSearch = (f: MarkFacts): Safe<SearchThoughtsResult> => (v) => ({
   // refuses the inputs this one always sends, as it does prefer_current's, so it never answers without the field.)
   priority: v.priority ?? null,
   // SMD-3900 PR 2: each hit's version, which plan_context's hits (safeHit's other reader) do not carry.
-  hits: v.hits.map((h) => ({ ...safeHit(h), ...versionField(h) })),
+  // SMD-2011 PR 2a: and its valid window, which plan_context's hits do not carry either.
+  hits: v.hits.map((h) => ({ ...safeHit(h), ...versionField(h), ...windowField(h) })),
   ...unreviewedReadField(f),
   // SMD-3900 PR 3: what the eligible mode left out, only under the mode.
   ...leftOutField(v),
@@ -581,12 +626,12 @@ function safeHit(h: SearchHit) {
 /** search_thoughts_keyword: the page's place in the whole match set, and per hit its id, date, occurrence count, trust and claims. */
 const safeKeyword = (f: MarkFacts): Safe<KeywordResult> => (v) => ({
   offset: v.offset, total: v.total,
-  hits: v.hits.map((h) => ({ id: h.id, created_at: h.created_at, occurrences: h.occurrences, trust: trustOf(h.metadata), ...claimedFields(h), ...relationsFields(h), ...priorityFields(h), ...settledFields(h) })),
+  hits: v.hits.map((h) => ({ id: h.id, created_at: h.created_at, occurrences: h.occurrences, trust: trustOf(h.metadata), ...windowField(h), ...claimedFields(h), ...relationsFields(h), ...priorityFields(h), ...settledFields(h) })),
   ...unreviewedReadField(f),
 });
 /** list_thoughts: per thought its id, date, the newer thought that supersedes it, its trust, its claims and its version; the page's sort and the next page's cursor (SMD-2995). */
 const safeList = (f: MarkFacts): Safe<ListThoughtsResult> => (v) => ({
-  thoughts: v.thoughts.map((t) => ({ id: t.id, created_at: t.created_at, supersededBy: t.supersededBy, trust: trustOf(t.metadata), ...versionField(t), ...claimedFields(t), ...relationsFields(t), ...priorityFields(t), ...settledFields(t) })),
+  thoughts: v.thoughts.map((t) => ({ id: t.id, created_at: t.created_at, supersededBy: t.supersededBy, trust: trustOf(t.metadata), ...versionField(t), ...windowField(t), ...claimedFields(t), ...relationsFields(t), ...priorityFields(t), ...settledFields(t) })),
   sort: v.sort,
   cursor: v.cursor,
   ...unreviewedReadField(f),
@@ -1256,7 +1301,7 @@ export const renderFetch = (o: Outcome<FetchedThought>): Reply =>
  * search_thoughts' hit blocks, one a hit: its header, labels, who wrote it, its metadata one value a line, and its text
  * fenced. Shared with plan_context's knowledge section (SMD-2684), so a hit reads the same in both.
  */
-function hitBlocks(data: readonly (SearchHit & { version?: unknown })[], literal: string | null): string[] {
+function hitBlocks(data: readonly (SearchHit & { version?: unknown; window?: unknown })[], literal: string | null): string[] {
   const onPage = new Map(data.map((t, i) => [t.id, `Result ${i + 1}`]));
   return data.map(
     (t, i) => {
@@ -1280,6 +1325,9 @@ function hitBlocks(data: readonly (SearchHit & { version?: unknown })[], literal
       // 025: mark a hit a newer thought replaces, and name the replacement,
       // so the reader is not left ranking a superseded version as current.
       if (t.supersededBy) parts.push(`⚠ Superseded by a newer thought — ID ${t.supersededBy}`);
+      // SMD-2011 PR 2a: when its valid window closed, and by which thought; a label, so the rank above is unchanged.
+      const expired = expiredLine(t);
+      if (expired) parts.push(expired);
       // 059: a row prefer_current demoted says by what and why.
       const demotion = demotedLine(t);
       if (demotion) parts.push(demotion);
@@ -1398,6 +1446,7 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
     if (data.some((t) => t.priority === null)) notes.push(PRIORITY_UNREAD);
     notes.push(...unreviewedNotes(marks));
     if (data.some((t) => t.relations === null)) notes.push(RELATIONS_UNREAD);
+    if (data.some((t) => windowRead(t) === null)) notes.push(WINDOWS_UNREAD);
     notes.push(...settledNotes(data));
     if (anyStale(data)) notes.push(STALE_KEY);
     // SMD-3900 PR 3: under the eligible mode, what it read and left out.
@@ -1463,6 +1512,9 @@ export function renderSearchThoughtsKeyword(o: Outcome<KeywordResult>): Reply {
       if (by) parts.push(by);
       const notice = ingestedNotice(m);
       if (notice) parts.push(notice);
+      // SMD-2011 PR 2a: when its valid window closed, the line search_thoughts prints.
+      const expired = expiredLine(t);
+      if (expired) parts.push(expired);
       // SMD-4446 PR 3c-2: the accepted parts that stand on it, the line search_thoughts prints.
       const settled = settledWords(t, onPage);
       if (settled) parts.push(`⚠ Settled in part: ${settled}`);
@@ -1489,7 +1541,7 @@ export function renderSearchThoughtsKeyword(o: Outcome<KeywordResult>): Reply {
         ? ` Call again with offset=${offset + data.length} for the next page.`
         : "";
 
-    return `Showing ${shown} thought(s) containing "${query}".${more}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}`;
+    return `Showing ${shown} thought(s) containing "${query}".${more}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${windowsUnreadNote(data)}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}`;
   }, (r) => searchRefusal(r), safeKeyword(marks));
 }
 
@@ -1519,7 +1571,9 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
         const related = relationsWords(t.relations, t.relationsMore ?? 0, t.id, onPage);
         // SMD-4446 PR 3c-2: the accepted parts that stand on it, after the superseded mark.
         const settled = settledWords(t, onPage);
-        const mark = `${t.supersededBy ? `\n   ⚠ Superseded by a newer thought — ID ${t.supersededBy}` : ""}${settled ? `\n   ⚠ Settled in part: ${settled}` : ""}${held ? `\n   ⚠ Claimed: ${held}` : ""}${prio ? `\n   Priority: ${prio}` : ""}${related ? `\n   ↔ Relations: ${related}` : ""}`;
+        // SMD-2011 PR 2a: when its valid window closed, after the Superseded line, as search_thoughts prints it.
+        const expired = expiredLine(t);
+        const mark = `${t.supersededBy ? `\n   ⚠ Superseded by a newer thought — ID ${t.supersededBy}` : ""}${expired ? `\n   ${expired}` : ""}${settled ? `\n   ⚠ Settled in part: ${settled}` : ""}${held ? `\n   ⚠ Claimed: ${held}` : ""}${prio ? `\n   Priority: ${prio}` : ""}${related ? `\n   ↔ Relations: ${related}` : ""}`;
         // SMD-1726: who wrote it, AFTER the id line, indented as the block
         // is — the content-then-ID adjacency stays, which this repo's own
         // e2e suite ([8]) matched on and a client may too.
@@ -1545,7 +1599,7 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
     const more = walkOn;
     // Newest first keeps main's header, which the old SvelteKit dashboard's parser read until SMD-3310 retired it;
     // oldest first says its order, since a page deep in the walk is not the oldest (review pass 3).
-    return `${data.length} ${sort === "oldest" ? "thought(s), oldest first" : "recent thought(s)"}:${left ? `\n${left}` : ""}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}${more}`;
+    return `${data.length} ${sort === "oldest" ? "thought(s), oldest first" : "recent thought(s)"}:${left ? `\n${left}` : ""}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${windowsUnreadNote(data)}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}${more}`;
   }, (r) => r.code === "REFUSED_CURSOR"
     ? r.reason === "sort"
       ? `Refused: that cursor was made with \`sort: ${r.sort}\` — pass the same sort with it, or leave out \`after\` to start the list again.`
@@ -3878,7 +3932,10 @@ const fetchedMarked = (v: FetchedThought): FetchedThought => {
   // helper's rule widened).
   const settled = read ? { settled: read.parts.map((p) => { const notice = ingestedNotice({ trust: p.by.trust }); return notice ? { ...p, shownBy: `${notice}\n\n${p.shownBy}`, by: otherMarked(p.by) } : p; }), ...(read.more > 0 ? { settledMore: read.more } : {}) } : read === null ? { settled: null } : {};
   // SMD-3900 PR 2: the version by the pages' reading (versionRead): null where it is of no version's shape.
-  return { ...rest, ...versionField(v), ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${parts ? `[settled in part: ${parts}] ` : read === null ? SETTLED_UNREAD_TITLE : ""}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(read === null ? { settledNote: unfit ? SETTLED_UNFIT_COMPAT : SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
+  // SMD-2011 PR 2a: the valid window by the pages' reading, and a closed one said in the title, the last of the marks.
+  const valid = windowRead(v);
+  const expired = valid === null ? WINDOWS_UNREAD_TITLE : valid?.until ? `[expired ${valid.until}] ` : "";
+  return { ...rest, ...versionField(v), ...windowField(v), ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${parts ? `[settled in part: ${parts}] ` : read === null ? SETTLED_UNREAD_TITLE : ""}${expired}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(read === null ? { settledNote: unfit ? SETTLED_UNFIT_COMPAT : SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
 };
 const inTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>, own = OWN_KEY) =>
   `Refused: ${workText(r.ticket, r.piece)} is covered by ${r.heldBy.length === 1 ? "a live claim" : `${r.heldBy.length} live claims`}: ${r.heldBy.map(heldLine).join("; ")}. A whole ticket and any of its pieces are the same work. ${r.heldBy.some((c) => c.ownKey) ? own : "Leave it to its holder, or claim other work."}`;
@@ -5315,6 +5372,20 @@ const validityPartsMore = (m: MarkReading | undefined, parts: number): string[] 
   const listed = listedParts(m).length, more = parts - Math.min(listed, TEXT_RECORDS);
   return more > 0 ? [`  partly settled: ${more} more settled part(s) (the value lists ${listed < parts ? `the first ${listed} of the ${parts}` : "them"})`] : [];
 };
+/**
+ * The valid window beside the validity state (migration 180, SMD-2011 PR 2a), by the pages' reading (windowRead): when
+ * it began (valid_from, else the capture's time) and, where it closed, when and by which thought. Nothing where the
+ * answer carries none (a brain before 180, a core of another release); not read where the thought went during the call
+ * or the window is of no shape this server reads. It moves no state.
+ */
+const validityWindowLines = (t: ValidityFound): string[] => {
+  const r = windowRead(t.validity);
+  if (r === undefined) return [];
+  if (r === null) return ["  window: not read"];
+  const from = r.from ?? "an unknown time (undated)";
+  if (r.until === null) return [`  window: valid from ${from}, open`];
+  return [`  window: valid from ${from} until ${r.until}, ${r.closedBy ? `closed by ${r.closedBy}` : "no thought names it now (sleep's next window pass reopens it)"}`];
+};
 const validityFoundLines = (t: ValidityFound, m: MarkReading | undefined): string[] => {
   const parts = markCount(m);
   return [
@@ -5323,6 +5394,7 @@ const validityFoundLines = (t: ValidityFound, m: MarkReading | undefined): strin
       + `; version ${t.version.fingerprint.slice(0, 12)}${t.version.seq === null ? "" : `, seq ${t.version.seq}`}`,
     ...t.validity.records.slice(0, TEXT_RECORDS).map(validityRecordLine),
     ...(t.validity.records.length > TEXT_RECORDS ? [`  validity: ${t.validity.records.length - TEXT_RECORDS} more record(s) (the value lists them)`] : []),
+    ...validityWindowLines(t),
     ...listedParts(m).slice(0, TEXT_RECORDS).map(validityPartLine),
     ...validityPartsMore(m, parts ?? 0),
     ...newestFirst(t.review.records).slice(0, TEXT_RECORDS).map(reviewRecordLine),

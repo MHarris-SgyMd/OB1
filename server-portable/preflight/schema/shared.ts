@@ -50,6 +50,13 @@ export const APPLY_073 = "Apply db/migrations/073_thought_trust_on_the_row.sql."
  * tree, so a renumber fails its row until this follows.
  */
 export const PART_DECISIONS_FILE = "171_part_decisions.sql";
+
+/**
+ * The valid window's file (SMD-2011 PR 2a), by the name the tree gives it: it last defines thought_validity, carrying
+ * the partly settled file's read whole with the window beside the validity state, and adds ob1_windows_of, by whose
+ * presence the remedy knows the file stands. test-preflight reads the name from the tree.
+ */
+export const WINDOW_READS_FILE = "180_window_reads.sql";
 /**
  * 046's rule — the kind from the key, never the payload — stands when the audit
  * trigger's body carries its sentinel (046) or calls ob1_append_thought_event

@@ -2497,6 +2497,11 @@ console.log("\n[150] Migration 165: the validity read's partly settled mark — 
   const markSentence = (lockMs: string) => ` Since migration ${file.slice(0, 3)} (SMD-4446) validity carries settled beside its state: {total, parts:[{part, group, word, other, other_is, accepted_at, edited, shown_by_in_text}]}, the accepted settled parts standing on the thought as settled_parts_on (${onFile.slice(0, 3)}) reads them, at most ${C_PARTS} in the order its text says them with total counting them all (fetch shows more of a thought's, each with its words); {total:0, parts:[]} with none, and null where the role may not read settled_parts (part in unread) or where that read could not be run (part read; the envelope's settled_unread then gives the SQLSTATE and the message: a function away, EXECUTE refused, or a lock not granted in that read's ${lockMs} ms). It is a mark beside the state and moves none: the state is as it reads, a superseded thought with a part superseded.`;
   await db.exec(`SELECT set_config('ob1.actor', '', false)`);
   await restoreShipped("thought_validity", "settled_parts_on", "record_settled_part", "review_settled_part", "record_supersession_proposal", "update_thought");
+  // SMD-2011 PR 2a: the window reads' file (180) last defines thought_validity now, carrying this file's body whole with
+  // the valid window beside the state ([163] holds that nothing else moved). This section holds this file's own read:
+  // it applies the file over the shipped one here, its rows put this file back where they put the shipped read back,
+  // and the finally restores the shipped read.
+  await reapply(file.slice(0, 4));
   // Review pass 7: the bound that sentence names is the read's own setting, read from the catalog once the shipped
   // read stands, as its count of parts is read from the file. It was typed here and in the comment, so a later
   // carrier of the read with another bound left every brain's comment naming one the read no longer has, with
@@ -2752,18 +2757,18 @@ console.log("\n[150] Migration 165: the validity read's partly settled mark — 
 
     // It moves nothing. The stale parts' file applied again is the read without the mark: its answer for every
     // thought here is this file's less the one key, character for character. 149 applied again has no mark either,
-    // and reads each state the same. The shipped file restores the mark.
+    // and reads each state the same. This file restores the mark (SMD-2011 PR 2a: it was the shipped file until 180).
     await reapply(staleFile.slice(0, 4));
     const noMark = await read(ALL);
     await reapply(validityFile.slice(0, 4));
     const noMark149 = await read(ALL);
-    const restored = await restoreShipped("thought_validity");
+    const restored = await reapply(file.slice(0, 4));
     const back = await read(ALL);
     const states = (ts: V[]) => ts.map((t) => `${t.validity?.state}/${t.validity?.found}`).join();
     assert(lessMark(withMark) === JSON.stringify(noMark) && JSON.stringify(withMark) !== JSON.stringify(noMark) && noMark.every((t) => t.validity !== undefined && !("settled" in t.validity))
         && noMark149.every((t) => t.validity !== undefined && !("settled" in t.validity)) && states(noMark149) === states(withMark)
         && JSON.stringify(back) === JSON.stringify(withMark),
-      `the mark moves nothing: ${staleFile.slice(0, 3)} applied again answers as this file does less the one key, for every thought here, superseded, contested and unchallenged; ${validityFile.slice(0, 3)} applied again has no mark and reads each state the same; the shipped file restores the mark (${lessMark(withMark) === JSON.stringify(noMark)}; ${states(noMark149) === states(withMark)}; restored ${restored})`);
+      `the mark moves nothing: ${staleFile.slice(0, 3)} applied again answers as this file does less the one key, for every thought here, superseded, contested and unchallenged; ${validityFile.slice(0, 3)} applied again has no mark and reads each state the same; this file restores the mark (${lessMark(withMark) === JSON.stringify(noMark)}; ${states(noMark149) === states(withMark)}; restored ${restored})`);
 
     // The texts move. Edited elsewhere, a thought keeps its parts and each says its text has moved. A statement
     // edited out leaves the mark and the count. The other thought's words edited out: the part stands, and says so.
@@ -2929,9 +2934,9 @@ console.log("\n[150] Migration 165: the validity read's partly settled mark — 
     const aloneStale = await sourceNow();
     await reapply(validityFile.slice(0, 4)); await reapply(staleFile.slice(0, 4));
     const chainStale = await sourceNow();
-    const restoredLast = await restoreShipped("thought_validity");
+    const restoredLast = await reapply(file.slice(0, 4));
     assert(aloneLast === shippedSource && aloneStale === chainStale && aloneStale !== shippedSource && (await sourceNow()) === shippedSource,
-      `with the function gone, this file alone gives the read as shipped, source and comment; the stale parts' file alone gives what ${validityFile.slice(0, 3)} and then that file give; the shipped file restores the read (${aloneLast === shippedSource}/${aloneStale === chainStale}; restored ${restoredLast})`);
+      `with the function gone, this file alone gives its read, source and comment; the stale parts' file alone gives what ${validityFile.slice(0, 3)} and then that file give; this file restores the read (${aloneLast === shippedSource}/${aloneStale === chainStale}; restored ${restoredLast})`);
 
     // It reads only: the parts' rows are as they were written and decided, and the one pointer here is the one set.
     const marks = await one<{ pointed: number; accepted: number; rejected: number }>(`SELECT (SELECT count(*)::int FROM thoughts WHERE content LIKE '[150]%' AND supersedes IS NOT NULL) AS pointed,
@@ -6493,6 +6498,146 @@ console.log("\n[162] Migration 179: a thought's valid window on its row — vali
       `the migration queues every thought a pointer names, and on a brain already passed a re-apply moves no window (${targets.length} named, ${inQueue.length} queued; ${J(p12)})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  }
+}
+
+console.log("\n[163] Migration 180: the valid window on the reads — ob1_windows_of and thought_validity carried with the window, each commented naming 180 and holding its sentinel; a thought's window from its valid_from, else its created_at, until null while open, and closed_by the earliest-starting thought whose pointer names it (ties by id), not 068's newest, null while open; the window lagging a pointer moved until the pass runs, closed_by then null; thought_validity carrying the window beside the state and moving none, its body and comment the partly settled file's but for the window; an id that is no thought with no window; a re-apply a no-op (SMD-2011)");
+{
+  const file = files.find((f) => /^\d{3}_window_reads\.sql$/.test(f)) ?? "no NNN_window_reads.sql";
+  const NUM = file.slice(0, 3);
+  const markFile = files.find((f) => f.endsWith("_partly_settled.sql")) ?? "no _partly_settled.sql";
+  const J = (v: unknown) => JSON.stringify(v);
+  type W = { thought_id: string; valid_from: string | null; valid_until: string | null; closed_by: string | null };
+  type Win = { from: string | null; until: string | null; closed_by: string | null };
+  type V = { id: string; found: boolean; validity?: { state: string; found: string; records: { kind?: string; superseded_by?: string }[]; window?: Win | null } };
+  // Each time as UTC text, whatever the session's zone.
+  const utc = (c: string) => `to_char(${c} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS ${c}`;
+  const windows = async (ids: string[]) => q<W>(`SELECT thought_id::text, ${utc("valid_from")}, ${utc("valid_until")}, closed_by::text FROM ob1_windows_of($1::uuid[]) ORDER BY 1`, [ids]);
+  const win = async (id: string) => (await windows([id]))[0];
+  const read = async (ids: string[]) => (await one<{ r: { thoughts: V[] } }>(`SELECT thought_validity($1::uuid[]) AS r`, [ids])).r.thoughts;
+  const drain = async () => { for (let i = 0; i < 20 && (await one<{ r: { queued: number } }>(`SELECT ob1_close_windows(10000) AS r`)).r.queued > 0; i++); };
+  const at = async (id: string, created: string) => db.query(`UPDATE thoughts SET created_at = $2::timestamptz WHERE id = $1::uuid`, [id, created]);
+  const cap = captureAs(163);
+  await db.exec(`SELECT set_config('ob1.actor', '', false)`);
+  try {
+    await restoreShipped("thought_validity", "ob1_close_windows");
+    await drain();
+
+    // The shape: two functions, this file the last definer of both, STABLE and SECURITY INVOKER, commented naming
+    // this file, each holding its sentinel.
+    const meta = await q<{ n: string; d: boolean; v: string }>(`SELECT p.proname AS n, p.prosecdef AS d, p.provolatile AS v FROM pg_proc p
+      WHERE p.oid IN ('ob1_windows_of(uuid[])'::regprocedure, 'thought_validity(uuid[])'::regprocedure) ORDER BY 1`);
+    const winComment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["ob1_windows_of(uuid[])"])).c ?? "";
+    const valComment = (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, ["thought_validity(uuid[])"])).c ?? "";
+    assert(definedIn(file).join() === "ob1_windows_of,thought_validity"
+        && meta.length === 2 && meta.every((m) => m.d === false && m.v === "s") && (await functionsNamed("thought_validity")) === 1
+        && new RegExp(`Migration ${NUM} / SMD-2011\\.$`).test(winComment) && new RegExp(`Since migration ${NUM} \\(SMD-2011\\) validity carries window beside its state`).test(valComment)
+        && /validity:\{state, found, records, settled, window\}/.test(valComment)
+        && /ob1:window-closed-by-the-earliest/.test(await src("ob1_windows_of(uuid[])")) && /ob1:validity-carries-the-window/.test(await src("thought_validity(uuid[])")),
+      `ob1_windows_of and thought_validity: defined by this file alone, STABLE and SECURITY INVOKER, commented naming ${NUM}, each with its sentinel (${J(meta)}; ${lastDefinerOf("thought_validity")})`);
+
+    // Nothing else of thought_validity moves: this file's is the partly settled file's verbatim but for the window's
+    // three pieces, each taken out by its own text, a piece not found counting against the row ([150]'s rule), and
+    // its comment is that file's with the key named in the answer's shape and one sentence after.
+    const text = (f: string) => readFileSync(join(MIGRATIONS, f), "utf8");
+    const validityIn = (f: string) => { const x = text(f); const i = x.indexOf("CREATE OR REPLACE FUNCTION thought_validity("); return i < 0 ? `no thought_validity in ${f}` : x.slice(i, x.indexOf("\n$$;\n", i)); };
+    const commentIn = (f: string) => { const x = text(f); const i = x.indexOf("COMMENT ON FUNCTION thought_validity(uuid[]) IS\n"); return i < 0 ? `no comment on thought_validity in ${f}` : x.slice(i, x.indexOf("';\n", i) + 3); };
+    const less = (whole: string, pieces: [string, string][]) => {
+      let out = whole, found = 0;
+      for (const [piece, without] of pieces) { const next = out.replace(piece, without); if (next !== out) found++; out = next; }
+      return { out, found };
+    };
+    const PIECES: [string, string][] = [
+      ["  -- The valid window (180): a found thought's, as ob1_windows_of reads it.\n  v_window    jsonb;\n", ""],
+      [[
+        "    -- ob1:validity-carries-the-window — a CONTRACT SENTINEL, not prose (the",
+        "    -- 014 convention), read by db/test-schema.ts and by preflight's",
+        "    -- validity row, which takes it for \"this body carries the window\"",
+        "    -- (SMD-2011, migration 180). The thought's valid window, beside its",
+        "    -- validity state as the partly settled mark is, and moving none: no",
+        "    -- state, found level or record reads it. ob1_windows_of's rule, the",
+        "    -- one the server's labels read: from (valid_from, else created_at),",
+        "    -- until (NULL while open) and closed_by (the earliest-starting thought",
+        "    -- whose pointer names it). It lags the pointer until sleep's window",
+        "    -- pass runs (179). Null where the row went between the two reads.",
+        "    SELECT jsonb_build_object('from', w.valid_from, 'until', w.valid_until, 'closed_by', w.closed_by)",
+        "      INTO v_window FROM ob1_windows_of(ARRAY[v_id]) w;",
+        "", ""].join("\n"), ""],
+      [", 'records', v_vrecs, 'window', v_window),", ", 'records', v_vrecs),"],
+    ];
+    const COMMENT_PIECES: [string, string][] = [
+      ["validity:{state, found, records, settled, window}", "validity:{state, found, records, settled}"],
+      [" Since migration 180 (SMD-2011) validity carries window beside its state: {from (valid_from, else created_at), until (null while open), closed_by (the earliest-starting thought whose supersedes names it; null while open)}, as ob1_windows_of reads it; null where the row went during the call. It moves no state, and lags its pointer until sleep''s window pass runs (179).';\n", "';\n"],
+    ];
+    const asMark = less(validityIn(file), PIECES), commentAsMark = less(commentIn(file), COMMENT_PIECES);
+    assert(asMark.out === validityIn(markFile) && asMark.found === PIECES.length && commentAsMark.out === commentIn(markFile) && commentAsMark.found === COMMENT_PIECES.length,
+      `this file's thought_validity is ${markFile.slice(0, 3)}'s verbatim but for the window's ${PIECES.length} pieces, each there whole, and its comment is that file's with the key named and one sentence after (${asMark.found}/${PIECES.length}, ${commentAsMark.found}/${COMMENT_PIECES.length})`);
+
+    // The rule. A is superseded by B (a month later) and by C (two months later): open until the pass runs, then
+    // closed at B's start by B, the earliest, where 068's pointer record names C, the newest. B and C stay open.
+    const A = await cap("[163] the exporter ships on Friday", { name: "[163] op" });
+    const B = await cap("[163] the exporter ships on Monday", { name: "[163] op" }, A);
+    const C = await cap("[163] the exporter shipped on Tuesday", { name: "[163] op" }, A);
+    await at(A, "2026-01-01T00:00:00Z"); await at(B, "2026-02-01T00:00:00Z"); await at(C, "2026-03-01T00:00:00Z");
+    const lagging = await win(A);
+    await drain();
+    const [wA, wB, wC] = [await win(A), await win(B), await win(C)];
+    const vA = (await read([A]))[0];
+    const pointer = vA.validity?.records.find((r) => r.kind === "pointer");
+    assert(lagging.valid_until === null && lagging.closed_by === null
+        && wA.valid_from === "2026-01-01T00:00:00Z" && wA.valid_until === "2026-02-01T00:00:00Z" && wA.closed_by === B
+        && pointer?.superseded_by === C && wB.valid_until === null && wB.closed_by === null && wC.valid_until === null && wC.closed_by === null,
+      `a thought's window opens at its capture with no stated start, closes at the pass at its earliest superseder's start, closed by that one (not 068's newest, which the pointer record names), and the superseders stay open (${J({ lagging, wA, pointer: pointer?.superseded_by === C, wB: wB.valid_until })})`);
+
+    // A stated start (valid_from) is the window's from, and the superseder's stated start is the close; two
+    // superseders starting at one time close it by the lower id.
+    await db.query(`UPDATE thoughts SET valid_from = '2025-12-25T00:00:00Z' WHERE id = $1::uuid`, [A]);
+    await db.query(`UPDATE thoughts SET valid_from = '2026-01-15T00:00:00Z' WHERE id = ANY($1::uuid[])`, [[B, C]]);
+    await drain();
+    const stated = await win(A);
+    const lower = [B, C].sort()[0];
+    assert(stated.valid_from === "2025-12-25T00:00:00Z" && stated.valid_until === "2026-01-15T00:00:00Z" && stated.closed_by === lower,
+      `a stated start is the window's from; superseders starting together close it by the lower id (${J(stated)}; lower ${lower})`);
+
+    // The lag: both pointers cleared, the window stays closed with no closed_by until the pass reopens it.
+    await db.query(`UPDATE thoughts SET supersedes = NULL WHERE id = ANY($1::uuid[])`, [[B, C]]);
+    const cleared = await win(A);
+    await drain();
+    const reopened = await win(A);
+    assert(cleared.valid_until === "2026-01-15T00:00:00Z" && cleared.closed_by === null && reopened.valid_until === null && reopened.closed_by === null,
+      `a closed window whose pointers are cleared stays closed with no closed_by until the pass reopens it (${J({ cleared, reopened })})`);
+
+    // thought_validity carries the window beside the state, the rule's own (timestamps in jsonb's form); an id that
+    // is no thought has none; and nothing else of the answer moves: the partly settled file applied again answers as
+    // this file does less the one key, every state the same.
+    await db.query(`UPDATE thoughts SET supersedes = $2::uuid WHERE id = $1::uuid`, [B, A]);
+    await drain();
+    const ghost = "00000000-0000-4000-8000-0000000001a4";
+    const withWindow = await read([A, B, ghost]);
+    const ruleA = await win(A);
+    const ts = (s: string | null | undefined) => (s == null ? null : new Date(s).toISOString());
+    const wv = withWindow[0].validity?.window;
+    await reapply(markFile.slice(0, 4));
+    const noWindow = await read([A, B, ghost]);
+    const restored = await reapply(file.slice(0, 4));
+    const lessWindow = withWindow.map((t) => (t.validity ? { ...t, validity: Object.fromEntries(Object.entries(t.validity).filter(([k]) => k !== "window")) } : t));
+    assert(ts(wv?.from) === ts(ruleA.valid_from) && ts(wv?.until) === ts(ruleA.valid_until) && wv?.closed_by === B && withWindow[0].validity?.state === "superseded"
+        && withWindow[1].validity?.window?.until === null && withWindow[1].validity?.window?.closed_by === null && withWindow[2].found === false && withWindow[2].validity === undefined
+        && J(lessWindow) === J(noWindow) && noWindow.every((t) => !t.validity || !("window" in t.validity)) && J(await read([A, B, ghost])) === J(withWindow),
+      `thought_validity carries the rule's window beside the state, an id that is no thought none; ${markFile.slice(0, 3)} applied again answers as this file does less the one key, and this file puts it back (${J(wv)}; restored ${restored})`);
+
+    // A re-apply is a no-op: the two functions, the answers the same.
+    const was = J([await windows([A, B, C]), await read([A, B, C])]);
+    const again = await reapply(file.slice(0, 4));
+    assert(again === file && (await functionsNamed("ob1_windows_of")) === 1 && (await functionsNamed("thought_validity")) === 1 && J([await windows([A, B, C]), await read([A, B, C])]) === was,
+      `a re-apply is a no-op: one function of each name, the answers as they were (${again})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    await db.exec(`SELECT set_config('ob1.actor', '', false)`);
+    await restoreShipped("thought_validity");
+    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[163]%'`);
+    await drain();
   }
 }
 

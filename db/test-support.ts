@@ -532,6 +532,8 @@ const FUNCTIONS = [
   "thoughts_queue_window()",
   "ob1_window_close_of(uuid)",
   "ob1_close_windows(integer)",
+  // 180 (SMD-2011 PR 2a): a thought's window and the thought that closed it, as the reads label it.
+  "ob1_windows_of(uuid[])",
   "ob1_priority_projection_drift()",
   "ob1_rebuild_priority_projection()",
   "ob1_priority_assertions_guard()",

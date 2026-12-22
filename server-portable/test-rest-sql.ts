@@ -8747,6 +8747,53 @@ console.log("\n[45] What correcting a thought touches, through both doors (SMD-3
   }
 }
 
+console.log("\n[46] The valid window through both doors (SMD-2011 PR 2a, migration 180): a thought two newer thoughts supersede reads an open window until sleep's pass runs, then its window closed at the earlier one's start, closed by that one, where `supersededBy` names the newer; list_thoughts', search_thoughts', search_thoughts_keyword's and fetch's results and the validity read carry the same window; MCP's text says it on an `⚠ Expired` line and fetch's title marks it; an open window says nothing");
+{
+  type Win = { from: string | null; until: string | null; closedBy: string | null };
+  const ins = async (content: string, created: string, supersedes: string | null = null) =>
+    String((await sql`INSERT INTO thoughts (content, metadata, created_at, supersedes) VALUES (${content}, '{"c46": true}'::jsonb, ${created}::timestamptz, ${supersedes}::uuid) RETURNING id`)[0].id);
+  const drain = async () => { for (let i = 0; i < 20 && Number((await sql`SELECT (ob1_close_windows(10000)->>'queued')::int AS q`)[0].q) > 0; i++); };
+  let a = "", b = "", c = "";
+  try {
+    a = await ins("[46] window: the exporter ships on Friday", "2026-01-01T00:00:00Z");
+    b = await ins("[46] window: the exporter ships on Monday", "2026-02-01T00:00:00Z", a);
+    c = await ins("[46] window: the exporter shipped on Tuesday", "2026-03-01T00:00:00Z", a);
+    const winOf = async () => new Map((((await rest("GET", "/v1/thoughts?has_metadata=c46&limit=10", undefined, KEYS.reader)).body.thoughts ?? []) as { id: string; window?: Win | null; supersededBy?: string | null }[]).map((t) => [t.id, t]));
+    const lagging = (await winOf()).get(a);
+    await drain();
+    const listed = await winOf();
+    const CLOSED: Win = { from: "2026-01-01T00:00:00.000Z", until: "2026-02-01T00:00:00.000Z", closedBy: b };
+    const same = (w: unknown, x: unknown) => JSON.stringify(w) === JSON.stringify(x);
+    assert(lagging?.window?.until === null && lagging.supersededBy === c && same(listed.get(a)?.window, CLOSED) && listed.get(a)?.supersededBy === c
+        && same(listed.get(b)?.window, { from: "2026-02-01T00:00:00.000Z", until: null, closedBy: null }) && listed.get(c)?.window?.until === null,
+      `list_thoughts: an open window until the pass runs, then closed at the earlier superseder's start by that one, where supersededBy names the newer; the superseders open (${JSON.stringify([lagging?.window, listed.get(a)?.window, listed.get(a)?.supersededBy === c])})`);
+
+    // The other reads carry the same window, and the validity read beside its state.
+    const fetched = await rest("GET", `/v1/thoughts/${a}`, undefined, KEYS.reader);
+    const searched = await rest("POST", "/v1/search", { query: "\"the exporter ships on Friday\"", limit: 5 }, KEYS.reader);
+    const keyword = await rest("POST", "/v1/search/keyword", { query: "[46] window: the exporter ships on Friday", limit: 5 }, KEYS.reader);
+    const validity = await rest("GET", `/v1/validity?ids=${a}&ids=${b}`, undefined, KEYS.reader);
+    const sHit = ((searched.body.hits ?? []) as { id: string; window?: Win }[]).find((h) => h.id === a);
+    const kHit = ((keyword.body.hits ?? []) as { id: string; window?: Win }[]).find((h) => h.id === a);
+    const vs = (validity.body.thoughts ?? []) as { id: string; validity: { state: string; window?: Win } }[];
+    assert(fetched.status === 200 && same(fetched.body.window, CLOSED) && searched.status === 200 && same(sHit?.window, CLOSED) && keyword.status === 200 && same(kHit?.window, CLOSED)
+        && validity.status === 200 && same(vs[0]?.validity.window, CLOSED) && vs[0]?.validity.state === "superseded" && vs[1]?.validity.window?.until === null,
+      `fetch's, search_thoughts', search_thoughts_keyword's results and the validity read carry the same window, the read beside the state superseded (${fetched.status} ${searched.status} ${keyword.status} ${validity.status} ${JSON.stringify([fetched.body.window, sHit?.window, kHit?.window, vs[0]?.validity.window])})`);
+
+    // Over MCP: the Expired line after the Superseded line; fetch's title marks it; an open window says nothing.
+    const viaList = await mcp("list_thoughts", { has_metadata: "c46", limit: 10 }, KEYS.reader);
+    const viaFetch = await mcp("fetch", { id: a }, KEYS.reader);
+    const viaOpen = await mcp("fetch", { id: b }, KEYS.reader);
+    const fTitle = String((JSON.parse(viaFetch.text) as { title?: unknown }).title), oTitle = String((JSON.parse(viaOpen.text) as { title?: unknown }).title);
+    assert(!viaList.isError && viaList.text.includes(`⚠ Superseded by a newer thought — ID ${c}\n   ⚠ Expired 2026-02-01T00:00:00.000Z — closed by ${b}`) && (viaList.text.match(/⚠ Expired/g) ?? []).length === 1
+        && fTitle.startsWith("[expired 2026-02-01T00:00:00.000Z] ") && !oTitle.includes("[expired"),
+      `MCP: list_thoughts' Expired line after the Superseded line, one for the one closed window; fetch's title marks a closed window and not an open one (${viaList.text.split("\n").filter((l) => l.includes("⚠")).join(" | ")} ${fTitle.slice(0, 50)})`);
+  } finally {
+    for (const id of [c, b, a]) if (id) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+    await drain();
+  }
+}
+
 apiServer.stop();
 mcpServer.stop();
 await sql.close();

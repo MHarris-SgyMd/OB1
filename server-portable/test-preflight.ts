@@ -3790,10 +3790,14 @@ else {
   // defines review_settled_part, and 151 by hand makes the older form again beside it. Its name is read from the tree.
   const DECISIONS_067 = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_part_decisions.sql")) ?? "no _part_decisions.sql";
   const THEN_DECISIONS_067 = ` Then apply db/migrations/${DECISIONS_067}: it last defines review_settled_part, under one more argument, and 151 applied by hand makes its six-argument form again beside that one, where a decision called with six arguments or fewer is refused as not unique.`;
+  // …and last the window reads' file (SMD-2011 PR 2a), where it stands: it last defines thought_validity, which the
+  // partly settled file in the chain also defines. Its name is read from the tree.
+  const WINDOWS_067 = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_window_reads.sql")) ?? "no _window_reads.sql";
+  const THEN_WINDOWS_067 = ` Then apply db/migrations/${WINDOWS_067}: it last defines thought_validity (${MARK_067.slice(0, 3)}'s read, with the valid window beside the validity state), so ${MARK_067.slice(0, 3)} applied by hand leaves a read without the window.`;
   const WHY_067 = "151 last defines rebuild_derived (on 150's body, and so 067's), derivation_descendants and ob1_record_derivation, which 063 also holds, so 067 alone leaves bodies that requeue no stale tags row and know no settled part: a moved text sets no pending part stale and a part's write is refused;";
   assert(pre067.code === 0 && /!  lineage\s+every derived row has its lineage row, but rebuild_derived is from before 067 \(063 re-applied by hand over it\): a proposal the consolidation pass settled is kept as a person's decision on a later text move, so the pair is never judged again \(SMD-2297\)/.test(pre067.out)
-         && fix(pre067.out, "lineage").includes(`${CHAIN_067}, then db/migrations/${MARK_067} — ${WHY_067} ${STALE_PARTS_067.slice(0, 3)} amends three catalog comments 151 writes, which 151 alone leaves naming no removal of a part; and ${MARK_067.slice(0, 3)} last defines thought_validity, which ${STALE_PARTS_067.slice(0, 3)} also defines, so ${STALE_PARTS_067.slice(0, 3)} applied by hand leaves a validity read without the partly settled mark until ${MARK_067.slice(0, 3)} follows it (bun migrate.ts --reapply runs every file in order).${THEN_DECISIONS_067}`),
-         `063 re-applied over 067 is a warning on rebuild_derived, naming 067, then the settled parts' file, the last definer of the three bodies 063 put back, then the stale parts' file, which amends three comments that file writes, then the partly settled file, the validity read's last definer, and after the chain the part decisions' file, the decision's (${(pre067.out.split("\n").find((l) => /^\s*[✓✗!·]\s+lineage\s/.test(l)) ?? "").trim().slice(0, 200)}; ${fix(pre067.out, "lineage").trim().slice(0, 300)})`);
+         && fix(pre067.out, "lineage").includes(`${CHAIN_067}, then db/migrations/${MARK_067} — ${WHY_067} ${STALE_PARTS_067.slice(0, 3)} amends three catalog comments 151 writes, which 151 alone leaves naming no removal of a part; and ${MARK_067.slice(0, 3)} last defines thought_validity, which ${STALE_PARTS_067.slice(0, 3)} also defines, so ${STALE_PARTS_067.slice(0, 3)} applied by hand leaves a validity read without the partly settled mark until ${MARK_067.slice(0, 3)} follows it (bun migrate.ts --reapply runs every file in order).${THEN_DECISIONS_067}${THEN_WINDOWS_067}`),
+         `063 re-applied over 067 is a warning on rebuild_derived, naming 067, then the settled parts' file, the last definer of the three bodies 063 put back, then the stale parts' file, which amends three comments that file writes, then the partly settled file, the validity read's last definer, and after the chain the part decisions' file, the decision's, and last the window reads' file, the validity read's last definer since (${(pre067.out.split("\n").find((l) => /^\s*[✓✗!·]\s+lineage\s/.test(l)) ?? "").trim().slice(0, 200)}; ${fix(pre067.out, "lineage").trim().slice(0, 300)})`);
   // On a brain from before the parts' file, where the migrator applies it in its turn, the remedy is 067 then 150,
   // which last defines rebuild_derived there (SMD-2298).
   const parts067 = new SQL({ url: LIVE, max: 1 });
@@ -4470,6 +4474,9 @@ else {
       // function stands before it asks anything of a table, so a run of its own with that table standing printed the
       // same row, and one clause read it.
       let noFnUnread: { out: string }, noFnNoParts: { out: string }, noFnNoPartsOn: { out: string }, noPartsRecorded: { out: string }, noPartsUnrecorded: { out: string }, refusedBesideLedger: { out: string };
+      // SMD-2011 PR 2a: and with the window reads' function away, a brain before that file (its name from the tree).
+      let noFnNoWindows: { out: string } = { out: "(not run)" };
+      const WINDOW_READS_FILE = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_window_reads.sql")) ?? "no _window_reads.sql";
       /** The partly settled migration as the tree names it (PR 3c-3): the read's last definer, the remedy's one file where 164's read stands. */
       const PARTLY_SETTLED_FILE = readdirSync(join(HERE, "..", "db", "migrations")).find((n) => n.endsWith("_partly_settled.sql")) ?? "no _partly_settled.sql";
       // This suite's brain keeps no ledger: plant one recording 149 (as [ledger] below plants 014's), removed after.
@@ -4483,6 +4490,8 @@ else {
       try {
         if (roleReads) await claims.unsafe("REVOKE SELECT ON schema_migrations FROM ob1_pf_capture");
         noFnUnread = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+        await claims.unsafe("ALTER FUNCTION ob1_windows_of(uuid[]) RENAME TO ob1_windows_of_away_pf");
+        try { noFnNoWindows = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("ALTER FUNCTION ob1_windows_of_away_pf(uuid[]) RENAME TO ob1_windows_of"); }
         // A brain between the parts' table and 164's read of the parts standing on a thought: the by-hand remedy
         // stops at the stale parts' file (the partly settled file's guard would refuse a hand apply ahead of 164).
         await claims.unsafe("ALTER FUNCTION settled_parts_on(uuid[], int) RENAME TO settled_parts_on_away_pf");
@@ -4533,6 +4542,19 @@ else {
         if (plantedLedger) await claims.unsafe(`DROP TABLE schema_migrations`);
         else if (added) await claims.unsafe(`DELETE FROM schema_migrations WHERE name = '149_thought_validity.sql' AND sha256 = 'test'`);
       }
+      // SMD-2011 PR 2a: the partly settled file applied by hand over the window reads' file, whose function stands: the
+      // validity tool answers with no window, where the pages carry one. A warning naming that file, and none once it
+      // is applied again.
+      await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === PARTLY_SETTLED_FILE });
+      let beforeWindows: { out: string } = { out: "(not run)" }, windowsBack: { out: string } = { out: "(not run)" };
+      try { beforeWindows = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally {
+        await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f === WINDOW_READS_FILE });
+      }
+      windowsBack = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
+      assert(new RegExp(`!  validity\\s+.*thought_validity is from before ${WINDOW_READS_FILE.slice(0, 3)} \\(an earlier file applied by hand over it\\): the validity tool answers with no valid window, where the search and list pages and fetch carry one`).test(beforeWindows.out)
+             && fix(beforeWindows.out, "validity").includes(`Apply db/migrations/${WINDOW_READS_FILE} — it last defines thought_validity`)
+             && !/thought_validity is from before/.test(windowsBack.out),
+             `…and the partly settled file applied by hand over the window reads' file warns that the validity tool answers with no window, naming that file; applied again, nothing of it is said (${validityLine(beforeWindows.out)} | ${fix(beforeWindows.out, "validity").trim().slice(0, 160)} | ${validityLine(windowsBack.out)})`);
       // The lineage census reads the parts too (PR 2b-2): a role that may not is told so in the coverage, the check
       // standing, where its read unasked made the whole row a skip; a brain without the table has no such clause.
       const lineageLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+lineage\s/.test(l))?.trim() ?? "(no lineage row)";
@@ -4612,13 +4634,18 @@ else {
              // is the partly settled file, which carries the read whole. Each file's name is read from the tree, so a
              // file renumbered when main takes its number fails this row until the remedy names it (review pass 1: a
              // pattern for any number passed a remedy that named a file no longer there).
-             && noFnUnread.out.includes(`Apply db/migrations/${PARTLY_SETTLED_FILE} — it last defines thought_validity and carries the read whole (149's, with ${STALE_PARTS_FILE.slice(0, 3)}'s arm for a settled part's lineage row and the partly settled mark), so the file alone restores it. 149 or ${STALE_PARTS_FILE.slice(0, 3)} applied after it puts back a read without the mark, which the validity tool then says it did not read.`)
+             // SMD-2011 PR 2a: where the window reads' file stands it is that file, which carries the partly settled
+             // file's read whole with the window; on a brain before it (its function away), the partly settled file.
+             && noFnUnread.out.includes(`Apply db/migrations/${WINDOW_READS_FILE} — it last defines thought_validity and carries the read whole (${PARTLY_SETTLED_FILE.slice(0, 3)}'s, with the partly settled mark, and the valid window beside the validity state), so the file alone restores it. 149, ${STALE_PARTS_FILE.slice(0, 3)} or ${PARTLY_SETTLED_FILE.slice(0, 3)} applied after it puts back a read without the window.`)
+             && !noFnUnread.out.includes(`Apply db/migrations/${PARTLY_SETTLED_FILE}`)
+             && noFnNoWindows.out.includes(`Apply db/migrations/${PARTLY_SETTLED_FILE} — it last defines thought_validity and carries the read whole (149's, with ${STALE_PARTS_FILE.slice(0, 3)}'s arm for a settled part's lineage row and the partly settled mark), so the file alone restores it. 149 or ${STALE_PARTS_FILE.slice(0, 3)} applied after it puts back a read without the mark, which the validity tool then says it did not read.`)
+             && !noFnNoWindows.out.includes(WINDOW_READS_FILE)
              && !noFnUnread.out.includes("Apply db/migrations/149_thought_validity.sql, then")
              // Without 164's read it is the stale parts' file, and the migrator applies the rest.
              && /!  validity\s+thought_validity\(uuid\[\]\) missing, and /.test(noFnNoPartsOn.out) && !noFnNoPartsOn.out.includes(`db/migrations/${PARTLY_SETTLED_FILE}`)
              && noFnNoPartsOn.out.includes(`Apply db/migrations/${STALE_PARTS_FILE} — it carries thought_validity whole (149's read, with an arm for a settled part's lineage row), so the file alone restores it, where 149 alone leaves a read that takes a part's row as standing whatever a reviewer decided. The migrator then applies the files after it that the ledger does not record, ${PARTLY_SETTLED_FILE.slice(0, 3)} among them, the read's last definer. Where the ledger records ${PARTLY_SETTLED_FILE.slice(0, 3)}, this file by hand leaves a read without the partly settled mark: take the re-run.`)
              && /!  validity\s+thought_validity\(uuid\[\]\) missing, and /.test(noFnNoParts.out) && /Apply db\/migrations\/149_thought_validity\.sql\./.test(noFnNoParts.out) && !/_stale_parts\.sql/.test(noFnNoParts.out) && !/_partly_settled\.sql/.test(noFnNoParts.out),
-             `…and the validity row names a table its read cannot SELECT, a warning, the settled parts' among them; with every table readable, ok; the function gone while the ledger records 149, a failure, and to a role that cannot read the ledger a warning whose by-hand remedy names one file, the read's last definer the brain can take: the partly settled file, the stale parts' file on a brain without 164's read, and 149 on one without the parts' table (${validityLine(noAudit.out)} | ${validityLine(noParts.out)} | ${validityLine(missingBoth.out)} | ${validityLine(noPartsUnrecorded.out)} | ${validityLine(noFnUnread.out)} | ${validityLine(noFnNoPartsOn.out).slice(0, 80)})`);
+             `…and the validity row names a table its read cannot SELECT, a warning, the settled parts' among them; with every table readable, ok; the function gone while the ledger records 149, a failure, and to a role that cannot read the ledger a warning whose by-hand remedy names one file, the read's last definer the brain can take: the window reads' file, the partly settled file on a brain before it, the stale parts' file on a brain without 164's read, and 149 on one without the parts' table (${validityLine(noAudit.out)} | ${validityLine(noParts.out)} | ${validityLine(missingBoth.out)} | ${validityLine(noPartsUnrecorded.out)} | ${validityLine(noFnUnread.out)} | ${validityLine(noFnNoPartsOn.out).slice(0, 80)})`);
       // SMD-4446 PR 3c-3, review pass 3: the read under the partly settled mark, in the two states the 067 row above
       // does not make. With a ledger that records the read's file and the function away, the remedy is the re-run.
       // With EXECUTE on it closed to the server's role, the row names the function and the grant.
