@@ -82,6 +82,17 @@ A section written before this change gains its record when its ticket next moves
 
 `capture_deliverable` is open to write keys alone, so a key that cannot read never meets a record's refusal (row 13).
 
+## Forgetting a source (migration 181, SMD-5472)
+
+`forget_thought` (139) strips a forgotten thought's id from every other thought's `derived_from`, and predates support records. The maintainer's decisions, 2026-12-21:
+
+- **A support entry naming a forgotten source is kept.** It is an id, not the text, as the audit log keeps ids. It reads `forgotten`, and its set falls.
+- **Forget's answer lists those thoughts.** `support_dependents[]` names the thoughts whose active support record names the forgotten one, for a person to review, beside `irreproducible[]` (the thoughts whose `derived_from` it stripped). The server's forget reply says both.
+- **The reading reads a stripped source back from the ledger.** The forget ledger keeps each forget's `irreproducible[]`. `support_of`, `thought_support_entries` and `support_dependents` read it: for a thought with no active record, each source a forget stripped is listed after `derived_from`'s own entries, relation `derived_from`, in no set, and reads `forgotten`, as a deleted source (left in `derived_from`) reads `gone`. So `[A, B]` with A forgotten lists A forgotten and B standing, and `[X]` with X forgotten reads origin `derived_from`, not none.
+- **A later write is honoured** (review pass 1): once the thought's `derived_from` has changed after the forget stripped it (an update the audit log holds after the forget's window, by its order of insertion, not a transaction's start: each forget records the audit log's sequence before and after it ran, so its own events, a page it re-rendered among them, are not taken for writes, nor another forget's strip; a forget that recorded none, one from before 181 or one made since by 144's wrapper re-applied by hand, is read by inference), the stripped source is no longer listed. `update_thought`'s provenance and bio-profile's rewrite of a profile's sources say what the thought rests on now. A write that changes nothing leaves no event, and so is not one.
+
+One function, `ob1_forget_stripped`, reads the ledger, the forgets' windows and the audit log for the three reads; it runs as its owner, so they need no privilege on any of them.
+
 ## Not here
 
 - **Withdrawing a record:** SMD-5523 (row 15).
@@ -89,7 +100,6 @@ A section written before this change gains its record when its ticket next moves
 - **Page sections** are not thoughts, and no page generator exists on main (row 16).
 - **The session-capture hook** (`recipes/session-capture-hook`) stays on `derived_from`: a capture-only key, its ids "consulted" (row 17).
 - **Validity's supported state** read from these records ([claim-validity.md](claim-validity.md) reads citations today): SMD-5471.
-- **Forget and support records**: SMD-5472. A forgotten source falls in a support record: its entry stays, an id and not the text, and reads `forgotten`. But it vanishes from a `derived_from` reading, because `forget_thought` (139) strips its id from other thoughts' `derived_from`: `[A, B]` with A forgotten lists B alone, and `[X]` with X forgotten reads origin none. Forget's `irreproducible[]` lists those `derived_from` thoughts, but not the thoughts whose support records name the source.
 - **Foreign sources** (SMD-3272 is not built). Every source is a local thought id.
 - **Trust** through these records: SMD-1734.
 - **The impact walk** over the reverse lookup: SMD-3897. Migration 177's `thought_impact` walks support entries, citations and `derived_from` down past one level, with the open items and lineage rows of each thought it reaches; the `thought_impact` tool serves it over MCP and REST (SMD-3897 PR 2).
