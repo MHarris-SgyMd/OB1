@@ -8726,7 +8726,7 @@ console.log("\n[45] What correcting a thought touches, through both doors (SMD-3
         && same(again.rest.body, whole.rest.body)
         && hook.status === 403 && ghost.rest.status === 200 && same(ghost.rest.body, { found: false, forgotten: false }) && same(ghost.mcp.sc, ghost.rest.body)
         && badFp.status === 400 && badFp.body.code === "REFUSED_INPUT" && deep.status === 400,
-      `a cursor passed under other bounds or another thought is refused REFUSED_CURSOR, filters, through both doors; the same rows read twice give the same report; a capture key is refused 403; an id that is no thought answers found false; a bad fingerprint and a depth of 11 are refused 400 (${JSON.stringify([otherBounds.rest.status, otherBounds.rest.body.reason, otherThought.rest.body.reason, hook.status, ghost.rest.status, badFp.status, deep.status])})`);
+      `a cursor passed under other bounds is refused REFUSED_CURSOR, filters, through both doors, and one under another thought over REST; the same rows read twice give the same report; a capture key is refused 403; an id that is no thought answers found false; a bad fingerprint and a depth of 11 are refused 400 (${JSON.stringify([otherBounds.rest.status, otherBounds.rest.body.reason, otherThought.rest.body.reason, hook.status, ghost.rest.status, badFp.status, deep.status])})`);
 
     // Review pass 2: a version a correction replaces, once it is an earlier one. A support record rests on the report at
     // its fingerprint now; the report's text is then edited through REST. Asked about the old fingerprint, given in

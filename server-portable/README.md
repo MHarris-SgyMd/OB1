@@ -2953,12 +2953,13 @@ read, over REST and MCP alike:
   whether it rests on the version given as `fingerprint` (`replaced`, the one a
   correction replaces), the current one, or an earlier one.
 - **Bounded, and said.** `max_depth` 1 to 10 (5 by default), `work_cap` 1 to 10,000 rows
-  (10,000, the most, by default: past it the walk is cut). `complete` is true when neither cut the walk and every
-  record kind was read; `cut` says which did; `unread` names the kinds the server's
-  role cannot read, left out. A work cut is spent in the walk's order, thoughts before
-  items within a level, so the level it cut loses its open items first: `list_items`
-  with `origin_thought` reads a thought's items whole. `counts` count every row of the walk, not the page's (under a work cut,
-  the rows found before the bound).
+  (10,000, the most, by default: past it the walk is cut). `complete` is true when
+  neither cut the walk and every record kind was read; `cut` says which did; `unread`
+  names the kinds the server's role cannot read, left out. A work cut is spent in the
+  walk's order, thoughts before items within a level, so the level it cut loses its open
+  items before its thoughts: `list_items` with `origin_thought` reads a thought's items
+  whole. `counts` count every row of the walk, not the page's (under a work cut, the rows
+  found before the bound).
 - **Fingerprints.** `fingerprint` is taken in either case and lowered, as every write of
   the brain stores a key and as `revalidate` reads one; 177 compares it exactly, so a key
   a write outside the brain's functions stored in capitals never reads `replaced`. A
@@ -2979,9 +2980,10 @@ read, over REST and MCP alike:
   capture-only key is refused, as for every read (403). A brain before 177 faults the
   tool, naming `thought_impact`. Preflight's `impact` row checks both functions and
   which tables the walk reads the server's role may SELECT: before 177 a skip, a
-  function missing where the ledger records 177 a failure, a table it cannot read a
-  warning naming what the answer leaves out. A role holding the capture group alone
-  reads every table but `open_items`, which the items group grants.
+  function missing where the ledger records 177 a failure, thoughts unreadable a warning
+  that the tool faults, another table unreadable a warning naming what the answer leaves
+  out. A role holding the capture group alone reads every table but `open_items`, which
+  the items group grants.
 
 ## Where a tool's logic lives (SMD-2283)
 

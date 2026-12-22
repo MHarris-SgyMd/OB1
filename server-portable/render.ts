@@ -5540,7 +5540,7 @@ export const renderThoughtImpact = (o: Outcome<ThoughtImpactResult, ThoughtImpac
   // Advice a client can take (review pass 1): a bound already at its maximum is not offered to be raised. A depth cut
   // lists the deepest thoughts' items and artifacts one level past the bound, as 177 does, so that level is named. A
   // work cut is spent in the walk's order, thoughts before items within a level, so the level it cut loses its open
-  // items first, the root's own at the first level: said, with the read that gives a thought's items whole (pass 3).
+  // items before its thoughts, the root's own at the first level: said, with the read that gives a thought's items whole (pass 3).
   const reach = v.cut === "work"
     ? `Cut at the work bound (${v.workCap} rows): rows may follow that no page lists, open items among them, since within a level the walk takes thoughts before items. ${v.workCap < IMPACT_WORK_MAX ? `Raise \`work_cap\` (up to ${IMPACT_WORK_MAX}); or` : "To read the rest,"} list_items with \`origin_thought\` gives a thought's own items whole, and a listed thought's own impact (its id as \`id\`) what lies under it.`
     : v.cut === "depth"
