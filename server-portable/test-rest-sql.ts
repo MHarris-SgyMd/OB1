@@ -8831,6 +8831,16 @@ console.log("\n[46] The versions a capture read (SMD-5645 PR 1): capture_thought
         && (dup.body.support as { ok?: boolean } | null)?.ok === true && dupRec?.entries.length === 1,
       `a version keyed by a client_key follows it to the thought it names (recorded, then refused SOURCE_MOVED once that thought is edited, so the version given was the one compared); a capture-only key's name and version in capitals are lowered and recorded; a writer's re-capture of a text another thought holds writes no record there; one source named twice is one entry (${JSON.stringify([byKey.body.support, byKeyMoved.body.support, recaptured.body.support, recordsOnBare, dup.body.support])})`);
 
+    // Review pass 2: a caller's own support record may name a derived_from source in no set beside a set (migration
+    // 180), and is judged on its sets alone: the consulted source is listed, and never makes a set fall.
+    const mixed = await rest("POST", "/v1/thoughts", { content: "[46] versions: a conclusion resting on one source, another consulted",
+      support: { entries: [{ source_id: a, relation: "supports", set: 1 }, { source_id: b, relation: "derived_from", set: null }], coverage: "complete" } });
+    made.push(String(mixed.body.id));
+    const mixedRead = (await rest("GET", `/v1/thoughts/${String(mixed.body.id)}/support`, undefined, KEYS.reader)).body as Rec & { sets?: { set: number }[] };
+    assert((mixed.body.support as { ok?: boolean } | null)?.ok === true && mixedRead.state === "supported" && mixedRead.sets?.length === 1
+        && mixedRead.entries?.find((e) => e.sourceId === b)?.set === null,
+      `a caller's support record names a derived_from source in no set beside set 1: written, judged on set 1 alone, the consulted source listed in no set (${JSON.stringify([mixed.status, mixed.body.support, mixedRead.state, mixedRead.sets])})`);
+
     // Refused before anything is written: beside support; a name derived_from does not hold; a fingerprint not hex.
     const before = Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[46] versions: refused%'`)[0].n);
     const withSupport = await rest("POST", "/v1/thoughts", { content: "[46] versions: refused beside support", derived_from: [b], derived_from_versions: { [b]: fpB }, support: { entries: [{ source_id: b, relation: "supports", set: 1 }], coverage: "complete" } });

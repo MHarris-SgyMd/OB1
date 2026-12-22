@@ -949,8 +949,9 @@ async function recordSupportOf(ctx: Ctx, principal: Principal, thought: string, 
  */
 async function derivedRecord(ctx: Ctx, principal: Principal, captured: { id: string; existed?: boolean }, sources: string[] | undefined, versions: Map<string, string>, textWritten: string): Promise<Awaited<ReturnType<typeof writeSupport>> | null> {
   // existed absent (a database before 035) says nothing of whether the row is new: nothing is written.
-  if (captured.existed !== false || !sources?.length || sources.length > SUPPORT_ENTRIES_MAX) return null;
-  const distinct = [...new Set(sources.map((s) => s.toLowerCase()))];
+  // The cap counted once each source is named once (review pass 2: a repeat counted twice past 200 wrote none).
+  const distinct = [...new Set((sources ?? []).map((s) => s.toLowerCase()))];
+  if (captured.existed !== false || distinct.length === 0 || distinct.length > SUPPORT_ENTRIES_MAX) return null;
   const record: SupportRecordInput = {
     entries: distinct.map((id) => { const fp = versions.get(id); return { source_id: id, relation: "derived_from" as const, set: null, ...(fp !== undefined ? { source_fingerprint: fp } : {}) }; }),
     coverage: "unknown",

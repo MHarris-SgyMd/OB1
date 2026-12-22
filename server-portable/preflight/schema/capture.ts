@@ -321,7 +321,7 @@ export async function check(ctx: Context, s: Base) {
                  EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                           WHERE n.nspname = 'public' AND p.proname = 'ob1_close_windows') AS has179,
                  EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-                          WHERE n.nspname = 'public' AND p.proname = 'thought_facets_validate'
+                          WHERE n.nspname = 'public' AND p.proname IN ('thought_facets_validate', 'record_support')
                             AND p.prosrc LIKE '%ob1:derived-from-in-no-set%') AS has180`) as { has180: boolean; has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean; has169: boolean; has173: boolean; has179: boolean }[];
   /** The refusal trigger is from before 139 where 139's table stands: every forget fails. */
   const gateBehind = laterFiles.has139 && !laterFiles.gate139;
@@ -369,9 +369,12 @@ export async function check(ctx: Context, s: Base) {
     // 173 after 169 (SMD-3896): it last defines the validator 042, 134 and 169 hold, so 169's tail then says
     // what 169 still last defines.
     // 180 after 173 (SMD-5645): it last defines the validator and record_support, so 173's and 169's tails then
-    // say what each still last defines.
-    const last180 = laterFiles.has180 && byHand("180") ? [THEN_180] : [];
-    const last173 = laterFiles.has173 && byHand("173") ? [last180.length > 0 ? THEN_173_UNDER_180 : THEN_173, ...last180] : [];
+    // say what each still last defines. 180 stands where either body carries its sentinel, or the ledger records it:
+    // a hand-applied 042, 134 or 169 puts back the validator without it, the very case this names 180 for (review
+    // pass 2). And where it stands 173 is named before it, record_support there or not.
+    const has180 = laterFiles.has180 || (ledgerRead && ledger.has("180"));
+    const last180 = has180 && byHand("180") ? [THEN_180] : [];
+    const last173 = (laterFiles.has173 || last180.length > 0) && byHand("173") ? [last180.length > 0 ? THEN_173_UNDER_180 : THEN_173, ...last180] : [];
     const last169 = laterFiles.has169 && byHand("169") ? [last180.length > 0 ? THEN_169_UNDER_180 : last173.length > 0 ? THEN_169_UNDER_173 : THEN_169, ...last173] : [];
     // 179 last, after any remedy that names 060 (SMD-2011; THEN_179 says why): 060's own, 046's, 055's, and 042's
     // delete remedy (THEN_060_DELETE).
