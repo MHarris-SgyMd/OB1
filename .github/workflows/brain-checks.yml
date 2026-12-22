@@ -205,7 +205,8 @@ jobs:
       # import ../db/config.mjs, ../db/grants.mjs, ../db/plan-config.mjs,
       # ../db/sql-rules.mjs and ../db/version.mjs through their .d.mts files, and
       # ../db/linear-api.ts, ../db/sensitivity.ts, ../deploy/edge/edge.ts (with the
-      # ../deploy/instance.ts it imports), ../server-portable/tools.ts and the
+      # ../deploy/instance.ts it imports), ../deploy/orchestration/workflow-rules.ts
+      # (which imports nothing), ../server-portable/tools.ts and the
       # session-capture hook's module (recipes/session-capture-hook);
       # none of that needs a package installed, so this job installs only the types,
       # oxlint and jscpd for the steps after the typecheck, and the agent runner's one

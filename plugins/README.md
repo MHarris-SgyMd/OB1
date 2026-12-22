@@ -31,6 +31,7 @@ A directory, `plugins/<name>/`, with:
   - **GUI pages** (optional), `gui: { pages: [{ path, label }] }`: each a path under the plugin's and the label its nav entry shows. The REST core lists an enabled plugin's pages at `GET /v1/plugins`, the registry the operator GUI's nav reads. The GUI renders each at `/dashboard/plugins/<name><path>` from its route in `dashboard/src/routes/plugins/<name><path>/`, since a plugin's directory holds no Svelte: the page's load and actions reach the plugin's operations only through `pluginAccess`, which answers the page's 404 while the plugin is off or to a key that may call none of it, and otherwise calls them under the visitor's key ([dashboard/README.md](../dashboard/README.md), "Plugin pages"). A plugin with pages adds, in the same change, their routes there, a row each in the GUI README's pages table and an arm in its smoke, and runs `bun test-plugins.ts` in `server-portable/` (it pins the example's pages). The GUI and the REST core run one image, so a page and its manifest ship together: against a REST core of another build, a page its registry does not list is a 404.
 - **Webhooks** (optional), `hooks: { <name>: { description, calls?, handler } }`: a capture source's inbound endpoints. See "A plugin's webhooks" below.
 - `migrations/` (optional): the plugin's tables, as `NNN_name.sql` files. See below.
+- `workflows/` (optional): n8n workflows, as `<name>.json` files. See "A plugin's workflows" below.
 - `README.md` and `metadata.json` (`"category": "plugins"`), as every contribution has.
 - An entry in [registry.ts](registry.ts). The server runs only plugins built into its image; nothing is loaded by a name the environment gives.
 
@@ -43,6 +44,24 @@ A plugin's tables live in a Postgres schema of its own, `plugin_<name>`, owned b
 - **The boundary is Postgres's.** Neither role holds anything on the core's tables, so Postgres refuses a migration or a handler that reaches for one. SQL that undoes the plugin's role (`RESET ROLE`, `END;`) lands on the plugin's own login role, which is refused the core's tables the same, and may `SET ROLE` to no other plugin's role, so it reaches no other plugin's tables either. Check 31 refuses the undoing all the same, as the accident guard. The brain's thoughts are reached through `ctx.call` alone. What the two roles do hold is PUBLIC's defaults: `USAGE` on the `public` schema (its types and functions; every core function runs as its caller, but `forget_thought` and `ob1_forget_leftovers`, which run as their owner and are not PUBLIC's to call), and `TEMP` on the database, which the plugin's own pool keeps away from every other connection. Advisory locks are not a role's to refuse: a plugin's transaction-level lock (`pg_advisory_xact_lock`) on a key the core uses would hold a core write up for that transaction, so a plugin keeps to keys of its own.
 - **No foreign keys into the core.** A row that names a thought holds its id, and the operation checks the thought through the core, as the example's `add_note` does.
 - **Turning a plugin off** removes its operations and runs none of its migrations. Its schema, tables and rows are left as they are.
+
+## A plugin's workflows
+
+A plugin may ship n8n workflows, `workflows/<name>.json`, each named in lower-case words joined by hyphens. They are for the run path (`docs/brain-coordinator.md`, SMD-3477), in which an operation's implementation is a workflow the brain's coordinator runs in n8n. **Nothing runs one yet:** no manifest can name a workflow as an operation's implementation (SMD-5503), no coordinator starts one (SMD-5504), and provisioning does not load them (SMD-5502's second part). What is built is the reading: check 31 holds every workflow file to the rules, on every push.
+
+The rules are the eleven of `docs/brain-coordinator.md`'s "What n8n runs with", in one module, `deploy/orchestration/workflow-rules.ts`, which provisioning will read too. A file is its `name`, `nodes`, `connections` and `settings`, nothing else (an export from n8n's editor also carries pinned data, which is content). In short:
+
+- **Nothing of a run is saved** (rule 1): all four of n8n's saving settings off, and no error workflow.
+- **The trigger** (rules 8, 11) is one Webhook node: a POST, header auth with the trigger key's credential (`ob1trigger`), answering with the last node's output, at a literal path under the plugin's own name (`<plugin>/…`), with no option set.
+- **The node after the trigger is the fetch of the run's input** (rules 3, 4): a POST to `http://api:8000/v1/run-input` with the plugin's own `run` credential (`ob1run:<plugin>`), its body the handle alone (`={{ $json.body.handle }}`). It does not retry or pass a refusal on, and nothing else reads the trigger's request. Rule 4 is best effort, since expressions are code.
+- **Every HTTP Request node** (rules 2, 7, 10) carries one credential, names its host as a literal before any expression, says whether its response is JSON or text, and sets its own timeout within the workflow's execution timeout. A brain call goes to `http://api:8000` with the `run` credential, and that credential goes nowhere else. No proxy and no pagination.
+- **A failing node ends the workflow** (rules 5, 6): no `onError` that continues, and no node retry unless the declaration is idempotent.
+- **Credentials** (rule 8): the trigger key's on the trigger alone, the plugin's own `run` key's, and those the manifest declares, each pinned to one outside host by name over https. A name with no dot is a service of the stack and is refused, as an address or a name ending `.internal` is.
+- **Nodes come from an allowlist** (rule 9, `NODE_ALLOWLIST` in the module): the trigger, the HTTP Request node, and nodes that shape or route items in memory. No Code node, AI node, Execute Workflow, Respond to Webhook, Wait or n8n API node. The Webhook trigger is read at version 2 and the HTTP Request node at 4.2, the versions the rules were written against.
+
+**Until a manifest names a workflow's declaration,** check 31 reads each file as the declaration that says least: not idempotent, so no node retries; with no outside credential declared, so none is accepted; and with no deadline, so the execution timeout must be set, and each node's within it, but is not yet held to a deadline. No two workflows in the tree take one trigger path.
+
+The rules are a guard in front of review, not a sandbox. They do not cover redirects (SMD-4142), and a workflow that sends brain content out waits on SMD-2211.
 
 ## A plugin's webhooks
 
@@ -78,7 +97,8 @@ Checked when the server starts, so a malformed manifest stops it:
 
 Held by check 31 of `scripts/check-consistency.ts`, on every push. It is an accident guard in front of the database's boundary, not a sandbox: a plugin's TypeScript runs in the server's own process, where it could reach anything the server can, so what holds hostile code is curation. The check makes code that would read like an attempt to leave the boundary fail a push, so review sees it.
 
-- **Its directory** holds TypeScript, `migrations/*.sql`, a `README.md` and a `metadata.json`, nothing else.
+- **Its directory** holds TypeScript, `migrations/*.sql`, `workflows/*.json`, a `README.md` and a `metadata.json`, nothing else.
+- **Its workflows** keep the eleven rules below ("A plugin's workflows").
 - **Imports.** A plugin imports `server-portable/plugin-sdk.ts` and its own directory's `.ts` files (static, re-exported or bare), nothing else; zod comes from the SDK. Code that runs in the server imports no test file.
 - **Globals.** It names none that reach past `ctx`, aliased or not: `fetch`, `eval`, `Function`, `Reflect`, `globalThis`, `self`, `Bun`, `process`, `Deno`, `require`, `Worker`, `WebSocket`, `XMLHttpRequest`, `EventSource`, or `import()`. A local of one of those names is renamed.
 - **Its SQL** is a migration file or a tagged template literal (`` sql`…` ``); an untagged template is text, not SQL.

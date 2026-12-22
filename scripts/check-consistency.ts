@@ -420,14 +420,18 @@
  *      LISTEN, DISCARD); its TypeScript imports the SDK and its own files
  *      alone, no test file from code the server runs, and calls no fetch,
  *      Bun, process, Deno, eval or import(); its directory holds TypeScript,
- *      migrations/*.sql, a README and metadata.json alone;
+ *      migrations/*.sql, workflows/*.json, a README and metadata.json alone;
+ *      each workflow keeps the eleven rules of docs/brain-coordinator.md's
+ *      "What n8n runs with" (deploy/orchestration/workflow-rules.ts, which
+ *      provisioning reads too: SMD-5502), and no two take one trigger path;
  *      plugins/registry.ts imports and lists exactly the plugin directories,
  *      a manifest's name is its directory's, and its migration files are
  *      named by the core's rule; each GUI page a manifest declares has its
  *      route at dashboard/src/routes/plugins/<name><path>/ (a +page.svelte
  *      and a +page.server.ts whose load reaches the plugin through
  *      pluginAccess alone), and no route there is undeclared (SMD-2280 PR 3);
- *      each held by in-memory probes
+ *      each held by in-memory probes, the workflow rules by their module's
+ *      planted cases
  *  32. every service deploy/compose.yaml defines has the restart policy
  *      RESTART_POLICIES holds for it, value for value — what serves
  *      `unless-stopped`, so it comes back after a reboot with what it reads;
@@ -881,6 +885,7 @@ import { DISPOSITION_PATH, FACET_SETS, FETCHERS, REGISTRY_PATH, SPEC_PATH, VENDO
 import type { Family, Problem, Registry, Tree } from "./connector-registry.ts";
 import { pinsOf } from "./agent-runner/install-packages.ts";
 import { CATEGORIES, contributionDirs } from "./contributions.ts";
+import { RUN_INPUT_PATH as WORKFLOW_RUN_INPUT_PATH, WORKFLOW_FILE, plantedFailures, triggerPath, workflowFileProblems } from "../deploy/orchestration/workflow-rules.ts";
 import type { ContribDir } from "./contributions.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -10157,10 +10162,22 @@ checkHostIpTemplates();
 //    one, and no global that reaches past ctx — fetch, eval, Function,
 //    Reflect, globalThis, self, Bun, process, Deno, require, Worker,
 //    WebSocket, XMLHttpRequest, EventSource, import() — by name, aliased or not;
-//  - its directory: TypeScript, its migrations, a README and metadata.json,
-//    nothing else; plugins/registry.ts imports and lists exactly the plugin
-//    directories; a manifest's name is its directory's; migration files are
-//    named by the core's rule;
+//  - its directory: TypeScript, its migrations, its workflows, a README and
+//    metadata.json, nothing else; plugins/registry.ts imports and lists
+//    exactly the plugin directories; a manifest's name is its directory's;
+//    migration files are named by the core's rule;
+//  - its workflows (SMD-5502), `workflows/<name>.json`, which n8n runs for the
+//    coordinator: each is read against the eleven rules of
+//    docs/brain-coordinator.md's "What n8n runs with". The rules are
+//    deploy/orchestration/workflow-rules.ts's, one module that provisioning
+//    reads too, so the two cannot drift; its planted cases run here on every
+//    push. A rule that needs the manifest's word reads the declaration that
+//    says least until a manifest can name a workflow's (the `workflow` kind,
+//    SMD-5503): not idempotent, so no node retries; no outside credential
+//    declared, so none but the trigger key's and the plugin's own run key's;
+//    and no deadline, so the execution timeout is held to be set and each
+//    node's to be within it, not yet to a deadline. No two workflows of the
+//    tree take one trigger path;
 //  - its GUI pages (SMD-2280 PR 3), which the GUI renders, since a plugin's
 //    directory holds no Svelte: each page its manifest declares has its route
 //    at dashboard/src/routes/plugins/<name><path>/, a +page.svelte and a
@@ -10492,6 +10509,11 @@ async function checkPlugins() {
     const found = pluginPageProblems(declared, files);
     if (found.length !== n) fail(SELF, `check 31's page rule finds ${found.length} problem(s), not ${n}, in its probe ${JSON.stringify(files)}: ${found.map((h) => h.what).join("; ")}`);
   }
+  // The workflow rules' planted cases (SMD-5502): each breaks the rules it names and no other, and every rule has one of its own.
+  for (const f of plantedFailures()) fail(SELF, `check 31's workflow rules, a planted case — ${f}`);
+  // The fetch's route is the REST core's to name (SMD-5497's RUN_INPUT_PATH): held to it wherever the REST core says one.
+  const restRunInput = /^export const RUN_INPUT_PATH = "(\/[^"]+)";$/m.exec(readFileSync(join(ROOT, "server-portable", "rest", "app.ts"), "utf8"))?.[1];
+  if (restRunInput !== undefined && restRunInput !== WORKFLOW_RUN_INPUT_PATH) fail("deploy/orchestration/workflow-rules.ts", `its RUN_INPUT_PATH (${WORKFLOW_RUN_INPUT_PATH}) is not server-portable/rest/app.ts's (${restRunInput}): the rules would hold a workflow's fetch to a route the REST core does not serve`);
   const base = join(ROOT, "plugins");
   if (!existsSync(base)) return;
   const dirs = readdirSync(base).filter((d) => statSync(join(base, d)).isDirectory() && !d.startsWith(".") && d !== "node_modules");
@@ -10506,6 +10528,8 @@ async function checkPlugins() {
   const imported = new Map<string, string>();
   for (const m of registryCode.matchAll(/\bimport\s+(?!type\b)([A-Za-z_$][\w$]*)\s+from\s*["']\.\/([^/"']+)\/index\.ts["']/g)) imported.set(m[2], m[1]);
   const listed = new Set([...(registryCode.match(/\bPLUGINS\b[^=]*=\s*\[([^\]]*)\]/)?.[1] ?? "").matchAll(/[A-Za-z_$][\w$]*/g)].map((m) => m[0]));
+  /** Each workflow trigger's path, and the file that took it first. */
+  const triggerPaths = new Map<string, string>();
   for (const d of dirs) {
     const where = `plugins/${d}`;
     const index = join(base, d, "index.ts");
@@ -10528,7 +10552,18 @@ async function checkPlugins() {
       const rel = relative(join(base, d), f).split(sep).join("/");
       if (/^migrations\/[^/]+\.sql$/.test(rel)) { migrationFiles.push(rel.slice("migrations/".length)); continue; }
       if (rel === "README.md" || rel === "metadata.json") continue;
-      if (!rel.endsWith(".ts") || rel.endsWith(".d.ts")) { fail(`${where}/${rel}`, "a plugin holds TypeScript, its migrations/*.sql, a README.md and a metadata.json, nothing else: a file of another kind is code or data this check does not read (check 31, SMD-2310)"); continue; }
+      // A workflow (SMD-5502), read as the declaration that says least until a manifest names its own (above).
+      if (/^workflows\/[^/]+$/.test(rel) && WORKFLOW_FILE.test(rel.slice("workflows/".length))) {
+        const text = readFileSync(f, "utf8");
+        for (const h of workflowFileProblems(text, { plugin: d, idempotent: false, credentials: [] })) fail(`${where}/${rel}`, `${h.where} ${h.what} (${h.rule ? `rule ${h.rule} of docs/brain-coordinator.md's "What n8n runs with"` : "the file's shape"}; check 31, SMD-5502)`);
+        let path: string | undefined;
+        try { path = triggerPath(JSON.parse(text)); } catch { /* not JSON: said above */ }
+        const first = path === undefined ? undefined : triggerPaths.get(path);
+        if (first) fail(`${where}/${rel}`, `its trigger's path (${path}) is ${first}'s too: n8n serves a path from one workflow, so a run of one would start the other (check 31, SMD-5502)`);
+        else if (path !== undefined) triggerPaths.set(path, `${where}/${rel}`);
+        continue;
+      }
+      if (!rel.endsWith(".ts") || rel.endsWith(".d.ts")) { fail(`${where}/${rel}`, "a plugin holds TypeScript, its migrations/*.sql, its workflows/*.json (each named in lower-case words joined by hyphens), a README.md and a metadata.json, nothing else: a file of another kind is code or data this check does not read (check 31, SMD-2310)"); continue; }
       for (const h of pluginTsProblems(readFileSync(f, "utf8"), core, { testFile: PLUGIN_TEST_FILE.test(rel) })) fail(`${where}/${rel}:${h.line}`, `${h.what} (check 31, SMD-2310)`);
     }
     const problem = migrationNameProblem(migrationFiles);
