@@ -149,7 +149,7 @@ const SUPPORT_INPUT = z.object({
     .describe("Where a model wrote the record: the model and its prompt's version"),
 }).strict();
 /**
- * The grounding arguments (SMD-1733, migration 182), said once for capture_thought and update_thought: a write that
+ * The grounding arguments (SMD-1733, migration 183), said once for capture_thought and update_thought: a write that
  * declares its content inferred names the thoughts it was inferred from, or says it may stand without.
  */
 const STANCE_TEXT =
@@ -733,7 +733,7 @@ export const SPECS = {
       // SMD-3896 PR 2 (migration 173): the support record, written after the thought (the maintainer, 2026-12-18).
       support: SUPPORT_INPUT.optional()
         .describe(`${SUPPORT_TEXT_WHAT} Written on the thought this capture lands on, a new one or one holding this text already; not when a client_key matches a thought holding other text, which writes nothing.`),
-      // SMD-1733 (migration 182): the grounding rule's three arguments.
+      // SMD-1733 (migration 183): the grounding rule's three arguments.
       stance: z.enum(STANCE).optional().describe(STANCE_TEXT),
       cites: z.array(z.string()).max(200).optional().describe(CITES_TEXT),
       allow_ungrounded: z.boolean().optional().describe(ALLOW_UNGROUNDED_TEXT),
@@ -771,7 +771,7 @@ export const SPECS = {
         .describe("The id of a prior thought this one REPLACES (a corrected or updated version), as capture_thought's `supersedes`; search will label the older thought as superseded. Pass null to clear a pointer recorded wrongly. Omit to leave it as it is."),
       // SMD-3896 PR 2 (migration 173): the support record, after the edit, or alone. No withdrawal: null is refused by
       // the schema (the maintainer, 2026-12-18; SMD-5523).
-      // SMD-1733 (migration 182): the grounding rule's three arguments. A stance or cites with nothing else to change is an
+      // SMD-1733 (migration 183): the grounding rule's three arguments. A stance or cites with nothing else to change is an
       // edit all the same: the restatement is recorded, an audit event with an empty diff (046).
       stance: z.enum(STANCE).optional().describe(`${STANCE_TEXT} With nothing else to change, the edit records the restatement: an audit event with its stance and cites, the text left as it is.`),
       cites: z.array(z.string()).max(200).optional().describe(CITES_TEXT),

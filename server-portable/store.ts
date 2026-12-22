@@ -3292,7 +3292,7 @@ export function captureEnvelope(
 }
 
 /**
- * What a write declares about itself (046's event): the content's trust (SMD-1724) and, since 182 (SMD-1733), its
+ * What a write declares about itself (046's event): the content's trust (SMD-1724) and, since 183 (SMD-1733), its
  * stance, the thoughts it rests on (cites: the call's cites, derived_from and support sources, folded by the core) and
  * the override the grounding rule reads.
  */

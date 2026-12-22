@@ -7231,7 +7231,7 @@ console.log("\n[164] Migration 181: forget_thought and support records (SMD-5472
   }
 }
 
-console.log("\n[165] Migration 182: the grounding rule (SMD-1733) — validate_write_event refuses an event that declares stance inferred with no cites, SQLSTATE OB007 (UNGROUNDED), unless allow_ungrounded is true; allow_ungrounded a boolean, read and not returned; stated, retrieved and no stance refused nothing new; through upsert_thought (a new text and a re-capture) and update_thought alike, nothing written on a refusal; the audit row keeps the stance and the cites declared, an override's inferred row its cites empty; ob1_write_event_grounded the rule, IMMUTABLE, called from the validator's body; each comment names 182; a re-apply a no-op");
+console.log("\n[166] Migration 183: the grounding rule (SMD-1733) — validate_write_event refuses an event that declares stance inferred with no cites, SQLSTATE OB007 (UNGROUNDED), unless allow_ungrounded is true; allow_ungrounded a boolean, read and not returned; stated, retrieved and no stance refused nothing new; through upsert_thought (a new text and a re-capture) and update_thought alike, nothing written on a refusal; the audit row keeps the stance and the cites declared, an override's inferred row its cites empty; ob1_write_event_grounded the rule, IMMUTABLE, called from the validator's body; each comment names 183; a re-apply a no-op");
 {
   // By name, not number: main may take the number.
   const file = files.find((f) => f.endsWith("_grounding_rule.sql")) ?? "no NNN_grounding_rule.sql";
@@ -7242,18 +7242,18 @@ console.log("\n[165] Migration 182: the grounding rule (SMD-1733) — validate_w
   };
   const event = async (e: unknown) => (await one<{ r: Record<string, unknown> | null }>(`SELECT validate_write_event($1::jsonb) AS r`, [J_(e)])).r;
   const captureSql = `SELECT (upsert_thought($1::text, $2::jsonb, NULL::vector))->>'id' AS id`;
-  const editSql = `SELECT update_thought($1::uuid, $2::text, NULL::jsonb, NULL::vector, NULL::jsonb, NULL::timestamptz, '{"name": "[165] op"}'::jsonb, NULL::text, NULL::jsonb, $3::jsonb, NULL::jsonb) AS r`;
+  const editSql = `SELECT update_thought($1::uuid, $2::text, NULL::jsonb, NULL::vector, NULL::jsonb, NULL::timestamptz, '{"name": "[166] op"}'::jsonb, NULL::text, NULL::jsonb, $3::jsonb, NULL::jsonb) AS r`;
   const lastAudit = async (id: string) => one<{ stance: string | null; cites: string[] | null; n: number }>(
     `SELECT stance, cites::text[] AS cites, (SELECT count(*)::int FROM thought_audit WHERE thought_id = $1::uuid) AS n FROM thought_audit WHERE thought_id = $1::uuid ORDER BY seq DESC LIMIT 1`, [id]);
   try {
     await restoreShipped("validate_write_event", "ob1_write_event_grounded");
 
-    // The shape: the rule's function, IMMUTABLE, called from the validator's body (preflight's marker); both comments name 182.
+    // The shape: the rule's function, IMMUTABLE, called from the validator's body (preflight's marker); both comments name 183.
     const g = await one<{ vol: string; c: string }>(`SELECT p.provolatile AS vol, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.oid = 'ob1_write_event_grounded(jsonb, boolean)'::regprocedure`);
     const vc = (await one<{ c: string }>(`SELECT obj_description('validate_write_event(jsonb)'::regprocedure, 'pg_proc') AS c`)).c;
     assert(g.vol === "i" && /ob1_write_event_grounded\(v_out, v_allow\)/.test(await src("validate_write_event(jsonb)"))
-        && /182 \/ SMD-1733/.test(g.c) && /182 \/ SMD-1733/.test(vc) && /allow_ungrounded/.test(vc) && /OB007/.test(vc),
-      `ob1_write_event_grounded is IMMUTABLE and the validator calls it on its normalised event; both comments name 182 (${g.vol})`);
+        && /183 \/ SMD-1733/.test(g.c) && /183 \/ SMD-1733/.test(vc) && /allow_ungrounded/.test(vc) && /OB007/.test(vc),
+      `ob1_write_event_grounded is IMMUTABLE and the validator calls it on its normalised event; both comments name 183 (${g.vol})`);
 
     // The rule, asked of the validator alone.
     const [a1, a2] = [await thought165("a source an inference names"), await thought165("a second source")];
@@ -7273,15 +7273,15 @@ console.log("\n[165] Migration 182: the grounding rule (SMD-1733) — validate_w
 
     // Through the writers: a new text, a re-capture of a stored one and an edit, each refused whole without grounding;
     // cites or the override let each through, and the audit row keeps what the write declared.
-    const before = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[165]%'`)).n;
-    const refusedNew = await raised(captureSql, [`[165] an inference with nothing under it`, J_({ metadata: { source: "test" }, event: { stance: "inferred" } })]);
-    const refusedDerived = await raised(captureSql, [`[165] a digest naming its source only in derived_from`, J_({ metadata: { source: "test" }, derived_from: [a1], event: { stance: "inferred" } })]);
+    const before = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[166]%'`)).n;
+    const refusedNew = await raised(captureSql, [`[166] an inference with nothing under it`, J_({ metadata: { source: "test" }, event: { stance: "inferred" } })]);
+    const refusedDerived = await raised(captureSql, [`[166] a digest naming its source only in derived_from`, J_({ metadata: { source: "test" }, derived_from: [a1], event: { stance: "inferred" } })]);
     const stored = await thought165("a text already stored");
     const storedAudits = (await lastAudit(stored)).n;
-    const refusedAgain = await raised(captureSql, [`[165] a text already stored`, J_({ metadata: { source: "test" }, event: { stance: "inferred" } })]);
-    const after = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[165]%'`)).n;
-    const groundedId = (await one<{ id: string }>(captureSql, [`[165] an inference resting on two sources`, J_({ metadata: { source: "test" }, event: { stance: "inferred", cites: [a1, a2] } })])).id;
-    const overId = (await one<{ id: string }>(captureSql, [`[165] an inference whose evidence is outside the brain`, J_({ metadata: { source: "test" }, event: { stance: "inferred", allow_ungrounded: true } })])).id;
+    const refusedAgain = await raised(captureSql, [`[166] a text already stored`, J_({ metadata: { source: "test" }, event: { stance: "inferred" } })]);
+    const after = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[166]%'`)).n;
+    const groundedId = (await one<{ id: string }>(captureSql, [`[166] an inference resting on two sources`, J_({ metadata: { source: "test" }, event: { stance: "inferred", cites: [a1, a2] } })])).id;
+    const overId = (await one<{ id: string }>(captureSql, [`[166] an inference whose evidence is outside the brain`, J_({ metadata: { source: "test" }, event: { stance: "inferred", allow_ungrounded: true } })])).id;
     const [ga, oa] = [await lastAudit(groundedId), await lastAudit(overId)];
     assert(/^OB007 /.test(refusedNew) && /^OB007 /.test(refusedDerived) && /^OB007 /.test(refusedAgain) && after === before + 1 && (await lastAudit(stored)).n === storedAudits
         && ga.stance === "inferred" && J_(ga.cites) === J_([a1, a2].sort()) && oa.stance === "inferred" && oa.cites === null,
@@ -7289,11 +7289,11 @@ console.log("\n[165] Migration 182: the grounding rule (SMD-1733) — validate_w
 
     const edited = await thought165("a thought an edit restates");
     const editAudits = (await lastAudit(edited)).n;
-    const refusedEdit = await raised(editSql, [edited, "[165] a thought an edit restates, now inferred", J_({ stance: "inferred" })]);
+    const refusedEdit = await raised(editSql, [edited, "[166] a thought an edit restates, now inferred", J_({ stance: "inferred" })]);
     const unchanged = (await one<{ c: string }>(`SELECT content AS c FROM thoughts WHERE id = $1::uuid`, [edited])).c;
     await db.query(editSql, [edited, null, J_({ stance: "inferred", cites: [a1] })]);
     const restated = await lastAudit(edited);
-    assert(/^OB007 /.test(refusedEdit) && unchanged === "[165] a thought an edit restates" && restated.n === editAudits + 1 && restated.stance === "inferred" && J_(restated.cites) === J_([a1]),
+    assert(/^OB007 /.test(refusedEdit) && unchanged === "[166] a thought an edit restates" && restated.n === editAudits + 1 && restated.stance === "inferred" && J_(restated.cites) === J_([a1]),
       `update_thought refuses an ungrounded inference, the text left as it was; an edit that changes nothing and declares inferred with cites is recorded, an audit event with its stance and cites (${refusedEdit.slice(0, 60)}; ${restated.n - editAudits} event)`);
 
     // A re-apply is a no-op: both bodies, their comments and settings.
@@ -7307,10 +7307,10 @@ console.log("\n[165] Migration 182: the grounding rule (SMD-1733) — validate_w
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
   } finally {
-    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[165]%'`).catch(() => undefined);
+    await db.exec(`DELETE FROM thoughts WHERE content LIKE '[166]%'`).catch(() => undefined);
   }
   async function thought165(content: string): Promise<string> {
-    return (await one<{ id: string }>(`SELECT (upsert_thought($1::text, $2::jsonb, NULL::vector))->>'id' AS id`, [`[165] ${content}`, J_({ metadata: { source: "test" } })])).id;
+    return (await one<{ id: string }>(`SELECT (upsert_thought($1::text, $2::jsonb, NULL::vector))->>'id' AS id`, [`[166] ${content}`, J_({ metadata: { source: "test" } })])).id;
   }
 }
 

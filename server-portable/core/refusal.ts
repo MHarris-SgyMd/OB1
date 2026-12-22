@@ -64,7 +64,7 @@ export type Refusal =
   | { code: "SUPERSEDES_UNJUDGED"; retryable: true; cause: "check_failed"; detail: string; noPrivilege: boolean } // the target's capture record, or whether it stands, could not be read
   | { code: "SUPERSEDES_UNJUDGED"; retryable: true; cause: "registry_away" }  // a capture key's id is not to hand while the registry may answer — whatever the target (SMD-2473)
   | { code: "REFUSED_SUPERSEDES_UNKNOWN"; retryable: false }          // the supersedes names no thought
-  // The grounding rule (SMD-1733, migration 182): capture_thought's and update_thought's stance, cites and
+  // The grounding rule (SMD-1733, migration 183): capture_thought's and update_thought's stance, cites and
   // allow_ungrounded. `inferred`, cites and the override are a reader's alone: a refusal of a capture-only key's
   // grounding would say whether a thought it named exists.
   | { code: "UNGROUNDED"; retryable: false; sourcesMissing?: string[] } // stance inferred, and nothing it rests on: no cites, derived_from or support source (but contradicts), and no allow_ungrounded; the support sources named that are no thought, to a reader

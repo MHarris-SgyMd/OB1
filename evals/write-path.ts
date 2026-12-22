@@ -328,7 +328,7 @@ export function renderDeliverable(spec: DeliverableSpec, lines: Partial<Record<S
 
 // ── What an arm hands back ──────────────────────────────────────────────────
 
-// `+grounding` (SMD-1733, migration 182) adds a mechanism where the others take one away: the default arm, and the
+// `+grounding` (SMD-1733, migration 183) adds a mechanism where the others take one away: the default arm, and the
 // agent declares its planted inferences `inferred` with nothing cited, which the grounding rule refuses at the write.
 // The stance is keyed on the corpus's planted label, as SMD-1713's note planned, so the arm measures what the rule
 // costs and adds once a stance is declared — not whether an agent declares one.
