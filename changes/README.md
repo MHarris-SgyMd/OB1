@@ -116,8 +116,23 @@ at that later merge, after the records that merged before it; and a split
 rewrites merged text. SMD-2435's record was split once, when this rule was
 made.
 
+**A pull request open when a release numbered its ticket's record ships a
+new pending record for its own slice** (SMD-4656). The release made that
+record a numbered file, so it is released, and a released record stays as
+the release wrote it. To git the cut was a rename: merging `main` follows it
+and puts the lines the pull request added to `smd-NNNN.md` into the
+numbered `NNN-<slug>.md`, with no conflict. Where the pull request rewrote
+most of the file, git stops on a conflict instead, and keeping the file
+brings back a pending record with a released record's title. So the pull
+request merges `main`, leaves the numbered file as `main` holds it
+(`git checkout origin/main -- changes/NNN-<slug>.md`), and puts its section
+in `smd-NNNN-<piece>.md`, with a title of its own.
+
 Check 15 holds the name, the title and the cap, and check 16 that the name's
-ticket is one the front matter lists; the rest is held by review.
+ticket is one the front matter lists; the landing check refuses a pull
+request whose merge changes a numbered record of a released range, a release
+cut and a retitle that moves the index aside (SMD-4656); the rest is held by
+review.
 
 ## The shape of the record
 
@@ -209,7 +224,10 @@ every "FORK.md change N" / "FORK change N" / `changes/NNN` / "NNN change M"
 citation in a file git tracks or would track — and every "change N" in the
 record itself — naming a number with a file (or a row of the 1–17 table). Check
 16 holds the fragment shape; check 17 the changelog, the release pairing and the
-frozen migrations.
+frozen migrations. `scripts/check-landing.ts`, on a pull request, holds that it
+ships a fragment, and that its merge leaves every numbered record of a
+released range as the release wrote it, a release cut and a retitle that moves
+the index aside (SMD-1857, SMD-4656).
 
 ## Index
 

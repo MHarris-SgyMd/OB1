@@ -29,6 +29,9 @@ const APPLY_139 = "Apply db/migrations/139_forget_thought.sql.";
 
 const APPLY_139_144 = "Apply db/migrations/139_forget_thought.sql, then db/migrations/144_forget_thought_definer.sql — 144 last defines forget_thought and ob1_forgetting, which 139 also holds, so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks.";
 
+/** 139 then 144 where 181 stands (SMD-5472): 181 last defines forget_thought, which 144 holds, so it follows. */
+const APPLY_139_144_181 = "Apply db/migrations/139_forget_thought.sql, then db/migrations/144_forget_thought_definer.sql — 144 last defines ob1_forgetting and makes forget_thought run as its owner, which 139 also holds, so 139 alone puts back a forget that runs as its caller and a reading of the forget's setting that can raise in every guard that asks. Then apply db/migrations/181_forget_and_support.sql — it last defines forget_thought, which 144 also holds, so 144 alone puts back a forget that names no support record resting on the forgotten thought.";
+
 const APPLY_055 = "Apply db/migrations/055_capture_event_payload.sql.";
 
 const APPLY_063 = "Apply db/migrations/063_rebuild_derived.sql.";
@@ -316,7 +319,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "gateBehind
       // name 139 already (ledgerRemedy), so only the arms whose remedy
       // names neither add 139's own (apply139).
       const GATE = gateBehind ? `; and ${PRE139}` : "";
-      const apply139 = ledgerRemedy("139", laterFiles.has144 ? APPLY_139_144 : APPLY_139);
+      const apply139 = ledgerRemedy("139", laterFiles.has144 ? (laterFiles.has181 ? APPLY_139_144_181 : APPLY_139_144) : APPLY_139);
       const THEN_APPLY_139 = gateBehind ? ` Then, ${apply139.charAt(0).toLowerCase()}${apply139.slice(1)}` : "";
       if (unclassified > 0 || awaiting > 0) {
         const needsKinds = unclassified > 0 || Boolean(census.unnamed);

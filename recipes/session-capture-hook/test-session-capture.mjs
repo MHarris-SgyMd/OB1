@@ -3934,7 +3934,7 @@ console.log("\n[12] The write fan-out: a write through the connector's server is
       if (forgottenIds.has(id)) return err(`Refused: ${id} was forgotten already, and nothing of it is left to remove.`, { code: "FORGOTTEN" });
       thoughts.delete(id); gone.delete(id); forgottenIds.add(id);
       if (canaryPartial) return ok(`Forgot ${id} at 2026-11-16T00:00:00.000Z.\nNot forgotten — the same thought under that name, still holding its text here: ${uuid(7999)} (REPLAYING).`, { id, notForgotten: [{ id: uuid(7999), code: "REPLAYING" }] });
-      if (canaryReview) return ok(`Forgot ${id} at 2026-11-16T00:00:00.000Z.`, { id, irreproducibleIds: [uuid(7997)], pageIds: [], twinIds: [uuid(7998)] });
+      if (canaryReview) return ok(`Forgot ${id} at 2026-11-16T00:00:00.000Z.`, { id, irreproducibleIds: [uuid(7997)], supportDependentIds: [uuid(7996)], pageIds: [], twinIds: [uuid(7998)] });
       return ok(`Forgot ${id}${id !== n ? `, named by its client_key ${n}` : ""} at 2026-11-16T00:00:00.000Z.`, { id });
     }
     const target = byName(args.id);
@@ -4201,7 +4201,7 @@ console.log("\n[12] The write fan-out: a write through the connector's server is
   await post("capture_thought", { content: "a secret with a derived thought and a twin on the canary" }, captured(S(44)));
   const f10 = await post("forget_thought", { id: S(44), confirm: S(44) }, forgot(S(44)));
   canaryReview = false;
-  assert(f10.code === 0 && new RegExp(`copied forget_thought of ${S(44)} → [^ ]+ — to review there: derived from it: ${uuid(7997)}; standing twins keeping its text: ${uuid(7998)}`).test(logOf(CANARY_ROOT)),
+  assert(f10.code === 0 && new RegExp(`copied forget_thought of ${S(44)} → [^ ]+ — to review there: derived from it: ${uuid(7997)}; resting on it by a support record: ${uuid(7996)}; standing twins keeping its text: ${uuid(7998)}`).test(logOf(CANARY_ROOT)),
     `a copied forget's log names what that brain's forget left to review (${logOf(CANARY_ROOT).split("\n").filter((l) => l.includes(S(44))).at(-1)?.slice(0, 200)})`);
 
   // A forget the canary answers in part (some copy of it there not forgotten: a replay, a fault): kept, sent again.
