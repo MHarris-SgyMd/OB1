@@ -401,11 +401,12 @@
  *      overlay file for an overlay's router; a path a rule leaves out
  *      (` && !(…)`) has a row that says 404, names the overlay file and
  *      not the router's backend (SMD-5497)
- *  28c. every router in check 28's tables that dials the REST core deletes
- *      X-Brain-Forwarder and a run's id (the REST core's RUN_HEADER), and
- *      never reaches the fetch of a run's input (RUN_INPUT_PATH): one that
- *      strips a prefix leaves out `<prefix><path>` and everything under it,
- *      and one that keeps its path routes nothing at or above that path
+ *  28c. check 28's tables admit a router to the REST core in two shapes
+ *      alone, character for character, each deleting X-Brain-Forwarder and a
+ *      run's id (the REST core's RUN_HEADER) and never reaching the fetch of
+ *      a run's input (RUN_INPUT_PATH): /P stripped with /P<fetch> left out, or
+ *      /Q/ with its path kept; and every table holds no Go template, names
+ *      nothing outside itself, and dials only the stack's own backends
  *      (SMD-5497)
  *  29. every service deploy/compose.yaml defines has its x-logging bound —
  *      the json-file driver with a max-size and a max-file — as its
@@ -10001,15 +10002,26 @@ function readmePathRows(readme: string): PathRow[] | string {
 }
 /** A router's paths, as its rule names them: each `Path(…)` and `PathPrefix(…)` literal, a trailing slash dropped, once each. */
 const rulePaths = (rule: string) => [...new Set([...rule.matchAll(/Path(?:Prefix)?\(`([^`]+)`\)/g)].map((m) => m[1].length > 1 ? m[1].replace(/\/$/, "") : m[1]))];
+/** Whether a rule's text is one parenthesised group: its first `(` closes at its last character. */
+const oneGroup = (s: string) => {
+  if (!s.startsWith("(") || !s.endsWith(")")) return false;
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    depth += s[i] === "(" ? 1 : s[i] === ")" ? -1 : 0;
+    if (depth === 0 && i < s.length - 1) return false;
+  }
+  return depth === 0;
+};
 /**
  * A router's rule as the paths it routes and the paths it leaves out (SMD-5497): `A` routes A's paths, and `A && !(B)`, B
- * a group closing the rule with no `!` in A or B, leaves out B's. Any other use of `!` is a rule this cannot read
- * (`unread`), so `(A && !(B)) || C` is never filed as leaving C out (review pass 1).
+ * a group closing the rule with no `!` in A or B, and A one group or holding no `||`, leaves out B's. Any other use of `!`
+ * is a rule this cannot read (`unread`): `(A && !(B)) || C` is never filed as leaving C out (review pass 1), nor
+ * `X || Y && !(B)`, which Traefik reads as `X || (Y && !(B))`, as leaving B out of X (review pass 2).
  */
 const ruleParts = (rule: string): { paths: string[]; out: string[]; unread?: string } => {
   if (!rule.includes("!")) return { paths: rulePaths(rule), out: [] };
   const m = /^(.+) && !\(((?:[^()!]|\([^()!]*\))*)\)$/.exec(rule);
-  if (!m || m[1].includes("!")) return { paths: [], out: [], unread: `its rule ${JSON.stringify(rule)} negates other than as one trailing \` && !(…)\`` };
+  if (!m || m[1].includes("!") || (m[1].includes("||") && !oneGroup(m[1]))) return { paths: [], out: [], unread: `its rule ${JSON.stringify(rule)} negates other than as one trailing \` && !(…)\` after one group` };
   return { paths: rulePaths(m[1]), out: rulePaths(m[2]) };
 };
 /** Where deploy/README.md's path table and the route tables disagree, one line each (empty when they agree). */
@@ -10035,7 +10047,7 @@ function pathTableProblems(readme: string, tables: readonly (readonly [file: str
         routed.add(p);
         const row = rows.find((r) => r.paths.includes(p));
         if (!row) out.push(`names no row for \`${p}\`, which ${file}'s router ${name} leaves out`);
-        else if (!/\b404\b/.test(row.answer) || !row.answer.includes(`\`${file}\``) || (backend && row.answer.includes(`\`${backend}\``))) out.push(`\`${p}\`'s row does not say 404 and name \`${file}\` alone, whose router ${name} leaves it out`);
+        else if (!/\b404\b/.test(row.answer) || (file !== "compose.yaml" && !row.answer.includes(`\`${file}\``)) || (backend && row.answer.includes(`\`${backend}\``))) out.push(`\`${p}\`'s row does not say 404${file === "compose.yaml" ? "" : ` and name \`${file}\``} alone, whose router ${name} leaves it out`);
       }
       const row = rows.find((r) => r.paths.includes(paths[0]));
       if (!row) continue;
@@ -10068,6 +10080,10 @@ function checkPathTable() {
     if (readme.split(from).length !== 2) { fail(SELF, `check 28b's probe "${what}" finds its anchor ${readme.split(from).length - 1} times in ${rel}, not once — re-anchor it`); continue; }
     if (!pathTableProblems(readme.replace(from, to), tables).some((p) => p.includes(want))) fail(SELF, `check 28b no longer catches ${what} (its own probe, which expects "${want}")`);
   }
+  // ruleParts reads a trailing negation only after one group: Traefik's `&&` binds tighter than `||` (review pass 2).
+  const ungrouped = ruleParts("Path(`/a`) || PathPrefix(`/a/`) && !(Path(`/a/x`) || PathPrefix(`/a/x/`))");
+  const grouped = ruleParts("(Path(`/a`) || PathPrefix(`/a/`)) && !(Path(`/a/x`) || PathPrefix(`/a/x/`))");
+  if (!ungrouped.unread || grouped.unread || grouped.out.join() !== "/a/x" || grouped.paths.join() !== "/a") fail(SELF, "check 28b's ruleParts no longer refuses `A || B && !(C)` while reading `(A || B) && !(C)` (its own probe)");
   // A router the README has never heard of, added to compose.yaml's table.
   const added = tables.map(([file, table]) => [file, file === "compose.yaml" ? table.replace("  routers:\n", `  routers:\n${routeRouter("probe", "PathPrefix(\`/probe/\`)", 30, "", "mcp")}`) : table] as const);
   if (!pathTableProblems(readme, added).some((p) => p.includes("`/probe`"))) fail(SELF, "check 28b no longer catches a router added to compose.yaml's table with no row (its own probe)");
@@ -10076,60 +10092,113 @@ checkPathTable();
 
 // ── 28c: every public route to the REST core keeps a run inside the stack (SMD-5497) ──
 //
-// Check 28 holds each route table byte for byte, so a table changed on purpose
-// is changed there too, by whoever changes it. This holds what each must keep,
-// for compose.yaml's table and each overlay's in ROUTE_FILES, so a new overlay
-// routing to the REST core is held to it too (review pass 1): every router whose
-// service dials the REST core (api.ob1.internal)
-//   headers  deletes X-Brain-Forwarder and a run's id (the REST core's
-//       RUN_HEADER), each set to "" by a headers middleware it names;
-//   fetch  never reaches the fetch of a run's input (RUN_INPUT_PATH): a router
-//       that strips a prefix leaves out that prefix's `<prefix><path>` and
-//       everything under it as one trailing ` && !(Path(…) || PathPrefix(…/))`,
-//       and one that strips none routes no path that is the fetch's or above it;
-//   rule  its rule is one ruleParts reads.
+// Check 28 holds each route table byte for byte, so whoever changes a table
+// changes the held copy too. This holds what a table in ROUTE_FILES may say
+// at all, so a new overlay, or an edit to a held table, cannot pass a run's id
+// or route the fetch of a run's input in from outside without this check
+// being changed on purpose too. It does not read Traefik's rules, which review
+// pass 2 found it could not do whole (precedence, other matchers, rewrites,
+// names from other files, templates): it admits two shapes for a router to the
+// REST core, character for character, and fails everything else, a correct
+// configuration of another shape included.
+//   template  no table holds `{{`: Traefik renders a table as a Go template
+//       before it reads it;
+//   keys  the table is `http` with routers, middlewares and services alone,
+//       and a router to the REST core has rule, priority, entryPoints,
+//       middlewares and service alone (Traefik reads keys in any case);
+//   names  every router's middlewares and service are defined in its own
+//       table, noop@internal aside: no `@`, so no name from another file;
+//   services  every service is a loadBalancer with servers alone, each server
+//       one of the stack's own backends by its rooted mesh name and port
+//       (ROUTE_BACKENDS), so a router to the REST core is never missed;
+//   shapes  every router to the REST core (API_BACKEND) is one of two:
+//       stripped  rule `(Path(`/P`) || PathPrefix(`/P/`)) && !(Path(`/P<fetch>`)
+//           || PathPrefix(`/P<fetch>/`))`, middlewares [H, S], S exactly a
+//           stripPrefix of [`/P`];
+//       kept  rule `PathPrefix(`/Q/`)`, Q one segment of lower-case letters and
+//           digits other than the fetch's first, middlewares [H];
+//       H in both exactly a headers middleware deleting X-Brain-Forwarder and
+//       a run's id (the REST core's RUN_HEADER), and nothing else.
 // The edge's table dials each brain's proxy, not the REST core: check 36 holds
 // it byte for byte, to the same two constants.
-/** Where a route table's routers to the REST core let a run's id or its input's fetch in from outside, one line each. */
+/** Every backend a route table may dial, as its service's server URL: the stack's own, by rooted mesh name and port. */
+const API_BACKEND = `http://${meshName("api")}.:8000`;
+const ROUTE_BACKENDS = new Set([API_BACKEND, `http://${meshName("mcp")}.:8000`, "http://auth.ob1.internal.:3000", "http://app.ob1.internal.:8000", "http://lgtm.ob1.internal.:3000"]);
+/** Where a route table could let a run's id or its input's fetch in from outside, one line each, by rule. */
 function apiRouteProblems(file: string, table: string): string[] {
   const out: string[] = [];
-  type Mw = { headers?: { customRequestHeaders?: Record<string, string> }; stripPrefix?: { prefixes?: string[] } };
-  const http = (Bun.YAML.parse(table) as { http: { routers: Record<string, { rule: string; service: string; middlewares?: string[] }>; middlewares?: Record<string, Mw>; services?: Record<string, { loadBalancer: { servers: { url: string }[] } }> } }).http;
-  for (const [name, router] of Object.entries(http.routers)) {
-    const urls = (http.services?.[router.service]?.loadBalancer.servers ?? []).map((s) => s.url);
-    if (!urls.some((u) => URL.canParse(u) && new URL(u).hostname.replace(/\.$/, "") === meshName("api"))) continue;
-    const mws = (router.middlewares ?? []).map((m) => http.middlewares?.[m] ?? {});
-    const deleted = new Set(mws.flatMap((m) => Object.entries(m.headers?.customRequestHeaders ?? {}).filter(([, v]) => v === "").map(([k]) => k.toLowerCase())));
-    for (const h of ["X-Brain-Forwarder", RUN_HEADER_NAME]) if (!deleted.has(h.toLowerCase())) out.push(`${file}'s router ${name} sends the REST core a ${h} from outside: it names no headers middleware that sets it to ""`);
-    const { paths, out: leftOut, unread } = ruleParts(router.rule);
-    if (unread) { out.push(`${file}'s router ${name} to the REST core: ${unread}, which check 28c cannot read`); continue; }
-    const prefixes = mws.flatMap((m) => m.stripPrefix?.prefixes ?? []);
-    for (const p of prefixes) {
-      const fetch = `${p}${RUN_INPUT_PATH}`;
-      if (!leftOut.includes(fetch) || !router.rule.endsWith(` && !(Path(\`${fetch}\`) || PathPrefix(\`${fetch}/\`))`)) out.push(`${file}'s router ${name} strips ${p} and does not leave out \`${fetch}\` and everything under it, so it serves the fetch of a run's input from outside`);
-    }
-    if (!prefixes.length) for (const p of paths) if (p === "/" || RUN_INPUT_PATH === p || RUN_INPUT_PATH.startsWith(`${p}/`)) out.push(`${file}'s router ${name} routes \`${p}\` to the REST core with its path kept, which serves the fetch of a run's input (\`${RUN_INPUT_PATH}\`) from outside`);
+  const flag = (rule: string, message: string) => out.push(`${rule}: ${file} ${message}`);
+  if (table.includes("{{")) flag("template", "holds `{{`, which Traefik renders as a Go template before it reads the table");
+  const doc = Bun.YAML.parse(table);
+  if (!isMapping(doc) || Object.keys(doc).join() !== "http" || !isMapping(doc.http)) { flag("keys", "is not one `http` mapping"); return out; }
+  const http = doc.http;
+  const extra = Object.keys(http).filter((k) => !["routers", "middlewares", "services"].includes(k));
+  if (extra.length) flag("keys", `carries ${extra.join(", ")} under http beside routers, middlewares and services`);
+  const routers = isMapping(http.routers) ? http.routers : {};
+  const middlewares = isMapping(http.middlewares) ? http.middlewares : {};
+  const services = isMapping(http.services) ? http.services : {};
+  const dials = new Map<string, string[]>();
+  for (const [name, svc] of Object.entries(services)) {
+    const lb = isMapping(svc) && Object.keys(svc).join() === "loadBalancer" && isMapping(svc.loadBalancer) && Object.keys(svc.loadBalancer).join() === "servers" && Array.isArray(svc.loadBalancer.servers) ? svc.loadBalancer.servers : null;
+    const urls = (lb ?? []).map((s) => isMapping(s) && Object.keys(s).join() === "url" && typeof s.url === "string" ? s.url : "");
+    if (!lb || !urls.length || urls.some((u) => !ROUTE_BACKENDS.has(u))) flag("services", `service ${name} is not a loadBalancer whose servers alone each dial one of the stack's own backends by its rooted mesh name and port`);
+    dials.set(name, urls);
+  }
+  for (const [name, router] of Object.entries(routers)) {
+    if (!isMapping(router)) { flag("keys", `router ${name} is not a mapping`); continue; }
+    const mws = Array.isArray(router.middlewares) ? router.middlewares.map(String) : [];
+    const service = String(router.service);
+    for (const m of mws) if (m.includes("@") || !isMapping(middlewares[m])) flag("names", `router ${name} names middleware ${m}, which its own table does not define`);
+    if (service !== "noop@internal" && !dials.has(service)) flag("names", `router ${name} names service ${service}, which its own table does not define`);
+    if (!(dials.get(service) ?? []).includes(API_BACKEND)) continue;
+    const keys = Object.keys(router).filter((k) => !["rule", "priority", "entryPoints", "middlewares", "service"].includes(k));
+    if (keys.length) flag("keys", `router ${name} to the REST core carries ${keys.join(", ")}`);
+    const headers = (m: string | undefined) => m !== undefined && canonJson(middlewares[m]) === canonJson({ headers: { customRequestHeaders: { "X-Brain-Forwarder": "", [RUN_HEADER_NAME]: "" } } });
+    const rule = String(router.rule);
+    const stripped = /^\(Path\(`(\/[a-z]+)`\) \|\| PathPrefix\(`\/[a-z]+\/`\)\) && !\(Path\(`[^`]+`\) \|\| PathPrefix\(`[^`]+`\)\)$/.exec(rule);
+    const p = stripped?.[1];
+    const isStripped = p !== undefined && rule === `(Path(\`${p}\`) || PathPrefix(\`${p}/\`)) && !(Path(\`${p}${RUN_INPUT_PATH}\`) || PathPrefix(\`${p}${RUN_INPUT_PATH}/\`))`
+      && mws.length === 2 && headers(mws[0]) && canonJson(middlewares[mws[1]]) === canonJson({ stripPrefix: { prefixes: [p] } });
+    const kept = /^PathPrefix\(`\/([a-z0-9]+)\/`\)$/.exec(rule);
+    const isKept = kept !== null && kept[1] !== RUN_INPUT_PATH.split("/")[1] && mws.length === 1 && headers(mws[0]);
+    if (!isStripped && !isKept) flag("shapes", `router ${name} to the REST core is neither held shape: \`(Path(\`/P\`) || PathPrefix(\`/P/\`)) && !(Path(\`/P${RUN_INPUT_PATH}\`) || PathPrefix(\`/P${RUN_INPUT_PATH}/\`))\` stripping \`/P\`, nor \`PathPrefix(\`/Q/\`)\` with its path kept, each behind a headers middleware deleting X-Brain-Forwarder and ${RUN_HEADER_NAME} alone`);
   }
   return out;
 }
-/** [what, the table it starts from, the text replaced there (once), its replacement, the problem it must raise] — each a drift 28c must catch. */
-const API_ROUTE_PROBES: [string, string, string, string, string][] = [
-  ["/api's table not deleting a run's id", API_ROUTE_TABLE, `          ${RUN_HEADER_NAME}: ""\n`, "", `sends the REST core a ${RUN_HEADER_NAME}`],
-  ["/hooks' table not deleting the forwarder slot", HOOKS_ROUTE_TABLE, '          X-Brain-Forwarder: ""\n', "", "sends the REST core a X-Brain-Forwarder"],
-  ["/api's router serving the fetch", API_ROUTE_TABLE, NO_RUN_INPUT, "", "does not leave out"],
-  ["/api's router leaving out the path but not what is under it", API_ROUTE_TABLE, ` || PathPrefix(\`/api${RUN_INPUT_PATH}/\`))`, ")", "does not leave out"],
-  ["/hooks' router stripping /hooks", HOOKS_ROUTE_TABLE, "      middlewares: [hooks-no-forwarder]\n", "      middlewares: [hooks-no-forwarder, hooks-strip]\n", "does not leave out `/hooks/v1"],
-  ["a new router to the REST core at /v1, its path kept", HOOKS_ROUTE_TABLE, "PathPrefix(`/hooks/`)", "PathPrefix(`/v1/`)", "routes `/v1` to the REST core"],
-  ["a router to the REST core whose rule negates otherwise", API_ROUTE_TABLE, NO_RUN_INPUT, ` && !(Path(\`/api${RUN_INPUT_PATH}\`)) || Path(\`/x\`)`, "check 28c cannot read"],
+/** [what, the table it starts from, [the text replaced there (once), its replacement]…, the rule it must raise] — each a drift 28c must catch (review passes 1-2). */
+const API_ROUTE_PROBES: [string, string, [string, string][], string][] = [
+  ["/api's table not deleting a run's id", API_ROUTE_TABLE, [[`          ${RUN_HEADER_NAME}: ""\n`, ""]], "shapes"],
+  ["/hooks' table not deleting the forwarder slot", HOOKS_ROUTE_TABLE, [['          X-Brain-Forwarder: ""\n', ""]], "shapes"],
+  ["/api's headers middleware setting another header too", API_ROUTE_TABLE, [['          X-Brain-Forwarder: ""\n', '          X-Brain-Forwarder: ""\n          X-Other: "1"\n']], "shapes"],
+  ["/api's router behind a third middleware, which could set the header again", API_ROUTE_TABLE, [["middlewares: [api-no-forwarder, api-strip]", "middlewares: [api-no-forwarder, api-strip, api-no-forwarder]"]], "shapes"],
+  ["/api's router serving the fetch", API_ROUTE_TABLE, [[NO_RUN_INPUT, ""]], "shapes"],
+  ["/api's router leaving out the path but not what is under it", API_ROUTE_TABLE, [[` || PathPrefix(\`/api${RUN_INPUT_PATH}/\`))`, ")"]], "shapes"],
+  ["/api's rule without its group, which Traefik reads as `Path || (PathPrefix && !(…))`", API_ROUTE_TABLE, [["rule: \"(Path(`/api`) || PathPrefix(`/api/`)) && !(", "rule: \"Path(`/api`) || PathPrefix(`/api/`) && !("]], "shapes"],
+  ["/api stripping by a regular expression", API_ROUTE_TABLE, [['      stripPrefix:\n        prefixes: ["/api"]\n', '      stripPrefixRegex:\n        regex: ["^/api"]\n']], "shapes"],
+  ["/hooks' router stripping /hooks", HOOKS_ROUTE_TABLE, [["      middlewares: [hooks-no-forwarder]\n", "      middlewares: [hooks-no-forwarder, hooks-strip]\n"], ["  middlewares:\n", '  middlewares:\n    hooks-strip:\n      stripPrefix:\n        prefixes: ["/hooks"]\n']], "shapes"],
+  ["a router to the REST core at /v1, its path kept", HOOKS_ROUTE_TABLE, [["PathPrefix(`/hooks/`)", "PathPrefix(`/v1/`)"]], "shapes"],
+  ["a router to the REST core by a regular expression", HOOKS_ROUTE_TABLE, [["PathPrefix(`/hooks/`)", "PathRegexp(`^/v1/`)"]], "shapes"],
+  ["a router to the REST core by host alone", HOOKS_ROUTE_TABLE, [["PathPrefix(`/hooks/`)", "Host(`brain.example`)"]], "shapes"],
+  ["a router naming a middleware from another file", HOOKS_ROUTE_TABLE, [["middlewares: [hooks-no-forwarder]", "middlewares: [hooks-no-forwarder@file]"]], "names"],
+  ["a router naming a service from another file", HOOKS_ROUTE_TABLE, [["      service: hooks\n", "      service: api@file\n"]], "names"],
+  ["a service dialling the REST core by its bare service name", HOOKS_ROUTE_TABLE, [[`url: "${API_BACKEND}"`, 'url: "http://api:8000"']], "services"],
+  ["a weighted service", HOOKS_ROUTE_TABLE, [[`      loadBalancer:\n        servers:\n          - url: "${API_BACKEND}"\n`, "      weighted:\n        services: [{name: x, weight: 1}]\n"]], "services"],
+  ["a Go template in a rule", HOOKS_ROUTE_TABLE, [["PathPrefix(`/hooks/`)", "Path{{ `Prefix` }}(`/v1/`)"]], "template"],
+  ["a second routers key Traefik reads as the same", HOOKS_ROUTE_TABLE, [["  middlewares:\n", "  Routers: {}\n  middlewares:\n"]], "keys"],
 ];
 function checkApiRoutes() {
   for (const [file, , , , , table] of ROUTE_FILES) for (const p of apiRouteProblems(file, table)) fail(`deploy/${file}`, `${p} — a run's id and the fetch of a run's input are inside the stack only (docs/brain-coordinator.md, row 16; check 28c, SMD-5497)`);
-  for (const [what, table, from, to, want] of API_ROUTE_PROBES) {
+  for (const [what, table, edits, want] of API_ROUTE_PROBES) {
     let text = table;
-    if (table.split(from).length !== 2) { fail(SELF, `check 28c's probe "${what}" finds its anchor ${table.split(from).length - 1} times, not once — re-anchor it`); continue; }
-    text = table.replace(from, to);
-    if (what === "/hooks' router stripping /hooks") text = text.replace("  middlewares:\n", "  middlewares:\n    hooks-strip:\n      stripPrefix:\n        prefixes: [\"/hooks\"]\n");
-    if (!apiRouteProblems("probe", text).some((p) => p.includes(want))) fail(SELF, `check 28c no longer catches ${what} (its own probe, which expects "${want}")`);
+    let anchored = true;
+    for (const [from, to] of edits) {
+      if (text.split(from).length !== 2) { fail(SELF, `check 28c's probe "${what}" finds its anchor ${text.split(from).length - 1} times, not once — re-anchor it`); anchored = false; break; }
+      text = text.replace(from, to);
+    }
+    if (!anchored) continue;
+    let got: string[];
+    try { got = apiRouteProblems("probe", text); } catch (e) { got = [`threw: ${(e as Error).message}`]; }
+    if (!got.some((p) => p.startsWith(`${want}: `))) fail(SELF, `check 28c no longer catches ${what} by its "${want}" rule (its own probe; it raised ${got.length ? got.join(" | ") : "nothing"})`);
   }
 }
 checkApiRoutes();
