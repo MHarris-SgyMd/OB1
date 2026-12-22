@@ -6224,7 +6224,8 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
     // A handle spent once, stamping the run's fetched_at; spent again refused; replaced by a new live one, counted.
     const spent = await run(`UPDATE coordinator_run_inputs SET handle_spent_at = now() WHERE run_sha256 = $RUN`, A);
     const fetched = (await runRow(A)).fetched_at;
-    const spentTwice = await run(`UPDATE coordinator_run_inputs SET handle_spent_at = now() + interval '1 second' WHERE run_sha256 = $RUN`, A);
+    // Spent again at a time no rule but spend-once refuses (later than the first, not in the future).
+    const spentTwice = await run(`UPDATE coordinator_run_inputs SET handle_spent_at = clock_timestamp() WHERE run_sha256 = $RUN`, A);
     const miscounted = await run(`UPDATE coordinator_run_inputs SET handle_sha256 = decode('${hex(sha(randomBytes(16)))}', 'hex'), handle_made_at = now(), handle_spent_at = NULL, handles_made = 3 WHERE run_sha256 = $RUN`, A);
     const replaced = await run(`UPDATE coordinator_run_inputs SET handle_sha256 = decode('${hex(sha(randomBytes(16)))}', 'hex'), handle_made_at = now(), handle_spent_at = NULL, handles_made = 2 WHERE run_sha256 = $RUN`, A);
     const spentAgain = await run(`UPDATE coordinator_run_inputs SET handle_spent_at = clock_timestamp() WHERE run_sha256 = $RUN`, A);
@@ -6239,7 +6240,7 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
       .map((set) => run(`UPDATE coordinator_runs SET ${set} WHERE id_sha256 = $RUN`, A)));
     const delInput = await run(`DELETE FROM coordinator_run_inputs WHERE run_sha256 = $RUN`, A);
     const delRun = await run(`DELETE FROM coordinator_runs WHERE id_sha256 = $RUN`, A);
-    assert(moved.every((m) => /what made a run never changes, its fetch time is the input's trigger's to set once/.test(m)) && /open run's input is not deleted/.test(delInput) && /open run's row is not deleted/.test(delRun),
+    assert(moved.every((m) => /what made a run never changes, its fetch time is set once, to a spent handle's/.test(m)) && /open run's input is not deleted/.test(delInput) && /open run's row is not deleted/.test(delRun),
       `the caller, the deadline, the bound and a set fetched_at never change; an open run's input and row are not deleted (${moved.map((m) => m.slice(0, 30)).join(" | ")})`);
 
     // Closing deletes the input in the same statement; a run closes once; after it, the end's report and the node's name once each.
@@ -6252,16 +6253,15 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
     const nodeAgain = await run(`UPDATE coordinator_runs SET failure_node = 'Another node' WHERE id_sha256 = $RUN`, A);
     const codeAfter = await run(`UPDATE coordinator_runs SET failure_code = 'OTHER' WHERE id_sha256 = $RUN`, A);
     const inputAfter = await input(A);
-    const delClosedInput = await refused(`DELETE FROM coordinator_run_inputs WHERE run_sha256 = decode($1, 'hex')`, [A.digest]);
     assert(closed === "" && afterClose.state === "failed" && afterClose.closed_at !== null && left === 0 && /closes once/.test(twice) && ended === "" && node === ""
-        && [endedAgain, nodeAgain, codeAfter].every((m) => /closes once/.test(m)) && /only for an open run within its deadline/.test(inputAfter) && delClosedInput === "",
+        && [endedAgain, nodeAgain, codeAfter].every((m) => /closes once/.test(m)) && /only for an open run within its deadline/.test(inputAfter),
       `closing deletes the input in the same statement (${left} left); a run closes once; after it the end's report and the failing node's name are each recorded once and nothing else; no input is written for a closed run (${twice.slice(0, 60)} | ${inputAfter.slice(0, 60)})`);
 
     // Past its deadline (by the clock), an open run can only be closed: a spend, an end's report alone, refused; the close takes its input.
     const P = newRun();
-    await open(P, { deadline: "clock_timestamp() + interval '400 milliseconds'" });
+    await open(P, { deadline: "clock_timestamp() + interval '1500 milliseconds'" });
     const pInput = await input(P);
-    await new Promise((r) => setTimeout(r, 600));
+    await new Promise((r) => setTimeout(r, 1800));
     const pSpend = await run(`UPDATE coordinator_run_inputs SET handle_spent_at = now() WHERE run_sha256 = $RUN`, P);
     const pEnded = await run(`UPDATE coordinator_runs SET ended_at = now() WHERE id_sha256 = $RUN`, P);
     const pReplace = await run(`UPDATE coordinator_run_inputs SET handle_sha256 = decode('${hex(sha(randomBytes(16)))}', 'hex'), handles_made = 2 WHERE run_sha256 = $RUN`, P);
@@ -6283,10 +6283,10 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
     const grandchild = await open(newRun(), { parent: C.digest, plugin: "slack-capture", deadline: "now() + interval '20 seconds'" });
     await close(R, "succeeded");
     const ofClosed = await child({});
-    assert([ownPlugin, hookChild].every((m) => /an operation of another plugin/.test(m)) && [otherCaller, otherClass, later].every((m) => /carries its parent's caller and class/.test(m))
+    const childAfter = await close(C, "succeeded");
+    assert(childAfter === "" && (await runRow(C)).state === "succeeded" && [ownPlugin, hookChild].every((m) => /an operation of another plugin/.test(m)) && [otherCaller, otherClass, later].every((m) => /carries its parent's caller and class/.test(m))
         && good === "" && /cannot open another \(the depth is two\)/.test(grandchild) && /parent is open and within its deadline/.test(ofClosed),
       `a child run of its own plugin, or a hook, refused; another caller, another class or a later deadline refused; a good child opened; its own child refused (the depth is two); a child of a closed parent refused (${ownPlugin.slice(0, 50)} | ${grandchild.slice(0, 50)} | ${ofClosed.slice(0, 50)})`);
-    await close(C, "succeeded");
 
     // A service principal alone holds no key digest; a hook's run is background; a failure holds a code's and a name's shape.
     const shapes = await Promise.all([
@@ -6350,7 +6350,7 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
       await refused(`INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256) VALUES (decode($1, 'hex'), decode($2, 'hex'), '{"n": 1}'::jsonb, decode($3, 'hex'))`, [T2.digest, hex(T2.id), hex(sha(randomBytes(16)))]);
       const numeric = await run(`UPDATE coordinator_run_inputs SET input = '{"n": 1.00}'::jsonb, handle_spent_at = now() WHERE run_sha256 = $RUN`, T2);
       assert(/opened before its deadline, and not in the future/.test(times[0]) && /opened before its deadline, and not in the future/.test(times[1])
-          && /fetch time is the input's trigger's to set once/.test(times[2]) && /neither in the future/.test(times[3])
+          && /fetch time is set once, to a spent handle's/.test(times[2]) && /neither in the future/.test(times[3])
           && /not recorded in the future/.test(times[4]) && /not recorded in the future/.test(times[5]) && fetchedNull
           && e1 === "" && e2 === "" && /its end only moves forward/.test(eBack) && /input and id never change/.test(numeric),
         `a run opened past its deadline or in the future, a direct fetched_at, a spend, an end or a close in the future each refused, fetched_at still unset; the end's report moves forward and not back; an input rewritten 1 to 1.00 refused (${times.map((m) => m.slice(13, 60)).join(" | ")} | ${numeric.slice(0, 60)})`);
@@ -6383,6 +6383,8 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
       await open(RW);
       const narrower = await open(newRun(), { parent: RW.digest, plugin: "job-hunt", bound: "capture", deadline: "now() + interval '30 seconds'" });
       const serviceOp = await open(newRun(), { caller_name: "hook:slack-capture", caller_key_sha256: null, caller_scope: "capture", plugin: "professional-crm", bound: "capture", class: "background" });
+      const hookWrite = await open(newRun(), { caller_name: "hook:slack-capture", caller_key_sha256: null, caller_scope: "capture", plugin: "slack-capture", declaration_kind: "hook", declaration: "events", bound: "write", class: "background" });
+      assert(/coordinator_runs_bound/.test(hookWrite), `a hook's run bound write is refused by coordinator_runs_bound: a hook's run is bound capture (${hookWrite.match(/"(coordinator_runs_[a-z]+)"/)?.[1] ?? hookWrite.slice(0, 60)})`);
       assert(callers.slice(0, 2).every((m) => /coordinator_runs_declaration/.test(m)) && /coordinator_runs_class/.test(callers[2]) && /bound is no wider than its parent's/.test(wider)
           && same === "" && narrower === "" && serviceOp === "",
         `a task opened by a key, a hook by another plugin's principal refused by coordinator_runs_declaration; a keyless live run by coordinator_runs_class; a child wider than a read parent refused, the same and narrower than write opened, a hook's handler opening another plugin's operation opened (${callers.map((m) => m.match(/"(coordinator_runs_[a-z]+)"/)?.[1] ?? m.slice(0, 40)).join(" | ")} | ${wider.slice(0, 60)})`);
@@ -6429,7 +6431,7 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
       await run(`UPDATE coordinator_run_inputs SET handle_spent_at = clock_timestamp() WHERE run_sha256 = $RUN`, E);
       const beforeFetch = await run(`UPDATE coordinator_runs SET state = 'succeeded', closed_at = opened_at WHERE id_sha256 = $RUN`, E);
       await close(E, "succeeded", "");
-      assert(/fetch time is the input's trigger's to set once/.test(forged) && unfetched && /coordinator_runs_state/.test(unavailable) && unknown === ""
+      assert(/fetch time is set once, to a spent handle's/.test(forged) && unfetched && /closes outcome_unknown or by its answer, not unavailable/.test(unavailable) && unknown === ""
           && J(after.slice(0, 2)) === J(["", ""]) && /closes once/.test(after[2]) && neverFetched === ""
           && /coordinator_runs_bound/.test(wide) && /coordinator_runs_bound/.test(capWide) && writeNarrow === "" && /coordinator_runs_times/.test(infinite)
           && /made after the run opened/.test(early) && /coordinator_runs_times/.test(beforeFetch),
@@ -6447,14 +6449,14 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
     await open(OLD2C, { parent: OLD2.digest, plugin: "job-hunt", opened_at: old, deadline: "now() + interval '30 seconds'" });
     await open(OLD3C, { parent: OLD3.digest, plugin: "job-hunt", opened_at: old, deadline: "now() + interval '30 seconds'" });
     for (const r of [OLD1, OLD2C, OLD2, OLD3]) await run(`UPDATE coordinator_runs SET state = 'succeeded', closed_at = now() - interval '10 days' WHERE id_sha256 = $RUN`, r);
-    await close(OLD3C, "succeeded");
+    const old3cClosed = await close(OLD3C, "succeeded");
     const STILL = newRun();
     await open(STILL);
     const badDays = [await refused(`SELECT prune_coordinator_runs(0)`), await refused(`SELECT prune_coordinator_runs(NULL)`)];
     const pruned = (await one<{ n: number }>(`SELECT prune_coordinator_runs(7) AS n`)).n;
     const standing = async (r: Run) => (await one<{ n: number }>(`SELECT count(*)::int AS n FROM coordinator_runs WHERE id_sha256 = decode($1, 'hex')`, [r.digest])).n;
     const stood = await Promise.all([OLD1, OLD2, OLD2C, OLD3, OLD3C, STILL, A].map(standing));
-    assert(badDays.every((m) => /at least 1/.test(m)) && pruned === 3 && J(stood) === J([0, 0, 0, 1, 1, 1, 1]),
+    assert(old3cClosed === "" && badDays.every((m) => /at least 1/.test(m)) && pruned === 3 && J(stood) === J([0, 0, 0, 1, 1, 1, 1]),
       `retention deletes the runs closed more than 7 days ago, a root with its child (3); a root whose child closed since stays with it, an open run and a recent one stay; 0 and NULL days refused (${pruned} ${J(stood)})`);
 
     // A role granted the runs group opens, writes an input, spends, closes and prunes on its own privileges; one granted every other core group holds nothing on either table.
@@ -6471,8 +6473,10 @@ console.log("\n[162] Migration 179: coordinator runs (SMD-5500) — two tables, 
         await tx.query(`INSERT INTO coordinator_runs (id_sha256, caller_name, caller_scope, caller_key_sha256, plugin, declaration_kind, declaration, bound, class, deadline)
           VALUES (decode($1, 'hex'), '[162] caller', 'write', $2, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute')`, [G.digest, KEY]);
         await tx.query(`INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256) VALUES (decode($1, 'hex'), decode($2, 'hex'), '{}'::jsonb, decode($3, 'hex'))`, [G.digest, hex(G.id), hex(sha(randomBytes(16)))]);
-        await tx.query(`UPDATE coordinator_run_inputs SET handle_spent_at = now() WHERE run_sha256 = decode($1, 'hex')`, [G.digest]);
-        await tx.query(`UPDATE coordinator_runs SET state = 'succeeded', closed_at = now() WHERE id_sha256 = decode($1, 'hex')`, [G.digest]);
+        // Stamped by the clock, as the REST core must: the run and its handle were made at clock_timestamp() in this
+        // transaction, after its now().
+        await tx.query(`UPDATE coordinator_run_inputs SET handle_spent_at = clock_timestamp() WHERE run_sha256 = decode($1, 'hex')`, [G.digest]);
+        await tx.query(`UPDATE coordinator_runs SET state = 'succeeded', closed_at = clock_timestamp() WHERE id_sha256 = decode($1, 'hex')`, [G.digest]);
         await tx.query(`SELECT prune_coordinator_runs(7)`);
       });
     } catch (e) { asRuns = (e as Error).message.split("\n")[0]; }

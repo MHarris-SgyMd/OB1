@@ -6479,7 +6479,7 @@ console.log("\n[20ci] Migration 144: onto a populated brain at the file before i
     });
     return id;
   };
-  // Roles made at 142: one granted every group a plain migrate.ts --grant issues (the objects there), one that may
+  // Roles made at 142: one granted every group (the objects there; 179's runs, which a plain --grant leaves out, is not one yet), one that may
   // delete a thought, one that may only read.
   const ROLE = "ob1_upgrade_144_granted";
   await sql.unsafe(`CREATE ROLE ${ROLE} NOLOGIN; GRANT USAGE ON SCHEMA public TO ${ROLE};

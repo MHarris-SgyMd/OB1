@@ -76,9 +76,12 @@
 --        execution ends after the first's); no close, end, handle or spend is
 --        recorded in the future, nor a close before the fetch, nor a handle
 --        made before the run opened; the opening and the deadline are finite;
---      * a keyed caller's run is bound within the key's scope, and a run that
---        closes `unavailable` (nothing ran) had no handle spent (row 16's
---        first invariant);
+--      * a keyed caller's run is bound within the key's scope, and a hook's
+--        run is bound capture; a run that closes `unavailable` (nothing ran)
+--        had no handle spent (row 16's first invariant);
+--      * a refused close carries a code, and a code goes only on a close
+--        that did not succeed; the failing node's name only on a failed or
+--        unknown outcome, trimmed; a forwarder's agent id only with its name;
 --      * a child run's parent is a run already opened (not one a later row of
 --        the same statement makes), open and within its deadline, and itself
 --        a root (the depth is two); the child is an operation of another
@@ -105,9 +108,12 @@
 --        the input's row and then the run's, so a close and a spend at once
 --        can deadlock, one of them refused and nothing broken; a close that
 --        first locks the input's row (SELECT … FOR UPDATE) avoids it. It also
---        stamps with clock_timestamp(), not now(): a long transaction's now()
---        can precede a run opened since, which the times' check refuses, and a
---        sweep refused for one run closes none.
+--        stamps every time with clock_timestamp(), not now(), as the two
+--        defaults here do: a transaction's now() can precede a run opened or a
+--        handle made since, which the checks refuse, and a sweep refused for
+--        one run closes none. The coordinator's report of an end that comes
+--        after the deadline and before the close goes in the close (alone,
+--        an open run past its deadline refuses it), or after it.
 --
 --   4. RETENTION. prune_coordinator_runs(p_days, default 7) deletes the
 --      closed runs closed more than p_days ago, a root with its children once
@@ -164,7 +170,7 @@ CREATE TABLE IF NOT EXISTS coordinator_runs (
   class               text        NOT NULL,
   deadline            timestamptz NOT NULL,
   state               text        NOT NULL DEFAULT 'open',
-  opened_at           timestamptz NOT NULL DEFAULT now(),
+  opened_at           timestamptz NOT NULL DEFAULT clock_timestamp(),
   fetched_at          timestamptz,
   ended_at            timestamptz,
   closed_at           timestamptz,
@@ -185,7 +191,11 @@ CREATE TABLE IF NOT EXISTS coordinator_runs (
                                               AND (declaration_kind = 'operation' OR (parent_sha256 IS NULL AND caller_name = declaration_kind || ':' || plugin))),
   CONSTRAINT coordinator_runs_bound    CHECK (bound IN ('read', 'capture', 'write')
                                               -- A keyed caller's run is bound within the key's scope: write covers read and capture.
-                                              AND (caller_key_sha256 IS NULL OR bound = caller_scope OR caller_scope = 'write')),
+                                              AND (caller_key_sha256 IS NULL OR bound = caller_scope OR caller_scope = 'write')
+                                              -- A hook's run is bound capture ("A webhook").
+                                              AND (declaration_kind <> 'hook' OR bound = 'capture')),
+  -- Its second term follows from the declaration's and the caller's checks with the third (a hook's or a task's caller
+  -- is keyless), and stays to say it.
   CONSTRAINT coordinator_runs_class    CHECK (class IN ('live', 'background') AND (declaration_kind = 'operation' OR class = 'background')
                                               -- Every run a webhook or a task starts, and every run it calls, is background.
                                               AND (caller_key_sha256 IS NOT NULL OR class = 'background')),
@@ -213,9 +223,9 @@ COMMENT ON COLUMN coordinator_runs.caller_name IS
 COMMENT ON COLUMN coordinator_runs.caller_key_sha256 IS
   'sha256 (hex) of the caller''s key, as MCP_ACCESS_KEYS holds it and ob1_agent_keys.key_hash names it: what a revocation is checked by at each use. NULL for a service principal alone. Migration 179 / SMD-5500.';
 COMMENT ON COLUMN coordinator_runs.bound IS
-  'The scope the run may act with: the caller''s intersected with the declaration''s (docs/brain-coordinator.md, "Identity"), so a keyed caller''s run is bound within its key''s scope. A hook''s run is bound capture, and reaches its own plugin''s data operations whatever their scope by its declaration''s kind, not by this column ("A webhook"). Migration 179 / SMD-5500.';
+  'The scope the run may act with: the caller''s intersected with the declaration''s (docs/brain-coordinator.md, "Identity"), so a keyed caller''s run is bound within its key''s scope. A hook''s run is bound capture, and reaches its own plugin''s data operations whatever their scope by its declaration''s kind, not by this column ("A webhook"); a check holds a hook''s run to capture. Migration 179 / SMD-5500.';
 COMMENT ON COLUMN coordinator_runs.fetched_at IS
-  'When a handle of the run was first spent, by the fetch of its input; NULL while none was. Set once, to the time a handle of the run''s input row was spent (any other write is refused): what says whether anything ran after the input''s row is gone, and why an unavailable close is refused once it is set. Migration 179 / SMD-5500.';
+  'When a handle of the run was first spent, by the fetch of its input; NULL while none was. Set once, to the time a handle of the run''s input row was spent (any other value is refused; the input row''s trigger sets it): what says whether anything ran after the input''s row is gone, and why an unavailable close is refused once it is set. Migration 179 / SMD-5500.';
 COMMENT ON COLUMN coordinator_runs.ended_at IS
   'When the coordinator last reported n8n''s end of an execution of the run. It only moves forward, before the close and after it (a retry''s execution ends after the first''s, and a report may come after the close). Never in the future. Migration 179 / SMD-5500.';
 COMMENT ON COLUMN coordinator_runs.failure_code IS
@@ -238,7 +248,7 @@ CREATE TABLE IF NOT EXISTS coordinator_run_inputs (
   run_id          bytea       NOT NULL,
   input           jsonb       NOT NULL,
   handle_sha256   bytea       NOT NULL,
-  handle_made_at  timestamptz NOT NULL DEFAULT now(),
+  handle_made_at  timestamptz NOT NULL DEFAULT clock_timestamp(),
   handle_spent_at timestamptz,
   handles_made    integer     NOT NULL DEFAULT 1,
   CONSTRAINT coordinator_run_inputs_id     CHECK (octet_length(run_id) = 16 AND sha256(run_id) = run_sha256),
@@ -357,6 +367,14 @@ BEGIN
       HINT = 'Under REPEATABLE READ or SERIALIZABLE the close would not see an input written since its snapshot. BEGIN ISOLATION LEVEL READ COMMITTED; then close it.',
       ERRCODE = 'feature_not_supported';
   END IF;
+  -- A run whose handle was spent did something, so it closes outcome_unknown
+  -- or by its answer, not unavailable (row 16's first invariant): said here,
+  -- before the state's check, for the close that waited on a spend's lock.
+  IF OLD.state = 'open' AND NEW.state = 'unavailable' AND NEW.fetched_at IS NOT NULL THEN
+    RAISE EXCEPTION USING
+      MESSAGE = 'coordinator_runs: a run whose handle was spent closes outcome_unknown or by its answer, not unavailable (something ran)',
+      ERRCODE = 'check_violation';
+  END IF;
   -- No time is in the future.
   IF NEW.closed_at > clock_timestamp() OR NEW.ended_at > clock_timestamp() THEN
     RAISE EXCEPTION USING
@@ -386,7 +404,7 @@ BEGIN
               OR NOT EXISTS (SELECT 1 FROM coordinator_run_inputs i WHERE i.run_sha256 = NEW.id_sha256 AND i.handle_spent_at = NEW.fetched_at)))
      OR (OLD.ended_at IS NOT NULL AND (NEW.ended_at IS NULL OR NEW.ended_at < OLD.ended_at)) THEN
     RAISE EXCEPTION USING
-      MESSAGE = 'coordinator_runs: what made a run never changes, its fetch time is the input''s trigger''s to set once, and its end only moves forward',
+      MESSAGE = 'coordinator_runs: what made a run never changes, its fetch time is set once, to a spent handle''s, and its end only moves forward',
       ERRCODE = 'restrict_violation';
   END IF;
   IF clock_timestamp() > OLD.deadline AND NEW.state = 'open' THEN
@@ -398,7 +416,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_coordinator_runs_guard() IS
-  'coordinator_runs'' rules, for the owner too (short of DDL that drops or disables a trigger): a run is opened open, before its deadline and not in the future; a child run''s parent is a run already opened, an open root within its deadline, of another plugin, with the same caller and class, a deadline no earlier and a bound no narrower; what made a run never changes; its fetch time is set once, by the input row''s trigger alone; its end''s report only moves forward; past its deadline an open run can only be closed; a run is closed under READ COMMITTED, once, after which only the end''s report and the failing node''s name are recorded, once each; no close or end is in the future; only a closed run is deleted; a truncation is refused. Sentinel ob1:run-closes-once. Migration 179 / SMD-5500.';
+  'coordinator_runs'' rules, for the owner too (short of DDL that drops or disables a trigger): a run is opened open, before its deadline and not in the future; a child run''s parent is a run already opened, an open root within its deadline, of another plugin, with the same caller and class, a deadline no earlier and a bound no narrower; what made a run never changes; its fetch time is set once, to a spent handle''s time; its end''s report only moves forward; past its deadline an open run can only be closed; a run is closed under READ COMMITTED, once, after which only the end''s report and the failing node''s name are recorded, once each; no close or end is in the future; only a closed run is deleted; a truncation is refused. Sentinel ob1:run-closes-once. Migration 179 / SMD-5500.';
 
 -- Closing a run deletes its input's row, in the statement that closes it.
 CREATE OR REPLACE FUNCTION ob1_coordinator_run_closed()
@@ -508,7 +526,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_coordinator_run_inputs_guard() IS
-  'coordinator_run_inputs'' rules, for the owner too (short of DDL that drops or disables a trigger): written under READ COMMITTED, only for a run already opened, open and within its deadline, with its first handle live, under a share lock on the run''s row; its run, id and input (as text) never change; it changes only to spend its handle once or replace it with a new live one, neither in the future; deleted only once its run has closed; a truncation refused. Migration 179 / SMD-5500.';
+  'coordinator_run_inputs'' rules, for the owner too (short of DDL that drops or disables a trigger): written under READ COMMITTED, only for a run already opened, open and within its deadline, with its first handle live, under a share lock on the run''s row; its run, id and input (as text) never change; it changes only to spend its handle once or replace it with a new live one, neither in the future, a handle made no earlier than its run opened; deleted only once its run has closed; a truncation refused. Migration 179 / SMD-5500.';
 
 -- A spent handle stamps its run's first fetch.
 CREATE OR REPLACE FUNCTION ob1_coordinator_run_fetched()

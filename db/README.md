@@ -2771,8 +2771,8 @@ root within its deadline, of another plugin, with the same caller and class, a
 deadline no earlier than the child's and a bound no narrower; what made a run
 never changes; its `fetched_at` is set once, to the time a handle of its
 input row was spent, however the write is made; a keyed caller's run is bound
-within its key's scope; a run whose handle was spent cannot close
-`unavailable` (that says nothing ran); its end's report only moves forward,
+within its key's scope, and a hook's run is bound capture; a run whose handle
+was spent cannot close `unavailable` (that says nothing ran); its end's report only moves forward,
 before the close and after it (a retry's execution ends after the first's,
 and a report may come after the close); no close, end, handle or spend is in
 the future, nor a close before the fetch, nor a handle made before the run
@@ -2790,9 +2790,10 @@ close would not see an input committed after its snapshot (115's rule); only a
 closed run's row, and its input's, is deleted; TRUNCATE is refused on both. A
 close takes the run's row and then the input's, a spend the reverse, so the
 two at once can deadlock (one refused, nothing broken) unless the REST core's
-close locks the input's row first (SMD-5501), which also stamps its times with
-`clock_timestamp()`: a long transaction's `now()` can precede a run opened
-since, and a sweep refused for one run closes none. `prune_coordinator_runs(days)`
+close locks the input's row first (SMD-5501), which also stamps every time with
+`clock_timestamp()`, as the two defaults do: a transaction's `now()` can
+precede a run opened or a handle made since, and a sweep refused for one run
+closes none. `prune_coordinator_runs(days)`
 (7 by default) deletes the runs closed longer ago, a root once every child of
 it is closed and as old. The `runs` group grants the four DML verbs on both
 tables to the REST core's role and no group else grants them; a plain
@@ -3776,7 +3777,7 @@ the hosted path never hits this.)
 `db/grants.mjs`'s `ROLE_GRANTS` is the machine-readable list; this table is the
 same one, grouped by what the role does. Preflight's `write privileges` check
 refuses a server role missing any of the **capture** group; `migrate.ts --grant`
-issues every group at once, or with `--groups
+issues every group at once but **runs** (below), or with `--groups
 capture,worker,…` those alone (SMD-2289). The full set a plain `--grant` issues
 includes **closedclaims**, the release of a closed ticket's claims that board-sync
 alone calls (118): a role granted by `--groups` without it cannot call that
@@ -3796,7 +3797,7 @@ holds anything else (named by catalog and database); then the groups are
 granted, so what it holds here is theirs — which is how a role granted the
 **sleep** group before 2.0.0 loses its `SELECT` on `query_log`: the group is
 retired (SMD-3315), `--groups` refuses its name, and a plain `--grant … --exact`
-leaves the role every group's privileges and no read of the log.
+leaves the role every group's privileges but **runs**'s and no read of the log.
 Every `--grant`, and `login-role.ts`,
 holds one advisory lock, so two at once in one database queue. `db/login-role.ts --role <name> --password-env <VAR>`
 creates or updates the LOGIN role itself (not a superuser, owning nothing,
@@ -3946,7 +3947,7 @@ a superuser), after the migrations are applied:
 bun migrate.ts --url ... --grant your_role
 ```
 
-`--grant` issues exactly the list above,
+`--grant` issues exactly the list above but the **runs** rows, which only `--groups` naming `runs` issues,
 for the tables, views, sequences and
 functions that exist, in one transaction — and before committing it asks the
 catalog whether the role now holds each privilege, because a grantor that holds

@@ -102,6 +102,7 @@ import {
   ROLE_GRANT_GROUPS,
   RETIRED_GRANT_GROUPS,
   PLAIN_GRANT_GROUPS,
+  NAMED_ONLY_GRANT_GROUPS,
   GRANT_LOCK,
   grantPresenceSql,
   grantStatements,
@@ -462,6 +463,7 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
       out(`\nGranted ${grantRole} ${groupsArg === undefined ? "the capturing-role privileges" : `the privileges of ${grantGroups.join(", ")}`} over ${present.size} object(s)${exact ? ", and nothing else in this database" : ""}:\n`);
       for (const s of [...revoked, ...statements]) out(`  ${s}`);
       if (missing.length) out(`\n  ${skippedHint}`);
+      if (groupsArg === undefined) out(`\n  Not issued: ${NAMED_ONLY_GRANT_GROUPS.join(", ")}, which only --groups naming it issues (the REST core's role alone needs it).`);
       return 0;
     } catch (caught) {
       const message = (caught as Error).message;

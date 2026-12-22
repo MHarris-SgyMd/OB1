@@ -32,7 +32,8 @@ import { quoteIdent } from "./plan-config.mjs";
  * One list, grouped by the role that needs each group, each row naming the
  * migration that introduced the requirement. This is the single spelling:
  * preflight's `write privileges` check reads CAPTURE_WRITES, a plain
- * `migrate.ts --grant` issues every group through grantStatements(), and
+ * `migrate.ts --grant` issues every group but NAMED_ONLY_GRANT_GROUPS through
+ * grantStatements(), and
  * db/README.md's "Grants for a capturing role" is kept to the same groups — a
  * check-consistency check asserts the README names each table.
  *
