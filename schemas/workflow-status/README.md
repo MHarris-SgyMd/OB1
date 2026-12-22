@@ -21,9 +21,8 @@ Only `task` and `idea` thought types use the status field. All other types have 
 WORKFLOW STATUS -- CREDENTIAL TRACKER
 --------------------------------------
 
-SUPABASE (from your Open Brain setup)
-  Project URL:           ____________
-  Secret key:            ____________
+FROM YOUR DAEMONIC BRAIN SETUP
+  Postgres URL:          ____________  (DATABASE_URL — for psql)
 
 --------------------------------------
 ```
