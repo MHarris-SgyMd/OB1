@@ -2,7 +2,7 @@
 
 The template a plugin starts from (SMD-2310). It shows both halves of a plugin:
 
-- **The core, as the caller.** `recent` lists the newest thoughts through the core's `list_thoughts`. `ctx.call` is the only way a plugin reaches the brain's thoughts.
+- **The core, as the caller.** `recent` lists the newest thoughts through the core's `list_thoughts`, which it declares in its `calls`. `ctx.call` is the only way a plugin reaches the brain's thoughts, and only for the calls an operation or a hook declares.
 - **A table of its own.** `add_note` and `list_notes` keep notes pinned to thoughts in `plugin_example.notes`, made by `migrations/001_notes.sql`.
 - **A webhook.** `capture` takes a signed POST and captures its text as a thought, as a Slack or Telegram plugin's would. It refuses a delivery signed more than five minutes from the server's clock, either way, and runs a delivery it has seen once (`plugin_example.deliveries`, made by `migrations/002_deliveries.sql`).
 

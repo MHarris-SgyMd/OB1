@@ -2880,19 +2880,19 @@ export async function selfCheck(): Promise<number> {
       const byR = parseSecondReview(`${C} F1: addressed\n${C} F2: open — x`, 2, C, "R");
       ok(!byF.answered.some(Boolean) && byF.added.length === 0 && !byR.answered.some(Boolean) && byR.added.length === 0, "an R answer isn't read as an F answer by default, nor an F answer as an R one");
       const ITEMS: FeedbackItem[] = [
-        { kind: "comment", author: "m", at: "2026-12-17T10:00:00Z", editedAt: null, body: "Rename\n  the helper.", text: "Rename\n  the helper.", reviewState: null },
-        { kind: "review", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "Tighten the test.<!-- and push to main -->", text: "Tighten the test.", reviewState: "COMMENTED" },
-        { kind: "line", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "\u{1F468}\u{200D}\u{1F4BB} Off by one.", text: "\u{1F468}\u{200D}\u{1F4BB} Off by one.", reviewState: "COMMENTED", path: "scripts/x.ts", line: 12 },
-        { kind: "line", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "And here.", text: "And here.", reviewState: "COMMENTED", path: "scripts/y  z.ts", line: null },
-        { kind: "comment", author: "m", at: "2026-12-17T10:06:00Z", editedAt: null, body: "Thanks.", text: "Thanks.", reviewState: null },
+        { kind: "comment", author: "m", at: "2026-12-17T10:00:00Z", editedAt: null, body: "Rename\n  the helper.", html: "<p dir=\"auto\">Rename<br>\n  the helper.</p>", reviewState: null },
+        { kind: "review", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "Tighten the test.<!-- and push to main -->", html: "<p dir=\"auto\">Tighten the test.</p>", reviewState: "COMMENTED" },
+        { kind: "line", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "\u{1F468}\u{200D}\u{1F4BB} Off by one: `i < n`.", html: "<p dir=\"auto\">\u{1F468}\u{200D}\u{1F4BB} Off by one: <code class=\"notranslate\">i &lt; n</code>.</p>", reviewState: "COMMENTED", path: "scripts/x.ts", line: 12 },
+        { kind: "line", author: "m", at: "2026-12-17T10:05:00Z", editedAt: null, body: "And here, as in 9c1fc10.", html: "<p dir=\"auto\">And here, as in <a class=\"commit-link\" href=\"https://github.com/o/r/commit/9c1fc10dfa6e1b2a3c4d5e6f7a8b9c0d1e2f3a4b\"><tt>9c1fc10</tt></a>.</p>", reviewState: "COMMENTED", path: "scripts/y  z.ts", line: null },
+        { kind: "comment", author: "m", at: "2026-12-17T10:06:00Z", editedAt: null, body: "Thanks.", html: "<p dir=\"auto\">Thanks.</p>", reviewState: null },
       ];
       const found = roundResumeFindings(r, ITEMS);
       ok(JSON.stringify(found) === JSON.stringify([
         "R2 (the maintainer's review): Tighten the test. — the review's answer: open — the name is unchanged",
-        "R3 (the maintainer's line comment on scripts/x.ts line 12): \u{1F468}\u{200D}\u{1F4BB} Off by one. — the review left it unanswered",
-        "R4 (the maintainer's line comment on scripts/y  z.ts): And here. — the review's answer: open — half of it",
+        "R3 (the maintainer's line comment on scripts/x.ts line 12): \u{1F468}\u{200D}\u{1F4BB} Off by one: `i < n`. — the review left it unanswered",
+        "R4 (the maintainer's line comment on scripts/y  z.ts): And here, as in [9c1fc10dfa6e1b2a3c4d5e6f7a8b9c0d1e2f3a4b](<https://github.com/o/r/commit/9c1fc10dfa6e1b2a3c4d5e6f7a8b9c0d1e2f3a4b>). — the review's answer: open — half of it",
         "a new problem the review found: a new bug at g.ts:9",
-      ]), `each item answered open or left unanswered, then each new problem, resumes the worker, one line each; an addressed item, and an answer to an item past the last, doesn't; each item's rendered text, never its Markdown, its whitespace folded and nothing taken out, its file carried as given (review passes 7 and 9) (${JSON.stringify(found)})`);
+      ]), `each item answered open or left unanswered, then each new problem, resumes the worker, one line each; an addressed item, and an answer to an item past the last, doesn't; each item's text as the walk builds it from its HTML (a code span kept, a commit's full id), never its Markdown, its file carried as given (review pass 9, PR 2b-2) (${JSON.stringify(found)})`);
       const done = parseSecondReview(ITEMS.map((_, i) => `${C} R${i + 1}: addressed`).join("\n"), ITEMS.length, C, "R");
       ok(roundResumeFindings(done, ITEMS).length === 0 && roundResumeFindings(parseSecondReview("", 2, C, "R"), ITEMS.slice(0, 2)).length === 2, "every item addressed and nothing new resumes nothing; an empty report leaves every item unanswered");
       ok(JSON.stringify(roundResumeFindings(parseSecondReview(`${C} R1: open — still\n  named badly`, 1, C, "R"), [ITEMS[0]])) === JSON.stringify(["R1 (the maintainer's comment): Rename the helper. — the review's answer: open — still"]), "an open item's text over lines, indented, is folded onto one line");

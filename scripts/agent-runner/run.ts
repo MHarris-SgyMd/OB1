@@ -24,7 +24,7 @@ import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { lstatSync, renameSync, rmSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
-import { buildBrief, buildResumeBrief, buildReviewBrief, buildSecondReviewBrief, ticketProblem, type BriefNeighbours, type BriefTicket } from "./brief.ts";
+import { buildBrief, buildResumeBrief, buildReviewBrief, buildSecondReviewBrief, feedbackModelText, ticketProblem, type BriefNeighbours, type BriefTicket } from "./brief.ts";
 import { copyBundleIn, importBundle, refOf, verifyBundle } from "./bundle.ts";
 import { CLONE_MAIN, prepareClone } from "./clone.ts";
 import { preparePackages, type InstallRun } from "./packages.ts";
@@ -633,9 +633,9 @@ export function parseSecondReview(report: string, count: number, code: string, l
  * 2026-12-17): each feedback item the review answered open, or left unanswered, with the maintainer's words and the
  * review's, and each new problem it listed. `parsed` is `parseSecondReview` of the review's report, read with the label
  * `R` over `items`. One finding a line (the resume brief lists them so, and the second read labels them F1, F2 …), so an
- * item's text is folded onto one line. The text is GitHub's rendered text (`FeedbackItem.text`), never its Markdown,
- * as the brief carries it (brief.ts feedbackBlock; review pass 7, the maintainer's call (a)): brief.ts
- * `feedbackProblem` has refused an item without one. None when every item was addressed and nothing new was found.
+ * item's text is folded onto one line. The text is the one the brief carries (brief.ts `feedbackModelText`, built from
+ * GitHub's `bodyHTML`; SMD-5327 PR 2b-2), never the Markdown: brief.ts `feedbackProblem` has refused an item it can't
+ * build. None when every item was addressed and nothing new was found.
  *
  * The caller first checks the review produced a report: its answer code on some line. A review that took its way out,
  * or wrote no report, reads here as every item unanswered and would resume the worker on all of them, where a first
@@ -648,7 +648,7 @@ export function roundResumeFindings(parsed: ReturnType<typeof parseSecondReview>
   const open = items.flatMap((item, i) => {
     if (parsed.addressed[i] === true) return [];
     const said = parsed.answered[i] === true ? `the review's answer: ${line(parsed.answers[i] ?? "")}` : "the review left it unanswered";
-    return [`R${i + 1} (the maintainer's ${item.kind === "comment" ? "comment" : item.kind === "review" ? "review" : "line comment"}${where(item)}): ${line(item.text ?? "")} — ${said}`];
+    return [`R${i + 1} (the maintainer's ${item.kind === "comment" ? "comment" : item.kind === "review" ? "review" : "line comment"}${where(item)}): ${line(feedbackModelText(item))} — ${said}`];
   });
   return [...open, ...parsed.added.map((a) => `a new problem the review found: ${line(a)}`)];
 }
