@@ -117,8 +117,8 @@ const AGENDA_SCOPE = z.string().min(1).max(200).refine(NO_NUL, "may not hold a N
 // record is refused before the thought is written (REFUSED_INPUT over REST, an error over MCP) and never meets the
 // write as BAD_RECORD. The once-in-a-set rule is asked again once the sources are named (writes.ts supportTwice, review
 // pass 2): an id and a client_key can name one thought. Every rule is the validator's: 1 to 200 entries; a source by
-// a thought id; a relation of the five; a set a whole number 1 to 200, null or absent for contradicts alone, which is
-// in no set; a source at most once in a set (the id in any case); coverage complete or unknown; a recipe exactly
+// a thought id; a relation of the five; a set a whole number 1 to 200, null or absent for contradicts, which is in no
+// set, and for derived_from, which may be (180, SMD-5645: a source consulted, listed and not judged); a source at most once in a set (the id in any case); coverage complete or unknown; a recipe exactly
 // {model, prompt_version}; no other key. A text is non-blank, holds no NUL and no lone surrogate (jsonb refuses both,
 // a fault), and is at most 200 characters, past which no fingerprint or model name runs.
 const SUPPORT_TEXT = z.string().max(200).refine((v) => v.trim() !== "", "may not be blank").refine(NO_NUL, "may not hold a NUL character").refine(WELL_FORMED, "may not hold a lone surrogate");
@@ -128,7 +128,7 @@ const SUPPORT_ENTRY = z.object({
     .describe("The source's fingerprint as you read it, the version the record rests on: validity gives each thought's as `version.fingerprint` (fetch and thought_support show none). Omitted, the source's text now is recorded. Refused (SOURCE_MOVED, in the reply's `support`) when the source's text has moved since"),
   relation: z.enum(SUPPORT_RELATIONS).describe("How the source bears on the thought: supports, assumes, summarises, contradicts or derived_from"),
   set: z.number().int().min(1).max(SUPPORT_ENTRIES_MAX).nullable().optional()
-    .describe("The set the source belongs to, 1 to 200: every source in a set is needed, and any one whole set suffices. Required for every relation but contradicts, which is in no set: null or omitted"),
+    .describe("The set the source belongs to, 1 to 200: every source in a set is needed, and any one whole set suffices. Required for every relation but contradicts, which is in no set (null or omitted), and derived_from, which may be: a source the thought was derived from, consulted, listed at its version and not judged"),
 }).strict();
 const SUPPORT_INPUT = z.object({
   entries: z.array(SUPPORT_ENTRY).min(1).max(SUPPORT_ENTRIES_MAX).superRefine((entries, ctx) => {
@@ -136,7 +136,7 @@ const SUPPORT_INPUT = z.object({
     entries.forEach((e, i) => {
       const contradicts = e.relation === "contradicts";
       if (contradicts && e.set != null) ctx.addIssue({ code: "custom", path: [i, "set"], message: "a contradicting source belongs to no set: null or omitted" });
-      if (!contradicts && e.set == null) ctx.addIssue({ code: "custom", path: [i, "set"], message: "a source that is not contradicts belongs to a set: a whole number 1 to 200" });
+      if (!contradicts && e.relation !== "derived_from" && e.set == null) ctx.addIssue({ code: "custom", path: [i, "set"], message: "a source that is neither contradicts nor derived_from belongs to a set: a whole number 1 to 200" });
       const key = `${e.source_id.toLowerCase()}/${e.set ?? "none"}`;
       if (seen.has(key)) ctx.addIssue({ code: "custom", path: [i, "source_id"], message: `a source is named once in a set: entry ${i} names it again in ${e.set == null ? "no set" : `set ${e.set}`}` });
       seen.add(key);
@@ -719,9 +719,9 @@ export const SPECS = {
         .describe(`${SUPPORT_TEXT_WHAT} Written on the thought this capture lands on, a new one or one holding this text already; not when a client_key matches a thought holding other text, which writes nothing.`),
       // SMD-5645 PR 1: the version of each derived_from source the caller read, so the server records them. Open to a
       // capture-only key (the maintainer's option 1, 2026-12-22), which `support` is not.
-      derived_from_versions: z.record(z.string(), z.string().trim().toLowerCase().regex(/^[0-9a-f]{64}$/, "64 hex digits"))
+      derived_from_versions: z.record(z.string(), z.string().trim().regex(/^[0-9a-fA-F]{64}$/, "64 hex digits").toLowerCase())
         .refine((m) => Object.keys(m).length <= SUPPORT_ENTRIES_MAX, `at most ${SUPPORT_ENTRIES_MAX} sources`).optional()
-        .describe(`For a thought synthesised from others: the version you read of each \`derived_from\` source, by its id (or the name you gave it in \`derived_from\`), as its content fingerprint — a search or list hit's \`Version: fingerprint …\` line, or its \`version.fingerprint\`. With it the server writes the new thought's support record itself: every \`derived_from\` source in set 1, relation derived_from, at the version you read (a source you give none for at its version now), coverage unknown, so a correction to a source is found at the version this thought rests on. Written only when the capture makes a new thought, as \`derived_from\` is; not written when a source has moved since the version given. Any key may send it, a capture-only key too, which is told nothing of the record; a key that can read sees the write's answer in \`support\`. Not with \`support\`, which names a record whole. At most ${SUPPORT_ENTRIES_MAX}; each key must be one of \`derived_from\`'s.`),
+        .describe(`For a thought synthesised from others: the version you read of each \`derived_from\` source, keyed by the name \`derived_from\` gives it (its id, or for a key that can read the client_key it keeps), as its content fingerprint — a search or list hit's \`Version: fingerprint …\` line, or its \`version.fingerprint\`; either case. With it the server writes the new thought's support record itself: every \`derived_from\` source in no set, relation derived_from, at the version you read (a source you give none for at its version now), coverage unknown — listed at its version, not judged, as derived_from is read — so a correction to a source is found at the version this thought rests on. Written only when the capture makes a new thought, as \`derived_from\` is, and for at most ${SUPPORT_ENTRIES_MAX} sources; not written when a source has moved since the version given. Any key may send it, a capture-only key too, which is told nothing of the record; a key that can read sees the write's answer in \`support\`. Not with \`support\`, which names a record whole. At most ${SUPPORT_ENTRIES_MAX}; each key one of \`derived_from\`'s; one version a thought.`),
     },
   },
   update_thought: {
@@ -1582,7 +1582,7 @@ export const SPECS = {
       // Lower-cased, as revalidate's is and as every write of the brain's stores a key (016): 177 compares it exactly, so
       // a client's upper-case hex would read every entry `earlier`, unsaid (review pass 2, undoing pass 1's keeping the
       // case given). A key a write outside the brain's functions stored in capitals never reads `replaced`.
-      fingerprint: z.string().trim().toLowerCase().regex(/^[0-9a-f]{64}$/, "64 hex digits").optional().describe("The version a correction replaces, as its content fingerprint (a hit's or validity's `version.fingerprint`), in either case: an exact entry resting on it reads `replaced`"),
+      fingerprint: z.string().trim().regex(/^[0-9a-fA-F]{64}$/, "64 hex digits").toLowerCase().optional().describe("The version a correction replaces, as its content fingerprint (a hit's or validity's `version.fingerprint`), in either case: an exact entry resting on it reads `replaced`"),
       max_depth: z.number().int().min(1).max(IMPACT_DEPTH_MAX).optional().default(IMPACT_DEPTH_DEFAULT).describe(`Levels to walk, 1 to ${IMPACT_DEPTH_MAX} (default ${IMPACT_DEPTH_DEFAULT})`),
       work_cap: z.number().int().min(1).max(IMPACT_WORK_MAX).optional().default(IMPACT_WORK_DEFAULT).describe(`Rows the walk may find, 1 to ${IMPACT_WORK_MAX} (default ${IMPACT_WORK_DEFAULT})`),
       after: z.string().max(512).optional().describe("The previous page's `cursor`, given with the same id, fingerprint and bounds"),

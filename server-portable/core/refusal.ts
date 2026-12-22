@@ -50,8 +50,8 @@ export type Refusal =
   // capture_thought's `support` (SMD-3896 PR 2, migration 173): a key that can read only, as client_key — a record's
   // answers (SOURCE_NOT_FOUND, SOURCE_MOVED…) would say whether a thought exists (the maintainer, 2026-12-18).
   | { code: "REFUSED_SUPPORT_SCOPE"; retryable: false }
-  /** capture_thought's derived_from_versions (SMD-5645 PR 1): beside `support`, or naming a source `derived_from` does not (`value` that name). The caller's own arguments, so nothing of the brain is said. */
-  | { code: "REFUSED_DERIVED_VERSIONS"; retryable: false; reason: "with_support" | "not_in_derived_from"; value?: string }
+  /** capture_thought's derived_from_versions (SMD-5645 PR 1): beside `support`, naming a source `derived_from` does not (`value` that name), or two versions of one source (`value` it: two cases of one name, or for a reader two names of one thought). Nothing of the brain is said to a capture-only key: its names are ids, compared as given. */
+  | { code: "REFUSED_DERIVED_VERSIONS"; retryable: false; reason: "with_support" | "not_in_derived_from" | "two_versions"; value?: string }
   // The input outside its schema by a rule asked once its names are read (SMD-3896 PR 2, review pass 2): a support
   // record naming one thought twice in a set, by its id and its client_key. Alike a schema's refusal (rest/app.ts) in its
   // code, its status (400) and its `issues` ({path, message} each), so a client reads either by those; unlike it, the

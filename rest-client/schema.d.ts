@@ -1819,7 +1819,7 @@ export interface operations {
                              * @enum {string}
                              */
                             relation: "supports" | "assumes" | "summarises" | "contradicts" | "derived_from";
-                            /** @description The set the source belongs to, 1 to 200: every source in a set is needed, and any one whole set suffices. Required for every relation but contradicts, which is in no set: null or omitted */
+                            /** @description The set the source belongs to, 1 to 200: every source in a set is needed, and any one whole set suffices. Required for every relation but contradicts, which is in no set (null or omitted), and derived_from, which may be: a source the thought was derived from, consulted, listed at its version and not judged */
                             set?: number | null;
                         }[];
                         /**
@@ -2416,7 +2416,7 @@ export interface operations {
                              * @enum {string}
                              */
                             relation: "supports" | "assumes" | "summarises" | "contradicts" | "derived_from";
-                            /** @description The set the source belongs to, 1 to 200: every source in a set is needed, and any one whole set suffices. Required for every relation but contradicts, which is in no set: null or omitted */
+                            /** @description The set the source belongs to, 1 to 200: every source in a set is needed, and any one whole set suffices. Required for every relation but contradicts, which is in no set (null or omitted), and derived_from, which may be: a source the thought was derived from, consulted, listed at its version and not judged */
                             set?: number | null;
                         }[];
                         /**
@@ -2432,7 +2432,7 @@ export interface operations {
                             prompt_version: string;
                         };
                     };
-                    /** @description For a thought synthesised from others: the version you read of each `derived_from` source, by its id (or the name you gave it in `derived_from`), as its content fingerprint — a search or list hit's `Version: fingerprint …` line, or its `version.fingerprint`. With it the server writes the new thought's support record itself: every `derived_from` source in set 1, relation derived_from, at the version you read (a source you give none for at its version now), coverage unknown, so a correction to a source is found at the version this thought rests on. Written only when the capture makes a new thought, as `derived_from` is; not written when a source has moved since the version given. Any key may send it, a capture-only key too, which is told nothing of the record; a key that can read sees the write's answer in `support`. Not with `support`, which names a record whole. At most 200; each key must be one of `derived_from`'s. */
+                    /** @description For a thought synthesised from others: the version you read of each `derived_from` source, keyed by the name `derived_from` gives it (its id, or for a key that can read the client_key it keeps), as its content fingerprint — a search or list hit's `Version: fingerprint …` line, or its `version.fingerprint`; either case. With it the server writes the new thought's support record itself: every `derived_from` source in no set, relation derived_from, at the version you read (a source you give none for at its version now), coverage unknown — listed at its version, not judged, as derived_from is read — so a correction to a source is found at the version this thought rests on. Written only when the capture makes a new thought, as `derived_from` is, and for at most 200 sources; not written when a source has moved since the version given. Any key may send it, a capture-only key too, which is told nothing of the record; a key that can read sees the write's answer in `support`. Not with `support`, which names a record whole. At most 200; each key one of `derived_from`'s; one version a thought. */
                     derived_from_versions?: {
                         [key: string]: string;
                     };

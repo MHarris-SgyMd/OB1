@@ -390,8 +390,16 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
     // The versions of derived_from's sources the caller read (SMD-5645 PR 1): its own arguments, checked before any
     // model call, so nothing of the brain is said. Not beside `support`, which names a record whole; each a source
     // derived_from names, as sent (an id or, for a reader, a client_key), case aside.
-    const versionsSent = derived_from_versions === undefined ? undefined
-      : new Map(Object.entries(derived_from_versions).map(([name, fp]) => [name.trim().toLowerCase(), fp]));
+    // Two versions for one name, its case aside, are refused: one would be dropped unsaid (review pass 1).
+    let versionsSent: Map<string, string> | undefined;
+    if (derived_from_versions !== undefined) {
+      versionsSent = new Map();
+      for (const [name, fp] of Object.entries(derived_from_versions)) {
+        const key = name.trim().toLowerCase(), had = versionsSent.get(key);
+        if (had !== undefined && had !== fp) return refuse({ code: "REFUSED_DERIVED_VERSIONS", retryable: false, reason: "two_versions", value: key });
+        versionsSent.set(key, fp);
+      }
+    }
     if (versionsSent) {
       if (support !== undefined) return refuse({ code: "REFUSED_DERIVED_VERSIONS", retryable: false, reason: "with_support" });
       const sentNames = new Set((derived_from ?? []).map((d) => d.trim().toLowerCase()));
@@ -427,7 +435,14 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
       if (supersedes !== undefined) supersedes = named.get(supersedes.toLowerCase()) ?? supersedes;
       if (derived_from) {
         // A version given by a source's name follows the name to the thought it names (SMD-5645 PR 1).
-        if (versionsSent) for (const d of derived_from) { const to = named.get(d.toLowerCase()); const fp = versionsSent.get(d.toLowerCase()); if (to && fp !== undefined) versionsSent.set(to.toLowerCase(), fp); }
+        // Two names of one thought given two versions are refused, as support's twice-named source is (review pass 1).
+        if (versionsSent) for (const d of derived_from) {
+          const to = named.get(d.toLowerCase())?.toLowerCase(), fp = versionsSent.get(d.toLowerCase());
+          if (!to || fp === undefined || to === d.toLowerCase()) continue;
+          const had = versionsSent.get(to);
+          if (had !== undefined && had !== fp) return refuse({ code: "REFUSED_DERIVED_VERSIONS", retryable: false, reason: "two_versions", value: to });
+          versionsSent.set(to, fp);
+        }
         derived_from = derived_from.map((d) => named.get(d.toLowerCase()) ?? d);
       }
     }
@@ -924,9 +939,10 @@ async function recordSupportOf(ctx: Ctx, principal: Principal, thought: string, 
  * The support record a capture's derived_from_versions asks for (SMD-5645 PR 1, the maintainer's option 1 of
  * 2026-12-22): written by the server after the capture, under the caller's own key as every record is stamped, on a
  * thought the capture made new, as derived_from is written (035: a re-capture writes no provenance). Every source the
- * row's derived_from holds (a capture-only key's trimmed to those that exist, before the write) in set 1, relation
- * derived_from, at the version given, or with none at the version it holds now (record_support's rule for an omitted
- * fingerprint), coverage unknown: what derived_from already meant, every source needed, with versions. A source that
+ * row's derived_from holds (a capture-only key's trimmed to those that exist, before the write) in no set (180),
+ * relation derived_from, at the version given, or with none at the version it holds now (record_support's rule for an
+ * omitted fingerprint), coverage unknown: listed at its version and not judged, as derived_from is read (support
+ * records' rows 9 and 17: derived_from means consulted; the maintainer, 2026-12-22). A source that
  * moved since the version given refuses the record (173's SOURCE_MOVED), and none is written: the thought stays read
  * through its derived_from (decision A). Null where none is written: a re-capture (or a database before 035, which
  * cannot say), no source left, or more than one record holds. The answer is writeSupport's; capture() keeps it from a key that cannot read.
@@ -936,7 +952,7 @@ async function derivedRecord(ctx: Ctx, principal: Principal, captured: { id: str
   if (captured.existed !== false || !sources?.length || sources.length > SUPPORT_ENTRIES_MAX) return null;
   const distinct = [...new Set(sources.map((s) => s.toLowerCase()))];
   const record: SupportRecordInput = {
-    entries: distinct.map((id) => { const fp = versions.get(id); return { source_id: id, relation: "derived_from" as const, set: 1, ...(fp !== undefined ? { source_fingerprint: fp } : {}) }; }),
+    entries: distinct.map((id) => { const fp = versions.get(id); return { source_id: id, relation: "derived_from" as const, set: null, ...(fp !== undefined ? { source_fingerprint: fp } : {}) }; }),
     coverage: "unknown",
   };
   return writeSupport(ctx, principal, captured.id, record, "capture_thought", textWritten);
