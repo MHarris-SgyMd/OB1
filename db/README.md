@@ -11029,10 +11029,10 @@ A plain-JavaScript module a `.ts` file here imports needs a `.d.mts` beside it
 without one the import is an implicit `any` and the check refuses it, which is
 how SMD-1806's ingester met the step when it imported two `scripts/*.mjs`
 (TypeScript since SMD-1870, so their declaration files went). The typecheck
-reads the `.d.mts` alone, never the module, so `check-consistency` 68 imports
-each `.mjs` here that has a `.d.mts` beside it and fails on a value the module
-exports and its `.d.mts` does not declare, or one declared and not exported
-(SMD-5303). A declared type is still compared with nothing.
+reads the `.d.mts` alone, never the module, so `check-consistency` 68 reads
+the exports of each `.mjs` here that has a `.d.mts` beside it with Bun's
+parser, running none of its code, and fails on a value the module exports and
+its `.d.mts` does not declare, or one declared and not exported (SMD-5303). A declared type is still compared with nothing.
 
 `test-search-path.ts` relocates pgvector into a schema off the connection's
 `search_path` — how several managed providers ship it, where
