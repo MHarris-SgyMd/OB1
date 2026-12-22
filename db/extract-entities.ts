@@ -1554,14 +1554,14 @@ async function extractWith(sql: SQL, opts: ExtractOptions, settled: Numbers, out
   /**
    * The alarm's lines for the answers since the last judgement, when there are
    * at least EXTRACT_MALFORMED_ALARM_MIN of them and more than the share were
-   * malformed (SMD-2266, db/extract-config.mjs's malformedAlarm): the verdict, then what
-   * to check and retry. Undefined otherwise. Either way they are judged, and the
-   * next judgement starts after them. The first judgement of a run that returned
-   * rows for failing (--retry-*) is of documents chosen for it, so it is not told
-   * they are not at fault, and a follower's later blocks, new captures, are
-   * (review passes 1 and 2). The models named are those that answered the
-   * block, the escalation's when it took a runaway (SMD-2000); the retries named
-   * are for the kinds of row the run left.
+   * malformed (SMD-2266, db/extract-config.mjs's malformedAlarm): the verdict,
+   * then what to check and retry. Undefined otherwise. Either way they are
+   * judged, and the next judgement starts after them. The first judgement of a
+   * run that returned rows for failing (--retry-*) is of documents chosen for
+   * it, so it is not told they are not at fault, and a follower's later blocks,
+   * new captures, are (review passes 1 and 2). The models named are those that
+   * answered the block, the escalation's when it took a runaway (SMD-2000); the
+   * retries named are for the kinds of row the run left.
    */
   function judge(): string | undefined {
     const n = answers - judged.answers;

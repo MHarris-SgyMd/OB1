@@ -1,18 +1,20 @@
 /**
- * plugin-logins.mjs — a plugin's name, its schema, role and login role, the
- * login's password and connection string, and what in its schema its role
- * does not own (SMD-2310, SMD-2756).
+ * plugin-logins.mjs — the rule for a plugin's name, its schema, role and login
+ * role, the login's password and connection string, and what in its schema its
+ * role does not own (SMD-2310, SMD-2756).
  *
- * The migrator makes a plugin's schema, role and login and runs its
- * migrations on the login; the server's handle connects the same way, and
- * preflight checks both. Moved out of config.mjs (SMD-4745), which imports
- * none of it back. plugin-logins.mjs imports node:crypto alone.
- * deploy/canary.sh and brain-checks.yml derive a login's password from it by
- * its path. Three images copy it, each for code that imports it: the server's
- * (server-portable/Dockerfile), for preflight, the plugin store and the
- * manifest check (core/plugins.ts), the migrator's (db/Dockerfile), for
- * migrate-plugins.ts, and the orchestration runner's
- * (deploy/orchestration/runner.Dockerfile), for store.ts and store-sql.ts.
+ * The migrator makes a plugin's schema, role and login role, and runs its
+ * migrations on the login. The server's handle (store-sql.ts's pluginTx)
+ * connects the same way. Preflight checks both: what the migrator made, and
+ * that the server's connection logs in. Moved out of config.mjs (SMD-4745),
+ * which imports none of it back. plugin-logins.mjs imports node:crypto alone.
+ * deploy/canary.sh and brain-checks.yml import it by its path, to derive a
+ * login's password. Three images copy it, each for code that imports it. The
+ * server's (server-portable/Dockerfile) copies it for preflight, the plugin
+ * store and the manifest check (core/plugins.ts). The migrator's
+ * (db/Dockerfile) copies it for migrate-plugins.ts. The orchestration
+ * runner's (deploy/orchestration/runner.Dockerfile) copies it for store.ts
+ * and store-sql.ts.
  */
 import { createHmac } from "node:crypto";
 

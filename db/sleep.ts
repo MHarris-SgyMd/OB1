@@ -1521,7 +1521,8 @@ const ago = (now: Date, t: Date | null): string => (t ? `${Math.max(0, Math.roun
  * refusal).
  */
 function refusedLine(pass: PassName, kind: StartRefusal | undefined, ends: string): string {
-  // The other kinds' own words name their fix; preflight's row gives every kind's (db/pass-remedies.mjs, SMD-2752).
+  // The other kinds' own words name their fix; preflight's row gives every
+  // kind's (db/pass-remedies.mjs, SMD-2752).
   const remedy = kind === "key" || kind === "identity" ? `; ${startRefusalRemedy(kind)}` : "";
   return `  ${pass}'s start is refused${kind ? ` (${kind})` : ""} — ${ends}: fix what it names, then start the service again${remedy}`;
 }

@@ -3,19 +3,22 @@
  * models' served contexts, the windows a thought is extracted in, each call's
  * answer budget, and the alarm for a run's malformed answers.
  *
- * KNOWN_CHAT_MODEL_WINDOW, measured as config.mjs's KNOWN_MODEL_WINDOW is;
- * what a call costs beside the thought's text, and what its answer may cost;
- * the window that fits a served context, and the context a window needs; the
- * switches measurement decided (the window header, the runaway retry, the
- * stream abort); the window bounds; and the share of malformed answers that
- * reads as the model at fault.
+ * It holds KNOWN_CHAT_MODEL_WINDOW, measured as config.mjs's
+ * KNOWN_MODEL_WINDOW is; what a call costs beside the thought's text, and what
+ * its answer may cost; the window that fits a served context, and the context
+ * a window needs; the switches measurement decided (the window header, the
+ * runaway retry, the stream abort); the window bounds; the two resolvers, of a
+ * call's window (OB1_EXTRACT_CHUNK_TOKENS) and of a thought's window count
+ * (OB1_EXTRACT_MAX_WINDOWS); and the share of malformed answers that reads as
+ * the model at fault.
  *
  * Moved out of config.mjs (SMD-4745), which imports none of it back.
  * extract-config.mjs imports nothing. Two images copy it, each for code that
- * imports it: the server's (server-portable/Dockerfile), for preflight, the
- * capture path's embed.ts and entities.ts and the coordinator's extraction
- * pass, and the orchestration runner's
- * (deploy/orchestration/runner.Dockerfile), for embed.ts and entities.ts.
+ * imports it. The server's (server-portable/Dockerfile) copies it for
+ * preflight, the capture path's embed.ts and entities.ts, and the
+ * coordinator's extraction pass. The orchestration runner's
+ * (deploy/orchestration/runner.Dockerfile) copies it for embed.ts and
+ * entities.ts.
  */
 
 /**

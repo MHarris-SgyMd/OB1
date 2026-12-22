@@ -4490,9 +4490,9 @@ each window's own answer in `parts` beside the merged one. Why, measured:
 
 **A thought over the bound is extracted over its prefix (SMD-2240).** One
 thought is extracted in at most `OB1_EXTRACT_MAX_WINDOWS` windows (24 unset,
-`db/extract-config.mjs`'s `EXTRACT_MAX_WINDOWS`; a window's runaway retry is a second
-call) — ~29,000 estimated tokens of text at the default window, and under
-twice that at most for a thought of more than one window, since `chunk.ts`
+`db/extract-config.mjs`'s `EXTRACT_MAX_WINDOWS`; a window's runaway retry is a
+second call) — ~29,000 estimated tokens of text at the default window, and
+under twice that at most for a thought of more than one window, since `chunk.ts`
 fills a window with whole words and the last may run past the size. The bound
 was sized at four times the longest thought on the maintainer's brain; ingested
 documents broke that, and on one pass 8 of 53 thoughts (PDFs and pages of 26
@@ -4600,8 +4600,8 @@ windowed thought with any window parsed is succeeded, a model answering many
 windows malformed writes partial rows, not failed ones. So the run counts its
 answers, one per window sent of each thought that returned (a timeout's
 earlier windows are not counted), and when more than a fifth of at least 48
-were not JSON of the expected shape (`db/extract-config.mjs`'s `malformedAlarm`) it
-says so on stderr in two lines:
+were not JSON of the expected shape (`db/extract-config.mjs`'s `malformedAlarm`)
+it says so on stderr in two lines:
 - the first says the model, not the documents, is likely at fault, and names
   `OB1_METADATA_MODEL`, and `OB1_EXTRACT_ESCALATE_MODEL` when it answered
   runaways; a run of `--retry-failed`, `--retry-partial` or `--retry-left-out`

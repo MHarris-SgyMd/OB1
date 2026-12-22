@@ -15,9 +15,9 @@
  *
  * Moved out of config.mjs (SMD-4745), which imports two of these names back
  * for migrationValues; pass-remedies.mjs imports two for restartCommand.
- * pass-keys.mjs imports nothing. Every image that copies config.mjs copies it
- * beside it: the server's (server-portable/Dockerfile), the migrator's
- * (db/Dockerfile) and the orchestration runner's
+ * pass-keys.mjs imports nothing. Every image that copies config.mjs copies
+ * pass-keys.mjs beside it: the server's (server-portable/Dockerfile), the
+ * migrator's (db/Dockerfile) and the orchestration runner's
  * (deploy/orchestration/runner.Dockerfile).
  */
 

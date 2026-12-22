@@ -1350,8 +1350,8 @@ Three probes before any design, all against an idle Ollama 0.33 serving
   deadline; preflight's probes and the evals' own diallers keep Bun's default,
   being short.
 
-So the windows bound what the model reads, and the answer budget bounds what
-it writes (`db/extract-config.mjs`, `extractOutputBudget`). The first cut was twice
+So the windows bound what the model reads, and the answer budget bounds what it
+writes (`db/extract-config.mjs`, `extractOutputBudget`). The first cut was twice
 the text's estimated tokens plus 256, against a measured mean of 0.48 answer
 tokens per input token and a 95th percentile of 1.6 over the 262 thoughts the
 7B did extract; the second model below showed that ratio was the 7B's compact

@@ -17,8 +17,9 @@
  * once its lock and transactions are defined. Each takes what it reads of the
  * run as arguments; none holds state of its own between calls.
  *
- * The migrate image (db/Dockerfile) copies it beside migrate.ts. It imports
- * only modules migrate.ts imports, so the image needs no other file.
+ * The migrate image (db/Dockerfile) copies it beside migrate.ts, and
+ * plugin-logins.mjs for it alone (SMD-4745): every other module it imports,
+ * migrate.ts imports too.
  */
 
 import type { SQL } from "bun";

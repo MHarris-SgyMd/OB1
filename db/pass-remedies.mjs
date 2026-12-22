@@ -3,7 +3,8 @@
  * pass stops: the command that starts a worker again, and what mends the
  * start refusal that ended one.
  *
- * Preflight's workers and sleep rows and the sleep scheduler print them.
+ * Preflight's workers and sleep rows print them, and the sleep scheduler
+ * prints the remedy for a start refusal.
  * Moved out of config.mjs (SMD-4745), which imports none of it back.
  * pass-remedies.mjs imports two of pass-keys.mjs's names, to read a job's key.
  * The server's image (server-portable/Dockerfile) copies it, for preflight and

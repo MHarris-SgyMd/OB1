@@ -56,12 +56,12 @@
  * split are cut where the thought's text reaches that many windows' worth.
  * Until SMD-2240 a thought over the count was failed before any call, and
  * ingested documents — whole PDFs and pages, 26 to 74 windows — sat failed with
- * nothing in the graph. Now the first
- * windows are extracted (boundedWindows) and the answer's `coverage` says how
- * many of how many; the worker records the row succeeded with partialCaveat's
- * text, and --retry-partial re-extracts such rows once the bound is raised.
- * The prefix is the note's opening, the part the header already treats as
- * what the note is about; what it misses is stated on the row, not guessed at.
+ * nothing in the graph. Now the first windows are extracted (boundedWindows)
+ * and the answer's `coverage` says how many of how many; the worker records the
+ * row succeeded with partialCaveat's text, and --retry-partial re-extracts such
+ * rows once the bound is raised. The prefix is the note's opening, the part the
+ * header already treats as what the note is about; what it misses is stated on
+ * the row, not guessed at.
  *
  * ── A malformed window is left out, not the thought (SMD-2260) ─────────────
  * A windowed thought some of whose windows the model answered with something

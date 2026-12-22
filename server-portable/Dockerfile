@@ -104,8 +104,8 @@ COPY dashboard/serve.ts dashboard/package.json /app/dashboard/
 # OB1_PLUGINS picks which run. Tests stay out (.dockerignore).
 COPY plugins /app/plugins
 # The embedding contract, the extraction settings, the role grants, the pass
-# keys and the passes' remedies, the planner settings, the plugin logins and
-# the version helpers, each imported by preflight.ts or its modules, at
+# keys, the passes' remedies, the planner settings, the plugin logins and the
+# version helpers, each imported by preflight.ts or its modules, at
 # ../db/ as in a checkout; releases.json at their parent's parent, where
 # version.mjs resolves it, so preflight's "migrations applied beyond the
 # version the brain names" warning reads the release ranges as they stood at

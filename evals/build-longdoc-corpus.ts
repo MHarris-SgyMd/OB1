@@ -31,8 +31,9 @@ const URL = process.env.DATABASE_URL;
 if (!URL) { console.error("DATABASE_URL required (built inside the container from $POSTGRES_PASSWORD)"); process.exit(2); }
 
 const N = Number(process.env.OB1_LONGDOC_N ?? 30);
-// ~4,800 chars ≈ one 1,200-token extraction window (db/extract-config.mjs EXTRACT_MAX_WINDOWS
-// doc: 24 windows ≈ 115,000 chars). MIN ≈ 3 windows, so every doc actually windows.
+// ~4,800 chars ≈ one 1,200-token extraction window (db/extract-config.mjs's
+// EXTRACT_MAX_WINDOWS doc: 24 windows ≈ 115,000 chars). MIN ≈ 3 windows, so
+// every doc actually windows.
 const CHARS_PER_WINDOW = 4800;
 const MIN = Number(process.env.OB1_LONGDOC_MIN_CHARS ?? CHARS_PER_WINDOW * 3);
 const OUT = process.env.OB1_LONGDOC_OUT ?? "/repo/evals/longdoc-corpus.json";
