@@ -42,7 +42,8 @@
 
 import { SQL } from "bun";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { EMBEDDING_DIM, EMBEDDING_MODEL, MIGRATE_LOCK, grantedFunctions, grantedSequences, grantedTables, grantedViews, grantStatements, ROLE_GRANTS, versionAtLeast } from "./config.mjs";
+import { EMBEDDING_DIM, EMBEDDING_MODEL, MIGRATE_LOCK, versionAtLeast } from "./config.mjs";
+import { grantedFunctions, grantedSequences, grantedTables, grantedViews, grantStatements, ROLE_GRANTS } from "./grants.mjs";
 import { BITMAP_BYTES_PER_PAGE, BOUNDS_IN_FORCE_SQL, DB_LEVEL_SETTINGS_SQL, HNSW_BOUNDS, MATCH_COUNT_CEILING, MATCH_THOUGHTS_SIGNATURE, ROUTE_ESTIMATE_MIN_PAGES, ROUTE_SAMPLE_PAGES, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, parseSetConfig } from "./plan-config.mjs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6091,7 +6092,7 @@ if (want("10")) {
   const dry = await extract("--dry-run");
   assert(dry.code === 0 && /Nothing was written/.test(dry.out) && /add 11 thoughts to the pool/.test(dry.out),
          `--dry-run counts the eleven thoughts and writes nothing (exit ${dry.code}: ${dry.out.split("\n").filter(Boolean).slice(-3).join(" | ").slice(0, 300)})`);
-  assert(/window: thoughts over 300 estimated tokens are extracted in 300-token windows \(overlap 37\), from OB1_EXTRACT_CHUNK_TOKENS \(stub-meta's served context, which db\/config\.mjs's KNOWN_CHAT_MODEL_WINDOW does not list\)/.test(dry.out),
+  assert(/window: thoughts over 300 estimated tokens are extracted in 300-token windows \(overlap 37\), from OB1_EXTRACT_CHUNK_TOKENS \(stub-meta's served context, which db\/extract-config\.mjs's KNOWN_CHAT_MODEL_WINDOW does not list\)/.test(dry.out),
          "the banner states the window rule and where it came from — the sentence preflight prints (SMD-1879)");
   assert((await sql`SELECT count(*)::int AS c FROM ob1_config WHERE key = 'entity_extraction_key'`)[0].c === 0, "…including the key");
   // The same dry run through run() in this process (SMD-2304).
@@ -7705,8 +7706,8 @@ if (want("10")) {
   // prefix and released succeeded with a caveat — not failed — its prefix's
   // rows in the graph and its tail's not; --retry-partial under a wider bound
   // reads it whole. Each window is a paragraph, and with the window header off
-  // (db/config.mjs's EXTRACT_WINDOW_HEADER) a window's prompt holds only its
-  // own text, so each key reaches only its own window.
+  // (db/extract-config.mjs's EXTRACT_WINDOW_HEADER) a window's prompt holds
+  // only its own text, so each key reaches only its own window.
   answers["tome-closing"] = { entities: [{ name: "Inkwell", type: "tool", confidence: 0.9 }], relationships: [] };
   answers["tome-opening"] = {
     entities: [{ name: "Quill", type: "tool", confidence: 0.9 }, { name: "Quentin", type: "person", confidence: 0.9 }],
@@ -7864,7 +7865,7 @@ if (want("10")) {
   for (let i = 0; i < 12; i++) await seed(`A short reference-list page, number ${i}.`);
   const brokenRun = await extract();
   assert(brokenRun.code === 3 && /\n  3 extracted \(3 with 15 window\(s\) left out, [^\n]*\), 12 failed/.test(brokenRun.out)
-         && brokenRun.out.includes(`  27 of the 48 answers this run were not JSON of the expected shape — more than 20% of at least 48 (db/config.mjs, EXTRACT_MALFORMED_ALARM_SHARE): the model, not the documents, is likely at fault`)
+         && brokenRun.out.includes(`  27 of the 48 answers this run were not JSON of the expected shape — more than 20% of at least 48 (db/extract-config.mjs, EXTRACT_MALFORMED_ALARM_SHARE): the model, not the documents, is likely at fault`)
          && /Check OB1_METADATA_MODEL \(stub-meta\)[^\n]*Exiting 3\./.test(brokenRun.out),
          `a run with 27 of its 48 answers malformed — the one-window notes' answers counted — says the model is likely at fault, naming it, and exits 3 before the failures' 1 (exit ${brokenRun.code}: ${brokenRun.out.split("\n").find((l) => /answers this run/.test(l))?.trim().slice(0, 200)})`);
   assert((await Promise.all(books.map(claimOf))).every((c) => c.status === "succeeded" && c.last_error?.startsWith("partial: 7 of 12 windows extracted; the model's answers for windows 8–12 were")),
@@ -32148,6 +32149,33 @@ if (want("38")) {
     // extract is the one whose priorities go stale (review pass 1).
     assert(lines.some((l) => /^ {2}\[priority review\] \d+ found, \d+ still standing, \d+ moot, \d+ held back by a decision; \d+ pending$/.test(l)),
       `a one-shot run that finds no work still runs the priority review at its first read (${lines.filter((l) => /priority review/.test(l)).map((l) => l.trim()).join(" | ") || "no review line"})`);
+    // The window pass runs at an idle read too (SMD-2011): a pointer written queues the thought it names, and a
+    // one-shot's first read closes that thought's window, said in a [windows] line, its event marked background and
+    // carrying no key's name. The pointer is written and put back under a background actor, so it is no live write.
+    {
+      const background = async (text: string, ...params: string[]) => sql.begin(async (tx) => {
+        await tx`SELECT set_config('ob1.actor', ${JSON.stringify({ name: "op-sleep-windows", background: "test" })}, true)`;
+        await tx.unsafe(text, params);
+      });
+      const [older, newer] = (await sql`SELECT id::text AS id FROM thoughts t
+          WHERE t.supersedes IS NULL AND NOT EXISTS (SELECT 1 FROM thoughts s WHERE s.supersedes = t.id) ORDER BY t.created_at, t.id LIMIT 2`) as { id: string }[];
+      await background(`UPDATE thoughts SET supersedes = $1::uuid WHERE id = $2::uuid`, older.id, newer.id);
+      lines.length = 0;
+      const acWin = new AbortController();
+      const winCode = await bounded(sleepRun({ ...ONE_SHOT, signal: acWin.signal }), acWin);
+      const [win] = (await sql`SELECT a.valid_until = b.created_at AS at_newer, e.actor_name, e.actor_context->>'background' AS bg
+          FROM thoughts a, thoughts b, LATERAL (SELECT actor_name, actor_context FROM thought_audit WHERE thought_id = a.id ORDER BY seq DESC LIMIT 1) e
+         WHERE a.id = ${older.id}::uuid AND b.id = ${newer.id}::uuid`) as { at_newer: boolean | null; actor_name: string | null; bg: string | null }[];
+      assert(winCode === 0 && lines.some((l) => /^ {2}\[windows\] [1-9]\d* closed, \d+ reopened, \d+ moved; 0 queued$/.test(l))
+          && win.at_newer === true && win.actor_name === null && win.bg === "windows",
+        `a one-shot run's first read closes the window a pointer queued, said in a [windows] line, its event background and no key's (exit ${winCode}; ${lines.filter((l) => /windows/.test(l)).map((l) => l.trim()).join(" | ") || "no windows line"}; ${JSON.stringify(win)})`);
+      // Put back, the window reopened, so the cases after this one read the brain they did.
+      await background(`UPDATE thoughts SET supersedes = NULL WHERE id = $1::uuid`, newer.id);
+      await sql.begin(async (tx) => {
+        await tx`SELECT set_config('ob1.actor', ${JSON.stringify({ background: "test" })}, true)`;
+        await tx`SELECT ob1_close_windows(10000)`;
+      });
+    }
     // A one-shot run whose work goes while the gate holds it — the claim another
     // process finishes — ends with 0 once a read finds none, the rescan's
     // included (review pass 1: past its first read, it idled on for ever).

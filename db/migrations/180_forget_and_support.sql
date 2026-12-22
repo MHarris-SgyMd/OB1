@@ -92,7 +92,7 @@
 -- SAFETY
 --   One table, two indexes and two functions added; three functions and one view replaced
 --   with their signatures and columns; no row written or rewritten. MINOR under
---   MAINTAINING.md's versioning. test-schema [162], test-live [6m].
+--   MAINTAINING.md's versioning. test-schema [163], test-live [6m].
 --
 -- Prerequisites
 --   008 (thought_audit), 050 (its seq), 042 (thought_facet_active), 139

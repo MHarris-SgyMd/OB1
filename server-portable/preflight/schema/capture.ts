@@ -139,6 +139,15 @@ const THEN_169_UNDER_173 = " Then apply db/migrations/169_parent_of_link.sql —
 
 const THEN_173 = " Then apply db/migrations/173_support_records.sql — it last defines thought_facets_validate (on 169's body, so with every facet kind and the parent_of link), which 042, 134 and 169 also hold, so any of them applied alone puts back a validator that refuses every support record a write states, 042's and 134's every parent_of link too, and 042's every link, relation, subject and deliverable facet";
 
+/**
+ * 179 (SMD-2011) last defines the audit trigger and the projector, on 060's bodies with the valid window in the diff
+ * and on the row. 060 applied by hand alone puts back a trigger that records no raw write of the window and checks no
+ * projection against it, and a projector that writes no window — a fold loses every close. So a remedy that names 060
+ * (046's and 055's name it, and 042's delete remedy) names 179 last, where 179 stands (ob1_close_windows) and the
+ * ledger, if read, records it.
+ */
+export const THEN_179 = " Then apply db/migrations/179_valid_window.sql — it last defines the audit trigger and the projector (on 060's bodies, with the valid window), which 060 also holds, so 060 applied alone puts back a trigger that records no raw write of the window and a projector that writes none";
+
 export async function check(ctx: Context, s: Base) {
   const { add } = ctx;
   const { sql } = s;
@@ -309,7 +318,9 @@ export async function check(ctx: Context, s: Base) {
                  EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                           WHERE n.nspname = 'public' AND p.proname = 'record_support') AS has173,
                  EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-                          WHERE n.nspname = 'public' AND p.proname = 'ob1_forget_stripped') AS has180`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean; has169: boolean; has173: boolean; has180: boolean }[];
+                          WHERE n.nspname = 'public' AND p.proname = 'ob1_close_windows') AS has179,
+                 EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                          WHERE n.nspname = 'public' AND p.proname = 'ob1_forget_stripped') AS has180`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean; has169: boolean; has173: boolean; has179: boolean; has180: boolean }[];
   /** The refusal trigger is from before 139 where 139's table stands: every forget fails. */
   const gateBehind = laterFiles.has139 && !laterFiles.gate139;
   /**
@@ -360,20 +371,24 @@ export async function check(ctx: Context, s: Base) {
     // what 169 still last defines.
     const last173 = laterFiles.has173 && byHand("173") ? [THEN_173, ...last180] : [];
     const last169 = laterFiles.has169 && byHand("169") ? [last173.length > 0 ? THEN_169_UNDER_173 : THEN_169, ...last173] : [];
-    const applied = migration === "046" ? chain(THEN_055, ...(writers ? [THEN_073] : []), ...forget, ...last162)
-      : migration === "055" ? chain(THEN_060, ...(writers ? [THEN_073_AFTER_055] : []), ...forget, ...last162)
+    // 179 last, after any remedy that names 060 (SMD-2011; THEN_179 says why): 060's own, 046's, 055's, and 042's
+    // delete remedy (THEN_060_DELETE).
+    const last179 = laterFiles.has179 && byHand("179") ? [THEN_179] : [];
+    const applied = migration === "046" ? chain(THEN_055, ...(writers ? [THEN_073] : []), ...forget, ...last162, ...last179)
+      : migration === "055" ? chain(THEN_060, ...(writers ? [THEN_073_AFTER_055] : []), ...forget, ...last162, ...last179)
       // 055 re-applied by hand over 060 reads as a brain before 060, and
       // 060 holds no refusal trigger: where the gate is from before 139,
       // 060's remedy names 139 and 144 too, or, followed by hand, it
       // leaves every forget failing (SMD-5098). 055 put its stamps back
       // with its gate, so the 073 sentence says so, as after 055 (review
       // pass 2).
-      : migration === "060" && gateBehind ? chain(...(writers ? [THEN_073_AFTER_055] : []), ...forget, ...last162)
-      : (migration === "060" || migration === "061") && (byHand("073") || last162.length > 0) ? chain(...(byHand("073") ? [THEN_073] : []), ...last162)
+      : migration === "060" && gateBehind ? chain(...(writers ? [THEN_073_AFTER_055] : []), ...forget, ...last162, ...last179)
+      : (migration === "060" || migration === "061") && (byHand("073") || last162.length > 0 || (migration === "060" && last179.length > 0))
+        ? chain(...(byHand("073") ? [THEN_073] : []), ...last162, ...(migration === "060" ? last179 : []))
       : migration === "139" && last162.length > 0 ? chain(...last162)
       // 042's delete-signature remedy names 060 after it (THEN_060_DELETE),
       // and 060 holds ob1_thought_events_in_order (review pass 4).
-      : migration === "042" && (last162.length > 0 || last169.length > 0) ? chain(...last162, ...last169)
+      : migration === "042" && (last162.length > 0 || last169.length > 0 || last179.length > 0) ? chain(...last162, ...last169, ...last179)
       : (migration === "079" || migration === "134") && last169.length > 0 ? chain(...last169)
       : migration === "169" && last173.length > 0 ? chain(...last173)
       // 144 and 173 themselves (the forget definer row's and the support row's remedies): 180 after each.
@@ -611,7 +626,7 @@ export async function check(ctx: Context, s: Base) {
   // trigger INSERTs thought_audit on every capture, edit and delete. So a
   // role granted `thoughts` alone, as the guide's grant step gives, fails
   // its first windowed capture on thought_chunks and its first capture of
-  // any kind on the audit trigger. CAPTURE_WRITES is db/config.mjs's list,
+  // any kind on the audit trigger. CAPTURE_WRITES is db/grants.mjs's list,
   // the one shared with `migrate.ts --grant` and db/README.md's grants
   // section. Schema-qualified and gated on presence: the text form of
   // has_table_privilege RAISES for a relation it cannot see, so a table
@@ -623,7 +638,7 @@ export async function check(ctx: Context, s: Base) {
   // name is the vector probe's, outside it: the isolation check's
   // remedy names it too.
   const { role, role_ident: ident } = vec as { role: string; role_ident: string };
-  const { CAPTURE_WRITES, EXTRACTION_TRIGGER_WRITES } = await import("../../../db/config.mjs");
+  const { CAPTURE_WRITES, EXTRACTION_TRIGGER_WRITES } = await import("../../../db/grants.mjs");
   try {
     // 016's enqueue trigger fires AFTER INSERT OR UPDATE OF content on
     // thoughts and runs as the calling role. It reads ob1_config on EVERY
@@ -762,6 +777,8 @@ export async function check(ctx: Context, s: Base) {
         + (snapshotMiss ? " (060's snapshot trigger writes ob1_embedding_snapshot as the caller on every capture or edit that carries a vector)" : "")
         + (lineageMiss ? " (061's vector lineage trigger and the write functions record derivations as the caller on every capture and edit, and drop a replaced set's row)" : ""));
       if (missingByTable.has("thought_facets")) fails.push("every delete of a thought (042's citation guard reads and writes thought_facets as the caller)");
+      // 179's queue trigger inserts the thought whose window may move, as the caller, on every pointer write (SMD-2011).
+      if (missingByTable.has("ob1_window_queue")) fails.push("a write that sets, moves or clears a supersedes pointer, and a delete of a thought that holds one or that one names (179's queue trigger inserts into ob1_window_queue as the caller)");
       // 068's triggers reconcile the node_state projection as the caller on
       // a write of a ticket row or a pointer, and node_lifecycle() reads it:
       // a plain capture returns before touching it (SMD-2256).

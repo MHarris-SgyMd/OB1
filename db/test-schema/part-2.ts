@@ -9,10 +9,11 @@
 
 import { openBrain } from "../suite-database.ts";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { EMBEDDING_DIM, EMBEDDING_MODEL } from "../config.mjs";
 import {
-  EMBEDDING_DIM, EMBEDDING_MODEL, grantPresenceSql, grantStatements, grantVerifySql, mergedGrants, grantedFunctions,
-  grantedObjects, grantedSequences, grantedTables, grantedViews, RETIRED_GRANT_GROUPS, ROLE_GRANT_GROUPS, ROLE_GRANTS,
-} from "../config.mjs";
+  grantPresenceSql, grantStatements, grantVerifySql, mergedGrants, grantedFunctions, grantedObjects,
+  grantedSequences, grantedTables, grantedViews, RETIRED_GRANT_GROUPS, ROLE_GRANT_GROUPS, ROLE_GRANTS,
+} from "../grants.mjs";
 import {
   UPDATE_THOUGHT_SIGNATURE, SEARCH_THOUGHTS_CURRENT_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE,
 } from "../plan-config.mjs";
@@ -2519,7 +2520,7 @@ console.log("\n[53] A role migrate.ts --grant set up runs the entity writer (an 
     `every table in the migrated schema is named by one of the migrations' ROLE_GRANTS groups, and so is migrate.ts's ledger, but for 166's ob1_function_forms, the migrator's alone, and 180's thought_forget_windows, the owner's alone, named by none (unnamed: ${ungranted.join(", ") || "none"})`);
   // The community row for 016's mention table is issued on every migrated
   // brain, so it is held to the extraction row's privileges, no wider and now
-  // no narrower (config.mjs, the schemas/entity-extraction comment).
+  // no narrower (grants.mjs, the schemas/entity-extraction comment).
   const mentionPrivs = (group: string) => (mergedGrants([group]).find((g) => g.name === "thought_entities")?.privileges ?? []).join(", ");
   assert(mentionPrivs("community") === mentionPrivs("extraction") && mentionPrivs("extraction") === "SELECT, INSERT, UPDATE, DELETE",
     `the community and extraction rows grant the mention table alike (${mentionPrivs("community")} / ${mentionPrivs("extraction")})`);
@@ -3057,8 +3058,8 @@ console.log("\n[56] Migration 060: the write functions append then project — t
   assert(!/set_config\('ob1\.event', COALESCE/.test(two) && !/set_config\('ob1\.event', COALESCE/.test(three) && !/set_config\('ob1\.event', COALESCE/.test(upd) && (two.match(/set_config\('ob1\.event', ''/g) ?? []).length === 1 && (upd.match(/set_config\('ob1\.event', ''/g) ?? []).length === 1 && (dlt.match(/set_config\('ob1\.event', ''/g) ?? []).length === 1,
     "no body sets the event for the trigger any more; every body clears it once — 046's anti-inheritance rule");
   const trigs = (await q<{ n: string; d: string }>(`SELECT tgname AS n, pg_get_triggerdef(oid) AS d FROM pg_trigger WHERE tgrelid = 'thoughts'::regclass AND NOT tgisinternal ORDER BY tgname`));
-  assert(trigs.map((t) => t.n).join(",") === "priority_close_on_thought_delete,thoughts_audit,thoughts_client_key_set_once,thoughts_close_relations,thoughts_delete_clears_event,thoughts_drop_derivations,thoughts_entity_extraction,thoughts_guard_citation_sources,thoughts_node_projection_delete,thoughts_node_projection_insert,thoughts_node_projection_truncate,thoughts_node_projection_update,thoughts_node_source_gate_update,thoughts_record_vector_lineage,thoughts_refuse_forgotten,thoughts_snapshot_embedding,thoughts_stamp_actor,thoughts_subject_pool,thoughts_updated_at",
-    `nineteen triggers on thoughts — 060 adds the snapshot's, 061 the vector lineage's and the drop after a delete, 068 the node_state projection's four ([62]), 071 the gate's status move ([65]), 084 the relations' close after a delete ([74]), 112 the client_key's set-once ([100]), 113 the subject pool's ([101]), 136 the priority statements' close after a delete ([123]), 139 the refusal of a forgotten text ([129]), and none is renamed (${trigs.map((t) => t.n).join(", ")})`);
+  assert(trigs.map((t) => t.n).join(",") === "priority_close_on_thought_delete,thoughts_audit,thoughts_client_key_set_once,thoughts_close_relations,thoughts_delete_clears_event,thoughts_drop_derivations,thoughts_entity_extraction,thoughts_guard_citation_sources,thoughts_node_projection_delete,thoughts_node_projection_insert,thoughts_node_projection_truncate,thoughts_node_projection_update,thoughts_node_source_gate_update,thoughts_record_vector_lineage,thoughts_refuse_forgotten,thoughts_snapshot_embedding,thoughts_stamp_actor,thoughts_subject_pool,thoughts_updated_at,thoughts_window_queue",
+    `twenty triggers on thoughts — 060 adds the snapshot's, 061 the vector lineage's and the drop after a delete, 068 the node_state projection's four ([62]), 071 the gate's status move ([65]), 084 the relations' close after a delete ([74]), 112 the client_key's set-once ([100]), 113 the subject pool's ([101]), 136 the priority statements' close after a delete ([123]), 139 the refusal of a forgotten text ([129]), 179 the window's queue ([162]), and none is renamed (${trigs.map((t) => t.n).join(", ")})`);
   assert(/AFTER INSERT OR UPDATE ON public\.thoughts FOR EACH ROW EXECUTE FUNCTION ob1_snapshot_embedding\(\)/.test(trigs.find((t) => t.n === "thoughts_snapshot_embedding")?.d ?? ""), `the snapshot trigger fires after every insert and update, bound to no column (a probe that drops one keeps it) (${trigs.find((t) => t.n === "thoughts_snapshot_embedding")?.d})`);
   const cols = (await q<{ c: string; t: string }>(`SELECT column_name AS c, udt_name AS t FROM information_schema.columns WHERE table_name = 'ob1_embedding_snapshot' ORDER BY ordinal_position`)).map((c) => `${c.c}:${c.t}`).join(",");
   assert(cols === "content_fingerprint:text,embedding_model:text,embedding:vector,dims:int4,taken_at:timestamptz", `the snapshot's five columns (${cols})`);
@@ -3532,7 +3533,7 @@ console.log("\n[56] Migration 060: the write functions append then project — t
       return "";
     } catch (e) { return (e as Error).message === "rollback" ? "" : (e as Error).message; }
   };
-  assert((await asCapture()) === "", `the capture group as db/config.mjs states it (with the extraction trigger's reads beside) captures, edits and deletes through the projector (${await asCapture()})`);
+  assert((await asCapture()) === "", `the capture group as db/grants.mjs states it (with the extraction trigger's reads beside) captures, edits and deletes through the projector (${await asCapture()})`);
   await db.exec(`REVOKE INSERT, UPDATE ON ob1_embedding_snapshot FROM ob1_test_capture`);
   msg = await asCapture();
   assert(/permission denied for table ob1_embedding_snapshot/.test(msg), `without the snapshot writes the capture fails inside the trigger (${msg.slice(0, 80)})`);

@@ -102,7 +102,7 @@ One function, `ob1_forget_stripped`, reads the ledger, the forgets' windows and 
 - **Validity's supported state** read from these records ([claim-validity.md](claim-validity.md) reads citations today): SMD-5471.
 - **Foreign sources** (SMD-3272 is not built). Every source is a local thought id.
 - **Trust** through these records: SMD-1734.
-- **The impact walk** over the reverse lookup: SMD-3897. Migration 177's `thought_impact` walks support entries, citations and `derived_from` down past one level, with the open items and lineage rows of each thought it reaches; its operation over MCP and REST is SMD-3897 PR 2.
+- **The impact walk** over the reverse lookup: SMD-3897. Migration 177's `thought_impact` walks support entries, citations and `derived_from` down past one level, with the open items and lineage rows of each thought it reaches; the `thought_impact` tool serves it over MCP and REST (SMD-3897 PR 2).
 
 ## Order
 

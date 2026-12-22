@@ -362,7 +362,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "gateBehind
       // the community group's, ob1_agents' the capture group's since 046
       // (run-it, third review pass: the remedy named the wrong one).
       const denied = /permission denied for table (\w+)/i.exec(msg)?.[1] ?? "thought_audit";
-      // The group each table the census reads belongs to, as db/config.mjs's
+      // The group each table the census reads belongs to, as db/grants.mjs's
       // ROLE_GRANTS has them (fifth review pass: ob1_agent_keys is the
       // server group's, and was sent to the community group).
       // thoughts joined the census with 055 (ob1_capture_payload reads the

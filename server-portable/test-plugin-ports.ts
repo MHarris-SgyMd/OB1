@@ -25,7 +25,8 @@
 import { SQL } from "bun";
 import { createAssert, dropSchema, pollUntil, requireDatabaseUrl } from "../db/test-support.ts";
 import { hashKey } from "./auth.ts";
-import { EMBEDDING_DIM, EMBEDDING_MODEL, pluginIdents } from "../db/config.mjs";
+import { EMBEDDING_DIM, EMBEDDING_MODEL } from "../db/config.mjs";
+import { pluginIdents } from "../db/plugin-logins.mjs";
 import { PLUGINS as REGISTRY } from "../plugins/registry.ts";
 import { keepsMark, listSource, shoppingItems } from "../plugins/meal-planning/index.ts";
 import { INGESTED_NOTICE } from "./core/filter.ts";

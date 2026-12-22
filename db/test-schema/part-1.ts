@@ -11,9 +11,12 @@ import { openBrain } from "../suite-database.ts";
 import { readdirSync, readFileSync } from "node:fs";
 import {
   DEFAULT_TRGM_INDEX, EMBEDDING_DIM, EMBEDDING_MODEL, QUERY_LOG, migrationValues, substituteMigration,
-  DEFAULT_CHUNK_CONTEXT, resolveBackfillLimit, grantPresenceSql, grantStatements, grantVerifySql, mergedGrants,
-  grantedFunctions, grantedObjects, grantedSequences, grantedTables, grantedViews, ROLE_GRANT_GROUPS,
+  DEFAULT_CHUNK_CONTEXT, resolveBackfillLimit,
 } from "../config.mjs";
+import {
+  grantPresenceSql, grantStatements, grantVerifySql, mergedGrants, grantedFunctions, grantedObjects,
+  grantedSequences, grantedTables, grantedViews, ROLE_GRANT_GROUPS,
+} from "../grants.mjs";
 import {
   DB_LEVEL_SETTINGS_SQL, HNSW_SEEDS, HNSW_SEED_MAX_SCAN_TUPLES, MATCH_COUNT_CEILING, MATCH_THOUGHTS_SIGNATURE,
   MATCH_THOUGHTS_SIGNATURE_6, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, ROUTE_ESTIMATE_MIN_PAGES, ROUTE_SAMPLE_PAGES,
@@ -94,6 +97,9 @@ console.log("\n[3] thoughts table matches docs/01-getting-started.md");
     // thought it replaces (self-FK). Both nullable. SMD-1253. See [25].
     derived_from: "jsonb",
     supersedes: "uuid",
+    // 179: the valid window, NULL by default (SMD-2011). See [162].
+    valid_from: "timestamp with time zone",
+    valid_until: "timestamp with time zone",
   };
   for (const [col, type] of Object.entries(expected)) {
     assert(shape[col] === type, `${col} is ${type}${shape[col] === type ? "" : ` (got ${shape[col]})`}`);
