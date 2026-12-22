@@ -3,9 +3,8 @@
  * test-atomize.mjs — Sanity test for the atomize-text.mjs provider wiring.
  *
  * Runs a deliberately-compound synthetic paragraph through the atomizer and
- * prints the atoms. Useful to verify your provider of choice (OpenRouter,
- * Anthropic, or claude-cli) is reachable before running any of the live
- * scripts.
+ * prints the atoms. Useful to verify your provider of choice (OpenRouter or
+ * Anthropic) is reachable before running any of the live scripts.
  *
  * Usage:
  *   # Default provider (openrouter, reads OPENROUTER_API_KEY from .env.local):
@@ -13,7 +12,6 @@
  *   # Force a specific provider:
  *   node test-atomize.mjs --provider=openrouter
  *   node test-atomize.mjs --provider=anthropic
- *   node test-atomize.mjs --provider=claude-cli  (standalone terminal only)
  *
  * Env (from recipes/atomizer/.env.local or process.env):
  *   OPENROUTER_API_KEY   required for --provider=openrouter (default)
@@ -23,7 +21,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { atomizeText } from "../_shared/atomize-text.mjs";
-import { loadEnv } from "./lib/entity-resolver.mjs";
+import { loadEnv } from "./lib/env.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const env = loadEnv(path.join(__dirname, ".env.local"));

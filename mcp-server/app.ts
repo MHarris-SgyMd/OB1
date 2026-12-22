@@ -339,6 +339,12 @@ const WORDS: Record<ToolName, Words> = {
   thread: { render: (o) => say.renderThread(o), fault: readFault() },
   // Judged relations (SMD-2726; SMD-3306 PR 7a-2b).
   relations: { render: (o) => say.renderRelations(o), fault: readFault() },
+  // The entity graph, read (SMD-2993 PR 1).
+  thought_entities: { render: (o) => say.renderThoughtEntities(o), fault: readFault() },
+  entity: { render: (o) => say.renderEntity(o), fault: readFault() },
+  list_entities: { render: (o) => say.renderListEntities(o), fault: readFault() },
+  entity_counts: { render: (o) => say.renderEntityCounts(o), fault: readFault() },
+  entity_path: { render: (o) => say.renderEntityPath(o), fault: readFault() },
   list_supersession_proposals: { render: (o) => say.renderSupersessionProposals(o), fault: readFault(() => say.proposalsHint) },
   // The settled parts' listing (SMD-4446 PR 3a).
   list_settled_parts: { render: (o) => say.renderSettledParts(o), fault: readFault(() => say.partsHint) },
@@ -361,6 +367,8 @@ const WORDS: Record<ToolName, Words> = {
   // A caller's statement of a thought's entity mentions (SMD-3339 PR 2, migration 162).
   record_thought_mentions: { render: (o) => say.renderRecordThoughtMentions(o), fault: writeFault("record_thought_mentions failed: ", say.recordMentionsHint) },
   review_supersession_proposal: { render: (o) => say.renderReviewProposal(o), fault: writeFault("review_supersession_proposal failed: ", say.reviewHint) },
+  // A reviewer's decision on a settled part (SMD-4446 PR 3b-2, migration 171).
+  review_settled_part: { render: (o) => say.renderReviewPart(o), fault: writeFault("review_settled_part failed: ", say.partReviewHint) },
   retry_failed: { render: (o) => say.renderRetryFailed(o), fault: writeFault("retry_failed failed: ") },
   release_stale_leases: { render: (o) => say.renderReleaseStaleLeases(o), fault: writeFault("release_stale_leases failed: ") },
   run_worker: { render: (o) => say.renderRunWorker(o), fault: writeFault("run_worker failed: ") },
@@ -402,8 +410,23 @@ const WORDS: Record<ToolName, Words> = {
   capture_deliverable: { render: (o) => say.renderCaptureDeliverable(o), fault: writeFault("capture_deliverable failed: ") },
   verify_deliverable: { render: (o) => say.renderVerifyDeliverable(o), fault: writeFault("verify_deliverable failed: ") },
   deliverable_history: { render: (o) => say.renderDeliverableHistory(o), fault: readFault() },
+  // Ticket approvals (SMD-5000 PR 1b, migration 174).
+  approve_ticket: { render: (o) => say.renderApproveTicket(o), fault: writeFault("approve_ticket failed: ") },
+  withdraw_ticket_approval: { render: (o) => say.renderWithdrawTicketApproval(o), fault: writeFault("withdraw_ticket_approval failed: ") },
+  ticket_approvals: { render: (o) => say.renderTicketApprovals(o), fault: readFault() },
+  // Ticket text provenance (SMD-5001 PR 2, migration 176).
+  record_ticket_text: { render: (o) => say.renderRecordTicketText(o), fault: writeFault("record_ticket_text failed: ") },
+  withdraw_ticket_text: { render: (o) => say.renderWithdrawTicketText(o), fault: writeFault("withdraw_ticket_text failed: ") },
+  ticket_text_provenance: { render: (o) => say.renderTicketTextProvenance(o), fault: readFault() },
   // The validity read (SMD-3887 PR 2b).
   validity: { render: (o) => say.renderValidity(o), fault: readFault() },
+  // The revalidation read (SMD-3900 PR 1).
+  revalidate: { render: (o) => say.renderRevalidate(o), fault: readFault() },
+  // Support records (SMD-3896 PR 2): the id asked for, which an id that is no thought answers without.
+  thought_support: { render: (o, input: Input<"thought_support">) => say.renderThoughtSupport(o, input.id), fault: readFault() },
+  thought_dependents: { render: (o, input: Input<"thought_dependents">) => say.renderThoughtDependents(o, input.id), fault: readFault() },
+  // What correcting a thought touches (SMD-3897 PR 2): the id asked for, which an id that is no thought answers without.
+  thought_impact: { render: (o, input: Input<"thought_impact">) => say.renderThoughtImpact(o, input.id), fault: readFault() },
   // The agenda (SMD-3669).
   agenda: { render: (o) => say.renderAgenda(o), fault: readFault(() => say.weightSettingHint) },
   // plan_context (SMD-2684).
@@ -467,9 +490,11 @@ const listenTargetOf = (body: string | null): RefusalTarget => refusalTarget(bod
  * client sent them (argumentsById), which a plugin tool sends on. `era`: the
  * revision family the request speaks (SMD-4345). `holdsListen`: whether this
  * server holds a `subscriptions/listen` stream open (SMD-4347), which is what a
- * 2026-07-28 server's `tools.listChanged` says here. It sends no notification
- * either way: told `false`, a client opens no stream (Claude Code, measured);
- * told `true`, it opens one, and lists again when a restart ends it. The
+ * 2026-07-28 server's `tools.listChanged` says here. The entry holds them, so
+ * its clients are told `true` (SMD-4347's last pull request); an app given no
+ * streams to hold says `false`. This server sends no notification either way:
+ * told `false`, a client opens no stream (Claude Code, measured); told `true`,
+ * it opens one, and lists again when a restart ends it. The
  * 2025-era server declares what the SDK declares for it, as it always has.
  */
 function buildServer(rest: RestClient, caller: Extract<Standing, { kind: "caller" }>, endpoint: string, ops: readonly LoadedOp[], raw: RawArguments, record: CallRecord, track: <T>(run: () => Promise<T>) => Promise<T>, tell: (err: unknown) => void, era: Era, holdsListen: boolean): McpServer {

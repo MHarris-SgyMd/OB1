@@ -13,8 +13,8 @@
  * synthetic 1M/10M corpora.
  *
  * Every store scores against ONE exact-cosine ground truth over the SAME cached
- * vectors (evals/lib.ts `embed`, cached SHA-keyed exactly as eval-filtered.ts
- * caches), never against another store. The bracket is pgvector HNSW (the
+ * vectors (evals/lib.ts `embed`, through eval-corpus.ts's SHA-keyed cache, which
+ * eval-filtered.ts shares), never against another store. The bracket is pgvector HNSW (the
  * incumbent `match_thoughts` walks), pgvectorscale StreamingDiskANN and pgvector
  * IVFFlat in the same Postgres, and two external engines — Qdrant (a separate
  * server) and LanceDB (embedded, in-process, no network hop; SMD-1662) — see
@@ -32,26 +32,21 @@
  * OB1_STORE_EXTERNAL (default `qdrant,lance`) selects external engines; `lance`
  * expands to one store per OB1_STORE_LANCE_INDEXES kind (default `ivfflat,hnswsq`).
  *
- * Data handling mirrors eval-filtered.ts: the corpus is internal engineering
- * data read from /tmp, embedded by a local Ollama, kept out of the repo.
+ * Data handling is eval-corpus.ts's, shared with eval-filtered.ts: the corpus is
+ * internal engineering data read from /tmp, embedded by a local Ollama, kept out
+ * of the repo.
  */
 
-import { createHash } from "node:crypto";
-import { resolve, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
-import { chunkContent, DEFAULT_MAX_TOKENS } from "../server-portable/chunk.ts";
-import { DEFAULT_EMBEDDING_MODEL } from "../db/config.mjs";
 import { seededRandom } from "../db/test-support.ts";
-import { embed, parseSpec } from "./lib.ts";
+// eval-corpus.ts first: through lib.ts it loads the `.env` files, and
+// store-backends.ts reads OB1_STORE_PG_IMAGE and OB1_STORE_QDRANT_IMAGE when it loads.
+import { corpusPaths, embedRealCorpus, realFilters, sample, REAL_TIERS, type EmbeddedItem } from "./eval-corpus.ts";
+import { tiersAt, UNFILTERED, type FilterShare } from "./synth-corpus.ts";
 import {
-  PgEngine, externalEngines, dedupTopK, recallAt, nowMs,
-  type Point, type Filter, type Store, type ExternalEngine, type PgIndexKind,
+  PgEngine, externalEngines, dedupTopK, recallAt, nowMs, pct, mean,
+  type Point, type Store, type ExternalEngine, type PgIndexKind,
 } from "./store-backends.ts";
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const CORPUS = process.env.OB1_EVAL_CORPUS ?? "/tmp/linear-corpus-full.json";
-const EMBED_MODEL = process.env.OB1_EVAL_EMBED ?? `${DEFAULT_EMBEDDING_MODEL}@1024`;
-const CACHE = process.env.OB1_EVAL_EMBED_CACHE ?? "/tmp/ob1-filtered-embed-cache.json";
 const K = 10;
 /** Points fetched per query before dedup to K distinct refs (a thought may own several). */
 const FETCH = Number(process.env.OB1_STORE_FETCH ?? 50);
@@ -61,74 +56,18 @@ const EFFORT = Number(process.env.OB1_STORE_EFFORT ?? 200);
 const NQ = Number(process.env.OB1_STORE_QUERIES ?? 150);
 const PG_INDEXES = (process.env.OB1_STORE_PG_INDEXES ?? "hnsw,diskann,ivfflat").split(",") as PgIndexKind[];
 
-for (const [what, p] of [["corpus", CORPUS], ["embedding cache", CACHE]] as const) {
-  if (resolve(p).startsWith(REPO_ROOT + "/")) {
-    console.error(`Refusing to use a ${what} inside the repository: ${p}. Keep it in /tmp.`);
-    process.exit(2);
-  }
-}
+// ── corpus + cached embeddings (eval-corpus.ts, shared with eval-filtered.ts) ──
 
-// ── corpus + cached embeddings (eval-filtered.ts's proven scaffolding) ────────
-
-async function readJson<T>(path: string): Promise<{ ok: true; value: T } | { ok: false; missing: boolean; error: string }> {
-  const file = Bun.file(path);
-  if (!(await file.exists())) return { ok: false, missing: true, error: "no such file" };
-  try {
-    return { ok: true, value: JSON.parse(await file.text()) as T };
-  } catch (e) {
-    return { ok: false, missing: false, error: (e as Error).message };
-  }
-}
-
-type Item = { id: string; title: string; text: string; labels: string[] };
-const corpus = await readJson<Item[]>(CORPUS);
-if (!corpus.ok) {
-  if (corpus.missing) console.error(`No corpus at ${CORPUS}. Build it with \`bun build-linear-corpus.ts\`.`);
-  else console.error(`The corpus at ${CORPUS} exists but does not parse: ${corpus.error}`);
-  process.exit(2);
-}
-const ITEMS = corpus.value;
-
-const spec = parseSpec(EMBED_MODEL);
-const DIM = spec.dims ?? Number(process.env.OB1_EMBEDDING_DIM ?? 1024);
-const cached = await readJson<Record<string, number[]>>(CACHE);
-if (!cached.ok && !cached.missing) {
-  console.error(`The embedding cache at ${CACHE} exists but does not parse: ${cached.error}. Move it aside and rerun.`);
-  process.exit(2);
-}
-const cache: Record<string, number[]> = cached.ok ? cached.value : {};
-let cacheDirty = false;
-async function vec(text: string, isQuery = false): Promise<number[]> {
-  const key = `${EMBED_MODEL}|${isQuery ? "q" : "d"}|${createHash("sha256").update(text).digest("hex")}`;
-  if (cache[key]) return cache[key];
-  const v = await embed(EMBED_MODEL, text, isQuery);
-  cache[key] = v;
-  cacheDirty = true;
-  return v;
-}
+const PATHS = corpusPaths();
+const { docs: EMBEDDED, dim: DIM } = await embedRealCorpus(PATHS);
+console.log(" done");
 
 // ── documents → points, with seeded synthetic tiers down to 0.7% ─────────────
 
-const { rnd } = seededRandom(1037);
-type Doc = Item & { tiers: string[]; content: string; whole: number[]; windowText: string[]; windows: number[][]; query: number[] };
+type Doc = EmbeddedItem & { tiers: string[]; content: string };
 
-process.stdout.write(`  embedding ${ITEMS.length} documents with ${EMBED_MODEL} (cached)`);
-const DOCS: Doc[] = [];
-for (const it of ITEMS) {
-  const r = rnd();
-  const tiers = [r < 0.1 ? "t10" : null, r < 0.02 ? "t2" : null, r < 0.007 ? "t07" : null].filter((x): x is string => !!x);
-  const windowText = chunkContent(it.text, { maxTokens: DEFAULT_MAX_TOKENS }).map((c) => c.content);
-  DOCS.push({
-    ...it, tiers, content: it.text,
-    whole: await vec(it.text),
-    windowText,
-    windows: await Promise.all(windowText.map((w) => vec(w))),
-    query: await vec(it.title, true),
-  });
-  if (DOCS.length % 50 === 0) process.stdout.write(".");
-}
-if (cacheDirty) await Bun.write(CACHE, JSON.stringify(cache));
-console.log(" done");
+const { rnd } = seededRandom(1037);
+const DOCS: Doc[] = EMBEDDED.map((it) => ({ ...it, tiers: tiersAt(rnd(), REAL_TIERS), content: it.text }));
 
 // Points: whole vector + each window, all sharing the doc's ref/labels/tiers.
 const POINTS: Point[] = [];
@@ -138,33 +77,13 @@ for (const d of DOCS) {
 }
 
 // Filters: the corpus's real labels at four selectivities + synthetic tiers.
-const FILTERS: { name: string; f: Filter; share: number }[] = [];
-for (const l of ["api", "web", "portal", "design"]) {
-  const n = DOCS.filter((d) => d.labels.includes(l)).length;
-  FILTERS.push({ name: l, f: { key: "labels", value: l }, share: n / DOCS.length });
-}
-for (const t of ["t10", "t2", "t07"]) {
-  const n = DOCS.filter((d) => d.tiers.includes(t)).length;
-  FILTERS.push({ name: t, f: { key: "tiers", value: t }, share: n / DOCS.length });
-}
-const ARMS: { name: string; f: Filter; share: number }[] = [{ name: "unfiltered", f: null, share: 1 }, ...FILTERS];
+const FILTERS: FilterShare[] = realFilters(DOCS);
+const ARMS: FilterShare[] = [UNFILTERED, ...FILTERS];
 
 // Query set: a deterministic sample of document titles.
-function sample<T>(xs: T[], n: number): T[] {
-  if (!n || xs.length <= n) return xs;
-  const step = xs.length / n;
-  return Array.from({ length: n }, (_, i) => xs[Math.floor(i * step)]);
-}
 const QUERIES = sample(DOCS, NQ).map((d) => d.query);
 
 // ── run ──────────────────────────────────────────────────────────────────────
-
-const pct = (xs: number[], p: number) => {
-  if (!xs.length) return NaN;
-  const s = [...xs].sort((a, b) => a - b);
-  return s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))];
-};
-const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN);
 
 type Cell = { recall: number; p50: number; p95: number; short: number };
 type Result = { store: string; effort: string; build: string; bytes: number; cells: Map<string, Cell>; note?: string };

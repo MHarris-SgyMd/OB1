@@ -3,7 +3,7 @@
  * `local.ob1.agent-runner`, which starts the tick (tick.ts) every quarter hour, written, loaded and removed by
  * `setup.ts schedule` and `setup.ts unschedule`, and read back by `setup.ts verify`.
  *
- * The job runs Bun with `--no-env-file --config=/dev/null` on the install's tick.ts, from the runner's state
+ * The job runs Bun with `--no-env-file --config=/dev/null --no-install` on the install's tick.ts, from the runner's state
  * directory, a working directory only the runner writes, so no `.env` or `bunfig.toml` can set a proxy, TLS or logging
  * setting, or preload code. Its Claude Code is the one the probe stamp names (path, checksum, version), so a job can't
  * name a binary the probes never ran on. Its output goes to `~/Library/Logs/ob1-agent-runner.log`, made 0600.
@@ -19,7 +19,7 @@ import { INSTALL_DIR, stampReport } from "./install.ts";
 import { TICK_LOCK, holderOf, lockTick } from "./gates.ts";
 import { lockFile } from "./lock.ts";
 import { loadRunner } from "./live-run.ts";
-import { privateDirProblem } from "./dry-run.ts";
+import { START_FLAGS, printable, privateDirProblem, shown } from "./dry-run.ts";
 import { STAMP_FILE, type Host } from "./probes.ts";
 import { sha256Hex } from "./profile.ts";
 
@@ -80,7 +80,7 @@ export type Job = { bun: string; install: string; state: string; claude: { path:
 
 /** The job's command line, as launchd starts it. */
 export function jobArgv(job: Job): string[] {
-  return [job.bun, "--no-env-file", "--config=/dev/null", join(job.install, TICK_SCRIPT), "--claude", job.claude.path, "--sha256", job.claude.sha256, "--version", job.claude.version, ...(job.publish ? ["--publish"] : [])];
+  return [job.bun, ...START_FLAGS, join(job.install, TICK_SCRIPT), "--claude", job.claude.path, "--sha256", job.claude.sha256, "--version", job.claude.version, ...(job.publish ? ["--publish"] : [])];
 }
 
 const xml = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
@@ -152,11 +152,33 @@ export function printedArgs(out: string): string[] | null {
   return null;
 }
 
-/** What `jobArgv` put after a flag, or null. */
-const after = (argv: string[], flag: string): string | null => {
-  const i = argv.indexOf(flag);
-  return i >= 0 && i + 1 < argv.length ? argv[i + 1] : null;
-};
+/** The most of either side of a difference that `jobReport` shows, in code points. */
+export const DIFFERENCE_MAX = 400;
+
+/**
+ * The lines of plist `a` that plist `b` lacks, in `a`'s order, each as the file has it but for its indent and the
+ * spaces, tabs and carriage return at its end; counted, so a line twice in `a` and once in `b` is lacking once. Nothing
+ * else is read out of a line: no tag is taken off and no entity read back, so two lines that differ are two lines
+ * here (review pass 5: each such reading made some pair of different files show as the same).
+ */
+function linesLacking(a: string, b: string): string[] {
+  const bare = (s: string): string[] => s.split("\n").map((l) => l.replace(/^[ \t]+|[ \t\r]+$/g, ""));
+  const rest = bare(b);
+  return bare(a).filter((l) => {
+    const at = rest.indexOf(l);
+    if (at >= 0) rest.splice(at, 1);
+    return at < 0;
+  });
+}
+
+/**
+ * Lines of a plist on one line for a terminal: blank ones left out, hidden characters named, cut at DIFFERENCE_MAX (the
+ * plist is the user's own file, and a hand edit can hold anything).
+ */
+function shownLines(lines: string[]): string {
+  const cps = [...printable(lines.filter((l) => l !== "").join(" "))];
+  return cps.length > DIFFERENCE_MAX ? `${cps.slice(0, DIFFERENCE_MAX - 1).join("")}…` : cps.join("");
+}
 
 /**
  * The probe stamp's Claude Code and the Bun it ran on, each null when the stamp doesn't name it as probes.ts writes it.
@@ -369,6 +391,9 @@ export function startProblem(home: string, runnerDir: string, publish: boolean):
  */
 export function schedule(io: ScheduleIo, publish: boolean): { ok: boolean; lines: string[] } {
   const no = (why: string): { ok: boolean; lines: string[] } => ({ ok: false, lines: [`✗ ${why}`] });
+  // How this same command is run again, as the failures below say it: with --publish when it was given, since
+  // `setup.ts schedule` alone writes a job that doesn't publish (review pass 3).
+  const again = `setup.ts schedule${publish ? " --publish" : ""} again`;
   // Refused before anything is changed: a job loaded now runs on as it was.
   const refuse = (why: string, more: string[] = []): { ok: boolean; lines: string[] } => ({ ok: false, lines: [`✗ ${why}`, ...more, "  Nothing was written: a job loaded now, if any, runs on as it was."] });
   const stateProblem = privateDirProblem(io.state);
@@ -401,9 +426,9 @@ export function schedule(io: ScheduleIo, publish: boolean): { ok: boolean; lines
     const old = hadOld ? "The old job was booted out and its plist deleted" : "";
     switch (phase) {
       case "start": return "The job was left as it was.";
-      case "bootout sent": return "A bootout of the old job was sent, and whether launchd unloaded it can't be told: wait a moment, then setup.ts schedule again.";
-      case "old gone": return `The old job was booted out; its plist (${plist}) is still there, so launchd loads it again at the next login: setup.ts schedule again once this is mended.`;
-      case "old plist deleted": return `${old}; no job is loaded, and none will start at the next login: setup.ts schedule again once this is mended.`;
+      case "bootout sent": return `A bootout of the old job was sent, and whether launchd unloaded it can't be told: wait a moment, then ${again}.`;
+      case "old gone": return `The old job was booted out; its plist (${plist}) is still there, so launchd loads it again at the next login: ${again} once this is mended.`;
+      case "old plist deleted": return `${old}; no job is loaded, and none will start at the next login: ${again} once this is mended.`;
       case "bootstrap sent": return `${old ? `${old}. ` : ""}The new plist is written and its bootstrap sent: run setup.ts verify in a moment.`;
     }
   };
@@ -416,7 +441,7 @@ export function schedule(io: ScheduleIo, publish: boolean): { ok: boolean; lines
       hadOld = true;
       phase = "bootout sent";
       const notGone = bootOut(io, "the old job");
-      if (notGone !== null) return no(`${notGone}. Nothing was written. launchd may yet unload it: wait a moment, then setup.ts schedule again.`);
+      if (notGone !== null) return no(`${notGone}. Nothing was written. launchd may yet unload it: wait a moment, then ${again}.`);
       phase = "old gone";
       if (existsSync(plist)) unlinkSync(plist);
       phase = "old plist deleted";
@@ -452,9 +477,9 @@ export function schedule(io: ScheduleIo, publish: boolean): { ok: boolean; lines
     const booted = answer("bootstrap", boot);
     const oldNote = hadOld ? " (the old job was booted out and its plist deleted)" : "";
     if (seen.state === "unknown") return no(`${booted}, then ${seen.why}: whether the job is loaded can't be told${oldNote}. The new plist is written: run setup.ts verify in a moment.`);
-    if (seen.state === "loaded" && seen.args !== null && JSON.stringify(seen.args) !== JSON.stringify(want)) return no(`${booted}, but launchd has a job loaded with other arguments than ${plist}'s${oldNote}: setup.ts unschedule --now, then setup.ts schedule again.`);
+    if (seen.state === "loaded" && seen.args !== null && JSON.stringify(seen.args) !== JSON.stringify(want)) return no(`${booted}, but launchd has a job loaded with other arguments than ${plist}'s${oldNote}: setup.ts unschedule --now, then ${again}.`);
     if (seen.state === "none") {
-      const why = boot.code === 0 || boot.code === ALREADY_LOADING ? "The job may still be loading: run setup.ts verify in a moment, and if it shows no job, setup.ts schedule again" : boot.code === GENERIC_REFUSAL ? `A job turned off in launchd (System Settings, General, Login Items, or \`launchctl disable\`) is refused so: turn it on (\`launchctl enable gui/${io.uid}/${JOB_LABEL}\`), then setup.ts schedule again` : "Run setup.ts schedule again";
+      const why = boot.code === 0 || boot.code === ALREADY_LOADING ? `The job may still be loading: run setup.ts verify in a moment, and if it shows no job, ${again}` : boot.code === GENERIC_REFUSAL ? `A job turned off in launchd (System Settings, General, Login Items, or \`launchctl disable\`) is refused so: turn it on (\`launchctl enable gui/${io.uid}/${JOB_LABEL}\`), then ${again}` : `Run ${again}`;
       return no(`${booted}, but no job was loaded after 5 seconds${oldNote}. The new plist is written, so launchd tries it again at the next login. ${why}.`);
     }
     return {
@@ -558,7 +583,7 @@ export function jobReport(io: { home: string; state: string; runnerDir: string; 
     if (!existsSync(plist)) {
       const orphan = printed(io.launchctl, io.uid);
       if (orphan.state === "unknown") return bad(`there is no ${plist}, and ${orphan.why}: whether a job is loaded can't be told`);
-      return orphan.state === "loaded" ? bad(`${JOB_LABEL} is loaded with no plist at ${plist}: setup.ts unschedule, then schedule`) : { ok: null, text: `schedule: no ${JOB_LABEL} (setup.ts schedule installs it)` };
+      return orphan.state === "loaded" ? bad(`${JOB_LABEL} is loaded with no plist at ${plist}: setup.ts unschedule, then schedule (with --publish if its runs were published)`) : { ok: null, text: `schedule: no ${JOB_LABEL} (setup.ts schedule installs it)` };
     }
     let text: string;
     try {
@@ -567,30 +592,48 @@ export function jobReport(io: { home: string; state: string; runnerDir: string; 
       return bad(`${plist} can't be read: ${(e as Error).message}`);
     }
     const job = readJob(text);
-    if (job === null) return bad(`${plist} isn't as setup.ts schedule writes it: write it again with that`);
+    if (job === null) return bad(`${plist} isn't as setup.ts schedule writes it: write it again with that (with --publish if its runs were published)`);
     const stamp = stampOf(io.state);
     if (stamp.claude === null) return bad("the probe stamp names no Claude Code: run the probes again");
     const tick = join(installPath(io.state), TICK_SCRIPT);
-    if (job.argv[3] !== tick) return bad(`the job starts ${job.argv[3] ?? "nothing"}, not the install's tick (${tick}): setup.ts schedule again`);
-    if (after(job.argv, "--claude") !== stamp.claude.path || after(job.argv, "--sha256") !== stamp.claude.sha256 || after(job.argv, "--version") !== stamp.claude.version) return bad(`the job's Claude Code (${after(job.argv, "--claude") ?? "none"}) is not the probe stamp's (${stamp.claude.path}), so every run would be refused: setup.ts schedule again`);
-    const publish = job.argv.at(-1) === "--publish";
+    // A job that holds --publish anywhere is written again with it: `setup.ts schedule` alone writes one that doesn't
+    // publish. Every line below that sends the job to be written again ends with the one command, `again`; the two
+    // above, which can't read the job, say "with --publish if its runs were published".
+    const publish = job.argv.includes("--publish");
+    // The job's Bun as the lines below name it: the plist's own word, for a terminal (review pass 5).
+    const bunShown = shown(job.argv[0], 200);
+    const again = `setup.ts schedule${publish ? " --publish" : ""} again`;
+    const rewrite = (why: string): { ok: boolean; text: string } => bad(`${why}: ${again}`);
+    // No cause is read out of the job. The plist is, or is not, what this checkout's `schedule` would write now for the
+    // Bun it names; when it is not, the lines each has alone are shown. This checkout may be older or newer than the
+    // install and than the job's writer, so the line says whose writing the job is compared with, and says what the
+    // command does, not that it is the thing to do (review pass 4: each test offered for "should I?" was wrong in
+    // some pairing of checkouts; the README says what to do when the install moves).
     const want = jobPlist({ bun: job.argv[0], install: installPath(io.state), state: io.state, claude: stamp.claude, publish, log: logPath(io.home) });
-    if (text !== want) return bad(`${plist} isn't as setup.ts schedule writes it (edited by hand, or written for another state directory): setup.ts schedule again`);
-    if (!existsSync(job.argv[0]) || !statSync(job.argv[0]).isFile()) return bad(`the job's Bun is gone (${job.argv[0]}), so launchd can't start a tick: setup.ts schedule again`);
+    if (text !== want) {
+      const [mine, theirs] = [shownLines(linesLacking(text, want)), shownLines(linesLacking(want, text))];
+      // Two cases. Neither side shows a line of its own: what differs is what a line is compared without (its indent,
+      // the spaces, tabs and carriage return at its end), blank lines, or the lines' order. Or both show the same once
+      // each run of white space is read as one space: the lines differ in characters a terminal draws alike, or past
+      // the cut.
+      const note = !mine && !theirs ? " (the same lines: the file differs in indentation, trailing spaces, line ends, blank lines or order)" : mine.replace(/\s+/gu, " ") === theirs.replace(/\s+/gu, " ") ? " (the two differ in characters that show alike, or past what is shown)" : "";
+      return rewrite(`${plist} is not what this checkout's setup.ts schedule would write now. Only the job has: ${mine || "nothing"}. Only this checkout's would have: ${theirs || "nothing"}${note}. To write the job as this checkout would`);
+    }
+    if (!existsSync(job.argv[0]) || !statSync(job.argv[0]).isFile()) return rewrite(`the job's Bun is gone (${bunShown}), so launchd can't start a tick`);
     let bunSha: string;
     try {
       bunSha = sha256Hex(readFileSync(job.argv[0]));
     } catch (e) {
-      return bad(`the job's Bun (${job.argv[0]}) can't be read: ${(e as Error).message}`);
+      return bad(`the job's Bun (${bunShown}) can't be read: ${shown((e as Error).message, 300)}`);
     }
-    if (stamp.bunSha !== null && bunSha !== stamp.bunSha) return bad(`the job's Bun (${job.argv[0]}) is not the one the probes ran on, so every run would be refused: run the probes again on it`);
+    if (stamp.bunSha !== null && bunSha !== stamp.bunSha) return bad(`the job's Bun (${bunShown}) is not the one the probes ran on, so every run would be refused: run the probes again on it`);
     if (!existsSync(tick) || !statSync(tick).isFile()) return bad(`the install has no tick at ${tick}: move it to a commit that has one (setup.ts checkout)`);
     const start = startProblem(io.home, io.runnerDir, publish);
     if (start !== null) return bad(start);
     const seen = printed(io.launchctl, io.uid);
     if (seen.state === "unknown") return bad(`${seen.why}: whether the job is loaded can't be told`);
-    if (seen.state === "none") return bad(`${plist} is written but launchd hasn't loaded it: setup.ts schedule again`);
-    if (seen.args !== null && JSON.stringify(seen.args) !== JSON.stringify(job.argv)) return bad(`launchd runs other arguments than ${plist} names: setup.ts schedule again`);
+    if (seen.state === "none") return rewrite(`${plist} is written but launchd hasn't loaded it`);
+    if (seen.args !== null && JSON.stringify(seen.args) !== JSON.stringify(job.argv)) return rewrite(`launchd runs other arguments than ${plist} names`);
     return { ok: true, text: `schedule: ${JOB_LABEL} loaded${seen.args === null ? " (launchd showed no arguments)" : ""}, a tick each quarter hour, ${publish ? "publishing" : "not publishing"}` };
   } catch (e) {
     return bad(`reading the job threw: ${(e as Error).message}`);

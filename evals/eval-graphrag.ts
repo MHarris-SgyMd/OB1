@@ -80,7 +80,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadEnv } from "./env.ts";
-import { embed, cosine, parseSpec } from "./lib.ts";
+import { embed, cosine, parseSpec, toVector } from "./lib.ts";
 import { loadLinearCorpus, linearThoughtText, insertLinearThought, entityAnswersPath, readEntityAnswers, cachedDocumentVectors, linearVectorCachePath } from "./linear-corpus.ts";
 import { refuseEgress, resolveEmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { mayLeaveBox } from "../server-portable/egress.ts";
@@ -160,7 +160,6 @@ if (!SCALE && !existsSync(answersPath)) {
   console.error(`No entity answers at ${answersPath}. Run eval-entities.ts --corpus first (about two hours); this spike replays its graph.`);
   process.exit(2);
 }
-const lit = (v: number[]) => `[${v.join(",")}]`;
 
 if (!SCALE) {
   console.log(`  corpus: ${docs.length} documents from ${corpusPath}; ${questions.length} questions; k = ${K}`);
@@ -189,7 +188,7 @@ const { vectors, embedded } = await cachedDocumentVectors(docs, {
 // Pass createdAt so thoughts.created_at carries the issue's real open date — the temporal
 // signal the entity-membership arm ranks by (SMD-1738 phase 2; the typed expansion itself
 // does not use recency); without it every row would date to now() and recency is flat.
-for (const d of docs) await insertLinearThought(sql, d, lit(vectors[d.id]), undefined, d.createdAt);
+for (const d of docs) await insertLinearThought(sql, d, toVector(vectors[d.id]), undefined, d.createdAt);
 const loadedIssues = new Set<string>((await sql`SELECT metadata->>'issue' AS issue FROM thoughts`).map((r: { issue: string }) => r.issue));
 console.log(`  loaded ${loadedIssues.size} thoughts (${embedded} embedded now, ${docs.length - embedded} from cache) in ${((Date.now() - t0) / 1000).toFixed(0)} s`);
 const dropped = docs.map((d) => d.id).filter((id) => !loadedIssues.has(id));
@@ -244,7 +243,7 @@ console.log("");
 type Ranked = string[]; // issue ids, best first
 
 async function vectorArm(qv: number[]): Promise<Ranked> {
-  const rows = await sql`SELECT metadata->>'issue' AS issue FROM match_thoughts(${lit(qv)}::vector, -1.0, ${FETCH}, '{}'::jsonb)`;
+  const rows = await sql`SELECT metadata->>'issue' AS issue FROM match_thoughts(${toVector(qv)}::vector, -1.0, ${FETCH}, '{}'::jsonb)`;
   return rows.map((r: { issue: string }) => r.issue);
 }
 
@@ -373,7 +372,7 @@ async function graphArm(seeds: string[], qv: number[]): Promise<Ranked> {
     )
     SELECT t.metadata->>'issue' AS issue
     FROM scored s JOIN thoughts t ON t.id = s.thought_id
-    ORDER BY s.score DESC, t.embedding <=> ${lit(qv)}::vector
+    ORDER BY s.score DESC, t.embedding <=> ${toVector(qv)}::vector
     LIMIT ${FETCH}`;
   return rows.map((r: { issue: string }) => r.issue);
 }
@@ -383,6 +382,9 @@ function rrf(lists: Ranked[], k = 60): Ranked {
   for (const list of lists) list.forEach((id, i) => score.set(id, (score.get(id) ?? 0) + 1 / (k + i + 1)));
   return [...score.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id).slice(0, FETCH);
 }
+
+/** A thought the expansion returns: its issue id, its graph score and its cosine distance to the query (SMD-5391). */
+type ExpandRow = { issue: string; gs: number; dist: number };
 
 /**
  * SMD-1738 — the composed arm: the graph as an EXPANSION / rerank STAGE over vector
@@ -411,7 +413,7 @@ function rrf(lists: Ranked[], k = 60): Ranked {
 // union of the candidates and the graph-reached thoughts with their graph score and
 // cosine distance. One statement, so its wall time is the bounded expansion cost the
 // scale run measures directly (with candidates picked, not vector-recalled).
-async function expandStage(candIds: string[], vecLit: string, hops: number): Promise<{ rows: { issue: string; gs: number; dist: number }[]; ms: number }> {
+async function expandStage(candIds: string[], vecLit: string, hops: number): Promise<{ rows: ExpandRow[]; ms: number }> {
   const t = Date.now();
   const rows = (await sql`
     WITH RECURSIVE
@@ -455,11 +457,11 @@ async function expandStage(candIds: string[], vecLit: string, hops: number): Pro
     -- keep every vector candidate before the LIMIT bites: they carry gs = 0 and would
     -- otherwise be the first rows dropped, silently starving the arm of its own recall
     ORDER BY (cc.id IS NOT NULL) DESC, s.gs DESC NULLS LAST
-    LIMIT 5000`) as { issue: string; gs: number; dist: number }[];
+    LIMIT 5000`) as ExpandRow[];
   return { rows, ms: Date.now() - t };
 }
 
-async function expandStageTyped(candIds: string[], vecLit: string, hops: number): Promise<{ rows: { issue: string; gs: number; dist: number }[]; ms: number }> {
+async function expandStageTyped(candIds: string[], vecLit: string, hops: number): Promise<{ rows: ExpandRow[]; ms: number }> {
   const t = Date.now();
   // sql.unsafe (not the tagged template) because REL_PRIOR is a raw SQL fragment; the
   // interpolated values are all our own (uuids from a prior query, an int, our vector).
@@ -507,7 +509,7 @@ async function expandStageTyped(candIds: string[], vecLit: string, hops: number)
     LEFT JOIN scored s ON s.thought_id = t.id
     LEFT JOIN cand cc ON cc.id = t.id
     ORDER BY (cc.id IS NOT NULL) DESC, s.gs DESC NULLS LAST
-    LIMIT 5000`)) as { issue: string; gs: number; dist: number }[];
+    LIMIT 5000`)) as ExpandRow[];
   return { rows, ms: Date.now() - t };
 }
 
@@ -523,7 +525,7 @@ async function coarseRecall(vecLit: string, kprime: number): Promise<{ ids: stri
 // the cosine rank and the graph-score rank (the composed arm), and the cosine-only order
 // (the comp-cos control). RRF is symmetric because a raw cosine added to a raw weight sum
 // is change 87's scale-mismatch trap; both sides go on the rank scale.
-function fuseUnion(rows: { issue: string; gs: number; dist: number }[]): { rrf: Ranked; cos: Ranked } {
+function fuseUnion(rows: ExpandRow[]): { rrf: Ranked; cos: Ranked } {
   const byVec = rows.slice().sort((a, b) => a.dist - b.dist).map((r) => r.issue);
   const byGraph = rows.slice().sort((a, b) => b.gs - a.gs || a.dist - b.dist).map((r) => r.issue);
   return { rrf: rrf([byVec, byGraph]), cos: byVec.slice(0, FETCH) };
@@ -745,7 +747,7 @@ async function globalArm(qv: number[]): Promise<Ranked> {
   if (ids.length === 0) return [];
   const rows = await sql`
     SELECT metadata->>'issue' AS issue FROM thoughts WHERE id = ANY(${sql.array(ids, "TEXT")}::uuid[])
-    ORDER BY embedding <=> ${lit(qv)}::vector LIMIT ${FETCH}`;
+    ORDER BY embedding <=> ${toVector(qv)}::vector LIMIT ${FETCH}`;
   return rows.map((r: { issue: string }) => r.issue);
 }
 
@@ -804,7 +806,7 @@ for (const q of questions) {
   // Coarse recall once per K′ (reused across hops); expansion once per (K′, hops); both
   // rankings from the one union. The headline cell (which feeds the main table and the
   // bar) is chosen after the sweep as the arm's BEST cell, so the graph gets its best shot.
-  const qvLit = lit(qv); // one serialization of the query vector, reused across the sweep
+  const qvLit = toVector(qv); // one serialization of the query vector, reused across the sweep
   for (const kprime of KPRIMES) {
     const c = await coarseRecall(qvLit, kprime);
     for (const hops of HOPS) {

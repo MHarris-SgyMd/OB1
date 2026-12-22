@@ -36,7 +36,7 @@ import type { SuiteResult, SuitesOutcome } from "./suites.ts";
 import { shownText } from "./guard.ts";
 import { updateRecord, type GateSummary, type OwedStep, type SessionCost } from "./record.ts";
 import type { Gql } from "../../db/linear-api.ts";
-import { maskTokens, scrubHost, scrubUser, type HostPath } from "./text.ts";
+import { maskTokens, scrubHost, scrubNames, type HostPath } from "./text.ts";
 import { rawText, scrubToken } from "./github.ts";
 
 // ── The PR body ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -52,7 +52,10 @@ export const DIFFSTAT_CAP = 8_000;
 export type PrBodyInput = {
   ticket: string;
   branch: string;
+  /** The base the commit published was gated against (run.ts `Publishable.base`). */
   base: string;
+  /** The run's own base when the commits were put on `main` after the gate (SMD-5306), so `base` is that `main`; null otherwise. */
+  runBase: string | null;
   /** `git diff --stat base branch`, as the runner took it. */
   diffStat: string;
   gate: GateSummary;
@@ -81,6 +84,8 @@ export type PrBodyInput = {
   hostPaths: HostPath[];
   /** The runner's own user name (live.ts: run.ts `RunDeps.hostUser`), shown as `<user>` in outside free text (SMD-5247); null when none is known, and then no name is replaced. */
   hostUser: string | null;
+  /** This host's names (live.ts: run.ts `RunDeps.hostNames`, text.ts hostNameSpellings), shown as `<host>` in outside free text, before the user name (SMD-5270); none, and no name is replaced. */
+  hostNames: string[];
 };
 
 /**
@@ -304,6 +309,8 @@ function factsBlock(input: PrBodyInput, scanSecrets: ScanSecrets): string {
   const facts = [
     `**Ticket:** ${input.ticket}`,
     `**Base:** \`${input.base}\``,
+    // The commits were put on `main` after the review read them (SMD-5306): said, so the reviewer knows what the review saw.
+    ...(input.runBase !== null ? [`**Put on \`main\`:** \`main\` changed a workflow file after the run's base \`${input.runBase}\`, so the runner put the branch's commits on \`main\` at \`${input.base}\` and gated them again. The worker and the review worked on the run's base.`] : []),
     `**Branch:** \`${input.branch}\``,
     `**Gate:** ${input.gate.pass ? "passed" : `failed — ${input.gate.failed.join(", ") || "see the run record"}`}`,
   ];
@@ -345,8 +352,8 @@ function factsBlock(input: PrBodyInput, scanSecrets: ScanSecrets): string {
   return parts.join("\n\n");
 }
 
-/** Outside free text bound for the body (the worker's, a session's, a tool's) with this host's paths replaced (scrubHost), then the runner's own user name (scrubUser, SMD-5247): the paths first, so a path holding the name shows as its placeholder. */
-const scrubBody = (t: string, input: PrBodyInput): string => scrubUser(scrubHost(t, input.hostPaths), input.hostUser);
+/** Outside free text bound for the body (the worker's, a session's, a tool's) with this host's paths replaced (scrubHost), then its names and the runner's own user name (scrubNames, SMD-5247, SMD-5270): the paths first, so a path holding a name shows as its placeholder. */
+const scrubBody = (t: string, input: PrBodyInput): string => scrubNames(scrubHost(t, input.hostPaths), input.hostUser, input.hostNames);
 
 /**
  * The body's inputs with this host's paths replaced by their placeholders (SMD-5179), and in outside free text the
@@ -429,8 +436,17 @@ export function prLinkComment(ticket: string, pr: { number: number; url: string 
  * someone else's PR from the branch): the ticket goes to a person instead of the publish being left owed.
  */
 export type GitHubClient = {
-  /** Push the gated commit from the runner's bare repository to this repo as the one branch (`<commit>:refs/heads/<branch>`, no tags, hooks off, no force), whatever the branch's ref holds by then. A failure says `final` when no retry mends it, and `unsent` when it stopped before the push ran (no token, say), so nothing can have reached GitHub. */
-  pushBranch: (opts: { branch: string; commit: string }) => Promise<{ ok: true } | { ok: false; detail: string; final?: boolean; unsent?: true }>;
+  /** Push the gated commit from the runner's bare repository to this repo as the one branch (`<commit>:refs/heads/<branch>`, no tags, hooks off, no force), whatever the branch's ref holds by then. A failure says `final` when no retry mends it, and `unsent` when it stopped before the push ran (no token, say), so nothing can have reached GitHub. A final one says `workflow` when GitHub refused it for a workflow file the App may not write (github.ts `WORKFLOW_REFUSAL`, SMD-5306). */
+  pushBranch: (opts: { branch: string; commit: string }) => Promise<{ ok: true } | { ok: false; detail: string; final?: boolean; unsent?: true; workflow?: true }>;
+  /**
+   * Fetch `main` as GitHub has it now into the bare repository, keep it there as github.ts GITHUB_MAIN_REF (its one ref
+   * write, SMD-5327 PR 2b review pass 6), and give its commit (SMD-5306): run.ts reads its workflows against the gated
+   * commit's before the suites. `kept` says whether the ref was written: a write that fails still gives the commit,
+   * `kept: false` with why in `detail` (review pass 7), which a first run's step 7 reads as any other answer and a round
+   * (PR 2c) takes as a stop, its gate proving `main` by that ref. A round goes on only on `kept: true`. Optional, so a
+   * stub needn't stand in for it; the App's client has it. Its `detail` carries no token, as the push's.
+   */
+  fetchMain?: () => Promise<{ ok: true; sha: string; kept?: boolean; detail?: string } | { ok: false; detail: string }>;
   /**
    * Open a draft PR on this repo from the pushed branch, returning its number and URL. Must be idempotent: if a PR already
    * exists for this head, return it as `{ ok: true, number, url }` rather than failing — a publish that fails here is
@@ -511,6 +527,8 @@ export type PublishResult = {
   step: "precheck" | "renew" | "push" | "pr" | "done" | "error";
   /** True only at `step` `push`, when the push stopped before it ran (the client's `unsent`: no token, or the bare repository's config unread), so nothing reached GitHub. A push that ran and failed, or threw, may have landed; one refused for good (`handToPerson`) didn't. */
   unsent: boolean;
+  /** True only at `step` `push`, a final stop: GitHub refused the push for a workflow file the App may not write (SMD-5306). The branch touches no `.github/` path, so `main` changed a workflow since the run's base. Nothing reached GitHub. */
+  workflow: boolean;
   reason: string;
 };
 
@@ -527,6 +545,7 @@ const mk = (over: Partial<PublishResult> & { reason: string; step: PublishResult
   closed: false,
   acted: false,
   unsent: false,
+  workflow: false,
   ...over,
 });
 
@@ -599,7 +618,7 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   // Step 8 — confirm the claim with a day-lease renewal; publish only on a clean renewal (the week lease waits for the PR).
   let renewReply: ClaimReply;
   try {
-    renewReply = await renewClaim(deps.fetch, deps.base, deps.brainKey, { id: input.claimId, token: input.token, lease_seconds: input.leaseDaySeconds });
+    renewReply = await renewClaim(deps.fetch, deps.base, deps.brainKey, { id: input.claimId, token: input.token, lease_seconds: input.leaseDaySeconds, branch: input.branch });
   } catch (e) {
     return owedPublish(`the renewal before publishing threw: ${errText(e)}`, "renew");
   }
@@ -618,7 +637,7 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   } catch (e) {
     return mk({ step: "push", leaseRenewed: true, owed: [{ kind: "publish", why: `the push threw: ${scrubDetail(errText(e))}`, at: at() }], reason: "the push threw" });
   }
-  if (!push.ok && push.final) return mk({ step: "push", leaseRenewed: true, handToPerson: true, reason: `the push was refused: ${scrubDetail(push.detail)}` });
+  if (!push.ok && push.final) return mk({ step: "push", leaseRenewed: true, handToPerson: true, workflow: push.workflow === true, reason: `the push was refused: ${scrubDetail(push.detail)}` });
   if (!push.ok) return mk({ step: "push", leaseRenewed: true, unsent: push.unsent === true, owed: [{ kind: "publish", why: `the push failed: ${scrubDetail(push.detail)}`, at: at() }], reason: `the push failed: ${scrubDetail(push.detail)}` });
 
   // Step 9 — open the draft PR on this repo from the pushed branch, guarded the same way. `openDraftPr` is idempotent (see its
@@ -658,7 +677,7 @@ export async function publish(input: PublishInput, deps: PublishDeps): Promise<P
   }
   // The brain is live at the day lease the step-8 renewal set, so this renewal is a best-effort immediate bump.
   try {
-    await renewClaim(deps.fetch, deps.base, deps.brainKey, { id: input.claimId, token: input.token, lease_seconds: input.leaseWeekSeconds });
+    await renewClaim(deps.fetch, deps.base, deps.brainKey, { id: input.claimId, token: input.token, lease_seconds: input.leaseWeekSeconds, branch: input.branch });
   } catch {
     // Best-effort: the token now targets the week lease, so step 0's next renewal bumps the brain to it.
   }

@@ -56,16 +56,17 @@
  * synced ticket is indistinguishable from a captured one in every column but
  * `metadata.source`, which says `linear` — SMD-1806 rule 5 — beside the facets
  * Linear knows: issue, project, status, status_type, priority, labels, parent,
- * linear_updated_at, url, archived_at. The text, the facets and the structure
- * come from the Linear ADAPTER (db/ingest-linear.ts, SMD-1867's reference
- * implementation of the ingestion contract; SMD-1865 is what it answers):
- * Linear's autolink markup (`<issue …>SMD-x</issue>`) is stripped to the
- * identifier in the text, and once the head row is written the pass records
- * beside it — through the Writer's `structure` hook, db/ingest-records.ts's
- * recordStructure — the issue as fetched as its CANONICAL (thought_sources),
- * its cross-references, parent and relations as `link` facets (a set: a
- * relation Linear drops is closed, not deleted) and its project and labels as
- * mentions under `source:linear`, which 016's extractor never displaces
+ * children (SMD-5218), linear_updated_at, url, archived_at. The text, the
+ * facets and the structure come from the Linear ADAPTER (db/ingest-linear.ts,
+ * SMD-1867's reference implementation of the ingestion contract; SMD-1865 is
+ * what it answers): Linear's autolink markup (`<issue …>SMD-x</issue>`) is
+ * stripped to the identifier in the text, and once the head row is written
+ * the pass records beside it — through the Writer's `structure` hook,
+ * db/ingest-records.ts's recordStructure — the issue as fetched as its
+ * CANONICAL (thought_sources), its cross-references, parent, sub-issues
+ * (`parent_of`, SMD-5218) and relations as `link` facets (a set: a relation
+ * Linear drops is closed, not deleted) and its project and labels as mentions
+ * under `source:linear`, which 016's extractor never displaces
  * (migration 053). No model call for any of it.
  *
  * The provider settings are the server's (OB1_LLM_BASE_URL, OB1_EMBEDDING_*,
@@ -123,13 +124,14 @@ import { dueInstant, levelOf, reasonOf, type PriorityLevel } from "../server-por
 import { priorityWritersProblem } from "./priority-writers.ts";
 import { describeEnv, loadEnv } from "./env.ts";
 import { isRateLimited, LinearRateLimited, linearClient, rateLimitReset, strict, type Gql } from "./linear-api.ts";
-import { IDENTIFIER_PATTERN, ISSUE_FIELDS, issueFacets, LABELS_BOUND, labelNames, LINEAR_SYSTEM, linearAdapter, RELATIONS_BOUND, renderIssue, SAMPLE_ISSUE, stripAutolinks, type LinearIssue } from "./ingest-linear.ts";
+import { CHILDREN_BOUND, childIdentifiers, IDENTIFIER_PATTERN, ISSUE_FIELDS, issueFacets, LABELS_BOUND, labelNames, LINEAR_SYSTEM, linearAdapter, RELATIONS_BOUND, renderIssue, SAMPLE_ISSUE, stripAutolinks, type LinearIssue } from "./ingest-linear.ts";
 import type { Derived } from "./ingest-contract.ts";
 // From ingest-structure.ts, NOT ingest-records.ts: the ingester imports evals/
 // and scripts/, which the board-sync container does not mount (third review
 // pass; the self-check holds this file's import closure to db/ and
 // server-portable/).
-import { identityHash, readForgottenIdentities, recordStructure, runName, type Structure } from "./ingest-structure.ts";
+import { identityHash, partSupport, readForgottenIdentities, recordStructure, runName, type Structure } from "./ingest-structure.ts";
+import { supportCounted, supportSaid, supportUnavailable, type SupportRecordInput, type SupportWrite } from "../server-portable/support.ts";
 import { commandLine, readNumber } from "./cli.ts";
 import { databaseUrl, databaseUrlIfAny, openSql } from "./connect.ts";
 import { installBackgroundSlots } from "../server-portable/slots.ts";
@@ -230,6 +232,9 @@ export function groupTicketRows(rows: BrainRow[]): Map<string, BrainRow[]> {
   return byIssue;
 }
 
+/** One row's change in a chain's relink: the pointer it should hold (null: none), the other pointers dropped, and a capture-only pointer not carried (SMD-5391). */
+export type PointerChange = { row: BrainRow; wanted: string | null; dropped?: string[]; notCarried?: string };
+
 /**
  * The `supersedes` pointer each row of one identifier should carry, given the
  * order the head decides: head → next → … → last, and the last carries the
@@ -253,7 +258,7 @@ export function groupTicketRows(rows: BrainRow[]): Map<string, BrainRow[]> {
  * clears: a key's header paste pointing at its own thought T left the chain's
  * tail superseding T after a write key took it (SMD-2670).
  */
-export function desiredPointers(order: BrainRow[]): { row: BrainRow; wanted: string | null; dropped?: string[]; notCarried?: string }[] {
+export function desiredPointers(order: BrainRow[]): PointerChange[] {
   const ids = new Set(order.map((r) => r.id));
   const tail = order.length - 1;
   const outside = (r: BrainRow): r is BrainRow & { supersedes: string } => r.supersedes !== null && !ids.has(r.supersedes);
@@ -268,7 +273,7 @@ export function desiredPointers(order: BrainRow[]): { row: BrainRow; wanted: str
   // it, which every dropped pointer's holder has. A pointer onto the thought
   // the tail keeps is not dropped (SMD-2670's review pass 2).
   const dropped = [...new Set(foreign.slice(1))].filter((p) => p !== foreign[0]);
-  const out: { row: BrainRow; wanted: string | null; dropped?: string[]; notCarried?: string }[] = [];
+  const out: PointerChange[] = [];
   for (let i = 0; i < order.length; i++) {
     const r = order[i];
     const wanted = i < tail ? order[i + 1].id : foreign[0] ?? null;
@@ -296,16 +301,23 @@ export function facetPatch(current: Record<string, unknown>, wanted: Record<stri
  * them with the current row's facets, so a renamed project or workflow state
  * reaches the brain on the next pass instead of waiting for `--full` (ninth
  * review pass). Optional, so a plan can still be made from identifiers alone.
+ * And its sub-issues (SMD-5218), compared with the row's `children` facet: a
+ * child added, or moved to another parent, re-reads the parent whether or not
+ * its updatedAt moved, so the parent_of links its row holds follow the board
+ * (a stale one on a former parent's row would read as a second parent).
+ * `childrenMore`: Linear listed more than CHILDREN_BOUND, the rest unread.
  */
-export type CensusRow = { identifier: string; updatedAt: string; project?: string | null; status?: string; labels?: string[] };
+export type CensusRow = { identifier: string; updatedAt: string; project?: string | null; status?: string; labels?: string[]; children?: string[]; childrenMore?: boolean };
 export type Census = CensusRow[];
 
-/** Whether a census row's names disagree with what the current row's facets say — a rename the watermark cannot see. */
+/** Whether a census row's names or sub-issues disagree with what the current row's facets say — a rename, or a child added or moved, the watermark cannot see. */
 export function namesMoved(c: CensusRow, metadata: Record<string, unknown> | undefined): boolean {
   const m = metadata ?? {};
   if (c.project !== undefined && JSON.stringify(m.project ?? null) !== JSON.stringify(c.project ?? null)) return true;
   if (c.status !== undefined && m.status !== c.status) return true;
   if (c.labels !== undefined && JSON.stringify(m.labels ?? []) !== JSON.stringify([...c.labels].sort((a, b) => a.localeCompare(b, "en")))) return true;
+  // A row written before the children were fetched has no facet: none, so a parent with children is re-read once.
+  if (c.children !== undefined && JSON.stringify(m.children ?? []) !== JSON.stringify(childIdentifiers({ children: { nodes: c.children.map((identifier) => ({ identifier })) } }))) return true;
   return false;
 }
 export type Plan = { fetch: string[]; missing: string[]; stale: string[]; extra: string[]; unchanged: number; forgotten: string[] };
@@ -417,7 +429,7 @@ export async function initiativeProjects(gql: Gql, name: string): Promise<{ init
  * shows up as `extra` and a fresh deletion is never captured (third review pass).
  */
 export async function censusOf(gql: Gql, projectIds: string[]): Promise<Census> {
-  type Node = { identifier: string; updatedAt: string; trashed: boolean | null; project: { name: string } | null; state: { name: string }; labels: { nodes: { name: string }[] } };
+  type Node = { identifier: string; updatedAt: string; trashed: boolean | null; project: { name: string } | null; state: { name: string }; labels: { nodes: { name: string }[] }; children?: { pageInfo?: { hasNextPage: boolean }; nodes: { identifier: string }[] } };
   type R = { issues: { pageInfo: { hasNextPage: boolean; endCursor: string }; nodes: Node[] } };
   const out: Census = [];
   let after: string | null = null;
@@ -428,10 +440,15 @@ export async function censusOf(gql: Gql, projectIds: string[]): Promise<Census> 
       // request by its nodes, and 250 issues each with an unbounded connection
       // could reach its per-request cap on a board this size or larger — a
       // refused census is no census (eleventh review pass).
-      `query($ids: [ID!], $after: String) { issues(first: 100, after: $after, includeArchived: true, filter: { project: { id: { in: $ids } } }) { pageInfo { hasNextPage endCursor } nodes { identifier updatedAt trashed project { name } state { name } labels(first: ${LABELS_BOUND}) { nodes { name } } } } }`,
+      // The children too (SMD-5218), bounded as the fetch bounds them: about 5,500 points a page of 100 against
+      // Linear's 10,000.
+      `query($ids: [ID!], $after: String) { issues(first: 100, after: $after, includeArchived: true, filter: { project: { id: { in: $ids } } }) { pageInfo { hasNextPage endCursor } nodes { identifier updatedAt trashed project { name } state { name } labels(first: ${LABELS_BOUND}) { nodes { name } } children(first: ${CHILDREN_BOUND}) { pageInfo { hasNextPage } nodes { identifier } } } } }`,
       { ids: projectIds, after },
     );
-    out.push(...d.issues.nodes.filter((n) => !n.trashed).map((n) => ({ identifier: n.identifier, updatedAt: n.updatedAt, project: n.project?.name ?? null, status: n.state.name, labels: n.labels.nodes.map((l) => l.name) })));
+    out.push(...d.issues.nodes.filter((n) => !n.trashed).map((n) => ({
+      identifier: n.identifier, updatedAt: n.updatedAt, project: n.project?.name ?? null, status: n.state.name, labels: n.labels.nodes.map((l) => l.name),
+      ...(n.children ? { children: childIdentifiers(n), childrenMore: n.children.pageInfo?.hasNextPage === true } : {}),
+    })));
     after = d.issues.pageInfo.hasNextPage ? d.issues.pageInfo.endCursor : null;
   } while (after);
   return out;
@@ -521,7 +538,20 @@ export type PassReport = {
   stopped?: number;
   /** The identifiers the census listed — the board as Linear holds it now; the findings step posts only between these (SMD-2681). */
   listed: string[];
+  /** Issues Linear lists more than CHILDREN_BOUND sub-issues for: the rest are no parent_of links (SMD-5218). */
+  childrenPast?: string[];
+  /** The dated sections' support records this pass sent (SMD-3896 PR 3), by outcome; absent where none was sent. */
+  support?: SupportTally;
 };
+
+/**
+ * The dated sections' support records a pass sent (SMD-3896 PR 3), counted by outcome — `written`, `unchanged`,
+ * `refused <code>` (record_support's refusal, the record's own) and `not written <reason>` (a fault the write raised,
+ * UNAVAILABLE's reason: a role without the support group, a brain without 173, an answer this server does not read,
+ * a store fault) — and the first fault's line, said once a pass however many sections meet it. The pass report says
+ * both, under --quiet too.
+ */
+export type SupportTally = { counts: Map<string, number>; fault?: string };
 
 export type Writer = {
   store: Pick<SqlStore, "captureThought" | "updateThought">;
@@ -561,6 +591,16 @@ export type Writer = {
    * as the plan leaves a forgotten ticket out. Set by runPass.
    */
   forgotten?: ReadonlySet<string>;
+  /**
+   * A dated section's support record (SMD-3896 PR 3): record_support on the
+   * section's row, as this tool's actor, after the row is written or found
+   * standing — never inside its write — with the section's text, whose
+   * fingerprint the record names. Absent on a brain before 173: the sections
+   * are written without one.
+   */
+  support?: (thoughtId: string, record: SupportRecordInput, text: string) => Promise<SupportWrite>;
+  /** The pass's count of those records (SupportTally): set by runPass, as `forgotten` is. */
+  supportTally?: SupportTally;
 };
 
 /**
@@ -628,7 +668,7 @@ export function rowColumns(sql: SQL) {
 async function chainRows(w: Writer, identifier: string, order: BrainRow[]): Promise<{ changed: number; refusal?: string }> {
   const changes = desiredPointers(order);
   if (changes.length === 0) return { changed: 0 };
-  const say = (c: { row: BrainRow; wanted: string | null; dropped?: string[]; notCarried?: string }) => `${c.row.id} ${c.wanted ? `→ ${c.wanted}` : "cleared"}${c.row.supersedes && c.row.supersedes !== c.wanted ? ` (was ${c.row.supersedes})` : ""}${c.dropped ? ` — a second outside pointer (${c.dropped.join(", ")}) has no place in one chain and is DROPPED` : ""}${c.notCarried ? ` — its pointer onto ${c.notCarried} is a capture-only key's, which lapses only where its capture wrote it, and is DROPPED, not carried to the tail` : ""}`;
+  const say = (c: PointerChange) => `${c.row.id} ${c.wanted ? `→ ${c.wanted}` : "cleared"}${c.row.supersedes && c.row.supersedes !== c.wanted ? ` (was ${c.row.supersedes})` : ""}${c.dropped ? ` — a second outside pointer (${c.dropped.join(", ")}) has no place in one chain and is DROPPED` : ""}${c.notCarried ? ` — its pointer onto ${c.notCarried} is a capture-only key's, which lapses only where its capture wrote it, and is DROPPED, not carried to the tail` : ""}`;
   if (w.dryRun) { w.log(`  ~ ${identifier}: would re-chain ${changes.map(say).join(", ")}`); return { changed: changes.length }; }
   // A write the database refuses undoes EVERY write before it — the clears and
   // the sets that landed — in reverse: the pointers a person set were promised
@@ -726,6 +766,14 @@ function caveat(e: { wholeContentFellBack?: boolean; wholeContentError?: string;
 }
 
 /**
+ * The Writer's `support` hook (SMD-3896 PR 3): the store's recordSupport, a
+ * short write of its own, as this tool's actor with write scope stated, as its
+ * priorities are stated; the section's text names the record's fingerprint.
+ */
+export const sectionSupport = (store: Pick<SqlStore, "recordSupport">, actor: Actor): NonNullable<Writer["support"]> =>
+  (thought, record, text) => store.recordSupport({ thought, record, actor, scope: "write", textWritten: text });
+
+/**
  * A ticket's dated sections as thoughts of their own beside its head row
  * (SMD-2059): each part found by its identity (`SMD-N#<slug>`) — this tool's
  * row from an earlier pass or the ingester's, either way — then judged as the
@@ -743,6 +791,34 @@ async function syncDerived(w: Writer, headId: string, parts: readonly Derived[])
   for (const part of parts) {
     const label = part.identity.key;
     const content = part.text;
+    // The section's support record (SMD-3896 PR 3): derived_from the head, in
+    // one set, complete (partSupport), once its row stands — captured, edited,
+    // patched or as it was; the same record again writes nothing. Counted in
+    // the pass's tally. A refusal is the record's own, said for each section; a
+    // raise is the value UNAVAILABLE (supportUnavailable), a fault every section
+    // meets alike (a role without the support group, say), so it is said once a
+    // pass, and the report counts every section it met (review pass 1: it was
+    // said raw for every section, uncounted, and not at all under --quiet). The
+    // pass goes on either way: the section stands without its record.
+    const supported = async (id: string): Promise<void> => {
+      if (!w.support) return;
+      let s: SupportWrite;
+      let fault: string | undefined;
+      try {
+        s = await w.support(id, partSupport(headId), content);
+      } catch (e) {
+        s = supportUnavailable(e);
+        fault = (e as Error).message.split("\n")[0];
+      }
+      const key = supportCounted(s);
+      const tally = w.supportTally;
+      tally?.counts.set(key, (tally.counts.get(key) ?? 0) + 1);
+      if (s.ok) return;
+      if (s.error !== "UNAVAILABLE") { w.log(`  ! ${label}: its support record was ${supportSaid(s)}; the section stands`); return; }
+      if (tally && tally.fault !== undefined) return;
+      if (tally) tally.fault = `${supportSaid(s)}${fault ? `: ${fault}` : ""}`;
+      w.log(`  ! ${label}: its support record was ${supportSaid(s)}${fault ? `: ${fault}` : ""}; the section stands (said once a pass; the pass report counts every section it met)`);
+    };
     const facets = { ...part.facets, source: LINEAR_SYSTEM };
     const structure: Structure = { identity: part.identity, canonical: part.canonical, links: part.links, mentions: part.mentions };
     const row = await w.holderOfIdentity(part.identity.system, part.identity.key);
@@ -759,6 +835,7 @@ async function syncDerived(w: Writer, headId: string, parts: readonly Derived[])
         w.log(`  · ${label}: facets patched (${Object.keys(patch).join(", ")})`);
       }
       await w.structure(row.id, structure);
+      await supported(row.id);
       t[patch ? "patched" : "unchanged"]++;
       continue;
     }
@@ -792,6 +869,7 @@ async function syncDerived(w: Writer, headId: string, parts: readonly Derived[])
       if (!r.ok && r.error === "DUPLICATE_CONTENT") { w.log(`  ! ${label}: the section's text is held by another thought (DUPLICATE_CONTENT); its row left as it was`); t.refused++; continue; }
       if (!r.ok) throw new Error(`section ${label}: updating ${row.id}: ${r.error}`);
       await w.structure(row.id, structure);
+      await supported(row.id);
       w.log(`  ~ ${label}: updated${embedded ? "" : " WITHOUT a vector (egress refused)"}`);
       t.updated++;
       continue;
@@ -806,6 +884,7 @@ async function syncDerived(w: Writer, headId: string, parts: readonly Derived[])
     // outside holder; the facets the capture merged onto the row stand.
     if (captured.existed === true) { w.log(`  ! ${label}: ${captured.id} took the section's text in the last instant under another identity or none; not taken`); t.refused++; continue; }
     await w.structure(captured.id, structure);
+    await supported(captured.id);
     w.log(`  + ${label}: captured${embedded ? "" : " WITHOUT a vector (egress refused)"}`);
     t.captured++;
   }
@@ -824,7 +903,7 @@ async function syncTicket(w: Writer, issue: LinearIssue, rows: BrainRow[], deriv
   const mapped = linearAdapter.map(issue);
   const content = mapped.text;
   const facets = mapped.facets;
-  const structure: Structure = { identity: mapped.identity, canonical: mapped.canonical, links: mapped.links, mentions: mapped.mentions };
+  const structure: Structure = { identity: mapped.identity, canonical: mapped.canonical, links: mapped.links, mentions: mapped.mentions, ...(mapped.keepLinks ? { keepLinks: mapped.keepLinks } : {}) };
   // The structure lands on the row that holds the ticket once the row is
   // settled — after a capture, an adoption, a patch or an edit; not on a dry
   // run. A failure here is the pass's to report for this issue, as a write's is.
@@ -1002,10 +1081,15 @@ async function syncTicket(w: Writer, issue: LinearIssue, rows: BrainRow[], deriv
   // refused as DUPLICATE_CONTENT, so no model call is made. The facets land
   // without the watermark, and the holder is named on the row — once: a
   // refusal already recorded costs the lookup and no write (fifth pass).
+  // Nor `children` (SMD-5218 review pass 4): the links they name are recorded
+  // with the text, and a facet landed without them would read level with the
+  // census, so a parent re-read only for a rename would never be read again
+  // for its children.
   const refuse = async (holder: string | null): Promise<SyncOutcome> => {
     const named = holder ?? "unknown";
     const already = head.metadata?.text_refused_by === named;
-    const parkedPatch = { ...(facetPatch(head.metadata ?? {}, facetsSansWatermark) ?? {}), ...(already ? {} : { text_refused_by: named }) };
+    const parkedFacets = Object.fromEntries(Object.entries(facetsSansWatermark).filter(([k]) => k !== "children"));
+    const parkedPatch = { ...(facetPatch(head.metadata ?? {}, parkedFacets) ?? {}), ...(already ? {} : { text_refused_by: named }) };
     if (Object.keys(parkedPatch).length === 0) { w.log(`  ! ${issue.identifier}: text still held by ${holder ?? "another thought"}; nothing new to record`); return { outcome: "refused", noVector: false, ...(await chain()) }; }
     if (w.dryRun) { w.log(`  ! ${issue.identifier}: text held by ${holder ?? "another thought"} — would patch ${said(parkedPatch)}, text left`); return { outcome: "refused", noVector: false, ...(await chain()) }; }
     const parked = await w.store.updateThought({ id: head.id, metadataPatch: parkedPatch, actor: w.actor });
@@ -1110,9 +1194,13 @@ export async function planBoard(opts: { gql: Gql; readRows: ReadRows; readForgot
 
 export async function runPass(opts: { gql: Gql; readRows: ReadRows; readForgotten?: () => Promise<ReadonlySet<string>>; writer: Writer; initiative: string; full: boolean; only?: string[]; board?: Board }): Promise<PassReport> {
   const { initiative, projects, census, groups, plan, forgotten } = await planBoard(opts);
-  const writer: Writer = forgotten.size ? { ...opts.writer, forgotten } : opts.writer;
   const tally: Record<Outcome, number> = { captured: 0, updated: 0, patched: 0, unchanged: 0, refused: 0 };
   const report: PassReport = { initiative, projects: projects.length, census: census.length, plan, tally, derived: noDerived(), twinsMarked: 0, noVector: 0, errors: [], chainRefusals: [], headWindow: 0, listed: census.map((c) => c.identifier) };
+  // The sections' support records, counted for this pass alone (SMD-3896 PR 3 review pass 1).
+  const supportTally: SupportTally = { counts: new Map() };
+  const writer: Writer = forgotten.size || opts.writer.support ? { ...opts.writer, ...(forgotten.size ? { forgotten } : {}), ...(opts.writer.support ? { supportTally } : {}) } : opts.writer;
+  const childrenPast = census.filter((c) => c.childrenMore).map((c) => c.identifier);
+  if (childrenPast.length) report.childrenPast = childrenPast;
   let wanted = plan.fetch;
   if (opts.only) {
     const listed = new Set(census.map((c) => c.identifier));
@@ -1145,6 +1233,7 @@ export async function runPass(opts: { gql: Gql; readRows: ReadRows; readForgotte
       opts.writer.log(`  ! ${issue.identifier}: ${(e as Error).message}`);
     }
   }
+  if (supportTally.counts.size) report.support = supportTally;
   return report;
 }
 
@@ -1158,9 +1247,12 @@ export function formatReport(r: PassReport, dryRun: boolean): string {
   if (r.tally.refused) lines.push(`  refused: ${r.tally.refused} ticket(s) whose text another thought holds (DUPLICATE_CONTENT) — facets patched, text left, stale until the holder moves`);
   const d = r.derived;
   if (d.captured + d.updated + d.patched + d.unchanged + d.refused) lines.push(`  sections (dated, as their own thoughts): captured ${d.captured}  updated ${d.updated}  patched ${d.patched}  unchanged ${d.unchanged}${d.refused ? `  refused ${d.refused}` : ""}`);
+  // Said under --quiet too, as the errors are: a fault every section met is one line here, counted (SMD-3896 PR 3).
+  if (r.support?.counts.size) lines.push(`  sections' support records (SMD-3896): ${[...r.support.counts].map(([k, n]) => `${k} ${n}`).join(", ")}${r.support.fault ? ` — ${r.support.fault}; the sections stand` : ""}`);
   if (r.chainRefusals.length) lines.push(`  chain refusals: ${r.chainRefusals.length} — ${r.chainRefusals.slice(0, 5).map((c) => `${c.identifier}: ${c.refusal}`).join("; ")}`);
   if (r.headWindow) lines.push(`  head-window vectors: ${r.headWindow} row(s) the provider refused whole — reembed.ts --retry-fallbacks repairs them`);
   if (r.stopped) lines.push(`  stopped: ${r.stopped} issue(s) left for the next pass`);
+  if (r.childrenPast?.length) lines.push(`  children past the bound: ${r.childrenPast.length} issue(s) with more than ${CHILDREN_BOUND} sub-issues — ${r.childrenPast.slice(0, 5).join(", ")}${r.childrenPast.length > 5 ? ", …" : ""}: those past it are no parent_of links (SMD-5218)`);
   if (r.forgotten?.length) lines.push(`  forgotten: ${r.forgotten.length} ticket(s) whose text was forgotten (forget_thought), nothing written — ${r.forgotten.slice(0, 5).join(", ")}`);
   if (r.errors.length) lines.push(`  errors: ${r.errors.length} — ${r.errors.slice(0, 5).map((e) => `${e.identifier}: ${e.error}`).join("; ")}`);
   return lines.join("\n");
@@ -1555,7 +1647,7 @@ function selfCheck(): Promise<number> {
     ok(r.r.outcome === "patched" && r.calls.join("; ") === "update P patch(source,issue,project,status,status_type,priority,labels,url,linear_updated_at,genre); update P supersedes=A",
       `a later hand paste holding Linear's text becomes the head, gets the facets and supersedes the adopted row — no embed, no refusal (${r.calls.join("; ")})`);
     ok(ticketIdentifier({ content: "x", metadata: { issue: "X-12" } }) === "X-12", "a one-letter team key is an identifier");
-    r = await run({ ...recorder, store: { ...recorder.store, captureThought: async (o) => { calls.push("capture"); return { id: "h2", existed: true, supersedes: null }; } } }, []);
+    r = await run({ ...recorder, store: { ...recorder.store, captureThought: async () => { calls.push("capture"); return { id: "h2", existed: true, supersedes: null }; } } }, []);
     ok(r.r.outcome === "patched" && r.calls.join("; ") === "embed; tags; capture", `upsert_thought's own existed is honoured: reported as an adoption, not a capture (${r.calls.join("; ")})`);
     r = await run(recorder, [row("cur", text, { source: "mcp", type: "task" }, "2026-09-22T00:00:00Z", null)]);
     // No `parent` in the patch: the row has none and Linear says null, and absent and null agree.
@@ -1575,6 +1667,9 @@ function selfCheck(): Promise<number> {
     const zHolder: Writer = { ...recorder, holderOf: async () => row("Z", doneText, { source: "linear", issue: "SMD-9999" }, null, null) };
     r = await run(zHolder, [row("b", text, withFacets, null, null)], done);
     ok(r.r.outcome === "refused" && r.calls.join("; ") === "update b patch(status,status_type,text_refused_by)", `held outside the group (a note, not a ticket row): no embed, no tags, facets without linear_updated_at, text_refused_by set (${r.calls.join("; ")})`);
+    r = await run(zHolder, [row("b", text, withFacets, null, null)], { ...done, children: { nodes: [{ identifier: "SMD-7" }] } });
+    ok(r.r.outcome === "refused" && r.calls.join("; ") === "update b patch(status,status_type,text_refused_by)",
+      `…and no children facet without the links it names: the census still sees them moved, and re-reads the parent (SMD-5218) (${r.calls.join("; ")})`);
     r = await run(zHolder, [row("b", text, { ...withFacets, status: "Done", status_type: "completed", text_refused_by: "Z" }, null, null)], done);
     ok(r.r.outcome === "refused" && r.calls.length === 0, `…and a refusal already recorded costs the lookup and no write (${r.calls.join("; ")})`);
     // Once the head holds the text, a stale refusal on it or on a twin is cleared.
@@ -1823,6 +1918,35 @@ function selfCheck(): Promise<number> {
       return fakeGql<T>(q, vars);
     };
     const census2 = await censusOf(board, ["p1"]);
+    // SMD-5218: the census asks for each issue's children, bounded as the fetch is, and says when Linear has more.
+    let censusQuery = "";
+    const kids: Gql = async <T,>(q: string) => {
+      censusQuery = q;
+      return { data: { issues: { pageInfo: { hasNextPage: false, endCursor: "" }, nodes: [
+        { identifier: "SMD-10", updatedAt: "2026-09-22T02:00:00.000Z", trashed: false, project: { name: "P" }, state: { name: "Backlog" }, labels: { nodes: [] }, children: { pageInfo: { hasNextPage: true }, nodes: [{ identifier: "SMD-12" }, { identifier: "SMD-11" }] } },
+        { identifier: "SMD-20", updatedAt: "2026-09-22T02:00:00.000Z", trashed: false, project: { name: "P" }, state: { name: "Backlog" }, labels: { nodes: [] }, children: { pageInfo: { hasNextPage: false }, nodes: [] } },
+      ] } } as T, errors: [] };
+    };
+    const census3 = await censusOf(kids, ["p1"]);
+    ok(censusQuery.includes(`children(first: ${CHILDREN_BOUND}) { pageInfo { hasNextPage } nodes { identifier } }`)
+        && JSON.stringify(census3.map((c) => [c.identifier, c.children, c.childrenMore])) === JSON.stringify([["SMD-10", ["SMD-11", "SMD-12"], true], ["SMD-20", [], false]]),
+      `the census asks for each issue's children up to the fetch's bound, each row carrying them in one order and whether Linear has more (SMD-5218) (${JSON.stringify(census3)})`);
+    // The plan: children compared with the row's facet, a row from before the facet read as none.
+    const kidRow = (children?: string[]) => new Map([["SMD-10", [row("k", "", { linear_updated_at: "2026-09-22T02:00:00.000Z", ...(children ? { children } : {}) }, null, null)]]]);
+    const kidCensus = (children: string[]): Census => [{ identifier: "SMD-10", updatedAt: "2026-09-22T02:00:00.000Z", children }];
+    const kidPlans = [
+      planPass(kidCensus(["SMD-12", "SMD-11"]), kidRow(["SMD-11", "SMD-12"])),
+      planPass(kidCensus(["SMD-11", "SMD-12", "SMD-13"]), kidRow(["SMD-11", "SMD-12"])),
+      planPass(kidCensus(["SMD-11"]), kidRow(["SMD-11", "SMD-12"])),
+      planPass(kidCensus([]), kidRow()),
+      planPass(kidCensus(["SMD-11"]), kidRow()),
+      planPass(kidCensus(["SMD-11"]), kidRow(issueFacets({ ...issue, children: { nodes: [{ identifier: "SMD-11" }] } }).children as string[])),
+    ].map((pl) => (pl.stale.length ? "stale" : "unchanged"));
+    ok(JSON.stringify(kidPlans) === JSON.stringify(["unchanged", "stale", "stale", "unchanged", "stale", "unchanged"]),
+      `a parent is re-read when a child is added or moves away though its updatedAt did not move; the same children in another order, and none on a row from before the facet, are unchanged; children on such a row re-read it, and once the write records them the plan settles (SMD-5218) (${kidPlans.join(", ")})`);
+    const pastLine = formatReport({ initiative: "I", projects: 1, census: 1, plan: planPass([], new Map()), tally: { captured: 0, updated: 0, patched: 0, unchanged: 0, refused: 0 }, derived: noDerived(), twinsMarked: 0, noVector: 0, errors: [], chainRefusals: [], headWindow: 0, listed: [], childrenPast: ["SMD-10"] }, false);
+    ok(pastLine.includes(`  children past the bound: 1 issue(s) with more than ${CHILDREN_BOUND} sub-issues — SMD-10: those past it are no parent_of links (SMD-5218)`),
+      `the pass says which issues have more children than the bound (${pastLine.split("\n").at(-1)})`);
     ok(census2.map((c) => c.identifier).join(",") === "SMD-1936,SMD-2000", `a trashed issue falls out of the census, so its row would be extra and a fresh deletion is never captured (${census2.map((c) => c.identifier).join(",")})`);
     const onlyBrain = fakeBrain({ K: { content: text, metadata: withFacets, supersedes: null, created_at: null } });
     const onlyWriter: Writer = { ...live, store: onlyBrain.store, fingerprintOf: onlyBrain.fingerprintOf, holderOf: onlyBrain.holderOf, log: () => {} };
@@ -2233,6 +2357,10 @@ async function main(): Promise<void> {
   // Writer's contract says the hook is absent on such a brain; this is where.
   const has053 = ((await sql`SELECT to_regproc('record_thought_source') IS NOT NULL AS ok`)[0] as { ok: boolean }).ok;
   if (!has053 && !cli.has("audit")) console.error(`  migration 053 is not applied on this brain: tickets land without their canonical, links and mentions until it is (cd db && bun migrate.ts --url …)`);
+  // A dated section's support record (SMD-3896 PR 3) is 173's: asked once, at start, as 053 is, so a brain migrated
+  // while this runs is seen once board-sync is restarted (the coordinator recreated).
+  const has173 = ((await sql`SELECT to_regprocedure('record_support(uuid, jsonb)') IS NOT NULL AS ok`)[0] as { ok: boolean }).ok;
+  if (!has173 && !cli.has("audit")) console.error(`  migration 173 is not applied on this brain: dated sections land without their support records until it is (cd db && bun migrate.ts --url …) and board-sync is restarted (under the stack, the coordinator recreated): this is asked once, at its start`);
   // The findings step (SMD-2681, db/board-findings.ts): after each pass, a
   // consolidation finding between two tickets the board does not link is
   // posted as one comment on the newer ticket — on when LINEAR_COMMENT_API_KEY
@@ -2253,6 +2381,7 @@ async function main(): Promise<void> {
   // One run name per pass, for thought_sources.ingest_run (SMD-1867); the
   // trigger's passes are told apart by it.
   let run = runName(SELF);
+  const actor: Actor = { name: ACTOR_NAME, via: SELF, session };
   const writer: Writer = {
     store,
     cfg,
@@ -2284,7 +2413,7 @@ async function main(): Promise<void> {
         LIMIT 1`;
       return (r as BrainRow | undefined) ?? null;
     },
-    actor: { name: ACTOR_NAME, via: SELF, session },
+    actor,
     dryRun,
     log: quiet ? () => {} : (line) => console.log(line),
     stopping: () => stopping,
@@ -2306,6 +2435,8 @@ async function main(): Promise<void> {
         return (r as BrainRow | undefined) ?? null;
       },
     } : {}),
+    // A dated section's support record (SMD-3896 PR 3), on a brain with 173.
+    ...(has173 ? { support: sectionSupport(store, actor) } : {}),
   };
 
   // A closed ticket's claims (SMD-3600): asked once, as 053 is; off is said

@@ -394,6 +394,11 @@ export function checkBrainKey(credential: any, env: Record<string, string>): voi
     // name the actor of another key's request (SMD-2284): the MCP server's alone.
     // Said by name, whatever brainScope the template declares.
     if (r.scope === "forward") throw new Error(`credential "${credential.name}": it holds ${r.name}, a FORWARD-scope brain key — the MCP server's own, which names who carried another key's request; a workflow holds a capture key (or, for an eval's read tool, a read key)`);
+    // The run path's two keys (SMD-5499), said by name as a forwarder's is: no template holds either. A plugin's
+    // workflow will hold the run key once runs are built, under rules of its own (SMD-5502); the coordinate key is the
+    // coordinator's alone.
+    if (r.scope === "run") throw new Error(`credential "${credential.name}": it holds ${r.name}, a RUN-scope brain key — n8n's for a plugin's run, which no template holds; a workflow holds a capture key (or, for an eval's read tool, a read key)`);
+    if (r.scope === "coordinate") throw new Error(`credential "${credential.name}": it holds ${r.name}, a COORDINATE-scope brain key — the coordinator's own, which opens runs and reports their end; a workflow holds a capture key (or, for an eval's read tool, a read key)`);
     if (!declared) throw new Error(`credential "${credential.name}": it holds the brain key ${r.name} (${r.scope}) but declares no brainScope — if it is meant to carry a brain key, add "brainScope": "${r.scope}" to its template; if it is an inbound key or a vendor's, it must not reuse a brain key's value`);
     if (r.scope !== declared) throw new Error(`credential "${credential.name}" declares brainScope ${declared} and holds ${r.name}, a ${r.scope}-scope key — mint a ${declared} key (server-portable/keygen.ts --scope ${declared})`);
   }
@@ -862,7 +867,14 @@ async function selfCheckIn(scratch: string): Promise<number> {
   for (const declared of [undefined, "capture", "read"]) {
     expect(`a forwarder key is refused by name (brainScope ${declared ?? "none"})`, throws(() => checkBrainKey(brain(fwd, declared), fwdEnv), /FORWARD-scope/));
   }
-  for (const declared of ["forward", "write"]) {
+  for (const service of ["run", "coordinate"]) {
+    const raw = (service === "run" ? "u" : "o").repeat(64);
+    const serviceEnv = { ...env, MCP_ACCESS_KEYS: `${env.MCP_ACCESS_KEYS},the-${service}:${service}:${hashKey(raw)}` };
+    for (const declared of [undefined, "capture", "read"]) {
+      expect(`a ${service} key is refused by name (brainScope ${declared ?? "none"})`, throws(() => checkBrainKey(brain(raw, declared), serviceEnv), new RegExp(`${service.toUpperCase()}-scope`)));
+    }
+  }
+  for (const declared of ["forward", "write", "run", "coordinate"]) {
     expect(`a credential declaring brainScope ${declared} is refused up front`, throws(() => checkBrainKey(brain(cap, declared), fwdEnv), new RegExp(`declares brainScope ${declared} — a workflow's brain credential is capture or read`)));
   }
 

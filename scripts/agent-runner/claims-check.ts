@@ -11,7 +11,7 @@
 import { existsSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { brainBase, brainReady, claimWork, claimsDir, deleteToken, listTokens, readToken, releaseClaim, renewClaim, stampWaiting, writeToken, type ClaimReply } from "./claims.ts";
+import { CLAIM_BRANCH_MAX, brainBase, brainReady, claimWork, claimsDir, deleteToken, listTokens, readToken, releaseClaim, renewClaim, stampWaiting, writeToken } from "./claims.ts";
 import type { Config, Fetch } from "./facts.ts";
 
 /** A minimal Config with a REST URL, enough for the claim calls (the rest is unused here). */
@@ -40,6 +40,8 @@ function stub(routeFor: (url: string, method: string, body: unknown) => Route): 
 
 /** A claim row for a stubbed body. */
 const row = (over: Partial<Record<string, unknown>> = {}) => ({ id: "11111111-1111-4111-8111-111111111111", issue: "SMD-9", piece: null, holder: "claude-code", holderKind: "agent", label: "l", claimedAt: "t", renewedAt: null, expiresAt: "t2", releasedAt: null, releasedBy: null, releasedByKind: null, releaseReason: null, state: "live", ...over });
+/** Whether a stubbed request body carries a `branch` (SMD-5193). */
+const isBranchBody = (b: unknown): boolean => typeof b === "object" && b !== null && "branch" in b;
 
 export async function selfCheck(): Promise<number> {
   let passed = 0;
@@ -58,7 +60,6 @@ export async function selfCheck(): Promise<number> {
       console.log(`  ✗ ${name}: it threw (${String((e as Error)?.stack ?? (e as Error)?.message ?? e).slice(0, 300)})`);
     }
   };
-  const kind = (r: ClaimReply): string => r.kind;
 
   const fixture = mkdtempSync(join(tmpdir(), "obr-claims-"));
   try {
@@ -148,6 +149,10 @@ export async function selfCheck(): Promise<number> {
       ok(landed.call.url === `${BASE}/v1/claims/${ID}/waiting` && landed.call.init.method === "POST" && !landed.call.url.includes(KEY), "it posts to /v1/claims/{id}/waiting, the key not in the URL");
       ok((landed.call.init.headers as Record<string, string>)["x-brain-key"] === KEY && landed.call.init.redirect === "manual", "the key is in the x-brain-key header, and no redirect is followed");
       ok(String(landed.call.init.body) === JSON.stringify({ state: "maintainer", token: TOKEN, note: "draft PR #5 for review" }), "the body is the state maintainer, the token and the note");
+      // A rework round stamps the claim in work as it takes the PR back (SMD-5327 PR 2a), with no note unless given.
+      const work = stub(() => ({ body: { outcome: "stamped", claim: row() } }));
+      const worked = await stampWaiting(work.fetch, BASE, KEY, { id: ID, token: TOKEN, state: "work" });
+      ok(worked.kind === "stamped" && String(work.calls[0]?.init.body) === JSON.stringify({ state: "work", token: TOKEN }), "a stamp in work: the state work and the token, no note sent");
       const same = await send({ body: { outcome: "unchanged", claim: row() } });
       ok(same.reply.kind === "stamped" && same.reply.changed === false, "a 200 unchanged reply is a stamp that wrote nothing");
       const odd = await send({ body: { claim: row() } });
@@ -182,6 +187,68 @@ export async function selfCheck(): Promise<number> {
       ok((call.init.headers as Record<string, string>)["x-brain-key"] === KEY, "the key is in the x-brain-key header");
       ok(call.init.redirect === "manual", "the request does not follow a redirect (SAFE_REQUEST)");
       ok(call.init.method === "POST" && JSON.parse(String(call.init.body)).piece === "PR 1", "the body carries the claim's fields");
+      ok(!("branch" in JSON.parse(String(call.init.body))), "a claim given no branch sends none");
+    });
+
+    await section("the claim carries the run's branch as its place, inside the server's bound (SMD-5193)", async () => {
+      const bodyOf = async (branch: string) => {
+        const s = stub(() => ({ body: { outcome: "claimed", claim: row(), token: "wc_x" } }));
+        await claimWork(s.fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "lbl", branch });
+        return JSON.parse(String(s.calls[0].init.body)) as Record<string, unknown>;
+      };
+      ok((await bodyOf("agent/smd-9-words")).branch === "agent/smd-9-words", "the body carries the branch");
+      ok(CLAIM_BRANCH_MAX === 255 && (await bodyOf("b".repeat(255))).branch === "b".repeat(255), "a branch at the server's bound, 255 (migration 167), is sent");
+      const past = await bodyOf("b".repeat(CLAIM_BRANCH_MAX + 1));
+      const blank = await bodyOf("  ");
+      ok(!("branch" in past) && !("branch" in blank) && past.ticket === "SMD-9", "one past the bound, or blank, is left out, and the claim is still made");
+      // Made, then released before its branch was recorded (claim_changed, review passes 1 and 2): not a claim to run under.
+      const changed = await claimWork(stub(() => ({ body: { outcome: "claimed", claim: row({ releasedAt: "t3", state: "released" }), token: "wc_" + "a".repeat(64), placeUnrecorded: "claim_changed" } })).fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
+      ok(changed.kind === "error" && changed.detail.includes("claim_changed") && !changed.detail.includes("wc_"), "a claim answered claim_changed is no claim: an error, the run not started, no token in the detail");
+      const notFilled = await claimWork(stub(() => ({ body: { outcome: "claimed", claim: row(), token: "wc_" + "a".repeat(64), placeUnrecorded: "not_filled", placeFields: { branch: "past_bound" } } })).fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
+      ok(notFilled.kind === "claimed", "a branch not recorded (not_filled) leaves the claim made");
+      // A REST core before 2.3.0 refuses `branch` as an unknown key, in zod 4's words: asked once more without it, so the
+      // claim lands and only the place is lost (review pass 5). Any other refusal is the claim's own, asked once.
+      const older = stub((_u, _m, b) => (isBranchBody(b) ? { status: 400, body: { code: "REFUSED_INPUT", issues: [{ path: "", message: 'Unrecognized key: "branch"' }] } } : { body: { outcome: "claimed", claim: row(), token: "wc_" + "c".repeat(64) } }));
+      const olderReply = await claimWork(older.fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
+      ok(olderReply.kind === "claimed" && older.calls.length === 2 && !("branch" in JSON.parse(String(older.calls[1].init.body))),
+        "a REST core before 2.3.0 refusing `branch` as an unknown key is asked once more without it, and the claim lands");
+      const otherInput = stub(() => ({ status: 400, body: { code: "REFUSED_INPUT", issues: [{ path: "ticket", message: "Invalid string" }] } }));
+      const otherReply = await claimWork(otherInput.fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
+      ok(otherReply.kind === "refused" && otherInput.calls.length === 1, "any other refused input is the claim's own: refused, asked once");
+      // claim_changed with the claim still live keeps the claim and its token (review pass 2: dropping it left a live claim no token held).
+      const changedLive = await claimWork(stub(() => ({ body: { outcome: "claimed", claim: row(), token: "wc_" + "b".repeat(64), placeUnrecorded: "claim_changed" } })).fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
+      ok(changedLive.kind === "claimed" && changedLive.token === "wc_" + "b".repeat(64), "a claim answered claim_changed that still reads live is claimed, its token kept");
+      // "Live" there may be the claim call's own row (a fill that names no claim): one renewal asks the brain (review pass 6).
+      const changedRoute = (renew: Route) => stub((u) => (u.endsWith("/renew") ? renew : u.endsWith("/release") ? { body: { outcome: "released", claim: row({ state: "released" }) } } : { body: { outcome: "claimed", claim: row(), token: "wc_" + "d".repeat(64), placeUnrecorded: "claim_changed" } }));
+      const holds = changedRoute({ body: { claim: row() } });
+      const holdsReply = await claimWork(holds.fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
+      ok(holdsReply.kind === "claimed" && holds.calls.map((c) => c.url.replace(BASE, "")).join() === `/v1/claims,/v1/claims/${row().id}/renew`,
+        "a claim_changed claim that reads live is checked with one renewal, and claimed when it lands");
+      ok(JSON.parse(String(holds.calls[1].init.body)).branch === "agent/smd-9-words", "…the check renewal carrying the branch, so the place the claim missed is recorded (review pass 9)");
+      // A renewal carries the branch it is given, an older REST core's refusal of it asked again without (review pass 9).
+      const renewOld = stub((_u, _m, b) => (isBranchBody(b) ? { status: 400, body: { code: "REFUSED_INPUT", issues: [{ path: "", message: 'Unrecognized key: "branch"' }] } } : { body: { claim: row() } }));
+      const renewOldReply = await renewClaim(renewOld.fetch, BASE, KEY, { id: row().id, token: "wc_" + "f".repeat(64), lease_seconds: 604800, branch: "agent/smd-9-words" });
+      ok(renewOldReply.kind === "renewed" && renewOld.calls.length === 2 && JSON.parse(String(renewOld.calls[0].init.body)).branch === "agent/smd-9-words" && !("branch" in JSON.parse(String(renewOld.calls[1].init.body))),
+        "a renewal sends the branch, and an older REST core refusing it is asked once more without");
+      // A renewal answered claim_changed whose claim reads released is the claim ended; one still live, renewed (review pass 10).
+      const renewReleased = await renewClaim(stub(() => ({ body: { claim: row({ releasedAt: "t3", state: "released" }), placeUnrecorded: "claim_changed" } })).fetch, BASE, KEY, { id: row().id, token: "wc_" + "f".repeat(64), lease_seconds: 86400, branch: "agent/smd-9-words" });
+      const renewLive = await renewClaim(stub(() => ({ body: { claim: row(), placeUnrecorded: "claim_changed" } })).fetch, BASE, KEY, { id: row().id, token: "wc_" + "f".repeat(64), lease_seconds: 86400, branch: "agent/smd-9-words" });
+      ok(renewReleased.kind === "ended" && renewLive.kind === "renewed", "a renewal answered claim_changed with the claim released is ended, as CLAIM_RELEASED is; one still live is renewed");
+      const renewClosed = await renewClaim(stub(() => ({ body: { claim: row({ releasedAt: "t3", state: "released" }), placeUnrecorded: "claim_changed", ticketClosed: { status: "Done", statusType: "completed" } } })).fetch, BASE, KEY, { id: row().id, token: "wc_" + "f".repeat(64), lease_seconds: 86400 });
+      ok(renewClosed.kind === "ended" && renewClosed.ticketClosed && renewReleased.kind === "ended" && !renewReleased.ticketClosed, "…saying the ticket closed where the reply does, as CLAIM_RELEASED's refusal does (review pass 11)");
+      // The bound counted in characters as Postgres counts them: 200 emoji (400 UTF-16 units) fit; 256 don't (review pass 9).
+      ok((await bodyOf("🌿".repeat(200))).branch === "🌿".repeat(200) && !("branch" in (await bodyOf("🌿".repeat(256)))), "the branch's bound counts characters, not UTF-16 units");
+      // Back to the check renewal of a live claim_changed claim (changedRoute): refused, and its release refused too.
+      const lost = changedRoute({ status: 409, body: { code: "CLAIM_RELEASED", message: "released" } });
+      const lostReply = await claimWork(lost.fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
+      ok(lostReply.kind === "error" && lostReply.detail.includes("claim_changed") && lost.calls.some((c) => c.url.endsWith("/release")) && !lostReply.detail.includes("wc_"),
+        "…and when that renewal is refused the run stops, the token given back with a release");
+      // A release that doesn't land either is said: the claim may stay live with no token kept (review pass 8).
+      const stuck = stub((u) => (u.endsWith("/renew") ? { status: 409, body: { code: "CLAIM_RELEASED", message: "released" } } : u.endsWith("/release") ? { status: 500, body: { code: "FAILED", message: "boom" } } : { body: { outcome: "claimed", claim: row(), token: "wc_" + "e".repeat(64), placeUnrecorded: "claim_changed" } }));
+      const stuckReply = await claimWork(stuck.fetch, BASE, KEY, { ticket: "SMD-9", lease_seconds: 86400, label: "l", branch: "agent/smd-9-words" });
+      ok(stuckReply.kind === "error" && stuckReply.detail.includes("may stay live with no token kept") && !stuckReply.detail.includes("wc_"),
+        "…and when the release does not land either, the detail says a claim may stay live with no token kept");
+      ok(lostReply.kind === "error" && !lostReply.detail.includes("may stay live"), "…which a release that lands does not say");
     });
 
     await section("a server message is masked and shortened: no token leaks into a reply detail", async () => {

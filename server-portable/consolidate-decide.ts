@@ -42,7 +42,7 @@ import { mayLeaveBox } from "./egress.ts";
 import { modelCall } from "./model-call.ts";
 import { buildJudgeMessages, consolidateKey, CONSOLIDATE_PROMPT_VERSION, cutByCodePoint, DECIDE_KEY_TAIL_SQL, evidenceIn, isDecideKey, oneLine, outdatesConfidence, ownWords, PASS_SETTLED_PREFIX, REASON_MAX, VERDICTS, type Judgement, type PairSide, type PartToRecord, type Verdict } from "./consolidate.ts";
 import { jevChoose, type JevConfig, type JevModelInfo, type JevOption } from "./jev.ts";
-import { CONSOLIDATE_KEY_PREFIX } from "../db/config.mjs";
+import { CONSOLIDATE_KEY_PREFIX } from "../db/pass-keys.mjs";
 import { isRecord } from "./is-record.ts";
 import { faultCode } from "./sqlstate.ts";
 
@@ -634,16 +634,25 @@ export const DECIDE_PROMPT = [RELATION_QUESTION, ...OFFERED.map((v) => DESCRIPTI
  * threads give evolves (SMD-3306's items 3 and 4), and row 2's cap guarded an evolves the pass no longer stores. On
  * the canary's pairs the cap's precision missed its bar, 0.686 against 0.7 (SMD-3203), and three rounds of asking it
  * otherwise did not qualify (SMD-3299); the threads need no cap, since a pair whose own subjects differ is never one
- * thread. 6, the pass's (key `@p4d6`, SMD-4446 PR 2a): version 5's tier call, floor and link step, and a writer asked
+ * thread. 6 (key `@p4d6`, SMD-4446 PR 2a): version 5's tier call, floor and link step, and a writer asked
  * for the settled parts (partsMessages, SMD-3340's frozen rules) where version 5's wrote a whole-thought proposal.
  * The maintainer marked every proposal version 5 had made on the canary: of 41, 2 were right as a whole, 32 right
  * about a part and 7 neither (docs/subject-anchored-claims.md, rows 8 to 11). Each part whose two quotes pass and
  * are read back in their thoughts' own characters (checkParts, partStands) is recorded as a proposal for review
  * (record_settled_part, migration 151), both thoughts standing; a whole-thought proposal is written only when the
  * writer says a thought falls whole, such a part in it stands and none in the other thought does (partsJudgement,
- * wholeOf). It changes what the writer is asked and what a judgement records, so it moves the key.
+ * wholeOf). It changes what the writer is asked and what a judgement records, so it moves the key. 7, the pass's
+ * (key `@p4d7`, SMD-4529): version 6, each quote read back in its thought's own characters off one fold of the text
+ * that keeps where each folded character came from (ownWords), where version 6 searched candidate runs. The writer is
+ * asked the same. The run a part's row holds changes for some quotes (one opening on a link whose text begins with a
+ * mark, a typing the check reads alike that the search read back elsewhere or not at all), and a part the search
+ * lost is recorded. That changes what a judgement records, so it moves the key. The store keys a part by its pair,
+ * its side and its statement: a part judged again to the same run stands. One whose run changed is recorded anew
+ * beside the earlier row, which stays pending where its texts have not moved: migration 154 removes an undecided part
+ * only where they have, and leaves what a later decide version does with an earlier one's parts undecided. On the
+ * canary every pending part, 85 of 85, read back to its stored run, both quotes (SMD-4529's review, 2026-12-15).
  */
-export const DECIDE_VERSION = 6;
+export const DECIDE_VERSION = 7;
 
 /**
  * Decide mode's pass key: the decider, the writer, and the two versions it reads the pair under, prompt 4's (both
@@ -1057,14 +1066,34 @@ export function waitingPartsSql(pending?: string): string {
 }
 
 /**
+ * The newer thoughts of stale proposals a run pools again under its own key (067; `$1`, the pass's key): a pair both
+ * sides of which have a vector, the thought's claim under the key absent or succeeded, and the thought not one the
+ * pool rule adds itself. `leaves`: the reader is a judge-mode pass that reads the parts, and leaves a pair that
+ * holds an undecided one to a decide-mode pass (db/consolidate-review.ts's staleRepoolSql says why of each term).
+ * Here since SMD-4446 PR 4's review pass 1, for the sleep scheduler too: it read consolidation's pool as drained
+ * while a proposal waited stale with no claim, which a request (175's rejudge_supersession_proposal) leaves on an
+ * idle brain, as a rebuild's requeue under another judge's key always did.
+ */
+export function staleToPoolSql(leaves: boolean): string {
+  return `SELECT DISTINCT p.newer_id AS id
+    FROM supersession_proposals p
+    JOIN thoughts t ON t.id = p.newer_id AND t.embedding IS NOT NULL
+    JOIN thoughts o ON o.id = p.older_id AND o.embedding IS NOT NULL
+    LEFT JOIN thought_work_claims c ON c.thought_id = p.newer_id AND c.work_type = $1
+   WHERE p.status = 'stale' AND (c.thought_id IS NULL OR c.status = 'succeeded')
+     AND p.newer_id NOT IN (SELECT consolidation_pool($1))${leaves ? `
+     AND NOT ${pairHoldsPartSql("p")}` : ""}`;
+}
+
+/**
  * The thoughts a decide-mode pass pools again for a part that waits, `$1` its key (a function, not a constant: the
  * text reads names of ./consolidate.ts, which loads beside this module): the newer thought of each such
  * part, where both sides have a vector, no proposal holds the part, and the thought's claim under the key is finished
  * or absent (a failed claim is --retry-failed's, as for a stale proposal). One definition for the pass's pool step,
  * its dry run and its tickets line, and for the sleep scheduler's read of consolidation's work (db/sleep.ts): what
  * the pool step would pool for a part is work the scheduler must see, or no period begins for it and one ends
- * before the pass has pooled it (review pass 1). A thought the same step pools again for a stale proposal judged
- * under another key is not read here, and the scheduler does not see it (SMD-4561).
+ * before the pass has pooled it (review pass 1). A thought the same step pools again for a stale proposal is
+ * staleToPoolSql's, above, which the scheduler reads beside this (SMD-4561's work, done in SMD-4446 PR 4).
  */
 export function partsToPoolSql(): string {
   return `SELECT DISTINCT w.newer_id AS id FROM (${waitingPartsSql()}) w
@@ -1216,7 +1245,7 @@ export function decideKeyModels(key: string): { decider: string; writer: string;
 
 /**
  * Whether a brain has the parts' store, and whether the role asking may read it: `has`, `reads`. The server group and
- * the worker group hold SELECT on settled_parts since 151 (db/config.mjs); a role that reads the proposals through
+ * the worker group hold SELECT on settled_parts since 151 (db/grants.mjs); a role that reads the proposals through
  * another group does not, and a status that read the parts unasked would fail where it ran before.
  * And `lists`: whether the brain holds the parts' listing (163), by the six arguments the read calls it with
  * (part-listing.ts's listParts), which a status line asks before it names --parts. A column of this one statement,
@@ -1227,6 +1256,8 @@ export function decideKeyModels(key: string): { decider: string; writer: string;
 export const PARTS_STORE_SQL = `SELECT to_regclass('public.settled_parts') IS NOT NULL AS has,
        COALESCE(has_table_privilege(to_regclass('public.settled_parts'), 'SELECT'), false) AS reads,
        to_regprocedure('public.list_settled_parts(text, integer, text, timestamptz, uuid, integer)') IS NOT NULL AS lists`;
+/** PARTS_STORE_SQL's one row: whether the store stands, whether the role may SELECT on it, and whether its listing's function does (SMD-5391). */
+export type PartsStoreRow = { has: boolean; reads: boolean; lists: boolean };
 /**
  * What a status line, or --parts itself, says on a brain that holds the parts' store and not their listing: the
  * file, and both ways to it. The listing's function is missing where the file is not applied, which a plain run

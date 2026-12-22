@@ -87,6 +87,8 @@ COPY --from=rest-client-deps /app/rest-client/node_modules /app/rest-client/node
 COPY server-portable/*.ts server-portable/package.json ./
 COPY server-portable/core ./core
 COPY server-portable/rest ./rest
+# preflight.ts's check modules (SMD-4720): the entrypoint runs preflight before the server.
+COPY server-portable/preflight ./preflight
 # The MCP server as a REST client (SMD-2287) and the client it calls the REST
 # core through, beside server-portable/, whose modules the MCP server imports
 # as ../server-portable/ (.dockerignore keeps the client's generator and the
@@ -101,23 +103,26 @@ COPY dashboard/serve.ts dashboard/package.json /app/dashboard/
 # Every plugin in the tree (SMD-2310): the registry imports each by name, and
 # OB1_PLUGINS picks which run. Tests stay out (.dockerignore).
 COPY plugins /app/plugins
-# The embedding contract and the version helpers, both imported by preflight.ts,
-# at ../db/ as in a checkout; releases.json at their parent's parent, where
+# The embedding contract, the extraction settings, the role grants, the pass
+# keys, the passes' remedies, the planner settings, the plugin logins and the
+# version helpers, each imported by preflight.ts or its modules, at
+# ../db/ as in a checkout; releases.json at their parent's parent, where
 # version.mjs resolves it, so preflight's "migrations applied beyond the
 # version the brain names" warning reads the release ranges as they stood at
 # this build's commit (SMD-1860 — before, the image carried none, and in a
 # container that warning could never fire).
 # db/: the embedding contract the server reads, and since SMD-3476 the
 # coordinator and the core passes it runs, from this image as root
-# (deploy/compose.yaml) — by name, the passes' and the servers' import graph alone, which
-# db/test-coordinator.ts holds this list to (and .dockerignore's allow-list).
-COPY db/config.mjs db/config.d.mts db/version.mjs db/version.d.mts /app/db/
+# (deploy/compose.yaml) — by name, the passes' and the servers' import graph
+# alone, which db/test-coordinator.ts holds this list to (and .dockerignore's
+# allow-list).
+COPY db/config.mjs db/config.d.mts db/extract-config.mjs db/extract-config.d.mts db/grants.mjs db/grants.d.mts db/pass-keys.mjs db/pass-keys.d.mts db/pass-remedies.mjs db/pass-remedies.d.mts db/plan-config.mjs db/plan-config.d.mts db/plugin-logins.mjs db/plugin-logins.d.mts db/version.mjs db/version.d.mts /app/db/
 # The sensitivity patterns, which plugin-sdk.ts's restrictedIn reads: a plugin
 # refuses before a model call what the core marks restricted (SMD-4721).
 COPY db/sensitivity.ts /app/db/
-COPY db/coordinator.ts db/supervise.ts db/slot-relay.ts db/sleep.ts db/extract-entities.ts db/consolidate.ts db/sync-linear.ts \
-     db/board-findings.ts db/linear-api.ts db/subject-sweep.ts db/retag.ts db/rebuild.ts db/reembed.ts db/env.ts \
-     db/cli.ts db/connect.ts db/lease.ts db/claim-loop.ts db/pass-stamp.ts db/worker-bootstrap.ts \
+COPY db/coordinator.ts db/supervise.ts db/slot-relay.ts db/sleep.ts db/extract-entities.ts db/extract-status.ts db/consolidate.ts db/consolidate-review.ts db/sync-linear.ts \
+     db/board-findings.ts db/linear-api.ts db/subject-sweep.ts db/retag.ts db/rebuild.ts db/reembed.ts db/reembed-status.ts db/env.ts \
+     db/cli.ts db/connect.ts db/lease.ts db/claim-loop.ts db/claim-run.ts db/pass-stamp.ts db/worker-bootstrap.ts \
      db/ingest-contract.ts db/ingest-linear.ts db/ingest-structure.ts db/priority-writers.ts /app/db/
 COPY releases.json /app/releases.json
 

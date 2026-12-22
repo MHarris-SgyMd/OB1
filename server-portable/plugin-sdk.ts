@@ -10,7 +10,7 @@
 
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
-import type { Scope } from "./auth.ts";
+import type { ClientScope } from "./auth.ts";
 import type { ToolName } from "./tools.ts";
 import type { CoreAnswer } from "./core/calls.ts";
 import type { ModelAnswer, ModelRefusal, ModelRequest } from "./core/model.ts";
@@ -24,8 +24,8 @@ import { sensitivityOf } from "../db/sensitivity.ts";
 export { z };
 export type { PluginSql, PriorityScale, ModelAnswer, ModelRefusal, ModelRequest };
 
-/** The scope an operation needs, as a core tool's group: read, capture, or write (a forwarder's key is no caller). */
-export type PluginScope = Exclude<Scope, "forward">;
+/** The scope an operation needs, as a core tool's group: read, capture, or write (a service's key is no caller's). */
+export type PluginScope = ClientScope;
 
 /** An input or an output: a zod object's shape, each field its own schema — the form core/schemas.ts gives a tool's input. */
 export type Shape = Record<string, z.ZodType>;
@@ -55,9 +55,21 @@ export type Trust = "ingested" | "agent" | "operator";
  * captures, declaring `declared`, is stamped with (SMD-2690 PR 4) — the
  * database's own rule, the declaration capped at the key's kind, the kind
  * when none is declared, null for an unclassified key that declares none.
- * What to weigh before writing over another's thought.
+ * What to weigh before writing over another's thought. And `kind()`, the
+ * kind the registry gives the caller by its agent id alone, as the core's
+ * operator-only writes read it: null with no agent id (a name lends no kind,
+ * SMD-2608) or none classified. What to ask before an act only an operator
+ * may take (SMD-3982: agent-memory's confirm). `unattributed` says why a key
+ * has no agent id when the registry failed to give one (unreachable,
+ * misconfigured, refused: auth.ts's agentUnresolved): its kind is then
+ * unknown, not none, and an operator-only act answers as the core's
+ * unattributedAs does rather than "not an operator". Absent for a caller
+ * with an id, and for one that has none by design (a hook's).
  */
-export type Caller = { readonly name: string; readonly scope: PluginScope; readonly agentId?: string; trust(declared?: Trust | null): Promise<Trust | null> };
+export type Caller = {
+  readonly name: string; readonly scope: PluginScope; readonly agentId?: string; readonly unattributed?: "unreachable" | "misconfigured" | "refused";
+  trust(declared?: Trust | null): Promise<Trust | null>; kind(): Promise<Trust | null>;
+};
 
 /** A core call's refusal from the gate, before the core: the caller's key may not call that operation. */
 export type CallForbidden = { ok: false; refusal: { code: "FORBIDDEN"; retryable: false; needs: string } };

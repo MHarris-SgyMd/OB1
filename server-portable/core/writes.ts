@@ -20,12 +20,14 @@ import { decideCalls, type EgressSubject } from "../egress.ts";
 import { UUID_RE, type ActorStamp, type Citation, type ForgetEvidence, type ForgetResult, type RecaptureLabel, type ThoughtStore } from "../store.ts";
 import { canRead, type Principal } from "../auth.ts";
 import { citeRows, type Ctx } from "./context.ts";
-import { EVIDENCE_LIMITS, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, META_VALUE_MAX, TICKET_META_KEYS, ok, refuse, type MetadataProblem, type Outcome, type Refusal } from "./refusal.ts";
+import { supportUnavailable, type SupportRecordInput, type SupportWrite } from "../support.ts";
+import { EVIDENCE_LIMITS, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, META_VALUE_MAX, SOURCE_RE, TICKET_META_KEYS, ok, refuse, type MetadataProblem, type Outcome, type Refusal } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
 import { isoTime } from "./since.ts";
 import { PASS_SETTLED_PREFIX } from "../consolidate.ts";
 import type { Reviewer } from "../proposal-review.ts";
-import { faultCode, sqlState } from "../sqlstate.ts";
+import type { PartWriterFlag } from "../part-review.ts";
+import { faultCode, readFailedLine, sqlState } from "../sqlstate.ts";
 import { isRecord } from "../is-record.ts";
 
 // A caller-set metadata key (SMD-2014): lower-case, starts with a letter, 2-40
@@ -57,6 +59,88 @@ const META_KEY_RE = /^[a-z][a-z0-9_]{1,39}$/;
  * of a closed ticket's claims trusts (migration 118), so a key that could write one could end other keys' claims.
  */
 const IMPORTER_SOURCES: ReadonlySet<string> = new Set<string>(["linear"]);
+/**
+ * A plugin's labels on a thought (SMD-5384). Each plugin of the tree (`plugins`, Ctx.pluginNames: the registry's,
+ * whether or not this brain runs it, less core/index.ts's LABEL_FREE_PLUGINS) owns:
+ * - its name as a source: a capture's `source`, a patch's, or the text of any other key a reader takes for `source`
+ *   (`Source`, `source_`, a nested `source`), a string or a list of them;
+ * - its name with hyphens made underscores as a metadata key, alone or before `_` (`agent_memory`,
+ *   `agent_memory_provenance`), at any depth.
+ * A reader takes either as that plugin's word, so only that plugin's own ctx.call writes one (`caller`:
+ * CallOptions.plugin, set by the core from the manifest, never by the caller). Each function here answers the owning
+ * plugin, or undefined when none owns the label or the owner is the caller. The longest name wins, so one plugin's
+ * name starting another's takes nothing of it. Labels are compared folded (`labelFold`), since a patch's keys, a
+ * capture's nested ones and a source's text are held to no shape.
+ */
+function sourceOwner(plugins: readonly string[], source: string, caller: string | undefined): string | undefined {
+  const folded = labelFold(source);
+  const owner = foldedNames(plugins).find((p) => p.own === folded)?.name;
+  return owner === caller ? undefined : owner;
+}
+function keyOwner(plugins: readonly string[], folded: string, caller: string | undefined): string | undefined {
+  let owner: string | undefined;
+  for (const { name, own } of foldedNames(plugins)) {
+    if ((folded === own || folded.startsWith(`${own}_`)) && name.length > (owner?.length ?? 0)) owner = name;
+  }
+  return owner === caller ? undefined : owner;
+}
+/** The plugins' names folded once per list (review pass 3: each key folded every name again, eleven times over). */
+const FOLDED_NAMES = new WeakMap<readonly string[], { name: string; own: string }[]>();
+function foldedNames(plugins: readonly string[]): { name: string; own: string }[] {
+  let folded = FOLDED_NAMES.get(plugins);
+  if (!folded) FOLDED_NAMES.set(plugins, folded = plugins.map((name) => ({ name, own: labelFold(name) })));
+  return folded;
+}
+/**
+ * The label one key and its value make: a key under a plugin's name, or a key a reader takes for `source` whose text,
+ * or any text in a list it holds, names a plugin. A patch's own top-level `source` is held to its alphabet before
+ * this; anywhere else it is a key like another.
+ */
+function labelOwner(plugins: readonly string[], key: string, value: unknown, caller: string | undefined): string | undefined {
+  const folded = labelFold(key); // once: keyOwner and the `source` test read the same fold
+  return keyOwner(plugins, folded, caller) ?? (folded === "source" ? sourceTextOwner(plugins, value, caller) : undefined);
+}
+/** The plugin a source's value names: the text itself, or any text in a list, lists in lists included; an object's keys are walked as keys. */
+function sourceTextOwner(plugins: readonly string[], value: unknown, caller: string | undefined): string | undefined {
+  const stack: unknown[] = [value];
+  while (stack.length) {
+    const v = stack.pop();
+    if (typeof v === "string") {
+      const owner = sourceOwner(plugins, v, caller);
+      if (owner !== undefined) return owner;
+    } else if (Array.isArray(v)) for (const x of v) stack.push(x); // a loop, not a spread: a long list would pass too many arguments
+  }
+  return undefined;
+}
+/**
+ * The label at any depth of a metadata value: a nested object's keys are shown to a reader as a top-level key's are.
+ * Walked without recursion, as patchTextProblem walks, a patch's depth being the caller's.
+ */
+function nestedKeyOwner(plugins: readonly string[], value: unknown, caller: string | undefined): string | undefined {
+  const stack: unknown[] = [value];
+  while (stack.length) {
+    const v = stack.pop();
+    if (v === null || typeof v !== "object") continue;
+    for (const [name, x] of Object.entries(v)) {
+      const owner = Array.isArray(v) ? undefined : labelOwner(plugins, name, x, caller);
+      if (owner !== undefined) return owner;
+      stack.push(x);
+    }
+  }
+  return undefined;
+}
+/**
+ * A label as a reader takes it: compatibility forms made one (NFKC); characters that show nothing dropped (format and
+ * default-ignorable characters: a zero-width space, a soft hyphen, a variation selector, a combining grapheme joiner,
+ * a Hangul filler); a camel-case word break made a separator, a run of capitals before a word's included
+ * (`AGENTMemory`); case ignored; every run of anything but letters and digits one `_` (a dash, a minus sign, a dot, a
+ * colon, a space); separators at either end dropped. A letter from another script that looks like a Latin one is not
+ * folded: no list of those is complete.
+ */
+function labelFold(label: string): string {
+  return label.normalize("NFKC").replace(/[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, "").replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, "$1_$2").replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, "$1_$2")
+    .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "_").replace(/^_+|_+$/g, "");
+}
 // `evidence` is append_thought_evidence's list (SMD-2690): with nested values a capture could otherwise plant entries
 // fetch shows as evidence, or fill the list so every append is refused (SMD-4769).
 export const RESERVED_META: ReadonlySet<string> = new Set<string>([...TAG_KEYS, "source", "actor_kind", "actor_name", "trust", "embedding_model", "metadata_extraction_failed", "client_key", "evidence"]);
@@ -121,9 +205,9 @@ function patchTextProblem(patch: Record<string, unknown>): Refusal | null {
  * write). The bound is this capture's: a write key's re-capture of a text merges these keys onto the row's (080), as
  * it always has.
  */
-function metadataProblem(metadata: Record<string, unknown> | undefined, reader: boolean): Refusal | null {
+function metadataProblem(metadata: Record<string, unknown> | undefined, reader: boolean, plugins: readonly string[], plugin: string | undefined): Refusal | null {
   if (metadata === undefined) return null;
-  const at = (problem: MetadataProblem, rest: { key?: string; count?: number; length?: number } = {}): Refusal => ({ code: "REFUSED_METADATA_SHAPE", retryable: false, problem, ...rest });
+  const at = (problem: MetadataProblem, rest: { key?: string; count?: number; length?: number; plugin?: string } = {}): Refusal => ({ code: "REFUSED_METADATA_SHAPE", retryable: false, problem, ...rest });
   const keys = Object.keys(metadata);
   if (keys.length > META_KEYS_MAX) return at("too_many_keys", { count: keys.length });
   for (const k of keys) {
@@ -131,6 +215,8 @@ function metadataProblem(metadata: Record<string, unknown> | undefined, reader: 
     if (RESERVED_META.has(k)) return at("reserved_key", { key: k });
     if (!reader && TICKET_META.has(k)) return at("ticket_key", { key: k });
     const v = metadata[k];
+    const owner = labelOwner(plugins, k, v, plugin);
+    if (owner !== undefined) return at("plugin_key", { key: k, plugin: owner });
     if (SCALAR_META.has(k)) {
       // `kind`'s own rule first, over the type and the length: a kind is a word, so a number, a list or one of 41 to 200
       // characters was told another key's rule and then refused by this one (review passes 2, 3).
@@ -143,6 +229,11 @@ function metadataProblem(metadata: Record<string, unknown> | undefined, reader: 
   }
   const bytes = Buffer.byteLength(JSON.stringify(metadata), "utf8");
   if (bytes > META_BYTES_MAX) return at("too_large", { length: bytes });
+  // Nested keys last (review pass 3): walked once the depth and the size are held, never over a body of any size.
+  for (const k of keys) {
+    const owner = nestedKeyOwner(plugins, metadata[k], plugin);
+    if (owner !== undefined) return at("plugin_key", { key: k, plugin: owner });
+  }
   return null;
 }
 
@@ -220,6 +311,13 @@ export type Captured = {
    */
   keyed?: "matched" | "recaptured" | "recorded" | "held";
   heldKey?: string;
+  /**
+   * The support record's write (SMD-3896 PR 2, migration 173), made after the thought's in a write of its own:
+   * record_support's answer — written, replaced or unchanged, or refused — or the server's UNAVAILABLE where it gave
+   * none this server reads, the thought standing either way. Null when the capture sent no `support`, and when a
+   * client_key matched a thought holding other text, which writes nothing.
+   */
+  support: SupportWrite | null;
 };
 
 /**
@@ -231,7 +329,7 @@ function keyMatched(id: string, chatBase: string): Captured {
   return {
     id, existed: true, reader: true, tags: {},
     embeddings: { allowed: false, reason }, chat: { allowed: false, reason, base: chatBase },
-    chunks: 0, contextFailures: 0, headWindow: null, recapture: null, keyed: "matched",
+    chunks: 0, contextFailures: 0, headWindow: null, recapture: null, keyed: "matched", support: null,
   };
 }
 
@@ -248,7 +346,7 @@ export function captureCallSeconds(cfg: Pick<EmbedConfig, "timeoutMs" | "chunkCo
   return Math.max(rounds * cfg.timeoutMs, jev ? requestTimeoutMs(jev, 1) : 0) / 1000;
 }
 
-export async function capture(ctx: Ctx, principal: Principal, { content, derived_from, supersedes, source, trust, metadata: clientMetadata, client_key }: Input<"capture_thought">): Promise<Outcome<Captured>> {
+export async function capture(ctx: Ctx, principal: Principal, { content, derived_from, supersedes, source, trust, metadata: clientMetadata, client_key, support }: Input<"capture_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Captured>> {
   // What a key that cannot read is told and allowed — decided once here
   // and read below, in the catch too (fifth review pass: six scattered
   // canRead tests; sixth: one survived in the catch).
@@ -269,10 +367,13 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
     // A caller `metadata` key that names a server-owned one, or a bad shape,
     // is refused BEFORE the two model calls are paid for (SMD-2014), as the
     // pointer shapes above are.
-    const badMetadata = metadataProblem(clientMetadata, reader);
+    const badMetadata = metadataProblem(clientMetadata, reader, ctx.pluginNames, opts.plugin);
     if (badMetadata) return refuse(badMetadata);
-    // The board's own label, which its importers write through the store (SMD-3600), after the metadata's refusals.
+    // The board's own label, which its importers write through the store (SMD-3600), after the metadata's refusals;
+    // and a plugin's name, which only its own ctx.call writes (SMD-5384).
     if (IMPORTER_SOURCES.has(origin)) return refuse({ code: "REFUSED_SOURCE_RESERVED", retryable: false, source: origin });
+    const sourcePlugin = sourceOwner(ctx.pluginNames, origin, opts.plugin);
+    if (sourcePlugin !== undefined) return refuse({ code: "REFUSED_SOURCE_RESERVED", retryable: false, source: origin, plugin: sourcePlugin });
     // The client's idempotency key (SMD-3314): a key that can read only, as
     // the reply to a key that names a thought already would tell a
     // capture-only key whether an id exists (SMD-1298's rule).
@@ -282,6 +383,10 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
       if (!UUID_RE.test(client_key)) return refuse({ code: "REFUSED_CLIENT_KEY_SHAPE", retryable: false, value: client_key });
       clientKey = client_key.toLowerCase();
     }
+    // A support record (SMD-3896 PR 2): a key that can read only, as client_key above — record_support's answers
+    // (SOURCE_NOT_FOUND, SOURCE_MOVED…) would tell a capture-only key whether a thought exists (the maintainer,
+    // 2026-12-18). Refused before any model call, so nothing is written. Its derived_from stays open to it, trimmed.
+    if (support !== undefined && !reader) return refuse({ code: "REFUSED_SUPPORT_SCOPE", retryable: false });
     // A reader's names resolve on this brain (SMD-3314): the thought with
     // that id, else the one keeping it as its client_key — so a write copied
     // from another brain names its thoughts as that brain did. One read for
@@ -290,10 +395,19 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
     // A key naming a thought that holds this very text is a re-capture of it:
     // it goes on as one, without the key, so the copy takes what the first
     // brain's re-capture merged (080) rather than nothing (review pass 1).
+    // A support record's sources are named so too (SMD-3896 PR 2, review pass 1), as derived_from's are: only a
+    // reader sends one (refused above otherwise).
     let recaptureOfKeyed = false;
-    if (reader && (clientKey !== undefined || supersedes !== undefined || derived_from?.length)) {
+    if (reader && (clientKey !== undefined || supersedes !== undefined || derived_from?.length || support !== undefined)) {
       const store = await ctx.store();
-      const named = await store.thoughtsNamed([...(clientKey ? [clientKey] : []), ...(supersedes !== undefined ? [supersedes] : []), ...(derived_from ?? [])]);
+      const named = await store.thoughtsNamed([...(clientKey ? [clientKey] : []), ...(supersedes !== undefined ? [supersedes] : []), ...(derived_from ?? []), ...(support?.entries.map((e) => e.source_id) ?? [])]);
+      // The record's sources named first, and its once-in-a-set rule asked again on the names (review pass 2): an id and
+      // a client_key can name one thought, which the schema could not see. Refused before anything is written.
+      if (support) {
+        support = sourcesNamed(support, named);
+        const twice = supportTwice(support);
+        if (twice) return refuse(twice);
+      }
       const matched = clientKey !== undefined ? named.get(clientKey) : undefined;
       if (matched) {
         if ((await store.keyAtText(content))?.id !== matched) return ok(keyMatched(matched, ctx.embedConfig().chat.base));
@@ -652,6 +766,12 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
       const proposedItems = await proposeActionItems(ctx, principal, captured.id, metadata as Record<string, unknown>);
       await stateInferred(ctx, principal, captured.id, proposedItems, inferred);
     }
+    // The support record (SMD-3896 PR 2), on the thought this capture landed on, new or a re-capture: after the
+    // thought's write, in a write of its own (writeSupport). A key that cannot read was refused one above. Without a
+    // fingerprint of its own the record names this text's, the one the capture wrote or found (review pass 1): an edit
+    // landing between the two writes refuses it THOUGHT_MOVED rather than having it stamped on the edited text.
+    const supportWrite = support !== undefined ? await writeSupport(ctx, principal, captured.id, support, "capture_thought", content) : null;
+    if (supportWrite) await ctx.logActions(principal, supportWrite.cites);
 
     // What a key that cannot read may be told about the row: not whether
     // the text was already a thought, nor what it points at (first review
@@ -686,6 +806,7 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
       ...(vectorFailed ? { vectorFailed: { ...vectorFailed, base: cfg.embeddings.base } } : {}),
       ...(keyed ? { keyed } : {}),
       ...(heldKey ? { heldKey } : {}),
+      support: supportWrite?.support ?? null,
     });
   } catch (err: unknown) {
     const msg = (err as Error)?.message ?? "";
@@ -730,6 +851,73 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
     // The store did not answer as itself — down, a missing function, a front
     // returning 401: the MCP layer says STORE_UNAVAILABLE (SMD-1978).
     throw err;
+  }
+}
+
+/**
+ * A support record's sources by name (SMD-3896 PR 2, review pass 1), as a reader's derived_from is named (SMD-3314):
+ * the thought with that id, else the one keeping it as its client_key; a name that is neither goes on as given, for
+ * record_support to refuse SOURCE_NOT_FOUND. `named` is thoughtsNamed's answer for the record's ids.
+ */
+function sourcesNamed(record: SupportRecordInput, named: Map<string, string>): SupportRecordInput {
+  return { ...record, entries: record.entries.map((e) => ({ ...e, source_id: named.get(e.source_id.toLowerCase()) ?? e.source_id })) };
+}
+
+/**
+ * The schema's once-in-a-set rule (schemas.ts SUPPORT_INPUT) asked again once the sources are named (review pass 2): an
+ * entry naming a thought by its id and another by the client_key it keeps passed the schema, which reads the names as
+ * sent, and record_support refused the record BAD_RECORD after the thought was written. Refused as the schema refuses:
+ * REFUSED_INPUT, the entry's path and the schema's words, before anything is written. A contradicting source is in no
+ * set, so it is named once among those.
+ */
+function supportTwice(record: SupportRecordInput): Extract<Refusal, { code: "REFUSED_INPUT" }> | null {
+  const seen = new Set<string>();
+  for (const [i, e] of record.entries.entries()) {
+    const key = `${e.source_id.toLowerCase()}/${e.set ?? "none"}`;
+    if (seen.has(key)) {
+      return { code: "REFUSED_INPUT", retryable: false, issues: [{ path: `support.entries.${i}.source_id`, message: `a source is named once in a set: entry ${i} names it again in ${e.set == null ? "no set" : `set ${e.set}`}, by its id or the client_key it keeps` }] };
+    }
+    seen.add(key);
+  }
+  return null;
+}
+
+/** The tool a support record is written beside, which names its cites (`<writer>/support`). */
+type SupportWriter = "capture_thought" | "update_thought" | "capture_deliverable";
+
+/**
+ * A thought's support record (SMD-3896 PR 2, migration 173), written after the thought's own write in a short write of
+ * its own (the maintainer, 2026-12-18): a capture stays one statement, and record_support's locks (the supersession
+ * advisory lock, then the rows) are never taken inside it. The store sets the key's envelope, its scope stated, so the
+ * record's writer is the key; `textWritten`, the text the call's own write wrote, names the record's fingerprint where
+ * it names none. record_support's refusals are values beside the write that stands: the thought was written, and the
+ * reply says why the record was not. A record the brain wrote names each source as a cite (SMD-1719),
+ * `<writer>/support`, as a fresh row's derived_from does: a pointer the database accepted. One unchanged wrote nothing
+ * and cites nothing, as a re-capture's derived_from cites nothing. A raise is the caller's: supportAlone's, where the
+ * record is the whole call. Beside a write that landed, writeSupport below turns it into a value.
+ */
+async function recordSupportOf(ctx: Ctx, principal: Principal, thought: string, record: SupportRecordInput, writer: SupportWriter, textWritten?: string) {
+  const support = await (await ctx.store()).recordSupport({ thought, record, actor: actorOf(ctx, principal), scope: writerScope(principal), ...(textWritten !== undefined ? { textWritten } : {}) });
+  const cites = support.ok && !support.unchanged ? citeRows(writer, { support: record.entries.map((e) => e.source_id) }) : [];
+  return { support, cites };
+}
+
+/**
+ * The support record beside a write that landed (review pass 1, the maintainer's rule that the thought stands): a
+ * raise of the record's write — the store down, a brain before 173, a role without the support group, an answer this
+ * server does not read — is the value UNAVAILABLE, not the call's fault. Unturned, it answered a committed capture
+ * STORE_UNAVAILABLE and a committed edit FAILED, skipping the edit's log rows, and a client retrying the edit with the
+ * same if_unchanged_since was refused a stale read of its own write. The value is supportUnavailable's (support.ts):
+ * its reason one of the server's words (SupportFault), retryable for a fault of the store's alone (review pass 2); the
+ * error itself goes to the server's log, as other faults beside a write do. capture_deliverable writes its record
+ * through here too, after the deliverable is recorded (SMD-3896 PR 3).
+ */
+export async function writeSupport(ctx: Ctx, principal: Principal, thought: string, record: SupportRecordInput, writer: SupportWriter, textWritten?: string): Promise<{ support: SupportWrite; cites: ReturnType<typeof citeRows> }> {
+  try {
+    return await recordSupportOf(ctx, principal, thought, record, writer, textWritten);
+  } catch (e) {
+    console.error(readFailedLine(`${writer}: the support record of thought ${thought} was not written, the thought's own write standing`, e));
+    return { support: supportUnavailable(e), cites: [] };
   }
 }
 
@@ -792,6 +980,10 @@ export type Updated = {
   headWindow: HeadWindow | null;
   /** The gate's reason when it refused the embedding call (SMD-1903). */
   noVectorReason?: string;
+  /** The support record's write (SMD-3896 PR 2), after the edit's, or alone; null when the edit sent no `support`. */
+  support: SupportWrite | null;
+  /** The edit sent `support` alone: the thought itself was not written, and `updatedAt` is not given. */
+  supportOnly?: true;
 };
 
 /**
@@ -844,8 +1036,9 @@ export async function targetNamed(ctx: Ctx, principal: Principal, name: string):
   return id && id !== name.toLowerCase() ? { id, byClientKey: name.toLowerCase() } : { id: name };
 }
 
-export async function updateThought(ctx: Ctx, principal: Principal, { id: name, content, metadata_patch, if_unchanged_since, supersedes }: Input<"update_thought">): Promise<Outcome<Updated>> {
-  if (content === undefined && metadata_patch === undefined && supersedes === undefined) return refuse({ code: "REFUSED_NOTHING_TO_UPDATE", retryable: false });
+export async function updateThought(ctx: Ctx, principal: Principal, { id: name, content, metadata_patch, if_unchanged_since, supersedes, support }: Input<"update_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Updated>> {
+  // A support record alone is an update (SMD-3896 PR 2): of the record, not of the thought.
+  if (content === undefined && metadata_patch === undefined && supersedes === undefined && support === undefined) return refuse({ code: "REFUSED_NOTHING_TO_UPDATE", retryable: false });
   // The shape here, as the two named refusals are; the function would raise on
   // it, and a raised message reads as a failure rather than a refusal. The
   // string "null" is not a clear — clearing is JSON null, and a client that
@@ -860,13 +1053,42 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   // Text jsonb cannot hold, as capture's `metadata` is refused it (SMD-2534), before the embedding a change of text pays.
   const badPatch = metadata_patch !== undefined ? patchTextProblem(metadata_patch) : null;
   if (badPatch) return refuse(badPatch);
+  // A patch's source is the origin label a capture's is (SMD-5384 review pass 2): its alphabet, trimmed and lower-cased,
+  // or null to clear it. Any other value (a list, an object, `agent-memory.`) passed every check below, and a reader
+  // took it as the label it spells.
+  if (metadata_patch !== undefined && Object.hasOwn(metadata_patch, "source") && metadata_patch.source !== null
+      && (typeof metadata_patch.source !== "string" || !SOURCE_RE.test(metadata_patch.source.trim().toLowerCase()))) {
+    return refuse({ code: "REFUSED_METADATA_SHAPE", retryable: false, problem: "bad_source", key: "source" });
+  }
+  // …and stored as it was held (review pass 4): ` MCP ` was checked as `mcp` and kept as sent, which an egress
+  // policy's `source:` term, reading it exactly, missed.
+  const patchSource = metadata_patch !== undefined && typeof metadata_patch.source === "string" ? metadata_patch.source.trim().toLowerCase() : undefined;
+  if (patchSource !== undefined) metadata_patch = { ...metadata_patch, source: patchSource };
   // The board's label is its importers' (SMD-3600), by a patch as by a capture: a key's own row relabelled so would be a
   // ticket row board-sync's release trusts (review pass 2).
-  const patchSource = metadata_patch !== undefined && typeof metadata_patch.source === "string" ? metadata_patch.source.trim().toLowerCase() : undefined;
   if (patchSource !== undefined && IMPORTER_SOURCES.has(patchSource)) return refuse({ code: "REFUSED_SOURCE_RESERVED", retryable: false, source: patchSource });
+  // A plugin's labels are its own by a patch too (SMD-5384): its name as the source, and every key under its prefix,
+  // whatever the value, null included, as a capture's keys are refused whatever theirs. A patch may still set another
+  // source on a plugin's thought, which makes it claim less, not more. A patch's keys are held to no shape, so one is
+  // named back only when it has a metadata key's (as patchTextProblem's are).
+  const patchPlugin = patchSource !== undefined ? sourceOwner(ctx.pluginNames, patchSource, opts.plugin) : undefined;
+  if (patchSource !== undefined && patchPlugin !== undefined) return refuse({ code: "REFUSED_SOURCE_RESERVED", retryable: false, source: patchSource, plugin: patchPlugin });
+  for (const [key, value] of metadata_patch !== undefined ? Object.entries(metadata_patch) : []) {
+    if (key === "source") continue; // answered above: a string, by its owner; anything else but null, bad_source
+    const owner = labelOwner(ctx.pluginNames, key, value, opts.plugin) ?? nestedKeyOwner(ctx.pluginNames, value, opts.plugin);
+    if (owner !== undefined) return refuse({ code: "REFUSED_METADATA_SHAPE", retryable: false, problem: "plugin_key", plugin: owner, ...(META_KEY_RE.test(key) ? { key } : {}) });
+  }
   // The thought and the pointer, each by id else by client_key (SMD-3314).
   const { id, byClientKey } = await targetNamed(ctx, principal, name);
   if (typeof supersedes === "string") supersedes = (await targetNamed(ctx, principal, supersedes)).id;
+  // The record's sources so too, in one read (review pass 1), as capture's are.
+  if (support !== undefined && canRead(principal)) support = sourcesNamed(support, await (await ctx.store()).thoughtsNamed(support.entries.map((e) => e.source_id)));
+  // …and its once-in-a-set rule asked again on the names (review pass 2), before the thought or the record is written.
+  const twice = support !== undefined ? supportTwice(support) : null;
+  if (twice) return refuse(twice);
+  if (support !== undefined && content === undefined && metadata_patch === undefined && supersedes === undefined) {
+    return supportAlone(ctx, principal, { id, byClientKey, support, ifUnchangedSince: if_unchanged_since });
+  }
 
   // Only re-embed when the text actually changed. A metadata-only edit
   // must not spend two model calls, nor risk replacing a good vector.
@@ -910,6 +1132,16 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
       console.error(`update_thought: the embedding provider at ${shownBase(cfg.embeddings)} ${refused.retryable ? `was unavailable: ${refused.detail}` : `refused the edit's embedding: ${providerLogWords(e, cfg.embeddings)}`}`);
       return refuse(refused);
     }
+  }
+
+  // The version the record names where it names none (review pass 1), so an edit landing between the two writes
+  // refuses it THOUGHT_MOVED rather than having it stamped on the edited text: a change of text's own, hashed beside
+  // the record's write (update_thought's answer carries no fingerprint, and a read there would see the other edit);
+  // an edit that leaves the text, the version read just before it, which a text moved since refuses all the same.
+  let supportRecord = support;
+  if (support !== undefined && support.fingerprint === undefined && content === undefined) {
+    const version = await (await ctx.store()).thoughtVersion(id);
+    if (version) supportRecord = { ...support, fingerprint: version.fingerprint };
   }
 
   let result: Awaited<ReturnType<ThoughtStore["updateThought"]>>;
@@ -963,9 +1195,14 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   // re-capture note sends the caller down. The function accepted the
   // pointer (a ghost or a loop was refused above), so it is a cite of the
   // SUPERSEDED id; the edited id stays "opened". One batch, one round trip.
+  // The support record (SMD-3896 PR 2), after the edit, in a write of its own (writeSupport): on a change of text,
+  // a fingerprint it names must be the new text's. Its sources' cites, a record written's alone, ride the edit's
+  // batch, which is logged whether or not the record was written: the edit stands either way (review pass 1).
+  const supportWrite = supportRecord !== undefined ? await writeSupport(ctx, principal, id, supportRecord, "update_thought", content) : null;
   await ctx.logActions(principal, [
     { tool: "update_thought", targetId: id },
     ...(typeof supersedes === "string" ? citeRows("update_thought", { supersedes }) : []),
+    ...(supportWrite?.cites ?? []),
   ]);
 
   return ok({
@@ -998,6 +1235,36 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
     ...(result.fingerprintHeldBy ? { fingerprintHeldBy: result.fingerprintHeldBy } : {}),
     headWindow: headWindowOf(embedded),
     ...(gate && !gate.embeddings.allowed ? { noVectorReason: gate.embeddings.reason } : {}),
+    support: supportWrite?.support ?? null,
+  });
+}
+
+/**
+ * update_thought with `support` alone (SMD-3896 PR 2): the record is written and the thought is not, so no embedding
+ * and no update_thought call. if_unchanged_since guards the thought as it stands, read and compared at milliseconds as
+ * update_thought compares it (148): a thought written since is a stale read, as an edit's would be. The check and the
+ * write are two statements, so the record names the version the check read where it names none (review pass 1): an
+ * edit landing between them refuses it THOUGHT_MOVED. A thought that is not there is refused as an edit of one is,
+ * NOT_FOUND, whether record_support says it never was or was forgotten (an edit's update_thought answers a forgotten
+ * id NOT_FOUND too). Every other refusal of the record's is a value, as beside an edit. A raise is the call's fault:
+ * nothing else was written, so it is not turned into a value as it is beside a write that stands. A record written
+ * or unchanged is an edit's open of the thought (034); one written is a cite of each source too.
+ */
+async function supportAlone(ctx: Ctx, principal: Principal, a: { id: string; byClientKey?: string; support: SupportRecordInput; ifUnchangedSince?: string }): Promise<Outcome<Updated>> {
+  let record = a.support;
+  if (a.ifUnchangedSince !== undefined) {
+    const version = await (await ctx.store()).thoughtVersion(a.id);
+    if (!version) return refuse({ code: "NOT_FOUND", retryable: false, id: a.id });
+    const given = new Date(isoTime(a.ifUnchangedSince, false) ?? a.ifUnchangedSince).getTime();
+    if (version.at !== null && new Date(version.at).getTime() > given) return refuse({ code: "REFUSED_STALE_READ", retryable: false, id: a.id, currentUpdatedAt: new Date(version.at).toISOString() });
+    if (record.fingerprint === undefined) record = { ...record, fingerprint: version.fingerprint };
+  }
+  const { support, cites } = await recordSupportOf(ctx, principal, a.id, record, "update_thought");
+  if (!support.ok && (support.error === "THOUGHT_NOT_FOUND" || support.error === "FORGOTTEN")) return refuse({ code: "NOT_FOUND", retryable: false, id: a.id });
+  if (support.ok) await ctx.logActions(principal, [{ tool: "update_thought", targetId: a.id }, ...cites]);
+  return ok({
+    id: a.id, ...(a.byClientKey ? { byClientKey: a.byClientKey } : {}),
+    contentChange: null, metadataMerged: false, contextFailures: 0, headWindow: null, support, supportOnly: true,
   });
 }
 
@@ -1073,6 +1340,9 @@ export async function forgetThought(ctx: Ctx, principal: Principal, { id: name, 
   let first: { id: string; key: string | null; result: Extract<ForgetResult, { ok: true }> } | undefined;
   let refused: { id: string; result: Extract<ForgetResult, { ok: false }> } | undefined;
   const also: string[] = [];
+  // Every copy's support dependents (181, SMD-5472): the ledger keeps irreproducible[] for each copy, but nothing keeps
+  // these, so the reply carries the union or they are lost (review pass 1).
+  const resting = new Set<string>();
   const missed: NonNullable<Forgotten["notForgotten"]> = [];
   // Refused before the first thought forgotten, holding its text: named too if a later one is (review pass 5).
   const heldBefore: { id: string; code: string }[] = [];
@@ -1081,7 +1351,7 @@ export async function forgetThought(ctx: Ctx, principal: Principal, { id: name, 
       // The thought's own key before its forget redacts it: the reply names it.
       const key = canRead(principal) ? await store.clientKeyOf(id) : null;
       const r = await store.forgetThought({ id, actor, detach });
-      if (r.ok) { first = { id, key, result: r }; missed.push(...heldBefore); continue; }
+      if (r.ok) { first = { id, key, result: r }; for (const t of r.supportDependents) resting.add(t); missed.push(...heldBefore); continue; }
       // A refusal that leaves a text here outranks FORGOTTEN, which outranks NOT_FOUND: a call sent again after a
       // partial forget, its first thought forgotten already, answers what still holds the text, never "nothing is
       // left" (review pass 4).
@@ -1094,7 +1364,7 @@ export async function forgetThought(ctx: Ctx, principal: Principal, { id: name, 
     // is said rather than lost; one forgotten already, or no longer there, is nothing left.
     try {
       const r = await store.forgetThought({ id, actor, detach });
-      if (r.ok) also.push(id);
+      if (r.ok) { also.push(id); for (const t of r.supportDependents) resting.add(t); }
       else if (r.error !== "NOT_FOUND" && r.error !== "FORGOTTEN") missed.push({ id, code: r.error });
     } catch (e) {
       // FAILED, its SQLSTATE beside it: a code is a word the reply's values keep (review pass 3: 57P01 read null).
@@ -1118,6 +1388,7 @@ export async function forgetThought(ctx: Ctx, principal: Principal, { id: name, 
   const { ok: _ok, ...evidence } = first.result;
   return ok({
     ...evidence,
+    supportDependents: [...resting].sort(),
     ...(first.id !== lower ? { byClientKey: lower } : {}),
     ...(first.key && first.key !== lower ? { clientKey: first.key } : {}),
     ...(also.length ? { alsoForgotten: also } : {}),
@@ -1262,8 +1533,8 @@ export type ProposalReviewCode = "NOT_FOUND" | "REFUSED_EDITED_SINCE" | "REFUSED
  * --accept/--reject over the contract, open to any write key, agents
  * included (the maintainer's call, 2026-10-26) — the row records who decided
  * (114). Its checks are the CLI's, each refused by name, and `force` waives
- * on an accept what --force waives: a text edited since judged (a stale row's
- * is one), a lineage pair, a WRITER flag.
+ * on an accept what --force waives: a text edited since judged (as a stale
+ * row's most often is), a lineage pair, a WRITER flag.
  */
 export async function reviewSupersessionProposal(ctx: Ctx, principal: Principal, { id, decision, direction, note, force }: Input<"review_supersession_proposal">): Promise<Outcome<ProposalReview, ProposalReviewCode>> {
   // The CLI's argument rules (reviewProblem): a reject takes neither a
@@ -1308,6 +1579,75 @@ export async function reviewSupersessionProposal(ctx: Ctx, principal: Principal,
     lapsed: r.lapsed ?? [],
     reviewer: r.reviewer === "no-114" ? null : r.reviewer ?? null, reviewerRecorded: r.reviewer !== "no-114",
     writersUnread: r.writers === "no-094", caller: principal.name,
+  });
+}
+
+/**
+ * A settled part's decision (SMD-4446 PR 3b-2): the status it left and the one it replaced, the time of the decision
+ * it replaced (null: the part was undecided) and its own, which a caller passes back as `was_at` to decide the part
+ * again, and who the row records as deciding it. `forced`: an accept that waived a moved text, as the row records it
+ * (false where `force` was given and no text had moved).
+ */
+export type PartReview = {
+  id: string; decision: "accept" | "reject"; status: "accepted" | "rejected";
+  previousStatus: string; previousReviewedAt: string | null; reviewedAt: string; forced: boolean;
+  /** The WRITER flag force waived on this accept, or none (PR 3b-5). `forced` is 171's, for a moved text alone: the part's row does not record this. */
+  writerForced: PartWriterFlag | null;
+  reviewer: Reviewer | null; caller: string;
+};
+export type PartReviewCode = "NOT_FOUND" | "REFUSED_REVIEW_ARGUMENT" | "REFUSED_PART_STALE_READ" | "REFUSED_PART_ALREADY_DECIDED" | "REFUSED_EDITED_SINCE" | "REFUSED_PART_WRITER" | "REFUSED";
+
+/**
+ * Accept or reject a settled part (SMD-4446 PR 3b-2), open to any write key, the key that recorded the part included
+ * (the maintainer's answer of 2026-12-13: no bar, as a proposal's). The decision is 171's: it asks an actor, which
+ * this passes from the key, and the decision its caller read, which this requires where SQL leaves it to the
+ * caller: `was` always, and `was_at` with a decided status. An accepted part writes no thought.
+ */
+export async function reviewSettledPart(ctx: Ctx, principal: Principal, { id, decision, was, was_at: wasAt, note, force }: Input<"review_settled_part">): Promise<Outcome<PartReview, PartReviewCode>> {
+  // The argument rules, each refused by name before the store is asked. 171 raises on the two about the time, which
+  // would reach the caller as a fault.
+  if (decision === "reject" && force === true) return refuse({ code: "REFUSED_REVIEW_ARGUMENT", retryable: false, problem: "force_on_reject" });
+  const decided = was === "accepted" || was === "rejected";
+  if (decided && wasAt === undefined) return refuse({ code: "REFUSED_REVIEW_ARGUMENT", retryable: false, problem: "was_at_missing" });
+  if (!decided && wasAt !== undefined) return refuse({ code: "REFUSED_REVIEW_ARGUMENT", retryable: false, problem: "was_at_without_decision" });
+  // A string that is no uuid names no part; the function's cast would raise it as a fault.
+  if (!UUID_RE.test(id)) return refuse({ code: "NOT_FOUND", retryable: false, id });
+  const r = await (await ctx.store()).reviewSettledPart({
+    id, decision, note, force, was, ...(wasAt === undefined ? {} : { wasAt: isoTime(wasAt, false) ?? wasAt }), actor: actorOf(ctx, principal),
+  });
+  if (!r.ok) {
+    switch (r.error) {
+      case "NOT_FOUND": return refuse({ code: "NOT_FOUND", retryable: false, id });
+      case "STALE_READ": {
+        const status = r.status ?? "unknown";
+        // The part already is what this decision would make it: another reviewer made the same decision since the
+        // caller's read, and there is nothing to do (review pass 1: the refusal told the caller to read again and
+        // pass the new read, which was then refused as a decision that repeats the status). Since the read only
+        // where the caller read another status. One that read this status and gave another time is repeating the
+        // decision with a time that is not its own, and nobody need have decided since (review pass 2: it was told
+        // a reviewer had; and the two answers told a guessed time from the right one, at no cost to the guesser).
+        // That is closed for a repeat. An accept without force of a decided part at a moved text still answers
+        // EDITED_SINCE on the right time and a stale read on another, the part unchanged either way: 171 compares the
+        // read before it reads the texts (review pass 3, which read this as closing every such case).
+        if (status === (decision === "accept" ? "accepted" : "rejected")) return refuse({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id, status, sinceRead: status !== was });
+        // The function gives the time of the part's decision too. It is not passed on: the caller reads the part
+        // again, where the listing gives that time beside who decided and with what note.
+        return refuse({ code: "REFUSED_PART_STALE_READ", retryable: false, id, status, sameStatus: status === was });
+      }
+      case "ALREADY_ACCEPTED": return refuse({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id, status: "accepted", sinceRead: false });
+      case "ALREADY_REJECTED": return refuse({ code: "REFUSED_PART_ALREADY_DECIDED", retryable: false, id, status: "rejected", sinceRead: false });
+      case "EDITED_SINCE": return refuse({ code: "REFUSED_EDITED_SINCE", retryable: false, id, olderEdited: r.olderEdited === true, newerEdited: r.newerEdited === true });
+      // The store's own refusal (part-review.ts's guard), ahead of the function's: who wrote the showing thought.
+      case "WRITER": if (r.writer) return refuse({ code: "REFUSED_PART_WRITER", retryable: false, id, status: r.status ?? "pending", shownBy: r.writer.shownBy, captureOnly: r.writer.captureOnly, lowerTrust: r.writer.lowerTrust, edited: r.edited === true });
+        return refuse({ code: "REFUSED", retryable: false, error: "WRITER" });
+      // ACTOR_REQUIRED among them: a key's name is the envelope's, so the function refusing it is this server's fault to show, not a rule the caller broke.
+      default: return refuse({ code: "REFUSED", retryable: false, error: String(r.error) });
+    }
+  }
+  return ok({
+    id, decision, status: r.status, previousStatus: r.was, previousReviewedAt: r.wasAt, reviewedAt: r.reviewedAt, forced: r.forced,
+    writerForced: r.writerForced ?? null,
+    reviewer: r.reviewer, caller: principal.name,
   });
 }
 

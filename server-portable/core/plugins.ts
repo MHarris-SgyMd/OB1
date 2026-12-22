@@ -8,7 +8,7 @@
 // operation, behind the caller's own scope, with its own schema.
 
 import { z } from "zod";
-import { PLUGIN_NAME_RE } from "../../db/config.mjs";
+import { PLUGIN_NAME_RE } from "../../db/plugin-logins.mjs";
 import { PLUGINS } from "../../plugins/registry.ts";
 import type { Principal } from "../auth.ts";
 import { mayCall, scopeOf, TOOL_NAMES, type ToolName } from "../tools.ts";
@@ -304,7 +304,9 @@ export function contextFor(plugin: string, { core, principal, track }: OpDeps): 
     db: { tx: (fn) => core.pluginTx(plugin, fn) },
     caller: {
       name: principal.name, scope: principal.scope as PluginScope, ...(principal.agentId ? { agentId: principal.agentId } : {}),
+      ...(principal.agentId === undefined && principal.agentUnresolved ? { unattributed: principal.agentUnresolved } : {}),
       trust: (declared?: Trust | null) => core.trustOf(principal, declared ?? null) as Promise<Trust | null>,
+      kind: () => core.kindOf(principal) as Promise<Trust | null>,
     },
     // The brain's model, as the caller for this plugin (core/model.ts): the gate reads the caller's key and the plugin.
     model: { chat: (req) => core.pluginChat({ actor: principal.name, plugin }, req) },

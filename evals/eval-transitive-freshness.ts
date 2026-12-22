@@ -171,7 +171,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createEmbedder, resolveEmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
 import { egressRefusal } from "../db/worker-bootstrap.ts";
-import { DEMOTE_WEIGHT, refsOf, RULES, SHARE_MIN, transitiveDemotion, type Refs, type Rule, type StatusOf } from "./transitive-freshness.ts";
+import { DEMOTE_WEIGHT, refsOf, RULES, transitiveDemotion, type Refs, type Rule, type StatusOf } from "./transitive-freshness.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const LABELS_PATH = join(HERE, "fixtures", "transitive-freshness-labels.json");

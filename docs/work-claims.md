@@ -30,14 +30,14 @@ Check the ticket's work, whatever tools you have:
 
 Then read each claim you find:
 - **A claim whose id is in your worktree's `.work-claims/`** is yours, or your caller's: carry on (step 4).
-- **A live claim's work is held.** Leave it alone, and name the claim's label, holder and lease end.
+- **A live claim's work is held.** Leave it alone, and name the claim's label, holder and lease end, and its `worktree` and `branch` where it recorded them.
 - **A released claim is history.** Pass it over.
 - **A lapsed claim is free only once its work is.** Under this rule a holder lapses after a day without renewing, or a week with its PR open.
   - A lapsed claim that was never released, whose PR hasn't merged or closed, may be work paused on another machine, unpushed. Tell the user before starting.
   - So is an unmerged worktree, branch or open PR for the ticket, with a claim or without one.
   - A lapsed claim whose PR merged or closed is free, even if its branch is still there.
   - Once the user says such work is dead, they release the claim with the operator key and a reason. Or you claim exactly its ticket and piece, which takes the lapsed claim over.
-- **A live claim can be stale.** Find its PR from the branch in its label (`gh pr list --head <branch> --state all`). If that PR merged or closed, or the ticket is Done, Canceled or a Duplicate, the claim is stale: tell the user, naming its worktree if one is local. Its holder's next session there releases it, or an operator does. On a closed ticket, board-sync releases it at its next pass (SMD-3600).
+- **A live claim can be stale.** Find its PR from the branch in its label, and from its `branch` where that differs (`gh pr list --head <branch> --state all`). The label names the branch it was claimed for. The field holds the latest branch its holder or the hook recorded, which can be one checked out later in the same worktree. The claim is stale when the PR of the branch it was claimed for merged or closed, or the ticket is Done, Canceled or a Duplicate. A differing `branch` whose PR merged is a lead to check, not a verdict: the holder may have moved to the next piece's branch, or not yet. When it is stale, tell the user, naming its worktree if one is local. Its holder's next session there releases it, or an operator does. On a closed ticket, board-sync releases it at its next pass (SMD-3600).
 
 ## Step 2: claiming
 
@@ -45,7 +45,12 @@ Before you create the branch, call `claim_work` with:
 - `ticket`;
 - `piece` for one PR of several, spelled as the ticket's plan names it (`PR 1b-2`) or as `list_claims` already shows it;
 - `lease_seconds: 86400` (a day), so the claim outlasts a night waiting on the user;
-- a `label` naming your tool, machine and branch, such as `codex@laptop codex/smd-1234-short-name`.
+- a `label` naming your tool, machine and branch, such as `codex@laptop codex/smd-1234-short-name`;
+- the claim's place (SMD-5193, migration 167): `worktree`, the worktree's directory name and not a path (`calm-fox`, at most 200 characters), and `branch` (at most 255), the ones you are about to create; and `session`, your session's id (at most 100). Pass each where you know it.
+
+The place lets a reader tell whose a claim is without parsing its label: `list_claims` returns it, as do `claimed_neighbours`, `review_list` and each claim tool's reply. Pass the fields by name even when your client's tool schema doesn't list them: a client can keep a schema it fetched before the brain had them, and the call still carries them. Each claim or renewal that passes a field sets it, so the latest wins; one left out keeps the claim's last value, and none is ever cleared. A field past its bound is not recorded, and the reply says so (`placeUnrecorded` and `placeFields`) while the claim still lands. One over 4000 characters refuses the whole call, so leave out a field you can't keep short. A brain whose database lacks migration 167 records none of it and says `before_167`. Server code from before SMD-5193 drops the fields unread over MCP, and its reply's claim has no `worktree` key at all. Its REST core refuses them (400, an unknown key), so a REST client sends them only to a brain on 2.3.0 or later, or asks again without them, as the agent runner does. A claim or renewal answered `claim_changed` landed, but the claim ended or changed hands before its place was recorded, and the reply's claim is the claim as it stands now. If it is released, the claim is not yours to work under: on a renewal handle it as `CLAIM_RELEASED`; on a new claim don't keep its token, and read `list_claims` before claiming again. If it still reads live, carry on, and the next renewal records the place.
+
+`session` is the last session that renewed the claim, not proof of who holds it. Claude Code's session hook renews every claim whose token is in its worktree, so a second session working there, against the one-agent-a-worktree rule, records its own id.
 
 Then create the worktree and branch, keep the token (step 3), and move the ticket to In Progress for people reading Linear. A refusal is handled under its code: `WORK_CLAIMED` below, for instance. A claim on a closed ticket is under `ticketClosed`.
 
@@ -70,11 +75,18 @@ The directory's own `.gitignore` keeps it out of git on any branch. Never write 
 
 ## Step 4: renewing
 
-Renew with `renew_claim`: the id, the token, and `lease_seconds` from the token file, every time. A renewal without it shortens the lease to four hours. A `claim_work` with your token on the same ticket and piece renews too, so pass the file's lease there as well. Pass no token when claiming other work. Such a call that answers "Claimed", not "Renewed", means your claim had ended (a brain from before SMD-3654; or the agent registry away, on a brain from before SMD-3705 or one that could not tell the claim was yours): release the new claim, and handle it as a refusal saying the claim was released (`CLAIM_RELEASED`).
+Renew with `renew_claim`: the id, the token, and `lease_seconds` from the token file, every time. A renewal without it shortens the lease to four hours. Pass `worktree` and the claim's own `branch` too (step 2), and `session` where you know it: the place stays current when a claim moves to another worktree or session. In a stack of PRs in one worktree, pass each claim's own branch, not the one checked out. A `claim_work` with your token on the same ticket and piece renews too, so pass the file's lease there as well. Pass no token when claiming other work. Such a call that answers "Claimed", not "Renewed", means your claim had ended (a brain from before SMD-3654; or the agent registry away, on a brain from before SMD-3705 or one that could not tell the claim was yours): release the new claim, and handle it as a refusal saying the claim was released (`CLAIM_RELEASED`).
 
-Renew at each commit, before each push, after each long test run, and on each resume. Claude Code's session hook also renews from the token file once it has the key (`recipes/session-capture-hook/`, "Renewing work claims"). It is a backstop, and only for a session whose working directory is inside the worktree.
+Renew at each commit, before each push, after each long test run, and on each resume. Claude Code's session hook also renews from the token file once it has the key (`recipes/session-capture-hook/`, "Renewing work claims"). It is a backstop, and only for a session whose working directory is inside the worktree. Its renewals pass the place too: the worktree's directory name, the session's id and the branch its git files say is checked out. The hook sends that branch only where the worktree holds one claim alone and the branch names the claim's ticket, and only once it differs from the first branch the hook read while the worktree held that claim alone and it has read it at two renewals in a row. In a stack the branch checked out is one claim's, and a worktree switched to `main` would replace yours: there none is sent, and the branch you passed stands.
 - **Before any renewal,** look beside the token file. A `<claim id>.ended.json` or `<claim id>.blocked.json` there means don't renew: handle it under "Marker files".
 - **On resume, or after a compaction,** read `.work-claims/`. Release a claim whose PR has merged (step 6), and renew the others; then look beside each token file again, since a renewal can leave a marker. To tell: `gh pr view <branch> --json state`; without `gh`, after `git fetch`, the branch has commits and its head is on `origin/main`.
+  - **The restore hook can help.** Where it is pasted (`recipes/session-capture-hook/`, "The Restore After a Compaction", SMD-5217), the window after a compaction opens with what the claims and GitHub record now of the tickets and PRs the session named before it. It lists:
+    - another worktree's or holder's live claims on the tickets the session named, and, in groups of their own, those recorded for this session or for a worktree of this one's name with no token here;
+    - lapsed claims never released on those tickets, which may be work paused elsewhere;
+    - this worktree's claims, and any whose token is here but which the brain no longer lists live;
+    - each PR's state.
+
+    It is a record read at the restore, not a decision. A ticket it lists as another worktree's is held work (step 1), whatever the summary offers.
 - **If your claim may have lapsed** (`list_claims` shows it `lapsed`, or you were away longer than its lease), list the ticket's claims with `include_ended: true` before renewing. Another claim on its work claimed or renewed (its `claimedAt` or `renewedAt`) after your lease ran out means tell the user first. Claude Code's hook makes this check before it revives a claim it knows lapsed, but your own renewals are yours to check.
 - **Read every renewal's reply for a lapse,** expected or not: "A lapse and its revival".
 
@@ -105,12 +117,12 @@ If you lose the token, wait for the lease to lapse and claim the work again: you
 
 ### `WORK_CLAIMED`
 
-**On `claim_work`,** read whose claim is in the way:
+**On `claim_work` for a new claim,** read whose claim is in the way:
 - **its id is in your `.work-claims/`:** it is yours. Work under it, or release it and claim the piece. The reply's advice about a lost token is not for you.
 - **your key's, but not in your files:** another session of yours. Stop, and give the user its label from `list_claims`.
 - **another key's:** stop, and tell the user who holds it.
 
-**On a renewal,** yours or the hook's, it means your claim lapsed and another claim now covers its work. It shows as a `<claim id>.blocked.json` (its section is under "Marker files"); with no marker, treat your own refusal the same. Another agent may have built part of the work since. Stop: finish a local commit in progress, but don't push, open a PR or ask for a merge. Tell the user, and renew again only on their decision:
+**On a renewal,** yours or the hook's, it means your claim lapsed and another claim now covers its work. A `claim_work` with your token on the same ticket and piece is a renewal (step 4), and since SMD-5097 its reply says so as `renew_claim`'s does: "Your claim lapsed before another covered its work." Where the reply says it could not read whether your token names your own claim on exactly this work, it does when your token file's ticket and piece are this call's. It shows as a `<claim id>.blocked.json` (its section is under "Marker files"); with no marker, treat your own refusal the same. Another agent may have built part of the work since. Stop: finish a local commit in progress, but don't push, open a PR or ask for a merge. Tell the user, and renew again only on their decision:
 - **carry on:** each other claim must end first, if it is still live: its holder releases it, the user releases it with the operator key and a reason, or it lapses. A release, forced or by its holder, can be refused `CLAIM_UNATTRIBUTED` too: one saying an operator must act leaves only a lapse. List the ticket's claims with `include_ended: true` at each renewal point to see whether it has ended. Then delete the marker and renew with the file's lease. Once yours is renewed, a lapsed claim on its work can't be revived while yours stays live. What follows is under "After the user's carry on".
 - **drop it:** call `release_claim` on your claim (a lapsed claim can be released). Once the release lands, delete the token file and the marker; on `CLAIM_UNATTRIBUTED`, keep both.
 - **split around it:** follow "Splitting a ticket into pieces".
@@ -220,7 +232,7 @@ When you hand work to a subagent in another worktree, name the claim id in the t
 
 ## The agent runner
 
-The agent runner claims differently (SMD-4087, decision 6). It is the caller of the session it starts, and it holds the claim: it claims over the stable brain's REST core with its own agent-kind key (`POST /v1/claims`, not an `open-brain` connector) once `GET /v1/brain` names the stable tier, and keeps the token in its own directory (`~/.config/open-brain/agent-runner/claims/<id>.json`), beside its secrets and outside every worktree's `.work-claims/`. The agent session it starts works under that claim and neither renews nor releases it, as a subagent doesn't ("Subagents"); the brief names the claim's id. The runner stamps the claim too (step 5): `maintainer` when it publishes its draft PR, over `POST /v1/claims/{id}/waiting`, and the session it starts doesn't stamp. The steps are otherwise the runner's too — only the door (REST, not a connector) and the token's home differ.
+The agent runner claims differently (SMD-4087, decision 6). It is the caller of the session it starts, and it holds the claim: it claims over the stable brain's REST core with its own agent-kind key (`POST /v1/claims`, not an `open-brain` connector) once `GET /v1/brain` names the stable tier, passing the branch the run is about to make as the claim's `branch` (step 2), and keeps the token in its own directory (`~/.config/open-brain/agent-runner/claims/<id>.json`), beside its secrets and outside every worktree's `.work-claims/`. A REST core before 2.3.0 refuses the branch as an unknown key, and the runner then claims again without it. A claim answered `claim_changed` that reads live is checked with one renewal before the run goes on. The agent session it starts works under that claim and neither renews nor releases it, as a subagent doesn't ("Subagents"); the brief names the claim's id. The runner stamps the claim too (step 5): `maintainer` when it publishes its draft PR, over `POST /v1/claims/{id}/waiting`, and the session it starts doesn't stamp. The steps are otherwise the runner's too — only the door (REST, not a connector) and the token's home differ.
 
 ## Keys
 

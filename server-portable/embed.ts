@@ -36,14 +36,16 @@ import {
   resolveChunkContext,
   resolveChunkTokens,
   resolveEmbeddingDimensions,
+  type ChunkTokensFrom,
+} from "../db/config.mjs";
+import {
   resolveExtractWindow,
   resolveExtractMaxWindows,
   EXTRACT_WINDOW_HEADER,
   EXTRACT_RETRY_RUNAWAY,
   EXTRACT_STREAM_ABORT,
-  type ChunkTokensFrom,
   type ExtractWindowFrom,
-} from "../db/config.mjs";
+} from "../db/extract-config.mjs";
 import { flagOn, hostOf, mayLeaveBox, resolveEgressPolicy, type EgressDecision, type EgressPolicy, type EgressSubject } from "./egress.ts";
 import { statusType, usageOf, withProviderSpan } from "./spans.ts";
 import { currentCallClass, modelCall } from "./model-call.ts";
@@ -74,7 +76,7 @@ export type EmbedEnv = {
   OB1_METADATA_MODEL?: string;
   /** Estimated tokens of thought text per entity-extraction call; unset derives it from the metadata model's served context (SMD-1879). */
   OB1_EXTRACT_CHUNK_TOKENS?: string;
-  /** The most windows one thought is extracted in; a longer one is extracted over its first this many (SMD-2240). Unset: db/config.mjs's EXTRACT_MAX_WINDOWS, 24. */
+  /** The most windows one thought is extracted in; a longer one is extracted over its first this many (SMD-2240). Unset: db/extract-config.mjs's EXTRACT_MAX_WINDOWS, 24. */
   OB1_EXTRACT_MAX_WINDOWS?: string;
   /** The supersession judge's model, when it is not the metadata model (SMD-1901). */
   OB1_JUDGE_MODEL?: string;
@@ -700,9 +702,10 @@ export type EmbedConfig = {
   /**
    * Estimated tokens of thought text per entity-extraction call (SMD-1879): a
    * thought over it is extracted in windows of this size. OB1_EXTRACT_CHUNK_TOKENS,
-   * else derived from the metadata model's served context (db/config.mjs,
-   * KNOWN_CHAT_MODEL_WINDOW) and never above entities.ts's default, else that
-   * default. The server never extracts; preflight prints the rule and its source.
+   * else derived from the metadata model's served context
+   * (db/extract-config.mjs, KNOWN_CHAT_MODEL_WINDOW) and never above
+   * entities.ts's default, else that default. The server never extracts;
+   * preflight prints the rule and its source.
    */
   extractChunkTokens: number;
   extractChunkTokensFrom: ExtractWindowFrom;
@@ -719,7 +722,7 @@ export type EmbedConfig = {
    * bound a run chunk.ts cannot split meets (entities.ts, boundedWindows): a longer
    * thought is extracted over its first windows and its claim recorded
    * succeeded with a caveat naming the coverage. OB1_EXTRACT_MAX_WINDOWS,
-   * else db/config.mjs's EXTRACT_MAX_WINDOWS.
+   * else db/extract-config.mjs's EXTRACT_MAX_WINDOWS.
    */
   extractMaxWindows: number;
   extractMaxWindowsFrom: "OB1_EXTRACT_MAX_WINDOWS" | "default";
@@ -935,6 +938,9 @@ function reasoningFields(rawValue: string | undefined, unset: "on" | "off"): Rec
 
 export type EmbedKind = "query" | "document";
 
+/** One window of a thought's text as it is stored: its words, its vector, and the blurb it was embedded with, if any (SMD-5391). */
+export type EmbeddedChunk = { content: string; embedding: number[]; context?: string };
+
 export type EmbeddedCapture = {
   embedding: number[];
   /**
@@ -943,7 +949,7 @@ export type EmbeddedCapture = {
    * re-reading the configuration at each call site.
    */
   model: string;
-  chunks: { content: string; embedding: number[]; context?: string }[];
+  chunks: EmbeddedChunk[];
   /** Windows that were meant to carry a blurb and went in bare instead. */
   contextFailures: number;
   /**

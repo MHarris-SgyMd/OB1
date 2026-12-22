@@ -25,8 +25,8 @@
  */
 
 import { SQL } from "bun";
-import { createAssert, requireDatabaseUrl, resetSchema } from "../db/test-support.ts";
-import { mcpClient, mcpUnderTest, servedByMcpServer } from "./test-support.ts";
+import { createAssert, requireDatabaseUrl } from "../db/test-support.ts";
+import { axisFor, bootBrain, stubProvider } from "./test-support.ts";
 import { composeChunkForEmbedding } from "../db/config.mjs";
 
 const URL_ = requireDatabaseUrl("test-chunk-context.ts");
@@ -37,18 +37,12 @@ const EMB_MODEL = "stub-embed";
 
 const { assert, report } = createAssert();
 
-await resetSchema(URL_, { dim: DIM, model: EMB_MODEL });
-
 /**
  * `nightingale` is the sentinel the STUB puts in every blurb. It appears in no
  * document, so any document that ranks for it was embedded with its blurb.
  */
 const CONTEXT_SENTINEL = "nightingale";
 const SENTINELS = [CONTEXT_SENTINEL, "zeppelin", "marzipan"];
-function axisFor(text: string): number {
-  const i = SENTINELS.findIndex((s) => text.toLowerCase().includes(s));
-  return i >= 0 ? i : SENTINELS.length;
-}
 
 /**
  * `fail` is a provider that errors; `toolong` is one that answers with something
@@ -62,13 +56,12 @@ const embedded: string[] = [];
 /** Every chat request body, so the request SHAPE can be asserted, not just its answer. */
 const chatBodies: Record<string, unknown>[] = [];
 
-const provider = Bun.serve({
-  port: 0,
-  hostname: "127.0.0.1",
-  async fetch(req) {
-    const url = new URL(req.url);
-    const body = (await req.json()) as Record<string, unknown>;
-    if (url.pathname.endsWith("/embeddings")) {
+const provider = stubProvider({
+  dim: DIM,
+  axis: axisFor(SENTINELS),
+  metadata: { topics: ["long"], type: "reference", people: [] },
+  answer: ({ path, body }) => {
+    if (path.endsWith("/embeddings")) {
       const input = String(body.input ?? "");
       embedded.push(input);
       // The whole-content probe. This stub is the refusing kind, as in
@@ -76,9 +69,7 @@ const provider = Bun.serve({
       if (input.length > BATCH * 4) {
         return Response.json({ error: { message: "input exceeds the batch" } }, { status: 400 });
       }
-      const v = new Array(DIM).fill(0);
-      v[axisFor(input)] = 1;
-      return Response.json({ data: [{ embedding: v }], model: body.model });
+      return undefined;
     }
     const prompt = String(
       ((body.messages as { content?: string }[] | undefined) ?? [])[0]?.content ?? ""
@@ -96,32 +87,15 @@ const provider = Bun.serve({
         choices: [{ message: { content: `Notes about the ${CONTEXT_SENTINEL} programme.` } }],
       });
     }
-    return Response.json({
-      choices: [{ message: { content: JSON.stringify({ topics: ["long"], type: "reference", people: [] }) } }],
-    });
+    return undefined;
   },
 });
 
-process.env.OB1_STORE = "sql";
-process.env.DATABASE_URL = URL_;
-process.env.OB1_LLM_BASE_URL = `http://127.0.0.1:${provider.port}/v1`;
-// Declared local to the egress gate (SMD-1903): the stub is on this box, and
-// the gate reads the flag, never the address — without it the default, deny,
-// refuses every call to it. test-egress.ts holds that case.
-process.env.OB1_LLM_LOCAL = "1";
-process.env.OB1_EMBEDDING_MODEL = EMB_MODEL;
-process.env.OB1_EMBEDDING_DIM = String(DIM);
-process.env.OB1_CHUNK_TOKENS = String(BATCH - 200);
-process.env.OB1_METADATA_MODEL = "stub-meta";
-process.env.OB1_CHUNK_CONTEXT = "on";
-process.env.MCP_ACCESS_KEY = "ctx-key";
-delete process.env.OPENROUTER_API_KEY;
-
-const worker = await mcpUnderTest();
-assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
-const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });
-const BASE = `http://127.0.0.1:${server.port ?? 0}`;
-const { call } = mcpClient(BASE, "ctx-key");
+const { server, client } = await bootBrain(assert, {
+  url: URL_, dim: DIM, model: EMB_MODEL, provider: provider.base,
+  env: { OB1_CHUNK_TOKENS: String(BATCH - 200), OB1_CHUNK_CONTEXT: "on", MCP_ACCESS_KEY: "ctx-key" },
+});
+const { call } = client("ctx-key");
 const sql = new SQL({ url: URL_, max: 2 });
 
 /** Long enough to chunk, and containing none of the sentinels. */
@@ -270,6 +244,6 @@ console.log("\n[6] The contextualization call is shaped like the other capture-p
 
 await sql.close();
 server.stop(true);
-provider.stop(true);
+provider.server.stop(true);
 
 report();
