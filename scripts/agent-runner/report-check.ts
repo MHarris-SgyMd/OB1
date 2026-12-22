@@ -8,14 +8,14 @@
  */
 
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { claimsDir } from "./claims.ts";
-import { START_FLAGS, startFlagsProblem } from "./dry-run.ts";
+import { RUNNER_DIR, START_FLAGS, startFlagsProblem } from "./dry-run.ts";
 import type { Fetch } from "./facts.ts";
 import { USAGE_NOTE } from "./reading.ts";
-import { FATES, GITHUB_FAILS, NOT_READ, REST_MIN, RUN_MAX_MIN, besideOf, changesAfter, githubFacts, keepReading, main, readRun, render, reportOf, summaryOf, type Beside, type GitHubFacts, type Io, type Report, type ReportGitHub } from "./report.ts";
-import { SESSION_UNENDED, clonePath, recordFile, reportFile, reviewCheckout, runDir, runsDir, startRecord, streamFile, suitesCheckout, suitesInstallCheckout, updateRecord, type RunRecord, type SessionCost } from "./record.ts";
+import { FATES, GITHUB_FAILS, NOT_READ, REST_MIN, RUN_MAX_MIN, besideOf, changesAfter, githubFacts, keepReading, main, processIo, readRun, render, reportOf, summaryOf, type Beside, type GitHubFacts, type Io, type Report, type ReportGitHub } from "./report.ts";
+import { DEFAULT_STATE, SESSION_UNENDED, clonePath, recordFile, reportFile, reviewCheckout, runDir, runsDir, startRecord, streamFile, suitesCheckout, suitesInstallCheckout, updateRecord, type RunRecord, type SessionCost } from "./record.ts";
 
 const HEAD = "a".repeat(40);
 const OTHER = "b".repeat(40);
@@ -823,6 +823,43 @@ export async function selfCheck(): Promise<number> {
       const leaky = stubGitHub((url) => (url === `${api}/pulls/12` ? json(prRow(12, BRANCH, "open", false, HEAD)) : url.includes("/commits") ? json([{ sha: HEAD, parents: [{}] }]) : json({ total_count: 1, workflow_runs: [{ name: `Checks ${READ_TOKEN}`, status: "completed", conclusion: "failure", head_sha: HEAD, workflow_id: 7, run_number: 1 }] })));
       const masked = await drive(m, [], { fetch: leaky.fetch });
       ok(masked.code === 0 && masked.out.includes("failed: Checks …") && masked.out.includes("SMD-1 <a key>") && !masked.out.includes(READ_TOKEN), "the read token in a workflow's name is scrubbed by the GitHub reader, and in a record's own word, which no reader saw, masked in what is printed");
+    });
+
+    await section("the command: its output waited for before the exit, through a shell's pipe (SMD-5579)", async () => {
+      const d = dirs(null);
+      addRun(d.state, "2026-12-14T15-00-00-000Z", (r) => { r.outcome = "no-op"; r.endedAt = "2026-12-14T15:10:00.000Z"; });
+      // The stand-in is done a turn later, so a report that only calls it, and doesn't wait, returns before it is.
+      const waited: string[] = [];
+      const waitOut: string[] = [];
+      const waiting = await drive(d, ["--no-github", "--json"], { out: (s) => waitOut.push(s), outDone: async () => { await new Promise((later) => setTimeout(later, 5)); waited.push(`${waitOut.length} out`); } });
+      ok(waiting.code === 0 && waited.join() === "1 out", `the report waits for what it printed to leave, once, after it is out, and returns only when that is done (waited ${JSON.stringify(waited)})`);
+      const real = processIo();
+      ok(typeof real.outDone === "function" && real.stateDir === DEFAULT_STATE(homedir()) && real.runnerDir === RUNNER_DIR, "the real process's Io has the wait, and the runner's own directories");
+
+      // The real start, through a shell's pipe, as a person's `| jq` is: a script starts `main` with the real
+      // process's own Io (`processIo`) on directories made here. Into the pipes Bun.spawnSync itself makes nothing is
+      // lost with no wait at all (measured, SMD-5374 PR 2), so a row read that way would hold nothing. 400 finished
+      // records make a document of some 333,000 bytes: without the wait it is cut at 64 to 128 KiB, on the Mac and
+      // on Linux alike (`| /bin/cat` got 81,920). Fewer records would not hold it: a row of 100 (about 85,000
+      // characters) passed with the wait taken out (review pass 1).
+      const many = dirs(null);
+      for (let i = 0; i < 400; i++) {
+        const run = `2026-12-14T15-${String(Math.floor(i / 60)).padStart(2, "0")}-${String(i % 60).padStart(2, "0")}-000Z`;
+        addRun(many.state, run, (r) => { r.ticket = `SMD-${1000 + i}`; r.outcome = "work-failure"; r.endedAt = "2026-12-14T16:00:00.000Z"; r.gate = { pass: false, failed: ["commit grammar"], ciCheckFiles: [] }; });
+      }
+      const script = join(root, "report-start.ts");
+      writeFileSync(script, [`import { main, processIo } from ${JSON.stringify(join(import.meta.dir, "report.ts"))};`, "// Never without its two directories: with none given, main reads the runner's own.", "if (process.argv.length !== 4) process.exit(64);", 'process.exit(await main({ ...processIo(), argv: ["--no-github", "--json"], env: {}, stateDir: process.argv[2], runnerDir: process.argv[3] }));'].join("\n"));
+      const start = [process.execPath, ...START_FLAGS, script, many.state, many.runner];
+      const piped = Bun.spawnSync(["/bin/sh", "-c", '"$0" "$@" | /bin/cat', ...start], { stdio: ["ignore", "pipe", "pipe"], timeout: 120_000 });
+      const got = piped.stdout.toString();
+      let whole: { reports?: unknown[]; summary?: { runs?: number } } | null = null;
+      try { whole = JSON.parse(got); } catch { /* a cut document: whole stays null */ }
+      ok(!piped.exitedDueToTimeout && got.length > 200_000 && whole?.reports?.length === 400 && whole.summary?.runs === 400, `--json on 400 records through a shell's pipe arrives whole: ${got.length} characters, ${whole === null ? "NOT JSON" : `${whole.reports?.length} reports`} (it ends ${JSON.stringify(got.slice(-40))}${piped.exitedDueToTimeout ? ", ended at the row's limit of 120 s" : ""}: ${piped.stderr.toString().slice(0, 200)})`);
+      // A reader that leaves after one line: the command still ends, and with 0 (measured: Bun doesn't hold the end
+      // for a reader that is gone). The shell says the command's own exit on stderr, past head's, as its last line:
+      // `err` may be written after the wait, so a warning before it doesn't fail the row (review pass 2).
+      const early = Bun.spawnSync(["/bin/sh", "-c", '{ "$0" "$@"; echo "exit $?" >&2; } | head -1', ...start], { stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
+      ok(!early.exitedDueToTimeout && early.stdout.toString() === "{\n" && early.stderr.toString().trimEnd().split("\n").at(-1) === "exit 0", `a reader that leaves after the first line (| head -1) still lets the report end, exit 0 (read ${JSON.stringify(early.stdout.toString().slice(0, 40))}, said ${JSON.stringify(early.stderr.toString().slice(0, 200))}${early.exitedDueToTimeout ? ", ended at the row's limit of 60 s" : ""})`);
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
