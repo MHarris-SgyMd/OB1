@@ -5405,15 +5405,13 @@ console.log("\n[adaptive-capture] classification through ctx.model, gated on eac
   assert(other.status === 404 && other.body.code === "NO_SUCH_OUTCOME" && none.status === 404 && none.body.code === "NO_SUCH_OUTCOME" && (await outcome(b2.body.outcome_id)).completed_at === null,
     `another key completing an outcome, or an id no outcome has, is NO_SUCH_OUTCOME, and the outcome stays open (${JSON.stringify(other.body)}; ${JSON.stringify(none.body)})`);
 
-  // ── A capture key classifies over MCP, and completes nothing (SMD-5498: complete is a write operation) ──
+  // ── A capture key classifies nothing and completes nothing (SMD-5498: both are write operations) ──
   classifying = said({ type: "lesson", title: "Measure before tuning", tags: ["perf"], confidence: 10 });
-  const c = await ac("classify", { text: "lesson: measure before tuning anything" }, { as: KEYS.capture, door: "mcp" });
-  const cDone = await ac("complete", { outcome_id: c.body.outcome_id, accepted: true }, { as: KEYS.capture });
-  const cOutcome = await outcome(c.body.outcome_id);
-  const cThoughts = await one<{ n: number }>(sql`SELECT count(*)::int AS n FROM thoughts WHERE content = 'lesson: measure before tuning anything'`);
-  assert(c.status === 200 && c.body.auto_classify === true && cOutcome.classified_by === "capturer" && cDone.status === 403 && cDone.body.code === "FORBIDDEN" && cDone.body.needs === "write"
-         && cOutcome.completed_at === null && cThoughts.n === 0,
-    `a capture key classifies over MCP; its completion is 403 FORBIDDEN needs write, the outcome stays open and nothing is captured: complete sends the outcome's client_key, which a capture-scope call may not (${JSON.stringify(c.body).slice(0, 160)}; ${cDone.status} ${JSON.stringify(cDone.body).slice(0, 160)})`);
+  const c = await ac("classify", { text: "lesson: measure before tuning anything" }, { as: KEYS.capture });
+  const cDone = await ac("complete", { outcome_id: NO_ROW, accepted: true }, { as: KEYS.capture });
+  const cOutcomes = await one<{ n: number }>(sql`SELECT count(*)::int AS n FROM plugin_adaptive_capture.classification_outcomes WHERE classified_by = 'capturer'`);
+  assert(c.status === 403 && c.body.code === "FORBIDDEN" && c.body.needs === "write" && cDone.status === 403 && cDone.body.code === "FORBIDDEN" && cDone.body.needs === "write" && cOutcomes.n === 0,
+    `a capture key's classify and complete are each 403 FORBIDDEN needs write, and no outcome is its: complete sends the outcome's client_key, which a capture-scope call may not, and an outcome is its classifier's (${c.status} ${JSON.stringify(c.body).slice(0, 120)}; ${cDone.status} ${JSON.stringify(cDone.body).slice(0, 120)})`);
 
   // ── Two completions at once: one thought, one step ──
   classifying = said({ type: "reference", title: "Two at once", confidence: 10 });
@@ -5509,10 +5507,10 @@ console.log("\n[adaptive-capture] classification through ctx.model, gated on eac
   const high = await completeOne(false);
   assert(low.threshold === 0.5 && high.threshold === 0.95 && (await threshold("task"))?.sample_count === 3, `the threshold stops at 0.50 going down and 0.95 going up (${low.threshold}, ${high.threshold})`);
 
-  // ── Each type's threshold and outcomes, every key's counted (lesson's one outcome the capture key's, open: it may not complete it) ──
+  // ── Each type's threshold and outcomes, every key's counted ──
   const ths = await ac("thresholds", {}, { as: KEYS.reader });
   const rows = ((ths.body.types ?? []) as Body[]).map((t) => [t.item_type, t.threshold, t.sample_count, t.classified, t.accepted, t.declined, t.open].join(":"));
-  assert(ths.status === 200 && rows.join(" ") === "decision:0.8:0:1:0:0:1 idea:0.77:1:5:0:1:4 journal:0.73:3:3:2:1:0 lesson:0.75:0:1:0:0:1 meeting:0.75:0:1:1:0:0 reference:0.69:3:3:3:0:0 task:0.95:3:3:2:1:0",
+  assert(ths.status === 200 && rows.join(" ") === "decision:0.8:0:1:0:0:1 idea:0.77:1:5:0:1:4 journal:0.73:3:3:2:1:0 meeting:0.75:0:1:1:0:0 reference:0.69:3:3:3:0:0 task:0.95:3:3:2:1:0",
     `thresholds, for a read key: each type in order, a type with no completion at 0.75 and no samples, its outcomes counted (${rows.join(" ")})`);
   assert(AC.defang("<Capture>") === "<_capture>" && AC.TYPES.length === 8 && AC.wellFormed("a\uD800b\uDC00c😀") === "a�b�c😀",
     "the plugin's own helpers, as exported: a lone surrogate either way round is U+FFFD, a pair is kept");

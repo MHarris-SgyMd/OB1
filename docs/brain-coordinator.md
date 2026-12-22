@@ -357,11 +357,11 @@ Each step is its own PR. The ports run in parallel with handlers (decided 2026-1
    - the `run` and `coordinate` scopes (built, SMD-5499: `recordedScope` records them with none), a `run` key per plugin, and the dispatch and trigger keys;
    - a run's input kept by the REST core, its fetch answered once per handle, and a new handle for a retry;
    - `x-brain-run` deleted wherever `x-brain-forwarder` is, with the checker's pins for that stripping extended to it;
-   - declarations' call lists, chained runs (the parent column, the depth, admission against the root and the child's own plugin's cap);
+   - declarations' call lists (built for operations and hooks, SMD-5498 PR 1), chained runs (the parent column, the depth, admission against the root and the child's own plugin's cap);
    - an implementation kind `workflow` in `plugin-sdk.ts`;
    - the coordinator's dispatch;
    - check 31's workflow rules, the eleven of "What n8n runs with", and `provision.ts` loading plugin workflows under them;
-   - a handler's `ctx.call` narrowed to the same bound, and reaching the other plugins' operations its operation lists;
+   - a handler's `ctx.call` narrowed to the same bound (built, SMD-5498 PR 1), and reaching the other plugins' operations its operation lists (SMD-5498 PR 2);
    - the marker check of row 14, and what n8n's timeout and failed-webhook answer give (all three were run by hand on 2026-12-18, before any of step 2 was built: "Measured");
    - n8n made a default service of the stack (row 11), with its provisioning in the stack's setup;
    - one workflow operation on the example plugin, and a CI full-stack step that times the round trip on the stack's own network and fails above 100 ms at p95 for a one-step workflow (decided 2026-10-28; SMD-5507's notes leave it to the maintainer to say, before the step can fail a PR, whether the bar moves for a workflow that is two brain calls). With a run's input by reference, as decided on 2026-12-18, a one-step workflow is two brain calls ("Not decided here" has the bar). (2026-12-21, SMD-5545: the maintainer decided what fails that step, and SMD-5507's notes now hold it; the figure it fails on is still the maintainer's: "Open questions, answered", 11.)

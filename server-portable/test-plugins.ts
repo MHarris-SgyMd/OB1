@@ -6,7 +6,7 @@
  * both servers serve it — a REST route behind the scope gate over a stub core,
  * an OpenAPI entry with its output schema, a whoami entry, an MCP tool a key
  * sees only where its scope reaches — and a disabled one in none of them.
- * ctx.call reaches a core operation as the caller, behind the caller's gate.
+ * ctx.call reaches a core operation as the caller, within its operation's bound (SMD-5498).
  *
  *   bun test-plugins.ts
  */
@@ -431,9 +431,17 @@ console.log("\n[5] ctx.call: a core operation as the caller within the operation
   let kept: PluginContext | null = null;
   const keeper = definePlugin({ name: "probe-kit", title: "P", description: "D", operations: { keep: operation({ title: "t", description: "d", scope: "capture", method: "POST", path: "/keep", calls: ["capture_thought"], input: {}, output: {}, async handler(ctx) { kept = ctx; return ok({}); } }) } });
   await runOperation(loadPlugins("probe-kit", [keeper])[0].operations[0], { core, principal: writer }, {});
-  let late = "";
-  try { await (kept as PluginContext | null)?.call("capture_thought", { content: "after the request" }); late = "answered"; } catch (e) { late = (e as Error).message; }
-  assert(/was kept past its request/.test(late) && calls.length === 0, `a context kept past its request throws at its next ctx.call, and the core never runs (${late})`);
+  // Answered, never thrown: a rejection from a timer would go unhandled and stop the server (review pass 2).
+  const lateAnswer = async (ctx: PluginContext | null) => { try { return JSON.stringify(await ctx?.call("capture_thought", { content: "after the request" })); } catch (e) { return `threw: ${(e as Error).message}`; } };
+  const late = await lateAnswer(kept);
+  // And when the handler throws after keeping it: closed all the same.
+  kept = null;
+  const thrower = definePlugin({ name: "probe-kit", title: "P", description: "D", operations: { keep: operation({ title: "t", description: "d", scope: "capture", method: "POST", path: "/keep", calls: ["capture_thought"], input: {}, output: {}, async handler(ctx) { kept = ctx; throw new Error("the handler failed"); } }) } });
+  try { await runOperation(loadPlugins("probe-kit", [thrower])[0].operations[0], { core, principal: writer }, {}); } catch { /* the handler's fault, thrown on */ }
+  const lateAfterThrow = await lateAnswer(kept);
+  const closedAnswer = JSON.stringify({ ok: false, refusal: { code: "CONTEXT_CLOSED", retryable: false, call: "capture_thought" } });
+  assert(late === closedAnswer && lateAfterThrow === closedAnswer && calls.length === 0,
+    `a context kept past its request, its handler answered or thrown, is refused CONTEXT_CLOSED at its next ctx.call, never thrown, and the core never runs (${late} | ${lateAfterThrow})`);
   // A hook that declares none.
   const bareHook = await contextFor("probe-kit", { core, principal: hookPrincipal("probe-kit") }, { scope: "capture", calls: [] }).call("capture_thought", { content: "x" });
   assert(!past.ok && past.refusal.code === "FORBIDDEN" && (past.refusal as { needs?: string }).needs === "capture" && !bareHook.ok && bareHook.refusal.code === "CALL_NOT_DECLARED" && calls.length === 0,

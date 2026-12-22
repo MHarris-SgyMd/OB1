@@ -334,8 +334,9 @@ export type OpDeps = { core: Core; principal: Principal; track?: CallOptions["tr
  */
 export function contextFor(plugin: string, { core, principal, track }: OpDeps, declared: Declaration): PluginContext {
   const bound = boundOf(principal, declared);
-  // Open until closeContext: an operation's context closes as its handler settles, so one a plugin kept past its
-  // request (module state, a timer) reaches nothing with that request's caller and bound (review pass 1).
+  // Open until closeContext: an operation's context closes as its handler settles, so a ctx.call through one a
+  // plugin kept past its request (module state, a timer) reaches the core no more with that request's caller and
+  // bound (review pass 1). ctx.call alone: ctx.db, ctx.model and ctx.caller are the caller's, as ever.
   let open = true;
   // The caller as the core sees it on a call: its name, key and agent on the audit row, the bound's scope.
   const acting = bound ? ({ ...principal, scope: bound.scope } as Principal) : principal;
@@ -352,7 +353,12 @@ export function contextFor(plugin: string, { core, principal, track }: OpDeps, d
     model: { chat: (req) => core.pluginChat({ actor: principal.name, plugin }, req) },
     bound: bound ? { scope: bound.scope, calls: [...bound.calls] } : null,
     call: async <K extends ToolName>(name: K, input: unknown) => {
-      if (!open) throw new Error(`ctx.call: ${plugin}'s context was kept past its request; a call runs within the request that made it`);
+      // Answered, never thrown: a call from a timer would reject with no one to catch it, and an unhandled rejection
+      // stops the server and every client with it (review pass 2).
+      if (!open) {
+        console.error(`ctx.call: ${plugin} called ${String(name)} through a context kept past its request; refused CONTEXT_CLOSED`);
+        return { ok: false as const, refusal: { code: "CONTEXT_CLOSED" as const, retryable: false as const, call: name } };
+      }
       // The type admits a tool name alone; a plugin that casts past it is told, not served.
       if (!TOOL_NAMES.includes(name)) throw new Error(`ctx.call: ${JSON.stringify(name)} is no core operation`);
       const allowed = boundAllows(bound, name);
@@ -371,7 +377,7 @@ export function contextFor(plugin: string, { core, principal, track }: OpDeps, d
 /** Each open context's close: closeContext ends one, so a context kept past its request calls nothing. */
 const CLOSERS = new WeakMap<PluginContext, () => void>();
 
-/** Closes a context made by contextFor: a later ctx.call through it throws. runOperation closes each as its handler settles. */
+/** Closes a context made by contextFor: a later ctx.call through it answers CONTEXT_CLOSED. runOperation closes each as its handler settles. */
 export function closeContext(ctx: PluginContext): void {
   CLOSERS.get(ctx)?.();
 }

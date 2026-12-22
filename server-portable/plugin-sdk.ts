@@ -77,6 +77,9 @@ export type CallForbidden = { ok: false; refusal: { code: "FORBIDDEN"; retryable
 /** A core call's refusal from the declaration, before the core: the calling operation or hook lists no such call in its `calls` (SMD-5498). */
 export type CallUndeclared = { ok: false; refusal: { code: "CALL_NOT_DECLARED"; retryable: false; call: string } };
 
+/** A core call's refusal from the context, before the core: the operation's request had ended (a context kept in module state or a timer), so the call has no caller to act for (SMD-5498). */
+export type CallClosed = { ok: false; refusal: { code: "CONTEXT_CLOSED"; retryable: false; call: string } };
+
 /** A core call's refusal from the input, before the core: the plugin gave the operation input its schema refuses. */
 export type CallRefusedInput = { ok: false; refusal: { code: "REFUSED_INPUT"; retryable: false; issues: { path: string; message: string }[] } };
 
@@ -105,7 +108,7 @@ export interface PluginContext {
    * thoughts. Its answer is the operation's whole value, so an operation's
    * output schema should declare no more than its caller may see.
    */
-  call<K extends ToolName>(name: K, input: CoreInput<K>): Promise<CoreAnswer<K> | CallForbidden | CallUndeclared | CallRefusedInput>;
+  call<K extends ToolName>(name: K, input: CoreInput<K>): Promise<CoreAnswer<K> | CallForbidden | CallUndeclared | CallClosed | CallRefusedInput>;
   /**
    * The plugin's own tables: `db.tx(async (sql) => …)` runs in one
    * transaction as the plugin's Postgres role (`ob1_plugin_<name>`), its
@@ -199,7 +202,9 @@ export interface HookContext {
   /**
    * A core operation as `hook:<plugin>`, a caller of capture scope alone: a
    * webhook may add a thought, and nothing it is sent can read, change or
-   * delete one. The audit row names it.
+   * delete one. Only the calls the hook's `calls` lists (SMD-5498): another
+   * is refused CALL_NOT_DECLARED. The audit row names it. A hook's context is
+   * never closed, since its deferred work may run after its answer.
    */
   call: PluginContext["call"];
   readonly db: PluginContext["db"];
@@ -568,13 +573,13 @@ const asItemText = (s: string) => s.replace(/\s+/gu, " ").trim();
  * answered `failed`, and the row's next keep (the plugin's sync operation) repairs it.
  */
 export async function keepRowItem(ctx: Pick<PluginContext, "call">, want: RowItem): Promise<RowItemKept> {
-  const failed = (code: string): RowItemKept => { gateRefusal("keepRowItem", code); return { did: "failed", code, item: null }; };
+  const failed = (refusal: { code: string; call?: string }): RowItemKept => { gateRefusal("keepRowItem", refusal); return { did: "failed", code: refusal.code, item: null }; };
   try {
     const opened = await ctx.call("open_item", {
       text: want.text, plugin_row: want.row, proposed: true,
       ...(want.due === null ? {} : { due_at: want.due }), ...(want.owner ? { owner: want.owner } : {}),
     });
-    if (!opened.ok) return failed(opened.refusal.code);
+    if (!opened.ok) return failed(opened.refusal);
     // An unchanged item is shown to a capture-only key only if it is its own; a row's writer is a write key.
     if (!opened.value.item) return { did: "failed", code: "ITEM_NOT_SHOWN", item: null };
     let item = opened.value.item;
@@ -584,7 +589,7 @@ export async function keepRowItem(ctx: Pick<PluginContext, "call">, want: RowIte
     let did: "opened" | "updated" | "settled" | "reopened" | "unchanged" = opened.value.outcome === "opened" ? "opened" : "unchanged";
     if (item.status === "done" && want.reopenDone) {
       const reopened = await ctx.call("set_item_status", { id: item.id, status: "open", reason: want.reopenDone.reason });
-      if (!reopened.ok) return failed(reopened.refusal.code);
+      if (!reopened.ok) return failed(reopened.refusal);
       item = reopened.value.item;
       did = "reopened";
     }
@@ -599,14 +604,14 @@ export async function keepRowItem(ctx: Pick<PluginContext, "call">, want: RowIte
       };
       if (Object.keys(changes).length > 0) {
         const updated = await ctx.call("update_item", { id: item.id, ...changes });
-        if (!updated.ok) return failed(updated.refusal.code);
+        if (!updated.ok) return failed(updated.refusal);
         item = updated.value.item;
         if (updated.value.outcome === "updated" && did === "unchanged") did = "updated";
       }
     }
     if (want.done && (item.status === "proposed" || item.status === "open")) {
       const settled = await ctx.call("set_item_status", { id: item.id, status: "done", reason: want.done.reason });
-      if (!settled.ok) return failed(settled.refusal.code);
+      if (!settled.ok) return failed(settled.refusal);
       item = settled.value.item;
       did = "settled";
     }
@@ -619,11 +624,12 @@ export async function keepRowItem(ctx: Pick<PluginContext, "call">, want: RowIte
 
 /**
  * Logs a helper's call refused by the bound (SMD-5498): CALL_NOT_DECLARED (an operation that does not list the call
- * the helper makes for it) or FORBIDDEN. Both are a plugin's mistake, not the brain's state, so they are said where an
- * operator reads them rather than left in a `failed` answer alone (review pass 1).
+ * the helper makes for it, named) or FORBIDDEN (one its scope does not reach). Both are a plugin's mistake, not the
+ * brain's state, so they are said where an operator reads them rather than left in a `failed` answer alone.
  */
-function gateRefusal(helper: string, code: string): void {
-  if (code === "CALL_NOT_DECLARED" || code === "FORBIDDEN") console.error(`${helper}: its call was refused ${code}: the operation's calls must list the core operations ${helper} calls for it`);
+function gateRefusal(helper: string, refusal: { code: string; call?: string }): void {
+  if (refusal.code === "CALL_NOT_DECLARED") console.error(`${helper}: its call ${refusal.call} was refused CALL_NOT_DECLARED: the operation's calls must list it, as every call ${helper} makes for it`);
+  else if (refusal.code === "FORBIDDEN") console.error(`${helper}: its call was refused FORBIDDEN: the operation's scope does not reach it`);
 }
 
 /** What a row says of how much it matters (SMD-3666): its own word on its source's scale, and whether it was chosen — a source's default, not chosen, is unknown. */
@@ -647,7 +653,7 @@ export async function keepItemPriority(ctx: Pick<PluginContext, "call">, itemId:
     const r = level === null
       ? await ctx.call("clear_priority", { kind: "item", key: itemId })
       : await ctx.call("set_priority", { kind: "item", key: itemId, level, reason: reasonOf(said.scale, said.value!) });
-    if (!r.ok) { gateRefusal("keepItemPriority", r.refusal.code); return { did: "failed", code: r.refusal.code }; }
+    if (!r.ok) { gateRefusal("keepItemPriority", r.refusal); return { did: "failed", code: r.refusal.code }; }
     return { did: r.value.outcome };
   } catch (err) {
     console.error(`keepItemPriority: the priority of item ${itemId} was not kept: ${err instanceof Error ? err.message : String(err)}`);

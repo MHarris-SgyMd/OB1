@@ -116,7 +116,9 @@ export default definePlugin({
     classify: operation({
       title: "Classify a text before capturing it",
       description: `Asks the brain's classifier model for the text's type (one of ${TYPES.join(", ")}), a short title, up to ${LIMITS.tags} tags, a project named in user_context and a due date, with its confidence out of 10. Below ${CONSISTENCY_CUTOFF} it asks again, and when the two types differ the confidence is multiplied by ${CONSISTENCY_FACTOR}. auto_classify says whether the confidence reaches the type's learnt threshold (or the caller named the type): if so, complete it as accepted at once; if not, show the person the classification and complete it with their answer. Nothing is captured until complete. RESTRICTED_CONTENT (422) refuses, before any model sees it, a text or context holding what looks like a national id, a card or account number, a key, a token or a password (the brain's own sensitivity patterns; pattern names the first found). PROVIDER_UNAVAILABLE (503, retryable) while the model does not answer; CLASSIFY_REFUSED (422) when the egress gate holds the call (under deny, OB1_EGRESS_ALLOW needs plugin:adaptive-capture); CLASSIFY_FAILED (422) for another refusal of the model's.`,
-      scope: "capture",
+      // Write (SMD-5498): an outcome is its classifier's, and completing one needs a write key, so a capture key
+      // would make outcomes no one could complete.
+      scope: "write",
       method: "POST",
       path: "/classify",
       input: {

@@ -23,7 +23,7 @@ Three operations, each an MCP tool on the brain's own connector and a route on t
 
 | Tool | Route | Scope | What it does |
 | --- | --- | --- | --- |
-| `adaptive_capture_classify` | `POST /v1/plugins/adaptive-capture/classify` | capture | Classify a text and record the outcome; says whether to file it at once |
+| `adaptive_capture_classify` | `POST /v1/plugins/adaptive-capture/classify` | write | Classify a text and record the outcome; says whether to file it at once |
 | `adaptive_capture_complete` | `POST /v1/plugins/adaptive-capture/outcomes/{outcome_id}/complete` | write | Record the verdict: capture the text if accepted, and move the type's threshold |
 | `adaptive_capture_thresholds` | `GET /v1/plugins/adaptive-capture/thresholds` | read | Each type's threshold, how many completions moved it, and its outcomes |
 
@@ -37,7 +37,7 @@ Three operations, each an MCP tool on the brain's own connector and a route on t
 
 **What moves a threshold.** Each completion of an outcome the classifier chose moves its type's threshold, accepted or declined, as the recipe did: an auto-classified outcome a client completes as accepted without asking the person lowers it too ("nudged down when the user silently accepts"), so a client that never asks drives that type toward 0.50. An outcome whose type the caller named (`hint_type`) moves nothing: the classifier chose nothing. An accept with a `correction` captures the classifier's type and counts as an accept; to record that the classifier was wrong, decline it (nothing is captured) and capture the text as you would any.
 
-**Thresholds are the brain's.** Every write key's verdicts move the same per-type thresholds, and `thresholds` counts every key's outcomes. That includes a capture-only key's classifications: `classify` answers it the type's threshold (any type's, with `hint_type`). Completing needs a write key (SMD-5498): `complete`'s capture sends the outcome's own key, so a retried completion captures one thought, and a capture-scope call may not send one. As an outcome is its classifier's, a capture-only key's outcomes stay uncompleted. A write key that leaked could push every type to 0.95, so every capture asks the person, or to 0.50; a leaked capture key can only add outcomes no one completes. Give `complete` to keys you would trust with that.
+**Thresholds are the brain's.** Every write key's verdicts move the same per-type thresholds, and `thresholds` counts every key's outcomes. Both `classify` and `complete` need a write key (SMD-5498): `complete`'s capture sends the outcome's own key, so a retried completion captures one thought, and a capture-scope call may not send one; and as an outcome is its classifier's, a key that may classify must be one that may complete. A write key that leaked could push every type to 0.95, so every capture asks the person, or to 0.50; give the plugin's write operations to keys you would trust with that.
 
 ### What the recipe did that the plugin does not
 
@@ -52,7 +52,7 @@ Three operations, each an MCP tool on the brain's own connector and a route on t
 ## Prerequisites
 
 - A working brain stack (`deploy/compose.yaml`), its chat endpoint answering (`OB1_LLM_BASE_URL`, `OB1_METADATA_MODEL`).
-- A key with write scope, to classify and complete. `bun keygen.ts --name me --scope write` in `server-portable/` prints the key and a line to add to `MCP_ACCESS_KEYS` in `deploy/.env` ([SETUP.md](../../SETUP.md) has the rest). A capture key classifies but cannot complete; a read key sees the thresholds alone.
+- A key with write scope, to classify and complete. `bun keygen.ts --name me --scope write` in `server-portable/` prints the key and a line to add to `MCP_ACCESS_KEYS` in `deploy/.env` ([SETUP.md](../../SETUP.md) has the rest). A capture key sees none of the plugin's tools; a read key sees the thresholds alone.
 
 ## Turn it on
 
