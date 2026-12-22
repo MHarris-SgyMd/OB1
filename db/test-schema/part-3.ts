@@ -506,16 +506,23 @@ console.log("\n[62] Migration 068: node_state reads a stored projection kept cur
     `a writable CTE and a MERGE that delete a thought and update its successor into another ticket leave that ticket's head the successor, and the projection 058's formulas' rows (${moved.join("; ")})`);
 
   // The plan a caller gets: node_state pulled up, the dependency joins gone,
-  // and primary-key probes from the caller's ids available.
+  // and primary-key probes from the caller's ids available. The probed plan has
+  // sequential scans off too, besides hash and merge joins. On tables this small
+  // a probe or a scan is chosen by the row estimate the last ANALYZE left, and
+  // autovacuum analyzes when it likes: one that read ob1_superseded_by empty, in
+  // the sequences above, left the probe a sequential scan (SMD-5638). Each probe
+  // must carry its Index Cond, so a full scan of the index is not taken for one.
   const plan = async (sql: string) => (await q<{ "QUERY PLAN": string }>(`EXPLAIN (COSTS OFF) ${sql}`)).map((r) => r["QUERY PLAN"]).join("\n");
   const joinSql = `SELECT w.id, s.open, s.superseded_by, s.status_type, s.synced_at FROM (SELECT id FROM thoughts LIMIT 5) w LEFT JOIN node_state(NULL) s ON s.thought_id = w.id`;
   const free = await plan(joinSql);
-  await db.exec(`SET enable_hashjoin = off; SET enable_mergejoin = off`);
+  await db.exec(`SET enable_hashjoin = off; SET enable_mergejoin = off; SET enable_seqscan = off`);
   const probed = await plan(joinSql);
-  await db.exec(`RESET enable_hashjoin; RESET enable_mergejoin`);
+  await db.exec(`RESET enable_hashjoin; RESET enable_mergejoin; RESET enable_seqscan`);
+  const probes = (index: string) => probed.split("\n").map((l) => l.trim()).some((l, i, ls) =>
+    l.replace(/^->\s+/, "").startsWith(`Index Scan using ${index} `) && /^Index Cond: /.test(ls[i + 1] ?? ""));
   assert(!/CTE Scan|WindowAgg|Subquery Scan on (s|l|d|nm)\b|Function Scan on node_|thought_facets|thought_sources/.test(free)
-      && /Index Scan (using|on) thoughts_pkey/.test(probed) && /ob1_ticket_head_pkey/.test(probed) && /ob1_superseded_by_pkey/.test(probed),
-    `joined for its lifecycle and superseded_by columns, node_state is pulled into the caller: no CTE, no window, no dependency scan; with hash and merge joins off it is primary-key probes into thoughts and both tables (${probed.split("\n").map((l) => l.trim()).filter((l) => /Index Scan/.test(l)).join(" | ")})`);
+      && probes("thoughts_pkey") && probes("ob1_ticket_head_pkey") && probes("ob1_superseded_by_pkey"),
+    `joined for its lifecycle and superseded_by columns, node_state is pulled into the caller: no CTE, no window, no dependency scan; with hash and merge joins and sequential scans off it is primary-key probes, each with its Index Cond, into thoughts and both tables (${probed.split("\n").map((l) => l.trim()).filter((l) => /Scan|Index Cond/.test(l)).join(" | ")})`);
 
   // The grant: the capture group writes and reads the projection; without it a
   // ticket write is refused on the projection, and a plain capture is not. Capture
