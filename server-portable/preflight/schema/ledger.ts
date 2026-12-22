@@ -6,7 +6,8 @@
  */
 
 import { LATEST_MIGRATION } from "../../version.ts";
-import { PUBLIC_THOUGHTS_EXISTS, SHARED_PLUGIN_LOGIN, pluginForeignOwned, pluginIdents, pluginLoginUrl, tierProblem } from "../../../db/config.mjs";
+import { PUBLIC_THOUGHTS_EXISTS, tierProblem } from "../../../db/config.mjs";
+import { SHARED_PLUGIN_LOGIN, pluginForeignOwned, pluginIdents, pluginLoginUrl } from "../../../db/plugin-logins.mjs";
 import { REAPPLY_COMMAND } from "../../../db/plan-config.mjs";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -128,7 +129,7 @@ async function pluginTableProblems(sql: (strings: TemplateStringsArray, ...value
     // Owned by another role — a brain restored without the plugin's role, say
     // — the plugin's role reaches none of it, and every ctx.db call is
     // refused. What the migrator hands back, read by its own query
-    // (db/config.mjs's pluginForeignOwned).
+    // (db/plugin-logins.mjs's pluginForeignOwned).
     const foreign = await pluginForeignOwned(sql, schema, role);
     if (r.schema_owner !== role || foreign.length > 0)
       problems.push(`${name}: not owned by ${role}: ${[...(r.schema_owner !== role ? [`schema ${schema} (${r.schema_owner})`] : []), ...foreign.map((f) => `${f.ident} (${f.owner})`)].join(", ")} — a migrator run that names the plugin hands them back`);

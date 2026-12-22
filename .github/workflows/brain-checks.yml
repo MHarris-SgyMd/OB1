@@ -414,6 +414,12 @@ jobs:
       # link. No network and no key; the live run that calls it is cut 2c-3.
       - name: The agent runner's claim client
         run: bun scripts/agent-runner/claims-check.ts --self-check
+      # SMD-5001 PR 3: whose words a ticket holds — the runner's read of a ticket's
+      # text class from the brain, and its check of each GitHub source the class
+      # rests on unchecked (a pull request merged and the maintainer's, a commit
+      # on main), on a stubbed fetch. No network and no key.
+      - name: The agent runner's text provenance check
+        run: bun scripts/agent-runner/text-provenance-check.ts --self-check
       # SMD-4087 cut 2c-2: the runner's Linear moves on a stubbed GraphQL client —
       # the move to In Progress at the claim, and the hand-back to Backlog
       # (relabelled for a person on a work failure, the label kept on an
@@ -4317,9 +4323,9 @@ jobs:
           # SMD-3032: a plugin's login role made under stable's secret, as a
           # canary that ran plugins before its file had a secret of its own
           # holds it: migrate.ts never changes it, so the up must (code review).
-          # Its password is derived from the secret (SMD-2756), by config.mjs's
-          # own pluginLoginPassword.
-          derived() { OB1_SECRET="$1" OB1_CONFIG="$GITHUB_WORKSPACE/db/config.mjs" bun --no-env-file -e 'const { pluginLoginPassword } = await import(process.env.OB1_CONFIG); console.log(pluginLoginPassword(process.env.OB1_SECRET, "example"))'; }
+          # Its password is derived from the secret (SMD-2756), by
+          # plugin-logins.mjs's own pluginLoginPassword.
+          derived() { OB1_SECRET="$1" OB1_PLUGIN_LOGINS="$GITHUB_WORKSPACE/db/plugin-logins.mjs" bun --no-env-file -e 'const { pluginLoginPassword } = await import(process.env.OB1_PLUGIN_LOGINS); console.log(pluginLoginPassword(process.env.OB1_SECRET, "example"))'; }
           cq "CREATE ROLE ob1_plugins_example LOGIN PASSWORD '$(derived ci-dummy-plugin-password-0123456789)'" > /dev/null
           touch /tmp/provider-stub-wrong
           # SMD-4738: a `compose run` of the coordinator writes as the

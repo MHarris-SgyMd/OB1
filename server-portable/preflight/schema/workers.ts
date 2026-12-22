@@ -5,7 +5,8 @@
  * reported warns with the error, and each later one is skipped as not reached.
  */
 
-import { MIGRATION_EXIT, restartCommand, startRefusalRemedy } from "../../../db/config.mjs";
+import { MIGRATION_EXIT } from "../../../db/config.mjs";
+import { restartCommand, startRefusalRemedy } from "../../../db/pass-remedies.mjs";
 import { RESTART_OVERDUE_S, type ReembedBackoff, type ReembedThoughtWait, SLEEP_STALLED_JOIN, TASK_OK, type WorkerHeartbeat, ago, budgetWords, freshBeat, handFollowersOf, heartbeatState, heldWords, limitByWords, reembedKeyModel, reembedRunner, retagKeyUnfit, secondsSince, shellWord, sleepBeatOf, switchNow, taskStates } from "../../brain-info.ts";
 import { parseReembedKey, parseRetagKey, reembedKey, retagHoldWays, retagKey } from "../../../db/pass-keys.mjs";
 import { relayKeyProblem } from "../../slots.ts";
@@ -88,7 +89,7 @@ const retagDownRemedy = (kind: string): string =>
   // A re-tag follower's remedy otherwise (review pass 1: a remedy of its own had left the model's key words out).
   : startRefusalRemedy(kind, "retag");
 
-/** The coordinator started again, as restartCommand words a pass's restart (db/config.mjs's coordinatorUp): recreated, with no deps. */
+/** The coordinator started again, as restartCommand words a pass's restart (db/pass-remedies.mjs's coordinatorUp): recreated, with no deps. */
 const COORDINATOR_UP = "podman compose -f deploy/compose.yaml up -d --no-deps --force-recreate coordinator, with the -f files and -p the stack was started with (docker compose alike)";
 
 /** The import runner started again: its profile's services, as deploy/README.md starts them (SMD-3476 PR 3b). */

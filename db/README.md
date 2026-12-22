@@ -289,7 +289,7 @@ only when the core's are clean:
   NOINHERIT, no superuser, holding `SET` on its own plugin's role and nothing
   else. Its password is derived from `OB1_PLUGIN_DB_PASSWORD`, the one secret
   in `deploy/.env`: the hex HMAC-SHA256 of the role's name under it,
-  trimmed as the servers read it (`db/config.mjs`'s `pluginLoginPassword`). A run makes the role with that
+  trimmed as the servers read it (`db/plugin-logins.mjs`'s `pluginLoginPassword`). A run makes the role with that
   password when it is missing, and never changes an existing role's password:
   the servers log in with the one it was made with. A run that would apply a
   plugin's file, or make its login role, without the secret is refused before
@@ -311,7 +311,7 @@ only when the core's are clean:
     (roles are the cluster's, not the dump's), where the dump's
     `ALTER … OWNER` fails. A run that names the plugin makes the role and
     hands it back the schema and every table, view, sequence, routine and
-    type in it that another role owns (`db/config.mjs`'s
+    type in it that another role owns (`db/plugin-logins.mjs`'s
     `pluginForeignOwned`). An `ALTER … OWNER` needs the migrator to own the
     object, or be a superuser.
 - **How a file runs.** Each file runs in its own transaction on the login
@@ -435,7 +435,7 @@ Migrations 024 onward are described in `changes/`, one numbered change each
 045 SMD-1490, 046 SMD-1730, 047 SMD-1492, 048 SMD-1804, 049 SMD-1298, 050 SMD-1726,
 051 SMD-1804, 052 SMD-1296, 053 SMD-1867, 054 SMD-2090, 055 SMD-2115, 056 SMD-1935, 057 SMD-1804,
 058 SMD-2074, 059 SMD-2255, 060 SMD-2116, 061 SMD-1731, 062 SMD-1804, 063 SMD-1732, 064 SMD-1812, 065 SMD-2300, 066 SMD-2292, 067 SMD-2297,
-068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000, 175 SMD-4446, 176 SMD-5001, 177 SMD-3897, 178 SMD-5632, 179 SMD-2011, 181 SMD-5645).
+068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000, 175 SMD-4446, 176 SMD-5001, 177 SMD-3897, 178 SMD-5632, 179 SMD-2011, 180 SMD-5500, 181 SMD-5645).
 
 Migration 044 records `schema_version` in `ob1_config` — the version the brain was
 migrated under (`MAJOR.MINOR.PATCH`, plain from 2.0.0, SMD-3317; the releases before
@@ -2742,6 +2742,66 @@ preflight's `forgotten` row names; it reads each store once, as its owner. A re-
 `forget definer` row says so. Needs 139 and 142; a re-apply is a no-op. test-schema [131], test-upgrade
 [20ci].
 
+Migration 180 records runs (SMD-5500, the first build step of SMD-3477's
+runs: `docs/brain-coordinator.md`). A run is one call of a plugin operation,
+hook or task carried out as an n8n workflow, and `coordinator_runs` holds one
+row per run, written by the REST core alone: the sha256 of the run's id (128
+random bits, a bearer secret while the run is open), the caller's principal
+(the key's name, scope, key digest, agent id and the key that forwarded it;
+`hook:<plugin>` and `task:<plugin>`, service principals with no key, alone
+hold no key digest), the declaration (kind, plugin, name), the bound, the class
+(`live`, or `background` for every hook's and task's run), the deadline, the
+parent of a child run, the state (`open`, then `succeeded`, `refused`,
+`failed`, `unavailable` or `outcome_unknown`), its timings (`opened_at`,
+`fetched_at` when a handle was first spent, `ended_at` when the coordinator
+reported n8n's end, `closed_at`) and on failure a code and the failing node's
+name. No column is free text or JSON beyond a name's or a code's shape, so a
+run's row holds no brain content. `coordinator_run_inputs` holds an open run's
+input (row 15: it goes by reference), the run's id in the clear so a fetch
+after an `api` restart still answers it (row 16), held to be the id the digest
+was taken from, and the current handle's digest, when it was made and spent,
+and how many the run has had; a retry's new handle replaces the last. The
+constraints and triggers hold, for the owner too, short of DDL that drops or
+disables a trigger: a run is opened open, before its deadline and not in the
+future; a hook's or a task's run is a root whose caller is its own plugin's
+`hook:`/`task:` principal, and a keyless caller's run is background; a child's
+parent is a run already opened (not one a later row of the same `INSERT`
+makes, whose foreign key Postgres checks only at the statement's end), an open
+root within its deadline, of another plugin, with the same caller and class, a
+deadline no earlier than the child's and a bound no narrower; what made a run
+never changes; its `fetched_at` is set once, to the time a handle of its
+input row was spent, however the write is made; a keyed caller's run is bound
+within its key's scope, and a hook's run is bound capture; a run whose handle
+was spent cannot close `unavailable` (that says nothing ran); its end's report
+only moves forward, before the close and after it (a retry's execution ends
+after the first's, and a report may come after the close); no close, end,
+handle or spend is in the future, nor a close before the fetch, nor a handle
+made before the run opened, and the opening and the deadline are finite; an
+open run past its deadline, by the clock, can only be closed; a run closes once
+(sentinel `ob1:run-closes-once`), after which only the end's report and the
+failing node's name are recorded, the name once; closing a run deletes its input
+row in the same statement (sentinel `ob1:run-input-goes-with-close`); an input
+row is written only for a run already opened, open and within its deadline,
+under a share lock on the run's row, and changes only to spend its handle
+(which stamps the run's `fetched_at` the first time) or to replace it, its
+input compared as text (jsonb's equality takes 1 and 1.00 alike); the close and
+an input's write are refused under REPEATABLE READ and SERIALIZABLE, where a
+close would not see an input committed after its snapshot (115's rule); only a
+closed run's row, and its input's, is deleted; TRUNCATE is refused on both. A
+close takes the run's row and then the input's, a spend the reverse, so the
+two at once can deadlock (one refused, nothing broken) unless the REST core's
+close locks the input's row first (SMD-5501). The REST core also stamps every
+time with `clock_timestamp()` (SMD-5501), as the two defaults do: a
+transaction's `now()` can precede a run opened or a handle made since, and a
+sweep refused for one run closes none. `prune_coordinator_runs(days)` (7 by
+default) deletes the runs closed longer ago, a root once every child of it is
+closed and as old. The `runs` group grants the four DML verbs on both tables to
+the REST core's role and no other group grants them; a plain `--grant` leaves
+it out, and nothing is carried to a role granted before 180. No server calls
+them yet: SMD-5501 opens, resolves and closes runs, and adds preflight's row.
+Needs nothing beyond Postgres's `sha256()`; a re-apply keeps every row.
+test-schema [163], test-upgrade [20dh].
+
 Migration 177 answers what correcting a thought touches (SMD-3897 PR 1). What
 rests on a thought was recorded five ways, each with its own read one level deep
 or none: support records and `derived_from` children (173's `support_dependents`),
@@ -3234,15 +3294,16 @@ for a decider not of operator kind alone: such a decider approving text that is
 not trusted is refused `UNTRUSTED_TEXT`, its outcomes carrying the class as
 `provenance`, and its approval is not live (`untrusted_text`) while its text is
 not trusted, the read showing `text_class` and `text_unchecked`, the GitHub
-sources the runner is to check (SMD-5001 PR 3; nothing checks them yet). The
-decider's kind there is the lower of the kind stored on the approval and the
-kind now, as a writer's is. An operator's approval reads no provenance, as
-before. Append-only but for closing a window, by trigger. The claims group gains
-`SELECT, INSERT, UPDATE` on the table, carried as 174's grants are. Once 176 is
-applied, every agent approval given before it reads not live, its text having no
-record, until a record makes the text trusted (the operator's vouch, or a record
-citing trusted sources); the operator's own approval of the ticket is live
-meanwhile. Needs 008, 010, 046, 073, 115 and 174; a re-apply keeps every row.
+sources the runner is to check (SMD-5001 PR 3; the runner's dry run checks them;
+nothing gates on them until SMD-5002). The decider's kind there is the lower of
+the kind stored on the approval and the kind now, as a writer's is. An
+operator's approval reads no provenance, as before. Append-only but for closing
+a window, by trigger. The claims group gains `SELECT, INSERT, UPDATE` on the
+table, carried as 174's grants are. Once 176 is applied, every agent approval
+given before it reads not live, its text having no record, until a record makes
+the text trusted (the operator's vouch, or a record citing trusted sources); the
+operator's own approval of the ticket is live meanwhile. Needs 008, 010, 046,
+073, 115 and 174; a re-apply keeps every row.
 test-schema [160], test-upgrade [20dg].
 
 Migration 179 gives a thought a valid window on its row (SMD-2011's first PR).
@@ -3658,7 +3719,7 @@ as 115's writers do. `sync-linear.ts` calls it after each pass, `--dry-run` and
 `--only` included and `--audit` not. EXECUTE is revoked from PUBLIC, the first core
 function so held, and granted by the **closedclaims** group (EXECUTE on the
 function, SELECT and UPDATE on `work_claims`); the server never calls it. A
-plain `migrate.ts --grant <role>` issues every group, this one included: grant a
+plain `migrate.ts --grant <role>` issues every group but **runs** (180), this one included: grant a
 server's role by `--groups` to keep it out. Soft: board-sync without the group
 says so once per run and goes on. Needs 058 (`node_settled_types`, with 105's
 `duplicate`), 068 and 115; a re-apply is a no-op. test-schema [106] (the tickets released and
@@ -3770,11 +3831,17 @@ the hosted path never hits this.)
 `db/grants.mjs`'s `ROLE_GRANTS` is the machine-readable list; this table is the
 same one, grouped by what the role does. Preflight's `write privileges` check
 refuses a server role missing any of the **capture** group; `migrate.ts --grant`
-issues every group at once, or with `--groups
+issues every group at once but **runs** (below), or with `--groups
 capture,worker,…` those alone (SMD-2289). The full set a plain `--grant` issues
 includes **closedclaims**, the release of a closed ticket's claims that board-sync
 alone calls (118): a role granted by `--groups` without it cannot call that
-release, and one granted by a plain `--grant` can.
+release, and one granted by a plain `--grant` can. It leaves out **runs**
+(180, SMD-5500), the REST core's runs and their inputs, since a run's input is
+brain content and its run id a bearer secret: the group is in `db/grants.mjs`'s
+`NAMED_ONLY_GRANT_GROUPS`, issued only when `--groups` names it, so the
+plain `--grant` every other role is given here holds nothing on either table.
+Grant the REST core's role `--groups` with `runs` among them; `--exact` with a
+plain `--grant` revokes it.
 `--groups` revokes nothing; `--exact` adds the
 revoke, in the grant's own transaction: a member of another role or an owner
 of anything is refused, then what an ACL grants the role on a
@@ -3784,7 +3851,7 @@ holds anything else (named by catalog and database); then the groups are
 granted, so what it holds here is theirs — which is how a role granted the
 **sleep** group before 2.0.0 loses its `SELECT` on `query_log`: the group is
 retired (SMD-3315), `--groups` refuses its name, and a plain `--grant … --exact`
-leaves the role every group's privileges and no read of the log.
+leaves the role every group's privileges but **runs**'s and no read of the log.
 Every `--grant`, and `login-role.ts`,
 holds one advisory lock, so two at once in one database queue. `db/login-role.ts --role <name> --password-env <VAR>`
 creates or updates the LOGIN role itself (not a superuser, owning nothing,
@@ -3887,6 +3954,8 @@ rows, as it does for every worker; narrowing it would take row-level policy.
 | | `ob1_superseded_by` (068; whether a source is superseded, which `support_of` reads — the **capture** group holds it too) | `SELECT` |
 | | `thought_forgotten` (139; whether a source or the thought was forgotten — the **capture** group holds it too) | `SELECT` |
 | | view `thought_support_entries` (173; every record's entries, and `derived_from` listed in no set where a thought has none — a view needs its own `SELECT`) | `SELECT` |
+| **runs** — coordinator runs (180, SMD-5500): the REST core's alone. It opens and closes each run of a plugin operation, hook or task as an n8n workflow, keeps an open run's input and its one-time handle, and deletes closed runs past retention through `prune_coordinator_runs` (SECURITY INVOKER; PUBLIC's EXECUTE). No other group grants either table, so no other role reads a run's input, and a plain `--grant` leaves the group out (`NAMED_ONLY_GRANT_GROUPS`): only a role granted with `--groups` naming it holds it. Nothing is carried to a role granted before 180, since no server calls the tables yet; SMD-5501's preflight row will name the group. Both tables' triggers hold their rules for the owner too, short of DDL that drops or disables a trigger: a run closes once, an open run past its deadline can only be closed, closing a run deletes its input row, a close and an input's write are refused above READ COMMITTED, and only a closed run is deleted (TRUNCATE refused). The identity `seq` needs no sequence grant | `coordinator_runs` (180; a row per run: the run id's digest, the caller, the declaration, the bound, the class, the deadline, the parent, the state, the timings, and on failure a code and a node's name; no brain content) | `SELECT, INSERT, UPDATE, DELETE` |
+| | `coordinator_run_inputs` (180; an open run's input, its id in the clear and its current handle's digest, deleted as the run closes) | `SELECT, INSERT, UPDATE, DELETE` |
 | **community** — the schemas under `schemas/`, applied by hand beside the migrations (SMD-1796). Upstream's files granted these to Supabase's `service_role` and enabled RLS with a policy for it; neither exists off Supabase, so the files grant nothing now and this group does — the privileges upstream gave its service role, plus what Supabase's default privileges hid: `USAGE` on a `BIGSERIAL` column's sequence, and `EXECUTE` on a function `REVOKE`d `FROM PUBLIC`. Issued for whichever files you have applied; the rest are skipped and named | `thought_audit` (schemas/thought-audit — 008's table; upstream's `SELECT, INSERT`, kept) | `SELECT, INSERT` |
 | | view `thought_provenance` (schemas/thought-audit, `author-session-id.sql` — a view over `thoughts`, which needs its own `SELECT`) | `SELECT` |
 | | `openbrain_agents`, `agent_memory_keys` (schemas/per-agent-identity) | `SELECT, INSERT, UPDATE, DELETE` |
@@ -3934,7 +4003,8 @@ a superuser), after the migrations are applied:
 bun migrate.ts --url ... --grant your_role
 ```
 
-`--grant` issues exactly the list above,
+`--grant` issues exactly the list above but the **runs** rows, which only
+`--groups` naming `runs` issues,
 for the tables, views, sequences and
 functions that exist, in one transaction — and before committing it asks the
 catalog whether the role now holds each privilege, because a grantor that holds
@@ -4479,7 +4549,7 @@ and (relation, from, to) — highest confidence kept, aliases unioned — before
 `record_thought_entities` applies its own rule, so a subject named in every
 window is one entity and one mention. Every call carries `max_tokens`, an
 answer budget sized to the text it sends (three times the estimated tokens plus
-1,536, `db/config.mjs` — over every legitimate answer measured on `qwen2.5:7b`
+1,536, `db/extract-config.mjs` — over every legitimate answer measured on `qwen2.5:7b`
 and `qwen3.8:27b`), so an answer that will not end is cut in about a minute rather than
 running to the model's context and the worker's timeout — and a call cut that
 way is made once more with a frequency penalty (`RUNAWAY_PENALTY`, 0.5), which
@@ -4545,9 +4615,9 @@ each window's own answer in `parts` beside the merged one. Why, measured:
 
 **A thought over the bound is extracted over its prefix (SMD-2240).** One
 thought is extracted in at most `OB1_EXTRACT_MAX_WINDOWS` windows (24 unset,
-`db/config.mjs`'s `EXTRACT_MAX_WINDOWS`; a window's runaway retry is a second
-call) — ~29,000 estimated tokens of text at the default window, and under
-twice that at most for a thought of more than one window, since `chunk.ts`
+`db/extract-config.mjs`'s `EXTRACT_MAX_WINDOWS`; a window's runaway retry is a
+second call) — ~29,000 estimated tokens of text at the default window, and
+under twice that at most for a thought of more than one window, since `chunk.ts`
 fills a window with whole words and the last may run past the size. The bound
 was sized at four times the longest thought on the maintainer's brain; ingested
 documents broke that, and on one pass 8 of 53 thoughts (PDFs and pages of 26
@@ -4655,8 +4725,8 @@ windowed thought with any window parsed is succeeded, a model answering many
 windows malformed writes partial rows, not failed ones. So the run counts its
 answers, one per window sent of each thought that returned (a timeout's
 earlier windows are not counted), and when more than a fifth of at least 48
-were not JSON of the expected shape (`db/config.mjs`'s `malformedAlarm`) it
-says so on stderr in two lines:
+were not JSON of the expected shape (`db/extract-config.mjs`'s `malformedAlarm`)
+it says so on stderr in two lines:
 - the first says the model, not the documents, is likely at fault, and names
   `OB1_METADATA_MODEL`, and `OB1_EXTRACT_ESCALATE_MODEL` when it answered
   runaways; a run of `--retry-failed`, `--retry-partial` or `--retry-left-out`

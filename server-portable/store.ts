@@ -24,7 +24,7 @@ import type { Lineage } from "./lineage.ts";
 import type { JobSink } from "./jobs.ts";
 import { withSpan, withStoreSpan } from "./spans.ts";
 import type { Change, Status } from "./stated-status.ts";
-import { PLUGIN_NAME_RE } from "../db/config.mjs";
+import { PLUGIN_NAME_RE } from "../db/plugin-logins.mjs";
 import { isRecord } from "./is-record.ts";
 import { sqlState } from "./sqlstate.ts";
 import { FINDING_INPUT_ERRORS, isFindingKind, isFindingStatus, isOverrideStep, PRIORITY_KINDS, type FindingInputError, type FindingKind, type FindingStatus, type OverrideStep, type PriorityKind } from "./priority-kinds.ts";
@@ -4449,7 +4449,7 @@ export type StoreEnv = {
   DATABASE_URL?: string;
   /** "sql", the only store, or unset. `postgrest` is refused by name (SMD-3152). */
   OB1_STORE?: string;
-  /** The secret each plugin's login role's password is derived from (db/config.mjs's pluginLoginPassword, SMD-2310, SMD-2756); unset, a plugin's tables are refused. */
+  /** The secret each plugin's login role's password is derived from (db/plugin-logins.mjs's pluginLoginPassword, SMD-2310, SMD-2756); unset, a plugin's tables are refused. */
   OB1_PLUGIN_DB_PASSWORD?: string;
 };
 

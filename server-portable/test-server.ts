@@ -16661,9 +16661,9 @@ console.log("\n[48] Ticket text provenance in the core and the words (SMD-5001 P
   // The model told how a text's class is decided and that a record is the key's word: the description.
   const { SPECS } = await import("./core/schemas.ts");
   const desc = SPECS.record_ticket_text.description;
-  assert(/an operator key's open record cites no source \(the operator vouching for it\)/.test(desc) && /Record only what you drew on/.test(desc) && /nothing checks them yet/.test(desc)
+  assert(/an operator key's open record cites no source \(the operator vouching for it\)/.test(desc) && /Record only what you drew on/.test(desc) && /nothing gates on them until SMD-5002/.test(desc)
       && SPECS.record_ticket_text.annotations.idempotentHint === false && SPECS.withdraw_ticket_text.annotations.destructiveHint === true && SPECS.ticket_text_provenance.annotations.readOnlyHint === true,
-    "record_ticket_text's description says how a text's class is decided, that a record is the key's word, and that GitHub sources go unchecked yet; the withdrawal is destructive, the read read-only");
+    "record_ticket_text's description says how a text's class is decided, that a record is the key's word, and that nothing gates on GitHub sources until SMD-5002; the withdrawal is destructive, the read read-only");
 
   // Review pass 1. A ref of a known kind in no shape of its kind is refused before the store, naming the shapes; any
   // spelling 176 reads passes, case and surrounding space aside.
@@ -16717,9 +16717,9 @@ console.log("\n[48] Ticket text provenance in the core and the words (SMD-5001 P
       && namedReply.includes("You named the text by its hashes: once board-sync has copied the ticket, ticket_text_provenance says whether they are the copy's (matchesCopy)"),
     `the read marks each record matchesCopy against the copy, null with none; a record is "of another text" only when a text was read; each outside entry is quoted with its record's id, and an outside or unknown class says what changes it; a writer naming its hashes is told how to check them against the copy (${mixedText[4]?.slice(-70)} | ${noCopyText[3]?.slice(-20)})`);
   assert(/read the ticket back from Linear and hash what it returns, never the text you sent/.test(desc) && /the operator's vouch for the old text does not carry over/.test(desc)
-      && /citing nothing, is outside: only the operator's vouch makes it trusted/.test(desc) && /any of its keys/.test(desc) && /never a URL/.test(desc)
+      && /a source of its own kind \(`conversation`, with who and when\), which is outside: only the operator's vouch makes such a text trusted/.test(desc) && /any of its keys/.test(desc) && /never a URL/.test(desc)
       && /open or closed/.test(SPECS.ticket_text_provenance.description),
-    "record_ticket_text's description says to hash the text Linear holds, that a class is of one exact text, that an agent's text citing nothing is outside, that a record is its agent's, and that a pull request is never a URL; the read's says thisText marks closed records too");
+    "record_ticket_text's description says to hash the text Linear holds, that a class is of one exact text, that a conversation is a source of its own kind, outside, that a record is its agent's, and that a pull request is never a URL; the read's says thisText marks closed records too");
 }
 
 console.log("\n[49] What correcting a thought touches in the core and the words (SMD-3897 PR 2, migration 177): 177's report read into the contract's names, a word it was not told of thrown; the page's key bound to its walk in the cursor, one made under another thought, version or bounds refused before the store is asked; no thought and a forgotten one found false; the schema's bounds and defaults; the reply's reach, coverage and paging said");

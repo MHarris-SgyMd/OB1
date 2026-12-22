@@ -22,7 +22,7 @@ import { SQL } from "bun";
 import type { JobSink, JobRow, PublicJob, JobStatus, JobProgress } from "./jobs.ts";
 import { readDatabaseFacts, readHeartbeats, type DatabaseFacts, type ReadOptions, type ReadProgress } from "./brain-info.ts";
 import { RESOLVE_LOCK_TIMEOUT_MS } from "./agents.ts";
-import { PLUGIN_NAME_RE, pluginIdents, pluginLoginUrl } from "../db/config.mjs";
+import { PLUGIN_NAME_RE, pluginIdents, pluginLoginUrl } from "../db/plugin-logins.mjs";
 import { quoteIdent } from "../db/plan-config.mjs";
 import { HUNG_MARK, SUBJECT_POOL_PREFIX } from "../db/pass-keys.mjs";
 import type { Lineage } from "./lineage.ts";
@@ -3389,9 +3389,9 @@ export class SqlStore implements ThoughtStore {
 
   /**
    * A plugin's transaction (SMD-2310), on a connection logged in as the
-   * plugin's own login role (db/config.mjs's pluginIdents, SMD-2756), then
-   * SET LOCAL ROLE to the plugin's role with its schema first on the path, as
-   * the migrator made them: its tables are named bare, and the core's are
+   * plugin's own login role (db/plugin-logins.mjs's pluginIdents, SMD-2756),
+   * then SET LOCAL ROLE to the plugin's role with its schema first on the path,
+   * as the migrator made them: its tables are named bare, and the core's are
    * Postgres's to refuse. SQL that undoes the role lands on the login role,
    * which holds nothing on the core either, and may SET ROLE to its own
    * plugin's role alone, so no other plugin's tables — the boundary is
