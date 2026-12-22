@@ -108,18 +108,17 @@ export type FeedbackItem = {
   editedAt: string | null;
   /**
    * Its Markdown as written (GraphQL `body`): what the window, the empty-body test and FEEDBACK_BOUNDS count, and what
-   * brief.ts `feedbackProblem` reads for what the maintainer may not have seen (a character that doesn't show, a text
-   * character's selector, raw HTML, a character reference, content a browser renders from source). No model reads it.
+   * brief.ts `feedbackProblem` reads for a character that doesn't show. No model reads it.
    */
   body: string;
   /**
-   * The text GitHub renders from it (GraphQL `bodyText`), what a round's model reads (brief.ts `feedbackSection`, run.ts
-   * `roundResumeFindings`; SMD-5327 PR 2b review pass 7, the maintainer's call (a)): what the maintainer saw on the PR,
-   * with no HTML comment, tag, link destination or title in it. Null or absent when GitHub gave none, which
-   * `feedbackProblem` refuses for an item whose body isn't empty: the read is incomplete, and the body is never read in
-   * its place.
+   * The HTML GitHub renders from it (GraphQL `bodyHTML`, sanitised by GitHub), from which feedback-html.ts builds what
+   * a round's model reads (brief.ts `feedbackModelText`, in `feedbackSection` and run.ts `roundResumeFindings`;
+   * SMD-5327 PR 2b-2): what the maintainer saw on the PR, code, links and a suggestion's lines kept, and nothing the
+   * page hides. Null or absent when GitHub gave none, which `feedbackProblem` refuses for an item whose body isn't
+   * empty: the read is incomplete, and the body is never read in its place.
    */
-  text?: string | null;
+  html?: string | null;
   /**
    * A review's state (`COMMENTED`, `APPROVED`, `CHANGES_REQUESTED`, `DISMISSED`, `PENDING`), and for a line comment its
    * review's, so a dismissed review's line comments are withdrawn with it (review pass 5); null for a PR comment.
