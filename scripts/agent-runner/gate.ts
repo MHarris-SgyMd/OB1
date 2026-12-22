@@ -94,9 +94,11 @@ export type GateInput = {
    * holding `ciBase` will do. Anything else fails every read against it, with nothing diffed. An older `main` with
    * only direct commits (no merge) between it and the branch's still passes.
    *
-   * Open for PR 2c: step 7's own merge of a newer `main` (above the round's base) is not yet accepted by the gate, whose
-   * commits over the base must hold no merge. PR 2c decides how the gate treats it, for instance by exempting a merge
-   * that passes round.ts `checkRunnerMerge`, and then passes that merge's `main` here.
+   * Open for PR 2c-2: step 7's own merge of a newer `main` (above the round's base) is not yet accepted by the gate,
+   * whose commits over the base must hold no merge; until then a round whose `main` changed a workflow ends at step 7
+   * (round-run.ts `mainAtStep7`). Decided (the maintainer, 2026-12-22): run.ts holds that merge to round.ts
+   * `checkRunnerMerge`, its parents the gated head and the newer `main`, the gate is told of that one merge and exempts
+   * it, and that merge's `main` is passed here.
    */
   ciBase?: string;
   deps: GateDeps;

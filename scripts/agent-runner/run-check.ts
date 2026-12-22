@@ -2876,6 +2876,9 @@ export async function selfCheck(): Promise<number> {
       const pastF = parseSecondReview(`${C} F7: open — something`, 5, C);
       ok(past.added.length === 0 && !past.answered.some(Boolean) && JSON.stringify(past.stray) === JSON.stringify(["R7: open — something"]) && JSON.stringify(pastF.added) === JSON.stringify(["F7: open — something"]) && pastF.stray.length === 0, "with R, an answer past the last item is kept in `stray` whatever it says, never in `added`; with F, the first run's, it is still listed as a new problem and `stray` stays empty");
       ok(parseSecondReview(`${C} R2: open — x`, 1, "", "R").stray.length === 0 && parseSecondReview(`${C} F1: addressed\n${C} F2: open — y\n${C} new: z`, 1, C).stray.length === 0, "an empty code keeps no stray answer, and F never fills `stray`");
+      const forms = parseSecondReview(`${C} R1: addressed\n${C} R9: open — past\n${C} new: none\n${C} R2:\n${C} no findings\n| ${C}: I also read the tests |\n${C}`, 2, C, "R");
+      const none = parseSecondReview(`${C} no findings\n${C} I could not review this.`, 2, C, "R");
+      ok(forms.formed === 3 && JSON.stringify(forms.unread) === JSON.stringify(["no findings", "I also read the tests"]) && none.formed === 0 && none.unread.length === 2, "`formed` counts an answer, one past the last item and a `new:` line, an empty answer not; coded lines in neither form are kept in `unread`, a colon and a table bar off, an empty one not (SMD-5327 PR 2c-1 review pass 1)");
       const byF = parseSecondReview(`${C} R1: addressed\n${C} R2: open — x`, 2, C);
       const byR = parseSecondReview(`${C} F1: addressed\n${C} F2: open — x`, 2, C, "R");
       ok(!byF.answered.some(Boolean) && byF.added.length === 0 && !byR.answered.some(Boolean) && byR.added.length === 0, "an R answer isn't read as an F answer by default, nor an F answer as an R one");

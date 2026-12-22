@@ -21,13 +21,14 @@ import type { BriefTicket } from "./brief.ts";
 import { refOf } from "./bundle.ts";
 import { fixtureGit } from "./fixture-git.ts";
 import { fragmentFor } from "./gate.ts";
+import { dayUse } from "./gates.ts";
 import { realGitSpawn, type GitSpawn } from "./github.ts";
 import { RUNNER_MADE, SWEEP_PENDING, sweepBareRepo } from "./live-run.ts";
 import { WORKFLOW, type InstallRun } from "./packages.ts";
-import { readRecord, runDir, runsDir, startRecord, updateRecord, type ReworkRound, type RunRecord } from "./record.ts";
+import { readRecord, readRounds, runDir, runsDir, startRecord, updateRecord, type ReworkRound, type RunRecord } from "./record.ts";
 import { reportOf } from "./report.ts";
 import type { FeedbackItem } from "./rework.ts";
-import type { MainRead, RoundDeps } from "./round-run.ts";
+import { addRoundEntry, type MainRead, type RoundDeps } from "./round-run.ts";
 import { run, type RunDeps, type RunLimits, type RunResult, type RunSession, type SessionRequest } from "./run.ts";
 import type { SessionOutcome } from "./session.ts";
 import { suitePath } from "./suites.ts";
@@ -189,6 +190,8 @@ export async function selfCheck(): Promise<number> {
       items?: FeedbackItem[];
       worker?: (ctx: Ctx) => void;
       workerReport?: string;
+      /** The worker's first session's outcome, made over the one the stub gives (an API error, say). */
+      workerOut?: (out: SessionOutcome) => SessionOutcome;
       resume?: (ctx: Ctx) => void;
       /** The review's first report, given its answer code; by default every item addressed. */
       review?: (code: string) => string;
@@ -197,6 +200,7 @@ export async function selfCheck(): Promise<number> {
       /** The review's second read, given its code and brief; by default every F addressed. */
       second?: (code: string, prompt: string) => string;
       branchHead?: RoundDeps["github"]["branchHead"];
+      fetchCommit?: RoundDeps["github"]["fetchCommit"];
       /** Each read of `main` in turn: a value stands in for the read; undefined reads GitHub's repository. */
       mainReads?: (((w: World) => MainRead) | undefined)[];
       /** Called as each read of `main` starts, with its number from 1. */
@@ -224,6 +228,7 @@ export async function selfCheck(): Promise<number> {
         },
         async fetchCommit(sha) {
           log.push("fetchCommit");
+          if (o.fetchCommit) return o.fetchCommit(sha);
           const r = git(["-C", w.bare, "fetch", "-q", "--no-tags", w.gh, sha]);
           if (r.code !== 0) return { ok: false, detail: r.stderr };
           return git(["-C", w.bare, "rev-parse", "FETCH_HEAD"]).stdout.trim() === sha ? { ok: true } : { ok: false, final: true, detail: "FETCH_HEAD is another commit" };
@@ -261,7 +266,8 @@ export async function selfCheck(): Promise<number> {
         const ctx = { root: req.root, bundlePath, w };
         o.duringWorker?.(readRecord(w.pubDir), ctx);
         (req.resume ? o.resume ?? RESUMED : o.worker ?? ADDRESSED)(ctx);
-        return outcome(o.workerReport ?? WORKED, "worker-1", req.resume ? 3 : 2);
+        const out = outcome(o.workerReport ?? WORKED, "worker-1", req.resume ? 3 : 2);
+        return !req.resume && o.workerOut ? o.workerOut(out) : out;
       };
       const runReview: RunSession = async (req: SessionRequest) => {
         sessions.push(req.resume ? "second" : "review");
@@ -344,9 +350,11 @@ export async function selfCheck(): Promise<number> {
 
     await section("the round's number is past every entry's, an `again` round's among them", async () => {
       const again: ReworkRound = { n: 1, run: "2026-12-21T10-00-00-000Z", readAt: "2026-12-21T09:00:00.000Z", sessionStarted: true, pushedHead: null, endedAt: "2026-12-21T11:00:00.000Z", ended: "agent-rework added again", again: true };
-      const s = await scenario({ w: world({ rounds: [again] }) });
-      ok(s.record.round?.n === 2 && s.entry?.n === 2 && s.pub.rounds?.length === 2 && s.pub.rounds[0].again === true, `an \`again\` round 1, counted toward no cap, still takes its number: this round is 2 (${s.record.round?.n})`);
-      ok(s.workerPrompts[0]?.includes("This is rework round 2."), "and its brief says round 2");
+      // Caught here, so a number taken wrongly fails this row, not the section (review pass 1's mutant run).
+      let threw = "";
+      const s = await scenario({ w: world({ rounds: [again] }) }).catch((e: unknown) => { threw = String((e as Error)?.message ?? e); return undefined; });
+      ok(s !== undefined && s.record.round?.n === 2 && s.entry?.n === 2 && s.pub.rounds?.length === 2 && s.pub.rounds[0].again === true, `an \`again\` round 1, counted toward no cap, still takes its number: this round is 2 (${s?.record.round?.n ?? threw.slice(0, 120)})`);
+      ok(s?.workerPrompts[0]?.includes("This is rework round 2."), "and its brief says round 2");
     });
 
     await section("the round's own record holds `round` from its first write; a start that doesn't match the published record writes nothing", async () => {
@@ -382,6 +390,36 @@ export async function selfCheck(): Promise<number> {
       ok(held.includes("its round 1 hasn't ended") && readdirSync(runsDir(u.state)).join() === PUBLISHED && readRecord(u.pubDir).rounds?.length === 1, "an earlier round's entry still open (one step 0 hasn't settled) throws before any write");
     });
 
+    await section("a published record the round wasn't taken on throws before any write, naming what differs (review pass 1)", async () => {
+      const refused = async (what: string, plant: (r: RunRecord) => void, says: string): Promise<void> => {
+        const v = world();
+        updateRecord(v.pubDir, plant);
+        const before = JSON.stringify(readRecord(v.pubDir).rounds);
+        let threw = "";
+        try {
+          await scenario({ w: v });
+        } catch (e) {
+          threw = String((e as Error)?.message ?? e);
+        }
+        ok(threw.includes(says) && readdirSync(runsDir(v.state)).join() === PUBLISHED && JSON.stringify(readRecord(v.pubDir).rounds) === before, `${what}: refused before any write, no record of the round, no entry (${threw.slice(0, 120)})`);
+      };
+      await refused("the record a round's own", (r) => { r.round = { n: 1, published: "2026-12-19T10-00-00-000Z", pr: 12, claimId: CLAIM, startHead: r.head ?? "", main: null, merged: null }; }, "that record is a round's own");
+      await refused("of another ticket", (r) => { r.ticket = "SMD-8"; }, "that record is of SMD-8, not SMD-9");
+      await refused("settled", (r) => { r.outcome = "work-failure"; }, "that record is settled (work-failure)");
+      await refused("naming another PR", (r) => { r.pr = 13; }, "that record names PR 13, not 12");
+      await refused("naming another branch", (r) => { r.branch = "agent/smd-9-another"; }, "that record names the branch agent/smd-9-another");
+      await refused("naming another claim", (r) => { r.claimId = "99999999-2222-3333-4444-555555555555"; }, "that record names another claim");
+      await refused("its rounds unreadable", (r) => { r.rounds = [{ n: 0, run: "x", readAt: "2026-12-21T09:00:00.000Z", sessionStarted: false, pushedHead: null, endedAt: "2026-12-21T10:00:00.000Z" }]; }, "its rounds can't be read");
+      const w = world({ rounds: [{ n: 1, run: "2026-12-21T10-00-00-000Z", readAt: "2026-12-21T09:00:00.000Z", sessionStarted: true, pushedHead: null, endedAt: "2026-12-21T11:00:00.000Z" }] });
+      let moved = "";
+      try {
+        addRoundEntry(w.pubDir, { n: 1, run: "2026-12-22T10-00-00-000Z", readAt: "2026-12-22T10:00:00.000Z", sessionStarted: false, pushedHead: null });
+      } catch (e) {
+        moved = String((e as Error)?.message ?? e);
+      }
+      ok(moved.includes("the record's rounds moved to 1") && readRecord(w.pubDir).rounds?.length === 1, `an entry whose number another took meanwhile is refused, nothing added (${moved.slice(0, 100)})`);
+    });
+
     await section("ends before any session: each writes its entry's end, then its record's outcome; none starts a session", async () => {
       const moved = world();
       sh(["-C", moved.gh, "update-ref", `refs/heads/${BRANCH}`, moved.main1]);
@@ -397,8 +435,43 @@ export async function selfCheck(): Promise<number> {
       ok(failedMain.result.outcome === "env-failure" && failedMain.sessions.length === 0, "main not read: an environment end");
       const conflict = await scenario({ w: world({ mainSeed: { "f.txt": "main's own line\n" } }) });
       ok(conflict.result.outcome === "work-failure" && conflict.sessions.length === 0 && note(conflict.record, "conflicts with the PR's head") && note(conflict.record, "f.txt") && conflict.record.round?.main === conflict.w.main1 && conflict.record.round.merged === null, "a merge that conflicts ends short before any session, naming the path; main written, no merge");
-      const refusedItem = await scenario({ items: [ITEMS[0], item("See the image.", { html: null })] });
-      ok(refusedItem.result.outcome === "work-failure" && refusedItem.log.length === 0 && refusedItem.sessions.length === 0 && note(refusedItem.record, "the maintainer's feedback R2 has no HTML"), "an item the brief refuses ends the round before anything is fetched and before any session, naming it (the guard)");
+      let guardThrew = "";
+      const refusedItem = await scenario({ items: [ITEMS[0], item("See the image.", { html: null })] }).catch((e: unknown) => { guardThrew = String((e as Error)?.message ?? e); return undefined; });
+      ok(refusedItem !== undefined && refusedItem.result.outcome === "work-failure" && refusedItem.log.length === 0 && refusedItem.sessions.length === 0 && note(refusedItem.record, "the maintainer's feedback R2 has no HTML"), `an item the brief refuses ends the round before anything is fetched and before any session, naming it (the guard)${guardThrew ? `: it threw (${guardThrew.slice(0, 120)})` : ""}`);
+    });
+
+    await section("the head's fetch and the branch's move: a fetch failing for good ends short; the move is made only from the head (review pass 1)", async () => {
+      const final = await scenario({ fetchCommit: async () => ({ ok: false, final: true, detail: "no such commit on GitHub" }) });
+      ok(final.result.outcome === "work-failure" && final.sessions.length === 0 && note(final.record, "couldn't be fetched") && final.entry?.endedAt !== undefined, "a fetch of the head that fails for good: ended short before any session");
+      const passing = await scenario({ fetchCommit: async () => ({ ok: false, detail: "GitHub didn't answer" }) });
+      ok(passing.result.outcome === "env-failure" && passing.sessions.length === 0 && note(passing.record, "couldn't be fetched"), "one that may mend: an environment end");
+      let other = "";
+      const raced = await scenario({
+        beforeMain: (call, w) => {
+          if (call !== 1) return;
+          // Something else moves the bare branch between the head's hold and the move to the merge.
+          other = w.main0;
+          sh(["-C", w.bare, "update-ref", "--no-deref", refOf(BRANCH), w.main0]);
+        },
+      });
+      const at = git(["-C", raced.w.bare, "rev-parse", refOf(BRANCH)]).stdout.trim();
+      ok(raced.result.outcome === "env-failure" && raced.sessions.length === 0 && note(raced.record, "couldn't be moved to the round's merge") && at === other, `the bare branch moved meanwhile: the move to the merge refused (compare and swap on the head), an environment end, the branch left where it was moved (${raced.record.notes.at(-1)?.slice(0, 100)})`);
+    });
+
+    await section("Anthropic not answering before the worker's first tool call counts the round neither toward the cap nor against the day's runs (review pass 1)", async () => {
+      const outage = (calls: SessionOutcome["calls"]) => (out: SessionOutcome): SessionOutcome => ({ ...out, report: "API Error: 529 overloaded", calls, result: out.result && { ...out.result, isError: true, terminalReason: "api_error", apiErrorStatus: 529, totalCostUsd: 0 } });
+      const w = world();
+      const first = await scenario({ w, worker: () => {}, workerOut: outage([]) });
+      const second = await scenario({ w, worker: () => {}, workerOut: outage([]) });
+      const pub = readRecord(w.pubDir);
+      ok(first.result.outcome === "env-failure" && second.result.outcome === "env-failure" && second.record.round?.n === 2 && note(second.record, "before its first tool call"), "two rounds the API left unanswered before any tool call: environment ends, the second round 2");
+      ok(pub.rounds?.length === 2 && pub.rounds.every((x) => x.sessionStarted === false && x.endedAt !== undefined) && readRounds(pub).counted.length === 0, "their entries ended, neither marked started: no round counted toward the PR's cap");
+      const day = dayUse(w.state, new Date());
+      ok(day.ok && !day.use.runs.includes(first.record.run) && !day.use.runs.includes(second.record.run) && first.record.sessions[0]?.unansweredBeforeCall === true, `nor against the day's runs, their sessions so marked (${day.ok ? day.use.runs.join() : day.problem})`);
+      const called = await scenario({ w, worker: () => {}, workerOut: outage([{ id: "t0", name: "Bash", input: {} }]) });
+      const after = readRecord(w.pubDir);
+      const day2 = dayUse(w.state, new Date());
+      ok(called.result.outcome === "work-failure" && after.rounds?.at(-1)?.sessionStarted === true && readRounds(after).counted.length === 1 && day2.ok && day2.use.runs.includes(called.record.run), "a worker that made a call, then the API failed: a work failure, counted toward the cap and the day's runs");
     });
 
     await section("the round's base is held: the PR's head under its ref through a sweep, and the merge checked again as the clone takes it", async () => {
@@ -445,7 +518,22 @@ export async function selfCheck(): Promise<number> {
       ok(resume.includes("R2 (the maintainer's comment): Add a test for the bound. — the review's answer: open — the bound has no test") && resume.includes("R3 (the maintainer's comment): Say why in the record. — the review left it unanswered") && resume.includes("a new problem the review found: the helper's caller still uses the old name") && !resume.includes("Rename the helper."), "the resume's findings: R2 open with the review's words, R3 unanswered, the new problem; R1, addressed, not among them");
       ok(/^F1\. R2 /m.test(second) && /^F2\. R3 /m.test(second) && /^F3\. a new problem/m.test(second) && !/^R\d+\. /m.test(second), "the second read is labelled F1 to F3, over the findings, never R");
       const p = mixed.result.round?.pushable;
-      ok(p?.resume === "taken" && p.items[0].addressed && p.items[1].answered && !p.items[1].addressed && p.items[1].answer.includes("no test") && !p.items[2].answered && p.stray.join() === "R7: addressed" && mixed.record.review?.findings === 3 && note(mixed.record, "1 answer(s) past the last item kept apart"), "the result keeps each item's answer, the answer past the last item apart (stray), resuming nothing; the record counts three findings");
+      ok(p?.resume === "taken" && p.items[0].addressed && p.items[1].answered && p.items[1].answer.includes("no test") && !p.items[2].answered && p.stray.join() === "R7: addressed" && mixed.record.review?.findings === 3 && note(mixed.record, "1 answer(s) past the last item kept apart"), "the result keeps each item's first answer, the answer past the last item apart (stray), resuming nothing; the record counts three findings");
+      ok(p !== undefined && p !== null && p.items.every((x) => x.addressed && x.second === "") && p.openFindings.length === 0 && p.addressed.length === 3, "the second read addressing every finding: each item addressed in the result, as `addressed` and `openFindings` have it (review pass 1)");
+      const half = await scenario({ review: (c) => `${c} R1: addressed\n${c} R2: open — the bound has no test\n${c} new: the helper's caller still uses the old name`, second: (c) => `${c} F1: open — still no test of the bound\n${c} F2: addressed\n${c} F3: addressed` });
+      const h = half.result.round?.pushable;
+      ok(h?.resume === "taken" && h.items[0].addressed && !h.items[1].addressed && h.items[1].answer.includes("the bound has no test") && h.items[1].second.includes("still no test of the bound") && h.items[2].addressed && h.items[2].second === "" && h.openFindings.length === 1 && h.openFindings[0].includes("R2") && h.addressed.length === 2, `the second read leaving one item open: that item open with both reads' words, the rest addressed, as \`openFindings\` (one, R2) and \`addressed\` (two) say (${h?.openFindings.length})`);
+      // A coded report with no line in the form (review pass 1): read as unparsed, its text listed open, no resume.
+      for (const [what, said] of [["the way out after the code", "I could not review this: the diff is empty."], ["`no findings`, a first run's form", "no findings"]] as const) {
+        const coded = await scenario({ review: (c) => `${c} ${said}` });
+        const cp = coded.result.round?.pushable;
+        ok(coded.sessions.join() === "worker,review" && coded.record.review?.read === "unparsed" && note(coded.record, "none an answer to an item or a new problem") && cp?.resume === "none" && cp.items.every((x) => !x.answered && !x.addressed) && cp.openFindings.some((f) => f.includes("couldn't read as findings") && f.includes(said)), `a coded report in neither form (${what}): unparsed, its text listed open, every item open, the worker not resumed (${coded.sessions.join()})`);
+      }
+      const beside = await scenario({ review: (c) => `${c} R1: addressed\n${c} R2: addressed\n${c} R3: addressed\n${c} I also read the tests.` });
+      const bp = beside.result.round?.pushable;
+      ok(beside.sessions.join() === "worker,review" && beside.record.review?.read === "none" && bp?.items.every((x) => x.addressed) && bp.openFindings.join() === "A line of the review's report the runner couldn't read as a finding: I also read the tests." && note(beside.record, "neither an answer to an item nor a new problem"), "a coded line in neither form beside answers: kept, listed open, resuming nothing");
+      const mid = await scenario({ review: (c) => `I read it; my code was ${c} R1: addressed` });
+      ok(mid.record.review?.read === "unparsed" && note(mid.record, "has no line starting with the read's code") && mid.sessions.join() === "worker,review", "a code mid-sentence is no code: the report has no line its code starts");
     });
 
     await section("the worker's commits: a rewritten history refused at the import; none made is a no-op", async () => {

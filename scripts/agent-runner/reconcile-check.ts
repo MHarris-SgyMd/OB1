@@ -992,6 +992,16 @@ export async function selfCheck(): Promise<number> {
       const gap = roundWorld({ pushedHead: null }, { step: "work", worker: false });
       await reconcile(pubDeps(gap, {}, {}, { pr: "open" }).d);
       ok(readRecord(gap.rdir).outcome === "env-failure" && readRecord(gap.dir).rounds?.[0]?.sessionStarted === false, "a round at step work with no worker session written: an environment failure, uncounted, as the day counts it");
+      // Killed between run.ts marking its entry started and writing its session's entry: the mark is cleared, as the
+      // day's count reads the round (SMD-5327 PR 2c-1 review pass 1).
+      const marked = roundWorld({ pushedHead: null, sessionStarted: true }, { step: "work", worker: false });
+      await reconcile(pubDeps(marked, {}, {}, { pr: "open" }).d);
+      ok(readRecord(marked.rdir).outcome === "env-failure" && readRecord(marked.dir).rounds?.[0]?.sessionStarted === false && readRecord(marked.dir).rounds?.[0]?.endedAt !== undefined, "a round killed after its entry was marked started but before its worker session's entry: an environment failure, its entry's mark cleared, uncounted (review pass 1)");
+      // Its only worker session left unanswered by the API before its first tool call: no start (record.ts `roundWorkerBegan`).
+      const outage = roundWorld({ pushedHead: null, sessionStarted: true }, { step: "work" });
+      updateRecord(outage.rdir, (r) => { r.sessions = [{ role: "worker", turns: 0, costUsd: 0, ended: "api-error", unansweredBeforeCall: true }]; });
+      await reconcile(pubDeps(outage, {}, {}, { pr: "open" }).d);
+      ok(readRecord(outage.rdir).outcome === "env-failure" && readRecord(outage.dir).rounds?.[0]?.sessionStarted === false, "a round whose only worker session the API left unanswered before its first tool call: an environment failure, its entry uncounted (review pass 1)");
 
       // Settled with steps still owed (no round writes any yet: they are SMD-5328's): left as they are, never retried
       // as a first run's (review pass 1).

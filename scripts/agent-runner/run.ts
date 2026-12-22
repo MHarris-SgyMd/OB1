@@ -429,8 +429,13 @@ export type RoundResult = { n: number; pushable: RoundPushable | null; workerRep
  * it (`items`, R1 first), its answers past the last item apart (`stray`, never a finding that resumed the worker). The
  * review's new problems are among `openFindings`. Model text all of it but the ids and `diffStat`, for the PR comment
  * alone.
+ *
+ * An item's `addressed` is the last read's word on it, as `addressed` and `openFindings` give it: the first read's
+ * (label R), or, for an item that read left open or unanswered when the resume was taken, the second read's (label F,
+ * over `roundResumeFindings`' list). `answered` and `answer` are the first read's; `second` is the second read's words
+ * of an item it left open, else "" (SMD-5327 PR 2c-1 review pass 1).
  */
-export type RoundPushable = Publishable & { startHead: string; ciBase: string; items: { addressed: boolean; answered: boolean; answer: string }[]; stray: string[] };
+export type RoundPushable = Publishable & { startHead: string; ciBase: string; items: { addressed: boolean; answered: boolean; answer: string; second: string }[]; stray: string[] };
 
 /** A commit id as git prints one: 40 hex digits, or 64 in a SHA-256 repository. */
 const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -616,16 +621,24 @@ function openedWith(lead: string): string {
  *   answer to an item past the last one is not listed as a new problem: it answers feedback the maintainer never
  *   gave, so it must not resume the worker (`roundResumeFindings`; review pass 1). New problems come by `new:`.
  * - `stray` keeps those answers past the last item, `R<n>: ...` each, so the round's record and its PR comment can show
- *   what the review said of them (PR 2c, SMD-5328; review pass 2); `roundResumeFindings` doesn't read it. With `F` it
- *   is always empty, its answers past the last finding being in `added` as before.
+ *   what the review said of them (`RoundPushable`, SMD-5327 PR 2c-1, for SMD-5328's comment; review pass 2);
+ *   `roundResumeFindings` doesn't read it. With `F` it is always empty, its answers past the last finding being in
+ *   `added` as before.
+ * - `formed` counts the lines read in the form: an answer with words (one past the last label among them) and a
+ *   `<code> new:` line, whatever it lists. `unread` keeps the other lines that start with the code, their text not
+ *   empty, as `parseFindings` keeps its own. A rework round reads a report with none `formed` as unparsed, and lists
+ *   `unread` open beside a report that has some (SMD-5327 PR 2c-1 review pass 1); a first run's second read uses
+ *   neither, its resume taken only when every finding is answered.
  */
-export function parseSecondReview(report: string, count: number, code: string, label: AnswerLabel = "F"): { addressed: boolean[]; answered: boolean[]; answers: string[]; added: string[]; stray: string[] } {
+export function parseSecondReview(report: string, count: number, code: string, label: AnswerLabel = "F"): { addressed: boolean[]; answered: boolean[]; answers: string[]; added: string[]; stray: string[]; formed: number; unread: string[] } {
   const yes = new Set<number>();
   const no = new Set<number>();
   const answers: string[][] = Array.from({ length: count }, () => []);
   const added: string[] = [];
   const stray: string[] = [];
-  if (code === "") return { addressed: [], answered: [], answers: [], added: [], stray: [] };
+  const unread: string[] = [];
+  let formed = 0;
+  if (code === "") return { addressed: [], answered: [], answers: [], added: [], stray: [], formed: 0, unread: [] };
   for (const raw of report.split(LINE_END)) {
     const line = raw.replace(FORMAT_CHARS, "").trimEnd();
     const at = line.indexOf(code);
@@ -638,6 +651,7 @@ export function parseSecondReview(report: string, count: number, code: string, l
       const answer = unwrapped(opened, t[2]!);
       const bare = bareOf(answer);
       if (bare === "") continue;
+      formed++;
       if (n > count) (label === "F" ? added : stray).push(`${label}${n}: ${answer}`);
       else if (BARE_ADDRESSED.test(bare)) yes.add(n);
       else {
@@ -648,10 +662,16 @@ export function parseSecondReview(report: string, count: number, code: string, l
     }
     const m = NEW_TAIL.exec(after);
     if (m !== null) {
+      formed++;
       const said = unwrapped(opened, m[1]!);
       const trimmed = trimMarkup(said);
       if (trimmed !== "" && !NOTHING_NEW.test(trimmed)) added.push(said);
+      continue;
     }
+    // In neither form: kept as `parseFindings` keeps such a line, a colon after the code and a table cell's bar off.
+    const rest = after.startsWith(":") ? ` ${after.slice(1)}` : after;
+    const said = unwrapped(opened, line.slice(0, at).includes("|") ? rest.replace(/\s*\|\s*$/, "") : rest);
+    if (trimMarkup(said) !== "") unread.push(said);
   }
   const numbers = Array.from({ length: count }, (_, i) => i + 1);
   return {
@@ -660,6 +680,8 @@ export function parseSecondReview(report: string, count: number, code: string, l
     answers: answers.map((r) => r.join("; ")),
     added,
     stray,
+    formed,
+    unread,
   };
 }
 
@@ -672,9 +694,10 @@ export function parseSecondReview(report: string, count: number, code: string, l
  * GitHub's `bodyHTML`; SMD-5327 PR 2b-2), never the Markdown: brief.ts `feedbackProblem` has refused an item it can't
  * build. None when every item was addressed and nothing new was found.
  *
- * The caller first checks the review produced a report: its answer code on some line. A review that took its way out,
- * or wrote no report, reads here as every item unanswered and would resume the worker on all of them, where a first
- * run sends a review with no report to a person (review pass 1).
+ * The caller first checks the review produced a report: a line its answer code starts that is in the form
+ * (`parseSecondReview` `formed`; SMD-5327 PR 2c-1 review pass 1). A review that took its way out, or wrote no report,
+ * or wrote coded lines in neither form (`<code> no findings`), reads here as every item unanswered and would resume the
+ * worker on all of them, where a first run sends a review with no report to a person (review pass 1).
  */
 export function roundResumeFindings(parsed: ReturnType<typeof parseSecondReview>, items: FeedbackItem[]): string[] {
   const line = (t: string): string => t.replace(/\s+/g, " ").trim();
@@ -931,6 +954,9 @@ function recordSession(dir: string, role: "worker" | "review", out: SessionOutco
     const entry: SessionCost = { role, turns, costUsd, ended };
     if (out.refused.length) entry.refusedEdits = out.refused.length;
     entry.claudeCode = claudeCodeOf(out.init);
+    // Anthropic not answering before any tool call: a round's session so ended doesn't count it (record.ts
+    // `roundWorkerBegan`; SMD-5327 PR 2c-1 review pass 1).
+    if (ending.kind === "api-error" && ending.unanswered && out.calls.length === 0) entry.unansweredBeforeCall = true;
     let started = r.sessions.length - 1;
     while (started >= 0 && !(r.sessions[started].role === role && r.sessions[started].ended === SESSION_UNENDED)) started--;
     if (started >= 0) r.sessions[started] = entry;
@@ -1131,11 +1157,14 @@ export async function run(input: RunInput): Promise<RunResult> {
   /**
    * End the run with an outcome: a first run's `finish`; a round's ends its entry in the published run's record first,
    * in the runner's words, then its own record, as step 0 ends a round that died (reconcile.ts `settleRound`), so a
-   * round stopped between the two leaves its entry ended and its record for step 0 to settle.
+   * round stopped between the two leaves its entry ended and its record for step 0 to settle. `unstarted` clears the
+   * entry's `sessionStarted`, for a worker session Anthropic left unanswered before its first tool call: such a round
+   * counts neither toward the PR's cap nor, by its session's entry, against the day's runs (record.ts
+   * `roundWorkerBegan`; SMD-5327 PR 2c-1 review pass 1).
    */
-  const end = (step: Step, outcome: Outcome, note: string): RunResult => {
+  const end = (step: Step, outcome: Outcome, note: string, unstarted = false): RunResult => {
     if (begun === null) return finish(step, outcome, note, false);
-    endRoundEntry(begun.publishedDir, begun.n, runName, deps.now().toISOString(), note);
+    endRoundEntry(begun.publishedDir, begun.n, runName, deps.now().toISOString(), note, unstarted);
     return { ...finish(step, outcome, note, false), round: { n: begun.n, pushable: null, workerReport: roundReport } };
   };
 
@@ -1202,7 +1231,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   // the work started (docs, "On a failure"), so the label is kept for a later run. An API error that refused this
   // request (a 400, say) would be refused again each run, so it goes to a person. Once the worker has made a call, any
   // ending but a plain success is a work failure, a limit included: the clone may hold part of the work.
-  if (wEnd.kind === "api-error" && wEnd.unanswered && w.calls.length === 0) return end("work", "env-failure", `the worker session ${wEnd.why} before its first tool call`);
+  if (wEnd.kind === "api-error" && wEnd.unanswered && w.calls.length === 0) return end("work", "env-failure", `the worker session ${wEnd.why} before its first tool call`, true);
   if (wEnd.kind === "api-error" && w.calls.length === 0) return end("work", "work-failure", `the worker session ${wEnd.why} before its first tool call: the API refused the request, which a later run would send again`);
   if (wEnd.kind === "api-error") return end("work", "work-failure", `the worker session ${wEnd.why} after ${w.calls.length} tool call(s)`);
   if (wEnd.kind !== "finished") return end("work", "work-failure", `the worker session ${wEnd.why}`);
@@ -1266,18 +1295,22 @@ export async function run(input: RunInput): Promise<RunResult> {
   const reviewed = revEnd.kind === "finished";
   const reading: ReviewReading | null = reviewed && ri === undefined ? parseFindings(rev.report, reviewCode) : null;
   // A round's review answers each feedback item by the label R (SMD-5327 PR 2b): only a report with a line its code
-  // starts is read so (`reportHasCode`). Its findings are the items it answered open or left unanswered, and its new
-  // problems (`roundResumeFindings`); with no such report, every item, unanswered, listed open, resuming nothing.
+  // starts (`reportHasCode`), one at least in the form (an answer, a new problem: `formed`; PR 2c-1 review pass 1), is
+  // read so. Its findings are the items it answered open or left unanswered, and its new problems
+  // (`roundResumeFindings`); with no such report, every item, unanswered, listed open, resuming nothing.
   const coded = ri !== undefined && reviewed && reportHasCode(rev.report, reviewCode);
-  const roundRead = ri === undefined ? null : parseSecondReview(coded ? rev.report : "", ri.items.length, reviewCode, "R");
+  const roundParse = coded && ri !== undefined ? parseSecondReview(rev.report, ri.items.length, reviewCode, "R") : null;
+  const inForm = roundParse !== null && roundParse.formed > 0;
+  const roundRead = ri === undefined ? null : inForm && roundParse !== null ? roundParse : parseSecondReview("", ri.items.length, reviewCode, "R");
   const findings = ri !== undefined && roundRead !== null ? roundResumeFindings(roundRead, ri.items) : reading?.kind === "findings" ? reading.findings : [];
   // Whether the findings may resume the worker: a first run's always; a round's only from a report in its form.
-  const mayResume = ri === undefined || coded;
+  const mayResume = ri === undefined || inForm;
   // A report in neither form (SMD-5130) gives no findings and resumes nothing: its text is listed open on the PR for a
   // person, as the review's own words, since the run can't tell its findings from its prose.
-  const unparsed = reading?.kind === "unparsed" || (ri !== undefined && reviewed && !coded) ? rev.report.trim() : null;
-  // Lines that started with the code beside findings or "no findings" but were neither: listed open, resuming nothing.
-  const unreadLines = reading !== null && reading.kind !== "unparsed" ? reading.unread : [];
+  const unparsed = reading?.kind === "unparsed" || (ri !== undefined && reviewed && !inForm) ? rev.report.trim() : null;
+  // Lines that started with the code beside findings or "no findings" (a round's: beside answers or new problems) but
+  // were neither: listed open, resuming nothing.
+  const unreadLines = reading !== null && reading.kind !== "unparsed" ? reading.unread : inForm && roundParse !== null ? roundParse.unread : [];
   // What the PR body says of a review it couldn't read, in the runner's own words (review pass 1): an empty report, or
   // one in neither form. The listed text alone can be withheld or cut from the body, so it can't be the only sign.
   const reviewUnread: ReviewUnread = unparsed === null ? null : unparsed === "" ? "empty" : "unparsed";
@@ -1285,7 +1318,8 @@ export async function run(input: RunInput): Promise<RunResult> {
     const open = `every feedback item is listed open, unanswered, and the worker is not resumed`;
     if (!reviewed) updateRecord(dir, (r) => { r.notes.push(`the review did not finish (the review session ${revEnd.why}); ${open}`); });
     else if (reviewUnread === "empty") updateRecord(dir, (r) => { r.notes.push(`review: its report was empty, so it is recorded unparsed: ${open}`); });
-    else if (reviewUnread === "unparsed") updateRecord(dir, (r) => { r.notes.push(`review: its report has no line starting with the read's code, so it is recorded unparsed: ${open}, and its text is listed open for a person`); });
+    else if (reviewUnread === "unparsed" && !coded) updateRecord(dir, (r) => { r.notes.push(`review: its report has no line starting with the read's code, so it is recorded unparsed: ${open}, and its text is listed open for a person`); });
+    else if (reviewUnread === "unparsed") updateRecord(dir, (r) => { r.notes.push(`review: its report's lines starting with the read's code are none an answer to an item or a new problem, so it is recorded unparsed: ${open}, and its text is listed open for a person`); });
     else if (roundRead !== null) {
       const said = roundRead;
       updateRecord(dir, (r) => { r.notes.push(`review: ${said.addressed.filter(Boolean).length} of ${ri.items.length} feedback item(s) addressed, ${said.answered.filter((a, i) => a && !said.addressed[i]).length} open, ${said.answered.filter((a) => !a).length} unanswered, ${said.added.length} new problem(s)${said.stray.length ? `; ${said.stray.length} answer(s) past the last item kept apart, resuming nothing` : ""}`); });
@@ -1294,7 +1328,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   else if (reviewUnread === "empty") updateRecord(dir, (r) => { r.notes.push("review: its report was empty, so it is recorded unparsed: no findings taken, the worker is not resumed"); });
   else if (reviewUnread === "unparsed") updateRecord(dir, (r) => { r.notes.push(`review: its report has no line in the form its brief asks for (a finding or "no findings" after the read's code), so it is recorded unparsed: no findings taken, the worker is not resumed, and its text is listed open for a person`); });
   else if (reading?.kind === "findings" && reading.saidNone) updateRecord(dir, (r) => { r.notes.push(`review: its report says "no findings" beside ${findings.length} finding line(s); the findings are taken`); });
-  if (unreadLines.length > 0) updateRecord(dir, (r) => { r.notes.push(`review: ${unreadLines.length} line(s) of its report start with the read's code but are neither a finding nor "no findings"; they are listed open, and resume nothing`); });
+  if (unreadLines.length > 0) updateRecord(dir, (r) => { r.notes.push(`review: ${unreadLines.length} line(s) of its report start with the read's code but are neither ${ri !== undefined ? "an answer to an item nor a new problem" : `a finding nor "no findings"`}; they are listed open, and resume nothing`); });
 
   // The one resume (docs step 6): with findings, at least resumeMinUsd of the worker's budget left, and room for the
   // review's second read, resume the worker to address them. The review session, resumed, then reads the resume's own
@@ -1500,7 +1534,17 @@ export async function run(input: RunInput): Promise<RunResult> {
   };
   // A round's result is for its push (PR 2c-3), its entry left open: never a first run's publish.
   if (begun !== null && ri !== undefined && roundRead !== null) {
-    const items = ri.items.map((_, i) => ({ addressed: roundRead.addressed[i] === true, answered: roundRead.answered[i] === true, answer: theirs(roundRead.answers[i] ?? "") }));
+    // Each item the first read left open or unanswered is a finding, in item order, before the new problems
+    // (`roundResumeFindings`): its finding's number is how many such items come before it. The second read's word on
+    // that finding, where the resume was taken, is the item's last (review pass 1); `addressed` and `answers` are the
+    // first read's defaults otherwise, false and "".
+    let k = 0;
+    const items = ri.items.map((_, i) => {
+      const first = { addressed: roundRead.addressed[i] === true, answered: roundRead.answered[i] === true, answer: theirs(roundRead.answers[i] ?? "") };
+      if (first.addressed) return { ...first, second: "" };
+      const f = k++;
+      return { ...first, addressed: addressed[f] === true, second: addressed[f] === true ? "" : theirs(answers[f] ?? "") };
+    });
     const pushable: RoundPushable = { ...publishable, startHead: ri.startHead, ciBase: roundMain, items, stray: roundRead.stray.map(theirs) };
     return { ...passed, round: { n: begun.n, pushable, workerReport: roundReport } };
   }

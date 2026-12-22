@@ -443,7 +443,8 @@ export type GitHubClient = {
    * write, SMD-5327 PR 2b review pass 6), and give its commit (SMD-5306): run.ts reads its workflows against the gated
    * commit's before the suites. `kept` says whether the ref was written: a write that fails still gives the commit,
    * `kept: false` with why in `detail` (review pass 7), which a first run's step 7 reads as any other answer and a round
-   * (PR 2c) takes as a stop, its gate proving `main` by that ref. A round goes on only on `kept: true`. Optional, so a
+   * (round-run.ts `roundBase` and `mainAtStep7`, SMD-5327 PR 2c-1) takes as a stop, its gate proving `main` by that
+   * ref. A round goes on only on `kept: true`. Optional, so a
    * stub needn't stand in for it; the App's client has it. Its `detail` carries no token, as the push's.
    */
   fetchMain?: () => Promise<{ ok: true; sha: string; kept?: boolean; detail?: string } | { ok: false; detail: string }>;

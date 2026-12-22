@@ -46,7 +46,7 @@ import { BACKLOG, comment, handBack, IN_PROGRESS, moveToInProgress, ticketNow } 
 import { SETTLED_STATE_TYPES } from "./select.ts";
 import { cut, handbackComment, labelSentence, LEASE_WEEK, owedStep, publishWith, stopWords, type LivePublish, type Relabelled, type Unpublished } from "./live.ts";
 import { prLinkComment, type PublishResult } from "./publish.ts";
-import { bundleFile, isFinished, isRound, lastPushedHead, listRuns, prBodyFile, readNoFollow, readRecord, readRounds, runDir, runsDir, STEPS, updateRecord, type CommentAbout, type Outcome, type OwedStep, type RunRecord } from "./record.ts";
+import { bundleFile, isFinished, isRound, lastPushedHead, listRuns, prBodyFile, readNoFollow, readRecord, readRounds, roundWorkerBegan, runDir, runsDir, STEPS, updateRecord, type CommentAbout, type Outcome, type OwedStep, type RunRecord } from "./record.ts";
 import { readReading } from "./reading.ts";
 import { keepReading, keptOf, RUN_MAX_MIN, type ReportGitHub } from "./report.ts";
 import { removeWorkTrees } from "./run.ts";
@@ -702,9 +702,10 @@ const RUN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 /**
  * A rework round that stopped without settling (SMD-5327 PR 2a; docs, "Responding to review", "A round that died"),
  * once its leftover processes are ended and its clone deleted. Its own record settles as a first run's death does, a
- * work failure once its worker session began (its session's entry written) and an environment failure before, but owes
- * nothing and releases nothing: the published run's record goes on holding the claim, and the PR is still the work.
- * In that record the round's entry ends too: its worker session counts once it began, and a head it wrote with no
+ * work failure once its worker session began (its session's entry written, record.ts `roundWorkerBegan`) and an
+ * environment failure before, but owes nothing and releases nothing: the published run's record goes on holding the
+ * claim, and the PR is still the work. In that record the round's entry ends too, marked started as its worker session
+ * began, whatever the entry said before (run.ts marks it before the session starts), and a head it wrote with no
  * outcome of its push is a `maybe`, which that record's read of the PR settles (`settleRoundPush`), this tick or the
  * next (step 0 reads the newest records first, so a round before its published run). A published record that can't be
  * read or written for a reason that may mend by a later tick (`MENDS`) leaves the round for that tick; one not named as
@@ -714,8 +715,10 @@ const RUN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 function settleRound(state: string, dir: string, r: RunRecord, now: () => Date, did: string[]): void {
   const at = now().toISOString();
   // Its worker session began when run.ts wrote the session's entry, just before starting it, as the day's count reads
-  // it (gates.ts `dayUse`); not by its step, which run.ts sets to `work` before it builds the brief (review pass 1).
-  const started = r.sessions.some((x) => x.role === "worker");
+  // it (gates.ts `dayUse`); not by its step, which run.ts sets to `work` before it builds the brief (review pass 1). A
+  // session Anthropic left unanswered before its first tool call is no start (record.ts `roundWorkerBegan`, PR 2c-1
+  // review pass 1).
+  const started = roundWorkerBegan(r);
   const outcome: Outcome = started ? "work-failure" : "env-failure";
   const round = r.round as NonNullable<RunRecord["round"]>;
   const ended = `died at step ${r.step}`;
@@ -744,7 +747,10 @@ function settleRound(state: string, dir: string, r: RunRecord, now: () => Date, 
           const x = mine.at(-1);
           if (x === undefined || x.endedAt !== undefined) return;
           found = true;
-          if (started) x.sessionStarted = true;
+          // Set either way: run.ts marks the entry started before it starts the session, so a round that stopped
+          // between the two, or whose session Anthropic left unanswered, has it marked with no session begun (PR 2c-1
+          // review pass 1).
+          x.sessionStarted = started;
           if (typeof x.pushedHead === "string" && x.pushedHead !== "" && x.pushed === undefined) x.pushed = "maybe";
           x.endedAt = at;
           x.ended = ended;

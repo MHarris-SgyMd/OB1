@@ -91,7 +91,7 @@ export function lastAddWrittenOf(t: Ticket, labelId: string): number | null {
  * answered can't be told, so the ticket is held (review pass 3).
  * `lastN`, the highest round number any entry of the record holds, counted or not (record.ts `readRounds`), absent when
  * none: the next round's number is past it, never `rounds` + 1, since a round step 8 ended `again` is an entry not
- * counted (SMD-5327 PR 2b review pass 4; PR 2c numbers its round by it).
+ * counted (SMD-5327 PR 2b review pass 4; round-run.ts `roundStart` numbers its round by it, PR 2c-1).
  */
 export type PublishedRun = { run: string; pr: number; branch: string; pushedHead: string; claimId: string; tokenKept: boolean; tokenOdd?: true; pushUnsettled?: number; readUnreadable?: number; rounds: number; lastN?: number; lastReadAt: string | null; ciFailed: boolean; relabelOwed: boolean; prOpen: boolean | null };
 

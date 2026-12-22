@@ -116,11 +116,16 @@ export function markRoundSessionStarted(publishedDir: string, n: number, run: st
   });
 }
 
-/** End the round's entry, if still open, with the time and the runner's words. Throws as updateRecord does. */
-export function endRoundEntry(publishedDir: string, n: number, run: string, at: string, ended: string): void {
+/**
+ * End the round's entry, if still open, with the time and the runner's words; `unstarted` clears its `sessionStarted`,
+ * for a worker session Anthropic left unanswered before its first tool call, which counts the round toward no cap
+ * (record.ts `roundWorkerBegan`). Throws as updateRecord does.
+ */
+export function endRoundEntry(publishedDir: string, n: number, run: string, at: string, ended: string, unstarted = false): void {
   updateRecord(publishedDir, (r) => {
     const x = entryOf(r.rounds, n, run);
     if (x === undefined || x.endedAt !== undefined) return;
+    if (unstarted) x.sessionStarted = false;
     x.endedAt = at;
     x.ended = oneLine(ended, 300);
   });

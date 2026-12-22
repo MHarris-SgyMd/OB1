@@ -130,10 +130,11 @@ export async function githubFacts(gh: ReportGitHub, r: RunRecord): Promise<GitHu
  * or an outcome the runner writes only with a PR (`published`), in a record that names none.
  *
  * A rework round's own record (record.ts `isRound`, SMD-5327 PR 2c-1) fares as a round, by the same outcomes
- * (`roundFateOf`): `round pushable`, its gate passed and its push to come (PR 2c-3), with no outcome yet; `round ended
- * short`, a work failure (the way out, a conflict at the merge, a limit, the gate), whose label comes off; `round
- * environment end`, an environment failure (a service not answering, the install, `main` changing a workflow since
- * its merge), whose label stays for a later tick; `round no-op`, its worker made no commit.
+ * (`roundFateOf`): `round pushable`, its gate and step 7 passed and its work ended (`workEndedAt`), its push to come
+ * (PR 2c-3), with no outcome yet; `round ended short`, a work failure (the way out, a conflict at the merge, a limit,
+ * the gate), whose label comes off; `round environment end`, an environment failure (a service not answering, the
+ * install, `main` changing a workflow since its merge), whose label stays for a later tick; `round no-op`, its worker
+ * made no commit.
  */
 export const FATES = [
   "merged unchanged",
@@ -380,7 +381,9 @@ function roundFateOf(r: RunRecord): Fate | null {
   if (r.outcome === "work-failure") return "round ended short";
   if (r.outcome === "env-failure") return "round environment end";
   if (r.outcome === "no-op") return "round no-op";
-  if (r.outcome === null && r.step === "gate" && r.gate?.pass === true && r.died === undefined) return "round pushable";
+  // Its work ended at the gate's pass (run.ts `finish`, the one write of `workEndedAt` with no outcome): a round still
+  // at step 7 or its suites, or killed there, has none (SMD-5327 PR 2c-1 review pass 1).
+  if (r.outcome === null && r.step === "gate" && r.gate?.pass === true && r.died === undefined && typeof r.workEndedAt === "string") return "round pushable";
   return null;
 }
 

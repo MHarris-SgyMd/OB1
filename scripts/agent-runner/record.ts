@@ -90,6 +90,13 @@ export type SessionCost = {
    * (`SESSION_UNENDED`: still running, or the session's call threw), has no such field.
    */
   claudeCode?: { version: string; model: string } | null;
+  /**
+   * Set when the API didn't answer before the session made its first tool call (run.ts `sessionEnding`'s `api-error`,
+   * `unanswered`, and no call): Anthropic not answering, before any work. A rework round whose worker sessions all
+   * ended so counts neither toward its PR's cap nor against the day's runs (`roundWorkerBegan`; SMD-5327 PR 2c-1
+   * review pass 1). Absent otherwise, and on an entry written before.
+   */
+  unansweredBeforeCall?: true;
 };
 
 /** The longest a version or a model the record keeps from a session's start event is shown, in characters. */
@@ -128,7 +135,9 @@ export const SESSION_UNENDED = "unknown";
  *     time decides; one that doesn't parse holds the ticket rather than fall back to an earlier round's (review pass 3);
  *   - `sessionStarted`, whether its worker session started. Such a round counts toward `limits.reworkRounds`, and so
  *     does one that wrote a head to push, which only a worker's commits make (`readRounds`; SMD-5327 PR 2a review
- *     pass 4). A round that ended before its session (a conflict at the merge, a service not answering) doesn't;
+ *     pass 4). A round that ended before its session (a conflict at the merge, a service not answering) doesn't, nor
+ *     one whose worker session Anthropic left unanswered before its first tool call, which ends it with this cleared
+ *     (`roundWorkerBegan`; SMD-5327 PR 2c-1 review pass 1);
  *   - `pushedHead`, the head the round would push to the PR, written before the push, or null while it has none;
  *   - `pushed`, what came of that push: `yes`, GitHub took it; `no`, it didn't land (GitHub refused it, or it never ran,
  *     `main`'s branch moved since); `maybe`, it ran and threw or failed in a way that leaves it unknown, until a read of
@@ -169,6 +178,15 @@ export type RoundOf = { n: number; published: string; pr: number; claimId: strin
  * null, as the record's other unset fields are written, is no round (SMD-5327 PR 2a review pass 3).
  */
 export const isRound = (r: Pick<RunRecord, "round">): boolean => typeof r.round === "object" && r.round !== null && !Array.isArray(r.round);
+
+/**
+ * Whether a rework round's worker session began, as its PR's cap (`ReworkRound.sessionStarted`, written by run.ts and
+ * step 0's `settleRound` from this) and the day's runs (gates.ts `dayUse`) count it: a worker session's entry in its own
+ * record (run.ts writes it just before starting the session), one the API left unanswered before its first tool call
+ * not among them (`SessionCost.unansweredBeforeCall`): that round ended before its work, as one ending at a conflict at
+ * the merge does (SMD-5327 PR 2c-1 review pass 1).
+ */
+export const roundWorkerBegan = (r: Pick<RunRecord, "sessions">): boolean => r.sessions.some((s) => s.role === "worker" && s.unansweredBeforeCall !== true);
 
 /** What came of a round's push (`ReworkRound.pushed`); a head written with no outcome and no end is a round stopped between writing its head and its push's outcome (killed), whose push may have run: a `maybe` (SMD-5327 PR 1 review pass 3). */
 export const roundPushOf = (x: ReworkRound): ReworkRound["pushed"] => x.pushed ?? (typeof x.pushedHead === "string" && x.pushedHead !== "" && x.endedAt === undefined ? "maybe" : undefined);
