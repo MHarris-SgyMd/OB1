@@ -16414,6 +16414,31 @@ console.log("\n[46] Ticket approvals in the core and the words (SMD-5000 PR 1b, 
       && /No record of where its text came from counts/.test(unknownWords) && unknownWords.endsWith("Ask the operator to approve the ticket, or to vouch for its text (record_ticket_text citing no source, by an operator key)."),
     `176's UNTRUSTED_TEXT is REFUSED_UNTRUSTED_TEXT 403 with the class, why, the outside records and sources and the unchecked ones; its words quote each of the first three outside entries and send the decider to the operator; over MCP the value keeps a ref of a shape 176 checks and a writer's key name, and nulls any other ref and the reason; one without its facts a fault; an approval carries the class as provenance (null with none); the read's untrusted_text, text_class and text_unchecked read, a class not 176's a fault (${ut?.code}, ${REFUSAL_STATUS.REFUSED_UNTRUSTED_TEXT}, ${untrustedText.slice(0, 80)})`);
 
+  // 180 (SMD-5605): an agent decider's approval of text trusted by its sources that breaks the rule is
+  // REFUSED_AGENT_DECIDER_RULE 403, with the rule's words and the decider's agent's records; the read's two words read.
+  const trustedJ = { ...classJ, class: "trusted", why: "every source trusted", outside: [], unchecked: [] };
+  const [noOpRec, ownRec] = await Promise.all([
+    caught(approveTicket(core(refused("AGENT_DECIDER_RULE", { rules: ["no_operator_record"], records: [], provenance: trustedJ, copy: copyJ })) as never, P, { ticket: "smd-7" } as never)),
+    caught(approveTicket(core(refused("AGENT_DECIDER_RULE", { rules: ["no_operator_record", "decider_recorded_text"], records: [REC], provenance: trustedJ, copy: copyJ })) as never, P, { ticket: "SMD-7" } as never)),
+  ]);
+  const ruleNoFacts = await approveTicket(core(refused("AGENT_DECIDER_RULE", { provenance: trustedJ })) as never, P, { ticket: "SMD-7" } as never).then(() => "", (e: Error) => e.message);
+  const badRule = await approveTicket(core(refused("AGENT_DECIDER_RULE", { rules: ["probably"], records: [] })) as never, P, { ticket: "SMD-7" } as never).then(() => "", (e: Error) => e.message);
+  const readRule = normaliseApproval({ ...approvalJ(), live: false, not_live: ["no_operator_record", "decider_recorded_text"], matches_copy: true, text_class: "trusted", text_unchecked: [] }, "t");
+  const nr = noOpRec.ok ? undefined : (noOpRec.refusal as { code: string; ticket?: string; rules?: string[]; recordIds?: string[] });
+  const or = ownRec.ok ? undefined : (ownRec.refusal as { code: string; rules?: string[]; recordIds?: string[] });
+  const noOpReply = noOpRec.ok ? undefined : say.renderApproveTicket(noOpRec as never);
+  const ownReply = ownRec.ok ? undefined : say.renderApproveTicket(ownRec as never);
+  const noOpWords = noOpReply ? text(noOpReply) : "", ownWords = ownReply ? text(ownReply) : "";
+  const ownSc = (ownReply?.structuredContent ?? {}) as { rules?: string[]; recordIds?: string[]; ticket?: string };
+  assert(nr?.code === "REFUSED_AGENT_DECIDER_RULE" && nr.ticket === "SMD-7" && JSON.stringify(nr.rules) === '["no_operator_record"]' && JSON.stringify(nr.recordIds) === "[]"
+      && JSON.stringify(or?.rules) === '["no_operator_record","decider_recorded_text"]' && JSON.stringify(or?.recordIds) === JSON.stringify([REC])
+      && REFUSAL_STATUS.REFUSED_AGENT_DECIDER_RULE === 403 && /approve_ticket answered an outcome this server does not read/.test(ruleNoFacts) && /an agent decider's rules/.test(badRule)
+      && readRule.live === false && JSON.stringify(readRule.notLive) === '["no_operator_record","decider_recorded_text"]'
+      && noOpWords === "Refused: SMD-7's text is trusted by its sources, but an agent decider approves only text an operator key recorded, and none its own agent recorded (SMD-5605): no operator key has recorded it. Ask the operator to approve the ticket, or to record its text (record_ticket_text by an operator key: a vouch, or its own record of the sources)."
+      && ownWords.includes(": no operator key has recorded it, and your agent recorded it (1 record, each id in the refusal's recordIds). ")
+      && JSON.stringify(ownSc.rules) === '["no_operator_record","decider_recorded_text"]' && JSON.stringify(ownSc.recordIds) === JSON.stringify([REC]),
+    `180's AGENT_DECIDER_RULE is REFUSED_AGENT_DECIDER_RULE 403 with the rule's words and the decider's agent's records, its words naming each and sending the decider to the operator, the MCP value keeping both; one without its facts, or a word not 180's, a fault; the read's no_operator_record and decider_recorded_text read (${nr?.code}, ${REFUSAL_STATUS.REFUSED_AGENT_DECIDER_RULE}, ${noOpWords.slice(0, 80)} | ${badRule.slice(0, 80)})`);
+
   // The words: what each says and asks, a reason quoted on one line.
   const approvedText = text(say.renderApproveTicket(approved));
   const ndText = text(say.renderApproveTicket(codes[0] as never)), ncText = text(say.renderApproveTicket(codes[2] as never)), tdText = text(say.renderApproveTicket(codes[4] as never));

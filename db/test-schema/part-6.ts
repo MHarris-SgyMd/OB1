@@ -6496,4 +6496,162 @@ console.log("\n[162] Migration 179: a thought's valid window on its row — vali
   }
 }
 
+console.log("\n[163] Migration 180: the agent decider's rule (SMD-5605) — ob1_agent_decider_rule commented naming 180 and 176's two carried naming it; an agent's record citing an unrelated operator-trust thought makes a text trusted by its sources, and a declared agent decider is refused AGENT_DECIDER_RULE (no_operator_record), so is one on a text an agent recorded from a vouched ticket; an operator-kind key's record of the sources lets it approve, a worker agent's record beside it counting for nothing against it; the decider's own agent's record refused (decider_recorded_text, naming the record), both words at once; a vouched text approved whatever the decider's agent recorded; a text not trusted refused UNTRUSTED_TEXT first, the rule not read; an operator approving any text; the read: not live under the rule's words once the operator's record is withdrawn or the decider's agent records, live again once each is undone; an operator-kind writer whose keys are all revoked, or reclassified down, no operator record; a re-apply a no-op");
+{
+  type J = Record<string, unknown>;
+  type Cls = { class: string; by: string | null; why: string };
+  type Ans = { outcome: string; code?: string; message?: string; rules?: string[]; records?: string[]; provenance?: Cls | null; record?: { id: string } | null; class?: Cls };
+  type Approval = J & { live: boolean; not_live: string[] | null; text_class: string | null; decider: { name: string } };
+  const file = files.find((f) => /^\d{3}_agent_decider_rule\.sql$/.test(f)) ?? "no _agent_decider_rule.sql";
+  const hex = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+  const J = (v: unknown) => JSON.stringify(v);
+  try {
+    await reapply(file);
+    const labels = ["[163] op", "[163] op2", "[163] op3", "[163] op4", "[163] bot", "[163] worker"];
+    await db.exec(`INSERT INTO ob1_agents (label, kind) VALUES ('[163] op', 'operator'), ('[163] op2', 'operator'), ('[163] op3', 'operator'), ('[163] op4', 'operator'), ('[163] bot', 'agent'), ('[163] worker', 'agent')`);
+    const idOf = async (label: string) => (await db.query<{ id: string }>(`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = $1`, [label])).rows[0].id;
+    for (const l of labels) await db.query(`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES ($1, $2::uuid)`, [hex(`[163] key ${l}`), await idOf(l)]);
+    const as = async (label: string) => ({ name: label, agent_id: await idOf(label), scope: "write" });
+    const OP = await as("[163] op"), OP2 = await as("[163] op2"), OP3 = await as("[163] op3"), OP4 = await as("[163] op4"), BOT = await as("[163] bot"), WORKER = await as("[163] worker");
+    await db.query(`SELECT declare_approval_decider('[163] bot')`);
+
+    const thought = async (content: string, actor: object) => {
+      let id = "";
+      await db.transaction(async (tx) => {
+        await tx.query(`SELECT set_config('ob1.actor', $1, true)`, [J(actor)]);
+        id = (await tx.query<{ id: string }>(`INSERT INTO thoughts (content) VALUES ($1) RETURNING id`, [content])).rows[0].id;
+      });
+      return id;
+    };
+    const ticket = async (issue: string, title: string) => {
+      const t = await thought(`${issue} — [163] a ticket`, OP);
+      await db.query(`SELECT record_thought_source($1::uuid, 'linear', $2, $3, 'application/vnd.linear.issue+json')`,
+        [t, issue, J({ identifier: issue, title, description: "[163]", updatedAt: "2026-12-22T10:00:00.000Z" })]);
+    };
+    const record = async (actor: object, issue: string, sources: unknown) =>
+      (await db.query<{ r: Ans }>(`SELECT record_ticket_text($1, $2::jsonb, p_actor => $3::jsonb) AS r`, [issue, J(sources), J(actor)])).rows[0].r;
+    const withdraw = async (actor: object, id: string) => (await db.query<{ r: Ans }>(`SELECT withdraw_ticket_text($1::uuid, $2::jsonb) AS r`, [id, J(actor)])).rows[0].r;
+    const approve = async (actor: object, issue: string) => (await db.query<{ r: Ans }>(`SELECT approve_ticket($1, p_actor => $2::jsonb) AS r`, [issue, J(actor)])).rows[0].r;
+    const approvalBy = async (issue: string, decider: { name: string }) =>
+      (await db.query<{ r: { approvals: Approval[] } }>(`SELECT ticket_approvals($1) AS r`, [issue])).rows[0].r.approvals.find((a) => a.decider.name === decider.name)!;
+
+    // The shape: the rule commented naming 180, and 176's two carried naming it.
+    const named = (await db.query<{ n: string }>(`SELECT p.proname AS n FROM pg_proc p JOIN pg_namespace s ON s.oid = p.pronamespace
+       WHERE s.nspname = 'public' AND obj_description(p.oid, 'pg_proc') ILIKE '%180 / SMD-5605%' ORDER BY 1`)).rows.map((r) => r.n);
+    assert(J(named) === J(["approve_ticket", "ob1_agent_decider_rule", "ob1_approval_read"]),
+      `the rule commented naming 180, and 176's approve_ticket and ob1_approval_read carried naming it (${named.join(", ")})`);
+
+    const opThought = await thought("[163] the maintainer's note on something else", OP);
+    for (const [k, title] of [["SMD-9301", "Laundered through a thought"], ["SMD-9302", "The vouched ticket"], ["SMD-9303", "Laundered through a ticket"],
+      ["SMD-9304", "An operator recorded it"], ["SMD-9305", "The decider's agent recorded it"], ["SMD-9306", "Only the decider's agent"],
+      ["SMD-9307", "Vouched, the decider's agent too"], ["SMD-9308", "Not trusted"], ["SMD-9309", "An operator's keys revoked"], ["SMD-9310", "An operator reclassified"]] as const) {
+      await ticket(k, title);
+    }
+
+    // Laundering through a thought: a worker agent cites an operator-trust thought that does not bear on the text.
+    const w1 = await record(WORKER, "SMD-9301", [{ kind: "thought", ref: opThought }]);
+    const launderedThought = await approve(BOT, "SMD-9301");
+    assert(w1.class!.class === "trusted" && w1.class!.by === "sources"
+        && launderedThought.outcome === "refused" && launderedThought.code === "AGENT_DECIDER_RULE"
+        && J(launderedThought.rules) === J(["no_operator_record"]) && J(launderedThought.records) === "[]"
+        && launderedThought.provenance!.class === "trusted" && launderedThought.provenance!.by === "sources"
+        && /SMD-9301: its text is trusted by its sources, but no operator key has recorded it: an agent decider approves only text an operator key recorded \(its vouch, or its own record of the sources\), and none its own agent recorded/.test(launderedThought.message ?? ""),
+      `Verify: an agent's record citing an unrelated operator-trust thought makes the text trusted, and the declared decider is refused AGENT_DECIDER_RULE, no_operator_record, the class carried (${launderedThought.code}, ${J(launderedThought.rules)}, ${launderedThought.message?.slice(0, 120)})`);
+
+    // Laundering through a ticket: the source a text the operator vouched for.
+    await record(OP, "SMD-9302", []);
+    const w3 = await record(WORKER, "SMD-9303", [{ kind: "ticket", ref: "SMD-9302" }]);
+    const launderedTicket = await approve(BOT, "SMD-9303");
+    const opOnLaundered = await approve(OP, "SMD-9303");
+    assert(w3.class!.class === "trusted" && launderedTicket.code === "AGENT_DECIDER_RULE" && J(launderedTicket.rules) === J(["no_operator_record"])
+        && opOnLaundered.outcome === "approved" && opOnLaundered.provenance === null && (await approvalBy("SMD-9303", OP)).live,
+      `Verify: the same with a vouched ticket as the source; an operator approves it, reading no provenance, live (${launderedTicket.code}, ${J(launderedTicket.rules)}, ${opOnLaundered.outcome})`);
+
+    // An operator-kind key's record of the sources lets the decider approve; a worker agent's record beside it counts for nothing against it.
+    await record(OP2, "SMD-9304", [{ kind: "thought", ref: opThought }]);
+    await record(WORKER, "SMD-9304", [{ kind: "thought", ref: opThought }]);
+    const onOperatorRecord = await approve(BOT, "SMD-9304");
+    const live4 = await approvalBy("SMD-9304", BOT);
+    assert(onOperatorRecord.outcome === "approved" && onOperatorRecord.provenance!.by === "sources" && live4.live && live4.not_live === null,
+      `an operator-kind key's record of the sources, beside a worker agent's, lets the decider approve, live (${onOperatorRecord.outcome}, ${onOperatorRecord.code}, ${J(live4.not_live)})`);
+
+    // The decider's own agent's record, with an operator's beside it: refused, naming the record; alone: both words.
+    await record(OP2, "SMD-9305", [{ kind: "thought", ref: opThought }]);
+    const own5 = await record(BOT, "SMD-9305", [{ kind: "thought", ref: opThought }]);
+    const selfApproval = await approve(BOT, "SMD-9305");
+    const own6 = await record(BOT, "SMD-9306", [{ kind: "thought", ref: opThought }]);
+    const both = await approve(BOT, "SMD-9306");
+    assert(selfApproval.code === "AGENT_DECIDER_RULE" && J(selfApproval.rules) === J(["decider_recorded_text"]) && J(selfApproval.records) === J([own5.record!.id])
+        && new RegExp(`but your agent recorded it \\(${own5.record!.id}\\)`).test(selfApproval.message ?? "")
+        && J(both.rules) === J(["no_operator_record", "decider_recorded_text"]) && J(both.records) === J([own6.record!.id])
+        && /but no operator key has recorded it, and your agent recorded it/.test(both.message ?? ""),
+      `the decider's own agent's record refuses it, naming the record, an operator's beside it notwithstanding; alone, both words (${J(selfApproval.rules)}, ${J(both.rules)}, ${both.message?.slice(0, 140)})`);
+
+    // A vouched text: approved whatever the decider's agent recorded.
+    await record(BOT, "SMD-9307", [{ kind: "thought", ref: opThought }]);
+    await record(OP, "SMD-9307", []);
+    const onVouch = await approve(BOT, "SMD-9307");
+    assert(onVouch.outcome === "approved" && onVouch.provenance!.by === "operator" && (await approvalBy("SMD-9307", BOT)).live,
+      `Verify: an operator-vouched text still lets a declared agent decider approve, its own agent's record beside the vouch notwithstanding (${onVouch.outcome}, ${onVouch.code})`);
+
+    // A text not trusted: UNTRUSTED_TEXT first, the rule not read; an operator's approval reads none of it.
+    await record(WORKER, "SMD-9308", [{ kind: "url", ref: "https://example.com/an-issue" }]);
+    const untrusted = await approve(BOT, "SMD-9308");
+    assert(untrusted.code === "UNTRUSTED_TEXT" && untrusted.rules === undefined && (await approve(OP, "SMD-9308")).outcome === "approved",
+      `a text not trusted is refused UNTRUSTED_TEXT, the rule not read; an operator approves it (${untrusted.code}, ${J(untrusted.rules)})`);
+
+    // The read: not live under the rule's words once the operator's record is withdrawn, live again once it is recorded again;
+    // not live once the decider's agent records, live again once it withdraws.
+    const op4rec = (await db.query<{ id: string }>(`SELECT id::text FROM ticket_text_provenance WHERE issue = 'SMD-9304' AND writer_name = '[163] op2' AND closed_at IS NULL`)).rows[0].id;
+    await withdraw(OP2, op4rec);
+    const noOp = await approvalBy("SMD-9304", BOT);
+    await record(OP2, "SMD-9304", [{ kind: "thought", ref: opThought }]);
+    const opAgain = await approvalBy("SMD-9304", BOT);
+    const own4 = await record(BOT, "SMD-9304", [{ kind: "thought", ref: opThought }]);
+    const ownRead = await approvalBy("SMD-9304", BOT);
+    await withdraw(BOT, own4.record!.id);
+    const ownGone = await approvalBy("SMD-9304", BOT);
+    assert(!noOp.live && J(noOp.not_live) === J(["no_operator_record"]) && noOp.text_class === "trusted" && opAgain.live
+        && !ownRead.live && J(ownRead.not_live) === J(["decider_recorded_text"]) && ownGone.live,
+      `the read: not live (no_operator_record) once the operator's record is withdrawn, live again once recorded again; not live (decider_recorded_text) once the decider's agent records, live again once it withdraws (${J(noOp.not_live)}, ${opAgain.live}, ${J(ownRead.not_live)}, ${ownGone.live})`);
+
+    // An operator-kind writer whose keys are all revoked is no operator record; nor is one reclassified down to agent.
+    await record(OP3, "SMD-9309", [{ kind: "thought", ref: opThought }]);
+    await record(WORKER, "SMD-9309", [{ kind: "thought", ref: opThought }]);
+    await db.query(`UPDATE ob1_agent_keys SET revoked_at = now() WHERE canonical_agent_id = $1::uuid`, [OP3.agent_id]);
+    const revoked = await approve(BOT, "SMD-9309");
+    await record(OP4, "SMD-9310", [{ kind: "thought", ref: opThought }]);
+    await db.query(`UPDATE ob1_agents SET kind = 'agent' WHERE canonical_agent_id = $1::uuid`, [OP4.agent_id]);
+    const reclassified = await approve(BOT, "SMD-9310");
+    assert(revoked.code === "AGENT_DECIDER_RULE" && J(revoked.rules) === J(["no_operator_record"]) && revoked.provenance!.class === "trusted"
+        && reclassified.code === "AGENT_DECIDER_RULE" && J(reclassified.rules) === J(["no_operator_record"]),
+      `an operator-kind writer whose keys are all revoked, or one reclassified down to agent, is no operator record (${revoked.code} ${J(revoked.rules)}, ${reclassified.code} ${J(reclassified.rules)})`);
+
+    // The rule reads the text approved alone: once board-sync copies an edit, a record of the earlier text, open still,
+    // neither lets the decider approve (an operator's) nor stops it (its own agent's).
+    await ticket("SMD-9311", "Edited: the decider's agent recorded the earlier text");
+    await ticket("SMD-9312", "Edited: an operator recorded the earlier text");
+    await record(BOT, "SMD-9311", [{ kind: "thought", ref: opThought }]);
+    await record(OP2, "SMD-9312", [{ kind: "thought", ref: opThought }]);
+    const edit = async (issue: string) => db.query(`UPDATE thought_sources SET canonical = jsonb_set(canonical::jsonb, '{title}', to_jsonb((canonical::jsonb)->>'title' || ' (edited)'))::text WHERE system = 'linear' AND identity = $1`, [issue]);
+    await edit("SMD-9311");
+    await edit("SMD-9312");
+    await record(OP2, "SMD-9311", [{ kind: "thought", ref: opThought }]);
+    await record(WORKER, "SMD-9312", [{ kind: "thought", ref: opThought }]);
+    const ownEarlier = await approve(BOT, "SMD-9311");
+    const opEarlier = await approve(BOT, "SMD-9312");
+    assert(ownEarlier.outcome === "approved" && opEarlier.code === "AGENT_DECIDER_RULE" && J(opEarlier.rules) === J(["no_operator_record"]),
+      `once an edit is copied, the decider's agent's open record of the earlier text does not stop it, and an operator's of the earlier text does not let it approve (${ownEarlier.outcome} ${ownEarlier.code ?? ""}, ${opEarlier.code} ${J(opEarlier.rules)})`);
+
+    // A re-apply is a no-op: every approval reads as it did.
+    const snapshot = async () => J((await db.query<{ r: unknown }>(`SELECT ticket_approvals(NULL) AS r`)).rows[0].r);
+    const snap = await snapshot();
+    let reapplied: string;
+    try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
+    assert(reapplied === file && (await snapshot()) === snap, `a re-apply is a no-op: every approval reads as it did (${reapplied.slice(0, 80)})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  }
+}
+
 await partEnds(db, import.meta);

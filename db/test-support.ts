@@ -528,6 +528,7 @@ const FUNCTIONS = [
   "ob1_text_pins(text, text, text)",
   "ob1_text_writer_named(jsonb, text)",
   "ob1_text_writer_kind(text, text)",
+  "ob1_agent_decider_rule(text, text, text, uuid, jsonb)",
   // 179 (SMD-2011): the window's queue trigger, its rule and its pass (the audit trigger and the projector are 060's names).
   "thoughts_queue_window()",
   "ob1_window_close_of(uuid)",

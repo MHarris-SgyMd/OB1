@@ -933,8 +933,17 @@ else {
       await ticket.unsafe("ALTER FUNCTION withdraw_ticket_text(uuid, jsonb) RENAME TO withdraw_ticket_text_away");
       let noWithdraw: { code: number; out: string };
       try { noWithdraw = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE }); } finally { await ticket.unsafe("ALTER FUNCTION withdraw_ticket_text_away(uuid, jsonb) RENAME TO withdraw_ticket_text"); }
-      assert(noWithdraw.code === 1 && /text provenance\s+migration 176's withdraw_ticket_text\(uuid,jsonb\) missing under 176's signature; the provenance tools call them/.test(noWithdraw.out) && /176_ticket_text_provenance\.sql/.test(noWithdraw.out),
-             `withdraw_ticket_text missing under 176's signature: does not start, naming it and 176's file (exit ${noWithdraw.code}; ${noWithdraw.out.split("\n").find((l) => /\btext provenance\s/.test(l))?.trim().slice(0, 160)})`);
+      assert(noWithdraw.code === 1 && /text provenance\s+migration 176's withdraw_ticket_text\(uuid,jsonb\) missing under 176's signature; the provenance tools call them/.test(noWithdraw.out)
+             && /176_ticket_text_provenance\.sql, then 180_agent_decider_rule\.sql \(180 the last definer of approve_ticket and ob1_approval_read\)/.test(noWithdraw.out),
+             `withdraw_ticket_text missing under 176's signature: does not start, naming it and 176's file, then 180's, the last definer of the approval's two functions (exit ${noWithdraw.code}; ${noWithdraw.out.split("\n").find((l) => /\btext provenance\s/.test(l))?.trim().slice(0, 240)})`);
+      // One of 174's missing (SMD-5605): 174 by hand alone would put approve_ticket and ob1_approval_read back over
+      // 176's and 180's, so the remedy names both after it, in order.
+      await ticket.unsafe("ALTER FUNCTION withdraw_ticket_approval(text, jsonb) RENAME TO withdraw_ticket_approval_away");
+      let noApprovalWithdraw: { code: number; out: string };
+      try { noApprovalWithdraw = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE }); } finally { await ticket.unsafe("ALTER FUNCTION withdraw_ticket_approval_away(text, jsonb) RENAME TO withdraw_ticket_approval"); }
+      assert(noApprovalWithdraw.code === 1 && /approvals\s+migration 174's withdraw_ticket_approval\(text,jsonb\) missing under 174's signature; the approval tools call them/.test(noApprovalWithdraw.out)
+             && /174_ticket_approvals\.sql, then 176_ticket_text_provenance\.sql and 180_agent_decider_rule\.sql \(180 the last definer of approve_ticket and ob1_approval_read\)/.test(noApprovalWithdraw.out),
+             `withdraw_ticket_approval missing under 174's signature: does not start, and a by-hand remedy names 174, then 176 and 180, the last definer (exit ${noApprovalWithdraw.code}; ${noApprovalWithdraw.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim().slice(0, 240)})`);
       // 143 redefined list_work_claims with the eight-argument keyset-cursor signature; its own, not 115's four, is what the check reads now.
       await ticket.unsafe("ALTER FUNCTION list_work_claims(text[], text, boolean, integer, text, text, timestamptz, uuid) RENAME TO list_work_claims_away");
       const missing = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });

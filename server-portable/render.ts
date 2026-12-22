@@ -5075,6 +5075,11 @@ const approvalRefusal = (r: Refusal) =>
         : `What is outside: ${r.outside.slice(0, 3).map((e) => quoted(`${e.ref ?? e.writer ?? "a record"}: ${e.why}`, 160)).join("; ")}`
           + (r.outside.length > 3 ? `; and ${r.outside.length - 3} more, each with its record id in the refusal's value` : "") + ". ")
       + "Ask the operator to approve the ticket, or to vouch for its text (record_ticket_text citing no source, by an operator key)."
+  : r.code === "REFUSED_AGENT_DECIDER_RULE"
+    ? `Refused: ${oneLine(snipText(r.ticket, 40))}'s text is trusted by its sources, but an agent decider approves only text an operator key recorded, and none its own agent recorded (SMD-5605): `
+      + [r.rules.includes("no_operator_record") ? "no operator key has recorded it" : "",
+         r.rules.includes("decider_recorded_text") ? `your agent recorded it (${r.recordIds.length} record${r.recordIds.length === 1 ? "" : "s"}, each id in the refusal's recordIds)` : ""].filter(Boolean).join(", and ") + ". "
+      + "Ask the operator to approve the ticket, or to record its text (record_ticket_text by an operator key: a vouch, or its own record of the sources)."
   : `Refused (${r.code}).`;
 
 export const renderApproveTicket = (o: Outcome<ApproveTicketResult, ApproveTicketCode>): Reply => render(o, (v) =>

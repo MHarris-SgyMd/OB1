@@ -524,8 +524,16 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
     } else if (!ap.has_table) {
       add("approvals", "skip", "not checked — ticket_approvals does not exist (migration 174 not applied)");
     } else if (ap.missing.length) {
+      // 174 by hand puts its approve_ticket and ob1_approval_read back over 176's and 180's (SMD-5001, SMD-5605), which
+      // hold an agent decider to its text: the files after it name them, unless the ledger reads one not applied yet.
+      const with176 = !(ledgerRead && !ledger.has("176"));
+      const with180 = with176 && !(ledgerRead && !ledger.has("180"));
       add("approvals", "fail", `migration 174's ${ap.missing.join(", ")} missing under 174's signature; the approval tools call them`,
-          ledgerRemedy("174", "Apply db/migrations/174_ticket_approvals.sql."));
+          ledgerRemedy("174", with180
+            ? "Apply db/migrations/174_ticket_approvals.sql, then 176_ticket_text_provenance.sql and 180_agent_decider_rule.sql (180 the last definer of approve_ticket and ob1_approval_read)."
+            : with176
+            ? "Apply db/migrations/174_ticket_approvals.sql, then 176_ticket_text_provenance.sql (176 the last definer of approve_ticket and ob1_approval_read)."
+            : "Apply db/migrations/174_ticket_approvals.sql."));
     } else if (ap.ungranted?.length) {
       // What each grant breaks: a SELECT every tool (each reads the tables); UPDATE both writers (an approval
       // closes the one it replaces, a withdrawal closes); INSERT approve_ticket alone (review pass 1).
@@ -561,8 +569,13 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
     } else if (!pv.has_table) {
       add("text provenance", "skip", "not checked — ticket_text_provenance does not exist (migration 176 not applied)");
     } else if (pv.missing.length) {
+      // 176 by hand puts its approve_ticket and ob1_approval_read back over 180's (SMD-5605), which hold an agent
+      // decider to an operator's record: 180 named after it, unless the ledger reads it not applied yet.
+      const with180 = !(ledgerRead && !ledger.has("180"));
       add("text provenance", "fail", `migration 176's ${pv.missing.join(", ")} missing under 176's signature; the provenance tools call them`,
-          ledgerRemedy("176", "Apply db/migrations/176_ticket_text_provenance.sql."));
+          ledgerRemedy("176", with180
+            ? "Apply db/migrations/176_ticket_text_provenance.sql, then 180_agent_decider_rule.sql (180 the last definer of approve_ticket and ob1_approval_read)."
+            : "Apply db/migrations/176_ticket_text_provenance.sql."));
     } else if (pv.ungranted?.length) {
       // What each grant breaks: SELECT every provenance tool, and an approval by a decider not of operator kind
       // (approve_ticket classes its text, ticket_approvals reads that class); UPDATE both writers (a record is
