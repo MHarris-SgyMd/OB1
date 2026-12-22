@@ -39,6 +39,8 @@ import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { linearClient, type Gql } from "../../db/linear-api.ts";
+// The operator key's file when --key-file names none: the one definition, the key command's, which writes it there.
+import { DEFAULT_KEY_FILE } from "../../deploy/operator-key.ts";
 import { KEY_FILES, RUNNER_DIR, START_FLAGS, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, startFlagsProblem } from "./dry-run.ts";
 import { lastRuns, readTicketApprovals } from "./approvals.ts";
 import { APPROVAL_CLOCK_MARGIN_MS, approvalVerdict, type LastRunRead, type Ticket } from "./select.ts";
@@ -54,8 +56,6 @@ const USAGE = [
   "bun scripts/agent-runner/approve.ts --self-check",
 ].join("\n");
 
-/** The operator key's file when --key-file names none: where deploy/operator-key.ts writes it. */
-export const DEFAULT_KEY_FILE = (home: string): string => join(home, ".config", "open-brain", "operator.key");
 /** A ticket key as the brain takes one (115's ob1_work_claim_issue): a team key of 2 to 16 letters and digits, a hyphen, a number with no leading zero. */
 const TICKET = /^[A-Za-z][A-Za-z0-9]{1,15}-[1-9][0-9]{0,9}$/;
 /** keygen.ts's key: 64 lowercase hex, nothing a header could carry beside it. */

@@ -57,7 +57,10 @@ import { hashKey, parseKeyRecords } from "../server-portable/auth.ts";
 const USAGE = "usage: bun --no-env-file deploy/operator-key.ts --env-file PATH [--name NAME] [--key-file PATH] -- <compose command…>\n       bun deploy/operator-key.ts --self-check";
 const NAME = /^[A-Za-z0-9_-]+$/;
 export const DEFAULT_NAME = "maintainer";
+/** The operator key's file when --key-file names none, and where scripts/agent-runner/approve.ts reads it: one definition, both import it. */
 export const DEFAULT_KEY_FILE = (home: string): string => join(home, ".config", "open-brain", "operator.key");
+/** "1 entry", "2 entries": a count of MCP_ACCESS_KEYS' entries as a message says it. */
+export const entries = (n: number): string => `${n} entr${n === 1 ? "y" : "ies"}`;
 export const BACKUPS = (home: string): string => join(home, ".local", "share", "open-brain", "backups");
 /** How long the recreated api has to answer whoami with the new key. */
 export const WHOAMI_WAIT_MS = 120_000;
@@ -250,7 +253,7 @@ export async function main(io: Io): Promise<number> {
   const at = accessLine(text.split("\n"));
   if ("error" in at) return refuse(at.error);
   const records = parseKeyRecords(at.inner);
-  if (records.problems.length) return refuse(`MCP_ACCESS_KEYS has ${records.problems.length} entr${records.problems.length === 1 ? "y" : "ies"} the servers refuse: fix the file first (the entries are not printed)`);
+  if (records.problems.length) return refuse(`MCP_ACCESS_KEYS has ${entries(records.problems.length)} the servers refuse: fix the file first (the entries are not printed)`);
   if (records.keys.some((k) => k.name === name)) return refuse(`MCP_ACCESS_KEYS already lists ${name}: choose another --name`);
   const api = await io.run([...compose, "ps", "-q", "api"], { quiet: true, timeoutMs: RUN_TIMEOUT_MS });
   if (api.code !== 0 || !api.stdout.trim()) return refuse(`the compose command finds no api container (ps exited ${api.code}): is the stack up, and is the command its own?`);
@@ -263,7 +266,7 @@ export async function main(io: Io): Promise<number> {
   const known = await agentsNamed();
   if (known.code !== 0) return refuse(`the registry could not be read through the compose command (psql exited ${known.code}): is the stack up, and is the command its own?`);
   if (known.stdout.trim() !== "0") return refuse(`the registry already has an agent named ${name} (a known name reads as a rotation): choose another --name`);
-  io.out(`no key file, no entry and no agent named ${name}; MCP_ACCESS_KEYS has ${records.keys.length} entries; the compose command's up would change nothing as the stack stands`);
+  io.out(`no key file, no entry and no agent named ${name}; MCP_ACCESS_KEYS has ${entries(records.keys.length)}; the compose command's up would change nothing as the stack stands`);
 
   // From here an interrupt is noted, never obeyed mid-step: the flow below ends the step and undoes.
   let interrupted = 0;
@@ -353,7 +356,7 @@ export async function main(io: Io): Promise<number> {
     replaceFile(real, edited);
     written = edited;
     envChanged = true;
-    io.out(`MCP_ACCESS_KEYS: ${records.keys.length} entries -> ${records.keys.length + 1}; the file before is ${copy} (0600)`);
+    io.out(`MCP_ACCESS_KEYS: ${entries(records.keys.length)} -> ${entries(records.keys.length + 1)}; the file before is ${copy} (0600)`);
     const cfg = await io.run([...compose, "config", "--quiet"], { quiet: true, timeoutMs: RUN_TIMEOUT_MS });
     if (interrupted) return await failed("");
     if (cfg.code !== 0) return await failed(`compose refuses the edited env file (exit ${cfg.code}; its words are not printed, since they can quote the file's values: \`${compose.join(" ")} config --quiet\` prints them)`);
@@ -598,6 +601,13 @@ async function selfCheck(): Promise<number> {
       process.umask(before);
     }
     await ok(() => r.code === 0 && (statSync(s.envFile).mode & 0o777) === 0o640, "under a umask of 077 the edited env file keeps its 0640");
+  }
+
+  {
+    const s = sandbox();
+    writeFileSync(s.envFile, `MCP_ACCESS_KEYS=${OTHER}\n`);
+    const one = await run(s, {});
+    await ok(() => one.code === 0 && one.out.some((l) => l.includes("MCP_ACCESS_KEYS has 1 entry;")) && one.out.some((l) => l.includes("MCP_ACCESS_KEYS: 1 entry -> 2 entries;")) && entries(0) === "0 entries" && entries(3) === "3 entries", "a list of one entry is said as 1 entry, and the count after as 2 entries");
   }
 
   // Guards: refused with nothing changed.
