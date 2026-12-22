@@ -2,7 +2,7 @@
  * bidi-ranges.ts — each code point's bidirectional class, as far as feedback-html.ts reads it (SMD-5327 PR 2b-2 review
  * pass 8, replacing pass 7's script blocks): `L` strong left to right, `R` and `A` (an Arabic letter, AL) strong right
  * to left, `E` a European number (EN), `N` an Arabic number (AN), and `O` any other class, none of them strong.
- * Generated, not written by hand.
+ * Generated, not written by hand, by bidi-ranges-gen.py, whose header says how to run it (review pass 10).
  *
  * How it was made: with Python 3.14.7 (`unicodedata.unidata_version` 16.0.0), for each code point from U+0000 to
  * U+10FFFF, `unicodedata.bidirectional(chr(cp))`; where that is empty (a code point unassigned in 16.0.0), the

@@ -7,7 +7,9 @@
  * loses what the page shows by markup (code, a commit's full id, a link's target, a task's state, a suggestion's lines).
  * So the round reads `bodyHTML` instead, and this module walks it by a whitelist: each element GitHub's Markdown gives
  * is rendered as the Markdown a model reads, and anything else, or anything that can hide text the page shows, refuses
- * the item with a reason. The walk is pure: no network, no file, no clock.
+ * the item with a reason. The walk is pure: no network, no file, no clock. Last, its text is read back as Markdown and
+ * compared with what the page shows (feedback-roundtrip.ts `readBack`, review pass 10, the maintainer's call), and an
+ * item whose text a reader would take for other Markdown is refused, whatever escape the walk missed.
  *
  * The HTML is read with Bun's `HTMLRewriter` (lol-html), a streaming tokenizer, not a tree builder: it reports an
  * element that is never closed with no end tag, and an implicit close under the closer's name (a `<td>` closed by
@@ -18,6 +20,7 @@
  */
 
 import { BIDI_CLASSES, BIDI_STARTS } from "./bidi-ranges.ts";
+import { readBackProblem } from "./feedback-roundtrip.ts";
 import { textSelectorIn, withoutTextSelectors } from "./text.ts";
 
 /**
@@ -261,10 +264,10 @@ type Seg = { t: "text"; s: string } | { t: "raw"; s: string; code?: string } | {
 
 /**
  * Where the walk is: inside a task's item, a commit link (its full id, a range's two, or none where its address holds
- * no full id, review pass 2), a footnote, a `<sup>` or a `<sub>` (review pass 3), a link (review pass 4), or a
- * strikethrough (review pass 6).
+ * no full id, review pass 2), a footnote, a `<sup>` or a `<sub>` (review pass 3), a link (review pass 4), a
+ * strikethrough (review pass 6), or a table's cell (review pass 10).
  */
-type Ctx = { task?: boolean; commit?: string[]; footnote?: boolean; script?: boolean; link?: boolean; strike?: boolean };
+type Ctx = { task?: boolean; commit?: string[]; footnote?: boolean; script?: boolean; link?: boolean; strike?: boolean; cell?: boolean };
 
 /**
  * Whether the walk has met text the page shows (review pass 4): prose that isn't white space, code that isn't, a
@@ -299,6 +302,15 @@ const markSeg = (model: string, shown = ""): Seg => ({ t: "raw", s: mark(model, 
  * walk's text, and never in a marker's delimiters' range.
  */
 const CODE_SPACE = "\uDFFC";
+/**
+ * What only the read-back guard reads (review pass 10, feedback-roundtrip.ts): text between `GUARD_OPEN` and
+ * `GUARD_CLOSE`, which the model's text drops and the guard's keeps, a table with no head's delimiter row its one use
+ * (`table`). Lone surrogates too, never in the walk's text and outside a marker's range; a line's prefix (`indent`,
+ * `quote`) written inside one is dropped with it.
+ */
+const GUARD_OPEN = "\uDFFA";
+const GUARD_CLOSE = "\uDFFB";
+const GUARDED = /\uDFFA([^\uDFFA\uDFFB]*)\uDFFB/gu;
 /** A character escaped by a `\`, which the page doesn't show: a marker, so the escape takes no column (review pass 5). */
 const escaped = (c: string): string => mark(`\\${c}`, c);
 
@@ -327,8 +339,9 @@ const proseText = (s: string): string => s.replace(/[\\`[\]~*]|(?<![\p{L}\p{N}])
  * or the end, or a number of 1 to 9 digits and its `.` or `)` so), a setext heading's `=` underline, or a line of
  * `-`, `|`, `:` and white space alone, with a `-`: a rule, a setext heading's `-` underline or a table's delimiter
  * row (GitHub's reader takes `:--` under a line for a table of one column). Each reads as text where the page
- * shows it so; `*`, `_`, a backtick, `~`, `[` and a `<` before a tag are escaped wherever they are (`proseText`), and
- * prose never starts a line with white space (`flatten`), so never with indented code.
+ * shows it so; `*`, a backtick, `~`, `[` and a `<` before a tag are escaped wherever they are (`proseText`), and a `_`
+ * but inside a word, where no reader makes emphasis of it; and prose never starts a line with white space
+ * (`flatten`), so never with indented code.
  */
 const LINE_START = /^(?:#{1,6}(?=[ \t]|$)|>|[-+](?=[ \t]|$)|=+[ \t]*$)|^[0-9]{1,9}(?=[.)](?:[ \t]|$))|^[|: \t]*(?=-[-|: \t]*$)/;
 
@@ -336,7 +349,8 @@ const LINE_START = /^(?:#{1,6}(?=[ \t]|$)|>|[-+](?=[ \t]|$)|=+[ \t]*$)|^[0-9]{1,
  * Each line's start escaped where `LINE_START` reads a block, by a `\` before the character it names: the line's first,
  * a list number's `.` or `)` (a `\` before a digit is no escape), or the first `-` of a line of `-`, `|` and `:`. Only
  * where that character is prose, and the line's text before it (what follows it may be a marker: `>` before a link's
- * `]`): the walk's markers start none of these.
+ * `]`). A marker the walk writes at a line's start reads as no block: a heading's `#` is meant; emphasis's `*` is
+ * never followed by white space (`wrap`, review pass 10: `* x*` read as a list's item), so it reads as no item.
  */
 function lineStarts(text: string): string {
   return text
@@ -356,27 +370,37 @@ function lineStarts(text: string): string {
  * beside a break; code and markers are kept as they are. A `!` right before a `[` the walk writes (a link's, a
  * footnote's reference) is escaped (review pass 6), so `Important!` before a link never reads as an image. Each line's
  * start is escaped where a reader would read a block (`lineStarts`, review pass 9), but in a table's cell (`starts`
- * false), which holds no line's start.
+ * false), which holds no line's start. A `:` right after a footnote's reference is escaped (review pass 10): GitHub's
+ * reader takes `[^1]:` at a line's start for the note's definition, hiding the line and the real note (`[^1]\:` reads
+ * as the reference and a `:`, its Markdown API, 2026-12-22, at a paragraph's start, after a line break and in an item).
  */
 function flatten(segs: Seg[], starts = true): string {
   let out = "";
   let space = true;
+  let afterRef = false;
   for (const seg of segs) {
     if (seg.t === "br") {
       out = out.replace(/ +$/, "") + "\n";
       space = true;
+      afterRef = false;
     } else if (seg.t === "raw") {
       // A `!` ending the text so far is prose's: code, a link and every other marker end in a marker's close, and the
       // one raw piece of no marker, a task's box, in its `]` (review pass 8: a commit link's text is prose since).
       if (out.endsWith("!") && modelOf(seg.s).startsWith("[")) out = out.slice(0, -1) + escaped("!");
+      // An inline `<br>` (`inlineEl`) is a line break to the space around it.
+      const br = modelOf(seg.s) === "<br>";
+      if (br) out = out.replace(/ +$/, "");
       out += seg.s;
-      space = false;
+      space = br;
+      afterRef = /^\[\^[0-9]+\]$/.test(modelOf(seg.s));
     } else {
       let s = seg.s.replace(/[ \t\n\f\r]+/g, " ");
       if (space) s = s.replace(/^ /, "");
       if (s === "") continue;
+      if (afterRef && s.startsWith(":")) s = escaped(":") + s.slice(1);
       out += s;
       space = s.endsWith(" ");
+      afterRef = false;
     }
   }
   const text = out.replace(/^[ \n]+|[ \n]+$/g, "");
@@ -913,12 +937,35 @@ function link(el: El, ctx: Ctx): Seg[] {
   return [markSeg("["), ...linkText(inner), markSeg(`](${target(href)})`)];
 }
 
-/** Emphasis: its markers around its content, none around nothing. The page draws no marker (review pass 3). */
+/**
+ * Emphasis: its markers around its content, none around nothing. The page draws no marker (review pass 3). White
+ * space and line breaks at the content's edges are written outside the markers (review pass 10): the page draws them
+ * alike, and a reader takes a marker before white space for none (`* x*` at a line's start for a list's item, and
+ * `*x *` for no emphasis).
+ */
 function wrap(el: El, open: string, ctx: Ctx, close = open): Seg[] {
   checkAttrs(el);
   const inner = inline(el.children, ctx);
   if (flatten(inner) === "") return inner;
-  return [markSeg(open), ...inner, markSeg(close)];
+  const before: Seg[] = [];
+  const after: Seg[] = [];
+  for (const [take, put, edge] of [[0, before, /^[ \t\n\f\r]+/], [-1, after, /[ \t\n\f\r]+$/]] as const) {
+    for (;;) {
+      const seg = inner.at(take);
+      if (seg?.t === "br") put.push(...inner.splice(take, 1));
+      else if (seg?.t === "text" && edge.test(seg.s)) {
+        const ws = edge.exec(seg.s)![0];
+        const rest = take === 0 ? seg.s.slice(ws.length) : seg.s.slice(0, -ws.length);
+        put.push({ t: "text", s: ws });
+        if (rest === "") inner.splice(take, 1);
+        else {
+          inner[take === 0 ? 0 : inner.length - 1] = { t: "text", s: rest };
+          break;
+        }
+      } else break;
+    }
+  }
+  return [...before, markSeg(open), ...inner, markSeg(close), ...after.reverse()];
 }
 
 /**
@@ -1038,7 +1085,10 @@ function inlineEl(el: El, ctx: Ctx): Seg[] {
       return [{ t: "raw", s: el.attrs.has("checked") ? "[x]" : "[ ]" }];
     case "br":
       checkAttrs(el);
-      return [{ t: "br" }];
+      // Inside a `<sup>` or a `<sub>`, outside a table's cell, an inline `<br>` (review pass 10): a line break would
+      // leave the marker alone on a line, which a reader takes for raw HTML that runs to a blank line (a comment in it
+      // hides its text, and Markdown in it reads as written). A cell's lines are joined by `<br>` anyway.
+      return [ctx.script && !ctx.cell ? markSeg("<br>") : { t: "br" }];
     default:
       if (BLOCK.has(el.tag)) return refuse(`HTML the runner couldn't read whole (${tagName(el.tag)} inside a line), ${UNREAD}`);
       return refuse(unlisted(el));
@@ -1080,9 +1130,10 @@ type Edge = { before?: string; after?: string };
 /**
  * Children as blocks: each run of inline content between blocks is one paragraph, a blank one left out. `edge` carries
  * the list the text before ends with in, and the one the blocks' text ends with out, so a list right after another of
- * its kind takes the other marker (`list`); an empty block leaves it as it was.
+ * its kind takes the other marker (`list`); an empty block leaves it as it was. `kinds`, where given, takes each
+ * block's kind: `p` for a paragraph, else its element's name (`list`).
  */
-function blocks(nodes: Node[], ctx: Ctx, lang?: string, edge: Edge = {}): string[] {
+function blocks(nodes: Node[], ctx: Ctx, lang?: string, edge: Edge = {}, kinds: string[] = []): string[] {
   const out: string[] = [];
   let last = edge.before;
   let run: Node[] = [];
@@ -1090,6 +1141,7 @@ function blocks(nodes: Node[], ctx: Ctx, lang?: string, edge: Edge = {}): string
     const s = flatten(inline(run, ctx));
     if (s !== "") {
       out.push(s);
+      kinds.push("p");
       last = undefined;
     }
     run = [];
@@ -1101,6 +1153,7 @@ function blocks(nodes: Node[], ctx: Ctx, lang?: string, edge: Edge = {}): string
       const b = block(n, ctx, lang, e);
       if (b !== "") {
         out.push(b);
+        kinds.push(n.tag);
         last = e.after;
       }
     } else run.push(n);
@@ -1323,6 +1376,13 @@ function octicon(svg: El): void {
  * right after another of its kind, at its level (`edge`, review pass 9), takes the other marker, `* ` or `1) `, and the
  * next the first again: a reader reads two lists of one marker, blank lines between, as one list (loose), and starts
  * a new list where the bullet's character or the number's delimiter changes.
+ *
+ * A tight item's blocks are apart by a blank line (review pass 10), but a paragraph and a list after it (or a wrapper
+ * starting with one) that a reader lets interrupt a paragraph (bullets, or numbers from 1, its first item not empty,
+ * read from the list's text), which keep one line break. Else a reader takes a rule under a line for a setext heading
+ * (`a` then `---`), an empty item's `-` too, a paragraph after a list, a quote or a table for the last item's, the
+ * quote's or a row, and numbers from 3 for the paragraph's text. The blank line loosens the list, which changes only
+ * its spacing on the page.
  */
 function list(el: El, ctx: Ctx, edge: Edge): string {
   checkAttrs(el);
@@ -1339,7 +1399,10 @@ function list(el: El, ctx: Ctx, edge: Edge): string {
     if (li.tag !== "li") refuse(`${tagName(li.tag)} directly inside a list, ${UNREAD}`);
     checkAttrs(li);
     const marker = ordered ? `${n++}${sign} ` : `${sign} `;
-    const body = blocks(li.children, { ...ctx, task: classes(li).includes("task-list-item") }).join(loose ? "\n\n" : "\n");
+    const kinds: string[] = [];
+    const parts = blocks(li.children, { ...ctx, task: classes(li).includes("task-list-item") }, undefined, {}, kinds);
+    const tight = (i: number): boolean => kinds[i - 1] === "p" && /^(?:[-*]|1[.)]) \S/.test(parts[i]);
+    const body = parts.map((b, i) => (i === 0 ? b : `${!loose && tight(i) ? "\n" : "\n\n"}${b}`)).join("");
     out.push(indent(body === "" ? "" : body, marker, " ".repeat(marker.length)) || marker.trimEnd());
   }
   return out.join(loose ? "\n\n" : "\n");
@@ -1385,12 +1448,17 @@ const DIRECTED_PART = (el: El): string => `a \`dir\` on ${tagName(el.tag)}, whic
  * (`ALIGNED_PART`), and so is a `dir` on a table, its head or body, or a row (`DIRECTED_PART`), and a table the page
  * lays out right to left by an enclosing `dir="auto"`: either reverses its columns, which the model's rows can't show.
  *
- * A row after the head with more cells than the head's is refused (review pass 9): a reader drops the cells past the
- * head's, text the page shows (GitHub's Markdown never writes one; typed HTML can), where a row of fewer is padded
- * with empty cells, as the page shows it. A table with no head is pipe lines a reader takes for a paragraph, every
- * cell kept, but where a row's cells hold only `-`, `:` and spaces: a reader takes it for a delimiter row under the
- * row before, which it makes a head, and drops it (GitHub's reader takes `:--` alone so), so each such cell's first
- * `-` or `:` is escaped.
+ * A row after the head with more cells than the head's, any past the head's holding text, is refused (review pass 9):
+ * a reader drops the cells past the head's, text the page shows (GitHub's Markdown never writes one; typed HTML can),
+ * where a row of fewer is padded with empty cells, as the page shows it. Empty cells past the head's pass (review pass
+ * 10): a reader drops them, and they show nothing (GitHub's Markdown API, 2026-12-22, kept `a` of `| a |  |  |` under a
+ * head of one). A head of more than one row is refused (review pass 10): a reader reads only the last line before the
+ * delimiter row as the head, and the rows before it as a paragraph. A table with no head is pipe lines a reader takes
+ * for a paragraph, every cell kept, but where a row's cells hold only `-`, `:` and spaces, one a `-` at least: a reader
+ * takes it for a delimiter row under the row before, which it makes a head, and drops it (GitHub's reader takes `:--`
+ * alone so), so each such cell's first `-` or `:` is escaped. Its first line carries, for the read-back guard alone
+ * (`GUARD_OPEN`), a delimiter row of its widest row's cells and the empty cells that pad it to that width, so the
+ * guard reads the walk's own rows as a table's.
  */
 function table(el: El, ctx: Ctx): string {
   checkAttrs(el);
@@ -1415,8 +1483,9 @@ function table(el: El, ctx: Ctx): string {
       // The cell's paragraphs, each with its own direction, and its inline content between them with the cell's.
       const parts: { text: string; rtl: boolean }[] = [];
       let run: Node[] = [];
+      const inCell: Ctx = { ...ctx, cell: true };
       const flush = (): void => {
-        const s = flatten(inline(run, ctx), false);
+        const s = flatten(inline(run, inCell), false);
         if (s !== "") parts.push({ text: s, rtl: dirOf(cell) === "rtl" });
         run = [];
       };
@@ -1429,14 +1498,14 @@ function table(el: El, ctx: Ctx): string {
         flush();
         checkAttrs(c);
         if (c.attrs.has("align")) refuse(ALIGNED_PART(c));
-        const s = flatten(inline(c.children, ctx), false);
+        const s = flatten(inline(c.children, inCell), false);
         if (s !== "") parts.push({ text: s, rtl: dirOf(c) === "rtl" });
       }
       flush();
       const shown = parts.length ? parts : [{ text: "", rtl: dirOf(cell) === "rtl" }];
       return { text: parts.map((p) => p.text).join("\n"), lines: shown.flatMap(({ text, rtl }) => shownOf(text).split("\n").map((line) => ({ text: line, rtl, align: alignOf(rtl) }))) };
     });
-    if (head !== undefined && cells.length > head) refuse(`a table's row with more cells than its head, which the model's text can't carry: a reader drops the cells past the head's, ${UNSEEN}`);
+    if (head !== undefined && cells.slice(head).some((c) => c.text !== "")) refuse(`a table's row with more cells than its head, which the model's text can't carry: a reader drops the cells past the head's, ${UNSEEN}`);
     grid.push(cells.map((c) => c.lines));
     const texts = cells.map((c) => c.text);
     const delimiter = head === undefined && texts.some((t) => t.includes("-")) && texts.every((t) => /^[-: ]*$/.test(t));
@@ -1451,6 +1520,7 @@ function table(el: El, ctx: Ctx): string {
     if (part.attrs.has("align")) refuse(ALIGNED_PART(part));
     if (part.attrs.has("dir")) refuse(DIRECTED_PART(part));
     const trs = onlyElements(part);
+    if (part.tag === "thead" && trs.length > 1) refuse(`a table's head of more than one row, which the model's rows can't show: a reader takes the rows before its last for a paragraph, ${UNREAD}`);
     for (const tr of trs) rows(tr);
     if (part.tag === "thead" && trs.length) {
       head = onlyElements(trs[trs.length - 1]).length;
@@ -1458,6 +1528,10 @@ function table(el: El, ctx: Ctx): string {
     }
   });
   tableGrid(grid);
+  if (head === undefined && lines.length) {
+    const widest = Math.max(...grid.map((r) => r.length));
+    lines[0] += `${GUARD_OPEN}${"  |".repeat(widest - grid[0].length)}\n| ${Array<string>(widest).fill("---").join(" | ")} |${GUARD_CLOSE}`;
+  }
   return lines.join("\n");
 }
 
@@ -1541,29 +1615,37 @@ function section(el: El, ctx: Ctx): string {
  * refuses it. Whether the page shows any text in it is given beside it (`showsText`, review pass 4): an image's marker,
  * or a list's, a quote's, a table's, an emphasis's, around nothing else is none, and brief.ts `feedbackProblem` refuses
  * a text that shows none where the item's Markdown isn't empty (the maintainer's call 1, review pass 3). HTML nested
- * deeper than `MAX_DEPTH` is refused.
+ * deeper than `MAX_DEPTH` is refused, and so is a text a reader of it would take for other Markdown than the page
+ * shows (feedback-roundtrip.ts `readBackProblem`, review pass 10), or that the guard can't read back.
  */
 export function feedbackText(html: string): FeedbackText {
-  return walkAt(html, MAX_DEPTH);
+  const r = walkAt(html, MAX_DEPTH);
+  return r.ok ? { ok: true, text: r.text, showsText: r.showsText } : r;
 }
 
 /**
  * The walk, its depth cap given. A RangeError it hits (its stack, or a string past its limit) refuses the item too,
  * a backstop to the cap (review pass 2), worded for whatever ran out (review pass 3).
  */
-function walkAt(html: string, maxDepth: number): FeedbackText {
+function walkAt(html: string, maxDepth: number): FeedbackText & { read?: string } {
   try {
     // The tokenizer reads UTF-8, so it would turn a lone surrogate (which a string read from JSON can hold) into U+FFFD,
     // which shows: refused first, as feedbackProblem refuses one anywhere else (text.ts `hiddenIn`). The walk's own
     // markers (`mark`) rest on it.
     const lone = /\p{Cs}/u.exec(html);
     if (lone) refuse(`<U+${lone[0].charCodeAt(0).toString(16).toUpperCase()}> in its HTML, a lone surrogate, a character that doesn't show`);
-    const root = parse(html.replace(/\r\n?/g, "\n"), maxDepth);
+    const read = html.replace(/\r\n?/g, "\n");
+    const root = parse(read, maxDepth);
     showsText = false;
-    const text = modelOf(blocks(root.children, {}).join("\n\n"));
+    const both = blocks(root.children, {}).join("\n\n");
+    const text = modelOf(both.replace(GUARDED, ""));
     const s = textSelectorIn(text);
     if (s) refuse(`${s}, a text character's selector the runner couldn't place in prose or code, which may show nothing: the maintainer can drop it`);
-    return { ok: true, text, showsText };
+    // The read-back guard (review pass 10): the text as the guard reads it, its marks kept, against the page.
+    const guarded = modelOf(both.replace(GUARDED, "$1"));
+    const differs = readBackProblem(read, guarded);
+    if (differs) refuse(differs);
+    return { ok: true, text, showsText, read: guarded };
   } catch (e) {
     if (e instanceof Refused) return { ok: false, reason: e.message };
     if (e instanceof RangeError) return { ok: false, reason: `HTML the runner couldn't read whole (its walk ran out of room), ${UNREAD}` };
@@ -1573,6 +1655,7 @@ function walkAt(html: string, maxDepth: number): FeedbackText {
 
 /**
  * For feedback-html-check.ts alone, never a caller's: the walk at a depth cap of the check's choosing, so the check
- * can reach the RangeError backstop that `MAX_DEPTH` keeps `feedbackText` from.
+ * can reach the RangeError backstop that `MAX_DEPTH` keeps `feedbackText` from; its answer carries the text the
+ * read-back guard read (`read`, its marks kept).
  */
 export const forSelfCheck = { walkAt };

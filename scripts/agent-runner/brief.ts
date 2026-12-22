@@ -382,8 +382,10 @@ function feedbackBlock(item: FeedbackItem): string {
  *   - whose body is not empty, with no HTML from GitHub (`html` absent or null): the read is incomplete, and the body
  *     is never read in its place;
  *   - whose HTML the walk refuses (`feedbackText`): among others, an element off its whitelist, math or a block the
- *     page draws from its source, a closed `<details>`, an attribute or class that hides text, HTML not read whole;
- *     feedback-html.ts says each, at the function that refuses ("Decided by the maintainer, 2026-12-21");
+ *     page draws from its source, a closed `<details>`, an attribute or class that hides text, HTML not read whole,
+ *     and a walked text a Markdown reader would read otherwise than the page shows it, or that can't be read back
+ *     (feedback-roundtrip.ts, review pass 10); feedback-html.ts says each, at the function that refuses ("Decided by
+ *     the maintainer, 2026-12-21");
  *   - whose walked text is blank or images alone though its Markdown isn't empty (`walkedText`);
  *   - whose walked text or Markdown, or a line comment's file, holds a character that doesn't show (text.ts
  *     `hiddenIn`, where ordinary emoji pass); whose file holds a text character's lone U+FE0F (`textSelectorIn`),

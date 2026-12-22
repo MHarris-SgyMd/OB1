@@ -3,14 +3,17 @@
  * model's text of a review feedback item, built from GitHub's `bodyHTML` by a whitelist. Every element the whitelist
  * reads, every refusal, the character references, the stack's check, the off-screen bound, the selector's strip and
  * refusal, and the image marker, on synthetic HTML of the shapes GitHub gives (its Markdown API and GraphQL's
- * `bodyHTML`, captured 2026-12-21). Last, the round trip (review pass 8, `roundTrip`): every input the walk passes,
- * and a corpus of every form it writes, has the model's text read back as Markdown and compared with what the page
+ * `bodyHTML`, captured 2026-12-21). The read-back guard (feedback-roundtrip.ts, review pass 10): it refuses a text
+ * that reads back otherwise, fails closed, and catches each class of edge given the text its fix's absence writes.
+ * Last, the round trip (review pass 8, `roundTrip`, through the guard's code): every input the walk passes, and a
+ * corpus of every form it writes, has the model's text read back as Markdown again and compared with what the page
  * shows. No network. CI runs it.
  *
  *   bun scripts/agent-runner/feedback-html-check.ts --self-check
  */
 
 import { IMAGE_MARKER, LEADING_RUN, MAX_DEPTH, OFF_SCREEN_RUN, decodeRefs, feedbackText, forSelfCheck } from "./feedback-html.ts";
+import { readBack, readBackProblem } from "./feedback-roundtrip.ts";
 
 const SHA = "9c1fc10dfa6e1b2a3c4d5e6f7a8b9c0d1e2f3a4b";
 
@@ -57,382 +60,26 @@ const row = (kind: "deletion" | "addition", code: string, gutter = ""): string =
             <td class="border-0 px-2 py-1 blob-code-inner blob-code-${kind} js-blob-code-${kind} blob-code-marker-${kind}">${code}</td>
           </tr>`;
 
-// ── The round trip (review pass 8) ───────────────────────────────────────────────────────────────────────────────
+// ── The round trip (review pass 8; a runtime guard since review pass 10) ──────────────────────────────────────────
 
 /**
- * The round trip: the model's text, read back as Markdown, shows what the page shows. Every input a row passes, and
- * `ROUND_TRIP_CORPUS` below, is walked; the model's text is rendered by Bun's Markdown (`Bun.markdown.html`, its GFM
- * defaults: tables, strikethrough, task lists, raw HTML; no autolinks of bare addresses); and the input's HTML and the
- * rendered HTML are each read by `oview`, a lenient reader of its own (not the walk), to what a page shows: its blocks
- * (a paragraph, a heading and its level, a quote, a list and its start, an item, a code block, a table's rows and
- * cells, a rule) and in each its text, white space collapsed, with what draws differently marked (code, a link and
- * its target, its references and percent-encoding read (review pass 9), emphasis, strikethrough, `<sup>`, `<sub>`, a
- * line break, an image, a task's box). The two must be equal. So a model's text that a reader takes for something else
- * is caught: a code span or a fence opened by text the page shows as prose, a line a link's definition hides, a link
- * swallowed by a code span, a cell a table drops, a line read as a block's marker, a reference decoded in a target.
- *
- * What differs by design is read alike on both sides. An image is its marker on the model's side. A commit link's
- * short id is the full id the walk writes, its `<tt>` text, not code. A wrapper (`<div>`, GitHub's table wrapper, an
- * open `<details>`) is none, and a summary is a paragraph, a heading or paragraph in it its text. An alert is a quote
- * whose first paragraph opens with `[!KIND]` and a line break, as a reader with no alerts shows the walk's text. A
- * suggestion is `Suggested change:` and a code block of its `-` and `+` lines. Footnotes, which Bun's reader lacks,
- * are words: the walk's `[^n]` is rewritten `FNREF-n`, and each `[^n]: ` an item `FNDEF-n:` of a list of its own,
- * before the text is rendered (`footnotesAsWords`), and GitHub's `<sup>` around a reference alone and its ways back
- * are none. A soft line break in the rendered text is a line break, as GitHub reads a comment's. A cell's paragraphs
- * are one line each, a line break between; a row's empty cells at its end are none; a strikethrough inside another
- * is one; a task's box takes the space after it. A code block's leading tabs are spaces to a stop of 4, as Bun's
- * reader writes them. A table's `\|` is read as GitHub reads it (`tablePipes`). U+FE0F is dropped from prose, and CR
- * LF and CR are LF. A table with no head, which Markdown can't write, is walked with its first row as its head, padded
- * to its widest row, as the walk's rows read only so.
- *
- * What it can't catch: a text Bun's reader reads as the page shows it and GitHub's doesn't. Bun decodes no character
- * reference inside an autolink, where GitHub's reader does (review pass 8's `&#x202E;`); it reads a `\` before a
- * reference in a link's target as an escape, where GitHub's decodes the reference first and keeps the `\` (review pass
- * 9); and it reads `:--` under a line as text, where GitHub's reads a table of one column. Its footnotes and alerts are
- * the mappings above, not GitHub's. Nor what no reader shows: a code block's language, where a line breaks or how wide
- * it is (the off-screen bound's own rows hold those). It runs at test time alone.
+ * The round trip: the model's text, read back as Markdown, shows what the page shows. Since review pass 10 it is the
+ * walk's own last step (feedback-roundtrip.ts `readBack`, which `feedbackText` runs on every item), and this check
+ * reads through the same code: `roundTrip` walks the HTML (`forSelfCheck.walkAt`, which gives the text the guard read,
+ * its marks kept) and reads it back again, so a walk that stopped running its guard still fails here; given a `text`,
+ * it reads that back in the walk's text's place (the guard's own rows, to show it catches each class).
  */
-type ONode = { tag: string; attrs: Map<string, string>; kids: (ONode | string)[]; void: boolean };
-
-/** HTML as a tree: an end tag closes the innermost open element of its name; comments are dropped. */
-function oparse(html: string): ONode {
-  const root: ONode = { tag: "#root", attrs: new Map(), kids: [], void: false };
-  const stack: ONode[] = [root];
-  new HTMLRewriter()
-    .on("*", {
-      element(e) {
-        const node: ONode = { tag: e.tagName.toLowerCase(), attrs: new Map([...e.attributes].map(([k, v]) => [k.toLowerCase(), v])), kids: [], void: !e.canHaveContent };
-        stack[stack.length - 1].kids.push(node);
-        if (node.void || e.selfClosing) return;
-        stack.push(node);
-        e.onEndTag(() => {
-          const i = stack.lastIndexOf(node);
-          if (i > 0) stack.length = i;
-        });
-      },
-    })
-    .onDocument({
-      text(t) {
-        if (t.text !== "") stack[stack.length - 1].kids.push(t.text);
-      },
-    })
-    .transform(html);
-  return root;
-}
-
-/** The tree as HTML again, its text and attribute values as they were read. */
-const oserialize = (n: ONode | string): string => (typeof n === "string" ? n : n.tag === "#root" ? n.kids.map(oserialize).join("") : `<${n.tag}${[...n.attrs].map(([k, v]) => ` ${k}="${v.replaceAll('"', "&quot;")}"`).join("")}>${n.void ? "" : `${n.kids.map(oserialize).join("")}</${n.tag}>`}`);
-
-/** A table with no head given its first row as its head, a suggestion's own table apart: whether any was. */
-function withHeads(n: ONode): boolean {
-  if (oclasses(n).includes("js-suggested-changes-blob")) return false;
-  let changed = false;
-  for (const k of n.kids) if (typeof k !== "string" && withHeads(k)) changed = true;
-  if (n.tag !== "table" || n.kids.some((k) => typeof k !== "string" && k.tag === "thead")) return changed;
-  const holder = n.kids.find((k): k is ONode => typeof k !== "string" && (k.tag === "tr" || k.tag === "tbody"));
-  const from = holder?.tag === "tbody" ? holder : n;
-  const i = from.kids.findIndex((k) => typeof k !== "string" && k.tag === "tr");
-  if (i === -1) return changed;
-  const [tr] = from.kids.splice(i, 1) as ONode[];
-  // As many cells as the widest row, so a reader drops none of a longer row's.
-  const count = (row: ONode): number => row.kids.filter((c) => isEl(c, "td", "th")).length;
-  const rows = [n, ...n.kids.filter((k): k is ONode => isEl(k, "tbody"))].flatMap((m) => m.kids.filter((k): k is ONode => isEl(k, "tr")));
-  for (let c = count(tr); c < Math.max(0, ...rows.map(count)); c++) tr.kids.push({ tag: "td", attrs: new Map(), kids: [], void: false });
-  n.kids.unshift({ tag: "thead", attrs: new Map(), kids: [tr], void: false });
-  return true;
-}
-
-const ENTITIES: Record<string, string> = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'", nbsp: " " };
-const odecode = (s: string): string => s.replace(/&(?:#([0-9]+)|#[xX]([0-9A-Fa-f]+)|([A-Za-z]+));/g, (m, d?: string, h?: string, name?: string) => (d ? String.fromCodePoint(Number(d)) : h ? String.fromCodePoint(Number.parseInt(h, 16)) : (ENTITIES[name ?? ""] ?? m)));
-const oattr = (n: ONode, name: string): string | undefined => (n.attrs.has(name) ? odecode(n.attrs.get(name)!) : undefined);
-const oclasses = (n: ONode): string[] => (oattr(n, "class") ?? "").split(/\s+/).filter((c) => c !== "");
-const otext = (n: ONode | string): string => (typeof n === "string" ? odecode(n) : n.kids.map(otext).join(""));
-const isEl = (k: ONode | string, ...tags: string[]): k is ONode => typeof k !== "string" && (tags.length === 0 || tags.includes(k.tag));
-
-type OInl = { k: "text" | "code" | "tok"; s: string };
-
-/** A link's target with its percent-encoding read, each run that decodes as UTF-8; the walk encodes some characters. */
-const otarget = (href: string): string => href.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
-  try {
-    return decodeURIComponent(run);
-  } catch {
-    return run;
+function roundTrip(html: string, text?: string): { verdict: "same" | "refused" } | { verdict: "differs" | "unread"; page: string; model: string } {
+  if (text === undefined) {
+    const r = forSelfCheck.walkAt(html, MAX_DEPTH);
+    if (!r.ok || r.read === undefined) return { verdict: "refused" };
+    text = r.read;
   }
-});
-type Side = "page" | "model";
-
-/** A paragraph's pieces as one string: prose's white space collapsed, code kept whole, marks as `⟨…⟩`. */
-function onorm(items: OInl[], side: Side): string {
-  let out = "";
-  for (const it of items) {
-    if (it.k === "code") out += it.s === "" ? "" : `⟦${encodeURIComponent(it.s)}⟧`;
-    else if (it.k === "tok") out += `⟨${it.s}⟩`;
-    else {
-      let t = it.s.replace(/️/g, "").replace(/[ \t\n\r\f]+/g, " ");
-      if (side === "model") t = t.replaceAll("[an image, not carried]", "⟨img⟩");
-      out += t;
-    }
-  }
-  for (let prev = ""; prev !== out; ) {
-    prev = out;
-    out = out.replace(/ ?⟨br⟩ ?/g, "⟨br⟩").replace(/⟨(\w+)⟩( ?)⟨\/\1⟩/g, "$2").replace(/ {2,}/g, " ").replace(/(⟨\[[ x]\]⟩) /g, "$1");
-  }
-  return out.replace(/^(?: |⟨br⟩)+|(?: |⟨br⟩)+$/g, "");
-}
-
-const COMMIT_RE = /^https:\/\/github\.com\/[^/]+\/[^/]+\/(?:commit|pull\/[0-9]+\/commits)\/([0-9a-f]{40})(?:[#?].*)?$/;
-const RANGE_RE = /^https:\/\/github\.com\/[^/]+\/[^/]+\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})(?:[#?].*)?$/;
-
-/** Inline content as pieces. `commit` is a commit link's full ids ("" where its address holds none). */
-function oinline(kids: (ONode | string)[], side: Side, commit?: string, strike = false): OInl[] {
-  const out: OInl[] = [];
-  kids.forEach((k, i) => {
-    if (typeof k === "string") {
-      const t = odecode(k);
-      if (side === "page") return void out.push({ k: "text", s: t });
-      // The rendered text's soft line break is a line break, as GitHub reads a comment's; Bun's own `<br />` has one
-      // after it, which is that break's.
-      (isEl(kids[i - 1] ?? "", "br") ? t.replace(/^\n/, "") : t).split("\n").forEach((part, j) => {
-        if (j > 0) out.push({ k: "tok", s: "br" });
-        out.push({ k: "text", s: part });
-      });
-      return;
-    }
-    const wrap = (name: string, inner: OInl[]): void => void out.push({ k: "tok", s: name }, ...inner, { k: "tok", s: `/${name}` });
-    switch (k.tag) {
-      case "br":
-        out.push({ k: "tok", s: "br" });
-        break;
-      case "img":
-        out.push({ k: "tok", s: "img" });
-        break;
-      case "input":
-        out.push({ k: "tok", s: k.attrs.has("checked") ? "[x]" : "[ ]" });
-        break;
-      case "code":
-        out.push({ k: "code", s: otext(k) });
-        break;
-      case "tt":
-        if (commit === undefined) out.push({ k: "code", s: otext(k) });
-        else out.push({ k: "text", s: commit === "" ? otext(k) : commit });
-        break;
-      case "strong":
-      case "b":
-        wrap("b", oinline(k.kids, side, commit, strike));
-        break;
-      case "em":
-      case "i":
-        wrap("i", oinline(k.kids, side, commit, strike));
-        break;
-      case "del":
-      case "s":
-      case "strike":
-        // One inside another is drawn as one line through the text, as the walk writes it.
-        if (strike) out.push(...oinline(k.kids, side, commit, true));
-        else wrap("s", oinline(k.kids, side, commit, true));
-        break;
-      case "sup":
-      case "sub": {
-        const shown = k.kids.filter((c) => typeof c !== "string" || /\S/.test(c));
-        if (side === "page" && shown.length === 1 && isEl(shown[0], "a") && shown[0].attrs.has("data-footnote-ref")) out.push(...oinline(k.kids, side, commit));
-        else wrap(k.tag, oinline(k.kids, side, commit));
-        break;
-      }
-      case "a": {
-        if (side === "page" && k.attrs.has("data-footnote-ref")) out.push({ k: "text", s: `FNREF-${otext(k).trim()}` });
-        else if (side === "page" && k.attrs.has("data-footnote-backref")) break;
-        else if (!k.attrs.has("href")) out.push(...oinline(k.kids, side, commit));
-        else {
-          const href = oattr(k, "href") ?? "";
-          const one = COMMIT_RE.exec(href);
-          const range = RANGE_RE.exec(href);
-          const ids = side === "page" && oclasses(k).includes("commit-link") ? (one ? one[1] : range ? `${range[1]}...${range[2]}` : "") : undefined;
-          const inner = oinline(k.kids, side, ids);
-          // A link of images alone is the images' markers (the walk drops its address).
-          if (side === "page" && inner.every((x) => (x.k === "text" && !/\S/.test(x.s)) || (x.k === "tok" && x.s === "img"))) out.push(...inner);
-          // Its target too (review pass 9), read as a browser reads it: references decoded, percent-encoding read.
-          else out.push({ k: "tok", s: `a ${otarget(href)}` }, ...inner, { k: "tok", s: "/a" });
-        }
-        break;
-      }
-      default:
-        out.push(...oinline(k.kids, side, commit, strike));
-    }
-  });
-  return out;
-}
-
-const OBLOCK = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "ul", "ol", "li", "pre", "table", "thead", "tbody", "tr", "td", "th", "hr", "div", "details", "summary", "section", "markdown-accessiblity-table"]);
-
-/** A code block's text with each line's leading tabs as spaces to a stop of 4, as Bun's reader writes them. */
-const leadingTabs = (code: string): string => code.replace(/^[ \t]+/gm, (ws) => [...ws].reduce((col, c) => (c === "\t" ? col + " ".repeat(4 - (col.length % 4)) : `${col} `), ""));
-
-/** A suggestion's two lines (`Suggested change:` and its code block). */
-const osuggestion = (lines: string[]): string[] => ["P(Suggested change:)", `PRE(${encodeURIComponent(leadingTabs(lines.join("\n")))})`];
-
-/** Children as blocks, each a string: a run of inline content between blocks is a paragraph. */
-function oblocks(kids: (ONode | string)[], side: Side): string[] {
-  const out: string[] = [];
-  let run: (ONode | string)[] = [];
-  const flush = (): void => {
-    const t = onorm(oinline(run, side), side);
-    if (t !== "") out.push(`P(${t})`);
-    run = [];
-  };
-  for (const k of kids) {
-    if (!isEl(k) || !OBLOCK.has(k.tag)) {
-      run.push(k);
-      continue;
-    }
-    flush();
-    out.push(...oblock(k, side));
-  }
-  flush();
-  return out;
-}
-
-/** One block as the page draws it. */
-function oblock(n: ONode, side: Side): string[] {
-  const cls = oclasses(n);
-  if (side === "page" && n.tag === "div" && cls.includes("js-suggested-changes-blob")) {
-    const lines: string[] = [];
-    const rows = (m: ONode): void => m.kids.forEach((c) => {
-      if (!isEl(c)) return;
-      const cc = oclasses(c);
-      if (c.tag === "td" && cc.includes("blob-code-inner")) lines.push(`${cc.includes("blob-code-deletion") ? "-" : "+"}${otext(c)}`);
-      else rows(c);
-    });
-    rows(n);
-    return osuggestion(lines);
-  }
-  if (side === "page" && n.tag === "div" && cls.includes("markdown-alert")) {
-    const kind = cls.map((c) => /^markdown-alert-(.+)$/.exec(c)?.[1]).find((x) => x !== undefined && x !== "title") ?? "";
-    const body = oblocks(n.kids.filter((c) => !(isEl(c, "p") && oclasses(c).includes("markdown-alert-title"))), side);
-    const head = `[!${kind.toUpperCase()}]`;
-    return [`QUOTE{${body[0]?.startsWith("P(") ? [`P(${head}⟨br⟩${body[0].slice(2)}`, ...body.slice(1)].join("") : [`P(${head})`, ...body].join("")}}`];
-  }
-  if (side === "page" && n.tag === "section" && n.attrs.has("data-footnotes")) {
-    const items: string[] = [];
-    for (const ol of n.kids) {
-      if (!isEl(ol, "ol")) continue;
-      for (const li of ol.kids) {
-        if (!isEl(li, "li")) continue;
-        const b = oblocks(li.kids, side);
-        const mark = `FNDEF-${items.length + 1}:`;
-        items.push(`LI{${b[0]?.startsWith("P(") ? [`P(${mark} ${b[0].slice(2)}`, ...b.slice(1)].join("") : [`P(${mark})`, ...b].join("")}}`);
-      }
-    }
-    return [`UL{${items.join("")}}`];
-  }
-  switch (n.tag) {
-    case "p": {
-      const t = onorm(oinline(n.kids, side), side);
-      return t === "" ? [] : [`P(${t})`];
-    }
-    case "h1":
-    case "h2":
-    case "h3":
-    case "h4":
-    case "h5":
-    case "h6": {
-      const t = onorm(oinline(n.kids, side), side);
-      return t === "" ? [] : [`H${n.tag[1]}(${t})`];
-    }
-    case "summary": {
-      // A summary's heading or paragraph is its line, a space after it.
-      const t = onorm(oinline(n.kids.flatMap((c) => (isEl(c) && OBLOCK.has(c.tag) ? [...c.kids, " "] : [c])), side), side);
-      return t === "" ? [] : [`P(${t})`];
-    }
-    case "blockquote": {
-      const b = oblocks(n.kids, side);
-      return b.length ? [`QUOTE{${b.join("")}}`] : [];
-    }
-    case "ul":
-    case "ol": {
-      const items = n.kids.filter((c): c is ONode => isEl(c, "li")).map((li) => `LI{${oblocks(li.kids, side).join("")}}`);
-      return [`${n.tag === "ol" ? `OL${oattr(n, "start") ?? "1"}` : "UL"}{${items.join("")}}`];
-    }
-    case "pre": {
-      let code = otext(n);
-      if (side === "page" && typeof n.kids[0] === "string" && n.kids[0].startsWith("\n")) code = code.slice(1);
-      if (side === "page" && oattr(n, "lang") === "suggestion") return osuggestion(code === "" ? [] : code.replace(/\n$/, "").split("\n").map((l) => `+${l}`));
-      return [`PRE(${encodeURIComponent(leadingTabs(code.replace(/\n$/, "")))})`];
-    }
-    case "hr":
-      return ["HR"];
-    case "table": {
-      const rows: string[] = [];
-      const read = (m: ONode): void => m.kids.forEach((c) => {
-        if (!isEl(c)) return;
-        if (c.tag !== "tr") return read(c);
-        const cells = c.kids.filter((x): x is ONode => isEl(x, "td", "th")).map((cell) => {
-          // A cell's paragraphs are its lines, a line break between, as the walk writes them.
-          const parts: OInl[] = [];
-          let inl: (ONode | string)[] = [];
-          const push = (items: OInl[]): void => {
-            if (onorm(items, side) === "") return;
-            if (parts.length) parts.push({ k: "tok", s: "br" });
-            parts.push(...items);
-          };
-          for (const x of cell.kids) {
-            if (isEl(x, "p")) {
-              push(oinline(inl, side));
-              inl = [];
-              push(oinline(x.kids, side));
-            } else inl.push(x);
-          }
-          push(oinline(inl, side));
-          return `CELL(${onorm(parts, side)})`;
-        });
-        while (cells.length && cells[cells.length - 1] === "CELL()") cells.pop();
-        rows.push(`ROW{${cells.join("")}}`);
-      });
-      read(n);
-      return [`TABLE{${rows.join("")}}`];
-    }
-    default:
-      return oblocks(n.kids, side);
-  }
-}
-
-/** What a page shows of HTML, as `oblocks` reads it. */
-const oview = (html: string, side: Side): string => oblocks(oparse(html).kids, side).join("\n");
-
-/**
- * The walk's footnotes as words, before Bun's reader, which has none, renders them: each `[^n]: ` at a line's start
- * (after a quote's `>`) an item `+ FNDEF-n:`, a list apart from the walk's `-` lists, and each other `[^n]` not
- * escaped by a `\` the word `FNREF-n`.
- */
-const footnotesAsWords = (text: string): string => text.replace(/^((?:> ?)*)\[\^([0-9]{1,4})\]:(?= |$)/gm, "$1+ FNDEF-$2:").replace(/(?<=(?:^|[^\\])(?:\\\\)*)\[\^([0-9]{1,4})\]/g, "FNREF-$1");
-
-/** Where a table's `\|` stands while Bun's reader splits the row: a private-use character, never in the walk's text. */
-const PIPE = "\uE000";
-/**
- * A table's rows with each `\|` as `PIPE`, read back as `|` after: GitHub's reader takes `\|` as `|` before it splits a
- * row's cells, whatever comes before the `\`, where Bun's reads `\\|` as an escaped `\` and a cell's end (review
- * pass 6's probe of GitHub's Markdown API). A table's row is a line whose first character, after a quote's `>` and
- * a list's indentation, is `|`. Bun's reader percent-encodes a `PIPE` in a link's target, read back as `|` too.
- */
-const tablePipes = (text: string): string => text.replace(/^((?:> ?| )*\|.*)$/gm, (line) => line.replaceAll("\\|", PIPE));
-
-/**
- * One input's round trip: `same`, `skipped` (the walk refuses it, or its table given a head), or where the page's view
- * and the model text's differ. `text` stands in for the walk's text (the oracle's own rows, to show it catches each
- * class).
- */
-function roundTrip(html: string, text?: string): { verdict: "same" | "skipped" } | { verdict: "differs"; page: string; model: string } {
-  // HTML reads CR LF and CR as LF, as the walk does.
-  const tree = oparse(html.replace(/\r\n?/g, "\n"));
-  const input = withHeads(tree) ? oserialize(tree) : html.replace(/\r\n?/g, "\n");
-  const r = feedbackText(input);
-  if (!r.ok) return { verdict: "skipped" };
-  const page = oview(input, "page");
-  const model = oview(Bun.markdown.html(tablePipes(footnotesAsWords(text ?? r.text)), {}).replaceAll(PIPE, "|").replaceAll(encodeURIComponent(PIPE), "|"), "model");
-  if (page === model) return { verdict: "same" };
-  let i = 0;
-  while (i < page.length && page[i] === model[i]) i++;
-  const at = (v: string): string => JSON.stringify(v.slice(Math.max(0, i - 60), i + 60));
-  return { verdict: "differs", page: at(page), model: at(model) };
+  const r = readBack(html, text);
+  if (r.verdict === "same") return { verdict: "same" };
+  if (r.verdict === "unread") return { verdict: "unread", page: r.why, model: "" };
+  const at = (v: string): string => JSON.stringify(v.slice(Math.max(0, r.at - 60), r.at + 60));
+  return { verdict: "differs", page: at(r.page), model: at(r.model) };
 }
 
 /**
@@ -466,7 +113,8 @@ const ROUND_TRIP_CORPUS: [string, string][] = [
  * a heading's closing `#`s) and anywhere (emphasis, a fence, a tag, a reference, a link). Each is set in each place a
  * line of prose can start (`STRESS_PLACES`), and every one must read back as the page's text. Found by writing each
  * candidate GitHub's Markdown escapes, rendering it by GitHub's Markdown API for its HTML, walking that, and reading
- * the walk's text back by Bun's reader here and GitHub's (2026-12-22), until both were clean.
+ * the walk's text back by Bun's reader here and by GitHub's API (2026-12-22): fixed until Bun's reading was clean;
+ * GitHub's still read some otherwise, where it links a bare address and reads its footnotes, which Bun's can't show.
  */
 const STRESS_LINES = ["# x", "#", "###### x", "####### x", "#x", "> x", ">", "- x", "-", "+ x", "+", "* x", "*", "1. x", "1) x", "123456789. x", "1234567890. x", "2. x", "1.", "9)", "=", "===", "= =", "---", "- - -", "-- -", "--x", "***", "* * *", "___", "_ _ _", "```", "~~~", "<div>", "<!-- x -->", "[a]: https://x.example", "[^1]: note", ":--", ":-:", "--:", "--- | ---", "| --- | --- |", ":-- | --:", "|-|", "a | b", "| a | b |", "\\", "x \\", "&copy;", "&#x202E;", "**x**", "*x*", "_x_", "__x__", "a*b*c", "a_b_c", "snake_case_name", "_leading", "trailing_", "x_ y _z", "é_é_é", "~~x~~", "`x`", "x #", "x ##", "C#", "<https://x.example>", "![i](x)", "<b>x</b>"];
 /** Lines of HTML: a line's start, or a block's marker, before or after an element. */
@@ -1024,7 +672,7 @@ export async function selfCheck(): Promise<number> {
     // 1. A row wider than its head.
     const WIDER = "a table's row with more cells than its head";
     const headed = (...rows: string[][]): string => `<table><thead><tr><th>h</th></tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
-    ok(refuses(headed(["a", "SECRET"]), WIDER) && refuses(`<table><thead><tr><th>h</th></tr></thead><tr><td>a</td><td>SECRET</td></tr></table>`, WIDER) && refuses(`<table><thead><tr><th>a</th><th>b</th></tr><tr><th>h</th></tr></thead><tbody><tr><td>x</td><td>SECRET</td></tr></tbody></table>`, WIDER), "a body row with more cells than the head's is refused: a reader drops `SECRET`, as GitHub's Markdown API showed (2026-12-22); a row right after the head, outside a body, too, and a head of two rows counts its last, the one the `---` line follows");
+    ok(refuses(headed(["a", "SECRET"]), WIDER) && refuses(`<table><thead><tr><th>h</th></tr></thead><tr><td>a</td><td>SECRET</td></tr></table>`, WIDER) && refuses(`<table><thead><tr><th>h</th><th>i</th></tr></thead><tbody><tr><td>x</td><td></td><td>SECRET</td></tr></tbody></table>`, WIDER), "a body row with more cells than the head's is refused: a reader drops `SECRET`, as GitHub's Markdown API showed (2026-12-22); a row right after the head, outside a body, too, and one whose text sits past an empty extra cell");
     ok(walk(`<table><thead><tr><th>h</th><th>i</th></tr></thead><tbody><tr><td>a</td></tr><tr><td>b</td><td>c</td></tr></tbody></table>`) === "| h | i |\n| --- | --- |\n| a |\n| b | c |" && walk(headed(["a"])) === "| h |\n| --- |\n| a |", "a row of fewer cells, or as many, passes: a reader pads it with empty cells");
     ok(walk("<table><tr><td>a</td></tr><tr><td>b</td><td>c</td></tr></table>") === "| a |\n| b | c |", "a table with no head writes no head: its rows are pipe lines a reader takes for a paragraph, so a later row wider than the first keeps every cell");
     ok(walk("<table><tr><td>a</td></tr><tr><td>:--</td></tr></table>") === "| a |\n| \\:-- |" && walk("<table><tr><td>a</td><td>b</td></tr><tr><td>---</td><td>:-:</td></tr><tr><td>c</td><td>SECRET</td></tr></table>") === "| a | b |\n| \\--- | \\:-: |\n| c | SECRET |" && walk("<table><tr><td>a</td></tr><tr><td>- x</td></tr></table>") === "| a |\n| - x |" && walk(headed(["---"])) === "| h |\n| --- |\n| --- |", "in a table with no head, a row of `-`, `:` and spaces alone has each cell's first `-` or `:` escaped: a reader takes it for a delimiter row (GitHub's, `:--` alone too), making the row before a head and dropping the row; a row of other text, or a body row under a head, stays");
@@ -1032,7 +680,7 @@ export async function selfCheck(): Promise<number> {
     ok(walk(`${ul("a")}\n${ul("b")}\n${ul("c")}`) === "- a\n\n* b\n\n- c" && walk(`${ol("a")}\n${ol("b")}\n${ol("c")}`) === "1. a\n\n1) b\n\n1. c" && walk(`${ul("a")}\n${ol("b")}\n${ul("c")}`) === "- a\n\n1. b\n\n- c", "a list right after another of its kind takes the other marker, bullets `-` then `*`, numbers `.` then `)`, then the first again: a reader reads one marker's lists as one list (GitHub's Markdown API, 2026-12-22); a list of the other kind between needs none");
     ok(walk(`${ul("a")}<div>${ul("b")}</div>${p("")}<!-- c -->${ul("c")}`) === "- a\n\n* b\n\n- c" && walk(`${ul("a")}${p("")}${ul("b")}`) === "- a\n\n* b" && walk(`<div>${ul("a")}</div><details open="">${ul("x")}</details><details open=""><summary>s</summary>${ol("y")}</details>${ol("z")}`) === "- a\n\n* x\n\ns\n\n1. y\n\n1) z", "lists are side by side in the model's text through a plain `div`, an empty paragraph, a comment and an open `details` with no summary; a summary's line parts them");
     ok(walk(`<div>${ul("a")}text${ul("b")}</div>`) === "- a\n\ntext\n\n- b" && walk(`${ul("a")}${p("text")}${ul("b")}`) === "- a\n\ntext\n\n- b", "a paragraph between two lists, inline text or a `<p>`, parts them, so the second keeps the first marker");
-    ok(walk(`<blockquote>\n${ul("a")}\n${ul("b")}\n</blockquote>`) === "> - a\n>\n> * b" && walk(ul(`x\n${ul("n1")}\n${ul("n2")}`)) === "- x\n  - n1\n  * n2" && walk(ul(`<p dir="auto">x</p>\n${ol("n1")}\n${ol("n2")}`)) === "- x\n\n  1. n1\n\n  1) n2", "in a quote and in an item, tight or loose, each level alternates apart");
+    ok(walk(`<blockquote>\n${ul("a")}\n${ul("b")}\n</blockquote>`) === "> - a\n>\n> * b" && walk(ul(`x\n${ul("n1")}\n${ul("n2")}`)) === "- x\n  - n1\n\n  * n2" && walk(ul(`<p dir="auto">x</p>\n${ol("n1")}\n${ol("n2")}`)) === "- x\n\n  1. n1\n\n  1) n2", "in a quote and in an item, tight or loose, each level alternates apart");
     // 3. Prose read as a block or emphasis.
     ok(walk(p("a*b*c, 2*3 and _x_ but snake_case_name, \u00E9_\u00E9 and 1_2; _lead, trail_")) === "a\\*b\\*c, 2\\*3 and \\_x\\_ but snake_case_name, \u00E9_\u00E9 and 1_2; \\_lead, trail\\_", "every `*` in prose is escaped, and every `_` but one between two letters or digits, which GitHub's reader makes no emphasis of");
     const lines = (...ls: string[]): string => walk(p(ls.join("<br>\n")));
@@ -1045,6 +693,57 @@ export async function selfCheck(): Promise<number> {
     // The oracle catches each class, given the text the fix's absence writes.
     const differs = (html: string, text: string): boolean => roundTrip(html, text).verdict === "differs";
     ok(differs(`${ul("a")}\n${ul("b")}`, "- a\n\n- b") && differs(p("a*b*c"), "a*b*c") && differs(p("t<br>\n# x"), "t\n# x") && differs(p("t<br>\n1. x"), "t\n1. x") && differs(p("t<br>\n==="), "t\n===") && differs(p("a | b<br>\n--- | ---"), "a | b\n--- | ---") && differs('<h2 dir="auto">x #</h2>', "## x #") && differs(p('<a href="https://a.example/?q=&amp;#x202E;x">t</a>'), "[t](<https://a.example/?q=&#x202E;x>)"), "the round trip catches each: lists of one marker merged, emphasis, a heading, a list, a setext heading and a table read from prose, a heading's `#` dropped, and a reference decoded in a target (Bun's reader decodes it there too)");
+  });
+
+  section("review pass 10: the read-back guard in the walk, and the four edges it shows (a footnote's `:`, a line break in a superscript, a tight item's blocks, emphasis's white space)", () => {
+    const GUARD = "text the model would read as other Markdown than the page shows";
+    const NB = "\u00A0";
+    const ul = (...items: string[]): string => `<ul dir="auto">\n${items.map((i) => `<li>${i}</li>`).join("\n")}\n</ul>`;
+    const differs = (html: string, text: string): boolean => roundTrip(html, text).verdict === "differs";
+    const ref = (n = 1): string => `<sup><a href="#user-content-fn-${n}-x" id="user-content-fnref-${n}-x" data-footnote-ref="" aria-describedby="footnote-label">${n}</a></sup>`;
+    // The guard: in the walk, failing closed, its reason holding none of the item's words.
+    ok(refuses('<h2 dir="auto">a<br>\nb</h2>', GUARD) && refuses('<h2 dir="auto">SECRET<br>\nb</h2>', "first at its block 1, a line break on the page, a heading in the model's reading") && !walk('<h2 dir="auto">SECRET<br>\nb</h2>').includes("SECRET"), "the walk refuses a text that reads back otherwise (a line break in a heading, which a reader ends the heading at), naming where and never the item's words");
+    ok(readBackProblem(p("a*b*c"), "a*b*c")?.startsWith(`${GUARD} (first at its block 1, a paragraph on the page, emphasis in the model's reading)`) === true && readBackProblem(`${p("ok")}${ul("x")}`, "ok\n\n- x\n  ---")?.includes("(first at its block 2, a paragraph on the page, a heading in the model's reading)") === true && readBackProblem(p("ok <em>x</em>"), "ok x")?.includes("(first at its block 1, emphasis on the page, a paragraph in the model's reading)") === true && readBackProblem(p("a*b*c"), "a\\*b\\*c") === null, "its reason, from the walk's text or one standing in for it: the top-level block, and what is open there on each side");
+    const md = Bun.markdown;
+    const stubbed = (stub: unknown): string => {
+      (Bun as { markdown: unknown }).markdown = stub;
+      try {
+        return walk(p("plain words"));
+      } finally {
+        (Bun as { markdown: unknown }).markdown = md;
+      }
+    };
+    ok(stubbed(undefined) === "REFUSED: text the runner couldn't read back as Markdown (its Bun has no `Bun.markdown`), so whether the model reads what the page shows can't be told" && stubbed({ html: () => { throw new Error("x"); } }).includes("couldn't read back as Markdown (its reader failed)") && walk(p("plain words")) === "plain words", "it fails closed: with no `Bun.markdown`, or a reader that throws, the item is refused, not passed");
+    // A table with no head: the walk's own pipe lines, given the guard's delimiter row.
+    const headless = "<table><tr><td>a</td><td>b</td></tr><tr><td>---</td><td>:-:</td></tr><tr><td>c</td></tr></table>";
+    ok(walk(headless) === "| a | b |\n| \\--- | \\:-: |\n| c |" && forSelfCheck.walkAt(headless, MAX_DEPTH).read === "| a | b |\n| --- | --- |\n| \\--- | \\:-: |\n| c |" && differs(headless, "| a | b |\n| \\--- | \\:-: |\n| c |") && roundTrip(headless).verdict === "same", "a table with no head is read back as the walk writes it, the guard alone reading the delimiter row its marks add; without them its pipe lines are a paragraph and differ");
+    ok(walk("<ul><li><table><tr><td>a</td></tr><tr><td>b</td><td>c</td></tr></table></li></ul>") === "- | a |\n  | b | c |" && forSelfCheck.walkAt("<ul><li><table><tr><td>a</td></tr><tr><td>b</td><td>c</td></tr></table></li></ul>", MAX_DEPTH).read === "- | a |  |\n  | --- | --- |\n  | b | c |", "its first row padded to the widest, the marks' row indented with the item's lines, and dropped with them from the model's text");
+    // The view's own syntax in text reads as no structure.
+    ok(differs('<blockquote><p dir="auto">a)P(b</p></blockquote>', "> a\n>\n> b") && differs(p("x ⟨i⟩y⟨/i⟩"), "x *y*") && differs("<blockquote><pre><code>a)PRE(b\n</code></pre></blockquote>", "> ```\n> a\n> ```\n>\n> ```\n> b\n> ```") && differs(p('<a href="https://h.example/⟩x⟨/a⟩y⟨a https://i.example/">z</a>'), "[x](<https://h.example/>)y[z](<https://i.example/>)"), "the view escapes its own syntax in text, code and a target: a paragraph's `)P(`, a mark's `⟨i⟩`, a code block's `)PRE(` and a target's `⟩…⟨a` read as no block, emphasis or link");
+    // Footnotes: GitHub's note holding a quote; a reference and a definition in code stay code.
+    const fnq = `<p dir="auto">x${ref()}</p>\n<section data-footnotes="" class="footnotes"><h2 id="footnote-label" class="sr-only" dir="auto">Footnotes</h2>\n<ol dir="auto">\n<li id="user-content-fn-1-x">\n<blockquote>\n<p dir="auto">q</p>\n</blockquote>\n<a href="#user-content-fnref-1-x" data-footnote-backref="" aria-label="Back to reference 1" class="data-footnote-backref">↩</a>\n</li>\n</ol>\n</section>`;
+    ok(walk(fnq) === "x[^1]\n\n[^1]: > q", "GitHub's note holding a quote (its Markdown API's HTML for `[^1]: > q`) reads back: the note's number a paragraph of its own on both sides");
+    ok(walk(`${p('<code class="notranslate">[^1]</code> and <code class="notranslate">a [^2]: b</code>')}<pre><code>[^1]: x\n| a \\| b |\n</code></pre>`) === "`[^1]` and `a [^2]: b`\n\n```\n[^1]: x\n| a \\| b |\n```" && walk(ul('<code class="notranslate">[^1]: x</code>')) === "- `[^1]: x`", "a footnote's marks and a table's `\\|` in code, a span or a block, are read as code, not as a footnote or a row");
+    // 1. A footnote's reference before a `:`.
+    ok(walk(p(`Top line<br>\n${ref()}: in the middle`)) === "Top line\n[^1]\\: in the middle" && walk(p(`${ref()}: at a start`)) === "[^1]\\: at a start" && walk(ul(`${ref()}: in an item`)) === "- [^1]\\: in an item" && walk(p(`mid ${ref()}: y`)) === "mid [^1]\\: y" && walk(p(`${ref()} : spaced`)) === "[^1] : spaced", "a `:` right after a footnote's reference is escaped, which GitHub's reader reads as the reference and a `:` (its Markdown API, 2026-12-22), not as the note's definition that hides the line");
+    ok(differs(p(`Top line<br>\n${ref()}: in the middle`), "Top line\n[^1]: in the middle") && differs(p(`${ref()}: at a start`), "[^1]: at a start") && differs(ul(`${ref()}: in an item`), "- [^1]: in an item") && differs(`<blockquote><p dir="auto">${ref()}: q</p></blockquote>`, "> [^1]: q"), "the guard catches the `:` unescaped, at a line's start, a paragraph's, an item's and a quote's: it reads a definition there as GitHub's reader does");
+    // 2. A line break in a `<sup>` or a `<sub>`.
+    const sup = p("<sup><br>\nnote: &lt;!-- the page shows this --&gt; and <strong>bold</strong></sup>");
+    ok(walk(sup) === "<sup><br>note: \\<!-- the page shows this --> and **bold**</sup>" && walk(p("para <sub>a<br>\nb</sub> end")) === "para <sub>a<br>b</sub> end" && differs(sup, "<sup>\nnote: \\<!-- the page shows this --> and **bold**</sup>") && walk(p("<sup>a<br><br>b</sup>")) === "<sup>a<br><br>b</sup>" && differs(p("<sup>a<br><br>b</sup>"), "<sup>a\n\nb</sup>"), "a line break inside a `<sup>` or a `<sub>` is an inline `<br>`: `<sup>` alone on a line opens raw HTML, hiding a comment's text and reading `**bold**` as written, and two part the paragraph inside it, which the guard catches");
+    ok(walk(`<table><thead><tr><th>h</th></tr></thead><tbody><tr><td><sup>x<br>${NB.repeat(45)}y</sup></td></tr></tbody></table>`) === `| h |\n| --- |\n| <sup>x<br>${NB.repeat(45)}y</sup> |`, "in a table's cell it is still a line break to the grid: the no-break spaces after it are the next line's indentation, not a run after `x`");
+    // 3. A tight item's blocks.
+    ok(walk("<ul><li>a<hr></li></ul>") === "- a\n\n  ---" && walk("<ul><li>a<ul><li></li><li>b</li></ul></li></ul>") === "- a\n\n  -\n  - b" && walk("<ul><li>a<ul><li>b</li></ul>c</li></ul>") === "- a\n  - b\n\n  c" && walk("<ul><li><blockquote><p>q</p></blockquote>b</li></ul>") === "- > q\n\n  b" && walk("<ul><li><table><tr><td>c</td></tr></table>b</li></ul>") === "- | c |\n\n  b" && walk('<ul><li>a<ol start="3"><li>x</li></ol></li></ul>') === "- a\n\n  3. x" && walk("<ul><li>a<pre>x\n</pre>b</li></ul>") === "- a\n\n  ```\n  x\n  ```\n\n  b", "a tight item's blocks are apart by a blank line: a rule, an empty first item, a paragraph after a list, a quote or a table, numbers from 3, and a code block");
+    ok(walk("<ul><li>a<ul><li>b</li></ul></li></ul>") === "- a\n  - b" && walk('<ul><li>a<ol><li>b</li></ol></li></ul>') === "- a\n  1. b" && walk('<ul><li>a<ol start="1"><li>b</li></ol></li></ul>') === "- a\n  1. b", "a paragraph and a list after it that may interrupt it (bullets, numbers from 1) keep one line break");
+    ok(differs("<ul><li>a<hr></li></ul>", "- a\n  ---") && differs("<ul><li>a<ul><li></li><li>b</li></ul></li></ul>", "- a\n  -\n  - b") && differs("<ul><li>a<ul><li>b</li></ul>c</li></ul>", "- a\n  - b\n  c") && differs("<ul><li><blockquote><p>q</p></blockquote>b</li></ul>", "- > q\n  b") && differs("<ul><li><table><tr><td>c</td></tr></table>b</li></ul>", "- | c |\n  | --- |\n  b") && differs('<ul><li>a<ol start="3"><li>x</li></ol></li></ul>', "- a\n  3. x"), "the guard catches each joined by one line break: a setext heading, a lazy line, a row");
+    // 4. Emphasis's white space.
+    ok(walk(p("<em> x</em> and <em> 1. y</em>")) === "*x* and *1. y*" && walk(p("<em>x </em>y <strong>a<br>\n</strong>b <del> d </del>e")) === "*x* y **a**\nb ~~d~~ e" && walk(p("y <em><br>\nx</em>")) === "y\n*x*" && differs(p("<em> x</em> and <em> 1. y</em>"), "* x* and * 1. y*") && differs(p("<em>x </em>y"), "*x *y"), "white space and line breaks at emphasis's edges are written outside its markers: `* x*` at a line's start reads as a list's item, and `*x *` as no emphasis, which the guard catches");
+    // An empty line in a paragraph, outside any mark, reads as a paragraph break.
+    ok(walk(p("a<br><br>b")) === "a\n\nb" && walk(ul("a<br><br><br>b")) === "- a\n\n\n  b" && walk('<details open=""><summary>a<br><br>b</summary></details>') === "a\n\nb" && refuses(p("<em>a<br><br>b</em>"), GUARD), "two line breaks or more in a paragraph read back as the paragraph break the walk writes, in an item and a summary too; inside emphasis they part it, and the guard refuses that");
+    // The lows.
+    ok(refuses("<table><thead><tr><th>a</th><th>b</th><th>c</th></tr><tr><th>h</th></tr></thead><tbody><tr><td>x</td></tr></tbody></table>", "a table's head of more than one row") && walk("<table><thead><tr><th>h</th></tr></thead></table>") === "| h |\n| --- |", "a head of more than one row is refused: a reader takes the rows before its last for a paragraph; a head of one passes");
+    ok(walk("<table><thead><tr><th>h</th></tr></thead><tbody><tr><td>a</td><td></td><td> </td></tr></tbody></table>") === "| h |\n| --- |\n| a |  |  |" && refuses("<table><thead><tr><th>h</th></tr></thead><tbody><tr><td>a</td><td></td><td>c</td></tr></tbody></table>", "more cells than its head"), "empty cells past the head's pass, as a reader drops them (GitHub's Markdown API, 2026-12-22), and one holding text past them is still refused");
+    ok(walk(`${ul("a")}<markdown-accessiblity-table>${ul("b")}</markdown-accessiblity-table>`) === "- a\n\n* b", "a list right after another through GitHub's table wrapper takes the other marker");
+    ok(walk(p("a $x$ b and $$")) === "a $x$ b and $$", "a `$` in prose stays: GitHub's reader reads `$x$` as math whatever its escape (`\\$` and `&#36;` alike, its Markdown API, 2026-12-22), a cost the docs name");
   });
 
   section("a text character's lone selector: taken out of prose, refused in code", () => {
@@ -1092,15 +791,15 @@ export async function selfCheck(): Promise<number> {
     // Its own inputs: every form the walk writes.
     for (const [name, html] of ROUND_TRIP_CORPUS) {
       const r = roundTrip(html);
-      if (r.verdict === "differs") console.log(`    page:  ${r.page}\n    model: ${r.model}`);
+      if (r.verdict !== "same") console.log(`    ${walk(html).slice(0, 300)}`);
       ok(r.verdict === "same", `the corpus: ${name}`);
     }
     // Every input a row above passed.
     const inputs = [...new Set(walked)];
     const found = inputs.map((h) => ({ h, r: roundTrip(h) }));
-    const bad = found.filter(({ r }) => r.verdict === "differs");
-    for (const { h, r } of bad.slice(0, 5)) if (r.verdict === "differs") console.log(`    input: ${JSON.stringify(h).slice(0, 200)}\n    page:  ${r.page}\n    model: ${r.model}`);
-    ok(inputs.length > 300 && bad.length === 0 && found.every(({ r }) => r.verdict !== "skipped"), `every input the rows above pass reads back alike (${inputs.length}, ${bad.length} not)`);
+    const bad = found.filter(({ r }) => r.verdict !== "same");
+    for (const { h, r } of bad.slice(0, 5)) console.log(`    input: ${JSON.stringify(h).slice(0, 200)}\n    ${JSON.stringify(r).slice(0, 300)}`);
+    ok(inputs.length > 300 && bad.length === 0, `every input the rows above pass reads back alike, read again here (${inputs.length}, ${bad.length} not)`);
   });
 
   console.log(`${passed} passed, ${failed} failed`);
