@@ -2962,7 +2962,12 @@ for it, over REST (in the body) and MCP alike:
   The audit event keeps the stance and what the write rests on; an inferred event with
   no cites is one the override let through, which nothing else writes.
 - **An edit** with a stance or cites and nothing else to change is recorded as a
-  restatement: an audit event with an empty diff (046), the text left as it is.
+  restatement: an audit event with an empty diff (046), the text left as it is. An
+  edit's own thought is no ground of its own: a cite or support source naming it is
+  left out. An empty `cites` declares nothing.
+- **A support record refused after the thought** (`SOURCE_MOVED`, `THOUGHT_MOVED`)
+  leaves the write grounded on the sources it named: the event records what the write
+  claimed to rest on, and the reply's `support` says the record was not written.
 - **A write declaring no stance** is refused nothing new, and sends no stance.
 - Preflight's `grounding rule` row warns where 046 re-applied by hand put a validator
   without the rule back; 046's remedy names 182 last.

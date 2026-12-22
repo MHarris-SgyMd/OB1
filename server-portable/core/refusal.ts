@@ -67,7 +67,7 @@ export type Refusal =
   // The grounding rule (SMD-1733, migration 182): capture_thought's and update_thought's stance, cites and
   // allow_ungrounded. `inferred`, cites and the override are a reader's alone: a refusal of a capture-only key's
   // grounding would say whether a thought it named exists.
-  | { code: "UNGROUNDED"; retryable: false }                          // stance inferred, and nothing it rests on: no cites, derived_from or support source (but contradicts), and no allow_ungrounded
+  | { code: "UNGROUNDED"; retryable: false; sourcesMissing?: string[] } // stance inferred, and nothing it rests on: no cites, derived_from or support source (but contradicts), and no allow_ungrounded; the support sources named that are no thought, to a reader
   | { code: "REFUSED_CITES_SHAPE"; retryable: false; value: string }  // a `cites` entry is not a thought id
   | { code: "CITES_MISSING"; retryable: false; named: { position: number; id: string }[] } // cites entries that name no thought (a reader's alone, so each named)
   | { code: "REFUSED_GROUNDING_SCOPE"; retryable: false; argument: "stance" | "cites" | "allow_ungrounded" } // a capture-only key sent `inferred`, cites or the override
@@ -328,7 +328,7 @@ const FACTS: Facts = {
   // know they exist (SMD-1978); what the session hook mends by.
   DERIVED_FROM_MISSING: (r) => (r.named.length ? { positions: r.named.map((n) => n.position) } : {}),
   // The grounding rule (SMD-1733): the cites positions to drop, and which argument a capture-only key may not send.
-  UNGROUNDED: none,
+  UNGROUNDED: (r) => (r.sourcesMissing?.length ? { sourcesMissing: r.sourcesMissing } : {}),
   REFUSED_CITES_SHAPE: none,
   CITES_MISSING: (r) => ({ positions: r.named.map((n) => n.position) }),
   REFUSED_GROUNDING_SCOPE: (r) => ({ argument: r.argument }),

@@ -3508,7 +3508,7 @@ else {
   const pre055 = await run(SQL_ENV);
   // SMD-1733 (182): 046 re-applied put its validator back over 182's, which asks the grounding rule: the row warns,
   // naming 182 by hand where the ledger is not read.
-  assert(/!  grounding rule\s+validate_write_event is 046's where 182 stands: a re-applied 046 put it back, so a write that declares its content inferred lands with nothing it rests on, refused nothing/.test(pre055.out)
+  assert(/!  grounding rule\s+validate_write_event is 046's where 182 stands: a re-applied 046 put it back, so a write the override \(allow_ungrounded\) lets through fails on a key the event's shape does not have, and a raw SQL writer's inferred write lands with nothing it rests on/.test(pre055.out)
       && /Apply db\/migrations\/182_grounding_rule\.sql\./.test(row(pre055.out, "grounding rule") + fix(pre055.out, "grounding rule")),
     `…and 046 re-applied over 182 puts back a validator without the grounding rule: the grounding rule row warns, naming 182 (${row(pre055.out, "grounding rule").trim().slice(0, 240)})`);
   assert(/!  audit events\s+046's event shape present and every key classified, but the audit trigger's body is from before 055 \(migration 055 not yet applied, or 046 re-applied by hand\): a capture records no content and an update no key move/.test(pre055.out) && /Apply db\/migrations\/055_capture_event_payload\.sql\. Then apply db\/migrations\/060_append_then_project\.sql — it last defines the audit trigger 055 also holds/.test(pre055.out),

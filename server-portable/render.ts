@@ -2554,6 +2554,7 @@ function groundingRefusal(r: Refusal, what: "capture" | "edit"): string | null {
   const nothing = what === "capture" ? "Nothing was written." : "Nothing was written; the thought keeps its text.";
   switch (r.code) {
     case "UNGROUNDED":
+      if (r.sourcesMissing?.length) return `Refused (UNGROUNDED): the ${what} declares its content \`inferred\`, and the support record's source${r.sourcesMissing.length > 1 ? "s" : ""} ${r.sourcesMissing.join(", ")} name${r.sourcesMissing.length > 1 ? "" : "s"} no thought, so it names nothing it was inferred from. ${nothing} Name sources that exist.`;
       return `Refused (UNGROUNDED): the ${what} declares its content \`inferred\` and names nothing it was inferred from. ${nothing} Name the thoughts you inferred it from in \`cites\` (or \`derived_from\`, or a support record), declare it \`stated\` if it is a fact said rather than a conclusion, or pass \`allow_ungrounded: true\` where the evidence is outside the brain.`;
     case "REFUSED_CITES_SHAPE": return `Refused: every \`cites\` entry must be a thought id (the ID: line of a search result) or the client_key a thought keeps, not "${r.value.slice(0, 40)}". ${nothing}`;
     case "CITES_MISSING": return r.named.length
@@ -2719,16 +2720,17 @@ function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edi
   return `${what}; it reads ${s.state}.${fallen}${moved}`;
 }
 
-/** capture_thought's value: the id, what the text was (a reader's only), and whether the vector's call was made. */
 /**
  * What a write declared about its grounding (SMD-1733), in words: the stance, how many thoughts it rests on, and,
- * loudly, an inferred write the override let through with none.
+ * loudly, an inferred write the override let through with none. Cites sent with no stance: what it rests on alone.
  */
 function groundingClause(g: GroundingReport): string {
   if (g.ungrounded) return "recorded as inferred with nothing it rests on in the brain — let through by allow_ungrounded, as its audit event says";
-  return `recorded as ${g.stance}${g.restsOn ? `, resting on ${g.restsOn} thought${g.restsOn === 1 ? "" : "s"}` : ""}`;
+  const rests = `resting on ${g.restsOn} thought${g.restsOn === 1 ? "" : "s"}`;
+  return g.stance === null ? `recorded as ${rests}` : `recorded as ${g.stance}${g.restsOn ? `, ${rests}` : ""}`;
 }
 
+/** capture_thought's value: the id, what the text was (a reader's only), and whether the vector's call was made. */
 const safeCapture: Safe<Captured> = (v) => ({
   id: v.id, ...(v.existed === undefined ? {} : { existed: v.existed }),
   embeddingCall: v.embeddings.allowed, chunks: v.chunks, contextFailures: v.contextFailures,
