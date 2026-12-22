@@ -100,7 +100,7 @@ One function, `ob1_forget_stripped`, reads the ledger, the forgets' windows and 
 - **Withdrawing a record:** SMD-5523 (row 15).
 - **Consolidation** writes no thoughts: its proposals, relations and settled parts are rows of their own (row 16).
 - **Page sections** are not thoughts, and no page generator exists on main (row 16).
-- **The session-capture hook** (`recipes/session-capture-hook`) sends `derived_from_versions` in SMD-5645 PR 2 (row 18), and SMD-5645 PR 3 backfills the derived thoughts that have no record.
+- **The session-capture hook** (`recipes/session-capture-hook`) sends `derived_from_versions` since 1.16.0 (SMD-5645 PR 2, row 18), and SMD-5645 PR 3 backfills the derived thoughts that have no record.
 - **Validity's supported state** read from these records ([claim-validity.md](claim-validity.md) reads citations today): SMD-5471.
 - **Foreign sources** (SMD-3272 is not built). Every source is a local thought id.
 - **Trust** through these records: SMD-1734.

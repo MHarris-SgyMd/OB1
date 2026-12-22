@@ -41,7 +41,7 @@ delete process.env.OB1_BRAIN_URL;
 delete process.env.OB1_CAPTURE_KEY;
 
 const {
-  stripInjected, sniffHarness, summariseTranscript, renderSummary, headerTickets, provenanceOf,
+  stripInjected, sniffHarness, summariseTranscript, renderSummary, headerTickets, provenanceOf, versionsOf,
   scanForSecrets, scanSummary, SECRET_PATTERNS, redactSecrets, redactEpisode, cleanEpisode, secretMode, SECRET_MODES, redactionMarker, describeRedactions, parseRpcBody, postCapture, CaptureError, prepare, postPending, hookJson, shellWord, readState, LIMITS, checkpointOf, EVENTS, HOOK_EVENTS, DEFAULT_EVENTS, eventSpec, HARNESS, HARNESSES, TRIGGER_EVENTS, INTERVAL_EVENTS, aheadOf, newerInFlight, landedBefore, landedAfter, pointerFor, segment, ticketsIn, episodeChain, RUN_MAX, verdictOf,
   loadConfig, modelSummary, egressRefusalForModel, modelStatusLine, assistantExcerpt, endpointOf, shownUrl, gateFindings,
   loadBrains, useStateRoot, HOOK_VERSION, VERSION_RE,
@@ -176,6 +176,16 @@ const fake = Bun.serve({
       if (/\[\[refuse-metadata\]\]/.test(content) && args.metadata && !refusedOnce.has(`metadata ${content}`)) {
         refusedOnce.add(`metadata ${content}`); // keyed apart from [[refuse-derived]]'s, so one capture can be refused on both // a reserved-key clash, or a brain from before the metadata argument: the first call with metadata is refused (prose only, no code, as the real server's is), the retry without it lands
         return err("Refused: `metadata.redactions` is set by the server, not the caller — drop it.", null);
+      }
+      // SMD-5645 PR 2: a brain from before derived_from_versions refusing it as an argument its schema does not take, and
+      // one refusing the map itself, coded — each mended by the hook dropping the versions.
+      if (/\[\[refuse-versions\]\]/.test(content) && args.derived_from_versions && !refusedOnce.has(`versions ${content}`)) {
+        refusedOnce.add(`versions ${content}`);
+        return err("Refused: capture_thought does not take derived_from_versions (an argument this server does not know).", { code: "REFUSED_INPUT", retryable: false });
+      }
+      if (/\[\[refuse-versions-coded\]\]/.test(content) && args.derived_from_versions && !refusedOnce.has(`versions ${content}`)) {
+        refusedOnce.add(`versions ${content}`);
+        return err("Refused: `derived_from_versions` names a source `derived_from` does not.", { code: "REFUSED_DERIVED_VERSIONS", retryable: false, reason: "not_in_derived_from" });
       }
       if (/\[\[refuse-hard\]\]/.test(content)) return err("Refused: the content is not a thought this brain will hold."); // a Refused the server did not code: the hook falls back to the prose rule
       if (/\[\[fn-missing\]\]/.test(content)) return err("Error: function upsert_thought(text, jsonb, vector) not found; a function must be defined before it is called", { code: "STORE_UNAVAILABLE", retryable: true });
@@ -7613,6 +7623,80 @@ try {
   assert(phCodex.code === 2 && /Claude Code's/.test(phCodex.err) && phMixed.code === 2 && phMixed2.code === 2, "Codex, and --restore beside --claims or --fan-out, are refused");
 } catch (e) {
   assert(false, `section [15] threw before its end: ${e?.stack ?? e?.message ?? e}`);
+}
+
+console.log("\n[16] The versions a session read (SMD-5645 PR 2): each search or list hit's Version line is harvested beside its ID line — a list hit's past its By line, a quoted one inside a fenced text never, the later read of a thought kept — and sent as derived_from_versions for the ids derived_from sends alone; a dropped source's version goes with it; a brain that refuses the versions, coded or by an argument it does not know, gets the summary with derived_from alone");
+try {
+  const F = (c) => c.repeat(64);
+  const searchHits = [
+    `--- Result 1 (89% match) ---`, `ID: ${uuid(161)}`, `Version: fingerprint ${F("a")}, seq 4`, `│ a decision`,
+    `--- Result 2 (70% match) ---`, `ID: ${uuid(162)}`, `│ a hit whose version was not printed`,
+  ].join("\n");
+  const listHits = [
+    `1. [2026-09-01] (idea)`, `   │ a text quoting a hit:`, `   │ Version: fingerprint ${F("d")}, seq 1`, `   ID: ${uuid(163)}`, `   By: writer (agent)`, `   Version: fingerprint ${F("b")}, seq null (no event in its log)`,
+    `2. [2026-09-02] (idea)`, `   │ another`, `   ID: ${uuid(164)}`,
+  ].join("\n");
+  const reread = [`--- Result 1 (91% match) ---`, `ID: ${uuid(161)}`, `Version: fingerprint ${F("C")}, seq 5`].join("\n");
+  const T16 = join(TMP, "versions.jsonl");
+  writeFileSync(T16, [
+    user("look up the decision and its notes", { origin: { kind: "human" } }),
+    assistant([toolUse("v1", "mcp__open-brain__search_thoughts", { query: "decision" })]),
+    user([toolResult("v1", searchHits)]),
+    assistant([toolUse("v2", "mcp__open-brain__list_thoughts", {})]),
+    user([toolResult("v2", listHits)]),
+    assistant([toolUse("v3", "mcp__open-brain__search_thoughts", { query: "decision again" })]),
+    user([toolResult("v3", reread)]),
+    assistant([toolUse("v4", "mcp__open-brain__capture_thought", { content: "the outcome" })]),
+    user([toolResult("v4", `Captured as idea — id ${uuid(165)} — decisions`)]),
+    assistant([{ type: "text", text: "Done." }]),
+  ].join("\n") + "\n");
+  const s = summariseTranscript(T16);
+  const ids = provenanceOf(s);
+  const versions = versionsOf(s, ids);
+  assert(JSON.stringify(versions) === JSON.stringify({ [uuid(161)]: F("c"), [uuid(163)]: F("b") }) && ids.includes(uuid(162)) && ids.includes(uuid(164)) && ids.includes(uuid(165))
+      && versionsOf(s, [uuid(162)]) === undefined && JSON.stringify(versionsOf(s, [uuid(163)])) === JSON.stringify({ [uuid(163)]: F("b") }),
+    `each hit's version is read beside its id — a list hit's past its By line, the quoted one in a fenced text not, a thought read twice at its later read, lowered — and none for a hit that printed none or the session's own capture; versionsOf keeps the ids asked for alone (${JSON.stringify(versions)})`);
+
+  // The post: the versions beside derived_from, for its ids alone. A source dropped by a mend takes its version with it.
+  const cfg16 = { url: URL_, key: "cap-key" };
+  const at = received.length;
+  const r1 = await postCapture(cfg16, { text: "summary with versions", harness: "claude-code", derived_from: ids, derived_from_versions: { ...versions, [uuid(169)]: F("e") } });
+  const sent1 = received[at]?.args;
+  const at2 = received.length;
+  const r2 = await postCapture(cfg16, { text: "[[refuse-derived-at:0]] summary losing its first source", harness: "claude-code", derived_from: [uuid(161), uuid(163)], derived_from_versions: versions });
+  const sent2 = received.slice(at2).map((x) => x.args);
+  const at3 = received.length;
+  const r3 = await postCapture(cfg16, { text: "[[refuse-derived-at:0]] summary losing its only versioned source", harness: "claude-code", derived_from: [uuid(161), uuid(162)], derived_from_versions: { [uuid(161)]: F("c") } });
+  const sent3 = received.slice(at3).map((x) => x.args);
+  assert(r1.id && JSON.stringify(sent1?.derived_from_versions) === JSON.stringify(versions) && JSON.stringify(sent1?.derived_from) === JSON.stringify(ids)
+      && r2.id && sent2.length === 2 && JSON.stringify(sent2[1].derived_from) === JSON.stringify([uuid(163)]) && JSON.stringify(sent2[1].derived_from_versions) === JSON.stringify({ [uuid(163)]: F("b") })
+      && r3.id && sent3.length === 2 && JSON.stringify(sent3[1].derived_from) === JSON.stringify([uuid(162)]) && sent3[1].derived_from_versions === undefined,
+    `the versions go beside derived_from for its own ids alone (one the payload holds for no source of it not sent); a source a mend drops takes its version, and the map goes when none of its ids is left (${JSON.stringify([sent1?.derived_from_versions && Object.keys(sent1.derived_from_versions).length, sent2[1]?.derived_from_versions, sent3[1]?.derived_from_versions])})`);
+
+  // A brain that refuses the versions: an argument it does not know, or the map coded; each time the summary lands
+  // with derived_from alone, the note saying so. With no derived_from, no versions are sent.
+  const at4 = received.length;
+  const r4 = await postCapture(cfg16, { text: "[[refuse-versions]] summary to an older brain", harness: "claude-code", derived_from: [uuid(161)], derived_from_versions: { [uuid(161)]: F("c") } });
+  const sent4 = received.slice(at4).map((x) => x.args);
+  const at5 = received.length;
+  const r5 = await postCapture(cfg16, { text: "[[refuse-versions-coded]] summary the brain's map refused", harness: "claude-code", derived_from: [uuid(161)], derived_from_versions: { [uuid(161)]: F("c") } });
+  const sent5 = received.slice(at5).map((x) => x.args);
+  const at6 = received.length;
+  await postCapture(cfg16, { text: "summary with no sources", harness: "claude-code", derived_from: [], derived_from_versions: { [uuid(161)]: F("c") } });
+  const sent6 = received[at6]?.args;
+  assert(r4.id && sent4.length === 2 && sent4[0].derived_from_versions && sent4[1].derived_from_versions === undefined && JSON.stringify(sent4[1].derived_from) === JSON.stringify([uuid(161)]) && /versions dropped/.test(r4.note ?? "")
+      && r5.id && sent5.length === 2 && sent5[1].derived_from_versions === undefined && JSON.stringify(sent5[1].derived_from) === JSON.stringify([uuid(161)]) && /versions dropped/.test(r5.note ?? "")
+      && sent6 && sent6.derived_from === undefined && sent6.derived_from_versions === undefined,
+    `a brain refusing the versions — an argument it does not know, or its map coded — gets the summary again with derived_from whole and no versions, the note saying so; a payload with no sources sends no versions (${JSON.stringify([r4.note, r5.note])})`);
+
+  // prepare() queues them: the payload of a session that read versioned hits carries them for its derived_from.
+  const pv = prepare({ session_id: "s-versions-16", transcript_path: T16, cwd: "/repo/proj", hook_event_name: "SessionEnd" });
+  const queued = pv.payloadPath ? JSON.parse(readFileSync(pv.payloadPath, "utf8")) : null;
+  assert(queued && JSON.stringify(queued.derived_from_versions) === JSON.stringify(versionsOf(s, queued.derived_from)) && Object.keys(queued.derived_from_versions ?? {}).length === 2,
+    `prepare() queues the versions beside derived_from (${JSON.stringify(queued?.derived_from_versions)})`);
+  if (pv.payloadPath) rmSync(pv.payloadPath, { force: true });
+} catch (e) {
+  assert(false, `section [16] threw before its end: ${e?.stack ?? e?.message ?? e}`);
 }
 
 assert(slowForgotten === 0, `every slow post was let through by its case, none by the gate's 10 s fallback (${slowForgotten} by the fallback) (SMD-3197)`);

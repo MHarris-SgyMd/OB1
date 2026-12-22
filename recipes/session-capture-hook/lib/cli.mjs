@@ -14,7 +14,7 @@ import { countRedactions, describeRedactions, secretMode } from "./secrets.mjs";
 import { CONNECTOR_RE, loadBrains, loadConfig } from "./config.mjs";
 import { CLAIMS_DIRNAME, UUID_ONLY_RE, checkClaims, noteAgentClaimCall, renewClaims, scrubTokens, sessionIdOk, worktreeRoot } from "./claims.mjs";
 import { DEFAULT_EVENTS, EVENTS, HARNESS, HARNESSES, HOOK_EVENTS, HOOK_VERSION, INTERVAL_EVENTS, TRIGGERS, TRIGGER_EVENTS, checkpointOf, eventSpec } from "./hook.mjs";
-import { anchorOf, boundaryBegan, boundaryEnded, cleanEpisode, distinctPrompts, gateFindings, headerTickets, provenanceOf, when } from "./episode.mjs";
+import { anchorOf, boundaryBegan, boundaryEnded, cleanEpisode, distinctPrompts, gateFindings, headerTickets, provenanceOf, versionsOf, when } from "./episode.mjs";
 import { sniffHarness, summariseTranscript } from "./transcript.mjs";
 import { modelStatusLine } from "./model.mjs";
 import { checkBrain, detachPost, postPending, prepare } from "./post.mjs";
@@ -468,7 +468,7 @@ export async function main(argv) {
       if (several) console.log(`\n=== episode ${ep.n} ===`);
       console.log(text);
       const from = headerTickets(cleaned.ep).from;
-      console.log(`\n--- would send${several ? ` (episode ${ep.n})` : ""}: source=${s.harness}, derived_from=${ids.length} id(s)${ids.length ? ` [${ids.slice(0, 5).join(", ")}${ids.length > 5 ? ", …" : ""}]` : ""}${from ? `, metadata.tickets_from=${from}` : ""}, metadata.hook_version=${HOOK_VERSION}`);
+      console.log(`\n--- would send${several ? ` (episode ${ep.n})` : ""}: source=${s.harness}, derived_from=${ids.length} id(s)${ids.length ? ` [${ids.slice(0, 5).join(", ")}${ids.length > 5 ? ", …" : ""}]` : ""}${versionsOf(ep, ids) ? `, derived_from_versions=${Object.keys(versionsOf(ep, ids)).length}` : ""}${from ? `, metadata.tickets_from=${from}` : ""}, metadata.hook_version=${HOOK_VERSION}`);
       if (where.length) { console.log(`--- would REFUSE${several ? ` episode ${ep.n}` : ""}: ${where.join(", ")}${redactions.length ? ` after ${countRedactions(redactions.length)}` : ""}`); code = 1; }
       else if (redactions.length) console.log(`--- secret scan: ${countRedactions(redactions.length)} — ${describeRedactions(redactions)}; the text above is what would be sent`);
       else console.log("--- secret scan: clean");
