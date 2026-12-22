@@ -12,6 +12,13 @@
 # request's checks do. It measures and holds nothing to a bar: it exits
 # non-zero when a step fails or a call does, never for a slow figure.
 #
+# After the timing it reads n8n's own time for each workflow run from n8n's
+# event log (SMD-5639), so the report has the workflow run beside the whole
+# call. The log goes through a pipe from n8n's container to the kit and no
+# further. A batch whose workflow runs the kit could not read is said in the
+# report with why, and the script then exits non-zero after the report is
+# written: the whole call's timings stand.
+#
 # It reads, from the environment the step before left ($GITHUB_ENV):
 #   OB1_SMOKE_READ_KEY      a read-scope key of the stack's, for the brain calls
 #   OB1_SMOKE_CAPTURE_KEY   a capture-scope key, for the thoughts it seeds
@@ -38,7 +45,8 @@
 #
 # The wait. SMD-5496 saw n8n healthy 12 to 44 s after a start, and two of its
 # slower timing runs began 53 s and 91 s after one, so the default leaves
-# 120 s from n8n healthy to the first call. The load, the hop and the seed
+# 120 s from n8n healthy to the first call, counted in milliseconds from the
+# moment compose's wait for n8n returned. The load, the hop and the seed
 # fall inside that wait; if they outlast it the timing starts when they end.
 # What was asked for and what passed are both printed: the report gives the
 # seconds from n8n's start and from its first being seen healthy to the
@@ -94,6 +102,9 @@ epoch() {
   echo "$seconds"
 }
 now() { date +%s; }
+# The same in milliseconds, for the wait: `date` has no milliseconds on every
+# system this runs on, so Bun reads the clock, some tens of milliseconds late.
+now_ms() { host_bun -e 'console.log(Date.now())'; }
 
 # The trigger key is this run's own, a credential to its n8n while it runs:
 # masked in the job's log as full-stack-up.sh masks the stack's keys.
@@ -135,7 +146,8 @@ compose pull --quiet n8n
 pull_seconds=$(($(now) - t))
 up_began=$(now)
 compose up -d --no-build --wait --wait-timeout 400 n8n
-healthy_epoch=$(now)
+healthy_ms=$(now_ms)
+healthy_epoch=$((healthy_ms / 1000))
 n8n_container=$(compose ps -q n8n)
 n8n_started=$(docker inspect -f '{{.State.StartedAt}}' "$n8n_container")
 started_epoch=$(epoch "$n8n_started")
@@ -144,7 +156,7 @@ started_epoch=$(epoch "$n8n_started")
 # The healthy stamp is the moment the wait counts from, so the two cannot
 # disagree.
 if [ "$started_epoch" -ge "$((up_began - 1))" ]; then
-  n8n_healthy=$(host_bun -e 'console.log(new Date(Number(process.argv[1]) * 1000).toISOString())' "$healthy_epoch")
+  n8n_healthy=$(host_bun -e 'console.log(new Date(Number(process.argv[1])).toISOString())' "$healthy_ms")
   start_to_healthy="$((healthy_epoch - started_epoch)) s"
 else
   n8n_healthy=""
@@ -193,7 +205,7 @@ seeded_epoch=$(now)
 seed_seconds=$((seeded_epoch - t))
 
 if [ -n "${GITHUB_ACTIONS:-}" ]; then
-  run="${GITHUB_SERVER_URL:-?}/${GITHUB_REPOSITORY:-?}/actions/runs/${GITHUB_RUN_ID:-?} (attempt ${GITHUB_RUN_ATTEMPT:-?}) at ${GITHUB_SHA:-?}"
+  run="${GITHUB_SERVER_URL:-?}/${GITHUB_REPOSITORY:-?}/actions/runs/${GITHUB_RUN_ID:-?} (attempt ${GITHUB_RUN_ATTEMPT:-?}) at ${GITHUB_SHA:-?}, started by ${GITHUB_EVENT_NAME:-?} on ${GITHUB_REF_NAME:-?}"
 else
   run="a rehearsal off a runner, against the compose project $ROUND_TRIP_PROJECT"
 fi
@@ -209,8 +221,15 @@ cpu_model=$(awk -F': *' '/^model name/ { print $2; exit }' /proc/cpuinfo 2> /dev
   echo "the wait asked for, from healthy to the timing: $SETTLE s"
 } | tee "$OUT/facts.txt"
 
-left=$((healthy_epoch + SETTLE - $(now)))
-if [ "$left" -gt 0 ]; then echo "waiting $left s more, so the timing starts $SETTLE s after this script saw n8n healthy"; sleep "$left"; fi
+# The wait is counted in milliseconds from the moment compose's wait returned:
+# counted in whole seconds it could end most of a second short of what was
+# asked for.
+left_ms=$((healthy_ms + SETTLE * 1000 - $(now_ms)))
+if [ "$left_ms" -gt 0 ]; then
+  left=$(printf '%d.%03d' "$((left_ms / 1000))" "$((left_ms % 1000))")
+  echo "waiting $left s more, so the timing starts $SETTLE s after this script saw n8n healthy"
+  sleep "$left"
+fi
 # n8n's start, read again now: its service restarts unless stopped, and a
 # start during the wait would make the seconds since its start, and since
 # healthy, those of a start that is gone.
@@ -227,10 +246,22 @@ fi
 } | tee -a "$OUT/facts.txt"
 
 code=0
-on_egress --rm -e ROUND_TRIP_READ_KEY "$image" --no-install /n8n-round-trip.ts --time --calls "$CALLS" --rounds "$ROUNDS" --n8n-started "$n8n_started" ${n8n_healthy:+--n8n-healthy "$n8n_healthy"} --settle-asked "$SETTLE" --run "$run" > "$OUT/timings.json" || code=$?
-if [ -s "$OUT/timings.json" ]; then
+log_code=0
+on_egress --rm -e ROUND_TRIP_READ_KEY "$image" --no-install /n8n-round-trip.ts --time --calls "$CALLS" --rounds "$ROUNDS" --n8n-started "$n8n_started" ${n8n_healthy:+--n8n-healthy "$n8n_healthy"} --settle-asked "$SETTLE" --run "$run" > "$OUT/timed.json" || code=$?
+if [ -s "$OUT/timed.json" ]; then
+  # n8n's own time for each workflow run, from its event log (SMD-5639): every
+  # file of it, the ones n8n has rotated too, through a pipe to the kit, which
+  # keeps each run's start and end and nothing else. The log holds payloads,
+  # so it is never printed, copied out of n8n's container or kept. If the kit
+  # prints nothing, the caller's timings are kept as they are and the report
+  # says the log was not read.
+  docker exec "$n8n_container" sh -c 'cat /home/node/.n8n/n8nEventLog*.log' | host_bun "$KIT" --workflow-runs "$OUT/timed.json" > "$OUT/timings.json" || log_code=$?
+  [ -s "$OUT/timings.json" ] || cp "$OUT/timed.json" "$OUT/timings.json"
+  rm -f "$OUT/timed.json"
   { host_bun "$KIT" --report "$OUT/timings.json"; echo; echo '```'; cat "$OUT/facts.txt"; echo '```'; } | tee "$OUT/report.md"
   [ -z "${GITHUB_STEP_SUMMARY:-}" ] || cat "$OUT/report.md" >> "$GITHUB_STEP_SUMMARY"
 fi
 [ "$code" -eq 0 ] || echo "::error title=n8n round trip::the caller exited $code: a call failed, or the timing did not run"
-exit "$code"
+[ "$log_code" -eq 0 ] || echo "::error title=n8n round trip::n8n's event log could not be read from its container, or was not read for every batch (exit $log_code): the whole call's timings stand, and the report says which workflow runs' do not"
+[ "$code" -eq 0 ] || exit "$code"
+exit "$log_code"

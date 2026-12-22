@@ -570,7 +570,10 @@ not wait on it.
   it here does not show that path under it.
 - **A red run** is one with a failed call, a warming one too: its summary
   opens by saying how many, and it is counted for neither shape. The job
-  fails for that or for a failed step, never for a slow figure. A step that
+  fails for that or for a failed step, never for a slow figure. It also
+  fails, after the report is written, when n8n's event log could not be
+  read for a batch (SMD-5639): that run is not red, its whole-call figures
+  stand, and the report says which batch and why. A step that
   failed before the timing leaves no summary: read its log. If n8n's image is
   slow to pull or is refused, say so on SMD-5545, or on a new ticket once it
   is closed, and leave the image as it is.
@@ -580,7 +583,17 @@ not wait on it.
   turn drew. It says nothing of another turn, run or runner, and the two
   turns of a shape in one run have differed by far more than it allows for.
   Read a run by its turns side by side; no figure pools them.
-- **What a run says of itself:** its address, the machine's CPUs and image,
+  `bun evals/n8n-round-trip.ts --report` given several runs' `timings.json`
+  lays the runs side by side (SMD-5639).
+- **Two clocks** (SMD-5639). The caller times the whole call. n8n's event
+  log, read after the timing, gives n8n's own time for each workflow run,
+  from its start to its end in whole milliseconds, and the report has it
+  beside the whole call for each n8n turn. The log is piped to the kit and
+  nothing of it is kept but those milliseconds. It is n8n's own file and no
+  published contract: after n8n's pin moves, read a run's report before
+  trusting that table.
+- **What a run says of itself:** its address, what started it and on which
+  ref, the machine's CPUs and image,
   how long n8n's image took to pull and n8n to be healthy from its start, how
   long after n8n's start and after its being healthy the timing began, and
   the load before each turn. The row that reaches no n8n and no hop is a

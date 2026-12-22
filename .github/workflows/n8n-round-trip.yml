@@ -30,7 +30,12 @@
 #
 # The timings are on the run's summary page and in its `n8n-round-trip`
 # artifact (timings.json with every timed call's milliseconds, report.md,
-# facts.txt). A run says its own address, which runner it had and its CPU, how
+# facts.txt). Since SMD-5639 they have n8n's own time for each workflow run
+# beside the whole call's, read from n8n's event log after the timing: the
+# log is piped to the kit, which keeps each run's milliseconds and nothing
+# else of it, and a batch it could not read fails the step after the report
+# is written. A run says its own address, what started it and on which ref,
+# which runner it had and its CPU, how
 # long n8n's image took to pull and n8n to be healthy from its start, and how
 # long after n8n's start and after its being healthy the timing began. Each
 # one-at-a-time p95 has an interval beside it, which allows for chance among
