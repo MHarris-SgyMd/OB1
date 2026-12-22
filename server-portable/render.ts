@@ -5087,7 +5087,7 @@ const approvalRefusal = (r: Refusal) =>
       + (r.rules.length === 1 && r.rules[0] === "no_operator_record"
         ? "Ask the operator to record the text's sources (record_ticket_text by an operator key), to vouch for it, or to approve the ticket."
         : r.rules.includes("cited_ticket_breaks_rule") && !r.rules.includes("decider_recorded_text")
-        ? `Ask the operator to vouch for this text or approve the ticket${r.rules.includes("no_operator_record") ? "" : ", or to record or vouch for the text of each ticket named"}.`
+        ? `Ask the operator to vouch for this text or approve the ticket${r.rules.includes("no_operator_record") ? "" : ", or to vouch for the text of each ticket named (or, where no operator key has recorded it, to record its sources)"}.`
         : "Ask the operator to vouch for the text, or to approve the ticket.")
   : `Refused (${r.code}).`;
 

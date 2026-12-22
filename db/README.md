@@ -3378,15 +3378,19 @@ ticket, and an agent decider could approve text its own agent recorded.
 agent decider's approval of it breaks: `no_operator_record` when no open
 record of the text was written by a key of operator kind (the lower of the
 kind stored and the kind now) whose agent holds a key not revoked;
-`decider_recorded_text` when one was written by the decider's own agent, with
-that record's id (176 keeps one open record per text and writer); and
-`cited_ticket_breaks_rule` when a ticket a counted record cites has text that
-breaks the rule itself for the same decider, its class read one level down as
-176 reads it, with the tickets' keys. None applies to a text the operator
+`decider_recorded_text` when an open record of the text was written by the
+decider's own agent, with that record's id (176 keeps one open record per text
+and writer); and `cited_ticket_breaks_rule` when a ticket any counted record
+of the text cites has copied text that breaks the rule itself for the same
+decider (no copy; or, not vouched for by the operator, no open operator-kind
+record or one by the decider's agent), with the tickets' keys. The text
+trusted by its sources, each such ticket is trusted already, so the rule
+reads those two records alone, with no class read and no recursion. None applies to a text the operator
 vouched for, whose vouch stands whatever another record says, nor to one not
 trusted, which `untrusted_text` already covers. The rule reads open records: a
-decider whose agent withdrew its record, or never recorded the text, meets its
-second word, and the operator's record is what keeps outside text out. 182
+decider whose agent withdrew its record, or never recorded the text, does not
+break its second word, and the operator's record is what keeps outside text
+out. 182
 carries 176's `approve_ticket` and `ob1_approval_read` whole with the rule
 added, for a decider not of operator kind alone: such a decider's approval of
 text trusted by its sources that breaks the rule is refused

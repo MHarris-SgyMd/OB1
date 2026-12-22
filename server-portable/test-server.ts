@@ -16456,6 +16456,8 @@ console.log("\n[46] Ticket approvals in the core and the words (SMD-5000 PR 1b, 
   const faults = await Promise.all([fault({}), fault({ rules: ["no_operator_record"], records: null, tickets: [] }), fault({ records: [], tickets: [] }),
     fault({ rules: [], records: [], tickets: [] }), fault({ rules: ["no_operator_record"], records: [] })]);
   const badRule = await fault({ rules: ["probably"], records: [], tickets: [] });
+  // A not-live word that is no rule word (review pass 2: RULES built from NOT_LIVE_REASONS passed it).
+  const notARule = await fault({ rules: ["untrusted_text"], records: [], tickets: [] });
   const badTickets = await fault({ rules: ["cited_ticket_breaks_rule"], records: [], tickets: [8] });
   const readRule = normaliseApproval({ ...approvalJ(), live: false, not_live: ["no_operator_record", "decider_recorded_text", "cited_ticket_breaks_rule"], matches_copy: true, text_class: "trusted", text_unchecked: [] }, "t");
   type RuleRefusal = { code: string; ticket?: string; rules?: string[]; recordIds?: string[]; tickets?: string[] };
@@ -16464,20 +16466,29 @@ console.log("\n[46] Ticket approvals in the core and the words (SMD-5000 PR 1b, 
   const cr = citedRec.ok ? undefined : (citedRec.refusal as RuleRefusal);
   const words = (o: typeof noOpRec) => (o.ok ? "" : text(say.renderApproveTicket(o as never)));
   const noOpWords = words(noOpRec), ownWords = words(ownRec), citedWords = words(citedRec), allWords = words(allRec);
+  // The other combinations' asks (review pass 2): each word alone and with the cited one.
+  const [noOpCited, ownOnly, ownCited] = await Promise.all([
+    ruled({ rules: ["no_operator_record", "cited_ticket_breaks_rule"], records: [], tickets: ["SMD-8"] }),
+    ruled({ rules: ["decider_recorded_text"], records: [REC], tickets: [] }),
+    ruled({ rules: ["decider_recorded_text", "cited_ticket_breaks_rule"], records: [REC], tickets: ["SMD-8"] }),
+  ]).then((os) => os.map(words));
   const allSc = (allRec.ok ? {} : say.renderApproveTicket(allRec as never).structuredContent) as { rules?: string[]; recordIds?: string[]; tickets?: string[] };
   const RULE = "Unless the operator vouched for it, an agent decider approves only text an operator key recorded with its sources, none of it recorded by its own agent, and citing no ticket whose text breaks either (SMD-5605). ";
   assert(nr?.code === "REFUSED_AGENT_DECIDER_RULE" && nr.ticket === "SMD-7" && JSON.stringify(nr.rules) === '["no_operator_record"]' && JSON.stringify(nr.recordIds) === "[]" && JSON.stringify(nr.tickets) === "[]"
       && JSON.stringify(or?.rules) === '["no_operator_record","decider_recorded_text"]' && JSON.stringify(or?.recordIds) === JSON.stringify([REC])
       && JSON.stringify(cr?.tickets) === '["SMD-8","SMD-9"]'
       && REFUSAL_STATUS.REFUSED_AGENT_DECIDER_RULE === 403
-      && faults.every((m) => /approve_ticket answered an outcome this server does not read/.test(m)) && /an agent decider's rules/.test(badRule) && /an agent decider's cited tickets/.test(badTickets)
+      && faults.every((m) => /approve_ticket answered an outcome this server does not read/.test(m)) && /an agent decider's rules/.test(badRule) && /an agent decider's rules/.test(notARule) && /an agent decider's cited tickets/.test(badTickets)
+      && noOpCited.endsWith("a ticket it cites breaks the rule (SMD-8). " + RULE + "Ask the operator to vouch for this text or approve the ticket.")
+      && ownOnly.endsWith(`your agent recorded it (record ${REC}). ${RULE}Ask the operator to vouch for the text, or to approve the ticket.`)
+      && ownCited.endsWith(`and a ticket it cites breaks the rule (SMD-8). ${RULE}Ask the operator to vouch for the text, or to approve the ticket.`)
       && readRule.live === false && JSON.stringify(readRule.notLive) === '["no_operator_record","decider_recorded_text","cited_ticket_breaks_rule"]'
       && noOpWords === `Refused: SMD-7's text is trusted by its sources, but no operator key has recorded it. ${RULE}Ask the operator to record the text's sources (record_ticket_text by an operator key), to vouch for it, or to approve the ticket.`
       && ownWords === `Refused: SMD-7's text is trusted by its sources, but no operator key has recorded it, and your agent recorded it (record ${REC}). ${RULE}Ask the operator to vouch for the text, or to approve the ticket.`
-      && citedWords === `Refused: SMD-7's text is trusted by its sources, but a ticket it cites breaks the rule (SMD-8, SMD-9). ${RULE}Ask the operator to vouch for this text or approve the ticket, or to record or vouch for the text of each ticket named.`
+      && citedWords === `Refused: SMD-7's text is trusted by its sources, but a ticket it cites breaks the rule (SMD-8, SMD-9). ${RULE}Ask the operator to vouch for this text or approve the ticket, or to vouch for the text of each ticket named (or, where no operator key has recorded it, to record its sources).`
       && allWords.includes(`your agent recorded it (record ${REC}), and a ticket it cites breaks the rule (SMD-8). `) && allWords.endsWith("Ask the operator to vouch for the text, or to approve the ticket.")
       && JSON.stringify(allSc.rules) === '["no_operator_record","decider_recorded_text","cited_ticket_breaks_rule"]' && JSON.stringify(allSc.recordIds) === JSON.stringify([REC]) && JSON.stringify(allSc.tickets) === '["SMD-8"]',
-    `182's AGENT_DECIDER_RULE is REFUSED_AGENT_DECIDER_RULE 403 with the rule's words, the decider's agent's record and the cited tickets; its words name each, quote the record and the tickets, and ask the operator for what mends that word; the MCP value keeps all three; an answer missing a fact, or with no word, a fault, as is a word or a ticket not 182's; the read's three words read (${nr?.code}, ${faults.map((m) => (m ? "fault" : "refusal")).join(" ")}, ${noOpWords.slice(0, 60)} | ${citedWords.slice(-90)})`);
+    `182's AGENT_DECIDER_RULE is REFUSED_AGENT_DECIDER_RULE 403 with the rule's words, the decider's agent's record and the cited tickets; its words name each, with the record's id and the tickets, and ask the operator for what mends those words, in each of the seven combinations; the MCP value keeps all three; an answer missing a fact, or with no word, a fault, as is a word or a ticket not 182's; the read's three words read (${nr?.code}, ${faults.map((m) => (m ? "fault" : "refusal")).join(" ")}, ${noOpWords.slice(0, 60)} | ${citedWords.slice(-90)})`);
 
   // The words: what each says and asks, a reason quoted on one line.
   const approvedText = text(say.renderApproveTicket(approved));

@@ -507,6 +507,8 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
    * says: a role without them is refused the approval calls alone, naming the table. Nothing to read before 174: a skip.
    * Once 182's rule stands (SMD-5605), approve_ticket and ob1_approval_read must call it: 174 or 176 applied by hand
    * puts back a body that holds an agent decider to no operator record, every function still present (review pass 1).
+   * Each body is matched on its own call, exactly, with no LIKE wildcard: a body that names the rule in a comment, or
+   * calls it and drops the answer, is not 182's (review pass 2).
    */
   {
     const APPROVAL_FNS = ["approve_ticket(text,text,text,text,text,jsonb)", "withdraw_ticket_approval(text,jsonb)", "ticket_approvals(text,bigint)"];
@@ -520,9 +522,10 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
                                     WHERE CASE WHEN to_regclass('public.' || g.o) IS NULL THEN true
                                                ELSE NOT has_table_privilege('public.' || g.o, g.p) END) END AS ungranted,
                    to_regprocedure('public.ob1_agent_decider_rule(text,text,text,uuid,jsonb)') IS NOT NULL AS has_rule,
-                   ARRAY(SELECT f FROM unnest(ARRAY['approve_ticket(text,text,text,text,text,jsonb)', 'ob1_approval_read(ticket_approvals,text,text)']) f
-                          WHERE to_regprocedure('public.' || f) IS NOT NULL
-                            AND (SELECT p.prosrc FROM pg_proc p WHERE p.oid = to_regprocedure('public.' || f)) NOT LIKE '%ob1_agent_decider_rule(%') AS unruled`)
+                   ARRAY(SELECT c.f FROM (VALUES ('approve_ticket(text,text,text,text,text,jsonb)', 'v_rule := ob1_agent_decider_rule(v_issue, v_copy.title_sha256, v_copy.description_sha256, v_who.agent_id, v_class)'),
+                                                 ('ob1_approval_read(ticket_approvals,text,text)', 'ob1_agent_decider_rule(a.issue, a.title_sha256, a.description_sha256, a.decider_agent_id, c.cls)')) c(f, call)
+                          WHERE to_regprocedure('public.' || c.f) IS NOT NULL
+                            AND strpos((SELECT p.prosrc FROM pg_proc p WHERE p.oid = to_regprocedure('public.' || c.f)), c.call) = 0) AS unruled`)
       .then((r) => r as (GrantsRow & { has_rule: boolean; unruled: string[] })[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
     const ap = Array.isArray(aRows) ? aRows[0] : null;
     if (!ap) {
