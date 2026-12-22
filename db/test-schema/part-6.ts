@@ -6401,6 +6401,30 @@ console.log("\n[162] Migration 179: forget_thought and support records (SMD-5472
         && BigInt(windows13[0].hi) <= BigInt(windows13[1].lo) && pLegacy === pBefore && pBefore === `${B}:standing ${Af}:forgotten`,
       `each forget's window: a delete, a forget and a rewrite in one transaction honour the rewrite (K12 ${read(k12)}); forgotten twice in one transaction, two windows, the source forgotten (K13 ${read(k13)}); a pair with no window (as before 179) reads the same by inference (${pLegacy})`);
 
+    // Review pass 5. (a) A page re-rendered by the forget, its section on [A14, C14] deleted: the page's derived_from
+    // moves twice inside the forget's window (the strip, then the re-render), its own work, so A14 reads forgotten. (b) A
+    // window is the new ledger row's, not an older windowless one's: X15 forgotten, its window removed (as before 179),
+    // reinstated, forgotten again: the second ledger row has the window, the first none.
+    const [A14, B14, C14] = [await thought("a page's forgotten source"), await thought("a page's standing source"), await thought("a source beside it in one section")];
+    const pg = (await one<{ r: Record<string, unknown> }>(`SELECT upsert_page($1, $2) AS r`, [`[162]-page-${A14.slice(0, 8)}`, "[162] a page built on a forgotten thought"])).r;
+    const P14 = String(pg.page_id ?? pg.id);
+    await one(`SELECT write_page_section($1::uuid, 's1', 'one', 'generated', NULL, '{}'::jsonb, $2::uuid[]) AS r`, [P14, [A14, C14]]);
+    await one(`SELECT write_page_section($1::uuid, 's2', 'two', 'generated', NULL, '{}'::jsonb, $2::uuid[]) AS r`, [P14, [B14]]);
+    await forget(A14);
+    const p14 = await of(P14);
+    const X15 = await thought("a source forgotten before 179, reinstated, forgotten again");
+    const x15text = (await one<{ c: string }>(`SELECT content AS c FROM thoughts WHERE id = $1::uuid`, [X15])).c;
+    await forget(X15);
+    await db.query(`DELETE FROM thought_forget_windows WHERE ledger_id IN (SELECT id FROM thought_forgotten WHERE thought_id = $1::uuid)`, [X15]);
+    await db.transaction(async (tx) => {
+      await tx.query(`SELECT set_config('ob1.reinstate_forgotten', 'on', true)`);
+      await tx.query(`INSERT INTO thoughts (id, content, metadata) VALUES ($1::uuid, $2, '{"source":"test"}'::jsonb)`, [X15, x15text]);
+    });
+    await forget(X15);
+    const rows15 = await q<{ w: boolean }>(`SELECT EXISTS (SELECT 1 FROM thought_forget_windows w WHERE w.ledger_id = g.id) AS w FROM thought_forgotten g WHERE g.thought_id = $1::uuid ORDER BY g.forgotten_at`, [X15]);
+    assert(read(p14) === `${B14}:standing ${A14}:forgotten` && J_(rows15.map((r) => r.w)) === J_([false, true]),
+      `a page the forget re-rendered reads its forgotten source (${read(p14)}); a second forget's window is its own ledger row's, not an older windowless one's (${J_(rows15.map((r) => r.w))})`);
+
     // The helper runs as its owner, its search_path pinned, EXECUTE PUBLIC's: a role with no privilege on the audit log
     // reads support_of through it, and one with none on the ledger reads support_dependents.
     const hp = await one<{ def: boolean; cfg: string[] | null; pub: boolean; c: string }>(

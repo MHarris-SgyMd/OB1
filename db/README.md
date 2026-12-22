@@ -2766,8 +2766,11 @@ inference. `ob1_forget_stripped(thought, source)` reads the ledger, the
 windows and the audit log for the three reads, run as its owner with its
 `search_path` pinned, so the reads need no privilege on any of them; it asks
 each pair of `ob1_forget_pair_stands`, so the probes go by index. 144's
-wrapper is carried whole with two steps after the body (the window and the
-list), its `search_path` pinned again; 173's three reads are carried whole
+wrapper is carried whole with a read of the audit log's sequence before the
+body and two steps after it (the window and the list), its `search_path`
+pinned again; 179 refuses a schema whose audit sequence caches values (every
+value handed out one at a time is what makes a window hold its forget's
+events); 173's three reads are carried whole
 with the ledger's branch; indexes on the ledger's `irreproducible[]` and
 `forgotten_at` serve the lookups. The view computes every pair on each read,
 a cost no server call pays today. Preflight's forget definer and support rows

@@ -26,8 +26,10 @@
 --   2. forget_thought's answer gains support_dependents[]: the thoughts whose
 --      active support record names it, by id, for a person to review, beside
 --      irreproducible[], which keeps its meaning (the thoughts whose
---      derived_from it stripped). 144's wrapper is carried whole with that
---      one step after the body, under the body's transaction; its search_path
+--      derived_from it stripped). 144's wrapper is carried whole with a read
+--      of the audit log's sequence before the body and two steps after it
+--      (the window, decision 5, and the list), under the body's
+--      transaction; its search_path
 --      is pinned again, as 144 pins it, since a replace resets every SET
 --      clause; the grants stay with the function. The ledger row is
 --      unchanged: the records themselves keep the id.
@@ -110,6 +112,12 @@ BEGIN
   SELECT string_agg(p.name, ', ' ORDER BY p.ord) INTO v_missing FROM (VALUES
       (0, '008 (thought_audit)', to_regclass('thought_audit') IS NULL),
       (0, '050 (thought_audit.seq)', NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('thought_audit') AND attname = 'seq' AND NOT attisdropped)),
+      -- A forget's window reads the sequence's last_value: every value handed
+      -- out one at a time (050's identity, CACHE 1), or a session's cached
+      -- values would fall outside the windows they belong in (review pass 5).
+      (0, '050 (thought_audit.seq''s sequence, CACHE 1)', NOT EXISTS (SELECT 1 FROM pg_sequences q
+                                                                  WHERE format('%I.%I', q.schemaname, q.sequencename)::regclass = pg_get_serial_sequence('thought_audit', 'seq')::regclass
+                                                                    AND q.cache_size = 1)),
       (1, '042 (thought_facet_active)', to_regproc('thought_facet_active') IS NULL),
       (2, '139 (thought_forgotten)', to_regclass('thought_forgotten') IS NULL),
       (3, '144 (ob1_forget_thought_body)', to_regprocedure('ob1_forget_thought_body(uuid, jsonb, boolean)') IS NULL),
@@ -162,7 +170,8 @@ COMMENT ON INDEX thought_forgotten_irreproducible_idx IS
 -- ---------------------------------------------------------------------------
 -- 2. forget_thought lists the thoughts a support record rests on it by
 -- ---------------------------------------------------------------------------
--- 144's wrapper, carried whole with one step added after the body. A
+-- 144's wrapper, carried whole, with a read of the audit log's sequence
+-- before the body and two steps after it: the forget's window and the list. A
 -- replace resets every SET clause, so the search_path is pinned again as 144
 -- pins it; the grants stay with the function.
 
@@ -195,9 +204,10 @@ BEGIN
   END LOOP;
   v_answer := ob1_forget_thought_body(p_id, p_actor, p_detach);
   -- ob1:forget-records-its-window (179, SMD-5472, review pass 4) — the
-  -- window the body wrote in, for the ledger row it wrote: the earliest of
-  -- this transaction's rows for the thought with no window yet (a thought
-  -- forgotten twice in one transaction has two).
+  -- window the body wrote in, for the ledger row it wrote: this
+  -- transaction's row for the thought with no window yet (a thought
+  -- forgotten twice in one transaction has two, and the first call's has
+  -- its window already).
   IF v_answer->>'ok' = 'true' THEN
     EXECUTE format('SELECT last_value FROM %s', v_seq) INTO v_hi;
     INSERT INTO thought_forget_windows (ledger_id, seq_lo, seq_hi)
@@ -254,18 +264,14 @@ COMMENT ON FUNCTION forget_thought(uuid, jsonb, boolean) IS
 -- write has set child's derived_from since (the maintainer, 2026-12-21:
 -- honour a later write). "Since" is the audit log's order of insertion
 -- (seq, 050), not created_at, which is each transaction's start and inverts
--- two that overlap (review pass 2): the forget's strip is child's update
--- event at the ledger row's forgotten_at whose derived_from before held
--- source and after does not, the last inserted before that forget's delete
--- of source (review pass 3); a later write is an update event of child's
--- naming derived_from with a greater seq, another forget's strip of child
--- excepted (an event at the forgotten_at of a ledger row listing child that
--- removes that row's source: forgetting B after A leaves A stripped, not
--- written, review pass 1). With no strip event to find (a ledger row written
--- by hand), an event created after forgotten_at is a later write. A
--- derived_from that names a stripped source again was written after the
--- strip, so the pair is gone and no reader need ask whether derived_from
--- names it.
+-- two that overlap (review pass 2): a later write is an update event of
+-- child's naming derived_from inserted after the forget's window (review
+-- pass 4), another forget's own work on child (inside its window and in its
+-- transaction, review pass 5) excepted, so forgetting B after A leaves A
+-- stripped, not written. A forget from before 179 has no window, and is read
+-- by inference (ob1_forget_pair_stands says how). A derived_from that names
+-- a stripped source again was written after the strip, so the pair is gone
+-- and no reader need ask whether derived_from names it.
 -- Runs as its owner, search_path pinned as 144 pins forget_thought's, so the
 -- three support reads need no privilege on the ledger or the audit log
 -- beyond what they held before 179: it gives ids alone, which support_of
@@ -312,15 +318,15 @@ BEGIN
     RETURN NOT EXISTS (
       SELECT 1 FROM thought_audit a
        WHERE a.thought_id = p_child AND a.action = 'update' AND a.diff ? 'derived_from' AND a.seq > v_hi
-         -- another forget's own work on this child, inside its window
+         -- another forget's own work on this child: inside its window and in
+         -- its transaction (at its forgotten_at), since a window also spans the
+         -- wait for that forget's locks, when another session may write the
+         -- child for real (review pass 5)
          AND NOT EXISTS (SELECT 1 FROM thought_forgotten s JOIN thought_forget_windows sw ON sw.ledger_id = s.id
-                          WHERE s.evidence->'irreproducible' ? p_child::text AND a.seq > sw.seq_lo AND a.seq <= sw.seq_hi)
-         -- or another forget's strip from before 179, by inference
-         AND NOT EXISTS (SELECT 1 FROM thought_forgotten s
-                          WHERE s.forgotten_at = a.created_at AND s.evidence->'irreproducible' ? p_child::text
-                            AND NOT EXISTS (SELECT 1 FROM thought_forget_windows sw WHERE sw.ledger_id = s.id)
-                            AND a.diff->'derived_from'->'before' @> jsonb_build_array(s.thought_id::text)
-                            AND NOT COALESCE(a.diff->'derived_from'->'after' @> jsonb_build_array(s.thought_id::text), false)));
+                          WHERE s.evidence->'irreproducible' ? p_child::text AND a.seq > sw.seq_lo AND a.seq <= sw.seq_hi
+                            AND a.created_at = s.forgotten_at));
+    -- (A forget from before 179 came before every window, so no event after
+    -- this window is one of its strips.)
   END IF;
   -- A ledger row from before 179: the inference.
   SELECT min(a.seq) INTO v_first
@@ -362,7 +368,7 @@ END
 $path$;
 
 COMMENT ON FUNCTION ob1_forget_pair_stands(uuid, uuid, timestamptz, uuid) IS
-  'Whether the pair (p_child, p_source) stripped by the forget whose ledger row is p_ledger, at p_at, stands stripped (SMD-5472). With that forget''s window (thought_forget_windows, since 179): no update event of p_child''s naming derived_from inserted after the window, other forgets'' own work on p_child (inside their windows, or inferred for one from before 179) excepted. Without one (a forget from before 179), by inference: the strip is p_child''s update event at p_at removing p_source, the last before the first delete event of p_source there that follows a removal, and a later write an event with a greater seq (or, with no strip found, one created after p_at), another forget''s strip excepted. One pair a call, so its probes go by thought_audit''s thought_id index. Called by ob1_forget_stripped as its owner; run as its caller, EXECUTE PUBLIC''s; search_path pinned with pg_temp last. STABLE. Migration 179 / SMD-5472.';
+  'Whether the pair (p_child, p_source) stripped by the forget whose ledger row is p_ledger, at p_at, stands stripped (SMD-5472). With that forget''s window (thought_forget_windows, since 179): no update event of p_child''s naming derived_from inserted after the window, other forgets'' own work on p_child (inside their windows and in their transactions) excepted. Without one (a forget from before 179), by inference: the strip is p_child''s update event at p_at removing p_source, the last before the first delete event of p_source there that follows a removal, and a later write an event with a greater seq (or, with no strip found, one created after p_at), another forget''s strip excepted. One pair a call, so its probes go by thought_audit''s thought_id index. Called by ob1_forget_stripped as its owner; run as its caller, EXECUTE PUBLIC''s; search_path pinned with pg_temp last. STABLE. Migration 179 / SMD-5472.';
 
 CREATE OR REPLACE FUNCTION ob1_forget_stripped(p_thought uuid DEFAULT NULL, p_source uuid DEFAULT NULL)
 RETURNS TABLE (child uuid, source uuid)
@@ -416,7 +422,7 @@ END
 $path$;
 
 COMMENT ON FUNCTION ob1_forget_stripped(uuid, uuid) IS
-  'The (child, source) pairs a forget stripped and that stand stripped (SMD-5472): a forget of source listed child in its irreproducible[] (139 stripped source from child''s derived_from), and that pair stands (ob1_forget_pair_stands: no update event of child''s naming derived_from inserted after that forget''s strip of it, by thought_audit''s seq, another forget''s strip excepted; a later write is honoured, review passes 1 to 3). p_thought: that child''s sources; p_source: that source''s children; neither: every pair; p_thought wins when both are given. Each pair once; a ledger element that is no id left out. SECURITY DEFINER, its search_path pinned with pg_temp last, so support_of, thought_support_entries and support_dependents read the ledger and the audit log through it with no privilege of their own on either; EXECUTE PUBLIC''s: it gives ids alone. STABLE. Migration 179 / SMD-5472.';
+  'The (child, source) pairs a forget stripped and that stand stripped (SMD-5472): a forget of source listed child in its irreproducible[] (139 stripped source from child''s derived_from), and that pair stands (ob1_forget_pair_stands: no update event of child''s naming derived_from inserted after that forget''s window, by thought_audit''s seq, another forget''s own work excepted, or, for a forget from before 179, after its inferred strip; a later write is honoured, review passes 1 to 5). p_thought: that child''s sources; p_source: that source''s children; neither: every pair; p_thought wins when both are given. Each pair once; a ledger element that is no id left out. SECURITY DEFINER, its search_path pinned with pg_temp last, so support_of, thought_support_entries and support_dependents read the ledger and the audit log through it with no privilege of their own on either; EXECUTE PUBLIC''s: it gives ids alone. STABLE. Migration 179 / SMD-5472.';
 
 -- ---------------------------------------------------------------------------
 -- 4. The support reading reads a forgotten source back from the ledger

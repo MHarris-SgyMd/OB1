@@ -2764,6 +2764,34 @@ if (want("6m")) {
       const read = await readOf(k);
       assert(read === `${c}:standing`, `a write landing after a delete and a forget in one transaction is a later write: K reads ${read}`);
     }
+    // Arm 4 — a real write inside another forget's window (review pass 5): C from [A, B]; A forgotten. Then a session
+    // holds the supersession lock, so forget(B) reads its window's start and waits; meanwhile C is rewritten to [B, D]
+    // and commits; the lock goes, and forget(B) strips C. The rewrite is a later write for A, not forget(B)'s own work:
+    // C reads D, B forgotten, and A let go.
+    {
+      const a = await mk("a first source of C"), b = await mk("a second source of C, forgotten while C is rewritten"), d = await mk("what C is rewritten to take on");
+      const c = await mk("C, derived from two", [a, b]);
+      await sql`SELECT forget_thought(${a}::uuid, NULL::jsonb, false)`;
+      const connL = racer();
+      const connF = racer();
+      await connF.unsafe("SET statement_timeout = '8s'");
+      try {
+        await connL.unsafe("BEGIN");
+        await connL`SELECT pg_advisory_xact_lock(hashtext('ob1:supersession-review'))`;
+        const f2 = (async () => { await connF`SELECT forget_thought(${b}::uuid, NULL::jsonb, false)`; })();
+        const waited = (await Promise.race([f2.then(() => "settled"), Bun.sleep(400).then(() => "waiting")])) === "waiting";
+        await sql`UPDATE thoughts SET derived_from = ${[b, d]}::jsonb WHERE id = ${c}::uuid`;
+        await connL.unsafe("COMMIT");
+        await f2;
+        const read = await readOf(c);
+        assert(waited && read === `${d}:standing ${b}:forgotten`,
+          `a write landing inside another forget's window, while that forget waits on its lock, is a later write all the same: C reads ${read} (the forget waited: ${waited})`);
+      } finally {
+        try { await connL.unsafe("ROLLBACK"); } catch { /* none */ }
+        await connL.close();
+        await connF.close();
+      }
+    }
   } finally {
     try { await connW.unsafe("ROLLBACK"); } catch { /* no transaction in progress */ }
     await connW.close();
