@@ -565,7 +565,7 @@ export function composeChunkForEmbedding(context, chunk) {
  * Resolve the truncation decision. A FUNCTION rather than only the constant
  * below, because the server (server-portable/root.ts) reads its environment
  * lazily — it cannot use a value computed at module load. Both it and
- * preflight.ts call this, so the rule exists once.
+ * preflight (provider.ts, deep.ts) call this, so the rule exists once.
  *
  * Getting that wrong is not theoretical: the auto-enable below was added here
  * while index.ts and preflight.ts kept their own copy of the old regex, and the
@@ -901,8 +901,8 @@ export function migrationNameProblem(names) {
 /**
  * Version floor for "major.minor[.patch]" strings such as pg_extension's
  * extversion. Compared numerically per component — as strings, "0.10.0" sorts
- * before "0.8.0" — and defined once so preflight.ts and the live suite cannot
- * disagree about the same value.
+ * before "0.8.0" — and defined once so preflight/schema/plan.ts and the live
+ * suite cannot disagree about the same value.
  *
  * @param {string} version
  * @param {number} major

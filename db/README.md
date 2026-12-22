@@ -4156,12 +4156,13 @@ than it loses to dilution. Measure before turning it on.
 The column exists whether or not the flag does, because it is the only way to
 tell the two kinds of chunk apart: a window is not a substring of its parent
 (`chunkContent` joins paragraph segments with a space), so nothing is recoverable
-by comparing text. `preflight.ts` counts both and reports a corpus captured under
-both settings. Turning the flag on without applying 013 is a **failure** at
-startup, not a warning: the functions from 007 and 009 would not select the key.
-The blurb still reaches the vector — the server composes the embedded text before
-the database sees it — so what is dropped is the record, and with it any way to
-tell a contextualized chunk from a bare one afterwards.
+by comparing text. Preflight's plan area (`preflight/schema/plan.ts`) counts
+both and reports a corpus captured under both settings. Turning the flag on
+without applying 013 is a **failure** at startup, not a warning: the functions
+from 007 and 009 would not select the key. The blurb still reaches the vector —
+the server composes the embedded text before the database sees it — so what is
+dropped is the record, and with it any way to tell a contextualized chunk from a
+bare one afterwards.
 
 The backfill is `reembed.ts` (next section): a pass under a job key of your own
 naming re-embeds every thought exactly as a capture would under the current
@@ -4327,7 +4328,8 @@ the pass over as before 021, since that key cannot judge by label.
 
 **What preflight sees.** A pass is *unfinished* while any row under its key is
 pending, leased or failed — `passUnfinished` in `pass-keys.mjs`, one rule for this
-tool and for `server-portable/preflight.ts`, which reads the claim table on
+tool and for preflight's passes area
+(`server-portable/preflight/schema/passes.ts`), which reads the claim table on
 every start and reports, in the counts `--status` prints, every unfinished
 key that starts with `reembed:` (the configured model's key, or a backfill's;
 extraction keys are left out because 016's trigger keeps that pool fed). A key
@@ -8841,10 +8843,11 @@ regardless is what makes enabling the index later a single statement instead of 
 statement plus a privilege.
 
 The flag is read only when 011 **applies**. Flipping it afterwards and re-running
-the migrator does nothing, so `preflight.ts` compares the setting against
-`pg_indexes` on every boot and prints the one statement to run. Every deployment
-that applied 011 before this change is in that state by default: keyword search
-works and sequentially scans until the index is built.
+the migrator does nothing, so preflight's plan area (`preflight/schema/plan.ts`)
+compares the setting against `pg_indexes` on every boot and prints the one
+statement to run. Every deployment that applied 011 before this change is in
+that state by default: keyword search works and sequentially scans until the
+index is built.
 
 The two extensions differ in what they demand of the role applying the migration.
 Measured on PG16 (`pg_available_extension_versions.trusted`), `pg_trgm` is a
