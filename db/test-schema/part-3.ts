@@ -462,9 +462,9 @@ console.log("\n[62] Migration 068: node_state reads a stored projection kept cur
           kind = "savepoint";
           const [a, b] = await some(2);
           await db.transaction(async (tx) => {
-            await tx.exec(`SAVEPOINT s56`);
+            await tx.exec(`SAVEPOINT s62`);
             await tx.query(`UPDATE thoughts SET metadata = $2::jsonb WHERE id = $1`, [a, JSON.stringify(meta())]);
-            await tx.exec(`ROLLBACK TO SAVEPOINT s56`);
+            await tx.exec(`ROLLBACK TO SAVEPOINT s62`);
             wrote = ((await tx.query(`UPDATE thoughts SET metadata = metadata || $2::jsonb WHERE id = $1`, [b, JSON.stringify(meta())])).affectedRows ?? 0) > 0;
           });
         }
@@ -1097,9 +1097,9 @@ console.log("\n[65] Migration 071: node_state's dependency columns read the ids 
           const held = await sources();
           const [b] = await some(1);
           await db.transaction(async (tx) => {
-            await tx.exec(`SAVEPOINT s63`);
+            await tx.exec(`SAVEPOINT s65`);
             if (held.length) await tx.query(`DELETE FROM thought_sources WHERE thought_id = $1`, [pick(held).id]);
-            await tx.exec(`ROLLBACK TO SAVEPOINT s63`);
+            await tx.exec(`ROLLBACK TO SAVEPOINT s65`);
             wrote = ((await tx.query(`UPDATE thoughts SET metadata = metadata || jsonb_build_object('status_type', $2::text) WHERE id = $1`, [b, pick(TYPES)])).affectedRows ?? 0) > 0;
           });
         }
@@ -1167,9 +1167,9 @@ console.log("\n[65] Migration 071: node_state's dependency columns read the ids 
   const probed = await plan(listed);
   await db.exec(`RESET enable_seqscan`);
   await db.exec(`SET plan_cache_mode = force_generic_plan`);
-  await db.exec(`PREPARE s63_keyed(uuid[]) AS SELECT * FROM node_state($1)`);
-  const generic = await plan(`EXECUTE s63_keyed('{${some5.join(",")}}')`);
-  await db.exec(`DEALLOCATE s63_keyed; RESET plan_cache_mode`);
+  await db.exec(`PREPARE s65_keyed(uuid[]) AS SELECT * FROM node_state($1)`);
+  const generic = await plan(`EXECUTE s65_keyed('{${some5.join(",")}}')`);
+  await db.exec(`DEALLOCATE s65_keyed; RESET plan_cache_mode`);
   const seqs = [...probed.matchAll(/Seq Scan on (\w+)/g)].map((m) => m[1]);
   assert(!/CTE ticket_of|CTE deps|\$1 IS NULL/.test(constant) && /thought_facets/.test(constant)
       && seqs.every((t) => !["thoughts", "thought_facets", "thought_sources", "ob1_source_gate", "ob1_ticket_head", "ob1_superseded_by"].includes(t))
