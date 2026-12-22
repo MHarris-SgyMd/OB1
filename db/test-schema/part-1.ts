@@ -3377,7 +3377,7 @@ console.log("\n[31] A vendored schema applied to a migrated brain replaces no fu
 {
   // The owned set, read from the files as scripts/check-consistency.ts
   // check 7 reads it. REMEDIED holds the functions whose last definer a
-  // remedy in server-portable/preflight.ts states in so many words ("NNN last
+  // remedy in preflight's modules states in so many words ("NNN last
   // defines …"), and trace_provenance and release_thought, whose remedies
   // apply their last definer's file. Remedies that only apply a file
   // (APPLY_079, APPLY_110 and others) are not held (SMD-5096). For each, the
