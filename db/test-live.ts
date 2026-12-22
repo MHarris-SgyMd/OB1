@@ -7623,8 +7623,8 @@ if (want("10")) {
   // prefix and released succeeded with a caveat — not failed — its prefix's
   // rows in the graph and its tail's not; --retry-partial under a wider bound
   // reads it whole. Each window is a paragraph, and with the window header off
-  // (db/extract-config.mjs's EXTRACT_WINDOW_HEADER) a window's prompt holds only its
-  // own text, so each key reaches only its own window.
+  // (db/extract-config.mjs's EXTRACT_WINDOW_HEADER) a window's prompt holds
+  // only its own text, so each key reaches only its own window.
   answers["tome-closing"] = { entities: [{ name: "Inkwell", type: "tool", confidence: 0.9 }], relationships: [] };
   answers["tome-opening"] = {
     entities: [{ name: "Quill", type: "tool", confidence: 0.9 }, { name: "Quentin", type: "person", confidence: 0.9 }],

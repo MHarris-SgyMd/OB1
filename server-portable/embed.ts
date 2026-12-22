@@ -702,9 +702,10 @@ export type EmbedConfig = {
   /**
    * Estimated tokens of thought text per entity-extraction call (SMD-1879): a
    * thought over it is extracted in windows of this size. OB1_EXTRACT_CHUNK_TOKENS,
-   * else derived from the metadata model's served context (db/extract-config.mjs,
-   * KNOWN_CHAT_MODEL_WINDOW) and never above entities.ts's default, else that
-   * default. The server never extracts; preflight prints the rule and its source.
+   * else derived from the metadata model's served context
+   * (db/extract-config.mjs, KNOWN_CHAT_MODEL_WINDOW) and never above
+   * entities.ts's default, else that default. The server never extracts;
+   * preflight prints the rule and its source.
    */
   extractChunkTokens: number;
   extractChunkTokensFrom: ExtractWindowFrom;

@@ -156,16 +156,17 @@ export type Env = {
   /**
    * Estimated tokens of thought text per entity-extraction call
    * (db/extract-entities.ts; SMD-1879). Unset, derived from the METADATA
-   * model's served context (db/extract-config.mjs, KNOWN_CHAT_MODEL_WINDOW) and never
-   * above entities.ts's measured default. The server never extracts; preflight,
-   * which runs in this container, prints the rule and where it came from.
+   * model's served context (db/extract-config.mjs, KNOWN_CHAT_MODEL_WINDOW) and
+   * never above entities.ts's measured default. The server never extracts;
+   * preflight, which runs in this container, prints the rule and where it came
+   * from.
    */
   OB1_EXTRACT_CHUNK_TOKENS?: string;
   /**
    * The most windows one thought is extracted in (SMD-2240); a longer one is
    * extracted over its first this many and recorded with a caveat. Unset:
-   * db/extract-config.mjs's EXTRACT_MAX_WINDOWS, 24. Read here only by preflight,
-   * for the same reason as the window above.
+   * db/extract-config.mjs's EXTRACT_MAX_WINDOWS, 24. Read here only by
+   * preflight, for the same reason as the window above.
    */
   OB1_EXTRACT_MAX_WINDOWS?: string;
   /**

@@ -310,8 +310,8 @@ console.log("\n[8] parseExtraction requires the shape, not merely JSON");
 
 console.log("\n[8b] A long thought's windows merge to one answer, the window follows the metadata model, and the header is the note's own text (SMD-1879)");
 {
-  // The rule (db/extract-config.mjs resolveExtractWindow, through the resolver the
-  // worker uses): the METADATA model's served context, not the embedding
+  // The rule (db/extract-config.mjs resolveExtractWindow, through the resolver
+  // the worker uses): the METADATA model's served context, not the embedding
   // model's window, and never above the measured default.
   const qwen = resolveEmbedConfig({ OB1_METADATA_MODEL: "qwen2.5:7b" });
   assert(qwen.extractChunkTokens === DEFAULT_EXTRACT_WINDOW_TOKENS && qwen.extractChunkTokensFrom === "window" && qwen.extractModelWindow === 32768,

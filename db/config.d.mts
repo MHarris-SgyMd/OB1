@@ -2,9 +2,9 @@
  * config.d.mts — types for config.mjs.
  *
  * config.mjs is plain JavaScript on purpose: it is imported by `migrate.ts`
- * (Bun), by `preflight.ts` (Bun and Node), and read by shell tooling, so keeping
- * it dependency-free and un-compiled means there is exactly one definition of the
- * embedding contract and no build step between the runner and the server.
+ * (Bun) and by `preflight.ts` (Bun and Node), so keeping it dependency-free and
+ * un-compiled means there is exactly one definition of the embedding contract
+ * and no build step between the runner and the server.
  *
  * The cost is that a TypeScript consumer sees `any`, which `tsc --noEmit` rejects
  * under `noImplicitAny`. This file is that missing half. CI's typecheck reads

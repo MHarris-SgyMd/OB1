@@ -18,11 +18,12 @@
 # functions' signatures, which config.mjs, grants.mjs and login-role.ts import
 # too, SMD-4745), db/plugin-logins.mjs (a plugin's roles and login, which
 # migrate-plugins.ts imports, SMD-4745), db/sql-rules.mjs (the reader of what
-# `--reapply` leaves to a later migration, SMD-4745), db/cli.ts (the flag scanner every db/ script
-# shares, SMD-2134) and db/connect.ts (how each reaches its database,
-# SMD-2302); db/package.json's devDependencies (node-postgres and postgres-array,
-# which the schema suite reaches its server through, TypeScript and the type
-# packages) are the tests' and the typecheck's. The benches, tests and workers beside it in db/ stay out.
+# `--reapply` leaves to a later migration, SMD-4745), db/cli.ts (the flag
+# scanner every db/ script shares, SMD-2134) and db/connect.ts (how each
+# reaches its database, SMD-2302); db/package.json's devDependencies
+# (node-postgres and postgres-array, which the schema suite reaches its server
+# through, TypeScript and the type packages) are the tests' and the typecheck's.
+# The benches, tests and workers beside it in db/ stay out.
 FROM oven/bun:1.4.3-alpine
 # Bun with auto-install off, as the server's image has it and for its reason
 # (SMD-4872; check 60): this image installs nothing, so no node_modules

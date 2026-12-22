@@ -9,10 +9,10 @@
  * none of it back. plugin-logins.mjs imports node:crypto alone.
  * deploy/canary.sh and brain-checks.yml derive a login's password from it by
  * its path. Three images copy it, each for code that imports it: the server's
- * (server-portable/Dockerfile), for preflight and the plugin store, the
- * migrator's (db/Dockerfile), for migrate-plugins.ts, and the orchestration
- * runner's (deploy/orchestration/runner.Dockerfile), for store.ts and
- * store-sql.ts.
+ * (server-portable/Dockerfile), for preflight, the plugin store and the
+ * manifest check (core/plugins.ts), the migrator's (db/Dockerfile), for
+ * migrate-plugins.ts, and the orchestration runner's
+ * (deploy/orchestration/runner.Dockerfile), for store.ts and store-sql.ts.
  */
 import { createHmac } from "node:crypto";
 
@@ -57,9 +57,10 @@ export const SHARED_PLUGIN_LOGIN = "ob1_plugins";
  * name under the operator's one secret, OB1_PLUGIN_DB_PASSWORD, in hex. One
  * secret in deploy/.env gives every plugin a password of its own, and none of
  * them gives another, or the secret. The secret is trimmed here, as the
- * server trims every value it reads (trimmedEnv, SMD-1843): the migrator,
- * deploy/canary.sh and CI read it untrimmed, and a quoted `"…secret "` would
- * otherwise make every login under a password the servers never derive.
+ * server trims every value it reads (config.mjs's trimmedEnv, SMD-1843): the
+ * migrator, deploy/canary.sh and CI read it untrimmed, and a quoted
+ * `"…secret "` would otherwise make every login under a password the servers
+ * never derive.
  * @param {string} secret
  * @param {string} name
  * @returns {string}

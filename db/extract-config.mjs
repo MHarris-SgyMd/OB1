@@ -14,24 +14,25 @@
  * extract-config.mjs imports nothing. Two images copy it, each for code that
  * imports it: the server's (server-portable/Dockerfile), for preflight, the
  * capture path's embed.ts and entities.ts and the coordinator's extraction
- * pass, and the orchestration runner's (deploy/orchestration/runner.Dockerfile),
- * for embed.ts and entities.ts.
+ * pass, and the orchestration runner's
+ * (deploy/orchestration/runner.Dockerfile), for embed.ts and entities.ts.
  */
 
 /**
  * Served context of the CHAT models the extraction pass runs on, in tokens —
  * the window `resolveExtractWindow` sizes an extraction call to (SMD-1879).
- * Not KNOWN_MODEL_WINDOW: that table is what an EMBEDDING model embeds in one
- * request, and the extraction and embedding models differ, so the limit is a
- * property of the metadata model, not of the pipeline. Measured, as that table
- * is: each local entry is the context Ollama reports serving the model at
- * (`/api/ps` context_length) at its default parameters, confirmed by a prompt
- * longer than the previous default going through whole (`usage.prompt_tokens`
- * 14,432 for `qwen2.5:7b`, Ollama 0.33) — a card's trained length says what
- * the weights can do, not what the server admits, and an older Ollama served
- * every model at 2,048 by default. A model rebuilt with a Modelfile has
- * another name and is not here: set OB1_EXTRACT_CHUNK_TOKENS for it. Hosted
- * models are absent until measured, for the reason KNOWN_MODEL_WINDOW gives.
+ * Not config.mjs's KNOWN_MODEL_WINDOW: that table is what an EMBEDDING model
+ * embeds in one request, and the extraction and embedding models differ, so
+ * the limit is a property of the metadata model, not of the pipeline.
+ * Measured, as that table is: each local entry is the context Ollama reports
+ * serving the model at (`/api/ps` context_length) at its default parameters,
+ * confirmed by a prompt longer than the previous default going through whole
+ * (`usage.prompt_tokens` 14,432 for `qwen2.5:7b`, Ollama 0.33) — a card's
+ * trained length says what the weights can do, not what the server admits,
+ * and an older Ollama served every model at 2,048 by default. A model rebuilt
+ * with a Modelfile has another name and is not here: set
+ * OB1_EXTRACT_CHUNK_TOKENS for it. Hosted models are absent until measured,
+ * for the reason config.mjs's KNOWN_MODEL_WINDOW gives.
  */
 export const KNOWN_CHAT_MODEL_WINDOW = {
   // ── Local via Ollama 0.33, at each model's default parameters. ─────────────
@@ -195,8 +196,8 @@ export function resolveExtractMaxWindows(raw) {
  * (`unfit`: the rules, the reserve and the answer floor leave 34 tokens). One
  * rule for the worker, the evals and preflight, which names the source it
  * reports; `capped` says the context would have allowed more. Not the
- * embedding rule (resolveChunkTokens): the two models differ, and so do the two
- * costs — an embedding has no answer to budget for.
+ * embedding rule (config.mjs's resolveChunkTokens): the two models differ, and
+ * so do the two costs — an embedding has no answer to budget for.
  *
  * Empty, non-numeric and non-positive mean unset, as every numeric variable
  * server-portable/embed.ts reads (deploy/compose.yaml forwards `${VAR:-}`).
@@ -205,7 +206,8 @@ export function resolveExtractWindow(raw, model, fallback) {
   // Floored BEFORE the positivity test (fifth review pass): 0.5 passed `n > 0`
   // and floored to a 0-token window, one call per word.
   const n = raw ? Math.floor(Number(raw)) : NaN;
-  // Exact name, then the name without its Ollama tag — resolveChunkTokens's rule.
+  // Exact name, then the name without its Ollama tag — the rule of
+  // config.mjs's resolveChunkTokens.
   const window = KNOWN_CHAT_MODEL_WINDOW[model] ?? KNOWN_CHAT_MODEL_WINDOW[model.replace(/:[^:]*$/, "")];
   if (Number.isFinite(n) && n > 0) return { tokens: n, from: "OB1_EXTRACT_CHUNK_TOKENS", window, capped: false, unfit: false };
   if (window === undefined) return { tokens: fallback, from: "default", window, capped: false, unfit: false };

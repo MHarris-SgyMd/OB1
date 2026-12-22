@@ -628,15 +628,16 @@ set_canary_own() {
 # made before SMD-2583 holds stable's password, and the one written later
 # is the file's own.
 #
-# Each plugin's login role (db/plugin-logins.mjs pluginIdents, ob1_plugins_<name>)
-# the same way, where the canary's Postgres has one and its file sets
-# OB1_PLUGIN_DB_PASSWORD (SMD-3032, SMD-2756): migrate.ts makes each role with
-# a password derived from that secret when it is absent and never changes it
-# after (its "keeps the password it was made with"), so a canary whose roles
-# were made under stable's secret, and whose file now holds one of its own,
-# would fail its plugins' logins (review pass 1). A role is the cluster's,
-# which the refresh leaves. Each password is derived by plugin-logins.mjs's
-# own pluginLoginPassword and reaches psql on its stdin, never on a command line.
+# Each plugin's login role (db/plugin-logins.mjs pluginIdents,
+# ob1_plugins_<name>) the same way, where the canary's Postgres has one and its
+# file sets OB1_PLUGIN_DB_PASSWORD (SMD-3032, SMD-2756): migrate.ts makes each
+# role with a password derived from that secret when it is absent and never
+# changes it after (its "keeps the password it was made with"), so a canary
+# whose roles were made under stable's secret, and whose file now holds one of
+# its own, would fail its plugins' logins (review pass 1). A role is the
+# cluster's, which the refresh leaves. Each password is derived by
+# plugin-logins.mjs's own pluginLoginPassword and reaches psql on its stdin,
+# never on a command line.
 set_canary_password() {
   local pw plugin_pw logins
   # By value: a value spanning lines in the file could hold a line that reads

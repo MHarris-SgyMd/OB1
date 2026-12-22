@@ -4,10 +4,10 @@
  * extract-config.mjs is plain JavaScript, like the config.mjs it moved out of
  * (SMD-4745). A TypeScript consumer would see `any`, which `tsc --noEmit`
  * rejects under `noImplicitAny`; this file is the missing half. CI's typecheck
- * reads this file, not extract-config.mjs, so a name declared here and missing there
- * passes it — a static import of the name then fails when its module loads, a
- * dynamic one only when the value is used — and a declared type is never
- * checked against the code.
+ * reads this file, not extract-config.mjs, so a name declared here and
+ * missing there passes it — a static import of the name then fails when its
+ * module loads, a dynamic one only when the value is used — and a declared type
+ * is never checked against the code.
  */
 
 /**
