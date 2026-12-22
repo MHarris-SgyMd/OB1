@@ -3377,9 +3377,14 @@ the one 179's rule takes the close from, where 068's `ob1_superseded_by`
 names the newest. The server's labels read it (search_thoughts,
 search_thoughts_keyword, list_thoughts and fetch carry `window`), and
 `thought_validity`, carried whole from 165, carries it under `validity`
-beside the state, moving none. A window lags its pointer until sleep's pass
-runs, so `closed_by` is NULL on a closed window no pointer names any more.
-No grant changes: both read `thoughts` alone. 182 is `thought_validity`'s
+beside the state, moving none, by the same rule written out in its body, so
+the read needs no function beside `thoughts` (test-schema holds the two to
+one answer). A window lags its pointer until sleep's pass runs, so until then
+`closed_by` can be NULL on a closed window or name another thought than the
+one `until` came from; `until` is never before `from`. No grant changes: both
+read `thoughts` alone, and preflight's validity row warns where
+`ob1_windows_of` is missing or closed to the server's role (every page then
+carries `window: null`). 182 is `thought_validity`'s
 last definer: 149, 154 or 165 applied by hand over it puts back a read with
 no window, and preflight's remedies name it. A re-apply is a no-op.
 test-schema [165].

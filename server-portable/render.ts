@@ -531,13 +531,19 @@ const windowField = (h: { window?: unknown }): { window?: ThoughtWindow | null }
  * A result's `⚠ Expired` line, beside the Superseded line (SMD-2011, decided 2026-12-22): when its valid window closed
  * and the thought that closed it, the earliest-starting thought naming it, where `Superseded by` names the newest. None
  * for an open window, or where the value carries none or it was not read (the reply's note says so once).
- * A closed window no thought names any more (a pointer cleared since sleep's last window pass) says the pass reopens it.
+ * Review pass 1: an end still ahead of the clock (a superseder whose stated start is to come) is `⚠ Valid until`, not
+ * expired; and a closed window no thought names any more says so without promising a reopening, which comes at the
+ * next window pass only where a pointer was cleared (an end written by hand is never queued).
  */
-export function expiredLine(h: { window?: unknown }): string | null {
+export function expiredLine(h: { window?: unknown }, now: number = Date.now()): string | null {
   const r = windowRead(h);
   if (!r || r.until === null) return null;
-  return r.closedBy ? `⚠ Expired ${r.until} — closed by ${r.closedBy}` : `⚠ Expired ${r.until} — no thought names it now; sleep's next window pass reopens it`;
+  const word = windowEnded(r.until, now) ? "⚠ Expired" : "⚠ Valid until";
+  return r.closedBy ? `${word} ${r.until} — closed by ${r.closedBy}` : `${word} ${r.until} — no thought names it now (where its pointer was cleared, sleep's next window pass reopens it)`;
 }
+/** Whether a window's end has come: a time at or before now; `infinity`, never; `-infinity`, always. */
+const windowEnded = (until: string, now: number): boolean =>
+  until === "-infinity" || (until !== "infinity" && !(Date.parse(until) > now));
 /** The reply's note where a result's window was not read: its closed window, if any, is not labelled. */
 const WINDOWS_UNREAD = "⚠ Valid windows not read for some results: a thought whose window closed carries no `⚠ Expired` line there.";
 const WINDOWS_UNREAD_TITLE = "[window not read] ";
@@ -3935,7 +3941,7 @@ const fetchedMarked = (v: FetchedThought): FetchedThought => {
   // SMD-3900 PR 2: the version by the pages' reading (versionRead): null where it is of no version's shape.
   // SMD-2011 PR 2a: the valid window by the pages' reading, and a closed one said in the title, the last of the marks.
   const valid = windowRead(v);
-  const expired = valid === null ? WINDOWS_UNREAD_TITLE : valid?.until ? `[expired ${valid.until}] ` : "";
+  const expired = valid === null ? WINDOWS_UNREAD_TITLE : valid?.until ? `[${windowEnded(valid.until, Date.now()) ? "expired" : "valid until"} ${valid.until}] ` : "";
   return { ...rest, ...versionField(v), ...windowField(v), ...relations, ...settled, title: `${ingested ? "[ingested] " : ""}${held ? `[claimed: ${held}] ` : v.claimed === null ? CLAIMS_UNREAD_TITLE : ""}${prio ? `[priority: ${prio}] ` : priority === null ? PRIORITY_UNREAD_TITLE : ""}${parts ? `[settled in part: ${parts}] ` : read === null ? SETTLED_UNREAD_TITLE : ""}${expired}${v.title}`, ...(ingested ? { text: `${INGESTED_NOTICE}\n\n${v.text}` } : {}), ...(v.claimed === null ? { claimsNote: CLAIMS_UNREAD_COMPAT } : {}), ...priorityCompat(priority, priorityMore, priorityNotRead, unreviewedUnchecked), ...(priority === null ? { priorityNote: PRIORITY_UNREAD_COMPAT } : {}), ...unreviewedCompat([v]), ...(read === null ? { settledNote: unfit ? SETTLED_UNFIT_COMPAT : SETTLED_UNREAD_COMPAT } : {}) } as FetchedThought;
 };
 const inTheWay = (r: Extract<Refusal, { code: "WORK_CLAIMED" }>, own = OWN_KEY) =>
@@ -5384,8 +5390,10 @@ const validityWindowLines = (t: ValidityFound): string[] => {
   if (r === undefined) return [];
   if (r === null) return ["  window: not read"];
   const from = r.from ?? "an unknown time (undated)";
-  if (r.until === null) return [`  window: valid from ${from}, open`];
-  return [`  window: valid from ${from} until ${r.until}, ${r.closedBy ? `closed by ${r.closedBy}` : "no thought names it now (sleep's next window pass reopens it)"}`];
+  // Review pass 1: a superseded thought whose window is still open is the lag, said so (the state and the window read
+  // as contradicting each other).
+  if (r.until === null) return [`  window: valid from ${from}, open${t.validity.state === "superseded" ? " (not yet closed by sleep's window pass)" : ""}`];
+  return [`  window: valid from ${from} until ${r.until}, ${r.closedBy ? `closed by ${r.closedBy}` : "no thought names it now (where its pointer was cleared, sleep's next window pass reopens it)"}`];
 };
 const validityFoundLines = (t: ValidityFound, m: MarkReading | undefined): string[] => {
   const parts = markCount(m);

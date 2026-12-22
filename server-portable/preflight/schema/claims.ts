@@ -782,6 +782,8 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
                    to_regprocedure('public.settled_parts_on(uuid[], int)') IS NOT NULL AS has_parts_on,
                    COALESCE((SELECT p.prosrc LIKE '%ob1:partly-settled-sits-beside-the-state%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.thought_validity(uuid[])')), false) AS has_mark,
                    to_regprocedure('public.ob1_windows_of(uuid[])') IS NOT NULL AS has_windows,
+                   CASE WHEN to_regprocedure('public.ob1_windows_of(uuid[])') IS NULL THEN false
+                        ELSE NOT has_function_privilege(to_regprocedure('public.ob1_windows_of(uuid[])'), 'EXECUTE') END AS windows_closed,
                    COALESCE((SELECT p.prosrc LIKE '%ob1:validity-carries-the-window%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.thought_validity(uuid[])')), false) AS has_window,
                    ARRAY(SELECT f FROM unnest(ARRAY[${MARK_READ_FUNCTIONS.map((f) => `'${f}'`).join(", ")}]) f WHERE to_regprocedure('public.' || f) IS NULL) AS mark_read_missing,
                    ARRAY(SELECT f FROM unnest(ARRAY[${MARK_READ_FUNCTIONS.map((f) => `'${f}'`).join(", ")}]) f
@@ -789,7 +791,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
                    -- CASE, not OR: the text form raises for a table not there.
                    ARRAY(SELECT t FROM unnest(ARRAY[${VALIDITY_TABLES.map((t) => `'${t}'`).join(", ")}]) t
                           WHERE CASE WHEN to_regclass('public.' || t) IS NULL THEN false ELSE NOT has_table_privilege('public.' || t, 'SELECT') END) AS unreadable`)
-      .then((r) => r as { has_fn: boolean; has_parts: boolean; has_parts_on: boolean; has_mark: boolean; has_windows: boolean; has_window: boolean; mark_read_missing: string[]; mark_read_closed: string[]; unreadable: string[] }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+      .then((r) => r as { has_fn: boolean; has_parts: boolean; has_parts_on: boolean; has_mark: boolean; has_windows: boolean; windows_closed: boolean; has_window: boolean; mark_read_missing: string[]; mark_read_closed: string[]; unreadable: string[] }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
     const vl = Array.isArray(vRows) ? vRows[0] : null;
     if (!vl) {
       add("validity", "warn", `could not verify: ${(vRows as Error).message}`, "The check reads thought_validity and the tables it reads in public; the message says why it failed.");
@@ -825,7 +827,17 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
         ? { what: `thought_validity is from before ${WINDOW_READS_FILE.slice(0, 3)} (an earlier file applied by hand over it): the validity tool answers with no valid window, where the search and list pages and fetch carry one`,
             remedy: ledgerRemedy(WINDOW_READS_FILE.slice(0, 3), APPLY_149_WINDOW) }
         : null;
-      const said = [tables, mark, window].filter((x) => x !== null);
+      // Review pass 1: the body that carries the window stands, and the pages' read of it (ob1_windows_of) is missing or
+      // closed to the server's role: the validity tool answers whole (it writes the rule out), and every search, list
+      // and fetch result carries `window: null`, which the server logs once.
+      const pages = vl.has_window && (!vl.has_windows || vl.windows_closed)
+        ? !vl.has_windows
+          ? { what: `${WINDOW_READS_FILE.slice(0, 3)}'s ob1_windows_of(uuid[]) is missing: every search, list and fetch result carries window: null, where the validity tool carries the window`,
+              remedy: ledgerRemedy(WINDOW_READS_FILE.slice(0, 3), APPLY_149_WINDOW) }
+          : { what: "ob1_windows_of(uuid[]) is closed to the server's role: every search, list and fetch result carries window: null, where the validity tool carries the window",
+              remedy: GRANT_MARK_READ }
+        : null;
+      const said = [tables, mark, window, pages].filter((x) => x !== null);
       if (said.length) add("validity", "warn", `${tables ? "" : "thought_validity present, but "}${said.map((x) => x.what).join("; and ")}`, said.map((x) => x.remedy).join(" "));
       else add("validity", "ok", "thought_validity present; the server's role reads every table it reads");
     }

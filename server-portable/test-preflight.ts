@@ -4562,6 +4562,19 @@ else {
              && fix(beforeWindows.out, "validity").includes(`Apply db/migrations/${WINDOW_READS_FILE} — it last defines thought_validity`)
              && !/thought_validity is from before/.test(windowsBack.out),
              `…and the partly settled file applied by hand over the window reads' file warns that the validity tool answers with no window, naming that file; applied again, nothing of it is said (${validityLine(beforeWindows.out)} | ${fix(beforeWindows.out, "validity").trim().slice(0, 160)} | ${validityLine(windowsBack.out)})`);
+      // Review pass 1: the body that carries the window stands and the pages' read of it does not, missing or closed to
+      // the server's role: a warning each, the file or the grant its remedy (the validity tool answers whole, its rule
+      // written out; the pages carry window: null).
+      let pagesMissing: { out: string } = { out: "(not run)" }, pagesClosed: { out: string } = { out: "(not run)" };
+      await claims.unsafe("ALTER FUNCTION ob1_windows_of(uuid[]) RENAME TO ob1_windows_of_away_pf2");
+      try { pagesMissing = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("ALTER FUNCTION ob1_windows_of_away_pf2(uuid[]) RENAME TO ob1_windows_of"); }
+      await claims.unsafe("REVOKE EXECUTE ON FUNCTION ob1_windows_of(uuid[]) FROM PUBLIC");
+      try { pagesClosed = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL }); } finally { await claims.unsafe("GRANT EXECUTE ON FUNCTION ob1_windows_of(uuid[]) TO PUBLIC"); }
+      assert(validityLine(pagesMissing.out).startsWith("!  validity") && validityLine(pagesMissing.out).includes(`${WINDOW_READS_FILE.slice(0, 3)}'s ob1_windows_of(uuid[]) is missing: every search, list and fetch result carries window: null, where the validity tool carries the window`)
+             && fix(pagesMissing.out, "validity").includes(`Apply db/migrations/${WINDOW_READS_FILE} — it last defines thought_validity`)
+             && validityLine(pagesClosed.out).startsWith("!  validity") && validityLine(pagesClosed.out).includes("ob1_windows_of(uuid[]) is closed to the server's role: every search, list and fetch result carries window: null")
+             && fix(pagesClosed.out, "validity").includes("GRANT EXECUTE ON FUNCTION <name> TO <role>") && !fix(pagesClosed.out, "validity").includes("db/migrations/"),
+             `…and with the window reads' body standing, its function missing warns naming that file, and closed to the server's role warns with the grant (${validityLine(pagesMissing.out).slice(0, 160)} | ${validityLine(pagesClosed.out).slice(0, 160)})`);
       // The lineage census reads the parts too (PR 2b-2): a role that may not is told so in the coverage, the check
       // standing, where its read unasked made the whole row a skip; a brain without the table has no such clause.
       const lineageLine = (out: string) => out.split("\n").find((l) => /^\s*\S+\s+lineage\s/.test(l))?.trim() ?? "(no lineage row)";

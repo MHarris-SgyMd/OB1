@@ -7291,18 +7291,24 @@ console.log("\n[165] Migration 182: the valid window on the reads — ob1_window
         "    -- (SMD-2011, migration 182). The thought's valid window, beside its",
         "    -- validity state as the partly settled mark is, and moving none: no",
         "    -- state, found level or record reads it. ob1_windows_of's rule, the",
-        "    -- one the server's labels read: from (valid_from, else created_at),",
-        "    -- until (NULL while open) and closed_by (the earliest-starting thought",
-        "    -- whose pointer names it). It lags the pointer until sleep's window",
-        "    -- pass runs (179). Null where the row went between the two reads.",
-        "    SELECT jsonb_build_object('from', w.valid_from, 'until', w.valid_until, 'closed_by', w.closed_by)",
-        "      INTO v_window FROM ob1_windows_of(ARRAY[v_id]) w;",
+        "    -- one the server's labels read, written out here so the read needs no",
+        "    -- function beside thoughts (review pass 1): from (valid_from, else",
+        "    -- created_at), until (NULL while open) and closed_by (the",
+        "    -- earliest-starting thought whose pointer names it, ties by id).",
+        "    -- test-schema holds the two to one answer. It lags the pointer until",
+        "    -- sleep's window pass runs (179). Null where the row went between the",
+        "    -- two reads.",
+        "    SELECT jsonb_build_object('from', COALESCE(t.valid_from, t.created_at), 'until', t.valid_until,",
+        "             'closed_by', CASE WHEN t.valid_until IS NULL THEN NULL",
+        "                               ELSE (SELECT s.id FROM thoughts s WHERE s.supersedes = t.id",
+        "                                      ORDER BY COALESCE(s.valid_from, s.created_at), s.id LIMIT 1) END)",
+        "      INTO v_window FROM thoughts t WHERE t.id = v_id;",
         "", ""].join("\n"), ""],
       [", 'records', v_vrecs, 'window', v_window),", ", 'records', v_vrecs),"],
     ];
     const COMMENT_PIECES: [string, string][] = [
       ["validity:{state, found, records, settled, window}", "validity:{state, found, records, settled}"],
-      [" Since migration 182 (SMD-2011) validity carries window beside its state: {from (valid_from, else created_at), until (null while open), closed_by (the earliest-starting thought whose supersedes names it; null while open)}, as ob1_windows_of reads it; null where the row went during the call. It moves no state, and lags its pointer until sleep''s window pass runs (179).';\n", "';\n"],
+      [" Since migration 182 (SMD-2011) validity carries window beside its state: {from (valid_from, else created_at), until (null while open), closed_by (the earliest-starting thought whose supersedes names it; null while open)}, as ob1_windows_of reads it; null where the row went during the call. It moves no state, and lags its pointer until sleep''s window pass runs (179). The body writes the rule out and calls no function for it.';\n", "';\n"],
     ];
     const asMark = less(validityIn(file), PIECES), commentAsMark = less(commentIn(file), COMMENT_PIECES);
     assert(asMark.out === validityIn(markFile) && asMark.found === PIECES.length && commentAsMark.out === commentIn(markFile) && commentAsMark.found === COMMENT_PIECES.length,
@@ -7310,13 +7316,28 @@ console.log("\n[165] Migration 182: the valid window on the reads — ob1_window
 
     // The rule. A is superseded by B (a month later) and by C (two months later): open until the pass runs, then
     // closed at B's start by B, the earliest, where 068's pointer record names C, the newest. B and C stay open.
+    // Review pass 1: the validity read writes ob1_windows_of's rule out, so the two are held to one answer at every
+    // state below (open, closed, a stated start, a tie, a pointer cleared before the pass, reopened, closed again).
+    const tsOf = (x: string | null | undefined) => (x == null ? null : new Date(x).toISOString());
+    const parted: string[] = [];
+    let compared = 0;
+    const agree = async (state: string, ids: string[]) => {
+      const rule = await windows(ids), v = await read(ids);
+      for (const r of rule) {
+        compared++;
+        const w = v.find((t) => t.id === r.thought_id)?.validity?.window;
+        if (!(tsOf(w?.from) === tsOf(r.valid_from) && tsOf(w?.until) === tsOf(r.valid_until) && (w?.closed_by ?? null) === r.closed_by)) parted.push(`${state}: ${r.thought_id} ${J(w)} against ${J(r)}`);
+      }
+    };
     const A = await cap("[165] the exporter ships on Friday", { name: "[165] op" });
     const B = await cap("[165] the exporter ships on Monday", { name: "[165] op" }, A);
     const C = await cap("[165] the exporter shipped on Tuesday", { name: "[165] op" }, A);
     await at(A, "2026-01-01T00:00:00Z"); await at(B, "2026-02-01T00:00:00Z"); await at(C, "2026-03-01T00:00:00Z");
     const lagging = await win(A);
+    await agree("open", [A, B, C]);
     await drain();
     const [wA, wB, wC] = [await win(A), await win(B), await win(C)];
+    await agree("closed", [A, B, C]);
     const vA = (await read([A]))[0];
     const pointer = vA.validity?.records.find((r) => r.kind === "pointer");
     assert(lagging.valid_until === null && lagging.closed_by === null
@@ -7330,6 +7351,7 @@ console.log("\n[165] Migration 182: the valid window on the reads — ob1_window
     await db.query(`UPDATE thoughts SET valid_from = '2026-01-15T00:00:00Z' WHERE id = ANY($1::uuid[])`, [[B, C]]);
     await drain();
     const stated = await win(A);
+    await agree("stated and tied", [A, B, C]);
     const lower = [B, C].sort()[0];
     assert(stated.valid_from === "2025-12-25T00:00:00Z" && stated.valid_until === "2026-01-15T00:00:00Z" && stated.closed_by === lower,
       `a stated start is the window's from; superseders starting together close it by the lower id (${J(stated)}; lower ${lower})`);
@@ -7337,8 +7359,10 @@ console.log("\n[165] Migration 182: the valid window on the reads — ob1_window
     // The lag: both pointers cleared, the window stays closed with no closed_by until the pass reopens it.
     await db.query(`UPDATE thoughts SET supersedes = NULL WHERE id = ANY($1::uuid[])`, [[B, C]]);
     const cleared = await win(A);
+    await agree("cleared", [A, B, C]);
     await drain();
     const reopened = await win(A);
+    await agree("reopened", [A, B, C]);
     assert(cleared.valid_until === "2026-01-15T00:00:00Z" && cleared.closed_by === null && reopened.valid_until === null && reopened.closed_by === null,
       `a closed window whose pointers are cleared stays closed with no closed_by until the pass reopens it (${J({ cleared, reopened })})`);
 
@@ -7347,6 +7371,16 @@ console.log("\n[165] Migration 182: the valid window on the reads — ob1_window
     // this file does less the one key, every state the same.
     await db.query(`UPDATE thoughts SET supersedes = $2::uuid WHERE id = $1::uuid`, [B, A]);
     await drain();
+    await agree("closed again", [A, B, C]);
+    assert(compared === 18 && parted.length === 0,
+      `the validity read's window and ob1_windows_of's agree for every thought at every state: open, closed, a stated start with a tie, a pointer cleared before the pass, reopened, closed again (${compared} compared; ${parted.join(" | ").slice(0, 400)})`);
+    // …and the validity read stands with the function gone (review pass 1: it called the function, and every
+    // validity and revalidate call failed where the pages answer window: null).
+    await db.exec(`ALTER FUNCTION ob1_windows_of(uuid[]) RENAME TO ob1_windows_of_away_165`);
+    let without: V[] | string = "not read";
+    try { without = await read([A]); } catch (e) { without = (e as Error).message; } finally { await db.exec(`ALTER FUNCTION ob1_windows_of_away_165(uuid[]) RENAME TO ob1_windows_of`); }
+    assert(Array.isArray(without) && without[0].validity?.window?.closed_by === B && without[0].validity?.state === "superseded",
+      `the validity read answers with its window where ob1_windows_of is gone: the rule is written out in its body (${typeof without === "string" ? without : J(without[0]?.validity?.window)})`);
     const ghost = "00000000-0000-4000-8000-0000000001a4";
     const withWindow = await read([A, B, ghost]);
     const ruleA = await win(A);

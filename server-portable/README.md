@@ -768,17 +768,22 @@ field. `plan_context`'s hits carry none (SMD-5233), nor do `search` and
 `search_thoughts`, `search_thoughts_keyword`, `list_thoughts` and `fetch` give
 each result its `window`, migration 182's reading of the valid window 179 put
 on the row: `from` (its stated start, else when it was captured), `until`
-(when it stopped holding, null while open) and `closedBy` (the thought whose
-start closed it: the earliest-starting thought whose pointer names it, where
-`supersededBy` names the newest; null while open). A closed window is a label:
+(when it stopped holding, null while open, never before `from`) and
+`closedBy` (the thought it closed at: the earliest-starting thought whose
+pointer names it, ties by the lower id, where `supersededBy` names the
+newest; null while open). A closed window is a label:
 the thought is returned all the same, and nothing ranks by it. Over MCP a
 closed window adds `⚠ Expired <when> — closed by <id>` after the Superseded
-line, and `fetch` starts its title `[expired <when>]` after the other marks.
+line (`⚠ Valid until` where the end is still to come), and `fetch` starts its
+title `[expired <when>]` (or `[valid until <when>]`) after the other marks.
+`fetch` and `search_thoughts_keyword` carry no `supersededBy`: there
+`closedBy` is the thought the window closed at, not the current replacement.
 The window closes at sleep's next window pass after a pointer is set, not with
 the write, so a thought superseded since reads an open window until then; one
 whose pointers were cleared reads a closed window with no `closedBy`, and the
-line says the pass reopens it. One read a page, after the page's own
-(`ob1_windows_of`, which `validity` reads too); where it fails every result
+line says no thought names it (the pass reopens it; an end written by hand is
+never queued). With sleep off no window closes. One read a page, after the
+page's own (`ob1_windows_of`, whose rule `validity` writes out); where it fails every result
 carries `window: null`, the log says why once a reason, and over MCP the page
 says windows were not read (`[window not read]` in `fetch`'s title).
 `plan_context`'s hits and `search`'s results carry none. `validity` carries

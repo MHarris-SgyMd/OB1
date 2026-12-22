@@ -22,30 +22,44 @@
 --      created_at; ties by id), as ob1_window_close_of (179) takes the close
 --      from. Not 068's ob1_superseded_by, which names the newest: a label
 --      that said "closed by" the newest would name a thought that started
---      after the window closed. NULL while the window is open. The one rule
---      for the server's labels (store-sql.ts's windowsAmong) and for
---      thought_validity, so the two never disagree.
+--      after the window closed. NULL while the window is open. The rule the
+--      server's labels read (store-sql.ts's windowsAmong).
 --   2. thought_validity, carried whole from 165, with each found thought's
---      validity carrying `window`: {from, until, closed_by}, read by (1).
---      A field beside the state, as 165's partly settled mark is: no state,
---      found level or record reads it. Today a window closes only where a
---      pointer names the thought, which reads superseded already; whether a
---      stated end with no pointer (PR 3) leaves a thought out of the eligible
---      read is PR 3's to decide.
+--      validity carrying `window`: {from, until, closed_by}, by (1)'s rule
+--      written out in the body, so the read needs no function beside the
+--      thoughts it must read anyway (review pass 1: calling (1), a brain
+--      whose function was dropped or closed to the role failed every
+--      validity and revalidate call, where the pages answer `window: null`).
+--      test-schema holds the two to one answer. A field beside the state, as
+--      165's partly settled mark is: no state, found level or record reads
+--      it. A window is closed by sleep's pass where a pointer names the
+--      thought, which then reads superseded already; whether a stated end
+--      with no pointer (PR 3) leaves a thought out of the eligible read is
+--      PR 3's to decide.
+--
+-- THE WINDOW'S EDGES
+--   `until` is never before `from` (179's clamp): where every thought
+--   naming it began before it did, its window closes where it opened, a
+--   window of no length, and closed_by's start is before `until`. With
+--   sleep off, no window closes.
 --
 -- THE LAG
 --   The window is the pass's (179): it closes at sleep's next idle poll or
 --   period start after a pointer moves, not with the write. Until then a
 --   thought reads superseded with an open window, or, a pointer cleared,
 --   unsuperseded with a closed one and no closed_by. closed_by is read at
---   the call from the pointers standing then: a pointer moved since the pass
---   names its new superseder. Preflight's `window pass` row warns when a
---   queued thought is a day old.
+--   the call from the pointers standing then: a pointer moved since the
+--   pass, or the earliest superseder deleted, names a thought other than the
+--   one `until` came from. An end written by hand with no pointer is never
+--   queued, so it stays closed with no closed_by. Preflight's `window pass`
+--   row warns when a queued thought is a day old.
 --
 -- WHO READS
 --   No grant changes. Both functions are SECURITY INVOKER and read thoughts
 --   alone, which every role that reads a thought holds; PUBLIC executes the
---   new one, as it does the brain's other read functions.
+--   new one, as it does the brain's other read functions. Preflight's
+--   validity row warns where it is missing or closed to the server's role:
+--   every page then carries `window: null`.
 --
 -- SAFETY
 --   One function added and one redefined with its signature unchanged. No
@@ -138,7 +152,7 @@ AS $$
 $$;
 
 COMMENT ON FUNCTION ob1_windows_of(uuid[]) IS
-  'Each thought asked for that stands, with its valid window (SMD-2011): valid_from, else created_at (Work 6''s default, stated where the window is read); valid_until, NULL while open; closed_by, the earliest-starting thought (valid_from, else created_at; ties by id) whose supersedes names it, the one ob1_window_close_of takes the close from (not 068''s newest), NULL while the window is open. A thought not found has no row. The window lags its pointer until sleep''s window pass runs (179), and closed_by is read from the pointers standing at the call. The one rule for the server''s labels and for thought_validity. STABLE, SECURITY INVOKER. Migration 182 / SMD-2011.';
+  'Each thought asked for that stands, with its valid window (SMD-2011): valid_from, else created_at (Work 6''s default, stated where the window is read); valid_until, NULL while open; closed_by, the earliest-starting thought (valid_from, else created_at; ties by id) whose supersedes names it, the one ob1_window_close_of takes the close from (not 068''s newest), NULL while the window is open. A thought not found has no row. until is never before from: where the thoughts naming it all began earlier, the window closes where it opened. The window lags its pointer until sleep''s window pass runs (179), and closed_by is read from the pointers standing at the call, so until then it can be null on a closed window or name a thought other than the one until came from. The rule the server''s labels read; thought_validity writes the same rule out. STABLE, SECURITY INVOKER. Migration 182 / SMD-2011.';
 
 -- ---------------------------------------------------------------------------
 -- 2. thought_validity — 165's body, carried whole, with the window
@@ -601,12 +615,18 @@ BEGIN
     -- (SMD-2011, migration 182). The thought's valid window, beside its
     -- validity state as the partly settled mark is, and moving none: no
     -- state, found level or record reads it. ob1_windows_of's rule, the
-    -- one the server's labels read: from (valid_from, else created_at),
-    -- until (NULL while open) and closed_by (the earliest-starting thought
-    -- whose pointer names it). It lags the pointer until sleep's window
-    -- pass runs (179). Null where the row went between the two reads.
-    SELECT jsonb_build_object('from', w.valid_from, 'until', w.valid_until, 'closed_by', w.closed_by)
-      INTO v_window FROM ob1_windows_of(ARRAY[v_id]) w;
+    -- one the server's labels read, written out here so the read needs no
+    -- function beside thoughts (review pass 1): from (valid_from, else
+    -- created_at), until (NULL while open) and closed_by (the
+    -- earliest-starting thought whose pointer names it, ties by id).
+    -- test-schema holds the two to one answer. It lags the pointer until
+    -- sleep's window pass runs (179). Null where the row went between the
+    -- two reads.
+    SELECT jsonb_build_object('from', COALESCE(t.valid_from, t.created_at), 'until', t.valid_until,
+             'closed_by', CASE WHEN t.valid_until IS NULL THEN NULL
+                               ELSE (SELECT s.id FROM thoughts s WHERE s.supersedes = t.id
+                                      ORDER BY COALESCE(s.valid_from, s.created_at), s.id LIMIT 1) END)
+      INTO v_window FROM thoughts t WHERE t.id = v_id;
 
     v_out := array_append(v_out, jsonb_build_object(
       'id', v_id, 'found', true,
@@ -682,4 +702,4 @@ END;
 $$;
 
 COMMENT ON FUNCTION thought_validity(uuid[]) IS
-  'A thought''s state on three axes, read from the records that already exist (docs/claim-validity.md, rows 1 to 7 and 9 to 11; migration 149 / SMD-3887). Up to 100 distinct ids (a repeat answered once; over the cap refused whole, TOO_MANY; NULL NO_IDS), answered in the order first given (a list over ten times the cap refused before de-duplication; a role that cannot read thoughts NOT_READABLE): {ok, cap, thoughts:[{id, found:false, forgotten (true, false, or null when the ledger could not be read), forgotten_at, unread} | {id, found:true, version:{fingerprint (the stored key, else the text''s, as 061 and 067 read it), seq}, validity:{state, found, records, settled, window}, review:{state, records}, freshness:{state, kinds, records}, unread}]}. Validity: superseded (068''s ob1_superseded_by), contested (a pending proposal on it as the falling side, both texts as judged; a corrected verification whose checkpoint reads current or unmatched), unresolved (a pending proposal on it as the falling side with a text moved since judged, or a stale one; a corrected verification at an earlier checkpoint, a stale stored key among them; a checkpoint is current only at the text''s own key), supported (an active citation whose source stands and, one level deep, is not superseded or challenged), else unchallenged; unknown when a record kind the role could not read could have set a state above the one found, or a corrected checkpoint could not be placed without the log. Review: pending, decided, checked, unchecked, none; unknown when proposals or verifications were not read. Freshness: over the lineage rows naming it whose artifact still stands, the worst of stale, requested, legacy, current, or none; an orphaned row (067''s test) listed as orphaned and not read; a pass-settled rejection read, a key''s decision not; a source: pass''s extraction kept on a moved text, as 067''s entities arm keeps it; a kind''s moved from its stale rows; a relation''s judge number carried; no_pool on a stale or requested kind no pool re-runs; unknown when lineage, proposals or facets were not read. Judges'' numbers carry calibrated:false. STABLE, SECURITY INVOKER: it reads what the caller may, and names in unread what it may not. Labels only; ranks nothing. Migration 149 / SMD-3887. Since migration 154 (SMD-4446) a settled part''s lineage row (151) is read by its part''s status: pending or stale it stands, stale it reads requested, a reviewer''s decision is history and not read, and with no part it is listed as orphaned; a role that may not read settled_parts has part in unread, and freshness unknown for a thought such a row names. Since migration 165 (SMD-4446) validity carries settled beside its state: {total, parts:[{part, group, word, other, other_is, accepted_at, edited, shown_by_in_text}]}, the accepted settled parts standing on the thought as settled_parts_on (164) reads them, at most 3 in the order its text says them with total counting them all (fetch shows more of a thought''s, each with its words); {total:0, parts:[]} with none, and null where the role may not read settled_parts (part in unread) or where that read could not be run (part read; the envelope''s settled_unread then gives the SQLSTATE and the message: a function away, EXECUTE refused, or a lock not granted in that read''s 200 ms). It is a mark beside the state and moves none: the state is as it reads, a superseded thought with a part superseded. Since migration 182 (SMD-2011) validity carries window beside its state: {from (valid_from, else created_at), until (null while open), closed_by (the earliest-starting thought whose supersedes names it; null while open)}, as ob1_windows_of reads it; null where the row went during the call. It moves no state, and lags its pointer until sleep''s window pass runs (179).';
+  'A thought''s state on three axes, read from the records that already exist (docs/claim-validity.md, rows 1 to 7 and 9 to 11; migration 149 / SMD-3887). Up to 100 distinct ids (a repeat answered once; over the cap refused whole, TOO_MANY; NULL NO_IDS), answered in the order first given (a list over ten times the cap refused before de-duplication; a role that cannot read thoughts NOT_READABLE): {ok, cap, thoughts:[{id, found:false, forgotten (true, false, or null when the ledger could not be read), forgotten_at, unread} | {id, found:true, version:{fingerprint (the stored key, else the text''s, as 061 and 067 read it), seq}, validity:{state, found, records, settled, window}, review:{state, records}, freshness:{state, kinds, records}, unread}]}. Validity: superseded (068''s ob1_superseded_by), contested (a pending proposal on it as the falling side, both texts as judged; a corrected verification whose checkpoint reads current or unmatched), unresolved (a pending proposal on it as the falling side with a text moved since judged, or a stale one; a corrected verification at an earlier checkpoint, a stale stored key among them; a checkpoint is current only at the text''s own key), supported (an active citation whose source stands and, one level deep, is not superseded or challenged), else unchallenged; unknown when a record kind the role could not read could have set a state above the one found, or a corrected checkpoint could not be placed without the log. Review: pending, decided, checked, unchecked, none; unknown when proposals or verifications were not read. Freshness: over the lineage rows naming it whose artifact still stands, the worst of stale, requested, legacy, current, or none; an orphaned row (067''s test) listed as orphaned and not read; a pass-settled rejection read, a key''s decision not; a source: pass''s extraction kept on a moved text, as 067''s entities arm keeps it; a kind''s moved from its stale rows; a relation''s judge number carried; no_pool on a stale or requested kind no pool re-runs; unknown when lineage, proposals or facets were not read. Judges'' numbers carry calibrated:false. STABLE, SECURITY INVOKER: it reads what the caller may, and names in unread what it may not. Labels only; ranks nothing. Migration 149 / SMD-3887. Since migration 154 (SMD-4446) a settled part''s lineage row (151) is read by its part''s status: pending or stale it stands, stale it reads requested, a reviewer''s decision is history and not read, and with no part it is listed as orphaned; a role that may not read settled_parts has part in unread, and freshness unknown for a thought such a row names. Since migration 165 (SMD-4446) validity carries settled beside its state: {total, parts:[{part, group, word, other, other_is, accepted_at, edited, shown_by_in_text}]}, the accepted settled parts standing on the thought as settled_parts_on (164) reads them, at most 3 in the order its text says them with total counting them all (fetch shows more of a thought''s, each with its words); {total:0, parts:[]} with none, and null where the role may not read settled_parts (part in unread) or where that read could not be run (part read; the envelope''s settled_unread then gives the SQLSTATE and the message: a function away, EXECUTE refused, or a lock not granted in that read''s 200 ms). It is a mark beside the state and moves none: the state is as it reads, a superseded thought with a part superseded. Since migration 182 (SMD-2011) validity carries window beside its state: {from (valid_from, else created_at), until (null while open), closed_by (the earliest-starting thought whose supersedes names it; null while open)}, as ob1_windows_of reads it; null where the row went during the call. It moves no state, and lags its pointer until sleep''s window pass runs (179). The body writes the rule out and calls no function for it.';
