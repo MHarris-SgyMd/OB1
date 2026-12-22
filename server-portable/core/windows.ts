@@ -1,5 +1,5 @@
 // The valid window on each result (SMD-2011 PR 2a): search_thoughts', search_thoughts_keyword's, list_thoughts' and
-// fetch's results each carry `window`, {from, until, closedBy}, as migration 181's ob1_windows_of reads it, the rule
+// fetch's results each carry `window`, {from, until, closedBy}, as migration 182's ob1_windows_of reads it, the rule
 // thought_validity reads too. `from` is the thought's valid_from, else its created_at (Work 6's default, said where
 // the window is read); `until` is when it stopped holding, null while open; `closedBy` is the earliest-starting
 // thought whose supersedes names it, the one the close was taken from (179's ob1_window_close_of), not 068's newest,
@@ -10,7 +10,7 @@
 // since reads `supersededBy` with an open window until then, and one whose pointer was cleared reads a closed window
 // with no `closedBy`.
 //
-// Best-effort, as the other labels are: a read that fails (a brain before 181 among them) gives every result
+// Best-effort, as the other labels are: a read that fails (a brain before 182 among them) gives every result
 // `window: null`, and the log says why, once a reason until a read succeeds. It labels and never ranks.
 
 import { labelReadAgain, labelUnreadOnce, type ThoughtStore, type ThoughtWindow } from "../store.ts";

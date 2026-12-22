@@ -56,7 +56,7 @@ export const PART_DECISIONS_FILE = "171_part_decisions.sql";
  * the partly settled file's read whole with the window beside the validity state, and adds ob1_windows_of, by whose
  * presence the remedy knows the file stands. test-preflight reads the name from the tree.
  */
-export const WINDOW_READS_FILE = "181_window_reads.sql";
+export const WINDOW_READS_FILE = "182_window_reads.sql";
 /**
  * 046's rule — the kind from the key, never the payload — stands when the audit
  * trigger's body carries its sentinel (046) or calls ob1_append_thought_event

@@ -101,10 +101,10 @@ export type ValidityFound = {
    * `settledUnread` to say, in words (review pass 4): absent here does not mean "none", as it does on fetch.
    */
   /**
-   * `window` is the thought's valid window (migration 181, SMD-2011 PR 2a), as the search and list pages and fetch
+   * `window` is the thought's valid window (migration 182, SMD-2011 PR 2a), as the search and list pages and fetch
    * label it (store.ts's ThoughtWindow): from, until (null while open) and closedBy. Beside the state, as the mark is,
    * moving none. Null: the thought went during the call. Absent: the brain's read carries no window, a
-   * thought_validity from before 181.
+   * thought_validity from before 182.
    */
   validity: { state: ValidityState; found: Exclude<ValidityState, "unknown">; records: ValidityRecord[]; settled?: ValidityPart[] | null; settledMore: number; window?: ThoughtWindow | null };
   review: { state: ReviewState; records: ValidityRecord[] };
@@ -175,8 +175,8 @@ function markOf(v: unknown, what: string): { settled?: ValidityPart[] | null; se
 }
 
 /**
- * 181's `validity.window` as the field the pages give (store.ts's ThoughtWindow): absent (a thought_validity from
- * before 181) left out; null kept; else {from, until, closed_by}, each time put in the API's form, checked whole.
+ * 182's `validity.window` as the field the pages give (store.ts's ThoughtWindow): absent (a thought_validity from
+ * before 182) left out; null kept; else {from, until, closed_by}, each time put in the API's form, checked whole.
  */
 function windowOf(v: unknown, what: string): { window?: ThoughtWindow | null } {
   if (v === undefined) return {};
