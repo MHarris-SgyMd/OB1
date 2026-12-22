@@ -6,7 +6,7 @@
 
 import { REAPPLY_COMMAND } from "../../../db/plan-config.mjs";
 import type { ReembedDown } from "../../brain-info.ts";
-import { restartCommand, startRefusalRemedy } from "../../../db/config.mjs";
+import { restartCommand, startRefusalRemedy } from "../../../db/pass-remedies.mjs";
 
 /** The sleep scheduler's passes waiting at their start for the provider (SMD-2752), or mid-pass for one that stopped answering (SMD-2905), as its `sleep` and `consolidate pass` rows both say them. */
 export const providerWaitWords = (passes: readonly string[], midPass = false) => `${passes.map((p) => (p === "reembed" ? "re-embed" : p)).join(" and ")} waiting for the provider ${midPass ? "mid-pass" : `at ${passes.length > 1 ? "their" : "its"} start`}`;

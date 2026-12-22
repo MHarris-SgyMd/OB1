@@ -15,6 +15,7 @@ import { FINDING_KINDS, FINDING_STATUSES, PRIORITY_KINDS } from "../priority-kin
 import { VERIFY_STATUSES } from "../deliverables.ts";
 import { VALIDITY_CAP, VALIDITY_PARTS } from "../validity.ts";
 import { DEPENDENTS_DEFAULT, DEPENDENTS_MAX, SUPPORT_COVERAGE, SUPPORT_ENTRIES_MAX, SUPPORT_RELATIONS } from "../support.ts";
+import { IMPACT_DEPTH_DEFAULT, IMPACT_DEPTH_MAX, IMPACT_LIMIT_DEFAULT, IMPACT_LIMIT_MAX, IMPACT_WORK_DEFAULT, IMPACT_WORK_MAX } from "../impact.ts";
 import { subjectRepoValid } from "../subject-repo.ts";
 import { MENTION_LIMITS, MENTION_ROLES, MENTION_SOURCE_RE, MENTION_TYPES, mentionNameLength } from "../mentions.ts";
 import { isoTime } from "./since.ts";
@@ -1420,8 +1421,8 @@ export const SPECS = {
       "Without: every ticket's open approvals, the newest first, 1000 a page; `truncated` and `nextBeforeSeq` when more are open, read with `before_seq` set to it. " +
       "Each approval: its ticket, hashes, policy, reasons, decider (name, agent id, kind, whether declared), when it was approved and when and why it closed (replaced or withdrawn), " +
       "`live` (open, its agent a decider now and holding a key not revoked, and for a decider not of operator kind its text's provenance trusted) with `notLive` saying why not (`untrusted_text` among them), `matchesCopy` (its hashes equal the brain's copy now), " +
-      "and for a decider not of operator kind `textClass` (trusted, outside or unknown) and `textUnchecked`, the commits and pull requests that class rests on, which the runner is to check before it takes the ticket (SMD-5001 PR 3: nothing checks them yet). " +
-      "The runner takes a ticket only with a live approval whose hashes match the ticket's text in Linear and, for an agent's approval, is to take it only once it has checked each of `textUnchecked` (a commit on main, a pull request merged and the maintainer's): until that check lands, a runner must not take a ticket whose agent approval lists any. A withdrawn declaration, or an agent's last key revoked, suspends its approvals until it is declared again or holds a key again. " +
+      "and for a decider not of operator kind `textClass` (trusted, outside or unknown) and `textUnchecked`, the commits and pull requests that class rests on, which the runner is to check before it takes the ticket (SMD-5001 PR 3: the runner's dry run checks them; nothing gates on them until SMD-5002). " +
+      "The runner takes a ticket only with a live approval whose hashes match the ticket's text in Linear and, for an agent's approval, is to take it only once it has checked each of `textUnchecked` (a commit on main, a pull request merged into main and opened under the maintainer's login): until the selection checks them (SMD-5002), a runner must not take a ticket whose agent approval lists any. A withdrawn declaration, or an agent's last key revoked, suspends its approvals until it is declared again or holds a key again. " +
       "Refused: a malformed ticket key, or `before_seq` given with `ticket` (REFUSED_APPROVAL_INPUT).",
     annotations: { readOnlyHint: true },
     inputSchema: {
@@ -1441,10 +1442,10 @@ export const SPECS = {
       "A record of hashes the copy never holds counts for nothing an approval reads: once board-sync has copied the ticket, check ticket_text_provenance, whose records say `matchesCopy`. " +
       "Without a way to compute sha256, name no hashes: record once board-sync has copied the ticket, and check the reply's `linearUpdatedAt` against the ticket's `updatedAt` in Linear. " +
       "Do so only when the last edit in Linear is your own: a record without hashes is your word on whatever board-sync copied, another's later edit included, and that check cannot tell. " +
-      "Source kinds: `thought` (a thought's id: trusted when the thought is at operator trust), `commit` (a sha, 7 to 40 hexadecimal digits) and `pr` (`12`, `#12` or `owner/repo#12`, never a URL), both recorded unchecked for the agent runner to check (SMD-5001 PR 3: nothing checks them yet), " +
+      "Source kinds: `thought` (a thought's id: trusted when the thought is at operator trust), `commit` (a sha, 7 to 40 hexadecimal digits) and `pr` (`12`, `#12` or `owner/repo#12`, never a URL), both recorded unchecked for the agent runner to check (SMD-5001 PR 3: the runner's dry run checks them; nothing gates on them until SMD-5002; its check can't say of a short sha or a bare number, so cite a full sha and `owner/repo#12`), " +
       "`ticket` (a ticket key: trusted when its own text is, one level deep); a ref of one of these four kinds in another shape, and a kind that is not ASCII letters and underscores, are refused (REFUSED_PROVENANCE_INPUT, sources). Any other kind (`url`, `comment`, an outside issue) is outside. " +
       "A text's class: trusted when an operator key's open record cites no source (the operator vouching for it); else outside when any open record is (an outside source, an agent key's record citing nothing, a writer of neither operator nor agent kind); trusted when at least one counts and none is outside; unknown when none counts. " +
-      "So a text you wrote from a conversation, citing nothing, is outside: only the operator's vouch makes it trusted; record it all the same, the conversation in `note`, so the record says what it drew on. " +
+      "So a text you wrote from a conversation, the maintainer's included, cites it as a source of its own kind (`conversation`, with who and when), which is outside: only the operator's vouch makes such a text trusted. A `note` counts for nothing: a conversation only in it, beside a trusted source, would read trusted. " +
       "An operator key vouches only on its person's word, once they have read this exact text; its record citing sources instead replaces its vouch for that text. " +
       "The answer gives the record, the text it names (with the copy's times when read from it), and the class with this record counted. The same record again is `unchanged` and writes nothing; another by your agent (any of its keys) of the same text replaces its open one. " +
       "Record only what you drew on: a record is your agent's word, and one outside source makes the text outside for every decider but the operator. " +
@@ -1556,6 +1557,31 @@ export const SPECS = {
     inputSchema: {
       id: UUID_ARG.describe("The source thought's id"),
       limit: z.number().int().min(1).max(DEPENDENTS_MAX).optional().default(DEPENDENTS_DEFAULT).describe(`Rows to give, 1 to ${DEPENDENTS_MAX} (default ${DEPENDENTS_DEFAULT})`),
+    },
+  },
+  // What correcting a thought touches (SMD-3897 PR 2, migration 177): every recorded dependency, walked down and paged.
+  thought_impact: {
+    title: "Thought Impact",
+    description:
+      "Read what correcting one thought touches: everything recorded as resting on it, walked down level by level, the open items first. " +
+      "The walk follows the edges a thought rests on another by: an active support record's entry (`via` support, with its `relation` and `set`), an active citation (`via` citation, `relation` its stance), derived_from on a thought with no support record (`via` derived_from), and a lineage row whose artifact is another thought (`via` its kind). Each thought is walked once, so a cycle ends. " +
+      "For this thought and every thought it lists, it lists the open items raised from it (`class` item, `via` origin, `relation` the status, any status) and each lineage row it fed (`class` artifact: its vector, chunks, entities, metadata or subject, a proposal, a page section, a settled part; `via` the kind, `producedBy` the pass, `legacy` for a backfilled row). This thought's judged relations and thread edges are listed as context, not as dependents (`class` relation, `id` the other thought, `restsOn` this one, `via` related, evolves or duplicate, `relation` newer or older: the other thought's side), and never followed. " +
+      "Entries come action-first: open and proposed items, then done and dropped ones, then thoughts, relations and artifacts, each by depth, then id. An exact entry (a support entry, a lineage row) names the fingerprint it rests on, and `version` says whether that is the one given as `fingerprint` (`replaced`: the version a correction replaces), the current one, or an earlier one; a loose entry (a citation, a derived_from, an item, a relation) names none. " +
+      `Bounds: \`max_depth\` levels, 1 to ${IMPACT_DEPTH_MAX} (default ${IMPACT_DEPTH_DEFAULT}); \`work_cap\` rows, 1 to ${IMPACT_WORK_MAX} (default ${IMPACT_WORK_DEFAULT}). \`complete\` is true when neither cut the walk and every record kind was read; \`cut\` says which did (depth: a thought at max_depth has dependents not walked; work: rows may follow that no page lists, open items among them, since within a level the walk takes thoughts before items — list_items with \`origin_thought\` reads a thought's items whole), and \`unread\` names the kinds the server's role cannot read, left out. \`counts\` count every row of the walk, not the page's; under a work cut, the rows found before the bound. ` +
+      `\`limit\` entries a page, 1 to ${IMPACT_LIMIT_MAX} (default ${IMPACT_LIMIT_DEFAULT}); when more follow the reply carries a \`cursor\`, passed as \`after\` with the same id, fingerprint and bounds. Each page walks again and continues after the cursor, so no entry repeats while the records stand still; one written or changed between pages may be missed, or listed again (an item whose status changed moves in the order). ` +
+      "Recorded dependencies only: a thought that only mentions this one records no dependency and is not listed, and instruction kinds (SMD-1721) are not built, so none is. Nothing is written and no model is called. " +
+      "An id that is no thought answers found false, `forgotten` true where the brain forgot it. Refused: a cursor that is not this tool's, or one made under another id, fingerprint or bounds (REFUSED_CURSOR, `reason` shape or filters); a fingerprint that is not 64 hex digits, or a bound out of range, by the input's own rule (REFUSED_INPUT over REST, 400). A brain before migration 177 faults it, the error naming thought_impact.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      id: UUID_ARG.describe("The thought's id"),
+      // Lower-cased, as revalidate's is and as every write of the brain's stores a key (016): 177 compares it exactly, so
+      // a client's upper-case hex would read every entry `earlier`, unsaid (review pass 2, undoing pass 1's keeping the
+      // case given). A key a write outside the brain's functions stored in capitals never reads `replaced`.
+      fingerprint: z.string().trim().toLowerCase().regex(/^[0-9a-f]{64}$/, "64 hex digits").optional().describe("The version a correction replaces, as its content fingerprint (a hit's or validity's `version.fingerprint`), in either case: an exact entry resting on it reads `replaced`"),
+      max_depth: z.number().int().min(1).max(IMPACT_DEPTH_MAX).optional().default(IMPACT_DEPTH_DEFAULT).describe(`Levels to walk, 1 to ${IMPACT_DEPTH_MAX} (default ${IMPACT_DEPTH_DEFAULT})`),
+      work_cap: z.number().int().min(1).max(IMPACT_WORK_MAX).optional().default(IMPACT_WORK_DEFAULT).describe(`Rows the walk may find, 1 to ${IMPACT_WORK_MAX} (default ${IMPACT_WORK_DEFAULT})`),
+      after: z.string().max(512).optional().describe("The previous page's `cursor`, given with the same id, fingerprint and bounds"),
+      limit: z.number().int().min(1).max(IMPACT_LIMIT_MAX).optional().default(IMPACT_LIMIT_DEFAULT).describe(`Entries a page, 1 to ${IMPACT_LIMIT_MAX} (default ${IMPACT_LIMIT_DEFAULT})`),
     },
   },
   item_history: {

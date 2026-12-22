@@ -47,7 +47,7 @@ import { homedir, hostname, tmpdir, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { KEY_FILES, RUNNER_DIR, approvalLine, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, spawner, startFlagsProblem, type SpawnImpl } from "./dry-run.ts";
+import { KEY_FILES, RUNNER_DIR, approvalLine, masker, noRedirect, parseConfig, privateDirProblem, readKey, readOwnedFile, riskyEnv, spawner, startFlagsProblem, streamEnded, type SpawnImpl } from "./dry-run.ts";
 import { GIT_SAFE, TIME_LIMITS, gitEnv, readBoard, type Board, type Config, type Fetch, type Runner } from "./facts.ts";
 import { isRateLimited, linearClient, strict, type Gql } from "../../db/linear-api.ts";
 import { ticketProblem, type BriefTicket } from "./brief.ts";
@@ -380,13 +380,6 @@ function stateLines(state: string, runnerDir: string, fold: Fold): { lines: stri
 export type RunMachine = Pick<typeof import("./run-machine.ts"), "project">;
 
 /**
- * `Io.outDone` for a real stream: the stream ended, and its end waited for. Ending it is what waits: measured on Bun
- * 1.4.3 with 3,000 records into a pipe, a write's own callback came back with the list cut at 131,072 bytes, and
- * the stream's end with all of it (review pass 1).
- */
-const streamEnded = (stream: { end: (done: () => void) => unknown }): (() => Promise<void>) => () => new Promise<void>((done) => { stream.end(() => done()); });
-
-/**
  * The run's machine, loaded for step 0's fold and for --states: install.ts `loadPackaged` of run-machine.ts from the
  * checkout this file is in, which checks the install's packages first when that checkout is `state`'s install; or
  * the self-check's stand-in (`Io.loadMachine`). Never throws: a load that does is a problem too, so no tick stops
@@ -421,6 +414,8 @@ async function statesLook(io: Io, state: string): Promise<number> {
   }
   const look = stateLines(state, io.runnerDir, machine.module.project);
   io.out(look.lines.join("\n"));
+  // Nothing goes to `out` after this: a pipe, a terminal or a socket would drop it silently, exit 0 (SMD-5579
+  // review pass 2).
   await io.outDone?.();
   return look.differ > 0 || look.unread > 0 ? 1 : 0;
 }
@@ -1123,7 +1118,7 @@ export type Io = {
   suitesPlan?: () => string;
   /** The run's machine, for step 0's fold and for --states (`loadMachine`: install.ts loadPackaged of run-machine.ts, unless the self-check gives its own; SMD-5374 PR 2). */
   loadMachine?: () => Promise<{ ok: true; module: RunMachine } | { ok: false; problem: string }>;
-  /** Resolves once everything `out` was given has left the process: --states waits for it before the exit (a pipe's buffer; review pass 1). The real one ends stdout (`processIo`), so `out` is not called after it; `err` may be. */
+  /** Resolves once everything `out` was given has left the process: --states and --plan wait for it before the exit (a pipe's buffer; review pass 1, SMD-5579). The real one ends stdout (`processIo`), so `out` is not called after it; `err` may be. */
   outDone?: () => Promise<void>;
   out: (s: string) => void;
   err: (s: string) => void;
@@ -1224,7 +1219,8 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
   const suitesLine = mode === "plan" ? (io.suitesPlan ?? suitesPlanLine)() : "";
 
   // Both modes hold the bare repository from here to their end (lockBareRepo): --execute for its whole run, --plan
-  // while it reads and fetches. Released when main returns; the kernel drops it if the process ends first.
+  // while it reads and fetches. Released when main returns, or by --plan before it waits for its output (SMD-5579);
+  // the kernel drops it if the process ends first.
   const lock = lockBareRepo(bareRepo);
   if (!lock.ok) return refuse(lock.problem);
   try {
@@ -1271,6 +1267,13 @@ async function mainIn(io: Io, made: string[]): Promise<number> {
         "",
         `--plan only: no session, no claim, no Linear write, no spend, no sweep (the bare repo's one write is the fetch of main). --execute claims, runs the sessions (~${usd(cfg.limits.workerUsd + cfg.limits.reviewUsd)}) and hands back; ${publishing ? (publishLines.some((l) => l.includes(" NO — ")) ? "with --publish, it would be refused until what is marked NO above is put right." : "with --publish, a run that passes the gate pushes its branch and opens a draft PR instead, keeping its claim.") : "no PR (--publish publishes)."}`,
       ].join("\n")));
+      // The plan prints the ticket's Verify items and named ids whole, and neither their count nor their length has
+      // a bound: its output is waited for before the exit (SMD-5579). (Its open runs are one line of ten at most.)
+      // The bare repository is let go first (a release is safe twice), so a reader that never reads holds the
+      // plan's exit, not a tick's run. Nothing goes to `out` after the wait: a pipe, a terminal or a socket would
+      // drop it silently, exit 0 (review pass 2).
+      lock.release();
+      await io.outDone?.();
       return 0;
     }
 
@@ -1598,7 +1601,8 @@ export async function runTaken(env: ExecEnv, taken: Taken, zero: ReconcileResult
 /**
  * The real process's `Io`, for three starts: this file's start block, tick.ts's, and a self-check's script that starts
  * the look as the real start does, on directories of its own (review pass 2: no row held that the real start waits
- * for its output). Its `outDone` ends stdout; only --states calls it, so a tick's stdout is never ended.
+ * for its output). Its `outDone` (dry-run.ts `streamEnded`) ends stdout; only --states and --plan call it, each as its
+ * last word, so a tick's stdout is never ended.
  */
 export function processIo(): Io {
   const { stdout, stderr } = process;

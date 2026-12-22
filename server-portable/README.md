@@ -2634,12 +2634,13 @@ reach it, each over REST and MCP alike:
   approval's answer carries the class as `provenance`. In the read, such an approval is
   not live (`untrusted_text`) while its text is not trusted, and shows `textClass` and
   `textUnchecked`, the commits and pull requests the class rests on, which the runner
-  is to check before it takes the ticket (SMD-5001 PR 3; nothing checks them yet). An
-  operator's approval reads no provenance. Applying 176 leaves every agent approval given
-  before it not live, its text having no record, until a record makes the text trusted
-  (`record_ticket_text`, below: the operator's vouch, or a record citing trusted sources);
-  the operator's own approval of the ticket is live meanwhile. In the read, a decider's
-  kind is the lower of the kind stored on the approval and the kind now.
+  is to check before it takes the ticket (SMD-5001 PR 3; the runner's dry run checks them;
+  nothing gates on them until SMD-5002). An operator's approval reads no provenance.
+  Applying 176 leaves every agent approval given before it not live, its text having no
+  record, until a record makes the text trusted (`record_ticket_text`, below: the
+  operator's vouch, or a record citing trusted sources); the operator's own approval of
+  the ticket is live meanwhile. In the read, a decider's kind is the lower of the kind
+  stored on the approval and the kind now.
 
 Their refusals:
 
@@ -2695,23 +2696,27 @@ and MCP alike (SMD-5001 PR 2):
   lower-cased, a ticket key upper-cased, a pull request's bare `#` dropped, so `#12` is
   `12`, and its `owner/repo` lower-cased; a control character in a ref a space). A
   `thought` counts when the thought is at operator trust; a `commit` or `pr` is recorded
-  unchecked, for the runner to check (SMD-5001 PR 3; nothing checks them yet); a `ticket`
-  counts when its own text is trusted, one level deep; any other kind is outside. 176
-  classes a ref of one of these four kinds in another shape outside; the server refuses it
-  instead (`REFUSED_PROVENANCE_INPUT`, `sources`), naming the shapes, so a pull request
-  given as its URL is said rather than tainting the text (a link is kind `url`). It
-  refuses as well a kind that is not ASCII letters and underscores (Postgres's `lower()`
-  folds some other letters onto ASCII ones where JavaScript's does not), and a ticket
-  citing itself, which 176 classes outside once the copy holds the text.
+  unchecked, for the runner to check (SMD-5001 PR 3; the runner's dry run checks them;
+  nothing gates on them until SMD-5002; its check can't say of a short sha or a bare
+  number, so cite a full sha and `owner/repo#12`); a `ticket` counts when its own text is
+  trusted, one level deep; any other kind is outside. 176 classes a ref of one of these
+  four kinds in another shape outside; the server refuses it instead
+  (`REFUSED_PROVENANCE_INPUT`, `sources`), naming the shapes, so a pull request given as
+  its URL is said rather than tainting the text (a link is kind `url`). It refuses as well
+  a kind that is not ASCII letters and underscores (Postgres's `lower()` folds some other
+  letters onto ASCII ones where JavaScript's does not), and a ticket citing itself, which
+  176 classes outside once the copy holds the text.
 - **The class.** `trusted` by the operator when an operator key's open record cites no
   source, whatever any other record says; otherwise `outside` when any open record is (an
   outside source, an agent key's record citing nothing, a writer of neither kind),
   `trusted` when at least one counts and none is outside, `unknown` when none counts. A
   writer's kind is the lower of the kind stored on its record and its kind now, and a
   writer whose keys are all revoked counts only when its record is outside. So a text an
-  agent wrote from a conversation, citing nothing, is outside: only the operator's vouch
-  makes it trusted, and the agent's record still says what it drew on (in `note`). An
-  operator key vouches on its person's word, once they have read the exact text.
+  agent wrote from a conversation cites it as a source of its own kind (`conversation`),
+  which is outside: only the operator's vouch makes it trusted. A `note` counts for
+  nothing, so a conversation named only there, beside a trusted source, would read
+  trusted. An operator key vouches on its person's word, once they have read the exact
+  text.
 - **Who may write.** A key with write scope; to record, its agent must hold a key not
   revoked (`REFUSED_NO_ACTIVE_KEY`), and a withdrawal asks no such thing. The envelope
   states the write scope as the approvals' does. The same record again is `unchanged`;
@@ -2928,6 +2933,62 @@ argument writes it and two tools read it, over REST and MCP alike:
   capture group holds every table they read. Nothing else fails. Preflight's `support` row
   checks the functions and the view, and the grant: before 173 a skip, a function or the
   view missing where 173 stands a failure.
+
+### What correcting a thought touches (SMD-3897)
+
+Everything recorded as resting on a thought, walked down and paged (migration 177,
+`thought_impact`; db/README.md says what the walk follows and how it is bounded). One
+read, over REST and MCP alike:
+
+| Tool | REST | Group | Answers |
+| --- | --- | --- | --- |
+| `thought_impact` | `GET /v1/thoughts/{id}/impact?fingerprint=&max_depth=&work_cap=&after=&limit=` | read | `{found, thoughtId, fingerprint, replaced, maxDepth, workCap, complete, cut, reachedDepth, visited, rows, counts, unread, entries, cursor}`; `{found: false, forgotten}` for no thought |
+
+- **What it walks.** The edges a thought rests on another by are followed: a support
+  record's entry, a citation, `derived_from` on a thought with no record, and a lineage
+  row whose artifact is a thought. For each thought it reaches it lists the open items
+  raised from it, any status, and the lineage rows it fed; the root's judged relations
+  and thread edges are listed as context, not as dependents, and never followed: a
+  relation's `id` is the other thought, its `restsOn` the one asked about, and its
+  `relation` whether the other is the newer or the older. Each entry is `{class,
+  depth, id, restsOn, via, relation, set, exact, fingerprint, version, recordId, legacy,
+  producedBy}`, `class` one of item, thought, relation and artifact.
+- **Action-first.** Open and proposed items, then done and dropped ones, then thoughts,
+  relations and artifacts, each by depth, then id. An exact entry's `version` says
+  whether it rests on the version given as `fingerprint` (`replaced`, the one a
+  correction replaces), the current one, or an earlier one.
+- **Bounded, and said.** `max_depth` 1 to 10 (5 by default), `work_cap` 1 to 10,000 rows
+  (10,000, the most, by default: past it the walk is cut). `complete` is true when
+  neither cut the walk and every record kind was read; `cut` says which did; `unread`
+  names the kinds the server's role cannot read, left out. A work cut is spent in the
+  walk's order, thoughts before items within a level, so the level it cut loses its open
+  items before its thoughts: `list_items` with `origin_thought` reads a thought's items
+  whole. `counts` count every row of the walk, not the page's (under a work cut, the rows
+  found before the bound).
+- **Fingerprints.** `fingerprint` is taken in either case and lowered, as every write of
+  the brain stores a key and as `revalidate` reads one; 177 compares it exactly, so a key
+  a write outside the brain's functions stored in capitals never reads `replaced`. A
+  fingerprint in the answer that is not 64 hex digits (the database checks a stored key
+  only as text) reads null, as a lineage row's `producedBy` that is no pass key does.
+- **Paged by a cursor bound to its walk.** `limit` entries a page, 1 to 500 (100 by
+  default). The `cursor` carries 177's key with the walk it came from — the thought,
+  the fingerprint and both bounds — so one passed under another walk is refused
+  `REFUSED_CURSOR` (`reason` filters), one of no shape `reason` shape: 177 checks only a
+  key's shape, and a key read from another walk is shaped as one. Each page walks
+  again: no entry repeats while the records stand still, and one written or changed
+  between pages may be missed or listed again (an item whose status changed moves in
+  the order).
+- **Recorded dependencies only.** A thought that only mentions this one records no
+  dependency and is not listed; instruction kinds (SMD-1721) are not built, so none is.
+  The reply's text says so on every answer. Nothing is written and no model is called.
+- An id that is no thought answers found false, `forgotten` true for a forgotten one. A
+  capture-only key is refused, as for every read (403). A brain before 177 faults the
+  tool, naming `thought_impact`. Preflight's `impact` row checks both functions and
+  which tables the walk reads the server's role may SELECT: before 177 a skip, a
+  function missing where the ledger records 177 a failure, thoughts unreadable a warning
+  that the tool faults, another table unreadable a warning naming what the answer leaves
+  out. A role holding the capture group alone reads every table but `open_items`, which
+  the items group grants.
 
 ## Where a tool's logic lives (SMD-2283)
 

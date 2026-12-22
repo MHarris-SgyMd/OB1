@@ -95,6 +95,7 @@ export const CALLS = {
   revalidate: (c, p, i) => c.revalidate(p, i),
   thought_support: (c, p, i) => c.thoughtSupport(p, i),
   thought_dependents: (c, p, i) => c.thoughtDependents(p, i),
+  thought_impact: (c, p, i) => c.thoughtImpact(p, i),
   list_items: (c, p, i) => c.listItems(p, i),
   agenda: (c, p, i) => c.agenda(p, i),
   plan_context: (c, p, i) => c.planContext(p, i),

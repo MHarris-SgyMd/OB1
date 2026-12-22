@@ -938,6 +938,19 @@ export async function selfCheck(): Promise<number> {
     const planText = planOut.join("\n");
     await ok(() => planned.code === 0 && planText.includes("publish:  a draft PR into main as ob1-agent-runner[bot]") && planText.includes(`${BRANCH} is not on GitHub`) && planText.includes("linear:   NO —") && planText.includes("draft → In Review") && planText.includes("with --publish, it would be refused until what is marked NO above is put right") && !planText.includes("a run that passes the gate pushes"), "--plan --publish prints what the reads found, a refusal as NO, its last line saying a run would be refused, and refuses nothing for it");
     await ok(() => planText.includes("step 0:   no run records yet"), "the plan says what step 0 would find: here, no run records yet (cut 3b-3d)");
+    // What the plan printed is waited for, once, after it is out and before it returns (SMD-5579): it prints the
+    // ticket's Verify items and named ids whole, with no bound on either. The stand-in is done a turn later, so a plan
+    // that only calls it, and doesn't wait, returns before it is. While it waits the bare repository is free: a reader
+    // that never reads holds the plan's exit, not a tick's run.
+    const planWaited: string[] = [];
+    const planWaitOut: string[] = [];
+    const planWait = await liveDrive({ argv: ["--ticket", "SMD-9", "--plan", "--publish"], stateDir: planState, git: stubGit().git, out: planWaitOut, rules: [rule("draft", "In Review")], outDone: async () => {
+      const free = lockBareRepo(join(planState, "repo.git"));
+      if (free.ok) free.release();
+      await new Promise((later) => setTimeout(later, 5));
+      planWaited.push(`${planWaitOut.length} out, ${free.ok ? "the bare repository free" : "the bare repository HELD"}`);
+    } });
+    await ok(() => planWait.code === 0 && planWaited.join() === `${planWaitOut.length} out, the bare repository free` && planWaitOut.length > 0 && planWaitOut.join("\n").includes("--plan only:"), `--plan waits for what it printed to leave, once, after its last line is out and the bare repository let go, and returns only when that is done (SMD-5579; waited ${JSON.stringify(planWaited)})`);
     await ok(() => planText.includes("  suites:   the self-check's stand-in: no podman asked"), "the plan says what it found of podman, through the seam: no real podman is asked here (SMD-4998)");
     await ok(() => planText.includes(`limits:   ${limitsText(DEFAULT_LIMITS)} (the defaults)`) && planText.includes("runs the sessions (~$13)"), "the plan says the limits a run and the day are held to: here, the defaults (SMD-4963)");
     // What a run would run on (SMD-5250): the stub git answers every rev-parse with a's.

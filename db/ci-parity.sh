@@ -498,6 +498,7 @@ free_rows() {
   nodb .                 scripts/agent-runner/run-machine-check.ts --self-check
   nodb .                 scripts/agent-runner/brief-check.ts --self-check
   nodb .                 scripts/agent-runner/claims-check.ts --self-check
+  nodb .                 scripts/agent-runner/text-provenance-check.ts --self-check
   nodb .                 scripts/agent-runner/board-check.ts --self-check
   nodb .                 scripts/agent-runner/live-check.ts --self-check
   nodb .                 scripts/agent-runner/publish-check.ts --self-check

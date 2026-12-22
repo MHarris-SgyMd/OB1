@@ -12,9 +12,10 @@
  */
 
 import { readFileSync } from "node:fs";
-import { createHash } from "node:crypto";
+import pg from "pg";
+import { createHash, randomBytes } from "node:crypto";
 import { EMBEDDING_MODEL } from "../config.mjs";
-import { grantStatements } from "../grants.mjs";
+import { EXTRACTION_TRIGGER_WRITES, grantPresenceSql, grantStatements, grantedObjects, NAMED_ONLY_GRANT_GROUPS, PLAIN_GRANT_GROUPS, ROLE_GRANT_GROUPS, ROLE_GRANTS } from "../grants.mjs";
 import { stripSqlComments } from "../sql-rules.mjs";
 import { join } from "node:path";
 import { COLUMN_COMMENT_SQL, FUNCTION_COMMENT_SQL, TABLE_COMMENT_SQL } from "../test-support.ts";
@@ -27,7 +28,7 @@ import {
 } from "./support.ts";
 
 const db = await partBrain(import.meta.url);
-const { q, one, src, refused, reapply, functionsNamed, restoreShipped } = brainHelpers(db);
+const { q, one, src, refused, reapply, functionsNamed, restoreShipped, captureAs } = brainHelpers(db);
 
 console.log("\n[143] Migration 158: a work claim says whose move it is — work_claim_waits, one row a stamp, with its checks, its index and a guard that refuses every change; an unstamped claim read from its lease (a live week's lease as waiting on the maintainer, since unknown) or as unknown; the holder, with its key and token, stamping work or maintainer, with a note and the work it waits behind; a stamp no renewal (the lease, renewed_at and renewals as they were); a stamp that says nothing new not written; another key, another token or none refused CLAIM_NOT_YOURS; an operator key by its agent id parking and lifting, any other refused NOT_OPERATOR; a park standing over the holder's stamps until lifted; a week's lease read over a work stamp more than a day old; a caller not the holder answered, never raised at; a holder now ingested stamping; an ended claim taking no stamp; a malformed state or behind raising; a row written directly held by the guard; the claim's jsonb carrying no state; a re-apply keeping every stamp (SMD-4596)");
 {
@@ -6159,6 +6160,683 @@ console.log("\n[161] Migration 177: what correcting a thought touches (SMD-3897)
     // The lineage rows a thought's delete leaves (061 drops a thought's chunks, entities, vector and metadata rows alone).
     await db.exec(`DELETE FROM derivations WHERE produced_by LIKE '[161]%'`).catch(() => undefined);
     await db.exec(`DELETE FROM ob1_agents WHERE label LIKE '[161]%'`).catch(() => undefined);
+  }
+}
+
+console.log("\n[162] Migration 179: a thought's valid window on its row — valid_from and valid_until on thoughts with their check, the queue, its trigger, the rule, the pass, and the audit trigger and the projector carried with the window, each commented naming 179 and holding its sentinel; a pointer set at capture, by update_thought, by a reviewer's accept and by a raw write queues the older thought and the pass closes its window at the earliest start naming it, never before its own; moved when the earliest goes, reopened when none is left — an unlink, the lapse of a capture-scoped pointer, a delete of the newer thought; the window lagging its pointer until the pass runs; each close an update event of its own whose diff is the window alone, under the caller's actor, the row's text untouched; a raw write of the window an event, a capture's window projected; a row another transaction holds queued again, never waited on; a thought deleted counted gone; the limit refused out of range; the migration queueing every thought a pointer names; a re-apply keeping every window; a re-point reopening the thought it left; a superseder's start, or the thought's own, moving the close; a close leaving updated_at, a raw write of the window moving it and a replay writing the same stamp back; the queue's INSERT and the pass's grants carried; a held row queued again at its first time; a thought's repeats taken with it; the pass marking its own events whatever its caller's actor, and giving that actor back (SMD-2011)");
+{
+  type Pass = { taken: number; thoughts: number; closed: number; reopened: number; moved: number; unchanged: number; gone: number; held: number; queued: number };
+  const file = files.find((f) => /^\d{3}_valid_window\.sql$/.test(f)) ?? "no NNN_valid_window.sql";
+  const J = (v: unknown) => JSON.stringify(v);
+  const agent = async (seed: string, label: string, scope: string) => (await one<{ r: { agent_id: string } }>(`SELECT resolve_agent($1, $2, $3) AS r`, [seed.repeat(64), label, scope])).r.agent_id;
+  const PASS_ACTOR = { via: "db/sleep.ts", background: "windows" };
+  const pass = async (limit = 500): Promise<Pass> => {
+    let r: Pass | undefined;
+    await db.transaction(async (tx) => {
+      await tx.query(`SELECT set_config('ob1.actor', $1, true)`, [J(PASS_ACTOR)]);
+      r = (await tx.query<{ r: Pass }>(`SELECT ob1_close_windows($1::int) AS r`, [limit])).rows[0].r;
+    });
+    return r!;
+  };
+  /** Runs the pass until nothing is left queued, 20 times at most. */
+  const drain = async () => { for (let i = 0; i < 20 && (await pass(10000)).queued > 0; i++); };
+  const until = async (id: string) => (await one<{ u: string | null }>(`SELECT valid_until::text AS u FROM thoughts WHERE id = $1::uuid`, [id])).u;
+  /** Whether a thought's valid_until is exactly another's start (valid_from, else created_at). */
+  const closedAt = async (id: string, by: string) => (await one<{ ok: boolean }>(
+    `SELECT a.valid_until IS NOT DISTINCT FROM COALESCE(b.valid_from, b.created_at) AS ok FROM thoughts a, thoughts b WHERE a.id = $1::uuid AND b.id = $2::uuid`, [id, by])).ok;
+  /** Whether a thought's valid_until is its own created_at: a close held to its own start. */
+  const closedAtOwnStart = async (id: string) => (await one<{ ok: boolean }>(`SELECT valid_until = created_at AS ok FROM thoughts WHERE id = $1::uuid`, [id])).ok;
+  const updatedAt = async (id: string) => (await one<{ u: string }>(`SELECT updated_at::text AS u FROM thoughts WHERE id = $1::uuid`, [id])).u;
+  const queued = async (id: string) => (await one<{ n: number }>(`SELECT count(*)::int AS n FROM ob1_window_queue WHERE thought_id = $1::uuid`, [id])).n;
+  const lastEvent = async (id: string) => (await one<{ diff: Record<string, unknown>; actor_name: string | null; ctx: Record<string, unknown> | null; action: string }>(
+    `SELECT diff, actor_name, actor_context AS ctx, action FROM thought_audit WHERE thought_id = $1::uuid ORDER BY seq DESC LIMIT 1`, [id]));
+  const link = async (id: string, to: string | null, actor: Record<string, unknown>) =>
+    one(`SELECT update_thought($1::uuid, NULL, NULL, NULL, NULL, NULL, $2::jsonb, NULL, $3::jsonb, NULL)`, [id, J(actor), J({ supersedes: to })]);
+  const raised = async (sql: string, params: unknown[] = []) => { try { await db.query(sql, params); return "no raise"; } catch (e) { return (e as Error).message; } };
+  const cap = captureAs(162);
+  try {
+    await reapply(file.slice(0, 3));
+    // What the sections before this one queued, and the re-apply's backfill, drained first.
+    await drain();
+
+    // The shape: the columns and their check, the queue, its trigger, the rule and the pass, the two bodies carried.
+    const comment = async (sig: string) => (await one<{ c: string | null }>(FUNCTION_COMMENT_SQL, [sig])).c ?? "";
+    const cols = await q<{ c: string; t: string; n: string }>(`SELECT column_name AS c, data_type AS t, is_nullable AS n FROM information_schema.columns
+      WHERE table_name = 'thoughts' AND column_name IN ('valid_from', 'valid_until') ORDER BY 1`);
+    const check = (await one<{ d: string | null }>(`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conrelid = 'thoughts'::regclass AND conname = 'thoughts_valid_window_check'`))?.d ?? "";
+    const trg = (await one<{ d: string | null }>(`SELECT pg_get_triggerdef(oid) AS d FROM pg_trigger WHERE tgname = 'thoughts_window_queue' AND tgrelid = 'thoughts'::regclass`))?.d ?? "";
+    const tableNote = (await one<{ c: string | null }>(`SELECT obj_description('ob1_window_queue'::regclass, 'pg_class') AS c`)).c ?? "";
+    const colNotes = await q<{ c: string | null }>(`SELECT col_description('thoughts'::regclass, attnum) AS c FROM pg_attribute WHERE attrelid = 'thoughts'::regclass AND attname IN ('valid_from', 'valid_until')`);
+    const sigs = ["thoughts_queue_window()", "ob1_window_close_of(uuid)", "ob1_close_windows(integer)", "ob1_project_thought_event(uuid, vector, text, boolean)", "thoughts_write_audit()"];
+    const notes = await Promise.all(sigs.map(comment));
+    assert(J(cols) === J([{ c: "valid_from", t: "timestamp with time zone", n: "YES" }, { c: "valid_until", t: "timestamp with time zone", n: "YES" }])
+        && /\(valid_from IS NULL\) OR \(valid_until IS NULL\) OR \(valid_from <= valid_until\)/.test(check)
+        && /AFTER INSERT OR DELETE OR UPDATE OF supersedes, valid_from, created_at ON public\.thoughts FOR EACH ROW EXECUTE FUNCTION thoughts_queue_window\(\)/.test(trg)
+        && /179 \/ SMD-2011/.test(tableNote) && colNotes.length === 2 && colNotes.every((r) => /179 \/ SMD-2011/.test(r.c ?? ""))
+        && notes.every((n) => /179 (\/ |\()SMD-2011/.test(n)),
+      `two nullable timestamptz columns, the window's check, the queue trigger on INSERT, DELETE and UPDATE OF supersedes, valid_from, created_at, and the table, columns and five functions commented naming 179 (${J(cols)}; ${check}; ${trg}; ${sigs.filter((_, i) => !/179 (\/ |\()SMD-2011/.test(notes[i])).join(", ")})`);
+    assert(/ob1:window-queued-on-pointer/.test(await src("thoughts_queue_window()")) && /ob1:window-pass-waits-on-no-row/.test(await src("ob1_close_windows(integer)"))
+        && /ob1:valid-window-projected/.test(await src("ob1_project_thought_event(uuid, vector, text, boolean)")) && /ob1:valid-window-in-the-diff/.test(await src("thoughts_write_audit()"))
+        && /ob1:projection-checked-against-its-event/.test(await src("thoughts_write_audit()")) && /ob1:capture-event-carries-content/.test(await src("thoughts_write_audit()")),
+      "each body holds its sentinel, and the audit trigger carried whole keeps 060's and 055's");
+
+    const HOOK = { name: "hook-162", agent_id: await agent("8", "hook-162", "capture"), via: "test-door", scope: "capture" };
+    const WRITER = { name: "writer-162", agent_id: await agent("9", "writer-162", "write"), via: "test-door" };
+    const REVIEWER = { name: "consolidate-162", via: "consolidate", session: "job-162" };
+
+    // A capture's pointer: queued, the window open until the pass, then closed at the newer thought's start.
+    const A = await cap("[162] the deploy runs on Fridays", WRITER);
+    const B = await cap("[162] the deploy runs on Tuesdays now", WRITER, A);
+    const lagging = await until(A);
+    const q1 = await queued(A);
+    const p1 = await pass();
+    assert(lagging === null && q1 === 1, `a capture naming A as supersedes queues A once, and A's window is open until the pass runs (queued ${q1}, until ${lagging})`);
+    assert(p1.closed === 1 && p1.taken === 1 && p1.queued === 0 && await closedAt(A, B),
+      `the pass closes A's window at B's start, the queue then empty (${J(p1)})`);
+    const ev = await lastEvent(A);
+    const [{ content: aText }] = await q<{ content: string }>(`SELECT content FROM thoughts WHERE id = $1::uuid`, [A]);
+    assert(ev.action === "update" && J(Object.keys(ev.diff)) === J(["valid_until"]) && (ev.diff.valid_until as { before: unknown }).before === null
+        && ev.actor_name === null && ev.ctx?.background === "windows" && aText === "[162] the deploy runs on Fridays",
+      `…an update event of its own whose diff is the window alone, under the caller's actor (no key's name, marked background), the text untouched (${J(ev)})`);
+    const again = await pass();
+    assert(again.taken === 0 && again.closed + again.reopened + again.moved === 0, `a pass with nothing queued moves nothing (${J(again)})`);
+
+    // update_thought: a later thought pointed at A leaves the close at the earliest; the earliest unlinked moves it; none left reopens it.
+    const D = await cap("[162] the deploy runs on Wednesdays", WRITER);
+    await link(D, A, WRITER);
+    const p2 = await pass();
+    assert(p2.unchanged === 1 && await closedAt(A, B), `a later thought naming A too leaves the close at the earliest start (${J(p2)})`);
+    await link(B, null, WRITER);
+    const p3 = await pass();
+    assert(p3.moved === 1 && await closedAt(A, D), `B unlinked, the close moves to D's start (${J(p3)})`);
+    await link(D, null, WRITER);
+    const p4 = await pass();
+    const reopenEv = await lastEvent(A);
+    assert(p4.reopened === 1 && await until(A) === null && (reopenEv.diff.valid_until as { after: unknown }).after === null,
+      `no pointer left, the window reopens, its event's after null (${J(p4)})`);
+
+    // A reviewer's accept, then the lapse: the hook's pointer onto its own thought closes it; a taking lapses the pointer, reopening it.
+    const W = await cap("[162] the writer's rota: weekly", WRITER);
+    const C = await cap("[162] the hook's rota: daily", HOOK);
+    const N = await cap("[162] the hook's next word on the rota", HOOK, C);
+    const proposal = await one<{ id: string }>(`SELECT record_supersession_proposal($1::uuid, $2::uuid, 'newer_supersedes_older', 0.9, '[162]', 0.9, 'consolidate:stub@p162') AS id`, [W, C]);
+    const p5 = await pass();
+    assert(p5.closed === 1 && await closedAt(C, N), `the hook's capture-scoped pointer closes C's window (${J(p5)})`);
+    const accepted = await one<{ r: { ok: boolean } }>(`SELECT review_supersession_proposal($1::uuid, 'accept', NULL, NULL, $2::jsonb, false) AS r`, [proposal.id, J(REVIEWER)]);
+    const nPointer = (await one<{ s: string | null }>(`SELECT supersedes::text AS s FROM thoughts WHERE id = $1::uuid`, [N])).s;
+    const p6 = await pass();
+    assert(accepted.r.ok === true && nPointer === null && p6.closed === 1 && p6.reopened === 1 && await until(C) === null && await closedAt(W, C),
+      `the accept closes W's window at C's start, and the lapse of N's pointer reopens C's (${J(p6)}; N's pointer ${nPointer})`);
+
+    // A raw pointer write queues too; a delete of the newer thought reopens; a pointer onto a newer thought closes at its own start.
+    const E = await cap("[162] the cache holds an hour", WRITER);
+    const F = await cap("[162] the cache holds a day", WRITER);
+    await db.query(`UPDATE thoughts SET supersedes = $1::uuid WHERE id = $2::uuid`, [E, F]);
+    const p7 = await pass();
+    assert(p7.closed === 1 && await closedAt(E, F), `a raw write of a pointer queues its thought, and the pass closes it (${J(p7)})`);
+    await one(`SELECT delete_thought($1::uuid, $2::jsonb, false)`, [F, J(WRITER)]);
+    const p8 = await pass();
+    assert(p8.reopened === 1 && await until(E) === null, `a delete of the newer thought reopens the older one's window (${J(p8)})`);
+    const backOld = await cap("[162] an older note", WRITER);
+    const backNew = await cap("[162] a newer note", WRITER);
+    await link(backOld, backNew, WRITER);
+    await pass();
+    assert(await closedAtOwnStart(backNew), "a pointer onto a newer thought closes it at its own start, never before");
+
+    // The window in the log: a raw write is an event; a capture's window is projected and held by the check.
+    await db.query(`UPDATE thoughts SET valid_from = created_at - interval '1 day' WHERE id = $1::uuid`, [backOld]);
+    const rawEv = await lastEvent(backOld);
+    assert(J(Object.keys(rawEv.diff)) === J(["valid_from"]) && (rawEv.diff.valid_from as { before: unknown }).before === null,
+      `a raw write of valid_from is an update event naming it (${J(rawEv.diff)})`);
+    const rawEnd = await cap("[162] a thought whose end a raw write states", WRITER);
+    await db.query(`UPDATE thoughts SET valid_until = created_at + interval '1 day' WHERE id = $1::uuid`, [rawEnd]);
+    const rawEndEv = await lastEvent(rawEnd);
+    assert(rawEndEv.action === "update" && J(Object.keys(rawEndEv.diff)) === J(["valid_until"]) && (rawEndEv.diff.valid_until as { before: unknown; after: unknown }).before === null
+        && typeof (rawEndEv.diff.valid_until as { after: unknown }).after === "string",
+      `…and so is a raw write of valid_until (${J(rawEndEv.diff)})`);
+    // Review pass 2: only the window pass's own event keeps updated_at. A raw write of the window moves it (001's stamp,
+    // its event's time), and a replay of that event writes the same stamp back, so a fold matches the live row.
+    const rawStamp = await one<{ moved: boolean; ev: string; at: string }>(`SELECT t.updated_at = a.created_at AS moved, a.id::text AS ev, a.created_at::text AS at
+        FROM thoughts t JOIN LATERAL (SELECT id, created_at FROM thought_audit WHERE thought_id = t.id ORDER BY seq DESC LIMIT 1) a ON true WHERE t.id = $1::uuid`, [rawEnd]);
+    let foldStamp = "not run";
+    await db.transaction(async (tx) => {
+      await tx.exec(`SET LOCAL session_replication_role = replica`);
+      await tx.query(`UPDATE thoughts SET updated_at = '2000-01-01T00:00:00Z' WHERE id = $1::uuid`, [rawEnd]);
+      await tx.exec(`SET LOCAL session_replication_role = origin`);
+      await tx.query(`SELECT ob1_project_thought_event($1::uuid, NULL, NULL, true)`, [rawStamp.ev]);
+      foldStamp = (await tx.query<{ ok: boolean }>(`SELECT updated_at = $2::timestamptz AS ok FROM thoughts WHERE id = $1::uuid`, [rawEnd, rawStamp.at])).rows[0].ok ? "the event's time" : "another time";
+      await tx.rollback();
+    });
+    assert(rawStamp.moved && foldStamp === "the event's time" && /ob1:window-close-keeps-updated-at/.test(await src("ob1_project_thought_event(uuid, vector, text, boolean)")),
+      `a raw write of the window moves updated_at to its event's time, and a replay of it writes the same stamp back (${rawStamp.moved} | ${foldStamp})`);
+    const p9 = await pass();
+    assert(p9.taken === 1 && p9.unchanged === 1
+        && await closedAtOwnStart(backNew),
+      `…and the naming row's start moving queues the thought it names, which the pass reads again: still closed at its own start (${J(p9)})`);
+    const evId = (await one<{ id: string }>(`SELECT ob1_append_thought_event(gen_random_uuid(), 'capture', 'codex', $1::jsonb, NULL) AS id`,
+      [J({ content: "[162] a captured window", metadata: { source: "codex" }, valid_from: "2026-01-01T00:00:00Z", valid_until: "2026-06-01T00:00:00Z" })])).id;
+    await one(`SELECT ob1_project_thought_event($1::uuid)`, [evId]);
+    const projected = await one<{ f: string; u: string }>(`SELECT t.valid_from::text AS f, t.valid_until::text AS u FROM thoughts t JOIN thought_audit a ON a.thought_id = t.id WHERE a.id = $1::uuid`, [evId]);
+    assert(/^2026-01-01/.test(projected.f) && /^2026-06-01/.test(projected.u), `a capture event's window is projected onto the row (${J(projected)})`);
+    // The check holds a projection to its event's window: a row written under an event's id with another window is
+    // refused, an update's after and a capture's value alike.
+    const projectByHand = (ev: string, tid: string, write: string) => raised(`DO $$ BEGIN PERFORM set_config('ob1.projecting', '${ev}', true); PERFORM set_config('ob1.projecting_thought', '${tid}', true);
+      ${write} END $$`);
+    const X = await cap("[162] a thought a hand-set projection writes", WRITER);
+    const upEv = (await one<{ id: string }>(`SELECT ob1_append_thought_event($1::uuid, 'update', 'codex', $2::jsonb, NULL) AS id`,
+      [X, J({ valid_until: { before: null, after: "2026-01-01T00:00:00Z" } })])).id;
+    const diverged = await projectByHand(upEv, X, `UPDATE thoughts SET valid_until = '2027-01-01T00:00:00Z' WHERE id = '${X}'::uuid;`);
+    const capEv = (await one<{ id: string }>(`SELECT ob1_append_thought_event(gen_random_uuid(), 'capture', 'codex', $1::jsonb, NULL) AS id`,
+      [J({ content: "[162] a capture projected by hand", metadata: { source: "codex" }, valid_until: "2026-01-01T00:00:00Z" })])).id;
+    const capTid = (await one<{ t: string }>(`SELECT thought_id::text AS t FROM thought_audit WHERE id = $1::uuid`, [capEv])).t;
+    const capDiverged = await projectByHand(capEv, capTid, `INSERT INTO thoughts (id, content, content_fingerprint, metadata, valid_until) VALUES ('${capTid}'::uuid, '[162] a capture projected by hand', content_fingerprint_of('[162] a capture projected by hand'), '{"source": "codex"}'::jsonb, '2027-01-01T00:00:00Z');`);
+    // The controls: the same hand projections, each writing its event's own window, go through.
+    const upOk = (await one<{ id: string }>(`SELECT ob1_append_thought_event($1::uuid, 'update', 'codex', $2::jsonb, NULL) AS id`,
+      [X, J({ valid_until: { before: null, after: "2026-01-01T00:00:00Z" } })])).id;
+    const agreed = await projectByHand(upOk, X, `UPDATE thoughts SET valid_until = '2026-01-01T00:00:00Z' WHERE id = '${X}'::uuid;`);
+    const capOk = (await one<{ id: string }>(`SELECT ob1_append_thought_event(gen_random_uuid(), 'capture', 'codex', $1::jsonb, NULL) AS id`,
+      [J({ content: "[162] a capture projected by hand, agreeing", metadata: { source: "codex" }, valid_until: "2026-01-01T00:00:00Z" })])).id;
+    const capOkTid = (await one<{ t: string }>(`SELECT thought_id::text AS t FROM thought_audit WHERE id = $1::uuid`, [capOk])).t;
+    const capAgreed = await projectByHand(capOk, capOkTid, `INSERT INTO thoughts (id, content, content_fingerprint, metadata, valid_until) VALUES ('${capOkTid}'::uuid, '[162] a capture projected by hand, agreeing', content_fingerprint_of('[162] a capture projected by hand, agreeing'), '{"source": "codex"}'::jsonb, '2026-01-01T00:00:00Z');`);
+    assert(/diverges from its update event/.test(diverged) && /diverges from its capture event/.test(capDiverged) && agreed === "no raise" && capAgreed === "no raise",
+      `a projection that writes another window than its event's is refused, an update and a capture alike, and one writing its event's own goes through (${diverged.slice(0, 120)} | ${capDiverged.slice(0, 120)} | ${agreed.slice(0, 120)} | ${capAgreed.slice(0, 120)})`);
+    assert(/window does not|valid_window_check/.test(await raised(`UPDATE thoughts SET valid_until = valid_from - interval '1 day' WHERE id = (SELECT thought_id FROM thought_audit WHERE id = $1::uuid)`, [evId])),
+      "a window that ends before it begins is refused by the check");
+
+    // Review pass 1's rows, each a mutant [162] missed: a re-point reopens the thought it left; a superseder's raw
+    // created_at move and its valid_from each move the close; the thought's own start moving queues it; a thought
+    // with no pointer and an open window queued is unchanged, no event; a close leaves updated_at; a replay of a
+    // window event writes the window.
+    const R3 = await cap("[162] a note about a different office", WRITER);
+    const R1 = await cap("[162] the old office is on Elm Street", WRITER);
+    const R2 = await cap("[162] the office moved to Oak Street", WRITER, R1);
+    await pass();
+    const r1Stamp = await updatedAt(R1);
+    await link(R2, R3, WRITER);
+    const pRe = await pass();
+    assert(pRe.reopened === 1 && pRe.closed === 1 && await until(R1) === null && await closedAt(R3, R2),
+      `a pointer re-pointed reopens the thought it left and closes the one it names (${J(pRe)})`);
+    const R4 = await cap("[162] the office is on Oak Street, says the lease", WRITER, R3);
+    await pass();
+    await db.query(`UPDATE thoughts SET created_at = (SELECT created_at FROM thoughts WHERE id = $2::uuid) + ((SELECT created_at FROM thoughts WHERE id = $3::uuid) - (SELECT created_at FROM thoughts WHERE id = $2::uuid)) / 2 WHERE id = $1::uuid`, [R4, R3, R2]);
+    const pCreated = await pass();
+    assert(pCreated.moved === 1 && await closedAt(R3, R4) && !(await closedAt(R3, R2)),
+      `a superseder's created_at moving before the earliest queues the thought it names, whose close moves to it (${J(pCreated)})`);
+    const T1 = await cap("[162] the policy holds", WRITER);
+    const T2 = await cap("[162] the policy changed", WRITER, T1);
+    await db.query(`UPDATE thoughts SET valid_from = (SELECT created_at FROM thoughts WHERE id = $2::uuid) + ((SELECT created_at FROM thoughts WHERE id = $1::uuid) - (SELECT created_at FROM thoughts WHERE id = $2::uuid)) / 2 WHERE id = $1::uuid`, [T2, T1]);
+    const pFrom = await pass();
+    assert(pFrom.closed === 1 && await closedAt(T1, T2)
+        && (await one<{ ok: boolean }>(`SELECT a.valid_until < b.created_at AS ok FROM thoughts a, thoughts b WHERE a.id = $1::uuid AND b.id = $2::uuid`, [T1, T2])).ok,
+      `a superseder's valid_from, set before its created_at, is where the window closes (${J(pFrom)})`);
+    const own = await cap("[162] a thought whose own start moves", WRITER);
+    const ownBy = await cap("[162] its successor", WRITER, own);
+    await pass();
+    await db.query(`UPDATE thoughts SET created_at = (SELECT created_at FROM thoughts WHERE id = $2::uuid) + interval '1 minute' WHERE id = $1::uuid`, [own, ownBy]);
+    const pOwn = await pass();
+    assert(pOwn.moved === 1 && await closedAtOwnStart(own),
+      `a thought's own start moving past its close queues it, and the close follows its start (${J(pOwn)})`);
+    const lone = await cap("[162] a thought nothing supersedes", WRITER);
+    const loneEvents = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thought_audit WHERE thought_id = $1::uuid`, [lone])).n;
+    await db.query(`INSERT INTO ob1_window_queue (thought_id) VALUES ($1::uuid)`, [lone]);
+    const pLone = await pass();
+    assert(pLone.unchanged === 1 && pLone.closed + pLone.reopened + pLone.moved === 0
+        && (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thought_audit WHERE thought_id = $1::uuid`, [lone])).n === loneEvents,
+      `a queued thought with no pointer and an open window is unchanged, and no event is written (${J(pLone)})`);
+    const r1Now = await updatedAt(R1);
+    assert(r1Now === r1Stamp, `a window the pass moves leaves the row's updated_at where it was (${r1Stamp} → ${r1Now})`);
+    const closeEv = await one<{ id: string; after: string }>(`SELECT id::text, diff->'valid_until'->>'after' AS after FROM thought_audit WHERE thought_id = $1::uuid AND diff ? 'valid_until' ORDER BY seq DESC LIMIT 1`, [T1]);
+    let replayed = "not run";
+    await db.transaction(async (tx) => {
+      await tx.query(`UPDATE thoughts SET valid_until = NULL WHERE id = $1::uuid`, [T1]);
+      await tx.query(`SELECT ob1_project_thought_event($1::uuid, NULL, NULL, true)`, [closeEv.id]);
+      replayed = (await tx.query<{ ok: boolean }>(`SELECT valid_until = $2::timestamptz AS ok FROM thoughts WHERE id = $1::uuid`, [T1, closeEv.after])).rows[0].ok ? "rebuilt" : "not rebuilt";
+      await tx.rollback();
+    });
+    assert(replayed === "rebuilt", `a replay of a window event writes the window back onto the row (${replayed})`);
+
+    // The grants: a capture naming no pointer needs no INSERT on the queue; 179 carries the queue's INSERT to a role
+    // inserting into thoughts, and the pass's four to a role deleting work claims.
+    const GROLE = "ob1_test_179_writer", WROLE = "ob1_test_179_worker";
+    await db.exec(`CREATE ROLE ${GROLE} NOLOGIN; CREATE ROLE ${WROLE} NOLOGIN`);
+    for (const st of [`GRANT USAGE ON SCHEMA public TO ${GROLE}`, ...grantStatements(GROLE, { groups: ["capture"] }), ...EXTRACTION_TRIGGER_WRITES.map((w) => `GRANT ${w.privilege} ON ${w.table} TO ${GROLE}`), `GRANT SELECT ON ob1_config TO ${GROLE}`, `REVOKE ALL ON ob1_window_queue FROM ${GROLE}`]) await db.exec(st);
+    const captureAsWriter = async (text: string, payload: Record<string, unknown>) => {
+      try {
+        await db.transaction(async (tx) => {
+          await tx.exec(`SET LOCAL ROLE ${GROLE}`);
+          await tx.query(`SELECT upsert_thought($1::text, $2::jsonb, NULL)`, [text, J(payload)]);
+        });
+        return "captured";
+      } catch (e) { return `raised: ${(e as Error).message.split("\n")[0]}`; }
+    };
+    const plain = await captureAsWriter("[162] a capture by a role without the queue", { metadata: { source: "codex" } });
+    const pointed = await captureAsWriter("[162] a pointer by a role without the queue", { metadata: { source: "codex" }, supersedes: A });
+    await db.exec(`GRANT DELETE ON thought_work_claims TO ${WROLE}`);
+    await reapply(file.slice(0, 3));
+    const privs = await one<{ wi: boolean; wu: boolean; ki: boolean; ku: boolean; ks: boolean; kd: boolean }>(`SELECT
+        has_table_privilege('${GROLE}', 'ob1_window_queue', 'INSERT') AS wi, has_table_privilege('${GROLE}', 'ob1_window_queue', 'UPDATE') AS wu,
+        has_table_privilege('${WROLE}', 'ob1_window_queue', 'INSERT') AS ki, has_table_privilege('${WROLE}', 'ob1_window_queue', 'UPDATE') AS ku,
+        has_table_privilege('${WROLE}', 'ob1_window_queue', 'SELECT') AS ks, has_table_privilege('${WROLE}', 'ob1_window_queue', 'DELETE') AS kd`);
+    await db.exec(`DROP OWNED BY ${GROLE}; DROP ROLE ${GROLE}; DROP OWNED BY ${WROLE}; DROP ROLE ${WROLE}`);
+    await drain();
+    assert(plain === "captured" && /permission denied for table ob1_window_queue/.test(pointed),
+      `a capture naming no pointer needs no INSERT on the queue; one naming a pointer does (${plain} | ${pointed})`);
+    assert(privs.wi && !privs.wu && privs.ki && privs.ku && privs.ks && privs.kd,
+      `179 carries the queue's INSERT to a role inserting into thoughts, and SELECT, INSERT, UPDATE and DELETE to one deleting work claims (${J(privs)})`);
+
+    // A row another transaction holds is queued again, never waited on.
+    const H = await cap("[162] the held thought", WRITER);
+    const H2 = await cap("[162] the held thought's successor", WRITER, H);
+    await db.query(`UPDATE ob1_window_queue SET queued_at = now() - interval '3 hours' WHERE thought_id = $1::uuid`, [H]);
+    const name = (await one<{ d: string }>(`SELECT current_database() AS d`)).d;
+    const u = new URL(process.env.DATABASE_URL ?? ""); u.pathname = `/${name}`;
+    const other = new pg.Client({ connectionString: u.toString() });
+    await other.connect();
+    let heldPass: Pass | undefined;
+    try {
+      await other.query("BEGIN");
+      await other.query("SELECT 1 FROM thoughts WHERE id = $1::uuid FOR NO KEY UPDATE", [H]);
+      await db.query(`SET statement_timeout = '5s'`);
+      heldPass = await pass();
+    } finally {
+      await db.query(`RESET statement_timeout`);
+      await other.query("ROLLBACK").catch(() => {});
+      await other.end();
+    }
+    const requeuedAt = (await one<{ old: boolean }>(`SELECT min(queued_at) < now() - interval '2 hours' AS old FROM ob1_window_queue WHERE thought_id = $1::uuid`, [H])).old;
+    assert(heldPass?.held === 1 && heldPass.queued === 1 && await until(H) === null && requeuedAt === true,
+      `a row another transaction holds is queued again at the time it was first queued, the pass not waiting (${J(heldPass)}; kept its age ${requeuedAt})`);
+    const p10 = await pass();
+    assert(p10.closed === 1 && await closedAt(H, H2), `…and taken once it is free (${J(p10)})`);
+    // Review pass 3: a thought's repeats behind the limit are taken with it, so a row queued after them is next; the
+    // pass marks its own events, whatever actor its caller set, and gives the caller's actor back.
+    const F1 = await cap("[162] a thought named a hundred times over", WRITER);
+    const F2 = await cap("[162] the successor of the thought named a hundred times", WRITER, F1);
+    await db.query(`INSERT INTO ob1_window_queue (thought_id) SELECT $1::uuid FROM generate_series(1, 60)`, [F1]);
+    const after = await cap("[162] a thought queued behind the repeats", WRITER);
+    const afterBy = await cap("[162] the one that supersedes it", WRITER, after);
+    const pFlood = await pass(10);
+    assert(pFlood.taken >= 61 && pFlood.queued === 1 && await closedAt(F1, F2),
+      `the pass takes every row naming a thought it takes, so the row queued behind its 61 repeats is next (${J(pFlood)})`);
+    const pNext = await pass(10);
+    assert(pNext.closed === 1 && await closedAt(after, afterBy), `…and the next call closes it (${J(pNext)})`);
+    const M1 = await cap("[162] a thought a pass run by hand closes", WRITER);
+    const mStamp = await updatedAt(M1);
+    await cap("[162] its successor, closed by hand", WRITER, M1);
+    let byHand = { actor: "", ctx: null as Record<string, unknown> | null, stamp: "" };
+    await db.transaction(async (tx) => {
+      await tx.query(`SELECT set_config('ob1.actor', $1, true)`, [J({ name: "an operator at psql" })]);
+      await tx.query(`SELECT ob1_close_windows(500)`);
+      const actor = (await tx.query<{ a: string }>(`SELECT current_setting('ob1.actor', true) AS a`)).rows[0].a;
+      const ev = (await tx.query<{ ctx: Record<string, unknown> | null }>(`SELECT actor_context AS ctx FROM thought_audit WHERE thought_id = $1::uuid ORDER BY seq DESC LIMIT 1`, [M1])).rows[0];
+      const stamp = (await tx.query<{ u: string }>(`SELECT updated_at::text AS u FROM thoughts WHERE id = $1::uuid`, [M1])).rows[0].u;
+      byHand = { actor, ctx: ev.ctx, stamp };
+    });
+    assert(byHand.ctx?.background === "windows" && byHand.stamp === mStamp && J(JSON.parse(byHand.actor)) === J({ name: "an operator at psql" })
+        && /ob1:window-pass-marks-its-events/.test(await src("ob1_close_windows(integer)")),
+      `a pass run under another actor still marks its events background 'windows', leaves updated_at, and gives the caller's actor back (${J(byHand)})`);
+    // A thought deleted is counted gone.
+    await db.query(`INSERT INTO ob1_window_queue (thought_id) VALUES (gen_random_uuid())`);
+    const p11 = await pass();
+    assert(p11.gone === 1, `a queued thought that is not there is counted gone (${J(p11)})`);
+
+    // The limit, and the migration's backfill: every thought a pointer names queued; a re-apply keeps every window.
+    const limits = await Promise.all([0, 10001].map((n) => raised(`SELECT ob1_close_windows($1::int)`, [n])));
+    assert(limits.every((m) => /limit is a number of queued rows from 1 to 10000/.test(m)), `a limit out of range is refused (${limits.join(" | ")})`);
+    const before = J(await q(`SELECT id, valid_until FROM thoughts ORDER BY id`));
+    await db.exec(`DELETE FROM ob1_window_queue`);
+    await reapply(file.slice(0, 3));
+    const targets = await q<{ id: string }>(`SELECT DISTINCT supersedes::text AS id FROM thoughts WHERE supersedes IS NOT NULL ORDER BY 1`);
+    const inQueue = await q<{ id: string }>(`SELECT DISTINCT thought_id::text AS id FROM ob1_window_queue ORDER BY 1`);
+    const p12 = await pass();
+    assert(targets.length > 0 && J(targets) === J(inQueue) && p12.closed + p12.reopened + p12.moved === 0 && J(await q(`SELECT id, valid_until FROM thoughts ORDER BY id`)) === before,
+      `the migration queues every thought a pointer names, and on a brain already passed a re-apply moves no window (${targets.length} named, ${inQueue.length} queued; ${J(p12)})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  }
+}
+
+console.log("\n[163] Migration 180: coordinator runs (SMD-5500) — two tables, commented naming the file, PUBLIC holding nothing and no group but `runs` granting either; a run opened open, its input written with its first handle live and its id the one the run's digest was taken from; a handle spent once (stamping the run's fetched_at) or replaced; what made a run never changes; an open run's input and row not deleted; closing a run deletes its input in the same statement, a run closes once and after it records only the end's report, moving forward, and the failing node's name, once; an open run past its deadline only closed; no input for a closed run; a child run an open root's, of another plugin, with its caller and class and a deadline within the parent's; a service principal alone keyless; a task's run background; a failure a code's and a name's shape; a child named before its parent, or an input before its run, in one statement refused; no time in the future or infinite, none out of order, and fetched_at a spent handle's time however written; a close and an input's write refused above READ COMMITTED; a run bound within its key's scope, a hook's bound capture and a child's no wider than its parent's; a spent run not closed unavailable; TRUNCATE refused on both; retention deleting the closed runs past it, a root with its children; a role granted the `runs` group opening, spending, closing and pruning on its own privileges; a re-apply keeping every row");
+{
+  // By name, not number: main may take the number.
+  const file = files.find((f) => /^\d{3}_coordinator_runs\.sql$/.test(f)) ?? "no NNN_coordinator_runs.sql";
+  const NUM = file.slice(0, 3);
+  const hex = (b: Buffer) => b.toString("hex");
+  const sha = (b: Buffer) => createHash("sha256").update(b).digest();
+  const KEY = createHash("sha256").update("[163] key", "utf8").digest("hex");
+  type Run = { id: Buffer; digest: string };
+  const newRun = (): Run => { const id = randomBytes(16); return { id, digest: hex(sha(id)) }; };
+  // A run's row: an operation of professional-crm called with a write key, live, a minute's deadline, unless `o` says else.
+  const open = (r: Run, o: Record<string, string | null> = {}) => {
+    const v: Record<string, string | null> = { caller_name: "[163] caller", caller_scope: "write", caller_key_sha256: KEY, plugin: "professional-crm",
+      declaration_kind: "operation", declaration: "add_contact", bound: "write", class: "live", parent: null, state: "open", ...o };
+    return refused(
+      `INSERT INTO coordinator_runs (id_sha256, caller_name, caller_scope, caller_key_sha256, plugin, declaration_kind, declaration, bound, class, parent_sha256, state, deadline, opened_at)
+       VALUES (decode($1, 'hex'), $2, $3, $4, $5, $6, $7, $8, $9, decode($10, 'hex'), $11, ${o.deadline ?? "now() + interval '1 minute'"}, ${o.opened_at ?? "now()"})`,
+      [r.digest, v.caller_name, v.caller_scope, v.caller_key_sha256, v.plugin, v.declaration_kind, v.declaration, v.bound, v.class, v.parent, v.state]);
+  };
+  const input = (r: Run, handle: Buffer = randomBytes(16), id: Buffer = r.id) => refused(
+    `INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256) VALUES (decode($1, 'hex'), decode($2, 'hex'), $3::jsonb, decode($4, 'hex'))`,
+    [r.digest, hex(id), JSON.stringify({ name: "[163] a contact" }), hex(sha(handle))]);
+  const runRow = async (r: Run) => one<{ state: string; fetched_at: string | null; ended_at: string | null; closed_at: string | null; failure_node: string | null }>(
+    `SELECT state, fetched_at::text, ended_at::text, closed_at::text, failure_node FROM coordinator_runs WHERE id_sha256 = decode($1, 'hex')`, [r.digest]);
+  const inputs = async (r: Run) => (await one<{ n: number }>(`SELECT count(*)::int AS n FROM coordinator_run_inputs WHERE run_sha256 = decode($1, 'hex')`, [r.digest])).n;
+  const run = (sql: string, r: Run) => refused(sql.replace(/\$RUN/g, `decode('${r.digest}', 'hex')`));
+  const close = (r: Run, state = "succeeded", extra = "") => run(`UPDATE coordinator_runs SET state = '${state}', closed_at = greatest(now(), opened_at)${extra} WHERE id_sha256 = $RUN`, r);
+  const J = (x: unknown) => JSON.stringify(x);
+  const ROLES = ["ob1_163_runs", "ob1_163_others"];
+  try {
+    // The shape: two tables and five functions, each commented naming the file; the sentinels in the guard and the close.
+    const tables = await q<{ t: string; c: string | null }>(`SELECT c.relname AS t, obj_description(c.oid, 'pg_class') AS c FROM pg_class c WHERE c.relname IN ('coordinator_runs', 'coordinator_run_inputs') AND c.relkind = 'r' ORDER BY 1`);
+    const fns = await q<{ n: string; c: string | null }>(`SELECT p.oid::regprocedure::text AS n, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.proname IN ('ob1_coordinator_runs_guard', 'ob1_coordinator_run_closed', 'ob1_coordinator_run_inputs_guard', 'ob1_coordinator_run_fetched', 'prune_coordinator_runs') ORDER BY 1`);
+    const triggers = (await q<{ t: string }>(`SELECT tgname AS t FROM pg_trigger WHERE tgrelid IN ('coordinator_runs'::regclass, 'coordinator_run_inputs'::regclass) AND NOT tgisinternal ORDER BY 1`)).map((r) => r.t);
+    const comment = new RegExp(`Migration ${NUM} / SMD-5500\\.$`);
+    assert(tables.length === 2 && tables.every((r) => comment.test(r.c ?? "")) && fns.length === 5 && fns.every((r) => comment.test(r.c ?? ""))
+        && (await src("ob1_coordinator_runs_guard()")).includes("ob1:run-closes-once") && (await src("ob1_coordinator_run_closed()")).includes("ob1:run-input-goes-with-close")
+        && J(triggers) === J(["coordinator_run_inputs_fetched", "coordinator_run_inputs_guard", "coordinator_run_inputs_no_truncate", "coordinator_runs_guard", "coordinator_runs_input_goes", "coordinator_runs_no_truncate"]),
+      `two tables and five functions, each commented naming migration ${NUM}; the guard carrying ob1:run-closes-once and the close ob1:run-input-goes-with-close; six triggers (${tables.length} ${fns.length} ${J(triggers)})`);
+
+    // PUBLIC holds nothing on either table, and no group but `runs` lists either; a plain --grant leaves `runs` out.
+    const plainLeaves = !PLAIN_GRANT_GROUPS.includes("runs") && J(NAMED_ONLY_GRANT_GROUPS) === J(["runs"]) && PLAIN_GRANT_GROUPS.length === ROLE_GRANT_GROUPS.length - 1;
+    assert(plainLeaves, `a plain --grant issues every group but runs, which --groups must name (${J(NAMED_ONLY_GRANT_GROUPS)})`);
+    const publicHeld = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM pg_class c, aclexplode(c.relacl) a WHERE c.relname IN ('coordinator_runs', 'coordinator_run_inputs') AND a.grantee = 0`)).n;
+    const listing = Object.entries(ROLE_GRANTS).filter(([, rows]) => rows.some((g) => g.table === "coordinator_runs" || g.table === "coordinator_run_inputs")).map(([g]) => g);
+    assert(publicHeld === 0 && J(listing) === J(["runs"]), `PUBLIC holds nothing on either table, and only the runs group lists them (${publicHeld}, ${J(listing)})`);
+
+    // A run opened open; its input written with its first handle live, its id the one the digest was taken from.
+    const A = newRun(), handleA = randomBytes(16);
+    const opened = await open(A);
+    const wrongId = await input(A, randomBytes(16), randomBytes(16));
+    const noRun = await input(newRun());
+    const firstSpent = await refused(`INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256, handle_spent_at) VALUES (decode($1, 'hex'), decode($2, 'hex'), '{}'::jsonb, decode($3, 'hex'), now())`, [A.digest, hex(A.id), hex(sha(randomBytes(16)))]);
+    const wrote = await input(A, handleA);
+    const openedClosed = await open(newRun(), { state: "succeeded" });
+    assert(opened === "" && wrote === "" && /coordinator_run_inputs_id/.test(wrongId) && /an input is written for a run already opened/.test(noRun) && /written with its first handle, live/.test(firstSpent)
+        && /opened open, with nothing of its end/.test(openedClosed),
+      `a run opened open and its input written with its first handle live; an input whose id is not the one the run's digest was taken from refused by coordinator_run_inputs_id, one for no run refused by the guard (a foreign key's check waits for the statement's end), one with its handle spent refused, a run opened closed refused (${wrongId.slice(0, 80)} | ${noRun.slice(0, 60)} | ${openedClosed.slice(0, 60)})`);
+
+    // A handle spent once, stamping the run's fetched_at; spent again refused; replaced by a new live one, counted.
+    const spent = await run(`UPDATE coordinator_run_inputs SET handle_spent_at = now() WHERE run_sha256 = $RUN`, A);
+    const fetched = (await runRow(A)).fetched_at;
+    // Spent again at a time no rule but spend-once refuses (later than the first, not in the future).
+    const spentTwice = await run(`UPDATE coordinator_run_inputs SET handle_spent_at = clock_timestamp() WHERE run_sha256 = $RUN`, A);
+    const miscounted = await run(`UPDATE coordinator_run_inputs SET handle_sha256 = decode('${hex(sha(randomBytes(16)))}', 'hex'), handle_made_at = now(), handle_spent_at = NULL, handles_made = 3 WHERE run_sha256 = $RUN`, A);
+    const replaced = await run(`UPDATE coordinator_run_inputs SET handle_sha256 = decode('${hex(sha(randomBytes(16)))}', 'hex'), handle_made_at = now(), handle_spent_at = NULL, handles_made = 2 WHERE run_sha256 = $RUN`, A);
+    const spentAgain = await run(`UPDATE coordinator_run_inputs SET handle_spent_at = clock_timestamp() WHERE run_sha256 = $RUN`, A);
+    const fetchedAfter = (await runRow(A)).fetched_at;
+    const inputMoved = await run(`UPDATE coordinator_run_inputs SET input = '{"name": "[163] another"}'::jsonb WHERE run_sha256 = $RUN`, A);
+    assert(spent === "" && fetched !== null && /changes only to spend its handle, once, or to replace it/.test(spentTwice) && /changes only to spend/.test(miscounted)
+        && replaced === "" && spentAgain === "" && fetchedAfter === fetched && /input and id never change/.test(inputMoved),
+      `a handle spent once stamps the run's fetched_at; spent again refused; replaced by a new live one counted 2 (3 refused), whose spend leaves fetched_at at the first; the input never changes (${spentTwice.slice(0, 60)} | ${fetched} ${fetchedAfter})`);
+
+    // What made a run never changes; an open run's input and row are not deleted.
+    const moved = await Promise.all(["caller_name = '[163] other'", "deadline = deadline + interval '1 hour'", "bound = 'read'", "fetched_at = now() + interval '1 second'"]
+      .map((set) => run(`UPDATE coordinator_runs SET ${set} WHERE id_sha256 = $RUN`, A)));
+    const delInput = await run(`DELETE FROM coordinator_run_inputs WHERE run_sha256 = $RUN`, A);
+    const delRun = await run(`DELETE FROM coordinator_runs WHERE id_sha256 = $RUN`, A);
+    assert(moved.every((m) => /what made a run never changes, its fetch time is set once, to a spent handle's/.test(m)) && /open run's input is not deleted/.test(delInput) && /open run's row is not deleted/.test(delRun),
+      `the caller, the deadline, the bound and a set fetched_at never change; an open run's input and row are not deleted (${moved.map((m) => m.slice(0, 30)).join(" | ")})`);
+
+    // Closing deletes the input in the same statement; a run closes once; after it, the end's report only forward and the node's name once.
+    const closed = await close(A, "failed", ", failure_code = 'OUTPUT_SCHEMA'");
+    const afterClose = await runRow(A), left = await inputs(A);
+    const twice = await close(A, "succeeded");
+    const ended = await run(`UPDATE coordinator_runs SET ended_at = now() WHERE id_sha256 = $RUN`, A);
+    const node = await run(`UPDATE coordinator_runs SET failure_node = 'Fetch the input' WHERE id_sha256 = $RUN`, A);
+    const endedAgain = await run(`UPDATE coordinator_runs SET ended_at = ended_at - interval '1 second' WHERE id_sha256 = $RUN`, A);
+    const nodeAgain = await run(`UPDATE coordinator_runs SET failure_node = 'Another node' WHERE id_sha256 = $RUN`, A);
+    const codeAfter = await run(`UPDATE coordinator_runs SET failure_code = 'OTHER' WHERE id_sha256 = $RUN`, A);
+    const inputAfter = await input(A);
+    assert(closed === "" && afterClose.state === "failed" && afterClose.closed_at !== null && left === 0 && /closes once/.test(twice) && ended === "" && node === ""
+        && [endedAgain, nodeAgain, codeAfter].every((m) => /closes once/.test(m)) && /only for an open run within its deadline/.test(inputAfter),
+      `closing deletes the input in the same statement (${left} left); a run closes once; after it the end's report is recorded and not moved back, the failing node's name recorded once, and nothing else; no input is written for a closed run (${twice.slice(0, 60)} | ${inputAfter.slice(0, 60)})`);
+
+    // Past its deadline (by the clock), an open run can only be closed: a spend, a replace, an end's report alone, refused; the close takes its input.
+    const P = newRun();
+    await open(P, { deadline: "clock_timestamp() + interval '1500 milliseconds'" });
+    const pInput = await input(P);
+    await new Promise((r) => setTimeout(r, 1800));
+    const pSpend = await run(`UPDATE coordinator_run_inputs SET handle_spent_at = now() WHERE run_sha256 = $RUN`, P);
+    const pEnded = await run(`UPDATE coordinator_runs SET ended_at = now() WHERE id_sha256 = $RUN`, P);
+    const pReplace = await run(`UPDATE coordinator_run_inputs SET handle_sha256 = decode('${hex(sha(randomBytes(16)))}', 'hex'), handles_made = 2 WHERE run_sha256 = $RUN`, P);
+    const pClose = await close(P, "outcome_unknown", ", ended_at = now()");
+    assert(pInput === "" && /only for an open run within its deadline/.test(pSpend) && /past its deadline can only be closed/.test(pEnded) && /only for an open run within its deadline/.test(pReplace)
+        && pClose === "" && (await inputs(P)) === 0 && (await runRow(P)).ended_at !== null,
+      `past its deadline an open run can only be closed: a spend, a replace and an end's report alone refused; its close (with the end's report) taking the input (${pSpend.slice(0, 60)} | ${pEnded.slice(0, 60)})`);
+
+    // A child run: an open root's, an operation of another plugin, with its parent's caller and class and a deadline within the parent's; it closes after its parent did.
+    const R = newRun(), C = newRun();
+    await open(R, { deadline: "now() + interval '1 minute'" });
+    const child = (o: Record<string, string | null>) => open(newRun(), { parent: R.digest, plugin: "job-hunt", deadline: "now() + interval '30 seconds'", ...o });
+    const ownPlugin = await child({ plugin: "professional-crm" });
+    const hookChild = await child({ declaration_kind: "hook", declaration: "events", class: "background", caller_name: "hook:job-hunt", caller_key_sha256: null, caller_scope: "capture", bound: "capture" });
+    const otherCaller = await child({ caller_name: "[163] someone else" });
+    const otherClass = await child({ class: "background" });
+    const later = await child({ deadline: "now() + interval '2 minutes'" });
+    const good = await open(C, { parent: R.digest, plugin: "job-hunt", deadline: "now() + interval '30 seconds'" });
+    const grandchild = await open(newRun(), { parent: C.digest, plugin: "slack-capture", deadline: "now() + interval '20 seconds'" });
+    await close(R, "succeeded");
+    const ofClosed = await child({});
+    const childAfter = await close(C, "succeeded");
+    assert(childAfter === "" && (await runRow(C)).state === "succeeded" && [ownPlugin, hookChild].every((m) => /an operation of another plugin/.test(m)) && [otherCaller, otherClass, later].every((m) => /carries its parent's caller and class/.test(m))
+        && good === "" && /cannot open another \(the depth is two\)/.test(grandchild) && /parent is open and within its deadline/.test(ofClosed),
+      `a child run of its own plugin, or a hook, refused; another caller, another class or a later deadline refused; a good child opened; its own child refused (the depth is two); a child of a closed parent refused, and the good child closes after its parent did (${ownPlugin.slice(0, 50)} | ${grandchild.slice(0, 50)} | ${ofClosed.slice(0, 50)})`);
+
+    // A service principal alone holds no key digest; a task's run is background; a failure holds a code's and a name's shape.
+    const shapes = await Promise.all([
+      open(newRun(), { caller_name: "hook:slack-capture", caller_scope: "capture", plugin: "slack-capture", declaration_kind: "hook", declaration: "events", bound: "capture", class: "background", caller_key_sha256: null }),
+      open(newRun(), { caller_name: "hook:slack-capture", caller_scope: "capture", plugin: "slack-capture", declaration_kind: "hook", declaration: "events", bound: "capture", class: "background", caller_key_sha256: KEY }),
+      open(newRun(), { caller_key_sha256: null }),
+      open(newRun(), { caller_name: "task:import", caller_key_sha256: null, plugin: "import", declaration_kind: "task", declaration: "nightly", class: "live" }),
+    ]);
+    const F = newRun();
+    await open(F);
+    const failures = [await close(F, "refused"), await close(F, "failed", ", failure_code = 'not a code'"), await close(F, "succeeded", ", failure_node = 'A node'"), await close(F, "failed", ", failure_node = ' padded'")];
+    assert(shapes[0] === "" && [shapes[1], shapes[2]].every((m) => /coordinator_runs_caller/.test(m)) && /coordinator_runs_class/.test(shapes[3]) && failures.every((m) => /coordinator_runs_failure/.test(m)),
+      `hook:<plugin> opens keyless; with a key, or a key's name without one, refused by coordinator_runs_caller; a task's live run refused by coordinator_runs_class; a refusal with no code, a code not a code's shape, a node on a success or padded refused by coordinator_runs_failure (${[...shapes, ...failures].map((m) => m.match(/"(coordinator_runs_[a-z]+)"/)?.[1] ?? m.slice(0, 40)).join(" | ")})`);
+    await close(F, "succeeded");
+
+    // Review pass 1's attacks, each refused.
+    // A multi-row INSERT naming a child before its parent: the parent must be a run already opened.
+    {
+      const P1 = newRun(), C1 = newRun();
+      const childFirst = await refused(
+        `INSERT INTO coordinator_runs (id_sha256, caller_name, caller_scope, caller_key_sha256, plugin, declaration_kind, declaration, bound, class, deadline, parent_sha256)
+         VALUES (decode($1, 'hex'), '[163] caller', 'write', $3, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute', decode($2, 'hex')),
+                (decode($2, 'hex'), '[163] caller', 'write', $3, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute', NULL)`, [C1.digest, P1.digest, KEY]);
+      const parentFirst = await refused(
+        `INSERT INTO coordinator_runs (id_sha256, caller_name, caller_scope, caller_key_sha256, plugin, declaration_kind, declaration, bound, class, deadline, parent_sha256)
+         VALUES (decode($2, 'hex'), '[163] caller', 'write', $3, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute', NULL),
+                (decode($1, 'hex'), '[163] caller', 'write', $3, 'job-hunt', 'operation', 'add_contact', 'write', 'live', now() + interval '30 seconds', decode($2, 'hex'))`, [C1.digest, P1.digest, KEY]);
+      // A run and its input in one statement, the input first: the run must already be opened.
+      const R1 = newRun();
+      const cte = await refused(
+        `WITH r AS (INSERT INTO coordinator_runs (id_sha256, caller_name, caller_scope, caller_key_sha256, plugin, declaration_kind, declaration, bound, class, deadline)
+           VALUES (decode($1, 'hex'), '[163] caller', 'write', $2, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute') RETURNING 1)
+         INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256) VALUES (decode($1, 'hex'), decode($3, 'hex'), '{}'::jsonb, decode($4, 'hex'))`,
+        [R1.digest, KEY, hex(R1.id), hex(sha(randomBytes(16)))]);
+      assert(/a child run's parent is a run already opened/.test(childFirst) && parentFirst === "" && /an input is written for a run already opened/.test(cte),
+        `a child named before its parent in one INSERT is refused, the parent first opens both; a run's input written in the statement that opens the run is refused (${childFirst.slice(0, 70)} | ${cte.slice(0, 70)})`);
+      await close({ id: C1.id, digest: C1.digest }, "succeeded");
+      await close({ id: P1.id, digest: P1.digest }, "succeeded");
+    }
+    // Times: no run opened past its deadline or in the future; fetched_at the trigger's alone; no spend, handle, close or end in the future.
+    {
+      const T = newRun();
+      await open(T);
+      await input(T);
+      const times = [
+        await open(newRun(), { opened_at: "'2000-01-01'", deadline: "'2000-01-02'" }),
+        await open(newRun(), { opened_at: "now() + interval '1 hour'", deadline: "now() + interval '2 hours'" }),
+        await run(`UPDATE coordinator_runs SET fetched_at = now() WHERE id_sha256 = $RUN`, T),
+        await run(`UPDATE coordinator_run_inputs SET handle_spent_at = now() + interval '1 hour' WHERE run_sha256 = $RUN`, T),
+        await run(`UPDATE coordinator_runs SET ended_at = now() + interval '1 hour' WHERE id_sha256 = $RUN`, T),
+        await run(`UPDATE coordinator_runs SET state = 'succeeded', closed_at = now() + interval '1 hour' WHERE id_sha256 = $RUN`, T),
+      ];
+      const fetchedNull = (await runRow(T)).fetched_at === null;
+      // The end's report moves forward while the run is open, never back.
+      const e1 = await run(`UPDATE coordinator_runs SET ended_at = clock_timestamp() WHERE id_sha256 = $RUN`, T);
+      const e2 = await run(`UPDATE coordinator_runs SET ended_at = clock_timestamp() WHERE id_sha256 = $RUN`, T);
+      const eBack = await run(`UPDATE coordinator_runs SET ended_at = ended_at - interval '1 minute' WHERE id_sha256 = $RUN`, T);
+      // The input compared as text: 1 written as 1.00 is a change (T2's, below; jsonb's equality takes them as one value).
+      const T2 = newRun();
+      await open(T2);
+      await refused(`INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256) VALUES (decode($1, 'hex'), decode($2, 'hex'), '{"n": 1}'::jsonb, decode($3, 'hex'))`, [T2.digest, hex(T2.id), hex(sha(randomBytes(16)))]);
+      const numeric = await run(`UPDATE coordinator_run_inputs SET input = '{"n": 1.00}'::jsonb, handle_spent_at = now() WHERE run_sha256 = $RUN`, T2);
+      assert(/opened before its deadline, and not in the future/.test(times[0]) && /opened before its deadline, and not in the future/.test(times[1])
+          && /fetch time is set once, to a spent handle's/.test(times[2]) && /neither in the future/.test(times[3])
+          && /not recorded in the future/.test(times[4]) && /not recorded in the future/.test(times[5]) && fetchedNull
+          && e1 === "" && e2 === "" && /its end only moves forward/.test(eBack) && /input and id never change/.test(numeric),
+        `a run opened past its deadline or in the future, a direct fetched_at, a spend, an end or a close in the future each refused, fetched_at still unset; the end's report moves forward and not back; an input rewritten 1 to 1.00 refused (${times.map((m) => m.slice(13, 60)).join(" | ")} | ${numeric.slice(0, 60)})`);
+      await close(T, "succeeded");
+      await close(T2, "succeeded");
+    }
+    // Under REPEATABLE READ (or SERIALIZABLE) a close and an input's write are refused: the close would miss an input committed after its snapshot.
+    {
+      const I = newRun();
+      await open(I);
+      const rr = async (sql: string) => { try { await db.transaction(async (tx) => { await tx.exec(`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`); await tx.query(sql); }); return ""; } catch (e) { return (e as Error).message.split("\n")[0]; } };
+      const rrInput = await rr(`INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256) VALUES (decode('${I.digest}', 'hex'), decode('${hex(I.id)}', 'hex'), '{}'::jsonb, decode('${hex(sha(randomBytes(16)))}', 'hex'))`);
+      const rrClose = await rr(`UPDATE coordinator_runs SET state = 'failed', closed_at = now() WHERE id_sha256 = decode('${I.digest}', 'hex')`);
+      assert(/written under READ COMMITTED; this transaction is REPEATABLE READ/.test(rrInput) && /closed under READ COMMITTED; this transaction is REPEATABLE READ/.test(rrClose) && (await runRow(I)).state === "open",
+        `under REPEATABLE READ an input's write and a close are refused, naming READ COMMITTED (${rrInput.slice(0, 70)} | ${rrClose.slice(0, 70)})`);
+      await close(I, "succeeded");
+    }
+    // The record's callers: a hook's or a task's run is a root of its own plugin's service principal; a keyless caller is background; a hook's run is bound capture; a child's bound no wider.
+    {
+      const callers = [
+        await open(newRun(), { caller_name: "[163] caller", plugin: "import", declaration_kind: "task", declaration: "nightly", class: "background" }),
+        await open(newRun(), { caller_name: "hook:other-plugin", caller_key_sha256: null, caller_scope: "capture", plugin: "slack-capture", declaration_kind: "hook", declaration: "events", bound: "capture", class: "background" }),
+        await open(newRun(), { caller_name: "task:import", caller_key_sha256: null, plugin: "professional-crm", class: "live" }),
+      ];
+      const RB = newRun();
+      await open(RB, { bound: "read", caller_scope: "read" });
+      const wider = await open(newRun(), { parent: RB.digest, plugin: "job-hunt", bound: "write", caller_scope: "read", deadline: "now() + interval '30 seconds'" });
+      const same = await open(newRun(), { parent: RB.digest, plugin: "job-hunt", bound: "read", caller_scope: "read", deadline: "now() + interval '30 seconds'" });
+      const RW = newRun();
+      await open(RW);
+      const narrower = await open(newRun(), { parent: RW.digest, plugin: "job-hunt", bound: "capture", deadline: "now() + interval '30 seconds'" });
+      const serviceOp = await open(newRun(), { caller_name: "hook:slack-capture", caller_key_sha256: null, caller_scope: "capture", plugin: "professional-crm", bound: "capture", class: "background" });
+      const hookWrite = await open(newRun(), { caller_name: "hook:slack-capture", caller_key_sha256: null, caller_scope: "capture", plugin: "slack-capture", declaration_kind: "hook", declaration: "events", bound: "write", class: "background" });
+      assert(/coordinator_runs_bound/.test(hookWrite), `a hook's run bound write is refused by coordinator_runs_bound: a hook's run is bound capture (${hookWrite.match(/"(coordinator_runs_[a-z]+)"/)?.[1] ?? hookWrite.slice(0, 60)})`);
+      assert(callers.slice(0, 2).every((m) => /coordinator_runs_declaration/.test(m)) && /coordinator_runs_class/.test(callers[2]) && /bound is no wider than its parent's/.test(wider)
+          && same === "" && narrower === "" && serviceOp === "",
+        `a task opened by a key, a hook by another plugin's principal refused by coordinator_runs_declaration; a keyless live run by coordinator_runs_class; a child wider than a read parent refused, the same and narrower than write opened, a hook's handler opening another plugin's operation opened (${callers.map((m) => m.match(/"(coordinator_runs_[a-z]+)"/)?.[1] ?? m.slice(0, 40)).join(" | ")} | ${wider.slice(0, 60)})`);
+      await db.exec(`UPDATE coordinator_runs SET state = 'succeeded', closed_at = now() WHERE state = 'open' AND parent_sha256 IS NOT NULL`);
+    }
+
+    // Review pass 2: fetched_at is a spent handle's time however it is written (a temporary table's trigger reaches any
+    // trigger depth); an unavailable close after a spend; a keyed caller's run wider than its key; the end's report after
+    // the close moving forward; infinite times; a close before the fetch; a handle made before its run opened.
+    {
+      const H = newRun();
+      await open(H);
+      await input(H);
+      let forged = "";
+      try {
+        await db.transaction(async (tx) => {
+          await tx.exec(`CREATE TEMP TABLE ob1_163_poke (x int) ON COMMIT DROP`);
+          await tx.exec(`CREATE FUNCTION pg_temp.ob1_163_poke() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
+            UPDATE public.coordinator_runs SET fetched_at = clock_timestamp() WHERE id_sha256 = decode('${H.digest}', 'hex'); RETURN NULL; END $f$`);
+          await tx.exec(`CREATE TRIGGER ob1_163_poke AFTER INSERT ON ob1_163_poke FOR EACH ROW EXECUTE FUNCTION pg_temp.ob1_163_poke()`);
+          await tx.exec(`INSERT INTO ob1_163_poke VALUES (1)`);
+        });
+      } catch (e) { forged = (e as Error).message.split("\n")[0]; }
+      const unfetched = (await runRow(H)).fetched_at === null;
+      await run(`UPDATE coordinator_run_inputs SET handle_spent_at = clock_timestamp() WHERE run_sha256 = $RUN`, H);
+      const unavailable = await close(H, "unavailable");
+      const unknown = await close(H, "outcome_unknown");
+      // The end's report after the close: set, then forward, never back.
+      const after = [await run(`UPDATE coordinator_runs SET ended_at = clock_timestamp() WHERE id_sha256 = $RUN`, H),
+        await run(`UPDATE coordinator_runs SET ended_at = clock_timestamp() WHERE id_sha256 = $RUN`, H),
+        await run(`UPDATE coordinator_runs SET ended_at = ended_at - interval '1 second' WHERE id_sha256 = $RUN`, H)];
+      const N = newRun();
+      await open(N);
+      const neverFetched = await close(N, "unavailable", ", failure_code = 'UNAVAILABLE'");
+      const wide = await open(newRun(), { caller_scope: "read", bound: "write" });
+      const capWide = await open(newRun(), { caller_scope: "capture", bound: "read" });
+      const writeNarrow = await open(newRun(), { caller_scope: "write", bound: "read" });
+      const infinite = await open(newRun(), { deadline: "'infinity'" });
+      const E = newRun();
+      await open(E);
+      const early = await refused(`INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256, handle_made_at) VALUES (decode($1, 'hex'), decode($2, 'hex'), '{}'::jsonb, decode($3, 'hex'), now() - interval '1 hour')`,
+        [E.digest, hex(E.id), hex(sha(randomBytes(16)))]);
+      await input(E);
+      await run(`UPDATE coordinator_run_inputs SET handle_spent_at = clock_timestamp() WHERE run_sha256 = $RUN`, E);
+      const beforeFetch = await run(`UPDATE coordinator_runs SET state = 'succeeded', closed_at = opened_at WHERE id_sha256 = $RUN`, E);
+      await close(E, "succeeded", "");
+      assert(/fetch time is set once, to a spent handle's/.test(forged) && unfetched && /closes outcome_unknown or by its answer, not unavailable/.test(unavailable) && unknown === ""
+          && J(after.slice(0, 2)) === J(["", ""]) && /closes once/.test(after[2]) && neverFetched === ""
+          && /coordinator_runs_bound/.test(wide) && /coordinator_runs_bound/.test(capWide) && writeNarrow === "" && /coordinator_runs_times/.test(infinite)
+          && /made after the run opened/.test(early) && /coordinator_runs_times/.test(beforeFetch),
+        `a fetched_at written from a temporary table's trigger refused, no handle spent; after a spend an unavailable close refused by the guard and outcome_unknown closed, one never fetched closes unavailable; after the close the end's report set and moved forward, not back; a read key's run bound write, a capture key's bound read refused by coordinator_runs_bound, a write key's bound read opened; an infinite deadline and a close before the fetch refused by coordinator_runs_times; a handle made before its run opened refused (${forged.slice(0, 50)} | ${unavailable.match(/"(coordinator_runs_[a-z]+)"/)?.[1] ?? unavailable.slice(0, 40)} | ${J(after.map((m) => m.slice(0, 20)))} | ${early.slice(0, 50)})`);
+    }
+
+    // TRUNCATE refused on both, for the owner.
+    const truncs = [await refused(`TRUNCATE coordinator_run_inputs`), await refused(`TRUNCATE coordinator_runs CASCADE`)];
+    assert(/^coordinator_run_inputs: a truncation is refused/.test(truncs[0]) && /^coordinator_runs: a truncation is refused/.test(truncs[1]), `TRUNCATE is refused on both tables, each by its own trigger (the runs' with CASCADE, so the inputs' would refuse too) (${truncs.map((m) => m.slice(0, 50)).join(" | ")})`);
+
+    // Retention: runs closed more than p_days ago go, a root with its children; a root whose child closed since, open runs and recent ones stay.
+    const old = "now() - interval '11 days'";
+    const OLD1 = newRun(), OLD2 = newRun(), OLD2C = newRun(), OLD3 = newRun(), OLD3C = newRun();
+    for (const r of [OLD1, OLD2, OLD3]) await open(r, { opened_at: old, deadline: "now() + interval '1 minute'" });
+    await open(OLD2C, { parent: OLD2.digest, plugin: "job-hunt", opened_at: old, deadline: "now() + interval '30 seconds'" });
+    await open(OLD3C, { parent: OLD3.digest, plugin: "job-hunt", opened_at: old, deadline: "now() + interval '30 seconds'" });
+    for (const r of [OLD1, OLD2C, OLD2, OLD3]) await run(`UPDATE coordinator_runs SET state = 'succeeded', closed_at = now() - interval '10 days' WHERE id_sha256 = $RUN`, r);
+    const old3cClosed = await close(OLD3C, "succeeded");
+    const STILL = newRun();
+    await open(STILL);
+    const badDays = [await refused(`SELECT prune_coordinator_runs(0)`), await refused(`SELECT prune_coordinator_runs(NULL)`)];
+    const pruned = (await one<{ n: number }>(`SELECT prune_coordinator_runs(7) AS n`)).n;
+    const standing = async (r: Run) => (await one<{ n: number }>(`SELECT count(*)::int AS n FROM coordinator_runs WHERE id_sha256 = decode($1, 'hex')`, [r.digest])).n;
+    const stood = await Promise.all([OLD1, OLD2, OLD2C, OLD3, OLD3C, STILL, A].map(standing));
+    assert(old3cClosed === "" && badDays.every((m) => /at least 1/.test(m)) && pruned === 3 && J(stood) === J([0, 0, 0, 1, 1, 1, 1]),
+      `retention deletes the runs closed more than 7 days ago, a root with its child (3); a root whose child closed since stays with it, an open run and a recent one stay; 0 and NULL days refused (${pruned} ${J(stood)})`);
+
+    // A role granted the runs group opens, writes an input, spends, closes and prunes on its own privileges; one granted every other core group holds nothing on either table.
+    for (const r of ROLES) await db.exec(`DROP ROLE IF EXISTS ${r}; CREATE ROLE ${r}; GRANT USAGE ON SCHEMA public TO ${r}`);
+    for (const st of grantStatements(ROLES[0], { groups: ["runs"] })) await db.exec(st);
+    const others = ROLE_GRANT_GROUPS.filter((g) => g !== "runs" && g !== "community" && g !== "recipes");
+    const present = new Set((await q<{ name: string; present: boolean }>(grantPresenceSql(grantedObjects(others)))).filter((r) => r.present).map((r) => r.name));
+    for (const st of grantStatements(ROLES[1], { groups: others, present })) await db.exec(st);
+    const G = newRun();
+    let asRuns = "";
+    try {
+      await db.transaction(async (tx) => {
+        await tx.exec(`SET LOCAL ROLE ${ROLES[0]}`);
+        await tx.query(`INSERT INTO coordinator_runs (id_sha256, caller_name, caller_scope, caller_key_sha256, plugin, declaration_kind, declaration, bound, class, deadline)
+          VALUES (decode($1, 'hex'), '[163] caller', 'write', $2, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute')`, [G.digest, KEY]);
+        await tx.query(`INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256) VALUES (decode($1, 'hex'), decode($2, 'hex'), '{}'::jsonb, decode($3, 'hex'))`, [G.digest, hex(G.id), hex(sha(randomBytes(16)))]);
+        // Stamped by the clock, as the REST core must: the run and its handle were made at clock_timestamp() in this
+        // transaction, after its now().
+        await tx.query(`UPDATE coordinator_run_inputs SET handle_spent_at = clock_timestamp() WHERE run_sha256 = decode($1, 'hex')`, [G.digest]);
+        await tx.query(`UPDATE coordinator_runs SET state = 'succeeded', closed_at = clock_timestamp() WHERE id_sha256 = decode($1, 'hex')`, [G.digest]);
+        await tx.query(`SELECT prune_coordinator_runs(7)`);
+      });
+    } catch (e) { asRuns = (e as Error).message.split("\n")[0]; }
+    const privs = async (role: string) => (await one<{ p: string }>(
+      `SELECT string_agg(t || ':' || p, ',' ORDER BY t, p) AS p FROM unnest(ARRAY['coordinator_runs', 'coordinator_run_inputs']) t, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) p WHERE has_table_privilege($1, t, p)`, [role])).p;
+    const othersRead = await (async () => { try { let n = -1; await db.transaction(async (tx) => { await tx.exec(`SET LOCAL ROLE ${ROLES[1]}`); n = (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM coordinator_run_inputs`)).rows[0].n; }); return String(n); } catch (e) { return (e as Error).message.split("\n")[0]; } })();
+    assert(asRuns === "" && (await runRow(G)).fetched_at !== null && (await privs(ROLES[1])) === null && /permission denied/.test(othersRead),
+      `a role granted the runs group alone opens, writes an input, spends, closes and prunes; one granted every other core group holds no privilege on either table and is refused reading the inputs (${asRuns || "ran"} | ${othersRead})`);
+
+    // A re-apply keeps every row: an open run and its input as they were.
+    const K = newRun();
+    await open(K);
+    await input(K);
+    const snapshot = async () => J([await q(`SELECT encode(id_sha256, 'hex') AS id, state, fetched_at::text, closed_at::text FROM coordinator_runs ORDER BY seq`),
+      await q(`SELECT encode(run_sha256, 'hex') AS id, input, handles_made, handle_spent_at::text FROM coordinator_run_inputs ORDER BY 1`)]);
+    const before = await snapshot();
+    let reapplied: string;
+    try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
+    assert(reapplied === file && (await snapshot()) === before && (await functionsNamed("prune_coordinator_runs")) === 1,
+      `a re-apply keeps every run and input as it was, one form of prune_coordinator_runs (${reapplied.slice(0, 80)})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    await db.exec(`UPDATE coordinator_runs SET state = 'outcome_unknown', closed_at = greatest(now(), opened_at) WHERE state = 'open'`).catch(() => undefined);
+    await db.exec(`DELETE FROM coordinator_runs WHERE state <> 'open'`).catch(() => undefined);
+    for (const r of ROLES) await db.exec(`DROP OWNED BY ${r}; DROP ROLE IF EXISTS ${r}`).catch(() => undefined);
   }
 }
 
