@@ -1,8 +1,8 @@
 /**
  * preflight/data-layer.ts — the data layer and the schema row (SMD-4720): whether the store builds, and whether
  * its cheapest read reaches the thoughts table. A count that fails is explained by its SQLSTATE, and on 42P01 or
- * 42501 by a probe of the catalog on a second connection. preflight.ts then runs the direct-connection block
- * (preflight/schema/) over the store this returns, and closes it.
+ * 42501 by a probe of the catalog on a second connection. When this returns the store, preflight.ts runs the
+ * direct-connection block (preflight/schema/) on a connection of its own beside it, then closes the store.
  */
 
 import { createStore, type StoreEnv } from "../store.ts";

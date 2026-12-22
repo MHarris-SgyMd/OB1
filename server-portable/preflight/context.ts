@@ -5,10 +5,12 @@
  *
  * preflight.ts builds one context and hands it to each check module in the
  * report's order. A check whose result later rows read returns it: the access
- * keys' records (access-keys.ts), the connection string (database-url.ts), the
- * store (data-layer.ts). tier.ts is handed the report's rows so far beside the
- * context, to read its own tier row. A module reads the context and its own
- * imports, so a suite can run one
+ * keys' records (access-keys.ts), the connection string (database-url.ts).
+ * data-layer.ts returns the store it built, which preflight.ts runs the
+ * direct-connection block beside and closes, and is handed the connection
+ * string and whether a configuration row failed; tier.ts is handed the
+ * report's rows so far, to read its own tier row. A module reads the context,
+ * those arguments and its own imports, so a suite can run one
  * in-process over a context of its own (newReport, resolveSettings). One
  * exception: local-endpoint.ts reads the proxy variables from process.env, as
  * Bun's fetch does, and whether it runs in a container.

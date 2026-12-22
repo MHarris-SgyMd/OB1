@@ -1,6 +1,7 @@
 /**
- * preflight/deep.ts — the model provider's rows under --deep (SMD-4720): one probe per endpoint, as the server
- * calls it, and the telemetry row that says whether those probes' spans and points were sent (SMD-1849 PR 2d).
+ * preflight/deep.ts — the model provider's rows under --deep (SMD-4720): the embedding endpoint's probe and one
+ * chat probe per model (metadata, judge, escalation), each as the server calls it, and the telemetry row that says
+ * whether those probes' spans and points were sent (SMD-1849 PR 2d).
  * Without --deep the embedding provider's row says it was not checked, and nothing else is added.
  */
 
@@ -46,7 +47,7 @@ function redirectRow(r: Response, at: ProviderEndpoint, knob: string): { detail:
   };
 }
 
-/** The provider probes, the embedding row's and each chat model's, then the telemetry row when --deep started telemetry. */
+/** The provider probes, the embedding row's and each chat model's, then under --deep the telemetry row. */
 export async function check(ctx: Context): Promise<void> {
   const { add, env, deep, embModel, embDim, resolvedEmbed, metaModel, judgeModel, embEndpoint, chatEndpoint, localEmbeddings, localChat } = ctx;
   // --deep's probes as the server's calls are measured (SMD-1849 PR 2d): each a

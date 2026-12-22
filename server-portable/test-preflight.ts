@@ -7,8 +7,8 @@
  * misconfiguration that previously produced a server which started, answered the
  * MCP handshake, and failed only on the first real tool call.
  *
- * Runs preflight as a subprocess so real exit codes are observed; [1k] runs one
- * check module in-process instead (SMD-4720). The connectivity cases need
+ * Runs preflight as a subprocess so real exit codes are observed; [1k] and [1l]
+ * run check modules and the report in-process instead (SMD-4720). The connectivity cases need
  * DATABASE_URL; without one they are skipped, not silently passed.
  *
  * OB1_PREFLIGHT_SHARD=first|rest runs one shard of the sections (SHARDS
@@ -268,9 +268,15 @@ if (want("1l")) {
   const failed = printed([...rows, { name: "a failure", status: "fail", detail: "broken", fix: "mend it" }, { name: "another", status: "fail", detail: "also" }], false);
   assert(failed.code === 1 && failed.lines.at(-1) === "preflight FAILED — 2 problems\n" && failed.lines.includes("     → mend it"),
          `…one with a failed row exits 1, its failures counted (${failed.lines.at(-1)?.trim()})`);
+  const two = printed([...rows, { name: "a second warning", status: "warn", detail: "again" }], false);
+  assert(two.code === 0 && two.lines.at(-1) === "preflight OK (2 warnings)\n", `…two warnings said in the plural (${two.lines.at(-1)?.trim()})`);
+  const one = printed([rows[0], { name: "a failure", status: "fail", detail: "broken" }], false);
+  assert(one.code === 1 && one.lines.at(-1) === "preflight FAILED — 1 problem\n", `…one failure said in the singular (${one.lines.at(-1)?.trim()})`);
   const json = printed(rows.slice(0, 1), true);
   assert(json.code === 0 && json.lines.length === 1 && JSON.stringify(JSON.parse(json.lines[0])) === JSON.stringify({ ok: true, checks: rows.slice(0, 1) }),
          `…and under --json it prints one document: ok, and every row as it was added (${json.lines[0]?.slice(0, 80)})`);
+  const jsonFailed = printed([{ name: "a failure", status: "fail", detail: "broken" }], true);
+  assert(jsonFailed.code === 1 && JSON.parse(jsonFailed.lines[0] ?? "{}").ok === false, `…ok false, exit 1, when a row failed (${jsonFailed.lines[0]?.slice(0, 40)})`);
   const modules = async (env: Record<string, string | undefined>) => {
     const { results, add } = newReport();
     const ctx = { ...resolveSettings(env), add, deep: false };

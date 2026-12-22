@@ -13,12 +13,16 @@
  *
  * A new check catches its own errors, as the others do (SMD-2062): a throw inside an area lands in preflight.ts's
  * catch, and every check after it then says only that it was not reached. A remedy sentence lives in the area that
- * adds its row, or in shared.ts when two areas read it; one that names a migration file is held by test-schema
- * part 1 [31], which reads preflight.ts and every module under preflight/. capture.ts holds the THEN_ chains most
- * remedies share; audit.ts and plan.ts build a few of their own. For a migration a check finds absent, the remedy
- * is capture's ledgerRemedy(file, apply): the migrator's re-run when the ledger records the file, else the apply.
- * Beside it capture hands on ledgerPresent (schema_migrations exists), ledgerRead (this role read its names) and
- * whyUnread (why it could not, in a remedy's words).
+ * adds its row, or in shared.ts when two areas read it. test-schema part 1 [31] reads preflight.ts and every module
+ * under preflight/ for the functions its REMEDIED list names: a remedy saying which file last defines one ("NNN last
+ * defines …") must name that file whole. A remedy that only applies a file is held by nothing there (SMD-5096).
+ * capture.ts holds the THEN_ chains most remedies share; audit.ts and plan.ts build a few of their own. For a
+ * migration a check finds absent, the remedy is capture's ledgerRemedy(migration, apply), `migration` the file's
+ * three-digit prefix ("046"): the migrator's re-run when the ledger records it; else `apply`, followed for some
+ * migrations (042, 046, 055, 060, 061, 073, 079, 134, 139, 169) by the later files the migrator would run after it;
+ * and where the ledger cannot be read, a clause giving the re-run if it records the migration after all. Beside it
+ * capture hands on ledgerPresent (schema_migrations exists), ledgerRead (this role read its names) and whyUnread
+ * (why it could not, in a remedy's words).
  */
 
 import type { Context } from "../context.ts";
