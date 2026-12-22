@@ -2902,6 +2902,26 @@ argument writes it and two tools read it, over REST and MCP alike:
 - **On a capture** it is written on the thought the capture lands on, a new one or one
   that held the text already; not when a `client_key` matches a thought holding other
   text, which writes nothing.
+- **`derived_from_versions` has the server write the record** (SMD-5645): a map from
+  each `derived_from` source, keyed by the name the capture gives it, to the
+  fingerprint the caller read (a hit's `Version:` line), in either case. Any key may
+  send it, a capture-only key too. After a capture that makes a new thought, the server
+  writes the record: every `derived_from` source in no set (migration 182), relation
+  `derived_from`, at the version given or, for a source given none, its version now,
+  coverage `unknown`. In no set, a source is listed at its version and not judged, as
+  `derived_from` is read (`docs/support-records.md` rows 9 and 17: it means
+  consulted), so the record reads state none and `thought_impact` reads the thought
+  exact. A source moved since its version refuses the record (`SOURCE_MOVED`), none is
+  written, and the thought stays read through its `derived_from`. A re-capture writes
+  none, as it writes no `derived_from`; nor does a capture of more than 200 sources. A
+  capture-only key's sources are trimmed to those that exist, as its `derived_from`
+  is, and it is told nothing of the record (`support` null): the record follows a new
+  thought alone, so its outcome would say whether the text was already captured. A
+  key that can read sees the write's answer in `support`. Refused before anything is
+  written, `REFUSED_DERIVED_VERSIONS` (400): beside `support` (`reason` with_support),
+  naming a source `derived_from` does not (`not_in_derived_from`, the name as
+  `value`), or two versions of one source (`two_versions`: one name in two cases, or
+  for a key that can read two names of one thought).
 - **On an edit** it is written after the edit; with a change of text, a `fingerprint`
   given must be the new text's (else `THOUGHT_MOVED`). Alone, it is an update of the
   record and not of the thought: no embedding and no `update_thought` call,
