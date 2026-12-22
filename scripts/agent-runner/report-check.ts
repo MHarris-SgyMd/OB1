@@ -839,7 +839,7 @@ export async function selfCheck(): Promise<number> {
       // The real start, through a shell's pipe, as a person's `| jq` is: a script starts `main` with the real
       // process's own Io (`processIo`) on directories made here. Into the pipes Bun.spawnSync itself makes nothing is
       // lost with no wait at all (measured, SMD-5374 PR 2), so a row read that way would hold nothing. 400 finished
-      // records make a document of some 333,000 bytes: without the wait it is cut at 64 to 192 KiB, on the Mac and
+      // records make a document of some 333,000 bytes: without the wait it is cut at 64 to 128 KiB, on the Mac and
       // on Linux alike (`| /bin/cat` got 81,920). Fewer records would not hold it: a row of 100 (about 85,000 characters)
       // passed with the wait taken out (review pass 1).
       const many = dirs(null);

@@ -491,7 +491,7 @@ bun scripts/agent-runner/report-check.ts --self-check                           
 bun scripts/agent-runner/reading-check.ts --self-check                                   # the report kept beside a record, offline; CI runs it
 ```
 
-It is read-only: it writes nothing and takes no lock, so it can run while a tick does, from any checkout that holds it. It waits for what it printed to leave before it exits, so `report.ts --json | jq` reads the whole document however many runs there are (SMD-5579: into a pipe it was cut at 64 to 192 KiB, by the pipe and its reader, exit 0); `live-run.ts --states` and `--plan` wait the same way. It exits 0 once it has printed, 1 when there is no runs directory it can read, and 2 for anything it refuses (a bad option, a `--since` that is no day, a runner directory others can read). A record it can't read is named in a note, and counted nowhere.
+It is read-only: it writes nothing and takes no lock, so it can run while a tick does, from any checkout that holds it. It waits for what it printed to leave before it exits, so `report.ts --json | jq` reads the whole document however many runs there are (SMD-5579: into a pipe it was cut at 64 to 128 KiB, by the pipe and its reader, exit 0); `live-run.ts --states` and `--plan` wait the same way. It exits 0 once it has printed, 1 when there is no runs directory it can read, and 2 for anything it refuses (a bad option, a `--since` that is no day, a runner directory others can read). A record it can't read is named in a note, and counted nowhere.
 
 * **What it reads:**
   * each run's record under `runs/<run>/`;

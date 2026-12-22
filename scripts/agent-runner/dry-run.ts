@@ -365,9 +365,10 @@ export function safeJson(value: unknown): string {
 /**
  * A command's `outDone` for a real stream: the stream ended, and its end waited for. A process that calls
  * `process.exit` right after `stream.write` loses what a pipe hasn't taken yet, with exit 0: on Bun 1.4.3, macOS
- * and Linux alike, 400,000 bytes written into a shell's pipe arrived as 65,536 to 196,608, the number the pipe's and
- * the reader's, not Bun's (`| wc -c` 131,072, `| cat` 81,920, a reader that sleeps first 65,536; SMD-5579). Ending
- * the stream is what waits; a write's own callback came back with the output cut (SMD-5374 PR 2, review pass 1).
+ * and Linux alike, 400,000 bytes written into a shell's pipe arrived as 64 to 128 KiB on stdout (up to 192 KiB on
+ * stderr), the number the pipe's and the reader's, not Bun's (`| wc -c` 131,072, `| cat` 81,920, a reader that
+ * sleeps first 65,536; SMD-5579). Ending the stream is what waits, for every write before it; the callback of an
+ * empty write made after the output came back with it cut (SMD-5374 PR 2, review pass 1; SMD-5579 review pass 3).
  * `console.log` and `console.error` lost nothing in the same measurements, which no documentation of Bun's
  * promises: the commands that print through them have no wait. A reader that leaves early (`| head -1`) doesn't
  * hold the end: the command still exits, with 0 (measured on both). Used by live-run.ts (--states and --plan) and
