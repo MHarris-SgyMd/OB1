@@ -1054,7 +1054,9 @@ jobs:
       # shape dial against a stand-in, how a batch and the rounds count their
       # calls and failures, the report's lines beside the 100 ms bar, and the
       # flags it refuses. Its rows on timing compare a batch with itself and
-      # hold on a stalled machine.
+      # hold on a stalled machine. Since SMD-5639 also: a batch's clock and a
+      # turn's early end, how n8n's event log is read and a batch's workflow
+      # runs are found or refused, and several runs laid side by side.
       - name: The n8n round trip's timing kit
         working-directory: evals
         run: bun n8n-round-trip.ts --self-check

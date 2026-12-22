@@ -104,7 +104,14 @@ epoch() {
 now() { date +%s; }
 # The same in milliseconds, for the wait: `date` has no milliseconds on every
 # system this runs on, so Bun reads the clock, some tens of milliseconds late.
-now_ms() { host_bun -e 'console.log(Date.now())'; }
+# Digits or a refusal, as epoch has it: a read that printed nothing would
+# count the wait from 1970 and end it at once.
+now_ms() {
+  local ms
+  ms=$(host_bun -e 'console.log(Date.now())')
+  case "$ms" in '' | *[!0-9]*) echo "the clock gave no milliseconds: \"$ms\"" >&2; return 1 ;; esac
+  echo "$ms"
+}
 
 # The trigger key is this run's own, a credential to its n8n while it runs:
 # masked in the job's log as full-stack-up.sh masks the stack's keys.
@@ -224,7 +231,8 @@ cpu_model=$(awk -F': *' '/^model name/ { print $2; exit }' /proc/cpuinfo 2> /dev
 # The wait is counted in milliseconds from the moment compose's wait returned:
 # counted in whole seconds it could end most of a second short of what was
 # asked for.
-left_ms=$((healthy_ms + SETTLE * 1000 - $(now_ms)))
+waited_ms=$(now_ms)
+left_ms=$((healthy_ms + SETTLE * 1000 - waited_ms))
 if [ "$left_ms" -gt 0 ]; then
   left=$(printf '%d.%03d' "$((left_ms / 1000))" "$((left_ms % 1000))")
   echo "waiting $left s more, so the timing starts $SETTLE s after this script saw n8n healthy"
@@ -247,21 +255,39 @@ fi
 
 code=0
 log_code=0
-on_egress --rm -e ROUND_TRIP_READ_KEY "$image" --no-install /n8n-round-trip.ts --time --calls "$CALLS" --rounds "$ROUNDS" --n8n-started "$n8n_started" ${n8n_healthy:+--n8n-healthy "$n8n_healthy"} --settle-asked "$SETTLE" --run "$run" > "$OUT/timed.json" || code=$?
-if [ -s "$OUT/timed.json" ]; then
+kit_printed=yes
+on_egress --rm -e ROUND_TRIP_READ_KEY "$image" --no-install /n8n-round-trip.ts --time --calls "$CALLS" --rounds "$ROUNDS" --n8n-started "$n8n_started" ${n8n_healthy:+--n8n-healthy "$n8n_healthy"} --settle-asked "$SETTLE" --run "$run" > "$OUT/timings.json" || code=$?
+if [ -s "$OUT/timings.json" ]; then
   # n8n's own time for each workflow run, from its event log (SMD-5639): every
   # file of it, the ones n8n has rotated too, through a pipe to the kit, which
   # keeps each run's start and end and nothing else. The log holds payloads,
-  # so it is never printed, copied out of n8n's container or kept. If the kit
-  # prints nothing, the caller's timings are kept as they are and the report
-  # says the log was not read.
-  docker exec "$n8n_container" sh -c 'cat /home/node/.n8n/n8nEventLog*.log' | host_bun "$KIT" --workflow-runs "$OUT/timed.json" > "$OUT/timings.json" || log_code=$?
-  [ -s "$OUT/timings.json" ] || cp "$OUT/timed.json" "$OUT/timings.json"
-  rm -f "$OUT/timed.json"
+  # so it is never printed and never written to a file outside n8n's
+  # container. The kit prints the timings again with the workflow runs, to a
+  # file beside the directory that is kept and not in it, which then takes the
+  # caller's file's place. If the kit prints nothing, the caller's timings
+  # stay as they are and the report says the log was not read. A step cut off
+  # here leaves the caller's timings, whole, under their own name.
+  #
+  # The kit's status is the one that counts: it is non-zero when a batch of a
+  # turn that was a timing was not read, whatever stopped the log reaching it.
+  # docker exec's own status is said and decides nothing, since a red run whose
+  # n8n is gone has no batch to read.
+  with_runs="$OUT.with-workflow-runs.json"
+  set +e
+  docker exec "$n8n_container" sh -c 'cat /home/node/.n8n/n8nEventLog*.log' | host_bun "$KIT" --workflow-runs "$OUT/timings.json" > "$with_runs"
+  statuses=("${PIPESTATUS[@]}")
+  set -e
+  log_code=${statuses[1]}
+  [ "${statuses[0]}" -eq 0 ] || echo "docker exec exited ${statuses[0]} as it read n8n's event log out of n8n's container"
+  if [ -s "$with_runs" ]; then mv "$with_runs" "$OUT/timings.json"; else kit_printed=no; rm -f "$with_runs"; fi
   { host_bun "$KIT" --report "$OUT/timings.json"; echo; echo '```'; cat "$OUT/facts.txt"; echo '```'; } | tee "$OUT/report.md"
   [ -z "${GITHUB_STEP_SUMMARY:-}" ] || cat "$OUT/report.md" >> "$GITHUB_STEP_SUMMARY"
 fi
 [ "$code" -eq 0 ] || echo "::error title=n8n round trip::the caller exited $code: a call failed, or the timing did not run"
-[ "$log_code" -eq 0 ] || echo "::error title=n8n round trip::n8n's event log could not be read from its container, or was not read for every batch (exit $log_code): the whole call's timings stand, and the report says which workflow runs' do not"
+if [ "$log_code" -ne 0 ] && [ "$kit_printed" = yes ]; then
+  echo "::error title=n8n round trip::a batch's workflow runs were not read from n8n's event log (the kit exited $log_code): the report says which batch and why, beside the whole call's figures as the caller timed them"
+elif [ "$log_code" -ne 0 ]; then
+  echo "::error title=n8n round trip::the kit exited $log_code reading n8n's event log and printed nothing: the report has the caller's timings alone and names no batch, and the lines above the report say what stopped the kit"
+fi
 [ "$code" -eq 0 ] || exit "$code"
 exit "$log_code"
