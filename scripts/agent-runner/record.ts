@@ -140,14 +140,14 @@ export const SESSION_UNENDED = "unknown";
  *   - `endedAt` and `ended`, when the round ended and how, in the runner's words; absent while it runs;
  *   - `again`, set by the caller when it ends the round short because step 8 answered `again` (precheck.ts
  *     `RoundPrecheckAnswer`: agent-rework added again while the round worked, no other act found), as it writes
- *     `endedAt` (PR 2c's `run()` and PR 2d's `live-run --rework` write it; nothing does before them). Such a round counts
- *     not toward `limits.reworkRounds` (`readRounds`), though its session started: the maintainer's new add asks for a
- *     round of its own (the maintainer's call, 2026-12-18, SMD-5327 PR 2b review pass 3). It still counts against the
- *     day's runs and spend, which read the round's own record (gates.ts `dayUse`). It ends before its push, so it
- *     writes no head; one that did is counted all the same, so its push is read. The next round's number must be past
- *     every entry's, counted or not, so this entry is never read in place of another's: `readRounds` `lastN`, not the
- *     count of rounds counted (rework.ts `PublishedRun.rounds`), which an `again` round leaves behind. PR 2c
- *     numbers its round so (SMD-5327 PR 2b review pass 4).
+ *     `endedAt` (PR 2c-3's function before the push writes it, called by PR 2d's `live-run --rework`; nothing does
+ *     before it). Such a round counts not toward `limits.reworkRounds` (`readRounds`), though its session started: the
+ *     maintainer's new add asks for a round of its own (the maintainer's call, 2026-12-18, SMD-5327 PR 2b review pass
+ *     3). It still counts against the day's runs and spend, which read the round's own record (gates.ts `dayUse`). It
+ *     ends before its push, so it writes no head; one that did is counted all the same, so its push is read. The next
+ *     round's number must be past every entry's, counted or not, so this entry is never read in place of another's:
+ *     `readRounds` `lastN`, not the count of rounds counted (rework.ts `PublishedRun.rounds`), which an `again` round
+ *     leaves behind. run.ts `run` numbers its round so (round-run.ts `roundStart`; SMD-5327 PR 2b review pass 4).
  */
 export type ReworkRound = { n: number; run: string; readAt: string; sessionStarted: boolean; pushedHead: string | null; pushed?: "yes" | "maybe" | "no"; endedAt?: string; ended?: string; again?: true };
 
@@ -187,8 +187,8 @@ export const roundPushOf = (x: ReworkRound): ReworkRound["pushed"] => x.pushed ?
  *     when unknown or never written;
  *   - `lastLanded`, the latest counted round whose push landed, whose read time the feedback's window moves to;
  *   - `lastN`, the highest number any entry holds, counted or not (0 when none): the next round's number is past it,
- *     never `counted.length` + 1, since an `again` round is an entry not counted (SMD-5327 PR 2b review pass 4; PR 2c
- *     numbers by it).
+ *     never `counted.length` + 1, since an `again` round is an entry not counted (SMD-5327 PR 2b review pass 4;
+ *     round-run.ts `roundStart` numbers by it).
  * An entry that isn't an object, or whose `n` isn't a whole number from 1 within `Number.MAX_SAFE_INTEGER` (past it,
  * `n + 1` is `n`), makes the record's rounds unreadable, never skipped (review pass 12): nothing of them is read, so the
  * head the runner last pushed is unknown (`pushedHead` "", none unsettled) and every reader holds or waits as for a
@@ -491,8 +491,12 @@ export function branchFor(ticket: string, title: string): string {
 // (SMD-4325: the two were written out here as well), handed on to this module's importers.
 export { readNoFollow, writeNoFollow } from "./session.ts";
 
-/** A fresh record for a run, with only what the first steps know, and the ceilings its sessions get and what it runs on when given; the directory is made 0700. */
-export function startRecord(state: string, fields: { run: string; ticket: string; base: string; branch: string; ceilings?: { workerUsd: number; reviewUsd: number }; runner?: { commit: string | null; pinned: string } }): RunRecord {
+/**
+ * A fresh record for a run, with only what the first steps know, and the ceilings its sessions get and what it runs on
+ * when given; the directory is made 0700. A rework round's record carries `round` in this first write (SMD-5327 PR
+ * 2c-1): written later, a round stopped between the two writes would leave a record that reads as a first run's.
+ */
+export function startRecord(state: string, fields: { run: string; ticket: string; base: string; branch: string; ceilings?: { workerUsd: number; reviewUsd: number }; runner?: { commit: string | null; pinned: string }; round?: RoundOf }): RunRecord {
   const dir = runDir(state, fields.run);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const record: RunRecord = {
@@ -513,6 +517,7 @@ export function startRecord(state: string, fields: { run: string; ticket: string
     sessions: [],
     ...(fields.ceilings ? { ceilings: { workerUsd: fields.ceilings.workerUsd, reviewUsd: fields.ceilings.reviewUsd } } : {}),
     ...(fields.runner ? { runner: { commit: fields.runner.commit, pinned: fields.runner.pinned } } : {}),
+    ...(fields.round ? { round: { ...fields.round } } : {}),
     gate: null,
     bound: null,
     notes: [],

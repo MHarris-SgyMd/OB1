@@ -24,9 +24,9 @@ import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { lstatSync, renameSync, rmSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
-import { buildBrief, buildResumeBrief, buildReviewBrief, buildSecondReviewBrief, feedbackModelText, ticketProblem, type BriefNeighbours, type BriefTicket } from "./brief.ts";
+import { buildBrief, buildResumeBrief, buildReviewBrief, buildRoundBrief, buildRoundReviewBrief, buildSecondReviewBrief, feedbackModelText, feedbackProblem, ticketProblem, type BriefNeighbours, type BriefTicket } from "./brief.ts";
 import { copyBundleIn, importBundle, refOf, verifyBundle } from "./bundle.ts";
-import { CLONE_MAIN, prepareClone } from "./clone.ts";
+import { CLONE_MAIN, prepareClone, prepareRoundClone, takeRoundBase } from "./clone.ts";
 import { preparePackages, type InstallRun } from "./packages.ts";
 import { SUITES, installsFor, type Suite, type SuitesOutcome } from "./suites.ts";
 import { HOST_PATH_CHECK, gate, type Commitlint, type GitRun, type ScanSecrets } from "./gate.ts";
@@ -37,6 +37,7 @@ import { hostPathList, maskTokens, oneLine, realOrNull, scrubHost, scrubNames, s
 import { BOUND_WORDS, boundedDiff, sizeProblem, type SizeRefusal } from "./size.ts";
 import { OBJECT_ID, rebaseOnto, workflowsEntry } from "./rebase.ts";
 import type { FeedbackItem } from "./rework.ts";
+import { addRoundEntry, endRoundEntry, mainAtStep7, markRoundSessionStarted, prepareRoundReviewCheckout, roundBase, roundStart, type RoundDeps, type RoundInput } from "./round-run.ts";
 
 /** One session run, as the orchestrator asks for it. The caller turns this into a SessionSpec and calls session.ts's `runSession`; the self-check stubs it. */
 export type SessionRequest = {
@@ -111,6 +112,12 @@ export type RunDeps = {
    * it did before the ref.
    */
   mainNow?: () => Promise<{ ok: true; sha: string; kept?: boolean; detail?: string } | { ok: false; detail: string }>;
+  /**
+   * What a rework round reads of GitHub and how it runs round.ts's git (round-run.ts `RoundDeps`, SMD-5327 PR 2c-1):
+   * given to a run with `RunInput.round` alone, which it needs. A round never reads `mainNow`: its commits are never put
+   * on `main` (`ontoMain`), as its push is a fast-forward of the PR's head.
+   */
+  round?: RoundDeps;
   /** The clock, for the run id and the record's timestamps; the self-check pins it. */
   now: () => Date;
 };
@@ -160,6 +167,14 @@ export type RunInput = {
   deps: RunDeps;
   /** What the run runs on, for its record (record.ts `runner`, SMD-5250): the install's commit (null: unread) and the pinned Claude Code version. Absent, the record keeps none. */
   runner?: { commit: string | null; pinned: string };
+  /**
+   * A rework round's own (SMD-5327 PR 2c-1; docs/agent-runner.md, "Responding to review"): the published run whose PR
+   * it works and the feedback it is handed (round-run.ts `RoundInput`), with `deps.round`. Absent, the run is a first
+   * run, exactly as before. A round's base is made from the PR's head and `main` as GitHub has them, so `base` is unread;
+   * and its claim is the published run's, which the brief names and the round's record never keeps, so `claimId` is
+   * unread too.
+   */
+  round?: RoundInput;
 };
 
 /**
@@ -393,9 +408,29 @@ export type RunResult = {
   gatePassed: boolean;
   record: RunRecord;
   dir: string;
-  /** Set only when the gate passed. */
+  /** Set only when a first run's gate passed: a round is never published as one. */
   publishable: Publishable | null;
+  /** A rework round's (SMD-5327 PR 2c-1): absent on a first run's. */
+  round?: RoundResult;
 };
+
+/**
+ * How a rework round's run() ended: its number; what its push needs when its gate passed and `main` let it through
+ * (`pushable`, else null, the round having ended with its outcome); and the worker's report once its worker session
+ * finished, for the round's comment (SMD-5328), else null. A worker that made no commit (`no-op`) keeps its report so.
+ */
+export type RoundResult = { n: number; pushable: RoundPushable | null; workerReport: string | null };
+
+/**
+ * What a round that passed its gate hands to the push (SMD-5327 PR 2c-3's function): as a first run's publish takes,
+ * `base` being the round's base the gate read the worker's commits over, and `head` a fast-forward of `startHead`, the
+ * head the round started from, which the push's lease names; `ciBase`, the `main` the round merged, which the gate read
+ * the change record and the CI-check set against and the suites installed at; each feedback item as the review answered
+ * it (`items`, R1 first), its answers past the last item apart (`stray`, never a finding that resumed the worker). The
+ * review's new problems are among `openFindings`. Model text all of it but the ids and `diffStat`, for the PR comment
+ * alone.
+ */
+export type RoundPushable = Publishable & { startHead: string; ciBase: string; items: { addressed: boolean; answered: boolean; answer: string }[]; stray: string[] };
 
 /** A commit id as git prints one: 40 hex digits, or 64 in a SHA-256 repository. */
 const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -656,6 +691,22 @@ export function roundResumeFindings(parsed: ReturnType<typeof parseSecondReview>
 /** A fresh answer code for one second read: `R` and ten hex digits, made by the runner after the resumed worker ended. */
 export function answerCode(): string {
   return `R${randomBytes(5).toString("hex")}`;
+}
+
+/**
+ * Whether a report holds a line its read's answer code starts, as `parseSecondReview` reads lines (characters that don't
+ * show taken out, markup before the code allowed). A rework round's review with none wrote no report in its form (it
+ * took its way out, or said nothing): `parseSecondReview` would read every item as unanswered and resume the worker on
+ * all of them, where a first run sends a review with no report to a person (SMD-5327 PR 2b review pass 1). Its items
+ * are listed open instead, and the worker is not resumed.
+ */
+export function reportHasCode(report: string, code: string): boolean {
+  if (code === "") return false;
+  return report.split(LINE_END).some((raw) => {
+    const line = raw.replace(FORMAT_CHARS, "").trimEnd();
+    const at = line.indexOf(code);
+    return at >= 0 && CODE_LEAD.test(line.slice(0, at));
+  });
 }
 
 /**
@@ -1027,18 +1078,40 @@ export function prepareReviewCheckout(git: GitRun, bareRepo: string, base: strin
  * review's second read of it) and gate, on the record. A session, git or bundle failure is recorded as an outcome and
  * the clone and review checkout cleaned up, never thrown; only a catastrophic I/O error (the record itself unwritable)
  * propagates, leaving a run that step 0's reconcile recovers (cut 3). Returns how it ended.
+ *
+ * With `input.round`, a rework round (SMD-5327 PR 2c-1; docs/agent-runner.md, "Responding to review"): its own record,
+ * `round` in its first write, then its entry in the published run's record (round-run.ts `roundStart`, which throws
+ * before any write where the published run's record isn't the one the round was taken on); the ticket and the feedback
+ * held to their briefs before anything is fetched; the base made from the PR's head and `main` as GitHub has them
+ * (round-run.ts `roundBase`); the clone at `main` for the install, then at the base, and the review's checkout at the
+ * base; the round's brief; the worker's commits imported over the base, which the bare branch keeps so a rewritten
+ * history is refused; the review answering each item, whose open ones and new problems resume the worker once; the
+ * gate over the base with `main` as `ciBase`; `main` read again, whose changed workflows end the round; and the suites.
+ * Every end writes the entry's end, then the record's outcome. One that passes returns `round.pushable`, its entry
+ * open, for PR 2c-3's push. It writes no label, comment or stamp (SMD-5328).
  */
 export async function run(input: RunInput): Promise<RunResult> {
-  const { state, ticket, base, bareRepo, bot, sizeCapBytes, limits, deps } = input;
+  const { state, ticket, bareRepo, bot, sizeCapBytes, limits, deps } = input;
   const { git } = deps;
-  const branch = branchFor(ticket.identifier, ticket.title);
+  const ri = input.round;
+  if (ri !== undefined && deps.round === undefined) throw new Error("a rework round needs its GitHub reads (RunDeps.round)");
+  // A round reads its published run's record before anything is written (round-run.ts `roundStart`).
+  const begun = ri === undefined ? null : roundStart(state, ticket.identifier, ri);
+  // A round's base is made later, from the PR's head; until then its record names the head it starts from.
+  let base = ri === undefined ? input.base : ri.startHead;
+  const branch = ri === undefined ? branchFor(ticket.identifier, ticket.title) : ri.branch;
   const runName = runId(deps.now());
   // The ceilings its sessions get, kept so the day's count and a report read the run by its own limits (SMD-4963).
   // And what it runs on, so runs on another install or Claude Code can be told apart (SMD-5250).
-  startRecord(state, { run: runName, ticket: ticket.identifier, base, branch, ceilings: { workerUsd: limits.workerBudgetUsd, reviewUsd: limits.reviewBudgetUsd }, ...(input.runner ? { runner: input.runner } : {}) });
+  startRecord(state, { run: runName, ticket: ticket.identifier, base, branch, ceilings: { workerUsd: limits.workerBudgetUsd, reviewUsd: limits.reviewBudgetUsd }, ...(input.runner ? { runner: input.runner } : {}), ...(begun ? { round: begun.round } : {}) });
   const dir = runDir(state, runName);
-  // The claim the run works under, so a later step (a retried publish, step 0's reconcile) finds it from the record.
-  if (input.claimId !== null) updateRecord(dir, (r) => { r.claimId = input.claimId; });
+  // The claim the run works under, so a later step (a retried publish, step 0's reconcile) finds it from the record. A
+  // round's record keeps none: the published run's holds it (record.ts `RoundOf`).
+  if (input.claimId !== null && begun === null) updateRecord(dir, (r) => { r.claimId = input.claimId; });
+  // The round's entry in the published run's record, once its own record says what it is (record.ts `ReworkRound`).
+  if (begun !== null && ri !== undefined) addRoundEntry(begun.publishedDir, { n: begun.n, run: runName, readAt: ri.readAt, sessionStarted: false, pushedHead: null });
+  // The worker's report, once its session finished, for a round's result (`RoundResult.workerReport`).
+  let roundReport: string | null = null;
 
   /** Set the terminal state, delete the clone, the review checkout and the suites' two checkouts (removeWorkTrees: one it can't is left and said in a note), and return. endedAt is set only with an outcome: a gate pass leaves the run open for publishing. */
   const finish = (step: Step, outcome: Outcome | null, note: string, gatePassed: boolean): RunResult => {
@@ -1055,23 +1128,57 @@ export async function run(input: RunInput): Promise<RunResult> {
     const left = removeWorkTrees(dir);
     return { outcome, gatePassed, record: left === null ? record : updateRecord(dir, (r) => { r.notes.push(left); }), dir, publishable: null };
   };
+  /**
+   * End the run with an outcome: a first run's `finish`; a round's ends its entry in the published run's record first,
+   * in the runner's words, then its own record, as step 0 ends a round that died (reconcile.ts `settleRound`), so a
+   * round stopped between the two leaves its entry ended and its record for step 0 to settle.
+   */
+  const end = (step: Step, outcome: Outcome, note: string): RunResult => {
+    if (begun === null) return finish(step, outcome, note, false);
+    endRoundEntry(begun.publishedDir, begun.n, runName, deps.now().toISOString(), note);
+    return { ...finish(step, outcome, note, false), round: { n: begun.n, pushable: null, workerReport: roundReport } };
+  };
 
   // The ticket must be briefable: a malformed id or a character that doesn't show is a work failure before any session (brief.ts).
   const tp = ticketProblem(ticket);
-  if (tp) return finish("prepare", "work-failure", `the ticket can't be briefed: ${tp}`, false);
+  if (tp) return end("prepare", "work-failure", `the ticket can't be briefed: ${tp}`);
+  // A round's feedback, likewise, before anything is fetched: the rework rule refuses such a ticket at selection, so
+  // this guards the brief (brief.ts `feedbackProblem`).
+  const fp = ri === undefined ? null : feedbackProblem(ri.items);
+  if (fp) return end("prepare", "work-failure", `the feedback can't be briefed: ${fp}`);
 
   // Step 4 — prepare: clone the bare repository at the base on the run's branch, as the bot, then install the base's
   // packages in each directory CI installs, while the clone is still the base (SMD-4973). Both within the prepare
   // phase's time; a failure of either is the environment's, before any session.
   updateRecord(dir, (r) => { r.step = "prepare"; });
+  // A round's base (round-run.ts `roundBase`): the PR's head as GitHub has it, the runner's last push, with `main` as
+  // GitHub has it merged in, the bare branch at it; `main` is the gate's `ciBase`. Before the clone, as any end of it
+  // is before any session.
+  let roundMain = "";
+  if (begun !== null && deps.round !== undefined && ri !== undefined) {
+    const made = await roundBase({ dir, bareRepo, branch, startHead: ri.startHead, ticket: ticket.identifier, n: begun.n, bot, git, deps: deps.round });
+    if ("outcome" in made) return end("prepare", made.outcome, made.note);
+    base = made.base;
+    roundMain = made.main;
+    updateRecord(dir, (r) => { r.notes.push(made.merged ? `the round's base is ${made.base}, main ${made.main} merged into the PR's head ${ri.startHead}` : `the round's base is the PR's head ${made.base}, which holds main ${made.main}`); });
+  }
   const prepareDeadline = deps.now().getTime() + limits.prepareMs;
   const clone = clonePath(dir);
-  const cr = prepareClone({ bareRepo, base, branch, dest: clone, bot, git });
-  if (!cr.ok) return finish("prepare", "env-failure", `prepare failed: ${cr.problem}`, false);
+  // A round's clone is made at `main`, its branch fetched, so the install below reads `main`'s tree alone, never a file
+  // on the branch (clone.ts `prepareRoundClone`); it takes the round's base after.
+  const cr = begun === null ? prepareClone({ bareRepo, base, branch, dest: clone, bot, git }) : prepareRoundClone({ bareRepo, branch, dest: clone, git });
+  if (!cr.ok) return end("prepare", "env-failure", `prepare failed: ${cr.problem}`);
   const pk = await preparePackages(clone, prepareDeadline, deps.now, deps.install);
   updateRecord(dir, (r) => { r.packages = { ok: pk.ok, installed: pk.installed, failed: pk.ok ? null : pk.failed }; });
-  if (!pk.ok) return finish("prepare", "env-failure", `prepare failed: ${pk.problem}`, false);
+  if (!pk.ok) return end("prepare", "env-failure", `prepare failed: ${pk.problem}`);
   const installed = pk.installed;
+  if (begun !== null) {
+    const taken = takeRoundBase({ clone, branch, base, bot, git });
+    if (!taken.ok) return end("prepare", "env-failure", `prepare failed: ${taken.problem}`);
+    // The review's checkout at the round's base, while the bare branch is there, so it holds none of the worker's commits.
+    const rrc = prepareRoundReviewCheckout(git, bareRepo, branch, base, reviewCheckout(dir));
+    if (!rrc.ok) return end("prepare", "env-failure", `the review checkout failed: ${rrc.problem}`);
+  }
 
   // Step 5 — work: the worker session in the clone, with the brief. Its bundle goes to the worker's temp directory.
   updateRecord(dir, (r) => { r.step = "work"; });
@@ -1079,21 +1186,26 @@ export async function run(input: RunInput): Promise<RunResult> {
   // The worker's checkpoint after each commit (SMD-5313): beside the done bundle, never in its place, so a way out
   // (no done bundle) still reads as one.
   const checkpointPath = join(deps.workerTmp, "checkpoint.bundle");
-  const claimForBrief = input.claimId ?? "(none yet — a local run; the claim is cut 2c)";
+  const claimForBrief = ri !== undefined ? ri.claimId : input.claimId ?? "(none yet — a local run; the claim is cut 2c)";
   // The worker's limits, built once: its brief names them and its session is started with them (SMD-5313).
   const workerLimits = { timeMs: limits.workerMs, turns: limits.maxTurns, budgetUsd: limits.workerBudgetUsd };
-  const workerBrief = buildBrief({ ticket, clonePath: clone, branch, base, claimId: claimForBrief, bundlePath, installed, ...(input.neighbours ? { neighbours: input.neighbours } : {}), pacing: { limits: workerLimits, checkpointPath } });
+  const briefInput = { ticket, clonePath: clone, branch, base, claimId: claimForBrief, bundlePath, installed, ...(input.neighbours ? { neighbours: input.neighbours } : {}), pacing: { limits: workerLimits, checkpointPath } };
+  const workerBrief = begun !== null && ri !== undefined ? buildRoundBrief({ ...briefInput, round: { n: begun.n, pr: ri.pr, items: ri.items } }) : buildBrief(briefInput);
+  // A round's entry says its worker session started before it starts (record.ts `ReworkRound.sessionStarted`): from
+  // here the round counts toward the PR's cap.
+  if (begun !== null) markRoundSessionStarted(begun.publishedDir, begun.n, runName);
   startSession(dir, "worker");
   const w = await deps.runWorker({ root: clone, prompt: workerBrief, maxBudgetUsd: workerLimits.budgetUsd, timeLimitMs: workerLimits.timeMs, maxTurns: workerLimits.turns });
   const wEnd = recordSession(dir, "worker", w, null);
+  if (wEnd.kind === "finished") roundReport = w.report;
   // The API not answering before the worker made any tool call is the environment's: Anthropic did not answer before
   // the work started (docs, "On a failure"), so the label is kept for a later run. An API error that refused this
   // request (a 400, say) would be refused again each run, so it goes to a person. Once the worker has made a call, any
   // ending but a plain success is a work failure, a limit included: the clone may hold part of the work.
-  if (wEnd.kind === "api-error" && wEnd.unanswered && w.calls.length === 0) return finish("work", "env-failure", `the worker session ${wEnd.why} before its first tool call`, false);
-  if (wEnd.kind === "api-error" && w.calls.length === 0) return finish("work", "work-failure", `the worker session ${wEnd.why} before its first tool call: the API refused the request, which a later run would send again`, false);
-  if (wEnd.kind === "api-error") return finish("work", "work-failure", `the worker session ${wEnd.why} after ${w.calls.length} tool call(s)`, false);
-  if (wEnd.kind !== "finished") return finish("work", "work-failure", `the worker session ${wEnd.why}`, false);
+  if (wEnd.kind === "api-error" && wEnd.unanswered && w.calls.length === 0) return end("work", "env-failure", `the worker session ${wEnd.why} before its first tool call`);
+  if (wEnd.kind === "api-error" && w.calls.length === 0) return end("work", "work-failure", `the worker session ${wEnd.why} before its first tool call: the API refused the request, which a later run would send again`);
+  if (wEnd.kind === "api-error") return end("work", "work-failure", `the worker session ${wEnd.why} after ${w.calls.length} tool call(s)`);
+  if (wEnd.kind !== "finished") return end("work", "work-failure", `the worker session ${wEnd.why}`);
 
   // Step 6 — review: verify and import the worker's bundle, take the diff, run the review, then, if there is room,
   // resume the worker once and the review to read what it changed.
@@ -1107,16 +1219,20 @@ export async function run(input: RunInput): Promise<RunResult> {
   git(["-C", bareRepo, "config", "gc.auto", "0"]);
   git(["-C", bareRepo, "config", "maintenance.auto", "false"]);
   // --no-deref: a ref left as a symbolic ref to `main` (no session can write the bare repository; a crash or a bug could
-  // leave one) would otherwise delete `main`, and the import write through to it.
-  git(["-C", bareRepo, "update-ref", "-d", "--no-deref", refOf(branch)]);
+  // leave one) would otherwise delete `main`, and the import write through to it. A round's branch stays at its base:
+  // the import's refspec has no `+`, so a worker that rewrote the base's history is refused there.
+  if (begun === null) git(["-C", bareRepo, "update-ref", "-d", "--no-deref", refOf(branch)]);
   const imported = verifyImportKeep(dir, bundlePath, bareRepo, branch, git);
   // A missing or bad bundle ends the run (a way-out worker writes none). The note carries only the runner's own words:
   // the worker's report is model text, which the record keeps in the session's stream, never in a note (record.ts).
-  if (!imported.ok) return finish("review", "work-failure", `the worker's bundle: ${imported.problem}`, false);
+  if (!imported.ok) return end("review", "work-failure", `the worker's bundle: ${imported.problem}`);
   // From here the run reads the commit the import left, by its id (resolveHead): the diff, the review, the gate and the
   // push all see the same objects, whatever the ref holds later.
   let head = resolveHead(git, bareRepo, branch);
-  if (head === null) return finish("review", "work-failure", `the imported branch ${refOf(branch)} doesn't resolve to a commit`, false);
+  if (head === null) return end("review", "work-failure", `the imported branch ${refOf(branch)} doesn't resolve to a commit`);
+  // A round whose worker made no commit over its base has nothing to push: a no-op, the worker's words kept for the
+  // round's comment (`RoundResult.workerReport`).
+  if (begun !== null && head === base) return end("review", "no-op", "the worker made no commit over the round's base");
   // Before any diff is taken, written or reviewed: a bundle is compressed, so its size says little about what its
   // branch expands to, and every later read (the diff, the review's brief, the gate) holds what it reads whole
   // (SMD-4635). The bound is recorded by its key, which the hand-back names in the runner's words; the note has the
@@ -1126,19 +1242,20 @@ export async function run(input: RunInput): Promise<RunResult> {
   if (!diff1.ok) {
     const bound = diff1.bound;
     // A read that failed is the runner's, not a bound the branch is over: said as such, and no bound recorded.
-    if (bound === "unread") return finish("review", "work-failure", `the worker's branch couldn't be read: ${diff1.problem}`, false);
+    if (bound === "unread") return end("review", "work-failure", `the worker's branch couldn't be read: ${diff1.problem}`);
     updateRecord(dir, (r) => { r.bound = bound; });
-    return finish("review", "work-failure", `the worker's branch is over the runner's bounds (${BOUND_WORDS[bound]}): ${diff1.problem}`, false);
+    return end("review", "work-failure", `the worker's branch is over the runner's bounds (${BOUND_WORDS[bound]}): ${diff1.problem}`);
   }
   writeDiff(dir, diff1.text);
 
   const review = reviewCheckout(dir);
-  const rc = prepareReviewCheckout(git, bareRepo, base, review);
-  if (!rc.ok) return finish("review", "work-failure", `the review checkout failed: ${rc.problem}`, false);
+  // A round's checkout was made at its base in the prepare step (round-run.ts `prepareRoundReviewCheckout`).
+  const rc = begun === null ? prepareReviewCheckout(git, bareRepo, base, review) : { ok: true, problem: null };
+  if (!rc.ok) return end("review", "work-failure", `the review checkout failed: ${rc.problem}`);
   // The first read's answer code (SMD-5130), made now, after the worker ended: nothing in its diff can hold it, so no
   // line of the diff the review quotes can be read as a finding or as "no findings".
   const reviewCode = answerCode();
-  const reviewBrief = buildReviewBrief({ ticket, diff: diff1.text, reviewCheckout: review, code: reviewCode });
+  const reviewBrief = ri !== undefined ? buildRoundReviewBrief({ ticket, diff: diff1.text, reviewCheckout: review, code: reviewCode, items: ri.items }) : buildReviewBrief({ ticket, diff: diff1.text, reviewCheckout: review, code: reviewCode });
   const reviewStarted = deps.now().getTime();
   startSession(dir, "review");
   const rev = await deps.runReview({ root: review, prompt: reviewBrief, maxBudgetUsd: limits.reviewBudgetUsd, timeLimitMs: limits.reviewMs, maxTurns: limits.maxTurns });
@@ -1147,17 +1264,33 @@ export async function run(input: RunInput): Promise<RunResult> {
   // Only a review that finished has findings. An error result's text is the API's or Claude Code's, not the review's
   // (SMD-4490): parsed, "Invalid API key" would be one finding, the worker resumed to address it.
   const reviewed = revEnd.kind === "finished";
-  const reading: ReviewReading | null = reviewed ? parseFindings(rev.report, reviewCode) : null;
-  const findings = reading?.kind === "findings" ? reading.findings : [];
+  const reading: ReviewReading | null = reviewed && ri === undefined ? parseFindings(rev.report, reviewCode) : null;
+  // A round's review answers each feedback item by the label R (SMD-5327 PR 2b): only a report with a line its code
+  // starts is read so (`reportHasCode`). Its findings are the items it answered open or left unanswered, and its new
+  // problems (`roundResumeFindings`); with no such report, every item, unanswered, listed open, resuming nothing.
+  const coded = ri !== undefined && reviewed && reportHasCode(rev.report, reviewCode);
+  const roundRead = ri === undefined ? null : parseSecondReview(coded ? rev.report : "", ri.items.length, reviewCode, "R");
+  const findings = ri !== undefined && roundRead !== null ? roundResumeFindings(roundRead, ri.items) : reading?.kind === "findings" ? reading.findings : [];
+  // Whether the findings may resume the worker: a first run's always; a round's only from a report in its form.
+  const mayResume = ri === undefined || coded;
   // A report in neither form (SMD-5130) gives no findings and resumes nothing: its text is listed open on the PR for a
   // person, as the review's own words, since the run can't tell its findings from its prose.
-  const unparsed = reading?.kind === "unparsed" ? rev.report.trim() : null;
+  const unparsed = reading?.kind === "unparsed" || (ri !== undefined && reviewed && !coded) ? rev.report.trim() : null;
   // Lines that started with the code beside findings or "no findings" but were neither: listed open, resuming nothing.
   const unreadLines = reading !== null && reading.kind !== "unparsed" ? reading.unread : [];
   // What the PR body says of a review it couldn't read, in the runner's own words (review pass 1): an empty report, or
   // one in neither form. The listed text alone can be withheld or cut from the body, so it can't be the only sign.
   const reviewUnread: ReviewUnread = unparsed === null ? null : unparsed === "" ? "empty" : "unparsed";
-  if (!reviewed) updateRecord(dir, (r) => { r.notes.push(`the review did not finish (the review session ${revEnd.why}); no findings taken, the worker is not resumed`); });
+  if (ri !== undefined) {
+    const open = `every feedback item is listed open, unanswered, and the worker is not resumed`;
+    if (!reviewed) updateRecord(dir, (r) => { r.notes.push(`the review did not finish (the review session ${revEnd.why}); ${open}`); });
+    else if (reviewUnread === "empty") updateRecord(dir, (r) => { r.notes.push(`review: its report was empty, so it is recorded unparsed: ${open}`); });
+    else if (reviewUnread === "unparsed") updateRecord(dir, (r) => { r.notes.push(`review: its report has no line starting with the read's code, so it is recorded unparsed: ${open}, and its text is listed open for a person`); });
+    else if (roundRead !== null) {
+      const said = roundRead;
+      updateRecord(dir, (r) => { r.notes.push(`review: ${said.addressed.filter(Boolean).length} of ${ri.items.length} feedback item(s) addressed, ${said.answered.filter((a, i) => a && !said.addressed[i]).length} open, ${said.answered.filter((a) => !a).length} unanswered, ${said.added.length} new problem(s)${said.stray.length ? `; ${said.stray.length} answer(s) past the last item kept apart, resuming nothing` : ""}`); });
+    }
+  } else if (!reviewed) updateRecord(dir, (r) => { r.notes.push(`the review did not finish (the review session ${revEnd.why}); no findings taken, the worker is not resumed`); });
   else if (reviewUnread === "empty") updateRecord(dir, (r) => { r.notes.push("review: its report was empty, so it is recorded unparsed: no findings taken, the worker is not resumed"); });
   else if (reviewUnread === "unparsed") updateRecord(dir, (r) => { r.notes.push(`review: its report has no line in the form its brief asks for (a finding or "no findings" after the read's code), so it is recorded unparsed: no findings taken, the worker is not resumed, and its text is listed open for a person`); });
   else if (reading?.kind === "findings" && reading.saidNone) updateRecord(dir, (r) => { r.notes.push(`review: its report says "no findings" beside ${findings.length} finding line(s); the findings are taken`); });
@@ -1176,7 +1309,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   let addressed: boolean[] = findings.map(() => false);
   let answers: string[] = findings.map(() => "");
   let added: string[] = [];
-  const decision = resumeDecision(findings, num(w.result?.totalCostUsd), limits);
+  const decision = resumeDecision(mayResume ? findings : [], num(w.result?.totalCostUsd), limits);
   const sessionId = w.init && typeof w.init.sessionId === "string" ? w.init.sessionId : null;
   const reviewSessionId = rev.init && typeof rev.init.sessionId === "string" ? rev.init.sessionId : null;
   const room = secondReviewRoom(num(rev.result?.totalCostUsd), firstReadMs, limits);
@@ -1251,7 +1384,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   } else if (decision.resume) {
     // No resume whose changes no review could read: the findings go to a person instead (SMD-4573).
     updateRecord(dir, (r) => { r.notes.push(`review: ${findings.length} finding(s) listed open, the worker not resumed: no second read could follow (${unread})`); });
-  } else if (findings.length > 0) {
+  } else if (findings.length > 0 && mayResume) {
     updateRecord(dir, (r) => { r.notes.push(`review: ${findings.length} finding(s) listed open (no budget to resume: $${decision.leftover.toFixed(2)} left)`); });
   } else if (reading?.kind === "none") {
     updateRecord(dir, (r) => { r.notes.push("review: no findings"); });
@@ -1273,7 +1406,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   // The review and the worker's checks as counts, for a report of the run (SMD-4091): kept before the gate, so a run the
   // gate fails has them too. No text of a finding or a command: both are model text.
   const reviewCounts: ReviewCounts = {
-    read: !reviewed ? "unfinished" : reviewUnread ?? (reading?.kind === "findings" ? "findings" : "none"),
+    read: !reviewed ? "unfinished" : reviewUnread ?? (ri !== undefined ? (findings.length > 0 ? "findings" : "none") : reading?.kind === "findings" ? "findings" : "none"),
     findings: findings.length,
     addressed: addressed.filter(Boolean).length,
     added: added.length,
@@ -1288,7 +1421,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   // Nothing is gated or handed on from a branch the hand-back would name wrongly. Any failure once the worker session has
   // started is a work failure (docs, "On a failure"): an environment failure keeps the label, and a write that fails
   // every run would then take the ticket, and spend a run on it, at every tick.
-  if (set.code !== 0) return finish("review", "work-failure", `${refOf(branch)} couldn't be set to the commit to gate (${trunc(set.stderr)})`, false);
+  if (set.code !== 0) return end("review", "work-failure", `${refOf(branch)} couldn't be set to the commit to gate (${trunc(set.stderr)})`);
 
   // Step 7 — gate: on the imported commit, with the runner's own tools; nothing in it comes from the branch. The commit
   // is recorded before the gate reads it, so a record at step gate always names what was gated.
@@ -1306,6 +1439,8 @@ export async function run(input: RunInput): Promise<RunResult> {
     sizeCapBytes,
     hostPaths: bodyPaths,
     hostNames: deps.hostNames,
+    // A round's change record and CI-check set are read against the `main` it merged (SMD-5327 PR 2b, gate.ts `ciBase`).
+    ...(begun !== null ? { ciBase: roundMain } : {}),
     deps: { git, commitlint: deps.commitlint, scanSecrets: deps.scanSecrets },
   });
   const summaryOf = (g: ReturnType<typeof gate>): GateSummary => ({ pass: g.pass, failed: g.checks.filter((c) => !c.pass).map((c) => c.name), ciCheckFiles: g.ciCheckFiles });
@@ -1315,19 +1450,29 @@ export async function run(input: RunInput): Promise<RunResult> {
   // message or the file of the added line, with the path's placeholder or `<host>`, never the path or the name.
   const pathsFound = result.checks.find((c) => c.name === HOST_PATH_CHECK && !c.pass);
   updateRecord(dir, (r) => { r.gate = summary; if (pathsFound) r.notes.push(`the gate found this host's paths or names: ${pathsFound.detail}`); });
-  if (!result.pass) return finish("gate", "work-failure", `the gate failed: ${summary.failed.join(", ")}`, false);
+  if (!result.pass) return end("gate", "work-failure", `the gate failed: ${summary.failed.join(", ")}`);
 
+  // A round reads `main` again (round-run.ts `mainAtStep7`): workflows it changed since the round's merge end the round
+  // short, its label kept, until PR 2c-2 merges that `main` in. Its commits are never put on `main` (`ontoMain`): its
+  // push is a fast-forward of the PR's head.
+  if (begun !== null && deps.round !== undefined) {
+    const now7 = await mainAtStep7({ bareRepo, head: firstGated, roundMain, git, deps: deps.round });
+    if (now7.end !== null) return end("gate", now7.end.outcome, now7.end.note);
+    const said = now7.note;
+    updateRecord(dir, (r) => { r.notes.push(said); });
+  }
   // `main` as GitHub has it now (SMD-5306): where its workflow files differ from the gated commit's, GitHub would refuse
   // the push, so the commits are put on it and gated again, before the suites, which then run on what is published.
   // Anything short of that keeps the commit the gate passed, on the run's base.
-  const moved = deps.mainNow ? await ontoMain({ dir, bareRepo, base, head: firstGated, branch, bot, git, mainNow: deps.mainNow, gateAt: (b, h) => { const g = gateAt(b, h); return { summary: summaryOf(g), checks: g.checks.length }; } }) : null;
+  const moved = deps.mainNow && begun === null ? await ontoMain({ dir, bareRepo, base, head: firstGated, branch, bot, git, mainNow: deps.mainNow, gateAt: (b, h) => { const g = gateAt(b, h); return { summary: summaryOf(g), checks: g.checks.length }; } }) : null;
   const gated = moved?.head ?? firstGated;
   const gatedBase = moved?.base ?? base;
   const passedChecks = moved?.checks ?? result.checks.length;
 
   // The runner's own suites (SMD-4998): those the worker's sandbox can't run (a stub server on 127.0.0.1), in containers
   // with no network, on the gated commit. Their results go into the PR body; none of them stops the publish.
-  const suites = await containerSuites(dir, gatedBase, gated, branch, input, deps);
+  // A round's install is at the `main` it merged, as its prepare's was, so no networked install reads the branch's files.
+  const suites = await containerSuites(dir, begun !== null ? roundMain : gatedBase, gated, branch, input, deps);
   updateRecord(dir, (r) => { r.suites = suites.kind === "ran" ? { kind: "ran", results: suites.results.map(({ suite, ok, ms, note }) => ({ suite, ok, ms, note })) } : suites; });
 
   // The gate passed. The run stops here: the commit is in the bare repository on the branch, and publishing it (→
@@ -1338,22 +1483,26 @@ export async function run(input: RunInput): Promise<RunResult> {
   // its stat is too. A stat that can't be taken leaves the body without one, which is no reason to stop a publish.
   const stat = git(["-C", bareRepo, "diff", "--stat=200", "--no-renames", "--no-ext-diff", "--no-textconv", gatedBase, gated]);
   const diffStat = stat.code === 0 ? stat.stdout : "";
-  return {
-    ...passed,
-    publishable: {
-      head: gated,
-      base: gatedBase,
-      workerReport,
-      resume: resumeKind,
-      resumeReport,
-      diffStat,
-      openFindings: reviewFindings.filter((f) => !f.fixed).map((f) => f.summary),
-      addressed: findings.filter((_, i) => addressed[i]).map(theirs),
-      installed,
-      checks: checks.slice(-CHECKS_CAP),
-      checksOmitted: Math.max(0, checks.length - CHECKS_CAP),
-      reviewUnread,
-      suites,
-    },
+  const publishable: Publishable = {
+    head: gated,
+    base: gatedBase,
+    workerReport,
+    resume: resumeKind,
+    resumeReport,
+    diffStat,
+    openFindings: reviewFindings.filter((f) => !f.fixed).map((f) => f.summary),
+    addressed: findings.filter((_, i) => addressed[i]).map(theirs),
+    installed,
+    checks: checks.slice(-CHECKS_CAP),
+    checksOmitted: Math.max(0, checks.length - CHECKS_CAP),
+    reviewUnread,
+    suites,
   };
+  // A round's result is for its push (PR 2c-3), its entry left open: never a first run's publish.
+  if (begun !== null && ri !== undefined && roundRead !== null) {
+    const items = ri.items.map((_, i) => ({ addressed: roundRead.addressed[i] === true, answered: roundRead.answered[i] === true, answer: theirs(roundRead.answers[i] ?? "") }));
+    const pushable: RoundPushable = { ...publishable, startHead: ri.startHead, ciBase: roundMain, items, stray: roundRead.stray.map(theirs) };
+    return { ...passed, round: { n: begun.n, pushable, workerReport: roundReport } };
+  }
+  return { ...passed, publishable };
 }

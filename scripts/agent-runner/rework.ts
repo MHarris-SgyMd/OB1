@@ -13,6 +13,7 @@
  * Where a fact can't be read whole, or placed in time, the check holds the ticket, as select.ts's do.
  */
 
+import { feedbackProblem } from "./brief.ts";
 import { SETTLED_STATE_TYPES, byPriorityThenAge, neighbourReasons, takenFirst, workReasons, type Facts, type HistoryEntry, type NeighbourClaim, type Ticket } from "./select.ts";
 import { hiddenInTicket } from "./text.ts";
 
@@ -409,12 +410,19 @@ export function reworkReasons(t: Ticket, facts: ReworkFacts, rules: ReworkRules)
   if (foldedTo === null) reasons.push("when agent-rework's add entries were last written can't be read");
   const fb = Number.isFinite(since) && foldedTo !== null ? feedbackFor(pr, rules, since, head.lastAdd, foldedTo) : { items: [], reasons: [] };
   reasons.push(...fb.reasons);
+  // Feedback a round's brief can't carry holds the ticket here, where the dry run names the item and why, never at the
+  // round's start, whose guard refuses it too (brief.ts `feedbackProblem`; the maintainer's call, 2026-12-22). The label
+  // stays: the maintainer edits the item, which voids the label, then takes it off and adds it again.
+  const unbriefable = fb.reasons.length === 0 && fb.items.length > 0 ? feedbackProblem(fb.items) : null;
+  // The way out first: the dry run cuts a reason at 300 characters, and the walk's reason can be long.
+  if (unbriefable) reasons.push(`its feedback can't be handed to a round (edit the item, then take agent-rework off and add it again): ${unbriefable}`);
   // A live claim the runner holds for another of its published PRs, next door, holds nothing: rounds run one at a time,
   // so that PR isn't changing meanwhile (the maintainer's call, review pass 3). The answer names no claim's id, so such a
   // claim is the runner key's, live, on a neighbour whose published run the records keep with its token, its PR open.
   // No other run of the runner's can hold a claim there meanwhile: live-run.ts `heldAfterStepZero` refuses a run on a
   // ticket whose earlier record still keeps its claim's token (review pass 4 named it). A fresh run's neighbour check
-  // (select.ts) is unchanged.
+  // narrows its read the same way (near.ts, SMD-5415): the runner's own claim on a published run holds nothing next
+  // door, a round's included, since the runner's lock runs one run or round at a time.
   const runnersOwn = (key: string, c: NeighbourClaim): boolean => {
     if (rules.runnerHolder === null || c.holder !== rules.runnerHolder || c.state !== "live" || c.piece !== null) return false;
     const there = facts.published(key);

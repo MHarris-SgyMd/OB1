@@ -42,7 +42,11 @@ const ticket = (id: string, more: Partial<Ticket> = {}): Ticket => ({
 const run = (more: Partial<PublishedRun> = {}): PublishedRun => ({ run: "r1", pr: 100, branch: "agent/smd-1-x", pushedHead: "a".repeat(40), claimId: "c-run", tokenKept: true, rounds: 0, lastReadAt: null, ciFailed: false, relabelOwed: false, prOpen: true, ...more });
 
 /** A piece of feedback by the maintainer at 11:00, after the PR opened (10:00) and before the label (12:00). */
-const item = (more: Partial<FeedbackItem> = {}): FeedbackItem => ({ kind: "comment", author: LOGIN, at: "2026-12-14T11:00:00Z", editedAt: null, body: "please fix the bound", reviewState: null, ...more });
+/** An item with its HTML as GitHub renders its Markdown, unless the case gives one: a round's brief refuses one without (SMD-5327 PR 2c-1). */
+const item = (more: Partial<FeedbackItem> = {}): FeedbackItem => {
+  const base: FeedbackItem = { kind: "comment", author: LOGIN, at: "2026-12-14T11:00:00Z", editedAt: null, body: "please fix the bound", reviewState: null, ...more };
+  return "html" in more || base.body === "" ? base : { ...base, html: `<p dir="auto">${base.body}</p>` };
+};
 
 /** PR 100, the App's, open, opened at 10:00, with `items`. */
 const pr = (items: FeedbackItem[], more: Partial<PrFeedback> = {}): PrFeedback => ({ number: 100, author: BOT, head: "agent/smd-1-x", headSha: "a".repeat(40), open: true, createdAt: "2026-12-14T10:00:00Z", items, complete: true, ...more });
@@ -93,6 +97,18 @@ export async function selfCheck(): Promise<number> {
     const v = selectRework([ticket("SMD-1")], facts(), RULES);
     ok(v.length === 1 && v[0].take && v[0].feedback?.comments === 1 && v[0].feedback.reviews === 0, "and selectRework takes it, the feedback counted, never quoted");
     ok(!JSON.stringify(v).includes("please fix the bound"), "no verdict carries the feedback's text");
+  });
+
+  await section("feedback a round's brief can't carry holds the ticket at selection, naming the item and the way out (SMD-5327 PR 2c-1)", () => {
+    // The maintainer's call, 2026-12-22: refused here, where the dry run says why, with the label left on; the round's
+    // own guard refuses it too (brief.ts `feedbackProblem`, run.ts `run`).
+    const noHtml = reasons(ticket("SMD-1"), facts({ feedback: pr([item(), item({ body: "see the chart", html: null })]) }));
+    ok(noHtml.length === 1 && noHtml[0].startsWith("its feedback can't be handed to a round (edit the item, then take agent-rework off and add it again): the maintainer's feedback R2 has no HTML"), `an item with no HTML from GitHub: held, the reason naming R2 and why, the way out first (${noHtml[0]?.slice(0, 160)})`);
+    const math = reasons(ticket("SMD-1"), facts({ feedback: pr([item({ body: "$x$", html: "<p dir=\"auto\"><math-renderer>$x$</math-renderer></p>" })]) }));
+    ok(math.length === 1 && math[0].includes("the maintainer's feedback R1 holds") && math[0].includes("math-renderer"), `an item the walk refuses (math GitHub draws): held, naming R1 and the walk's reason (${math[0]?.slice(0, 200)})`);
+    const v = selectRework([ticket("SMD-1")], facts({ feedback: pr([item({ body: "see the chart", html: null })]) }), RULES);
+    ok(v.length === 1 && !v[0].take && v[0].feedback === null && v[0].reasons[0]?.includes("R1 has no HTML"), "selectRework skips it with that reason, which the dry run prints (dry-run.ts `reworkLines`), and hands no feedback");
+    ok(reasons(ticket("SMD-1"), facts({ feedback: pr([item(), item({ kind: "review", body: "", html: null, reviewState: "COMMENTED" })]) })).length === 0, "an item with an empty body needs no HTML, as the brief reads it: taken");
   });
 
   await section("the label's proof (agent-ready's rule, for agent-rework)", () => {
