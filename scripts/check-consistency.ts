@@ -423,7 +423,8 @@
  *      migrations/*.sql, workflows/*.json, a README and metadata.json alone;
  *      each workflow keeps the eleven rules of docs/brain-coordinator.md's
  *      "What n8n runs with" (deploy/orchestration/workflow-rules.ts, which
- *      provisioning reads too: SMD-5502), and no two take one trigger path;
+ *      provisioning is to read too: SMD-5502), and no two take one trigger
+ *      path or one name;
  *      plugins/registry.ts imports and lists exactly the plugin directories,
  *      a manifest's name is its directory's, and its migration files are
  *      named by the core's rule; each GUI page a manifest declares has its
@@ -885,7 +886,7 @@ import { DISPOSITION_PATH, FACET_SETS, FETCHERS, REGISTRY_PATH, SPEC_PATH, VENDO
 import type { Family, Problem, Registry, Tree } from "./connector-registry.ts";
 import { pinsOf } from "./agent-runner/install-packages.ts";
 import { CATEGORIES, contributionDirs } from "./contributions.ts";
-import { RUN_INPUT_PATH as WORKFLOW_RUN_INPUT_PATH, WORKFLOW_FILE, plantedFailures, triggerPath, workflowFileProblems } from "../deploy/orchestration/workflow-rules.ts";
+import { RUN_INPUT_PATH as WORKFLOW_RUN_INPUT_PATH, WORKFLOW_FILE, leastFacts, plantedFailures, problemText, workflowFileProblems, workflowSetProblems } from "../deploy/orchestration/workflow-rules.ts";
 import type { ContribDir } from "./contributions.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -10170,14 +10171,15 @@ checkHostIpTemplates();
 //    coordinator: each is read against the eleven rules of
 //    docs/brain-coordinator.md's "What n8n runs with". The rules are
 //    deploy/orchestration/workflow-rules.ts's, one module that provisioning
-//    reads too, so the two cannot drift; its planted cases run here on every
-//    push. A rule that needs the manifest's word reads the declaration that
-//    says least until a manifest can name a workflow's (the `workflow` kind,
-//    SMD-5503): not idempotent, so no node retries; no outside credential
+//    is to read too (the ticket's second PR), so the two read one text; its
+//    planted cases run here. A rule that needs the manifest's word reads the
+//    declaration that says least (the module's leastFacts) until a manifest
+//    can name a workflow's (the `workflow` kind, SMD-5503): not idempotent, so no node retries; no outside credential
 //    declared, so none but the trigger key's and the plugin's own run key's;
 //    and no deadline, so the execution timeout is held to be set and each
 //    node's to be within it, not yet to a deadline. No two workflows of the
-//    tree take one trigger path;
+//    tree take one trigger path or one name. A workflow is a regular file: a
+//    link or a pipe under that name is refused unread;
 //  - its GUI pages (SMD-2280 PR 3), which the GUI renders, since a plugin's
 //    directory holds no Svelte: each page its manifest declares has its route
 //    at dashboard/src/routes/plugins/<name><path>/, a +page.svelte and a
@@ -10511,8 +10513,11 @@ async function checkPlugins() {
   }
   // The workflow rules' planted cases (SMD-5502): each breaks the rules it names and no other, and every rule has one of its own.
   for (const f of plantedFailures()) fail(SELF, `check 31's workflow rules, a planted case — ${f}`);
-  // The fetch's route is the REST core's to name (SMD-5497's RUN_INPUT_PATH): held to it wherever the REST core says one.
-  const restRunInput = /^export const RUN_INPUT_PATH = "(\/[^"]+)";$/m.exec(readFileSync(join(ROOT, "server-portable", "rest", "app.ts"), "utf8"))?.[1];
+  // The fetch's route is the REST core's to name (SMD-5497's RUN_INPUT_PATH): held to it once the REST core declares one. The read is
+  // probed, so a line it can no longer find is a failure here and not a hold that quietly stopped holding.
+  const runInputIn = (text: string) => /^export const RUN_INPUT_PATH = "(\/[^"]+)";$/m.exec(text)?.[1];
+  if (runInputIn('import x from "y";\nexport const RUN_INPUT_PATH = "/v1/somewhere";\n') !== "/v1/somewhere" || runInputIn('const RUN_INPUT_PATH = "/v1/somewhere";') !== undefined) fail(SELF, "check 31 no longer reads a RUN_INPUT_PATH line as the REST core would declare it");
+  const restRunInput = runInputIn(readFileSync(join(ROOT, "server-portable", "rest", "app.ts"), "utf8"));
   if (restRunInput !== undefined && restRunInput !== WORKFLOW_RUN_INPUT_PATH) fail("deploy/orchestration/workflow-rules.ts", `its RUN_INPUT_PATH (${WORKFLOW_RUN_INPUT_PATH}) is not server-portable/rest/app.ts's (${restRunInput}): the rules would hold a workflow's fetch to a route the REST core does not serve`);
   const base = join(ROOT, "plugins");
   if (!existsSync(base)) return;
@@ -10528,8 +10533,8 @@ async function checkPlugins() {
   const imported = new Map<string, string>();
   for (const m of registryCode.matchAll(/\bimport\s+(?!type\b)([A-Za-z_$][\w$]*)\s+from\s*["']\.\/([^/"']+)\/index\.ts["']/g)) imported.set(m[2], m[1]);
   const listed = new Set([...(registryCode.match(/\bPLUGINS\b[^=]*=\s*\[([^\]]*)\]/)?.[1] ?? "").matchAll(/[A-Za-z_$][\w$]*/g)].map((m) => m[0]));
-  /** Each workflow trigger's path, and the file that took it first. */
-  const triggerPaths = new Map<string, string>();
+  /** Every workflow file of the tree that parses, for what two of them break together. */
+  const workflows: { file: string; workflow: unknown }[] = [];
   for (const d of dirs) {
     const where = `plugins/${d}`;
     const index = join(base, d, "index.ts");
@@ -10543,7 +10548,7 @@ async function checkPlugins() {
     // loud false positive (its route then "declared by no manifest"), never a silent pass; the core's own check rules.
     declared[d] = [...(manifest.match(/\bgui\s*:\s*\{\s*pages\s*:\s*\[([\s\S]*?)\]/)?.[1] ?? "").matchAll(/\bpath\s*:\s*["']([^"']*)["']/g)].map((m) => m[1]);
     if (name !== d) fail(`${where}/index.ts`, `its manifest's name is ${JSON.stringify(name ?? null)}, not its directory's (${d}): OB1_PLUGINS, the migrator and the server name a plugin by one name`);
-    // Every file in the directory: TypeScript, its migrations, a README and metadata.json — a .js file is code this check would not read.
+    // Every file in the directory: TypeScript, its migrations, its workflows, a README and metadata.json — a .js file is code this check would not read.
     // Every file, dotfiles included: Bun imports `./.helper.ts`, so a dotfile is code this check must refuse (review pass 4).
     // Finder's .DS_Store alone is passed over: no runtime imports it as code (review pass 5).
     const files = walk(join(base, d), [], /^(?!\.DS_Store$)/).filter((f) => !f.includes(`${sep}node_modules${sep}`));
@@ -10554,13 +10559,11 @@ async function checkPlugins() {
       if (rel === "README.md" || rel === "metadata.json") continue;
       // A workflow (SMD-5502), read as the declaration that says least until a manifest names its own (above).
       if (/^workflows\/[^/]+$/.test(rel) && WORKFLOW_FILE.test(rel.slice("workflows/".length))) {
+        // A regular file alone: a link could name a file outside the plugin, and a pipe would hang the read.
+        if (!lstatSync(f).isFile()) { fail(`${where}/${rel}`, "is not a regular file: a plugin's workflow is a file of its own, not a link or a pipe (check 31, SMD-5502)"); continue; }
         const text = readFileSync(f, "utf8");
-        for (const h of workflowFileProblems(text, { plugin: d, idempotent: false, credentials: [] })) fail(`${where}/${rel}`, `${h.where} ${h.what} (${h.rule ? `rule ${h.rule} of docs/brain-coordinator.md's "What n8n runs with"` : "the file's shape"}; check 31, SMD-5502)`);
-        let path: string | undefined;
-        try { path = triggerPath(JSON.parse(text)); } catch { /* not JSON: said above */ }
-        const first = path === undefined ? undefined : triggerPaths.get(path);
-        if (first) fail(`${where}/${rel}`, `its trigger's path (${path}) is ${first}'s too: n8n serves a path from one workflow, so a run of one would start the other (check 31, SMD-5502)`);
-        else if (path !== undefined) triggerPaths.set(path, `${where}/${rel}`);
+        for (const h of workflowFileProblems(text, leastFacts(d))) fail(`${where}/${rel}`, `${problemText(h)} (check 31, SMD-5502)`);
+        try { workflows.push({ file: `${where}/${rel}`, workflow: JSON.parse(text) }); } catch { /* not JSON: said above */ }
         continue;
       }
       if (!rel.endsWith(".ts") || rel.endsWith(".d.ts")) { fail(`${where}/${rel}`, "a plugin holds TypeScript, its migrations/*.sql, its workflows/*.json (each named in lower-case words joined by hyphens), a README.md and a metadata.json, nothing else: a file of another kind is code or data this check does not read (check 31, SMD-2310)"); continue; }
@@ -10573,6 +10576,7 @@ async function checkPlugins() {
     }
   }
   for (const d of imported.keys()) if (!dirs.includes(d)) fail("plugins/registry.ts", `imports ./${d}/index.ts, which is no plugin directory`);
+  for (const h of workflowSetProblems(workflows)) fail(h.file, `${h.what} (check 31, SMD-5502)`);
   // The GUI's routes for the pages: one directory each, asking the registry, and none undeclared (SMD-2280 PR 3).
   const routes = join(ROOT, ...PLUGIN_ROUTES.split("/"));
   const files: Record<string, string> = {};
