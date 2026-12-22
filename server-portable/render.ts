@@ -5403,7 +5403,7 @@ const validityWindowLines = (t: ValidityFound): string[] => {
   const from = r.from ?? "an unknown time (undated)";
   // Review pass 1: a superseded thought whose window is still open is the lag, said so (the state and the window read
   // as contradicting each other).
-  if (r.until === null) return [`  window: valid from ${from}, open${t.validity.state === "superseded" ? " (not yet closed by sleep's window pass)" : ""}`];
+  if (r.until === null) return [`  window: valid from ${from}, open${t.validity.state === "superseded" ? " (sleep's window pass has not closed it)" : ""}`];
   return [`  window: valid from ${from} until ${r.until}, ${r.closedBy ? `closed by ${r.closedBy}` : "no thought names it now (where its pointer was cleared, sleep's next window pass reopens it)"}`];
 };
 const validityFoundLines = (t: ValidityFound, m: MarkReading | undefined): string[] => {

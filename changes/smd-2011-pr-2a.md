@@ -41,7 +41,7 @@ PR 2a of SMD-2011. The maintainer split PR 2 at its plan (2026-12-22): this PR i
 - test-schema [166] holds 183: the rule, the lag, the validity read's window beside an unmoved state, 165's body unchanged but for the window's three pieces, and a re-apply that changes nothing.
 - [150] now applies 165 itself, since 183 is the shipped read.
 
-**Review passes.** Two passes. The first (a cold read, a definitions and agent walkthrough, and a run-it reader over both doors) found one defect: the validity read failed whole without the pages' window function. The second (a reader of the first pass's fixes and of the merge with main, and an operator upgrading a filled brain to 183) found preflight silent where the ledger records 183 and neither of its pieces stands.
+**Review passes.** Three passes. The first (a cold read, a definitions and agent walkthrough, and a run-it reader over both doors) found one defect: the validity read failed whole without the pages' window function. The second (a reader of the first pass's fixes and of the merge with main, and an operator upgrading a filled brain to 183) found preflight silent where the ledger records 183 and neither of its pieces stands. The third (the landing on main's new preflight, run on the merged tree, and a regression read of every consumer against main) found no defect.
 
 | Pass | Finding | Caught | Fix |
 | --- | --- | --- | --- |
