@@ -101,6 +101,8 @@ import {
 import {
   ROLE_GRANT_GROUPS,
   RETIRED_GRANT_GROUPS,
+  PLAIN_GRANT_GROUPS,
+  NAMED_ONLY_GRANT_GROUPS,
   GRANT_LOCK,
   grantPresenceSql,
   grantStatements,
@@ -178,7 +180,7 @@ export interface MigrateOptions {
   migrationsDir?: string;
   /**
    * OB1_PLUGIN_DB_PASSWORD (SMD-2310, SMD-2756): the secret each plugin's
-   * login role's password is derived from (db/config.mjs's
+   * login role's password is derived from (db/plugin-logins.mjs's
    * pluginLoginPassword), which a run makes the role with when it is missing.
    * Required by a plain run that names a plugin with migrations, with `url` —
    * the plugin phase opens its own connection as each plugin's login role,
@@ -344,7 +346,9 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
   // role now holds each privilege and rolls back if not: a grantor that holds a
   // privilege without grant option "grants" it with a WARNING and no effect,
   // which the driver does not surface (SMD-1796, third review pass).
-  // A plain --grant issues every group of ROLE_GRANTS; a retired group's name
+  // A plain --grant issues every group of ROLE_GRANTS but the named-only ones
+  // (NAMED_ONLY_GRANT_GROUPS: `runs`, the REST core's runs and their inputs,
+  // SMD-5500), which --groups must name; a retired group's name
   // (RETIRED_GRANT_GROUPS: `sleep`, SMD-3315; `extensions`, SMD-2311) is refused as such. --groups a,b
   // grants those groups of ROLE_GRANTS alone (SMD-2289:
   // the orchestration runner's role gets what its ingester and reembed run, not
@@ -379,7 +383,7 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
     }
     const groupsArg = opts.groups ?? undefined;
     const exact = opts.exact === true;
-    const grantGroups = groupsArg === undefined ? ROLE_GRANT_GROUPS : [...new Set(groupsArg.split(",").map((g) => g.trim()).filter(Boolean))];
+    const grantGroups = groupsArg === undefined ? PLAIN_GRANT_GROUPS : [...new Set(groupsArg.split(",").map((g) => g.trim()).filter(Boolean))];
     const unknown = grantGroups.filter((g) => !(ROLE_GRANT_GROUPS as readonly string[]).includes(g));
     if (groupsArg !== undefined && (unknown.length || !grantGroups.length)) {
       const retired = unknown.filter((g) => Object.hasOwn(RETIRED_GRANT_GROUPS, g));
@@ -459,6 +463,7 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
       out(`\nGranted ${grantRole} ${groupsArg === undefined ? "the capturing-role privileges" : `the privileges of ${grantGroups.join(", ")}`} over ${present.size} object(s)${exact ? ", and nothing else in this database" : ""}:\n`);
       for (const s of [...revoked, ...statements]) out(`  ${s}`);
       if (missing.length) out(`\n  ${skippedHint}`);
+      if (groupsArg === undefined) out(`\n  Not issued: ${NAMED_ONLY_GRANT_GROUPS.join(", ")}, which only --groups naming it issues (the REST core's role alone needs it).`);
       return 0;
     } catch (caught) {
       const message = (caught as Error).message;

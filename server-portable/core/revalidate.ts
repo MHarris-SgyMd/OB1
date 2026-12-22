@@ -14,7 +14,9 @@
 // given whole was refused for that key, and its seq of null, given alone, read later as an event since). Where the
 // audit log could not be read now (`unread` names `audit`), the seq reads null for every thought, and the seq is not
 // compared. Neither says whether the thought may be acted on: a thought superseded since writes its event on the
-// thought that supersedes it, and answers unmoved and not eligible, superseded.
+// thought that supersedes it, and answers unmoved and not eligible, superseded — until sleep's window pass closes its
+// valid window (SMD-2011, migration 179), an update event on the thought itself, after which it answers moved (the
+// maintainer, 2026-12-21: a close is a real change to the thought's record, and moves its version).
 
 import type { Principal } from "../auth.ts";
 import type { ValidityThought } from "../validity.ts";

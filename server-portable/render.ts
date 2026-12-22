@@ -2324,6 +2324,10 @@ function renderChange(c: AuditChange, n: number): string {
     const bare = c.metadataKeys.length === 0;
     if (c.changed.includes("metadata") && (keys.length || bare)) parts.push(bare ? "metadata" : `metadata: ${keys.map((k) => snipText(k, 40)).join(", ")}`);
     if (c.changed.includes("embedding_present")) parts.push("embedding");
+    // 179 (SMD-2011): the valid window — the window pass closing, moving or reopening it as a supersedes pointer
+    // names the thought or stops naming it, or a raw write of either end.
+    const windowEnds = (["valid_from", "valid_until"] as const).filter((k) => c.changed.includes(k));
+    if (windowEnds.length) parts.push(`valid window (${windowEnds.join(", ")})`);
     if (parts.length) lines.push(`   ${parts.join("; ")}`);
     // 046: an unchanged edit that declared a stance, cites or a window is an
     // event with an empty diff — say so rather than print a bare header.
@@ -3085,6 +3089,7 @@ export function renderForget(o: Outcome<Forgotten, ForgetCode>): Reply {
     if (v.alsoForgotten?.length) lines.push(`Also forgotten here, the same thought under that name (a copy deleted before, or one keeping it as its client_key): ${v.alsoForgotten.join(", ")}.`);
     if (v.source) lines.push(`The record it was ingested as (${snipText(v.source.system, 40)}) is left out of every sync, until an operator reinstates it.`);
     if (v.irreproducible.length) lines.push(`Derived from it, for you to review — their prose may have absorbed its text: ${v.irreproducible.join(", ")}.`);
+    if (v.supportDependents.length) lines.push(`Resting on it by a support record, for you to review — each record still names it, read as forgotten, so any set it was in no longer stands: ${v.supportDependents.join(", ")}.`);
     if (v.pages.length) lines.push(`Pages to review — an earlier render may hold its text: ${v.pages.join(", ")}.`);
     if (v.twins.length) lines.push(`Standing thoughts that keep the same text (not forgotten), so a capture of it lands on them rather than being refused: ${v.twins.join(", ")}.`);
     if (v.outside.length) lines.push(`Outside the brain's reach: ${v.outside.join("; ")}.`);
@@ -3094,7 +3099,7 @@ export function renderForget(o: Outcome<Forgotten, ForgetCode>): Reply {
     ...(v.alsoForgotten?.length ? { alsoForgottenIds: v.alsoForgotten } : {}),
     ...(v.notForgotten?.length ? { notForgotten: v.notForgotten.map((m) => ({ id: m.id, code: m.code })) } : {}),
     // REST's arrays renamed, the guard holding a key ending in Ids to uuids.
-    removed: v.removed, irreproducibleIds: v.irreproducible, pageIds: v.pages, twinIds: v.twins, itemIds: v.itemIds, proposalIds: v.proposalIds,
+    removed: v.removed, irreproducibleIds: v.irreproducible, supportDependentIds: v.supportDependents, pageIds: v.pages, twinIds: v.twins, itemIds: v.itemIds, proposalIds: v.proposalIds,
     ...(v.source ? { source: { system: v.source.system, identitySha256: v.source.identitySha256 } } : {}),
   }));
 }
@@ -5039,9 +5044,9 @@ const approvalLine = (a: Approval) =>
   + `${a.policy ? ` under ${quoted(a.policy, 80)}` : ""}${a.reasons ? `: ${quoted(a.reasons, 160)}` : ""}`
   + ` (title ${a.titleSha256.slice(0, 12)}…, description ${a.descriptionSha256.slice(0, 12)}…, as copied ${a.textCopiedAt}`
   + `${a.linearUpdatedAt ? `, the ticket as Linear held it at ${quoted(a.linearUpdatedAt, 40)}` : ""})`;
-/** The GitHub sources a text rests on, which nothing checks until SMD-5001 PR 3 gives the runner its check. */
+/** The GitHub sources a text rests on, which the runner's dry run checks (SMD-5001 PR 3); nothing gates on them until SMD-5002. */
 const uncheckedSources = (n: number) =>
-  `${n} GitHub source${n === 1 ? "" : "s"} the runner is to check before it takes the ticket (SMD-5001 PR 3; nothing checks them yet)`;
+  `${n} GitHub source${n === 1 ? "" : "s"} the runner is to check before it takes the ticket (SMD-5001 PR 3; the runner's dry run checks them; nothing gates on them until SMD-5002)`;
 const approvalState = (a: Approval) =>
   a.closedAt ? `closed ${a.closedAt}, ${a.closeReason}${a.withdrawnBy ? ` by ${oneLine(snipText(a.withdrawnBy.name, 80))}` : ""}`
   : a.live === undefined ? "open"

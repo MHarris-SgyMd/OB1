@@ -28,7 +28,7 @@ import { refusesEverything, resolveEgressPolicy } from "./egress.ts";
 import { mcpUnderTest, servedByMcpServer } from "./test-support.ts";
 import { definePlugin, ok, operation, refuse, z, type PluginManifest } from "./plugin-sdk.ts";
 import { PLUGINS } from "../plugins/registry.ts";
-import { pluginLoginPassword, pluginLoginUrl } from "../db/config.mjs";
+import { pluginLoginPassword, pluginLoginUrl } from "../db/plugin-logins.mjs";
 
 const { assert, report } = createAssert();
 
