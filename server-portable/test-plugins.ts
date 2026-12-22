@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
 import { createAssert } from "../db/test-support.ts";
 import { hashKey, type Principal } from "./auth.ts";
 import { unlocks, visibleToolNames } from "./tools.ts";
-import { contextFor, enabledHooks, hookPrincipal, hookSecrets, loadPlugins, manifestProblems, pluginNames, pluginProblem, runOperation, toolNameOf } from "./core/plugins.ts";
+import { contextFor, enabledHooks, hookPrincipal, hookSecrets, loadPlugins, manifestProblems, pluginNames, pluginProblem, runHook, runOperation, toolNameOf } from "./core/plugins.ts";
 import { hmacSha256Hex, isDeliveryId, onceById, verifyTimestamped, type HookRequest, type Once, type OnceDeferred, type OnceOptions, type PluginSql } from "./plugin-sdk.ts";
 import { createCore, type Core } from "./core/index.ts";
 import { ok as coreOk, refuse as coreRefuse } from "./core/refusal.ts";
@@ -442,6 +442,12 @@ console.log("\n[5] ctx.call: a core operation as the caller within the operation
   const closedAnswer = JSON.stringify({ ok: false, refusal: { code: "CONTEXT_CLOSED", retryable: false, call: "capture_thought" } });
   assert(late === closedAnswer && lateAfterThrow === closedAnswer && calls.length === 0,
     `a context kept past its request, its handler answered or thrown, is refused CONTEXT_CLOSED at its next ctx.call, never thrown, and the core never runs (${late} | ${lateAfterThrow})`);
+  // A loaded hook that declares none, run as the REST core runs it: its declaration, not every call, reaches its ctx.call.
+  const quietHook = definePlugin({ name: "probe-kit", title: "P", description: "D", operations: { x: operation({ title: "t", description: "d", scope: "read", method: "GET", path: "/x", input: {}, output: {}, async handler() { return ok({}); } }) },
+    hooks: { inbound: { description: "d", async handler(ctx) { const r = await ctx.call("capture_thought", { content: "a delivery" }); return { status: 200 as const, body: { code: r.ok ? "captured" : r.refusal.code } }; } } } });
+  const hooked = await runHook(loadPlugins("probe-kit", [quietHook])[0].hooks[0], { core, secret: "s" }, { headers: {}, query: {}, body: new Uint8Array(), text: "" });
+  assert(hooked.status === 200 && (hooked.body as { code?: string } | undefined)?.code === "CALL_NOT_DECLARED" && calls.length === 0,
+    `a loaded hook that lists no calls, run through runHook, is refused its capture CALL_NOT_DECLARED, the core never ran (${JSON.stringify(hooked.body)})`);
   // A hook that declares none.
   const bareHook = await contextFor("probe-kit", { core, principal: hookPrincipal("probe-kit") }, { scope: "capture", calls: [] }).call("capture_thought", { content: "x" });
   assert(!past.ok && past.refusal.code === "FORBIDDEN" && (past.refusal as { needs?: string }).needs === "capture" && !bareHook.ok && bareHook.refusal.code === "CALL_NOT_DECLARED" && calls.length === 0,

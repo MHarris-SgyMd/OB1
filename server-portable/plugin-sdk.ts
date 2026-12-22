@@ -98,10 +98,11 @@ export interface PluginContext {
    * A core operation, as the caller within the operation's bound (SMD-5498):
    * the caller's scope intersected with the operation's, and the calls its
    * declaration lists (`calls`). A call it does not list is refused
-   * (CALL_NOT_DECLARED). One past the bound's scope is refused (FORBIDDEN), as
-   * a REST route or an MCP tool refuses it, so a write key calling a read
-   * operation reads through it and writes nothing. The call runs with the
-   * bound's scope: the core answers as it answers a key of that scope (a
+   * (CALL_NOT_DECLARED), and so is every write a read operation tries, since
+   * the load refuses a read operation listing one. One past the bound's scope
+   * is refused (FORBIDDEN), as a REST route or an MCP tool refuses it. Either
+   * is logged. A call through a context kept past its request is refused
+   * (CONTEXT_CLOSED). The call runs with the bound's scope: the core answers as it answers a key of that scope (a
    * capture operation's capture_thought tells what a capture key is told,
    * whatever key called it), and the audit row names the caller. Then the
    * operation's own schema. The only way a plugin reaches the brain's
@@ -572,8 +573,10 @@ const asItemText = (s: string) => s.replace(/\s+/gu, " ").trim();
  * Called after the plugin's own transaction commits, so it never fails the plugin's write: a refusal or a fault is
  * answered `failed`, and the row's next keep (the plugin's sync operation) repairs it.
  */
+// The operation that calls it lists open_item, and update_item and set_item_status where it moves an existing item
+// or settles or reopens one (SMD-5498): ctx.call refuses a call its operation does not list.
 export async function keepRowItem(ctx: Pick<PluginContext, "call">, want: RowItem): Promise<RowItemKept> {
-  const failed = (refusal: { code: string; call?: string }): RowItemKept => { gateRefusal("keepRowItem", refusal); return { did: "failed", code: refusal.code, item: null }; };
+  const failed = (refusal: { code: string }): RowItemKept => ({ did: "failed", code: refusal.code, item: null });
   try {
     const opened = await ctx.call("open_item", {
       text: want.text, plugin_row: want.row, proposed: true,
@@ -622,16 +625,6 @@ export async function keepRowItem(ctx: Pick<PluginContext, "call">, want: RowIte
   }
 }
 
-/**
- * Logs a helper's call refused by the bound (SMD-5498): CALL_NOT_DECLARED (an operation that does not list the call
- * the helper makes for it, named) or FORBIDDEN (one its scope does not reach). Both are a plugin's mistake, not the
- * brain's state, so they are said where an operator reads them rather than left in a `failed` answer alone.
- */
-function gateRefusal(helper: string, refusal: { code: string; call?: string }): void {
-  if (refusal.code === "CALL_NOT_DECLARED") console.error(`${helper}: its call ${refusal.call} was refused CALL_NOT_DECLARED: the operation's calls must list it, as every call ${helper} makes for it`);
-  else if (refusal.code === "FORBIDDEN") console.error(`${helper}: its call was refused FORBIDDEN: the operation's scope does not reach it`);
-}
-
 /** What a row says of how much it matters (SMD-3666): its own word on its source's scale, and whether it was chosen — a source's default, not chosen, is unknown. */
 export type RowPriority = { scale: PriorityScale; value: string | null; chosen?: boolean };
 
@@ -647,13 +640,14 @@ export type ItemPriorityKept = { did: "asserted" | "unchanged" | "cleared" | "no
  * (recurrence belongs to the item, not the statement), so none is stated. Called after the row's item is kept, and,
  * as keepRowItem does, it never fails the plugin's write: a refusal or a fault is answered `failed`.
  */
+// The operation that calls it lists set_priority and clear_priority (SMD-5498).
 export async function keepItemPriority(ctx: Pick<PluginContext, "call">, itemId: string, said: RowPriority): Promise<ItemPriorityKept> {
   try {
     const level = levelOf(said.scale, said.value, { chosen: said.chosen });
     const r = level === null
       ? await ctx.call("clear_priority", { kind: "item", key: itemId })
       : await ctx.call("set_priority", { kind: "item", key: itemId, level, reason: reasonOf(said.scale, said.value!) });
-    if (!r.ok) { gateRefusal("keepItemPriority", r.refusal); return { did: "failed", code: r.refusal.code }; }
+    if (!r.ok) return { did: "failed", code: r.refusal.code };
     return { did: r.value.outcome };
   } catch (err) {
     console.error(`keepItemPriority: the priority of item ${itemId} was not kept: ${err instanceof Error ? err.message : String(err)}`);

@@ -362,8 +362,17 @@ export function contextFor(plugin: string, { core, principal, track }: OpDeps, d
       // The type admits a tool name alone; a plugin that casts past it is told, not served.
       if (!TOOL_NAMES.includes(name)) throw new Error(`ctx.call: ${JSON.stringify(name)} is no core operation`);
       const allowed = boundAllows(bound, name);
-      if (allowed === "undeclared") return { ok: false as const, refusal: { code: "CALL_NOT_DECLARED" as const, retryable: false as const, call: name } };
-      if (allowed === "scope") return { ok: false as const, refusal: { code: "FORBIDDEN" as const, retryable: false as const, needs: scopeOf(name) } };
+      // Logged here, for a plugin's own call as for an SDK helper's: a plugin may answer a refusal as something else
+      // (the example answers a refused fetch NO_SUCH_THOUGHT), and only the log then says a declaration is missing
+      // (review pass 3).
+      if (allowed === "undeclared") {
+        console.error(`ctx.call: ${plugin} called ${name}, which its operation or hook does not list in calls; refused CALL_NOT_DECLARED`);
+        return { ok: false as const, refusal: { code: "CALL_NOT_DECLARED" as const, retryable: false as const, call: name } };
+      }
+      if (allowed === "scope") {
+        console.error(`ctx.call: ${plugin} called ${name}, past its bound's ${bound?.scope ?? "missing"} scope; refused FORBIDDEN`);
+        return { ok: false as const, refusal: { code: "FORBIDDEN" as const, retryable: false as const, needs: scopeOf(name) } };
+      }
       const parsed = z.object(SPECS[name].inputSchema).strict().safeParse(input);
       if (!parsed.success) return { ok: false as const, refusal: { code: "REFUSED_INPUT" as const, retryable: false as const, issues: parsed.error.issues.map((i) => ({ path: i.path.map(String).join("."), message: i.message })) } };
       // The plugin rides as an option, never an input field (SMD-3665 PR 2): 117 reads it off the envelope.
