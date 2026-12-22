@@ -3462,9 +3462,11 @@ jobs:
           grep -qF 'a capture through the example webhook' <<<"$fetched" || { echo "the hook's thought is not on the brain: ${fetched:0:200}" >&2; exit 1; }
           c=$(post -d '{}' "$B/hooks/nothing/here")
           [ "$c" = 404 ] || { echo "a plugin the REST core does not serve answered $c through /hooks" >&2; exit 1; }
-          # The path is kept, so /hooks/v1/run-input reaches the REST core as itself, no fetch of a run's input (SMD-5497).
+          # The path is kept, so /hooks/v1/run-input reaches the REST core as itself: its NO_ROUTE, never the fetch of a
+          # run's input (SMD-5497). Until the fetch is served (SMD-5501) a /hooks that stripped its prefix would answer the
+          # same; check 28c holds that, and this row bites once the route is there.
           c=$(post -d '{}' "$B/hooks/v1/run-input")
-          [ "$c" = 404 ] || { echo "/hooks/v1/run-input answered $c through /hooks, not a 404" >&2; exit 1; }
+          { [ "$c" = 404 ] && [ "$(jq -r '.code // empty' /tmp/hook-body 2>/dev/null)" = NO_ROUTE ]; } || { echo "/hooks/v1/run-input answered $c '$(head -c 120 /tmp/hook-body)' through /hooks, not the REST core's NO_ROUTE" >&2; exit 1; }
           c=$(code "$B/hooks/example/capture")
           [ "$c" = 405 ] || { echo "a GET of the webhook answered $c, not 405" >&2; exit 1; }
           unset OB1_PLUGINS OB1_PLUGIN_DB_PASSWORD OB1_HOOKS OB1_HOOK_SECRETS
@@ -4829,8 +4831,10 @@ jobs:
           [ "$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' http://other.localhost:8090/health || true)" = 404 ] || { echo "an unknown host was not the edge's 404" >&2; exit 1; }
           # The fetch of a run's input is left out at the edge (SMD-5497): its own 404, whose body is Traefik's, where
           # a brain's proxy would answer its bodiless api-off.
-          c="$(curl -s --max-time 10 -o /tmp/edge-run-input.body -w '%{http_code}' -X POST -d '{}' http://stable.localhost:8090/api/v1/run-input || true)"
-          { [ "$c" = 404 ] && grep -qx '404 page not found' /tmp/edge-run-input.body; } || { echo "the fetch of a run's input through the edge answered $c '$(head -c 120 /tmp/edge-run-input.body)', not the edge's own 404" >&2; exit 1; }
+          for p in /api/v1/run-input /api/v1/run-input/x /api//v1/run-input /api/v1/run%2Dinput; do
+            c="$(curl -s --max-time 10 -o /tmp/edge-run-input.body -w '%{http_code}' -X POST -d '{}' "http://stable.localhost:8090$p" || true)"
+            { [ "$c" = 404 ] && grep -qx '404 page not found' /tmp/edge-run-input.body; } || { echo "$p through the edge answered $c '$(head -c 120 /tmp/edge-run-input.body)', not the edge's own 404" >&2; exit 1; }
+          done
           edge="$(docker ps -q --filter label=com.docker.compose.project=ob1-edge)"
           [ -n "$edge" ] || { echo "no edge container is running" >&2; exit 1; }
           [ "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$edge")" = host ] || { echo "the edge is not on the host's network" >&2; exit 1; }

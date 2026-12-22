@@ -398,7 +398,15 @@
  *      path in a row with no router is answered by the proxy's own 404; the
  *      row naming a router's first path names its backend (the first label
  *      of the service URL), says 404 for noop@internal, and names the
- *      overlay file for an overlay's router
+ *      overlay file for an overlay's router; a path a rule leaves out
+ *      (` && !(…)`) has a row that says 404, names the overlay file and
+ *      not the router's backend (SMD-5497)
+ *  28c. every router in check 28's tables that dials the REST core deletes
+ *      X-Brain-Forwarder and a run's id (the REST core's RUN_HEADER), and
+ *      never reaches the fetch of a run's input (RUN_INPUT_PATH): one that
+ *      strips a prefix leaves out `<prefix><path>` and everything under it,
+ *      and one that keeps its path routes nothing at or above that path
+ *      (SMD-5497)
  *  29. every service deploy/compose.yaml defines has its x-logging bound —
  *      the json-file driver with a max-size and a max-file — as its
  *      `logging:`, value for value (the file writes `logging: *logging`), so
@@ -9287,19 +9295,23 @@ const PROXY_ROUTE_TABLE = "http:\n  routers:\n"
  * it out are held to the route it serves (SMD-5501) and move with it. Served inside the stack only (docs/brain-coordinator.md,
  * row 16): the /api overlay's router and each of the edge's brains' leave out it and everything under it.
  */
-const RUN_INPUT_PATH = /^export const RUN_INPUT_PATH = "(\/[^"]+)";$/m.exec(readFileSync(join(ROOT, "server-portable", "rest", "app.ts"), "utf8"))?.[1] ?? "";
+const REST_APP_TS = readFileSync(join(ROOT, "server-portable", "rest", "app.ts"), "utf8");
+const RUN_INPUT_PATH = /^export const RUN_INPUT_PATH = "(\/[^"]+)";$/m.exec(REST_APP_TS)?.[1] ?? "";
 if (!RUN_INPUT_PATH) fail("server-portable/rest/app.ts", "holds no `export const RUN_INPUT_PATH = \"/…\";` line — check 28 holds the /api overlay's and the edge's tables to leave that path out (SMD-5497)");
+/** A run's id's header (SMD-5497): the REST core's RUN_HEADER, read from its text and written as the tables write a header, so the tables that delete it move with it (review pass 1). */
+const RUN_HEADER_NAME = (/^export const RUN_HEADER = "([a-z][a-z0-9-]*)";$/m.exec(REST_APP_TS)?.[1] ?? "").split("-").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join("-");
+if (!RUN_HEADER_NAME) fail("server-portable/rest/app.ts", "holds no `export const RUN_HEADER = \"…\";` line in lower case — check 28 holds every public route to delete that header (SMD-5497)");
 /** The part of a public router's rule that leaves the fetch of a run's input out, under /api (SMD-5497). */
 const NO_RUN_INPUT = ` && !(Path(\`/api${RUN_INPUT_PATH}\`) || PathPrefix(\`/api${RUN_INPUT_PATH}/\`))`;
 /** compose.api-public.yaml's route table, byte for byte, as Bun.YAML reads the block: /api less the fetch of a run's input, the forwarder slot and a run's id deleted. */
 const API_ROUTE_TABLE = "http:\n  routers:\n"
   + routeRouter("api-public", `(Path(\`/api\`) || PathPrefix(\`/api/\`))${NO_RUN_INPUT}`, 36, "api-no-forwarder, api-strip", "api")
-  + "  middlewares:\n    api-no-forwarder:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: \"\"\n          X-Brain-Run: \"\"\n    api-strip:\n      stripPrefix:\n        prefixes: [\"/api\"]\n"
+  + `  middlewares:\n    api-no-forwarder:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: ""\n          ${RUN_HEADER_NAME}: ""\n    api-strip:\n      stripPrefix:\n        prefixes: ["/api"]\n`
   + "  services:\n" + routeService("api", `http://${meshName("api")}.:8000`);
 /** compose.hooks-public.yaml's route table (SMD-2310), byte for byte, as Bun.YAML reads the block: /hooks/ to the REST core, path kept (so it never reaches the fetch of a run's input), the forwarder slot and a run's id deleted (SMD-5497). */
 const HOOKS_ROUTE_TABLE = "http:\n  routers:\n"
   + routeRouter("hooks-public", "PathPrefix(`/hooks/`)", 36, "hooks-no-forwarder", "hooks")
-  + "  middlewares:\n    hooks-no-forwarder:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: \"\"\n          X-Brain-Run: \"\"\n"
+  + `  middlewares:\n    hooks-no-forwarder:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: ""\n          ${RUN_HEADER_NAME}: ""\n`
   + "  services:\n" + routeService("hooks", `http://${meshName("api")}.:8000`);
 /** compose.grafana-public.yaml's route table (SMD-1849 PR 3a), byte for byte, as Bun.YAML reads the block: /grafana to the observability profile's Grafana, path kept; its 502 — the profile off, the container stopped or starting — a bare 404. */
 const GRAFANA_ROUTE_TABLE = "http:\n  routers:\n"
@@ -9989,8 +10001,17 @@ function readmePathRows(readme: string): PathRow[] | string {
 }
 /** A router's paths, as its rule names them: each `Path(…)` and `PathPrefix(…)` literal, a trailing slash dropped, once each. */
 const rulePaths = (rule: string) => [...new Set([...rule.matchAll(/Path(?:Prefix)?\(`([^`]+)`\)/g)].map((m) => m[1].length > 1 ? m[1].replace(/\/$/, "") : m[1]))];
-/** A router's rule split at its ` && !(…)`, the paths it routes and the paths it leaves out (SMD-5497): none left out where it has no such part. */
-const ruleParts = (rule: string) => { const cut = rule.indexOf(" && !("); return cut < 0 ? { paths: rulePaths(rule), out: [] as string[] } : { paths: rulePaths(rule.slice(0, cut)), out: rulePaths(rule.slice(cut)) }; };
+/**
+ * A router's rule as the paths it routes and the paths it leaves out (SMD-5497): `A` routes A's paths, and `A && !(B)`, B
+ * a group closing the rule with no `!` in A or B, leaves out B's. Any other use of `!` is a rule this cannot read
+ * (`unread`), so `(A && !(B)) || C` is never filed as leaving C out (review pass 1).
+ */
+const ruleParts = (rule: string): { paths: string[]; out: string[]; unread?: string } => {
+  if (!rule.includes("!")) return { paths: rulePaths(rule), out: [] };
+  const m = /^(.+) && !\(((?:[^()!]|\([^()!]*\))*)\)$/.exec(rule);
+  if (!m || m[1].includes("!")) return { paths: [], out: [], unread: `its rule ${JSON.stringify(rule)} negates other than as one trailing \` && !(…)\`` };
+  return { paths: rulePaths(m[1]), out: rulePaths(m[2]) };
+};
 /** Where deploy/README.md's path table and the route tables disagree, one line each (empty when they agree). */
 function pathTableProblems(readme: string, tables: readonly (readonly [file: string, table: string])[]): string[] {
   const rows = readmePathRows(readme);
@@ -10000,22 +10021,24 @@ function pathTableProblems(readme: string, tables: readonly (readonly [file: str
   for (const [file, table] of tables) {
     const http = (Bun.YAML.parse(table) as { http: { routers: Record<string, { rule: string; service: string }>; services?: Record<string, { loadBalancer: { servers: { url: string }[] } }> } }).http;
     for (const [name, router] of Object.entries(http.routers)) {
-      const { paths, out: leftOut } = ruleParts(router.rule);
+      const { paths, out: leftOut, unread } = ruleParts(router.rule);
+      if (unread) out.push(`cannot read ${file}'s router ${name}: ${unread}`);
       for (const p of paths) {
         routed.add(p);
         if (!rows.some((r) => r.paths.includes(p))) out.push(`names no row for \`${p}\`, which ${file}'s router ${name} routes`);
       }
-      // A path the router leaves out (SMD-5497) is answered by no backend of its: its row says 404 and names the file.
+      const url = http.services?.[router.service]?.loadBalancer.servers[0]?.url;
+      const backend = router.service === "noop@internal" ? null : url ? new URL(url).hostname.split(".")[0] : undefined;
+      // A path the router leaves out (SMD-5497) is answered by no backend of its: its row says 404, names the file, and
+      // names not the backend the router sends the rest to (review pass 1: a row naming `api` passed).
       for (const p of leftOut) {
         routed.add(p);
         const row = rows.find((r) => r.paths.includes(p));
         if (!row) out.push(`names no row for \`${p}\`, which ${file}'s router ${name} leaves out`);
-        else if (!/\b404\b/.test(row.answer) || !row.answer.includes(`\`${file}\``)) out.push(`\`${p}\`'s row does not say 404 and name \`${file}\`, whose router ${name} leaves it out`);
+        else if (!/\b404\b/.test(row.answer) || !row.answer.includes(`\`${file}\``) || (backend && row.answer.includes(`\`${backend}\``))) out.push(`\`${p}\`'s row does not say 404 and name \`${file}\` alone, whose router ${name} leaves it out`);
       }
       const row = rows.find((r) => r.paths.includes(paths[0]));
       if (!row) continue;
-      const url = http.services?.[router.service]?.loadBalancer.servers[0]?.url;
-      const backend = router.service === "noop@internal" ? null : url ? new URL(url).hostname.split(".")[0] : undefined;
       if (backend === undefined) out.push(`cannot read the backend of ${file}'s router ${name} (service ${router.service})`);
       else if (backend === null ? !/\b404\b/.test(row.answer) : !row.answer.includes(`\`${backend}\``)) out.push(`\`${paths[0]}\`'s row ${backend === null ? "does not say 404" : `does not name \`${backend}\``}, where ${file}'s router ${name} sends it ${backend === null ? "to noop@internal" : `to ${backend}`}`);
       if (file !== "compose.yaml" && !row.answer.includes(`\`${file}\``)) out.push(`\`${paths[0]}\`'s row does not name \`${file}\`, whose router ${name} serves it`);
@@ -10034,6 +10057,7 @@ const PATH_TABLE_PROBES: [string, string, string, string][] = [
   ["the table's header renamed", "| Path | Answered by |", "| Route | Answered by |", 'has no "| Path | Answered by |" table'],
   ["a left-out path's row dropped", "| `/api/v1/run-input` and everything under it |", "| the fetch of a run's input |", "names no row for `/api/v1/run-input`"],
   ["a left-out path's row not saying 404", "| `/api/v1/run-input` and everything under it | the proxy's bodiless 404", "| `/api/v1/run-input` and everything under it | refused", "`/api/v1/run-input`'s row does not say 404"],
+  ["a left-out path's row naming the backend its router serves the rest to (review pass 1)", "| `/api/v1/run-input` and everything under it | the proxy's bodiless 404", "| `/api/v1/run-input` and everything under it | `api`, the REST core; otherwise the proxy's 404", "`/api/v1/run-input`'s row does not say 404"],
 ];
 function checkPathTable() {
   const rel = "deploy/README.md";
@@ -10049,6 +10073,66 @@ function checkPathTable() {
   if (!pathTableProblems(readme, added).some((p) => p.includes("`/probe`"))) fail(SELF, "check 28b no longer catches a router added to compose.yaml's table with no row (its own probe)");
 }
 checkPathTable();
+
+// ── 28c: every public route to the REST core keeps a run inside the stack (SMD-5497) ──
+//
+// Check 28 holds each route table byte for byte, so a table changed on purpose
+// is changed there too, by whoever changes it. This holds what each must keep,
+// for compose.yaml's table and each overlay's in ROUTE_FILES, so a new overlay
+// routing to the REST core is held to it too (review pass 1): every router whose
+// service dials the REST core (api.ob1.internal)
+//   headers  deletes X-Brain-Forwarder and a run's id (the REST core's
+//       RUN_HEADER), each set to "" by a headers middleware it names;
+//   fetch  never reaches the fetch of a run's input (RUN_INPUT_PATH): a router
+//       that strips a prefix leaves out that prefix's `<prefix><path>` and
+//       everything under it as one trailing ` && !(Path(…) || PathPrefix(…/))`,
+//       and one that strips none routes no path that is the fetch's or above it;
+//   rule  its rule is one ruleParts reads.
+// The edge's table dials each brain's proxy, not the REST core: check 36 holds
+// it byte for byte, to the same two constants.
+/** Where a route table's routers to the REST core let a run's id or its input's fetch in from outside, one line each. */
+function apiRouteProblems(file: string, table: string): string[] {
+  const out: string[] = [];
+  type Mw = { headers?: { customRequestHeaders?: Record<string, string> }; stripPrefix?: { prefixes?: string[] } };
+  const http = (Bun.YAML.parse(table) as { http: { routers: Record<string, { rule: string; service: string; middlewares?: string[] }>; middlewares?: Record<string, Mw>; services?: Record<string, { loadBalancer: { servers: { url: string }[] } }> } }).http;
+  for (const [name, router] of Object.entries(http.routers)) {
+    const urls = (http.services?.[router.service]?.loadBalancer.servers ?? []).map((s) => s.url);
+    if (!urls.some((u) => URL.canParse(u) && new URL(u).hostname.replace(/\.$/, "") === meshName("api"))) continue;
+    const mws = (router.middlewares ?? []).map((m) => http.middlewares?.[m] ?? {});
+    const deleted = new Set(mws.flatMap((m) => Object.entries(m.headers?.customRequestHeaders ?? {}).filter(([, v]) => v === "").map(([k]) => k.toLowerCase())));
+    for (const h of ["X-Brain-Forwarder", RUN_HEADER_NAME]) if (!deleted.has(h.toLowerCase())) out.push(`${file}'s router ${name} sends the REST core a ${h} from outside: it names no headers middleware that sets it to ""`);
+    const { paths, out: leftOut, unread } = ruleParts(router.rule);
+    if (unread) { out.push(`${file}'s router ${name} to the REST core: ${unread}, which check 28c cannot read`); continue; }
+    const prefixes = mws.flatMap((m) => m.stripPrefix?.prefixes ?? []);
+    for (const p of prefixes) {
+      const fetch = `${p}${RUN_INPUT_PATH}`;
+      if (!leftOut.includes(fetch) || !router.rule.endsWith(` && !(Path(\`${fetch}\`) || PathPrefix(\`${fetch}/\`))`)) out.push(`${file}'s router ${name} strips ${p} and does not leave out \`${fetch}\` and everything under it, so it serves the fetch of a run's input from outside`);
+    }
+    if (!prefixes.length) for (const p of paths) if (p === "/" || RUN_INPUT_PATH === p || RUN_INPUT_PATH.startsWith(`${p}/`)) out.push(`${file}'s router ${name} routes \`${p}\` to the REST core with its path kept, which serves the fetch of a run's input (\`${RUN_INPUT_PATH}\`) from outside`);
+  }
+  return out;
+}
+/** [what, the table it starts from, the text replaced there (once), its replacement, the problem it must raise] — each a drift 28c must catch. */
+const API_ROUTE_PROBES: [string, string, string, string, string][] = [
+  ["/api's table not deleting a run's id", API_ROUTE_TABLE, `          ${RUN_HEADER_NAME}: ""\n`, "", `sends the REST core a ${RUN_HEADER_NAME}`],
+  ["/hooks' table not deleting the forwarder slot", HOOKS_ROUTE_TABLE, '          X-Brain-Forwarder: ""\n', "", "sends the REST core a X-Brain-Forwarder"],
+  ["/api's router serving the fetch", API_ROUTE_TABLE, NO_RUN_INPUT, "", "does not leave out"],
+  ["/api's router leaving out the path but not what is under it", API_ROUTE_TABLE, ` || PathPrefix(\`/api${RUN_INPUT_PATH}/\`))`, ")", "does not leave out"],
+  ["/hooks' router stripping /hooks", HOOKS_ROUTE_TABLE, "      middlewares: [hooks-no-forwarder]\n", "      middlewares: [hooks-no-forwarder, hooks-strip]\n", "does not leave out `/hooks/v1"],
+  ["a new router to the REST core at /v1, its path kept", HOOKS_ROUTE_TABLE, "PathPrefix(`/hooks/`)", "PathPrefix(`/v1/`)", "routes `/v1` to the REST core"],
+  ["a router to the REST core whose rule negates otherwise", API_ROUTE_TABLE, NO_RUN_INPUT, ` && !(Path(\`/api${RUN_INPUT_PATH}\`)) || Path(\`/x\`)`, "check 28c cannot read"],
+];
+function checkApiRoutes() {
+  for (const [file, , , , , table] of ROUTE_FILES) for (const p of apiRouteProblems(file, table)) fail(`deploy/${file}`, `${p} — a run's id and the fetch of a run's input are inside the stack only (docs/brain-coordinator.md, row 16; check 28c, SMD-5497)`);
+  for (const [what, table, from, to, want] of API_ROUTE_PROBES) {
+    let text = table;
+    if (table.split(from).length !== 2) { fail(SELF, `check 28c's probe "${what}" finds its anchor ${table.split(from).length - 1} times, not once — re-anchor it`); continue; }
+    text = table.replace(from, to);
+    if (what === "/hooks' router stripping /hooks") text = text.replace("  middlewares:\n", "  middlewares:\n    hooks-strip:\n      stripPrefix:\n        prefixes: [\"/hooks\"]\n");
+    if (!apiRouteProblems("probe", text).some((p) => p.includes(want))) fail(SELF, `check 28c no longer catches ${what} (its own probe, which expects "${want}")`);
+  }
+}
+checkApiRoutes();
 
 // ── 29. Every service's log is bounded (SMD-1849) ───────────────────────────
 //
@@ -14402,7 +14486,7 @@ const EDGE_COMPOSE = {
 const edgeRouteTable = (dial: string, entrypoints: string) => "http:\n  routers:\n"
   + `    _edge-probe:\n      rule: "Host(\`_edge.localhost\`)"\n      entryPoints: [${entrypoints}]\n      service: noop@internal\n`
   + ["canary", "stable"].map((b) => `    ${b}:\n      rule: "Host(\`${b}.localhost\`)${NO_RUN_INPUT}"\n      entryPoints: [${entrypoints}]\n      middlewares: [edge-strip, brain-absent]\n      service: ${b}\n`).join("")
-  + "  middlewares:\n    edge-strip:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: \"\"\n          X-Brain-Run: \"\"\n          X-OB1-Legacy-Route: \"\"\n"
+  + `  middlewares:\n    edge-strip:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: ""\n          ${RUN_HEADER_NAME}: ""\n          X-OB1-Legacy-Route: ""\n`
   + routeErrors("brain-absent", "502")
   + "  services:\n" + [["canary", 8011], ["stable", 8010]].map(([b, p]) => routeService(String(b), `http://${dial}:${p}`)).join("");
 const EDGE_ROUTE_TABLE = { bridge: edgeRouteTable("host.containers.internal.", "web"), host: edgeRouteTable("127.0.0.1", "web, web6") } as const;
