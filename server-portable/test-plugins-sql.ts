@@ -25,7 +25,8 @@ import { createAssert, dropSchema, requireDatabaseUrl, runScript } from "../db/t
 import { hashKey } from "./auth.ts";
 import type { PluginSql } from "./plugin-sdk.ts";
 import { migrationSha } from "../db/version.mjs";
-import { EMBEDDING_DIM, EMBEDDING_MODEL, MIGRATE_LOCK, pluginForeignOwned, pluginLoginUrl } from "../db/config.mjs";
+import { EMBEDDING_DIM, EMBEDDING_MODEL, MIGRATE_LOCK } from "../db/config.mjs";
+import { pluginForeignOwned, pluginLoginUrl } from "../db/plugin-logins.mjs";
 import { mcpUnderTest, servedByMcpServer } from "./test-support.ts";
 
 const URL_ = requireDatabaseUrl("test-plugins-sql.ts");

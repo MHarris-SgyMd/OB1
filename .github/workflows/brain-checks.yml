@@ -4334,9 +4334,9 @@ jobs:
           # SMD-3032: a plugin's login role made under stable's secret, as a
           # canary that ran plugins before its file had a secret of its own
           # holds it: migrate.ts never changes it, so the up must (code review).
-          # Its password is derived from the secret (SMD-2756), by config.mjs's
-          # own pluginLoginPassword.
-          derived() { OB1_SECRET="$1" OB1_CONFIG="$GITHUB_WORKSPACE/db/config.mjs" bun --no-env-file -e 'const { pluginLoginPassword } = await import(process.env.OB1_CONFIG); console.log(pluginLoginPassword(process.env.OB1_SECRET, "example"))'; }
+          # Its password is derived from the secret (SMD-2756), by
+          # plugin-logins.mjs's own pluginLoginPassword.
+          derived() { OB1_SECRET="$1" OB1_PLUGIN_LOGINS="$GITHUB_WORKSPACE/db/plugin-logins.mjs" bun --no-env-file -e 'const { pluginLoginPassword } = await import(process.env.OB1_PLUGIN_LOGINS); console.log(pluginLoginPassword(process.env.OB1_SECRET, "example"))'; }
           cq "CREATE ROLE ob1_plugins_example LOGIN PASSWORD '$(derived ci-dummy-plugin-password-0123456789)'" > /dev/null
           touch /tmp/provider-stub-wrong
           # SMD-4738: a `compose run` of the coordinator writes as the

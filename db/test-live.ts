@@ -6009,7 +6009,7 @@ if (want("10")) {
   const dry = await extract("--dry-run");
   assert(dry.code === 0 && /Nothing was written/.test(dry.out) && /add 11 thoughts to the pool/.test(dry.out),
          `--dry-run counts the eleven thoughts and writes nothing (exit ${dry.code}: ${dry.out.split("\n").filter(Boolean).slice(-3).join(" | ").slice(0, 300)})`);
-  assert(/window: thoughts over 300 estimated tokens are extracted in 300-token windows \(overlap 37\), from OB1_EXTRACT_CHUNK_TOKENS \(stub-meta's served context, which db\/config\.mjs's KNOWN_CHAT_MODEL_WINDOW does not list\)/.test(dry.out),
+  assert(/window: thoughts over 300 estimated tokens are extracted in 300-token windows \(overlap 37\), from OB1_EXTRACT_CHUNK_TOKENS \(stub-meta's served context, which db\/extract-config\.mjs's KNOWN_CHAT_MODEL_WINDOW does not list\)/.test(dry.out),
          "the banner states the window rule and where it came from — the sentence preflight prints (SMD-1879)");
   assert((await sql`SELECT count(*)::int AS c FROM ob1_config WHERE key = 'entity_extraction_key'`)[0].c === 0, "…including the key");
   // The same dry run through run() in this process (SMD-2304).
@@ -7623,8 +7623,8 @@ if (want("10")) {
   // prefix and released succeeded with a caveat — not failed — its prefix's
   // rows in the graph and its tail's not; --retry-partial under a wider bound
   // reads it whole. Each window is a paragraph, and with the window header off
-  // (db/config.mjs's EXTRACT_WINDOW_HEADER) a window's prompt holds only its
-  // own text, so each key reaches only its own window.
+  // (db/extract-config.mjs's EXTRACT_WINDOW_HEADER) a window's prompt holds
+  // only its own text, so each key reaches only its own window.
   answers["tome-closing"] = { entities: [{ name: "Inkwell", type: "tool", confidence: 0.9 }], relationships: [] };
   answers["tome-opening"] = {
     entities: [{ name: "Quill", type: "tool", confidence: 0.9 }, { name: "Quentin", type: "person", confidence: 0.9 }],
@@ -7782,7 +7782,7 @@ if (want("10")) {
   for (let i = 0; i < 12; i++) await seed(`A short reference-list page, number ${i}.`);
   const brokenRun = await extract();
   assert(brokenRun.code === 3 && /\n  3 extracted \(3 with 15 window\(s\) left out, [^\n]*\), 12 failed/.test(brokenRun.out)
-         && brokenRun.out.includes(`  27 of the 48 answers this run were not JSON of the expected shape — more than 20% of at least 48 (db/config.mjs, EXTRACT_MALFORMED_ALARM_SHARE): the model, not the documents, is likely at fault`)
+         && brokenRun.out.includes(`  27 of the 48 answers this run were not JSON of the expected shape — more than 20% of at least 48 (db/extract-config.mjs, EXTRACT_MALFORMED_ALARM_SHARE): the model, not the documents, is likely at fault`)
          && /Check OB1_METADATA_MODEL \(stub-meta\)[^\n]*Exiting 3\./.test(brokenRun.out),
          `a run with 27 of its 48 answers malformed — the one-window notes' answers counted — says the model is likely at fault, naming it, and exits 3 before the failures' 1 (exit ${brokenRun.code}: ${brokenRun.out.split("\n").find((l) => /answers this run/.test(l))?.trim().slice(0, 200)})`);
   assert((await Promise.all(books.map(claimOf))).every((c) => c.status === "succeeded" && c.last_error?.startsWith("partial: 7 of 12 windows extracted; the model's answers for windows 8–12 were")),
