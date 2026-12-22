@@ -139,8 +139,9 @@
  *      by exactly one `## Record` (`## FORK` before SMD-3765, never both),
  *      nothing between them, the record running to the end of the file with
  *      its first line the plain title (no heading
- *      mark, nothing on the second line, ending in every listed ticket — 17b
- *      reads a released ticket from that title) and no numbered heading of its
+ *      mark, nothing on the second line, ending in every listed ticket and no
+ *      other — 17b reads a released ticket from that title, and counts its
+ *      records against its entries, SMD-4645) and no numbered heading of its
  *      own — the release step assigns the number and writes the heading
  *      (SMD-1804, SMD-1917); the rules are scripts/fragments.ts's
  *      fragmentProblems, which the release step runs too; the file's name,
@@ -152,7 +153,10 @@
  *      dated and descending, only the six headings, compare links resolve); each
  *      released version pairs both ways with releases.json and the numbered
  *      change files' titles (prose, which names pending tickets, is not a
- *      source); a migration inside a released range keeps the sha the release
+ *      source), and by count: a ticket has at least as many entries in its
+ *      version's section as titles ending in it among the release's records
+ *      (releases.json's `changes`), since a ticket may have several (SMD-4645);
+ *      a migration inside a released range keeps the sha the release
  *      froze; and
  *      migration 044's schema_version equals db/version.mjs's BRAIN_VERSION
  *      (SMD-1804); and server-portable/version.ts is exactly what
@@ -4812,6 +4816,7 @@ function checkFragments() {
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\nmigrations: 045\n---\n\n## Changelog\nx (SMD-1)\n\n## FORK\ny (SMD-1)\n", "a scalar `migrations:` (read as none, it passed while the cut refused \"migration 000\" — SMD-1870)"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title (SMD-1)\n\nbody\n\n## FORK\nA title (SMD-1)\n\nbody\n", "both `## Record` and `## FORK`, one record under two names (SMD-3765)"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\nA title\n\nbody\n", "a `## Record` title that omits its ticket"],
+    ["---\ntype: added\nbump: minor\ntickets: [SMD-3306]\n---\n\n## Changelog\nx (SMD-3306)\n\n## Record\nA title (SMD-2726 / 3306)\n\nbody\n", "a `## Record` title ending in a ticket the front matter does not list, a record the release pairing would count with no entry (SMD-4645)"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Notes\nkept nowhere\n\n## Record\nA title (SMD-1)\n\nbody\n", "a section between the Changelog and `## Record`"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n\n## Record\n", "an empty `## Record`"],
     ["---\ntype: added\nbump: minor\ntickets: [SMD-1]\n---\n\n## Changelog\nx (SMD-1)\n", "no record section at all"],
@@ -5081,59 +5086,133 @@ function checkChangelogShape() {
 }
 checkChangelogShape();
 
-/** Tickets appearing in each released `## [X.Y.Z]` section of a changelog. */
+const ticketsNamedIn = (text: string) => new Set([...text.matchAll(/\bSMD-(\d+)\b/g)].map((m) => `SMD-${m[1]}`));
+/**
+ * The entries of a changelog section, each as the tickets it names. An entry is
+ * a list item at the line's start (`- `, as the release step writes one, or
+ * `* `, `+ `) with the lines Markdown reads as its own: those that follow it up
+ * to a blank line, and after one an indented line, until a heading or the next
+ * item. So an entry a hand edit wrapped is still one entry, and prose between the
+ * headings is none.
+ */
+function changelogEntries(section: string) {
+  const entries: string[] = [];
+  let open = false, blank = false;
+  for (const line of section.split("\n").slice(1)) {
+    if (/^[-*+]\s/.test(line)) { entries.push(line); open = true; blank = false; }
+    else if (/^#{1,6}\s/.test(line)) open = false;
+    else if (!line.trim()) blank = true;
+    else if (open && (!blank || /^\s/.test(line))) { entries[entries.length - 1] += `\n${line}`; blank = false; }
+    else open = false;
+  }
+  return entries.map(ticketsNamedIn);
+}
+/** Each released `## [X.Y.Z]` section of a changelog: the tickets it names anywhere, and its entries. */
 function releasedChangelogTickets(text: string) {
-  const out = new Map<string, Set<string>>();
+  const out = new Map<string, { tickets: Set<string>; entries: Set<string>[] }>();
   for (const part of text.split(/^## /m).slice(1)) {
     const title = part.split("\n", 1)[0].trim();
     if (!title.startsWith("[") || title === "[Unreleased]") continue;
     const vm = /^\[([^\]]+)\]/.exec(title);
     if (!vm) continue; // a `## [` heading with no `]`: checkChangelogShape has reported it; reading vm[1] threw and hid every violation (SMD-1870)
-    out.set(vm[1], new Set([...part.matchAll(/\bSMD-(\d+)\b/g)].map((m) => `SMD-${m[1]}`)));
+    out.set(vm[1], { tickets: ticketsNamedIn(part), entries: changelogEntries(part) });
   }
   return out;
 }
+/** A numbered change file as 17b reads it: its number, and the tickets its title ends in. */
+type ReleasedRecord = { n: number; tickets: readonly string[] };
 /**
  * 17b: each release pairs both ways. releases.json is the machine record the
  * assembler writes; CHANGELOG.md is the page; changes/ holds the records. A
  * released version must appear in all three with the same tickets: a CHANGELOG
  * entry whose ticket has no numbered change file, or a release whose version or tickets
  * the changelog does not match, is drift the assembler would have to have caused.
+ * And by count (SMD-4645): the release step writes one entry for each record it
+ * numbers, naming its fragment's front-matter tickets, which check 16 holds the
+ * record's title to end in, no more and no fewer; and a ticket may have several
+ * records in one release (SMD-4630), so an entry lost from a ticket that keeps
+ * another leaves the set whole. For each ticket of the release, the section has
+ * at least as many entries naming it as the release's range of numbered records
+ * (`changes`) has titles ending in it. A ticket the section does not name at all
+ * is the set's finding, said once.
  * A no-op until the first release (releases.json is []).
  */
-function pairingProblems(releases: readonly { version: string; tickets?: readonly string[] }[], changelogText: string, forkTickets: Set<string>) {
+function pairingProblems(releases: readonly { version: string; tickets?: readonly string[]; changes?: readonly number[] }[], changelogText: string, records: readonly ReleasedRecord[]) {
   const problems: string[] = [];
   const cl = releasedChangelogTickets(changelogText);
+  const recordTickets = new Set(records.flatMap((c) => c.tickets));
   // releases.json carries the full version (`1.0.0+upstream.<sha>`); a CHANGELOG
   // section title carries the core (`[1.0.0]`) — the assembler writes both, so
   // the pairing compares cores (found by assembling a release on a copy of the
   // tree: the first cut failed its own check both ways, SMD-1917).
   const core = (v: string) => String(v).split("+")[0];
   for (const r of releases) {
-    if (!cl.has(core(r.version))) { problems.push(`release ${r.version} (releases.json) has no [${core(r.version)}] section in CHANGELOG.md`); continue; }
-    const clTickets = cl.get(core(r.version))!; // has() just tested
+    if (!cl.has(core(r.version))) { problems.push(`release ${r.version} (releases.json) has no [${core(r.version)}] section in CHANGELOG.md (SMD-1804)`); continue; }
+    const { tickets: clTickets, entries } = cl.get(core(r.version))!; // has() just tested
     const rTickets = new Set(r.tickets ?? []);
-    for (const t of rTickets) if (!clTickets.has(t)) problems.push(`release ${r.version} lists ${t} but its CHANGELOG section does not`);
-    for (const t of clTickets) if (!rTickets.has(t)) problems.push(`CHANGELOG [${r.version}] names ${t} but releases.json does not`);
-    for (const t of rTickets) if (!forkTickets.has(t)) problems.push(`release ${r.version} lists ${t} but no numbered change file's title names it — the release step did not number its fragment`);
+    for (const t of rTickets) if (!clTickets.has(t)) problems.push(`release ${r.version} lists ${t} but its CHANGELOG section does not (SMD-1804)`);
+    for (const t of clTickets) if (!rTickets.has(t)) problems.push(`CHANGELOG [${r.version}] names ${t} but releases.json does not (SMD-1804)`);
+    for (const t of rTickets) if (!recordTickets.has(t)) problems.push(`release ${r.version} lists ${t} but no numbered change file's title names it — the release step did not number its fragment (SMD-1804)`);
+    if (!r.changes) { problems.push(`release ${r.version} records no range of change numbers (\`changes\`) in releases.json, so its records cannot be counted against its CHANGELOG entries — the release step writes one (SMD-1860, SMD-4645)`); continue; }
+    const [lo, hi] = r.changes;
+    const numbers = new Map<string, number[]>();
+    for (const c of records) if (c.n >= lo && c.n <= hi) for (const t of new Set(c.tickets)) if (rTickets.has(t)) numbers.set(t, [...(numbers.get(t) ?? []), c.n]);
+    for (const [t, ns] of numbers) {
+      if (!clTickets.has(t)) continue; // the set's finding above
+      const k = entries.filter((e) => e.has(t)).length;
+      if (k < ns.length) problems.push(`release ${r.version} has ${ns.length} numbered record${ns.length === 1 ? "" : "s"} of ${t} (change${ns.length === 1 ? "" : "s"} ${ns.join(", ")}) but ${k} ${k === 1 ? "entry" : "entries"} of its CHANGELOG section ${k === 1 ? "names" : "name"} it — the release step writes an entry for each record, so ${ns.length - k === 1 ? "one was" : `${ns.length - k} were`} lost by a later edit or merge of CHANGELOG.md: put ${ns.length - k === 1 ? "it" : "them"} back from the cut's commit (SMD-1804, SMD-4645)`);
+    }
   }
   const known = new Set(releases.map((r) => core(r.version)));
-  for (const v of cl.keys()) if (!known.has(v)) problems.push(`CHANGELOG has a released [${v}] with no releases.json entry`);
+  for (const v of cl.keys()) if (!known.has(v)) problems.push(`CHANGELOG has a released [${v}] with no releases.json entry (SMD-1804)`);
   return problems;
 }
 function checkChangelogForkPairing() {
-  const fork = new Set(["SMD-1"]);
-  const clGood = "## [1.0.0] - 2026-09-30\n### Added\n- x (SMD-1)\n";
-  if (pairingProblems([{ version: "1.0.0", tickets: ["SMD-1"] }], clGood, fork).length) fail(SELF, "check 17b false-positives on a matched release");
-  if (pairingProblems([{ version: "1.0.0+upstream.9543c29", tickets: ["SMD-1"] }], clGood, fork).length) fail(SELF, "check 17b false-positives on a matched release whose releases.json version carries the +upstream build metadata (its own probe)");
-  for (const [rel, cl, forks, why] of [
-    [[{ version: "1.0.0", tickets: ["SMD-1"] }], "## [1.0.0] - 2026-09-30\n- x (SMD-2)\n", fork, "a ticket in releases.json missing from the changelog"],
-    [[{ version: "1.0.0", tickets: ["SMD-1"] }], "## [Unreleased]\n", fork, "a release with no CHANGELOG section of its version (and no other section to blame)"],
-    [[{ version: "1.0.0", tickets: ["SMD-1", "SMD-2"] }], "## [1.0.0] - 2026-09-30\n- x (SMD-1)\n", new Set(["SMD-1", "SMD-2"]), "a release ticket the CHANGELOG section omits (its other ticket present, so only that branch fires)"],
-    [[{ version: "1.0.0", tickets: ["SMD-1"] }], "## [1.0.0] - 2026-09-30\n- x (SMD-1)\n- y (SMD-2)\n", new Set(["SMD-1", "SMD-2"]), "a changelog ticket missing from releases.json"],
-    [[{ version: "1.0.0", tickets: ["SMD-9"] }], "## [1.0.0] - 2026-09-30\n- x (SMD-9)\n", fork, "a released ticket with no FORK section"],
-    [[], "## [1.0.0] - 2026-09-30\n- x (SMD-1)\n", fork, "a changelog release with no releases.json entry"],
-  ] as const) if (pairingProblems(rel, cl, forks).length === 0) fail(SELF, `check 17b no longer catches ${why} (its own probe)`);
+  const one: ReleasedRecord[] = [{ n: 1, tickets: ["SMD-1"] }];
+  const two: ReleasedRecord[] = [{ n: 1, tickets: ["SMD-1"] }, { n: 2, tickets: ["SMD-2"] }];
+  const twice: ReleasedRecord[] = [{ n: 1, tickets: ["SMD-1"] }, { n: 2, tickets: ["SMD-1"] }]; // one ticket, two pull requests' records (SMD-4630)
+  const V1 = "## [1.0.0] - 2026-09-30\n";
+  const clGood = `${V1}### Added\n- x (SMD-1)\n`;
+  if (pairingProblems([{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 1] }], clGood, one).length) fail(SELF, "check 17b false-positives on a matched release");
+  if (pairingProblems([{ version: "1.0.0+upstream.9543c29", tickets: ["SMD-1"], changes: [1, 1] }], clGood, one).length) fail(SELF, "check 17b false-positives on a matched release whose releases.json version carries the +upstream build metadata (its own probe)");
+  for (const [rel, cl, recs, why] of [
+    [[{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 1] }], `${V1}- x (SMD-2)\n`, one, "a ticket in releases.json missing from the changelog"],
+    [[{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 1] }], "## [Unreleased]\n", one, "a release with no CHANGELOG section of its version (and no other section to blame)"],
+    [[{ version: "1.0.0", tickets: ["SMD-1", "SMD-2"], changes: [1, 2] }], `${V1}- x (SMD-1)\n`, two, "a release ticket the CHANGELOG section omits (its other ticket present, so only that branch fires)"],
+    [[{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 1] }], `${V1}- x (SMD-1)\n- y (SMD-2)\n`, two, "a changelog ticket missing from releases.json"],
+    [[{ version: "1.0.0", tickets: ["SMD-9"], changes: [2, 2] }], `${V1}- x (SMD-9)\n`, one, "a released ticket with no numbered record"],
+    [[], `${V1}- x (SMD-1)\n`, one, "a changelog release with no releases.json entry"],
+  ] as const) if (pairingProblems(rel, cl, recs).length === 0) fail(SELF, `check 17b no longer catches ${why} (its own probe)`);
+  // The count (SMD-4645): what it lets pass, and what it alone catches — every set above whole, so a probe that
+  // fails does so by the count's own finding.
+  type Probe = [why: string, releases: { version: string; tickets: string[]; changes?: [number, number] }[], cl: string, records: ReleasedRecord[]];
+  const counted: Probe[] = [
+    ["a ticket's two records, an entry for each under two headings", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 2] }], `${V1}### Added\n- x (SMD-1)\n\n### Fixed\n- y (SMD-1 PR 2)\n`, twice],
+    ["one record of two tickets, one entry naming both", [{ version: "1.0.0", tickets: ["SMD-1", "SMD-2"], changes: [1, 1] }], `${V1}- x (SMD-1, SMD-2)\n`, [{ n: 1, tickets: ["SMD-1", "SMD-2"] }]],
+    ["two entries wrapped by hand, the ticket on each one's second line, indented and not", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 2] }], `${V1}- x\n  (SMD-1)\n- y\n(SMD-1)\n`, twice],
+    ["two entries, the ticket in the first one's indented second paragraph", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 2] }], `${V1}- x\n\n  (SMD-1)\n\n- y (SMD-1)\n`, twice],
+    ["a record whose title ends in a ticket its release does not list, which its entry may not name (the fragment rule refuses such a title; the count reads the release's own tickets)", [{ version: "1.0.0", tickets: ["SMD-3306"], changes: [1, 1] }], `${V1}- x (SMD-3306)\n`, [{ n: 1, tickets: ["SMD-2726", "SMD-3306"] }]],
+    ["a ticket's records in two releases, each counted to its own", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 1] }, { version: "1.1.0", tickets: ["SMD-1"], changes: [2, 2] }], `## [1.1.0] - 2026-10-01\n- y (SMD-1)\n\n${V1}- x (SMD-1)\n\n[Unreleased]: u\n`, twice],
+  ];
+  for (const [why, rel, cl, recs] of counted) {
+    const got = pairingProblems(rel, cl, recs);
+    if (got.length) fail(SELF, `check 17b false-positives on ${why}: ${got.join("; ")} (its own probe)`);
+  }
+  const short: Probe[] = [
+    ["a ticket's two records with one entry left (SMD-4645's loss)", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 2] }], `${V1}### Added\n- x (SMD-1)\n`, twice],
+    ["a ticket's two records with one entry naming it twice", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 2] }], `${V1}- x (SMD-1), and its second pull request (SMD-1)\n`, twice],
+    ["a ticket's two records with one entry, the ticket named again in prose", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 2] }], `${V1}Both of SMD-1's pull requests.\n\n### Added\n- x (SMD-1)\n`, twice],
+    ["a ticket's two records with one entry, the other's text a paragraph after a blank line", [{ version: "1.0.0", tickets: ["SMD-1"], changes: [1, 2] }], `${V1}- x (SMD-1)\n\ny (SMD-1)\n`, twice],
+  ];
+  for (const [why, rel, cl, recs] of short) {
+    const got = pairingProblems(rel, cl, recs);
+    if (got.length !== 1 || !got[0].startsWith("release 1.0.0 has 2 numbered records of SMD-1 (changes 1, 2) but 1 entry of its CHANGELOG section names it")) fail(SELF, `check 17b's count no longer catches ${why}, alone: it reports ${JSON.stringify(got)} (its own probe)`);
+  }
+  // A title's ticket its release does not list, which the section names in prose: the set's finding, and no count of it.
+  const outside = pairingProblems([{ version: "1.0.0", tickets: ["SMD-3306"], changes: [1, 1] }], `${V1}Read beside SMD-2726.\n\n- x (SMD-3306)\n`, [{ n: 1, tickets: ["SMD-2726", "SMD-3306"] }]);
+  if (outside.length !== 1 || !outside[0].startsWith("CHANGELOG [1.0.0] names SMD-2726 but releases.json does not")) fail(SELF, `check 17b's count reads a ticket its release does not list: for one a record's title ends in and the section names in prose it reports ${JSON.stringify(outside)}, where the set's finding is the one (its own probe)`);
+  const noRange = pairingProblems([{ version: "1.0.0", tickets: ["SMD-1"] }], clGood, one);
+  if (noRange.length !== 1 || !noRange[0].includes("records no range of change numbers")) fail(SELF, `check 17b lets a release with no \`changes\` pass uncounted: it reports ${JSON.stringify(noRange)} (its own probe)`);
   // A malformed heading is check 17a's finding; the ticket reader skips it rather than throwing on it (a TypeError here hid every violation, SMD-1870).
   let skipped = false;
   try { skipped = releasedChangelogTickets("## [Unreleased]\n\n## [1.0.0 - 2026-09-30\n- x (SMD-1)\n").size === 0; } catch { /* the TypeError the guard removes */ }
@@ -5146,10 +5225,10 @@ function checkChangelogForkPairing() {
   // step's title name every front-matter ticket). Neither FORK.md's text nor a
   // change file's body is a source: both name pending tickets in prose, which
   // would let a release that left a fragment unnumbered pass — the drift this
-  // catches (SMD-1917).
-  const recordTickets = new Set<string>();
-  for (const c of changesOnDisk().numbered) for (const t of ticketsOf(c.heading?.title ?? "")) recordTickets.add(t);
-  for (const p of pairingProblems(readReleases(), readFileSync(clPath, "utf8"), recordTickets)) fail("CHANGELOG.md", `${p} (SMD-1804)`);
+  // catches (SMD-1917). The number is the file name's, which a release's
+  // `changes` range counts in (check 15 holds the heading to it).
+  const records = changesOnDisk().numbered.map((c) => ({ n: c.n, tickets: ticketsOf(c.heading?.title ?? "") }));
+  for (const p of pairingProblems(readReleases(), readFileSync(clPath, "utf8"), records)) fail("CHANGELOG.md", p);
 }
 checkChangelogForkPairing();
 
@@ -12818,7 +12897,7 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["scripts/agent-runner/README.md", { fork: { why: KEPT.SENSE, lines: 1 }, name: { why: KEPT.BOARD, lines: 1 } }],
   ["scripts/assemble-release.ts", { fork: [{ why: KEPT.IDENT, lines: 2 }, { why: KEPT.HISTORY, lines: 4 }] }],
   ["scripts/changes-index.ts", { fork: { why: KEPT.HISTORY, lines: 1 } }],
-  ["scripts/check-consistency.ts", { fork: { why: KEPT.SELF, lines: 64 }, name: { why: KEPT.SELF, lines: 2 } }],
+  ["scripts/check-consistency.ts", { fork: { why: KEPT.SELF, lines: 55 }, name: { why: KEPT.SELF, lines: 2 } }],
   ["scripts/ci-step-times.ts", { fork: { why: KEPT.SENSE, lines: 2 } }],
   ["scripts/fragments.ts", { fork: [{ why: KEPT.HISTORY, lines: 8 }, { why: KEPT.IDENT, lines: 5 }] }],
   ["scripts/mechanism-yield.ts", { fork: { why: KEPT.HISTORY, lines: 2 } }],
