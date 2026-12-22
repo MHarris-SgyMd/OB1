@@ -12318,7 +12318,7 @@ const JOB_MAP_READERS: Record<string, Record<string, MapReader>> = {
     "scripts/agent-runner/run-check.ts": names("a pilot run's review report, quoted verbatim in parseFindings' rows (SMD-5130), names a change record, and its stand-in worker writes one into its fixture clone (SMD-5295); it opens no file of the checkout's"),
     "scripts/assemble-release.ts": reads("the release cut, which the maintainer runs and no CI job does; repo-consistency runs only its --self-check, on fixtures, which opens no file (SMD-5296)"),
     "scripts/changes-index.ts": reads("readChanges and readChangeEntries, which release-artifacts and assemble-release call"),
-    "scripts/check-landing.ts": names("record names in its own cases and messages; it reads git's list of changed paths, not the records"),
+    "scripts/check-landing.ts": names("record names in its own cases, scenes and messages; it reads git's list of changed paths and, through git at the base and the merge, the index block and releases.json, not the checkout's records (SMD-4656)"),
     "scripts/check-migration-edits.ts": names("a fragment's name in one probe of a release cut; it reads git's list of changed paths, not the records (SMD-5347)"),
     "scripts/fragments.ts": names("a record's path pattern and a message; it parses the text its callers read and opens no file"),
     "scripts/release-artifacts.ts": reads("deploy-stack's release rehearsal (--rehearsal) reads every record"),
