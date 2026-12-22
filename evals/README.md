@@ -8333,7 +8333,8 @@ someone starts it.
 shape's warming calls and timed calls. A *round* is the four shapes' turns. A
 *run* is one start of the workflow, or of the script; n8n's own run of a
 workflow is called a workflow run here. The record's "the workflow's own
-run" is a workflow run: an execution, in the record's "Terms".
+run" is a workflow run: the n8n half of an execution in the record's
+"Terms", not the POST that starts it.
 
 **What it times.** A caller in a container of its own on the stack's `egress`
 network, four shapes:
@@ -8588,8 +8589,10 @@ of a branch (`--ref`) is again a run of a commit that is not on main.
   here needs it decided again (agreed 2026-12-21). Whether it moves now that
   a one-step workflow is two brain calls is still the maintainer's, and
   SMD-5507 holds that question in its Notes, to be answered before its step
-  can fail a pull request. (Answered in form later that day; the figure
-  remains: "The bar's form", below.)
+  can fail a pull request. (Later that day the maintainer decided that the
+  step fails on another figure and reports against this one: "The bar's
+  form", below. Whether the reported 100 ms moves for two brain calls is
+  still the maintainer's.)
 - **The ticket's own Verify.** Each run is linked from the ticket. If two
   brain calls are over the bar in a run, the ticket says so and names the
   bar for the maintainer.
@@ -8629,8 +8632,9 @@ of a branch (`--ref`) is again a run of a commit that is not on main.
   whole round trip against 100 ms without failing on it
   (`docs/brain-coordinator.md`, "Open questions, answered", 11). The step
   is not built.
-- **Still the maintainer's:** the figure SMD-5507's step fails on, and how
-  it is read. And a look at a run's summary page, which needs a signed-in
+- **Still the maintainer's:** whether the reported 100 ms moves for two
+  brain calls; the figure SMD-5507's step fails on, and how it is read. And
+  a look at a run's summary page, which needs a signed-in
   browser. Nothing here waits on that look: the artifact's `report.md` is the summary's
   text.
 
