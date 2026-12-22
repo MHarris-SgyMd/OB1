@@ -8,7 +8,8 @@
  */
 
 import { readdirSync, readFileSync } from "node:fs";
-import { EMBEDDING_DIM, EMBEDDING_MODEL, grantPresenceSql, grantStatements, grantedObjects } from "../config.mjs";
+import { EMBEDDING_DIM, EMBEDDING_MODEL } from "../config.mjs";
+import { grantPresenceSql, grantStatements, grantedObjects } from "../grants.mjs";
 import { UPDATE_THOUGHT_SIGNATURE } from "../plan-config.mjs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
@@ -3492,7 +3493,7 @@ console.log("\n[136] Migration 151: settled parts — a statement in one thought
       `a re-apply with parts standing is a no-op: every row as it was, its three triggers and the later file's one, the kind's CHECK validated over the parts' lineage rows, one record_settled_part; its six-argument review_settled_part stands beside the later file's until that file is applied over it (${reapplied.slice(0, 60)}, ${trgAfter}, ${checkAfter}; ${formsAtReapply} forms, then ${await functionsNamed("review_settled_part")})`);
     await db.exec(`DO $$ DECLARE r text; BEGIN FOR r IN SELECT unnest(ARRAY['ob1_t136_reviewer', 'ob1_t136_pass', 'ob1_t136_reader', 'ob1_t136_updonly', 'ob1_t136_insonly']) LOOP EXECUTE format('DROP OWNED BY %I', r); EXECUTE format('DROP ROLE %I', r); END LOOP; END $$`);
 
-    // The grant groups as `migrate.ts --grant` gives them (db/config.mjs's rows): a role holding capture and worker
+    // The grant groups as `migrate.ts --grant` gives them (db/grants.mjs's rows): a role holding capture and worker
     // records a part and judges a stale one again, which deletes a row; one holding capture and server decides a part
     // and cannot record one.
     await db.exec(`CREATE ROLE ob1_t136_worker NOLOGIN; CREATE ROLE ob1_t136_server NOLOGIN; GRANT USAGE ON SCHEMA public TO ob1_t136_worker, ob1_t136_server`);

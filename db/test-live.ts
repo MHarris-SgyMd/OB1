@@ -42,7 +42,8 @@
 
 import { SQL } from "bun";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { EMBEDDING_DIM, EMBEDDING_MODEL, MIGRATE_LOCK, grantedFunctions, grantedSequences, grantedTables, grantedViews, grantStatements, ROLE_GRANTS, versionAtLeast } from "./config.mjs";
+import { EMBEDDING_DIM, EMBEDDING_MODEL, MIGRATE_LOCK, versionAtLeast } from "./config.mjs";
+import { grantedFunctions, grantedSequences, grantedTables, grantedViews, grantStatements, ROLE_GRANTS } from "./grants.mjs";
 import { BITMAP_BYTES_PER_PAGE, BOUNDS_IN_FORCE_SQL, DB_LEVEL_SETTINGS_SQL, HNSW_BOUNDS, MATCH_COUNT_CEILING, MATCH_THOUGHTS_SIGNATURE, ROUTE_ESTIMATE_MIN_PAGES, ROUTE_SAMPLE_PAGES, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, parseSetConfig } from "./plan-config.mjs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
