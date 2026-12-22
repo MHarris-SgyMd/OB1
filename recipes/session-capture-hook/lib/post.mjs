@@ -80,10 +80,11 @@ export async function postCapture(cfg, payload) {
   // pointer to mend and fall through to the classification below.
   for (let retry = 0; retry < 5 && result.isError; retry++) {
     const v = verdictOf(result, text);
-    // A brain that refuses the versions — one from before the argument, whose schema does not take it, or one that
-    // refuses the map itself (REFUSED_DERIVED_VERSIONS) — is met by dropping them and posting the summary with its
-    // derived_from alone: the versions make its sources exact, the summary is the point (SMD-5645 PR 2). Asked
-    // before derived_from's own rule, whose words match inside the argument's name.
+    // A brain that refuses the versions — the map itself (REFUSED_DERIVED_VERSIONS), or a refusal naming the argument
+    // — is met by dropping them and posting the summary with its derived_from alone: the versions make its sources
+    // exact, the summary is the point (SMD-5645 PR 2). A brain from before the argument refuses nothing: its MCP server
+    // strips the argument unread, and the summary lands with no record and no note. Asked before derived_from's own
+    // rule, whose words match inside the argument's name.
     if (v.mend === "versions" && args.derived_from_versions) { notes.push("versions dropped: " + oneLine(text).slice(0, 160)); delete args.derived_from_versions; }
     else if (v.mend === "derived" && args.derived_from) {
       // The POSITIONS the verdict names, dropped exactly (second review pass: a

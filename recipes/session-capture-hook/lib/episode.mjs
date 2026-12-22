@@ -34,9 +34,10 @@ const CAPTURED_ID_RE = new RegExp(`^Captured as [^\\n]*?\\bid (${UUID})\\b`, "gi
 // line under its `ID:` line, list_thoughts after its `ID:` and `By:` lines, each inside the hit's own block. Read line by
 // line (SMD-5645 PR 2): an `ID:` line opens a hit, its first `Version:` line is the version, and a hit's header or
 // another `ID:` closes it. A thought's text is fenced (`│ `), so a `Version:` line it quotes starts with the fence and
-// is never one.
+// is never one. update_thought answers `Updated <id> (…)` (server-portable/render.ts), its edit's own line.
 const ID_LINE_RE = new RegExp(`^[ \\t]*ID:\\s*(${UUID})\\b`, "i");
 const VERSION_LINE_RE = /^[ \t]*Version: fingerprint ([0-9a-fA-F]{64})\b/;
+const UPDATED_LINE_RE = new RegExp(`^Updated (${UUID})\\b`, "i");
 const HIT_HEAD_RE = /^(?:--- Result \d+|\d+\. \[)/;
 
 // ── Small helpers ────────────────────────────────────────────────────────────
@@ -76,15 +77,30 @@ function emptySummary(n = 0) {
 function harvestIds(text, s) {
   for (const m of text.matchAll(CAPTURED_ID_RE)) s.captured.add(m[1].toLowerCase());
   for (const m of text.matchAll(RETRIEVED_ID_RE)) { const id = m[1].toLowerCase(); if (!s.captured.has(id)) s.retrieved.add(id); }
-  // Each hit's version, beside its id: a thought read twice keeps the later read, the one the session went on from.
-  let open = null;
+  readVersions(text, s.versions);
+}
+
+/**
+ * The versions one brain reply's hits were read at, onto `into` by id (SMD-5645 PR 2): a thought read twice keeps the
+ * later read, the one the session went on from. A later read printing no version (`none given`, a keyword hit, an
+ * older brain's page) or the session's own edit of it (`Updated <id>`) drops the earlier one: the brain then stamps
+ * the thought as it stands at the capture, which is what the session last saw, where a version the session read
+ * past would make the brain refuse the summary's whole support record (SOURCE_MOVED; review pass 1, cold read).
+ */
+export function readVersions(text, into = new Map()) {
+  let open = null, found = false;
+  const close = () => { if (open && !found) into.delete(open); open = null; };
   for (const line of String(text).split("\n")) {
     const id = ID_LINE_RE.exec(line);
-    if (id) { open = id[1].toLowerCase(); continue; }
-    if (HIT_HEAD_RE.test(line)) { open = null; continue; }
-    const v = open && VERSION_LINE_RE.exec(line);
-    if (v) { s.versions.set(open, v[1].toLowerCase()); open = null; }
+    if (id) { close(); open = id[1].toLowerCase(); found = false; continue; }
+    const edited = UPDATED_LINE_RE.exec(line);
+    if (edited) { close(); into.delete(edited[1].toLowerCase()); continue; }
+    if (HIT_HEAD_RE.test(line)) { close(); continue; }
+    const v = open && !found && VERSION_LINE_RE.exec(line);
+    if (v) { into.set(open, v[1].toLowerCase()); found = true; }
   }
+  close();
+  return into;
 }
 
 // ── Episodes ─────────────────────────────────────────────────────────────────

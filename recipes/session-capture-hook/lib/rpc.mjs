@@ -158,9 +158,9 @@ export function verdictOf(result, text) {
     // The shape refusals took a code in SMD-2283 (before it they were prose the
     // rules below read): each mends the pointer its prose named, so the hook
     // drops and retries exactly what it did before.
-    // SMD-5645 PR 2: the versions refused — the map's own refusal, or any final refusal naming the argument (a brain
-    // from before it that refuses an argument its schema does not take) — mended by dropping them; asked first, since
-    // the argument's name holds derived_from's.
+    // SMD-5645 PR 2: the versions refused — the map's own refusal, or any final refusal naming the argument — mended
+    // by dropping them; asked first, since the argument's name holds derived_from's. (A brain from before the argument
+    // refuses nothing: its MCP server strips it unread.)
     const mend = (sc.code === "REFUSED_DERIVED_VERSIONS" || (sc.retryable !== true && /derived_from_versions/.test(text))) ? "versions"
       : (sc.code === "DERIVED_FROM_MISSING" || sc.code === "REFUSED_DERIVED_FROM_SHAPE") ? "derived"
       : (sc.code === "REFUSED_SUPERSEDES_UNKNOWN" || sc.code === "REFUSED_SUPERSEDES_OWNERSHIP" || sc.code === "REFUSED_SUPERSEDES_SHAPE") ? "supersedes"
