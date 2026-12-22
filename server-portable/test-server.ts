@@ -16751,13 +16751,13 @@ console.log("\n[49] What correcting a thought touches in the core and the words 
       && JSON.stringify(asked[0]) === JSON.stringify({ thought: T, fingerprint: OLD, maxDepth: 5, workCap: 10000, after: null, limit: 100 })
       && wholeReply !== null && JSON.stringify(wholeReply.structuredContent) === JSON.stringify(whole.value)
       && lines.join("\n") === [
-        `What correcting ${T} touches: 4 rows — 1 item (1 open or proposed), 1 thought, 1 relation, 1 artifact (1 from legacy lineage rows); 2 thoughts walked, to depth 1; version being replaced ${OLD}.`,
+        `What correcting ${T} touches: 4 rows — 1 item (1 open or proposed), 1 thought, 1 relation, 1 artifact (1 from legacy lineage rows); 2 thoughts walked, this one among them, to depth 1; version being replaced ${OLD}, not its current one (now ${FP}).`,
         "Complete: walked to its end, every record kind read.",
-        "Recorded dependencies only: a thought that only mentions this one is not listed, and instruction kinds (SMD-1721) are not built.",
+        "Recorded dependencies only: a thought that only mentions this one is not listed (a search for its id finds those), and instruction kinds (SMD-1721) are not built.",
         "Entries, open items first (4 on this page):",
         `- item ${ITEM} (open), raised from ${T} (depth 1)`,
         `- thought ${DEP} rests on ${T} by its support record ${F1}: supports, set 1, at the version being replaced (depth 1)`,
-        `- relation: ${REL} is judged evolves to ${T}, the newer of the two, by ${F2}; context, not followed (depth 1)`,
+        `- relation (context, not followed): ${REL}, the newer thought of a pair judged evolves with ${T}, by ${F2} (depth 1)`,
         `- artifact ${ART}: chunks of ${T}, lineage row ${ROW} by "capture", legacy (backfilled), at the current version (depth 1)`,
       ].join("\n"),
     `the report read into the contract's names, no 177 key on an entry and none beside the page, the store asked with the bounds' defaults; the value is the reply's structuredContent; the words say the reach, the coverage and each entry (${lines.join(" | ").slice(0, 900)})`);
@@ -16804,7 +16804,12 @@ console.log("\n[49] What correcting a thought touches in the core and the words 
       && depth[1] === "Cut at the depth bound (2): a thought at depth 2 has dependents not walked; its items and artifacts are listed, at depth 3. Raise `max_depth` (up to 10)."
       && depthAtMax[1] === "Cut at the depth bound (10): a thought at depth 10 has dependents not walked; its items and artifacts are listed, at depth 11. Read a thought at that depth on its own (its id as `id`) for what lies under it."
       && unread[1] === "Walked to its end." && unread[2] === "Not read, so left out: support, citation, relation, item (the server's role cannot read their records)."
-      && nothing[0] === `What correcting ${T} touches: 0 rows — 0 items (0 open or proposed), 0 thoughts, 0 relations, 0 artifacts; 1 thought walked, to depth 0.` && nothing[3] === "Nothing rests on it."
+      && nothing[0] === `What correcting ${T} touches: 0 rows — 0 items (0 open or proposed), 0 thoughts, 0 relations, 0 artifacts; 1 thought walked, this one among them, to depth 0.` && nothing[3] === "Nothing rests on it."
+      // Review pass 4: a work cut's counts said as far as the bound let the walk go; a version given that is the
+      // current one said so; the older side of a relation named as the other thought.
+      && work[0].startsWith(`What correcting ${T} touches, as far as the work bound let the walk go: 4 rows`) && !depth[0].includes("as far as")
+      && (await said({ replaced: FP }))[0].endsWith(`; version being replaced ${FP}, its current one.`)
+      && (await said({ entries: [{ ...entries[2], relation: "older" }] }))[4] === `- relation (context, not followed): ${REL}, the older thought of a pair judged evolves with ${T}, by ${F2} (depth 1)`
       && nothing[2].startsWith("Recorded dependencies only")
       && emptied[3] === "No entry stands past the cursor now: a record changed since that page. Read again from the start.",
     `a work cut, a depth cut and the kinds unread are each said with what to do, a bound at its maximum not offered to be raised; nothing rests on a thought said, the coverage line still there; a page emptied since said (${[work[1], depth[1], unread[2], nothing[0], emptied[3]].join(" | ")})`);

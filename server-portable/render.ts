@@ -5522,7 +5522,9 @@ function impactLine(e: ImpactEntry): string {
         : e.via === "citation" ? `- thought ${e.id} cites ${e.restsOn} by citation${rec}${e.relation ? ` (${e.relation})` : ""}${tail}`
         : e.via === "derived_from" ? `- thought ${e.id} rests on ${e.restsOn} by its derived_from${tail}`
         : `- thought ${e.id} rests on ${e.restsOn} by lineage row${rec} (${e.via})${tail}`;
-    case "relation": return `- relation: ${e.id} is judged ${e.via} to ${e.restsOn}, the ${e.relation ?? "unknown"} of the two, by${rec || " no record"}; context, not followed${tail}`;
+    // Which of the pair is the older is said of the other thought by name, with no verb that runs one way (review pass
+    // 4: "X is judged evolves to Y, the older of the two" read as Y the older).
+    case "relation": return `- relation (context, not followed): ${e.id}, the ${e.relation === "older" ? "older" : e.relation === "newer" ? "newer" : "unplaced"} thought of a pair judged ${e.via} with ${e.restsOn}, by${rec || " no record"}${tail}`;
     case "artifact": return `- artifact ${e.id}: ${e.via} of ${e.restsOn}, lineage row${rec}${e.producedBy ? ` by ${quoted(e.producedBy, 80)}` : ""}${e.legacy ? ", legacy (backfilled)" : ""}${tail}`;
   }
 }
@@ -5531,7 +5533,10 @@ function impactLine(e: ImpactEntry): string {
 export const renderThoughtImpact = (o: Outcome<ThoughtImpactResult, ThoughtImpactCode>, id: string): Reply => render(o, (v) => {
   if (!v.found) return v.forgotten ? `Thought ${id} was forgotten (forget_thought): what rests on it is not read.` : `No thought has the id ${id}.`;
   const c = v.counts;
-  const head = `What correcting ${v.thoughtId} touches: ${counted(v.rows, "row", "rows")} — ${counted(c.items, "item", "items")} (${c.liveItems} open or proposed), ${counted(c.thoughts, "thought", "thoughts")}, ${counted(c.relations, "relation", "relations")}, ${counted(c.artifacts, "artifact", "artifacts")}${c.legacy ? ` (${c.legacy} from legacy lineage rows)` : ""}; ${counted(v.visited, "thought", "thoughts")} walked, to depth ${v.reachedDepth}${v.replaced ? `; version being replaced ${v.replaced}` : ""}.`;
+  // Review pass 4: under a work cut the counts are what the walk found before the bound, not the whole; a version given
+  // that is not the thought's current one is said, with the current one, since every entry at the current version then
+  // does not rest on the one given.
+  const head = `What correcting ${v.thoughtId} touches${v.cut === "work" ? ", as far as the work bound let the walk go" : ""}: ${counted(v.rows, "row", "rows")} — ${counted(c.items, "item", "items")} (${c.liveItems} open or proposed), ${counted(c.thoughts, "thought", "thoughts")}, ${counted(c.relations, "relation", "relations")}, ${counted(c.artifacts, "artifact", "artifacts")}${c.legacy ? ` (${c.legacy} from legacy lineage rows)` : ""}; ${counted(v.visited, "thought", "thoughts")} walked, this one among them, to depth ${v.reachedDepth}${!v.replaced ? "" : v.replaced === v.fingerprint ? `; version being replaced ${v.replaced}, its current one` : `; version being replaced ${v.replaced}, not its current one (now ${v.fingerprint ?? "unread"})`}.`;
   // Advice a client can take (review pass 1): a bound already at its maximum is not offered to be raised. A depth cut
   // lists the deepest thoughts' items and artifacts one level past the bound, as 177 does, so that level is named. A
   // work cut is spent in the walk's order, thoughts before items within a level, so the level it cut loses its open
@@ -5542,7 +5547,7 @@ export const renderThoughtImpact = (o: Outcome<ThoughtImpactResult, ThoughtImpac
       ? `Cut at the depth bound (${v.maxDepth}): a thought at depth ${v.maxDepth} has dependents not walked; its items and artifacts are listed, at depth ${v.maxDepth + 1}. ${v.maxDepth < IMPACT_DEPTH_MAX ? `Raise \`max_depth\` (up to ${IMPACT_DEPTH_MAX}).` : "Read a thought at that depth on its own (its id as \`id\`) for what lies under it."}`
       : v.unread.length ? "Walked to its end." : "Complete: walked to its end, every record kind read.";
   const unread = v.unread.length ? [`Not read, so left out: ${v.unread.join(", ")} (the server's role cannot read their records).`] : [];
-  const coverage = "Recorded dependencies only: a thought that only mentions this one is not listed, and instruction kinds (SMD-1721) are not built.";
+  const coverage = "Recorded dependencies only: a thought that only mentions this one is not listed (a search for its id finds those), and instruction kinds (SMD-1721) are not built.";
   const entries = v.entries.length ? [`Entries, open items first (${v.entries.length} on this page):`, ...v.entries.map(impactLine)]
     : v.rows ? ["No entry stands past the cursor now: a record changed since that page. Read again from the start."] : ["Nothing rests on it."];
   const more = v.cursor ? [`More follow. Cursor: ${v.cursor} — pass it as \`after\` with the same id, fingerprint and bounds. Each page walks again: an edit between pages may repeat or miss a row.`] : [];

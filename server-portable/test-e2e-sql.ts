@@ -4980,7 +4980,7 @@ console.log("\n[28] thought_impact over MCP, backed by SQL (SMD-3897 PR 2, migra
     const text = await call("thought_impact", { id: root });
     const lines = text.split("\n");
     const entries = lines.filter((l) => l.startsWith("- "));
-    assert(lines[0] === `What correcting ${root} touches: 3 rows — 1 item (1 open or proposed), 2 thoughts, 0 relations, 0 artifacts; 3 thoughts walked, to depth 1.`
+    assert(lines[0] === `What correcting ${root} touches: 3 rows — 1 item (1 open or proposed), 2 thoughts, 0 relations, 0 artifacts; 3 thoughts walked, this one among them, to depth 1.`
         && lines[1] === "Complete: walked to its end, every record kind read."
         && lines[2].startsWith("Recorded dependencies only")
         && entries[0] === `- item ${item} (open), raised from ${root} (depth 1)` && entries.length === 3

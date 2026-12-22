@@ -2943,7 +2943,9 @@ read, over REST and MCP alike:
   record's entry, a citation, `derived_from` on a thought with no record, and a lineage
   row whose artifact is a thought. For each thought it reaches it lists the open items
   raised from it, any status, and the lineage rows it fed; the root's judged relations
-  and thread edges are listed as context and never followed. Each entry is `{class,
+  and thread edges are listed as context, not as dependents, and never followed: a
+  relation's `id` is the other thought, its `restsOn` the one asked about, and its
+  `relation` whether the other is the newer or the older. Each entry is `{class,
   depth, id, restsOn, via, relation, set, exact, fingerprint, version, recordId, legacy,
   producedBy}`, `class` one of item, thought, relation and artifact.
 - **Action-first.** Open and proposed items, then done and dropped ones, then thoughts,
@@ -2955,7 +2957,8 @@ read, over REST and MCP alike:
   record kind was read; `cut` says which did; `unread` names the kinds the server's
   role cannot read, left out. A work cut is spent in the walk's order, thoughts before
   items within a level, so the level it cut loses its open items first: `list_items`
-  with `origin_thought` reads a thought's items whole. `counts` count every row of the walk, not the page's.
+  with `origin_thought` reads a thought's items whole. `counts` count every row of the walk, not the page's (under a work cut,
+  the rows found before the bound).
 - **Fingerprints.** `fingerprint` is taken in either case and lowered, as every write of
   the brain stores a key and as `revalidate` reads one; 177 compares it exactly, so a key
   a write outside the brain's functions stored in capitals never reads `replaced`. A
