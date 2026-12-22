@@ -15,6 +15,7 @@ import { FINDING_KINDS, FINDING_STATUSES, PRIORITY_KINDS } from "../priority-kin
 import { VERIFY_STATUSES } from "../deliverables.ts";
 import { VALIDITY_CAP, VALIDITY_PARTS } from "../validity.ts";
 import { DEPENDENTS_DEFAULT, DEPENDENTS_MAX, SUPPORT_COVERAGE, SUPPORT_ENTRIES_MAX, SUPPORT_RELATIONS } from "../support.ts";
+import { IMPACT_DEPTH_DEFAULT, IMPACT_DEPTH_MAX, IMPACT_LIMIT_DEFAULT, IMPACT_LIMIT_MAX, IMPACT_WORK_DEFAULT, IMPACT_WORK_MAX } from "../impact.ts";
 import { subjectRepoValid } from "../subject-repo.ts";
 import { MENTION_LIMITS, MENTION_ROLES, MENTION_SOURCE_RE, MENTION_TYPES, mentionNameLength } from "../mentions.ts";
 import { isoTime } from "./since.ts";
@@ -1556,6 +1557,31 @@ export const SPECS = {
     inputSchema: {
       id: UUID_ARG.describe("The source thought's id"),
       limit: z.number().int().min(1).max(DEPENDENTS_MAX).optional().default(DEPENDENTS_DEFAULT).describe(`Rows to give, 1 to ${DEPENDENTS_MAX} (default ${DEPENDENTS_DEFAULT})`),
+    },
+  },
+  // What correcting a thought touches (SMD-3897 PR 2, migration 177): every recorded dependency, walked down and paged.
+  thought_impact: {
+    title: "Thought Impact",
+    description:
+      "Read what correcting one thought touches: everything recorded as resting on it, walked down level by level, the open items first. " +
+      "The walk follows the edges a thought rests on another by: an active support record's entry (`via` support, with its `relation` and `set`), an active citation (`via` citation, `relation` its stance), derived_from on a thought with no support record (`via` derived_from), and a lineage row whose artifact is another thought (`via` its kind). Each thought is walked once, so a cycle ends. " +
+      "For this thought and every thought it lists, it lists the open items raised from it (`class` item, `via` origin, `relation` the status, any status) and each lineage row it fed (`class` artifact: its vector, chunks, entities, metadata or subject, a proposal, a page section, a settled part; `via` the kind, `producedBy` the pass, `legacy` for a backfilled row). This thought's judged relations and thread edges are listed as context, not as dependents (`class` relation, `id` the other thought, `restsOn` this one, `via` related, evolves or duplicate, `relation` newer or older: the other thought's side), and never followed. " +
+      "Entries come action-first: open and proposed items, then done and dropped ones, then thoughts, relations and artifacts, each by depth, then id. An exact entry (a support entry, a lineage row) names the fingerprint it rests on, and `version` says whether that is the one given as `fingerprint` (`replaced`: the version a correction replaces), the current one, or an earlier one; a loose entry (a citation, a derived_from, an item, a relation) names none. " +
+      `Bounds: \`max_depth\` levels, 1 to ${IMPACT_DEPTH_MAX} (default ${IMPACT_DEPTH_DEFAULT}); \`work_cap\` rows, 1 to ${IMPACT_WORK_MAX} (default ${IMPACT_WORK_DEFAULT}). \`complete\` is true when neither cut the walk and every record kind was read; \`cut\` says which did (depth: a thought at max_depth has dependents not walked; work: rows may follow that no page lists, open items among them, since within a level the walk takes thoughts before items — list_items with \`origin_thought\` reads a thought's items whole), and \`unread\` names the kinds the server's role cannot read, left out. \`counts\` count every row of the walk, not the page's; under a work cut, the rows found before the bound. ` +
+      `\`limit\` entries a page, 1 to ${IMPACT_LIMIT_MAX} (default ${IMPACT_LIMIT_DEFAULT}); when more follow the reply carries a \`cursor\`, passed as \`after\` with the same id, fingerprint and bounds. Each page walks again and continues after the cursor, so no entry repeats while the records stand still; one written or changed between pages may be missed, or listed again (an item whose status changed moves in the order). ` +
+      "Recorded dependencies only: a thought that only mentions this one records no dependency and is not listed, and instruction kinds (SMD-1721) are not built, so none is. Nothing is written and no model is called. " +
+      "An id that is no thought answers found false, `forgotten` true where the brain forgot it. Refused: a cursor that is not this tool's, or one made under another id, fingerprint or bounds (REFUSED_CURSOR, `reason` shape or filters); a fingerprint that is not 64 hex digits, or a bound out of range, by the input's own rule (REFUSED_INPUT over REST, 400). A brain before migration 177 faults it, the error naming thought_impact.",
+    annotations: { readOnlyHint: true },
+    inputSchema: {
+      id: UUID_ARG.describe("The thought's id"),
+      // Lower-cased, as revalidate's is and as every write of the brain's stores a key (016): 177 compares it exactly, so
+      // a client's upper-case hex would read every entry `earlier`, unsaid (review pass 2, undoing pass 1's keeping the
+      // case given). A key a write outside the brain's functions stored in capitals never reads `replaced`.
+      fingerprint: z.string().trim().toLowerCase().regex(/^[0-9a-f]{64}$/, "64 hex digits").optional().describe("The version a correction replaces, as its content fingerprint (a hit's or validity's `version.fingerprint`), in either case: an exact entry resting on it reads `replaced`"),
+      max_depth: z.number().int().min(1).max(IMPACT_DEPTH_MAX).optional().default(IMPACT_DEPTH_DEFAULT).describe(`Levels to walk, 1 to ${IMPACT_DEPTH_MAX} (default ${IMPACT_DEPTH_DEFAULT})`),
+      work_cap: z.number().int().min(1).max(IMPACT_WORK_MAX).optional().default(IMPACT_WORK_DEFAULT).describe(`Rows the walk may find, 1 to ${IMPACT_WORK_MAX} (default ${IMPACT_WORK_DEFAULT})`),
+      after: z.string().max(512).optional().describe("The previous page's `cursor`, given with the same id, fingerprint and bounds"),
+      limit: z.number().int().min(1).max(IMPACT_LIMIT_MAX).optional().default(IMPACT_LIMIT_DEFAULT).describe(`Entries a page, 1 to ${IMPACT_LIMIT_MAX} (default ${IMPACT_LIMIT_DEFAULT})`),
     },
   },
   item_history: {

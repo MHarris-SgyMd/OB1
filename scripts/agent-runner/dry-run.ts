@@ -365,6 +365,20 @@ export function safeJson(value: unknown): string {
   return out;
 }
 
+/**
+ * A command's `outDone` for a real stream: the stream ended, and its end waited for. A process that calls
+ * `process.exit` right after `stream.write` loses what a pipe hasn't taken yet, with exit 0: on Bun 1.4.3, macOS
+ * and Linux alike, 400,000 bytes written into a shell's pipe arrived as 64 to 128 KiB on stdout (up to 192 KiB on
+ * stderr), the number the pipe's and the reader's, not Bun's (`| wc -c` 131,072, `| cat` 81,920, a reader that
+ * sleeps first 65,536; SMD-5579). Ending the stream is what waits, for every write before it; the callback of an
+ * empty write made after the output came back with it cut (SMD-5374 PR 2, review pass 1; SMD-5579 review pass 3).
+ * `console.log` and `console.error` lost nothing in the same measurements, which no documentation of Bun's
+ * promises: the commands that print through them have no wait. A reader that leaves early (`| head -1`) doesn't
+ * hold the end: the command still exits, with 0 (measured on the Mac and on Linux). Used by live-run.ts (--states
+ * and --plan) and report.ts.
+ */
+export const streamEnded = (stream: { end: (done: () => void) => unknown }): (() => Promise<void>) => () => new Promise<void>((done) => { stream.end(() => done()); });
+
 /** What the dry run reads through: Linear, a command runner, fetch, and the keys it already read. */
 export type Deps = {
   gql: Gql;
