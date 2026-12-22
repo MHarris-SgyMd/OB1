@@ -16892,7 +16892,7 @@ console.log("\n[49] What correcting a thought touches in the core and the words 
 }
 
 
-console.log("\n[50] The valid window on each result (SMD-2011 PR 2a, migration 182): the core's read asks the store once for a page's ids, each labelled with its window, an id it did not give null, a page whose read failed null and said once a reason; the reply's `⚠ Expired` line on a closed window, with the thought that closed it or the pass's reopening, none on an open one, a note where a window was not read; each value's field by the same reading, one of no window's shape null; fetch's title; the validity read's window parsed beside the state and its line; the guard holding the window's times and id; the descriptions");
+console.log("\n[50] The valid window on each result (SMD-2011 PR 2a, migration 183): the core's read asks the store once for a page's ids, each labelled with its window, an id it did not give null, a page whose read failed null and said once a reason; the reply's `⚠ Expired` line on a closed window, with the thought that closed it or the pass's reopening, none on an open one, a note where a window was not read; each value's field by the same reading, one of no window's shape null; fetch's title; the validity read's window parsed beside the state and its line; the guard holding the window's times and id; the descriptions");
 {
   const { windowsOf, windowLabel, WINDOW_LABEL } = await import("./core/windows.ts");
   const { labelReadAgain } = await import("./store.ts");
@@ -16992,7 +16992,7 @@ console.log("\n[50] The valid window on each result (SMD-2011 PR 2a, migration 1
     `the guard keeps a window's times and closer, and prefer_current's own window its keys (${JSON.stringify([g.hits[0]?.window, g.window])})`);
 
   // The validity read: the window parsed beside the state, times in the API's form and closed_by as closedBy; absent
-  // from a brain before 182 left out; null kept; of no shape refused.
+  // from a brain before 183 left out; null kept; of no shape refused.
   const { normaliseValidity } = await import("./validity.ts");
   const answer = (window: unknown, id = A) => ({ ok: true, cap: 100, thoughts: [{ id, found: true, version: { fingerprint: "c".repeat(64), seq: 3 },
     validity: { state: "superseded", found: "superseded", records: [], settled: { total: 0, parts: [] }, ...(window === undefined ? {} : { window }) },

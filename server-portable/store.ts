@@ -326,7 +326,7 @@ export type VersionAsk = { id: string; content: string; metadata: Record<string,
  */
 export type VersionsRead = { versions: Record<string, { fingerprint: string; seq: number | null }>; auditUnread: boolean };
 /**
- * A thought's valid window as migration 182's ob1_windows_of reads it (SMD-2011 PR 2a): `from`, its valid_from, else
+ * A thought's valid window as migration 183's ob1_windows_of reads it (SMD-2011 PR 2a): `from`, its valid_from, else
  * its created_at (Work 6's default, null only for an undated thought); `until`, when it stopped holding, null while
  * open; `closedBy`, the earliest-starting thought whose supersedes names it (the one the close was taken from, not
  * 068's newest), null while open. It lags its pointer until sleep's window pass runs (179).
@@ -4243,8 +4243,8 @@ export interface ThoughtStore {
   supersededAmong(ids: string[]): Promise<Record<string, string>>;
 
   /**
-   * The valid windows of the thoughts a read returned (SMD-2011 PR 2a), in one statement: migration 182's
-   * ob1_windows_of, by id lower-cased; a thought not found is absent. Throws on any failure (a brain before 182
+   * The valid windows of the thoughts a read returned (SMD-2011 PR 2a), in one statement: migration 183's
+   * ob1_windows_of, by id lower-cased; a thought not found is absent. Throws on any failure (a brain before 183
    * among them): the caller's label is best-effort (core/windows.ts).
    */
   windowsAmong(ids: string[]): Promise<Record<string, ThoughtWindow>>;

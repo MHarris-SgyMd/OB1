@@ -3368,7 +3368,7 @@ and capture groups among them. The reads that label a closed window, a
 valid-now flag and a `valid_at` read are SMD-2011's next PR. A re-apply
 moves no window. test-schema [162].
 
-Migration 182 puts the valid window on the reads (SMD-2011's PR 2a).
+Migration 183 puts the valid window on the reads (SMD-2011's PR 2a).
 `ob1_windows_of(ids)` gives each thought's window as the reads state it:
 `valid_from`, else `created_at` (an unknown start read as the capture's
 time), `valid_until`, NULL while open, and `closed_by`, the thought whose
@@ -3384,10 +3384,10 @@ one answer). A window lags its pointer until sleep's pass runs, so until then
 one `until` came from; `until` is never before `from`. No grant changes: both
 read `thoughts` alone, and preflight's validity row warns where
 `ob1_windows_of` is missing or closed to the server's role (every page then
-carries `window: null`). 182 is `thought_validity`'s
+carries `window: null`). 183 is `thought_validity`'s
 last definer: 149, 154 or 165 applied by hand over it puts back a read with
 no window, and preflight's remedies name it. A re-apply is a no-op.
-test-schema [165].
+test-schema [166].
 
 Migration 157 has the agenda name a blocked item at or above its first row's
 level (SMD-4594's second PR). A blocks link takes the blocked item off the
