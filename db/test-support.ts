@@ -126,7 +126,7 @@ const TABLES = [
   // it records thoughts that are gone — so its place is free. Its CASCADE takes
   // its triggers.
   "thought_forgotten",
-  // 179 (SMD-5472): each forget's window in the audit log.
+  // 180 (SMD-5472): each forget's window in the audit log.
   "thought_forget_windows",
   // 060's vector snapshot (SMD-2116): keyed by (content_fingerprint,
   // embedding_model), no foreign key either way — a row outlives the
@@ -710,7 +710,7 @@ const FUNCTIONS = [
   // 177 (SMD-3897): what correcting a thought touches — the walk and its paged report.
   "thought_impact_walk(uuid, text, integer, integer)",
   "thought_impact(uuid, text, integer, integer, text, integer)",
-  // 179 (SMD-5472): the sources a forget stripped that stand stripped, run as its owner.
+  // 180 (SMD-5472): the sources a forget stripped that stand stripped, run as its owner.
   "ob1_forget_stripped(uuid, uuid)",
   "ob1_forget_pair_stands(uuid, uuid, timestamp with time zone, uuid)",
 ];

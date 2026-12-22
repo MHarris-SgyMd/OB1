@@ -2717,7 +2717,7 @@ if (want("6l")) {
 }
 
 if (want("6m")) {
-  console.log("\n[6m] A later write against a forget, on two connections: \"since\" is the audit log's order of insertion, not a transaction's start — a writer whose transaction began before the forget and wrote its thought's derived_from after the forget committed is a later write, the stripped source let go; and a write that committed while the forget's transaction stood open, before its strip, is no later write, the source read forgotten (migration 179, SMD-5472 review pass 2)");
+  console.log("\n[6m] A later write against a forget, on two connections: \"since\" is the audit log's order of insertion, not a transaction's start — a writer whose transaction began before the forget and wrote its thought's derived_from after the forget committed is a later write, the stripped source let go; and a write that committed while the forget's transaction stood open, before its strip, is no later write, the source read forgotten (migration 180, SMD-5472 review pass 2)");
   const mk = async (label: string, derived: string[] = []) =>
     ((await sql`SELECT upsert_thought(${`[6m] ${label}`}, ${{ metadata: { source: "test" }, ...(derived.length ? { derived_from: derived } : {}) }}::jsonb, ${unit(7)}::vector) AS r`)[0].r as { id: string }).id;
   const readOf = async (t: string) => (((await sql`SELECT support_of(${t}::uuid) AS r`)[0].r as { entries: { source_id: string; source_state: string }[] }).entries)

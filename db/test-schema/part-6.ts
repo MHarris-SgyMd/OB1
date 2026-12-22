@@ -6161,7 +6161,7 @@ console.log("\n[161] Migration 177: what correcting a thought touches (SMD-3897)
   }
 }
 
-console.log("\n[162] Migration 179: forget_thought and support records (SMD-5472) — forget's answer lists in support_dependents[] the thoughts whose active support record names the forgotten thought, beside irreproducible[] (the derived_from it stripped), the entries kept and read forgotten; the support reading reads a source a forget stripped from derived_from back from the ledger: [A, B] with A forgotten lists A forgotten and B standing, as with A deleted (A gone), [X] reads origin derived_from and X forgotten, not none; the view and support_dependents alike; a thought with an active record reads through it alone; a source derived_from names again listed once; a ledger element that is no id left out; the wrapper still runs as its owner, its search_path pinned, PUBLIC refused; the ledger's index; each comment; a re-apply a no-op");
+console.log("\n[162] Migration 180: forget_thought and support records (SMD-5472) — forget's answer lists in support_dependents[] the thoughts whose active support record names the forgotten thought, beside irreproducible[] (the derived_from it stripped), the entries kept and read forgotten; the support reading reads a source a forget stripped from derived_from back from the ledger: [A, B] with A forgotten lists A forgotten and B standing, as with A deleted (A gone), [X] reads origin derived_from and X forgotten, not none; the view and support_dependents alike; a thought with an active record reads through it alone; a source derived_from names again listed once; a ledger element that is no id left out; the wrapper still runs as its owner, its search_path pinned, PUBLIC refused; the ledger's index; each comment; a re-apply a no-op");
 {
   // By name, not number: main may take the number.
   const file = files.find((f) => f.endsWith("_forget_and_support.sql")) ?? "no NNN_forget_and_support.sql";
@@ -6184,7 +6184,7 @@ console.log("\n[162] Migration 179: forget_thought and support records (SMD-5472
     await restoreShipped("forget_thought", "support_of", "support_dependents");
 
     // The shape: the wrapper carries both markers, runs as its owner with its search_path pinned (pg_temp last) and
-    // PUBLIC refused; support_of carries the ledger's marker; the index; each comment names 179.
+    // PUBLIC refused; support_of carries the ledger's marker; the index; each comment names 180.
     const w = await one<{ src: string; def: boolean; cfg: string[] | null; pub: boolean; c: string }>(
       `SELECT p.prosrc AS src, p.prosecdef AS def, p.proconfig AS cfg, has_function_privilege('public', p.oid, 'EXECUTE') AS pub, obj_description(p.oid, 'pg_proc') AS c
          FROM pg_proc p WHERE p.oid = 'forget_thought(uuid, jsonb, boolean)'::regprocedure`);
@@ -6197,8 +6197,8 @@ console.log("\n[162] Migration 179: forget_thought and support records (SMD-5472
     assert(w.src.includes("ob1:forget-definer") && w.src.includes("ob1:forget-lists-support-dependents") && w.def && tempLast(w.cfg) && !w.pub
         && /support_dependents\[\]/.test(w.c) && (await src("support_of(uuid)")).includes("ob1:support-reads-forgotten-sources")
         && /USING gin \(\(\(evidence -> 'irreproducible'::text\)\)\)$/.test(idx)
-        && comments.length === 2 && comments.every((r) => /179 \/ SMD-5472/.test(r.c ?? "")) && /179, SMD-5472/.test(viewComment),
-      `forget_thought carries 144's marker and 179's, runs as its owner, its search_path pinned with pg_temp last (${path}), PUBLIC refused; support_of reads the ledger; the ledger's index; the comments name 179`);
+        && comments.length === 2 && comments.every((r) => /180 \/ SMD-5472/.test(r.c ?? "")) && /180, SMD-5472/.test(viewComment),
+      `forget_thought carries 144's marker and 180's, runs as its owner, its search_path pinned with pg_temp last (${path}), PUBLIC refused; support_of reads the ledger; the ledger's index; the comments name 180`);
 
     // Forget A: S rests on A by a record, F2 by derived_from. The answer lists S in support_dependents and F2 in
     // irreproducible; S's entry stays, reads forgotten and its set falls.
@@ -6373,7 +6373,7 @@ console.log("\n[162] Migration 179: forget_thought and support records (SMD-5472
     // (a) A delete, a forget and a rewrite of K12, one transaction: the rewrite comes after the forget's window, a later
     // write. (b) Forget A13, write it back to K13 (reinstated), forget it again, one transaction: two ledger rows at one
     // forgotten_at, each with its own window, the re-add between them; A13 reads forgotten. (c) A pair whose window is
-    // gone (a forget from before 179 has none) reads the same by inference.
+    // gone (a forget from before 180 has none) reads the same by inference.
     const [G12, Y12] = [await thought("a source deleted then forgotten in one transaction"), await thought("what K12 is rewritten to")];
     const K12 = await thought("K12", { derived_from: [G12] });
     await db.transaction(async (tx) => {
@@ -6399,11 +6399,11 @@ console.log("\n[162] Migration 179: forget_thought and support records (SMD-5472
     const pLegacy = read(await of(P));
     assert(read(k12) === `${Y12}:standing` && read(k13) === `${B13}:standing ${A13}:forgotten` && windows13.length === 2 && windows13.every((w) => BigInt(w.lo) < BigInt(w.hi))
         && BigInt(windows13[0].hi) <= BigInt(windows13[1].lo) && pLegacy === pBefore && pBefore === `${B}:standing ${Af}:forgotten`,
-      `each forget's window: a delete, a forget and a rewrite in one transaction honour the rewrite (K12 ${read(k12)}); forgotten twice in one transaction, two windows, the source forgotten (K13 ${read(k13)}); a pair with no window (as before 179) reads the same by inference (${pLegacy})`);
+      `each forget's window: a delete, a forget and a rewrite in one transaction honour the rewrite (K12 ${read(k12)}); forgotten twice in one transaction, two windows, the source forgotten (K13 ${read(k13)}); a pair with no window (as before 180) reads the same by inference (${pLegacy})`);
 
     // Review pass 5. (a) A page re-rendered by the forget, its section on [A14, C14] deleted: the page's derived_from
     // moves twice inside the forget's window (the strip, then the re-render), its own work, so A14 reads forgotten. (b) A
-    // window is the new ledger row's, not an older windowless one's: X15 forgotten, its window removed (as before 179),
+    // window is the new ledger row's, not an older windowless one's: X15 forgotten, its window removed (as before 180),
     // reinstated, forgotten again: the second ledger row has the window, the first none.
     const [A14, B14, C14] = [await thought("a page's forgotten source"), await thought("a page's standing source"), await thought("a source beside it in one section")];
     const pg = (await one<{ r: Record<string, unknown> }>(`SELECT upsert_page($1, $2) AS r`, [`[162]-page-${A14.slice(0, 8)}`, "[162] a page built on a forgotten thought"])).r;
@@ -6412,7 +6412,7 @@ console.log("\n[162] Migration 179: forget_thought and support records (SMD-5472
     await one(`SELECT write_page_section($1::uuid, 's2', 'two', 'generated', NULL, '{}'::jsonb, $2::uuid[]) AS r`, [P14, [B14]]);
     await forget(A14);
     const p14 = await of(P14);
-    const X15 = await thought("a source forgotten before 179, reinstated, forgotten again");
+    const X15 = await thought("a source forgotten before 180, reinstated, forgotten again");
     const x15text = (await one<{ c: string }>(`SELECT content AS c FROM thoughts WHERE id = $1::uuid`, [X15])).c;
     await forget(X15);
     await db.query(`DELETE FROM thought_forget_windows WHERE ledger_id IN (SELECT id FROM thought_forgotten WHERE thought_id = $1::uuid)`, [X15]);
@@ -6449,7 +6449,7 @@ console.log("\n[162] Migration 179: forget_thought and support records (SMD-5472
       });
     } catch (e) { depAsReader = `raised: ${(e as Error).message.split("\n")[0]}`; }
     await db.exec(`DROP OWNED BY ${ROLE}; DROP ROLE ${ROLE}`);
-    assert(hp.def && tempLast(hp.cfg) && hp.pub && !pair.def && tempLast(pair.cfg) && pair.pub && /Migration 179 \/ SMD-5472\.$/.test(hp.c)
+    assert(hp.def && tempLast(hp.cfg) && hp.pub && !pair.def && tempLast(pair.cfg) && pair.pub && /Migration 180 \/ SMD-5472\.$/.test(hp.c)
         && asReader === `${B}:standing ${Af}:forgotten` && depAsReader === J_([`${Z}:derived_from`]),
       `ob1_forget_stripped runs as its owner, pinned, PUBLIC's; ob1_forget_pair_stands, which it calls, as its caller, pinned: a role with no audit privilege reads support_of (${asReader}), one with no ledger privilege support_dependents (${depAsReader})`);
 

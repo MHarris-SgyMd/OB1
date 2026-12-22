@@ -338,7 +338,7 @@ function _refusals(d: LastDefiner, r: Restored, file: string): void {
  * ob1_approval_read, held to the text's class (SMD-5001), and carries 174: a
  * restore of either re-runs 174, whose helpers 176's bodies call, then 176.
  */
-const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"], "176": ["174"], "179": ["144", "173"] };
+const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"], "176": ["174"], "180": ["144", "173"] };
 /** The text of the file that last defines `fn`: [20] reads its `requires:` header, as migrate.ts does. */
 export function lastDefinerText(fn: string): string {
   return readFileSync(join(MIGRATIONS, lastDefinerFile(fn)), "utf8");

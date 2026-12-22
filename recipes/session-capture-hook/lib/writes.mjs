@@ -533,7 +533,7 @@ export async function drainWrites(cfg) {
  */
 function forgetReview(sc) {
   const ids = (k) => (Array.isArray(sc?.[k]) ? sc[k].filter((x) => typeof x === "string") : []);
-  // supportDependentIds: a brain at 179 (SMD-5472) names the thoughts a support record rests on it by; an older one none.
+  // supportDependentIds: a brain at 180 (SMD-5472) names the thoughts a support record rests on it by; an older one none.
   const parts = [["derived from it", ids("irreproducibleIds")], ["resting on it by a support record", ids("supportDependentIds")], ["pages", ids("pageIds")], ["standing twins keeping its text", ids("twinIds")]]
     .filter(([, list]) => list.length).map(([what, list]) => `${what}: ${list.slice(0, 5).join(", ")}${list.length > 5 ? ` and ${list.length - 5} more` : ""}`);
   return parts.length ? ` — to review there: ${parts.join("; ")}` : "";

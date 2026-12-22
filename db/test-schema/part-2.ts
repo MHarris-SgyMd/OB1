@@ -2510,13 +2510,13 @@ console.log("\n[53] A role migrate.ts --grant set up runs the entity writer (an 
   assert(migrationGroups.includes("structure") && migrationGroups.includes("capture") && !migrationGroups.includes("community") && !namedTables.has("entities"),
     `the migrations' groups are the ones dated by migration number (${migrationGroups.join(", ")}), so a community-only table (entities) is not counted as named`);
   // Since 166 one table is the migrator's alone and named by no group: ob1_function_forms, which only the migrator's
-  // grant helpers read and write (SMD-4742). Since 179, thought_forget_windows, which only the owner reads and writes,
+  // grant helpers read and write (SMD-4742). Since 180, thought_forget_windows, which only the owner reads and writes,
   // through forget_thought's wrapper and ob1_forget_stripped, both SECURITY DEFINER (SMD-5472): no role needs a grant.
   const migratorTables = ["ob1_function_forms", "thought_forget_windows"];
   const publicTables = (await q<{ t: string }>(`SELECT tablename AS t FROM pg_tables WHERE schemaname = 'public' ORDER BY 1`)).map((r) => r.t);
   const ungranted = publicTables.filter((t) => !namedTables.has(t) && !migratorTables.includes(t));
   assert(ungranted.length === 0 && namedTables.has("schema_migrations") && migratorTables.every((t) => publicTables.includes(t) && !namedTables.has(t)),
-    `every table in the migrated schema is named by one of the migrations' ROLE_GRANTS groups, and so is migrate.ts's ledger, but for 166's ob1_function_forms, the migrator's alone, and 179's thought_forget_windows, the owner's alone, named by none (unnamed: ${ungranted.join(", ") || "none"})`);
+    `every table in the migrated schema is named by one of the migrations' ROLE_GRANTS groups, and so is migrate.ts's ledger, but for 166's ob1_function_forms, the migrator's alone, and 180's thought_forget_windows, the owner's alone, named by none (unnamed: ${ungranted.join(", ") || "none"})`);
   // The community row for 016's mention table is issued on every migrated
   // brain, so it is held to the extraction row's privileges, no wider and now
   // no narrower (config.mjs, the schemas/entity-extraction comment).

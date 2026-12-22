@@ -82,7 +82,7 @@ A section written before this change gains its record when its ticket next moves
 
 `capture_deliverable` is open to write keys alone, so a key that cannot read never meets a record's refusal (row 13).
 
-## Forgetting a source (migration 179, SMD-5472)
+## Forgetting a source (migration 180, SMD-5472)
 
 `forget_thought` (139) strips a forgotten thought's id from every other thought's `derived_from`, and predates support records. The maintainer's decisions, 2026-12-21:
 

@@ -1340,7 +1340,7 @@ export async function forgetThought(ctx: Ctx, principal: Principal, { id: name, 
   let first: { id: string; key: string | null; result: Extract<ForgetResult, { ok: true }> } | undefined;
   let refused: { id: string; result: Extract<ForgetResult, { ok: false }> } | undefined;
   const also: string[] = [];
-  // Every copy's support dependents (179, SMD-5472): the ledger keeps irreproducible[] for each copy, but nothing keeps
+  // Every copy's support dependents (180, SMD-5472): the ledger keeps irreproducible[] for each copy, but nothing keeps
   // these, so the reply carries the union or they are lost (review pass 1).
   const resting = new Set<string>();
   const missed: NonNullable<Forgotten["notForgotten"]> = [];
