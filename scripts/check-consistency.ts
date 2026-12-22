@@ -851,6 +851,16 @@
  *      such a main stops before it claims anything. Held here, so the pull
  *      request that would add one finds it first; an address passes. Its
  *      probes pin the reader it shares with the runner
+ *  68. a db/ module's `.d.mts` declares the values the module exports, no
+ *      more and no fewer (SMD-5303). The db and scripts typechecks read the
+ *      `.d.mts` alone (neither sets allowJs or checkJs), so an export renamed
+ *      in the `.mjs`, or a declaration with nothing behind it, passed them.
+ *      Each `.mjs` directly in db/ with a `.d.mts` beside it has its export
+ *      names read by Bun's parser, none of its code run, and compared with
+ *      the value names the `.d.mts` declares at its top level, wherever on
+ *      a line a statement starts; an `export` in a form this check does not
+ *      read fails, on either side, and so does a `.d.mts` with no module
+ *      beside it. A declared type is not compared with the code
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -17005,6 +17015,114 @@ function checkClaudeMdImports() {
   fail(`CLAUDE.md:${line}`, `holds "@${found.path}", which the agent runner refuses as an import: its sessions load this file as user memory, and Claude Code reads a CLAUDE.md's \`@path\` imports from anywhere and sends them to the model. A code span or fence counts too, though Claude Code skips it, so write a package as \`types/node\` and a handle without its @; an address (name@host) passes (check 67, SMD-5562)`);
 }
 checkClaudeMdImports();
+
+// ── 68: a db/ module's .d.mts declares the values the module exports, no more and no fewer ──
+//
+// SMD-5303. A plain-JavaScript module in db/ keeps its types in a hand-written .d.mts beside it, and the db and scripts
+// typechecks read the .d.mts alone, so nothing compared the two: with an export renamed in sql-rules.mjs the db
+// typecheck still passed, a static import of the old name failed only when its module loaded, and a dynamic one only
+// when the value was called. Each module's export names, as Bun's parser reads them (no code of the module runs, here or
+// in a child, so the checker loads no file by a path it builds), are compared with the value names its .d.mts declares.
+// A declared type is still not compared with the code: checkJs over the modules reads their JSDoc, not their
+// declaration files.
+/** The `export` statements at a .d.mts's top level (outside every bracket, comments cut, wherever on a line they
+ * start): the value names, which the module must export; the type names, which it cannot; and the line of each
+ * statement in a form not read here, which the check reports rather than skips, among them a const, let or var naming
+ * more than one binding. */
+function declaredExports(text: string): { values: Set<string>; types: Set<string>; unread: number[] } {
+  const code = blanked(text, true); // comments and string bodies blanked in place, line breaks kept
+  const values = new Set<string>(), types = new Set<string>(), unread: number[] = [];
+  // A `,` outside every bracket before the statement's `;` (or the next `export`): a second binding in one statement.
+  const NEXT_EXPORT = /\s*export\b/y;
+  const moreThanOne = (from: number) => {
+    let depth = 0;
+    for (let k = from; k < code.length; k++) {
+      const c = code[k];
+      if (c === "=" && code[k + 1] === ">") { k++; continue; }
+      if ("([{<".includes(c)) depth++;
+      else if (")]}>".includes(c)) depth--;
+      else if (depth === 0 && c === ";") return false;
+      else if (depth === 0 && c === ",") return true;
+      else if (depth === 0 && c === "\n") { NEXT_EXPORT.lastIndex = k + 1; if (NEXT_EXPORT.test(code)) return false; }
+    }
+    return false;
+  };
+  const VALUE = /export\s+(?:declare\s+)?(?:(?:async\s+)?function\s*\*?|(const|let|var)(?!\s+enum\b)|(?:abstract\s+)?class)\s+([A-Za-z_$][\w$]*)/y;
+  const TYPE = /export\s+(?:declare\s+)?(?:interface|type)\s+([A-Za-z_$][\w$]*)/y;
+  // Every `export` word outside every bracket is a top-level statement, indented, after a block comment or after
+  // another statement on its line alike; one inside a namespace's or a class's braces is not.
+  let depth = 0;
+  for (let k = 0; k < code.length; k++) {
+    const c = code[k];
+    if ("([{".includes(c)) { depth++; continue; }
+    if (")]}".includes(c)) { depth--; continue; }
+    if (depth !== 0 || !code.startsWith("export", k) || /[\w$.]/.test(code[k - 1] ?? "") || /[\w$]/.test(code[k + 6] ?? "")) continue;
+    VALUE.lastIndex = k;
+    TYPE.lastIndex = k;
+    const value = VALUE.exec(code), type = TYPE.exec(code);
+    if (value && !(value[1] && moreThanOne(VALUE.lastIndex))) values.add(value[2]);
+    else if (type) types.add(type[1]);
+    else unread.push(code.slice(0, k).split("\n").length);
+  }
+  return { values, types, unread };
+}
+const MODULE_EXPORTS = new Bun.Transpiler({ loader: "js" });
+/** A module's export names as Bun's parser reads them, none of its code run; `export * from`, whose names the parser
+ * does not list, is the line of each such statement in `unread`. */
+function moduleExports(text: string): { names: string[]; unread: number[] } {
+  const code = blanked(text, true);
+  const unread = [...code.matchAll(/(?<![\w$.])export\s*\*\s*from\b/g)].map((m) => code.slice(0, m.index).split("\n").length);
+  return { names: [...MODULE_EXPORTS.scan(text).exports], unread };
+}
+function checkDeclarationFiles() {
+  const probes: [string, string, string, string][] = [
+    // [why, text, the value names, the unread lines]
+    ["each form read, overloads once, a comment's and an indented export skipped",
+      "/**\nexport const InDoc: string;\n */\nexport const A: string;\nexport declare const B: Record<string, number>;\nexport function f(a: string, b: number): void;\nexport function f(a: string): void;\nexport async function g(): Promise<void>;\nexport function* h(): Generator<number>;\nexport class C { m(a: string, b: string): void }\nexport abstract class D {}\nexport let E: number;\nexport var F: number;\nexport const G: (a: string, b: number) => Map<string, number>;\nexport const H: { a: string; b: number };\nexport const I: \"a, b\";\nexport const J: {\n  a: string,\n  b: number,\n}\nexport interface K { a: string; b: number }\nexport type L = \"a,b\" | { x: string, y: number };\n// export const InLine: string;\nnamespace N {\n  export const Nested: string;\n}\n",
+      "A,B,f,g,h,C,D,E,F,G,H,I,J", ""],
+    ["a top-level export not at column 0: indented, after an inline block comment, a second on its line",
+      "  export const Indented: string;\n/** doc */ export const AfterDoc: string;\nexport const First: string; export const Second: string;\nexport function f(): void; export type T = string;\n",
+      "Indented,AfterDoc,First,Second,f", ""],
+    ["each form not read, at column 0 and not",
+      "export const X: string, Y: number;\nexport { Z };\nexport * from \"./x.mjs\";\nexport default Z;\nexport enum K { a }\nexport = Z;\nexport type { T } from \"./t.mjs\";\nexport const enum E { a }\nexport namespace M {}\nexport const Q: string; export { R };\n  export default R;\n/** doc */ export { S };\n",
+      "Q", "1,2,3,4,5,6,7,8,9,10,11,12"],
+  ];
+  const wrong = probes.filter(([, text, values, unread]) => {
+    const got = declaredExports(text);
+    return [...got.values].join(",") !== values || got.unread.join(",") !== unread;
+  }).map(([why]) => why);
+  if (wrong.length) fail(SELF, `check 68 no longer reads these probes as written: ${JSON.stringify(wrong)} (SMD-5303)`);
+  if ([...declaredExports(probes[0][1]).types].join(",") !== "K,L") fail(SELF, "check 68 no longer reads its probe's interface and type as types (SMD-5303)");
+  // The module side: Bun's parser lists each name, a re-export's and a default too; `export * from` lists none, so it is read as unread.
+  const moduleProbe = moduleExports("export const a = 1, b = 2;\nexport function f() {}\nconst c = 1;\nexport { c as d };\nexport default 1;\n  export * from \"./x.mjs\";\n");
+  if ([...moduleProbe.names].sort().join(",") !== "a,b,d,default,f" || moduleProbe.unread.join(",") !== "6") fail(SELF, `check 68 no longer reads its module probe as written: ${JSON.stringify(moduleProbe)} (SMD-5303)`);
+
+  // Tracked or would-be tracked, as check 21 lists its files, so a new pair joins before its first commit.
+  const declarations = citationFiles().filter((rel) => /^db\/[^/]+\.d\.mts$/.test(rel)).sort();
+  if (declarations.length === 0) fail(SELF, "check 68 found no .d.mts in db/ — the listing or its filter is broken, and the check would pass everything (SMD-5303)");
+  for (const decl of declarations) {
+    const rel = decl.replace(/\.d\.mts$/, ".mjs");
+    if (!existsSync(join(ROOT, rel))) { fail(decl, `declares types for ${rel}, which is not there: rename it with its module, or remove it with the module (check 68, SMD-5303)`); continue; }
+    const { values, unread } = declaredExports(readFileSync(join(ROOT, decl), "utf8"));
+    for (const line of unread) fail(`${decl}:${line}`, `an \`export\` in a form check 68 does not read, so the names it declares go uncompared with ${rel}'s: write it as one \`export const|let|var|function|class\` per name, or an \`export interface|type\` (check 68, SMD-5303)`);
+    let exported: string[];
+    try {
+      const read = moduleExports(readFileSync(join(ROOT, rel), "utf8"));
+      exported = read.names;
+      for (const line of read.unread) fail(`${rel}:${line}`, `an \`export * from\`, whose names check 68 cannot list, so they go uncompared with ${decl}'s: export each name it should carry (check 68, SMD-5303)`);
+    } catch (e) {
+      fail(rel, `does not parse, so check 68 cannot compare its exports with ${decl}'s: ${(e as Error).message.split("\n")[0]} (SMD-5303)`);
+      continue;
+    }
+    for (const name of exported) {
+      if (!values.has(name)) fail(decl, `does not declare ${name}, which ${rel} exports: a TypeScript caller cannot import it, and a renamed export leaves its old name declared here. Declare it, or take the export out (check 68, SMD-5303)`);
+    }
+    for (const name of values) {
+      if (!exported.includes(name)) fail(decl, `declares ${name}, which ${rel} does not export: the typecheck passes a caller of it, a static import fails when its module loads and a dynamic one when the value is used. Export it, or take the declaration out (check 68, SMD-5303)`);
+    }
+  }
+}
+checkDeclarationFiles();
 
 // No display-time filter. One excused `_template` violations, for a placeholder
 // link that contributionDirs() has skipped since the filter was written — so
