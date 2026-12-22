@@ -60,6 +60,8 @@ import type { RevalidateCode, RevalidateResult, RevalidatedThought } from "./cor
 import { reasonWords } from "./core/eligible.ts";
 import type { ThoughtDependentsCode, ThoughtDependentsResult, ThoughtSupportCode, ThoughtSupportResult } from "./core/support.ts";
 import { DEPENDENTS_MAX, type SupportFault, type SupportWrite } from "./support.ts";
+import type { ThoughtImpactCode, ThoughtImpactResult } from "./core/impact.ts";
+import { IMPACT_DEPTH_MAX, IMPACT_WORK_MAX, type ImpactEntry } from "./impact.ts";
 import { MARK_READ_FAILED, type MarkUnread, type ValidityFound, type ValidityPart, type ValidityRecord, type ValidityThought } from "./validity.ts";
 import { closedBySync, TAKEN_OVER, type ClaimLapse, type ClaimWorkCode, type ClaimWorkResult, type SetClaimWaitingCode, type SetClaimWaitingResult, type CapSet, type CapSetCode, type HolderRelease, type HolderReleaseCode, type ListClaimsResult, type ReleaseClaimCode, type ReleaseClaimResult, type RenewClaimCode, type RenewClaimResult } from "./core/claims.ts";
 import type { ListenEndCode, ListenEndOrdered } from "./core/listen.ts";
@@ -5501,3 +5503,56 @@ export const renderThoughtDependents = (o: Outcome<ThoughtDependentsResult, Thou
     : [`Resting on ${id}, ${counted(v.dependents.length, "row", "rows")}${!v.truncated ? "" : v.dependents.length < DEPENDENTS_MAX ? `; more stand beyond these (raise \`limit\`, up to ${DEPENDENTS_MAX})` : `; more stand beyond these, past the ${DEPENDENTS_MAX} one read gives`}:`,
        ...v.dependents.map((d) => (d.origin === "support" ? `- ${d.thoughtId}: its support record ${d.facetId}, ${d.relation}${d.set === null ? ", in no set" : `, set ${d.set}`}` : `- ${d.thoughtId}: its derived_from`))].join("\n"),
   unknownRefusal, AS_JSON);
+
+// ── What correcting a thought touches (SMD-3897 PR 2, migration 177) ─────────
+// The value is the read's JSON (AS_JSON), as the support reads' are: ids, words, counts and the cursor. The text says
+// the walk's reach and cut, what it covers, and each entry on a line: what depends, on what, by which record and edge.
+
+/** An exact entry's version in words: the one asked about, the source's current one, or an earlier one. */
+const impactVersion = (e: ImpactEntry) => (e.version === "replaced" ? "at the version being replaced" : e.version === "current" ? "at the current version" : e.version === "earlier" ? "at an earlier version" : "");
+/** How an entry depends, from its class and edge. A record's id is said where there is one. */
+function impactLine(e: ImpactEntry): string {
+  const rec = e.recordId ? ` ${e.recordId}` : "";
+  const at = impactVersion(e);
+  const tail = `${at ? `, ${at}` : ""} (depth ${e.depth})`;
+  switch (e.class) {
+    case "item": return `- item ${e.id} (${e.relation}), raised from ${e.restsOn}${tail}`;
+    case "thought":
+      return e.via === "support" ? `- thought ${e.id} rests on ${e.restsOn} by its support record${rec}: ${e.relation ?? "no relation"}${e.set === null ? ", in no set" : `, set ${e.set}`}${tail}`
+        : e.via === "citation" ? `- thought ${e.id} cites ${e.restsOn} by citation${rec}${e.relation ? ` (${e.relation})` : ""}${tail}`
+        : e.via === "derived_from" ? `- thought ${e.id} rests on ${e.restsOn} by its derived_from${tail}`
+        : `- thought ${e.id} rests on ${e.restsOn} by lineage row${rec} (${e.via})${tail}`;
+    // Which of the pair is the older is said of the other thought by name, with no verb that runs one way (review pass
+    // 4: "X is judged evolves to Y, the older of the two" read as Y the older).
+    case "relation": return `- relation (context, not followed): ${e.id}, the ${e.relation === "older" ? "older" : e.relation === "newer" ? "newer" : "unplaced"} thought of a pair judged ${e.via} with ${e.restsOn}, by${rec || " no record"}${tail}`;
+    case "artifact": return `- artifact ${e.id}: ${e.via} of ${e.restsOn}, lineage row${rec}${e.producedBy ? ` by ${quoted(e.producedBy, 80)}` : ""}${e.legacy ? ", legacy (backfilled)" : ""}${tail}`;
+  }
+}
+
+/** thought_impact's reply. `id` is the one asked for: an id that is no thought answers found false and names none. */
+export const renderThoughtImpact = (o: Outcome<ThoughtImpactResult, ThoughtImpactCode>, id: string): Reply => render(o, (v) => {
+  if (!v.found) return v.forgotten ? `Thought ${id} was forgotten (forget_thought): what rests on it is not read.` : `No thought has the id ${id}.`;
+  const c = v.counts;
+  // Review pass 4: under a work cut the counts are what the walk found before the bound, not the whole; a version given
+  // that is not the thought's current one is said, with the current one, since every entry at the current version then
+  // does not rest on the one given.
+  const head = `What correcting ${v.thoughtId} touches${v.cut === "work" ? ", as far as the work bound let the walk go" : ""}: ${counted(v.rows, "row", "rows")} — ${counted(c.items, "item", "items")} (${c.liveItems} open or proposed), ${counted(c.thoughts, "thought", "thoughts")}, ${counted(c.relations, "relation", "relations")}, ${counted(c.artifacts, "artifact", "artifacts")}${c.legacy ? ` (${c.legacy} from legacy lineage rows)` : ""}; ${counted(v.visited, "thought", "thoughts")} walked, this one among them, to depth ${v.reachedDepth}${!v.replaced ? "" : v.replaced === v.fingerprint ? `; version being replaced ${v.replaced}, its current one` : `; version being replaced ${v.replaced}, not its current one (now ${v.fingerprint ?? "unread"})`}.`;
+  // Advice a client can take (review pass 1): a bound already at its maximum is not offered to be raised. A depth cut
+  // lists the deepest thoughts' items and artifacts one level past the bound, as 177 does, so that level is named. A
+  // work cut is spent in the walk's order, thoughts before items within a level, so the level it cut loses its open
+  // items before its thoughts, the root's own at the first level: said, with the read that gives a thought's items whole (pass 3).
+  const reach = v.cut === "work"
+    ? `Cut at the work bound (${v.workCap} rows): rows may follow that no page lists, open items among them, since within a level the walk takes thoughts before items. ${v.workCap < IMPACT_WORK_MAX ? `Raise \`work_cap\` (up to ${IMPACT_WORK_MAX}); or` : "To read the rest,"} list_items with \`origin_thought\` gives a thought's own items whole, and a listed thought's own impact (its id as \`id\`) what lies under it.`
+    : v.cut === "depth"
+      ? `Cut at the depth bound (${v.maxDepth}): a thought at depth ${v.maxDepth} has dependents not walked; its items and artifacts are listed, at depth ${v.maxDepth + 1}. ${v.maxDepth < IMPACT_DEPTH_MAX ? `Raise \`max_depth\` (up to ${IMPACT_DEPTH_MAX}).` : "Read a thought at that depth on its own (its id as \`id\`) for what lies under it."}`
+      : v.unread.length ? "Walked to its end." : "Complete: walked to its end, every record kind read.";
+  const unread = v.unread.length ? [`Not read, so left out: ${v.unread.join(", ")} (the server's role cannot read their records).`] : [];
+  const coverage = "Recorded dependencies only: a thought that only mentions this one is not listed (a search for its id finds those), and instruction kinds (SMD-1721) are not built.";
+  const entries = v.entries.length ? [`Entries, open items first (${v.entries.length} on this page):`, ...v.entries.map(impactLine)]
+    : v.rows ? ["No entry stands past the cursor now: a record changed since that page. Read again from the start."] : ["Nothing rests on it."];
+  const more = v.cursor ? [`More follow. Cursor: ${v.cursor} — pass it as \`after\` with the same id, fingerprint and bounds. Each page walks again: an edit between pages may repeat or miss a row.`] : [];
+  return [head, reach, ...unread, coverage, ...entries, ...more].join("\n");
+}, (r) => r.code === "REFUSED_CURSOR" ? r.reason === "filters"
+    ? "Refused: that cursor was made for another walk — pass it with the id, fingerprint, max_depth and work_cap of the page that ended with it, or leave out `after` to start from the first page."
+    : "Refused: `after` is not a thought_impact cursor — pass the `cursor` the previous page ended with, as it was given."
+  : unknownRefusal(r), AS_JSON);

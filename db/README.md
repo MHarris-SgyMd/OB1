@@ -2779,23 +2779,24 @@ of its frontier. Both functions run with `jit = off`, as 017's and 040's do: a
 per-thought probe's estimate carried every statement past `jit_above_cost`.
 `thought_impact(thought, fingerprint, max_depth, work_cap, after, limit)` is the
 report: every row ordered action-first (open and proposed items, settled items,
-thoughts, relations, artifacts; then depth and id), one page of `limit`
-(1..500, 100 by default) after the cursor `after`, which is an entry's key
-(only its shape is checked: binding a cursor to its walk is PR 2's), and
-`next`; with `complete`, `cut`, counts of rows by class (a thought reached by
-two edges at its level counts twice) and `unread`. Each page walks
-again, so no entry repeats while the rows stand still; a row written between
-pages may be missed, or listed again once it moves in the order (an item set
-done between pages is listed open, then done). A role that cannot read
-`thought_facets` gets no support, citation or relation rows (`derived_from`
-listed as it stands), one without `derivations` no lineage, one without
-`open_items` no items, each named in `unread`; the capture group reads all but
-`open_items`, which the items and priority groups read, and no grant changes. A
-mention records no dependency and is not reported. `{forgotten: true}` for a
-forgotten thought, NULL for an id that is no thought, `BAD_CURSOR` as a value.
-No server calls it yet: SMD-3897 PR 2 serves it over MCP and REST. Needs 016,
-025, 042, 061, 084, 117, 139 and 173, refusing by name without them; a re-apply
-is a no-op. test-schema [161].
+thoughts, relations, artifacts; then depth and id), one page of `limit` (1..500,
+100 by default) after the cursor `after`, which is an entry's key (only its
+shape is checked: the server binds a cursor to its walk), and `next`; with
+`complete`, `cut`, counts of rows by class (a thought reached by two edges at
+its level counts twice) and `unread`. Each page walks again, so no entry repeats
+while the rows stand still; a row written between pages may be missed, or listed
+again once it moves in the order (an item set done between pages is listed open,
+then done). A role that cannot read `thought_facets` gets no support, citation
+or relation rows (`derived_from` listed as it stands), one without `derivations`
+no lineage, one without `open_items` no items, each named in `unread`; the
+capture group reads all but `open_items`, which the items and priority groups
+read, and no grant changes. A mention records no dependency and is not reported.
+`{forgotten: true}` for a forgotten thought, NULL for an id that is no thought,
+`BAD_CURSOR` as a value. The `thought_impact` tool serves it over MCP and REST
+(SMD-3897 PR 2; `server-portable/README.md`, What correcting a thought touches),
+and preflight's `impact` row checks it. Needs 016, 025, 042, 061, 084, 117, 139
+and 173, refusing by name without them; a re-apply is a no-op. test-schema
+[161].
 
 Migration 173 adds support records for derived thoughts (SMD-3896 PR 1;
 [docs/support-records.md](../docs/support-records.md)). A thought's sources were a
