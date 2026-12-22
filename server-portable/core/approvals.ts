@@ -74,8 +74,8 @@ export async function approveTicket(ctx: Ctx, principal: Principal, input: Input
         return refuse({ code: "REFUSED_UNTRUSTED_TEXT", retryable: false, ticket, textClass: p.class, why: p.why, outside: p.outside, unchecked: p.unchecked });
       }
       break;
-    // 180 (SMD-5605): and, unless the operator vouched for it, only text an operator-kind key recorded, none of it recorded by
-    // the decider's own agent, citing no ticket whose text breaks either. Each fact 180 gives, or a fault (review pass 1).
+    // 182 (SMD-5605): and, unless the operator vouched for it, only text an operator-kind key recorded, none of it recorded by
+    // the decider's own agent, citing no ticket whose text breaks either. Each fact 182 gives, or a fault (review pass 1).
     case "AGENT_DECIDER_RULE":
       if (a.rules?.length && a.records && a.tickets) return refuse({ code: "REFUSED_AGENT_DECIDER_RULE", retryable: false, ticket, rules: a.rules, recordIds: a.records, tickets: a.tickets });
   }

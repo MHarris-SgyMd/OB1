@@ -1,5 +1,5 @@
 -- =============================================================================
--- Migration 180: an agent decider approves only text an operator recorded,
+-- Migration 182: an agent decider approves only text an operator recorded,
 --                none of it recorded by its own agent unless the operator
 --                vouched for it (SMD-5605)
 -- =============================================================================
@@ -105,7 +105,7 @@
 --   live once it is applied unless the rule holds for it; the operator's own
 --   approval of the ticket is live meanwhile. Stable and canary declare no
 --   agent decider. MINOR under MAINTAINING.md's versioning. test-schema
---   [163], test-upgrade [20dh].
+--   [165], test-upgrade [20di].
 --
 -- Prerequisites
 --   115 (ob1_work_claim_issue), 174 (ticket_approvals and approve_ticket's
@@ -129,14 +129,14 @@ DECLARE
 BEGIN
   IF to_regclass('ticket_text_provenance') IS NULL OR to_regclass('ticket_approvals') IS NULL THEN
     RAISE EXCEPTION USING
-      MESSAGE = 'migration 180 needs 176 (ticket_text_provenance) and 174 (ticket_approvals); this schema lacks them',
+      MESSAGE = 'migration 182 needs 176 (ticket_text_provenance) and 174 (ticket_approvals); this schema lacks them',
       HINT = 'The ledger records the migrations but the schema is older. Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
       ERRCODE = 'invalid_schema_definition';
   END IF;
   FOR i IN 1 .. array_length(v_need, 1) LOOP
     IF to_regprocedure(v_need[i][1]) IS NULL THEN
       RAISE EXCEPTION USING
-        MESSAGE = format('migration 180 needs %s; this schema lacks it', v_need[i][2]),
+        MESSAGE = format('migration 182 needs %s; this schema lacks it', v_need[i][2]),
         HINT = 'The ledger records the migrations but the schema is older. Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
         ERRCODE = 'invalid_schema_definition';
     END IF;
@@ -221,7 +221,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_agent_decider_rule(text, text, text, uuid, jsonb) IS
-  'What an agent decider''s approval of one text of a ticket breaks (SMD-5605, the maintainer''s decisions of 2026-12-22), given the text''s class as ob1_text_class read it, which it trusts: for a text trusted by its sources, {rules, records, tickets}, rules holding no_operator_record when no open record of the text was written by a key of operator kind (ob1_text_writer_kind) whose agent holds a key not revoked, decider_recorded_text when an open record of it was written by the decider''s own agent (p_decider), and cited_ticket_breaks_rule when a ticket a counted open record cites has text that breaks this rule for the same decider, its class read one level down (not trusted, or trusted by its sources and breaking a word); records the id of the decider''s agent''s open record of the text, tickets the first 10 cited tickets breaking it; NULL when it breaks none, when the text is not trusted, and when the operator vouched for it (by operator). Open records only: a record withdrawn counts for nothing here. Migration 180 / SMD-5605.';
+  'What an agent decider''s approval of one text of a ticket breaks (SMD-5605, the maintainer''s decisions of 2026-12-22), given the text''s class as ob1_text_class read it, which it trusts: for a text trusted by its sources, {rules, records, tickets}, rules holding no_operator_record when no open record of the text was written by a key of operator kind (ob1_text_writer_kind) whose agent holds a key not revoked, decider_recorded_text when an open record of it was written by the decider''s own agent (p_decider), and cited_ticket_breaks_rule when a ticket a counted open record cites has text that breaks this rule for the same decider, its class read one level down (not trusted, or trusted by its sources and breaking a word); records the id of the decider''s agent''s open record of the text, tickets the first 10 cited tickets breaking it; NULL when it breaks none, when the text is not trusted, and when the operator vouched for it (by operator). Open records only: a record withdrawn counts for nothing here. Migration 182 / SMD-5605.';
 
 -- ---------------------------------------------------------------------------
 -- 176's approval, held to the rule (carried whole, the rule added)
@@ -299,7 +299,7 @@ BEGIN
       RETURN jsonb_build_object('outcome', 'refused', 'code', 'UNTRUSTED_TEXT', 'provenance', v_class, 'copy', v_copy_j,
         'message', format('%s: its text is %s (%s): only an operator key approves text that is not trusted', v_issue, v_class->>'class', v_class->>'why'));
     END IF;
-    -- 180: and, unless the operator vouched for it, only text an
+    -- 182: and, unless the operator vouched for it, only text an
     -- operator-kind key recorded, none of it recorded by the decider's own
     -- agent, and citing no ticket whose text breaks either (SMD-5605).
     v_rule := ob1_agent_decider_rule(v_issue, v_copy.title_sha256, v_copy.description_sha256, v_who.agent_id, v_class);
@@ -340,14 +340,14 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION approve_ticket(text, text, text, text, text, jsonb) IS
-  'A decider approves a ticket for the agent runner: the ticket''s title and description as board-sync copied them, hashed, with the policy and reasons given, stamped with the key from the envelope. Returns {outcome: approved | unchanged | refused, code, message, approval, replaced, copy, provenance: since 176 the text''s class (ob1_text_class''s answer) when the decider is not of operator kind, on an approval, an unchanged one, UNTRUSTED_TEXT and since 180 AGENT_DECIDER_RULE; null for an operator''s}. Refused: a key with no agent id (APPROVAL_UNATTRIBUTED), an envelope not stating the write scope (READ_ONLY_KEY), one neither of operator kind nor a declared decider (NOT_A_DECIDER, with kind and agent_id), one whose agent holds no key not revoked (NO_ACTIVE_KEY), a ticket with no readable copy (NO_BOARD_COPY, with problem: the copy''s problem_code), a pinned hash the copy does not match (TEXT_DIFFERS, with differs), since 176 a key not of operator kind approving text that is not trusted (UNTRUSTED_TEXT, with provenance), and since 180 one approving text trusted by its sources that breaks ob1_agent_decider_rule (AGENT_DECIDER_RULE, with rules, records, tickets and provenance): no open record of the text by an operator-kind key, one by the decider''s own agent, or a cited ticket whose text breaks the rule. The same approval again is unchanged and writes nothing; another closes the decider''s open one as replaced. Raises on a malformed argument (22023), an envelope naming nobody (42501), above READ COMMITTED (0A000). Migration 174 / SMD-5000; 176 / SMD-5001; 180 / SMD-5605.';
+  'A decider approves a ticket for the agent runner: the ticket''s title and description as board-sync copied them, hashed, with the policy and reasons given, stamped with the key from the envelope. Returns {outcome: approved | unchanged | refused, code, message, approval, replaced, copy, provenance: since 176 the text''s class (ob1_text_class''s answer) when the decider is not of operator kind, on an approval, an unchanged one, UNTRUSTED_TEXT and since 182 AGENT_DECIDER_RULE; null for an operator''s}. Refused: a key with no agent id (APPROVAL_UNATTRIBUTED), an envelope not stating the write scope (READ_ONLY_KEY), one neither of operator kind nor a declared decider (NOT_A_DECIDER, with kind and agent_id), one whose agent holds no key not revoked (NO_ACTIVE_KEY), a ticket with no readable copy (NO_BOARD_COPY, with problem: the copy''s problem_code), a pinned hash the copy does not match (TEXT_DIFFERS, with differs), since 176 a key not of operator kind approving text that is not trusted (UNTRUSTED_TEXT, with provenance), and since 182 one approving text trusted by its sources that breaks ob1_agent_decider_rule (AGENT_DECIDER_RULE, with rules, records, tickets and provenance): no open record of the text by an operator-kind key, one by the decider''s own agent, or a cited ticket whose text breaks the rule. The same approval again is unchanged and writes nothing; another closes the decider''s open one as replaced. Raises on a malformed argument (22023), an envelope naming nobody (42501), above READ COMMITTED (0A000). Migration 174 / SMD-5000; 176 / SMD-5001; 182 / SMD-5605.';
 
 -- One approval as the read shows it: the row, whether it is live and why not,
 -- whether its hashes match the brain's copy now, and since 176 the class of
 -- the text it approved: an open approval whose decider is not of operator kind
 -- is not live while that text is not trusted (untrusted_text). The kind
 -- is the lower of the one stored on the approval and the one now, as a
--- provenance record's writer's is (review pass 3). Since 180, one whose text
+-- provenance record's writer's is (review pass 3). Since 182, one whose text
 -- is trusted by its sources is not live while it breaks the agent decider's
 -- rule (ob1_agent_decider_rule's words).
 CREATE OR REPLACE FUNCTION ob1_approval_read(a ticket_approvals, p_title text, p_description text)
@@ -371,4 +371,4 @@ AS $$
                               THEN ob1_text_class(a.issue, a.title_sha256, a.description_sha256) END AS cls) c) n
 $$;
 COMMENT ON FUNCTION ob1_approval_read(ticket_approvals, text, text) IS
-  'One approval as ticket_approvals shows it: ob1_approval_json''s fields, live (open, its agent a decider now and holding a key not revoked, and since 176 its text trusted unless the agent is of operator kind, and since 180, for text trusted by its sources, the agent decider''s rule held), not_live (replaced or withdrawn when closed, else ob1_approval_not_live''s reasons; null when live), matches_copy (both hashes equal the copy''s given; null with no copy), and since 176 text_class and text_unchecked (ob1_text_class''s word for the text approved and the commits and pull requests that class rests on, for the runner to check; both null when the approval is closed or its decider of operator kind), not_live gaining untrusted_text for an open approval whose decider is not of operator kind (here and above, the lower of the kind stored on the approval and the kind now) while that text is not trusted, and since 180 ob1_agent_decider_rule''s words (no_operator_record, decider_recorded_text, cited_ticket_breaks_rule) for one whose text is trusted by its sources and breaks the rule. Migration 174 / SMD-5000; 176 / SMD-5001; 180 / SMD-5605.';
+  'One approval as ticket_approvals shows it: ob1_approval_json''s fields, live (open, its agent a decider now and holding a key not revoked, and since 176 its text trusted unless the agent is of operator kind, and since 182, for text trusted by its sources, the agent decider''s rule held), not_live (replaced or withdrawn when closed, else ob1_approval_not_live''s reasons; null when live), matches_copy (both hashes equal the copy''s given; null with no copy), and since 176 text_class and text_unchecked (ob1_text_class''s word for the text approved and the commits and pull requests that class rests on, for the runner to check; both null when the approval is closed or its decider of operator kind), not_live gaining untrusted_text for an open approval whose decider is not of operator kind (here and above, the lower of the kind stored on the approval and the kind now) while that text is not trusted, and since 182 ob1_agent_decider_rule''s words (no_operator_record, decider_recorded_text, cited_ticket_breaks_rule) for one whose text is trusted by its sources and breaks the rule. Migration 174 / SMD-5000; 176 / SMD-5001; 182 / SMD-5605.';

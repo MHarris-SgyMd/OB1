@@ -10,13 +10,13 @@ import { isRecord } from "./is-record.ts";
 
 /**
  * Why an approval is not live (174's ob1_approval_read): closed (replaced, withdrawn), or its agent no decider now or
- * holding no key not revoked; since 176 (SMD-5001), a decider not of operator kind whose text is not trusted; since 180
+ * holding no key not revoked; since 176 (SMD-5001), a decider not of operator kind whose text is not trusted; since 182
  * (SMD-5605), one whose text, trusted by its sources, breaks the agent decider's rule (AGENT_DECIDER_RULES).
  */
 export const NOT_LIVE_REASONS = ["replaced", "withdrawn", "not_a_decider", "no_active_key", "untrusted_text", "no_operator_record", "decider_recorded_text", "cited_ticket_breaks_rule"] as const;
 export type NotLiveReason = (typeof NOT_LIVE_REASONS)[number];
 /**
- * 180's ob1_agent_decider_rule (SMD-5605): what an agent decider's approval of a text trusted by its sources breaks — no
+ * 182's ob1_agent_decider_rule (SMD-5605): what an agent decider's approval of a text trusted by its sources breaks — no
  * open record of the text by an operator-kind key, one by the decider's own agent, or a cited ticket whose text breaks the
  * rule itself (review pass 1). Each is also a not-live reason.
  */
@@ -119,7 +119,7 @@ export type ApproveAnswer = {
    */
   provenance: TextClass | null;
   /**
-   * AGENT_DECIDER_RULE (180): the rule's words the approval broke, the decider's agent's open record of the text (176 keeps
+   * AGENT_DECIDER_RULE (182): the rule's words the approval broke, the decider's agent's open record of the text (176 keeps
    * one per text and writer), and the cited tickets whose text breaks the rule.
    */
   rules: AgentDeciderRule[] | null;

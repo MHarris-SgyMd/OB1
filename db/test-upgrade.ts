@@ -9028,10 +9028,10 @@ console.log("\n[20dg] Migration 176: onto a populated brain at the file before i
   }
 }
 
-console.log("\n[20dh] Migration 180: onto a populated brain at the file before it — refused by name without 176's ob1_text_class or its table, the rule's function not made; then applied: a declared agent's approval given before the file on text only a worker agent recorded reads not live (no_operator_record), one on text an operator-kind key recorded and one on vouched text stay live, and the operator's own approval stays live; a role holding the capture, server and claims groups approves on Postgres's own privileges under the rule; a re-apply leaves every approval as it read (SMD-5605)");
+console.log("\n[20di] Migration 182: onto a populated brain at the file before it — refused by name without 176's ob1_text_class or its table, the rule's function not made; then applied: a declared agent's approval given before the file on text only a worker agent recorded reads not live (no_operator_record), one on text an operator-kind key recorded and one on vouched text stay live, and the operator's own approval stays live; a role holding the capture, server and claims groups approves on Postgres's own privileges under the rule; a re-apply leaves every approval as it read (SMD-5605)");
 {
-  const the180 = MIGRATIONS.find((f) => /^\d{3}_agent_decider_rule\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  const sql = await brainBefore(the180);
+  const the182 = MIGRATIONS.find((f) => /^\d{3}_agent_decider_rule\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const sql = await brainBefore(the182);
   const ROLE = "ob1_upgrade_decider_rule_claims";
   try {
     const hex = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
@@ -9069,24 +9069,24 @@ console.log("\n[20dh] Migration 180: onto a populated brain at the file before i
     const before = [await approve(BOT, "SMD-9501"), await approve(OP, "SMD-9501"), await approve(BOT, "SMD-9502"), await approve(BOT, "SMD-9503")];
     assert(before.every((a) => a.outcome === "approved"), `before the file every approval is given (${before.map((a) => a.outcome).join(", ")})`);
 
-    const apply180 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the180 }).then(() => "applied", (e: Error) => e.message);
+    const apply182 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the182 }).then(() => "applied", (e: Error) => e.message);
     const made = async () => String((await sql`SELECT to_regprocedure('ob1_agent_decider_rule(text, text, text, uuid, jsonb)') IS NOT NULL AS m`)[0].m);
 
     // Without 176's class rule, or its table: refused by name, nothing made.
     await sql`ALTER FUNCTION ob1_text_class(text, text, text, integer) RENAME TO ob1_text_class_away`;
-    const noFn = await apply180();
+    const noFn = await apply182();
     const madeNoFn = await made();
     await sql`ALTER FUNCTION ob1_text_class_away(text, text, text, integer) RENAME TO ob1_text_class`;
     await sql`ALTER TABLE ticket_text_provenance RENAME TO ticket_text_provenance_away`;
-    const noTable = await apply180();
+    const noTable = await apply182();
     const madeNoTable = await made();
     await sql`ALTER TABLE ticket_text_provenance_away RENAME TO ticket_text_provenance`;
-    assert(/migration 180 needs 176 \(ob1_text_class\); this schema lacks it/.test(noFn) && madeNoFn === "false"
-        && /migration 180 needs 176 \(ticket_text_provenance\) and 174 \(ticket_approvals\); this schema lacks them/.test(noTable) && madeNoTable === "false",
+    assert(/migration 182 needs 176 \(ob1_text_class\); this schema lacks it/.test(noFn) && madeNoFn === "false"
+        && /migration 182 needs 176 \(ticket_text_provenance\) and 174 \(ticket_approvals\); this schema lacks them/.test(noTable) && madeNoTable === "false",
       `without 176's ob1_text_class or its table the file is refused by name, the rule's function not made (${noFn.slice(0, 80)} | ${noTable.slice(0, 80)})`);
 
     // Applied: the worker-only text's agent approval not live, the rest live.
-    const applied = await apply180();
+    const applied = await apply182();
     const r1 = await approval("SMD-9501", "decider-rule-bot"), r1op = await approval("SMD-9501", "decider-rule-op");
     const r2 = await approval("SMD-9502", "decider-rule-bot"), r3 = await approval("SMD-9503", "decider-rule-bot");
     assert(applied === "applied" && !r1.live && JSON.stringify(r1.not_live) === JSON.stringify(["no_operator_record"]) && r1op.live && r2.live && r3.live,
@@ -9115,10 +9115,10 @@ console.log("\n[20dh] Migration 180: onto a populated brain at the file before i
     // A re-apply leaves every approval as it read.
     const snap = async () => JSON.stringify((await sql`SELECT ticket_approvals(NULL) AS r`)[0].r);
     const was = await snap();
-    const again = await apply180();
+    const again = await apply182();
     assert(again === "applied" && (await snap()) === was, `a re-apply leaves every approval as it read (${again.slice(0, 80)})`);
   } catch (e) {
-    assert(false, `[20dh] ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+    assert(false, `[20di] ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
   } finally {
     await sql.unsafe(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${ROLE}') THEN EXECUTE 'DROP OWNED BY ${ROLE}'; EXECUTE 'DROP ROLE ${ROLE}'; END IF; END $$`);
     await sql.close();
