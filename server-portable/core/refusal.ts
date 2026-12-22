@@ -158,7 +158,7 @@ export type Refusal =
   | { code: "APPROVAL_TEXT_DIFFERS"; retryable: false; ticket: string; differs: ("title" | "description")[]; copy: { titleSha256: string; descriptionSha256: string; copiedAt: string; linearUpdatedAt: string | null } } // a pinned hash the brain's copy does not match
   | { code: "REFUSED_APPROVAL_INPUT"; retryable: false; problem: "ticket" | "policy" | "reasons" | "pin" | "cursor" | "other"; message: string } // an argument 174 refused (SQLSTATE 22023); message: the database's words
   | { code: "REFUSED_UNTRUSTED_TEXT"; retryable: false; ticket: string; textClass: TextClassWord; why: string; outside: TextOutside[]; unchecked: TextSource[] } // 176 (SMD-5001): a decider not of operator kind approving text whose provenance is not trusted (outside, or unknown: no record counts)
-  | { code: "REFUSED_AGENT_DECIDER_RULE"; retryable: false; ticket: string; rules: AgentDeciderRule[]; recordIds: string[] } // 180 (SMD-5605): a decider not of operator kind approving text trusted by its sources that no operator-kind key recorded (no_operator_record), or that its own agent recorded (decider_recorded_text; recordIds: those records' ids, a name the MCP guard holds to a uuid)
+  | { code: "REFUSED_AGENT_DECIDER_RULE"; retryable: false; ticket: string; rules: AgentDeciderRule[]; recordIds: string[]; tickets: string[] } // 180 (SMD-5605): a decider not of operator kind approving text trusted by its sources that no operator-kind key recorded (no_operator_record), that its own agent recorded (decider_recorded_text; recordIds: that record's id, a name the MCP guard holds to a uuid), or that cites a ticket whose text breaks the rule (cited_ticket_breaks_rule; tickets: their keys); a vouched text meets none
   // Ticket text provenance (176, SMD-5001 PR 2): the writers' refusals beside REFUSED_NO_ACTIVE_KEY above, and
   // REFUSED_PROVENANCE_INPUT, record_ticket_text's and the read's. WRITE_SCOPE_REQUIRED answers a key without write
   // scope, asked before the store.
@@ -394,7 +394,7 @@ const FACTS: Facts = {
   PROVENANCE_NO_BOARD_COPY: (r) => ({ ticket: r.ticket, problem: r.problem }),
   REFUSED_PROVENANCE_INPUT: (r) => ({ problem: r.problem }),
   REFUSED_UNTRUSTED_TEXT: (r) => ({ ticket: r.ticket, textClass: r.textClass, why: r.why, outside: r.outside, unchecked: r.unchecked }),
-  REFUSED_AGENT_DECIDER_RULE: (r) => ({ ticket: r.ticket, rules: r.rules, recordIds: r.recordIds }),
+  REFUSED_AGENT_DECIDER_RULE: (r) => ({ ticket: r.ticket, rules: r.rules, recordIds: r.recordIds, tickets: r.tickets }),
   CLAIMS_UNREADABLE: none,
   ORDER_UNAVAILABLE: none,
   // The weights it names, from the known names alone: the database's words ride the text.

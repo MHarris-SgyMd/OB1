@@ -9028,7 +9028,7 @@ console.log("\n[20dg] Migration 176: onto a populated brain at the file before i
   }
 }
 
-console.log("\n[20dh] Migration 180: onto a populated brain at the file before it — refused by name without 176's ob1_text_class or its table, nothing made; then applied: a declared agent's approval given before the file on text only a worker agent recorded reads not live (no_operator_record), one on text an operator-kind key recorded and one on vouched text stay live, and the operator's own approval stays live; a role holding the capture, server and claims groups approves on Postgres's own privileges under the rule; a re-apply leaves every approval as it read (SMD-5605)");
+console.log("\n[20dh] Migration 180: onto a populated brain at the file before it — refused by name without 176's ob1_text_class or its table, the rule's function not made; then applied: a declared agent's approval given before the file on text only a worker agent recorded reads not live (no_operator_record), one on text an operator-kind key recorded and one on vouched text stay live, and the operator's own approval stays live; a role holding the capture, server and claims groups approves on Postgres's own privileges under the rule; a re-apply leaves every approval as it read (SMD-5605)");
 {
   const the180 = MIGRATIONS.find((f) => /^\d{3}_agent_decider_rule\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   const sql = await brainBefore(the180);
@@ -9083,7 +9083,7 @@ console.log("\n[20dh] Migration 180: onto a populated brain at the file before i
     await sql`ALTER TABLE ticket_text_provenance_away RENAME TO ticket_text_provenance`;
     assert(/migration 180 needs 176 \(ob1_text_class\); this schema lacks it/.test(noFn) && madeNoFn === "false"
         && /migration 180 needs 176 \(ticket_text_provenance\) and 174 \(ticket_approvals\); this schema lacks them/.test(noTable) && madeNoTable === "false",
-      `without 176's ob1_text_class or its table the file is refused by name, nothing made (${noFn.slice(0, 80)} | ${noTable.slice(0, 80)})`);
+      `without 176's ob1_text_class or its table the file is refused by name, the rule's function not made (${noFn.slice(0, 80)} | ${noTable.slice(0, 80)})`);
 
     // Applied: the worker-only text's agent approval not live, the rest live.
     const applied = await apply180();

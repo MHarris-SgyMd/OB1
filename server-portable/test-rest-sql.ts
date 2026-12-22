@@ -8526,7 +8526,7 @@ console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migrati
     assert((selfRecord as { class?: { class: string } }).class?.class === "trusted"
         && ruleRest.status === 403 && ruleRest.body.code === "REFUSED_AGENT_DECIDER_RULE" && ruleRest.body.ticket === T2
         && same(ruleRest.body.rules, ["no_operator_record", "decider_recorded_text"]) && same(ruleRest.body.recordIds, [selfId])
-        && ruleMcp.isError && same(ruleMcp.sc.recordIds, [selfId]) && ruleMcp.text.includes("no operator key has recorded it, and your agent recorded it (1 record"),
+        && ruleMcp.isError && same(ruleMcp.sc.recordIds, [selfId]) && ruleMcp.text.includes(`no operator key has recorded it, and your agent recorded it (record ${selfId})`) && same(ruleRest.body.tickets, []),
       `a declared agent approving text trusted by its own record of an operator-trust thought is refused 403 REFUSED_AGENT_DECIDER_RULE, naming no_operator_record and decider_recorded_text and its record, over both doors (${ruleRest.status} ${ruleRest.body.code} ${JSON.stringify(ruleRest.body.rules)}; ${ruleMcp.text.slice(0, 100)})`);
     await sql`SELECT record_ticket_text(${T}, NULL, '[43] the operator typed it', NULL, NULL, ${JSON.stringify({ name: "writer", scope: "write" })}::text::jsonb)`;
     const declared = await rest("POST", `/v1/approvals/${T}`, { policy: "[43] docs-only" }, KEYS.rival);

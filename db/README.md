@@ -3271,7 +3271,7 @@ valid-now flag and a `valid_at` read are SMD-2011's next PR. A re-apply
 moves no window. test-schema [162].
 
 Migration 180 holds an agent decider's approval to an operator's record of
-the text (SMD-5605, the maintainer's decision of 2026-12-22). Since 176 an
+the text (SMD-5605, the maintainer's decisions of 2026-12-22). Since 176 an
 agent's record made a text trusted when every source it cites is, though none
 has to bear on the text: an agent manipulated by outside text could file a
 ticket from it and record it citing any operator-trust thought or vouched
@@ -3279,24 +3279,30 @@ ticket, and an agent decider could approve text its own agent recorded.
 `ob1_agent_decider_rule` reads, for a text trusted by its sources, what an
 agent decider's approval of it breaks: `no_operator_record` when no open
 record of the text was written by a key of operator kind (the lower of the
-kind stored and the kind now) whose agent holds a key not revoked, and
+kind stored and the kind now) whose agent holds a key not revoked;
 `decider_recorded_text` when one was written by the decider's own agent, with
-the ids of that agent's records. Neither applies to a text the operator
+that record's id (176 keeps one open record per text and writer); and
+`cited_ticket_breaks_rule` when a ticket a counted record cites has text that
+breaks the rule itself for the same decider, its class read one level down as
+176 reads it, with the tickets' keys. None applies to a text the operator
 vouched for, whose vouch stands whatever another record says, nor to one not
-trusted, which `untrusted_text` already covers. 180 carries 176's
-`approve_ticket` and `ob1_approval_read` whole with the rule added, for a
-decider not of operator kind alone: such a decider's approval of text trusted
-by its sources that breaks the rule is refused `AGENT_DECIDER_RULE`, with the
-words as `rules`, its agent's records and the class, asked after
-`UNTRUSTED_TEXT`; and its approval is not live, the words in `not_live`,
-while the rule does not hold, so an operator's record withdrawn, or a record
-by the decider's agent made after the approval, suspends it. An operator's
-approval reads no provenance, as before. A rule that an operator wrote a
-cited source would close nothing, an operator-trust thought being an operator
-key's by definition. Once 180 is applied, an open agent approval of text
-trusted by its sources reads not live unless an operator-kind key recorded
-the text and the decider's agent did not. Needs 174 and 176; no grant is new;
-a re-apply is a no-op. test-schema [163], test-upgrade [20dh].
+trusted, which `untrusted_text` already covers. The rule reads open records: a
+decider whose agent withdrew its record, or never recorded the text, meets its
+second word, and the operator's record is what keeps outside text out. 180
+carries 176's `approve_ticket` and `ob1_approval_read` whole with the rule
+added, for a decider not of operator kind alone: such a decider's approval of
+text trusted by its sources that breaks the rule is refused
+`AGENT_DECIDER_RULE`, with the words as `rules`, its agent's record, the cited
+tickets and the class, asked after `UNTRUSTED_TEXT`; and its approval is not
+live, the words in `not_live`, while the rule does not hold, so an operator's
+record withdrawn, a record by the decider's agent made after the approval, or
+a cited ticket's text that stops passing suspends it. An operator's approval
+reads no provenance, as before. A rule that an operator wrote a cited source
+would close nothing, an operator-trust thought being an operator key's by
+definition. Once 180 is applied, an open agent approval of text trusted by its
+sources reads not live unless the rule holds for it. Needs 115, 174 and 176;
+no grant is new; a re-apply is a no-op. test-schema [163], test-upgrade
+[20dh].
 
 Migration 157 has the agenda name a blocked item at or above its first row's
 level (SMD-4594's second PR). A blocks link takes the blocked item off the

@@ -5076,10 +5076,18 @@ const approvalRefusal = (r: Refusal) =>
           + (r.outside.length > 3 ? `; and ${r.outside.length - 3} more, each with its record id in the refusal's value` : "") + ". ")
       + "Ask the operator to approve the ticket, or to vouch for its text (record_ticket_text citing no source, by an operator key)."
   : r.code === "REFUSED_AGENT_DECIDER_RULE"
-    ? `Refused: ${oneLine(snipText(r.ticket, 40))}'s text is trusted by its sources, but an agent decider approves only text an operator key recorded, and none its own agent recorded (SMD-5605): `
+    ? `Refused: ${oneLine(snipText(r.ticket, 40))}'s text is trusted by its sources, but `
       + [r.rules.includes("no_operator_record") ? "no operator key has recorded it" : "",
-         r.rules.includes("decider_recorded_text") ? `your agent recorded it (${r.recordIds.length} record${r.recordIds.length === 1 ? "" : "s"}, each id in the refusal's recordIds)` : ""].filter(Boolean).join(", and ") + ". "
-      + "Ask the operator to approve the ticket, or to record its text (record_ticket_text by an operator key: a vouch, or its own record of the sources)."
+         r.rules.includes("decider_recorded_text") ? `your agent recorded it (record ${r.recordIds.map((id) => oneLine(snipText(id, 40))).join(", ")})` : "",
+         r.rules.includes("cited_ticket_breaks_rule") ? `a ticket it cites breaks the rule (${r.tickets.slice(0, 10).map((k) => oneLine(snipText(k, 40))).join(", ")})` : ""].filter(Boolean).join(", and ")
+      + ". Unless the operator vouched for it, an agent decider approves only text an operator key recorded with its sources, none of it recorded by its own agent, and citing no ticket whose text breaks either (SMD-5605). "
+      // What the operator can do: a record of the sources mends no_operator_record alone; a vouch or the operator's own
+      // approval mends any word (review pass 1: a record asked for where the operator's stood already changed nothing).
+      + (r.rules.length === 1 && r.rules[0] === "no_operator_record"
+        ? "Ask the operator to record the text's sources (record_ticket_text by an operator key), to vouch for it, or to approve the ticket."
+        : r.rules.includes("cited_ticket_breaks_rule") && !r.rules.includes("decider_recorded_text")
+        ? `Ask the operator to vouch for this text or approve the ticket${r.rules.includes("no_operator_record") ? "" : ", or to record or vouch for the text of each ticket named"}.`
+        : "Ask the operator to vouch for the text, or to approve the ticket.")
   : `Refused (${r.code}).`;
 
 export const renderApproveTicket = (o: Outcome<ApproveTicketResult, ApproveTicketCode>): Reply => render(o, (v) =>

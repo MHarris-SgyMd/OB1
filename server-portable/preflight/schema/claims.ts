@@ -505,6 +505,8 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
    * signatures, and the server role's grants on 174's two tables — the claims group's, which 174 carries to every
    * role holding INSERT on work_claims; a role granted the group in pieces lacks them. Soft, as 174's PRIVILEGES
    * says: a role without them is refused the approval calls alone, naming the table. Nothing to read before 174: a skip.
+   * Once 180's rule stands (SMD-5605), approve_ticket and ob1_approval_read must call it: 174 or 176 applied by hand
+   * puts back a body that holds an agent decider to no operator record, every function still present (review pass 1).
    */
   {
     const APPROVAL_FNS = ["approve_ticket(text,text,text,text,text,jsonb)", "withdraw_ticket_approval(text,jsonb)", "ticket_approvals(text,bigint)"];
@@ -516,8 +518,12 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
                    CASE WHEN to_regclass('public.ticket_approvals') IS NULL THEN NULL
                         ELSE ARRAY(SELECT g.o || ' ' || g.p FROM (VALUES ${APPROVAL_GRANTS.map(([o, p]) => `('${o}', '${p}')`).join(", ")}) g(o, p)
                                     WHERE CASE WHEN to_regclass('public.' || g.o) IS NULL THEN true
-                                               ELSE NOT has_table_privilege('public.' || g.o, g.p) END) END AS ungranted`)
-      .then((r) => r as GrantsRow[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+                                               ELSE NOT has_table_privilege('public.' || g.o, g.p) END) END AS ungranted,
+                   to_regprocedure('public.ob1_agent_decider_rule(text,text,text,uuid,jsonb)') IS NOT NULL AS has_rule,
+                   ARRAY(SELECT f FROM unnest(ARRAY['approve_ticket(text,text,text,text,text,jsonb)', 'ob1_approval_read(ticket_approvals,text,text)']) f
+                          WHERE to_regprocedure('public.' || f) IS NOT NULL
+                            AND (SELECT p.prosrc FROM pg_proc p WHERE p.oid = to_regprocedure('public.' || f)) NOT LIKE '%ob1_agent_decider_rule(%') AS unruled`)
+      .then((r) => r as (GrantsRow & { has_rule: boolean; unruled: string[] })[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
     const ap = Array.isArray(aRows) ? aRows[0] : null;
     if (!ap) {
       add("approvals", "warn", `could not verify: ${(aRows as Error).message}`, "The check reads ticket_approvals and 174's functions in public; the message says why it failed.");
@@ -534,6 +540,9 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
             : with176
             ? "Apply db/migrations/174_ticket_approvals.sql, then 176_ticket_text_provenance.sql (176 the last definer of approve_ticket and ob1_approval_read)."
             : "Apply db/migrations/174_ticket_approvals.sql."));
+    } else if (ap.has_rule && ap.unruled.length) {
+      add("approvals", "fail", `${ap.unruled.join(" and ")} ${ap.unruled.length > 1 ? "do" : "does"} not call migration 180's ob1_agent_decider_rule: an agent decider's approval is held to no operator record of its text (174 or 176 applied by hand over 180)`,
+          ledgerRemedy("180", "Apply db/migrations/180_agent_decider_rule.sql."));
     } else if (ap.ungranted?.length) {
       // What each grant breaks: a SELECT every tool (each reads the tables); UPDATE both writers (an approval
       // closes the one it replaces, a withdrawal closes); INSERT approve_ticket alone (review pass 1).
