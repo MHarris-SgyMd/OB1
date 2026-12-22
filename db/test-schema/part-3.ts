@@ -509,17 +509,17 @@ console.log("\n[62] Migration 068: node_state reads a stored projection kept cur
   // and primary-key probes from the caller's ids available. On tables this
   // small the planner chooses a probe or a scan by the row estimates, which are
   // whatever the last ANALYZE or VACUUM left, autovacuum's included, at a moment
-  // no run controls. Once on CI the probed plan scanned ob1_superseded_by; an
-  // estimate of five rows or none gives that plan here, and which estimate CI's
-  // run had is not known (SMD-5638). So the three tables are analyzed here, and
-  // the estimates are the tables as they stand; and the probed plan has
-  // sequential scans off too, besides hash and merge joins, for a table the
-  // sequences above leave at five rows or fewer, which the ANALYZE alone would
-  // still scan. Each probe must carry its Index Cond, so a full scan of the index
-  // is not taken for one.
+  // no run controls. Once on CI the probed plan scanned ob1_superseded_by. With
+  // sequential scans on, an estimate for it of five rows or none gives that plan;
+  // which estimate CI's run had is not known (SMD-5638). So the three tables are
+  // analyzed here, and the estimates are the tables as they stand. The probed plan
+  // has sequential scans off too, besides hash and merge joins: were the
+  // sequences above to leave ob1_superseded_by at five rows or fewer (no run has;
+  // 14 to 31 were seen), the ANALYZE alone would still scan it. Each probe must
+  // carry its Index Cond, so a full scan of the index is not taken for one.
   const plan = async (sql: string) => (await q<{ "QUERY PLAN": string }>(`EXPLAIN (COSTS OFF) ${sql}`)).map((r) => r["QUERY PLAN"]).join("\n");
   const joinSql = `SELECT w.id, s.open, s.superseded_by, s.status_type, s.synced_at FROM (SELECT id FROM thoughts LIMIT 5) w LEFT JOIN node_state(NULL) s ON s.thought_id = w.id`;
-  await db.exec(`ANALYZE thoughts; ANALYZE ob1_ticket_head; ANALYZE ob1_superseded_by`);
+  await db.exec(`ANALYZE thoughts, ob1_ticket_head, ob1_superseded_by`);
   const free = await plan(joinSql);
   await db.exec(`SET enable_hashjoin = off; SET enable_mergejoin = off; SET enable_seqscan = off`);
   const probed = await plan(joinSql);
