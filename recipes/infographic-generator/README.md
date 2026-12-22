@@ -19,12 +19,11 @@ Takes structured or unstructured content and runs a four-step process: **Analyze
 ### Credential Tracker
 
 ```
-From your existing Daemonic Brain setup:
-- Project URL: _______________
+From your Daemonic Brain setup (your AI client's brain connector):
 - Daemonic Brain MCP server connected: yes / no
 
-New for this recipe:
-- Gemini API key: _______________ (from ai.google.dev, free tier works)
+From Google, new for this recipe:
+- Gemini API key (GEMINI_API_KEY): _______________ (from ai.google.dev, free tier works)
 ```
 
 ## Steps
