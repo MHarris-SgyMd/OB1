@@ -1696,22 +1696,23 @@ async function selfCheck(): Promise<number> {
         const t = decodeURIComponent(u.slice(u.lastIndexOf("/") + 1).split("?")[0]);
         if (t === "SMD-11") return Promise.resolve(json({}, 500));
         return Promise.resolve(json(provBody(t, t === "SMD-10"
-          ? { class: "trusted", by: "sources", records: 1, why: "every source trusted, the GitHub ones for the runner to check", outside: [], unchecked: [{ kind: "pr", ref: "12" }, { kind: "commit", ref: "abc1234" }] }
+          ? { class: "trusted", by: "sources", records: 1, why: "every source trusted, the GitHub ones for the runner to check", outside: [], unchecked: [{ kind: "pr", ref: "MHarris-SgyMd/OB1#12" }, { kind: "commit", ref: "abc1234" + "0".repeat(33) }] }
           : t === "SMD-12" ? { class: "outside", by: "sources", records: 1, why: "https://x: a source of kind url counts as outside", outside: [{ record: null, kind: "url", ref: "https://x", writer: "w", why: "a source of kind url counts as outside" }], unchecked: [{ kind: "pr", ref: "77" }] }
           : { class: "unknown", by: null, records: 0, why: "no provenance record for this text", outside: [], unchecked: [] })));
       }
-      if (u === "https://api.github.com/repos/MHarris-SgyMd/OB1/pulls/12") { provSent.push(u); return Promise.resolve(json({ number: 12, state: "closed", merged_at: T0, user: { login: "a-stranger" } })); }
-      if (u === "https://api.github.com/repos/MHarris-SgyMd/OB1/compare/main...abc1234?per_page=1") { provSent.push(u); return Promise.resolve(json({ status: "behind", merge_base_commit: { sha: "abc1234" + "0".repeat(33) } })); }
+      if (u === "https://api.github.com/repos/MHarris-SgyMd/OB1/pulls/12") { provSent.push(u); return Promise.resolve(json({ number: 12, state: "closed", merged_at: T0, base: { ref: "main" }, user: { login: "a-stranger" } })); }
+      if (u === `https://api.github.com/repos/MHarris-SgyMd/OB1/compare/main...${"abc1234" + "0".repeat(33)}?per_page=1`) { provSent.push(u); return Promise.resolve(json({ status: "behind", merge_base_commit: { sha: "abc1234" + "0".repeat(33) } })); }
       return fetchStub(u, init);
     };
     const withProv = await dryRun(provCfg, { own: NO_RECORDS, gql, run, fetch: provFetchOf(false), keys: { brain: SENTINEL, github: GH_TOKEN }, provenance: true });
     const provText = render(withProv, provCfg);
     const p10 = withProv.provenance?.["SMD-10"];
     const reads = provSent.filter((u) => u.includes("/v1/provenance/"));
+    const SHA40 = "abc1234" + "0".repeat(33);
     await ok(() => withProv.taken === result.taken && p10 !== undefined && !("unreadable" in p10.read) && p10.read.class === "trusted" && p10.checks.map((c) => c.verdict).join() === "fails,holds"
       && provText.includes("A run would take SMD-10.")
       && provText.includes("Whose words each ticket holds (SMD-5001) is read for a person, under each ticket: the selection reads none of it until SMD-5002, and an operator's approval reads none.")
-      && provText.includes("      its text is trusted (by its records' sources): every source trusted, the GitHub ones for the runner to check; but of its 2 GitHub sources, 1 fails and 0 can't be said, so an agent decider's approval of it would not count\n      GitHub source pr 12: FAILS (an agent decider's approval of this text would not count, once SMD-5002 counts one), #12 was opened by a-stranger, not under the maintainer's login (the-maintainer)\n      GitHub source commit abc1234: holds, abc1234 is on main")
+      && provText.includes(`      its text is trusted (by its records' sources): every source trusted, the GitHub ones for the runner to check; but of its 2 GitHub sources, 1 fails, so an agent decider's approval of it would not count, once SMD-5002 counts one\n      GitHub source pr MHarris-SgyMd/OB1#12: FAILS (an agent decider's approval of this text would not count, once SMD-5002 counts one), #12 was opened by a-stranger, not under the maintainer's login (the-maintainer)\n      GitHub source commit ${SHA40}: holds, ${SHA40} is on main`)
       && provText.includes("      its text's provenance can't be read: ticket_text_provenance answered 500 for SMD-11")
       && provText.includes("      its text is unknown: no provenance record for this text"),
       "asked, the dry run says once that the selection reads none of it, and gives each ticket's text class and each GitHub source's check under its verdict, a read that fails said there; the selection is the same");

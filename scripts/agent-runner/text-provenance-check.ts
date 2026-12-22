@@ -11,6 +11,8 @@ import { checkSource, checkSources, newBudget, provenanceLines, readTextProvenan
 
 const CFG = { restUrl: "https://brain.example/api/", repo: "Owner/Repo", maintainerGithubLogin: "the-maintainer" } as unknown as Config;
 const KEY = "a-brain-key";
+/** A full sha: the check cites commits by 40 digits (review pass 3). */
+const C40 = "abc1234" + "0".repeat(33);
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } });
 
 /** A fetch answering by URL, recording each call. */
@@ -73,31 +75,41 @@ export async function selfCheck(): Promise<number> {
 
   console.log("\n[2] A pull request's check: on this repository, merged, opened under the maintainer's login");
   {
-    const pr = (over: Record<string, unknown> = {}, status = 200) => stub(() => json({ number: 12, state: "closed", merged_at: "2026-12-20T00:00:00Z", user: { login: "The-Maintainer" }, ...over }, status));
+    const pr = (over: Record<string, unknown> = {}, status = 200) => stub(() => json({ number: 12, state: "closed", merged_at: "2026-12-20T00:00:00Z", base: { ref: "main" }, user: { login: "The-Maintainer" }, ...over }, status));
     const check = (s: ReturnType<typeof stub>, ref: string, cfg: Config = CFG) => checkSource(s.fetch, cfg, "a-token", { kind: "pr", ref });
     const good = pr();
-    const holds = await check(good, "#12");
+    const holds = await check(good, "Owner/Repo#12");
     await ok(() => holds.verdict === "holds" && holds.why === "#12 merged, opened under the maintainer's login" && good.calls[0].url === "https://api.github.com/repos/Owner/Repo/pulls/12" && ((good.calls[0].init.headers as Record<string, string>).Authorization === "Bearer a-token"),
       "a merged pull request opened under the maintainer's login holds (matched in any case), read from this repository with the token");
     const [owned, other, unmerged, byOther, missing, limited, oddShape, noLogin, thrown] = await Promise.all([
       check(pr(), "owner/repo#12"),
       check(pr(), "someone/else#12"),
-      check(pr({ merged_at: null, state: "open" }), "12"),
-      check(pr({ user: { login: "a-stranger" } }), "12"),
-      check(pr({}, 404), "12"),
-      check(stub(() => json({}, 403, { "x-ratelimit-remaining": "0" })), "12"),
-      check(pr({ user: null }), "12"),
-      check(pr(), "12", { ...CFG, maintainerGithubLogin: null } as Config),
-      check(stub(() => { throw Object.assign(new Error("x"), { name: "TimeoutError" }); }), "12"),
+      check(pr({ merged_at: null, state: "open" }), "owner/repo#12"),
+      check(pr({ user: { login: "a-stranger" } }), "owner/repo#12"),
+      check(pr({}, 404), "owner/repo#12"),
+      check(stub(() => json({}, 403, { "x-ratelimit-remaining": "0" })), "owner/repo#12"),
+      check(pr({ user: null }), "owner/repo#12"),
+      check(pr(), "owner/repo#12", { ...CFG, maintainerGithubLogin: null } as Config),
+      check(stub(() => { throw Object.assign(new Error("x"), { name: "TimeoutError" }); }), "owner/repo#12"),
     ]);
     // Review pass 2: a token GitHub refuses, a secondary limit (retry-after, the limit not spent) and GitHub failing halt
     // too; a 404 or a 422 doesn't.
     const [badToken, secondary, failing, unprocessable] = await Promise.all([
-      check(stub(() => json({}, 401)), "12"), check(stub(() => json({}, 403, { "retry-after": "60", "x-ratelimit-remaining": "40" })), "12"),
-      check(stub(() => json({}, 502)), "12"), check(stub(() => json({}, 422)), "12"),
+      check(stub(() => json({}, 401)), "owner/repo#12"), check(stub(() => json({}, 403, { "retry-after": "60", "x-ratelimit-remaining": "40" })), "owner/repo#12"),
+      check(stub(() => json({}, 502)), "owner/repo#12"), check(stub(() => json({}, 422)), "owner/repo#12"),
     ]);
     await ok(() => [badToken, secondary, failing].every((c) => c.verdict === "unknown" && c.halt !== undefined) && unprocessable.verdict === "unknown" && unprocessable.halt === undefined && missing.halt === undefined,
       "a token GitHub refuses, a secondary rate limit and GitHub failing halt the checks; a 422 can't say and a 404 fails, neither halting");
+    // Review pass 3: a secondary limit with no retry-after (its message says so) and a bare 429 halt; a bare number names
+    // no repository; a PR merged into another branch fails.
+    const [quietLimit, tooMany, bare, sideBranch] = await Promise.all([
+      check(stub(() => json({ message: "You have exceeded a secondary rate limit" }, 403, { "x-ratelimit-remaining": "4000" })), "owner/repo#12"),
+      check(stub(() => json({}, 429)), "owner/repo#12"), check(pr(), "#12"), check(pr({ base: { ref: "develop" } }), "owner/repo#12"),
+    ]);
+    await ok(() => quietLimit.halt !== undefined && /a secondary rate limit$/.test(quietLimit.why) && tooMany.halt !== undefined
+      && bare.verdict === "unknown" && bare.why === "#12 names no repository, and pull request numbers repeat across them: cite Owner/Repo#12"
+      && sideBranch.verdict === "fails" && sideBranch.why === "#12 was merged into develop, not main",
+      "a secondary limit named only by its message, and a 429, halt; a bare number can't say; a pull request merged into another branch fails");
     await ok(() => owned.verdict === "holds" && other.verdict === "fails" && /a pull request on someone\/else, not Owner\/Repo/.test(other.why)
       && unmerged.verdict === "fails" && unmerged.why === "#12 is not merged (open)" && byOther.verdict === "fails" && byOther.why === "#12 was opened by a-stranger, not under the maintainer's login (the-maintainer)"
       && missing.verdict === "fails" && missing.why === "GitHub shows no pull request #12 on Owner/Repo (there is none, or the token can't see it)"
@@ -108,14 +120,14 @@ export async function selfCheck(): Promise<number> {
 
   console.log("\n[3] A commit's check: on main, any author");
   {
-    const cmp = (status: string | null, code = 200, base: string | null = "abc1234" + "0".repeat(33)) => stub(() => json(status === null ? {} : { status, ...(base === null ? {} : { merge_base_commit: { sha: base } }) }, code));
-    const check = (s: ReturnType<typeof stub>, ref = "abc1234") => checkSource(s.fetch, CFG, null, { kind: "commit", ref });
+    const cmp = (status: string | null, code = 200, base: string | null = C40) => stub(() => json(status === null ? {} : { status, ...(base === null ? {} : { merge_base_commit: { sha: base } }) }, code));
+    const check = (s: ReturnType<typeof stub>, ref = C40) => checkSource(s.fetch, CFG, null, { kind: "commit", ref });
     const behind = cmp("behind");
     const [behindR, identical, ahead, diverged, missing, odd, notSha, otherKind] = await Promise.all([
       check(behind), check(cmp("identical")), check(cmp("ahead")), check(cmp("diverged")), check(cmp(null, 404)), check(cmp(null)), check(cmp("behind"), "xyz"),
       checkSource(cmp("behind").fetch, CFG, null, { kind: "thought", ref: "x" }),
     ]);
-    await ok(() => behindR.verdict === "holds" && behindR.why === "abc1234 is on main" && identical.verdict === "holds" && behind.calls[0].url === "https://api.github.com/repos/Owner/Repo/compare/main...abc1234?per_page=1"
+    await ok(() => behindR.verdict === "holds" && behindR.why === `${C40} is on main` && identical.verdict === "holds" && behind.calls[0].url === `https://api.github.com/repos/Owner/Repo/compare/main...${C40}?per_page=1`
       && !(behind.calls[0].init.headers as Record<string, string>).Authorization
       && ahead.verdict === "fails" && diverged.verdict === "fails" && /not on main \(diverged\)/.test(diverged.why) && missing.verdict === "fails"
       && odd.verdict === "unknown" && notSha.verdict === "fails" && otherKind.verdict === "unknown",
@@ -123,8 +135,12 @@ export async function selfCheck(): Promise<number> {
     // Review pass 2: GitHub reads a short hex ref as a branch or tag of that name before a commit; the merge base names
     // what it read.
     const [branch, noBase] = await Promise.all([check(cmp("behind", 200, "f".repeat(40))), check(cmp("identical", 200, null))]);
-    await ok(() => branch.verdict === "unknown" && branch.why === "abc1234 named ffffffffffff, not that commit: a branch or tag of that name" && noBase.verdict === "unknown",
+    await ok(() => branch.verdict === "unknown" && branch.why === `${C40} named ffffffffffff, not that commit: a branch or tag of that name` && noBase.verdict === "unknown",
       "a ref GitHub read as a branch or tag of that name, its merge base another commit, can't say; nor can an answer with no merge base");
+    const shortS = cmp("behind");
+    const short = await check(shortS, "abc1234");
+    await ok(() => short.verdict === "unknown" && /a short sha, which can name more than one commit: cite the full 40-digit sha/.test(short.why) && shortS.calls.length === 0,
+      "a short sha can't say, and sends nothing (review pass 3)");
   }
 
   console.log("\n[4] The budget, the shared checks, the halt, and the words");
@@ -132,19 +148,19 @@ export async function selfCheck(): Promise<number> {
     const s = stub((u) => json({ status: "behind", merge_base_commit: { sha: u.slice(u.lastIndexOf("...") + 3).split("?")[0].toLowerCase() } }));
     const budget = newBudget("a-token");
     budget.left = 2;
-    const first = await checkSources(s.fetch, CFG, "a-token", [{ kind: "commit", ref: "aaaaaaa" }, { kind: "commit", ref: "AAAAAAA" }, { kind: "commit", ref: "bbbbbbb" }, { kind: "commit", ref: "ccccccc" }], budget);
-    const second = await checkSources(s.fetch, CFG, "a-token", [{ kind: "commit", ref: "aaaaaaa" }, { kind: "pr", ref: "Owner/Repo#5" }], budget);
+    const first = await checkSources(s.fetch, CFG, "a-token", [{ kind: "commit", ref: "a".repeat(40) }, { kind: "commit", ref: "A".repeat(40) }, { kind: "commit", ref: "b".repeat(40) }, { kind: "commit", ref: "c".repeat(40) }], budget);
+    const second = await checkSources(s.fetch, CFG, "a-token", [{ kind: "commit", ref: "a".repeat(40) }, { kind: "pr", ref: "Owner/Repo#5" }], budget);
     await ok(() => first.length === 3 && first[2].verdict === "unknown" && first[2].why === `not checked: the dry run checks ${SOURCE_CHECKS} sources at most`
       && second[0].verdict === "holds" && second[1].verdict === "unknown" && s.calls.length === 2,
       "a source is checked once, a repeat in any case skipped and one another ticket cited answered as it was; once the budget is spent the rest can't say, said so, and no request is sent");
     const quiet = stub(() => json({}));
     const b0 = newBudget(null);
-    const sent0 = await checkSources(quiet.fetch, { ...CFG, maintainerGithubLogin: null } as Config, null, Array.from({ length: 12 }, (_, i) => ({ kind: "pr", ref: String(i + 1) })), b0);
+    const sent0 = await checkSources(quiet.fetch, { ...CFG, maintainerGithubLogin: null } as Config, null, Array.from({ length: 12 }, (_, i) => ({ kind: "pr", ref: `owner/repo#${i + 1}` })), b0);
     await ok(() => quiet.calls.length === 0 && b0.left === SOURCE_CHECKS_NO_TOKEN && sent0.every((c) => /no maintainerGithubLogin/.test(c.why)),
       "a check that sends no request spends none of the budget, and says its own reason, never the cap's (review pass 2)");
     const limited = stub(() => json({}, 403, { "x-ratelimit-remaining": "0" }));
     const b2 = newBudget(null);
-    const halted = await checkSources(limited.fetch, CFG, null, [{ kind: "commit", ref: "aaaaaaa" }, { kind: "commit", ref: "bbbbbbb" }], b2);
+    const halted = await checkSources(limited.fetch, CFG, null, [{ kind: "commit", ref: "a".repeat(40) }, { kind: "commit", ref: "b".repeat(40) }], b2);
     await ok(() => limited.calls.length === 1 && halted[1].verdict === "unknown" && /^not checked: the checks stopped, as GitHub's rate limit is spent/.test(halted[1].why) && b2.stopped !== null
       && newBudget(null).left === SOURCE_CHECKS_NO_TOKEN && newBudget("t").left === SOURCE_CHECKS && SOURCE_CHECKS_NO_TOKEN < SOURCE_CHECKS,
       "a spent rate limit stops the checks that follow, with no request sent; without a token the budget is smaller (GitHub's 60 an hour, shared with the tick)");
@@ -154,7 +170,8 @@ export async function selfCheck(): Promise<number> {
       && lines[4] === "and 1 more outside" && lines[5] === "GitHub source pr 12: holds, #12 merged, opened under the maintainer's login"
       && lines[6] === "GitHub source commit abc1234: FAILS (an agent decider's approval of this text would not count, once SMD-5002 counts one), abc1234 is not on main (diverged)"
       && provenanceLines({ unreadable: "the brain is away" }, [])[0] === "its text's provenance can't be read: the brain is away"
-      && provenanceLines({ class: "trusted", by: "sources", why: "every source trusted", outside: [], unchecked: [] }, checks)[0] === "its text is trusted (by its records' sources): every source trusted; but of its 2 GitHub sources, 1 fails and 0 can't be said, so an agent decider's approval of it would not count"
+      && provenanceLines({ class: "trusted", by: "sources", why: "every source trusted", outside: [], unchecked: [] }, checks)[0] === "its text is trusted (by its records' sources): every source trusted; but of its 2 GitHub sources, 1 fails, so an agent decider's approval of it would not count, once SMD-5002 counts one"
+      && provenanceLines({ class: "trusted", by: "sources", why: "every source trusted", outside: [], unchecked: [] }, [{ ...checks[0], verdict: "unknown", why: "not checked" }])[0] === "its text is trusted (by its records' sources): every source trusted; but 1 of its 1 GitHub source can't be said by this run, so it is unconfirmed"
       && provenanceLines({ class: "trusted", by: "sources", why: "every source trusted", outside: [], unchecked: [] }, [checks[0]])[0] === "its text is trusted (by its records' sources): every source trusted"
       && provenanceLines({ class: "trusted", by: "operator", why: "the operator key writer vouched for this text", outside: [], unchecked: [] }, [])[0] === "its text is trusted (the operator vouched for it): the operator key writer vouched for this text",
       "the words: the class and why, the first three outside and a count, each source's check and what a failure would mean; every line one line; an unreadable read said; the operator's vouch named");

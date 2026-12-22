@@ -2695,7 +2695,8 @@ and MCP alike (SMD-5001 PR 2):
   lower-cased, a ticket key upper-cased, a pull request's bare `#` dropped, so `#12` is
   `12`, and its `owner/repo` lower-cased; a control character in a ref a space). A
   `thought` counts when the thought is at operator trust; a `commit` or `pr` is recorded
-  unchecked, for the runner to check (SMD-5001 PR 3; the runner's dry run checks them; nothing gates on them until SMD-5002); a `ticket`
+  unchecked, for the runner to check (SMD-5001 PR 3; the runner's dry run checks them; nothing gates on them until SMD-5002;
+  its check can't say of a short sha or a bare number, so cite a full sha and `owner/repo#12`); a `ticket`
   counts when its own text is trusted, one level deep; any other kind is outside. 176
   classes a ref of one of these four kinds in another shape outside; the server refuses it
   instead (`REFUSED_PROVENANCE_INPUT`, `sources`), naming the shapes, so a pull request
