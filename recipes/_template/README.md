@@ -26,7 +26,8 @@ FROM YOUR DAEMONIC BRAIN SETUP (only the lines your recipe reads)
   Brain access key:      ____________  (BRAIN_KEY — the scope your recipe needs)
 
 PROVIDER KEY (only if your recipe calls a hosted model)
-  OpenRouter API key:    ____________  (your brain's own, if it runs hosted models)
+  OpenRouter API key:    ____________  (OPENROUTER_API_KEY — your brain's own,
+                                        if it runs hosted models; else a new one)
 
 GENERATED DURING SETUP
   (list recipe-specific values: API keys, file paths, etc.)
