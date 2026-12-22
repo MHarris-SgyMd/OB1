@@ -594,7 +594,7 @@ export async function check(ctx: Context, s: Base) {
   // trigger INSERTs thought_audit on every capture, edit and delete. So a
   // role granted `thoughts` alone, as the guide's grant step gives, fails
   // its first windowed capture on thought_chunks and its first capture of
-  // any kind on the audit trigger. CAPTURE_WRITES is db/config.mjs's list,
+  // any kind on the audit trigger. CAPTURE_WRITES is db/grants.mjs's list,
   // the one shared with `migrate.ts --grant` and db/README.md's grants
   // section. Schema-qualified and gated on presence: the text form of
   // has_table_privilege RAISES for a relation it cannot see, so a table
@@ -606,7 +606,7 @@ export async function check(ctx: Context, s: Base) {
   // name is the vector probe's, outside it: the isolation check's
   // remedy names it too.
   const { role, role_ident: ident } = vec as { role: string; role_ident: string };
-  const { CAPTURE_WRITES, EXTRACTION_TRIGGER_WRITES } = await import("../../../db/config.mjs");
+  const { CAPTURE_WRITES, EXTRACTION_TRIGGER_WRITES } = await import("../../../db/grants.mjs");
   try {
     // 016's enqueue trigger fires AFTER INSERT OR UPDATE OF content on
     // thoughts and runs as the calling role. It reads ob1_config on EVERY

@@ -13,7 +13,8 @@
 
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { EMBEDDING_MODEL, grantStatements } from "../config.mjs";
+import { EMBEDDING_MODEL } from "../config.mjs";
+import { grantStatements } from "../grants.mjs";
 import { stripSqlComments } from "../sql-rules.mjs";
 import { join } from "node:path";
 import { COLUMN_COMMENT_SQL, FUNCTION_COMMENT_SQL, TABLE_COMMENT_SQL } from "../test-support.ts";

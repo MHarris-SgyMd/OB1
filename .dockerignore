@@ -62,16 +62,16 @@ db/test-schema/
 **/README.md
 **/*.log
 
-# db/: the server image copies config.mjs, pass-keys.mjs, plan-config.mjs,
-# version.mjs and their types; the migrate image (db/Dockerfile, SMD-1860)
-# copies migrate.ts and its two modules (migrate-plugins.ts and
-# migrate-grant.ts, SMD-4747), the same four .mjs files and sql-rules.mjs, the
-# flag scanner it imports (cli.ts, SMD-2134), its connection module
-# (connect.ts, SMD-2302), migrations/, and login-role.ts, the orchestration
-# runner's role step (SMD-2289). Both are built from this root, so both stay
-# in the context; the tests, benches and the tests' package do not, nor do the
-# workers, but for those the import runner and the coordinator run, which the
-# lines below let back in.
+# db/: the server image copies config.mjs, grants.mjs, pass-keys.mjs,
+# plan-config.mjs, version.mjs and their types; the migrate image
+# (db/Dockerfile, SMD-1860) copies migrate.ts and its two modules
+# (migrate-plugins.ts and migrate-grant.ts, SMD-4747), the same five .mjs
+# files and sql-rules.mjs, the flag scanner it imports (cli.ts, SMD-2134), its
+# connection module (connect.ts, SMD-2302), migrations/, and login-role.ts, the
+# orchestration runner's role step (SMD-2289). Both are built from this root,
+# so both stay in the context; the tests, benches and the tests' package do
+# not, nor do the workers, but for those the import runner and the coordinator
+# run, which the lines below let back in.
 db/*.ts
 !db/migrate.ts
 !db/migrate-plugins.ts

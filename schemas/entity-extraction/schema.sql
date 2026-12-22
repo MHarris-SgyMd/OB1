@@ -188,7 +188,7 @@ CREATE TRIGGER trg_queue_entity_extraction
 --    no policy for the role you connect as denies it every row.
 -- Grant the role your server connects as instead — from db/:
 --   bun migrate.ts --url postgres://… --grant <role>
--- issues db/config.mjs ROLE_GRANTS' `community` group, which covers this file's
+-- issues db/grants.mjs ROLE_GRANTS' `community` group, which covers this file's
 -- five tables (SELECT, INSERT, UPDATE, DELETE; thought_entities is 016's table
 -- on a migrated brain, granted exactly as the extraction group grants it) and
 -- the three bigserial sequences by name (USAGE, SELECT — an INSERT needs

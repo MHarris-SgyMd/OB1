@@ -90,22 +90,24 @@ import {
   migrationNameProblem,
   EMBEDDING_DIM,
   EMBEDDING_MODEL,
-  ROLE_GRANT_GROUPS,
-  RETIRED_GRANT_GROUPS,
-  GRANT_LOCK,
   MIGRATE_LOCK,
   MIGRATE_LOCK_HOLDER_SQL,
   TRGM_INDEX,
-  grantPresenceSql,
-  grantStatements,
-  grantVerifySql,
-  grantedObjects,
-  mergedGrants,
   migrationValues,
   substituteMigration,
   validateEmbeddingConfig,
   versionAtLeast,
 } from "./config.mjs";
+import {
+  ROLE_GRANT_GROUPS,
+  RETIRED_GRANT_GROUPS,
+  GRANT_LOCK,
+  grantPresenceSql,
+  grantStatements,
+  grantVerifySql,
+  grantedObjects,
+  mergedGrants,
+} from "./grants.mjs";
 import {
   REAPPLY_COMMAND,
   alignVectorSearchPath,
@@ -327,7 +329,7 @@ async function migrateWith(sql: SQL, opts: MigrateOptions, out: Writer["out"], e
   const dryRun = opts.dryRun === true;
   const reapply = opts.reapply === true;
 
-  // --grant <role>: issue exactly the privileges db/config.mjs's ROLE_GRANTS
+  // --grant <role>: issue exactly the privileges db/grants.mjs's ROLE_GRANTS
   // documents — the one executable spelling of db/README.md's "Grants for a
   // capturing role". A standalone mode: it records nothing in the ledger and runs
   // no migration, so it is refused beside --reapply. It grants only
