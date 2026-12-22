@@ -5992,6 +5992,7 @@ console.log("\n[162] Migration 179: a thought's valid window on its row — vali
     // A row another transaction holds is queued again, never waited on; a thought deleted is counted gone.
     const H = await cap("[162] the held thought", WRITER);
     const H2 = await cap("[162] the held thought's successor", WRITER, H);
+    await db.query(`UPDATE ob1_window_queue SET queued_at = now() - interval '3 hours' WHERE thought_id = $1::uuid`, [H]);
     const name = (await one<{ d: string }>(`SELECT current_database() AS d`)).d;
     const u = new URL(process.env.DATABASE_URL ?? ""); u.pathname = `/${name}`;
     const other = new pg.Client({ connectionString: u.toString() });
@@ -6007,9 +6008,38 @@ console.log("\n[162] Migration 179: a thought's valid window on its row — vali
       await other.query("ROLLBACK").catch(() => {});
       await other.end();
     }
-    assert(heldPass?.held === 1 && heldPass.queued === 1 && await until(H) === null, `a row another transaction holds is queued again, the pass not waiting (${J(heldPass)})`);
+    const requeuedAt = (await one<{ old: boolean }>(`SELECT min(queued_at) < now() - interval '2 hours' AS old FROM ob1_window_queue WHERE thought_id = $1::uuid`, [H])).old;
+    assert(heldPass?.held === 1 && heldPass.queued === 1 && await until(H) === null && requeuedAt === true,
+      `a row another transaction holds is queued again at the time it was first queued, the pass not waiting (${J(heldPass)}; kept its age ${requeuedAt})`);
     const p10 = await pass();
     assert(p10.closed === 1 && await closedAt(H, H2), `…and taken once it is free (${J(p10)})`);
+    // Review pass 3: a thought's repeats behind the limit are taken with it, so a row queued after them is next; the
+    // pass marks its own events, whatever actor its caller set, and gives the caller's actor back.
+    const F1 = await cap("[162] a thought named a hundred times over", WRITER);
+    const F2 = await cap("[162] the successor of the thought named a hundred times", WRITER, F1);
+    await db.query(`INSERT INTO ob1_window_queue (thought_id) SELECT $1::uuid FROM generate_series(1, 60)`, [F1]);
+    const after = await cap("[162] a thought queued behind the repeats", WRITER);
+    const afterBy = await cap("[162] the one that supersedes it", WRITER, after);
+    const pFlood = await pass(10);
+    assert(pFlood.taken >= 61 && pFlood.queued === 1 && await closedAt(F1, F2),
+      `the pass takes every row naming a thought it takes, so the row queued behind its 61 repeats is next (${J(pFlood)})`);
+    const pNext = await pass(10);
+    assert(pNext.closed === 1 && await closedAt(after, afterBy), `…and the next call closes it (${J(pNext)})`);
+    const M1 = await cap("[162] a thought a pass run by hand closes", WRITER);
+    const mStamp = (await one<{ u: string }>(`SELECT updated_at::text AS u FROM thoughts WHERE id = $1::uuid`, [M1])).u;
+    await cap("[162] its successor, closed by hand", WRITER, M1);
+    let byHand = { actor: "", ctx: null as Record<string, unknown> | null, stamp: "" };
+    await db.transaction(async (tx) => {
+      await tx.query(`SELECT set_config('ob1.actor', $1, true)`, [J({ name: "an operator at psql" })]);
+      await tx.query(`SELECT ob1_close_windows(500)`);
+      const actor = (await tx.query<{ a: string }>(`SELECT current_setting('ob1.actor', true) AS a`)).rows[0].a;
+      const ev = (await tx.query<{ ctx: Record<string, unknown> | null }>(`SELECT actor_context AS ctx FROM thought_audit WHERE thought_id = $1::uuid ORDER BY seq DESC LIMIT 1`, [M1])).rows[0];
+      const stamp = (await tx.query<{ u: string }>(`SELECT updated_at::text AS u FROM thoughts WHERE id = $1::uuid`, [M1])).rows[0].u;
+      byHand = { actor, ctx: ev.ctx, stamp };
+    });
+    assert(byHand.ctx?.background === "windows" && byHand.stamp === mStamp && J(JSON.parse(byHand.actor)) === J({ name: "an operator at psql" })
+        && /ob1:window-pass-marks-its-events/.test(await src("ob1_close_windows(integer)")),
+      `a pass run under another actor still marks its events background 'windows', leaves updated_at, and gives the caller's actor back (${J(byHand)})`);
     await db.query(`INSERT INTO ob1_window_queue (thought_id) VALUES (gen_random_uuid())`);
     const p11 = await pass();
     assert(p11.gone === 1, `a queued thought that is not there is counted gone (${J(p11)})`);

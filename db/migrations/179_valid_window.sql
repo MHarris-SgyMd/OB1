@@ -117,6 +117,9 @@ CREATE TABLE IF NOT EXISTS ob1_window_queue (
   queued_at  timestamptz NOT NULL DEFAULT now()
 );
 
+-- The pass deletes every row naming a thought it takes (review pass 3).
+CREATE INDEX IF NOT EXISTS ob1_window_queue_thought ON ob1_window_queue (thought_id);
+
 COMMENT ON TABLE ob1_window_queue IS
   'The thoughts whose valid window may have moved (SMD-2011): a row per pointer set, moved, cleared or deleted onto the thought, or a move of a pointed-at thought''s start, written by the trigger thoughts_window_queue as the writer. No unique key, so a writer never waits on another''s row; repeats are one thought to the pass. ob1_close_windows takes rows FOR UPDATE SKIP LOCKED and deletes them as taken, queueing a thought again when its row is held. thought_id is not a foreign key: a thought deleted since is counted gone. Migration 179 / SMD-2011.';
 
@@ -210,6 +213,8 @@ DECLARE
   v_new      timestamptz;
   v_source   text;
   v_ev       uuid;
+  v_first    jsonb;   -- each id's earliest queued_at among the rows taken
+  v_actor    text := current_setting('ob1.actor', true);
   n_closed   integer := 0;
   n_reopened integer := 0;
   n_moved    integer := 0;
@@ -227,9 +232,33 @@ BEGIN
   WITH taken AS (
     DELETE FROM ob1_window_queue q
      WHERE q.id IN (SELECT w.id FROM ob1_window_queue w ORDER BY w.id LIMIT p_limit FOR UPDATE SKIP LOCKED)
-    RETURNING q.thought_id
+    RETURNING q.thought_id, q.queued_at
   )
-  SELECT count(*), array_agg(DISTINCT thought_id) INTO v_rows, v_ids FROM taken;
+  SELECT count(*), array_agg(DISTINCT thought_id),
+         (SELECT jsonb_object_agg(f.thought_id, f.first) FROM (SELECT thought_id, min(queued_at) AS first FROM taken GROUP BY thought_id) f)
+    INTO v_rows, v_ids, v_first FROM taken;
+  -- Every other row naming a thought taken, deleted with it: the pass reads
+  -- each thought whole, so its repeats behind the limit are the same work. A
+  -- delete cascade queues the thought it removed once per pointer onto it,
+  -- and without this the rows after them waited through every repeat (review
+  -- pass 3: 100,000 repeats, a window behind them closed 201 calls later).
+  -- SKIP LOCKED again: a row another pass holds stays its.
+  WITH dup AS (
+    DELETE FROM ob1_window_queue q
+     WHERE q.id IN (SELECT w.id FROM ob1_window_queue w WHERE w.thought_id = ANY (v_ids) FOR UPDATE SKIP LOCKED)
+    RETURNING q.thought_id, q.queued_at
+  )
+  SELECT v_rows + count(*),
+         COALESCE(v_first, '{}'::jsonb) || COALESCE((SELECT jsonb_object_agg(d.thought_id, d.first) FROM (SELECT thought_id, min(queued_at) AS first FROM dup GROUP BY thought_id) d
+                                                    WHERE NOT COALESCE(v_first, '{}'::jsonb) ? d.thought_id::text OR d.first < (v_first->>d.thought_id::text)::timestamptz), '{}'::jsonb)
+    INTO v_rows, v_first FROM dup;
+  -- ob1:window-pass-marks-its-events — a CONTRACT SENTINEL, not prose (the
+  -- 014 convention); test-schema [162] reads it. The pass's events are its
+  -- own: background 'windows' over whatever actor the caller set, so a pass
+  -- run by hand neither moves updated_at nor wakes sleep (review pass 3).
+  -- Restored before the return.
+  PERFORM set_config('ob1.actor',
+    (COALESCE(CASE WHEN v_actor ~ '^\s*\{' THEN v_actor::jsonb END, '{}'::jsonb) || '{"background": "windows"}'::jsonb)::text, true);
 
   FOREACH v_id IN ARRAY COALESCE(v_ids, '{}'::uuid[]) LOOP
     -- ob1:window-pass-waits-on-no-row — a CONTRACT SENTINEL, not prose (the
@@ -242,7 +271,10 @@ BEGIN
        FOR NO KEY UPDATE SKIP LOCKED;
     IF NOT FOUND THEN
       IF EXISTS (SELECT 1 FROM thoughts t WHERE t.id = v_id) THEN
-        INSERT INTO ob1_window_queue (thought_id) VALUES (v_id);
+        -- Queued again at the time it was first queued, so preflight's age
+        -- reads a row held for ever as old (review pass 3).
+        INSERT INTO ob1_window_queue (thought_id, queued_at)
+        VALUES (v_id, COALESCE((v_first->>v_id::text)::timestamptz, now()));
         n_held := n_held + 1;
       ELSE
         n_gone := n_gone + 1;
@@ -256,8 +288,8 @@ BEGIN
       n_same := n_same + 1;
       CONTINUE;
     END IF;
-    -- An event of its own, under the caller's ob1.actor (sleep marks it
-    -- background), projected at once: 060's check holds the row to it.
+    -- An event of its own, under the caller's ob1.actor with the pass's
+    -- background mark, projected at once: 060's check holds the row to it.
     v_ev := ob1_append_thought_event(v_id, 'update', v_source,
               jsonb_build_object('valid_until', jsonb_build_object('before', v_cur, 'after', v_new)), NULL);
     PERFORM ob1_project_thought_event(v_ev);
@@ -269,6 +301,7 @@ BEGIN
       n_moved := n_moved + 1;
     END IF;
   END LOOP;
+  PERFORM set_config('ob1.actor', COALESCE(v_actor, ''), true);
 
   RETURN jsonb_build_object(
     'taken',     COALESCE(v_rows, 0),
@@ -284,7 +317,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION ob1_close_windows(integer) IS
-  'The window pass (SMD-2011): takes up to p_limit rows of ob1_window_queue (1 to 10000, default 500; FOR UPDATE SKIP LOCKED, deleted as taken), and for each thought named locks its row FOR NO KEY UPDATE SKIP LOCKED — one another transaction holds is queued again (held), one gone is counted (gone) — and, when ob1_window_close_of differs from its valid_until, appends an update event with diff {valid_until: {before, after}} under the caller''s ob1.actor and projects it. Returns {taken, thoughts, closed, reopened, moved, unchanged, gone, held, queued}: queued is what the queue holds after. Waits on no thought''s row. db/sleep.ts runs it with its writes marked background. Migration 179 / SMD-2011.';
+  'The window pass (SMD-2011): takes up to p_limit rows of ob1_window_queue (1 to 10000, default 500; FOR UPDATE SKIP LOCKED, deleted as taken, with every other row naming a thought taken), its events marked background ''windows'' over the caller''s ob1.actor (restored after), and for each thought named locks its row FOR NO KEY UPDATE SKIP LOCKED — one another transaction holds is queued again at its first queued_at (held), one gone is counted (gone) — and, when ob1_window_close_of differs from its valid_until, appends an update event with diff {valid_until: {before, after}} under the caller''s ob1.actor and projects it. Returns {taken, thoughts, closed, reopened, moved, unchanged, gone, held, queued}: queued is what the queue holds after. Waits on no thought''s row. db/sleep.ts runs it with its writes marked background. Migration 179 / SMD-2011.';
 
 -- ---------------------------------------------------------------------------
 -- 5. The projector (060's, carried whole): the window from the diff.

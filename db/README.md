@@ -3187,7 +3187,10 @@ cleared pointer reopens it, but not inside the write that moves the pointer:
 the row trigger `thoughts_window_queue` queues the older thought in
 `ob1_window_queue`, and `ob1_close_windows`, which `sleep.ts` runs at each
 idle poll and each period's start, closes or reopens each queued window as an
-update event of its own, marked background and carrying no key's name. That
+update event of its own, marked background (by the pass itself, whatever
+actor its caller set) and carrying no key's name; it takes every queued row
+naming a thought it takes, and queues a thought whose row another
+transaction holds again at the time it was first queued. That
 event leaves the row's `updated_at`, so a client's `if_unchanged_since` does
 not read stale for it (a raw or stated window write moves it, as any edit
 does); it does move the thought's newest audit seq, so SMD-3900's revalidate
