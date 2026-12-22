@@ -13,9 +13,9 @@
 
 import { readFileSync } from "node:fs";
 import pg from "pg";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { EMBEDDING_MODEL } from "../config.mjs";
-import { EXTRACTION_TRIGGER_WRITES, grantStatements } from "../grants.mjs";
+import { EXTRACTION_TRIGGER_WRITES, grantPresenceSql, grantStatements, grantedObjects, NAMED_ONLY_GRANT_GROUPS, PLAIN_GRANT_GROUPS, ROLE_GRANT_GROUPS, ROLE_GRANTS } from "../grants.mjs";
 import { stripSqlComments } from "../sql-rules.mjs";
 import { join } from "node:path";
 import { COLUMN_COMMENT_SQL, FUNCTION_COMMENT_SQL, TABLE_COMMENT_SQL } from "../test-support.ts";
@@ -6493,6 +6493,350 @@ console.log("\n[162] Migration 179: a thought's valid window on its row — vali
       `the migration queues every thought a pointer names, and on a brain already passed a re-apply moves no window (${targets.length} named, ${inQueue.length} queued; ${J(p12)})`);
   } catch (e) {
     assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  }
+}
+
+console.log("\n[163] Migration 180: coordinator runs (SMD-5500) — two tables, commented naming the file, PUBLIC holding nothing and no group but `runs` granting either; a run opened open, its input written with its first handle live and its id the one the run's digest was taken from; a handle spent once (stamping the run's fetched_at) or replaced; what made a run never changes; an open run's input and row not deleted; closing a run deletes its input in the same statement, a run closes once and after it records only the end's report, moving forward, and the failing node's name, once; an open run past its deadline only closed; no input for a closed run; a child run an open root's, of another plugin, with its caller and class and a deadline within the parent's; a service principal alone keyless; a task's run background; a failure a code's and a name's shape; a child named before its parent, or an input before its run, in one statement refused; no time in the future or infinite, none out of order, and fetched_at a spent handle's time however written; a close and an input's write refused above READ COMMITTED; a run bound within its key's scope, a hook's bound capture and a child's no wider than its parent's; a spent run not closed unavailable; TRUNCATE refused on both; retention deleting the closed runs past it, a root with its children; a role granted the `runs` group opening, spending, closing and pruning on its own privileges; a re-apply keeping every row");
+{
+  // By name, not number: main may take the number.
+  const file = files.find((f) => /^\d{3}_coordinator_runs\.sql$/.test(f)) ?? "no NNN_coordinator_runs.sql";
+  const NUM = file.slice(0, 3);
+  const hex = (b: Buffer) => b.toString("hex");
+  const sha = (b: Buffer) => createHash("sha256").update(b).digest();
+  const KEY = createHash("sha256").update("[163] key", "utf8").digest("hex");
+  type Run = { id: Buffer; digest: string };
+  const newRun = (): Run => { const id = randomBytes(16); return { id, digest: hex(sha(id)) }; };
+  // A run's row: an operation of professional-crm called with a write key, live, a minute's deadline, unless `o` says else.
+  const open = (r: Run, o: Record<string, string | null> = {}) => {
+    const v: Record<string, string | null> = { caller_name: "[163] caller", caller_scope: "write", caller_key_sha256: KEY, plugin: "professional-crm",
+      declaration_kind: "operation", declaration: "add_contact", bound: "write", class: "live", parent: null, state: "open", ...o };
+    return refused(
+      `INSERT INTO coordinator_runs (id_sha256, caller_name, caller_scope, caller_key_sha256, plugin, declaration_kind, declaration, bound, class, parent_sha256, state, deadline, opened_at)
+       VALUES (decode($1, 'hex'), $2, $3, $4, $5, $6, $7, $8, $9, decode($10, 'hex'), $11, ${o.deadline ?? "now() + interval '1 minute'"}, ${o.opened_at ?? "now()"})`,
+      [r.digest, v.caller_name, v.caller_scope, v.caller_key_sha256, v.plugin, v.declaration_kind, v.declaration, v.bound, v.class, v.parent, v.state]);
+  };
+  const input = (r: Run, handle: Buffer = randomBytes(16), id: Buffer = r.id) => refused(
+    `INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256) VALUES (decode($1, 'hex'), decode($2, 'hex'), $3::jsonb, decode($4, 'hex'))`,
+    [r.digest, hex(id), JSON.stringify({ name: "[163] a contact" }), hex(sha(handle))]);
+  const runRow = async (r: Run) => one<{ state: string; fetched_at: string | null; ended_at: string | null; closed_at: string | null; failure_node: string | null }>(
+    `SELECT state, fetched_at::text, ended_at::text, closed_at::text, failure_node FROM coordinator_runs WHERE id_sha256 = decode($1, 'hex')`, [r.digest]);
+  const inputs = async (r: Run) => (await one<{ n: number }>(`SELECT count(*)::int AS n FROM coordinator_run_inputs WHERE run_sha256 = decode($1, 'hex')`, [r.digest])).n;
+  const run = (sql: string, r: Run) => refused(sql.replace(/\$RUN/g, `decode('${r.digest}', 'hex')`));
+  const close = (r: Run, state = "succeeded", extra = "") => run(`UPDATE coordinator_runs SET state = '${state}', closed_at = greatest(now(), opened_at)${extra} WHERE id_sha256 = $RUN`, r);
+  const J = (x: unknown) => JSON.stringify(x);
+  const ROLES = ["ob1_163_runs", "ob1_163_others"];
+  try {
+    // The shape: two tables and five functions, each commented naming the file; the sentinels in the guard and the close.
+    const tables = await q<{ t: string; c: string | null }>(`SELECT c.relname AS t, obj_description(c.oid, 'pg_class') AS c FROM pg_class c WHERE c.relname IN ('coordinator_runs', 'coordinator_run_inputs') AND c.relkind = 'r' ORDER BY 1`);
+    const fns = await q<{ n: string; c: string | null }>(`SELECT p.oid::regprocedure::text AS n, obj_description(p.oid, 'pg_proc') AS c FROM pg_proc p WHERE p.proname IN ('ob1_coordinator_runs_guard', 'ob1_coordinator_run_closed', 'ob1_coordinator_run_inputs_guard', 'ob1_coordinator_run_fetched', 'prune_coordinator_runs') ORDER BY 1`);
+    const triggers = (await q<{ t: string }>(`SELECT tgname AS t FROM pg_trigger WHERE tgrelid IN ('coordinator_runs'::regclass, 'coordinator_run_inputs'::regclass) AND NOT tgisinternal ORDER BY 1`)).map((r) => r.t);
+    const comment = new RegExp(`Migration ${NUM} / SMD-5500\\.$`);
+    assert(tables.length === 2 && tables.every((r) => comment.test(r.c ?? "")) && fns.length === 5 && fns.every((r) => comment.test(r.c ?? ""))
+        && (await src("ob1_coordinator_runs_guard()")).includes("ob1:run-closes-once") && (await src("ob1_coordinator_run_closed()")).includes("ob1:run-input-goes-with-close")
+        && J(triggers) === J(["coordinator_run_inputs_fetched", "coordinator_run_inputs_guard", "coordinator_run_inputs_no_truncate", "coordinator_runs_guard", "coordinator_runs_input_goes", "coordinator_runs_no_truncate"]),
+      `two tables and five functions, each commented naming migration ${NUM}; the guard carrying ob1:run-closes-once and the close ob1:run-input-goes-with-close; six triggers (${tables.length} ${fns.length} ${J(triggers)})`);
+
+    // PUBLIC holds nothing on either table, and no group but `runs` lists either; a plain --grant leaves `runs` out.
+    const plainLeaves = !PLAIN_GRANT_GROUPS.includes("runs") && J(NAMED_ONLY_GRANT_GROUPS) === J(["runs"]) && PLAIN_GRANT_GROUPS.length === ROLE_GRANT_GROUPS.length - 1;
+    assert(plainLeaves, `a plain --grant issues every group but runs, which --groups must name (${J(NAMED_ONLY_GRANT_GROUPS)})`);
+    const publicHeld = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM pg_class c, aclexplode(c.relacl) a WHERE c.relname IN ('coordinator_runs', 'coordinator_run_inputs') AND a.grantee = 0`)).n;
+    const listing = Object.entries(ROLE_GRANTS).filter(([, rows]) => rows.some((g) => g.table === "coordinator_runs" || g.table === "coordinator_run_inputs")).map(([g]) => g);
+    assert(publicHeld === 0 && J(listing) === J(["runs"]), `PUBLIC holds nothing on either table, and only the runs group lists them (${publicHeld}, ${J(listing)})`);
+
+    // A run opened open; its input written with its first handle live, its id the one the digest was taken from.
+    const A = newRun(), handleA = randomBytes(16);
+    const opened = await open(A);
+    const wrongId = await input(A, randomBytes(16), randomBytes(16));
+    const noRun = await input(newRun());
+    const firstSpent = await refused(`INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256, handle_spent_at) VALUES (decode($1, 'hex'), decode($2, 'hex'), '{}'::jsonb, decode($3, 'hex'), now())`, [A.digest, hex(A.id), hex(sha(randomBytes(16)))]);
+    const wrote = await input(A, handleA);
+    const openedClosed = await open(newRun(), { state: "succeeded" });
+    assert(opened === "" && wrote === "" && /coordinator_run_inputs_id/.test(wrongId) && /an input is written for a run already opened/.test(noRun) && /written with its first handle, live/.test(firstSpent)
+        && /opened open, with nothing of its end/.test(openedClosed),
+      `a run opened open and its input written with its first handle live; an input whose id is not the one the run's digest was taken from refused by coordinator_run_inputs_id, one for no run refused by the guard (a foreign key's check waits for the statement's end), one with its handle spent refused, a run opened closed refused (${wrongId.slice(0, 80)} | ${noRun.slice(0, 60)} | ${openedClosed.slice(0, 60)})`);
+
+    // A handle spent once, stamping the run's fetched_at; spent again refused; replaced by a new live one, counted.
+    const spent = await run(`UPDATE coordinator_run_inputs SET handle_spent_at = now() WHERE run_sha256 = $RUN`, A);
+    const fetched = (await runRow(A)).fetched_at;
+    // Spent again at a time no rule but spend-once refuses (later than the first, not in the future).
+    const spentTwice = await run(`UPDATE coordinator_run_inputs SET handle_spent_at = clock_timestamp() WHERE run_sha256 = $RUN`, A);
+    const miscounted = await run(`UPDATE coordinator_run_inputs SET handle_sha256 = decode('${hex(sha(randomBytes(16)))}', 'hex'), handle_made_at = now(), handle_spent_at = NULL, handles_made = 3 WHERE run_sha256 = $RUN`, A);
+    const replaced = await run(`UPDATE coordinator_run_inputs SET handle_sha256 = decode('${hex(sha(randomBytes(16)))}', 'hex'), handle_made_at = now(), handle_spent_at = NULL, handles_made = 2 WHERE run_sha256 = $RUN`, A);
+    const spentAgain = await run(`UPDATE coordinator_run_inputs SET handle_spent_at = clock_timestamp() WHERE run_sha256 = $RUN`, A);
+    const fetchedAfter = (await runRow(A)).fetched_at;
+    const inputMoved = await run(`UPDATE coordinator_run_inputs SET input = '{"name": "[163] another"}'::jsonb WHERE run_sha256 = $RUN`, A);
+    assert(spent === "" && fetched !== null && /changes only to spend its handle, once, or to replace it/.test(spentTwice) && /changes only to spend/.test(miscounted)
+        && replaced === "" && spentAgain === "" && fetchedAfter === fetched && /input and id never change/.test(inputMoved),
+      `a handle spent once stamps the run's fetched_at; spent again refused; replaced by a new live one counted 2 (3 refused), whose spend leaves fetched_at at the first; the input never changes (${spentTwice.slice(0, 60)} | ${fetched} ${fetchedAfter})`);
+
+    // What made a run never changes; an open run's input and row are not deleted.
+    const moved = await Promise.all(["caller_name = '[163] other'", "deadline = deadline + interval '1 hour'", "bound = 'read'", "fetched_at = now() + interval '1 second'"]
+      .map((set) => run(`UPDATE coordinator_runs SET ${set} WHERE id_sha256 = $RUN`, A)));
+    const delInput = await run(`DELETE FROM coordinator_run_inputs WHERE run_sha256 = $RUN`, A);
+    const delRun = await run(`DELETE FROM coordinator_runs WHERE id_sha256 = $RUN`, A);
+    assert(moved.every((m) => /what made a run never changes, its fetch time is set once, to a spent handle's/.test(m)) && /open run's input is not deleted/.test(delInput) && /open run's row is not deleted/.test(delRun),
+      `the caller, the deadline, the bound and a set fetched_at never change; an open run's input and row are not deleted (${moved.map((m) => m.slice(0, 30)).join(" | ")})`);
+
+    // Closing deletes the input in the same statement; a run closes once; after it, the end's report only forward and the node's name once.
+    const closed = await close(A, "failed", ", failure_code = 'OUTPUT_SCHEMA'");
+    const afterClose = await runRow(A), left = await inputs(A);
+    const twice = await close(A, "succeeded");
+    const ended = await run(`UPDATE coordinator_runs SET ended_at = now() WHERE id_sha256 = $RUN`, A);
+    const node = await run(`UPDATE coordinator_runs SET failure_node = 'Fetch the input' WHERE id_sha256 = $RUN`, A);
+    const endedAgain = await run(`UPDATE coordinator_runs SET ended_at = ended_at - interval '1 second' WHERE id_sha256 = $RUN`, A);
+    const nodeAgain = await run(`UPDATE coordinator_runs SET failure_node = 'Another node' WHERE id_sha256 = $RUN`, A);
+    const codeAfter = await run(`UPDATE coordinator_runs SET failure_code = 'OTHER' WHERE id_sha256 = $RUN`, A);
+    const inputAfter = await input(A);
+    assert(closed === "" && afterClose.state === "failed" && afterClose.closed_at !== null && left === 0 && /closes once/.test(twice) && ended === "" && node === ""
+        && [endedAgain, nodeAgain, codeAfter].every((m) => /closes once/.test(m)) && /only for an open run within its deadline/.test(inputAfter),
+      `closing deletes the input in the same statement (${left} left); a run closes once; after it the end's report is recorded and not moved back, the failing node's name recorded once, and nothing else; no input is written for a closed run (${twice.slice(0, 60)} | ${inputAfter.slice(0, 60)})`);
+
+    // Past its deadline (by the clock), an open run can only be closed: a spend, a replace, an end's report alone, refused; the close takes its input.
+    const P = newRun();
+    await open(P, { deadline: "clock_timestamp() + interval '1500 milliseconds'" });
+    const pInput = await input(P);
+    await new Promise((r) => setTimeout(r, 1800));
+    const pSpend = await run(`UPDATE coordinator_run_inputs SET handle_spent_at = now() WHERE run_sha256 = $RUN`, P);
+    const pEnded = await run(`UPDATE coordinator_runs SET ended_at = now() WHERE id_sha256 = $RUN`, P);
+    const pReplace = await run(`UPDATE coordinator_run_inputs SET handle_sha256 = decode('${hex(sha(randomBytes(16)))}', 'hex'), handles_made = 2 WHERE run_sha256 = $RUN`, P);
+    const pClose = await close(P, "outcome_unknown", ", ended_at = now()");
+    assert(pInput === "" && /only for an open run within its deadline/.test(pSpend) && /past its deadline can only be closed/.test(pEnded) && /only for an open run within its deadline/.test(pReplace)
+        && pClose === "" && (await inputs(P)) === 0 && (await runRow(P)).ended_at !== null,
+      `past its deadline an open run can only be closed: a spend, a replace and an end's report alone refused; its close (with the end's report) taking the input (${pSpend.slice(0, 60)} | ${pEnded.slice(0, 60)})`);
+
+    // A child run: an open root's, an operation of another plugin, with its parent's caller and class and a deadline within the parent's; it closes after its parent did.
+    const R = newRun(), C = newRun();
+    await open(R, { deadline: "now() + interval '1 minute'" });
+    const child = (o: Record<string, string | null>) => open(newRun(), { parent: R.digest, plugin: "job-hunt", deadline: "now() + interval '30 seconds'", ...o });
+    const ownPlugin = await child({ plugin: "professional-crm" });
+    const hookChild = await child({ declaration_kind: "hook", declaration: "events", class: "background", caller_name: "hook:job-hunt", caller_key_sha256: null, caller_scope: "capture", bound: "capture" });
+    const otherCaller = await child({ caller_name: "[163] someone else" });
+    const otherClass = await child({ class: "background" });
+    const later = await child({ deadline: "now() + interval '2 minutes'" });
+    const good = await open(C, { parent: R.digest, plugin: "job-hunt", deadline: "now() + interval '30 seconds'" });
+    const grandchild = await open(newRun(), { parent: C.digest, plugin: "slack-capture", deadline: "now() + interval '20 seconds'" });
+    await close(R, "succeeded");
+    const ofClosed = await child({});
+    const childAfter = await close(C, "succeeded");
+    assert(childAfter === "" && (await runRow(C)).state === "succeeded" && [ownPlugin, hookChild].every((m) => /an operation of another plugin/.test(m)) && [otherCaller, otherClass, later].every((m) => /carries its parent's caller and class/.test(m))
+        && good === "" && /cannot open another \(the depth is two\)/.test(grandchild) && /parent is open and within its deadline/.test(ofClosed),
+      `a child run of its own plugin, or a hook, refused; another caller, another class or a later deadline refused; a good child opened; its own child refused (the depth is two); a child of a closed parent refused, and the good child closes after its parent did (${ownPlugin.slice(0, 50)} | ${grandchild.slice(0, 50)} | ${ofClosed.slice(0, 50)})`);
+
+    // A service principal alone holds no key digest; a task's run is background; a failure holds a code's and a name's shape.
+    const shapes = await Promise.all([
+      open(newRun(), { caller_name: "hook:slack-capture", caller_scope: "capture", plugin: "slack-capture", declaration_kind: "hook", declaration: "events", bound: "capture", class: "background", caller_key_sha256: null }),
+      open(newRun(), { caller_name: "hook:slack-capture", caller_scope: "capture", plugin: "slack-capture", declaration_kind: "hook", declaration: "events", bound: "capture", class: "background", caller_key_sha256: KEY }),
+      open(newRun(), { caller_key_sha256: null }),
+      open(newRun(), { caller_name: "task:import", caller_key_sha256: null, plugin: "import", declaration_kind: "task", declaration: "nightly", class: "live" }),
+    ]);
+    const F = newRun();
+    await open(F);
+    const failures = [await close(F, "refused"), await close(F, "failed", ", failure_code = 'not a code'"), await close(F, "succeeded", ", failure_node = 'A node'"), await close(F, "failed", ", failure_node = ' padded'")];
+    assert(shapes[0] === "" && [shapes[1], shapes[2]].every((m) => /coordinator_runs_caller/.test(m)) && /coordinator_runs_class/.test(shapes[3]) && failures.every((m) => /coordinator_runs_failure/.test(m)),
+      `hook:<plugin> opens keyless; with a key, or a key's name without one, refused by coordinator_runs_caller; a task's live run refused by coordinator_runs_class; a refusal with no code, a code not a code's shape, a node on a success or padded refused by coordinator_runs_failure (${[...shapes, ...failures].map((m) => m.match(/"(coordinator_runs_[a-z]+)"/)?.[1] ?? m.slice(0, 40)).join(" | ")})`);
+    await close(F, "succeeded");
+
+    // Review pass 1's attacks, each refused.
+    // A multi-row INSERT naming a child before its parent: the parent must be a run already opened.
+    {
+      const P1 = newRun(), C1 = newRun();
+      const childFirst = await refused(
+        `INSERT INTO coordinator_runs (id_sha256, caller_name, caller_scope, caller_key_sha256, plugin, declaration_kind, declaration, bound, class, deadline, parent_sha256)
+         VALUES (decode($1, 'hex'), '[163] caller', 'write', $3, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute', decode($2, 'hex')),
+                (decode($2, 'hex'), '[163] caller', 'write', $3, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute', NULL)`, [C1.digest, P1.digest, KEY]);
+      const parentFirst = await refused(
+        `INSERT INTO coordinator_runs (id_sha256, caller_name, caller_scope, caller_key_sha256, plugin, declaration_kind, declaration, bound, class, deadline, parent_sha256)
+         VALUES (decode($2, 'hex'), '[163] caller', 'write', $3, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute', NULL),
+                (decode($1, 'hex'), '[163] caller', 'write', $3, 'job-hunt', 'operation', 'add_contact', 'write', 'live', now() + interval '30 seconds', decode($2, 'hex'))`, [C1.digest, P1.digest, KEY]);
+      // A run and its input in one statement, the input first: the run must already be opened.
+      const R1 = newRun();
+      const cte = await refused(
+        `WITH r AS (INSERT INTO coordinator_runs (id_sha256, caller_name, caller_scope, caller_key_sha256, plugin, declaration_kind, declaration, bound, class, deadline)
+           VALUES (decode($1, 'hex'), '[163] caller', 'write', $2, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute') RETURNING 1)
+         INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256) VALUES (decode($1, 'hex'), decode($3, 'hex'), '{}'::jsonb, decode($4, 'hex'))`,
+        [R1.digest, KEY, hex(R1.id), hex(sha(randomBytes(16)))]);
+      assert(/a child run's parent is a run already opened/.test(childFirst) && parentFirst === "" && /an input is written for a run already opened/.test(cte),
+        `a child named before its parent in one INSERT is refused, the parent first opens both; a run's input written in the statement that opens the run is refused (${childFirst.slice(0, 70)} | ${cte.slice(0, 70)})`);
+      await close({ id: C1.id, digest: C1.digest }, "succeeded");
+      await close({ id: P1.id, digest: P1.digest }, "succeeded");
+    }
+    // Times: no run opened past its deadline or in the future; fetched_at the trigger's alone; no spend, handle, close or end in the future.
+    {
+      const T = newRun();
+      await open(T);
+      await input(T);
+      const times = [
+        await open(newRun(), { opened_at: "'2000-01-01'", deadline: "'2000-01-02'" }),
+        await open(newRun(), { opened_at: "now() + interval '1 hour'", deadline: "now() + interval '2 hours'" }),
+        await run(`UPDATE coordinator_runs SET fetched_at = now() WHERE id_sha256 = $RUN`, T),
+        await run(`UPDATE coordinator_run_inputs SET handle_spent_at = now() + interval '1 hour' WHERE run_sha256 = $RUN`, T),
+        await run(`UPDATE coordinator_runs SET ended_at = now() + interval '1 hour' WHERE id_sha256 = $RUN`, T),
+        await run(`UPDATE coordinator_runs SET state = 'succeeded', closed_at = now() + interval '1 hour' WHERE id_sha256 = $RUN`, T),
+      ];
+      const fetchedNull = (await runRow(T)).fetched_at === null;
+      // The end's report moves forward while the run is open, never back.
+      const e1 = await run(`UPDATE coordinator_runs SET ended_at = clock_timestamp() WHERE id_sha256 = $RUN`, T);
+      const e2 = await run(`UPDATE coordinator_runs SET ended_at = clock_timestamp() WHERE id_sha256 = $RUN`, T);
+      const eBack = await run(`UPDATE coordinator_runs SET ended_at = ended_at - interval '1 minute' WHERE id_sha256 = $RUN`, T);
+      // The input compared as text: 1 written as 1.00 is a change (T2's, below; jsonb's equality takes them as one value).
+      const T2 = newRun();
+      await open(T2);
+      await refused(`INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256) VALUES (decode($1, 'hex'), decode($2, 'hex'), '{"n": 1}'::jsonb, decode($3, 'hex'))`, [T2.digest, hex(T2.id), hex(sha(randomBytes(16)))]);
+      const numeric = await run(`UPDATE coordinator_run_inputs SET input = '{"n": 1.00}'::jsonb, handle_spent_at = now() WHERE run_sha256 = $RUN`, T2);
+      assert(/opened before its deadline, and not in the future/.test(times[0]) && /opened before its deadline, and not in the future/.test(times[1])
+          && /fetch time is set once, to a spent handle's/.test(times[2]) && /neither in the future/.test(times[3])
+          && /not recorded in the future/.test(times[4]) && /not recorded in the future/.test(times[5]) && fetchedNull
+          && e1 === "" && e2 === "" && /its end only moves forward/.test(eBack) && /input and id never change/.test(numeric),
+        `a run opened past its deadline or in the future, a direct fetched_at, a spend, an end or a close in the future each refused, fetched_at still unset; the end's report moves forward and not back; an input rewritten 1 to 1.00 refused (${times.map((m) => m.slice(13, 60)).join(" | ")} | ${numeric.slice(0, 60)})`);
+      await close(T, "succeeded");
+      await close(T2, "succeeded");
+    }
+    // Under REPEATABLE READ (or SERIALIZABLE) a close and an input's write are refused: the close would miss an input committed after its snapshot.
+    {
+      const I = newRun();
+      await open(I);
+      const rr = async (sql: string) => { try { await db.transaction(async (tx) => { await tx.exec(`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ`); await tx.query(sql); }); return ""; } catch (e) { return (e as Error).message.split("\n")[0]; } };
+      const rrInput = await rr(`INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256) VALUES (decode('${I.digest}', 'hex'), decode('${hex(I.id)}', 'hex'), '{}'::jsonb, decode('${hex(sha(randomBytes(16)))}', 'hex'))`);
+      const rrClose = await rr(`UPDATE coordinator_runs SET state = 'failed', closed_at = now() WHERE id_sha256 = decode('${I.digest}', 'hex')`);
+      assert(/written under READ COMMITTED; this transaction is REPEATABLE READ/.test(rrInput) && /closed under READ COMMITTED; this transaction is REPEATABLE READ/.test(rrClose) && (await runRow(I)).state === "open",
+        `under REPEATABLE READ an input's write and a close are refused, naming READ COMMITTED (${rrInput.slice(0, 70)} | ${rrClose.slice(0, 70)})`);
+      await close(I, "succeeded");
+    }
+    // The record's callers: a hook's or a task's run is a root of its own plugin's service principal; a keyless caller is background; a hook's run is bound capture; a child's bound no wider.
+    {
+      const callers = [
+        await open(newRun(), { caller_name: "[163] caller", plugin: "import", declaration_kind: "task", declaration: "nightly", class: "background" }),
+        await open(newRun(), { caller_name: "hook:other-plugin", caller_key_sha256: null, caller_scope: "capture", plugin: "slack-capture", declaration_kind: "hook", declaration: "events", bound: "capture", class: "background" }),
+        await open(newRun(), { caller_name: "task:import", caller_key_sha256: null, plugin: "professional-crm", class: "live" }),
+      ];
+      const RB = newRun();
+      await open(RB, { bound: "read", caller_scope: "read" });
+      const wider = await open(newRun(), { parent: RB.digest, plugin: "job-hunt", bound: "write", caller_scope: "read", deadline: "now() + interval '30 seconds'" });
+      const same = await open(newRun(), { parent: RB.digest, plugin: "job-hunt", bound: "read", caller_scope: "read", deadline: "now() + interval '30 seconds'" });
+      const RW = newRun();
+      await open(RW);
+      const narrower = await open(newRun(), { parent: RW.digest, plugin: "job-hunt", bound: "capture", deadline: "now() + interval '30 seconds'" });
+      const serviceOp = await open(newRun(), { caller_name: "hook:slack-capture", caller_key_sha256: null, caller_scope: "capture", plugin: "professional-crm", bound: "capture", class: "background" });
+      const hookWrite = await open(newRun(), { caller_name: "hook:slack-capture", caller_key_sha256: null, caller_scope: "capture", plugin: "slack-capture", declaration_kind: "hook", declaration: "events", bound: "write", class: "background" });
+      assert(/coordinator_runs_bound/.test(hookWrite), `a hook's run bound write is refused by coordinator_runs_bound: a hook's run is bound capture (${hookWrite.match(/"(coordinator_runs_[a-z]+)"/)?.[1] ?? hookWrite.slice(0, 60)})`);
+      assert(callers.slice(0, 2).every((m) => /coordinator_runs_declaration/.test(m)) && /coordinator_runs_class/.test(callers[2]) && /bound is no wider than its parent's/.test(wider)
+          && same === "" && narrower === "" && serviceOp === "",
+        `a task opened by a key, a hook by another plugin's principal refused by coordinator_runs_declaration; a keyless live run by coordinator_runs_class; a child wider than a read parent refused, the same and narrower than write opened, a hook's handler opening another plugin's operation opened (${callers.map((m) => m.match(/"(coordinator_runs_[a-z]+)"/)?.[1] ?? m.slice(0, 40)).join(" | ")} | ${wider.slice(0, 60)})`);
+      await db.exec(`UPDATE coordinator_runs SET state = 'succeeded', closed_at = now() WHERE state = 'open' AND parent_sha256 IS NOT NULL`);
+    }
+
+    // Review pass 2: fetched_at is a spent handle's time however it is written (a temporary table's trigger reaches any
+    // trigger depth); an unavailable close after a spend; a keyed caller's run wider than its key; the end's report after
+    // the close moving forward; infinite times; a close before the fetch; a handle made before its run opened.
+    {
+      const H = newRun();
+      await open(H);
+      await input(H);
+      let forged = "";
+      try {
+        await db.transaction(async (tx) => {
+          await tx.exec(`CREATE TEMP TABLE ob1_163_poke (x int) ON COMMIT DROP`);
+          await tx.exec(`CREATE FUNCTION pg_temp.ob1_163_poke() RETURNS trigger LANGUAGE plpgsql AS $f$ BEGIN
+            UPDATE public.coordinator_runs SET fetched_at = clock_timestamp() WHERE id_sha256 = decode('${H.digest}', 'hex'); RETURN NULL; END $f$`);
+          await tx.exec(`CREATE TRIGGER ob1_163_poke AFTER INSERT ON ob1_163_poke FOR EACH ROW EXECUTE FUNCTION pg_temp.ob1_163_poke()`);
+          await tx.exec(`INSERT INTO ob1_163_poke VALUES (1)`);
+        });
+      } catch (e) { forged = (e as Error).message.split("\n")[0]; }
+      const unfetched = (await runRow(H)).fetched_at === null;
+      await run(`UPDATE coordinator_run_inputs SET handle_spent_at = clock_timestamp() WHERE run_sha256 = $RUN`, H);
+      const unavailable = await close(H, "unavailable");
+      const unknown = await close(H, "outcome_unknown");
+      // The end's report after the close: set, then forward, never back.
+      const after = [await run(`UPDATE coordinator_runs SET ended_at = clock_timestamp() WHERE id_sha256 = $RUN`, H),
+        await run(`UPDATE coordinator_runs SET ended_at = clock_timestamp() WHERE id_sha256 = $RUN`, H),
+        await run(`UPDATE coordinator_runs SET ended_at = ended_at - interval '1 second' WHERE id_sha256 = $RUN`, H)];
+      const N = newRun();
+      await open(N);
+      const neverFetched = await close(N, "unavailable", ", failure_code = 'UNAVAILABLE'");
+      const wide = await open(newRun(), { caller_scope: "read", bound: "write" });
+      const capWide = await open(newRun(), { caller_scope: "capture", bound: "read" });
+      const writeNarrow = await open(newRun(), { caller_scope: "write", bound: "read" });
+      const infinite = await open(newRun(), { deadline: "'infinity'" });
+      const E = newRun();
+      await open(E);
+      const early = await refused(`INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256, handle_made_at) VALUES (decode($1, 'hex'), decode($2, 'hex'), '{}'::jsonb, decode($3, 'hex'), now() - interval '1 hour')`,
+        [E.digest, hex(E.id), hex(sha(randomBytes(16)))]);
+      await input(E);
+      await run(`UPDATE coordinator_run_inputs SET handle_spent_at = clock_timestamp() WHERE run_sha256 = $RUN`, E);
+      const beforeFetch = await run(`UPDATE coordinator_runs SET state = 'succeeded', closed_at = opened_at WHERE id_sha256 = $RUN`, E);
+      await close(E, "succeeded", "");
+      assert(/fetch time is set once, to a spent handle's/.test(forged) && unfetched && /closes outcome_unknown or by its answer, not unavailable/.test(unavailable) && unknown === ""
+          && J(after.slice(0, 2)) === J(["", ""]) && /closes once/.test(after[2]) && neverFetched === ""
+          && /coordinator_runs_bound/.test(wide) && /coordinator_runs_bound/.test(capWide) && writeNarrow === "" && /coordinator_runs_times/.test(infinite)
+          && /made after the run opened/.test(early) && /coordinator_runs_times/.test(beforeFetch),
+        `a fetched_at written from a temporary table's trigger refused, no handle spent; after a spend an unavailable close refused by the guard and outcome_unknown closed, one never fetched closes unavailable; after the close the end's report set and moved forward, not back; a read key's run bound write, a capture key's bound read refused by coordinator_runs_bound, a write key's bound read opened; an infinite deadline and a close before the fetch refused by coordinator_runs_times; a handle made before its run opened refused (${forged.slice(0, 50)} | ${unavailable.match(/"(coordinator_runs_[a-z]+)"/)?.[1] ?? unavailable.slice(0, 40)} | ${J(after.map((m) => m.slice(0, 20)))} | ${early.slice(0, 50)})`);
+    }
+
+    // TRUNCATE refused on both, for the owner.
+    const truncs = [await refused(`TRUNCATE coordinator_run_inputs`), await refused(`TRUNCATE coordinator_runs CASCADE`)];
+    assert(/^coordinator_run_inputs: a truncation is refused/.test(truncs[0]) && /^coordinator_runs: a truncation is refused/.test(truncs[1]), `TRUNCATE is refused on both tables, each by its own trigger (the runs' with CASCADE, so the inputs' would refuse too) (${truncs.map((m) => m.slice(0, 50)).join(" | ")})`);
+
+    // Retention: runs closed more than p_days ago go, a root with its children; a root whose child closed since, open runs and recent ones stay.
+    const old = "now() - interval '11 days'";
+    const OLD1 = newRun(), OLD2 = newRun(), OLD2C = newRun(), OLD3 = newRun(), OLD3C = newRun();
+    for (const r of [OLD1, OLD2, OLD3]) await open(r, { opened_at: old, deadline: "now() + interval '1 minute'" });
+    await open(OLD2C, { parent: OLD2.digest, plugin: "job-hunt", opened_at: old, deadline: "now() + interval '30 seconds'" });
+    await open(OLD3C, { parent: OLD3.digest, plugin: "job-hunt", opened_at: old, deadline: "now() + interval '30 seconds'" });
+    for (const r of [OLD1, OLD2C, OLD2, OLD3]) await run(`UPDATE coordinator_runs SET state = 'succeeded', closed_at = now() - interval '10 days' WHERE id_sha256 = $RUN`, r);
+    const old3cClosed = await close(OLD3C, "succeeded");
+    const STILL = newRun();
+    await open(STILL);
+    const badDays = [await refused(`SELECT prune_coordinator_runs(0)`), await refused(`SELECT prune_coordinator_runs(NULL)`)];
+    const pruned = (await one<{ n: number }>(`SELECT prune_coordinator_runs(7) AS n`)).n;
+    const standing = async (r: Run) => (await one<{ n: number }>(`SELECT count(*)::int AS n FROM coordinator_runs WHERE id_sha256 = decode($1, 'hex')`, [r.digest])).n;
+    const stood = await Promise.all([OLD1, OLD2, OLD2C, OLD3, OLD3C, STILL, A].map(standing));
+    assert(old3cClosed === "" && badDays.every((m) => /at least 1/.test(m)) && pruned === 3 && J(stood) === J([0, 0, 0, 1, 1, 1, 1]),
+      `retention deletes the runs closed more than 7 days ago, a root with its child (3); a root whose child closed since stays with it, an open run and a recent one stay; 0 and NULL days refused (${pruned} ${J(stood)})`);
+
+    // A role granted the runs group opens, writes an input, spends, closes and prunes on its own privileges; one granted every other core group holds nothing on either table.
+    for (const r of ROLES) await db.exec(`DROP ROLE IF EXISTS ${r}; CREATE ROLE ${r}; GRANT USAGE ON SCHEMA public TO ${r}`);
+    for (const st of grantStatements(ROLES[0], { groups: ["runs"] })) await db.exec(st);
+    const others = ROLE_GRANT_GROUPS.filter((g) => g !== "runs" && g !== "community" && g !== "recipes");
+    const present = new Set((await q<{ name: string; present: boolean }>(grantPresenceSql(grantedObjects(others)))).filter((r) => r.present).map((r) => r.name));
+    for (const st of grantStatements(ROLES[1], { groups: others, present })) await db.exec(st);
+    const G = newRun();
+    let asRuns = "";
+    try {
+      await db.transaction(async (tx) => {
+        await tx.exec(`SET LOCAL ROLE ${ROLES[0]}`);
+        await tx.query(`INSERT INTO coordinator_runs (id_sha256, caller_name, caller_scope, caller_key_sha256, plugin, declaration_kind, declaration, bound, class, deadline)
+          VALUES (decode($1, 'hex'), '[163] caller', 'write', $2, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute')`, [G.digest, KEY]);
+        await tx.query(`INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256) VALUES (decode($1, 'hex'), decode($2, 'hex'), '{}'::jsonb, decode($3, 'hex'))`, [G.digest, hex(G.id), hex(sha(randomBytes(16)))]);
+        // Stamped by the clock, as the REST core must: the run and its handle were made at clock_timestamp() in this
+        // transaction, after its now().
+        await tx.query(`UPDATE coordinator_run_inputs SET handle_spent_at = clock_timestamp() WHERE run_sha256 = decode($1, 'hex')`, [G.digest]);
+        await tx.query(`UPDATE coordinator_runs SET state = 'succeeded', closed_at = clock_timestamp() WHERE id_sha256 = decode($1, 'hex')`, [G.digest]);
+        await tx.query(`SELECT prune_coordinator_runs(7)`);
+      });
+    } catch (e) { asRuns = (e as Error).message.split("\n")[0]; }
+    const privs = async (role: string) => (await one<{ p: string }>(
+      `SELECT string_agg(t || ':' || p, ',' ORDER BY t, p) AS p FROM unnest(ARRAY['coordinator_runs', 'coordinator_run_inputs']) t, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) p WHERE has_table_privilege($1, t, p)`, [role])).p;
+    const othersRead = await (async () => { try { let n = -1; await db.transaction(async (tx) => { await tx.exec(`SET LOCAL ROLE ${ROLES[1]}`); n = (await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM coordinator_run_inputs`)).rows[0].n; }); return String(n); } catch (e) { return (e as Error).message.split("\n")[0]; } })();
+    assert(asRuns === "" && (await runRow(G)).fetched_at !== null && (await privs(ROLES[1])) === null && /permission denied/.test(othersRead),
+      `a role granted the runs group alone opens, writes an input, spends, closes and prunes; one granted every other core group holds no privilege on either table and is refused reading the inputs (${asRuns || "ran"} | ${othersRead})`);
+
+    // A re-apply keeps every row: an open run and its input as they were.
+    const K = newRun();
+    await open(K);
+    await input(K);
+    const snapshot = async () => J([await q(`SELECT encode(id_sha256, 'hex') AS id, state, fetched_at::text, closed_at::text FROM coordinator_runs ORDER BY seq`),
+      await q(`SELECT encode(run_sha256, 'hex') AS id, input, handles_made, handle_spent_at::text FROM coordinator_run_inputs ORDER BY 1`)]);
+    const before = await snapshot();
+    let reapplied: string;
+    try { reapplied = await reapply(file); } catch (e) { reapplied = `threw: ${(e as Error).message}`; }
+    assert(reapplied === file && (await snapshot()) === before && (await functionsNamed("prune_coordinator_runs")) === 1,
+      `a re-apply keeps every run and input as it was, one form of prune_coordinator_runs (${reapplied.slice(0, 80)})`);
+  } catch (e) {
+    assert(false, `the section ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    await db.exec(`UPDATE coordinator_runs SET state = 'outcome_unknown', closed_at = greatest(now(), opened_at) WHERE state = 'open'`).catch(() => undefined);
+    await db.exec(`DELETE FROM coordinator_runs WHERE state <> 'open'`).catch(() => undefined);
+    for (const r of ROLES) await db.exec(`DROP OWNED BY ${r}; DROP ROLE IF EXISTS ${r}`).catch(() => undefined);
   }
 }
 

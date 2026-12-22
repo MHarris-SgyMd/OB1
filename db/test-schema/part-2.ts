@@ -2529,7 +2529,7 @@ console.log("\n[53] A role migrate.ts --grant set up runs the entity writer (an 
   const present = new Set((await q<{ name: string; present: boolean }>(grantPresenceSql(grantedObjects()))).filter((r) => r.present).map((r) => r.name));
   for (const s of [`GRANT USAGE ON SCHEMA public TO "${ROLE}";`, ...grantStatements(ROLE, { present })]) await db.exec(s);
   const notHeld = (await q<{ name: string; privilege: string; held: boolean }>(grantVerifySql(ROLE, mergedGrants(undefined, present)))).filter((r) => !r.held);
-  assert(notHeld.length === 0 && present.has("thought_sources"), `the role holds everything --grant issues over the ${present.size} objects present (not held: ${notHeld.map((r) => `${r.privilege} on ${r.name}`).join(", ") || "none"})`);
+  assert(notHeld.length === 0 && present.has("thought_sources"), `the role holds everything every group grants over the ${present.size} objects present (not held: ${notHeld.map((r) => `${r.privilege} on ${r.name}`).join(", ") || "none"})`);
 
   // As the role: the result, or the error's first line.
   const asRole = async (sql: string, params: unknown[] = []): Promise<{ r: J | null; err: string }> => {
