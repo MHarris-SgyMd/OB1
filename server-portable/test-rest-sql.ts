@@ -8883,6 +8883,15 @@ console.log("\n[46] The versions a capture read (SMD-5645 PR 1): capture_thought
     assert(typeof posted.id === "string" && !posted.note && (await recordOf(posted.id))?.entries[0]?.source_fingerprint === fpBNow
         && hookBefore?.via === "support" && hookBefore.exact === true && hookBefore.version === "current" && hookAfter?.version === "earlier",
       `the session-capture hook's post, its capture-only key and the versions it read: the summary's record is at that version, and thought_impact reads it exact on the review, current, then earlier once the review is edited (${JSON.stringify([posted.note ?? null, hookBefore, hookAfter?.version])})`);
+    // A summary whose sources printed no version: the hook sends the map empty, and the record names each source at its
+    // version now; a payload queued before the versions, with no map, writes none (review pass 2, cold read).
+    const fpBEdited = await fpOf(b);
+    const postedEmpty = await postCapture({ url: MCP_BASE, key: KEYS.hook }, { text: "[46] versions: the hook's summary that read no version", harness: "claude-code", derived_from: [b], derived_from_versions: {} });
+    const postedOld = await postCapture({ url: MCP_BASE, key: KEYS.hook }, { text: "[46] versions: the hook's summary queued before the versions", harness: "claude-code", derived_from: [b] });
+    made.push(postedEmpty.id, postedOld.id);
+    assert(!postedEmpty.note && (await recordOf(postedEmpty.id))?.entries[0]?.source_fingerprint === fpBEdited && fpBEdited !== fpBNow
+        && !postedOld.note && (await recordOf(postedOld.id)) === undefined,
+      `the hook's empty map writes the record, the source at its version now; a payload with no map writes none (${JSON.stringify([postedEmpty.note ?? null, (await recordOf(postedEmpty.id))?.entries[0]?.source_fingerprint === fpBEdited, await recordOf(postedOld.id)])})`);
 
     // Refused before anything is written: beside support; a name derived_from does not hold; a fingerprint not hex.
     const before = Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[46] versions: refused%'`)[0].n);

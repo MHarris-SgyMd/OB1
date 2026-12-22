@@ -629,8 +629,8 @@ export function provenanceOf(s) {
 
 /**
  * The versions sent beside them as derived_from_versions (SMD-5645 PR 2): each id of `ids` whose version a read printed,
- * by its id; undefined when none did. The brain records each at that version, and one the session captured itself, or
- * read where no version was printed, at its version now.
+ * by its id; undefined when none did (prepare() then sends the map empty). The brain records each at that version, and
+ * one the session captured itself and never read back, or read where no version was printed, at its version now.
  */
 export function versionsOf(s, ids) {
   const out = {};

@@ -43,9 +43,12 @@ export async function postCapture(cfg, payload) {
   const args = { content: payload.text, source: payload.harness, trust: "agent" };
   if (payload.derived_from?.length) args.derived_from = payload.derived_from;
   // The version each source was read at (SMD-5645 PR 2), beside derived_from alone: the brain writes the summary's
-  // support record from the two, each source at the version the session read. A payload queued before has none.
-  const versionsOf_ = (ids) => { const v = payload.derived_from_versions ?? {}; const o = Object.fromEntries(ids.filter((id) => typeof v[id] === "string").map((id) => [id, v[id]])); return Object.keys(o).length ? o : undefined; };
-  if (args.derived_from) { const v = versionsOf_(args.derived_from); if (v) args.derived_from_versions = v; }
+  // support record from the two, each source at the version the session read and one given none at its version now.
+  // Sent where it holds none too (`{}`): without the argument the brain writes no record at all (review pass 2, cold
+  // read). A payload queued before has none, and is posted as it was.
+  const versionsOf_ = (ids) => { const v = payload.derived_from_versions ?? {}; return Object.fromEntries(ids.filter((id) => typeof v[id] === "string").map((id) => [id, v[id]])); };
+  const sendsVersions = payload.derived_from_versions !== null && typeof payload.derived_from_versions === "object";
+  if (args.derived_from && sendsVersions) args.derived_from_versions = versionsOf_(args.derived_from);
   if (payload.supersedes) args.supersedes = payload.supersedes;
   // What rides in metadata.* beside the row's own source (which stays the
   // harness, so a reader and a per-source weight — SMD-1297 — still tell a model
@@ -97,7 +100,7 @@ export async function postCapture(cfg, payload) {
         if (!args.derived_from.length) delete args.derived_from;
       } else { notes.push("provenance dropped: " + oneLine(text).slice(0, 160)); delete args.derived_from; }
       // A dropped source's version goes with it: the brain refuses a version of a source derived_from does not name.
-      if (args.derived_from_versions) { const v = args.derived_from ? versionsOf_(args.derived_from) : undefined; if (v) args.derived_from_versions = v; else delete args.derived_from_versions; }
+      if (args.derived_from_versions) { if (args.derived_from) args.derived_from_versions = versionsOf_(args.derived_from); else delete args.derived_from_versions; }
     } else if (v.mend === "supersedes" && args.supersedes) { notes.push("supersedes dropped: " + oneLine(text).slice(0, 160)); delete args.supersedes; }
     // A server that refuses `metadata` — a reserved-key clash, or a brain from
     // before it took the argument (SMD-2014) — is met by dropping metadata and
@@ -209,7 +212,7 @@ export function prepare(hook, opts = {}) {
     const payload = {
       session_id: sessionId, chain_id: chain, episode: ep.n, harness: s.harness, event: ep === last ? event : "", trigger: ep === last ? last.checkpoint?.trigger : undefined, text, fingerprint, // a closed episode's summary is final whatever event the run is: it carries no event, so the log says none (second review pass)
       derived_from: derived, supersedes: state.thought_id || undefined,
-      ...(versions ? { derived_from_versions: versions } : {}), // the version each source was read at, where a read printed one (SMD-5645 PR 2)
+      ...(derived.length ? { derived_from_versions: versions ?? {} } : {}), // the version each source was read at, where a read printed one; the others the brain records at their version now (SMD-5645 PR 2)
       prompts: distinctPrompts(cleaned.ep.prompts).length, prepared_at: new Date().toISOString(), attempts: 0, // as the text counts them: two asks that differed in a secret alone are one line once blanked (first review pass)
       ...(redactions.length ? { redactions } : {}), // what was blanked, where — the log's and the message's; absent when nothing was
       ...(ticketsFrom ? { tickets_from: ticketsFrom } : {}), // where the header's tickets came from (SMD-3306 PR 7a-3b-2)
@@ -241,7 +244,7 @@ export function prepare(hook, opts = {}) {
   }
   const one = episodes.length === 1;
   const who = `session ${sessionId}${last.checkpoint ? ` (${event}${last.checkpoint.trigger ? ` ${last.checkpoint.trigger}` : ""})` : ""}`;
-  const describe = (p) => `${p.prompts} prompt(s), ${p.derived_from.length} source id(s)${p.derived_from_versions ? ` (${Object.keys(p.derived_from_versions).length} at the version read)` : ""}${p.supersedes ? `, supersedes ${p.supersedes}` : ""}${p.redactions?.length ? `, redacted: ${describeRedactions(p.redactions)}` : ""}`;
+  const describe = (p) => `${p.prompts} prompt(s), ${p.derived_from.length} source id(s)${Object.keys(p.derived_from_versions ?? {}).length ? ` (${Object.keys(p.derived_from_versions).length} at the version read)` : ""}${p.supersedes ? `, supersedes ${p.supersedes}` : ""}${p.redactions?.length ? `, redacted: ${describeRedactions(p.redactions)}` : ""}`;
   const sentences = [];
   if (refused.length) {
     const carrier = one ? `the summary for session ${sessionId}` : `${refused.length === 1 ? `episode ${refused[0].ep.n}` : `episodes ${refused.map((r) => r.ep.n).join(", ")}`} of session ${sessionId}`;

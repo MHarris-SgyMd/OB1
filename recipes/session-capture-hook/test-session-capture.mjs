@@ -7630,7 +7630,7 @@ try {
   assert(false, `section [15] threw before its end: ${e?.stack ?? e?.message ?? e}`);
 }
 
-console.log("\n[16] The versions a session read (SMD-5645 PR 2): each search or list hit's Version line is harvested beside its ID line — a list hit's past its By line, a quoted one inside a fenced text never, the later read of a thought kept, one the session read past (its own edit, a re-read printing none) dropped — and sent as derived_from_versions for the ids derived_from sends alone; a dropped source's version goes with it; a brain that refuses the versions, coded or by an argument it does not know, gets the summary with derived_from alone");
+console.log("\n[16] The versions a session read (SMD-5645 PR 2): each search or list hit's Version line is harvested beside its ID line — a list hit's past its By line, a quoted one inside a fenced text never, the later read of a thought kept, one the session read past (its own edit, a re-read printing none) dropped — and sent as derived_from_versions for the ids derived_from sends alone, empty where none printed one, each episode its own reads; a dropped source's version goes with it; a brain that refuses the versions, coded or by an argument it does not know, gets the summary with derived_from alone");
 try {
   const F = (c) => c.repeat(64);
   const searchHits = [
@@ -7687,6 +7687,36 @@ try {
   assert([uuid(166), uuid(167), uuid(168)].every((id) => idsB.includes(id)) && versionsOf(sb, idsB) === undefined && direct.size === 0,
     `a version the session read past is dropped — its own edit of the thought, a keyword re-read, a re-read saying none given, a re-read whose text quotes one — so the brain stamps each as it stands (${JSON.stringify([versionsOf(sb, idsB), [...direct]])})`);
 
+  // prepare() queues the map empty for a session whose sources printed no version: the brain records each at its version
+  // now (review pass 2, cold read: with no map it wrote no record).
+  const pb = prepare({ session_id: "s-versions-16b", transcript_path: T16b, cwd: "/repo/proj", hook_event_name: "SessionEnd" });
+  const queuedB = pb.payloadPath ? JSON.parse(readFileSync(pb.payloadPath, "utf8")) : null;
+  assert(queuedB && queuedB.derived_from.length === 3 && JSON.stringify(queuedB.derived_from_versions) === "{}",
+    `a session whose sources printed no version queues the map empty beside them (${JSON.stringify([queuedB?.derived_from?.length, queuedB?.derived_from_versions])})`);
+  if (pb.payloadPath) rmSync(pb.payloadPath, { force: true });
+
+  // Each episode is sent the versions it read: one the session moved in a later episode stays as the earlier episode read
+  // it, and the brain writes that episode no record (SMD-5645's decision A), where stamping it now would say the earlier
+  // episode rests on a text it never read.
+  const onB = (content) => line({ type: "assistant", sessionId: SID, timestamp: "2026-09-22T13:20:00.000Z", cwd: "/repo/proj", gitBranch: "smd-20-b", message: { role: "assistant", content } });
+  const T16c = join(TMP, "versions-episodes.jsonl");
+  writeFileSync(T16c, [
+    user("look up the decision for SMD-10", { origin: { kind: "human" }, gitBranch: "smd-10-a" }),
+    line({ type: "assistant", sessionId: SID, timestamp: "2026-09-22T13:20:00.000Z", cwd: "/repo/proj", gitBranch: "smd-10-a", message: { role: "assistant", content: [toolUse("x1", "mcp__open-brain__search_thoughts", { query: "d" })] } }),
+    user([toolResult("x1", `--- Result 1 (90% match) ---\nID: ${uuid(172)}\nVersion: fingerprint ${F("a")}, seq 1`)], { gitBranch: "smd-10-a" }),
+    user("now on SMD-20, fix that decision note", { origin: { kind: "human" }, gitBranch: "smd-20-b" }),
+    onB([toolUse("x2", "mcp__open-brain__update_thought", { id: uuid(172), content: "fixed" })]),
+    user([toolResult("x2", `Updated ${uuid(172)} (content).`)], { gitBranch: "smd-20-b" }),
+    onB([toolUse("x3", "mcp__open-brain__search_thoughts", { query: "d" })]),
+    user([toolResult("x3", `--- Result 1 (90% match) ---\nID: ${uuid(172)}\nVersion: fingerprint ${F("b")}, seq 2`)], { gitBranch: "smd-20-b" }),
+    onB([{ type: "text", text: "Fixed." }]),
+  ].join("\n") + "\n");
+  const pc = prepare({ session_id: "s-versions-16c", transcript_path: T16c, cwd: "/repo/proj", hook_event_name: "SessionEnd" });
+  const epV = (pc.payloadPaths ?? []).map((p) => JSON.parse(readFileSync(p, "utf8")).derived_from_versions);
+  assert(epV.length === 2 && JSON.stringify(epV) === JSON.stringify([{ [uuid(172)]: F("a") }, { [uuid(172)]: F("b") }]),
+    `each episode is queued with the version it read, the earlier one's kept after a later episode moved the thought (${JSON.stringify(epV)})`);
+  for (const p of pc.payloadPaths ?? []) rmSync(p, { force: true });
+
   // The post: the versions beside derived_from, for its ids alone. A source dropped by a mend takes its version with it.
   const cfg16 = { url: URL_, key: "cap-key" };
   const at = received.length;
@@ -7698,10 +7728,14 @@ try {
   const at3 = received.length;
   const r3 = await postCapture(cfg16, { text: "[[refuse-derived-at:0]] summary losing its only versioned source", harness: "claude-code", derived_from: [uuid(161), uuid(162)], derived_from_versions: { [uuid(161)]: F("c") } });
   const sent3 = received.slice(at3).map((x) => x.args);
+  const atOld = received.length;
+  await postCapture(cfg16, { text: "summary queued by 1.15.0", harness: "claude-code", derived_from: [uuid(161)] });
+  const sentOld = received[atOld]?.args;
   assert(r1.id && JSON.stringify(sent1?.derived_from_versions) === JSON.stringify(versions) && JSON.stringify(sent1?.derived_from) === JSON.stringify(ids)
       && r2.id && sent2.length === 2 && JSON.stringify(sent2[1].derived_from) === JSON.stringify([uuid(163)]) && JSON.stringify(sent2[1].derived_from_versions) === JSON.stringify({ [uuid(163)]: F("b") })
-      && r3.id && sent3.length === 2 && JSON.stringify(sent3[1].derived_from) === JSON.stringify([uuid(162)]) && sent3[1].derived_from_versions === undefined,
-    `the versions go beside derived_from for its own ids alone (one the payload holds for no source of it not sent); a source a mend drops takes its version, and the map goes when none of its ids is left (${JSON.stringify([sent1?.derived_from_versions && Object.keys(sent1.derived_from_versions).length, sent2[1]?.derived_from_versions, sent3[1]?.derived_from_versions])})`);
+      && r3.id && sent3.length === 2 && JSON.stringify(sent3[1].derived_from) === JSON.stringify([uuid(162)]) && JSON.stringify(sent3[1].derived_from_versions) === "{}"
+      && sentOld && JSON.stringify(sentOld.derived_from) === JSON.stringify([uuid(161)]) && !("derived_from_versions" in sentOld),
+    `the versions go beside derived_from for its own ids alone (one the payload holds for no source of it not sent); a source a mend drops takes its version, and the map is sent empty beside the sources left, each recorded at its version now (review pass 2: with no map the brain wrote no record); a payload queued before the versions posts as it was (${JSON.stringify([sent1?.derived_from_versions && Object.keys(sent1.derived_from_versions).length, sent2[1]?.derived_from_versions, sent3[1]?.derived_from_versions, sentOld && "derived_from_versions" in sentOld])})`);
 
   // A brain that refuses the versions: an argument it does not know, or the map coded; each time the summary lands
   // with derived_from alone, the note saying so. With no derived_from, no versions are sent.
