@@ -15,13 +15,6 @@ import type { Context } from "./context.ts";
 const PREFLIGHT_SERVICE = "open-brain-preflight";
 const PREFLIGHT_FLUSH_MS = 5_000;
 
-// Two probes, one per endpoint, each in its own try: a chat base that is down
-// fails the metadata row by its own name and leaves the embeddings row to say
-// what it found, where one try around both reported every chat failure as the
-// embedding provider's (SMD-1902). Each sends exactly what the server sends —
-// the endpoint's own headers, and for embeddings the `dimensions` parameter
-// when the server would — so a pass here is a pass for the first capture.
-
 /**
  * What a 401 to a --deep probe asks the operator to check: the credential that
  * was sent, by the knob that holds it — the key, the base's user and password
@@ -47,7 +40,7 @@ function redirectRow(r: Response, at: ProviderEndpoint, knob: string): { detail:
   };
 }
 
-/** The provider probes, the embedding row's and each chat model's, then under --deep the telemetry row. */
+/** The embedding provider's row (a skip without --deep), and under --deep each chat model's and the telemetry row. */
 export async function check(ctx: Context): Promise<void> {
   const { add, env, deep, embModel, embDim, resolvedEmbed, metaModel, judgeModel, embEndpoint, chatEndpoint, localEmbeddings, localChat } = ctx;
   // --deep's probes as the server's calls are measured (SMD-1849 PR 2d): each a
@@ -80,6 +73,13 @@ export async function check(ctx: Context): Promise<void> {
     }, undefined, { "ob1.probe": "preflight", "ob1.call.class": "background" }));
   }
 
+  // Two probes, one per endpoint, each in its own try: a chat base that is
+  // down fails the metadata row by its own name and leaves the embeddings row
+  // to say what it found, where one try around both reported every chat
+  // failure as the embedding provider's (SMD-1902). Each sends exactly what
+  // the server sends — the endpoint's own headers, and for embeddings the
+  // `dimensions` parameter when the server would — so a pass here is a pass
+  // for the first capture.
   if (!deep) {
     add("embedding provider", "skip", "not checked — pass --deep to call the provider");
   } else if (!embEndpoint.key && !embEndpoint.userinfo && !localEmbeddings) {

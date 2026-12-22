@@ -10,7 +10,7 @@ import { pathFix, quoteIdent, searchPathSchemas } from "../search-path.ts";
 import { sqlState } from "../sqlstate.ts";
 import type { Context } from "./context.ts";
 
-/** The store, built: preflight.ts runs the direct-connection block beside it and closes it. */
+/** The store check builds and returns. */
 export type Built = Awaited<ReturnType<typeof createStore>>;
 
 /**

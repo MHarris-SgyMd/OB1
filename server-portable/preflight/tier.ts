@@ -10,11 +10,6 @@ import { hostnameOf, LOCAL_PROBE_SECONDS, LOCAL_PROBE_TIMEOUT_MS, probeFailure, 
 import { egressRow } from "./egress.ts";
 import type { Check, Context } from "./context.ts";
 
-// Off unless OB1_JEV_BASE_URL is set. Set, the tier is dialled on every run,
-// not only under --deep: GET /info sends no text and costs no model call, and
-// a wrong or unreachable URL then fails here rather than at the first spike's
-// first decision. --deep also makes one decision, through the client and its
-// egress gate, and checks the answer's shape.
 /** One typed-decision tier for tierRows: what to dial, and how its rows name it and its remedies. */
 type TierProbe = {
   /** The rows' prefix: `<row> tier`, `<row> egress`, `<row> decision`. */
@@ -135,6 +130,11 @@ export async function check(ctx: Context, results: readonly Check[]): Promise<vo
     add("decide tier", "warn", "OB1_CONSOLIDATE_DECIDER_URL is set, but OB1_CONSOLIDATE_DECIDER is not — decide mode is off, so nothing asks that tier and the consolidation pass judges with OB1_JUDGE_MODEL",
         "Set OB1_CONSOLIDATE_DECIDER to the model that tier serves to turn decide mode on, or unset OB1_CONSOLIDATE_DECIDER_URL.");
   }
+  // Off unless OB1_JEV_BASE_URL is set. Set, the tier is dialled on every
+  // run, not only under --deep: GET /info sends no text and costs no model
+  // call, and a wrong or unreachable URL then fails here rather than at the
+  // first spike's first decision. --deep also makes one decision, through the
+  // client and its egress gate, and checks the answer's shape.
   if (!jevCfg) {
     add("jev tier", "skip", "OB1_JEV_BASE_URL is unset — the typed-decision tier is off (capture's genre facet and the spikes ask it; decide mode can have its own at OB1_CONSOLIDATE_DECIDER_URL)");
   } else {

@@ -8,8 +8,9 @@
  * MCP handshake, and failed only on the first real tool call.
  *
  * Runs preflight as a subprocess so real exit codes are observed; [1k] and [1l]
- * run check modules and the report in-process instead (SMD-4720). The connectivity cases need
- * DATABASE_URL; without one they are skipped, not silently passed.
+ * run check modules and the report in-process instead (SMD-4720). The
+ * connectivity cases need DATABASE_URL; without one they are skipped, not
+ * silently passed.
  *
  * OB1_PREFLIGHT_SHARD=first|rest runs one shard of the sections (SHARDS
  * below); unset, every section runs. CI runs the two at once (SMD-3468):

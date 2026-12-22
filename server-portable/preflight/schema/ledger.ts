@@ -158,9 +158,10 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "facts" | "
   // which no longer adopts a schema by recording the ledger unrun
   // (SMD-3325): --reapply brings it under the ledger, every file
   // idempotent, in one transaction after its checks that the shell agrees
-  // with the brain; a plain run there is refused (SMD-3425). An empty ledger beside it is a dry run's, or a by-hand
-  // CREATE's, and says no more (review pass 3). Without, nothing has been
-  // migrated, as data-layer.ts's schema row says too (SMD-2237).
+  // with the brain; a plain run there is refused (SMD-3425). An empty
+  // ledger beside it is a dry run's, or a by-hand CREATE's, and says no
+  // more (review pass 3). Without, nothing has been migrated, as
+  // data-layer.ts's schema row says too (SMD-2237).
   const schemaThere = async () =>
     ((await sql.unsafe(`SELECT ${PUBLIC_THOUGHTS_EXISTS} AS present`)) as { present: boolean }[])[0].present;
   const reapplyOver = `Re-apply the migrations over it with the migrator — ${REAPPLY_COMMAND} — with the server and every worker stopped: with nothing recorded it runs every file again over what is there, each idempotent, in one transaction after checking this shell agrees with the brain, and records each.` +
