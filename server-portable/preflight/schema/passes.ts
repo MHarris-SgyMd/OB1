@@ -14,9 +14,10 @@ import type { Base } from "./state.ts";
 import type { Out as EmbeddingOut } from "./embedding.ts";
 import type { Out as CaptureOut } from "./capture.ts";
 import { PART_DECISIONS_FILE, allWaitWords, reembedDownRemedy } from "./shared.ts";
+import { sqlState } from "../../sqlstate.ts";
 
 /** The rows this area adds, in the order it first adds each: its part of DIRECT_CHECKS (index.ts). */
-export const CHECKS = ["re-embed pass", "consolidate pass", "proposals", "settled parts", "retag pass", "priority findings", "threads"];
+export const CHECKS = ["re-embed pass", "consolidate pass", "proposals", "settled parts", "retag pass", "priority findings", "threads", "window pass"];
 
 // ── The pass rows' leases (SMD-2423) ────────────────────────────────────────
 /**
@@ -964,4 +965,63 @@ export async function check(ctx: Context, s: Base & Pick<EmbeddingOut, "columnWi
     const r = threadsRow(facts.threads, facts.unread.threads);
     add("threads", r.status, r.detail, r.fix);
   }
+
+  // The valid window (SMD-2011, migration 179): whether what keeps it stands — the audit trigger's and the projector's
+  // bodies carry it (060 re-applied by hand puts back bodies that drop it), and the queue trigger feeds the pass — and
+  // what the pass has still to take, the oldest row's age beside it. A queue, not a fault: sleep drains
+  // it; a brain where nothing runs sleep keeps its windows where they were. Never a failure: every read works on the
+  // window it finds.
+  try {
+    const [w] = (await sql`
+            SELECT to_regprocedure('public.ob1_close_windows(integer)') IS NOT NULL AS has179,
+                   EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                            WHERE n.nspname = 'public' AND p.proname = 'thoughts_write_audit' AND p.prosrc LIKE '%ob1:valid-window-in-the-diff%') AS audit_body,
+                   EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                            WHERE n.nspname = 'public' AND p.proname = 'ob1_project_thought_event' AND p.prosrc LIKE '%ob1:valid-window-projected%') AS projector_body,
+                   EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgrelid = 'public.thoughts'::regclass AND t.tgname = 'thoughts_window_queue'
+                              AND t.tgenabled <> 'D') AS queue_trigger`) as { has179: boolean; audit_body: boolean; projector_body: boolean; queue_trigger: boolean }[];
+    const APPLY_179 = "Apply db/migrations/179_valid_window.sql: cd db && bun migrate.ts --url <the owner's connection string> applies it, or re-runs it where the ledger records it.";
+    if (!w.has179) {
+      add("window pass", "skip", "not checked — ob1_close_windows does not exist (migration 179 not applied)");
+    } else if (!w.audit_body || !w.projector_body) {
+      const which = [!w.audit_body ? "the audit trigger's" : "", !w.projector_body ? "the projector's" : ""].filter(Boolean).join(" and ");
+      add("window pass", "warn", `${which} body is from before 179 (060 re-applied by hand): ${!w.audit_body ? "a raw write of a thought's valid window is no event and a projection is not held to it" : ""}${!w.audit_body && !w.projector_body ? "; " : ""}${!w.projector_body ? "the window pass's events project no window, and a fold rebuilds none" : ""}`,
+          ledgerRemedy("179", APPLY_179));
+    } else if (!w.queue_trigger) {
+      add("window pass", "warn", "the trigger thoughts_window_queue is missing or disabled: a pointer set, moved or cleared queues no window, so the older thought's valid_until stays where it was",
+          ledgerRemedy("179", APPLY_179));
+    } else {
+      const queued = await sql`SELECT count(*)::int AS n, extract(epoch FROM now() - min(queued_at))::bigint AS oldest_s FROM ob1_window_queue`
+        .then((r) => (r as { n: number; oldest_s: number | null }[])[0], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+      if (queued instanceof Error && sqlState(queued) === "42501") {
+        // The queue is the worker group's to read; a server's role need not hold it (review pass 1).
+        add("window pass", "ok", `the bodies stand; the queue is not read by this role (${queued.message}) — it is the worker group's, which sleep's role holds`);
+      } else if (queued instanceof Error) {
+        // Any other failure is not a role's want (review pass 2: a dropped table or a timeout read as ok).
+        add("window pass", "warn", `the bodies stand, but the queue could not be read: ${queued.message}`,
+            "The row reads ob1_window_queue; the message says why it failed. Migration 179 makes the table: cd db && bun migrate.ts --url <the owner's connection string> applies it, or re-runs it where the ledger records it.");
+      } else if (queued.n > 0 && Number(queued.oldest_s ?? 0) > WINDOW_STALE_S) {
+        // Rows a day old: nothing drains the queue — sleep is not run, or its pass stopped (review pass 1).
+        add("window pass", "warn", `the bodies stand, but ${queued.n} queued row(s) wait, the oldest ${fmtAge(Number(queued.oldest_s))} old: the window pass has not taken them, so those thoughts' windows are where they were — sleep is not running, its pass stopped, or one work period has held it that long (it runs at idle polls and at a period's start)`,
+            "Run the sleep scheduler, which runs the pass at each idle poll and each period's start: the coordinator runs it where OB1_PASSES names sleep, or cd db && bun sleep.ts by hand, under a role holding every group (bun migrate.ts --grant <role>). Its log says `window pass: …` when the pass stopped, and why; the sleep row says whether a period is running.");
+      } else {
+        add("window pass", "ok", queued.n === 0
+          ? "the bodies stand and the queue is empty: every window is where its pointers put it"
+          : `the bodies stand; ${queued.n} queued row(s) for sleep's window pass, the oldest ${fmtAge(Number(queued.oldest_s ?? 0))} old — a window lags its pointer until the pass takes it`);
+      }
+    }
+  } catch (e) {
+    add("window pass", "warn", `could not verify: ${(e as Error).message}`, "The check reads pg_proc, pg_trigger and ob1_window_queue.");
+  }
+}
+
+/** How old the queue's oldest row may be before the row says nothing drains it: a day, past a usual work period. */
+const WINDOW_STALE_S = 86_400;
+
+/** A queue row's age in words: in seconds, minutes, hours or days, the largest unit it holds two of. */
+function fmtAge(s: number): string {
+  if (s < 120) return `${s} s`;
+  if (s < 7200) return `${Math.round(s / 60)} min`;
+  if (s < 172800) return `${Math.round(s / 3600)} h`;
+  return `${Math.round(s / 86400)} d`;
 }

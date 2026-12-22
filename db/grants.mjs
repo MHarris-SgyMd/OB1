@@ -64,6 +64,14 @@ export const ROLE_GRANTS = Object.freeze({
     // (SMD-3887 PR 3b-1). Read only; the setter's writes are the structure
     // group's.
     Object.freeze({ table: "subject_repo_settings", privileges: Object.freeze(["SELECT"]),                        since: "153" }),
+    // 179's queue trigger (SMD-2011) runs as the caller on every write that
+    // sets, moves or clears a supersedes pointer, and on a delete of a row
+    // holding one or named by one: it inserts the thought whose window may
+    // move. A write that moves no window returns before the INSERT, so a role
+    // without it still captures and edits, and those writes alone fail. 179
+    // carries it to every role inserting into thoughts. INSERT alone: the
+    // pass, not the writer, reads and deletes.
+    Object.freeze({ table: "ob1_window_queue", privileges: Object.freeze(["INSERT"]),                             since: "179" }),
     // 046's audit trigger runs as the caller on EVERY write that carries an
     // actor: it reads the key's kind from ob1_agents (by id, else by name). A
     // role without SELECT there fails every capture, edit and delete inside the
@@ -215,6 +223,12 @@ export const ROLE_GRANTS = Object.freeze({
     // or pending at other texts and records the new judgement as another
     // row, where 063 rewrites a stale proposal in place.
     Object.freeze({ table: "settled_parts",          privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "151" }),
+    // 179's window pass (SMD-2011), which db/sleep.ts runs: ob1_close_windows
+    // takes queued rows FOR UPDATE SKIP LOCKED (a row lock needs UPDATE) and
+    // deletes them, and queues a thought again when another transaction holds
+    // its row. Its event and projection are the capture group's writes. 179
+    // carries these to every role deleting work claims.
+    Object.freeze({ table: "ob1_window_queue",       privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "179" }),
     // 063's rebuild_derived (SMD-1732), run by db/rebuild.ts or by SMD-1723's
     // forget: the forget arm removes the snapshot rows at a leaving thought's
     // fingerprints — the one DELETE on 060's table, and this file's arm of the
