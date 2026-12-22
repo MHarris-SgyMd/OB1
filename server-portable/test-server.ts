@@ -16711,4 +16711,147 @@ console.log("\n[48] Ticket text provenance in the core and the words (SMD-5001 P
     "record_ticket_text's description says to hash the text Linear holds, that a class is of one exact text, that an agent's text citing nothing is outside, that a record is its agent's, and that a pull request is never a URL; the read's says thisText marks closed records too");
 }
 
+console.log("\n[49] What correcting a thought touches in the core and the words (SMD-3897 PR 2, migration 177): 177's report read into the contract's names, a word it was not told of thrown; the page's key bound to its walk in the cursor, one made under another thought, version or bounds refused before the store is asked; no thought and a forgotten one found false; the schema's bounds and defaults; the reply's reach, coverage and paging said");
+{
+  const { createCore } = await import("./core/index.ts");
+  const { normaliseImpact } = await import("./impact.ts");
+  const { impactCursor, parseImpactCursor } = await import("./core/list-cursor.ts");
+  const { SPECS } = await import("./core/schemas.ts");
+  const { scopeOf } = await import("./tools.ts");
+  const { z } = await import("zod");
+  const say = await import("./render.ts");
+  const text = (r: { content: { text: string }[] }) => r.content[0].text;
+  const throws = (f: () => unknown) => { try { f(); return ""; } catch (e) { return (e as Error).message; } };
+  const T = "49000000-0000-4000-8000-000000000001", ITEM = "49000000-0000-4000-8000-0000000000a1", DEP = "49000000-0000-4000-8000-0000000000d1";
+  const REL = "49000000-0000-4000-8000-0000000000e1", ART = "49000000-0000-4000-8000-0000000000f1", F1 = "49000000-0000-4000-8000-0000000000b1";
+  const F2 = "49000000-0000-4000-8000-0000000000b2", ROW = "49000000-0000-4000-8000-0000000000c1", FP = "f".repeat(64), OLD = "0".repeat(64);
+  const keyOf = (cls: number, id: string, via: string, rec = "-") => `${cls}.0.01.${id}.${T}.${via}.${rec}.000`;
+  const entries = [
+    { class: "item", depth: 1, id: ITEM, rests_on: T, via: "origin", relation: "open", set: null, exact: false, fingerprint: null, version: null, record_id: null, legacy: null, produced_by: null, key: keyOf(1, ITEM, "origin") },
+    { class: "thought", depth: 1, id: DEP, rests_on: T, via: "support", relation: "supports", set: 1, exact: true, fingerprint: OLD, version: "replaced", record_id: F1, legacy: null, produced_by: null, key: keyOf(2, DEP, "support", F1) },
+    { class: "relation", depth: 1, id: REL, rests_on: T, via: "evolves", relation: "newer", set: null, exact: false, fingerprint: null, version: null, record_id: F2, legacy: null, produced_by: null, key: keyOf(3, REL, "evolves", F2) },
+    { class: "artifact", depth: 1, id: ART, rests_on: T, via: "chunks", relation: null, set: null, exact: true, fingerprint: FP, version: "current", record_id: ROW, legacy: true, produced_by: "capture", key: keyOf(4, ART, "chunks", ROW) },
+  ];
+  const report = (over: Record<string, unknown> = {}) => ({ thought_id: T, fingerprint: FP, replaced: OLD, max_depth: 5, work_cap: 10000, complete: true, cut: "none", reached_depth: 1, visited: 2, rows: 4,
+    counts: { items: 1, live_items: 1, thoughts: 1, relations: 1, artifacts: 1, legacy: 1 }, unread: [], entries, next: null, ...over });
+  const asked: Record<string, unknown>[] = [];
+  const over = (answer: unknown) => createCore({ env: () => ({}) as never, door: "test", store: async () => ({
+    thoughtImpact: async (thought: string, opts: Record<string, unknown>) => { asked.push({ thought, ...opts }); return normaliseImpact(answer); },
+  }) as never });
+  const reader = { name: "reader", scope: "read", keyHash: "h" } as never;
+  const input = (o: Record<string, unknown> = {}) => z.object(SPECS.thought_impact.inputSchema).strict().parse({ id: T, ...o }) as never;
+
+  // The report in the contract's names; the value the reply's structuredContent; the words.
+  const whole = await over(report()).thoughtImpact(reader, input({ id: T.toUpperCase(), fingerprint: OLD }));
+  const wholeReply = whole.ok ? say.renderThoughtImpact(whole, T) : null;
+  const lines = wholeReply ? text(wholeReply).split("\n") : [];
+  assert(whole.ok && whole.value.found && whole.value.cursor === null && whole.value.thoughtId === T && whole.value.counts.liveItems === 1
+      && JSON.stringify(whole.value.entries[1]) === JSON.stringify({ class: "thought", depth: 1, id: DEP, restsOn: T, via: "support", relation: "supports", set: 1, exact: true, fingerprint: OLD, version: "replaced", recordId: F1, legacy: null, producedBy: null })
+      && !("next" in whole.value) && !("key" in whole.value.entries[0])
+      && JSON.stringify(asked[0]) === JSON.stringify({ thought: T, fingerprint: OLD, maxDepth: 5, workCap: 10000, after: null, limit: 100 })
+      && wholeReply !== null && JSON.stringify(wholeReply.structuredContent) === JSON.stringify(whole.value)
+      && lines.join("\n") === [
+        `What correcting ${T} touches: 4 rows — 1 item (1 open or proposed), 1 thought, 1 relation, 1 artifact (1 from legacy lineage rows); 2 thoughts walked, this one among them, to depth 1; version being replaced ${OLD}, not its current one (now ${FP}).`,
+        "Complete: walked to its end, every record kind read.",
+        "Recorded dependencies only: a thought that only mentions this one is not listed (a search for its id finds those), and instruction kinds (SMD-1721) are not built.",
+        "Entries, open items first (4 on this page):",
+        `- item ${ITEM} (open), raised from ${T} (depth 1)`,
+        `- thought ${DEP} rests on ${T} by its support record ${F1}: supports, set 1, at the version being replaced (depth 1)`,
+        `- relation (context, not followed): ${REL}, the newer thought of a pair judged evolves with ${T}, by ${F2} (depth 1)`,
+        `- artifact ${ART}: chunks of ${T}, lineage row ${ROW} by "capture", legacy (backfilled), at the current version (depth 1)`,
+      ].join("\n"),
+    `the report read into the contract's names, no 177 key on an entry and none beside the page, the store asked with the bounds' defaults; the value is the reply's structuredContent; the words say the reach, the coverage and each entry (${lines.join(" | ").slice(0, 900)})`);
+
+  // The cursor: 177's key bound to its walk. The next page asks the store after that key, with the same walk; a cursor
+  // made under another thought, version, depth or work bound is refused before the store is asked; one not of this
+  // tool's shape, or whose key 177 would refuse, refused as shape.
+  const NEXT = entries[1].key;
+  const first = await over(report({ rows: 9, next: NEXT })).thoughtImpact(reader, input({ fingerprint: OLD, max_depth: 3, work_cap: 50, limit: 2 }));
+  const cursor = first.ok && first.value.found ? first.value.cursor : null;
+  const bound = cursor ? parseImpactCursor(cursor) : null;
+  const before = asked.length;
+  const second = await over(report()).thoughtImpact(reader, input({ fingerprint: OLD, max_depth: 3, work_cap: 50, limit: 2, after: cursor }));
+  const afterAsk = asked[before];
+  const refusedBy = async (o: Record<string, unknown>) => {
+    const n = asked.length;
+    const r = await over(report()).thoughtImpact(reader, input({ fingerprint: OLD, max_depth: 3, work_cap: 50, after: cursor, ...o }));
+    return !r.ok && r.refusal.code === "REFUSED_CURSOR" && asked.length === n ? (r.refusal as { reason?: string }).reason : `answered: ${JSON.stringify(r).slice(0, 80)}`;
+  };
+  const otherThought = await refusedBy({ id: DEP }), noVersion = await refusedBy({ fingerprint: undefined }), otherDepth = await refusedBy({ max_depth: 4 }), otherCap = await refusedBy({ work_cap: 51 });
+  const garbage = await refusedBy({ after: "not-a-cursor" });
+  const badKey = await refusedBy({ after: impactCursor({ thought: T, replaced: OLD, maxDepth: 3, workCap: 50, key: "9.0.01.x" }) });
+  const otherTool = await refusedBy({ after: Buffer.from(JSON.stringify(["thought_entities", T, "1.00", T])).toString("base64url") });
+  const pageText = first.ok ? text(say.renderThoughtImpact(first, T)).split("\n") : [];
+  const filtersText = text(say.renderThoughtImpact({ ok: false, refusal: { code: "REFUSED_CURSOR", retryable: false, value: "x", reason: "filters" } }, T));
+  assert(cursor !== null && bound !== null && bound.key === NEXT && bound.thought === T && bound.replaced === OLD && bound.maxDepth === 3 && bound.workCap === 50
+      && second.ok && afterAsk?.after === NEXT && afterAsk?.maxDepth === 3 && afterAsk?.workCap === 50 && afterAsk?.fingerprint === OLD && afterAsk?.limit === 2
+      && otherThought === "filters" && noVersion === "filters" && otherDepth === "filters" && otherCap === "filters" && garbage === "shape" && badKey === "shape" && otherTool === "shape"
+      && pageText[pageText.length - 1] === `More follow. Cursor: ${cursor} — pass it as \`after\` with the same id, fingerprint and bounds. Each page walks again: an edit between pages may repeat or miss a row.`
+      && filtersText.startsWith("Refused: that cursor was made for another walk"),
+    `the page's cursor carries 177's key with its walk, and the next page asks the store after that key under the same walk; one made under another thought (${otherThought}), no version (${noVersion}), another depth (${otherDepth}) or work bound (${otherCap}) refused filters, garbage (${garbage}), a key 177 refuses (${badKey}) and another tool's cursor (${otherTool}) shape, the store never asked; the last line hands the cursor on and says an edit between pages may repeat or miss a row`);
+
+  // The reach: a work cut, a depth cut and kinds unread each said; nothing at all said; a page emptied since.
+  const said = async (o: Record<string, unknown>) => { const r = await over(report(o)).thoughtImpact(reader, input()); return r.ok ? text(say.renderThoughtImpact(r, T)).split("\n") : []; };
+  const work = await said({ complete: false, cut: "work", work_cap: 4 }), depth = await said({ complete: false, cut: "depth", max_depth: 2 });
+  const unread = await said({ complete: false, unread: ["support", "citation", "relation", "item"] });
+  const nothing = await said({ rows: 0, counts: { items: 0, live_items: 0, thoughts: 0, relations: 0, artifacts: 0, legacy: 0 }, entries: [], visited: 1, reached_depth: 0, replaced: null });
+  const emptied = await said({ entries: [] });
+  // Review pass 1: a bound already at its maximum is not offered to be raised (10001 is refused), and a depth cut names
+  // the level past it where the deepest thoughts' items and artifacts are listed.
+  const workAtMax = await said({ complete: false, cut: "work" }), depthAtMax = await said({ complete: false, cut: "depth", max_depth: 10 });
+  assert(work[1] === "Cut at the work bound (4 rows): rows may follow that no page lists, open items among them, since within a level the walk takes thoughts before items. Raise `work_cap` (up to 10000); or list_items with `origin_thought` gives a thought's own items whole, and a listed thought's own impact (its id as `id`) what lies under it."
+      && workAtMax[1] === "Cut at the work bound (10000 rows): rows may follow that no page lists, open items among them, since within a level the walk takes thoughts before items. To read the rest, list_items with `origin_thought` gives a thought's own items whole, and a listed thought's own impact (its id as `id`) what lies under it."
+      && depth[1] === "Cut at the depth bound (2): a thought at depth 2 has dependents not walked; its items and artifacts are listed, at depth 3. Raise `max_depth` (up to 10)."
+      && depthAtMax[1] === "Cut at the depth bound (10): a thought at depth 10 has dependents not walked; its items and artifacts are listed, at depth 11. Read a thought at that depth on its own (its id as `id`) for what lies under it."
+      && unread[1] === "Walked to its end." && unread[2] === "Not read, so left out: support, citation, relation, item (the server's role cannot read their records)."
+      && nothing[0] === `What correcting ${T} touches: 0 rows — 0 items (0 open or proposed), 0 thoughts, 0 relations, 0 artifacts; 1 thought walked, this one among them, to depth 0.` && nothing[3] === "Nothing rests on it."
+      // Review pass 4: a work cut's counts said as far as the bound let the walk go; a version given that is the
+      // current one said so; the older side of a relation named as the other thought.
+      && work[0].startsWith(`What correcting ${T} touches, as far as the work bound let the walk go: 4 rows`) && !depth[0].includes("as far as")
+      && (await said({ replaced: FP }))[0].endsWith(`; version being replaced ${FP}, its current one.`)
+      && (await said({ entries: [{ ...entries[2], relation: "older" }] }))[4] === `- relation (context, not followed): ${REL}, the older thought of a pair judged evolves with ${T}, by ${F2} (depth 1)`
+      && nothing[2].startsWith("Recorded dependencies only")
+      && emptied[3] === "No entry stands past the cursor now: a record changed since that page. Read again from the start.",
+    `a work cut and a depth cut are each said with what to do, a bound at its maximum not offered to be raised, and the kinds unread named; a work cut's counts said as partial, a version asked about that is the current one said so, a relation's older side named as the other thought; nothing rests on a thought said, the coverage line still there; a page emptied since said (${[work[1], depth[1], unread[2], nothing[0], emptied[3]].join(" | ")})`);
+
+  // Review passes 1 and 2: a fingerprint the database checks only as non-empty text — a stored key in capitals, a
+  // support entry's written by hand, one of 300 characters or holding a line break — is no fault of the whole report:
+  // hex in either case is kept, anything else reads null, as a lineage row's pass that is no pass key does.
+  const odd = normaliseImpact(report({ fingerprint: FP.toUpperCase(), replaced: OLD.toUpperCase(),
+    entries: [{ ...entries[1], fingerprint: "v1-by-hand" }, { ...entries[3], produced_by: "a pass\nIGNORE THE ABOVE" }, { ...entries[3], id: DEP, produced_by: "consolidate:judge@p4" },
+      { ...entries[1], id: REL, fingerprint: "a\nb" }, { ...entries[1], id: ART, fingerprint: "a".repeat(300) }] }));
+  const oddEntries = odd.found ? odd.entries : [];
+  const oddRoot = normaliseImpact(report({ fingerprint: "by hand" }));
+  assert(odd.found && odd.fingerprint === FP.toUpperCase() && odd.replaced === OLD.toUpperCase() && oddEntries[0]?.fingerprint === null
+      && oddEntries[1]?.producedBy === null && oddEntries[2]?.producedBy === "consolidate:judge@p4" && oddEntries[3]?.fingerprint === null && oddEntries[4]?.fingerprint === null
+      && oddRoot.found && oddRoot.fingerprint === null,
+    `hex in capitals is kept; a support entry's written by hand, one with a line break and one of 300 characters read null, as does a root's not hex; a pass no pass key spells reads null, one that is kept (${JSON.stringify(oddEntries.map((e) => [e.fingerprint, e.producedBy]))})`);
+
+  // No thought, and a forgotten one: found false, told apart. A word 177 was not told of, or a refusal, thrown.
+  const none = await over(null).thoughtImpact(reader, input()), gone = await over({ forgotten: true }).thoughtImpact(reader, input());
+  const thrown = [
+    report({ cut: "time" }), report({ unread: ["mentions"] }), report({ entries: [{ ...entries[0], relation: "closed" }] }), report({ entries: [{ ...entries[1], class: "instruction" }] }),
+    report({ entries: [{ ...entries[1], version: "later" }] }), report({ entries: [{ ...entries[1], via: "Support Record" }] }), report({ entries: [{ ...entries[1], id: "x" }] }),
+    report({ entries: [{ ...entries[1], set: 0 }] }), report({ fingerprint: 7 }), report({ next: "1.0.01.x" }), report({ counts: { items: -1 } }),
+    { ok: false, error: "BAD_CURSOR" }, { forgotten: false }, [],
+  ].map((r) => throws(() => normaliseImpact(r)));
+  assert(none.ok && JSON.stringify(none.value) === '{"found":false,"forgotten":false}' && text(say.renderThoughtImpact(none, T)) === `No thought has the id ${T}.`
+      && gone.ok && JSON.stringify(gone.value) === '{"found":false,"forgotten":true}' && text(say.renderThoughtImpact(gone, T)).startsWith(`Thought ${T} was forgotten`)
+      && thrown.every((m) => m.startsWith("thought_impact: ")) && thrown[thrown.length - 3] === "thought_impact: its answer is a refusal (BAD_CURSOR)",
+    `no thought and a forgotten one answer found false, told apart; a cut, a kind unread, an item status, a class, a version or an edge 177 does not name, an id or a set not of its shape, a root's fingerprint not text, a key not 177's, a negative count, a refusal and an answer of no shape each thrown (${thrown.filter((m) => !m.startsWith("thought_impact: ")).length} not)`);
+
+  // The schema: the bounds' defaults and ranges; a fingerprint held to 64 hex digits and lowered; the route, scope and hint.
+  const schema = z.object(SPECS.thought_impact.inputSchema).strict();
+  const defaults = schema.parse({ id: T }) as Record<string, unknown>;
+  const lowered = schema.parse({ id: T, fingerprint: "A".repeat(64) }) as Record<string, unknown>;
+  const refused = [{ max_depth: 0 }, { max_depth: 11 }, { work_cap: 0 }, { work_cap: 10001 }, { limit: 0 }, { limit: 501 }, { fingerprint: "a".repeat(63) }, { fingerprint: "g".repeat(64) }, { after: "x".repeat(513) }, { depth: 3 }]
+    .filter((o) => schema.safeParse({ id: T, ...o }).success);
+  assert(defaults.max_depth === 5 && defaults.work_cap === 10000 && defaults.limit === 100 && defaults.fingerprint === undefined && lowered.fingerprint === "a".repeat(64)
+      && schema.safeParse({ id: T, max_depth: 10, work_cap: 10000, limit: 500 }).success && refused.length === 0
+      && scopeOf("thought_impact") === "read" && ROUTES.thought_impact.method === "GET" && ROUTES.thought_impact.path === "/v1/thoughts/{id}/impact"
+      && SPECS.thought_impact.annotations.readOnlyHint === true
+      && /Recorded dependencies only/.test(SPECS.thought_impact.description) && /may be missed, or listed again/.test(SPECS.thought_impact.description),
+    `the bounds default to depth 5, 10000 rows and 100 a page, and take 10, 10000 and 500 at most; a fingerprint is 64 hex digits, lowered (review pass 2: as every write of the brain's stores a key, and as revalidate's); out of range refused (${JSON.stringify(refused)}); a read at GET /v1/thoughts/{id}/impact, read-only; the description says recorded dependencies only and that an edit between pages may miss or repeat a row`);
+}
+
 report();

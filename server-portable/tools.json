@@ -118,6 +118,10 @@
       "scope": "read"
     },
     {
+      "name": "thought_impact",
+      "scope": "read"
+    },
+    {
       "name": "agenda",
       "scope": "read"
     },

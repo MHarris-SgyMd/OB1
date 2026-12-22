@@ -187,6 +187,8 @@ console.log("\n[3] Every operation through the client: its input arrives as the 
     // Support records (SMD-3896 PR 2): the thought in the path, the limit in the query.
     thought_support: { id: ID },
     thought_dependents: { id: ID, limit: 7 },
+    // What correcting a thought touches (SMD-3897 PR 2): the thought in the path; the version, bounds and a cursor with characters a query would mangle in the query.
+    thought_impact: { id: ID, fingerprint: "c".repeat(64), max_depth: 3, work_cap: 50, after: "a+b/c=?&d", limit: 7 },
     // The agenda (SMD-3669): its scope and flags ride the query string.
     agenda: { source: "linear", project: "Retrieval & more?", label: "bug", holder: "mine", limit: 7, include_blocked: true, include_claimed: true, include_proposed: true },
     // plan_context (SMD-2684): the request rides the body.

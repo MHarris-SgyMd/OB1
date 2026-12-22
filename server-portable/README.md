@@ -2929,6 +2929,62 @@ argument writes it and two tools read it, over REST and MCP alike:
   checks the functions and the view, and the grant: before 173 a skip, a function or the
   view missing where 173 stands a failure.
 
+### What correcting a thought touches (SMD-3897)
+
+Everything recorded as resting on a thought, walked down and paged (migration 177,
+`thought_impact`; db/README.md says what the walk follows and how it is bounded). One
+read, over REST and MCP alike:
+
+| Tool | REST | Group | Answers |
+| --- | --- | --- | --- |
+| `thought_impact` | `GET /v1/thoughts/{id}/impact?fingerprint=&max_depth=&work_cap=&after=&limit=` | read | `{found, thoughtId, fingerprint, replaced, maxDepth, workCap, complete, cut, reachedDepth, visited, rows, counts, unread, entries, cursor}`; `{found: false, forgotten}` for no thought |
+
+- **What it walks.** The edges a thought rests on another by are followed: a support
+  record's entry, a citation, `derived_from` on a thought with no record, and a lineage
+  row whose artifact is a thought. For each thought it reaches it lists the open items
+  raised from it, any status, and the lineage rows it fed; the root's judged relations
+  and thread edges are listed as context, not as dependents, and never followed: a
+  relation's `id` is the other thought, its `restsOn` the one asked about, and its
+  `relation` whether the other is the newer or the older. Each entry is `{class,
+  depth, id, restsOn, via, relation, set, exact, fingerprint, version, recordId, legacy,
+  producedBy}`, `class` one of item, thought, relation and artifact.
+- **Action-first.** Open and proposed items, then done and dropped ones, then thoughts,
+  relations and artifacts, each by depth, then id. An exact entry's `version` says
+  whether it rests on the version given as `fingerprint` (`replaced`, the one a
+  correction replaces), the current one, or an earlier one.
+- **Bounded, and said.** `max_depth` 1 to 10 (5 by default), `work_cap` 1 to 10,000 rows
+  (10,000, the most, by default: past it the walk is cut). `complete` is true when
+  neither cut the walk and every record kind was read; `cut` says which did; `unread`
+  names the kinds the server's role cannot read, left out. A work cut is spent in the
+  walk's order, thoughts before items within a level, so the level it cut loses its open
+  items before its thoughts: `list_items` with `origin_thought` reads a thought's items
+  whole. `counts` count every row of the walk, not the page's (under a work cut, the rows
+  found before the bound).
+- **Fingerprints.** `fingerprint` is taken in either case and lowered, as every write of
+  the brain stores a key and as `revalidate` reads one; 177 compares it exactly, so a key
+  a write outside the brain's functions stored in capitals never reads `replaced`. A
+  fingerprint in the answer that is not 64 hex digits (the database checks a stored key
+  only as text) reads null, as a lineage row's `producedBy` that is no pass key does.
+- **Paged by a cursor bound to its walk.** `limit` entries a page, 1 to 500 (100 by
+  default). The `cursor` carries 177's key with the walk it came from — the thought,
+  the fingerprint and both bounds — so one passed under another walk is refused
+  `REFUSED_CURSOR` (`reason` filters), one of no shape `reason` shape: 177 checks only a
+  key's shape, and a key read from another walk is shaped as one. Each page walks
+  again: no entry repeats while the records stand still, and one written or changed
+  between pages may be missed or listed again (an item whose status changed moves in
+  the order).
+- **Recorded dependencies only.** A thought that only mentions this one records no
+  dependency and is not listed; instruction kinds (SMD-1721) are not built, so none is.
+  The reply's text says so on every answer. Nothing is written and no model is called.
+- An id that is no thought answers found false, `forgotten` true for a forgotten one. A
+  capture-only key is refused, as for every read (403). A brain before 177 faults the
+  tool, naming `thought_impact`. Preflight's `impact` row checks both functions and
+  which tables the walk reads the server's role may SELECT: before 177 a skip, a
+  function missing where the ledger records 177 a failure, thoughts unreadable a warning
+  that the tool faults, another table unreadable a warning naming what the answer leaves
+  out. A role holding the capture group alone reads every table but `open_items`, which
+  the items group grants.
+
 ## Where a tool's logic lives (SMD-2283)
 
 A tool is three pieces, so that the REST core (SMD-2284) calls the same logic the
