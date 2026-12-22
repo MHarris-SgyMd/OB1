@@ -32,9 +32,10 @@ import { quoteIdent } from "./plan-config.mjs";
  * One list, grouped by the role that needs each group, each row naming the
  * migration that introduced the requirement. This is the single spelling:
  * preflight's `write privileges` check reads CAPTURE_WRITES, a plain
- * `migrate.ts --grant` issues every group through grantStatements(), and
- * db/README.md's "Grants for a capturing role" is kept to the same groups — a
- * check-consistency check asserts the README names each table.
+ * `migrate.ts --grant` issues every group but NAMED_ONLY_GRANT_GROUPS through
+ * grantStatements(), and db/README.md's "Grants for a capturing role" is kept
+ * to the same groups — a check-consistency check asserts the README names each
+ * table.
  *
  * Privileges are the DML a group's functions actually run, no more: SELECT where
  * a function reads, and only the write verbs its statements use.
@@ -92,7 +93,7 @@ export const ROLE_GRANTS = Object.freeze({
     // edit that moves no vector touches the table only under the extractor's
     // recipe (run-it, third review pass; fourth) — so all four are hard here
     // (SMD-1731). The workers' passes write through the same table, and
-    // a plain --grant issues every group.
+    // a plain --grant issues every group but `runs` (180).
     Object.freeze({ table: "derivations",   privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "061" }),
     // 068's triggers run as the caller on every write of a row carrying an
     // issue key or a supersedes pointer, and reconcile the node_state
@@ -489,6 +490,20 @@ export const ROLE_GRANTS = Object.freeze({
     Object.freeze({ table: "thought_forgotten", privileges: Object.freeze(["SELECT"]), since: "139" }),
     Object.freeze({ view: "thought_support_entries", privileges: Object.freeze(["SELECT"]), since: "173" }),
   ]),
+  // Coordinator runs (180, SMD-5500): the REST core's alone. It opens and
+  // closes each run (coordinator_runs), keeps an open run's input and its
+  // handle (coordinator_run_inputs), and deletes closed runs past retention
+  // through prune_coordinator_runs (SECURITY INVOKER, PUBLIC's EXECUTE): the
+  // four DML verbs on both. No other group grants either table, so no other
+  // role reads a run's input. A plain `--grant` leaves this group out
+  // (NAMED_ONLY_GRANT_GROUPS): the REST core's role is granted it by
+  // `--groups … ,runs`. Nothing is carried to a role granted before 180: no
+  // server calls these tables yet, and SMD-5501's preflight row will name the
+  // group. The identity `seq` needs no sequence grant.
+  runs: Object.freeze([
+    Object.freeze({ table: "coordinator_runs",       privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "180" }),
+    Object.freeze({ table: "coordinator_run_inputs", privileges: Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE"]), since: "180" }),
+  ]),
   // The community schemas under schemas/ (SMD-1796), applied by hand beside the
   // migrations. Upstream's files granted these to Supabase's `service_role`
   // (and enabled RLS with a policy for it) — a role that does not exist on plain
@@ -593,8 +608,18 @@ export const ROLE_GRANTS = Object.freeze({
 /** The advisory lock (`pg_advisory_xact_lock(hashtext(GRANT_LOCK))`) every `migrate.ts --grant` and `db/login-role.ts` take, so two at once in one database queue rather than deadlock or collide on "tuple concurrently updated" over the same catalog rows (SMD-2289). */
 export const GRANT_LOCK = "ob1:grants";
 
-/** The order groups are issued and documented in; a plain `migrate.ts --grant <role>` issues them all. */
-export const ROLE_GRANT_GROUPS = Object.freeze(["capture", "server", "worker", "extraction", "structure", "querylog", "jobs", "pages", "claims", "closedclaims", "priority", "items", "deliverables", "support", "community", "recipes"]);
+/** The order groups are issued and documented in; a plain `migrate.ts --grant <role>` issues them all but NAMED_ONLY_GRANT_GROUPS. */
+export const ROLE_GRANT_GROUPS = Object.freeze(["capture", "server", "worker", "extraction", "structure", "querylog", "jobs", "pages", "claims", "closedclaims", "priority", "items", "deliverables", "support", "runs", "community", "recipes"]);
+/**
+ * Groups a plain `migrate.ts --grant <role>` leaves out, issued only when
+ * `--groups` names them. `runs` (180, SMD-5500) holds a run's input (brain
+ * content) and a bearer run id, which only the REST core's role may read: the
+ * repo tells operators to grant every other role with a plain `--grant`, so
+ * the plain grant must not carry it (SMD-5500 review pass 1).
+ */
+export const NAMED_ONLY_GRANT_GROUPS = Object.freeze(["runs"]);
+/** The groups a plain `migrate.ts --grant <role>` issues: ROLE_GRANT_GROUPS, in order, less NAMED_ONLY_GRANT_GROUPS. */
+export const PLAIN_GRANT_GROUPS = Object.freeze(ROLE_GRANT_GROUPS.filter((g) => !NAMED_ONLY_GRANT_GROUPS.includes(g)));
 /**
  * Groups a release removed, each with why: `migrate.ts --groups` refuses one by
  * name rather than as an unknown word. `sleep` was the sleep scheduler's read
@@ -711,7 +736,8 @@ export function grantPresenceSql(objects) {
 }
 /**
  * GRANT statements giving `role` exactly the privileges the given groups need
- * (default: ROLE_GRANT_GROUPS, what a plain `migrate.ts --grant` issues).
+ * (default: ROLE_GRANT_GROUPS, every group; a plain `migrate.ts --grant`
+ * passes PLAIN_GRANT_GROUPS, which leaves out NAMED_ONLY_GRANT_GROUPS).
  * Pass `present` (a Set of object names that exist — tables, views, sequences
  * and functions alike, the names as the rows spell them) to skip what a
  * partially-migrated database or an unapplied community schema lacks; omit it to emit everything. The role is
