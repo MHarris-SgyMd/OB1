@@ -9083,6 +9083,18 @@ console.log("\n[20dh] Migration 179: onto a populated brain at the file before i
     assert(applied === "applied" && thoughts === 1 && carried === 0,
       `applied onto a populated brain, its thought kept; nothing carried to a role granted every group before the file (${applied.slice(0, 80)}, ${carried} privileges)`);
 
+    // migrate.ts --grant: a plain grant leaves the runs group out; --groups naming it issues it.
+    for (const r of ["ob1_upgrade_runs_plain", "ob1_upgrade_runs_named"]) await sql.unsafe(`DROP ROLE IF EXISTS ${r}; CREATE ROLE ${r} NOLOGIN`);
+    const plain = await migrate("--grant", "ob1_upgrade_runs_plain");
+    const named = await migrate("--grant", "ob1_upgrade_runs_named", "--groups", "capture,server,runs");
+    const privsOf = async (role: string) => String((await sql`SELECT coalesce(string_agg(t || ':' || p, ',' ORDER BY t, p), '') AS p FROM unnest(ARRAY['coordinator_runs', 'coordinator_run_inputs']) t,
+      unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) p WHERE has_table_privilege(${role}, t, p)`)[0].p);
+    const plainPrivs = await privsOf("ob1_upgrade_runs_plain"), namedPrivs = await privsOf("ob1_upgrade_runs_named");
+    const plainCapture = Boolean((await sql`SELECT has_table_privilege('ob1_upgrade_runs_plain', 'thoughts', 'INSERT') AS c`)[0].c);
+    for (const r of ["ob1_upgrade_runs_plain", "ob1_upgrade_runs_named"]) await sql.unsafe(`DROP OWNED BY ${r}; DROP ROLE ${r}`);
+    assert(plain.code === 0 && named.code === 0 && plainPrivs === "" && plainCapture && namedPrivs.split(",").length === 8,
+      `a plain migrate.ts --grant gives a role every other group's privileges and none on either runs table; --groups naming runs gives all four on both (exit ${plain.code}/${named.code}; plain: ${plainPrivs || "none"}; named: ${namedPrivs})`);
+
     // An input written while a close is uncommitted waits for the close, then is refused: the run is closed.
     const pidA = Number((await sqlA`SELECT pg_backend_pid() AS p`)[0].p);
     const X = newRun();

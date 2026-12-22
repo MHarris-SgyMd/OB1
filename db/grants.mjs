@@ -481,7 +481,8 @@ export const ROLE_GRANTS = Object.freeze({
   // through prune_coordinator_runs (SECURITY INVOKER, PUBLIC's EXECUTE): the
   // four DML verbs on both. No other group grants either table, so no other
   // role reads a run's input; a role granted by `--groups` holds this group
-  // only when named. Nothing is carried to a role granted before 179: no
+  // only when named, and a plain `--grant` leaves it out (NAMED_ONLY_GRANT_GROUPS):
+  // the REST core's role is granted it by `--groups … ,runs`. Nothing is carried to a role granted before 179: no
   // server calls these tables yet, and SMD-5501's preflight row will name the
   // group. The identity `seq` needs no sequence grant.
   runs: Object.freeze([
@@ -592,8 +593,18 @@ export const ROLE_GRANTS = Object.freeze({
 /** The advisory lock (`pg_advisory_xact_lock(hashtext(GRANT_LOCK))`) every `migrate.ts --grant` and `db/login-role.ts` take, so two at once in one database queue rather than deadlock or collide on "tuple concurrently updated" over the same catalog rows (SMD-2289). */
 export const GRANT_LOCK = "ob1:grants";
 
-/** The order groups are issued and documented in; a plain `migrate.ts --grant <role>` issues them all. */
+/** The order groups are issued and documented in; a plain `migrate.ts --grant <role>` issues them all but NAMED_ONLY_GRANT_GROUPS. */
 export const ROLE_GRANT_GROUPS = Object.freeze(["capture", "server", "worker", "extraction", "structure", "querylog", "jobs", "pages", "claims", "closedclaims", "priority", "items", "deliverables", "support", "runs", "community", "recipes"]);
+/**
+ * Groups a plain `migrate.ts --grant <role>` leaves out, issued only when
+ * `--groups` names them. `runs` (179, SMD-5500) holds a run's input, brain
+ * content and a bearer run id, which only the REST core's role may read: the
+ * repo tells operators to grant every other role with a plain `--grant`, so
+ * the plain grant must not carry it (SMD-5500 review pass 1).
+ */
+export const NAMED_ONLY_GRANT_GROUPS = Object.freeze(["runs"]);
+/** The groups a plain `migrate.ts --grant <role>` issues: ROLE_GRANT_GROUPS, in order, less NAMED_ONLY_GRANT_GROUPS. */
+export const PLAIN_GRANT_GROUPS = Object.freeze(ROLE_GRANT_GROUPS.filter((g) => !NAMED_ONLY_GRANT_GROUPS.includes(g)));
 /**
  * Groups a release removed, each with why: `migrate.ts --groups` refuses one by
  * name rather than as an unknown word. `sleep` was the sleep scheduler's read

@@ -29,8 +29,12 @@ export type RoleGrantGroup = "capture" | "server" | "worker" | "extraction" | "s
 export const ROLE_GRANTS: Readonly<Record<RoleGrantGroup, readonly RoleGrant[]>>;
 /** The advisory lock every `migrate.ts --grant` and `db/login-role.ts` take (SMD-2289). */
 export const GRANT_LOCK: string;
-/** The order groups are issued and documented in; a plain `migrate.ts --grant <role>` issues them all. */
+/** The order groups are issued and documented in; a plain `migrate.ts --grant <role>` issues them all but NAMED_ONLY_GRANT_GROUPS. */
 export const ROLE_GRANT_GROUPS: readonly RoleGrantGroup[];
+/** Groups a plain `migrate.ts --grant` leaves out, issued only when `--groups` names them (`runs`, SMD-5500). */
+export const NAMED_ONLY_GRANT_GROUPS: readonly RoleGrantGroup[];
+/** The groups a plain `migrate.ts --grant <role>` issues: ROLE_GRANT_GROUPS less NAMED_ONLY_GRANT_GROUPS. */
+export const PLAIN_GRANT_GROUPS: readonly RoleGrantGroup[];
 /** Groups a release removed, each with why: `migrate.ts --groups` refuses one by name (`sleep`, SMD-3315). */
 export const RETIRED_GRANT_GROUPS: Readonly<Record<string, string>>;
 /** The (table, privilege) pairs the core capture/edit/search path needs unconditionally — preflight's refusal set. */
