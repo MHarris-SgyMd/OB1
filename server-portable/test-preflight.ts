@@ -7,9 +7,10 @@
  * misconfiguration that previously produced a server which started, answered the
  * MCP handshake, and failed only on the first real tool call.
  *
- * Runs preflight as a subprocess so real exit codes are observed; [1k] runs one
- * check module in-process instead (SMD-4720). The connectivity cases need
- * DATABASE_URL; without one they are skipped, not silently passed.
+ * Runs preflight as a subprocess so real exit codes are observed; [1k] and [1l]
+ * run check modules and the report in-process instead (SMD-4720). The
+ * connectivity cases need DATABASE_URL; without one they are skipped, not
+ * silently passed.
  *
  * OB1_PREFLIGHT_SHARD=first|rest runs one shard of the sections (SHARDS
  * below); unset, every section runs. CI runs the two at once (SMD-3468):
@@ -35,9 +36,12 @@ import { METADATA_PROMPT_VERSION } from "./metadata.ts";
 import { pathFix, searchPathSchemas, withPublic, withPublicInOptions } from "./search-path.ts";
 import { apply039, bytesText, MATCH_THOUGHTS_SIGNATURE, MATCH_THOUGHTS_SIGNATURE_6, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_HYBRID_SIGNATURE_7, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, UPDATE_THOUGHT_SIGNATURE } from "../db/plan-config.mjs";
 import { ACCEPTED_CAVEAT_PREFIX, retagKey } from "../db/pass-keys.mjs";
-import { newReport, resolveSettings } from "./preflight/context.ts";
+import { newReport, resolveSettings, type Check } from "./preflight/context.ts";
 import { check as checkKnobs } from "./preflight/knobs.ts";
 import { AREAS, DIRECT_CHECKS } from "./preflight/schema/index.ts";
+import { check as checkDeep } from "./preflight/deep.ts";
+import { check as checkTier } from "./preflight/tier.ts";
+import { report as preflightReport } from "./preflight/report.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const LIVE = process.env.DATABASE_URL;
@@ -242,6 +246,51 @@ if (want("1k")) {
   assert(padded.map((r) => `${r.name}: ${r.status}`).join(", ") === "vector mender: warn, background slots: ok" && /^OB1_VECTOR_MEND_INTERVAL="abc" is not/.test(padded[0].detail)
          && shared.chatEndpoint === shared.embEndpoint && shared.resolvedEmbed.chat === shared.chatEndpoint,
          `…the context trims: a padded mender value is echoed trimmed and a blank re-probe value reads as unset (no row); and one endpoint shared by chat and embeddings is one object (${JSON.stringify(padded.map((r) => r.detail.slice(0, 40)))})`);
+}
+
+if (want("1l")) {
+  console.log("\n[1l] The report, and the --deep and tier modules with nothing to dial, run in-process (SMD-4720 PR 3)");
+  // preflight.ts's last three steps are modules too: deep.ts's probes, tier.ts's rows, and report.ts's printing and
+  // exit code. Without --deep and with no tier's URL set, neither of the first two dials anything.
+  const printed = (rows: Check[], asJson: boolean) => {
+    const lines: string[] = [];
+    const code = preflightReport(rows, asJson, (line) => lines.push(line));
+    return { code, lines };
+  };
+  const rows: Check[] = [
+    { name: "a row", status: "ok", detail: "fine", fix: "never printed" },
+    { name: "a warning", status: "warn", detail: "look", fix: "do this" },
+    { name: "a skip", status: "skip", detail: "later" },
+  ];
+  const fine = printed(rows, false);
+  assert(fine.code === 0 && JSON.stringify(fine.lines) === JSON.stringify([
+    `  ✓  ${"a row".padEnd(26)} fine`, `  !  ${"a warning".padEnd(26)} look`, "     → do this", `  ·  ${"a skip".padEnd(26)} later`, `\n${"─".repeat(52)}`, "preflight OK (1 warning)\n",
+  ]), `a report with no failed row exits 0: a line a row, a fix under each row that is not ok, the warnings counted (${JSON.stringify(fine.lines)})`);
+  const failed = printed([...rows, { name: "a failure", status: "fail", detail: "broken", fix: "mend it" }, { name: "another", status: "fail", detail: "also" }], false);
+  assert(failed.code === 1 && failed.lines.at(-1) === "preflight FAILED — 2 problems\n" && failed.lines.includes("     → mend it"),
+         `…one with a failed row exits 1, its failures counted (${failed.lines.at(-1)?.trim()})`);
+  const two = printed([...rows, { name: "a second warning", status: "warn", detail: "again" }], false);
+  assert(two.code === 0 && two.lines.at(-1) === "preflight OK (2 warnings)\n", `…two warnings said in the plural (${two.lines.at(-1)?.trim()})`);
+  const one = printed([rows[0], { name: "a failure", status: "fail", detail: "broken" }], false);
+  assert(one.code === 1 && one.lines.at(-1) === "preflight FAILED — 1 problem\n", `…one failure said in the singular (${one.lines.at(-1)?.trim()})`);
+  const json = printed(rows.slice(0, 1), true);
+  assert(json.code === 0 && json.lines.length === 1 && JSON.stringify(JSON.parse(json.lines[0])) === JSON.stringify({ ok: true, checks: rows.slice(0, 1) }),
+         `…and under --json it prints one document: ok, and every row as it was added (${json.lines[0]?.slice(0, 80)})`);
+  const jsonFailed = printed([{ name: "a failure", status: "fail", detail: "broken" }], true);
+  assert(jsonFailed.code === 1 && JSON.parse(jsonFailed.lines[0] ?? "{}").ok === false, `…ok false, exit 1, when a row failed (${jsonFailed.lines[0]?.slice(0, 40)})`);
+  const modules = async (env: Record<string, string | undefined>) => {
+    const { results, add } = newReport();
+    const ctx = { ...resolveSettings(env), add, deep: false };
+    await checkDeep(ctx);
+    await checkTier(ctx, results);
+    return results.map((r) => `${r.name}: ${r.status}`);
+  };
+  const none = await modules({});
+  assert(JSON.stringify(none) === JSON.stringify(["embedding provider: skip", "jev tier: skip"]),
+         `without --deep and with no tier's URL: the embedding row's skip and the jev tier's, nothing dialled (${JSON.stringify(none)})`);
+  const urlAlone = await modules({ OB1_CONSOLIDATE_DECIDER_URL: "http://127.0.0.1:1" });
+  assert(JSON.stringify(urlAlone) === JSON.stringify(["embedding provider: skip", "decide tier: warn", "jev tier: skip"]),
+         `…and decide mode's URL with no decider warns that nothing asks it, before the jev tier's row (${JSON.stringify(urlAlone)})`);
 }
 
 if (want("2")) {
@@ -1936,7 +1985,7 @@ else {
          `an extraction written by 056's writer — a producer from before 061 — does not start, the pair named, the file the remedy and not the raw writer, then 162, which last defines record_thought_entities (SMD-3339) (exit ${olderWriter.code}: ${olderWriter.out.split("\n").find((l) => /lineage/.test(l))?.trim().slice(0, 220)})`);
   // 141 and 162 after 061: they last define record_thought_entities (SMD-3339; the remedy above names 162), so
   // what follows runs the shipped writer.
-  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("063") || f.startsWith("066") || f.startsWith("067") || f.startsWith("079") || f.startsWith("141") || f.startsWith("162") || /^\d{3}_parent_of_link\.sql$/.test(f) || /^\d{3}_support_records\.sql$/.test(f) });
+  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("063") || f.startsWith("066") || f.startsWith("067") || f.startsWith("079") || f.startsWith("141") || f.startsWith("162") || /^\d{3}_parent_of_link\.sql$/.test(f) || /^\d{3}_support_records\.sql$/.test(f) || /^\d{3}_derived_from_no_set\.sql$/.test(f) });
   assert(/✓  lineage\s+every derived row has its lineage row — 2 lineage row\(s\): 1 backfilled/.test((await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE, OB1_CHUNK_CONTEXT: "on" })).out), "…and 061 re-applied records the pair as legacy and leaves the one writer: ok again");
   await ctx.unsafe(`UPDATE thought_chunks SET context = 'Situating blurb.' WHERE context IS NULL`);
   const allCtxOff = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
@@ -3406,7 +3455,7 @@ else {
          "…which 042 re-applied performs, leaving 042's body: one form, and a warning naming 060 for the body (SMD-2116)");
   // 141 and 162 after 060 and 061: they last define record_thought_entities and ob1_thought_events_in_order (SMD-3339).
   // And 179: it last defines the audit trigger and the projector, which 060 also holds (SMD-2011).
-  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("063") || f.startsWith("066") || f.startsWith("067") || f.startsWith("079") || f.startsWith("141") || f.startsWith("162") || /^\d{3}_parent_of_link\.sql$/.test(f) || /^\d{3}_support_records\.sql$/.test(f) || /^\d{3}_valid_window\.sql$/.test(f) });
+  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("063") || f.startsWith("066") || f.startsWith("067") || f.startsWith("079") || f.startsWith("141") || f.startsWith("162") || /^\d{3}_parent_of_link\.sql$/.test(f) || /^\d{3}_support_records\.sql$/.test(f) || /^\d{3}_derived_from_no_set\.sql$/.test(f) || /^\d{3}_valid_window\.sql$/.test(f) });
   assert(/✓  delete signature\s+delete_thought\(uuid,jsonb,boolean\): the form the servers call since migration 042, alone, with 060's body/.test((await run(SQL_ENV)).out), "…and 060 after it is the shipped body, said as such");
   // A brain that stopped at 036 — a server deployed ahead of the migration:
   // the two-argument form alone. Every delete the server sends would fail at
@@ -3414,11 +3463,11 @@ else {
   await claims.unsafe("DROP FUNCTION delete_thought(uuid, jsonb, boolean)");
   await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("036") });
   const preFacet = await run(SQL_ENV);
-  assert(preFacet.code === 1 && /delete signature\s+delete_thought\(uuid,jsonb\) is the form from before migration 042; the server sends p_detach, which only 042's form takes — so every delete would fail/.test(preFacet.out) && /Apply db\/migrations\/042_thought_citations\.sql\. Then apply db\/migrations\/060_append_then_project\.sql — it last defines delete_thought/.test(preFacet.out) && /Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]*\. Then apply db\/migrations\/169_parent_of_link\.sql — it last defines consolidation_tickets_linked [^\n]*\. Then apply db\/migrations\/\d{3}_support_records\.sql — it last defines thought_facets_validate [^\n]*and 042's every link, relation, subject and deliverable facet[^\n]*\(bun migrate\.ts --reapply runs every file in order\)\./.test(preFacet.out),
-         "a brain at 036 does not start: every delete the server sends would fail, and the check says so before a user finds out, naming 042 then 060, then 162 (SMD-3339), then 169 (SMD-5218), then 173, which last defines the validator 042 also holds (SMD-3896)");
-  // …and 169 and 173 after them: 042 put its facet validator back, which 173 last defines (SMD-5218 review pass 1,
-  // SMD-3896).
-  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("042") || f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("141") || f.startsWith("162") || /^\d{3}_parent_of_link\.sql$/.test(f) || /^\d{3}_support_records\.sql$/.test(f) || /^\d{3}_valid_window\.sql$/.test(f) });
+  assert(preFacet.code === 1 && /delete signature\s+delete_thought\(uuid,jsonb\) is the form from before migration 042; the server sends p_detach, which only 042's form takes — so every delete would fail/.test(preFacet.out) && /Apply db\/migrations\/042_thought_citations\.sql\. Then apply db\/migrations\/060_append_then_project\.sql — it last defines delete_thought/.test(preFacet.out) && /Then apply db\/migrations\/162_thought_mentions\.sql — it last defines record_thought_entities [^\n]*\. Then apply db\/migrations\/169_parent_of_link\.sql — it last defines consolidation_tickets_linked [^\n]*\. Then apply db\/migrations\/\d{3}_support_records\.sql — it holds thought_facets_validate and record_support, which 182 last defines\. Then apply db\/migrations\/181_forget_and_support\.sql — it last defines forget_thought[^\n]*\. Then apply db\/migrations\/\d{3}_derived_from_no_set\.sql — it last defines thought_facets_validate and record_support [^\n]*every record the server writes from a capture's derived_from_versions with it[^\n]*\(bun migrate\.ts --reapply runs every file in order\)\./.test(preFacet.out),
+         "a brain at 036 does not start: every delete the server sends would fail, and the check says so before a user finds out, naming 042 then 060, then 162 (SMD-3339), then 169 (SMD-5218), then 173, then 181 (SMD-5472), then 182 (SMD-5645), which last defines the validator 042 also holds");
+  // …and 169, 173 and 182 after them: 042 put its facet validator back, which 182 last defines (SMD-5218 review
+  // pass 1, SMD-3896, SMD-5645).
+  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("042") || f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("141") || f.startsWith("162") || /^\d{3}_parent_of_link\.sql$/.test(f) || /^\d{3}_support_records\.sql$/.test(f) || /^\d{3}_derived_from_no_set\.sql$/.test(f) || /^\d{3}_valid_window\.sql$/.test(f) });
   // The isolation level every lock-order argument assumes, read from the
   // connection's default: ok at read committed; since 068 a fail at repeatable
   // read and a warning at serializable, each with the statement that puts it
@@ -3593,7 +3642,7 @@ else {
   // Restored with 139 and 144 too: 055 re-applied put its gate back. And 141 and 162 after 060, 061 and 139: they last
   // define record_thought_entities, ob1_thought_events_in_order and ob1_audit_redacted_diff (SMD-3339). And 179: it
   // last defines the audit trigger and the projector, which 060 also holds (SMD-2011).
-  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("063") || f.startsWith("066") || f.startsWith("067") || f.startsWith("079") || f.startsWith("139") || f.startsWith("144") || f.startsWith("141") || f.startsWith("162") || /^\d{3}_parent_of_link\.sql$/.test(f) || /^\d{3}_support_records\.sql$/.test(f) || /^\d{3}_valid_window\.sql$/.test(f) });
+  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("060") || f.startsWith("061") || f.startsWith("073") || f.startsWith("080") || f.startsWith("063") || f.startsWith("066") || f.startsWith("067") || f.startsWith("079") || f.startsWith("139") || f.startsWith("144") || f.startsWith("141") || f.startsWith("162") || /^\d{3}_parent_of_link\.sql$/.test(f) || /^\d{3}_support_records\.sql$/.test(f) || /^\d{3}_derived_from_no_set\.sql$/.test(f) || /^\d{3}_valid_window\.sql$/.test(f) });
   const shippedPair = await run(SQL_ENV);
   assert(/atomic capture\s+the 2- and 3-argument upsert_thought present, both shipped — the 3-argument body \(080's\) carries 022's rule, so a re-capture's windows stay only while the label vouches for them, 025's provenance envelope, the fingerprint lock, so a capture and an edit of one text are serialised, and writes provenance on a first capture only, so no capture can close a supersession loop, and both carry the write event \(046\) and append it first, projecting the row from it \(060\); the 3-argument body records the tags' lineage with the write \(061\); both stamp the trust the write declares, never above the key \(073\); every form leaves a row a capture-only key re-captures as it is, but for a vector it lacks \(080\); the 2-argument body \(080's\) refuses a non-object payload \(005\) and takes the lock\s*$/m.test(shippedPair.out),
          "…and 060, 061, 073 then 080 re-applied is the shipped pair again, said as such");
@@ -3732,11 +3781,11 @@ else {
   await claims.unsafe(bodyFrom("134_", "thought_facets_validate"));
   await claims.unsafe(bodyFrom("053_", "record_source_links"));
   const pre079 = await run(SQL_ENV);
-  assert(pre079.code === 0 && /!  lineage\s+every derived row has its lineage row, but consolidation_candidates is from before 079 \(migration 079 not yet applied, or 063 or 066 re-applied by hand over it\): the judge is asked whether one ticket supersedes another that Linear already relates to it \(parent, child, blocker, related\), two records each with its own lifecycle \(SMD-2448\)/.test(pre079.out) && /Apply db\/migrations\/079_linked_tickets_not_paired\.sql\. Then apply db\/migrations\/169_parent_of_link\.sql — it last defines consolidation_tickets_linked \(on 079's body\), which 079 also holds[^\n]*\. Then apply db\/migrations\/\d{3}_support_records\.sql — it last defines thought_facets_validate \(on 169's body/.test(fix(pre079.out, "lineage")),
-         `066 re-applied over 079 is a warning on the candidate body, naming 079 as the remedy, then 169, which last defines 079's predicate, read standing off that predicate alone, 134's validator and 053's writer over 169's (SMD-5218), then 173, which last defines the validator (SMD-3896) (${(pre079.out.split("\n").find((l) => /^\s*[✓✗!·]\s+lineage\s/.test(l)) ?? "").trim().slice(0, 200)})`);
-  // 079 back, then 169 over it: 169 last defines consolidation_tickets_linked (SMD-5218); then 173 over 169, which
-  // last defines thought_facets_validate, put back from 134 above (SMD-3896).
-  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("079") || /^\d{3}_parent_of_link\.sql$/.test(f) || /^\d{3}_support_records\.sql$/.test(f) });
+  assert(pre079.code === 0 && /!  lineage\s+every derived row has its lineage row, but consolidation_candidates is from before 079 \(migration 079 not yet applied, or 063 or 066 re-applied by hand over it\): the judge is asked whether one ticket supersedes another that Linear already relates to it \(parent, child, blocker, related\), two records each with its own lifecycle \(SMD-2448\)/.test(pre079.out) && /Apply db\/migrations\/079_linked_tickets_not_paired\.sql\. Then apply db\/migrations\/169_parent_of_link\.sql — it last defines consolidation_tickets_linked \(on 079's body\), which 079 also holds[^\n]*\. Then apply db\/migrations\/\d{3}_support_records\.sql — it holds thought_facets_validate and record_support, which 182 last defines\. Then apply db\/migrations\/181_forget_and_support\.sql — it last defines forget_thought[^\n]*\. Then apply db\/migrations\/\d{3}_derived_from_no_set\.sql — it last defines thought_facets_validate and record_support \(on 173's bodies/.test(fix(pre079.out, "lineage")),
+         `066 re-applied over 079 is a warning on the candidate body, naming 079 as the remedy, then 169, which last defines 079's predicate, read standing off that predicate alone, 134's validator and 053's writer over 169's (SMD-5218), then 173, then 181, then 182, which last defines the validator (SMD-3896, SMD-5472, SMD-5645) (${(pre079.out.split("\n").find((l) => /^\s*[✓✗!·]\s+lineage\s/.test(l)) ?? "").trim().slice(0, 200)})`);
+  // 079 back, then 169 over it: 169 last defines consolidation_tickets_linked (SMD-5218); then 173 and 182 over 169,
+  // 182 the last definer of thought_facets_validate, put back from 134 above (SMD-3896, SMD-5645).
+  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("079") || /^\d{3}_parent_of_link\.sql$/.test(f) || /^\d{3}_support_records\.sql$/.test(f) || /^\d{3}_derived_from_no_set\.sql$/.test(f) });
   // The link words row (SMD-5218 review pass 2): 169's three bodies read themselves. At 169 it is green; 134 by hand
   // (its validator alone, from the file) puts back one without parent_of and 079 a rule without it, and the row names
   // each, with what goes wrong and 169 as the remedy; 169 applied as the remedy says makes it green again. Before this
@@ -3748,8 +3797,11 @@ else {
   await claims.unsafe(bodyFrom("134_", "thought_facets_validate"));
   const link134 = await run(SQL_ENV);
   assert(link134.code === 0 && /^!\s+link words\s+thought_facets_validate is from before migration 169 \(169 not yet applied, an earlier file re-applied by hand over it, or an older tree's --reapply\): every parent_of link a write states is refused, and the whole write with it \(SMD-5218\)$/.test(linkRow(link134.out))
-         && /→ Apply db\/migrations\/169_parent_of_link\.sql\. Then apply db\/migrations\/\d{3}_support_records\.sql — it last defines thought_facets_validate[^\n]*\. Then apply db\/migrations\/181_forget_and_support\.sql — it last defines forget_thought/.test(fix(link134.out, "link words")),
-         `134 re-applied by hand over 169 warns on the validator alone, naming 169, then 173, which last defines the validator, then 181, which last defines the support reads 173 holds (SMD-5472) (${linkRow(link134.out)} | ${fix(link134.out, "link words").trim()})`);
+         // SMD-5645 review pass 2: on a brain at 182, 134 by hand puts back a validator without 182's sentinel, and 182
+         // is still named, by record_support's: 169, then 173, which no longer last defines the validator, then 181
+         // (SMD-5472), then 182.
+         && /→ Apply db\/migrations\/169_parent_of_link\.sql\. Then apply db\/migrations\/\d{3}_support_records\.sql — it holds thought_facets_validate and record_support, which 182 last defines\. Then apply db\/migrations\/181_forget_and_support\.sql — it last defines forget_thought[^\n]*\. Then apply db\/migrations\/\d{3}_derived_from_no_set\.sql — it last defines thought_facets_validate and record_support/.test(fix(link134.out, "link words")),
+         `134 re-applied by hand over 169 warns on the validator alone, naming 169, then 173, then 181, which last defines the support reads 173 holds (SMD-5472), then 182, which last defines the validator (${linkRow(link134.out)} | ${fix(link134.out, "link words").trim()})`);
   // SMD-3896 review pass 1: 173 is named after 169 only where it stands and the ledger, if read, records it. On a
   // brain before 173 (its record_support absent, no ledger) the remedy names 169 alone; and so where a ledger is read
   // and stops before both.
@@ -3771,9 +3823,9 @@ else {
   const link120 = await run(SQL_ENV);
   assert(link120.code === 0 && /^!\s+link words\s+thought_facets_validate, consolidation_tickets_linked are from before migration 169 [^\n]*: thought_facets_validate is from before migration 134 too, so it refuses whole facet kinds added since \(by its age, every link, relation, subject or deliverable facet\): capture_deliverable and verify_deliverable fail, or every link write; /.test(linkRow(link120.out)),
          `a validator from before 134 is said first: it refuses whole facet kinds, the deliverable tools' among them (${link120.code}: ${linkRow(link120.out)})`);
-  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_parent_of_link\.sql$/.test(f) || /^\d{3}_support_records\.sql$/.test(f) });
+  await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_parent_of_link\.sql$/.test(f) || /^\d{3}_support_records\.sql$/.test(f) || /^\d{3}_derived_from_no_set\.sql$/.test(f) });
   const linkBack = await run(SQL_ENV);
-  assert(/^✓\s+link words\s/.test(linkRow(linkBack.out)), `169, then 173, applied as the remedy says makes the row green again (${linkRow(linkBack.out)})`);
+  assert(/^✓\s+link words\s/.test(linkRow(linkBack.out)), `169, then 173, then 182, applied as the remedy says makes the row green again (${linkRow(linkBack.out)})`);
   // 063 re-applied by hand over 067 (SMD-2297): 063's rebuild_derived keeps
   // every rejected row, so a proposal the pass settled is never judged again
   // when a text moves under it. The check reads the reopen sentinel where
@@ -5331,22 +5383,34 @@ else {
       const supportBack = await run({ ...SQL_ENV, DATABASE_URL: CAPTURE_URL });
       assert(/^✓\s+support\s+record_support, support_of, support_dependents and thought_support_entries present; the server's role holds the support group$/.test(supportLine(okRun.out))
              && /^✗\s+support\s+migration 173's support_of\(uuid\) missing under 173's signature; capture_thought's and update_thought's support, thought_support and thought_dependents call them$/.test(supportLine(oneAway.out))
-             && /173_support_records\.sql/.test(fix(oneAway.out, "support"))
+             // SMD-5645 review pass 2: on a brain at 182, 173's remedy names 181 (SMD-5472), then 182, which last
+             // defines the validator and record_support.
+             && /Apply db\/migrations\/173_support_records\.sql\. Then apply db\/migrations\/181_forget_and_support\.sql[^\n]*\. Then apply db\/migrations\/\d{3}_derived_from_no_set\.sql — it last defines thought_facets_validate and record_support/.test(fix(oneAway.out, "support"))
              && /^·\s+support\s+not checked — record_support does not exist \(migration 173 not applied\)/.test(supportLine(allAway.out))
              && /^✗\s+support\s+migration 173's record_support\(uuid,jsonb\), support_of\(uuid\), support_dependents\(uuid,integer\), the view thought_support_entries missing/.test(supportLine(allAwayRecorded.out))
              && /The ledger records that migration but the schema installed is older/.test(fix(allAwayRecorded.out, "support"))
              && /^✓\s+support\s/.test(supportLine(supportBack.out)),
              `granted, the support row is ok; a function of 173's gone fails naming it and 173's file; all gone with no ledger is a skip; all gone where the ledger records 173 fails, the remedy the re-run; put back, ok again (${[okRun, oneAway, allAway, allAwayRecorded, supportBack].map((r) => supportLine(r.out).slice(0, 90)).join(" | ")})`);
       // 181 (SMD-5472) last defines support_of, support_dependents and the view: 173's remedy names 181 after it, and
-      // 173 applied by hand where 181 stands is a warning naming 181, gone once 181 is applied again.
+      // 173 applied by hand where 181 stands is a warning naming 181, gone once 181 and then 182 are applied again.
       await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^173_/.test(f) });
       const reads173 = await run(SQL_ENV);
+      // SMD-5645 review pass 3: 173 by hand put back 182's two bodies too. 181 alone leaves them, and the row then
+      // warns for 182 alone; 182 applied after it, green.
       await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^181_/.test(f) });
+      const reads181Only = await run(SQL_ENV);
+      await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_derived_from_no_set\.sql$/.test(f) });
       const reads181 = await run(SQL_ENV);
       assert(/Then apply db\/migrations\/181_forget_and_support\.sql — it last defines forget_thought, support_of, support_dependents and thought_support_entries/.test(fix(oneAway.out, "support"))
              && /^!\s+support\s+support_of, support_dependents, thought_support_entries are 173's where 181 stands: a re-applied 173 put them back/.test(supportLine(reads173.out))
-             && /181_forget_and_support\.sql/.test(fix(reads173.out, "support")) && /^✓\s+support\s/.test(supportLine(reads181.out)),
-             `173's remedy names 181 after it; 173 applied by hand where 181 stands warns naming the three reads and 181; 181 applied again, ok (${[reads173, reads181].map((r) => supportLine(r.out).slice(0, 110)).join(" | ")})`);
+             && /181_forget_and_support\.sql/.test(fix(reads173.out, "support")) && /^✓\s+support\s/.test(supportLine(reads181.out))
+             // 182's bodies, which 173 put back too: named in the same warning, its remedy 181 then 182; with 181 alone
+             // applied, a warning for 182 alone, its remedy 182 (SMD-5645 review pass 3).
+             && /; and thought_facets_validate and record_support are from before migration 182 \(182 not applied, or 173 re-applied by hand over it\): a capture's derived_from_versions record names its sources in no set, which they refuse/.test(supportLine(reads173.out))
+             && /Apply db\/migrations\/181_forget_and_support\.sql\. Then apply db\/migrations\/182_derived_from_no_set\.sql — it last defines thought_facets_validate and record_support, which 173 put back too/.test(fix(reads173.out, "support"))
+             && /^!\s+support\s+thought_facets_validate and record_support are from before migration 182/.test(supportLine(reads181Only.out)) && !/181_forget/.test(fix(reads181Only.out, "support"))
+             && /Apply db\/migrations\/182_derived_from_no_set\.sql\./.test(fix(reads181Only.out, "support")),
+             `173's remedy names 181 after it; 173 applied by hand where 181 and 182 stand warns naming the three reads and 182's two bodies, its remedy 181 then 182; 181 applied again warns for 182 alone, naming 182; 182 applied after it, ok (${[reads173, reads181].map((r) => supportLine(r.out).slice(0, 110)).join(" | ")})`);
 
       // 177's impact read (SMD-3897 PR 2): the role reads every table the walk reads, ok. Then 177's two functions as the
       // owner holds them, renamed away and put back: one gone fails naming it and 177's file; both gone with no ledger, a

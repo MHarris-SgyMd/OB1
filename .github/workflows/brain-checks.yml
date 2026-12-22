@@ -551,6 +551,24 @@ jobs:
       # reads them. No key, no network.
       - name: The agent runner's rework round base
         run: bun scripts/agent-runner/round-check.ts --self-check
+      # SMD-5327 PR 2b-2: the model's text of review feedback, built from
+      # GitHub's bodyHTML by a whitelist walk (feedback-html.ts) — every
+      # element it reads, every refusal (math, a drawn block, a closed
+      # details, a hiding attribute or class, HTML not read whole, an
+      # unknown reference, a run of 40 columns of white space before more
+      # text or an indentation of 80 in code, a suggestion or a table laid
+      # out as a grid, a line break in inline code, a table's row wider
+      # than its head), whether the page shows any text (images alone are
+      # refused in brief.ts), the selector's strip in prose and refusal in
+      # code, prose's escapes; and the round trip, the model's text read
+      # back as Markdown and compared with what the page shows, which the
+      # walk runs as its own guard since review pass 10
+      # (feedback-roundtrip.ts): its refusal and failing closed, a corpus of
+      # every form the walk writes, a stress corpus of lines a reader could
+      # read as a block or emphasis in each place a line starts, and every
+      # input the rows pass. No key, no network.
+      - name: The agent runner's feedback walk
+        run: bun scripts/agent-runner/feedback-html-check.ts --self-check
       # SMD-5658 PR 1: the operator's approvals from a terminal (approve.ts) on a
       # stubbed Linear and brain, a temp runner directory and key files — the
       # refusals before any request (start flags, environment, key file, config),
@@ -1077,7 +1095,11 @@ jobs:
       # shape dial against a stand-in, how a batch and the rounds count their
       # calls and failures, the report's lines beside the 100 ms bar, and the
       # flags it refuses. Its rows on timing compare a batch with itself and
-      # hold on a stalled machine.
+      # hold on a stalled machine. Since SMD-5639 also: a batch's clock and a
+      # turn's early end, how n8n's event log is read and a batch's workflow
+      # runs are found or refused, that the reader's two functions alone are
+      # exported, what --workflow-runs and --report give the command line to
+      # print, say and exit with, and several runs laid side by side.
       - name: The n8n round trip's timing kit
         working-directory: evals
         run: bun n8n-round-trip.ts --self-check

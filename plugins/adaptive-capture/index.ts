@@ -116,7 +116,9 @@ export default definePlugin({
     classify: operation({
       title: "Classify a text before capturing it",
       description: `Asks the brain's classifier model for the text's type (one of ${TYPES.join(", ")}), a short title, up to ${LIMITS.tags} tags, a project named in user_context and a due date, with its confidence out of 10. Below ${CONSISTENCY_CUTOFF} it asks again, and when the two types differ the confidence is multiplied by ${CONSISTENCY_FACTOR}. auto_classify says whether the confidence reaches the type's learnt threshold (or the caller named the type): if so, complete it as accepted at once; if not, show the person the classification and complete it with their answer. Nothing is captured until complete. RESTRICTED_CONTENT (422) refuses, before any model sees it, a text or context holding what looks like a national id, a card or account number, a key, a token or a password (the brain's own sensitivity patterns; pattern names the first found). PROVIDER_UNAVAILABLE (503, retryable) while the model does not answer; CLASSIFY_REFUSED (422) when the egress gate holds the call (under deny, OB1_EGRESS_ALLOW needs plugin:adaptive-capture); CLASSIFY_FAILED (422) for another refusal of the model's.`,
-      scope: "capture",
+      // Write (SMD-5498): an outcome is its classifier's, and completing one needs a write key, so a capture key
+      // would make outcomes no one could complete.
+      scope: "write",
       method: "POST",
       path: "/classify",
       input: {
@@ -161,9 +163,12 @@ export default definePlugin({
       },
     }),
     complete: operation({
+      calls: ["capture_thought"],
       title: "Complete a classification with the person's verdict",
       description: `Records whether the person accepted an outcome classify made, and, if they did, captures its text through the core as the caller (source adaptive-capture; the classification in metadata as classified_type, title, tags, project, due_date and confidence). The type's threshold then moves ${THRESHOLD.step} down when accepted (it auto-classifies sooner) or up when declined, within ${THRESHOLD.min} to ${THRESHOLD.max}, unless the caller named the type (hint_type): the classifier chose nothing then, and nothing moves. correction records the type the person said it is; the capture keeps the classifier's. An outcome is completed once: completing it again answers what the first did (already). Only the key that classified it may complete it: any other, or an id no outcome has, is NO_SUCH_OUTCOME (404). OUTCOME_BUSY (409) while another completion of it is running; ask again once it has answered. A completion holds the outcome for 300 s; one whose capture outlasts that can lose it to another completion, and is answered OUTCOME_TAKEN (409) with the thought it captured (thought_id). A refusal of the core's capture is CORE_REFUSED: 503 when the core says it is worth retrying, 422 otherwise, with the outcome left open.`,
-      scope: "capture",
+      // Write (SMD-5498): its capture sends the outcome's client_key, which a capture-scope call may not, so a
+      // completion retried after its capture landed captures one thought.
+      scope: "write",
       method: "POST",
       path: "/outcomes/{outcome_id}/complete",
       input: {
@@ -215,9 +220,9 @@ export default definePlugin({
             if (o.tags.length) metadata.tags = o.tags.join(", ").slice(0, 200);
             if (o.project) metadata.project = o.project.slice(0, 200);
             if (o.due_date) metadata.due_date = o.due_date;
-            // The outcome's own random key, for a key that can read: a completion retried after its capture landed (its
-            // answer lost, or the server stopped before the outcome was marked) captures one thought.
-            const captured = await ctx.call("capture_thought", { content: o.text ?? "", source: "adaptive-capture", metadata, ...(o.trust ? { trust: o.trust } : {}), ...(ctx.caller.scope === "capture" ? {} : { client_key: o.capture_key }) });
+            // The outcome's own random key: a completion retried after its capture landed (its answer lost, or the
+            // server stopped before the outcome was marked) captures one thought.
+            const captured = await ctx.call("capture_thought", { content: o.text ?? "", source: "adaptive-capture", metadata, ...(o.trust ? { trust: o.trust } : {}), client_key: o.capture_key });
             if (!captured.ok) {
               await giveBack();
               return refuse(captured.refusal.retryable ? 503 : 422, "CORE_REFUSED", { refused: captured.refusal.code });

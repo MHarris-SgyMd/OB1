@@ -84,8 +84,11 @@ No request it makes follows a redirect, logs its headers or relaxes TLS. A redir
 * **The claims, branch PR lookups and neighbours** of rework tickets, as for the `agent-ready` ones. Branches and worktrees come from the selection's own read. Claims, branch PR lookups and, when the selection had no candidates, the open PRs are read only for a ticket that passes the checks before any read (its labels, its board state, its one published run and that run's record, the round cap, a `maintainerGithubLogin` set).
 * **No git of its own.** Any worktree in the main checkout on a published run's branch holds its ticket, whatever commit it is at and whatever it holds, and the reason names it: remove a checkout made to read the PR before asking for a round.
 
+A round's model reads each item as `feedback-html.ts` builds it from GitHub's `bodyHTML` by a whitelist walk, which refuses what the page hides or draws from its source, and, last, a text `feedback-roundtrip.ts` reads back as other Markdown than the page shows (SMD-5327 PR 2b-2; `docs/agent-runner.md`, "The brief"). `bidi-ranges.ts`, the walk's bidirectional classes, is made by `bidi-ranges-gen.py`, whose header says how.
+
 ```bash
 bun scripts/agent-runner/rework-check.ts --self-check                                    # the rule, offline, on fixtures; CI runs it
+bun scripts/agent-runner/feedback-html-check.ts --self-check                             # the feedback's walk from GitHub's HTML, offline; CI runs it
 ```
 
 ## The runner's files

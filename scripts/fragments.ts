@@ -385,8 +385,9 @@ export function reviewTableProblems(body: string, before: ReadonlySet<string> = 
  * and no other — then `## Record` (`## FORK` before SMD-3765, never both),
  * nothing between them (a section there is written nowhere); the record runs to
  * the end of the file, its first line the plain
- * title ending in every ticket the front matter lists (check 17b reads a
- * released ticket from that title once it is a numbered file), nothing on the
+ * title ending in every ticket the front matter lists and no other (check 17b
+ * reads a released ticket from that title once it is a numbered file, and
+ * counts its records against its changelog entries, SMD-4645), nothing on the
  * second line, `## ` sub-headings of its own kept, and no numbered heading; and
  * no path to a fragment, since the cut numbers every one and rewrites no mention
  * (a path pinned to a commit, `<sha>:changes/smd-N.md`, still resolves; SMD-2047).
@@ -455,6 +456,10 @@ export function fragmentProblems(text: string, name?: string, before: ReadonlyMa
       const named = new Set(ticketsOf(first));
       const missing = tickets.filter((t) => /^SMD-\d+$/.test(t) && !named.has(t));
       if (missing.length) problems.push(`the \`## ${rec}\` title does not end in ${missing.join(", ")} — the title names every ticket the front matter lists, as "(SMD-1 / 2)", so the release pairing can read them from the numbered file`);
+      // And no other (SMD-4645): a numbered record's tickets are its title's, and its changelog entry names the front
+      // matter's alone, so a ticket the title adds is a record the release pairing counts with no entry of its own.
+      const extra = [...named].filter((t) => !tickets.includes(t));
+      if (extra.length) problems.push(`the \`## ${rec}\` title ends in ${extra.join(", ")}, which the front matter does not list — a numbered record's tickets are its title's, and its changelog entry names the front matter's alone, so the release pairing would count a record of ${extra.length > 1 ? "them" : "it"} with no entry; list ${extra.length > 1 ? "them" : "it"} in \`tickets:\`, or cite ${extra.length > 1 ? "them" : "it"} in the record instead`);
     }
     const prose = fork.replace(/^```[\s\S]*?^```/gm, ""); // a `# 1. install` comment in a fenced snippet is not a heading
     if (/\n#{1,6} \d+\. |# change \d+/i.test("\n" + prose)) problems.push(`the \`## ${rec}\` body carries a numbered heading — the release step assigns the change number and writes the \`# N.\` heading`);

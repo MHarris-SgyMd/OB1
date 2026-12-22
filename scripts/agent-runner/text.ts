@@ -278,12 +278,24 @@ const RGI_EMOJI = new RegExp(String.raw`\p{RGI_Emoji}`, "gv");
 const TEXT_BASE_SELECTED = /^\P{Emoji_Presentation}\u{FE0F}$/u;
 
 /**
+ * A text with U+FE0F taken out wherever it follows a character shown as text by default as a whole RGI emoji of two
+ * code points (TEXT_BASE_SELECTED: `⚠️` becomes `⚠`, `™️` becomes `™`), and nowhere else: a keycap, a ZWJ sequence
+ * (`❤️‍🔥`, `🏳️‍🌈`) and a tag sequence keep theirs, each matched whole by RGI_EMOJI first. Such a selector may change
+ * nothing a reader sees, so it could carry a bit no reader can be sure of; taken out, the model reads what any reader
+ * sees. feedback-html.ts applies it to the prose of a feedback item's HTML alone, GitHub's own emoji for a shortcode
+ * among it (SMD-5327 PR 2b-2, restoring PR 2b review pass 7's strip on the HTML's real code markers); code keeps its
+ * selector and is refused (`textSelectorIn`). A text with no U+FE0F is returned as it is.
+ */
+export function withoutTextSelectors(text: string): string {
+  if (!text.includes("\u{FE0F}")) return text;
+  return text.replace(RGI_EMOJI, (seq) => (TEXT_BASE_SELECTED.test(seq) ? seq.slice(0, -1) : seq));
+}
+
+/**
  * The first text character with its lone U+FE0F in a text (TEXT_BASE_SELECTED), as `<U+XXXX><U+FE0F>`, or null: the
- * selector `hiddenIn` lets through inside a whole RGI emoji. brief.ts `feedbackProblem` refuses one anywhere in an
- * item's Markdown or file (SMD-5327 PR 2b review pass 9, the maintainer's call: pass 7's strip and pass 8's refusal in
- * code alone needed code told from prose, which the Markdown can't give; PR 2b-2 brings back the strip on the rendered
- * HTML's real code markers), not in its rendered text, where GitHub writes one for a shortcode (`:warning:` as `⚠️`,
- * review pass 10).
+ * selector `hiddenIn` lets through inside a whole RGI emoji. brief.ts `feedbackProblem` refuses one in a line
+ * comment's file, and feedback-html.ts one in code, or one left in the model's text after prose's were taken out
+ * (`withoutTextSelectors`; SMD-5327 PR 2b-2).
  */
 export function textSelectorIn(text: string): string | null {
   if (!text.includes("\u{FE0F}")) return null;
@@ -331,8 +343,8 @@ export function hiddenInTicket(text: string): string | null {
  * read code point by code point. So a joiner after an emoji that no emoji follows (`😀‍x`), or between two emoji that
  * make no sequence (`🟢‍🟢`, a bit per emoji a reader can't see), is refused, as is one after a letter or a selector at
  * the start. A sequence newer than Bun's Unicode data is refused too. A character shown as text by default with U+FE0F
- * alone (`©️`, `⚠️`, `❤️`) passes here, as the RGI emoji it is; brief.ts `feedbackProblem` refuses it in the Markdown
- * and a line comment's file by `textSelectorIn` (review passes 9 and 10).
+ * alone (`©️`, `⚠️`, `❤️`) passes here, as the RGI emoji it is; feedback-html.ts takes it out of prose and refuses it in
+ * code, and brief.ts `feedbackProblem` refuses it in a line comment's file, by `textSelectorIn` (SMD-5327 PR 2b-2).
  */
 export function hiddenIn(text: string): string | null {
   return firstHidden(text.replace(RGI_EMOJI, ""), true);

@@ -8390,10 +8390,15 @@ network, four shapes:
   199 to 434 ms at p95 with eight in flight: by the author's reading a
   ceiling of 100 ms could not have been meant for them. With 8 in flight,
   every n8n turn of the ten rehearsals below was 222 to 1,321 ms at p95.
-- **At the bar.** The record's step "fails above 100 ms", so a p95 of 100.0 is
-  at the bar and not over it. The report says "at or under". (Since
-  2026-12-21 that step is to report against 100 ms and fail on another
-  figure: "The bar's form", below.)
+- **At the bar.** The record's step, as decided on 2026-10-28, "fails above
+  100 ms", so a p95 of 100.0 is at the bar and not over it. The report says
+  "at or under". Since 2026-12-21 that step, SMD-5507's and not built, is
+  to fail on the workflow run itself, from its start to its end, and to
+  report the whole round trip against the 100 ms without failing on it
+  ("The bar's form", below). The whole round trip is what the caller here
+  times, and the report still sets it beside the 100 ms. The workflow run is
+  what "The workflow run's own time", below, reads. No figure is set for it,
+  and the kit holds neither to anything.
 
 **How to read a p95.** It is by nearest rank over one turn's one-at-a-time
 calls: of 300, the 285th value, kept to a tenth of a millisecond.
@@ -8433,6 +8438,199 @@ calls: of 300, the 285th value, kept to a tenth of a millisecond.
 - `timings.json` keeps every timed call's milliseconds in the order the calls
   ended, a failed call's left out, and every figure but the calls a second
   can be had again from them, a half rounded up.
+- **"Began"** in the report's table is when a turn's first warming call was
+  made, in seconds after the timing began (SMD-5639). `timings.json` has the
+  time itself, and each batch's own clock: the caller's, in milliseconds
+  since 1970, read before the batch's first call and after its last.
+- **A turn whose warming calls all failed ends there** (SMD-5639): its timed
+  calls are not made, the run is red for the warming calls, and the report
+  says how many turns ended so. One warming call answered is enough for the
+  turn to go on.
+
+**The workflow run's own time (SMD-5639).** The caller times the whole call.
+n8n's event log has n8n's own stamps: for each workflow run, the event that
+the workflow started and the event that it ended. After the timing the
+script pipes that log from n8n's container to `--workflow-runs`, which
+prints `timings.json` again with n8n's own time for each n8n batch's
+workflow runs, and the report then has a second table: the whole call's p50
+and p95 beside the workflow run's p50, p95 and longest, one at a time and
+with 8 in flight, a row for each n8n turn. That the workflow's own run is
+read from the event log is the author's reading, as the record's answer 11
+marks it; the maintainer decided what the step fails on, not where it is
+read. Two things here are also the author's choices and not the ticket's
+words: runs are found by the workflow's name and the batch's clock, where
+the ticket said by workflow id and paired with the calls; and a batch that
+could not be read fails the job.
+
+- **Which workflow runs are a batch's.** A batch is one of a turn's three
+  sets of calls: the warming ones, the ones made one at a time, and the
+  ones in flight together. The last two are timed, and theirs are the
+  workflow runs read. A batch's runs are those of its workflow, by
+  its name, whose start event is stamped at or after the batch's clock
+  began and before it ended. The clock is the caller's, read before the
+  batch's first call and after its last answer, and a call holds its
+  workflow run from before the run's start to after its end. The order of
+  the log's lines and files is not leaned on, and n8n may run other
+  workflows meanwhile. The kit knows the workflows' names and n8n makes
+  their ids, so the name is what it looks for; two workflows under the name
+  that both ran inside one batch's clock are refused.
+- **What that rests on, and cannot see.** That the caller's container and
+  n8n's read one clock, as two containers on one host do. Nothing in the kit
+  checks it. And the check below is a count, not a list of names: a run that
+  is not the batch's own but started inside its clock is told apart only by
+  making the count wrong. What keeps a neighbour's run out is the room at
+  each edge of a clock, not a pause between batches: in every turn of three
+  rehearsals on a Mac (2026-12-22) the one-at-a-time clock ended on the
+  very millisecond the in-flight clock began. In those rehearsals the
+  nearest earlier start was 6 ms or more before a clock began, and a
+  batch's own last start 6 ms or more before it ended. Were the two
+  containers' clocks apart by more than that room, a batch could take a
+  neighbour's run at one edge and lose its own at the other, and where the
+  count still matched it would be read.
+- **All of them or none.** A batch's workflow runs must be as many as its
+  calls and each must have ended in success by the log. Otherwise the batch
+  is "not read", with why. In a turn that was a timing, a line of the
+  report says why: a count that does not match; a run that failed or has
+  no end event; a run stamped as ended before it started; a run the log
+  gives two starts, two ends, two names or two workflow ids (n8n writes one
+  of each, none is chosen between, and such a run counts for each name it
+  was given); two workflows under the name inside the clock; a log with no
+  line at all (it was not there, or could not be read from n8n's
+  container); a batch with no call, which `--time` never makes; or a
+  timings file from before the clocks were kept. In a turn that was no
+  timing the reason is in `timings.json` alone, the report marking the
+  whole turn "no timing": a failed call in the batch, or a turn that ended
+  after its warming calls. No figure is made from a part of a batch, and
+  what is read of a log does not turn on the order of its lines.
+- **A count that does not match** is said with four times and no cause: the
+  times the log's lines run between, and the two ends of the batch's clock.
+  A log that begins after the clock began has lost its older files ("How
+  much of it n8n keeps", below). Where the log ends before the clock's last
+  calls, it was read before n8n had written it all, or was cut short; the
+  last batch of a run always ends a little after the log does, since n8n
+  writes nothing more. A log that spans the clock has lost lines in its
+  middle, or n8n names something otherwise ("Telling a changed n8n",
+  below). Times an hour or more apart are two clocks or a zone that
+  disagree.
+- **What a workflow run's time takes in.** n8n's execution of the workflow
+  from the workflow's start to its end: the trigger node and the one or two
+  list calls, the REST core's answers among them. It leaves out the rest
+  of the whole call: the hop, n8n taking the request and its database work
+  before the workflow starts and after it ends, and the answer's way back.
+- **Not the run's first event.** A workflow run's start is its
+  `n8n.workflow.started` event. The audit line that comes before it is
+  stamped earlier by no fixed amount: 0 to 259 ms over the 22,680 runs of
+  SMD-5545's second diagnostic's nine arms, 34 to 53 ms at an arm's median,
+  and never later. It is not read.
+- **Whole milliseconds.** n8n stamps to the millisecond, so a workflow run's
+  time is a whole number, on figures of 10 to 20 ms on a runner. The report
+  prints them whole, with no interval: `timings.json` keeps each run's
+  milliseconds in the order the runs started.
+- **What is kept of the log:** nothing but those milliseconds, and counts of
+  its lines, of the lines the kit could not read (no JSON, no time, or a
+  workflow's start or end that names no execution) and of the two workflows'
+  runs. One thing more since the reason for a count that does not match
+  gives its times: the stamps of the log's earliest and latest lines, in
+  that reason alone. An event's payload can hold a run's data, so the log
+  goes through a pipe from n8n's container to the kit and no further: it
+  is never printed, written to a file outside that container or put in
+  the artifact, and a line that cannot be read is counted and not shown.
+- **The log is n8n's own file,** not a published contract. The kit reads it
+  as n8n 2.40.6 writes it, the image `deploy/compose.yaml` pins. A later n8n
+  may write it otherwise. With an event renamed or left out the batches
+  would read "not read"; a stamp that came to mean another moment would be
+  read as it is, and nothing here would show it. The self-check's logs are
+  written by hand in 2.40.6's form, so it stays green whatever n8n does.
+- **Telling a changed n8n from a run that went wrong.** The report's
+  paragraph under the second table has three counts: the log's lines, the
+  lines not read, and the two workflows' runs. On a good run at the
+  defaults they were 40,338 lines, none not read, and 2,520 runs. Some
+  patterns, each tried on a log written for it: every line not read is a
+  stamp whose field is gone or is no time, or lines that are no longer
+  JSON; two lines a run not read and no runs is a start and an end that no
+  longer name their execution; no line unread and no runs is the start and
+  end events both, or the workflows, named otherwise. The counts do not
+  show everything: with the start event alone renamed they are a good
+  run's and every batch has 0 runs for its calls, and with the end event
+  alone renamed every run "did not end in success". A batch short by a run
+  or a few is lines lost or a log read too soon, and a second run tells.
+  One more check is there to make by eye or from `timings.json`: one at a
+  time, each workflow run is shorter than its own call, by 29 ms at the
+  least over the three Mac rehearsals' 3,600 paired calls and 45 ms over
+  the 10,800 of the second diagnostic's kept runner arms. A workflow run
+  longer than its call would mean the stamps no longer mark what they did.
+- **How much of it n8n keeps.** n8n starts a new file at 10,240 KB and
+  keeps three earlier ones beside the one it is writing (its defaults and
+  its rotation, read in the image and not tried): about 40 MB. The last
+  rehearsal's log was 11.2 MB, its two files together, for 2,520 workflow
+  runs, about 4.5 KB a run, so some 9,000 workflow runs fit. A run makes
+  rounds x 2 x (30 + 2 x calls) of them: 2,520 at the defaults, 8,120 with
+  `calls` at 1,000. Past some 9,000 the first turns' events are gone, and
+  the job ends failed with those batches not read, though every call
+  answered: a job that passed before this change. Such a run's whole-call
+  figures stand; for the workflow runs' own, run it with fewer calls.
+- **When a batch is not read** in a turn that was a timing, the report is
+  still written, with the whole call's figures as they are, and the script
+  then exits non-zero: the job fails for it, as for a failed step. Actions
+  shows that job failed, and still it is not what this page calls a red
+  run, which is one with a failed call. Start the workflow again: if a
+  second run reads, the first lost lines; if it does not, see "Telling a
+  changed n8n", above. The event log itself cannot be looked at afterwards:
+  it is in no artifact, and the "Logs on failure" step prints n8n's
+  container log, which is another log. If the kit itself leaves no whole
+  answer, having stopped before it printed or printed a part, the report
+  has the caller's timings alone and says only that the log was not read;
+  the job's log may say why, just above the report, and a kit that was
+  killed says nothing of its own. A turn that is no timing is marked "no
+  timing" in the second table too, and its batches are not listed as
+  unread. A plain line in the job's log, "docker exec exited N as it read
+  n8n's event log out of n8n's container", says that the command that
+  hands the log over ended badly. It decides nothing by itself: the job
+  fails only if a batch was then not read, the kit left no whole answer, or
+  the kit printed its answer and then exited with another status.
+- **Beside the record's figures.** The record's 9 to 12 ms at p95 with one
+  brain call and 15 to 20 ms with two were taken by SMD-5545's second
+  diagnostic with n8n's statement log on. The kit times with that log off.
+  This mode, given that diagnostic's kept events again in n8n's form, gives
+  the same p50, p95 and longest for all 36 of its one-at-a-time turns. The
+  kept files held no clock, so each batch's was taken from the order of its
+  runs, as the diagnostic paired them.
+- **One at a time is not the only reading.** In those same kept files the
+  workflow run with 8 in flight was 38 to 55 ms at p95 with one brain call
+  and 71 to 96 ms with two, where one at a time it was 9 to 12 and 15 to
+  20. The report gives both, for one run and side by side. Which one
+  SMD-5507's step is held to is the maintainer's ("Still the maintainer's",
+  below).
+- **The stand-in.** The workflow run timed here is the timing workflow's:
+  a trigger and one or two list calls. It is not a plugin's workflow, and
+  no figure is set for it.
+- **For the step SMD-5507 builds.** What of this it can use, by a throwaway
+  a reviewer built on it and not by anything decided:
+  - **The reader is exported:** `readEventLog(text)` and
+    `workflowRunsOf(log, workflow name, { n, failed, from, to })`, the only
+    two functions the kit exports, with the types they take and give. They
+    take any workflow's name and any batch's clock. `--workflow-runs`, the
+    report and the timings file's form know this kit's two workflows and
+    its turns alone, and `--workflow-runs` refuses a timings file none of
+    whose turns reaches them.
+  - **Where a figure is kept:** each n8n turn of `timings.json` has
+    `workflowRuns.oneAtATime` and `workflowRuns.atATime`, each either `n`,
+    `p50`, `p95`, `max` and `samples`, or `notRead` with the reason; the
+    file's `eventLog` has the three counts. A turn the report calls "no
+    timing" can still hold figures there.
+  - **The count is all the check there is.** On the built path a
+    dispatch tried again, when both tries reach n8n, adds a workflow run,
+    and a call refused before n8n takes one away: either leaves the batch
+    not read. One of each in one batch cancel when the extra run ended in
+    success, and the batch is read with a run that is not a call's own. Two
+    entry points on one workflow, timed at once in one clock, are each
+    other's strays. The step needs a batch whose calls it can count: made
+    one at a time, or of a number it knows.
+  - **What the step must decide and this does not:** which batch and
+    which percentile it fails on, whether one turn over the figure fails
+    it or every turn must be, and whether "not read" fails or is only
+    said. The first two are the maintainer's ("Still the maintainer's",
+    below).
 
 **How to run it.** On a runner: Actions → "n8n round trip" → Run workflow, or
 
@@ -8445,8 +8643,24 @@ gh workflow run n8n-round-trip.yml -f settle_seconds=1800
 are inputs too. The run's summary page has the report. Its `n8n-round-trip`
 artifact has `timings.json`, `report.md` (the summary as text) and `facts.txt`
 (`gh run download <run id> -n n8n-round-trip -D <a directory for that run>`:
-every run's files have the same names). The workflow is a measurement: it
-fails on a failed step or a failed call, and never for a slow figure. A step
+every run's files have the same names; a step cut off while the event log
+was being read can leave a fourth beside them,
+`timings.with-workflow-runs.json`, the kit's answer, empty or whole).
+Several runs' files go side by side with
+`bun evals/n8n-round-trip.ts --report <a timings.json> <another>...`
+(SMD-5639): what each run says of itself, then four tables with a column for
+each run's round (the whole call and the workflow run, each one at a time
+and in flight), and for `one` and `two` in how many of the runs every turn
+was at or under the bar. It counts every file it is given, whatever its
+calls or rounds: leave out the ones the brief below does not count. A cell
+says "not read" for a batch whose workflow runs could not be read, with no
+reason (that run's own report has it), and "log not read" for a file the
+event log was not read for. It reads the timings files alone, so what only
+`facts.txt` has (the image's pull, n8n's start to healthy) is not in it. The
+workflow is a measurement: it fails on a failed step or a failed call, and
+never for a slow figure. (Since SMD-5639 the timing step also fails, after
+the report is written, when a batch's workflow runs were not read:
+"The workflow run's own time", above.) A step
 that fails before the timing leaves no summary, only its log; so does an n8n
 that takes calls and never answers, which the timing step's limit ends.
 Against a throwaway stack of your own, `.github/ci/n8n-round-trip.sh` takes
@@ -8575,6 +8789,8 @@ of a branch (`--ref`) is again a run of a commit that is not on main.
   mode of the kit lays runs side by side yet: the table is built from the
   `timings.json` files in the form of the rehearsal's table below, by round
   and shape, never by a report's row order, which an even round reverses.
+  (Since SMD-5639 `--report` given several files does, by round and shape:
+  "How to run it", above.)
 - **What the entry says of the bar.** For each shape: in how many of the runs
   that were not red it was at or under the bar by the rule above, how many
   runs were red, and the range with 8 in flight, in one sentence, as the
@@ -8622,10 +8838,27 @@ of a branch (`--ref`) is again a run of a commit that is not on main.
   event log read for each workflow run's start and end, so the report
   gives the workflow run's own time beside the whole call (the second
   diagnostic's reducer, kept outside the repository with that diagnostic's
-  files, is where it starts).
+  files, is where it starts). **That pull request is SMD-5639's,** and each
+  item is in the kit since then: the run's line says what started it and on
+  which ref; the two lines beside the bar say the stand-in themselves; times
+  print to a tenth; the p95's sentence is said of the one-at-a-time p95;
+  `--report` lays several files side by side; each turn has the time it
+  began; a turn whose warming calls all failed ends there; the wait is
+  counted in milliseconds; and the event log is read ("The workflow run's
+  own time", above). On the self-check, by the author's reading and not the
+  maintainer's word: it stays in `brain-checks.yml` for as long as the kit
+  and the hand-started workflow are in the tree, since it is the only thing
+  that holds the kit's arithmetic and its reading of the event log on a
+  pull request, it needs no stack, and SMD-5507's step, if it uses the kit
+  to read the workflow run, would lean on the same rows. If SMD-5507 builds
+  a reader of its own and the hand-started workflow is retired, the
+  self-check goes with the kit.
 - **Before a run is linked.** Whoever makes the runs reads the first red
   run's log before linking it, since n8n's own log is printed there for the
-  first time.
+  first time. (Since SMD-5639 a run can also fail without being red, when
+  a batch's workflow runs were not read, and the workflow's "Logs on
+  failure" step prints n8n's own log then: read that one before linking it
+  too.)
 - **The bar's form (decided 2026-12-21).** After these runs and the two
   diagnostics the maintainer decided what SMD-5507's step does: it fails
   on the workflow run itself, from its start to its end, and reports the
@@ -8718,9 +8951,11 @@ give. In a cell, the pair's second run comes after "then".
 and their interval, the two workflows' and the credentials' shape, the brain
 credential against provisioning's own pin and scope rules, what the hop sends
 and hands back, what each shape dials, how an answer is judged, how a batch, a
-turn and the rounds count their calls and failures, the shapes' order in a
-round, the report's lines beside the bar, and the flags' refusals and
-defaults.
+turn and the rounds count their calls and failures, a batch's clock and a
+turn's early end, the shapes' order in a round, how the event log is read
+and a batch's workflow runs are found or refused, the report's lines beside
+the bar and its second table, the runs side by side, and the flags' refusals
+and defaults.
 
 ## The first templates: the import runner and the act tool (SMD-2212)
 
