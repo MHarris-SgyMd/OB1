@@ -84,7 +84,7 @@ export async function check(ctx: Context): Promise<void> {
     // model's served context beside the rules is the one configuration that
     // defeats the windows — the call is truncated or refused, which is what they
     // exist to prevent — so it warns, naming the most that fits.
-    const { extractWindowThatFits, extractContextNeeded, EXTRACT_MIN_WINDOW_TOKENS } = await import("../../db/config.mjs");
+    const { extractWindowThatFits, extractContextNeeded, EXTRACT_MIN_WINDOW_TOKENS } = await import("../../db/extract-config.mjs");
     const { describeExtractWindow } = await import("../entities.ts");
     // embed.ts's resolved configuration, resolved once in the context (second review pass).
     const extractCfg = resolvedEmbed;

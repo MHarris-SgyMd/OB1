@@ -489,7 +489,7 @@ console.log("\n[10] A long thought is extracted in windows of the metadata model
   const { resolveEmbedConfig } = await import("./embed.ts");
   const { extractEntities, windowingFor } = await import("./entities.ts");
   const { chunkContent, estimateTokens } = await import("./chunk.ts");
-  const { extractOutputBudget } = await import("../db/config.mjs");
+  const { extractOutputBudget } = await import("../db/extract-config.mjs");
   type Req ={ text: string; maxTokens: number | undefined; part: string | undefined };
   const reqs: Req[] = [];
   const CEILING = 700; // estimated tokens of thought text the stub accepts per call
@@ -611,7 +611,7 @@ console.log("\n[10] A long thought is extracted in windows of the metadata model
   // A thought over the per-thought bound is extracted over its prefix, not
   // refused (SMD-2240): at most EXTRACT_MAX_WINDOWS windows, in order, and the
   // answer's coverage says how many of how many.
-  const { EXTRACT_MAX_WINDOWS } = await import("../db/config.mjs");
+  const { EXTRACT_MAX_WINDOWS } = await import("../db/extract-config.mjs");
   const { boundedWindows, partialCaveat, PARTIAL_CAVEAT_PREFIX } = await import("./entities.ts");
   assert(cfgD.extractMaxWindows === EXTRACT_MAX_WINDOWS && cfgD.extractMaxWindowsFrom === "default" && EXTRACT_MAX_WINDOWS === 24,
          "with OB1_EXTRACT_MAX_WINDOWS unset the bound is the constant, 24 — today's number (the drop-the-env control)");
@@ -767,7 +767,7 @@ console.log("\n[10] A long thought is extracted in windows of the metadata model
   // The run's signal that the model, not its documents, is at fault
   // (SMD-2266): a share of the run's answers, over a floor of answers — not a
   // floor on one thought's share, which is its text's.
-  const { malformedAlarm, EXTRACT_MALFORMED_ALARM_SHARE, EXTRACT_MALFORMED_ALARM_MIN } = await import("../db/config.mjs");
+  const { malformedAlarm, EXTRACT_MALFORMED_ALARM_SHARE, EXTRACT_MALFORMED_ALARM_MIN } = await import("../db/extract-config.mjs");
   // Answers at or past the floor whose share is a whole count: the share
   // itself, exactly, is not past it.
   const den = Math.round(1 / EXTRACT_MALFORMED_ALARM_SHARE);
