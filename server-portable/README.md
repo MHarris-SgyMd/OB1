@@ -2897,6 +2897,22 @@ argument writes it and two tools read it, over REST and MCP alike:
 - **On a capture** it is written on the thought the capture lands on, a new one or one
   that held the text already; not when a `client_key` matches a thought holding other
   text, which writes nothing.
+- **`derived_from_versions` has the server write the record** (SMD-5645): a map from
+  each `derived_from` source, by the name the capture gives it, to the fingerprint the
+  caller read (a hit's `Version:` line). Any key may send it, a capture-only key too.
+  After a capture that makes a new thought, the server writes the record: every
+  `derived_from` source in set 1, relation `derived_from`, at the version given or,
+  for a source given none, its version now, coverage `unknown`. That is what
+  `derived_from` already meant, with versions, so `thought_impact` reads the thought
+  exact. A source moved since its version is refused (`SOURCE_MOVED`), no record is
+  written, and the thought stays read through its `derived_from`. A re-capture writes
+  none, as it writes no `derived_from`. A capture-only key's sources are trimmed to
+  those that exist, as its `derived_from` is, and it is told nothing of the record
+  (`support` null): the record follows a new thought alone, so its outcome would say
+  whether the text was already captured. A key that can read sees the write's answer
+  in `support`. Refused before anything is written, `REFUSED_DERIVED_VERSIONS` (400):
+  beside `support` (`reason` with_support), or naming a source `derived_from` does not
+  (`not_in_derived_from`, the name as `value`).
 - **On an edit** it is written after the edit; with a change of text, a `fingerprint`
   given must be the new text's (else `THOUGHT_MOVED`). Alone, it is an update of the
   record and not of the thought: no embedding and no `update_thought` call,

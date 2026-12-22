@@ -20,7 +20,7 @@ import { decideCalls, type EgressSubject } from "../egress.ts";
 import { UUID_RE, type ActorStamp, type Citation, type ForgetEvidence, type ForgetResult, type RecaptureLabel, type ThoughtStore } from "../store.ts";
 import { canRead, type Principal } from "../auth.ts";
 import { citeRows, type Ctx } from "./context.ts";
-import { supportUnavailable, type SupportRecordInput, type SupportWrite } from "../support.ts";
+import { SUPPORT_ENTRIES_MAX, supportUnavailable, type SupportRecordInput, type SupportWrite } from "../support.ts";
 import { EVIDENCE_LIMITS, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, META_VALUE_MAX, SOURCE_RE, TICKET_META_KEYS, ok, refuse, type MetadataProblem, type Outcome, type Refusal } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
 import { isoTime } from "./since.ts";
@@ -346,7 +346,7 @@ export function captureCallSeconds(cfg: Pick<EmbedConfig, "timeoutMs" | "chunkCo
   return Math.max(rounds * cfg.timeoutMs, jev ? requestTimeoutMs(jev, 1) : 0) / 1000;
 }
 
-export async function capture(ctx: Ctx, principal: Principal, { content, derived_from, supersedes, source, trust, metadata: clientMetadata, client_key, support }: Input<"capture_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Captured>> {
+export async function capture(ctx: Ctx, principal: Principal, { content, derived_from, supersedes, source, trust, metadata: clientMetadata, client_key, support, derived_from_versions }: Input<"capture_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Captured>> {
   // What a key that cannot read is told and allowed — decided once here
   // and read below, in the catch too (fifth review pass: six scattered
   // canRead tests; sixth: one survived in the catch).
@@ -387,6 +387,17 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
     // (SOURCE_NOT_FOUND, SOURCE_MOVED…) would tell a capture-only key whether a thought exists (the maintainer,
     // 2026-12-18). Refused before any model call, so nothing is written. Its derived_from stays open to it, trimmed.
     if (support !== undefined && !reader) return refuse({ code: "REFUSED_SUPPORT_SCOPE", retryable: false });
+    // The versions of derived_from's sources the caller read (SMD-5645 PR 1): its own arguments, checked before any
+    // model call, so nothing of the brain is said. Not beside `support`, which names a record whole; each a source
+    // derived_from names, as sent (an id or, for a reader, a client_key), case aside.
+    const versionsSent = derived_from_versions === undefined ? undefined
+      : new Map(Object.entries(derived_from_versions).map(([name, fp]) => [name.trim().toLowerCase(), fp]));
+    if (versionsSent) {
+      if (support !== undefined) return refuse({ code: "REFUSED_DERIVED_VERSIONS", retryable: false, reason: "with_support" });
+      const sentNames = new Set((derived_from ?? []).map((d) => d.trim().toLowerCase()));
+      const stray = [...versionsSent.keys()].find((n) => !sentNames.has(n));
+      if (stray !== undefined) return refuse({ code: "REFUSED_DERIVED_VERSIONS", retryable: false, reason: "not_in_derived_from", value: stray });
+    }
     // A reader's names resolve on this brain (SMD-3314): the thought with
     // that id, else the one keeping it as its client_key — so a write copied
     // from another brain names its thoughts as that brain did. One read for
@@ -414,7 +425,11 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
         recaptureOfKeyed = true;
       }
       if (supersedes !== undefined) supersedes = named.get(supersedes.toLowerCase()) ?? supersedes;
-      if (derived_from) derived_from = derived_from.map((d) => named.get(d.toLowerCase()) ?? d);
+      if (derived_from) {
+        // A version given by a source's name follows the name to the thought it names (SMD-5645 PR 1).
+        if (versionsSent) for (const d of derived_from) { const to = named.get(d.toLowerCase()); const fp = versionsSent.get(d.toLowerCase()); if (to && fp !== undefined) versionsSent.set(to.toLowerCase(), fp); }
+        derived_from = derived_from.map((d) => named.get(d.toLowerCase()) ?? d);
+      }
     }
     // A capture-only key's provenance is trimmed to the ids that exist
     // BEFORE the write, and the reply says nothing of it — not which
@@ -770,7 +785,8 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
     // thought's write, in a write of its own (writeSupport). A key that cannot read was refused one above. Without a
     // fingerprint of its own the record names this text's, the one the capture wrote or found (review pass 1): an edit
     // landing between the two writes refuses it THOUGHT_MOVED rather than having it stamped on the edited text.
-    const supportWrite = support !== undefined ? await writeSupport(ctx, principal, captured.id, support, "capture_thought", content) : null;
+    const supportWrite = support !== undefined ? await writeSupport(ctx, principal, captured.id, support, "capture_thought", content)
+      : versionsSent !== undefined ? await derivedRecord(ctx, principal, captured, derivedFrom, versionsSent, content) : null;
     if (supportWrite) await ctx.logActions(principal, supportWrite.cites);
 
     // What a key that cannot read may be told about the row: not whether
@@ -806,7 +822,9 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
       ...(vectorFailed ? { vectorFailed: { ...vectorFailed, base: cfg.embeddings.base } } : {}),
       ...(keyed ? { keyed } : {}),
       ...(heldKey ? { heldKey } : {}),
-      support: supportWrite?.support ?? null,
+      // A capture-only key is told nothing of a record written from derived_from_versions (SMD-5645 PR 1): it is
+      // written on a new thought alone, so its outcome would say whether the text was already captured.
+      support: support === undefined && !reader ? null : supportWrite?.support ?? null,
     });
   } catch (err: unknown) {
     const msg = (err as Error)?.message ?? "";
@@ -900,6 +918,28 @@ async function recordSupportOf(ctx: Ctx, principal: Principal, thought: string, 
   const support = await (await ctx.store()).recordSupport({ thought, record, actor: actorOf(ctx, principal), scope: writerScope(principal), ...(textWritten !== undefined ? { textWritten } : {}) });
   const cites = support.ok && !support.unchanged ? citeRows(writer, { support: record.entries.map((e) => e.source_id) }) : [];
   return { support, cites };
+}
+
+/**
+ * The support record a capture's derived_from_versions asks for (SMD-5645 PR 1, the maintainer's option 1 of
+ * 2026-12-22): written by the server after the capture, under the caller's own key as every record is stamped, on a
+ * thought the capture made new, as derived_from is written (035: a re-capture writes no provenance). Every source the
+ * row's derived_from holds (a capture-only key's trimmed to those that exist, before the write) in set 1, relation
+ * derived_from, at the version given, or with none at the version it holds now (record_support's rule for an omitted
+ * fingerprint), coverage unknown: what derived_from already meant, every source needed, with versions. A source that
+ * moved since the version given refuses the record (173's SOURCE_MOVED), and none is written: the thought stays read
+ * through its derived_from (decision A). Null where none is written: a re-capture (or a database before 035, which
+ * cannot say), no source left, or more than one record holds. The answer is writeSupport's; capture() keeps it from a key that cannot read.
+ */
+async function derivedRecord(ctx: Ctx, principal: Principal, captured: { id: string; existed?: boolean }, sources: string[] | undefined, versions: Map<string, string>, textWritten: string): Promise<Awaited<ReturnType<typeof writeSupport>> | null> {
+  // existed absent (a database before 035) says nothing of whether the row is new: nothing is written.
+  if (captured.existed !== false || !sources?.length || sources.length > SUPPORT_ENTRIES_MAX) return null;
+  const distinct = [...new Set(sources.map((s) => s.toLowerCase()))];
+  const record: SupportRecordInput = {
+    entries: distinct.map((id) => { const fp = versions.get(id); return { source_id: id, relation: "derived_from" as const, set: 1, ...(fp !== undefined ? { source_fingerprint: fp } : {}) }; }),
+    coverage: "unknown",
+  };
+  return writeSupport(ctx, principal, captured.id, record, "capture_thought", textWritten);
 }
 
 /**

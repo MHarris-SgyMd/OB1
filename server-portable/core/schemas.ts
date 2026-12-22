@@ -717,6 +717,11 @@ export const SPECS = {
       // SMD-3896 PR 2 (migration 173): the support record, written after the thought (the maintainer, 2026-12-18).
       support: SUPPORT_INPUT.optional()
         .describe(`${SUPPORT_TEXT_WHAT} Written on the thought this capture lands on, a new one or one holding this text already; not when a client_key matches a thought holding other text, which writes nothing.`),
+      // SMD-5645 PR 1: the version of each derived_from source the caller read, so the server records them. Open to a
+      // capture-only key (the maintainer's option 1, 2026-12-22), which `support` is not.
+      derived_from_versions: z.record(z.string(), z.string().trim().toLowerCase().regex(/^[0-9a-f]{64}$/, "64 hex digits"))
+        .refine((m) => Object.keys(m).length <= SUPPORT_ENTRIES_MAX, `at most ${SUPPORT_ENTRIES_MAX} sources`).optional()
+        .describe(`For a thought synthesised from others: the version you read of each \`derived_from\` source, by its id (or the name you gave it in \`derived_from\`), as its content fingerprint — a search or list hit's \`Version: fingerprint …\` line, or its \`version.fingerprint\`. With it the server writes the new thought's support record itself: every \`derived_from\` source in set 1, relation derived_from, at the version you read (a source you give none for at its version now), coverage unknown, so a correction to a source is found at the version this thought rests on. Written only when the capture makes a new thought, as \`derived_from\` is; not written when a source has moved since the version given. Any key may send it, a capture-only key too, which is told nothing of the record; a key that can read sees the write's answer in \`support\`. Not with \`support\`, which names a record whole. At most ${SUPPORT_ENTRIES_MAX}; each key must be one of \`derived_from\`'s.`),
     },
   },
   update_thought: {

@@ -8747,6 +8747,78 @@ console.log("\n[45] What correcting a thought touches, through both doors (SMD-3
   }
 }
 
+console.log("\n[46] The versions a capture read (SMD-5645 PR 1): capture_thought's derived_from_versions has the server write the new thought's support record, every derived_from source in set 1 at the version given (or its version now, where none is), coverage unknown, so thought_impact reads it exact; a source moved since its version refuses the record and the thought stays read through derived_from; a capture-only key gets the record over the sources that exist and is told nothing of it, whether its text was new or not; beside support, or naming a source derived_from does not, it is refused before anything is written");
+{
+  type Rec = { found?: boolean; origin?: string; coverage?: string; state?: string; entries?: { sourceId: string; relation: string; set: number | null }[] };
+  const ins = async (content: string) => String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, '{}'::jsonb) RETURNING id`)[0].id);
+  const fpOf = async (id: string) => String((await sql`SELECT COALESCE(content_fingerprint, content_fingerprint_of(content)) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
+  const recordOf = async (id: string) => (await sql`SELECT payload FROM thought_facets WHERE thought_id = ${id}::uuid AND kind = 'support' AND valid_until IS NULL AND superseded_by IS NULL`)[0]?.payload as
+    { coverage: string; entries: { source_id: string; source_fingerprint: string; relation: string; set: number | null }[]; writer: { name?: string; scope?: string } } | undefined;
+  const made: string[] = [];
+  try {
+    const a = await ins("[46] versions: the design note"), b = await ins("[46] versions: the review of it");
+    made.push(a, b);
+    const fpA = await fpOf(a), fpB = await fpOf(b);
+
+    // A writer's capture: the record written, a at the version given, b (none given) at its version now, set 1.
+    const w = await rest("POST", "/v1/thoughts", { content: "[46] versions: a summary of the note and its review", derived_from: [a, b], derived_from_versions: { [a.toUpperCase()]: fpA.toUpperCase() } });
+    const wid = String(w.body.id); made.push(wid);
+    const wRec = await recordOf(wid);
+    const wSupport = (await rest("GET", `/v1/thoughts/${wid}/support`, undefined, KEYS.reader)).body as Rec;
+    const impact = (await rest("GET", `/v1/thoughts/${a}/impact`, undefined, KEYS.reader)).body as { entries: { id: string; via: string; exact: boolean; version: string | null }[] };
+    const viaA = impact.entries.find((e) => e.id === wid);
+    assert(w.status === 201 && (w.body.support as { ok?: boolean; unchanged?: boolean } | null)?.ok === true
+        && wRec?.coverage === "unknown" && wRec.entries.length === 2 && wRec.entries.every((e) => e.relation === "derived_from" && e.set === 1)
+        && wRec.entries.find((e) => e.source_id === a)?.source_fingerprint === fpA && wRec.entries.find((e) => e.source_id === b)?.source_fingerprint === fpB
+        && wSupport.origin === "support" && wSupport.state === "supported"
+        && viaA?.via === "support" && viaA.exact === true && viaA.version === "current",
+      `a writer's capture with versions: the server writes the record, both sources in set 1, relation derived_from, the one given at its version (sent in capitals) and the other at its version now, coverage unknown; it reads supported, and thought_impact reads the summary exact on the note (${JSON.stringify({ status: w.status, support: w.body.support, rec: wRec?.entries, via: viaA })})`);
+
+    // The note edited, then a capture naming its old version: the record refused SOURCE_MOVED, none written, the thought
+    // read through its derived_from; the reader is told so in support.
+    await sql`UPDATE thoughts SET content = '[46] versions: the design note, revised', content_fingerprint = content_fingerprint_of('[46] versions: the design note, revised') WHERE id = ${a}::uuid`;
+    const moved = await rest("POST", "/v1/thoughts", { content: "[46] versions: a summary written from the old note", derived_from: [a], derived_from_versions: { [a]: fpA } });
+    const mid = String(moved.body.id); made.push(mid);
+    const movedSupport = (await rest("GET", `/v1/thoughts/${mid}/support`, undefined, KEYS.reader)).body as Rec;
+    assert(moved.status === 201 && (moved.body.support as { ok?: boolean; error?: string } | null)?.error === "SOURCE_MOVED" && (await recordOf(mid)) === undefined
+        && movedSupport.origin === "derived_from",
+      `a source moved since the version given: no record (SOURCE_MOVED, said to a writer), the summary read through its derived_from (${JSON.stringify([moved.status, moved.body.support, movedSupport.origin])})`);
+
+    // A capture-only key: its derived_from trimmed to what exists, the record written over that, written as the key's;
+    // told nothing of it, over REST and MCP, and the same reply for a re-capture of the same text, which writes nothing.
+    const ghost = "46000000-0000-4000-8000-0000000000ff";
+    const fpA2 = await fpOf(a);
+    const hookBody = { content: "[46] versions: the hook's session summary", source: "claude-code", derived_from: [a, ghost], derived_from_versions: { [a]: fpA2, [ghost]: fpA2 } };
+    const hooked = await rest("POST", "/v1/thoughts", hookBody, KEYS.hook);
+    const hid = String(hooked.body.id); made.push(hid);
+    const hRec = await recordOf(hid);
+    const again = await rest("POST", "/v1/thoughts", hookBody, KEYS.hook);
+    const viaMcp = await mcp("capture_thought", { ...hookBody, content: "[46] versions: the hook's other session summary" }, KEYS.hook);
+    const mcpId = String((viaMcp.sc as { id?: string }).id ?? ""); if (mcpId) made.push(mcpId);
+    const recordsOnHid = Number((await sql`SELECT count(*)::int AS n FROM thought_facets WHERE thought_id = ${hid}::uuid AND kind = 'support'`)[0].n);
+    assert(hooked.status === 201 && hooked.body.support === null && again.status === 201 && again.body.support === null && String(again.body.id) === hid
+        && JSON.stringify(Object.keys(hooked.body).sort()) === JSON.stringify(Object.keys(again.body).sort())
+        && hRec?.entries.length === 1 && hRec.entries[0].source_id === a && hRec.entries[0].source_fingerprint === fpA2 && hRec.writer.scope === "capture"
+        && recordsOnHid === 1 && (viaMcp.sc as { support?: unknown }).support === null && !viaMcp.isError && (await recordOf(mcpId))?.entries.length === 1,
+      `a capture-only key: the record written over the sources that exist (the absent one trimmed, as its derived_from is), stamped as the key's; its reply says nothing of it, the same keys for a fresh capture and a re-capture, which writes no second record; through MCP alike (${JSON.stringify({ fresh: hooked.body.support, again: again.body.support, rec: hRec?.entries.length, writer: hRec?.writer, records: recordsOnHid })})`);
+
+    // Refused before anything is written: beside support; a name derived_from does not hold; a fingerprint not hex.
+    const before = Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[46] versions: refused%'`)[0].n);
+    const withSupport = await rest("POST", "/v1/thoughts", { content: "[46] versions: refused beside support", derived_from: [b], derived_from_versions: { [b]: fpB }, support: { entries: [{ source_id: b, relation: "supports", set: 1 }], coverage: "complete" } });
+    const stray = await rest("POST", "/v1/thoughts", { content: "[46] versions: refused, a stray name", derived_from: [b], derived_from_versions: { [a]: fpA } });
+    const strayMcp = await mcp("capture_thought", { content: "[46] versions: refused, a stray name over MCP", derived_from: [b], derived_from_versions: { [a]: fpA } }, KEYS.hook);
+    const badFp = await rest("POST", "/v1/thoughts", { content: "[46] versions: refused, not hex", derived_from: [b], derived_from_versions: { [b]: "z".repeat(64) } });
+    const after = Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[46] versions: refused%'`)[0].n);
+    assert(withSupport.status === 400 && withSupport.body.code === "REFUSED_DERIVED_VERSIONS" && withSupport.body.reason === "with_support"
+        && stray.status === 400 && stray.body.code === "REFUSED_DERIVED_VERSIONS" && stray.body.reason === "not_in_derived_from" && stray.body.value === a
+        && strayMcp.isError === true && (strayMcp.sc as { code?: string }).code === "REFUSED_DERIVED_VERSIONS" && strayMcp.text.includes("which `derived_from` does not")
+        && badFp.status === 400 && badFp.body.code === "REFUSED_INPUT" && before === 0 && after === 0,
+      `refused before any write: beside support (with_support), a name derived_from does not hold (not_in_derived_from, the name said; a capture-only key's own argument, over MCP too), a fingerprint not hex (REFUSED_INPUT) (${JSON.stringify([withSupport.status, withSupport.body.reason, stray.body.reason, (strayMcp.sc as { code?: string }).code, badFp.status, after])})`);
+  } finally {
+    for (const id of made.reverse()) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+  }
+}
+
 apiServer.stop();
 mcpServer.stop();
 await sql.close();
