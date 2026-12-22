@@ -1,0 +1,129 @@
+# The n8n round trip, timed on a GitHub-hosted runner (SMD-5545).
+#
+# docs/brain-coordinator.md sets a bar for the run path its step 2 builds: a
+# one-step workflow's round trip under 100 ms at p95, held by a CI step (since
+# 2026-12-21 a figure that step reports: its answers 7 and 11). Every
+# figure behind that bar was taken on one Mac (2026-10-28 against a stub,
+# 2026-12-18 on the real REST core, SMD-5496), and CI had never started a real
+# n8n: its orchestration steps run against a fake one. (Since 2026-12-21
+# docs/brain-coordinator-measured.md has five runs of this workflow on main.)
+# This brings the compose
+# stack up as the full-stack jobs do, starts the `orchestration` profile's n8n
+# at its pinned digest beside it, and times four shapes on the stack's own
+# network: the caller straight to the REST core, the same through a hop, and
+# one and two brain calls through n8n. evals/n8n-round-trip.ts has the shapes
+# and .github/ci/n8n-round-trip.sh the steps.
+#
+# Started by hand, and by nothing else: it is a measurement, and its figures
+# mean something only when someone reads them. No pull request's checks run it
+# and "Brain Checks passed" does not wait on it. It fails when a step fails or
+# a call does; when a call failed its summary opens by saying the run is red,
+# and a step that failed before the timing leaves no summary, only its log.
+# An n8n that takes calls and never answers leaves none either: each call
+# waits two minutes, so the timing step's limit ends the run first. A slow
+# figure does not fail it. SMD-5507 adds the step for the built run path;
+# since 2026-12-21 that step is to fail on n8n's own run of the one-step
+# workflow and report the whole round trip against 100 ms
+# (docs/brain-coordinator.md, answers 7 and 11). What this times
+# stands in for part of that path: no run is opened or closed and nothing is
+# admitted.
+#
+# The timings are on the run's summary page and in its `n8n-round-trip`
+# artifact (timings.json with every timed call's milliseconds, report.md,
+# facts.txt). A run says its own address, which runner it had and its CPU, how
+# long n8n's image took to pull and n8n to be healthy from its start, and how
+# long after n8n's start and after its being healthy the timing began. Each
+# one-at-a-time p95 has an interval beside it, which allows for chance among
+# that turn's calls alone: evals/README.md says how to read one. Run it at least
+# twice at the defaults, each a dispatch of its own, and once with
+# `settle_seconds` at 1800 if those disagree with each other (agreed with the
+# maintainer on 2026-12-21): on the Mac one timing run in six was slower than
+# its neighbours for a reason not found, and a recent start of n8n was not
+# ruled out. If n8n's image is slow to pull or is refused, say so on the
+# ticket and leave the image as it is.
+name: n8n round trip
+
+on:
+  workflow_dispatch:
+    inputs:
+      calls:
+        description: "Timed calls a turn, one at a time and again eight at a time"
+        required: false
+        default: "300"
+      rounds:
+        description: "Times each shape is timed (an even round in the reverse order)"
+        required: false
+        default: "2"
+      settle_seconds:
+        description: "Seconds from n8n healthy to the timing's start, at least"
+        required: false
+        default: "120"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  time:
+    name: The n8n round trip, timed on this runner
+    runs-on: ubuntu-24.04
+    # With these defaults the timing step took four to eight minutes on a Mac's
+    # podman, on a stack just made and every image already there
+    # (2026-12-19), and 4 min 25 s on the run made on a runner before merging
+    # (2026-12-20). The stack's build and the images' pulls come on top, and a
+    # wait of 1800 s adds half an hour. The job's limit is the most check 48
+    # allows. The timing step has a shorter one of its own, so a wait that
+    # outlasts it ends that step and not the job, and the steps after it still
+    # keep facts.txt, most of which is written before the wait.
+    timeout-minutes: 60
+    # The stack as shipped, as deploy-stack runs it: compose hands it the
+    # background slots' defaults.
+    env:
+      OB1_BACKGROUND_SLOTS: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Bun on the runner, for provision.ts and the kit's --load and --report;
+      # the hop and the caller run in the stack's own image. Neither script
+      # needs a package installed: their imports are the repository's own files
+      # and Bun's built-ins.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.3"
+
+      - name: Bring up the compose stack
+        run: .github/ci/full-stack-up.sh
+
+      # The form's values go through the environment, never into the script's
+      # text, and the script takes digits alone.
+      - name: Time the n8n round trip
+        timeout-minutes: 50
+        env:
+          ROUND_TRIP_CALLS: ${{ inputs.calls }}
+          ROUND_TRIP_ROUNDS: ${{ inputs.rounds }}
+          ROUND_TRIP_SETTLE_SECONDS: ${{ inputs.settle_seconds }}
+        run: .github/ci/n8n-round-trip.sh
+
+      - name: Keep the timings
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: n8n-round-trip
+          path: ${{ runner.temp }}/n8n-round-trip/
+          if-no-files-found: warn
+          # No retention-days: the samples are the measurement, and are kept
+          # for the repository's own period.
+
+      - name: Logs on failure
+        if: failure()
+        working-directory: deploy
+        run: |
+          docker compose -f compose.yaml --profile orchestration ps -a || true
+          docker compose -f compose.yaml --profile orchestration logs --no-color --tail 200 n8n api || true
+          echo "--- provider stub (the runner's listener on :11434) ---"
+          cat /tmp/provider-stub.log 2>/dev/null || echo "(no stub log)"

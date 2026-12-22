@@ -12,11 +12,12 @@
  *                           nothing listens on and refused at once; [11] says why)
  */
 
-import { authenticate, bearerOf, hashKey, headerKeys, KEY_HEADERS, parseKeyRecords, canCapture, canRead, canWrite, presentedKeys, queryOf, secretMatches, CLIENT_SCOPES, SCOPES } from "./auth.ts";
+import { authenticate, bearerOf, hashKey, headerKeys, KEY_HEADERS, parseKeyRecords, canCapture, canRead, canWrite, presentedKeys, queryOf, secretMatches, CLIENT_SCOPES, isClientScope, SCOPES, SERVICE_SCOPES } from "./auth.ts";
 import { actorPayload } from "./store.ts";
 import { createAssert, RuntimeUrl } from "../db/test-support.ts";
-import { mcpUnderTest, servedByMcpServer } from "./test-support.ts";
-import { mayCall, visibleToolNames, READ_TOOL_NAMES, UNLOCKS, WRITE_TOOL_NAMES, type ToolName } from "./tools.ts";
+import { mcpClient, serveMcp } from "./test-support.ts";
+import { mayCall, visibleToolNames, READ_TOOL_NAMES, UNLOCKS, WRITE_TOOL_NAMES, type ToolName, type ToolScope } from "./tools.ts";
+import { recordedScope } from "./agents.ts";
 
 const { assert, report } = createAssert();
 
@@ -33,11 +34,16 @@ const READ_KEY = "r".repeat(64);
 const CAPTURE_KEY = "c".repeat(64);
 // The forwarder (SMD-2284): no caller's, the MCP server's own key when it forwards a client's.
 const FORWARD_KEY = "f".repeat(64);
+// The run path's two (SMD-5499), no caller's either: n8n's run key and the coordinator's.
+const RUN_KEY = "u".repeat(64);
+const COORDINATE_KEY = "o".repeat(64);
 const KEYS = [
   `laptop:write:${hashKey(WRITE_KEY)}`,
   `chatgpt:read:${hashKey(READ_KEY)}`,
   `session-hook:capture:${hashKey(CAPTURE_KEY)}`,
   `mcp-forwarder:forward:${hashKey(FORWARD_KEY)}`,
+  `n8n-run:run:${hashKey(RUN_KEY)}`,
+  `coordinator:coordinate:${hashKey(COORDINATE_KEY)}`,
 ].join(",");
 
 console.log("[1] Keys are stored as hashes, never as keys");
@@ -60,7 +66,7 @@ console.log("\n[2] Parsing rejects a config that stores raw keys");
 {
   const good = parseKeyRecords(KEYS);
   assert(good.problems.length === 0, "a well-formed config parses cleanly");
-  assert(good.keys.length === 4, "…yielding all four keys");
+  assert(good.keys.length === 6, "…yielding all six keys");
   assert(good.keys.map((k) => k.scope).sort().join() === [...SCOPES].sort().join(), "…one of each scope the module names");
 
   /**
@@ -78,15 +84,15 @@ console.log("\n[2] Parsing rejects a config that stores raw keys");
   assert(/keygen\.ts/.test(dup.problems[0] ?? ""), "…and how to mint a separate key");
   // The mirror: it must be the SHARED digest that trips this, not merely having
   // two keys. A check that rejected every multi-key config would also pass above.
-  assert(parseKeyRecords(KEYS).problems.length === 0, "four names with distinct digests still parse cleanly");
+  assert(parseKeyRecords(KEYS).problems.length === 0, "six names with distinct digests still parse cleanly");
 
   const raw = parseKeyRecords(`laptop:write:${WRITE_KEY}`);
   assert(raw.problems.length > 0, "a raw key in the hash position is rejected");
   assert(/Store the HASH, not the key/.test(raw.problems[0]), "…with an explanation");
   assert(/keygen\.ts/.test(raw.problems[0]), "…and the command to mint one properly");
 
-  assert(parseKeyRecords("laptop:admin:" + hashKey("x")).problems.some((p) => /expected read, write, capture or forward/.test(p)),
-    "an unknown scope is rejected, naming the four");
+  assert(parseKeyRecords("laptop:admin:" + hashKey("x")).problems.some((p) => /expected read, write, capture, forward, run, coordinate$/.test(p)),
+    "an unknown scope is rejected, naming the six");
   assert(parseKeyRecords("laptop:admin:" + hashKey("x")).keys.length === 0, "…and yields no key");
   assert(parseKeyRecords("no-colons").problems.some((p) => /name:scope:sha256/.test(p)),
     "a malformed entry is rejected");
@@ -94,7 +100,7 @@ console.log("\n[2] Parsing rejects a config that stores raw keys");
     "a duplicate key name is rejected");
 
   const commented = parseKeyRecords(`# a comment\n${KEYS}\n\n`);
-  assert(commented.keys.length === 4 && commented.problems.length === 0,
+  assert(commented.keys.length === 6 && commented.problems.length === 0,
     "comments and blank lines are ignored, so the value can be readable");
 }
 
@@ -116,10 +122,19 @@ console.log("\n[3] Authentication resolves a principal, or nothing");
   // — the REST core's forwarder slot — sees it.
   assert(authenticate(FORWARD_KEY, cfg) === null, "a forwarder key is NO principal to the vendored servers");
   assert(authenticate(FORWARD_KEY, cfg, { admit: CLIENT_SCOPES }) === null, "…nor to the core servers, which admit every caller's scope and not forward");
-  assert(!CLIENT_SCOPES.includes("forward") && SCOPES.includes("forward") && CLIENT_SCOPES.every((x) => SCOPES.includes(x)), "CLIENT_SCOPES is every scope but forward");
+  assert(SCOPES.every((s) => isClientScope(s) !== SERVICE_SCOPES.includes(s as never)) && CLIENT_SCOPES.every((s) => SCOPES.includes(s)) && SERVICE_SCOPES.every((s) => SCOPES.includes(s)),
+    "every scope is a caller's or a service's, never both, and each list draws only on SCOPES");
+  assert(SERVICE_SCOPES.join() === "forward,run,coordinate" && CLIENT_SCOPES.join() === "read,write,capture", "…the three services' scopes and the three callers'");
   const f = authenticate(FORWARD_KEY, cfg, { admit: ["forward"] });
   assert(f?.name === "mcp-forwarder" && f?.scope === "forward", "…and resolves to its principal only where forward is asked for by name");
   assert(authenticate(WRITE_KEY, cfg, { admit: ["forward"] }) === null, "a client's key is no forwarder: a write key is refused where only forward is admitted");
+  // The run path's two keys (SMD-5499): no caller's, like a forwarder's, and no server admits either yet.
+  for (const [what, raw] of [["run", RUN_KEY], ["coordinate", COORDINATE_KEY]] as const) {
+    assert(authenticate(raw, cfg) === null, `a ${what} key is NO principal to the vendored servers`);
+    assert(authenticate(raw, cfg, { admit: CLIENT_SCOPES }) === null, `…nor to the core servers, which admit every caller's scope and not ${what}`);
+    assert(authenticate(raw, cfg, { admit: ["forward"] }) === null, `…nor in the forwarder slot: a ${what} key is no forwarder`);
+    assert(authenticate(raw, cfg, { admit: [what] })?.scope === what, `…and resolves to its principal only where ${what} is asked for by name`);
+  }
   assert(authenticate(WRITE_KEY, cfg, { admit: ["read"] }) === null && authenticate(READ_KEY, cfg, { admit: ["read"] })?.scope === "read",
     "admission is by scope, not by kind of key: a write key is refused where only read is admitted");
   assert(authenticate("old-style-key", { MCP_ACCESS_KEY: "old-style-key" }, { admit: ["read", "capture"] }) === null,
@@ -147,6 +162,17 @@ console.log("\n[4] Scopes");
   const f = { name: "mcp-forwarder", scope: "forward", keyHash: hashKey(FORWARD_KEY) } as const;
   assert(!canWrite(f) && !canRead(f) && !canCapture(f), "forward scope may not write, read or capture — it is no caller's (SMD-2284)");
   assert(visibleToolNames({ scope: "forward" }).length === 0, "…and unlocks no tool");
+  // A tool's group is a caller's scope: tsc fails this file if a service's scope could name one (SMD-5499).
+  // @ts-expect-error a run scope names no tool
+  const notAGroup: ToolScope = "run";
+  void notAGroup;
+  // The registry is sent no scope for a service's key, a caller's as presented (agents.ts; test-agents runs it on Postgres).
+  assert(SCOPES.every((scope) => recordedScope({ name: "k", scope, keyHash: "h" }) === (isClientScope(scope) ? scope : undefined)),
+    `recordedScope: none for forward, run and coordinate, a caller's scope as presented (${SCOPES.map((scope) => `${scope}→${recordedScope({ name: "k", scope, keyHash: "h" }) ?? "none"}`).join(", ")})`);
+  for (const scope of ["run", "coordinate"] as const) {
+    const s = { name: `the-${scope}`, scope, keyHash: hashKey(scope) } as const;
+    assert(!canWrite(s) && !canRead(s) && !canCapture(s) && visibleToolNames({ scope }).length === 0, `${scope} scope may not write, read or capture, and unlocks no tool — it is no caller's (SMD-5499)`);
+  }
   // canRead, canCapture and canWrite restate the hierarchy for callers without a
   // tool name and for auth.ts's copies, which have no manifest: each agrees with
   // UNLOCKS, tools.ts's one statement of it, for every scope (SMD-1931).
@@ -155,6 +181,31 @@ console.log("\n[4] Scopes");
     assert(canRead(p) === UNLOCKS[scope].includes("read") && canCapture(p) === UNLOCKS[scope].includes("capture") && canWrite(p) === UNLOCKS[scope].includes("write"),
       `${scope}: canRead, canCapture and canWrite say what UNLOCKS.${scope} unlocks`);
   }
+}
+
+console.log("\n[4b] keygen.ts mints every scope, and says what each is for (SMD-5499)");
+{
+  const keygen = (...args: string[]) => {
+    const r = Bun.spawnSync([process.execPath, `${import.meta.dir}/keygen.ts`, ...args], { stdout: "pipe", stderr: "pipe" });
+    return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
+  };
+  const notes: Record<string, RegExp> = {
+    read: /Read-only:/, capture: /Capture-only:/, write: /Write scope:/, forward: /Forward: this key calls no tool/,
+    run: /Run: this key calls no tool[\s\S]*one\s+key per plugin/, coordinate: /Coordinate: this key calls no tool/,
+  };
+  for (const scope of SCOPES) {
+    const r = keygen("--name", `k-${scope}`, "--scope", scope);
+    const line = r.out.match(new RegExp(`k-${scope}:${scope}:([0-9a-f]{64})`));
+    const others = Object.entries(notes).filter(([s, re]) => s !== scope && re.test(r.out)).map(([s]) => s);
+    assert(r.code === 0 && line !== null && notes[scope].test(r.out) && others.length === 0,
+      `keygen --scope ${scope}: a ${scope} line for MCP_ACCESS_KEYS, and the ${scope} note, no other scope's (exit ${r.code}${others.length ? `; also ${others.join(", ")}` : ""})`);
+    if (scope === "run" || scope === "coordinate") assert(/Do not list it yet: a release before this one fails its preflight/.test(r.out) && /once runs are built/.test(r.out) && !/Add this line/.test(r.out), `keygen --scope ${scope} gives its line for once runs are built and says not to list it yet, since an older release would not start with it; never "Add this line"`);
+    else assert(/Add this line to MCP_ACCESS_KEYS/.test(r.out), `keygen --scope ${scope} says to add its line`);
+  }
+  const usage = keygen();
+  assert(usage.code === 2 && usage.err.includes(`--scope ${SCOPES.join("|")}`), `keygen with no name: its usage line lists every scope (${usage.err.split("\n")[0]})`);
+  const unknown = keygen("--name", "x", "--scope", "admin");
+  assert(unknown.code === 2 && unknown.err.includes(SCOPES.join(", ")), `keygen --scope admin is refused, naming every scope (${unknown.err.trim()})`);
 }
 
 console.log("\n[5] Independent revocation");
@@ -185,33 +236,19 @@ console.log("\n[6] The legacy single key still works, with write scope");
 // store against a stub host for the same reason.
 delete process.env.OB1_STORE;
 process.env.DATABASE_URL = "postgres://ob1:x@127.0.0.1:1/ob1";
-delete process.env.SUPABASE_SERVICE_ROLE_KEY;
 process.env.OPENROUTER_API_KEY = "stub";
 process.env.MCP_ACCESS_KEYS = KEYS;
 delete process.env.MCP_ACCESS_KEY;
 
 // The MCP server as a REST client, the REST core behind it in this process (SMD-2287).
-const worker = await mcpUnderTest();
-assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
-const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });
-const BASE = `http://127.0.0.1:${server.port ?? 0}`;
+const { server, base: BASE } = await serveMcp(assert);
 
+// A client with no key of its own: each request names its key, and whether it rides in the header or the URL.
+const mcp = mcpClient(BASE, "");
+/** The key in the URL goes after a `/`, as a connector's URL carries it. */
+const viaKey = (key: string, via: "header" | "query") => ({ key, via, path: via === "query" ? "/" : "" });
 async function toolsFor(key: string, via: "header" | "query"): Promise<string[]> {
-  const url = via === "query" ? `${BASE}/?key=${key}` : BASE;
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    Accept: "application/json, text/event-stream",
-  };
-  if (via === "header") headers["x-brain-key"] = key;
-  const r = await fetch(url, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
-  });
-  const t = await r.text();
-  const line = t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6);
-  const b = JSON.parse(line);
-  return ((b.result?.tools ?? []) as { name: string }[]).map((x) => x.name).sort();
+  return ((await mcp.rpc("tools/list", {}, viaKey(key, via))).result?.tools ?? []).map((x) => x.name).sort();
 }
 
 console.log("\n[7] A read-only key cannot see the tool that writes");
@@ -251,14 +288,7 @@ console.log("\n[7b] A capture key calling a read tool is told the tool does not 
   // (or an isError result, depending on the version), and nothing here dials
   // the database — the port nothing listens on would refuse it at once, and
   // that refusal is a different message (see [11]).
-  const r = await fetch(BASE, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "x-brain-key": CAPTURE_KEY },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "search_thoughts", arguments: { query: "anything" } } }),
-  });
-  const t = await r.text();
-  const line = t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6);
-  const b = JSON.parse(line);
+  const b = await mcp.rpc("tools/call", { name: "search_thoughts", arguments: { query: "anything" } }, { key: CAPTURE_KEY });
   const msg = String(b.error?.message ?? (b.result?.content ?? []).map((c: { text?: string }) => c.text ?? "").join(" "));
   assert(b.error !== undefined || b.result?.isError === true, "search_thoughts through a capture key is an error");
   assert(/not found|unknown tool/i.test(msg), `…saying the tool does not exist for this key (${msg.slice(0, 80)})`);
@@ -268,14 +298,7 @@ console.log("\n[7b] A capture key calling a read tool is told the tool does not 
 console.log("\n[7c] A forwarder key alone is no caller: the MCP server refuses it as it refuses a wrong key, header or URL (SMD-2284)");
 {
   for (const via of ["header", "query"] as const) {
-    const r = await fetch(via === "query" ? `${BASE}/?key=${FORWARD_KEY}` : BASE, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...(via === "header" ? { "x-brain-key": FORWARD_KEY } : {}) },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 8, method: "tools/list", params: {} }),
-    });
-    const t = await r.text();
-    const line = t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6);
-    const b = JSON.parse(line);
+    const b = await mcp.rpc("tools/list", {}, viaKey(FORWARD_KEY, via));
     assert(b?.error?.code === -32001 && b?.result === undefined, `a forwarder key in the ${via === "header" ? "header" : "URL"} is refused with -32001, as an unknown key is — no tool list at all (${JSON.stringify(b).slice(0, 80)})`);
   }
 }
@@ -331,14 +354,8 @@ console.log("\n[8c] A forwarder key beside a client's key is passed over at ever
     assert(alone.body !== "ok" && beside.status === alone.status && beside.type === alone.type && beside.body !== "ok",
       `${method} ${path}: a forwarder before the client's key answers as the client's key alone (${alone.status} ${alone.type.split(";")[0]}; beside ${beside.status} ${JSON.stringify(beside.body.slice(0, 40))})`);
   }
-  const r = await fetch(BASE, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream", "x-brain-key": FORWARD_KEY, "x-access-key": READ_KEY },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 9, method: "tools/list", params: {} }),
-  });
-  const t = await r.text();
-  const line = t.startsWith("{") ? t : (t.split("\n").find((l) => l.startsWith("data: ")) ?? "").slice(6);
-  const tools = ((JSON.parse(line).result?.tools ?? []) as { name: string }[]).map((x) => x.name).sort();
+  const listed = await mcp.rpc("tools/list", {}, { key: FORWARD_KEY, headers: { "x-access-key": READ_KEY } });
+  const tools = (listed.result?.tools ?? []).map((x) => x.name).sort();
   assert(tools.join() === [...visibleToolNames({ scope: "read" })].sort().join(), `the MCP endpoint: a forwarder before a read key lists the read tools (${tools.length})`);
 }
 

@@ -33,13 +33,13 @@
  * context is 32,768 tokens, so nothing was truncated on the way in; the answer
  * was what did not end. Two rules bound both directions now. A thought over the
  * window (`EmbedConfig.extractChunkTokens`, derived from the metadata model's
- * served context by db/config.mjs's `resolveExtractWindow`) is split with
- * chunk.ts into overlapping windows and each window is one call, so the model
- * reads a bounded text; and every call carries `max_tokens` — an output budget
- * sized to the text sent (`extractOutputBudget`) — so an answer that does not
- * converge is cut and read as malformed in seconds instead of running to the
- * context's end and the worker's timeout. A window's answers are merged across
- * the thought by (type, lower-cased name) and (relation, from, to), the
+ * served context by db/extract-config.mjs's `resolveExtractWindow`) is split
+ * with chunk.ts into overlapping windows and each window is one call, so the
+ * model reads a bounded text; and every call carries `max_tokens` — an output
+ * budget sized to the text sent (`extractOutputBudget`) — so an answer that
+ * does not converge is cut and read as malformed in seconds instead of running
+ * to the context's end and the worker's timeout. A window's answers are merged
+ * across the thought by (type, lower-cased name) and (relation, from, to), the
  * highest confidence kept and aliases unioned, before the database applies its
  * own rule; a mention found in three windows is one entity and one mention.
  * A call that ends at its budget is made once more under a frequency penalty
@@ -51,17 +51,17 @@
  *
  * ── A thought over the bound is extracted over its prefix (SMD-2240) ───────
  * One thought is extracted in at most `EmbedConfig.extractMaxWindows` windows
- * (OB1_EXTRACT_MAX_WINDOWS, else db/config.mjs's EXTRACT_MAX_WINDOWS, 24; a
- * window's runaway retry is a second call), and runs chunk.ts cannot split
- * are cut where the thought's text reaches that many windows' worth. Until
- * SMD-2240 a thought over the count was failed before any call, and ingested
- * documents — whole PDFs and pages, 26 to 74 windows — sat failed with
- * nothing in the graph. Now the first
- * windows are extracted (boundedWindows) and the answer's `coverage` says how
- * many of how many; the worker records the row succeeded with partialCaveat's
- * text, and --retry-partial re-extracts such rows once the bound is raised.
- * The prefix is the note's opening, the part the header already treats as
- * what the note is about; what it misses is stated on the row, not guessed at.
+ * (OB1_EXTRACT_MAX_WINDOWS, else db/extract-config.mjs's EXTRACT_MAX_WINDOWS,
+ * 24; a window's runaway retry is a second call), and runs chunk.ts cannot
+ * split are cut where the thought's text reaches that many windows' worth.
+ * Until SMD-2240 a thought over the count was failed before any call, and
+ * ingested documents — whole PDFs and pages, 26 to 74 windows — sat failed with
+ * nothing in the graph. Now the first windows are extracted (boundedWindows)
+ * and the answer's `coverage` says how many of how many; the worker records the
+ * row succeeded with partialCaveat's text, and --retry-partial re-extracts such
+ * rows once the bound is raised. The prefix is the note's opening, the part the
+ * header already treats as what the note is about; what it misses is stated on
+ * the row, not guessed at.
  *
  * ── A malformed window is left out, not the thought (SMD-2260) ─────────────
  * A windowed thought some of whose windows the model answered with something
@@ -78,7 +78,7 @@ import { refuseEgress, refuseRedirect, type EmbedConfig } from "./embed.ts";
 import { mayLeaveBox, type EgressSubject } from "./egress.ts";
 import { modelCall } from "./model-call.ts";
 import { chunkContent, DEFAULT_EXTRACT_WINDOW_TOKENS, estimateTokens, type Chunk } from "./chunk.ts";
-import { extractOutputBudget } from "../db/config.mjs";
+import { extractOutputBudget } from "../db/extract-config.mjs";
 
 /**
  * Bumped when the prompt or the parsing rules change what gets stored. Part of
@@ -656,7 +656,7 @@ export function describeExtractWindow(cfg: EmbedConfig): string {
   const rule = `thoughts over ${n} estimated tokens are extracted in ${n}-token windows (overlap ${cfg.extractChunkOverlap}${cfg.extractHeader ? ", each after the first led by the note's opening line" : ""})`;
   const ctx = cfg.extractModelWindow !== undefined
     ? `${cfg.metadataModel}'s ${cfg.extractModelWindow}-token served context${cfg.extractChunkTokensUnfit ? ", which holds no window beside the rules and an answer" : ""}`
-    : `${cfg.metadataModel}'s served context, which db/config.mjs's KNOWN_CHAT_MODEL_WINDOW does not list`;
+    : `${cfg.metadataModel}'s served context, which db/extract-config.mjs's KNOWN_CHAT_MODEL_WINDOW does not list`;
   const w = windowingFor(cfg);
   const abort = w.streamAbort ? `; the answer is streamed and a call is aborted once it holds ${RUNAWAY_REPEATS} copies of one item or ends in ${TOKEN_REPEATS} copies of one short word, number or phrase` : "";
   const retry = !w.outputBudget
@@ -680,13 +680,16 @@ export function describeExtractWindow(cfg: EmbedConfig): string {
   return `${rule}, the default for ${ctx}${retry}${cap}`;
 }
 
+/** Which window of a longer note a call reads: its place, the count, and the note's header when the windowing carries one (SMD-5391). */
+export type WindowPart = { index: number; of: number; header?: string };
+
 /**
  * The messages for one call, in the shape the chat endpoint takes. A
  * replacer function, for the reason db/config.mjs gives: `$&` in a thought is
  * text, not a substitution pattern. `part` is set for a window of a longer
  * note: which window this is, and the header when the windowing carries one.
  */
-export function buildMessages(content: string, part?: { index: number; of: number; header?: string }): { role: "system" | "user"; content: string }[] {
+export function buildMessages(content: string, part?: WindowPart): { role: "system" | "user"; content: string }[] {
   const body = part && part.header && part.index > 0
     ? `[Part ${part.index + 1} of ${part.of} of a note that begins: ${part.header}]\n\n${content}`
     : part && part.of > 1
@@ -892,14 +895,14 @@ export function extractionKey(model: string): string {
  * malformed answer — visible, retryable — not at the context's end. `stop`
  * aborts the call as the deadline does, a streamed answer's read included.
  */
-function extractOnce(text: string, cfg: EmbedConfig, timeoutMs: number, part: { index: number; of: number; header?: string } | undefined, w: Pick<ExtractWindowing, "outputBudget" | "streamAbort" | "budgetTimes" | "observe">, second: { penalty?: boolean; model?: string } = {}, stop?: AbortSignal): Promise<Extraction & { runaway: boolean }> {
+function extractOnce(text: string, cfg: EmbedConfig, timeoutMs: number, part: WindowPart | undefined, w: Pick<ExtractWindowing, "outputBudget" | "streamAbort" | "budgetTimes" | "observe">, second: { penalty?: boolean; model?: string } = {}, stop?: AbortSignal): Promise<Extraction & { runaway: boolean }> {
   // Through the model-call seam (SMD-3379 PR 2a): the request and its streamed read, the deadline started inside.
   return modelCall({ type: "chat", model: second.model ?? cfg.metadataModel, base: cfg.chat.base, local: cfg.chat.local, purpose: "extraction", ...(stop ? { signal: stop } : {}) },
     () => extractExchange(text, cfg, timeoutMs, part, w, second, stop));
 }
 
 /** extractOnce's exchange, once the seam lets it run: the request, the answer read (streamed or whole) and parsed. */
-async function extractExchange(text: string, cfg: EmbedConfig, timeoutMs: number, part: { index: number; of: number; header?: string } | undefined, w: Pick<ExtractWindowing, "outputBudget" | "streamAbort" | "budgetTimes" | "observe">, second: { penalty?: boolean; model?: string }, stop?: AbortSignal): Promise<Extraction & { runaway: boolean }> {
+async function extractExchange(text: string, cfg: EmbedConfig, timeoutMs: number, part: WindowPart | undefined, w: Pick<ExtractWindowing, "outputBudget" | "streamAbort" | "budgetTimes" | "observe">, second: { penalty?: boolean; model?: string }, stop?: AbortSignal): Promise<Extraction & { runaway: boolean }> {
   // Named by the windowing, not positional booleans (second review pass).
   const { outputBudget: budget, streamAbort: stream } = w;
   // The retry dials the escalation model when given (SMD-2000), the metadata
@@ -1173,7 +1176,7 @@ async function readStreamedAnswer(body: ReadableStream<Uint8Array>, base: string
  * BEFORE it is made, so a retry that throws is still counted (third review pass).
  * `stop` aborts the call in hand, and no call is made once it has.
  */
-async function extractCall(text: string, cfg: EmbedConfig, timeoutMs: number, part: { index: number; of: number; header?: string } | undefined, w: ExtractWindowing, onCall: () => void, stop?: AbortSignal): Promise<Omit<Extraction, "retried"> & { runaway: boolean; retried: boolean }> {
+async function extractCall(text: string, cfg: EmbedConfig, timeoutMs: number, part: WindowPart | undefined, w: ExtractWindowing, onCall: () => void, stop?: AbortSignal): Promise<Omit<Extraction, "retried"> & { runaway: boolean; retried: boolean }> {
   stop?.throwIfAborted();
   onCall();
   const first = await extractOnce(text, cfg, timeoutMs, part, w, {}, stop);

@@ -31,6 +31,7 @@ export const REFUSAL_STATUS: Record<RefusalCode, 400 | 403 | 404 | 409 | 422 | 5
   REFUSED_SINCE: 400,
   REFUSED_CURSOR: 400,
   REFUSED_THREAD_INPUT: 400,
+  ENTITY_NOT_FOUND: 404,
   EMBEDDING_PROVIDER_UNAVAILABLE: 503,
   EMBEDDING_PROVIDER_ERROR: 503,
   REFUSED_SUPERSEDES_SHAPE: 400,
@@ -38,6 +39,8 @@ export const REFUSAL_STATUS: Record<RefusalCode, 400 | 403 | 404 | 409 | 422 | 5
   REFUSED_METADATA_SHAPE: 400,
   REFUSED_CLIENT_KEY_SHAPE: 400,
   REFUSED_CLIENT_KEY_SCOPE: 403,
+  REFUSED_SUPPORT_SCOPE: 403,
+  REFUSED_INPUT: 400,
   REFUSED_SOURCE_RESERVED: 400,
   SUPERSEDES_UNJUDGED: 503,
   REFUSED_SUPERSEDES_UNKNOWN: 422,
@@ -96,6 +99,16 @@ export const REFUSAL_STATUS: Record<RefusalCode, 400 | 403 | 404 | 409 | 422 | 5
   NOT_A_DELIVERABLE: 404,
   ILLEGAL_TRANSITION: 409,
   VERIFY_NOT_YOURS: 403,
+  APPROVAL_UNATTRIBUTED: 503,
+  REFUSED_NOT_A_DECIDER: 403,
+  REFUSED_NO_ACTIVE_KEY: 403,
+  APPROVAL_NO_BOARD_COPY: 422,
+  APPROVAL_TEXT_DIFFERS: 409,
+  REFUSED_APPROVAL_INPUT: 400,
+  REFUSED_UNTRUSTED_TEXT: 403,
+  PROVENANCE_UNATTRIBUTED: 503,
+  PROVENANCE_NO_BOARD_COPY: 422,
+  REFUSED_PROVENANCE_INPUT: 400,
   CLAIMS_UNREADABLE: 503,
   ORDER_UNAVAILABLE: 503,
   REFUSED_WEIGHTS: 400,
@@ -110,6 +123,9 @@ export const REFUSAL_STATUS: Record<RefusalCode, 400 | 403 | 404 | 409 | 422 | 5
   REFUSED_ALREADY_SUPERSEDES: 409,
   REFUSED_PROPOSAL_WOULD_CYCLE: 409,
   REFUSED_SUPERSEDED_GONE: 422,
+  REFUSED_PART_STALE_READ: 409,
+  REFUSED_PART_ALREADY_DECIDED: 409,
+  REFUSED_PART_WRITER: 409,
   REFUSED_EMPTY_WORK_TYPE: 400,
   REFUSED_LIVE_LEASE_NEEDS_WORKER: 400,
   RUN_WORKER_DRAIN_NOT_AVAILABLE: 501,
@@ -144,6 +160,15 @@ export const ROUTES: { [K in ToolName]: Route<K> } = {
   thread: { method: "GET", path: "/v1/thread", ok: 200, call: CALLS.thread },
   // Judged relations (SMD-2726; SMD-3306 PR 7a-2b): the thought's id, a word and a cursor in the query.
   relations: { method: "GET", path: "/v1/relations", ok: 200, call: CALLS.relations },
+  // The entity graph, read (SMD-2993 PR 1): a thought's entities, and an entity, each by its id in the path (PR 1b: the
+  // maintainer's, 2026-12-14; a name is PR 2's listing's, at /v1/entities).
+  thought_entities: { method: "GET", path: "/v1/thoughts/{id}/entities", ok: 200, call: CALLS.thought_entities },
+  entity: { method: "GET", path: "/v1/entities/{id}", ok: 200, call: CALLS.entity },
+  // The listing and the counts (SMD-2993 PR 2): the counts at a path of their own, so no entity id is ever taken for them.
+  list_entities: { method: "GET", path: "/v1/entities", ok: 200, call: CALLS.list_entities },
+  entity_counts: { method: "GET", path: "/v1/entity-counts", ok: 200, call: CALLS.entity_counts },
+  // The bounded path between two entities (SMD-2993 PR 3), at a path of its own as the counts.
+  entity_path: { method: "GET", path: "/v1/entity-path", ok: 200, call: CALLS.entity_path },
   list_thought_ids: { method: "GET", path: "/v1/thought-ids", ok: 200, call: CALLS.list_thought_ids },
   list_logged_searches: { method: "GET", path: "/v1/logged-searches", ok: 200, call: CALLS.list_logged_searches },
   list_supersession_proposals: { method: "GET", path: "/v1/proposals", ok: 200, call: CALLS.list_supersession_proposals },
@@ -165,6 +190,8 @@ export const ROUTES: { [K in ToolName]: Route<K> } = {
   // A caller's statement of a thought's entity mentions from one source (SMD-3339 PR 2, migration 162).
   record_thought_mentions: { method: "POST", path: "/v1/thoughts/{id}/mentions", ok: 200, call: CALLS.record_thought_mentions },
   review_supersession_proposal: { method: "POST", path: "/v1/proposals/{id}/review", ok: 200, call: CALLS.review_supersession_proposal },
+  // A reviewer's decision on a settled part (SMD-4446 PR 3b-2, migration 171).
+  review_settled_part: { method: "POST", path: "/v1/settled-parts/{id}/review", ok: 200, call: CALLS.review_settled_part },
   retry_failed: { method: "POST", path: "/v1/workers/retry", ok: 200, call: CALLS.retry_failed },
   release_stale_leases: { method: "POST", path: "/v1/workers/release-leases", ok: 200, call: CALLS.release_stale_leases },
   run_worker: { method: "POST", path: "/v1/workers/run", ok: 200, call: CALLS.run_worker },
@@ -212,7 +239,23 @@ export const ROUTES: { [K in ToolName]: Route<K> } = {
   deliverable_history: { method: "GET", path: "/v1/deliverables/{id}", ok: 200, call: CALLS.deliverable_history },
   // A thought's state on three axes (149, SMD-3887 PR 2b): the ids in the query, `ids` once per id.
   validity: { method: "GET", path: "/v1/validity", ok: 200, call: CALLS.validity },
+  // The revalidation read (SMD-3900 PR 1): a read, posted for its body (each id with the version held), as search's.
+  revalidate: { method: "POST", path: "/v1/revalidate", ok: 200, call: CALLS.revalidate },
+  // Support records (SMD-3896 PR 2, migration 173): a thought's support and its dependents, each by the thought's id in the path.
+  thought_support: { method: "GET", path: "/v1/thoughts/{id}/support", ok: 200, call: CALLS.thought_support },
+  thought_dependents: { method: "GET", path: "/v1/thoughts/{id}/dependents", ok: 200, call: CALLS.thought_dependents },
+  // What correcting a thought touches (SMD-3897 PR 2, migration 177): the thought in the path; the version, bounds and cursor in the query.
+  thought_impact: { method: "GET", path: "/v1/thoughts/{id}/impact", ok: 200, call: CALLS.thought_impact },
   verify_deliverable: { method: "POST", path: "/v1/deliverables/{id}/verifications", ok: 200, call: CALLS.verify_deliverable },
+  // Ticket approvals (SMD-5000 PR 1b, migration 174): a ticket by its key in the path; the read's ticket and cursor in the query.
+  approve_ticket: { method: "POST", path: "/v1/approvals/{ticket}", ok: 200, call: CALLS.approve_ticket },
+  withdraw_ticket_approval: { method: "DELETE", path: "/v1/approvals/{ticket}", ok: 200, call: CALLS.withdraw_ticket_approval },
+  ticket_approvals: { method: "GET", path: "/v1/approvals", ok: 200, call: CALLS.ticket_approvals },
+  // Ticket text provenance (SMD-5001 PR 2, migration 176): a ticket by its key in the path, the text's hashes in the
+  // read's query; a record withdrawn by its id.
+  record_ticket_text: { method: "POST", path: "/v1/provenance/{ticket}", ok: 200, call: CALLS.record_ticket_text },
+  ticket_text_provenance: { method: "GET", path: "/v1/provenance/{ticket}", ok: 200, call: CALLS.ticket_text_provenance },
+  withdraw_ticket_text: { method: "DELETE", path: "/v1/provenance/records/{id}", ok: 200, call: CALLS.withdraw_ticket_text },
 };
 
 /** The `{field}` names a route's path fills, in order — core/calls.ts's, which a plugin's manifest is checked by too. */

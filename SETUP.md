@@ -437,6 +437,19 @@ so test a guess at a key; and of any caller's name, whether an operator has
 ordered that name's listen streams ended (`end_listen_streams`), and when.
 Nothing more. Give it to no client.
 
+Two more, `--scope run` and `--scope coordinate`, are no caller's either: they
+are for the run path the coordinator's record draws
+([`docs/brain-coordinator.md`](docs/brain-coordinator.md), SMD-3477). n8n will
+hold a run key per plugin. Alone, it will grant nothing; with an open run's
+id, it will act as that run's caller, held to the run's bound. The coordinator
+will hold the coordinate key: it will open the runs of declared tasks and report
+a run's end. Nothing reads either yet (SMD-5499): every server refuses each as
+it refuses an unknown key, so a stack needs neither until runs are built. Add
+neither line to `MCP_ACCESS_KEYS` before then. A release from before these
+scopes fails its preflight on either line, and its `api` does not start. So a
+rollback to one, or a brain still on one, would be down. Take the lines out
+before rolling back.
+
 That matters because the key can travel in the URL (`?key=…`). Claude Desktop's
 custom connectors are URL-only, so Daemonic Brain keeps that form — but query
 strings reach access logs, browser history and shell history. A read-only key limits what
@@ -609,6 +622,22 @@ needs a TLS proxy or a tunnel in front. One on this host (caddy, cloudflared,
 `127.0.0.1:8000` itself, and the loopback default serves it. Only a proxy on another machine needs `SERVER_BIND=0.0.0.0` in
 `deploy/.env` — it opens the stack's one published port, in front of the proxy, to the
 network, with the key in clear on every request until the proxy.
+
+Whatever stands in front must carry an event stream without buffering it or
+cutting it. The MCP server answers in event streams, and holds one open for
+each connected client that asks for one, as Claude Code does, with a comment
+written on it every 15 seconds (SMD-4347): the stream's end, when the MCP
+server is stopped or replaced, is what has a client list its tools again.
+Cloudflare's documentation says its quick tunnel does not carry event streams.
+What was measured through one, with a probe client and not a real one: four
+streams carried and read for under a minute each (SMD-4493); and one held 50
+minutes and then ended, not by the server and for a cause not shown, where two
+beside it, straight through the published port, lasted the hour (SMD-5202,
+once). A named tunnel, Tailscale Funnel and a TLS proxy were not measured. A
+client whose stream is cut opens it again and lists again, and Claude Code's
+documentation has a client that reopens five times in an hour wait about six
+hours for a new list, its calls going on meanwhile (`deploy/README.md`,
+"What the servers log").
 
 A write key sees every tool; a read key sees all but the ones that write. `capture_thought`,
 `update_thought` and `delete_thought` are never registered for a read key, so

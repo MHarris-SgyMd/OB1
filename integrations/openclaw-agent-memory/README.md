@@ -50,7 +50,7 @@ OPENCLAW
 
 ![Step 1](https://img.shields.io/badge/Step_1-Prepare_OB1_Agent_Memory-1E88E5?style=for-the-badge)
 
-Turn the brain's agent-memory plugin on and publish `/api`, as [its README](../../plugins/agent-memory/README.md) says ("Turn it on"), and make OpenClaw a key with write scope. The plugin's routes are `https://<host>/api/v1/plugins/agent-memory` through your TLS proxy or tunnel, or `http://127.0.0.1:8000/api/v1/plugins/agent-memory` on the brain's own machine.
+Turn the brain's agent-memory plugin on and publish `/api`, as [its README](../../plugins/agent-memory/README.md) says ("Turn it on"), and make OpenClaw a key with write scope, classified `agent` as its Prerequisites say: never your reviewer's operator key, with which OpenClaw would confirm its own memories. The plugin's routes are `https://<host>/api/v1/plugins/agent-memory` through your TLS proxy or tunnel, or `http://127.0.0.1:8000/api/v1/plugins/agent-memory` on the brain's own machine.
 
 **Done when:** the write-back and recall in the plugin README's "Check it" answer with your key.
 
@@ -98,7 +98,7 @@ Review [Safe Agent Memory and Provenance](../../docs/safe-agent-memory-provenanc
 ## Troubleshooting
 
 **Issue: Plugin loads but tools fail auth**
-Solution: Confirm the plugin config has the correct `endpoint` (ending `/api/v1/plugins/agent-memory`) and `accessKey`. Prefer an OpenClaw SecretRef backed by a file, env, or exec provider so the access key does not live in plaintext config. A `403 FORBIDDEN` is a key whose scope does not reach the tool: recall and the lists read, usage and review write.
+Solution: Confirm the plugin config has the correct `endpoint` (ending `/api/v1/plugins/agent-memory`) and `accessKey`. Prefer an OpenClaw SecretRef backed by a file, env, or exec provider so the access key does not live in plaintext config. A `403 FORBIDDEN` is a key whose scope does not reach the tool: recall and the lists read, usage and review write. A `403 REFUSED_NOT_OPERATOR` on a review's `confirm` is a runtime's key: only a person's key, one the brain classifies `operator`, confirms a memory (SMD-3982).
 
 **Issue: A tool fails with a code such as `REFUSED_INPUT` or `NO_SUCH_MEMORY`**
 Solution: Each failure names the plugin's refusal code (`OB1 agent-memory POST /recall 400 REFUSED_INPUT`), which [its README's Troubleshooting](../../plugins/agent-memory/README.md#troubleshooting) explains. A `404` on every tool is an `endpoint` that is not the plugin's routes, such as the old server's URL. A `404` on usage and the trace and a `400 REFUSED_INPUT` on the review queue, the other tools answering, is ClawHub's 0.1.6: link 0.2.0 instead.

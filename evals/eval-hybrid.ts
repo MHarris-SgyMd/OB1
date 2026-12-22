@@ -11,13 +11,12 @@
  */
 import { SQL } from "bun";
 import { readFileSync } from "node:fs";
-import { normalizeEntityName } from "../server-portable/entity-gate.ts";
+import type { LongdocGrades } from "./lib.ts";
 
 const TYPES = ["tool", "topic", "project", "person", "organization", "place"];
 const BASE = process.env.OB1_JEV_BASE ?? "http://host.containers.internal:8021";
 const sql = new SQL(process.env.DATABASE_URL as string);
-const gold = JSON.parse(readFileSync(new URL("./fixtures/longdoc-grades.json", import.meta.url), "utf8")) as
-  { mentions: { thought: string; entity: string; valid: 0 | 1; type: number }[] };
+const gold = JSON.parse(readFileSync(new URL("./fixtures/longdoc-grades.json", import.meta.url), "utf8")) as LongdocGrades;
 
 const thoughtIds = [...new Set(gold.mentions.map((m) => m.thought))];
 const entityIds = [...new Set(gold.mentions.map((m) => m.entity))];

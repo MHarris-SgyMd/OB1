@@ -11,13 +11,21 @@ import { generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { START_FLAGS } from "./dry-run.ts";
+import { claimsDir, writeToken } from "./claims.ts";
+import { sha256Text, type Config, type Fetch } from "./facts.ts";
+import { MIRROR_TICKETS, mirrorLabels, mirrorPlan, type MirrorInput } from "./mirror.ts";
+import { LABELLED_QUERY } from "./facts.ts";
+import type { Ticket, TicketApproval } from "./select.ts";
+import type { Gql } from "../../db/linear-api.ts";
+import { START_FLAGS, startFlagsProblem } from "./dry-run.ts";
+import { startedAgainWithFlags } from "./install.ts";
 import { KILL_SWITCH, OUTAGES_FILE, OUTAGE_TICKS, lockTick, readOutages } from "./gates.ts";
 import { lockBareRepo, type ExecEnv, type Taken, type runTaken } from "./live-run.ts";
 import type { LiveResult } from "./live.ts";
-import type { ProcessDeps } from "./reconcile.ts";
+import { FOLD_READ, type ProcessDeps } from "./reconcile.ts";
 import type { GitRun } from "./gate.ts";
-import { candidatesOf, tick, type TickIo } from "./tick.ts";
+import { runDir, startRecord, updateRecord } from "./record.ts";
+import { candidatesOf, selectionDeps, tick, type TickIo } from "./tick.ts";
 
 const MAINTAINER = "84f71912-b718-4b55-83a8-2df54580172c";
 const REST = "http://127.0.0.1:1/api";
@@ -35,7 +43,7 @@ const stream = (text: string): ReadableStream<Uint8Array> => new Response(text).
 
 /** A labelled ticket as the board query answers it, the maintainer's own add of the label its history. */
 const issue = (identifier: string, createdAt = T0) => ({
-  identifier, title: `Fix ${identifier}`, priority: 2, createdAt, state: { name: "Backlog", type: "backlog" }, assignee: null, delegate: null, labelIds: ["L-ready"],
+  identifier, title: `Fix ${identifier}`, description: "", priority: 2, createdAt, state: { name: "Backlog", type: "backlog" }, assignee: null, delegate: null, labelIds: ["L-ready"],
   inverseRelations: { pageInfo: { hasNextPage: false }, nodes: [] },
   history: { pageInfo: { hasNextPage: false }, nodes: [{ createdAt, updatedAt: createdAt, actorId: MAINTAINER, botActor: null, addedLabelIds: ["L-ready"], updatedDescription: false, toTitle: null }] },
 });
@@ -43,6 +51,8 @@ const issue = (identifier: string, createdAt = T0) => ({
 /** A stub git for the bare repository: ensureBareRepo runs with no real git. */
 const bareGit: GitRun = (args) => {
   if (args.includes("for-each-ref")) return { code: 0, stdout: "refs/heads/main\n", stderr: "" };
+  // No symbolic ref at a kept name (SMD-5327 PR 2b review pass 8).
+  if (args.includes("symbolic-ref") && args.includes("-q")) return { code: 1, stdout: "", stderr: "" };
   if (args.includes("--get")) return { code: 1, stdout: "", stderr: "" };
   if (args.includes("rev-parse")) return { code: 0, stdout: `${"b".repeat(40)}\n`, stderr: "" };
   if (args.includes("config")) return { code: 0, stdout: "local\tcore.bare\n", stderr: "" };
@@ -63,6 +73,10 @@ const result = (a: { stage: LiveResult["stage"]; block?: LiveResult["claimBlock"
 const ranIds = (d: { ran: { id: string }[] }): string => d.ran.map((r) => r.id).join(", ");
 
 export async function selfCheck(): Promise<number> {
+  // Step 0 loads the run's machine, which loads only in a process started with the runner's flags: started without
+  // them, as CI starts it, this check starts itself again with them, and gives that start's exit.
+  const restarted = startedAgainWithFlags();
+  if (restarted !== null) return restarted;
   let passed = 0;
   let failed = 0;
   const ok = (cond: unknown, what: string): void => {
@@ -96,6 +110,8 @@ export async function selfCheck(): Promise<number> {
   };
 
   type Drive = {
+    /** A stand-in for the run's machine, where a case gives one; else step 0 loads the real one. */
+    loadMachine?: TickIo["loadMachine"];
     // The start: its arguments and Bun's flags, the runner and state directories (fresh ones when not given), the
     // clock, and whether caffeinate is there.
     argv?: string[];
@@ -107,6 +123,19 @@ export async function selfCheck(): Promise<number> {
     // The brain: its tier, and its claims route missing (a 404).
     brain?: string;
     claimsMissing?: boolean;
+    // The brain's approvals (SMD-5000 PR 2a): an operator's of every ticket on the boards, unless its route is missing
+    // (a brain before PR 1b: 404 NO_ROUTE).
+    approvalsMissing?: boolean;
+    // Tickets on the boards the brain holds no approval for (SMD-5000 PR 2b: the mirror takes their label off), and the
+    // labelled tickets' read failing.
+    unapproved?: string[];
+    labelledFails?: boolean;
+    // SMD-5415: the brain's claimed_neighbours answers, by ticket (a ticket not given is unrouted; with `near` given,
+    // /v1/brain says board-sync is current, so the read runs), and its claims answers, by ticket (none when not given).
+    near?: Record<string, unknown[]>;
+    claimsOf?: Record<string, unknown[]>;
+    // The team holding the agent-rework label too (SMD-5325), with an In Progress ticket under it on any rework board read.
+    reworkLabel?: boolean;
     // Linear's board: its labelled tickets, or each read's, the last repeated (the tick's before step 0, then the
     // selection's). Every board read failing (a 503), rate-limited (a 429), or answered though not as asked (a 401, a
     // GraphQL error, no initiative of the configured name).
@@ -144,19 +173,26 @@ export async function selfCheck(): Promise<number> {
     rulesLimited?: boolean;
     rulesRefused?: boolean;
     moveRule?: boolean;
-    // The bare repository: its fetch failing (ensureBareRepo refusing), and its lock tried by each stub runTaken
-    // call, whether it was refused kept here.
-    bareFails?: boolean;
+    // The bare repository: its fetch failing (ensureBareRepo refusing), or its sweep's `symbolic-ref -q` read failing
+    // (`"symref"`, SMD-5327 PR 2b review pass 9), and its lock tried by each stub runTaken call, whether it was
+    // refused kept here.
+    bareFails?: boolean | "symref";
     bareLockSeen?: boolean[];
     // What the stub runTaken answers, by ticket (a run that ran when not given).
     answers?: Record<string, Answer>;
   };
+  /**
+   * What step 0 said of the run's machine over every tick `drive` makes: how often the fold's count, and each line
+   * with the machine's own words. The last row reads it.
+   */
+  const foldSaid = { zeros: 0, counts: 0, machine: [] as string[] };
   /** One tick over stubs: what it said, what it asked, what it spawned, and which tickets reached runTaken. */
   const drive = async (o: Drive = {}) => {
     const d = o.runner && o.state ? { runner: o.runner, state: o.state } : dirs();
     const out: string[] = [];
     const err: string[] = [];
     const sent: string[] = [];
+    const queries: string[] = [];
     const spawned: { cmd: string[]; home: string }[] = [];
     const awakeCalls: string[][] = [];
     let awakeKills = 0;
@@ -182,10 +218,25 @@ export async function selfCheck(): Promise<number> {
       awakeSpawn: (cmd) => { awakeCalls.push(cmd); return { kill: () => { awakeKills++; } }; },
       caffeinateExists: () => o.caffeinate ?? true,
       runTaken: stub,
+      ...(o.loadMachine ? { loadMachine: o.loadMachine } : {}),
       fetch: async (u, init) => {
         sent.push(u);
-        if (u === `${REST}/v1/brain`) return json({ tier: o.brain ?? "stable" });
-        if (u.startsWith(`${REST}/v1/claims?`)) return o.claimsMissing ? json({ message: "no route" }, 404) : json({ claims: [], truncated: false });
+        if (u === `${REST}/v1/brain`) return json({ tier: o.brain ?? "stable", ...(o.near ? { database: { workers: { heartbeats: [{ worker: "board-sync", stale: false, ended: false, outcome: "ok" }] } } } : {}) });
+        if (u === `${REST}/v1/whoami`) return json({ agentId: "runner-agent" });
+        // One ticket's approvals, as the mirror reads them again before it takes a label off: none for an unapproved one.
+        if (u.startsWith(`${REST}/v1/approvals?ticket=`)) return json({ ticket: decodeURIComponent(u.split("ticket=")[1]), copy: null, approvals: [], historyTruncated: false, closedMore: 0 });
+        if (u === `${REST}/v1/approvals`) {
+          if (o.approvalsMissing) return json({ code: "NO_ROUTE" }, 404);
+          const ids = [...new Set([...tickets, ...(o.boards ?? []).flat()].map((t) => t.identifier))].filter((id) => !o.unapproved?.includes(id));
+          return json({ ticket: null, approvals: ids.map((id, i) => ({ id: `ap-${i}`, seq: i + 1, ticket: id, titleSha256: sha256Text(`Fix ${id}`), descriptionSha256: sha256Text(""), linearUpdatedAt: T0, policy: null, reasons: null, decider: { name: "maintainer-operator", agentId: "op", kind: "operator", declared: false }, approvedAt: T0, closedAt: null, live: true, notLive: null })), truncated: false, nextBeforeSeq: null });
+        }
+        const nearOf = u.startsWith(`${REST}/v1/claims/neighbours?ticket=`) ? decodeURIComponent(u.slice(`${REST}/v1/claims/neighbours?ticket=`.length)) : null;
+        if (nearOf !== null && o.near?.[nearOf]) return json({ ticket: nearOf, known: true, neighbours: o.near[nearOf], waitingRead: true });
+        if (u.startsWith(`${REST}/v1/claims?`)) {
+          if (o.claimsMissing) return json({ message: "no route" }, 404);
+          const t = new URL(u).searchParams.get("ticket") ?? "";
+          return json({ claims: o.claimsOf?.[t] ?? [], truncated: false });
+        }
         o.seenInit?.set(u, init);
         if (u === "https://api.github.com/repos/MHarris-SgyMd/OB1") {
           if (o.githubThrows) throw new Error(`ECONNREFUSED ${"ab".repeat(32)}`);
@@ -194,8 +245,10 @@ export async function selfCheck(): Promise<number> {
         }
         if (u.startsWith("https://api.github.com/")) return o.githubFails || o.prsFail ? json({ message: "down" }, 500) : json([]);
         if (u !== "https://api.linear.app/graphql") return json({ message: "unrouted" }, 404);
-        const body = JSON.parse(String(init?.body)) as { query: string; variables?: { id?: string } };
+        const body = JSON.parse(String(init?.body)) as { query: string; variables?: { id?: string; label?: string } };
         const q = body.query;
+        // A board read under agent-rework is the rework board (BOARD_QUERY with that label, SMD-5325 review pass 5).
+        queries.push(body.variables?.label === "agent-rework" ? `rework board: ${q}` : q);
         if (q.includes("initiatives(") && o.linearLimited) return new Response("{}", { status: 429, headers: { "retry-after": "60" } });
         if (q.includes("initiatives(")) {
           if (o.linearDown) return new Response(`Service Unavailable, key lin_api_${"k".repeat(40)}`, { status: 503, statusText: "Service Unavailable" });
@@ -205,7 +258,9 @@ export async function selfCheck(): Promise<number> {
           if (o.linearAnswers === "odd") return json({ data: { initiatives: null } });
           return json({ data: { initiatives: { nodes: [{ id: "i", name: "I" }] } } });
         }
-        if (q.includes("issueLabels")) return json({ data: { issueLabels: { nodes: [{ id: "L-ready", name: "agent-ready" }, { id: "L-back", name: "agent-handed-back" }] } } });
+        if (q === LABELLED_QUERY && o.labelledFails) return json({ errors: [{ message: "labelled read refused" }] });
+        if (q.includes("issueLabels")) return json({ data: { issueLabels: { nodes: [{ id: "L-ready", name: "agent-ready" }, { id: "L-back", name: "agent-handed-back" }, ...(o.reworkLabel ? [{ id: "L-rework", name: "agent-rework" }] : [])] } } });
+        if (body.variables?.label === "agent-rework") return json({ data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ ...issue("SMD-50"), state: { name: "In Progress", type: "started" }, labelIds: ["L-ready", "L-rework"] }] } } });
         if (q.includes("gitAutomationStates") && o.rulesLimited) return new Response("{}", { status: 429 });
         if (q.includes("gitAutomationStates") && o.rulesRefused) return new Response("Unauthorized", { status: 401, statusText: "Unauthorized" });
         if (q.includes("gitAutomationStates")) return json({ data: { teams: { nodes: [{ key: "SMD", gitAutomationStates: { nodes: o.moveRule ? [{ event: "draft", state: { name: "In Review", type: "started" }, targetBranch: null }] : [], pageInfo: { hasNextPage: false } } }] } } });
@@ -221,7 +276,7 @@ export async function selfCheck(): Promise<number> {
         boardReads++;
         return json({ data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } });
       },
-      git: o.bareFails ? (args) => (args.includes("fetch") ? { code: 1, stdout: "", stderr: "fetch boom" } : bareGit(args)) : bareGit,
+      git: o.bareFails === "symref" ? (args) => (args.includes("symbolic-ref") && args.includes("-q") ? { code: 128, stdout: "", stderr: "symref boom" } : bareGit(args)) : o.bareFails ? (args) => (args.includes("fetch") ? { code: 1, stdout: "", stderr: "fetch boom" } : bareGit(args)) : bareGit,
       spawnImpl: (cmd, opts) => {
         spawned.push({ cmd, home: opts.env.HOME });
         const checkout = cmd.includes("for-each-ref") && o.checkoutFails;
@@ -233,7 +288,14 @@ export async function selfCheck(): Promise<number> {
       out: (m) => out.push(m), err: (m) => err.push(m),
     };
     const code = await tick(io);
-    return { code, out: out.join("\n"), err: err.join("\n"), sent, spawned, ran, awakeCalls, awakeKills, ...d };
+    // Each count line of step 0's, and every line of a tick's output that names the run's machine, over every tick
+    // of this check, for its last row.
+    foldSaid.zeros += out.filter((m) => m.startsWith("step 0: ")).length;
+    for (const l of out.join("\n").split("\n")) {
+      if (l.startsWith(`step 0: ${FOLD_READ} `)) foldSaid.counts++;
+      else if (l.includes("the run's machine")) foldSaid.machine.push(l);
+    }
+    return { code, out: out.join("\n"), err: err.join("\n"), sent, queries, spawned, ran, awakeCalls, awakeKills, ...d };
   };
 
   try {
@@ -241,6 +303,31 @@ export async function selfCheck(): Promise<number> {
       const v = (identifier: string, take: boolean, reasons: string[]) => ({ identifier, title: "", take, reasons });
       ok(JSON.stringify(candidatesOf({ taken: "SMD-1", verdicts: [v("SMD-1", true, []), v("SMD-2", false, ["a run takes one ticket, and SMD-1 comes first"]), v("SMD-3", false, ["blocked by SMD-4", "a run takes one ticket, and SMD-1 comes first"]), v("SMD-5", false, ["not labelled"]), v("SMD-6", false, ["a run takes one ticket, and SMD-1 comes first"])] })) === JSON.stringify(["SMD-1", "SMD-2", "SMD-6"]), "the taken one, then those whose one reason is that it comes first, in order; one with another reason too, or another alone, is no candidate");
       ok(candidatesOf({ taken: null, verdicts: [v("SMD-2", false, ["a run takes one ticket, and SMD-1 comes first"])] }).length === 0, "nothing taken: no candidate");
+      // SMD-5325: a rework verdict sits apart, in `rework`, which candidatesOf never reads (no tick takes one until SMD-5328).
+      const withRework = { taken: null, verdicts: [v("SMD-2", false, ["blocked by SMD-4"])], rework: { tickets: 1, note: null, taken: "SMD-7", verdicts: [{ identifier: "SMD-7", title: "", take: true, reasons: [], notes: [], pr: 70, feedback: { comments: 1, reviews: 0, lines: 0 } }] } };
+      ok(candidatesOf(withRework).length === 0 && JSON.stringify(candidatesOf({ ...withRework, taken: "SMD-1", verdicts: [v("SMD-1", true, [])] })) === JSON.stringify(["SMD-1"]), "a rework take is no candidate, and adds none: candidatesOf reads the agent-ready verdicts alone (SMD-5325)");
+      const sel = selectionDeps({ gql: async () => ({ data: null, errors: [] }), run: async () => ({ code: 0, stdout: "", stderr: "" }), fetch: async () => new Response("{}"), brainKey: "bk", githubToken: null, state: "/s", runnerDir: "/r" });
+      ok(sel.own?.state === "/s" && sel.own?.runnerDir === "/r" && sel.keys.brain === "bk" && sel.keys.github === null && sel.rework === undefined, "selectionDeps gives the selection the runner's records (SMD-5415) and no rework reads");
+    });
+
+    await section("the neighbour rule's reach in a tick (SMD-5415): the runner's own claim next door holds nothing, given its records", async () => {
+      // SMD-9's one neighbour, a link away, holds a live claim by the runner's holder. With no published run of the
+      // runner's on it, the claim holds SMD-9; with one whose token is kept and whose claim it is, the tick takes SMD-9
+      // and its log notes the claim passed over. Only a tick that hands the selection its records (review pass 4) does.
+      const near = { "SMD-9": [{ key: "SMD-90", relation: "relates_to", via: null, claims: [{ holder: "agent-runner", piece: null, label: "x", state: "live", expiresAt: "2026-12-14T00:00:00.000Z", waiting: null }] }] };
+      const claimsOf = { "SMD-90": [{ id: "c-SMD-90", issue: "SMD-90", piece: null, holder: "agent-runner", label: "x", state: "live", expiresAt: "2026-12-14T00:00:00.000Z" }] };
+      const held = await drive({ tickets: [issue("SMD-9")], near, claimsOf });
+      // The control: the same neighbour, its claim lapsed, leaves SMD-9 to take, so the claim's being live is what held it
+      // (the tidy's reader: the row checked only that nothing ran). Lapsed, not none: the narrowing drops a neighbour left
+      // with no claim, so the rule would never see it.
+      const clear = await drive({ tickets: [issue("SMD-9")], near: { "SMD-9": [{ ...near["SMD-9"][0], claims: [{ ...near["SMD-9"][0].claims[0], state: "lapsed" }] }] }, claimsOf });
+      ok(held.code === 0 && held.ran.length === 0 && held.out.includes("no run: no ticket to take") && clear.ran.map((r) => r.id).join() === "SMD-9", `no published run of the runner's: the live claim a link away holds SMD-9, which the same claim lapsed doesn't (${held.out.split("\n").filter((l) => l.includes("no run")).join(" | ")})`);
+      const d = dirs();
+      startRecord(d.state, { run: "R90", ticket: "SMD-90", base: "b".repeat(40), branch: "agent/smd-90-x" });
+      updateRecord(runDir(d.state, "R90"), (r) => Object.assign(r, { head: "a".repeat(40), claimId: "c-SMD-90", pr: 390, step: "publish", gate: { pass: true, failed: [], ciCheckFiles: [] }, startedAt: "2026-12-05T12:00:00.000Z" }));
+      writeToken(claimsDir(d.runner), { id: "c-SMD-90", token: "wc_x", ticket: "SMD-90", piece: null, lease_seconds: 604800 });
+      const own = await drive({ ...d, tickets: [issue("SMD-9")], near, claimsOf });
+      ok(own.code === 0 && own.ran.map((r) => r.id).join() === "SMD-9" && own.out.includes("note on SMD-9, a live claim next door holds nothing (SMD-5415): SMD-90 (related to it): the runner's own claim, on a PR it published"), `its own published run's claim, its token kept: the tick takes SMD-9 and logs the claim passed over (${own.out.split("\n").filter((l) => l.includes("no run") || l.includes("note on")).join(" | ")})`);
     });
 
     await section("a start refused before anything is held", async () => {
@@ -250,12 +337,16 @@ export async function selfCheck(): Promise<number> {
       ok(badSha.code === 2 && badSha.err.includes("64 hex"), "a malformed hash: refused");
       const unknown = await drive({ argv: [...PINNED, "--ticket", "SMD-9"] });
       ok(unknown.code === 2 && unknown.err.includes("unknown option --ticket"), "a ticket of its own choosing is no tick option: refused");
-      const unflagged = await drive({ execArgv: [] });
-      ok(unflagged.code === 2 && unflagged.err.includes("--no-env-file") && unflagged.sent.length === 0, "started without Bun's --no-env-file --config=/dev/null: refused, nothing asked");
+      const older = await drive({ argv: [...PINNED, "--publish"], execArgv: ["--no-env-file", "--config=/dev/null"] });
+      ok(older.code === 2 && older.err.endsWith(`${startFlagsProblem(["--no-env-file", "--config=/dev/null"])}. If the launchd job started it, this reads the job and says how to write it again: bun ${START_FLAGS.join(" ")} ${join(import.meta.dir, "setup.ts")} verify`) && older.sent.length === 0 && older.awakeCalls.length === 0, "started as a launchd job written before --no-install joined the flags starts it: refused in the words every command gives (guard.ts startFlagsProblem), nothing asked and the machine not kept awake, with the command of this install that reads the job, as that command is started (SMD-5376)");
+      for (const flag of START_FLAGS) {
+        const without = await drive({ execArgv: START_FLAGS.filter((f) => f !== flag) });
+        ok(without.code === 2 && without.err.includes(`(this start had no ${flag})`) && without.sent.length === 0, `started with every flag but ${flag}: refused, naming it, nothing asked`);
+      }
       const noClaude = await drive({ argv: ["--claude", join(root, "no-such-claude"), "--sha256", "a".repeat(64), "--version", "1"] });
       ok(noClaude.code === 2 && noClaude.err.includes("doesn't resolve to a file") && noClaude.sent.length === 0 && noClaude.awakeCalls.length === 0, "a --claude that doesn't resolve: refused before any lock or request");
       const help = await drive({ argv: ["--help"] });
-      ok(help.code === 0 && help.out.includes("tick.ts --claude"), "--help says how to start it");
+      ok(help.code === 0 && help.out.includes("bun --no-env-file --config=/dev/null --no-install scripts/agent-runner/tick.ts --claude"), "--help says how to start it, with the three flags");
       const { runner, state } = dirs({ restUrl: "" });
       const noRest = await drive({ runner, state });
       ok(noRest.code === 2 && noRest.err.includes("restUrl") && noRest.sent.length === 0, "a config with no restUrl: refused before any request (loadRunner)");
@@ -281,11 +372,37 @@ export async function selfCheck(): Promise<number> {
       ok(brokenBare.code === 1 && brokenBare.err.includes("repo.git.lock") && brokenBare.sent.length === 0, "and so is a bare repository's lock that can't be taken at all");
       const noBare = await drive({ bareFails: true });
       ok(noBare.code === 1 && noBare.out.includes("step 0: no open run records") && noBare.err.includes("step 0 ran, but no run starts") && noBare.err.includes("fetch boom") && noBare.ran.length === 0, "a bare repository that can't be readied: step 0 still renews and releases, then exit 1, said (review pass 1)");
+      const symBare = await drive({ bareFails: "symref" });
+      ok(symBare.code === 1 && symBare.err.includes("reading whether the bare repo's refs/heads/main is a symbolic ref failed: symref boom") && symBare.ran.length === 0, "a sweep whose symbolic-ref read fails: exit 1, said, and no run (SMD-5327 PR 2b review pass 9)");
       const canary = await drive({ brain: "canary" });
       ok(canary.code === 0 && canary.out.includes("the brain isn't ready") && !canary.out.includes("step 0:") && !canary.sent.some((u) => u.startsWith("https://api.github.com/")) && canary.ran.length === 0, "a brain not stable's: the tick ends quietly, no step 0, no selection, no run");
       const fine = await drive();
       ok(JSON.stringify(fine.awakeCalls) === JSON.stringify([["/usr/bin/caffeinate", "-i", "-w", "4242"]]) && fine.awakeKills === 1, "caffeinate held for the tick's pid, and let go when it ends");
       ok(fine.out.includes("step 0: no open run records"), "step 0 runs and says what it found");
+      // The run's machine beside step 0 (SMD-5374 PR 2): loaded once a tick, the fold's count said at every tick that
+      // loaded it, the machine's own words only where the two differ.
+      ok(!fine.out.includes("the run's machine") && fine.out.includes(`step 0: no open run records\nstep 0: ${FOLD_READ} 0 record(s)\n`), "the run's machine loads, and the tick's log says the fold ran, on no record here, in a line with none of the machine's words");
+      const unloaded = await drive({ loadMachine: async () => ({ ok: false, problem: "its packages don't hold (a stand-in)" }) });
+      ok(unloaded.code === fine.code && unloaded.ran.length === fine.ran.length && unloaded.out.includes("step 0: no open run records\nstep 0: the run's machine isn't loaded this tick, so step 0 reads each record alone: its packages don't hold (a stand-in)"), "a machine that can't be loaded: said after step 0's own line, and the tick goes on as it would have");
+      const thrown = await drive({ loadMachine: async () => { throw new Error(`the load broke${"!".repeat(400)}\nits second line`); } });
+      ok(thrown.code === fine.code && thrown.ran.length === fine.ran.length && thrown.out.includes(`step 0: no open run records\nstep 0: the run's machine isn't loaded this tick, so step 0 reads each record alone: loading it threw: the load broke${"!".repeat(286)}\n`), "a load that throws: said in one line, its words cut at 300, and the tick goes on as it would have");
+      const twoLines = await drive({ loadMachine: async () => { throw new Error("the load broke\nits second line"); } });
+      ok(twoLines.out.includes("step 0: the run's machine isn't loaded this tick, so step 0 reads each record alone: loading it threw: the load broke\n"), "and of words on two lines, the first alone is said");
+      const wordless = await drive({ loadMachine: async () => { throw Object.create(null); } });
+      ok(wordless.code === fine.code && wordless.ran.length === fine.ran.length && wordless.out.includes("step 0: no open run records\nstep 0: the run's machine isn't loaded this tick, so step 0 reads each record alone: loading it threw: a thrown value with no words of its own\n"), "a load that throws a value with no words of its own: said, and the tick goes on, where making words of it would have thrown out of step 0 (review pass 2)");
+      let loads = 0;
+      const counted: TickIo["loadMachine"] = async () => { loads++; return { ok: false, problem: "counted (a stand-in)" }; };
+      await drive({ loadMachine: counted });
+      const inATick = loads;
+      await drive({ loadMachine: counted, brain: "canary" });
+      ok(inATick === 1 && loads === 1, `the machine is asked for once a tick, and not at all by a tick whose brain isn't ready (${inATick}, then ${loads - inATick})`);
+      const sd = dirs();
+      startRecord(sd.state, { run: "S70", ticket: "SMD-70", base: "b".repeat(40), branch: "agent/smd-70-x" });
+      // A step no run writes: step 0 settles the record as one that never claimed, and the machine doesn't take it.
+      updateRecord(runDir(sd.state, "S70"), (r) => Object.assign(r, { step: "lock", startedAt: "2026-12-05T12:00:00.000Z" }));
+      const strange = await drive({ ...sd });
+      const own = strange.out.indexOf("step 0: S70 (SMD-70, unclaimed): ");
+      ok(own >= 0 && strange.out.indexOf(`\nstep 0: ${FOLD_READ} 1 record(s), 1 of them otherwise than step 0 does\nstep 0: S70 (SMD-70): the run's machine doesn't take its record, which step 0 reads unclaimed: `) > own && strange.code === fine.code && strange.ran.length === fine.ran.length, "a record the run's machine doesn't take: after step 0's own line for it, the count and then the machine's line, and the tick goes on as it would have");
       const again = lockTick(state, NOON, 1);
       ok(again.ok, "the tick lock is free once the tick ends");
       if (again.ok) again.release();
@@ -302,7 +419,7 @@ export async function selfCheck(): Promise<number> {
       const threeRuns = (state: string): void => {
         for (const run of ["r1", "r2", "r3"]) {
           mkdirSync(join(state, "runs", run), { recursive: true, mode: 0o700 });
-          writeFileSync(join(state, "runs", run, "record.json"), JSON.stringify({ run, ticket: "SMD-1", base: "b", branch: "x", head: null, claimId: null, pr: null, pgid: null, step: "gate", outcome: "published", owed: [], startedAt: "2026-12-07T15:00:00.000Z", endedAt: "t", sessions: [], gate: null, bound: null, notes: [] }), { mode: 0o600 });
+          writeFileSync(join(state, "runs", run, "record.json"), JSON.stringify({ run, ticket: "SMD-1", base: "b", branch: "x", head: null, claimId: null, pr: null, pgid: null, step: "gate", outcome: "work-failure", owed: [], startedAt: "2026-12-07T15:00:00.000Z", endedAt: "t", sessions: [], gate: null, bound: null, notes: [] }), { mode: 0o600 });
         }
       };
       const { runner: rc, state: sc } = dirs();
@@ -407,6 +524,8 @@ export async function selfCheck(): Promise<number> {
       ok(prs.code === 1 && prs.err.includes("the selection failed") && !existsSync(join(state, OUTAGES_FILE)), "a selection read failing after GitHub's own check answered: exit 1, said, not counted");
       const blind = await drive({ runner, state, claimsMissing: true });
       ok(blind.code === 0 && blind.out.includes("no run: claims can't be read") && !existsSync(join(state, OUTAGES_FILE)), "the brain's claims unreadable: no run, said, not counted");
+      const unapproved = await drive({ runner, state, approvalsMissing: true });
+      ok(unapproved.code === 0 && unapproved.out.includes("no run: approvals can't be read") && unapproved.out.includes("no ticket_approvals route") && unapproved.ran.length === 0 && !unapproved.queries.some((q) => q.includes("number: { in: $numbers }")) && !existsSync(join(state, OUTAGES_FILE)), "a brain with no approvals route (before SMD-5000 PR 1b): no ticket read, no run, said, not counted");
       // GitHub's rate limit, or its refusal: a person's, exit 1.
       const { runner: rl, state: sl } = dirs();
       const limited = await drive({ runner: rl, state: sl, githubStatus: SPENT });
@@ -461,6 +580,9 @@ export async function selfCheck(): Promise<number> {
       ok(blind.code === 0 && blind.out.includes("no run: claims can't be read") && blind.ran.length === 0, "claims that can't be read: no run, said (the selection takes nothing)");
       const two = await drive();
       ok(two.out.includes("candidates: SMD-9, SMD-10"), "the candidates said, in the selection's order");
+      // SMD-5325: no tick takes a rework ticket until SMD-5328, so a tick reads nothing of rework.
+      const rework = await drive({ reworkLabel: true });
+      ok(rework.out.includes("candidates: SMD-9, SMD-10") && JSON.stringify(rework.ran.map((r) => r.id)) === JSON.stringify(two.ran.map((r) => r.id)) && rework.code === two.code && !rework.out.includes("SMD-50") && !rework.queries.some((q) => q.startsWith("rework board: ")) && !rework.sent.includes("https://api.github.com/graphql") && !rework.sent.some((u) => u.includes("SMD-50")), "a rework ticket on the board changes nothing the tick reads or runs: it reads no rework board and no PR's feedback (SMD-5325)");
       ok(two.out.includes("note on SMD-9, the neighbour check did not run: the brain's answer carries no worker heartbeats") && two.out.includes("note on SMD-10, the neighbour check did not run:"), "a candidate's note is said in the log: a neighbour check that couldn't run is never silent in an unattended run (SMD-5137 review pass 1)");
     });
 
@@ -515,8 +637,11 @@ export async function selfCheck(): Promise<number> {
       const unbriefable = await drive({ unbriefable: "SMD-9" });
       ok(unbriefable.code === 0 && ranIds(unbriefable) === "SMD-10" && unbriefable.out.includes("SMD-9:") && unbriefable.out.includes("can't be briefed"), "a candidate takeTicket refuses (a brief that doesn't read): said, and the next candidate runs");
       // A ticket labelled after the tick's first board read, before step 0's end: taken from the board read after it.
-      const later = await drive({ boards: [[issue("SMD-9")], [issue("SMD-9"), issue("SMD-10", "2026-11-02T00:00:00.000Z")]], answers: { "SMD-9": { stage: "claim", block: "other-key" } } });
-      ok(ranIds(later) === "SMD-9, SMD-10" && !later.out.includes("is not on the board"), "a candidate the boards before the selection didn't hold is taken from the selection's own board read");
+      // The read before step 0 resolves the labels alone: it reads no ticket (SMD-5000 PR 2a: the approved tickets are
+      // the selection's to read), so the board a tick's candidates come from is the selection's, its one read of them.
+      const later = await drive({ boards: [[issue("SMD-9"), issue("SMD-10", "2026-11-02T00:00:00.000Z")]], answers: { "SMD-9": { stage: "claim", block: "other-key" } } });
+      const ticketReads = later.queries.filter((q) => q.includes("number: { in: $numbers }")).length;
+      ok(ranIds(later) === "SMD-9, SMD-10" && !later.out.includes("is not on the board") && ticketReads === 1, `the candidates are taken from the selection's own board read, the tick's one read of its tickets (${ticketReads})`);
     });
 
     await section("a publishing tick: one git home, made before step 0, for the reads and the push", async () => {
@@ -562,6 +687,117 @@ export async function selfCheck(): Promise<number> {
       ok(readFailed.code === 0 && readFailed.ran.length === 0 && readOutages(sRead).outages.count === 1 && readFailed.out.includes("a read before the claim failed"), "a read before the claim failing (GitHub not answering, the gates open): an outage, counted (review pass 1)");
     });
 
+    await section("the approvals mirrored onto agent-ready (SMD-5000 PR 2b, mirror.ts)", async () => {
+      const CFG_M = { team: "SMD", initiative: "I", restUrl: "http://brain.invalid/api" } as unknown as Config;
+      const ticketOf = (id: string, over: Partial<Ticket> = {}): Ticket => ({
+        identifier: id, title: `Fix ${id}`, titleSha256: sha256Text(`Fix ${id}`), descriptionSha256: sha256Text(""), priority: 2, createdAt: T0,
+        stateType: "backlog", stateName: "Backlog", assigneeId: null, delegateId: null, labelIds: [], history: [], historyComplete: false, blockers: [], blockersComplete: true, ...over,
+      });
+      const row = (id: string, over: Record<string, unknown> = {}) => ({
+        id: `ap-${id}`, seq: 1, ticket: id, titleSha256: sha256Text(`Fix ${id}`), descriptionSha256: sha256Text(""), linearUpdatedAt: T0, policy: null, reasons: null,
+        decider: { name: "maintainer-operator", agentId: "op", kind: "operator", declared: false }, approvedAt: T0, closedAt: null, live: true, notLive: null, matchesCopy: true, ...over,
+      });
+      const approvalOfRow = (id: string): TicketApproval => ({ id: `ap-${id}`, seq: 1, ticket: id, titleSha256: sha256Text(`Fix ${id}`), descriptionSha256: sha256Text(""), linearUpdatedAt: T0, policy: null, reasons: null, decider: { name: "maintainer-operator", agentId: "op", kind: "operator" }, approvedAt: T0, live: true, notLive: null, matchesCopy: true });
+      /** A Linear stub: the board's labels and rows by number, each issue's uuid and labels, and the label writes it was sent. */
+      const world = (issues: Record<string, { labelIds: string[]; state?: { name: string; type: string } }>, o: { updateFails?: boolean; approvalsOf?: Record<string, unknown[] | "fail"> } = {}) => {
+        const writes: { id: string; labelIds: string[] }[] = [];
+        const gql = (async (q: string, v: Record<string, unknown> = {}) => {
+          if (q.includes("initiatives(")) return { data: { initiatives: { nodes: [{ id: "i", name: "I" }] } }, errors: [] };
+          if (q.includes("issueLabels")) return { data: { issueLabels: { nodes: [{ id: "L-ready", name: "agent-ready" }, { id: "L-back", name: "agent-handed-back" }] } }, errors: [] };
+          if (q.includes("issueUpdate")) {
+            if (o.updateFails) return { data: { issueUpdate: { success: false } }, errors: [] };
+            writes.push({ id: String(v.id), labelIds: (v.input as { labelIds: string[] }).labelIds });
+            return { data: { issueUpdate: { success: true } }, errors: [] };
+          }
+          if (q.includes("issue(id:")) {
+            const id = String(v.id);
+            return { data: { issue: issues[id] ? { id: `uuid-${id}`, labelIds: issues[id].labelIds, assignee: null } : null }, errors: [] };
+          }
+          // The ready board by number (APPROVED_QUERY): the tickets of those numbers this stub holds.
+          const numbers = (v.numbers as number[] | undefined) ?? [];
+          const nodes = Object.entries(issues).filter(([id]) => numbers.includes(Number(id.split("-")[1]))).map(([id, x]) => ({
+            identifier: id, title: `Fix ${id}`, description: "", priority: 2, createdAt: T0, state: x.state ?? { name: "Backlog", type: "backlog" }, assignee: null, delegate: null, labelIds: x.labelIds,
+            inverseRelations: { pageInfo: { hasNextPage: false }, nodes: [] },
+          }));
+          return { data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } }, errors: [] };
+        }) as unknown as Gql;
+        const asked: string[] = [];
+        const fetchM: Fetch = async (u) => {
+          const t = decodeURIComponent(u.split("ticket=")[1] ?? "");
+          asked.push(t);
+          const a = o.approvalsOf?.[t] ?? [];
+          return a === "fail" ? json({}, 500) : json({ ticket: t, copy: null, approvals: a, historyTruncated: false, closedMore: 0 });
+        };
+        return { gql, fetchM, writes, asked };
+      };
+      const input = (tickets: Ticket[], approved: string[], labelled: string[]): MirrorInput => ({
+        board: { readyLabelId: "L-ready", handedBackLabelId: "L-back", tickets, initiativeId: "i" },
+        verdicts: tickets.map((t) => ({ identifier: t.identifier, title: t.title, take: false, reasons: [], approval: approved.includes(t.identifier) ? approvalOfRow(t.identifier) : null })),
+        labelled,
+        approvals: { read: { ownAgentId: "runner", tickets: approved, of: (id) => (approved.includes(id) ? [approvalOfRow(id)] : []) }, lastRun: () => null },
+      });
+
+      // The plan: Backlog, approved, unlabelled, not handed back, alone get the label; the labelled list is to come off.
+      const plan = mirrorPlan(input([ticketOf("SMD-1"), ticketOf("SMD-2", { labelIds: ["L-ready"] }), ticketOf("SMD-3", { stateType: "started", stateName: "In Progress" }), ticketOf("SMD-4", { labelIds: ["L-back"] }), ticketOf("SMD-5")], ["SMD-1", "SMD-2", "SMD-3", "SMD-4"], ["SMD-7"]));
+      ok(plan.add.map((a) => a.identifier).join() === "SMD-1" && plan.add[0].by === "maintainer-operator" && plan.remove.join() === "SMD-7", "the plan labels a Backlog ticket whose approval counts and isn't labelled; not one labelled already, In Progress (the runner's or a person's), handed back, or with no approval counting; and unlabels the labelled Backlog tickets no approval counts for");
+      ok(mirrorPlan({ ...input([], [], []), labelled: undefined }).remove.length === 0, "with no labelled list read, nothing is unlabelled");
+
+      // Applied: SMD-1 labelled; SMD-7, read again with no approval, unlabelled; SMD-8, read again with one that counts,
+      // kept; SMD-9, handed back on its own read, kept; SMD-10's approvals unreadable on its own read, kept and said.
+      const w = world({ "SMD-1": { labelIds: ["other"] }, "SMD-7": { labelIds: ["L-ready", "other"] }, "SMD-8": { labelIds: ["L-ready"] }, "SMD-9": { labelIds: ["L-ready", "L-back"] }, "SMD-10": { labelIds: ["L-ready"] } }, { approvalsOf: { "SMD-8": [row("SMD-8"), row("SMD-8", { id: "old", closedAt: T0 })], "SMD-10": "fail" } });
+      const lines = await mirrorLabels(input([ticketOf("SMD-1")], ["SMD-1"], ["SMD-7", "SMD-8", "SMD-9", "SMD-10"]), { gql: w.gql, fetch: w.fetchM, brainKey: "bk", cfg: CFG_M });
+      ok(JSON.stringify(w.writes) === JSON.stringify([{ id: "uuid-SMD-1", labelIds: ["other", "L-ready"] }, { id: "uuid-SMD-7", labelIds: ["other"] }]), `the label put on SMD-1 and taken off SMD-7, each one write of its whole set (${JSON.stringify(w.writes)})`);
+      ok(lines.some((l) => l === "mirror: agent-ready put on SMD-1 (approved by maintainer-operator)") && lines.some((l) => l.startsWith("mirror: agent-ready taken off SMD-7 (no approval the runner counts: no approval in the brain")), "each write said, the removal with why no approval counts");
+      ok(w.asked.join() === "SMD-7,SMD-8,SMD-10" && !w.writes.some((x) => x.id === "uuid-SMD-8") && !lines.some((l) => l.includes("SMD-8")), "a ticket whose own approvals read again give one that counts keeps its label (the listing missed it), the closed one beside it not read as open; a ticket handed back on its own read isn't asked of the brain");
+      ok(lines.some((l) => l.startsWith("mirror: SMD-10's approvals couldn't be read again, its label left")) && !w.writes.some((x) => x.id === "uuid-SMD-10"), "approvals unreadable on a ticket's own read leave its label, said");
+
+      const failing = world({ "SMD-1": { labelIds: [] } }, { updateFails: true });
+      const failLines = await mirrorLabels(input([ticketOf("SMD-1")], ["SMD-1"], []), { gql: failing.gql, fetch: failing.fetchM, brainKey: "bk", cfg: CFG_M });
+      ok(failLines.length === 1 && failLines[0].startsWith("mirror: agent-ready not put on SMD-1"), "a write Linear refuses is said, never thrown");
+
+      const many = Array.from({ length: 12 }, (_, i) => ticketOf(`SMD-${i + 1}`));
+      const big = world(Object.fromEntries(many.map((t) => [t.identifier, { labelIds: [] }])));
+      const bigLines = await mirrorLabels(input(many, many.map((t) => t.identifier), []), { gql: big.gql, fetch: big.fetchM, brainKey: "bk", cfg: CFG_M });
+      ok(big.writes.length === MIRROR_TICKETS && bigLines.at(-1) === `mirror: ${MIRROR_TICKETS} tickets this tick; 2 more wait for the next`, `${MIRROR_TICKETS} tickets a tick at most, the rest said to wait (${big.writes.length})`);
+
+      // Review pass 1: the budget counts the tickets a removal reads again, whether it writes or not.
+      const kept = Array.from({ length: 12 }, (_, i) => `SMD-${i + 101}`);
+      const keptWorld = world(Object.fromEntries(kept.map((id) => [id, { labelIds: ["L-ready"] }])), { approvalsOf: Object.fromEntries(kept.map((id) => [id, [row(id)]])) });
+      const keptLines = await mirrorLabels(input([], [], kept), { gql: keptWorld.gql, fetch: keptWorld.fetchM, brainKey: "bk", cfg: CFG_M });
+      ok(keptWorld.asked.length === MIRROR_TICKETS && keptWorld.writes.length === 0 && keptLines.at(-1) === `mirror: ${MIRROR_TICKETS} tickets this tick; 2 more wait for the next`, `a removal's reads count against the budget, written or not (${keptWorld.asked.length} read again)`);
+      // The first failure ends the mirror for the tick: Linear under strain is not asked again by it.
+      const strained = world({ "SMD-1": { labelIds: [] }, "SMD-2": { labelIds: [] } }, { updateFails: true });
+      const strainedLines = await mirrorLabels(input([ticketOf("SMD-1"), ticketOf("SMD-2")], ["SMD-1", "SMD-2"], ["SMD-7"]), { gql: strained.gql, fetch: strained.fetchM, brainKey: "bk", cfg: CFG_M });
+      ok(strainedLines.length === 1 && strainedLines[0].endsWith("the mirror stops for this tick") && strained.asked.length === 0, "the first write that fails ends the mirror for the tick: nothing after it is read or written");
+      // Run records that can't say: no removal planned or read, the label left (an approval held, not withdrawn).
+      const blind = input([], [], ["SMD-7"]);
+      const blindInput: MirrorInput = { ...blind, approvals: { ...blind.approvals, lastRun: () => ({ unreadable: "the run record x can't be read" }) } };
+      const blindWorld = world({ "SMD-7": { labelIds: ["L-ready"] } });
+      const blindLines = await mirrorLabels(blindInput, { gql: blindWorld.gql, fetch: blindWorld.fetchM, brainKey: "bk", cfg: CFG_M });
+      ok(mirrorPlan(blindInput).remove.length === 0 && blindLines.length === 0 && blindWorld.asked.length === 0 && blindWorld.writes.length === 0, "a ticket whose run records can't say keeps its label: no approval counting then says nothing of its approval (review pass 1)");
+      // Review pass 2: a ticket the runner holds keeps its label, its draft PR open or its run not ended; one whose run
+      // ended, its PR's end read, is the mirror's again.
+      const held = (last: ReturnType<MirrorInput["approvals"]["lastRun"]>): MirrorInput => ({ ...blind, approvals: { ...blind.approvals, lastRun: () => last } });
+      ok(mirrorPlan(held({ run: "r", startedAt: T0, outcome: null, endsAt: null })).remove.length === 0 && mirrorPlan(held({ run: "r", startedAt: T0, outcome: null, endsAt: T0 })).remove.length === 0 && mirrorPlan(held({ run: "r", startedAt: T0, outcome: "published", endsAt: "2026-11-05T00:00:00.000Z" })).remove.join() === "SMD-7" && mirrorPlan(held(null)).remove.join() === "SMD-7", "a ticket whose draft PR is open, or whose run hasn't ended, keeps its label; one whose run ended, or with none, is planned (review pass 2)");
+
+      // A whole tick runs it: a ticket approved and unlabelled gets the mirror's line in the log, and the run goes on.
+      const unlabelled = { ...issue("SMD-9"), labelIds: [] as string[] };
+      const t = await drive({ tickets: [unlabelled] });
+      ok(t.out.includes("mirror: agent-ready") && t.out.includes("SMD-9") && t.ran.length === 1, "a tick mirrors before its run, says so, and goes on to the run");
+      // A labelled Backlog ticket with no approval: the tick reads the labelled list, reads the ticket again, and tries to
+      // take the label off (the stub's Linear holds no uuid for it, so the write is said refused).
+      const stale = await drive({ tickets: [issue("SMD-9"), issue("SMD-11")], unapproved: ["SMD-11"] });
+      ok(stale.out.includes("SMD-11") && stale.out.includes("mirror: agent-ready not taken off SMD-11"), "a tick reads the labelled tickets, and goes to take the label off one with no approval (review: a mutant dropping the tick's labelled list survived)");
+      // Review pass 1: the mirror comes before the claims check and the candidates, and a labelled read that fails is a
+      // note, the selection and the run going on.
+      const ordered = await drive({ tickets: [unlabelled] });
+      ok(ordered.out.indexOf("mirror: agent-ready") >= 0 && ordered.out.indexOf("mirror: agent-ready") < ordered.out.indexOf("candidates:"), "the mirror runs before the candidates are said and the run starts");
+      const claimless = await drive({ tickets: [unlabelled], claimsMissing: true });
+      ok(claimless.out.includes("mirror: agent-ready") && claimless.out.includes("no run: claims can't be read") && claimless.out.indexOf("mirror: agent-ready") < claimless.out.indexOf("no run: claims"), "with claims unreadable the mirror still runs, before the tick ends for them");
+      const noList = await drive({ tickets: [unlabelled], labelledFails: true });
+      ok(noList.out.includes("mirror: the labelled tickets couldn't be read") && noList.out.includes("so no label is taken off this tick") && noList.ran.length === 1 && noList.code === 0, "a labelled read that fails is said, and the selection and the run go on (review pass 1: it failed the tick's whole selection)");
+    });
+
     await section("everything held is let go", async () => {
       const { runner, state } = dirs();
       // A temp directory of these cases' own, so a git HOME left behind is seen whatever other processes do (review
@@ -590,6 +826,14 @@ export async function selfCheck(): Promise<number> {
     rmSync(root, { recursive: true, force: true });
   }
 
+  // The records this check's ticks make are ones the run's machine takes: over every tick above, the only lines of
+  // the machine's are the ones made on purpose (S70's, and the stand-ins for a machine that isn't loaded). A fixture
+  // that drifts from what a run writes fails this row (review pass 1: no row held it).
+  const unlooked = foldSaid.machine.filter((l) => !l.startsWith("step 0: S70 (SMD-70): the run's machine doesn't take its record") && !l.startsWith("step 0: the run's machine isn't loaded this tick, so step 0 reads each record alone: "));
+  // Step 0 prints once, in one call: each such call holds the count, or says the machine isn't loaded. A floor
+  // alone let a step 0 that loaded the machine and said no count by (the tidy's check reader, with a mutant).
+  const unloaded = foldSaid.machine.filter((l) => l.startsWith("step 0: the run's machine isn't loaded this tick")).length;
+  ok(foldSaid.counts >= 50 && foldSaid.counts + unloaded === foldSaid.zeros && foldSaid.machine.length === 6 && unlooked.length === 0, `over this check's ticks step 0 printed ${foldSaid.zeros} times, the fold's count was said ${foldSaid.counts} times and that the machine isn't loaded ${unloaded}, and the run's machine had ${foldSaid.machine.length} lines, where the rows above make 6 on purpose (S70's, and five stand-ins for a machine that isn't loaded: a row that adds one sets this number)${unlooked.length ? `: not made on purpose, ${unlooked.slice(0, 3).join(" | ").slice(0, 400)}` : ""} (SMD-5374 PR 2)`);
   console.log(`${passed} passed, ${failed} failed`);
   console.log(failed ? `${failed} failed` : "all passed");
   return failed ? 1 : 0;

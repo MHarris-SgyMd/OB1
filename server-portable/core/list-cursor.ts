@@ -8,7 +8,9 @@
 import { PASS_KEY_CHARS } from "../pass-key.ts";
 import { PART_STATUSES } from "../part-listing.ts";
 import { PROPOSAL_STATUS_WORDS, RELATION_WORDS, UUID_RE, type FindingPosition, type ListSort, type RelationWord } from "../store.ts";
+import { MENTION_ROLES, MENTION_TYPES } from "../mentions.ts";
 import { isFindingKind, isFindingStatus, type FindingKind, type FindingStatus } from "../priority-kinds.ts";
+import { IMPACT_DEPTH_MAX, IMPACT_KEY, IMPACT_WORK_MAX } from "../impact.ts";
 
 /**
  * A cursor's text read back to its JSON array of `length` values, or null for anything that is not one: trimmed, at most
@@ -98,6 +100,121 @@ export function parseRelationsCursor(raw: string): RelationsCursorAt | null {
   // numeric's text of a value rounded to six places: a sign, digits and a fraction, never an exponent; -1 the absent.
   if (typeof rank !== "string" || !/^-?[0-9]{1,20}(?:\.[0-9]{1,6})?$/.test(rank)) return null;
   return pgStamp(at) ? { thought: thought.toLowerCase(), relation: relation as RelationWord | null, rank, at, id: id.toLowerCase() } : null;
+}
+
+/** What a thought_entities cursor was made under and where its page ended (SMD-2993 PR 1): the thought, and the last entity's confidence and id. */
+export type ThoughtEntitiesCursorAt = { thought: string; confidence: string; id: string };
+
+/**
+ * thought_entities' cursor (SMD-2993 PR 1): the thought it was read under and the last entity's position in that
+ * thought's order, as base64url of `["thought_entities", thought, confidence, id]` — `confidence` Postgres's text of
+ * the mention's numeric(3,2). It carries its thought so a cursor passed with another is refused.
+ */
+export function thoughtEntitiesCursor(c: ThoughtEntitiesCursorAt): string {
+  return Buffer.from(JSON.stringify(["thought_entities", c.thought, c.confidence, c.id])).toString("base64url");
+}
+
+/** A thought_entities cursor read back, or null for anything that is not one. */
+export function parseThoughtEntitiesCursor(raw: string): ThoughtEntitiesCursorAt | null {
+  const v = decodeCursor(raw, 4);
+  if (!v || v[0] !== "thought_entities") return null;
+  const [, thought, confidence, id] = v;
+  if (typeof thought !== "string" || !UUID_RE.test(thought) || typeof id !== "string" || !UUID_RE.test(id)) return null;
+  // numeric(3,2)'s text: 0.00 to 1.00, as 016's CHECK holds it.
+  if (typeof confidence !== "string" || !/^(?:0\.[0-9]{2}|1\.00)$/.test(confidence)) return null;
+  return { thought: thought.toLowerCase(), confidence, id: id.toLowerCase() };
+}
+
+/**
+ * What a thought_impact cursor was made under and where its page ended (SMD-3897 PR 2): the walk — the thought, the
+ * version asked about (null for none) and the bounds — and 177's key of the page's last entry.
+ */
+export type ImpactCursorAt = { thought: string; replaced: string | null; maxDepth: number; workCap: number; key: string };
+
+/**
+ * thought_impact's cursor (SMD-3897 PR 2): 177's key bound to the walk it was read from, as base64url of
+ * `["thought_impact", thought, replaced, maxDepth, workCap, key]`. 177 checks only a key's shape, and a key read from
+ * another walk is shaped as one: carried with its walk, a cursor passed under another is refused. The longest is about
+ * 430 characters (a 64-letter edge, every field at its widest), inside the 512 the others hold to.
+ */
+export function impactCursor(c: ImpactCursorAt): string {
+  return Buffer.from(JSON.stringify(["thought_impact", c.thought, c.replaced, c.maxDepth, c.workCap, c.key])).toString("base64url");
+}
+
+/** A thought_impact cursor read back, or null for anything that is not one: its key of 177's shape (IMPACT_KEY), its bounds whole numbers in 177's ranges. */
+export function parseImpactCursor(raw: string): ImpactCursorAt | null {
+  const v = decodeCursor(raw, 6);
+  if (!v || v[0] !== "thought_impact") return null;
+  const [, thought, replaced, maxDepth, workCap, key] = v;
+  if (typeof thought !== "string" || !UUID_RE.test(thought)) return null;
+  if (replaced !== null && (typeof replaced !== "string" || !/^[0-9a-f]{64}$/.test(replaced))) return null;
+  if (!Number.isSafeInteger(maxDepth) || (maxDepth as number) < 1 || (maxDepth as number) > IMPACT_DEPTH_MAX) return null;
+  if (!Number.isSafeInteger(workCap) || (workCap as number) < 1 || (workCap as number) > IMPACT_WORK_MAX) return null;
+  if (typeof key !== "string" || !IMPACT_KEY.test(key)) return null;
+  return { thought: thought.toLowerCase(), replaced: replaced as string | null, maxDepth: maxDepth as number, workCap: workCap as number, key };
+}
+
+/** What an entity cursor was made under and where its page ended (SMD-2993 PR 1): the entity, its role and extraction-key filters (null for none), and the last thought's position (`at` null for an undated thought). */
+export type EntityCursorAt = { entity: string; role: string | null; extractionKey: string | null; at: string | null; id: string };
+
+/**
+ * entity's cursor (SMD-2993 PR 1): the entity and filters it was read under and the last thought's position in its
+ * newest-first order, as base64url of `["entity", entity, role, extraction key, at, id]` — `at` Postgres's text of the
+ * thought's created_at, null for an undated one. It carries its entity and filters so a cursor passed with
+ * others is refused.
+ */
+export function entityCursor(c: EntityCursorAt): string {
+  return Buffer.from(JSON.stringify(["entity", c.entity, c.role, c.extractionKey, c.at, c.id])).toString("base64url");
+}
+
+/** An entity cursor read back, or null for anything that is not one: a role one of 162's, a key a pass key. */
+export function parseEntityCursor(raw: string): EntityCursorAt | null {
+  const v = decodeCursor(raw, 6);
+  if (!v || v[0] !== "entity") return null;
+  const [, entity, role, extractionKey, at, id] = v;
+  if (typeof entity !== "string" || !UUID_RE.test(entity) || typeof id !== "string" || !UUID_RE.test(id)) return null;
+  if (role !== null && !(MENTION_ROLES as readonly unknown[]).includes(role)) return null;
+  if (extractionKey !== null && (typeof extractionKey !== "string" || !PASS_KEY_CHARS.test(extractionKey))) return null;
+  if (at !== null && !pgStamp(at)) return null;
+  return { entity: entity.toLowerCase(), role: role as string | null, extractionKey: extractionKey as string | null, at: at as string | null, id: id.toLowerCase() };
+}
+
+/** list_entities' orders (SMD-2993 PR 2): the most recently seen first, or the most mentioned. */
+export const ENTITY_LIST_ORDERS = ["recent", "mentions"] as const;
+export type EntityListOrder = (typeof ENTITY_LIST_ORDERS)[number];
+/** The largest minimum mention count list_entities takes: past a brain's mentions it names nothing, and the bound keeps a cursor's number a number. */
+export const ENTITY_MIN_MENTIONS_MAX = 1_000_000_000;
+
+/**
+ * What a list_entities cursor was made under and where its page ended (SMD-2993 PR 2): the order, the type (null for
+ * every type), the role and extraction-key filters (null for none) and the minimum mention count, and the place — the
+ * last entity walked's last_seen_at under `recent`, its mention count under `mentions`, and its id.
+ */
+export type EntitiesCursorAt = { order: EntityListOrder; type: string | null; role: string | null; extractionKey: string | null; minMentions: number; at: string | null; n: number | null; id: string };
+
+/**
+ * list_entities' cursor (SMD-2993 PR 2), as base64url of `["entities", order, type, role, extraction key, minimum,
+ * at, n, id]`: `at` Postgres's text of last_seen_at under `recent` (n null), `n` the mention count under `mentions`
+ * (at null). It carries its selection so a cursor passed with another is refused.
+ */
+export function entitiesCursor(c: EntitiesCursorAt): string {
+  return Buffer.from(JSON.stringify(["entities", c.order, c.type, c.role, c.extractionKey, c.minMentions, c.at, c.n, c.id])).toString("base64url");
+}
+
+/** A list_entities cursor read back, or null for anything that is not one: a type one of 016's, a role one of 162's, a key a pass key, the place its order's. */
+export function parseEntitiesCursor(raw: string): EntitiesCursorAt | null {
+  const v = decodeCursor(raw, 9);
+  if (!v || v[0] !== "entities") return null;
+  const [, order, type, role, extractionKey, minMentions, at, n, id] = v;
+  if (!(ENTITY_LIST_ORDERS as readonly unknown[]).includes(order) || typeof id !== "string" || !UUID_RE.test(id)) return null;
+  if (type !== null && !(MENTION_TYPES as readonly unknown[]).includes(type)) return null;
+  if (role !== null && !(MENTION_ROLES as readonly unknown[]).includes(role)) return null;
+  if (extractionKey !== null && (typeof extractionKey !== "string" || !PASS_KEY_CHARS.test(extractionKey))) return null;
+  if (typeof minMentions !== "number" || !Number.isSafeInteger(minMentions) || minMentions < 0 || minMentions > ENTITY_MIN_MENTIONS_MAX) return null;
+  // The place its order reads: a time under `recent`, a count under `mentions` — never both. A count is Postgres's int,
+  // as the listing counts: one past it is no cursor of the listing's (review pass 1, run: a 500 on the cast).
+  if (order === "recent" ? !(n === null && pgStamp(at)) : !(at === null && typeof n === "number" && Number.isSafeInteger(n) && n >= 0 && n <= 2_147_483_647)) return null;
+  return { order: order as EntityListOrder, type: type as string | null, role: role as string | null, extractionKey: extractionKey as string | null, minMentions, at: at as string | null, n: n as number | null, id: id.toLowerCase() };
 }
 
 /**

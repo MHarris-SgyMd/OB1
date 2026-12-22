@@ -125,10 +125,10 @@ export type Env = {
   OB1_OTEL_TRUST_TRACEPARENT?: string;
   /**
    * The opt-in trigram index. The migrator builds it; in the server's process
-   * db/config.mjs reads it (TRGM_INDEX), which preflight.ts imports to tell the
-   * setting and the database apart. Declared here because this block is the
-   * one list of what the container's process reads — check 14 holds
-   * deploy/compose.yaml to it (SMD-1843).
+   * db/config.mjs reads it (TRGM_INDEX), which preflight/schema/plan.ts imports
+   * to tell the setting and the database apart. Declared here because this
+   * block is the one list of what the container's process reads — check 14
+   * holds deploy/compose.yaml to it (SMD-1843).
    */
   OB1_TRGM_INDEX?: string;
   /** Must match the width of thoughts.embedding — see db/config.mjs. */
@@ -156,16 +156,17 @@ export type Env = {
   /**
    * Estimated tokens of thought text per entity-extraction call
    * (db/extract-entities.ts; SMD-1879). Unset, derived from the METADATA
-   * model's served context (db/config.mjs, KNOWN_CHAT_MODEL_WINDOW) and never
-   * above entities.ts's measured default. The server never extracts; preflight,
-   * which runs in this container, prints the rule and where it came from.
+   * model's served context (db/extract-config.mjs, KNOWN_CHAT_MODEL_WINDOW) and
+   * never above entities.ts's measured default. The server never extracts;
+   * preflight, which runs in this container, prints the rule and where it came
+   * from.
    */
   OB1_EXTRACT_CHUNK_TOKENS?: string;
   /**
    * The most windows one thought is extracted in (SMD-2240); a longer one is
    * extracted over its first this many and recorded with a caveat. Unset:
-   * db/config.mjs's EXTRACT_MAX_WINDOWS, 24. Read here only by preflight,
-   * for the same reason as the window above.
+   * db/extract-config.mjs's EXTRACT_MAX_WINDOWS, 24. Read here only by
+   * preflight, for the same reason as the window above.
    */
   OB1_EXTRACT_MAX_WINDOWS?: string;
   /**

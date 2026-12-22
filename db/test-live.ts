@@ -2,20 +2,24 @@
 /**
  * test-live.ts — verify the migrations against a REAL Postgres server.
  *
- * test-schema.ts covers schema semantics using PGlite, which is genuine
- * PostgreSQL but runs in-process over WASM. Three things it structurally cannot
- * reach, and all three have already hidden a defect:
+ * test-schema.ts covers schema semantics section by section, on a throwaway
+ * PostgreSQL 16 since SMD-5549 (on PGlite, PostgreSQL 17 in WASM, before), each
+ * part applying the migration files itself through node-postgres. Three things
+ * it does not reach, and all three have already hidden a defect:
  *
  *   1. The migration runner. migrate.ts speaks to a server over TCP with Bun.sql.
- *      PGlite is not a server, so the ledger, --dry-run and drift
- *      detection were entirely untested until this file existed.
+ *      test-schema applies the files itself (and PGlite was not a server), so the
+ *      ledger, --dry-run and drift detection were entirely untested until this
+ *      file existed.
  *
  *   2. Driver-level parameter binding. The double-encoding bug that migration 005
  *      now rejects is invisible to a test that writes SQL literals — it only
  *      appears when a client binds a JS value to a jsonb parameter. Bun.sql binds
  *      a JS string as jsonb_typeof = 'string', silently emptying metadata.
+ *      test-schema binds through node-postgres, which does not (suite-database.ts).
  *
- *   3. The real planner on a real index. Whether HNSW is actually chosen.
+ *   3. The real planner on a real index. Whether HNSW is actually chosen, at a
+ *      table's size test-schema's sections do not build.
  *
  * Requires DATABASE_URL pointing at a Postgres 15+ with pgvector 0.8+, on a
  * database this file may freely modify. It DROPS and recreates the schema, so
@@ -38,11 +42,13 @@
 
 import { SQL } from "bun";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { BITMAP_BYTES_PER_PAGE, BOUNDS_IN_FORCE_SQL, DB_LEVEL_SETTINGS_SQL, EMBEDDING_DIM, EMBEDDING_MODEL, HNSW_BOUNDS, MATCH_COUNT_CEILING, MIGRATE_LOCK, MATCH_THOUGHTS_SIGNATURE, ROUTE_ESTIMATE_MIN_PAGES, ROUTE_SAMPLE_PAGES, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, grantedFunctions, grantedSequences, grantedTables, grantedViews, grantStatements, parseSetConfig, ROLE_GRANTS, versionAtLeast } from "./config.mjs";
+import { EMBEDDING_DIM, EMBEDDING_MODEL, MIGRATE_LOCK, versionAtLeast } from "./config.mjs";
+import { grantedFunctions, grantedSequences, grantedTables, grantedViews, grantStatements, ROLE_GRANTS } from "./grants.mjs";
+import { BITMAP_BYTES_PER_PAGE, BOUNDS_IN_FORCE_SQL, DB_LEVEL_SETTINGS_SQL, HNSW_BOUNDS, MATCH_COUNT_CEILING, MATCH_THOUGHTS_SIGNATURE, ROUTE_ESTIMATE_MIN_PAGES, ROUTE_SAMPLE_PAGES, SEARCH_THOUGHTS_HYBRID_SIGNATURE, SEARCH_THOUGHTS_KEYWORD_SIGNATURE, parseSetConfig } from "./plan-config.mjs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hostname, tmpdir } from "node:os";
-import { CONTRIB_DIR, CONTRIB_SCHEMA_FILES, SCHEMAS_DIR, TID_PROBE, REMOTE_DB_FLAG, applyFunctionSettings, applyMigrations, buffersOf, communitySchemaFiles, createAssert, trackSections, cuttableRelay, heldGate, pollUntil, sampleStatementOf, dropSchema, explainPrepared, extractBody, loadChunkRows, neverAnswers, plantLegacyRow, probePacedOutage, runMigrator, runScript, seededRandom, updatedAtTriggerState, watchStream } from "./test-support.ts";
+import { CONTRIB_DIR, CONTRIB_SCHEMA_FILES, SCHEMAS_DIR, TID_PROBE, REMOTE_DB_FLAG, applyFunctionSettings, applyMigrations, buffersOf, communitySchemaFiles, createAssert, trackSections, cuttableRelay, heldGate, pollUntil, sampleStatementOf, dropSchema, explainPrepared, extractBody, loadChunkRows, neverAnswers, oneHot, plantLegacyRow, probePacedOutage, runMigrator, runScript, seededRandom, updatedAtTriggerState, watchStream } from "./test-support.ts";
 import { LOOPBACK_HOSTS, openSql } from "./connect.ts";
 import { heartbeatFor, leaseRefusal, liveGate, MAX_BATCH, setFront } from "./lease.ts";
 import { ALONE_OUTAGES, OUTAGE_MS, PROBE_PROMPT, START_REFUSALS, SUSPECT_WINDOW, TRANSIENT_PAUSES_MS, workerIdentity, type StartResult } from "./worker-bootstrap.ts";
@@ -68,12 +74,12 @@ import { ENTITY_EXTRACTION_PROMPT, ENTITY_PROMPT_VERSION, extractionKey } from "
 import { CHUNK_ESTIMATOR, chunkRecipe, metadataRecipe, promptHash, subjectRecipe } from "../server-portable/lineage.ts";
 import { METADATA_PROMPT, METADATA_PROMPT_VERSION, metadataRefused, tagsOverExisting } from "../server-portable/metadata.ts";
 import { run as runRetag, SHAPE_NOTE, type RetagOptions } from "./retag.ts";
-import { parseRetagKey, RETAG_RECIPE_KEY_SQL, retagKey } from "./config.mjs";
+import { parseRetagKey, RETAG_RECIPE_KEY_SQL, retagKey } from "./pass-keys.mjs";
 import { reachabilityReport, readHnswGraph, reachableFromEntry, type HnswElement, type HnswGraph } from "./hnsw-graph.ts";
 import { corpusIngested, docOf, docsOf, INGEST_ACTOR, ingestActor, recordId, recordStructure, runName, stampTier, upsertRecord, type Doc } from "./ingest-records.ts";
 import { identityHash, readForgottenIdentities } from "./ingest-structure.ts";
 import { labelNames, linearAdapter, renderIssue, SAMPLE_ISSUE, type LinearIssue } from "./ingest-linear.ts";
-import { ACTOR_NAME as SYNC_ACTOR, closedClaimsStep, formatClosedClaims, groupTicketRows, priorityStep, readTicketRows, rowColumns, syncIssue, triggerGate, triggerPasses, type BrainRow, type Writer } from "./sync-linear.ts";
+import { ACTOR_NAME as SYNC_ACTOR, closedClaimsStep, formatClosedClaims, groupTicketRows, priorityStep, readTicketRows, rowColumns, sectionSupport, syncIssue, triggerGate, triggerPasses, type BrainRow, type Writer } from "./sync-linear.ts";
 import type { Ingested } from "./ingest-contract.ts";
 import { priorityWritersProblem } from "./priority-writers.ts";
 import { endOnRefusal, passStamper, stampKey, type PassStamper } from "./pass-stamp.ts";
@@ -304,11 +310,7 @@ function untimed(r: { code: number; stdout: string; stderr: string }): { code: n
   return { code: r.code, stdout: r.stdout.replace(/\d+\.\d+s\b/g, "<s>"), stderr: r.stderr.replace(/\d+\.\d+s\b/g, "<s>") };
 }
 
-const unit = (i: number) => {
-  const v = new Array(EMBEDDING_DIM).fill(0);
-  v[i] = 1;
-  return `[${v.join(",")}]`;
-};
+const unit = (i: number) => oneHot(EMBEDDING_DIM, i);
 
 // Start from an empty database so the run is repeatable.
 await dropSchema(URL_);
@@ -479,7 +481,7 @@ if (want("2")) {
   assert(gone.code === 2 && gone.stderr.includes(`${copy} is not a directory`) && !/\n\s+at /.test(gone.stderr), `a directory that is gone is refused by name, exit 2, with no stack (exit ${gone.code}: ${gone.stderr.trim().split("\n").pop()})`);
 }
 
-// ── 3. Driver-level binding — the class PGlite cannot reach ──────────────────
+// ── 3. Driver-level binding — Bun.sql's, which test-schema's driver is not ──
 
 if (want("3")) {
   console.log("\n[3] jsonb parameter binding through a real driver");
@@ -518,11 +520,12 @@ if (want("4")) {
   // Every row of this section also carries a shared fixture key, so the
   // ordering read below filters on it and takes match_thoughts' exact branch
   // (014/037: at most v_exact = 1,000 matching thoughts are scored by id, no
-  // HNSW walk) — the same move [7] makes, and for the same reason. [7]'s
-  // found-by reads flaked in CI because a walk over the tied unit-axis corpus
-  // returned live rows short (SMD-1632, MAINTAINING.md's known-issues entry); this
-  // section's vectors are less degenerate, but it asserts an exact order over
-  // three rows, so the walk is not what it means to test — [5b] holds that.
+  // HNSW walk) — the move the found-by reads of [7], a section SMD-5600
+  // removed, made for the same reason. Those reads flaked in CI because a walk
+  // over the tied unit-axis corpus returned live rows short (SMD-1632,
+  // MAINTAINING.md's known-issues entry); this section's vectors are less
+  // degenerate, but it asserts an exact order over three rows, so the walk is
+  // not what it means to test — [5b] holds that.
   const S = { s: "04" } as const;
   const [cap] = await sql`
     SELECT upsert_thought(${"exact"}, ${{ metadata: { kind: "a", ...S } }}::jsonb, ${unit(0)}::vector) AS r`;
@@ -664,7 +667,7 @@ if (want("5b")) {
 
   // match_count is clamped inside the function, as 012 clamps its p_limit: the
   // cost of a call is now proportional to it, and direct callers are unbounded.
-  // The ceiling is the one config.mjs defines, so the doc and the body agree.
+  // The ceiling is the one plan-config.mjs defines, so the doc and the body agree.
   const many = await sql.unsafe(`SELECT count(*)::int AS c FROM match_thoughts('${random()}'::vector, -1.0, ${MATCH_COUNT_CEILING * 2}, '{}'::jsonb)`);
   assert(Number(many[0].c) === MATCH_COUNT_CEILING, `match_count ${MATCH_COUNT_CEILING * 2} over ${N} rows returns ${MATCH_COUNT_CEILING} — the function's own ceiling (got ${many[0].c})`);
 
@@ -758,7 +761,7 @@ if (want("5c")) {
     }
   }
 
-  // The estimates, on a real server (db/test-schema.ts [20] holds them under PGlite).
+  // The estimates, at a size that matters (db/test-schema.ts [20] holds them on its small brain).
   const [{ mt, kw }] = await sql`
     SELECT (SELECT prorows FROM pg_proc WHERE oid = ${MATCH_THOUGHTS_SIGNATURE}::regprocedure) AS mt,
            (SELECT prorows FROM pg_proc WHERE oid = ${SEARCH_THOUGHTS_KEYWORD_SIGNATURE}::regprocedure) AS kw`;
@@ -772,8 +775,8 @@ if (want("5d")) {
   // of ROUTE_SAMPLE_PAGES pages, skipping it when the sample puts the filter
   // at ten times the exact threshold on eight hits over three pages; 038 draws
   // those pages by TID range, one block per probe, so every draw reaches its
-  // pages. The skip needs a table past ten times the threshold, which PGlite's
-  // [8e] cannot hold; this section can. 15,000 rows at the configured width,
+  // pages. The skip needs a table past ten times the threshold, which
+  // test-schema's [8e] does not build (on PGlite it could not); this section does. 15,000 rows at the configured width,
   // generated on the server (a client round trip per row would be the slow
   // part), every row tagged broad and one in 250 also tagged thin. The HNSW
   // index is dropped for the load and put back on the emptied table at the
@@ -1439,8 +1442,8 @@ if (want("6")) {
 // ── 6b. Migration 018 — two legacy twins fingerprinted at the same moment ────
 //
 // db/test-schema.ts [19] holds the sequential half: the second twin is accepted
-// and told, not refused. This is the concurrent half, which PGlite's single
-// session cannot run. Connection A re-embeds the first twin and holds its
+// and told, not refused. This is the concurrent half, which test-schema's
+// brains, one connection each, cannot run. Connection A re-embeds the first twin and holds its
 // transaction open; connection B re-embeds the second. Without 018's advisory
 // lock B would pass the duplicate check (A's fingerprint is uncommitted), then
 // block on the unique index and raise 23505 when A commits. With it B waits on
@@ -2574,127 +2577,227 @@ if (want("6k")) {
   await sql`DELETE FROM thoughts`;
 }
 
-if (want("7")) {
-  console.log("\n[7] Chunk context survives capture, edit and a payload without it");
-  await sql`DELETE FROM thoughts`;
+if (want("6l")) {
+  console.log("\n[6l] record_support under a second writer: a raw writer's standing record in flight is waited out on the unique index and answered CONCURRENT_RECORD, a value; two record_support calls on one thought queue on the advisory lock and the second replaces the first; a raw close of the standing record in flight is waited out on its row, and the write lands beside it, or, the close rolled back, replaces the record; a delete of the thought or of a source in flight is waited out and answered THOUGHT_NOT_FOUND or SOURCE_NOT_FOUND; a content edit of the thought committed while the write waits on a source is not waited out, and the reply says thought_moved, the record naming the version read first (migration 173, SMD-3896 review passes 1, 2 and 4)");
+  type Rec = { ok: boolean; error?: string; id?: string; replaced?: string | null; reason?: string; thought_moved?: boolean | null };
+  const mk = async (label: string) => ((await sql`SELECT upsert_thought(${`[6l] ${label}`}, '{"metadata":{"source":"test"}}'::jsonb, ${unit(7)}::vector) AS r`)[0].r as { id: string }).id;
+  const record = (sources: string[]) => ({ entries: sources.map((source_id, i) => ({ source_id, relation: "supports", set: i + 1 })), coverage: "unknown" });
+  const connW = racer();
+  const connR = racer();
+  // A wait that never ends would hang the suite: cap both sides.
+  await connW.unsafe("SET statement_timeout = '8s'");
+  await connR.unsafe("SET statement_timeout = '8s'");
+  const startWrite = (t: string, rec: unknown) => {
+    const t0 = Date.now();
+    return (async () => {
+      try { return { r: ((await connR`SELECT record_support(${t}::uuid, ${rec}::jsonb) AS r`) as { r: Rec }[])[0].r, ms: Date.now() - t0 }; }
+      catch (e) { return { r: { ok: false, error: (e as Error).message } as Rec, ms: Date.now() - t0 }; }
+    })();
+  };
+  const stillWaiting = async (p: Promise<unknown>) => (await Promise.race([p.then(() => "settled"), Bun.sleep(400).then(() => "waiting")])) === "waiting";
+  const standing = async (t: string) => Number((await sql`SELECT count(*)::int AS c FROM thought_facets WHERE thought_id = ${t}::uuid AND kind = 'support' AND valid_until IS NULL AND superseded_by IS NULL`)[0].c);
+  const closedBy = async (id: string | undefined) => ((await sql`SELECT superseded_by::text AS p, valid_until IS NOT NULL AS closed FROM thought_facets WHERE id = ${id}::uuid`) as { p: string | null; closed: boolean }[])[0];
+  try {
+    // Arm 1 — a raw INSERT of a standing record, uncommitted: record_support reads no standing row, and its insert waits
+    // on the unique index until the raw writer commits, then answers CONCURRENT_RECORD as a value, not retried.
+    {
+      const a = await mk("a source of the raw race"), t = await mk("a note a raw writer records first");
+      await connW.unsafe("BEGIN");
+      await connW`INSERT INTO thought_facets (thought_id, kind, payload) VALUES (${t}::uuid, 'support', jsonb_build_object('entries', jsonb_build_array(jsonb_build_object('source_id', ${a}::text, 'source_fingerprint', 'f', 'relation', 'supports', 'set', 1)), 'coverage', 'unknown', 'fingerprint', 'f', 'writer', '{}'::jsonb))`;
+      const w = startWrite(t, record([a]));
+      const waited = await stillWaiting(w);
+      await connW.unsafe("COMMIT");
+      const r = await w;
+      assert(waited && r.r.ok === false && r.r.error === "CONCURRENT_RECORD" && r.r.id === t && (await standing(t)) === 1,
+        `with a raw writer's standing record uncommitted, record_support waits on the unique index, then answers CONCURRENT_RECORD as a value, the raw record the one standing (waited ${waited}, ${JSON.stringify(r.r)} after ${r.ms} ms)`);
+    }
+    // Arm 2 — two record_support calls on one thought: the second waits on the advisory lock the first holds to its
+    // commit, then reads the first's record (READ COMMITTED) and replaces it.
+    {
+      const a = await mk("a source of the queued writers"), b = await mk("a second source of the queued writers"), t = await mk("a note two writers record");
+      await connW.unsafe("BEGIN");
+      const first = ((await connW`SELECT record_support(${t}::uuid, ${record([a])}::jsonb) AS r`) as { r: Rec }[])[0].r;
+      const w = startWrite(t, record([a, b]));
+      const waited = await stillWaiting(w);
+      await connW.unsafe("COMMIT");
+      const second = await w;
+      const old = await closedBy(first.id);
+      assert(first.ok && waited && second.r.ok === true && second.r.replaced === first.id && old?.closed === true && old?.p === second.r.id && (await standing(t)) === 1,
+        `two record_support calls on one thought queue on the advisory lock: the second waits, then replaces the first, which is closed and names it (waited ${waited}, ${JSON.stringify(second.r)})`);
+    }
+    // Arm 3 — a raw close of the standing record, uncommitted: record_support's FOR UPDATE waits on the row, reads it
+    // closed once the close commits, and writes its record beside it, replacing nothing (an unlocked read would close
+    // the closed row again, which the validator refuses).
+    {
+      const a = await mk("a source of the raw close"), b = await mk("a second source of the raw close"), t = await mk("a note whose record a raw writer closes");
+      const before = ((await sql`SELECT record_support(${t}::uuid, ${record([a])}::jsonb) AS r`)[0].r as Rec);
+      await connW.unsafe("BEGIN");
+      await connW`UPDATE thought_facets SET valid_until = now() WHERE id = ${before.id}::uuid`;
+      const w = startWrite(t, record([a, b]));
+      const waited = await stillWaiting(w);
+      await connW.unsafe("COMMIT");
+      const r = await w;
+      assert(before.ok && waited && r.r.ok === true && r.r.replaced === null && (await standing(t)) === 1,
+        `with a raw close of the standing record uncommitted, record_support waits on its row, then writes beside the closed one, replacing nothing (waited ${waited}, ${JSON.stringify(r.r)})`);
+    }
+    // Arm 3b (review pass 2) — the same raw close, rolled back: record_support's FOR UPDATE waits on the row, reads it
+    // still standing, and replaces it (a lock that skipped the row would read none, and its insert meet the unique index).
+    {
+      const a = await mk("a source of the abandoned close"), b = await mk("a second source of the abandoned close"), t = await mk("a note whose record a raw writer nearly closes");
+      const before = ((await sql`SELECT record_support(${t}::uuid, ${record([a])}::jsonb) AS r`)[0].r as Rec);
+      await connW.unsafe("BEGIN");
+      await connW`UPDATE thought_facets SET valid_until = now() WHERE id = ${before.id}::uuid`;
+      const w = startWrite(t, record([a, b]));
+      const waited = await stillWaiting(w);
+      await connW.unsafe("ROLLBACK");
+      const r = await w;
+      const old = await closedBy(before.id);
+      assert(before.ok && waited && r.r.ok === true && r.r.replaced === before.id && old?.closed === true && old?.p === r.r.id && (await standing(t)) === 1,
+        `with a raw close of the standing record rolled back, record_support waits on its row, then replaces it, the old row closed and naming the new (waited ${waited}, ${JSON.stringify(r.r)})`);
+    }
+    // Arm 4 — a raw delete of the thought, uncommitted: record_support's KEY SHARE waits on the row, then answers
+    // THOUGHT_NOT_FOUND as a value, not the foreign key's fault at its insert.
+    {
+      const a = await mk("a source of a vanishing note"), t = await mk("a note about to vanish");
+      await connW.unsafe("BEGIN");
+      await connW`DELETE FROM thoughts WHERE id = ${t}::uuid`;
+      const w = startWrite(t, record([a]));
+      const waited = await stillWaiting(w);
+      await connW.unsafe("COMMIT");
+      const r = await w;
+      assert(waited && r.r.ok === false && r.r.error === "THOUGHT_NOT_FOUND",
+        `with a raw delete of the thought uncommitted, record_support waits on its row, then answers THOUGHT_NOT_FOUND (waited ${waited}, ${JSON.stringify(r.r)})`);
+    }
+    // Arm 5 — a raw delete of a source, uncommitted: the sources' KEY SHARE waits on it, then SOURCE_NOT_FOUND, and
+    // nothing is written naming a thought that is gone.
+    {
+      const a = await mk("a source about to vanish"), t = await mk("a note on a vanishing source");
+      await connW.unsafe("BEGIN");
+      await connW`DELETE FROM thoughts WHERE id = ${a}::uuid`;
+      const w = startWrite(t, record([a]));
+      const waited = await stillWaiting(w);
+      await connW.unsafe("COMMIT");
+      const r = await w;
+      assert(waited && r.r.ok === false && r.r.error === "SOURCE_NOT_FOUND" && (await standing(t)) === 0,
+        `with a raw delete of a source uncommitted, record_support waits on its row, then answers SOURCE_NOT_FOUND and writes nothing (waited ${waited}, ${JSON.stringify(r.r)})`);
+    }
+    // Arm 6 (review pass 4) — a content edit of the thought while the write waits: a source held FOR UPDATE, record_support
+    // reads the thought's fingerprint under KEY SHARE and waits on the source's; an edit of the thought on a third
+    // connection takes NO KEY UPDATE, which KEY SHARE does not block, and commits; the source released, the write lands
+    // naming the version it read, and its reply says thought_moved.
+    {
+      const a = await mk("a source held while its note is edited"), t = await mk("a note edited while its record is written");
+      const [{ f: readFp }] = (await sql`SELECT COALESCE(content_fingerprint, content_fingerprint_of(content)) AS f FROM thoughts WHERE id = ${t}::uuid`) as { f: string }[];
+      await connW.unsafe("BEGIN");
+      await connW`SELECT 1 FROM thoughts WHERE id = ${a}::uuid FOR UPDATE`;
+      const w = startWrite(t, record([a]));
+      const waited = await stillWaiting(w);
+      // The edit's wait capped too: were it to wait on the write, the write on the held source, and the holder on it, the
+      // cap ends it, and the row says so.
+      const t0 = Date.now();
+      let edited = "committed";
+      try {
+        await sql.begin(async (tx: SQL) => {
+          await tx`SET LOCAL statement_timeout = '8s'`;
+          await tx`UPDATE thoughts SET content = '[6l] a note edited while its record is written, edited', content_fingerprint = content_fingerprint_of('[6l] a note edited while its record is written, edited') WHERE id = ${t}::uuid`;
+        });
+      } catch (err) { edited = `failed: ${(err as Error).message}`; }
+      const editMs = Date.now() - t0;
+      await connW.unsafe("COMMIT");
+      const r = await w;
+      const [row] = (await sql`SELECT f.payload->>'fingerprint' AS stored, t.content_fingerprint AS now FROM thought_facets f JOIN thoughts t ON t.id = f.thought_id WHERE f.thought_id = ${t}::uuid AND f.kind = 'support' AND f.valid_until IS NULL AND f.superseded_by IS NULL`) as { stored: string; now: string }[];
+      assert(waited && edited === "committed" && r.r.ok === true && r.r.thought_moved === true && row?.stored === readFp && row?.now !== readFp,
+        `with a source held, a content edit of the thought commits while record_support waits (${edited} after ${editMs} ms), and the write lands naming the version it read, its reply saying thought_moved (waited ${waited}, ${JSON.stringify(r.r)}, ${JSON.stringify({ readFp, row })})`);
+    }
+  } finally {
+    try { await connW.unsafe("ROLLBACK"); } catch { /* no transaction in progress */ }
+    await connW.close();
+    await connR.close();
+    await sql`DELETE FROM thoughts WHERE content LIKE '[6l]%'`;
+  }
+}
 
-  /**
-   * The behavioural half of migration 013, here rather than in test-schema.ts
-   * because PGlite cannot run it: writing chunk rows through the 4-argument
-   * upsert_thought crashes the WASM build in-process, with migrations 001-012
-   * applied and no 013, so it is the harness rather than the migration. This is
-   * the suite that talks to a real server, which is where the round trip
-   * belongs anyway.
-   */
-  const chunkPayload = (specs: { content: string; at: number; context?: string }[]) =>
-    specs.map((c) => ({
-      content: c.content,
-      embedding: unit(c.at),
-      ...(c.context !== undefined ? { context: c.context } : {}),
-    }));
-
-  const [cap] = await sql`
-    SELECT upsert_thought(
-      ${"a long capture"}, ${{ metadata: {} }}::jsonb, ${unit(0)}::vector,
-      ${chunkPayload([
-        { content: "first window", at: 1, context: "Notes on the payments rollout." },
-        { content: "second window", at: 2 },
-      ])}::jsonb
-    ) AS r`;
-  assert(cap.r?.chunks === 2, `both chunks written (got ${cap.r?.chunks})`);
-
-  const stored = await sql`SELECT chunk_index, context FROM thought_chunks ORDER BY chunk_index`;
-  assert(stored[0].context === "Notes on the payments rollout.", "the context sent with a chunk is stored");
-  assert(stored[1].context === null, "…and a chunk sent without the key is NULL, not an empty string");
-
-  /**
-   * The half that would otherwise rot silently. An edit replaces every chunk, so
-   * an update_thought that did not select `context` would strip it from a
-   * contextualized thought through ordinary use — embeddings intact, the record
-   * of what produced them gone, and nothing reporting it.
-   */
-  const [upd] = await sql`
-    SELECT update_thought(
-      ${cap.r.id}::uuid, ${"a longer capture, edited"}, NULL::jsonb, ${unit(3)}::vector,
-      ${chunkPayload([{ content: "rewritten window", at: 3, context: "Revised notes on the payments rollout." }])}::jsonb
-    ) AS r`;
-  assert(upd.r?.ok === true, `the edit succeeds (${JSON.stringify(upd.r)})`);
-  const after = await sql`SELECT context FROM thought_chunks ORDER BY chunk_index`;
-  assert(after.length === 1, `chunks replaced wholesale (got ${after.length})`);
-  assert(after[0].context === "Revised notes on the payments rollout.",
-         "…and update_thought carries context through rather than dropping it");
-
-  // A caller that has never heard of context — every client older than 013, and
-  // every capture with OB1_CHUNK_CONTEXT off — keeps working unchanged.
-  await sql`
-    SELECT upsert_thought(
-      ${"a second long capture"}, ${{ metadata: {} }}::jsonb, ${unit(4)}::vector,
-      ${chunkPayload([{ content: "old-style window", at: 4 }])}::jsonb
-    )`;
-  const [legacy] = await sql`
-    SELECT c.context FROM thought_chunks c JOIN thoughts t ON t.id = c.thought_id
-    WHERE t.content = ${"a second long capture"}`;
-  assert(legacy.context === null, "a chunk payload with no context key is accepted and stored bare");
-
-  /**
-   * 022: the windows stay while the label vouches for them. A long thought
-   * captured with two windows and re-captured with the same text through the
-   * form every caller uses when the capture made no windows — the Edge
-   * server, a window that grew — used to keep the windows of a vector it no
-   * longer had, and match_thoughts found it by them. At the same model the
-   * windows are still that model's vectors of this text, and stay. (Axes 0–4
-   * only, as the rest of this section: the suite's floor on the width.)
-   *
-   * The found-by reads are exact (SMD-1574). A metadata key only this thought
-   * carries sends match_thoughts down its filtered branch, where 014 scores
-   * the matching thoughts and their chunks BY ID, no index walk — so "found"
-   * is this thought's own vectors against the query and nothing else, and
-   * "not found" after the model change is the thought in the scored set with
-   * no vector that answers. Read unfiltered — an HNSW walk over the thoughts
-   * and chunk indexes — the same-model assertion below missed in five CI
-   * attempts on three trees that touched nothing here and in a local loop,
-   * where the dumps showed the thoughts index scan returning one or none of
-   * three live rows: SMD-1632, and MAINTAINING.md's known-issues entry for it, hold
-   * that. This section no longer exercises the walk at all; [5b] holds its
-   * recall on random vectors, [5c] its plan, and [4], [15], [11]'s hybrid
-   * reads and [5b]'s two walk reads still read it unfiltered.
-   *
-   * 035's re-capture merges metadata (`||`), so the key survives every
-   * re-capture below — the last assertion reads `k` beside it. The filter
-   * object is the one the first capture stores: `as const`, so a later edit
-   * cannot mutate it and part the filter from the stored metadata silently.
-   */
-  const RECAP = "a long capture, re-captured through the 3-argument form";
-  const ONLY_RECAP = { fixture: "022-recap" } as const;
-  const [long] = await sql`
-    SELECT upsert_thought(${RECAP}, ${{ metadata: ONLY_RECAP, embedding_model: "old-model" }}::jsonb, ${unit(0)}::vector,
-      ${chunkPayload([{ content: "first window", at: 1 }, { content: "second window", at: 2 }])}::jsonb) AS r`;
-  const longId = long.r.id as string;
-  const windows = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_chunks WHERE thought_id = ${longId}::uuid`)[0].c);
-  const foundAt = async (axis: number) =>
-    ((await sql`SELECT id FROM match_thoughts(${unit(axis)}::vector, 0.5, 10, ${ONLY_RECAP}::jsonb)`) as { id: string }[]).some((r) => r.id === longId);
-  const labelled = async () => (await sql`SELECT embedding_model AS m FROM thoughts WHERE id = ${longId}::uuid`)[0].m as string | null;
-  assert((await windows()) === 2 && (await foundAt(2)), "a thought at old-model with two windows, found by its second window");
-  await sql`SELECT upsert_thought(${RECAP}, ${{ metadata: {}, embedding_model: "old-model" }}::jsonb, ${unit(3)}::vector)`;
-  let n = await windows();
-  assert(n === 2 && (await foundAt(2)) && (await foundAt(3)), `a chunkless re-capture at the SAME model moves the vector and keeps the windows: found by the window and by the new vector (${n} windows)`);
-  await sql`SELECT upsert_thought(${RECAP}, ${{ metadata: {}, embedding_model: "new-model" }}::jsonb, ${unit(4)}::vector)`;
-  n = await windows();
-  const m = await labelled();
-  assert(n === 0 && m === "new-model", `…at ANOTHER model it moves the vector and label and leaves no windows under them (${n} windows, ${m})`);
-  assert(!(await foundAt(2)) && (await foundAt(4)), "…so the thought is no longer found by a window of the vector it no longer has, and is found by the one it has");
-  await sql`SELECT upsert_thought(${RECAP}, ${{ metadata: {}, embedding_model: "new-model" }}::jsonb, ${unit(4)}::vector, ${chunkPayload([{ content: "one window", at: 1 }])}::jsonb)`;
-  await sql`SELECT upsert_thought(${RECAP}, ${{ metadata: { k: 1 }, embedding_model: "other-model" }}::jsonb, NULL::vector)`;
-  n = await windows();
-  const [kept] = await sql`SELECT embedding_model AS m, metadata->>'k' AS k FROM thoughts WHERE id = ${longId}::uuid`;
-  assert(n === 1 && kept.m === "new-model" && kept.k === "1",
-         `a re-capture with no vector keeps the windows with the vector and its label, whatever label it names (${n} window, ${kept.m})`);
-
-  // Deleting still takes the chunks with it — the CASCADE from 007 is unaffected
-  // by the new column, and an orphaned vector would keep answering searches.
-  await sql`DELETE FROM thoughts`;
-  const [orphans] = await sql`SELECT count(*)::int AS c FROM thought_chunks`;
-  assert(orphans.c === 0, `no chunk rows survive their thought (got ${orphans.c})`);
+if (want("6m")) {
+  console.log("\n[6m] A later write against a forget, on two connections: \"since\" is the audit log's order of insertion, not a transaction's start — a writer whose transaction began before the forget and wrote its thought's derived_from after the forget committed is a later write, the stripped source let go; and a write that committed while the forget's transaction stood open, before its strip, is no later write, the source read forgotten (review pass 2); and a write landing after a delete and a forget in one transaction, or inside another forget's window while that forget waits on its lock, is a later write all the same (review passes 4 and 5; migration 181, SMD-5472)");
+  const mk = async (label: string, derived: string[] = []) =>
+    ((await sql`SELECT upsert_thought(${`[6m] ${label}`}, ${{ metadata: { source: "test" }, ...(derived.length ? { derived_from: derived } : {}) }}::jsonb, ${unit(7)}::vector) AS r`)[0].r as { id: string }).id;
+  const readOf = async (t: string) => (((await sql`SELECT support_of(${t}::uuid) AS r`)[0].r as { entries: { source_id: string; source_state: string }[] }).entries)
+    .map((e) => `${e.source_id}:${e.source_state}`).join(" ");
+  const connW = racer();
+  await connW.unsafe("SET statement_timeout = '8s'");
+  try {
+    // Arm 1 — the writer's transaction begins (its created_at fixed there), the forget commits, then the writer sets
+    // K's derived_from and commits: its event is stamped before the forget's, inserted after its strip.
+    {
+      const a = await mk("a source forgotten while a writer's transaction stands open"), c = await mk("what the writer sets"), k = await mk("derived from the source", [a]);
+      await connW.unsafe("BEGIN");
+      await connW`SELECT now()`;
+      await sql`SELECT forget_thought(${a}::uuid, NULL::jsonb, false)`;
+      await connW`UPDATE thoughts SET derived_from = ${[c]}::jsonb WHERE id = ${k}::uuid`;
+      await connW.unsafe("COMMIT");
+      const read = await readOf(k);
+      assert(read === `${c}:standing`, `a write from a transaction begun before the forget, landing after it, is a later write: K reads ${read}, the forgotten source let go`);
+    }
+    // Arm 2 — the forget's transaction begins (its forgotten_at fixed there), a writer sets K to [A, C] and commits,
+    // then the forget strips A: the write is stamped after the forget's start, inserted before its strip.
+    {
+      const a = await mk("a source a writer names before the forget strips it"), c = await mk("a source the writer adds"), k = await mk("derived from the source alone", [a]);
+      await connW.unsafe("BEGIN");
+      await connW`SELECT now()`;
+      await sql`UPDATE thoughts SET derived_from = ${[a, c]}::jsonb WHERE id = ${k}::uuid`;
+      await connW`SELECT forget_thought(${a}::uuid, NULL::jsonb, false)`;
+      await connW.unsafe("COMMIT");
+      const read = await readOf(k);
+      assert(read === `${c}:standing ${a}:forgotten`, `a write committed while the forget's transaction stood open, before its strip, is no later write: K reads ${read}`);
+    }
+    // Arm 3 — the writer's transaction begins, then one transaction deletes A and forgets it (the delete before the
+    // strip, review pass 4), then the writer sets K's derived_from and commits: a later write all the same.
+    {
+      const a = await mk("a source deleted and forgotten while a writer's transaction stands open"), c = await mk("what the writer sets after it"), k = await mk("derived from the deleted source", [a]);
+      await connW.unsafe("BEGIN");
+      await connW`SELECT now()`;
+      await sql.begin(async (tx) => {
+        await tx`SELECT delete_thought(${a}::uuid, NULL::jsonb, false)`;
+        await tx`SELECT forget_thought(${a}::uuid, NULL::jsonb, false)`;
+      });
+      await connW`UPDATE thoughts SET derived_from = ${[c]}::jsonb WHERE id = ${k}::uuid`;
+      await connW.unsafe("COMMIT");
+      const read = await readOf(k);
+      assert(read === `${c}:standing`, `a write landing after a delete and a forget in one transaction is a later write: K reads ${read}`);
+    }
+    // Arm 4 — a real write inside another forget's window (review pass 5): C from [A, B]; A forgotten. Then a session
+    // holds the supersession lock, so forget(B) reads its window's start and waits; meanwhile C is rewritten to [B, D]
+    // and commits; the lock goes, and forget(B) strips C. The rewrite is a later write for A, not forget(B)'s own work:
+    // C reads D, B forgotten, and A let go.
+    {
+      const a = await mk("a first source of C"), b = await mk("a second source of C, forgotten while C is rewritten"), d = await mk("what C is rewritten to take on");
+      const c = await mk("C, derived from two", [a, b]);
+      await sql`SELECT forget_thought(${a}::uuid, NULL::jsonb, false)`;
+      const connL = racer();
+      const connF = racer();
+      await connF.unsafe("SET statement_timeout = '8s'");
+      try {
+        await connL.unsafe("BEGIN");
+        await connL`SELECT pg_advisory_xact_lock(hashtext('ob1:supersession-review'))`;
+        const f2 = (async () => { await connF`SELECT forget_thought(${b}::uuid, NULL::jsonb, false)`; })();
+        const waited = (await Promise.race([f2.then(() => "settled"), Bun.sleep(400).then(() => "waiting")])) === "waiting";
+        await sql`UPDATE thoughts SET derived_from = ${[b, d]}::jsonb WHERE id = ${c}::uuid`;
+        await connL.unsafe("COMMIT");
+        await f2;
+        const read = await readOf(c);
+        assert(waited && read === `${d}:standing ${b}:forgotten`,
+          `a write landing inside another forget's window, while that forget waits on its lock, is a later write all the same: C reads ${read} (the forget waited: ${waited})`);
+      } finally {
+        try { await connL.unsafe("ROLLBACK"); } catch { /* none */ }
+        await connL.close();
+        await connF.close();
+      }
+    }
+  } finally {
+    try { await connW.unsafe("ROLLBACK"); } catch { /* no transaction in progress */ }
+    await connW.close();
+    await sql`DELETE FROM thoughts WHERE content LIKE '[6m]%'`;
+  }
 }
 
 // ── 8. thought_work_claims under real concurrency (migration 015) ────────────
@@ -5938,9 +6041,9 @@ if (want("10")) {
   const seed = async (content: string) =>
     ((await sql`SELECT upsert_thought(${content}, ${{ metadata: {} }}::jsonb) AS r`)[0].r as { id: string }).id;
   const t1 = await seed("Anita migrated Open Brain to PostgreSQL 16 last week.");
-  const t2 = await seed("Dev paired with Anita on the Open Brain search index.");
+  await seed("Dev paired with Anita on the Open Brain search index.");
   const t3 = await seed("Priya prefers Redis for the session cache.");
-  const poison = await seed("The hemlock note.");
+  await seed("The hemlock note.");
   for (let i = 0; i < 6; i++) await seed(`Filler ${i} about observability dashboards.`);
   // A thought over the extraction window (SMD-1879): six paragraphs of ~130
   // estimated tokens, each naming the ledger, against OB1_EXTRACT_CHUNK_TOKENS=300
@@ -5989,7 +6092,7 @@ if (want("10")) {
   const dry = await extract("--dry-run");
   assert(dry.code === 0 && /Nothing was written/.test(dry.out) && /add 11 thoughts to the pool/.test(dry.out),
          `--dry-run counts the eleven thoughts and writes nothing (exit ${dry.code}: ${dry.out.split("\n").filter(Boolean).slice(-3).join(" | ").slice(0, 300)})`);
-  assert(/window: thoughts over 300 estimated tokens are extracted in 300-token windows \(overlap 37\), from OB1_EXTRACT_CHUNK_TOKENS \(stub-meta's served context, which db\/config\.mjs's KNOWN_CHAT_MODEL_WINDOW does not list\)/.test(dry.out),
+  assert(/window: thoughts over 300 estimated tokens are extracted in 300-token windows \(overlap 37\), from OB1_EXTRACT_CHUNK_TOKENS \(stub-meta's served context, which db\/extract-config\.mjs's KNOWN_CHAT_MODEL_WINDOW does not list\)/.test(dry.out),
          "the banner states the window rule and where it came from — the sentence preflight prints (SMD-1879)");
   assert((await sql`SELECT count(*)::int AS c FROM ob1_config WHERE key = 'entity_extraction_key'`)[0].c === 0, "…including the key");
   // The same dry run through run() in this process (SMD-2304).
@@ -7603,8 +7706,8 @@ if (want("10")) {
   // prefix and released succeeded with a caveat — not failed — its prefix's
   // rows in the graph and its tail's not; --retry-partial under a wider bound
   // reads it whole. Each window is a paragraph, and with the window header off
-  // (db/config.mjs's EXTRACT_WINDOW_HEADER) a window's prompt holds only its
-  // own text, so each key reaches only its own window.
+  // (db/extract-config.mjs's EXTRACT_WINDOW_HEADER) a window's prompt holds
+  // only its own text, so each key reaches only its own window.
   answers["tome-closing"] = { entities: [{ name: "Inkwell", type: "tool", confidence: 0.9 }], relationships: [] };
   answers["tome-opening"] = {
     entities: [{ name: "Quill", type: "tool", confidence: 0.9 }, { name: "Quentin", type: "person", confidence: 0.9 }],
@@ -7762,7 +7865,7 @@ if (want("10")) {
   for (let i = 0; i < 12; i++) await seed(`A short reference-list page, number ${i}.`);
   const brokenRun = await extract();
   assert(brokenRun.code === 3 && /\n  3 extracted \(3 with 15 window\(s\) left out, [^\n]*\), 12 failed/.test(brokenRun.out)
-         && brokenRun.out.includes(`  27 of the 48 answers this run were not JSON of the expected shape — more than 20% of at least 48 (db/config.mjs, EXTRACT_MALFORMED_ALARM_SHARE): the model, not the documents, is likely at fault`)
+         && brokenRun.out.includes(`  27 of the 48 answers this run were not JSON of the expected shape — more than 20% of at least 48 (db/extract-config.mjs, EXTRACT_MALFORMED_ALARM_SHARE): the model, not the documents, is likely at fault`)
          && /Check OB1_METADATA_MODEL \(stub-meta\)[^\n]*Exiting 3\./.test(brokenRun.out),
          `a run with 27 of its 48 answers malformed — the one-window notes' answers counted — says the model is likely at fault, naming it, and exits 3 before the failures' 1 (exit ${brokenRun.code}: ${brokenRun.out.split("\n").find((l) => /answers this run/.test(l))?.trim().slice(0, 200)})`);
   assert((await Promise.all(books.map(claimOf))).every((c) => c.status === "succeeded" && c.last_error?.startsWith("partial: 7 of 12 windows extracted; the model's answers for windows 8–12 were")),
@@ -9935,7 +10038,7 @@ if (want("10h")) {
         const withPartsRebuild = await runScript(["bun", join(HERE, "rebuild.ts"), "--url", sUrl, "--status"], { env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "" }, cwd: HERE });
         const unread = "not read — this role holds no SELECT on settled_parts (the server group's and the worker group's since 151)";
         assert(noPartsRebuild.code === 0 && noPartsRebuild.out.includes(`  parts:       ${unread}\n`) && /^ {2}pools: /m.test(noPartsRebuild.out)
-            && noPartsPass.code !== 2 && noPartsPass.out.includes(`  settled parts: ${unread}\n`) && /^ {2}queue: .*, \d+ stale \(a text moved under the verdict: /m.test(noPartsPass.out)
+            && noPartsPass.code !== 2 && noPartsPass.out.includes(`  settled parts: ${unread}\n`) && /^ {2}queue: .*, \d+ stale \(a text moved under the verdict, or a rejudge was asked: /m.test(noPartsPass.out)
             && staleForStatus !== null && !/permission denied/.test(noPartsRebuild.out + noPartsPass.out)
             && /^ {2}parts: {7}\d+ stale \(a text moved under the settled part\)/m.test(withPartsRebuild.out),
           `a role that may not read settled_parts: db/rebuild.ts --status and the pass's --status say the parts were not read and print the rest, a stale proposal's standing among it, and with the grant back the count is read (exits ${noPartsRebuild.code} and ${noPartsPass.code}: ${(noPartsRebuild.out + noPartsPass.out).split("\n").filter((l) => /parts:|denied/.test(l)).map((l) => l.trim().slice(0, 110)).join(" | ")}; then ${withPartsRebuild.out.split("\n").find((l) => /^ {2}parts: /.test(l))?.trim().slice(0, 60)})`);
@@ -12457,7 +12560,9 @@ if (want("10h")) {
         let loopEdits = 0;
         judgeMode = "503";
         onOwn = async (t) => {
-          if (t.includes("Gate note 20")) await sql`SELECT update_thought(${loopT}::uuid, ${`Gate note 20: sweep-pass-good work, edited at each call that fails, edit ${++loopEdits}.`})`;
+          if (!t.includes("Gate note 20")) return;
+          loopEdits += 1;
+          await sql`SELECT update_thought(${loopT}::uuid, ${`Gate note 20: sweep-pass-good work, edited at each call that fails, edit ${loopEdits}.`})`;
         };
         const loopAsked = ownCalls;
         const loopRun = await orHung(sweep({ signal: backstop() }), 20_000).finally(() => { judgeMode = "answer"; onOwn = null; });
@@ -16693,7 +16798,7 @@ if (want("11")) {
   // A shared fixture key on every row, so the hybrid reads below filter on it
   // and the vector arm — match_thoughts with the filter passed through (017/027)
   // — takes the exact branch rather than the HNSW walk over these tied unit
-  // axes (SMD-1632; the same move [7] makes). The keyword arm is filtered by
+  // axes (SMD-1632; the move [4] makes). The keyword arm is filtered by
   // the same key, which every row carries, so what the section tests — a
   // keyword hit outside the vector window, and the window-of-one probe — is
   // unchanged; only the walk is taken out of the vector arm.
@@ -16847,13 +16952,6 @@ if (want("13")) {
   // below) — recorded the one way there is now.
   const recorded = (await sql`SELECT update_thought(${plain}::uuid, NULL, NULL, NULL, NULL, NULL, NULL, NULL, ${{ derived_from: [child] }}::jsonb) AS r`)[0].r as { ok: boolean };
   assert(recorded.ok === true && JSON.stringify((await sql`SELECT derived_from FROM thoughts WHERE id = ${plain}`)[0].derived_from) === JSON.stringify([child]), "…update_thought's envelope records it");
-  // Through the 4-argument form — the one the servers call — `existed` rides
-  // beside `chunks` (013 appends to the inner return); on a real server, since
-  // PGlite aborts on a windowed capture through it (test-schema [35]'s note).
-  const viaFour = (await sql`SELECT upsert_thought(${"provenance plain: a first-hand note"}, ${{ metadata: { type: "note" }, supersedes: child }}::jsonb, ${unit(6)}::vector, ${[{ content: "a window", embedding: unit(6) }]}::jsonb) AS r`)[0].r as { id: string; existed?: boolean; chunks?: number };
-  assert(viaFour.id === plain && viaFour.existed === true && viaFour.chunks === 1 && (await sql`SELECT supersedes FROM thoughts WHERE id = ${plain}`)[0].supersedes === null,
-         `…and through the 4-argument form existed rides beside chunks, the pointer named still not written (${JSON.stringify({ existed: viaFour.existed, chunks: viaFour.chunks })})`);
-  await sql`DELETE FROM thought_chunks WHERE thought_id = ${plain}`;
 
   // trace UP: child(0) → parent(1) → grandparent(2), the whole chain.
   const up = await sql`SELECT thought_id, depth, parent_id, cycle FROM trace_provenance(${child}::uuid)`;
@@ -17014,9 +17112,10 @@ if (want("15")) {
   // A shared fixture key on all three rows, so the reads filter on it and the
   // vector arm takes match_thoughts' exact branch (017/027 pass the filter
   // through) instead of the HNSW walk — this section runs after the suite's
-  // mass deletes, the shape that flaked [7] (SMD-1632). The relative cutoff is
-  // computed over whatever the vector arm returns, so filtering all three rows
-  // in changes nothing it asserts; a key on ONE row would defeat the cutoff.
+  // mass deletes, the shape that flaked a found-by read before (SMD-1632). The
+  // relative cutoff is computed over whatever the vector arm returns, so
+  // filtering all three rows in changes nothing it asserts; a key on ONE row
+  // would defeat the cutoff.
   const S = { s: "15" } as const;
   const at = (wa: number, wb: number) => { const v = new Array(EMBEDDING_DIM).fill(0); v[0] = wa; v[1] = wb; return `[${v.join(",")}]`; };
   await sql`SELECT upsert_thought(${"top, still low"}, ${{ metadata: { ...S } }}::jsonb, ${at(0.30, 0.9539)}::vector)`;
@@ -17965,7 +18064,7 @@ if (want("16")) {
     const rb1 = await rebuild(atlasNew);
     assert(rb1.ok === true && rb1.stale_proposals === 1 && (await proposalRow(atlas!.id)).status === "stale", "a raw text move under the verdict: the rebuild sets the proposal stale and requeues the pair under the judge's key");
     const staleStatus = await consolidate("--status");
-    assert(/1 stale \(a text moved under the verdict: 1 in this pass's pool; the pass replaces one it proposes again and settles one it does not\)/.test(staleStatus.out), `--status places the stale row in this pass's pool — its claim is pending (${staleStatus.out.split("\n").find((l) => /queue:/.test(l))?.trim().slice(0, 240)})`);
+    assert(/1 stale \(a text moved under the verdict, or a rejudge was asked: 1 in this pass's pool; the pass replaces one it proposes again and settles one it does not\)/.test(staleStatus.out), `--status places the stale row in this pass's pool — its claim is pending (${staleStatus.out.split("\n").find((l) => /queue:/.test(l))?.trim().slice(0, 240)})`);
     const staleList = await consolidate("--list", "stale");
     assert(staleList.code === 0 && /1 stale proposal\(s\)/.test(staleList.out) && /\(stale — in this pass's pool\)/.test(staleList.out) && staleList.out.includes(`--accept ${atlas!.id} --force    --reject ${atlas!.id}`), `--list stale tags the row's standing and still offers the reviewer's decision (${staleList.out.split("\n").find((l) => /stale —/.test(l))?.trim().slice(0, 200)})`);
     // 070 (SMD-2313): the same stale row standing on a lineage pair — the
@@ -18016,6 +18115,176 @@ if (want("16")) {
     const again = await consolidate();
     assert(again.code === 0 && !seen.some((p) => /atlas/.test(p.a) || /atlas/.test(p.b)) && (await proposals()).length === proposalsBefore + 1 && (await proposalRow(atlas!.id)).status === "rejected",
            "a second pass shows the settled pair to the judge no more and proposes nothing on it — 029's candidate rule, a rejected pair");
+    // 175 (SMD-4446 PR 4): --rejudge. The delta pair holds a pending proposal an earlier pass wrote under another
+    // judge's key, at texts that have not moved: no run shows the pair to the judge. Asked for, the row is stale,
+    // --status and --list stale place it, and the next run judges the pair again: the stub finds the two unrelated,
+    // and the pass settles the row with a note saying the judgement was asked for, where every settle said a text
+    // had moved. A decided row and an id of no proposal are refused, and a brain short of 175 is told the file.
+    {
+      const deltaOld = await seed("Parking is assigned by the delta office.", 16, 12, ["delta"]);
+      const deltaNew = await seed("The delta office moved to the third floor.", 16, 0, ["delta"]);
+      const EARLIER = consolidateKey("earlier-judge");
+      const [{ id: delta }] = (await sql`SELECT record_supersession_proposal(${deltaOld}::uuid, ${deltaNew}::uuid, 'newer_supersedes_older', 0.9, 'the office moved', 0.9, ${EARLIER}, NULL) AS id`) as { id: string }[];
+      seen.length = 0;
+      const unasked = await consolidate();
+      assert(unasked.code === 0 && !seen.some((p) => /delta/.test(p.a + p.b)) && (await proposalRow(delta)).status === "pending",
+             `a pair that holds a pending proposal is shown to no judge, whatever key wrote the row (exit ${unasked.code}; ${seen.length} pair(s) judged)`);
+      const asked = await consolidate("--rejudge", delta);
+      const deltaStale = await proposalRow(delta);
+      assert(asked.code === 0 && asked.out.includes(`  rejudge asked for ${delta}: the proposal is stale now (waiting for the next run to re-pool it); the run that takes it up judges its pair again, its newer thought ${deltaNew} in hand, then replaces the proposal or settles it (--status places it; --list stale shows it). Where the sleep scheduler runs the pass and the brain is idle, that run begins at its next whole read of the work (its --rescan), or sooner once a vector arrives`)
+          && deltaStale.status === "stale" && deltaStale.judge_key === EARLIER && deltaStale.reviewed_at === null && deltaStale.review_note === null && (await lineageOf(delta)).length === 1 && (await lineageOf(delta))[0].by === EARLIER && (await lineageOf(delta))[0].why === null,
+             `--rejudge sets the pending row stale and says what follows: its judge key and its lineage row as they were, no note, no reviewer (exit ${asked.code}: ${asked.out.trim().slice(0, 200)}; ${JSON.stringify(deltaStale)})`);
+      const askedStatus = await consolidate("--status");
+      const askedList = await consolidate("--list", "stale");
+      assert(/1 stale \(a text moved under the verdict, or a rejudge was asked: 1 waiting for the next run; the pass replaces one it proposes again and settles one it does not\)/.test(askedStatus.out)
+          && /\(stale — waiting for the next run to re-pool it\)/.test(askedList.out) && askedList.out.includes(`     --accept ${delta}    --reject ${delta}`)
+          && /add 0 thoughts to the pool and re-pool 1 for stale proposals/.test((await consolidate("--dry-run")).out),
+             `--status counts it stale by either cause and places it, --list stale shows it with a reviewer's two commands, the accept with no --force since no text moved, and --dry-run counts its thought (${askedStatus.out.split("\n").find((l) => /queue:/.test(l))?.trim().slice(0, 240)})`);
+      // Asked again, with no worker key: the request records nobody, so it resolves no key and warns of none.
+      const askedAgain = await consolidateKeyless("--rejudge", delta);
+      assert(askedAgain.code === 0 && askedAgain.out.includes(`  ${delta} is stale already (waiting for the next run to re-pool it); the run that takes it up judges its pair again, its newer thought ${deltaNew} in hand, then replaces the proposal or settles it; nothing written`) && (await proposalRow(delta)).status === "stale"
+          && !/OB1_WORKER_KEY/.test(askedAgain.out) && !/agent:/.test(askedAgain.out) && !/OB1_WORKER_KEY/.test(asked.out) && !/agent:/.test(asked.out),
+             `asked again, the request stands and nothing is written; with a worker key or with none it resolves no agent and warns of no missing key (exit ${askedAgain.code}: ${askedAgain.out.trim().slice(0, 160)})`);
+      // Its lineage row taken away and its own two fingerprints with it, as a row written by hand may have neither:
+      // the texts of its last judgement are not known, and an unknown text counts as unmoved, as an accept reads
+      // one (review pass 1; pass 2: with no lineage row the row's own two are read, the inlet pair below).
+      await sql`DELETE FROM derivations WHERE artifact_kind = 'proposal' AND artifact_id = ${delta}::uuid`;
+      await sql`UPDATE supersession_proposals SET older_fingerprint = NULL, newer_fingerprint = NULL WHERE id = ${delta}::uuid`;
+      seen.length = 0;
+      const rejudged = await consolidate();
+      const deltaAfter = await proposalRow(delta);
+      const deltaLin = await lineageOf(delta);
+      assert(rejudged.code === 0 && /pool: 0 thought\(s\) added \(1 more re-pooled for stale proposals\)/.test(rejudged.out) && seen.some((p) => /Parking/.test(p.a) && /third floor/.test(p.b))
+          && /stale proposals: 1 settled by the pass \(1 judged again with no proposal at the floor\)/.test(rejudged.out)
+          && deltaAfter.status === "rejected" && deltaAfter.review_note === passSettledNote("judged again on request — unrelated", KEY)
+          && deltaLin.length === 1 && deltaLin[0].by === KEY && deltaLin[0].recipe.settled === "unrelated",
+             `the next run pools the thought again, shows the pair to the judge and settles the row, its note saying the judgement was asked for, though neither a lineage row nor the row itself said what it was last judged at, and its lineage row written by the pass (exit ${rejudged.code}: ${staleLine(rejudged.out)}; ${JSON.stringify(deltaAfter)})`);
+      // The note reads both texts: a stale row whose OLDER text alone moved is settled as judged after a move. (The
+      // rows above move a newer text, and this block none: a note that read the newer text alone passed them all.)
+      const emberOld = await seed("Parking is assigned by the ember office.", 17, 12, ["ember"]);
+      const emberNew = await seed("The ember office moved to the third floor.", 17, 0, ["ember"]);
+      const [{ id: ember }] = (await sql`SELECT record_supersession_proposal(${emberOld}::uuid, ${emberNew}::uuid, 'newer_supersedes_older', 0.9, 'the office moved', 0.9, ${EARLIER}, NULL) AS id`) as { id: string }[];
+      await moveRaw(emberOld, "Parking is assigned by the ember office, by lot.");
+      const emberRebuilt = await rebuild(emberOld);
+      const emberRun = await consolidate();
+      const emberAfter = await proposalRow(ember);
+      assert(emberRebuilt.stale_proposals === 1 && emberRun.code === 0 && emberAfter.status === "rejected" && emberAfter.review_note === passSettledNote("judged again after a text moved — unrelated", KEY),
+             `a stale row whose older text alone moved is settled as judged again after a text moved, not as asked for (exit ${emberRun.code}: ${staleLine(emberRun.out)}; ${JSON.stringify(emberAfter)})`);
+      // …and the row's LAST judgement is the one read (review pass 1). The settle above recorded the moved text in the
+      // row's lineage row and left the row's own two fingerprints as first proposed (067). Reopened by a rebuild's
+      // force with no text moved since, it is settled as asked for; read from the row's own fingerprints, the note
+      // said a text had moved. Then its text is put back as first proposed, which IS a move since that judgement:
+      // settled as judged after a move, where the row's own fingerprints, equal to the text again, said asked for.
+      const [{ r: emberForced }] = (await sql`SELECT rebuild_derived(${emberOld}::uuid, 'live: force', false, NULL, true, false) AS r`) as { r: { stale_proposals: number } }[];
+      const emberForcedRun = await consolidate();
+      const emberForcedAfter = await proposalRow(ember);
+      await moveRaw(emberOld, "Parking is assigned by the ember office.");
+      const emberBack = await rebuild(emberOld);
+      const emberBackRun = await consolidate();
+      const emberBackAfter = await proposalRow(ember);
+      assert(emberForced.stale_proposals === 1 && emberForcedRun.code === 0 && emberForcedAfter.status === "rejected" && emberForcedAfter.review_note === passSettledNote("judged again on request — unrelated", KEY)
+          && emberBack.stale_proposals === 1 && emberBackRun.code === 0 && emberBackAfter.status === "rejected" && emberBackAfter.review_note === passSettledNote("judged again after a text moved — unrelated", KEY),
+             `the note reads the texts of the row's last judgement, from its lineage row: a row settled at a moved text and reopened by a rebuild's force is settled as asked for, and once its text is put back as first proposed, as judged after a move (${JSON.stringify(emberForcedAfter)}; ${JSON.stringify(emberBackAfter)})`);
+      await sql`DELETE FROM thoughts WHERE id IN (${emberOld}::uuid, ${emberNew}::uuid)`;
+      // Review pass 2. A row with no lineage row is read by its own two fingerprints: the inlet pair's newer text is
+      // edited with no rebuild, its lineage row taken away, and asked for, it is settled as judged after a move.
+      // (Read as unknown, it was settled as asked for, though the judgement was of another text.)
+      const inletOld = await seed("Parking is assigned by the inlet office.", 19, 12, ["inlet"]);
+      const inletNew = await seed("The inlet office moved to the third floor.", 19, 0, ["inlet"]);
+      const [{ id: inlet }] = (await sql`SELECT record_supersession_proposal(${inletOld}::uuid, ${inletNew}::uuid, 'newer_supersedes_older', 0.9, 'the office moved', 0.9, ${EARLIER}, NULL) AS id`) as { id: string }[];
+      await consolidate();
+      await sql`DELETE FROM derivations WHERE artifact_kind = 'proposal' AND artifact_id = ${inlet}::uuid`;
+      await moveRaw(inletNew, "The inlet office moved to the fourth floor.");
+      const inletAsked = await consolidate("--rejudge", inlet);
+      const inletRun = await consolidate();
+      const inletAfter = await proposalRow(inlet);
+      assert(inletAsked.code === 0 && inletRun.code === 0 && inletAfter.status === "rejected" && inletAfter.review_note === passSettledNote("judged again after a text moved — unrelated", KEY),
+             `a row with no lineage row is read by its own fingerprints: its text edited with no rebuild, asked for, it is settled as judged after a move (${JSON.stringify(inletAfter)})`);
+      await sql`DELETE FROM thoughts WHERE id IN (${inletOld}::uuid, ${inletNew}::uuid)`;
+      // A pair the candidate rule no longer admits is not judged again: the pass would settle its stale proposal with
+      // no judgement and record no part. Asked for, it is refused with the rule's reason and stays pending. A pair a
+      // side of which has no vector is asked for, its standing said; and one already stale whose pair fell out of
+      // the rule since is told what the run will do with it.
+      const gorseOld = await seed("Parking is assigned by the gorse office.", 20, 12, ["gorse"]);
+      const gorseNew = await seed("The gorse office moved to the third floor.", 20, 0, ["gorse"]);
+      const [{ id: gorse }] = (await sql`SELECT record_supersession_proposal(${gorseOld}::uuid, ${gorseNew}::uuid, 'newer_supersedes_older', 0.9, 'the office moved', 0.9, ${EARLIER}, NULL) AS id`) as { id: string }[];
+      await consolidate();
+      // The rule's floor is this run's --min-sim: under one stricter than the pair's cosine the request is refused,
+      // the floor and the cosine named, and under the default it would be taken.
+      const gorseOff = new Array(EMBEDDING_DIM).fill(0); gorseOff[20] = 1; gorseOff[21] = 0.3;
+      await sql`UPDATE thoughts SET embedding = ${`[${gorseOff.join(",")}]`}::vector WHERE id = ${gorseOld}::uuid`;
+      const gorseFloor = await consolidate("--rejudge", gorse, "--min-sim", "0.99");
+      await sql`UPDATE thoughts SET embedding = ${unit(20)}::vector WHERE id = ${gorseOld}::uuid`;
+      assert(gorseFloor.code === 1 && /rejudge refused: its pair no longer meets the candidate rule — under the similarity floor 0\.99 \(cosine 0\.958\)\./.test(gorseFloor.out) && (await proposalRow(gorse)).status === "pending",
+             `the request reads the candidate rule under its own --min-sim: a pair under that floor is refused, the floor and the cosine named, and stays pending (exit ${gorseFloor.code}: ${gorseFloor.out.trim().slice(-300, -180)})`);
+      const gorseShared = async () => Number((await sql`SELECT count(*)::int AS n FROM thought_entities a JOIN thought_entities b ON b.entity_id = a.entity_id WHERE a.thought_id = ${gorseOld}::uuid AND b.thought_id = ${gorseNew}::uuid`)[0].n);
+      const gorseSharedBefore = await gorseShared();
+      await sql`DELETE FROM thought_entities WHERE thought_id = ${gorseNew}::uuid`;
+      const gorseRefused = await consolidate("--rejudge", gorse);
+      const gorseLeft = await proposalRow(gorse);
+      await sql`SELECT record_thought_entities(${gorseNew}::uuid, ${EXTRACT}, ${[{ name: "gorse", type: "topic", confidence: 0.9 }]}::jsonb, '[]'::jsonb, NULL, NULL)`;
+      assert(gorseSharedBefore === 1 && (await gorseShared()) === 1 && gorseRefused.code === 1 && gorseLeft.status === "pending"
+          && gorseRefused.out.includes("  rejudge refused: its pair no longer meets the candidate rule — no shared entity. A run would settle the proposal with no judgement of its texts and record no part")
+          && gorseRefused.out.includes("Nothing is written: the proposal stays pending"),
+             `a pending proposal whose pair no longer meets the candidate rule is not set stale: the request is refused with the rule's reason, exit 1, and the row stays pending (exit ${gorseRefused.code}: ${gorseRefused.out.trim().slice(-260)}; ${JSON.stringify(gorseLeft)})`);
+      // Review pass 3. Short of a vector AND with no shared entity: the vector's arrival will not make the pair a
+      // candidate, and the pass would then settle the row unjudged, so the request is refused for the term that
+      // needs no vector. With the entity back and the vector still missing, it waits, and is asked for: by its id
+      // in capitals, which finds the same standing.
+      await sql`UPDATE thoughts SET embedding = NULL WHERE id = ${gorseOld}::uuid`;
+      await sql`DELETE FROM thought_entities WHERE thought_id = ${gorseNew}::uuid`;
+      const gorseBoth = await consolidate("--rejudge", gorse);
+      const gorseBothLeft = await proposalRow(gorse);
+      await sql`SELECT record_thought_entities(${gorseNew}::uuid, ${EXTRACT}, ${[{ name: "gorse", type: "topic", confidence: 0.9 }]}::jsonb, '[]'::jsonb, NULL, NULL)`;
+      assert(gorseBoth.code === 1 && gorseBothLeft.status === "pending" && gorseBoth.out.includes("  rejudge refused: its pair no longer meets the candidate rule — no shared entity. "),
+             `a pair short of a vector that a term needing none already rules out is refused for that term, and stays pending: the vector would not make it a candidate (exit ${gorseBoth.code}: ${gorseBoth.out.trim().slice(-300, -200)}; ${JSON.stringify(gorseBothLeft)})`);
+      const gorseVectorless = await consolidate("--rejudge", gorse.toUpperCase());
+      await sql`UPDATE thoughts SET embedding = ${unit(20)}::vector WHERE id = ${gorseOld}::uuid`;
+      await sql`DELETE FROM thought_entities WHERE thought_id = ${gorseNew}::uuid`;
+      const gorseStands = await consolidate("--rejudge", gorse);
+      assert(gorseVectorless.code === 0 && gorseVectorless.out.includes(`  rejudge asked for ${gorse.toUpperCase()}: the proposal is stale now (waiting for a vector the reembed pool writes); the run that takes it up judges its pair again`)
+          && gorseStands.code === 0 && gorseStands.out.includes(`  ${gorse} is stale already (waiting for the next run to re-pool it); its pair no longer meets the candidate rule (no shared entity), so the run that takes it up settles it with no judgement of its texts; nothing written`)
+          && (await proposalRow(gorse)).status === "stale",
+             `a pair with a side that has no vector, ruled out by nothing else, is asked for, by its id in capitals too, and told it waits for one; a row already stale whose pair has left the rule since is told the run will settle it unjudged (${gorseVectorless.out.trim().slice(-200)} | ${gorseStands.out.trim().slice(-240)})`);
+      await sql`DELETE FROM thoughts WHERE id IN (${gorseOld}::uuid, ${gorseNew}::uuid)`;
+      // Review pass 5: the request reads the rule's terms for the one pair, the day rule among them. The heath pair's
+      // two thoughts are given one capture time, as only a hand can: no rule's function would offer the pair, and
+      // the request is refused for the day rule, the row left pending.
+      const heathOld = await seed("Parking is assigned by the heath office.", 21, 12, ["heath"]);
+      const heathNew = await seed("The heath office moved to the third floor.", 21, 0, ["heath"]);
+      const [{ id: heath }] = (await sql`SELECT record_supersession_proposal(${heathOld}::uuid, ${heathNew}::uuid, 'newer_supersedes_older', 0.9, 'the office moved', 0.9, ${EARLIER}, NULL) AS id`) as { id: string }[];
+      await sql`UPDATE thoughts SET created_at = (SELECT created_at FROM thoughts WHERE id = ${heathNew}::uuid) WHERE id = ${heathOld}::uuid`;
+      const heathRefused = await consolidate("--rejudge", heath);
+      const heathLeft = await proposalRow(heath);
+      await sql`DELETE FROM thoughts WHERE id IN (${heathOld}::uuid, ${heathNew}::uuid)`;
+      assert(heathRefused.code === 1 && heathLeft.status === "pending"
+          && heathRefused.out.includes("  rejudge refused: its pair no longer meets the candidate rule — its two thoughts captured on one day, or the older one after the newer (the day rule). "),
+             `a pair whose two thoughts are not a calendar day apart is refused for the day rule, and stays pending (exit ${heathRefused.code}: ${heathRefused.out.trim().slice(-330, -200)}; ${JSON.stringify(heathLeft)})`);
+      // Refused, each as its own cause, and nothing moved.
+      const ofDecided = await consolidate("--rejudge", delta);
+      const ofAccepted = await consolidate("--rejudge", undirected.id);
+      const ofNone = await consolidate("--rejudge", "00000000-0000-4000-8000-00000000abcd");
+      assert(ofDecided.code === 1 && /rejudge refused: the proposal is rejected: a decision stands, and only a pending proposal is judged again on request\s*$/m.test(ofDecided.out) && (await proposalRow(delta)).status === "rejected"
+          && ofNone.code === 1 && /rejudge refused: no such proposal \(or the thought it names is gone\)/.test(ofNone.out),
+             `a decided proposal and an id of no proposal are refused, exit 1, the row as it was (${ofDecided.out.trim().slice(0, 140)} | ${ofNone.out.trim().slice(0, 100)})`);
+      assert((await proposalRow(undirected.id)).status === "accepted" && ofAccepted.code === 1
+          && ofAccepted.out.includes(`rejudge refused: the proposal is accepted: a decision stands, and only a pending proposal is judged again on request (--reject ${undirected.id} undoes the accept, and that rejection then holds the pair)`),
+             `…and an accepted one is told what undoes an accept, and stays accepted (${ofAccepted.out.trim().slice(0, 220)})`);
+      // A brain short of 175 gets the file named, not a driver stack; an unrelated failure inside the request is shown as itself.
+      const rejudgeFile = (f: string) => f.endsWith("_rejudge_proposal.sql");
+      await sql.unsafe(`CREATE OR REPLACE FUNCTION rejudge_supersession_proposal(p_id uuid) RETURNS jsonb LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'boom: an unrelated failure inside the request'; END $f$`);
+      const rejudgeBoom = await consolidate("--rejudge", delta);
+      await sql.unsafe(`DROP FUNCTION rejudge_supersession_proposal(uuid)`);
+      const rejudgeShort = await consolidate("--rejudge", delta);
+      await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: rejudgeFile });
+      const rejudgeBack = await consolidate("--rejudge", delta);
+      assert(rejudgeBoom.code !== 0 && /boom: an unrelated failure inside the request/.test(rejudgeBoom.out) && !/needs migration 175/.test(rejudgeBoom.out)
+          && rejudgeShort.code === 1 && /--rejudge needs migration 175 \(db\/migrations\/175_rejudge_proposal\.sql\): it is not applied on this brain \(cd db && bun migrate\.ts --url <url>\), or it is recorded and the function was dropped since \(cd db && bun migrate\.ts --url <url> --reapply runs every file again, with the server and every worker stopped\)/.test(rejudgeShort.out) && !/PostgresError/.test(rejudgeShort.out)
+          && rejudgeBack.code === 1 && /rejudge refused: the proposal is rejected/.test(rejudgeBack.out),
+             `on a brain without 175 --rejudge names the file and both runs that bring the function, the plain one and the re-apply, an unrelated error inside it is shown as itself, and with the file back the request is answered (exit ${rejudgeShort.code}: ${rejudgeShort.out.trim().slice(0, 160)})`);
+      // The pair's thoughts go, and its proposal with them: the rows after this block count what they counted.
+      await sql`DELETE FROM thoughts WHERE id IN (${deltaOld}::uuid, ${deltaNew}::uuid)`;
+    }
     // The other outcome: the beacon pair still conflicts after the move — replaced in place.
     const beaconOld = await seed("Fees are billed monthly for the beacon account.", 10, 12, ["beacon"]);
     const beaconNew = await seed("Fees are billed annually for the beacon account.", 10, 0, ["beacon"]);
@@ -18043,7 +18312,7 @@ if (want("16")) {
     assert(waited.code === 0 && /stale proposals: 1 wait on a vector the reembed pool writes \(re-pooled by the run after it lands\)/.test(waited.out) && (await proposalRow(beacon.id)).status === "stale",
            `a stale row whose newer thought has no vector is left stale and reported waiting (exit ${waited.code}: ${staleLine(waited.out)})`);
     const waitStatus = await consolidate("--status");
-    assert(/1 stale \(a text moved under the verdict: 1 waiting for a vector the reembed pool writes; the pass replaces/.test(waitStatus.out) && /\(stale — waiting for a vector the reembed pool writes\)/.test((await consolidate("--list", "stale")).out),
+    assert(/1 stale \(a text moved under the verdict, or a rejudge was asked: 1 waiting for a vector the reembed pool writes; the pass replaces/.test(waitStatus.out) && /\(stale — waiting for a vector the reembed pool writes\)/.test((await consolidate("--list", "stale")).out),
            `--status and --list stale place it as waiting for a vector (${waitStatus.out.split("\n").find((l) => /queue:/.test(l))?.trim().slice(0, 240)})`);
     // …and a run meanwhile does not re-pool it (the mutant dropping the
     // vector condition from the re-pool churned a claim every run — first
@@ -18085,7 +18354,7 @@ if (want("16")) {
     slowMs = 0;
     assert(timedOut.code === 1 && /timed out after 1 s/.test(timedOut.out) && !/stale proposals:/.test(timedOut.out) && (await proposalRow(cedar.id)).status === "stale",
            `a stale pair whose call timed out is left stale with the thought failed, not settled (exit ${timedOut.code}: ${timedOut.out.split("\n").find((l) => /timed out/.test(l))?.trim().slice(0, 160)})`);
-    assert(/1 stale \(a text moved under the verdict: 1 failed in this pass — --retry-failed;/.test((await consolidate("--status")).out) && /\(stale — failed in this pass — --retry-failed\)/.test((await consolidate("--list", "stale")).out),
+    assert(/1 stale \(a text moved under the verdict, or a rejudge was asked: 1 failed in this pass — --retry-failed;/.test((await consolidate("--status")).out) && /\(stale — failed in this pass — --retry-failed\)/.test((await consolidate("--list", "stale")).out),
            "--status and --list stale place it as failed in this pass, with the remedy");
     // …and a live claim under ANOTHER judge's key does not hide this pass's
     // failure (second review pass, mutant: the rank swapped survived every
@@ -18209,7 +18478,7 @@ if (want("16")) {
 
   // SMD-1803: the CLI's day() over a proposal thought with no ISO-form date.
   // Every --list above ran on real dates, where the pre-fix new Date().toISOString()
-  // and the fix agree — so a revert of db/consolidate.ts's null/infinity handling
+  // and the fix agree — so a revert of db/consolidate-review.ts's null/infinity handling
   // survives every assertion so far. Plant an infinity- and a NULL-dated thought,
   // propose the pair, and list it: pre-fix, day() throws on the infinity row and
   // the whole --list exits non-zero; the NULL row fabricates 1970-01-01.
@@ -18550,7 +18819,9 @@ if (want("16")) {
       `--status and --dry-run count the one judge call the k cut no longer spends on another ticket's rows (${line(statusT.out, /tickets:/)})`);
     await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("066_") });
     const undone = await consolidate("--status");
-    await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("079_") });
+    // 079 back over 066, then 169 over 079: 169 last defines consolidation_tickets_linked, with parent_of (SMD-5218);
+    // then the support records' file over 169, whose validator carries 169's with the support kind (SMD-3896).
+    await applyMigrations(URL_, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("079_") || /^\d{3}_parent_of_link\.sql$/.test(f) || /^\d{3}_support_records\.sql$/.test(f) });
     assert(/tickets: pairs of two tickets Linear links are still judged — consolidation_candidates is from before migration 079/.test(undone.out),
       `with 066 re-applied by hand over 079 the count still stands but the rule is gone, and --status says such pairs are still judged (${line(undone.out, /tickets:/)})`);
     // One thought claimed and judged: the other four are pending now, and the
@@ -19257,8 +19528,11 @@ if (want("16")) {
     }
     const tideWaits = lines.filter((l) => /^ {2}the provider is not answering \(/.test(l));
     const firstAsked = tideSeen.filter((p) => p.includes("newest reading") && p.includes("first neighbour")).length;
-    assert(twice && firstAsked >= 2 && !/ \(back within /.test(tideWaits[0] ?? "") && (tideWaits[1] ?? "").endsWith(" (back within a minute and a poll of its last answer, its pauses aside, nothing got past it since, so the last wait's schedule goes on)"),
-           `a thought whose first pair is judged each cycle and its second never carries the schedule on: pairs asked again are no work got past (SMD-2636 PR 2, review pass 5; first pair asked ${firstAsked} times; ${tideWaits.map((l) => l.slice(-110)).join(" | ")})`);
+    // Match the second wait's line from "for one token" on: the end of consolidation's own calls text, the schedule and
+    // the carry note. SMD-5170 removed the row that held the calls text; SMD-5228 found no other row that held it.
+    assert(twice && firstAsked >= 2 && !/ \(back within /.test(tideWaits[0] ?? "")
+           && /for one token after \d+ s and then twice as long each time, up to 5 min \(back within a minute and a poll of its last answer, its pauses aside, nothing got past it since, so the last wait's schedule goes on\)$/.test(tideWaits[1] ?? ""),
+           `a thought whose first pair is judged each cycle and its second never carries the schedule on: pairs asked again are no work got past (SMD-2636 PR 2, review pass 5; first pair asked ${firstAsked} times; ${tideWaits.map((l) => l.slice(-220)).join(" | ")})`);
     const loneAt = loneSeed ? ((await sql`SELECT extract(epoch FROM finished_at) * 1000 AS at, status FROM thought_work_claims WHERE thought_id = ${loneSeed}::uuid AND work_type = ${KEY}`)[0] as { at: number | null; status: string } | undefined) : undefined;
     assert(loneAt?.status === "succeeded" && loneAt.at !== null && Number(loneAt.at) < (waitAt[1] ?? 0),
            `…a thought with no candidate finished between the two outages, so the carry above held a finish with no call uncounted (review pass 6; ${loneAt?.status}, ${loneAt?.at !== undefined && loneAt?.at !== null ? Math.round(Number(loneAt.at) - (waitAt[1] ?? 0)) : "?"} ms from the second wait)`);
@@ -19764,8 +20038,13 @@ if (want("16")) {
     // carries 120's with the deliverable kind (SMD-1715), and the settled parts' file, whose lineage writer carries
     // 111's with the part kind (SMD-4446: [31], after this section in the rest shard, was refused its part's lineage row),
     // and the subject-repo file, whose key rule replaces 111's with a key scoped to its repository, and the subject-key
-    // links file, whose door carries the subject-repo file's with a link's repository first (SMD-3887).
-    await applyMigrations(URL_!, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("111_") || f.startsWith("113_") || /^\d{3}_thread_edges\.sql$/.test(f) || /^\d{3}_subject_sets\.sql$/.test(f) || /^\d{3}_deliverables\.sql$/.test(f) || /^\d{3}_settled_parts\.sql$/.test(f) || /^\d{3}_subject_repo_scope\.sql$/.test(f) || /^\d{3}_subject_key_links\.sql$/.test(f) });
+    // links file, whose door carries the subject-repo file's with a link's repository first (SMD-3887), and the
+    // parent_of file, whose validator carries 134's with the parent's side of child_of (SMD-5218), and the part
+    // decisions' file, which drops the six-argument review_settled_part the settled parts' file makes again beside
+    // its seven-argument one (SMD-4446 PR 3b-1: a decision of six arguments later in this section was refused as not
+    // unique, and the rest shard ended there), and the support records' file, whose validator carries the parent_of
+    // file's with the support kind (SMD-3896).
+    await applyMigrations(URL_!, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => f.startsWith("111_") || f.startsWith("113_") || /^\d{3}_thread_edges\.sql$/.test(f) || /^\d{3}_subject_sets\.sql$/.test(f) || /^\d{3}_deliverables\.sql$/.test(f) || /^\d{3}_settled_parts\.sql$/.test(f) || /^\d{3}_subject_repo_scope\.sql$/.test(f) || /^\d{3}_subject_key_links\.sql$/.test(f) || /^\d{3}_parent_of_link\.sql$/.test(f) || /^\d{3}_part_decisions\.sql$/.test(f) || /^\d{3}_support_records\.sql$/.test(f) });
 
     // Review pass 4 (walkthrough): a thought this key judged before 084 was
     // applied is counted, with the statement that re-pools exactly those; an
@@ -20166,7 +20445,7 @@ if (want("16")) {
           : /gateway/.test(both) ? { unrelated: 0.02, related: 0.15, evolves: 0.1, duplicate: 0.03, outdates: 0.7 }
           : /pager/.test(both) ? { unrelated: 0.05, related: 0.2, evolves: 0.6, duplicate: 0.05, outdates: 0.1 }
           // Decide version 6's pairs (SMD-4446), each an outdates at the floor the writer names a part of.
-          : /audit export|rota|badge|locker|vault|kiosk|ferry|gazebo|harbor|marina|orchard|paddock|quarry|silo|jetty|grove|meadow|lagoon|canal|quay crane|slipway winch|pier lamp|wharf office|depot roof|hangar door|kiln vent|mill wheel|yard gate|causeway|belfry|cistern|dovecote|easel|foundry|granary|gantry|hayloft|icehouse|kennel|larder|mews|nave|oast|pantry|quire|rood|sacristy|tannery|wyvern|griffin|kraken|harrow|plough|ostler|pinfold|quoin|sexton|chantry|verger|lectern|almonry|sundial|garret|turret|smithy|barbican|postern|vinery|undercroft|saltern|bakehouse|brewhouse|lychgate|tollhouse|pightle|wainscot|wicket|lodge|byre|stile|penstock|weighbridge|malthouse|thurible|pyx|aumbry|piscina|croft|transept|clerestory|reredos|galilee|narthex|chapter roof|slype|sedilia|credence|frater|lavabo|cloister|garth|dorter/.test(both) ? { unrelated: 0.03, related: 0.15, evolves: 0.1, duplicate: 0.02, outdates: 0.7 }
+          : /audit export|rota|badge|locker|vault|kiosk|ferry|gazebo|harbor|marina|orchard|paddock|quarry|silo|jetty|grove|meadow|lagoon|canal|quay crane|slipway winch|pier lamp|wharf office|depot roof|hangar door|kiln vent|mill wheel|yard gate|causeway|belfry|cistern|dovecote|easel|foundry|granary|gantry|hayloft|icehouse|kennel|larder|mews|nave|oast|pantry|quire|rood|sacristy|tannery|wyvern|griffin|kraken|harrow|plough|ostler|pinfold|quoin|sexton|chantry|verger|lectern|almonry|sundial|garret|turret|smithy|barbican|postern|vinery|undercroft|saltern|bakehouse|brewhouse|lychgate|tollhouse|pightle|wainscot|wicket|lodge|byre|stile|penstock|weighbridge|malthouse|thurible|pyx|aumbry|piscina|croft|transept|clerestory|reredos|galilee|narthex|chancel|infirmary|hospice|chapter roof|slype|sedilia|credence|frater|lavabo|cloister|garth|dorter|weir/.test(both) ? { unrelated: 0.03, related: 0.15, evolves: 0.1, duplicate: 0.02, outdates: 0.7 }
           : { unrelated: 0.9, related: 0.05, evolves: 0.02, duplicate: 0.01, outdates: 0.02 };
         const probabilities: Record<string, number> = { ...Object.fromEntries(d.options.map((o) => [o.id, p[o.id] ?? 0])), __insufficient_evidence__: 0 };
         const ids = Object.keys(probabilities);
@@ -20180,7 +20459,7 @@ if (want("16")) {
     // and a judge-mode pass's are counted in `calls` too, under names of their own.
     // `siloMoves` names the calls during which the silo pair's newer text moves, and `siloHides` the one during which
     // its older thought's vector leaves the pair's axis. `probeCalls`, above, counts the pass's one-token calls.
-    const parts6 = { rotaOld: "", badgeNew: "", lockerOld: "", vaultNew: "", kioskOld: "", jettyNew: "", lagoonNew: "", canalOld: "", quayNew: "", slipNew: "", pierNew: "", wharfNew: "", depotNew: "", hangarNew: "", kilnNew: "", millNew: "", yardNew: "", siloOld: "", siloNew: "", siloMoves: [] as number[], siloHides: 0, easelNew: "", granaryNew: "", sacristyNew: "", krakenNew: "", titheOld: "", glebeOld: "", almonryOld: "", sundialNew: "", turretNew: "", barbicanOld: "", posternOld: "", pightleNew: "", wicketNew: "", ploughNew: "", transeptNew: "", clerestoryNew: "", cloisterNew: "", calls: {} as Record<string, number> };
+    const parts6 = { rotaOld: "", badgeNew: "", lockerOld: "", vaultNew: "", kioskOld: "", jettyNew: "", lagoonNew: "", canalOld: "", quayNew: "", slipNew: "", pierNew: "", wharfNew: "", depotNew: "", hangarNew: "", kilnNew: "", millNew: "", yardNew: "", siloOld: "", siloNew: "", siloMoves: [] as number[], siloHides: 0, easelNew: "", granaryNew: "", sacristyNew: "", krakenNew: "", titheOld: "", almonryOld: "", sundialNew: "", turretNew: "", barbicanOld: "", posternOld: "", wicketNew: "", transeptNew: "", clerestoryNew: "", cloisterNew: "", calls: {} as Record<string, number> };
     /** While set, the writer's next proposal call is refused 401, and the tier's address answers 404 from then on, as an address that is no tier (SMD-4352). */
     let writerRefusesAsTierMoves = false;
     let tierIsGone = false;
@@ -20360,6 +20639,10 @@ if (want("16")) {
           // A part and no whole, on a pair that holds a stale proposal; the newer thought is edited during the first call.
           if (called("jetty") === 1) await move(parts6.jettyNew, "[16d] The jetty lamp was replaced in May, with a brighter one, the warden says.");
           answer = { parts: [partOf("lamp is broken", "lamp was replaced in May", "resolves", "the lamp was replaced")], a_falls: "no", b_falls: "no" };
+        } else if (/weir/.test(both)) {
+          // SMD-4446 PR 4: a part and no whole, on a pair whose pending proposal an earlier decide version wrote and --rejudge set stale.
+          called("weir");
+          answer = { parts: [partOf("gauge is stuck", "gauge was freed in May", "resolves", "the gauge was freed")], a_falls: "no", b_falls: "no" };
         } else if (/gazebo/.test(both)) {
           answer = "The roof was patched, so the first note is out of date.";
         } else if (/harbor/.test(both)) {
@@ -20422,7 +20705,7 @@ if (want("16")) {
         } else if (/easel/.test(both)) {
           // From the second judgement the pair names no part, and a reviewer rejects its part while it is judged.
           if (called("easel") === 1) answer = { parts: [partOf("stand is wobbly", "stand was braced", "resolves", "the stand was braced")], a_falls: "no", b_falls: "no" };
-          else await sql`SELECT review_settled_part(s.id, 'reject', 'not a statement of the thought', NULL, false, 'pending') FROM settled_parts s WHERE s.newer_id = ${parts6.easelNew}::uuid`;
+          else await sql`SELECT review_settled_part(s.id, 'reject', 'not a statement of the thought', '{"name": "test-live reviewer"}'::jsonb, false, 'pending') FROM settled_parts s WHERE s.newer_id = ${parts6.easelNew}::uuid`;
         } else if (/foundry/.test(both)) {
           // A part at the first judgement, and none after.
           if (called("foundry") === 1) answer = { parts: [partOf("crane is idle", "crane runs again", "resolves", "the crane runs")], a_falls: "no", b_falls: "no" };
@@ -20606,11 +20889,20 @@ if (want("16")) {
           // check and is not read back, so it makes no row.
           answer = { parts: called("reredos") === 1
             ? [partOf("reredos gilding needs 10**6", "gilding was finished in May", "resolves", "the gilding was finished"), { in: "B", stale: "reredos frame is unpainted", shown_by: "reredos frame was painted in April", word: "revises", reason: "the frame was painted" }]
-            : [partOf("reredos gilding needs 106", "gilding was finished in May", "resolves", "the gilding was finished")], a_falls: "no", b_falls: "no" };
+            : [partOf("reredos gilding needs 106 leaves of beaten gold", "gilding was finished in May", "resolves", "the gilding was finished")], a_falls: "no", b_falls: "no" };
         } else if (/dorter/.test(both)) {
           // Two parts at every judgement.
           called("dorter");
           answer = { parts: [partOf("dorter roof leaks", "dorter roof was leaded in May", "resolves", "the roof was leaded"), partOf("dorter door sticks", "dorter door was eased", "resolves", "the door was eased")], a_falls: "no", b_falls: "no" };
+        } else if (/hospice/.test(both)) {
+          // Two parts at every judgement.
+          called("hospice");
+          answer = { parts: [partOf("hospice roof leaks", "hospice roof was leaded in May", "resolves", "the roof was leaded"), partOf("hospice door sticks", "hospice door was eased", "resolves", "the door was eased")], a_falls: "no", b_falls: "no" };
+        } else if (/infirmary/.test(both)) {
+          // Two parts at the first judgement; from the second the first alone: the second, which no item names, is
+          // the pass's to remove.
+          const roof = partOf("infirmary roof leaks", "infirmary roof was leaded in May", "resolves", "the roof was leaded");
+          answer = { parts: called("infirmary") === 1 ? [roof, partOf("infirmary door sticks", "infirmary door was eased", "resolves", "the door was eased")] : [roof], a_falls: "no", b_falls: "no" };
         } else if (/garth well is dry/.test(both)) {
           // The cloister thought's second pair: a part at every judgement, and during the second call the thought's
           // own text moves, so that part's write finds it moved.
@@ -20636,6 +20928,12 @@ if (want("16")) {
           const bench = partOf("narthex bench is broken", "narthex bench was mended in May", "resolves", "the bench was mended");
           answer = { parts: called("narthex") === 1 ? [bench, partOf("narthex lamp is dim", "narthex lamp was trimmed", "resolves", "the lamp was trimmed")]
             : [{ ...bench, word: "fixes" }, ...Array.from({ length: 13 }, (_, i) => ({ ...bench, stale: `narthex pew is loose by ${i}`, word: "fixes" }))], a_falls: "no", b_falls: "no" };
+        } else if (/chancel/.test(both)) {
+          // One part at the first judgement; from the second fourteen items that are no part, as the narthex pair's:
+          // the first quotes the part's statement, the others statements of their own, two more than the pass keeps.
+          const rail = partOf("chancel rail is loose", "chancel rail was pinned in May", "resolves", "the rail was pinned");
+          answer = { parts: called("chancel") === 1 ? [rail]
+            : [{ ...rail, word: "fixes" }, ...Array.from({ length: 13 }, (_, i) => ({ ...rail, stale: `chancel step is worn by ${i}`, word: "fixes" }))], a_falls: "no", b_falls: "no" };
         } else if (/chapter roof leaks/.test(both)) {
           // Two parts and no whole at the first judgement; from the second the first part again, the second's
           // statement in an item that is no part, and the older thought said to fall whole.
@@ -20798,7 +21096,7 @@ if (want("16")) {
       type PartNoteRow = { holder?: string; word?: string; stale?: string; stale_found?: boolean; shown_by?: string; shown_found?: boolean; own?: { statement?: boolean; shown_by?: boolean } };
       type DecideRecipe = { model?: string; decider?: string; decide_version?: number; prompt_hash?: string; judged?: { verdict?: string; confidence_source?: string; evidence_found?: boolean; decide?: { top?: string; decider?: { name?: string }; writer?: { model?: string; current?: string; stale_found?: boolean; falls?: string; parts?: PartNoteRow[]; part?: PartNoteRow; named?: number; index?: number; dropped?: number }; link?: { model?: string; asked?: string; link?: string; capped?: boolean } } } };
       const rec = dprops[0]?.recipe as DecideRecipe | null | undefined;
-      assert(rec?.model === WRITER && rec.decider === DECIDER && rec.decide_version === DECIDE_VERSION && DECIDE_VERSION === 6 && rec.prompt_hash === promptHash(DECIDE_PROMPT)
+      assert(rec?.model === WRITER && rec.decider === DECIDER && rec.decide_version === DECIDE_VERSION && DECIDE_VERSION === 7 && rec.prompt_hash === promptHash(DECIDE_PROMPT)
           && rec.judged?.verdict === "outdates" && rec.judged.confidence_source === "token" && rec.judged.evidence_found === true
           && rec.judged.decide?.top === "outdates" && rec.judged.decide.decider?.name === DECIDER && rec.judged.decide.writer?.model === WRITER && rec.judged.decide.writer.current === "newer" && rec.judged.decide.writer.stale_found === true
           && rec.judged.decide.writer.falls === "older" && rec.judged.decide.writer.parts?.length === 1 && rec.judged.decide.writer.parts[0].stale === "runs 30 days" && rec.judged.decide.writer.parts[0].shown_found === true
@@ -20817,7 +21115,7 @@ if (want("16")) {
       const [{ n: partsInAll }] = (await sql`SELECT count(*)::int AS n FROM settled_parts`) as { n: number }[];
       assert(tenParts.length === 1 && partsInAll === 1 && tenParts[0].holder === "older" && tenParts[0].statement === "runs 30 days" && tenParts[0].shown_by === "now runs 90 days" && tenParts[0].word === "updates" && tenParts[0].word_group === "done_or_settled"
           && tenParts[0].reason === "the tenancy was extended" && tenParts[0].status === "pending" && tenParts[0].judge_key === DKEY && tenParts[0].ofp === tenParts[0].ofp_now && tenParts[0].nfp === tenParts[0].nfp_now
-          && tenParts[0].recipe?.decide_version === 6 && tenParts[0].recipe.prompt_hash === promptHash(DECIDE_PROMPT) && tenParts[0].recipe.judged?.verdict === "outdates" && tenParts[0].recipe.judged.decide?.writer?.part?.stale === "runs 30 days"
+          && tenParts[0].recipe?.decide_version === 7 && tenParts[0].recipe.prompt_hash === promptHash(DECIDE_PROMPT) && tenParts[0].recipe.judged?.verdict === "outdates" && tenParts[0].recipe.judged.decide?.writer?.part?.stale === "runs 30 days"
           && tenParts[0].recipe.judged.decide.writer.named === 1 && tenParts[0].recipe.judged.decide.writer.index === 0 && tenParts[0].recipe.judged.decide.writer.parts === undefined && tenParts[0].recipe.judged.decide.writer.current === undefined
           && tenParts[0].agent === passAgent && tenParts[0].lineage_agent === passAgent,
         `the whole's part is recorded beside the proposal, pending under decide mode's key at the fingerprints the writer was sent, the pass's agent on it and on its lineage row, and no other pair holds one; its lineage row's recipe holds the writer's answer cut to that part (${JSON.stringify(tenParts.map(({ recipe: _, ...r }) => r))}; ${partsInAll} part(s) in all; ${JSON.stringify(tenParts[0]?.recipe?.judged?.decide?.writer ?? null).slice(0, 300)})`);
@@ -20938,7 +21236,11 @@ if (want("16")) {
         //   ferry:  thirteen parts, none with a statement the thought holds: twelve are read, the thirteenth is past the
         //           cap. gazebo: an answer that is no JSON. harbor: a thought said to fall whole, and no part named to
         //           show it.
-        const auditOld = await seed("[16d] The **audit export** is “broken” on Safari — see the board. **Ex**port logs are kept for a week.", 61, 3, ["audit"]);
+        // Its second sentence passes the quote check and is read back in no run: two links' targets of 985 characters
+        // inside it make its run longer than the 2,000 the store keeps (SMD-4529: the sentence was `**Ex**port …`, bold
+        // splitting its first word, which the search lost and the one fold reads back).
+        const LONG_TARGET = (c: string) => `https://e.test/${c.repeat(970)}`;
+        const auditOld = await seed(`[16d] The **audit export** is “broken” on Safari — see the board. Export [logs](${LONG_TARGET("a")}) are kept [for](${LONG_TARGET("b")}) a week.`, 61, 3, ["audit"]);
         const auditNew = await seed("[16d] The audit export was fixed for Safari in release 9. Logs are now kept for a month.", 61, 0, ["audit"]);
         parts6.rotaOld = await seed("[16d] The rota starts in March and runs for six weeks.", 62, 3, ["rota"]);
         const rotaNew = await seed("[16d] The rota moved to April and now runs for eight weeks.", 62, 0, ["rota"]);
@@ -21022,7 +21324,7 @@ if (want("16")) {
           const auditUnread = auditLine?.parts?.[4];
           assert(auditUnread?.stale === "Export logs are kept for a week" && auditUnread.stale_found === true && auditUnread.shown_found === true && auditUnread.own?.statement === false && auditUnread.own.shown_by === true
               && (auditUnread.result ?? null) === null && !auditParts.some((r) => /export logs/i.test(r.statement)),
-            `…and a statement that passes the quote check and that no run of the thought reads back as (bold marks split its first word) is not recorded, in the thought's characters or any other form: the dump's part says its span was not read back (${JSON.stringify(auditUnread ?? null)})`);
+            `…and a statement that passes the quote check and that no run of the thought reads back as (its run longer than the store keeps) is not recorded, in the thought's characters or any other form: the dump's part says its span was not read back (${JSON.stringify(auditUnread ?? null)})`);
           assert(linesOf(auditNew).length === 1 && auditLine?.verdict === "related" && auditLine.proposal === null && auditLine.falls === "none" && auditLine.dropped === 1 && auditLine.over === 0 && auditLine.parts?.length === 5
               && results(auditLine) === "recorded,none,none,recorded,none" && auditLine.parts[0].id === auditOwn?.id && auditLine.parts[1].repeated === true && auditLine.parts[2].stale_found === false
               && auditLine.unread?.length === 1 && auditLine.unread[0] === '{"in":"A","stale":"x"}',
@@ -21237,7 +21539,7 @@ if (want("16")) {
           // answers that the row already holds it, and nothing is written. One of the two a reviewer has rejected
           // meanwhile: it stands as rejected, and the summary says how many did.
           const rejectedId = byStatement(auditAgain, "The **audit export** is “broken” on Safari — see the board")?.id ?? null;
-          const [{ r: rejection }] = (await sql`SELECT review_settled_part(${rejectedId}::uuid, 'reject', 'a status line, not a statement of the thought', NULL, false, 'pending') AS r`) as { r: { ok: boolean; status?: string } }[];
+          const [{ r: rejection }] = (await sql`SELECT review_settled_part(${rejectedId}::uuid, 'reject', 'a status line, not a statement of the thought', '{"name": "test-live reviewer"}'::jsonb, false, 'pending') AS r`) as { r: { ok: boolean; status?: string } }[];
           await sql`SELECT requeue_thought_work(${DKEY}, ${auditNew}::uuid)`;
           const held = await decide(denv, "--dump", pdump2);
           const auditHeld = await partsOf(auditOld, auditNew);
@@ -21388,8 +21690,10 @@ if (want("16")) {
           const lifeCalls = () => CALLED.map((n) => `${n} ${parts6.calls[n] ?? 0}`).join(", ");
           const poolLine = (out: string) => out.split("\n").find((l) => /^ {2}pool: /.test(l))?.trim() ?? "no pool line";
           const judgedLine = (out: string) => out.split("\n").find((l) => /thought\(s\) judged/.test(l))?.trim().slice(0, 60) ?? "no summary";
-          /** Whether a row is the same row, undecided and still at the earlier text: a part that waits as it was. */
-          const waitsAsItWas = (now: Awaited<ReturnType<typeof partsOf>>, was: Awaited<ReturnType<typeof partsOf>>) => now.length === 1 && now[0].id === was[0]?.id && now[0].status === "pending";
+          /** Whether a read holds the one row an earlier read held, in this status: the same row, and not another that took its place. */
+          const sameRow = (now: Awaited<ReturnType<typeof partsOf>>, was: Awaited<ReturnType<typeof partsOf>>, status: string) => now.length === 1 && now[0].id === was[0]?.id && now[0].status === status;
+          /** …undecided and still at the earlier text: a part that waits as it was. (SMD-4446 PR 3b-4: this, sameRow and staysStale were three copies of one test.) */
+          const waitsAsItWas = (now: Awaited<ReturnType<typeof partsOf>>, was: Awaited<ReturnType<typeof partsOf>>) => sameRow(now, was, "pending");
           const lifeFirstRun = await decide(denv);
           const lifeFirst = await lifeParts();
           const proposalOf = async (o: string, n: string) => ((await sql`SELECT id::text AS id, status, older_fingerprint AS ofp, newer_fingerprint AS nfp, (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = newer_id) AS nfp_now
@@ -21555,6 +21859,137 @@ if (want("16")) {
                 && besideDecided.code === 0 && besideStatus === "rejected" && besideDecided.out.indexOf(`  rejected ${besideWhole}`) >= 0
                 && besideDecided.out.indexOf(`  rejected ${besideWhole}`) < besideDecided.out.indexOf("pending settled part(s)"),
               `the listing as a value refuses a cursor whose time Postgres cannot read as the caller's and pages past a real one (${badAfter}; ${firstValue.parts.length} then ${restValue?.parts.length ?? "none"}); --parts past the last row says the listing ends there (exit ${pastLast.code}); beside a decision, a cursor refused is refused before the decision is written (exit ${besideRefused.code}, ${besideAfterRefusal}) and a decision is written before the page is listed (exit ${besideDecided.code}, ${besideStatus})`);
+            // SMD-4446 PR 3b-3: the CLI decides a settled part, on the read its reviewer made (--accept-part, --reject-part, --was,
+            // --was-at), through the one decision the REST core makes (part-review.ts). A pair and a pass of its own,
+            // so the rows above count theirs as they did; the pair goes when the rows are read.
+            const CKEY = "consolidate:cli+parts@p4d6";
+            const cliOld = await pagedThought("[16d] cli: the hatch is shut; the ladder is up; the vent is open; the lamp is lit");
+            const cliNew = await pagedThought("[16d] cli: the hatch was opened; the ladder came down; the vent was closed; the lamp went out");
+            const cliPart = async (statement: string, shown: string) => {
+              const [{ r }] = await sql`SELECT record_settled_part(${cliOld}::uuid, ${cliNew}::uuid, 'older', ${statement}, ${shown}, 'updates', '[16d] cli', ${CKEY},
+                  (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${cliOld}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${cliNew}::uuid), '{"deterministic": false, "model": "stub"}'::jsonb) AS r`;
+              const rec = r as { action?: string; id?: string };
+              if (rec.action !== "recorded" || !rec.id) throw new Error(`[16d] cli: the part was not recorded: ${JSON.stringify(rec)}`);
+              return rec.id;
+            };
+            type CliRow = { status: string; at: Date | null; by: string | null; note: string | null; forced: boolean | null };
+            const cliRow = async (id: string) => (await sql`SELECT status, reviewed_at AS at, reviewed_by AS by, review_note AS note, accepted_forced AS forced FROM settled_parts WHERE id = ${id}::uuid`)[0] as CliRow;
+            const c1 = await cliPart("the hatch is shut", "the hatch was opened"), c2 = await cliPart("the ladder is up", "the ladder came down");
+            const c3 = await cliPart("the vent is open", "the vent was closed"), c4 = await cliPart("the lamp is lit", "the lamp went out");
+            const cliThoughts = async () => JSON.stringify(await sql`SELECT id::text AS id, content, supersedes::text AS s, updated_at::text AS u FROM thoughts WHERE id IN (${cliOld}::uuid, ${cliNew}::uuid) ORDER BY id`);
+            const cliBefore = await cliThoughts();
+            // An accept on a pending read: the part's row, what the CLI says, the read it gives for the next decision,
+            // and --parts printing that same time whole.
+            const cliAccept = await decide(denv, "--accept-part", c1, "--was", "pending", "--note", "[16d] cli agreed");
+            const c1a = await cliRow(c1);
+            const c1At = c1a.at?.toISOString() ?? "no time";
+            const cliListed = await decide(denv, "--parts", "accepted", "--key", CKEY);
+            // On a read of another time the reject is refused; on the listing's it is made. Review pass 1: no refusal
+            // of a stale read gives the decision's time, so the next decision is made on a read of the part. One whose
+            // status is the read's says it is the time that differs; one whose status is another says which; and one
+            // that would make the part what it already is says there is nothing to do.
+            const cliStale = await decide(denv, "--reject-part", c1, "--was", "accepted", "--was-at", "2000-01-01T00:00:00.000Z");
+            const cliAlready = await decide(denv, "--accept-part", c1, "--was", "pending");
+            const cliOther = await decide(denv, "--reject-part", c1, "--was", "pending");
+            const cliUndecided = await decide(denv, "--accept-part", c4, "--was", "stale");
+            // Review pass 2: an accept that repeats the status read, with a time that is not the decision's, is the
+            // plain repeat, as it is on the right time; and each line that names --parts says the listing is paged.
+            const cliRepeatWrongTime = await decide(denv, "--accept-part", c1, "--was", "accepted", "--was-at", "2000-01-01T00:00:00.000Z");
+            const cliRepeatRightTime = await decide(denv, "--accept-part", c1, "--was", "accepted", "--was-at", c1At);
+            const PAGED = "; --parts lists the oldest judged first, a page at a time, so a part judged lately can be pages on, by each page's `next page:` line";
+            const c1AfterStale = await cliRow(c1);
+            const cliReject = await decide(denv, "--reject-part", c1, "--was", "accepted", "--was-at", c1At);
+            const c1r = await cliRow(c1);
+            assert(cliAccept.code === 0 && cliAccept.out.includes(`  accepted part ${c1}: fetch shows it on the thought that holds its statement, while that text says it; no thought was written\n`)
+                && cliAccept.out.includes(`  to decide it again: --was accepted --was-at ${c1At}`) && /\n  decided by: \S/.test(cliAccept.out) && !cliAccept.out.includes("no agent id recorded")
+                && c1a.status === "accepted" && c1a.by !== null && c1a.note === "[16d] cli agreed" && c1a.forced === false && (await cliThoughts()) === cliBefore
+                && cliListed.code === 0 && cliListed.out.includes(`   decided at: ${c1At}`) && cliListed.out.includes(`part ${c1} `)
+                && cliListed.out.includes("\n  to decide one: --accept-part <part id> --was <its status here>, or --reject-part the same way; for an accepted or a rejected part add --was-at <its `decided at:` time>; --force accepts one whose text has moved since it was judged, or one refused for who wrote the thought that shows it\n")
+                && !(await decide(denv, "--parts", "stale", "--key", CKEY)).out.includes("to decide one")
+                && cliStale.code === 1 && cliStale.out.includes("  reject refused: the part is accepted, as --was says, but its decision is not the one --was-at gives: it was decided again since, or --was-at is not its `decided at:` time to the millisecond. Read it again with --parts accepted: its block says who decided it, when and with what note, and a decision made on that read passes that `decided at:` time as --was-at" + PAGED + "\n")
+                && cliAlready.code === 1 && cliAlready.out.includes("  accept refused: the part is already accepted: a reviewer made that decision since --parts showed it, so there is nothing to do (--parts accepted shows who decided it and with what note)" + PAGED + "\n")
+                && cliRepeatWrongTime.code === 1 && cliRepeatWrongTime.out.includes("  accept refused: already accepted; the decision would change nothing (--reject-part takes it off its thought)\n")
+                && cliRepeatRightTime.code === 1 && cliRepeatRightTime.out.includes("  accept refused: already accepted; the decision would change nothing (--reject-part takes it off its thought)\n")
+                && !cliRepeatWrongTime.out.includes("since --parts showed it")
+                && cliOther.code === 1 && cliOther.out.includes("  reject refused: the part is not as --was says: it is accepted now. Read it again with --parts accepted before deciding: its block says who decided it, when and with what note, and a decision made on that read passes --was accepted and that `decided at:` time as --was-at" + PAGED + "\n")
+                && cliUndecided.code === 1 && cliUndecided.out.includes("  accept refused: the part is not as --was says: it is pending now. Read it again with --parts pending before deciding, and decide it with --was pending" + PAGED + "\n")
+                && c1At.length === 24 && [cliStale, cliAlready, cliOther, cliUndecided].every((r) => !r.out.includes(c1At) && !r.out.includes("--was-at 2"))
+                && c1AfterStale.status === "accepted" && c1AfterStale.at?.getTime() === c1a.at?.getTime() && (await cliRow(c4)).status === "pending"
+                && cliReject.code === 0 && cliReject.out.includes(`  rejected part ${c1}, which was accepted: it is no longer shown on its thought, and what its accept recorded is cleared\n`)
+                && c1r.status === "rejected" && c1r.forced === null && (c1r.at?.getTime() ?? 0) > (c1a.at?.getTime() ?? 0) && cliReject.out.includes(`  to decide it again: --was rejected --was-at ${c1r.at?.toISOString()}`),
+              `consolidate.ts --accept-part on a pending read accepts the part under the run's name with its note, writes no thought, and says the read a later decision passes, the time --parts then prints whole under a line that names the flags, which a page with no part does not print; --reject-part on a read of another time is refused, exit 1, saying it is the time that differs; a read of another status says which the part has; an accept of a part accepted since says there is nothing to do, and one that repeats the status read is a repeat whatever time it gives; none gives the decision's time, each that names --parts says the listing is paged, and each names the listing that shows who decided; the part as it was; on the listing's read the reject is made, the accept's record cleared (exit ${cliAccept.code}, ${cliStale.code}, ${cliAlready.code}, ${cliOther.code}, ${cliUndecided.code}, ${cliReject.code}; ${cliStale.out.trim().split("\n").pop()?.slice(0, 120)})`);
+            // The read is the CLI's to ask: none, or one that fits no part, is a usage refusal before anything is decided.
+            const cliNoWas = await decide(denv, "--accept-part", c2, "--note", "no read");
+            const cliNoTime = await decide(denv, "--reject-part", c1, "--was", "rejected");
+            const cliGone = await decide(denv, "--reject-part", "00000000-0000-4000-8000-0000000016d0", "--was", "pending");
+            const cliRepeat = await decide(denv, "--reject-part", c1, "--was", "rejected", "--was-at", c1r.at?.toISOString() ?? "no time");
+            assert(cliNoWas.code === 2 && cliNoWas.out.includes("--accept-part takes --was <status>: the part's status as --parts showed it (pending, accepted, rejected, stale).") && (await cliRow(c2)).status === "pending"
+                && cliNoTime.code === 2 && cliNoTime.out.includes("--was rejected takes --was-at <time>: the part's `decided at:` time as --parts rejected printed it.")
+                && cliGone.code === 1 && cliGone.out.includes("  reject refused: no such part. A part's id is on its block's `part <id> — judged by …` line under --parts: the two `ID:` lines there are its thoughts', and a `proposal <id>` is --accept's or --reject's. If this was a part's id, a thought it names is gone, or the pass judged its statement again at a text that moved, which is another part with another id\n")
+                && cliRepeat.code === 1 && cliRepeat.out.includes("  reject refused: already rejected; the decision would change nothing"),
+              `a part's decision with no --was, or a decided --was with no --was-at, is a usage refusal (exit 2) that decides nothing; no such part and a decision that repeats the status are refusals of the decision's (exit 1), each in the CLI's words (${cliNoWas.code}, ${cliNoTime.code}, ${cliGone.code}, ${cliRepeat.code})`);
+            // A text moves: the accept is refused, naming the side; with --force it is made and the part records it.
+            // And a decision beside --parts is written before the page is listed.
+            const cliMovedText = "[16d] cli: the hatch was opened; the ladder came down at dusk; the vent was closed; the lamp went out";
+            await sql`UPDATE thoughts SET content = ${cliMovedText}, content_fingerprint = content_fingerprint_of(${cliMovedText}) WHERE id = ${cliNew}::uuid`;
+            const cliEdited = await decide(denv, "--accept-part", c2, "--was", "pending");
+            const c2AfterRefusal = await cliRow(c2);
+            // Review pass 1: the line names the listing that shows the part, by the read given, and offers no reject
+            // of a part that is rejected (c1), nor the pass for a part the pass no longer judges.
+            const cliEditedRejected = await decide(denv, "--accept-part", c1, "--was", "rejected", "--was-at", c1r.at?.toISOString() ?? "no time");
+            const c1AfterEdited = await cliRow(c1);
+            const cliForced = await decide(denv, "--accept-part", c2, "--was", "pending", "--force");
+            const c2f = await cliRow(c2);
+            const cliForceOnReject = await decide(denv, "--reject-part", c3, "--was", "pending", "--force");
+            // …run with no worker key: the part records the run's name with no agent, and the decision's line says
+            // this door's cause, as a proposal's decision does here (review pass 1: it gave none).
+            const cliKeyless = { ...denv };
+            delete cliKeyless.OB1_WORKER_KEY;
+            const cliBeside = await decide(cliKeyless, "--reject-part", c3, "--was", "pending", "--parts", "rejected", "--key", CKEY);
+            const c3r = await cliRow(c3), c4Still = await cliRow(c4);
+            await sql`DELETE FROM thoughts WHERE id IN (${cliOld}::uuid, ${cliNew}::uuid)`;
+            assert(cliEdited.code === 1 && cliEdited.out.includes("  accept refused: the newer thought has been edited since the part was judged, so it was judged at a text that has since changed; read both with --parts pending, then pass --force if the part still holds, or --reject-part it, or leave it: a decide-mode run of the pass takes a waiting part up where it can (--status says how many)" + PAGED + "\n")
+                && c2AfterRefusal.status === "pending"
+                && cliEditedRejected.code === 1 && cliEditedRejected.out.includes("  accept refused: the newer thought has been edited since the part was judged, so it was judged at a text that has since changed; read both with --parts rejected, then pass --force if the part still holds" + PAGED + "\n")
+                && c1AfterEdited.status === "rejected" && c1AfterEdited.at?.getTime() === c1r.at?.getTime()
+                && cliForced.code === 0 && cliForced.out.includes(`  accepted part ${c2}: fetch shows it on the thought that holds its statement, while that text says it; no thought was written (forced over a text edited since the part was judged, which the part records)`)
+                && c2f.status === "accepted" && c2f.forced === true
+                && cliForceOnReject.code === 2 && cliForceOnReject.out.includes("--force goes with --accept-part: it accepts a settled part whose thought was edited since the part was judged, or one the accept refuses for who wrote the thought that shows it settled (a capture-only key's text, or of lower trust); a reject has no check to waive.")
+                && cliBeside.code === 0 && c3r.status === "rejected" && cliBeside.out.indexOf(`  rejected part ${c3}`) >= 0 && cliBeside.out.indexOf(`  rejected part ${c3}`) < cliBeside.out.indexOf("rejected settled part(s)")
+                && cliBeside.out.includes(`part ${c3} `) && c4Still.status === "pending"
+                && c3r.by === "consolidate" && cliBeside.out.includes("\n  decided by: consolidate, no agent id recorded (run with no key, or a key that did not resolve)\n"),
+              `over a text that moved, --accept-part is refused, exit 1, naming the side and the listing that shows the part, the part left pending, and for a rejected part offering no reject; with --force it is made and the part records that it was forced; --force on a part's reject is a usage refusal; and a part's decision beside --parts, run with no key, says that cause on its line and is written before the page is listed, which shows it (exit ${cliEdited.code}, ${cliForced.code}, ${cliForceOnReject.code}, ${cliBeside.code}; forced ${c2f.forced})`);
+            // (end of SMD-4446 PR 3b-3's rows)
+            // SMD-4446 PR 3b-5: an accept checks who wrote the thought that shows the part settled, the proposals' WRITER
+            // rule read for a part. A pair of its own, each thought captured under a key's envelope, as [16w]'s are: the
+            // statement's thought an operator's, the thought whose words show it settled a capture-only key's, an
+            // agent's. The accept is refused, naming that thought and both reasons; with --force it is made, and the
+            // line says what the force waived and that the part's row does not record it.
+            const wAgent = async (seed: string, label: string, scope: string) => ((await sql`SELECT resolve_agent(${seed.repeat(64)}, ${label}, ${scope}) AS r`)[0].r as { agent_id: string }).agent_id;
+            const W_HOOK = { name: "hook-16cli", agent_id: await wAgent("7", "hook-16cli", "capture"), via: "test-door", scope: "capture" };
+            const W_OPER = { name: "oper-16cli", agent_id: await wAgent("8", "oper-16cli", "write"), via: "test-door" };
+            await sql`SELECT set_agent_kind('hook-16cli', 'agent'), set_agent_kind('oper-16cli', 'operator')`;
+            const wCap = async (content: string, actor: Record<string, unknown>) =>
+              ((await sql`SELECT upsert_thought(${content}, ${{ metadata: { source: "test" }, actor, ...(actor.scope === "capture" ? { recapture: "keep" } : {}) }}::jsonb, ${unit(44)}::vector) AS r`)[0].r as { id: string }).id;
+            const wOld = await wCap("[16d] cli writer: the bell is rung at noon; the gate is shut", W_OPER), wNew = await wCap("[16d] cli writer: the bell was taken down; the gate was left open", W_HOOK);
+            const wPart = async (statement: string, shown: string) => String(((await sql`SELECT record_settled_part(${wOld}::uuid, ${wNew}::uuid, 'older', ${statement}, ${shown}, 'updates', '[16d] cli writer', ${CKEY},
+                (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${wOld}::uuid), (SELECT content_fingerprint_of(content) FROM thoughts WHERE id = ${wNew}::uuid), '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id?: string }).id);
+            const wp1 = await wPart("the bell is rung at noon", "the bell was taken down"), wp2 = await wPart("the gate is shut", "the gate was left open");
+            const wTrusts = (await sql`SELECT (SELECT metadata->>'trust' FROM thoughts WHERE id = ${wOld}::uuid) AS held, (SELECT metadata->>'trust' FROM thoughts WHERE id = ${wNew}::uuid) AS shown`)[0] as { held: string | null; shown: string | null };
+            const cliWriter = await decide(denv, "--accept-part", wp1, "--was", "pending");
+            const wp1Refused = await cliRow(wp1);
+            const cliWriterForced = await decide(denv, "--accept-part", wp1, "--was", "pending", "--force");
+            const wp1Made = await cliRow(wp1);
+            const cliWriterReject = await decide(denv, "--reject-part", wp2, "--was", "pending");
+            await sql`DELETE FROM thoughts WHERE id IN (${wOld}::uuid, ${wNew}::uuid)`;
+            assert(wTrusts.held === "operator" && wTrusts.shown === "agent"
+                && cliWriter.code === 1 && cliWriter.out.includes("  accept refused: an accept would settle this statement on the word of the newer thought, and its text is a capture-only key's and its trust is below that of the thought that holds the statement; read both with --parts pending, then pass --force if the part still holds, or --reject-part it" + PAGED + "\n")
+                && wp1Refused.status === "pending" && wp1Refused.by === null
+                && cliWriterForced.code === 0 && cliWriterForced.out.includes(`  accepted part ${wp1}: fetch shows it on the thought that holds its statement, while that text says it; no thought was written (forced over who wrote the newer thought, whose words show the part settled: its text is a capture-only key's and its trust is below that of the thought that holds the statement; the part's row does not record that)\n`)
+                && wp1Made.status === "accepted" && wp1Made.forced === false
+                && cliWriterReject.code === 0 && cliWriterReject.out.includes(`  rejected part ${wp2}`),
+              `consolidate.ts --accept-part is refused, exit 1, where the thought whose words show the part settled is a capture-only key's text and of lower trust than the thought that holds the statement, naming that thought, the listing and --force, the part left pending; with --force it is made, the line saying what the force waived and that the row does not record it (forced ${wp1Made.forced}); a reject asks no writer (exit ${cliWriter.code}, ${cliWriterForced.code}, ${cliWriterReject.code}; trusts ${wTrusts.held} over ${wTrusts.shown}; ${cliWriter.out.trim().split("\n").pop()?.slice(0, 140)})`);
+            // (end of SMD-4446 PR 3b-5's row)
             assert(tiedStored.length === 7 && new Set(tiedStored.map((r) => r.at)).size === 2 && tiedStored.every((r) => /\.654321[+-]\d\d/.test(r.at))
                 && tiedWalk.join() === tiedStored.map((r) => r.id).join() && tiedPages.join() === "2+5,2+3,2+1,1+0",
               `the place the read goes on from carries a row's time to the microsecond and its id: seven parts in two instants, each at a fraction of a second, are walked two a page through it, each once and in the listing's order, every page's edge inside a tie (${tiedPages.join()}; ${tiedWalk.length} listed, ${new Set(tiedWalk).size} of them distinct)`);
@@ -21620,8 +22055,10 @@ if (want("16")) {
               `        superseded by ${pagedThird}`,
               `     part ${acceptedPaged} — judged by ${PKEY} on 2026-10-01`,
               "     decided by: [16d] parts reviewer, operator",
+              // The decision's time whole (SMD-4446 PR 3b-2): what a later decision of the part passes back.
+              /^ {5}decided at: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/,
               "     note: [16d] agreed",
-              "     MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the row does not record which text its accept read",
+              "     MOVED: a text has moved since this part was judged — the judgement is of the earlier text, and the listing does not say which text its accept read",
               `     WHOLE: this pair also holds a whole-thought proposal, rejected by the pass's own settle, which no reviewer decided — proposal ${pagedWhole}`,
               `        the settle's note: ${passSettledNote("no conflict found again", PKEY)}`,
               "",
@@ -21891,7 +22328,7 @@ if (want("16")) {
           const grNew = await seed("[16d] The griffin vane was straightened in May.", 130, 0, ["griffin"]);
           await decide(denv);
           const [wyFirst, wyPropFirst] = [await partsOf(wyOld, wyNew), await proposalOf(wyOld, wyNew)];
-          const [{ r: grDecided }] = (await sql`SELECT review_settled_part(s.id, 'reject', 'not a statement of the thought', NULL, false, 'pending') AS r FROM settled_parts s WHERE s.older_id = ${grOld}::uuid AND s.newer_id = ${grNew}::uuid`) as { r: { ok: boolean } }[];
+          const [{ r: grDecided }] = (await sql`SELECT review_settled_part(s.id, 'reject', 'not a statement of the thought', '{"name": "test-live reviewer"}'::jsonb, false, 'pending') AS r FROM settled_parts s WHERE s.older_id = ${grOld}::uuid AND s.newer_id = ${grNew}::uuid`) as { r: { ok: boolean } }[];
           await moveText(wyNew, "[16d] The wyvern arch was shored in May, in oak.");
           await moveText(grNew, "[16d] The griffin vane was straightened in May, by the smith.");
           const [{ r: wyRebuilt }] = (await sql`SELECT rebuild_derived(${wyNew}::uuid, 'live: the edit') AS r`) as { r: { stale_proposals: number; stale_parts?: number } }[];
@@ -22003,36 +22440,36 @@ if (want("16")) {
           parts6.titheOld = await seed("[16d] The tithe barn is empty.", 133, 4, ["tithe"]);
           const harrowNew = await seed("[16d] The harrow frame was straightened. The tithe barn was filled in May.", 133, 0, ["harrow", "tithe"]);
           const ploughOld = await seed("[16d] The plough share is dull.", 135, 3, ["plough"]);
-          parts6.glebeOld = await seed("[16d] The glebe field is fallow. The glebe gate is off its post. The glebe ditch is choked. The glebe hedge is gapped. The glebe stile is broken.", 135, 4, ["glebe"]);
+          const glebeOld = await seed("[16d] The glebe field is fallow. The glebe gate is off its post. The glebe ditch is choked. The glebe hedge is gapped. The glebe stile is broken.", 135, 4, ["glebe"]);
           const PLOUGH_TEXT = "[16d] The plough share was sharpened. The glebe field was sown in May, its gate rehung, its ditch cleared, its hedge laid and its stile mended.";
-          parts6.ploughNew = await seed(PLOUGH_TEXT, 135, 0, ["plough", "glebe"]);
+          const ploughNew = await seed(PLOUGH_TEXT, 135, 0, ["plough", "glebe"]);
           const byreOld = await seed("[16d] The byre door is off.", 189, 3, ["byre"]);
           const STILE_TEXT = "[16d] The stile step is rotten. The stile post is loose. The stile rail is split. The stile latch is bent.";
           const stileOld = await seed(STILE_TEXT, 189, 4, ["stile"]);
           const BYRE_TEXT = "[16d] The byre door was rehung. The stile step was renewed in May, its post reset, its rail spliced and its latch straightened.";
           const byreNew = await seed(BYRE_TEXT, 189, 0, ["byre", "stile"]);
           await decide(denv);
-          const [titheFirst, tithePropFirst, glebeFirst, glebePropFirst, stileFirst, stilePropFirst] = [await partsOf(parts6.titheOld, harrowNew), await proposalOf(parts6.titheOld, harrowNew), await partsOf(parts6.glebeOld, parts6.ploughNew), await proposalOf(parts6.glebeOld, parts6.ploughNew), await partsOf(stileOld, byreNew), await proposalOf(stileOld, byreNew)];
+          const [titheFirst, tithePropFirst, glebeFirst, glebePropFirst, stileFirst, stilePropFirst] = [await partsOf(parts6.titheOld, harrowNew), await proposalOf(parts6.titheOld, harrowNew), await partsOf(glebeOld, ploughNew), await proposalOf(glebeOld, ploughNew), await partsOf(stileOld, byreNew), await proposalOf(stileOld, byreNew)];
           await moveText(harrowNew, "[16d] The harrow frame was straightened. The tithe barn was filled in May. Checked on Tuesday.");
-          await moveText(parts6.ploughNew, `${PLOUGH_TEXT} Checked on Tuesday.`);
+          await moveText(ploughNew, `${PLOUGH_TEXT} Checked on Tuesday.`);
           await moveText(byreNew, `${BYRE_TEXT} Checked on Tuesday.`);
           await sql`UPDATE thoughts SET embedding = ${unit(192)}::vector WHERE id = ${stileOld}::uuid`;
           const [{ r: harrowRebuilt }] = (await sql`SELECT rebuild_derived(${harrowNew}::uuid, 'live: the edit') AS r`) as { r: { stale_proposals: number; stale_parts?: number } }[];
-          const [{ r: ploughRebuilt }] = (await sql`SELECT rebuild_derived(${parts6.ploughNew}::uuid, 'live: the edit') AS r`) as { r: { stale_proposals: number; stale_parts?: number } }[];
+          const [{ r: ploughRebuilt }] = (await sql`SELECT rebuild_derived(${ploughNew}::uuid, 'live: the edit') AS r`) as { r: { stale_proposals: number; stale_parts?: number } }[];
           const [{ r: byreRebuilt }] = (await sql`SELECT rebuild_derived(${byreNew}::uuid, 'live: the edit') AS r`) as { r: { stale_proposals: number; stale_parts?: number } }[];
           await sql`UPDATE thoughts SET embedding = ${unit(140)}::vector WHERE id = ${parts6.titheOld}::uuid`;
-          await sql`UPDATE thoughts SET embedding = ${unit(141)}::vector WHERE id = ${parts6.glebeOld}::uuid`;
-          const ploughStill = await movesAtPartDelete("plough", parts6.ploughNew, parts6.ploughNew, PLOUGH_TEXT);
+          await sql`UPDATE thoughts SET embedding = ${unit(141)}::vector WHERE id = ${glebeOld}::uuid`;
+          const ploughStill = await movesAtPartDelete("plough", ploughNew, ploughNew, PLOUGH_TEXT);
           const stileStill = await movesAtPartDelete("stile", byreNew, stileOld, STILE_TEXT);
           const loopRun = await decide(denv);
           await ploughStill();
           await stileStill();
           const [titheAfter, tithePropAfter, titheLineage, harrowClaim] = [await partsOf(parts6.titheOld, harrowNew), await proposalOf(parts6.titheOld, harrowNew), await lineageNow(parts6.titheOld, harrowNew), await claim6(harrowNew)];
-          const [glebeAfter, glebePropAfter, ploughClaim, stileAfter, stilePropAfter, byreClaim] = [await partsOf(parts6.glebeOld, parts6.ploughNew), await proposalOf(parts6.glebeOld, parts6.ploughNew), await claim6(parts6.ploughNew), await partsOf(stileOld, byreNew), await proposalOf(stileOld, byreNew), await claim6(byreNew)];
+          const [glebeAfter, glebePropAfter, ploughClaim, stileAfter, stilePropAfter, byreClaim] = [await partsOf(glebeOld, ploughNew), await proposalOf(glebeOld, ploughNew), await claim6(ploughNew), await partsOf(stileOld, byreNew), await proposalOf(stileOld, byreNew), await claim6(byreNew)];
           const loopCalls = `harrow ${parts6.calls.harrow}, tithe ${parts6.calls.tithe}, plough ${parts6.calls.plough}, glebe ${parts6.calls.glebe}, byre ${parts6.calls.byre}, stile ${parts6.calls.stile}`;
           const loopIdle = await decide(denv);
           const BYRE_BACK = `  ${byreNew}: the text of ${stileOld}, the older thought of one of its pairs, moved while the thought was in hand, found as a settled part of its pair with ${stileOld}, which is not judged again, was to be removed — the part is kept, and a stale proposal of that pair is left as it is; the thought is pending again, to be judged at the texts as they stand`;
-          const PLOUGH_BACK = `  ${parts6.ploughNew}: its own text moved while the thought was in hand, found as a settled part of its pair with ${parts6.glebeOld}, which is not judged again, was to be removed — the part is kept, and a stale proposal of that pair is left as it is; the thought is pending again, to be judged at the texts as they stand`;
+          const PLOUGH_BACK = `  ${ploughNew}: its own text moved while the thought was in hand, found as a settled part of its pair with ${glebeOld}, which is not judged again, was to be removed — the part is kept, and a stale proposal of that pair is left as it is; the thought is pending again, to be judged at the texts as they stand`;
           assert(titheFirst.length === 1 && tithePropFirst?.status === "pending" && harrowRebuilt.stale_proposals === 1 && harrowRebuilt.stale_parts === 1
               && titheAfter.length === 0 && tithePropAfter?.status === "rejected" && titheLineage?.older === false && titheLineage.newer === true && harrowClaim?.status === "succeeded"
               && parts6.calls.harrow === 2 && parts6.calls.tithe === 1 && !loopRun.out.includes(`found as a settled part of its pair with ${parts6.titheOld}`)
@@ -22040,7 +22477,7 @@ if (want("16")) {
             `a part whose pair is not judged again is removed before the thought's first pair is asked, its pair holding a stale proposal or not: that pair's older text moving during the call puts nothing back, no pair is asked twice, and the proposal is settled after the call at the texts as the attempt read them (${titheAfter.length} part(s); proposal ${tithePropAfter?.status}, its lineage row at the texts as they stand ${JSON.stringify(titheLineage ?? null)}; claim ${harrowClaim?.status}; writer calls ${loopCalls})`);
           assert(glebeFirst.length === 5 && glebePropFirst?.status === "pending" && ploughRebuilt.stale_proposals === 1 && ploughRebuilt.stale_parts === 5
               && glebeAfter.length === 2 && glebeAfter.every((r) => r.status === "stale" && glebeFirst.some((f) => f.id === r.id)) && glebePropAfter?.status === "stale" && ploughClaim?.status === "failed"
-              && ploughClaim.last_error === `2 settled parts of a moved text were not removed — this thought's text moved as its part on the pair with ${parts6.glebeOld}, which is not judged again, was to be removed, the thought already put back 2 times running for a moved text — the part is kept, a stale proposal of that pair is left as it is, and the thought is not put back again; none of the thought's 1 pair(s) was asked`
+              && ploughClaim.last_error === `2 settled parts of a moved text were not removed — this thought's text moved as its part on the pair with ${glebeOld}, which is not judged again, was to be removed, the thought already put back 2 times running for a moved text — the part is kept, a stale proposal of that pair is left as it is, and the thought is not put back again; none of the thought's 1 pair(s) was asked`
               && loopRun.out.split(PLOUGH_BACK).length === 3 && parts6.calls.plough === 1 && parts6.calls.glebe === 1
               && /^ {2}1 thought\(s\) judged, 2 failed, 0 deleted mid-pass, 4 put back by the pass for a text that moved while the thought was in hand \(each named above; a thought put back twice is two\)/m.test(loopRun.out)
               && partsMovedLine(loopRun.out) === "parts whose text moved: 7 removed by the pass (7 on a pair that is not judged again); 3 left where a text moved again under the pass, their thought put back to be judged at the texts as they stand or, past the bound on put-backs, its claim failed saying so"
@@ -22051,7 +22488,7 @@ if (want("16")) {
               && byreClaim.last_error === `a settled part of a moved text was not removed — the older thought's text moved as its part on the pair with ${stileOld}, which is not judged again, was to be removed, the thought already put back 2 times running for a moved text — the part is kept, a stale proposal of that pair is left as it is, and the thought is not put back again`
               && loopRun.out.split(BYRE_BACK).length === 3 && parts6.calls.byre === 2 && parts6.calls.stile === 1,
             `…and where it is the OLDER text of such a pair that moves after the thought's row is read, at every find, the thought is put back twice, and at the third find the part then in hand is kept, the thought is not put back, its other pair is still judged in that attempt, the pair's stale proposal is left stale with the part and not settled by that attempt, and its claim fails saying so (${stileFirst.length} parts at first, left: ${stileAfter.map((r) => r.status).join() || "none"}; proposal ${stilePropAfter?.status}; claim ${JSON.stringify(byreClaim ?? null)}; put back ${loopRun.out.split(BYRE_BACK).length - 1} time(s); writer calls ${loopCalls})`);
-          await sql`DELETE FROM thoughts WHERE id IN (${harrowOld}::uuid, ${parts6.titheOld}::uuid, ${harrowNew}::uuid, ${ploughOld}::uuid, ${parts6.glebeOld}::uuid, ${parts6.ploughNew}::uuid, ${byreOld}::uuid, ${stileOld}::uuid, ${byreNew}::uuid)`;
+          await sql`DELETE FROM thoughts WHERE id IN (${harrowOld}::uuid, ${parts6.titheOld}::uuid, ${harrowNew}::uuid, ${ploughOld}::uuid, ${glebeOld}::uuid, ${ploughNew}::uuid, ${byreOld}::uuid, ${stileOld}::uuid, ${byreNew}::uuid)`;
 
           // Review pass 4: the removal of a part whose pair is not judged again comes before the thought's first pair
           // is asked, where that pair holds no stale proposal. (It came after every call: an edit of that pair's older
@@ -22082,7 +22519,7 @@ if (want("16")) {
           const lecternNew = await seed("[16d] The lectern hinge was tightened. The almonry door was freed in May and the almonry bell was recast in May.", 150, 0, ["lectern", "almonry"]);
           const pightleOld = await seed("[16d] The pightle fence is down and the pightle gate is off.", 173, 3, ["pightle"]);
           const PIGHTLE_TEXT = "[16d] The pightle fence was put up in May and the pightle gate was rehung.";
-          parts6.pightleNew = await seed(PIGHTLE_TEXT, 173, 0, ["pightle"]);
+          const pightleNew = await seed(PIGHTLE_TEXT, 173, 0, ["pightle"]);
           const croftOld = await seed("[16d] The croft wall is down. The croft gate is off. The croft well is dry. The croft shed is bare.", 199, 3, ["croft"]);
           const CROFT_TEXT = "[16d] The croft wall was rebuilt in May, its gate rehung, its well cleaned and its shed stocked.";
           const croftNew = await seed(CROFT_TEXT, 199, 0, ["croft"]);
@@ -22093,10 +22530,10 @@ if (want("16")) {
           const smithyOld = await seed("[16d] The smithy bellows are split.", 152, 4, ["smithy"]);
           parts6.turretNew = await seed("[16d] The turret stair was mended. The smithy bellows were patched in May.", 152, 0, ["turret", "smithy"]);
           await decide(denv);
-          const [almonryFirst, garretFirst, smithyFirst, pightleFirst, croftFirst] = [await partsOf(parts6.almonryOld, lecternNew), await partsOf(garretOld, parts6.sundialNew), await partsOf(smithyOld, parts6.turretNew), await partsOf(pightleOld, parts6.pightleNew), await partsOf(croftOld, croftNew)];
-          const earlyProposals = (await proposalsOf(lecternNew)).length + (await proposalsOf(parts6.sundialNew)).length + (await proposalsOf(parts6.turretNew)).length + (await proposalsOf(parts6.pightleNew)).length;
+          const [almonryFirst, garretFirst, smithyFirst, pightleFirst, croftFirst] = [await partsOf(parts6.almonryOld, lecternNew), await partsOf(garretOld, parts6.sundialNew), await partsOf(smithyOld, parts6.turretNew), await partsOf(pightleOld, pightleNew), await partsOf(croftOld, croftNew)];
+          const earlyProposals = (await proposalsOf(lecternNew)).length + (await proposalsOf(parts6.sundialNew)).length + (await proposalsOf(parts6.turretNew)).length + (await proposalsOf(pightleNew)).length;
           await moveText(lecternNew, "[16d] The lectern hinge was tightened. The almonry door was freed in May and the almonry bell was recast in May. Checked on Tuesday.");
-          await moveText(parts6.pightleNew, `${PIGHTLE_TEXT} Checked on Tuesday.`);
+          await moveText(pightleNew, `${PIGHTLE_TEXT} Checked on Tuesday.`);
           await sql`UPDATE thoughts SET embedding = ${unit(174)}::vector WHERE id = ${pightleOld}::uuid`;
           await moveText(croftNew, `${CROFT_TEXT} Checked on Tuesday.`);
           await sql`UPDATE thoughts SET embedding = ${unit(200)}::vector WHERE id = ${croftOld}::uuid`;
@@ -22105,7 +22542,7 @@ if (want("16")) {
           await sql`UPDATE thoughts SET embedding = ${unit(160)}::vector WHERE id = ${parts6.almonryOld}::uuid`;
           await sql`UPDATE thoughts SET embedding = ${unit(161)}::vector WHERE id = ${garretOld}::uuid`;
           await sql`UPDATE thoughts SET embedding = ${unit(162)}::vector WHERE id = ${smithyOld}::uuid`;
-          const pightleStill = await movesAtPartDelete("pightle", parts6.pightleNew, parts6.pightleNew, PIGHTLE_TEXT);
+          const pightleStill = await movesAtPartDelete("pightle", pightleNew, pightleNew, PIGHTLE_TEXT);
           const croftStill = await movesAtPartDelete("croft", croftNew, croftNew, CROFT_TEXT);
           const earlyRun = await decide(denv, "--batch", "64", "--workers", "1");
           await pightleStill();
@@ -22113,7 +22550,7 @@ if (want("16")) {
           await sql.unsafe("DROP FUNCTION IF EXISTS zz_part_moves()");
           const [almonryAfter, garretAfter, smithyAfter, lecternClaim, sundialClaim, turretClaim] = [await partsOf(parts6.almonryOld, lecternNew), await partsOf(garretOld, parts6.sundialNew), await partsOf(smithyOld, parts6.turretNew), await claim6(lecternNew), await claim6(parts6.sundialNew), await claim6(parts6.turretNew)];
           const earlyCalls = `lectern ${parts6.calls.lectern}, almonry ${parts6.calls.almonry}, sundial ${parts6.calls.sundial}, garret ${parts6.calls.garret}, turret ${parts6.calls.turret}, smithy ${parts6.calls.smithy}`;
-          const [pightleAfter, pightleClaim, croftAfter, croftClaim] = [await partsOf(pightleOld, parts6.pightleNew), await claim6(parts6.pightleNew), await partsOf(croftOld, croftNew), await claim6(croftNew)];
+          const [pightleAfter, pightleClaim, croftAfter, croftClaim] = [await partsOf(pightleOld, pightleNew), await claim6(pightleNew), await partsOf(croftOld, croftNew), await claim6(croftNew)];
           // With its sign: a count that went below nought read as its digits (the fifth review: "-1" passed as 1).
           const noCandidate = /(-?\d+) thought\(s\) had no candidate;/.exec(earlyRun.out)?.[1] ?? "no such line";
           const ownBack = (n: string, o: string) => `  ${n}: its own text moved while the thought was in hand, found as a settled part of its pair with ${o}, which is not judged again, was to be removed — the part is kept; the thought is pending again, to be judged at the texts as they stand`;
@@ -22127,13 +22564,13 @@ if (want("16")) {
               && partsMovedLine(earlyRun.out) === "parts whose text moved: 9 removed by the pass (9 on a pair that is not judged again); 1 left where a text moved again under the pass, their thought put back to be judged at the texts as they stand or, past the bound on put-backs, its claim failed saying so",
             `…and a thought whose own text moved after its row was read with a batch's is put back by that removal before a call is paid for, then judged at the text as it stands: one put-back between the two thoughts, each pair asked once in the run (put back ${ownBacks} time(s); writer calls ${earlyCalls}; claims ${sundialClaim?.status} and ${turretClaim?.status}; ${garretAfter.length + smithyAfter.length} part(s) left; ${judgedLine(earlyRun.out)}; ${partsMovedLine(earlyRun.out)})`);
           assert(pightleFirst.length === 2 && pightleAfter.length === 0 && pightleClaim?.status === "succeeded" && parts6.calls.pightle === 1
-              && earlyRun.out.split(ownBack(parts6.pightleNew, pightleOld)).length === 2 && noCandidate === "2",
-            `…and a thought with no candidate, put back by that removal and judged at the text as it stands, is counted once among the thoughts that had none, the croft thought the other (${pightleAfter.length} part(s) left; claim ${pightleClaim?.status}; put back ${earlyRun.out.split(ownBack(parts6.pightleNew, pightleOld)).length - 1} time(s); ${noCandidate} thought(s) had no candidate; writer calls for its pair ${parts6.calls.pightle})`);
+              && earlyRun.out.split(ownBack(pightleNew, pightleOld)).length === 2 && noCandidate === "2",
+            `…and a thought with no candidate, put back by that removal and judged at the text as it stands, is counted once among the thoughts that had none, the croft thought the other (${pightleAfter.length} part(s) left; claim ${pightleClaim?.status}; put back ${earlyRun.out.split(ownBack(pightleNew, pightleOld)).length - 1} time(s); ${noCandidate} thought(s) had no candidate; writer calls for its pair ${parts6.calls.pightle})`);
           assert(croftFirst.length === 4 && croftAfter.length === 1 && croftFirst.some((f) => f.id === croftAfter[0].id) && croftAfter[0].status === "pending" && croftClaim?.status === "failed" && parts6.calls.croft === 1
               && croftClaim.last_error === `a settled part of a moved text was not removed — this thought's text moved as its part on the pair with ${croftOld}, which is not judged again, was to be removed, the thought already put back 2 times running for a moved text — the part is kept, and the thought is not put back again`
               && earlyRun.out.split(ownBack(croftNew, croftOld)).length === 3,
             `…and one whose own text moves at every find fails its claim at the third, the part then in hand kept; having no candidate, its claim says nothing of pairs that were not asked, and it too is counted once (${croftFirst.length} parts at first, left: ${croftAfter.map((r) => r.status).join() || "none"}; claim ${JSON.stringify(croftClaim ?? null)}; put back ${earlyRun.out.split(ownBack(croftNew, croftOld)).length - 1} time(s))`);
-          await sql`DELETE FROM thoughts WHERE id IN (${lecternOld}::uuid, ${parts6.almonryOld}::uuid, ${lecternNew}::uuid, ${sundialOld}::uuid, ${garretOld}::uuid, ${parts6.sundialNew}::uuid, ${turretOld}::uuid, ${smithyOld}::uuid, ${parts6.turretNew}::uuid, ${pightleOld}::uuid, ${parts6.pightleNew}::uuid, ${croftOld}::uuid, ${croftNew}::uuid)`;
+          await sql`DELETE FROM thoughts WHERE id IN (${lecternOld}::uuid, ${parts6.almonryOld}::uuid, ${lecternNew}::uuid, ${sundialOld}::uuid, ${garretOld}::uuid, ${parts6.sundialNew}::uuid, ${turretOld}::uuid, ${smithyOld}::uuid, ${parts6.turretNew}::uuid, ${pightleOld}::uuid, ${pightleNew}::uuid, ${croftOld}::uuid, ${croftNew}::uuid)`;
 
           // Review pass 4: the pair loop's removal, the side of it no row drove, and its bound.
           //   barbican: one pair with two parts, neither named at the second judgement, during which the OLDER
@@ -22177,7 +22614,6 @@ if (want("16")) {
           const [barbicanAfter, barbicanClaim, posternAfter, vineryAfter, posternClaim] = [await partsOf(parts6.barbicanOld, barbicanNew), await claim6(barbicanNew), await partsOf(parts6.posternOld, posternNew), await partsOf(vineryOld, posternNew), await claim6(posternNew)];
           const sidesCalls = `barbican ${parts6.calls.barbican}, wainscot ${parts6.calls.wainscot}, postern ${parts6.calls.postern}, vinery ${parts6.calls.vinery}, wicket ${parts6.calls.wicket}, lodge ${parts6.calls.lodge}`;
           const [wainscotAfter, wicketAfter, lodgeAfter, wicketClaim] = [await partsOf(wainscotOld, posternNew), await partsOf(wicketOld, parts6.wicketNew), await partsOf(lodgeOld, parts6.wicketNew), await claim6(parts6.wicketNew)];
-          const sameRow = (now: Awaited<ReturnType<typeof partsOf>>, was: Awaited<ReturnType<typeof partsOf>>, status: string) => now.length === 1 && now[0].id === was[0]?.id && now[0].status === status;
           const sidesIdle = await decide(denv);
           const BARBICAN_BACK = `  ${barbicanNew}: the text of ${parts6.barbicanOld}, the older thought of one of its pairs, moved while the pair was judged — that pair's judgement is of a text no longer there: no proposal or relation of it is recorded, and the settled part whose removal found so is kept, and nothing more of the thought was judged; it is pending again, to be judged at the texts as they stand`;
           assert(barbicanFirst.length === 2 && barbicanAfter.length === 0 && barbicanClaim?.status === "succeeded" && sidesRun.out.split(BARBICAN_BACK).length === 2 && parts6.calls.barbican === 3,
@@ -22314,8 +22750,10 @@ if (want("16")) {
           //            under it, and the second part, never written again. The summary counts those two, and
           //            none of the three rows the attempts replaced. (It said "4 left" beside the two.)
           //   reredos: the statement named again in an item read whole whose quote passes the check and cannot be
-          //            read back in the thought's own characters: it ends on `10**6`, typed as 106, and finds no
-          //            word of the thought's to end on (one that went on to "leaves" would be read back). The pass
+          //            read back in the thought's own characters: it runs on over two links, to the word after them,
+          //            whose targets make its run longer than the 2,000 characters the store keeps (SMD-4529: it
+          //            ended on `10**6` typed as 106, which the search lost and the one fold reads back as the part's
+          //            own statement). The pass
           //            cannot say which statement of the thought it names, so the part is kept. (As typed it was
           //            another statement, and the part was removed.) The pair holds a part of the NEWER thought
           //            too, which no item names: the quote is of the older thought, keeps that thought's parts
@@ -22327,6 +22765,11 @@ if (want("16")) {
           //   narthex: two parts, and fourteen items that are no part: one quotes the first part's statement, and
           //            the pass keeps the statements of twelve. The first part is kept as named again; the second,
           //            which the two items it did not keep might name, is kept as not read whole.
+          //   chancel: one part, and the narthex pair's fourteen items. The part is named again AND its answer was
+          //            not read whole: it is kept as named again, the reason that says which statement the answer
+          //            names. (SMD-4446 PR 3b-4, a leftover of PR 2b-2's read: the narthex row takes either of two
+          //            claim texts, its two parts' order being the pool's, so no row held which reason such a part
+          //            gets, and a pass that gave the other passed every row.)
           //   chapter: two parts. The answer records the first again, names the second in an item that is no part,
           //            and says the older thought falls whole. The second part is kept, and nothing more of the
           //            judgement is recorded: no whole is proposed. (No row had such an item beside a whole: a
@@ -22341,7 +22784,7 @@ if (want("16")) {
           const fraterOld = await seed("[16d] The frater table is split and the frater bench is cracked.", 207, 3, ["frater"]);
           const FRATER_TEXT = "[16d] The frater table was glued in May and the frater bench was braced.";
           const fraterNew = await seed(FRATER_TEXT, 207, 0, ["frater"]);
-          const reredosOld = await seed("[16d] The reredos gilding needs 10**6 leaves. The reredos frame was painted in April.", 208, 3, ["reredos"]);
+          const reredosOld = await seed(`[16d] The reredos gilding needs 10**6 leaves [of](https://e.test/${"a".repeat(970)}) [beaten](https://e.test/${"b".repeat(970)}) gold. The reredos frame was painted in April.`, 208, 3, ["reredos"]);
           const reredosNew = await seed("[16d] The reredos gilding was finished in May. The reredos frame is unpainted.", 208, 0, ["reredos"]);
           const lavaboOld = await seed("[16d] The lavabo tap drips.", 214, 3, ["lavabo"]);
           const lavaboNew = await seed("[16d] The lavabo tap was reseated in May.", 214, 0, ["lavabo"]);
@@ -22349,6 +22792,8 @@ if (want("16")) {
           const galileeNew = await seed("[16d] The galilee roof was leaded in May and the galilee door was eased.", 209, 0, ["galilee"]);
           const narthexOld = await seed("[16d] The narthex bench is broken and the narthex lamp is dim.", 210, 3, ["narthex"]);
           const narthexNew = await seed("[16d] The narthex bench was mended in May and the narthex lamp was trimmed.", 210, 0, ["narthex"]);
+          const chancelOld = await seed("[16d] The chancel rail is loose.", 221, 3, ["chancel"]);
+          const chancelNew = await seed("[16d] The chancel rail was pinned in May.", 221, 0, ["chancel"]);
           const chapterOld = await seed("[16d] The chapter roof leaks and the chapter floor is cracked.", 211, 3, ["chapter"]);
           const chapterNew = await seed("[16d] The chapter roof was leaded in May and the chapter floor was relaid.", 211, 0, ["chapter"]);
           const slypeOld = await seed("[16d] The slype passage\nis flooded.", 212, 3, ["slype"]);
@@ -22356,6 +22801,12 @@ if (want("16")) {
           const dorterOld = await seed("[16d] The dorter roof leaks and the dorter door sticks.", 219, 3, ["dorter"]);
           const DORTER_TEXT = "[16d] The dorter roof was leaded in May and the dorter door was eased.";
           const dorterNew = await seed(DORTER_TEXT, 219, 0, ["dorter"]);
+          const hospiceOld = await seed("[16d] The hospice roof leaks and the hospice door sticks.", 223, 3, ["hospice"]);
+          const HOSPICE_TEXT = "[16d] The hospice roof was leaded in May and the hospice door was eased.";
+          const hospiceNew = await seed(HOSPICE_TEXT, 223, 0, ["hospice"]);
+          const infirmaryOld = await seed("[16d] The infirmary roof leaks and the infirmary door sticks.", 222, 3, ["infirmary"]);
+          const INFIRMARY_TEXT = "[16d] The infirmary roof was leaded in May and the infirmary door was eased.";
+          const infirmaryNew = await seed(INFIRMARY_TEXT, 222, 0, ["infirmary"]);
           const cloisterOld = await seed("[16d] The cloister roof leaks and the cloister door sticks.", 215, 3, ["cloister"]);
           const garthOld = await seed("[16d] The garth well is dry.", 215, 4, ["garth"]);
           const CLOISTER_TEXT = "[16d] The cloister roof was leaded in May and the cloister door was eased. The garth well was cleaned.";
@@ -22364,6 +22815,7 @@ if (want("16")) {
           await decide(denv);
           const [fraterFirst, reredosFirst, galileeFirst, narthexFirst, chapterFirst, slypeFirst] = [await partsOf(fraterOld, fraterNew), await partsOf(reredosOld, reredosNew), await partsOf(galileeOld, galileeNew), await partsOf(narthexOld, narthexNew), await partsOf(chapterOld, chapterNew), await partsOf(slypeOld, slypeNew)];
           const lavaboFirst = await partsOf(lavaboOld, lavaboNew);
+          const chancelFirst = await partsOf(chancelOld, chancelNew);
           await moveText(fraterNew, `${FRATER_TEXT} Checked on Tuesday.`);
           await sql.unsafe(`
             CREATE OR REPLACE FUNCTION zz_part_written() RETURNS trigger LANGUAGE plpgsql AS $f$
@@ -22425,16 +22877,80 @@ if (want("16")) {
               && partsMovedLine(dorterRun.out) === "parts whose text moved: 2 left where a text moved again under the pass, their thought put back to be judged at the texts as they stand or, past the bound on put-backs, its claim failed saying so",
             `…and where the text moves so at every attempt, past the bound: the claim fails, and the summary counts the two parts that wait, the row the last attempt made and the one never written again, and none of the rows the attempts replaced (door ${dorterDoor ? `as it was: ${dorterDoor.id === dorterDoorFirst?.id}` : "gone"}; roof ${dorterRoof ? `${dorterRoof.nfp === dorterRoof.nfp_now ? "at the texts as they stand" : "at an earlier text"}, a new row: ${!dorterFirst.some((f) => f.id === dorterRoof.id)}` : "gone"}; claim ${JSON.stringify(dorterClaim ?? null)}; put back ${dorterRun.out.split(DORTER_BACK).length - 1} time(s); writer calls ${parts6.calls.dorter}; ${partsMovedLine(dorterRun.out)})`);
           await sql`DELETE FROM thoughts WHERE id IN (${dorterOld}::uuid, ${dorterNew}::uuid)`;
+          // SMD-4446 PR 3b-4 (a leftover of PR 2b-2's read, noted there as not run). The dorter pair's text moves at a
+          // part's write and is found moved by the pair's NEXT WRITE. Here it is found by a REMOVAL: the answer names
+          // the roof alone, the roof's write makes a row and moves the text, and the door, which no item names, is the
+          // pass's to remove at a text that is then gone. At every attempt, past the bound on put-backs. The row the
+          // last attempt made is at an earlier text and waits, as the door's does: the summary counts both.
+          const infirmaryFirst = await partsOf(infirmaryOld, infirmaryNew);
+          await moveText(infirmaryNew, `${INFIRMARY_TEXT} Checked on Tuesday.`);
+          await sql.unsafe(`
+            CREATE OR REPLACE FUNCTION zz_part_moves_at_removal() RETURNS trigger LANGUAGE plpgsql AS $f$
+            DECLARE v text := TG_ARGV[1] || ' Seen at write ' || txid_current()::text || '.';
+            BEGIN
+              UPDATE thoughts SET content = v, content_fingerprint = content_fingerprint_of(v) WHERE id = TG_ARGV[0]::uuid;
+              RETURN NULL;
+            END $f$;
+            CREATE TRIGGER zz_part_moves_at_removal_infirmary AFTER INSERT ON settled_parts FOR EACH ROW WHEN (NEW.statement = 'infirmary roof leaks')
+              EXECUTE FUNCTION zz_part_moves_at_removal('${infirmaryNew}', '${INFIRMARY_TEXT}')`);
+          const infirmaryRun = await decide(denv);
+          await sql.unsafe("DROP TRIGGER IF EXISTS zz_part_moves_at_removal_infirmary ON settled_parts; DROP FUNCTION IF EXISTS zz_part_moves_at_removal()");
+          const [infirmaryAfter, infirmaryClaim] = [await partsOf(infirmaryOld, infirmaryNew), await claim6(infirmaryNew)];
+          const [infirmaryDoorFirst, infirmaryDoor, infirmaryRoof] = [infirmaryFirst.find((r) => r.statement === "infirmary door sticks"), infirmaryAfter.find((r) => r.statement === "infirmary door sticks"), infirmaryAfter.find((r) => r.statement === "infirmary roof leaks")];
+          assert(infirmaryFirst.length === 2 && infirmaryAfter.length === 2 && infirmaryDoorFirst !== undefined && infirmaryDoor?.id === infirmaryDoorFirst.id && infirmaryDoor.status === "pending"
+              && infirmaryRoof !== undefined && !infirmaryFirst.some((f) => f.id === infirmaryRoof.id) && infirmaryRoof.nfp !== infirmaryRoof.nfp_now
+              && infirmaryClaim?.status === "failed" && parts6.calls.infirmary === 4
+              && infirmaryClaim.last_error === `a settled part of a moved text was not removed — this thought's text moved as its part on the pair with ${infirmaryOld} was to be removed, the thought already put back 2 times running for a moved text — the part is kept, nothing more of the pair's judgement is recorded, and the thought is not put back again`
+              && partsMovedLine(infirmaryRun.out) === "parts whose text moved: 2 left where a text moved again under the pass, their thought put back to be judged at the texts as they stand or, past the bound on put-backs, its claim failed saying so",
+            `…and where the move is found by a removal, the answer naming one part and not the other, at every attempt past the bound: the claim fails, and the summary counts the two parts that wait, the row the last attempt made and the one it could not remove (door ${infirmaryDoor ? `as it was: ${infirmaryDoor.id === infirmaryDoorFirst?.id}` : "gone"}; roof ${infirmaryRoof ? `${infirmaryRoof.nfp === infirmaryRoof.nfp_now ? "at the texts as they stand" : "at an earlier text"}, a new row: ${!infirmaryFirst.some((f) => f.id === infirmaryRoof.id)}` : "gone"}; claim ${JSON.stringify(infirmaryClaim ?? null)}; writer calls ${parts6.calls.infirmary}; ${partsMovedLine(infirmaryRun.out)})`);
+          await sql`DELETE FROM thoughts WHERE id IN (${infirmaryOld}::uuid, ${infirmaryNew}::uuid)`;
+          // SMD-4446 PR 3b-4 (the other leftover noted as not run). A part an attempt recorded again keeps no outcome
+          // of an earlier attempt. The first attempt's roof write makes a row and moves the text, once; its door write
+          // finds the text moved, and the thought is put back: the row the roof's write made is counted as left where
+          // a text moved, and so is the door's. The second attempt, at the texts as they stand, records the roof
+          // again, in that row's place, and the store refuses the door's write. No text moves, so the pair's waiting
+          // parts are not tested and the attempt ends on the refusal. One part is left at an earlier text, the door's:
+          // the row that was recorded again is gone, and is not counted.
+          const hospiceFirst = await partsOf(hospiceOld, hospiceNew);
+          await moveText(hospiceNew, `${HOSPICE_TEXT} Checked on Tuesday.`);
+          await sql.unsafe(`
+            CREATE OR REPLACE FUNCTION zz_part_written_once() RETURNS trigger LANGUAGE plpgsql AS $f$
+            BEGIN
+              UPDATE thoughts SET content = TG_ARGV[1], content_fingerprint = content_fingerprint_of(TG_ARGV[1]) WHERE id = TG_ARGV[0]::uuid AND content <> TG_ARGV[1];
+              RETURN NULL;
+            END $f$;
+            CREATE OR REPLACE FUNCTION zz_part_refused_after() RETURNS trigger LANGUAGE plpgsql AS $f$
+            BEGIN
+              RAISE EXCEPTION USING MESSAGE = 'record_settled_part takes no such row in the live suite', ERRCODE = 'P0001';
+            END $f$;
+            CREATE TRIGGER zz_part_written_once_hospice AFTER INSERT ON settled_parts FOR EACH ROW WHEN (NEW.statement = 'hospice roof leaks')
+              EXECUTE FUNCTION zz_part_written_once('${hospiceNew}', '${HOSPICE_TEXT} Checked on Wednesday.');
+            CREATE TRIGGER zz_part_refused_after_hospice BEFORE INSERT ON settled_parts FOR EACH ROW WHEN (NEW.statement = 'hospice door sticks')
+              EXECUTE FUNCTION zz_part_refused_after()`);
+          const hospiceRun = await decide(denv);
+          await sql.unsafe("DROP TRIGGER IF EXISTS zz_part_written_once_hospice ON settled_parts; DROP TRIGGER IF EXISTS zz_part_refused_after_hospice ON settled_parts; DROP FUNCTION IF EXISTS zz_part_written_once(); DROP FUNCTION IF EXISTS zz_part_refused_after()");
+          const [hospiceAfter, hospiceClaim] = [await partsOf(hospiceOld, hospiceNew), await claim6(hospiceNew)];
+          const HOSPICE_BACK = `  ${hospiceNew}: its own text (found at its pair with ${hospiceOld}) moved while the pair was judged`;
+          const [hospiceDoorFirst, hospiceDoor, hospiceRoof] = [hospiceFirst.find((r) => r.statement === "hospice door sticks"), hospiceAfter.find((r) => r.statement === "hospice door sticks"), hospiceAfter.find((r) => r.statement === "hospice roof leaks")];
+          assert(hospiceFirst.length === 2 && hospiceAfter.length === 2 && hospiceDoorFirst !== undefined && hospiceDoor?.id === hospiceDoorFirst.id && hospiceDoor.nfp !== hospiceDoor.nfp_now
+              && hospiceRoof !== undefined && !hospiceFirst.some((f) => f.id === hospiceRoof.id) && hospiceRoof.nfp === hospiceRoof.nfp_now
+              && hospiceClaim?.status === "failed" && hospiceClaim.last_error === `1 of 1 pair(s) not judged or with a settled part unrecorded: pair with ${hospiceOld}: a settled part was refused — record_settled_part takes no such row in the live suite`
+              && parts6.calls.hospice === 3 && hospiceRun.out.split(HOSPICE_BACK).length === 2
+              && partsMovedLine(hospiceRun.out) === "parts whose text moved: 1 left where a text moved again under the pass, their thought put back to be judged at the texts as they stand or, past the bound on put-backs, its claim failed saying so",
+            `…and a part an attempt recorded again keeps no outcome of the attempt before it: a row left where a write found the text moved, then recorded again by the next attempt, whose other write the store refuses with no text moved, is gone and not counted, and the part whose write was refused is the one left (door ${hospiceDoor ? `as it was: ${hospiceDoor.id === hospiceDoorFirst?.id}` : "gone"}; roof ${hospiceRoof ? `${hospiceRoof.nfp === hospiceRoof.nfp_now ? "at the texts as they stand" : "at an earlier text"}` : "gone"}; claim ${JSON.stringify(hospiceClaim ?? null)}; put back ${hospiceRun.out.split(HOSPICE_BACK).length - 1} time(s); writer calls ${parts6.calls.hospice}; ${partsMovedLine(hospiceRun.out)})`);
+          await sql`DELETE FROM thoughts WHERE id IN (${hospiceOld}::uuid, ${hospiceNew}::uuid)`;
           await moveText(reredosNew, "[16d] The reredos gilding was finished in May, in gold. The reredos frame is unpainted.");
           await moveText(lavaboNew, "[16d] The lavabo tap was reseated in May, though the lavabo tap drips again.");
           await moveText(galileeNew, "[16d] The galilee roof was leaded in May and the galilee door was eased, at last.");
           await moveText(narthexNew, "[16d] The narthex bench was mended in May and the narthex lamp was trimmed, at last.");
+          await moveText(chancelNew, "[16d] The chancel rail was pinned in May, at last.");
           await moveText(chapterNew, "[16d] The chapter roof was leaded in May and the chapter floor was relaid, at last.");
           await moveText(slypeOld, "[16d] The slype\npassage is flooded, the verger noted.");
           const eachRun = await decide(denv);
           const [reredosKept, reredosClaim, galileeAfter, galileeClaim, narthexKept, narthexClaim] = [await partsOf(reredosOld, reredosNew), await claim6(reredosNew), await partsOf(galileeOld, galileeNew), await claim6(galileeNew), await partsOf(narthexOld, narthexNew), await claim6(narthexNew)];
           const [chapterAfter, chapterClaim, chapterProposals, slypeKept, slypeClaim] = [await partsOf(chapterOld, chapterNew), await claim6(chapterNew), (await proposalsOf(chapterNew)).length, await partsOf(slypeOld, slypeNew), await claim6(slypeNew)];
           const [lavaboAfter, lavaboClaim] = [await partsOf(lavaboOld, lavaboNew), await claim6(lavaboNew)];
+          const [chancelKept, chancelClaim] = [await partsOf(chancelOld, chancelNew), await claim6(chancelNew)];
           const NOT_REMOVED = "a settled part of a moved text was not removed — the answer for its pair with";
           const NAMED_AGAIN = "names its statement again in an item that is not recorded (a quote that fails the check or is not read back, an item that is no part, or one after the 12 read), and the part is kept";
           assert(reredosFirst.length === 2 && byStatement(reredosFirst, "reredos frame is unpainted")?.holder === "newer" && reredosKept.length === 1 && reredosKept[0].status === "pending"
@@ -22448,18 +22964,71 @@ if (want("16")) {
               && [`2 settled parts of a moved text were not removed — the answer for its pair with ${narthexOld} ${NAMED_AGAIN}`,
                   `2 settled parts of a moved text were not removed — the answer for its pair with ${narthexOld} was not read whole (2 more item(s) of it quote a statement than the pass keeps), and the part is kept`].includes(narthexClaim.last_error ?? ""),
             `…and where the answer holds more such items than the pass keeps the statements of, a part named again is kept as named and the other as not read whole, both counted on the claim (${narthexKept.map((r) => r.status).join() || "gone"}; claim ${JSON.stringify(narthexClaim ?? null)})`);
+          assert(chancelFirst.length === 1 && chancelKept.length === 1 && chancelKept[0].id === chancelFirst[0]?.id && chancelKept[0].status === "pending" && parts6.calls.chancel === 2
+              && chancelClaim?.status === "failed" && chancelClaim.last_error === `${NOT_REMOVED} ${chancelOld} ${NAMED_AGAIN}`,
+            `…and a part that is both, named again in an answer that holds more such items than the pass keeps, is kept as named again: the claim says which statement the answer names, not that the answer was not read whole (${chancelKept.map((r) => r.status).join() || "gone"}; writer calls ${parts6.calls.chancel}; claim ${JSON.stringify(chancelClaim ?? null)})`);
           assert(chapterFirst.length === 2 && chapterAfter.length === 2 && chapterProposals === 0 && chapterClaim?.status === "failed" && chapterClaim.last_error === `${NOT_REMOVED} ${chapterOld} ${NAMED_AGAIN}`
               && byStatement(chapterAfter, "chapter floor is cracked")?.id === byStatement(chapterFirst, "chapter floor is cracked")?.id && byStatement(chapterAfter, "chapter floor is cracked")?.nfp !== byStatement(chapterAfter, "chapter floor is cracked")?.nfp_now
               && byStatement(chapterAfter, "chapter roof leaks")?.id !== byStatement(chapterFirst, "chapter roof leaks")?.id && byStatement(chapterAfter, "chapter roof leaks")?.nfp === byStatement(chapterAfter, "chapter roof leaks")?.nfp_now,
             `…and beside a whole as beside none: the part named again in an item that makes no row is kept, the part the answer records again is written, and the whole is not proposed (${chapterAfter.map((r) => `${r.statement}: ${r.nfp === r.nfp_now ? "at the texts as they stand" : "at an earlier text"}`).join("; ")}; ${chapterProposals} proposal(s); claim ${JSON.stringify(chapterClaim ?? null)})`);
           assert(slypeFirst.length === 1 && slypeFirst[0].statement === "slype passage\nis flooded" && waitsAsItWas(slypeKept, slypeFirst) && slypeClaim?.status === "failed" && slypeClaim.last_error === `${NOT_REMOVED} ${slypeOld} ${NAMED_AGAIN}`
               && lavaboFirst.length === 1 && lavaboAfter.length === 0 && lavaboClaim?.status === "succeeded" && parts6.calls.lavabo === 2
-              && /^ {2}1 thought\(s\) judged, 5 failed, 0 deleted mid-pass/m.test(eachRun.out)
-              && partsMovedLine(eachRun.out) === "parts whose text moved: 3 removed by the pass (3 judged again and not recorded again); 4 kept, their statement named again in an item of the answer that is not recorded (each said on its thought's claim, which failed); 1 kept, their pair's answer unread or not read whole (each said on its thought's claim, which failed); 1 kept, an item of their pair's answer quoting a statement of their thought that was not read back (each said on its thought's claim, which failed)",
+              && /^ {2}1 thought\(s\) judged, 6 failed, 0 deleted mid-pass/m.test(eachRun.out)
+              && partsMovedLine(eachRun.out) === "parts whose text moved: 3 removed by the pass (3 judged again and not recorded again); 5 kept, their statement named again in an item of the answer that is not recorded (each said on its thought's claim, which failed); 1 kept, their pair's answer unread or not read whole (each said on its thought's claim, which failed); 1 kept, an item of their pair's answer quoting a statement of their thought that was not read back (each said on its thought's claim, which failed)",
             `…and a statement its thought writes over a line break, the break moved by an edit, is the same statement as the store reads one, and its part is kept; one named as the OTHER thought's statement, where that thought holds the words too, is another statement, and its part is removed; the summary counts each part by its end (slype ${slypeKept.map((r) => r.status).join() || "gone"}, claim ${JSON.stringify(slypeClaim ?? null)}; lavabo ${lavaboAfter.length} part(s), claim ${lavaboClaim?.status}, writer calls ${parts6.calls.lavabo}; ${judgedLine(eachRun.out)}; ${partsMovedLine(eachRun.out)})`);
-          await sql`DELETE FROM thoughts WHERE id IN (${fraterOld}::uuid, ${fraterNew}::uuid, ${reredosOld}::uuid, ${reredosNew}::uuid, ${galileeOld}::uuid, ${galileeNew}::uuid, ${narthexOld}::uuid, ${narthexNew}::uuid, ${chapterOld}::uuid, ${chapterNew}::uuid, ${slypeOld}::uuid, ${slypeNew}::uuid, ${lavaboOld}::uuid, ${lavaboNew}::uuid)`;
+          await sql`DELETE FROM thoughts WHERE id IN (${fraterOld}::uuid, ${fraterNew}::uuid, ${reredosOld}::uuid, ${reredosNew}::uuid, ${galileeOld}::uuid, ${galileeNew}::uuid, ${narthexOld}::uuid, ${narthexNew}::uuid, ${chapterOld}::uuid, ${chapterNew}::uuid, ${slypeOld}::uuid, ${slypeNew}::uuid, ${lavaboOld}::uuid, ${lavaboNew}::uuid, ${chancelOld}::uuid, ${chancelNew}::uuid)`;
 
-          // Review pass 4: what a kept part leaves of its pair's judgement, and what holds no part back.
+          // SMD-4446 PR 4: version 5's pending proposals, the case --rejudge was made for. The weir pair holds a pending
+          // whole-thought proposal an earlier decide version wrote, at texts that have not moved, so no run asks either
+          // model about the pair. Asked for with --rejudge, the row is stale and no model has been called. The next
+          // decide-mode run asks the tier, the link step and the writer, records the part the writer names, and
+          // settles the whole-thought row with a note that says the judgement was asked for.
+          {
+            const weirOld = await seed("[16d] The weir gauge is stuck.", 224, 3, ["weir"]);
+            const weirNew = await seed("[16d] The weir gauge was freed in May.", 224, 0, ["weir"]);
+            const V5KEY = DKEY.replace(/d\d+$/, "d5");
+            const [{ id: weirProp }] = (await sql`SELECT record_supersession_proposal(${weirOld}::uuid, ${weirNew}::uuid, 'newer_supersedes_older', 0.9, 'the gauge was freed', 0.9, ${V5KEY}, NULL) AS id`) as { id: string }[];
+            const weirRow = async () => ((await sql`SELECT status, review_note, judge_key FROM supersession_proposals WHERE id = ${weirProp}::uuid`) as { status: string; review_note: string | null; judge_key: string }[])[0];
+            const callsNow = () => ({ tier: tierCalls, writer: writerCalls, link: linkCalls });
+            const c0 = callsNow();
+            await decide(denv);
+            const c1 = callsNow();
+            assert(V5KEY !== DKEY && JSON.stringify(c1) === JSON.stringify(c0) && (parts6.calls.weir ?? 0) === 0 && (await partsOf(weirOld, weirNew)).length === 0 && (await weirRow())?.status === "pending" && (await claim6(weirNew))?.status === "succeeded",
+              `a pair that holds an earlier decide version's pending proposal is asked of no model by a version 6 run, and no part of it is recorded: its thought's claim succeeds with the pair unjudged (calls ${JSON.stringify(c0)} then ${JSON.stringify(c1)}; proposal ${JSON.stringify(await weirRow())})`);
+            // The sleep scheduler's read of consolidation's pool, before and after the request (review pass 1): the
+            // thought the pass would pool again for the stale proposal is counted with those not yet in the pool, so a
+            // period begins for it on an idle brain. The request queues no claim, and unread the pool read drained.
+            const notPooled = (line: string) => Number(/, (\d+) not yet in the pool/.exec(line)?.[1] ?? NaN);
+            const sleepHeld = await sleepSees();
+            const weirAsked = await decide(denv, "--rejudge", weirProp);
+            const sleepAsked = await sleepSees();
+            const c2 = callsNow();
+            const weirStale = await weirRow();
+            assert(weirAsked.code === 0 && weirAsked.out.includes(`  rejudge asked for ${weirProp}: the proposal is stale now (waiting for the next run to re-pool it); the run that takes it up judges its pair again, its newer thought ${weirNew} in hand`)
+                && JSON.stringify(c2) === JSON.stringify(c1) && weirStale?.status === "stale" && weirStale.judge_key === V5KEY && weirStale.review_note === null,
+              `--rejudge in decide mode sets the row stale, calls no model and leaves the row its earlier key (exit ${weirAsked.code}: ${last(weirAsked.out)}; ${JSON.stringify(weirStale)})`);
+            assert(notPooled(sleepAsked) === notPooled(sleepHeld) + 1 && !/drained/.test(sleepAsked) && (await claim6(weirNew))?.status === "succeeded",
+              `the sleep scheduler counts the stale proposal's thought among consolidation's work though its claim has succeeded and none is queued: one more not yet in the pool, and not drained (before: ${sleepHeld}; after: ${sleepAsked})`);
+            const weirRun = await decide(denv);
+            const c3 = callsNow();
+            const [weirParts, weirAfter] = [await partsOf(weirOld, weirNew), await weirRow()];
+            assert(parts6.calls.weir === 1 && c3.tier - c2.tier === 1 && c3.link - c2.link === 1 && c3.writer - c2.writer === 1
+                && weirParts.length === 1 && weirParts[0].statement === "gauge is stuck" && weirParts[0].shown_by === "gauge was freed in May" && weirParts[0].holder === "older" && weirParts[0].status === "pending" && weirParts[0].judge_key === DKEY
+                && weirParts[0].ofp === weirParts[0].ofp_now && weirParts[0].nfp === weirParts[0].nfp_now
+                && weirAfter?.status === "rejected" && weirAfter.review_note === passSettledNote("judged again on request — related", DKEY)
+                && /stale proposals: 1 settled by the pass \(1 judged again with no proposal at the floor\)/.test(weirRun.out) && (await claim6(weirNew))?.status === "succeeded",
+              `the next version 6 run asks the tier, the link step and the writer about the pair once each, records the part the writer names, pending under its own key at the texts as they stand, and settles the earlier version's whole-thought proposal, its note saying the judgement was asked for (calls ${JSON.stringify(c2)} then ${JSON.stringify(c3)}; ${weirParts.map((r) => `${r.statement}: ${r.status}`).join(", ") || "no part"}; proposal ${JSON.stringify(weirAfter ?? null)})`);
+            const c4before = callsNow();
+            await decide(denv);
+            assert(JSON.stringify(callsNow()) === JSON.stringify(c4before) && (await weirRow())?.status === "rejected" && (await partsOf(weirOld, weirNew)).length === 1,
+              `…and a run after it asks nothing more of the pair: the pass's rejection holds it, and the part stands for a reviewer (calls ${JSON.stringify(callsNow())})`);
+            const sleepAfter = await sleepSees();
+            assert(notPooled(sleepAfter) === notPooled(sleepHeld),
+              `…and the scheduler counts the thought no more once the row is settled (${sleepAfter})`);
+            await sql`DELETE FROM thoughts WHERE id IN (${weirOld}::uuid, ${weirNew}::uuid)`;
+          }
+
+          // PR 2b-2's review pass 4: what a kept part leaves of its pair's judgement, and what holds no part back.
           //   undercroft: a whole and its part, the text edited and rebuilt, so the pair's proposal is stale too, and
           //               a relation standing on the pair. The answer names the part's statement again in an item
           //               that gives no side. The part is kept, and nothing more of the judgement is recorded: the
@@ -22554,7 +23123,7 @@ if (want("16")) {
           // The aumbry pair's part is rejected by a reviewer, and then the thought's text moves: the pair's proposal
           // goes stale beside a part that does not wait, and the piscina pair's part goes stale.
           const [aumbryFirst, piscinaFirst, amboFirst] = [await partsOf(aumbryOld, aumbryNew), await partsOf(piscinaOld, aumbryNew), await partsOf(aumbryOld, amboNew)];
-          await sql`SELECT review_settled_part(s.id, 'reject', 'not a statement of the thought', NULL, false, 'pending') FROM settled_parts s WHERE s.older_id = ${aumbryOld}::uuid AND s.newer_id = ${aumbryNew}::uuid`;
+          await sql`SELECT review_settled_part(s.id, 'reject', 'not a statement of the thought', '{"name": "test-live reviewer"}'::jsonb, false, 'pending') FROM settled_parts s WHERE s.older_id = ${aumbryOld}::uuid AND s.newer_id = ${aumbryNew}::uuid`;
           await moveText(aumbryNew, "[16d] The aumbry door was planed. The piscina drain was rodded in May, by the mason.");
           await moveText(amboNew, "[16d] The ambo step was relaid in May, in stone.");
           const [{ r: aumbryRebuilt }] = (await sql`SELECT rebuild_derived(${aumbryNew}::uuid, 'live: the edit') AS r`) as { r: { stale_proposals: number; stale_parts?: number } }[];
@@ -22598,12 +23167,16 @@ if (want("16")) {
           // tier: the mode is read off the decider's knob, as the pass key is.)
           const decideList4 = await decide(denv, "--list", "stale");
           const judgeDry4 = await decide({ ...denv, OB1_CONSOLIDATE_DECIDER: "" }, "--dry-run");
+          // …and the sleep scheduler's read under the judge-mode key (SMD-4446 PR 4, review pass 1: it counts the thoughts a
+          // run would pool again for a stale proposal). The stale proposals here are on pairs the pass leaves, so it
+          // counts none: counted, they would hold every period open for a pass that never takes them up.
+          const sleepJudge4 = await sleepSees({ ...denv, OB1_CONSOLIDATE_DECIDER: "" }, judgeKey4);
           const askedBeforeAgain4 = writerCalls;
           const judgeAgain4 = await decide({ ...denv, OB1_CONSOLIDATE_DECIDER: "" });
           const judgeAskedAgain4 = writerCalls - askedBeforeAgain4;
           const staleWaits4 = staleLeft(judgeStatus4.out);
           const staleNext4 = /(\d+) waiting for the next run/.exec(judgeStatus4.out)?.[1] ?? "none";
-          const noCandidates4 = /(\d+) thought\(s\) had no candidate;/.exec(judgeRun4.out)?.[1] ?? "no such line";
+          const noCandidates4 = /(-?\d+) thought\(s\) had no candidate;/.exec(judgeRun4.out)?.[1] ?? "no such line";
           const listTags4 = judgeList4.out.split(LEFT_TAG).length - 1;
           const decideTags4 = `${decideList4.out.split(LEFT_TAG).length - 1} so tagged, ${decideList4.out.split("(stale — in this pass's pool").length - 1} in the pass's pool`;
           await sql`DELETE FROM thought_work_claims WHERE work_type = ${judgeKey4}`;
@@ -22624,7 +23197,7 @@ if (want("16")) {
           const [malthouseAfter, malthouseClaim, penstockKept, penstockClaim, weighbridgeKept, weighbridgeClaim] = [await partsOf(malthouseOld, malthouseNew), await claim6(malthouseNew), await partsOf(penstockOld, penstockNew), await claim6(penstockNew), await partsOf(weighbridgeOld, weighbridgeNew), await claim6(weighbridgeNew)];
           const [thuribleAfter, thuribleClaim, pyxAfter, pyxPropAfter, pyxClaim] = [await partsOf(thuribleOld, thuribleNew), await claim6(thuribleNew), await partsOf(pyxOld, pyxNew), await proposalOf(pyxOld, pyxNew), await claim6(pyxNew)];
           const [piscinaAfter, aumbryClaim, amboAfter] = [await partsOf(piscinaOld, aumbryNew), await claim6(aumbryNew), await partsOf(aumbryOld, amboNew)];
-          const staysStale = (now: Awaited<ReturnType<typeof partsOf>>, was: Awaited<ReturnType<typeof partsOf>>) => now.length === 1 && now[0].id === was[0]?.id && now[0].status === "stale";
+          const staysStale = (now: Awaited<ReturnType<typeof partsOf>>, was: Awaited<ReturnType<typeof partsOf>>) => sameRow(now, was, "stale");
           assert(undercroftFirst.length === 1 && undercroftRebuilt.stale_proposals === 1 && undercroftRebuilt.stale_parts === 1 && relationBefore === 1
               && staysStale(undercroftKept, undercroftFirst) && undercroftProp?.status === "stale" && (await standingRelations(undercroftNew)) === 1 && undercroftClaim?.status === "failed"
               && undercroftClaim.last_error === `a settled part of a moved text was not removed — the answer for its pair with ${undercroftOld} names its statement again in an item that is not recorded (a quote that fails the check or is not read back, an item that is no part, or one after the 12 read), and the part is kept`,
@@ -22660,9 +23233,10 @@ if (want("16")) {
               && amboAfter.length === 1 && amboAfter[0].status === "pending" && amboAfter[0].nfp === amboAfter[0].nfp_now && parts6.calls.ambo === 2
               && staleWaits4 === "3" && staleNext4 === "none" && listTags4 === 3 && decideTags4 === "0 so tagged, 3 in the pass's pool"
               && /^would: add 0 thoughts to the pool; judge 0 thought\(s\) /.test(wouldLine(judgeDry4.out)) && /^tickets: \d+ judge call\(s\) fewer over the 0 thought\(s\) still to judge/.test(ticketsLine(judgeDry4.out))
+              && /, 0 not yet in the pool, /.test(sleepJudge4)
               && poolLine(judgeAgain4.out) === "pool: 0 thought(s) added" && /^ {2}0 thought\(s\) judged, 0 failed/m.test(judgeAgain4.out) && judgeAskedAgain4 === 0
               && piscinaAfter.length === 1 && piscinaAfter[0].status === "pending" && piscinaAfter[0].nfp === piscinaAfter[0].nfp_now && parts6.calls.piscina === 2 && aumbryClaim?.status === "succeeded",
-            `…and its pool step pools a thought again for a stale proposal only where the pass judges that proposal's pair: for the one beside a part a reviewer rejected, which it asks its judge about and settles though a part waits on another pair of its newer thought and on another pair of its older one, and for none on a pair it leaves, at that run or the next; its dry run and its tickets line count none for those, and --status and --list stale say they wait for a decide-mode run, before the pass and after it, where a decide-mode listing places them in its own pool; the decide-mode run then takes the pair it left, and of the two whose thought's claim it fails the status says they wait for that claim's retry in decide mode (before: ${before4}; after the decide run, two behind a failed claim: ${failedLeft5}; ${poolLine(judgeRun4.out)}; ${judgedLine(judgeRun4.out)}; the aumbry proposal ${aumbryPropLeft?.status}, the piscina part ${piscinaLeft.map((r) => r.status).join() || "gone"}; status: ${staleWaits4} waiting for a decide-mode run, ${staleNext4} for the next run; --list stale tags ${listTags4}, in decide mode ${decideTags4}; ${wouldLine(judgeDry4.out).slice(0, 60)}; ${ticketsLine(judgeDry4.out)}; its next run: ${poolLine(judgeAgain4.out)}, ${judgedLine(judgeAgain4.out)}, judge calls ${judgeAskedAgain4}; after the decide run: the piscina part ${piscinaAfter.map((r) => `${r.status}${r.nfp === r.nfp_now ? " at the texts as they stand" : " at an earlier text"}`).join() || "gone"}, writer calls ${parts6.calls.piscina}, claim ${aumbryClaim?.status})`);
+            `…and its pool step pools a thought again for a stale proposal only where the pass judges that proposal's pair: for the one beside a part a reviewer rejected, which it asks its judge about and settles though a part waits on another pair of its newer thought and on another pair of its older one, and for none on a pair it leaves, at that run or the next; its dry run and its tickets line count none for those, and --status and --list stale say they wait for a decide-mode run, before the pass and after it, where a decide-mode listing places them in its own pool; the decide-mode run then takes the pair it left, and of the two whose thought's claim it fails the status says they wait for that claim's retry in decide mode (before: ${before4}; after the decide run, two behind a failed claim: ${failedLeft5}; ${poolLine(judgeRun4.out)}; ${judgedLine(judgeRun4.out)}; the aumbry proposal ${aumbryPropLeft?.status}, the piscina part ${piscinaLeft.map((r) => r.status).join() || "gone"}; status: ${staleWaits4} waiting for a decide-mode run, ${staleNext4} for the next run; --list stale tags ${listTags4}, in decide mode ${decideTags4}; ${wouldLine(judgeDry4.out).slice(0, 60)}; ${ticketsLine(judgeDry4.out)}; its next run: ${poolLine(judgeAgain4.out)}, ${judgedLine(judgeAgain4.out)}, judge calls ${judgeAskedAgain4}; after the decide run: the piscina part ${piscinaAfter.map((r) => `${r.status}${r.nfp === r.nfp_now ? " at the texts as they stand" : " at an earlier text"}`).join() || "gone"}, writer calls ${parts6.calls.piscina}, claim ${aumbryClaim?.status}; the sleep scheduler's line: ${sleepJudge4.trim().slice(0, 160)})`);
           // The pool rule reads the thought's claim under the pass's own key (review pass 4: no row had a thought with
           // a claim under another key that was not failed, and a rule that read any key's passed). The undercroft
           // thought's claim under the pass's key failed, so no run pools it for its part; a finished claim under
@@ -22684,7 +23258,7 @@ if (want("16")) {
           // a space or a semicolon printed a command that ran something else); a key whose names hold a second plus
           // sign said to be one that could be parted another way; a name over a line break read; and a key of another
           // decide version given no command, since no run of this release judges under it.
-          const drains4 = [drainer(DKEY), drainer(consolidateKey(WRITER)), drainer("consolidate:a+b+c@p4d6"), drainer(decideKey("h2o", "my model; id")), drainer(decideKey("h2o", "two\nlines")), drainer(`consolidate:h2o+w@p4d${DECIDE_VERSION - 1}`), drainer(decideKey("h 2o", "w"))];
+          const drains4 = [drainer(DKEY), drainer(consolidateKey(WRITER)), drainer(`consolidate:a+b+c@p4d${DECIDE_VERSION}`), drainer(decideKey("h2o", "my model; id")), drainer(decideKey("h2o", "two\nlines")), drainer(`consolidate:h2o+w@p4d${DECIDE_VERSION - 1}`), drainer(decideKey("h 2o", "w"))];
           assert(drains4[0] === `OB1_CONSOLIDATE_DECIDER=${DECIDER} OB1_JUDGE_MODEL=${WRITER} bun db/consolidate.ts --url <url>` && drains4[1] === "bun db/consolidate.ts --url <url>"
               && drains4[2] === "OB1_CONSOLIDATE_DECIDER=a+b OB1_JUDGE_MODEL=c bun db/consolidate.ts --url <url> (the key's names hold more than one plus sign: check which part is the decider's)"
               && drains4[3] === "OB1_CONSOLIDATE_DECIDER=h2o OB1_JUDGE_MODEL='my model; id' bun db/consolidate.ts --url <url>"
@@ -23277,16 +23851,17 @@ if (want("16")) {
 
 if (want("17")) {
   console.log("\n[17] Over near-equidistant vectors the HNSW walk misses live rows an exact scan would find, and db/hnsw-graph.ts reads why from the index itself (SMD-1632)");
-  // Why [7]'s found-by reads flaked, reproduced deterministically. Over the
-  // suite's orthogonal unit axes (every pair at cosine distance 1.0) pgvector's
-  // HNSW graph is not connected, so a search from the entry point misses a live
-  // row its own vector matches — the mechanism db/hnsw-graph.ts and FORK change
-  // 83 explain, and the shape [4]/[11]/[15] share, which is why their reads
-  // moved to match_thoughts' exact branch. Two things are asserted here: the
-  // OBSERVABLE (a search of a row's own axis does not return it), robust at well
-  // over 100 of 120 misses whatever the build; and that the decoder is SOUND
-  // (every row it calls unreachable is one the walk misses). The hole's size
-  // varies build to build (0 to ~860 of 1024), so it is reported, not gated on.
+  // Why the found-by reads of [7] (a section SMD-5600 removed) flaked,
+  // reproduced deterministically. Over the suite's orthogonal unit axes (every
+  // pair at cosine distance 1.0) pgvector's HNSW graph is not connected, so a
+  // search from the entry point misses a live row its own vector matches — the
+  // mechanism db/hnsw-graph.ts and FORK change 83 explain, and the shape
+  // [4]/[11]/[15] share, which is why their reads moved to match_thoughts'
+  // exact branch. Two things are asserted here: the OBSERVABLE (a search of a
+  // row's own axis does not return it), robust at well over 100 of 120 misses
+  // whatever the build; and that the decoder is SOUND (every row it calls
+  // unreachable is one the walk misses). The hole's size varies build to build
+  // (0 to ~860 of 1024), so it is reported, not gated on.
   //
   // First, deterministic teeth for the reachability logic from a synthetic
   // graph: a search reaches a node through edges at the right level, so
@@ -23356,7 +23931,7 @@ if (want("17")) {
   const wideEnough = N >= 256;
   if (wideEnough)
     assert(before.miss >= before.S / 2,
-           `a search of a row's own axis misses it on most axes: ${before.miss} of ${before.S} — the walk over the tied corpus [7] met (decoder reports ${holed.unreachableVisible.length}/${holed.visible} unreachable) (SMD-1632)`);
+           `a search of a row's own axis misses it on most axes: ${before.miss} of ${before.S} — the walk over the tied corpus that flaked a found-by read (decoder reports ${holed.unreachableVisible.length}/${holed.visible} unreachable) (SMD-1632)`);
   else
     skip("a search of a row's own axis misses it on most axes", `OB1_EMBEDDING_DIM=${N} is below 256 — too few orthogonal axes to disconnect the graph past the ef beam`);
 
@@ -23426,7 +24001,7 @@ if (want("17")) {
 
 if (want("18")) {
   console.log("\n[18] Every schemas/*.sql, then every recipe schema, applies over TCP with no Supabase role present, and migrate.ts --grant makes a LOGIN role able to use them (SMD-1796, SMD-1810)");
-  // test-schema [40] and [50] are the PGlite halves of this; here is what PGlite cannot do:
+  // test-schema [40] and [50] are the in-suite halves of this; here is what they do not reach:
   // the migrator's --grant over TCP — its presence probe against a real
   // server's to_regclass/to_regprocedure, its "not yet present, skipped" list
   // before the files are applied and its full list after — and a role that
@@ -23546,7 +24121,7 @@ if (want("18")) {
       assert(viewDenied === "", `…and reads the community view, the seven ops views and lint-sweep's seven through its own SELECT grants (${grantedViews([...ALL_GROUPS]).length} views; denied: ${viewDenied || "none"})`);
       const seqDenied: string[] = [];
       for (const s of grantedSequences(["community"])) {
-        try { await asRole.unsafe(`SELECT nextval('${s}')`); } catch (e) { seqDenied.push(s); }
+        try { await asRole.unsafe(`SELECT nextval('${s}')`); } catch { seqDenied.push(s); }
       }
       assert(seqDenied.length === 0, `…and takes a value from each of the ${grantedSequences(["community"]).length} listed sequences (denied: ${seqDenied.join(", ") || "none"})`);
       // (one call per function: Bun binds a JS array as a comma-joined string,
@@ -23607,6 +24182,7 @@ function syncHarness(unitIndex: number) {
   const store = new SqlStore(URL_!, { max: 1 });
   const calls: string[] = [];
   const brainRow = async (rows: Promise<unknown[]>) => ((await rows)[0] as BrainRow | undefined) ?? null;
+  const actor = { name: SYNC_ACTOR, via: "test-live" };
   const writer: Writer = {
     store,
     cfg: resolveEmbedConfig({ OB1_LLM_LOCAL: "1", OB1_EGRESS_POLICY: "off" }),
@@ -23615,10 +24191,12 @@ function syncHarness(unitIndex: number) {
     fingerprintOf: async (t) => (await sql`SELECT content_fingerprint_of(${t}) AS f`)[0].f as string,
     holderOf: (fp) => brainRow(sql`SELECT ${rowColumns(sql)} FROM thoughts WHERE content_fingerprint = ${fp} LIMIT 1`),
     holderOfIdentity: (system, key) => brainRow(sql`SELECT ${rowColumns(sql)} FROM thoughts WHERE id = source_thought(${system}, ${key})`),
-    actor: { name: SYNC_ACTOR, via: "test-live" },
+    actor,
     dryRun: false,
     log: () => {},
     structure: async (id, s) => { await sql.begin(async (tx) => { await recordStructure(tx, id, s, "test-live@sync", { take: true }); }); },
+    // The dated sections' support records (SMD-3896 PR 3), as the pass's main wires them on a brain with 173.
+    support: sectionSupport(store, actor),
   };
   // A dump built NOW, by the brain's clock — `fetchedAt` is compared with the
   // row's updated_at, and the container's clock is the one that stamps it.
@@ -23776,8 +24354,8 @@ if (want("19")) {
   assert(held.outcome === "held" && held.heldBy === syncRow, `an identity another thought holds is 'held', naming it (${JSON.stringify(held)})`);
   assert((await sql`SELECT count(*)::int AS c FROM thoughts WHERE id = ${heldDoc.id}::uuid`)[0].c === 0, "…and no second row for the ticket: the identity is asked about before any write");
   // Items from a file (SMD-2136), through the CLI end to end against this
-  // server — the pipeline's write path is Bun SQL, which test-schema's PGlite
-  // cannot drive. A dry run counts and writes nothing; two items write two
+  // server — the pipeline's write path is Bun SQL, which test-schema's brains
+  // (node-postgres; PGlite until SMD-5549) do not drive. A dry run counts and writes nothing; two items write two
   // bare rows labelled with their system, two canonicals, one link and one
   // mention; the same file again writes nothing; a file with a bad third
   // line is refused whole, exit 2 naming the line and the field, zero rows;
@@ -24940,7 +25518,24 @@ if (want("22")) {
   // 'stale' — the word is for a record that had something to say (second
   // review pass; the fragment claimed it and nothing held it).
   const sameAgain = await upsertRecord(sql, docOf(corpusIngested(dumpOf(moved, viewOfMoved))), "test-live@dumpB-third");
-  assert(sameAgain.outcome === "unchanged", `a view the brain's clock would refuse, with nothing to write, is 'unchanged' — 'stale' is for a record with something to say (${sameAgain.outcome})`);
+  assert(sameAgain.outcome === "unchanged" && sameAgain.structure?.canonical === "unchanged", `a view the brain's clock would refuse, with nothing to write, is 'unchanged' — 'stale' is for a record with something to say — and records its structure: a re-run is how a kind of link a mapping learned since reaches the row (SMD-5218 review pass 2) (${JSON.stringify(sameAgain)})`);
+  // …and keeps the parent_of the sync wrote (SMD-5218 review passes 1 and 2): a view built before children were fetched
+  // merges to the row as it stands, the `children` facet kept, and its links, as a set, would have closed the parent_of,
+  // which the census, reading the facet, would never write back. The record speaks for no parent_of (keepLinks), and
+  // the canonical that read the children is left standing (review pass 3).
+  const withKids: LinearIssue = { ...moved, children: { nodes: [{ identifier: "SMD-90012" }] } };
+  await sync(withKids);
+  const kidLinks = async () => ((await sql`SELECT (f.payload->>'target') || CASE WHEN f.valid_until IS NULL THEN '' ELSE ' (closed)' END AS l FROM thought_facets f
+    WHERE f.thought_id = ${docA.id}::uuid AND f.kind = 'link' AND f.payload->>'relation' = 'parent_of' ORDER BY 1`) as { l: string }[]).map((r) => r.l).join(" ");
+  const kidsWritten = await kidLinks();
+  const oldView = await upsertRecord(sql, docOf(corpusIngested(dumpOf(moved, viewOfMoved))), "test-live@dumpB-fourth");
+  const canonicalKids = async () => (((await sql`SELECT canonical FROM thought_sources WHERE system = 'linear' AND identity = 'SMD-90010'`) as { canonical: string }[])[0]?.canonical ?? "").includes("SMD-90012");
+  assert(kidsWritten === "SMD-90012" && oldView.outcome === "unchanged" && oldView.structure?.links.closed === 0 && oldView.structure.canonical === "unchanged" && (await kidLinks()) === "SMD-90012" && (await canonicalKids()),
+    `a view built before children were fetched records its structure and closes no parent_of, and leaves the canonical that read them (review pass 3): the sub-issue the sync wrote stays the parent's (${kidsWritten} -> ${await kidLinks()}; canonical names it: ${await canonicalKids()}; ${JSON.stringify(oldView)})`);
+  // …and a view that carries the children speaks for them: one built since, naming none, closes the link.
+  const noKidsNow = await upsertRecord(sql, docOf(corpusIngested(dumpOf({ ...withKids, children: { nodes: [] } }, await dbNow()))), "test-live@dumpB-fifth");
+  assert(noKidsNow.structure?.links.closed === 1 && (await kidLinks()) === "SMD-90012 (closed)",
+    `a view that carries the children, none now, closes the parent_of: keepLinks is for a record that never read them (${JSON.stringify(noKidsNow.structure?.links)}; ${await kidLinks()})`);
 
   // Order B: the sync first, then the dump.
   const issueB: LinearIssue = { ...issue, identifier: "SMD-90020", title: "Converges from the sync", description: "Plain.", updatedAt: "2026-09-22T03:00:00.000Z" };
@@ -24960,60 +25555,138 @@ if (want("22")) {
 }
 
 if (want("23")) {
-  console.log("\n[23] a ticket's dated sections are thoughts of their own — derived_from the ticket, type observation, one row per section from either writer, and both writers converge on them (SMD-2059)");
-  const { store, calls, dbNow, sync } = syncHarness(9);
-  const holderOf = async (identifier: string) => (await sql`SELECT thought_id::text AS t FROM thought_sources WHERE system = 'linear' AND identity = ${identifier}`)[0]?.t as string | undefined;
-  const partsOf = async (identifier: string) => (await sql`SELECT count(*)::int AS c FROM thoughts WHERE metadata->>'ticket' = ${identifier}`)[0].c as number;
-  const ids: string[] = [];
+  console.log("\n[23] a ticket's dated sections are thoughts of their own — derived_from the ticket, type observation, one row per section from either writer, and both writers converge on them (SMD-2059); each section's support record names its head, derived_from in set 1, complete, written by either writer after its write as that writer, the same record again unchanged, the importer's after its record's transaction has committed; the importer's edit and patch of a part each write one, and a section with no standing record gains one on the sync's next visit (SMD-3896 PR 3)");
+  // Its own function body: test-live's module body is at TypeScript's control-flow limit (TS2563).
+  await (async () => {
+    const { store, calls, dbNow, sync } = syncHarness(9);
+    /** One support record on a section: whether it stands, its writer and scope, its coverage and entries, and the fingerprint it names. */
+    type SupportFacet = { standing: boolean; writer: string | null; scope: string | null; coverage: string; entries: { source_id: string; relation: string; set: number | null }[]; fingerprint: string };
+    /** A section's support records, every one, the standing one first. */
+    const supportsOf = async (id: string) => (await sql`SELECT valid_until IS NULL AND superseded_by IS NULL AS standing, payload->'writer'->>'name' AS writer, payload->'writer'->>'scope' AS scope, payload->>'coverage' AS coverage,
+                                                              payload->'entries' AS entries, payload->>'fingerprint' AS fingerprint
+                                                         FROM thought_facets WHERE thought_id = ${id}::uuid AND kind = 'support' ORDER BY (valid_until IS NULL) DESC, created_at DESC`) as SupportFacet[];
+    const fpOf = async (id: string) => (await sql`SELECT content_fingerprint AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f as string;
+    /** The standing record names the head alone, derived_from in set 1, complete, written by `writer` with write scope stated, for the section's text now. */
+    const namesHead = async (id: string, head: string, writer: string) => {
+      const [r] = await supportsOf(id);
+      return r?.standing === true && r.writer === writer && r.scope === "write" && r.coverage === "complete" && r.fingerprint === (await fpOf(id))
+        && r.entries.length === 1 && r.entries[0].source_id === head && r.entries[0].relation === "derived_from" && r.entries[0].set === 1;
+    };
+    const holderOf = async (identifier: string) => (await sql`SELECT thought_id::text AS t FROM thought_sources WHERE system = 'linear' AND identity = ${identifier}`)[0]?.t as string | undefined;
+    const partsOf = async (identifier: string) => (await sql`SELECT count(*)::int AS c FROM thoughts WHERE metadata->>'ticket' = ${identifier}`)[0].c as number;
+    const ids: string[] = [];
 
-  const issue: LinearIssue = { ...SAMPLE_ISSUE, identifier: "SMD-90030", title: "Sectioned", description: "## Problem\n\nThe plan.\n\n## Update 2026-09-19 (board audit)\n\nStill open; see <issue id=\"a\" href=\"h\">SMD-90031</issue>.", project: null, labels: { nodes: [] }, updatedAt: "2026-09-22T01:00:00.000Z" };
-  const partKey = "SMD-90030#update-2026-09-19-board-audit";
-  const partId = recordId("linear", partKey);
-  const partText = linearAdapter.map(issue).derived![0].text;
+    const issue: LinearIssue = { ...SAMPLE_ISSUE, identifier: "SMD-90030", title: "Sectioned", description: "## Problem\n\nThe plan.\n\n## Update 2026-09-19 (board audit)\n\nStill open; see <issue id=\"a\" href=\"h\">SMD-90031</issue>.", project: null, labels: { nodes: [] }, updatedAt: "2026-09-22T01:00:00.000Z" };
+    const partKey = "SMD-90030#update-2026-09-19-board-audit";
+    const partId = recordId("linear", partKey);
+    const partText = linearAdapter.map(issue).derived![0].text;
 
-  // Order A: the dump first. The ticket and its section, two rows, the section derived_from the ticket.
-  const family = docsOf(corpusIngested(dumpOf(issue, await dbNow())));
-  assert(family.length === 2 && family[1].id === partId && family[1].derivedFrom?.key === "SMD-90030", `the dump yields the ticket and one part on its own id (${family.map((d) => d.id.slice(0, 8)).join(",")})`);
-  const written: string[] = [];
-  for (const d of family) { written.push((await upsertRecord(sql, d, "test-live@sections")).outcome); ids.push(d.id); }
-  assert(written.join(",") === "inserted,inserted", `both insert (${written.join(",")})`);
-  const partRow = (await sql`SELECT content, metadata, derived_from, created_at::text AS c FROM thoughts WHERE id = ${partId}::uuid`)[0];
-  assert(JSON.stringify(partRow.derived_from) === JSON.stringify([family[0].id]) && partRow.metadata.type === "observation" && partRow.metadata.ticket === "SMD-90030" && partRow.metadata.issue === undefined && partRow.metadata.observed_at === "2026-09-19" && /^2026-09-19/.test(partRow.c), `the part is derived_from the ticket's row, an observation dated by its heading, naming the ticket under \`ticket\` (${JSON.stringify(partRow.metadata)})`);
-  assert(partRow.content === partText && /^SMD-90030 — Sectioned · Update 2026-09-19/.test(partRow.content) && !/<issue/.test(partRow.content), "…its text is the ticket's identifier and title, the heading, the body with markup stripped");
-  assert((await sql`SELECT content FROM thoughts WHERE id = ${family[0].id}::uuid`)[0].content === renderIssue(issue), "…and the ticket's own text is unchanged — the section is still inside it");
-  const links = (await sql`SELECT payload->>'relation' AS r, payload->>'target' AS t FROM thought_facets WHERE thought_id = ${partId}::uuid AND kind = 'link' ORDER BY 1`).map((l: { r: string; t: string }) => `${l.r}=${l.t}`).join(",");
-  assert(links === "child_of=SMD-90030,references=SMD-90031" && (await holderOf(partKey)) === partId, `the part's links: child_of the ticket, references its autolink; the identity is the part's row's (${links})`);
-  const trace = (await sql`SELECT thought_id::text AS t, depth FROM trace_provenance(${partId}::uuid)`).map((r: { t: string; depth: number }) => `${r.depth}:${r.t === family[0].id ? "ticket" : r.t === partId ? "part" : r.t}`).join(" ");
-  assert(trace === "0:part 1:ticket", `trace_provenance walks the part to its ticket (${trace})`);
-  // The sync over both: nothing to write, no model call, the part read unchanged.
-  const sA = await sync(issue);
-  assert(sA.outcome === "unchanged" && calls.length === 0 && sA.derived?.unchanged === 1 && sA.derived.captured === 0 && (await partsOf("SMD-90030")) === 1, `the sync reads the ticket and its section unchanged with no model call, one part row (${sA.outcome}; ${JSON.stringify(sA.derived)}; calls ${calls.join(",") || "none"})`);
-  // The section is edited in Linear: the ticket's text moves and so does the part's; each is one edit.
-  const edited: LinearIssue = { ...issue, description: issue.description!.replace("Still open", "Now closed"), updatedAt: "2026-09-22T02:00:00.000Z" };
-  const sE = await sync(edited);
-  assert(sE.outcome === "updated" && sE.derived?.updated === 1 && calls.join(",") === "embed,tags,embed,tags" && (await partsOf("SMD-90030")) === 1, `an edited section: the ticket and the part are each edited once, on their own rows — no second part row (${sE.outcome}; ${JSON.stringify(sE.derived)}; ${calls.join(",")})`);
-  assert(/Now closed/.test((await sql`SELECT content FROM thoughts WHERE id = ${partId}::uuid`)[0].content), "…the part's row carries the new text");
-  const fresh = docsOf(corpusIngested(dumpOf(edited, await dbNow())));
-  assert((await upsertRecord(sql, fresh[1], "test-live@sections2")).outcome === "unchanged", "a dump rebuilt after the edit finds the part unchanged");
+    // Order A: the dump first. The ticket and its section, two rows, the section derived_from the ticket.
+    const family = docsOf(corpusIngested(dumpOf(issue, await dbNow())));
+    assert(family.length === 2 && family[1].id === partId && family[1].derivedFrom?.key === "SMD-90030", `the dump yields the ticket and one part on its own id (${family.map((d) => d.id.slice(0, 8)).join(",")})`);
+    const written: string[] = [];
+    const supported: string[] = [];
+    for (const d of family) { const r = await upsertRecord(sql, d, "test-live@sections"); written.push(r.outcome); supported.push(r.support ? (r.support.ok ? (r.support.unchanged ? "unchanged" : "written") : r.support.error) : "none"); ids.push(d.id); }
+    assert(written.join(",") === "inserted,inserted", `both insert (${written.join(",")})`);
+    assert(supported.join(",") === "none,written" && await namesHead(partId, family[0].id, INGEST_ACTOR.name) && (await supportsOf(partId)).length === 1 && (await supportsOf(family[0].id)).length === 0,
+      `the importer writes the part's support record — its head derived_from in set 1, complete, for the part's text, written as the importer — and none for the ticket's own row (${supported.join(",")}; ${JSON.stringify(await supportsOf(partId))})`);
+    const partRow = (await sql`SELECT content, metadata, derived_from, created_at::text AS c FROM thoughts WHERE id = ${partId}::uuid`)[0];
+    assert(JSON.stringify(partRow.derived_from) === JSON.stringify([family[0].id]) && partRow.metadata.type === "observation" && partRow.metadata.ticket === "SMD-90030" && partRow.metadata.issue === undefined && partRow.metadata.observed_at === "2026-09-19" && /^2026-09-19/.test(partRow.c), `the part is derived_from the ticket's row, an observation dated by its heading, naming the ticket under \`ticket\` (${JSON.stringify(partRow.metadata)})`);
+    assert(partRow.content === partText && /^SMD-90030 — Sectioned · Update 2026-09-19/.test(partRow.content) && !/<issue/.test(partRow.content), "…its text is the ticket's identifier and title, the heading, the body with markup stripped");
+    assert((await sql`SELECT content FROM thoughts WHERE id = ${family[0].id}::uuid`)[0].content === renderIssue(issue), "…and the ticket's own text is unchanged — the section is still inside it");
+    const links = (await sql`SELECT payload->>'relation' AS r, payload->>'target' AS t FROM thought_facets WHERE thought_id = ${partId}::uuid AND kind = 'link' ORDER BY 1`).map((l: { r: string; t: string }) => `${l.r}=${l.t}`).join(",");
+    assert(links === "child_of=SMD-90030,references=SMD-90031" && (await holderOf(partKey)) === partId, `the part's links: child_of the ticket, references its autolink; the identity is the part's row's (${links})`);
+    const trace = (await sql`SELECT thought_id::text AS t, depth FROM trace_provenance(${partId}::uuid)`).map((r: { t: string; depth: number }) => `${r.depth}:${r.t === family[0].id ? "ticket" : r.t === partId ? "part" : r.t}`).join(" ");
+    assert(trace === "0:part 1:ticket", `trace_provenance walks the part to its ticket (${trace})`);
+    // The sync over both: nothing to write, no model call, the part read unchanged.
+    const sA = await sync(issue);
+    assert(sA.outcome === "unchanged" && calls.length === 0 && sA.derived?.unchanged === 1 && sA.derived.captured === 0 && (await partsOf("SMD-90030")) === 1, `the sync reads the ticket and its section unchanged with no model call, one part row (${sA.outcome}; ${JSON.stringify(sA.derived)}; calls ${calls.join(",") || "none"})`);
+    assert((await supportsOf(partId)).length === 1 && await namesHead(partId, family[0].id, INGEST_ACTOR.name),
+      `…and its support record, sent again by the sync, answers unchanged: no second record, the importer's standing (${JSON.stringify(await supportsOf(partId))})`);
+    // The section is edited in Linear: the ticket's text moves and so does the part's; each is one edit.
+    const edited: LinearIssue = { ...issue, description: issue.description!.replace("Still open", "Now closed"), updatedAt: "2026-09-22T02:00:00.000Z" };
+    const sE = await sync(edited);
+    assert(sE.outcome === "updated" && sE.derived?.updated === 1 && calls.join(",") === "embed,tags,embed,tags" && (await partsOf("SMD-90030")) === 1, `an edited section: the ticket and the part are each edited once, on their own rows — no second part row (${sE.outcome}; ${JSON.stringify(sE.derived)}; ${calls.join(",")})`);
+    assert(/Now closed/.test((await sql`SELECT content FROM thoughts WHERE id = ${partId}::uuid`)[0].content), "…the part's row carries the new text");
+    const editedSupports = await supportsOf(partId);
+    assert(editedSupports.length === 2 && !editedSupports[1].standing && await namesHead(partId, family[0].id, SYNC_ACTOR),
+      `…and the sync writes its support record for the new text, as the sync, the importer's closed (${JSON.stringify(editedSupports.map((r) => [r.standing, r.writer]))})`);
+    const fresh = docsOf(corpusIngested(dumpOf(edited, await dbNow())));
+    const freshPart = await upsertRecord(sql, fresh[1], "test-live@sections2");
+    assert(freshPart.outcome === "unchanged", "a dump rebuilt after the edit finds the part unchanged");
+    assert(freshPart.support?.ok === true && freshPart.support.unchanged === true && (await supportsOf(partId)).length === 2,
+      `…and its support record, sent again by the importer, answers unchanged, writing nothing (${JSON.stringify(freshPart.support)})`);
+    // The importer's edit of a part, and its patch, each write the part's record (review pass 1: neither path had a row):
+    // a new text, a new record naming it; a patch (the ticket's url moved, the part's text as it was) of a part whose
+    // record no longer stands, a record again.
+    const rewritten: LinearIssue = { ...edited, description: edited.description!.replace("Now closed", "Closed for good"), updatedAt: "2026-09-22T02:30:00.000Z" };
+    const rewrittenPart = await upsertRecord(sql, docsOf(corpusIngested(dumpOf(rewritten, await dbNow())))[1], "test-live@sections5");
+    assert(rewrittenPart.outcome === "updated" && rewrittenPart.support?.ok === true && rewrittenPart.support.unchanged === false && (await supportsOf(partId)).length === 3
+        && /Closed for good/.test((await sql`SELECT content FROM thoughts WHERE id = ${partId}::uuid`)[0].content) && await namesHead(partId, family[0].id, INGEST_ACTOR.name),
+      `a part the importer edits gets a new support record naming its new text, as the importer (${rewrittenPart.outcome}; ${JSON.stringify(rewrittenPart.support)})`);
+    await sql`UPDATE thought_facets SET valid_until = now() WHERE thought_id = ${partId}::uuid AND kind = 'support' AND valid_until IS NULL`;
+    const moved: LinearIssue = { ...rewritten, url: "https://linear.app/x/issue/SMD-90030/moved", updatedAt: "2026-09-22T02:40:00.000Z" };
+    const movedPart = await upsertRecord(sql, docsOf(corpusIngested(dumpOf(moved, await dbNow())))[1], "test-live@sections6");
+    assert(movedPart.outcome === "patched" && movedPart.support?.ok === true && movedPart.support.unchanged === false && (await supportsOf(partId)).length === 4 && await namesHead(partId, family[0].id, INGEST_ACTOR.name),
+      `…and a part the importer patches, its record no longer standing, gets one again, naming its text (${movedPart.outcome}; ${JSON.stringify(movedPart.support)})`);
 
-  // Order B: the sync first.
-  const issueB: LinearIssue = { ...issue, identifier: "SMD-90040", title: "Sync first", description: "## Update 2026-09-20 (In Review)\n\nMerged.", updatedAt: "2026-09-22T03:00:00.000Z" };
-  const sB = await sync(issueB);
-  const headB = await holderOf("SMD-90040");
-  const partB = await holderOf("SMD-90040#update-2026-09-20-in-review");
-  assert(sB.outcome === "captured" && sB.derived?.captured === 1 && calls.join(",") === "embed,tags,embed,tags" && typeof headB === "string" && typeof partB === "string" && partB !== headB, `the sync captures the ticket and its section, each with a vector and tags (${sB.outcome}; ${JSON.stringify(sB.derived)})`);
-  ids.push(headB!, partB!);
-  const partBRow = (await sql`SELECT metadata, derived_from FROM thoughts WHERE id = ${partB}::uuid`)[0];
-  assert(JSON.stringify(partBRow.derived_from) === JSON.stringify([headB]) && partBRow.metadata.type === "observation" && partBRow.metadata.source === "linear" && partBRow.metadata.issue === undefined, `…the part derived_from the sync's ticket row, an observation, no row claim (${JSON.stringify(partBRow.derived_from)})`);
-  const famB = docsOf(corpusIngested(dumpOf(issueB, await dbNow())));
-  const heldB: string[] = [];
-  for (const d of famB) heldB.push((await upsertRecord(sql, d, "test-live@sections3")).outcome);
-  assert(heldB.join(",") === "held,held" && (await sql`SELECT count(*)::int AS c FROM thoughts WHERE id IN (${famB[0].id}::uuid, ${famB[1].id}::uuid)`)[0].c === 0, `the dump for that ticket is held for the ticket AND its part, no row on either dump id (${heldB.join(",")})`);
-  const sB2 = await sync(issueB);
-  assert(sB2.outcome === "unchanged" && sB2.derived?.unchanged === 1 && calls.length === 0, `and the sync again reads both unchanged (${sB2.outcome}; ${JSON.stringify(sB2.derived)})`);
+    // The importer writes the record after the part's own transaction has committed, never inside it (record_support
+    // takes the supersession advisory lock before the rows, the reverse of a thought write's order): with that lock held
+    // by another session, the part's row is there for every session to read while its record waits on the lock.
+    const lockIssue: LinearIssue = { ...issue, identifier: "SMD-90050", title: "Lock order", description: "## Update 2026-09-21 (lock)\n\nWaits.", updatedAt: "2026-09-22T04:00:00.000Z" };
+    const lockFamily = docsOf(corpusIngested(dumpOf(lockIssue, await dbNow())));
+    ids.push(lockFamily[0].id, lockFamily[1].id);
+    await upsertRecord(sql, lockFamily[0], "test-live@sections4");
+    const holder = new SQL({ url: URL_, max: 1 });
+    let committedFirst = false;
+    let pending = null as ReturnType<typeof upsertRecord> | null;
+    try {
+      // The lock is let go as this transaction ends, and the record is written then.
+      await holder.begin(async (tx) => {
+        await tx`SELECT pg_advisory_xact_lock(hashtext('ob1:supersession-review'))`;
+        pending = upsertRecord(sql, lockFamily[1], "test-live@sections4");
+        // At the call: a write waiting on the lock, not a fixed pause.
+        for (let i = 0; i < 200; i++) {
+          if (((await tx`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted`)[0].n as number) > 0) break;
+          await Bun.sleep(25);
+        }
+        committedFirst = ((await tx`SELECT count(*)::int AS n FROM thoughts WHERE id = ${lockFamily[1].id}::uuid`)[0].n as number) === 1;
+      });
+    } finally {
+      await holder.close();
+    }
+    const lockedResult = pending ? await pending : null;
+    assert(committedFirst && lockedResult?.outcome === "inserted" && lockedResult.support?.ok === true && await namesHead(lockFamily[1].id, lockFamily[0].id, INGEST_ACTOR.name),
+      `the importer's part row is committed, read by another session, while its support record waits on the supersession lock; written once the lock is let go, as the importer (${committedFirst}; ${JSON.stringify(lockedResult?.support)})`);
 
-  await store.close();
-  for (const id of ids) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+    // Order B: the sync first.
+    const issueB: LinearIssue = { ...issue, identifier: "SMD-90040", title: "Sync first", description: "## Update 2026-09-20 (In Review)\n\nMerged.", updatedAt: "2026-09-22T03:00:00.000Z" };
+    const sB = await sync(issueB);
+    const headB = await holderOf("SMD-90040");
+    const partB = await holderOf("SMD-90040#update-2026-09-20-in-review");
+    assert(sB.outcome === "captured" && sB.derived?.captured === 1 && calls.join(",") === "embed,tags,embed,tags" && typeof headB === "string" && typeof partB === "string" && partB !== headB, `the sync captures the ticket and its section, each with a vector and tags (${sB.outcome}; ${JSON.stringify(sB.derived)})`);
+    ids.push(headB!, partB!);
+    const partBRow = (await sql`SELECT metadata, derived_from FROM thoughts WHERE id = ${partB}::uuid`)[0];
+    assert(JSON.stringify(partBRow.derived_from) === JSON.stringify([headB]) && partBRow.metadata.type === "observation" && partBRow.metadata.source === "linear" && partBRow.metadata.issue === undefined, `…the part derived_from the sync's ticket row, an observation, no row claim (${JSON.stringify(partBRow.derived_from)})`);
+    assert(await namesHead(partB!, headB!, SYNC_ACTOR) && (await supportsOf(partB!)).length === 1 && (await supportsOf(headB!)).length === 0,
+      `…and its support record names the sync's ticket row, derived_from in set 1, complete, written as the sync; the ticket's row has none (${JSON.stringify(await supportsOf(partB!))})`);
+    const famB = docsOf(corpusIngested(dumpOf(issueB, await dbNow())));
+    const heldB: string[] = [];
+    for (const d of famB) heldB.push((await upsertRecord(sql, d, "test-live@sections3")).outcome);
+    assert(heldB.join(",") === "held,held" && (await sql`SELECT count(*)::int AS c FROM thoughts WHERE id IN (${famB[0].id}::uuid, ${famB[1].id}::uuid)`)[0].c === 0, `the dump for that ticket is held for the ticket AND its part, no row on either dump id (${heldB.join(",")})`);
+    const sB2 = await sync(issueB);
+    assert(sB2.outcome === "unchanged" && sB2.derived?.unchanged === 1 && calls.length === 0, `and the sync again reads both unchanged (${sB2.outcome}; ${JSON.stringify(sB2.derived)})`);
+    assert((await supportsOf(partB!)).length === 1 && await namesHead(partB!, headB!, SYNC_ACTOR), "…its support record, sent again, unchanged: no second record");
+    // A section standing with no record (written before SMD-3896 PR 3; here its record closed raw, 173's one admitted
+    // change) gains one on the sync's next visit, unchanged as the section is.
+    await sql`UPDATE thought_facets SET valid_until = now() WHERE thought_id = ${partB!}::uuid AND kind = 'support' AND valid_until IS NULL`;
+    const sB3 = await sync(issueB);
+    assert(sB3.derived?.unchanged === 1 && calls.length === 0 && (await supportsOf(partB!)).length === 2 && await namesHead(partB!, headB!, SYNC_ACTOR),
+      `…and a section with no standing record gains one on the sync's next visit, the section unchanged and no model call (${JSON.stringify(sB3.derived)}; ${JSON.stringify((await supportsOf(partB!)).map((r) => r.standing))})`);
+
+    await store.close();
+    for (const id of ids) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+  })();
 }
 
 if (want("23b")) {
@@ -25110,7 +25783,7 @@ if (want("23b")) {
 // ── 24. Migration 054 — resolve_agent under a held key row ──────────────────
 //
 // db/test-schema.ts [49] holds the sequential half: which lookups write the
-// row. This is the concurrent half, which PGlite's single session cannot run.
+// row. This is the concurrent half, which test-schema's brains, one connection each, cannot run.
 // Each lookup runs on its own connection under a lock_timeout, as the server's
 // store runs it (250 ms, SMD-2072); a case that must wait for a commit sets it
 // to 5 s, which also bounds a lock that never released. The holder is a second
@@ -25349,6 +26022,223 @@ if (want("23e")) {
     rmSync(vault, { recursive: true, force: true });
     await watch.close();
   }
+}
+
+if (want("23f")) {
+  console.log("\n[23f] A parent's children, through board-sync's own writer on a real Postgres (SMD-5218): a synced parent names a claimed sub-issue board-sync never took in (no project) as parent_of, so claimed_neighbours lists it as the parent's child; a child both rows name is one neighbour; the row's children facet is the census's to compare; a child moved away is closed on the parent's next write and no longer read as its child");
+  const { store, sync } = syncHarness(15);
+  const watch = new SQL({ url: URL_!, max: 1 });
+  const ISSUES = ["SMD-90701", "SMD-90702", "SMD-90703"];
+  const actor = { name: "live-23f-agent", via: "test-live" } as never;
+  const issueOf = (n: number, at: string, extra: Partial<LinearIssue> = {}): LinearIssue =>
+    ({ ...SAMPLE_ISSUE, identifier: `SMD-${n}`, title: `[23f] ticket ${n}`, description: "The synced text.", project: null, labels: { nodes: [] }, state: { name: "Backlog", type: "backlog" }, parent: null, updatedAt: at, ...extra });
+  const neighboursOf = async (key: string) => {
+    const got = await store.claimedNeighbours([key], { known: true });
+    return { of: got.neighbours.filter((n) => n.of === key).map((n) => `${n.key}:${n.relation}`).join(" "), known: got.known.includes(key) };
+  };
+  const linksOf = async (key: string) => ((await watch`
+    SELECT f.payload->>'relation' || '=' || (f.payload->>'target') || CASE WHEN f.valid_until IS NULL THEN '' ELSE ' (closed)' END AS l
+      FROM thought_facets f JOIN thought_sources s ON s.thought_id = f.thought_id AND s.system = 'linear' AND s.identity = ${key}
+     WHERE f.kind = 'link' AND f.payload->>'relation' IN ('parent_of', 'child_of') ORDER BY 1`) as { l: string }[]).map((r) => r.l).join(" ");
+  const facetOf = async (key: string) => ((await watch`SELECT t.metadata->'children' AS c FROM thoughts t WHERE t.id = source_thought('linear', ${key})`) as { c: unknown }[])[0]?.c;
+  try {
+    // The parent, in a synced project, with two sub-issues: SMD-90702 never taken in (no project), SMD-90703 synced,
+    // its own row naming the parent too. Each claimed.
+    await sync(issueOf(90701, "2026-12-15T01:00:00.000Z", { children: { nodes: [{ identifier: "SMD-90703" }, { identifier: "SMD-90702" }] } }));
+    await sync(issueOf(90703, "2026-12-15T01:00:00.000Z", { parent: { identifier: "SMD-90701" } }));
+    const claims = [await store.claimWork({ issue: "SMD-90702", actor }), await store.claimWork({ issue: "SMD-90703", actor })];
+    const first = await neighboursOf("SMD-90701");
+    assert(claims.every((c) => c.outcome === "claimed") && first.known && first.of === "SMD-90702:child SMD-90703:child",
+      `claimed_neighbours of the synced parent lists the claimed sub-issue board-sync never took in as its child, and the one both rows name once (${first.of}; known ${first.known})`);
+    const facet = await facetOf("SMD-90701"), links = await linksOf("SMD-90701");
+    assert(JSON.stringify(facet) === JSON.stringify(["SMD-90702", "SMD-90703"]) && links === "parent_of=SMD-90702 parent_of=SMD-90703",
+      `the parent's row holds a parent_of link per child and the children facet the census compares, in one order (${JSON.stringify(facet)}; ${links})`);
+    const fromChild = await neighboursOf("SMD-90703");
+    assert(fromChild.of === "", `from the synced child, its parent holds no claim and its sibling is no neighbour (${fromChild.of || "none"})`);
+
+    // SMD-90702 moved to another parent: Linear lists the parent without it, and the pass writes the parent again.
+    await sync(issueOf(90701, "2026-12-15T02:00:00.000Z", { children: { nodes: [{ identifier: "SMD-90703" }] } }));
+    const moved = await neighboursOf("SMD-90701"), movedLinks = await linksOf("SMD-90701");
+    assert(moved.of === "SMD-90703:child" && movedLinks === "parent_of=SMD-90702 (closed) parent_of=SMD-90703" && JSON.stringify(await facetOf("SMD-90701")) === JSON.stringify(["SMD-90703"]),
+      `a child moved away: its parent_of is closed (history kept) and it is no longer the parent's child; the other stays (${moved.of}; ${movedLinks})`);
+  } finally {
+    await watch`UPDATE work_claims SET released_at = now(), released_by = 'test-live', release_reason = '[23f]' WHERE issue IN ${watch(ISSUES)} AND released_at IS NULL`;
+    await watch.close();
+    await store.close();
+  }
+}
+
+if (want("23g")) {
+  console.log("\n[23g] The dated sections' support records through the two writers' mains (SMD-3896 PR 3 review pass 1), on a database of their own with Linear's API answered by a stand-in: board-sync's pass writes each section's record as board-sync and counts them in its report, unchanged on the next pass; on a brain without record_support it says so once at its start and sends none; a refusal is said for each section and counted; a fault every section meets is said once, counted in the report under --quiet too, and fails no pass; the importer's main writes the parts' records as the importer and counts them, and a fault is said once, counted, the import going on. Review pass 2: each child reads no .env file and has every fetch but Linear's refused; the importer's refusal said for each part and counted with its code; two passes in one --trigger process each counting its own and saying the fault once");
+  await (async () => {
+    const db = "ob1_mains_23g";
+    const urlOf = (name: string) => { const u = new URL(URL_!); u.pathname = `/${name}`; return u.toString(); };
+    const url = urlOf(db);
+    const dir = mkdtempSync(join(tmpdir(), "ob1-23g-"));
+    await sql.unsafe(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`);
+    await sql.unsafe(`CREATE DATABASE ${db}`);
+    const scratch = new SQL({ url, max: 1 });
+    try {
+      // Linear's API as a preload in every child: the census, the issues and the initiative from a board file the
+      // section rewrites between passes; every other fetch refused, naming its URL (review pass 2: one passed through,
+      // and with a checkout's deploy/.env naming a model the children sent the test's text to it).
+      const boardFile = join(dir, "board.json"), shim = join(dir, "linear-shim.ts");
+      writeFileSync(shim, `import { readFileSync } from "node:fs";
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  if (!url.startsWith("https://api.linear.app/")) throw new TypeError("[23g]'s stand-in refuses " + url + ": only Linear's API is answered here");
+  const body = JSON.parse(String(init?.body ?? "{}")) as { query: string; variables?: Record<string, unknown> };
+  const issues = JSON.parse(readFileSync(${JSON.stringify(boardFile)}, "utf8")) as { identifier: string; updatedAt: string; project: { name: string }; state: { name: string } }[];
+  const ok = (data: unknown) => new Response(JSON.stringify({ data }), { status: 200, headers: { "content-type": "application/json" } });
+  if (body.query.includes("initiatives(")) return ok({ initiatives: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ name: "Mains 23g", projects: { pageInfo: { hasNextPage: false }, nodes: [{ id: "p-23g", name: "Mains — 23g" }] } }] } });
+  if (body.query.includes("issues(first:")) return ok({ issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: issues.map((i) => ({ identifier: i.identifier, updatedAt: i.updatedAt, trashed: false, project: { name: i.project.name }, state: { name: i.state.name }, labels: { nodes: [] }, children: { pageInfo: { hasNextPage: false }, nodes: [] } })) } });
+  if (body.query.includes("issue(id:")) {
+    const by = new Map(issues.map((i) => [i.identifier, i]));
+    const data: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(body.variables ?? {})) data["a" + k.slice(1)] = by.get(String(v)) ?? null;
+    return ok(data);
+  }
+  return new Response(JSON.stringify({ errors: [{ message: "23g: no such query" }] }), { status: 200 });
+}) as typeof fetch;
+`);
+      /** `n` tickets from `first`, two dated sections each, their text carrying `edit`. */
+      const board = (first: number, n: number, edit: string, stamp: string): LinearIssue[] => Array.from({ length: n }, (_, t) => {
+        const id = `SMD-${first + t}`;
+        return { ...SAMPLE_ISSUE, identifier: id, title: `Mains ticket ${t}`, url: `https://linear.app/x/issue/${id}/mains`, createdAt: "2026-11-01T00:00:00.000Z", updatedAt: stamp,
+          description: `## Problem\n\nTicket ${t}'s plan, zq23g.\n\n## Update 2026-11-10 (first)\n\nTicket ${t} began${edit}.\n\n## Update 2026-11-11 (second)\n\nTicket ${t} went on${edit}.`,
+          project: { id: "p-23g", name: "Mains — 23g" }, labels: { nodes: [] }, children: { nodes: [] }, relations: { nodes: [] }, inverseRelations: { nodes: [] }, dueDate: null } as LinearIssue;
+      });
+      // No .env file is read (review pass 2): run from a checkout whose deploy/.env names a model, a child filled its
+      // unset knobs from it, as board-sync's spawn in [37] is kept from doing.
+      const env = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", LINEAR_API_KEY: "lin_api_23g", OB1_BACKGROUND_SLOTS: "off", OB1_ENV_FILES: "off", OB1_LLM_BASE_URL: "https://fake-provider.invalid/v1" };
+      /** A child as every row runs it: no .env file read, and Linear's stand-in preloaded. */
+      const child = (args: string[]) => Bun.spawn(["bun", "--no-env-file", "--preload", shim, ...args], { cwd: HERE, env, stdout: "pipe", stderr: "pipe" });
+      const run = async (args: string[]) => {
+        const p = child(args);
+        const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+        return { code, stdout, stderr };
+      };
+      const syncArgs = (more: string[]) => ["sync-linear.ts", "--url", url, "--initiative", "Mains 23g", "--allow-refused", ...more];
+      const sync = (issues: LinearIssue[], ...more: string[]) => { writeFileSync(boardFile, JSON.stringify(issues)); return run(syncArgs(more)); };
+      const importDump = async (issues: LinearIssue[]) => {
+        const at = (await scratch`SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS t`)[0].t as string;
+        const file = join(dir, "dump.json");
+        writeFileSync(file, JSON.stringify(issues.map((i) => dumpOf(i, at))));
+        return run(["ingest-records.ts", "--url", url, "--source", "linear", "--linear", file, "--allow", "linear:corpus"]);
+      };
+      /** The support records standing on the scratch brain, by writer. */
+      const standing = async () => Object.fromEntries(((await scratch`SELECT payload->'writer'->>'name' AS w, count(*)::int AS n FROM thought_facets WHERE kind = 'support' AND valid_until IS NULL AND superseded_by IS NULL GROUP BY 1`) as { w: string; n: number }[]).map((r) => [r.w, r.n]));
+      const count = (text: string, re: RegExp) => text.split("\n").filter((l) => re.test(l)).length;
+      const said = (r: { code: number; stdout: string; stderr: string }) => `exit ${r.code}: ${(r.stdout + r.stderr).trim().split("\n").filter((l) => /support|173|errors:/.test(l)).slice(0, 4).join(" | ").slice(0, 400)}`;
+
+      const migrated = await run(["migrate.ts", "--url", url]);
+      assert(migrated.code === 0, `the scratch brain is migrated (exit ${migrated.code}: ${migrated.stderr.trim().slice(-200)})`);
+
+      // Each child as the rows below run it reads no .env file, and its fetch to anything but Linear's API is refused,
+      // naming the URL (review pass 2), so a checkout's model is never sent the test's text.
+      const probeFile = join(dir, "probe.ts");
+      writeFileSync(probeFile, `const said = await fetch("https://model.invalid/v1/embeddings", { method: "POST", body: "{}" }).then(() => "answered", (e: Error) => "refused: " + e.message);
+console.log(said + " | env files " + process.env.OB1_ENV_FILES);
+`);
+      const probe = await run([probeFile]);
+      assert(probe.code === 0 && probe.stdout.trim() === "refused: [23g]'s stand-in refuses https://model.invalid/v1/embeddings: only Linear's API is answered here | env files off",
+        `a child reads no .env file, and its fetch to a model's URL is refused by the stand-in, naming the URL (exit ${probe.code}: ${(probe.stdout + probe.stderr).trim().slice(0, 300)})`);
+
+      /**
+       * A --trigger run, as the coordinator keeps board-sync: SIGWINCH (its trigger) sent while the process waits after
+       * a pass, until the next begins; SIGTERM once `passes` passes are done. 90 s at most, then killed.
+       */
+      const triggered = async (args: string[], passes: number) => {
+        const p = child(args);
+        const stderr = new Response(p.stderr).text();
+        const reader = p.stdout.getReader(), decoder = new TextDecoder();
+        let stdout = "", ended = false;
+        const done = () => (stdout.match(/^  done \(/gm) ?? []).length;
+        // Waiting after a pass: nothing written since its "done" line (the next pass's first is its "▸" stamp). A trigger
+        // that lands before the wait is let go, so it is sent again until the next pass writes.
+        const poke = setInterval(() => {
+          const n = done();
+          if (n > 0 && n < passes && stdout.slice(stdout.lastIndexOf("\n  done (") + 1).split("\n").length <= 2) p.kill("SIGWINCH");
+        }, 200);
+        const until = Date.now() + 90_000;
+        try {
+          for (;;) {
+            const r = await Promise.race([reader.read(), Bun.sleep(Math.max(0, until - Date.now())).then(() => null)]);
+            if (r === null) { p.kill("SIGKILL"); break; }
+            if (r.done) break;
+            stdout += decoder.decode(r.value, { stream: true });
+            if (!ended && done() >= passes) { ended = true; p.kill("SIGTERM"); }
+          }
+        } finally {
+          clearInterval(poke);
+        }
+        return { code: await p.exited, stdout, stderr: await stderr };
+      };
+
+      // board-sync: the first pass writes each section's record as board-sync and counts them; the next, unchanged.
+      const SYNCED = 92301, IMPORTED = 92311;
+      const first = await sync(board(SYNCED, 3, "", "2026-12-01T00:00:00.000Z"));
+      assert(first.code === 0 && /sections \(dated, as their own thoughts\): captured 6 /.test(first.stdout) && /\n  sections' support records \(SMD-3896\): written 6\n/.test(first.stdout) && JSON.stringify(await standing()) === JSON.stringify({ [SYNC_ACTOR]: 6 }),
+        `board-sync's main writes each dated section's support record as board-sync, the pass report counting them (${said(first)}; ${JSON.stringify(await standing())})`);
+      const again = await sync(board(SYNCED, 3, "", "2026-12-01T00:00:00.000Z"), "--full");
+      assert(again.code === 0 && /\n  sections' support records \(SMD-3896\): unchanged 6\n/.test(again.stdout) && JSON.stringify(await standing()) === JSON.stringify({ [SYNC_ACTOR]: 6 }),
+        `…and a --full pass over the same sections finds each record unchanged, writing none (${said(again)})`);
+
+      // A brain without record_support: said once, at the start, with the restart it needs; no section sends one.
+      await scratch.unsafe(`ALTER FUNCTION record_support(uuid, jsonb) RENAME TO record_support_away`);
+      let away: Awaited<ReturnType<typeof run>>;
+      try {
+        away = await sync(board(SYNCED, 3, " (edited)", "2026-12-02T00:00:00.000Z"), "--full");
+      } finally {
+        await scratch.unsafe(`ALTER FUNCTION record_support_away(uuid, jsonb) RENAME TO record_support`);
+      }
+      assert(away.code === 0 && /updated 6 /.test(away.stdout) && count(away.stderr, /migration 173 is not applied on this brain: .* board-sync is restarted/) === 1 && !/support record/.test(away.stdout + away.stderr.replace(/.*migration 173 is not applied.*/, "")),
+        `on a brain without record_support, board-sync says once at its start that the sections land without records until 173 is applied and it is restarted, and no section sends one (${said(away)})`);
+
+      // The importer's main: each part's record as the importer, counted in its last lines.
+      const imported = await importDump(board(IMPORTED, 2, "", "2026-12-01T00:00:00.000Z"));
+      assert(imported.code === 0 && /support records of the derived parts \(SMD-3896, as ingest-records\): written 4\n/.test(imported.stdout) && (await standing())["ingest-records"] === 4,
+        `the importer's main writes each derived part's record as the importer, its last lines counting them (${said(imported)}; ${JSON.stringify(await standing())})`);
+
+      // A refusal is the record's own: said for each section, and counted in the report.
+      await scratch.unsafe(`CREATE OR REPLACE FUNCTION record_support(p_thought_id uuid, p_record jsonb) RETURNS jsonb LANGUAGE sql AS $f$ SELECT '{"ok": false, "error": "CONCURRENT_RECORD"}'::jsonb $f$`);
+      const refused = await sync(board(SYNCED, 3, " (refused)", "2026-12-03T00:00:00.000Z"), "--full");
+      assert(refused.code === 0 && count(refused.stdout, /: its support record was not written \(CONCURRENT_RECORD\); the section stands$/) === 6 && /\n  sections' support records \(SMD-3896\): refused CONCURRENT_RECORD 6\n/.test(refused.stdout) && !/errors:/.test(refused.stdout),
+        `a refused section record is said for each section and counted in the pass report, the pass not failing (${said(refused)})`);
+      // The importer's main, its parts' records refused: said for each part and counted under the code (review pass 2).
+      const importRefused = await importDump(board(IMPORTED, 2, " (refused)", "2026-12-03T00:00:00.000Z"));
+      assert(importRefused.code === 0 && count(importRefused.stderr, /^  support: .*'s support record was not written \(CONCURRENT_RECORD\); its row stands$/) === 4
+          && /support records of the derived parts \(SMD-3896, as ingest-records\): refused CONCURRENT_RECORD 4\n/.test(importRefused.stdout),
+        `…and the importer's main, its parts' records refused, says so for each part and counts them as refused with the code (${said(importRefused)})`);
+
+      // A fault every section meets alike (a role without the support group: record_support raises 42501): said once a
+      // pass, with the count, in the report under --quiet too, and the pass does not fail.
+      await scratch.unsafe(`CREATE OR REPLACE FUNCTION record_support(p_thought_id uuid, p_record jsonb) RETURNS jsonb LANGUAGE plpgsql AS $f$ BEGIN RAISE EXCEPTION 'permission denied for function record_support' USING ERRCODE = '42501'; END $f$`);
+      const quiet = await sync(board(SYNCED, 3, " (quiet)", "2026-12-04T00:00:00.000Z"), "--full", "--quiet");
+      const loud = await sync(board(SYNCED, 3, " (loud)", "2026-12-05T00:00:00.000Z"), "--full");
+      const FAULT = /sections' support records \(SMD-3896\): not written no_support_grant 6 — not written \(UNAVAILABLE: no_support_grant\): permission denied for function record_support; the sections stand\n/;
+      assert(quiet.code === 0 && FAULT.test(quiet.stdout) && !/its support record/.test(quiet.stdout + quiet.stderr) && !/errors:/.test(quiet.stdout)
+          && loud.code === 0 && FAULT.test(loud.stdout) && count(loud.stdout, /: its support record was not written \(UNAVAILABLE: no_support_grant\): permission denied for function record_support; the section stands \(said once a pass/) === 1 && !/errors:/.test(loud.stdout),
+        `a fault every section meets is said once a pass and counted in the report, under --quiet too, and fails no pass (${said(quiet)} || ${said(loud)})`);
+      // Two passes in one process, as the coordinator's --trigger runs them (review pass 2): each pass's report counts
+      // its own sections, and the fault is said once in each.
+      writeFileSync(boardFile, JSON.stringify(board(SYNCED, 3, " (loud)", "2026-12-05T00:00:00.000Z")));
+      const twice = await triggered(syncArgs(["--full", "--trigger"]), 2);
+      const REPORT = new RegExp(FAULT.source, "g");
+      assert(twice.code === 0 && count(twice.stdout, /^  done \(/) === 2 && (twice.stdout.match(REPORT) ?? []).length === 2
+          && count(twice.stdout, /: its support record was not written \(UNAVAILABLE: no_support_grant\): .* \(said once a pass/) === 2,
+        `two passes in one --trigger process: each pass's report counts its own 6 sections, and the fault is said once in each (exit ${twice.code}: ${count(twice.stdout, /^  done \(/)} passes; ${twice.stdout.split("\n").filter((l) => /support record/.test(l)).map((l) => l.trim().slice(0, 90)).join(" | ").slice(0, 500)})`);
+      // The importer's main meeting the same fault: said once, every part counted, the import going on.
+      const importFault = await importDump(board(IMPORTED, 2, " (fault)", "2026-12-04T00:00:00.000Z"));
+      assert(importFault.code === 0 && /inserted 0  updated 6 /.test(importFault.stdout) && count(importFault.stderr, /^  support: .*'s support record was not written \(UNAVAILABLE: no_support_grant\)/) === 1
+          && /support records of the derived parts \(SMD-3896, as ingest-records\): not written no_support_grant 4\n/.test(importFault.stdout),
+        `…and the importer's main, meeting it, says it once, counts every part, and imports every record (${said(importFault)})`);
+    } finally {
+      await scratch.close();
+      rmSync(dir, { recursive: true, force: true });
+      await sql.unsafe(`DROP DATABASE IF EXISTS ${db} WITH (FORCE)`);
+    }
+  })();
 }
 
 if (want("24")) {
@@ -25596,7 +26486,7 @@ await sql.close();
 
 if (want("25")) {
   console.log("\n[25] Migration 055's payload backfill under two connections: a second pass beside a held one skips what the first filled and counts only its own; the derivation of a capture whose update was stamped before it by an older transaction reads that update (SMD-2115)");
-  // PGlite is one connection, so test-schema [51] cannot hold what the
+  // A schema-suite brain is one connection, so test-schema [51] cannot hold what the
   // header promises of two passes at once — the fill's re-read under the row
   // lock (`NOT COALESCE(a.diff ? 'content', false)`) is what makes the second
   // pass skip rather than trip the gate's "nothing is filled" (run-it, first
@@ -26043,6 +26933,12 @@ if (want("26")) {
         port: 0,
         hostname: "127.0.0.1",
         async fetch(req) {
+          // The mode as the call arrives, and the only one it answers by. A "slow" call sleeps 2.5 s, past its run's 1 s
+          // OB1_LLM_TIMEOUT: by the time it wakes its run may have exited and the next case set its own mode, and a read of
+          // `mode` then could take the one-shot "half" answer meant for the next run's first call (SMD-5269). A one-shot
+          // mode ("half", "flaky") is spent in the same step it is read, so two calls arriving together never both take it.
+          const asked = mode;
+          if (asked === "half" || asked === "flaky") mode = "answer";
           const body = (await req.json()) as { messages?: { content?: string }[] };
           bodies.push(body as Record<string, unknown>);
           prompts.push(String(body.messages?.at(-1)?.content ?? ""));
@@ -26052,24 +26948,18 @@ if (want("26")) {
             await act();
           }
           // A provider's error body that would forge report lines: carriage returns are line ends in markdown.
-          if (mode === "refuse") return new Response(`bad request\r# zq3 forged heading\r---\r**Safety:** zq3 forged <img src=x> [x](javascript:x) ${String.fromCharCode(27)}[31m`, { status: 400 });
-          if (mode === "number") return Response.json({ choices: [{ message: { content: 7 } }] });
-          if (mode === "null") return new Response("null", { headers: { "content-type": "application/json" } });
-          if (mode === "slow") await Bun.sleep(2500);
+          if (asked === "refuse") return new Response(`bad request\r# zq3 forged heading\r---\r**Safety:** zq3 forged <img src=x> [x](javascript:x) ${String.fromCharCode(27)}[31m`, { status: 400 });
+          if (asked === "number") return Response.json({ choices: [{ message: { content: 7 } }] });
+          if (asked === "null") return new Response("null", { headers: { "content-type": "application/json" } });
+          if (asked === "slow") await Bun.sleep(2500);
           // Prose once, then the answer: some answers unreadable, not every one.
-          if (mode === "half") {
-            mode = "answer";
-            return Response.json({ choices: [{ message: { content: "I could not find any issues worth naming." } }] });
-          }
-          if (mode === "cut") return Response.json({ choices: [{ message: { content: '{"contradictions": [{"refs": ["t1", "t2"], "issue": "cut sh' }, finish_reason: "length" }] });
+          if (asked === "half") return Response.json({ choices: [{ message: { content: "I could not find any issues worth naming." } }] });
+          if (asked === "cut") return Response.json({ choices: [{ message: { content: '{"contradictions": [{"refs": ["t1", "t2"], "issue": "cut sh' }, finish_reason: "length" }] });
           // Transient every time: the retries run out (review pass 8, mutant).
-          if (mode === "down") return new Response("busy", { status: 503 });
+          if (asked === "down") return new Response("busy", { status: 503 });
           // Transient once: a 503, then the answer.
-          if (mode === "flaky") {
-            mode = "answer";
-            return new Response("busy", { status: 503 });
-          }
-          if (mode === "refs") {
+          if (asked === "flaky") return new Response("busy", { status: 503 });
+          if (asked === "refs") {
             return Response.json({ choices: [{ message: { content: JSON.stringify({ stale_facts: [
               { refs: [2], issue: "zq3 two" }, { refs: ["3"], issue: "zq3 three" }, { refs: ["T4"], issue: "zq3 four" },
               { refs: [" t5 "], issue: "zq3 five" }, { thought_ids: ["t6"], issue: "zq3 six" }, { refs: ["t7"], issue: 7 }, { refs: ["t8"], issue: "y".repeat(300) },
@@ -26077,7 +26967,7 @@ if (want("26")) {
               { refs: ["t11"], issue: `zq3 tag${String.fromCodePoint(0xe0049, 0xe0047, 0xe004e)}` }, { refs: ["t12"], issue: `zq3 key wc_${"a1".repeat(32)}` },
             ] }) } }] });
           }
-          const content = mode === "prose" ? "I could not find any issues worth naming."
+          const content = asked === "prose" ? "I could not find any issues worth naming."
             : "```json\n" + JSON.stringify({
               contradictions: [{ refs: ["t1", "t2"], issue: `zq3 <i>conflict</i> \`x\` ${"z".repeat(400)}`, suggested_action: "merge them" }],
               stale_facts: [{ refs: [2, "t2", "t77"], issue: "zq3 old news" }],
@@ -26554,7 +27444,7 @@ if (want("26")) {
 }
 
 if (want("28")) {
-  console.log("\n[28] Migration 060 on a real server: the windowed capture and an edit with windows append then project (PGlite cannot drive the chunk INSERT); two identical captures racing serialise on the fingerprint lock into one row and one event; a fold's replay on one connection beside a live capture on another; a delete racing the successor's edit (SMD-2116)");
+  console.log("\n[28] Migration 060 on a real server: the windowed capture and an edit with windows append then project, through Bun.sql (test-schema [56] drives them on node-postgres); two identical captures racing serialise on the fingerprint lock into one row and one event; a fold's replay on one connection beside a live capture on another; a delete racing the successor's edit (SMD-2116)");
   // Its own pool: the section before closes the shared one.
   const sql = new SQL({ url: URL_, max: 4 });
   await sql`DELETE FROM thoughts`;
@@ -26589,9 +27479,8 @@ if (want("28")) {
   const connB = new SQL({ url: URL_, max: 1 });
   let releaseA: () => void = () => {};
   const held = new Promise<void>((resolve) => { releaseA = resolve; });
-  let aResult: Cap | undefined, aPid = 0;
+  let aResult: Cap | undefined;
   const aDone = connA.begin(async (tx: SQL) => {
-    aPid = Number((await tx`SELECT pg_backend_pid() AS pid`)[0].pid);
     aResult = ((await tx`SELECT upsert_thought('060 live: the same text twice', ${{ metadata: { source: "mcp" }, actor: ACTOR, embedding_model: MODEL }}::jsonb, ${unit(5)}::vector) AS r`) as { r: Cap }[])[0].r;
     await held;
   });
@@ -26751,7 +27640,7 @@ if (want("28")) {
 
 if (want("27")) {
   console.log("\n[27] search_thoughts_current against a hand oracle on real Postgres: ties in score go to the current row, then to the hybrid's order, whichever order the join hands the rows over in (migration 059, SMD-2255)");
-  // test-schema [55] holds the rule under PGlite, whose small plans hand the
+  // test-schema [55] holds the rule on a small brain, whose small plans hand the
   // window to the final sort in the hybrid's order, so a tie-break by that
   // order is invisible there (review pass 1: dropping it survived [55]). Here
   // the join order is PostgreSQL's own. The fixture ties on purpose: four far
@@ -27844,7 +28733,7 @@ if (want("29")) {
 }
 
 if (want("30")) {
-  console.log("\n[30] Migration 061 on a real server: the windowed capture's lineage (PGlite cannot drive the chunk INSERT) — the 4-argument form records the chunk set from the envelope's recipe, or the label alone marked undeclared; an edit with windows replaces the row under 'edit' at the new text, an edit without windows drops it, a re-capture under another label drops it with the windows (022); lineage.ts's recipe builder is the one spelling the server sends (SMD-1731)");
+  console.log("\n[30] Migration 061 on a real server: the windowed capture's lineage, through Bun.sql with lineage.ts's recipe (test-schema [57] drives the SQL) — the 4-argument form records the chunk set from the envelope's recipe, or the label alone marked undeclared; an edit with windows replaces the row under 'edit' at the new text, an edit without windows drops it, a re-capture under another label drops it with the windows (022); lineage.ts's recipe builder is the one spelling the server sends (SMD-1731)");
   // Its own pool, as [28] has: the sections before close the shared one.
   const sql = new SQL({ url: URL_, max: 2 });
   await sql`DELETE FROM thoughts`;
@@ -28504,29 +29393,8 @@ if (want("33")) {
       `a DELETE of a keyed row and a plain superseded one, paused between its firing and its cascade's, holds the plain row's pointer bucket already: a status write of a row sharing that bucket waits on it (class 22562) and both commit, no deadlock, no drift (${errors || "clean"})`);
   }
 
-  // One statement that deletes a thought and updates its successor — a
-  // writable CTE, and a MERGE — lists the successor twice on the UPDATE's
-  // side, once from the statement (moving it to G-5, where it must become the
-  // head) and once from the cascade that nulls its pointer (fourth review
-  // pass: a filter on each side dropped the pair that shows the move). The
-  // MERGE is here, on real PostgreSQL, because PGlite's 17.5 leaves the
-  // MERGE's own UPDATE rows out of the transition table when a cascade updates
-  // them too (16.15 and 17.8 do not).
-  const moved: string[] = [];
-  for (const shape of ["cte", "merge"]) {
-    const t = await row(`[33] ${shape} T, deleted`, { kind: "race2256", issue: `G-7-${shape}` });
-    const sRow = await row(`[33] ${shape} S, T's successor`, { kind: "race2256", issue: `G-2-${shape}` });
-    await db`UPDATE thoughts SET supersedes = ${t}::uuid WHERE id = ${sRow}::uuid`;
-    await row(`[33] ${shape} B, G-5's older row`, { kind: "race2256", issue: `G-5-${shape}`, status_type: "started", linear_updated_at: "2026-09-01" });
-    const patch = { issue: `G-5-${shape}`, status_type: "canceled", linear_updated_at: "2026-09-02" };
-    if (shape === "cte") await db`WITH d AS (DELETE FROM thoughts WHERE id = ${t}::uuid RETURNING id) UPDATE thoughts SET metadata = metadata || ${patch}::jsonb WHERE id = ${sRow}::uuid`;
-    else await db`MERGE INTO thoughts x USING (VALUES (${t}::uuid, 'delete'), (${sRow}::uuid, 'update')) v(id, op) ON x.id = v.id
-                  WHEN MATCHED AND v.op = 'delete' THEN DELETE WHEN MATCHED THEN UPDATE SET metadata = x.metadata || ${patch}::jsonb`;
-    const h = await head(`G-5-${shape}`);
-    moved.push(`${shape}: head ${h?.id === sRow ? "S" : h?.id}, drift ${await drift()}`);
-  }
-  assert(moved.every((m) => /head S, drift 0$/.test(m)),
-    `a writable CTE and a MERGE that delete a thought and update its successor into another ticket leave that ticket's head the successor and no drift (${moved.join("; ")})`);
+  // The statement that deletes a thought and updates its successor — a writable CTE, and a MERGE — is test-schema
+  // [62]'s since SMD-5549: one connection shows it, and PGlite's MERGE fault, which held it here, is gone.
 
   // A ticket write on a brain of twenty thousand thoughts, five thousand of
   // them superseding another, reads a handful of rows: its keys are index
@@ -28568,7 +29436,7 @@ if (want("33")) {
     `a ticket's status write and a pointer write on twenty thousand thoughts, five thousand of them pointers (${pointers}), scan neither thoughts nor the five thousand superseders and read a handful of rows (thoughts ${th.rows}, superseders ${sb.rows}, heads ${hd.rows}; scans ${th.scans}/${sb.scans}/${hd.scans}), and no drift`);
 
   await db`DELETE FROM thoughts WHERE metadata->>'kind' = 'race2256'`;
-  const [left] = await db`SELECT (SELECT count(*)::int FROM ob1_node_projection_drift()) AS drift, (SELECT count(*)::int FROM ob1_ticket_head WHERE issue IN ('R-1', 'A-1', 'D-1', 'M-1', 'M-2') OR issue LIKE 'G-%') AS heads`;
+  const [left] = await db`SELECT (SELECT count(*)::int FROM ob1_node_projection_drift()) AS drift, (SELECT count(*)::int FROM ob1_ticket_head WHERE issue IN ('R-1', 'A-1', 'D-1', 'M-1', 'M-2')) AS heads`;
   assert(suiteDrift === 0 && left.drift === 0 && left.heads === 0,
     `every section this run ran before this one left the projection exact (${suiteDrift}), and deleting this section's rows takes their heads with them (${left.heads} left, drift ${left.drift})`);
   await db.close();
@@ -31281,6 +32149,33 @@ if (want("38")) {
     // extract is the one whose priorities go stale (review pass 1).
     assert(lines.some((l) => /^ {2}\[priority review\] \d+ found, \d+ still standing, \d+ moot, \d+ held back by a decision; \d+ pending$/.test(l)),
       `a one-shot run that finds no work still runs the priority review at its first read (${lines.filter((l) => /priority review/.test(l)).map((l) => l.trim()).join(" | ") || "no review line"})`);
+    // The window pass runs at an idle read too (SMD-2011): a pointer written queues the thought it names, and a
+    // one-shot's first read closes that thought's window, said in a [windows] line, its event marked background and
+    // carrying no key's name. The pointer is written and put back under a background actor, so it is no live write.
+    {
+      const background = async (text: string, ...params: string[]) => sql.begin(async (tx) => {
+        await tx`SELECT set_config('ob1.actor', ${JSON.stringify({ name: "op-sleep-windows", background: "test" })}, true)`;
+        await tx.unsafe(text, params);
+      });
+      const [older, newer] = (await sql`SELECT id::text AS id FROM thoughts t
+          WHERE t.supersedes IS NULL AND NOT EXISTS (SELECT 1 FROM thoughts s WHERE s.supersedes = t.id) ORDER BY t.created_at, t.id LIMIT 2`) as { id: string }[];
+      await background(`UPDATE thoughts SET supersedes = $1::uuid WHERE id = $2::uuid`, older.id, newer.id);
+      lines.length = 0;
+      const acWin = new AbortController();
+      const winCode = await bounded(sleepRun({ ...ONE_SHOT, signal: acWin.signal }), acWin);
+      const [win] = (await sql`SELECT a.valid_until = b.created_at AS at_newer, e.actor_name, e.actor_context->>'background' AS bg
+          FROM thoughts a, thoughts b, LATERAL (SELECT actor_name, actor_context FROM thought_audit WHERE thought_id = a.id ORDER BY seq DESC LIMIT 1) e
+         WHERE a.id = ${older.id}::uuid AND b.id = ${newer.id}::uuid`) as { at_newer: boolean | null; actor_name: string | null; bg: string | null }[];
+      assert(winCode === 0 && lines.some((l) => /^ {2}\[windows\] [1-9]\d* closed, \d+ reopened, \d+ moved; 0 queued$/.test(l))
+          && win.at_newer === true && win.actor_name === null && win.bg === "windows",
+        `a one-shot run's first read closes the window a pointer queued, said in a [windows] line, its event background and no key's (exit ${winCode}; ${lines.filter((l) => /windows/.test(l)).map((l) => l.trim()).join(" | ") || "no windows line"}; ${JSON.stringify(win)})`);
+      // Put back, the window reopened, so the cases after this one read the brain they did.
+      await background(`UPDATE thoughts SET supersedes = NULL WHERE id = $1::uuid`, newer.id);
+      await sql.begin(async (tx) => {
+        await tx`SELECT set_config('ob1.actor', ${JSON.stringify({ background: "test" })}, true)`;
+        await tx`SELECT ob1_close_windows(10000)`;
+      });
+    }
     // A one-shot run whose work goes while the gate holds it — the claim another
     // process finishes — ends with 0 once a read finds none, the rescan's
     // included (review pass 1: past its first read, it idled on for ever).
@@ -38544,7 +39439,7 @@ if (want("48")) {
     // rows share a created_at. The greater id's thought and subject are written first, and the re-link's plan is held to
     // seq scans and a hash join, so the tied rows arrive in the order they lie in, the greater id's first, and only the
     // tie-break's id puts the lesser first. An index on the thought's id (a few subjects read through 111's unique
-    // index) hands them over in the tie-break's own order, as PGlite does always, so neither would see it dropped.
+    // index) hands them over in the tie-break's own order, as PGlite did always, so neither would see it dropped.
     const KT = "ticket:SMD-9484";
     const tieHi = "ffffffff-ffff-4fff-bfff-ffffffff9484", tieLo = "00000000-0000-4000-8000-000000009484";
     for (const [id, label] of [[tieHi, "tie-hi"], [tieLo, "tie-lo"]] as const) {
@@ -39593,6 +40488,11 @@ if (want("51")) {
         ["ACCOUNT 12345678", "restricted", "bank_account"], ["dose 5 mg/kg", "standard", ""], ["on insulin now", "personal", "drug_name"],
         ["bp 120 over 80", "personal", "health_measurement"], ["paid $500", "personal", "financial_amount"],
         ["meet in room 404", "standard", ""], ["the token of appreciation", "standard", ""], ["the api key rotates monthly", "standard", ""], ["see SMD-3318 and PR 792", "standard", ""],
+        // After `:read:`, `:write:`, `:capture:` or `:forward:`, a key list's line names a digest, not a key; a run or
+        // coordinate line stays flagged, since `dry:run:` or `task:run:` before a raw key would read the same (SMD-5499,
+        // review pass 3).
+        ...["read", "write", "capture", "forward"].map((s): [string, string, string] => [`MCP_ACCESS_KEYS=k:${s}:${"ab12".repeat(16)}`, "standard", ""]),
+        ...["k:run:", "k:coordinate:", "dry:run:"].map((s): [string, string, string] => [`${s}${"ab12".repeat(16)}`, "restricted", "64-hex token (a raw key, or a digest out of its context)"]),
       ];
       const misread = table.filter(([text, tier, label]) => { const r = sensitivityOf(text); return r.tier !== tier || (label !== "" && r.labels[0] !== label); });
       const ranks = [tierRank(undefined), tierRank(""), tierRank(" Standard "), tierRank("PERSONAL"), tierRank("restricted\n"), tierRank("secret"), tierRank(3)];
@@ -40198,7 +41098,7 @@ if (want("51")) {
 }
 
 if (want("52")) {
-  console.log("\n[52] db/bio-profile.ts on a real Postgres (SMD-3319): a subject's person notes, decisions and recent journals reach the model and nothing restricted does; the profile is written once and rewritten in place, through the core's write functions, with its vector and sources; consolidation_log gets a row where the table exists; the default egress refuses the synthesis");
+  console.log("\n[52] db/bio-profile.ts on a real Postgres (SMD-3319): a subject's person notes, decisions and recent journals reach the model and nothing restricted does; the profile is written once and rewritten in place, through the core's write functions, with its vector and sources; consolidation_log gets a row where the table exists; the default egress refuses the synthesis; its support record summarises the sources the model was given in one set, complete, with the model and prompt version, a carried source assumed and coverage unknown, a previous profile with an empty derived_from unknown too; past 200 sources this run's first, then the carried newest by created_at, undated last and ties by the greatest id, and unknown; newestFirst's read raising, and a record the brain cannot take, each said beside a profile that stands (SMD-3896 PR 3)");
   // Its own function body: test-live's module body is at TypeScript's control-flow limit (TS2563).
   await (async () => {
     // integrations/consolidation-workers/bio's stopgap port (decided 2026-12-03), driven as deployed: `bun
@@ -40206,7 +41106,7 @@ if (want("52")) {
     // each naming the subject; [51] left schemas/enhanced-thoughts' columns, so the column's tier is read too.
     const sql = new SQL({ url: URL_, max: 2 });
     const scratch = mkdtempSync(join(tmpdir(), "ob1-live-3319-bio-"));
-    const { buildUserPrompt, escapeEnveloped, GENERATED_BY } = await import("./bio-profile.ts");
+    const { BIO_PROFILE_PROMPT_VERSION, buildUserPrompt, escapeEnveloped, GENERATED_BY } = await import("./bio-profile.ts");
     const NAME = "Zora Quell";
     let chatPrompts: string[] = [];
     let chatReqs = 0;
@@ -40254,6 +41154,14 @@ if (want("52")) {
         tier ? [content, JSON.stringify(metadata), tier] : [content, JSON.stringify(metadata)])) as { id: string }[];
       return r.id;
     };
+    /** A profile's standing support record (SMD-3896 PR 3): its writer, coverage, recipe and entries, and the fingerprint it names. */
+    type Support = { writer: string | null; scope: string | null; coverage: string; recipe: { model: string; prompt_version: string } | null; entries: { source_id: string; relation: string; set: number | null }[]; fingerprint: string; current: string };
+    const supportOf = async (id: string) => ((await sql`SELECT f.payload->'writer'->>'name' AS writer, f.payload->'writer'->>'scope' AS scope, f.payload->>'coverage' AS coverage, f.payload->'recipe' AS recipe, f.payload->'entries' AS entries,
+                                                              f.payload->>'fingerprint' AS fingerprint, t.content_fingerprint AS current
+                                                         FROM thought_facets f JOIN thoughts t ON t.id = f.thought_id
+                                                        WHERE f.thought_id = ${id}::uuid AND f.kind = 'support' AND f.valid_until IS NULL AND f.superseded_by IS NULL`) as Support[])[0];
+    /** The ids a record names under a relation, sorted. */
+    const named = (r: Support | undefined, relation: string) => (r?.entries ?? []).filter((e) => e.relation === relation).map((e) => e.source_id).sort().join();
     const profileRows = async () => (await sql`SELECT id::text AS id, content, metadata, derived_from, embedding IS NOT NULL AS embedded, metadata->>'trust' AS trust
                                                 FROM thoughts WHERE metadata->>'generated_by' = ${GENERATED_BY} AND metadata->>'subject' = ${NAME}`) as
       { id: string; content: string; metadata: Record<string, unknown>; derived_from: string[] | null; embedded: boolean; trust: string | null }[];
@@ -40352,6 +41260,14 @@ if (want("52")) {
       const [audit] = (await sql`SELECT origin, actor_name FROM thought_audit WHERE thought_id = ${p1.id}::uuid AND action = 'capture'`) as { origin: string | null; actor_name: string | null }[];
       assert(audit?.origin === "db/bio-profile.ts" && audit?.actor_name === "bio-profile", `…its audit row names this script as the door and, with no worker key, bio-profile as the actor (${JSON.stringify(audit)})`);
       if (!hadLog) assert(!/consolidation_log/.test(first.stdout + first.stderr), "…and with no consolidation_log table on this brain, none is written or mentioned");
+      // Its support record (SMD-3896 PR 3): every source the model was given, summarised, in one set, complete; the
+      // model and the prompt's version; written as the run's actor, for the profile's text.
+      const s1 = await supportOf(p1.id);
+      const model1 = /model=(\S+)/.exec(first.stdout)?.[1];
+      assert(s1 !== undefined && named(s1, "summarises") === sorted(kept) && s1.entries.length === kept.length && s1.entries.every((e) => e.set === 1) && s1.coverage === "complete"
+             && model1 !== undefined && s1.recipe?.model === model1 && s1.recipe.prompt_version === BIO_PROFILE_PROMPT_VERSION && s1.writer === "bio-profile" && s1.scope === "write" && s1.fingerprint === s1.current
+             && /its support record was written \([0-9a-f-]{36}\); it reads supported/.test(first.stdout),
+        `…and its support record: the ${kept.length} sources the model was given, summarised, in set 1, complete; the recipe the model and prompt version ${BIO_PROFILE_PROMPT_VERSION}; written as bio-profile for the profile's text, and the run says so (${JSON.stringify({ ...s1, entries: s1?.entries.length })})`);
 
       // ── Again: rewritten in place, the previous profile in the prompt, consolidation_log where it exists ──
       if (!hadLog) await sql.unsafe("CREATE TABLE public.consolidation_log (id BIGSERIAL PRIMARY KEY, operation TEXT NOT NULL, survivor_id UUID, loser_id UUID, details JSONB NOT NULL DEFAULT '{}'::jsonb, created_at TIMESTAMPTZ NOT NULL DEFAULT now())");
@@ -40360,17 +41276,24 @@ if (want("52")) {
       // As an operator key: the rewrite declares agent, as the capture does, rather than take the key's kind.
       const opKey = `zqbio-${crypto.randomUUID()}`;
       await sql`SELECT set_agent_kind('bio-op-3319', 'operator')`;
+      // The previous profile holding no sources (a derived_from emptied): the model reads its text, which may carry what
+      // no listed source holds, so the record's coverage is unknown (SMD-3896 PR 3 review pass 1).
+      await sql`UPDATE thoughts SET derived_from = '[]'::jsonb WHERE id = ${p1.id}::uuid`;
       const second = await bio({ ...local, OB1_WORKER_KEY: opKey, MCP_ACCESS_KEYS: `bio-op-3319:write:${hashKey(opKey)}` }, "--name", NAME);
       const rows2 = await profileRows();
       const [log] = (await sql`SELECT operation, survivor_id::text AS survivor, details FROM public.consolidation_log ORDER BY id DESC LIMIT 1`) as { operation: string; survivor: string; details: Record<string, unknown> }[];
       assert(second.code === 0 && rows2.length === 1 && rows2[0].id === p1.id && rows2[0].content === PROFILE_2 && rows2[0].embedded && /updated the profile/.test(second.stdout) &&
              (chatPrompts[0] ?? "").includes(`<previous_profile>\n${escapeEnveloped(PROFILE_1)}\n</previous_profile>`) && (chatPrompts[0] ?? "").split("</previous_profile>").length === 2,
         `a second run rewrites the same profile through update_thought, its vector kept, the previous profile in the prompt, its closing tags softened (exit ${second.code}; ${rows2.length} row(s): ${second.stdout.trim().slice(-160)})`);
-      const [audit2] = (await sql`SELECT actor_name FROM thought_audit WHERE thought_id = ${p1.id}::uuid AND action = 'update'`) as { actor_name: string | null }[];
+      // The newest: the derived_from emptied above is a raw write's audit row of its own.
+      const [audit2] = (await sql`SELECT actor_name FROM thought_audit WHERE thought_id = ${p1.id}::uuid AND action = 'update' ORDER BY created_at DESC LIMIT 1`) as { actor_name: string | null }[];
       assert(rows2[0]?.trust === "agent" && audit2?.actor_name === "bio-op-3319",
         `…and, run as an operator key, it is that key's write with trust agent, declared in the patch, not the key's kind (review pass 1; ${rows2[0]?.trust}, ${audit2?.actor_name})`);
       assert(log?.operation === "biographical_profile" && log?.survivor === p1.id && log?.details?.action === "updated" && log?.details?.via === "db/bio-profile.ts",
         `…and a consolidation_log row once the table exists, naming the profile (${JSON.stringify(log)})`);
+      const s2 = await supportOf(p1.id);
+      assert(s2 !== undefined && s2.entries.length > 0 && s2.entries.every((e) => e.relation === "summarises" && e.set === 1) && s2.coverage === "unknown" && s2.writer === "bio-op-3319",
+        `…and its support record, the previous profile read with an empty derived_from, summarises this run's sources alone and says its coverage is unknown: the previous text may carry what no listed source holds (SMD-3896 PR 3 review pass 1; ${JSON.stringify({ ...s2, entries: s2?.entries.map((e) => e.relation) })})`);
 
       // ── The subject in another case is the same subject (review pass 2) ──
       const lower = await bio(local, "--name", NAME.toLowerCase(), "--dry-run");
@@ -40441,6 +41364,9 @@ if (want("52")) {
       assert(refined.code === 0 && (chatPrompts[0] ?? "").includes(`<previous_profile>\n${PROFILE_4}`) && !(chatPrompts[0] ?? "").includes(String(textOf.get(ids.journal))) &&
              p5?.content === PROFILE_5 && (p5.derived_from ?? []).includes(ids.journal),
         `a refinement's derived_from keeps a source the previous profile carries that this run no longer reads (review pass 4; exit ${refined.code}, ${p5?.derived_from?.length} derived)`);
+      const s5 = await supportOf(p5.id);
+      assert(named(s5, "assumes") === ids.journal && named(s5, "summarises") === sorted((p5.derived_from ?? []).filter((i) => i !== ids.journal)) && s5?.entries.every((e) => e.set === 1) && s5?.coverage === "unknown",
+        `…and its support record assumes that carried source, in the same set, the sources the model read summarised, and its coverage is unknown (SMD-3896 PR 3; ${JSON.stringify(s5?.entries.map((e) => e.relation))}, ${s5?.coverage})`);
       await sql`UPDATE thoughts SET metadata = metadata || '{"sensitivity_tier": "restricted"}'::jsonb WHERE id = ${ids.journal}::uuid`;
       chatReqs = 0; chatPrompts = [];
       const aged = await bio(local, "--name", NAME, "--dry-run");
@@ -40504,6 +41430,102 @@ if (want("52")) {
       const shared = await bio({ OB1_EGRESS_ALLOW: "source:bio-profile,marker:zqshare" }, "--name", QUINN, "--dry-run");
       assert(shared.code === 1 && chatReqs === 0 && new RegExp(`of the sources it was written from on the box \\([^)]*${longQuinn}`).test(shared.stderr),
         `a source whose allow marker lies past what a prompt carries of it keeps the profile on the box, as it is kept as a source (review pass 6; exit ${shared.code}: ${shared.stderr.trim().slice(-220)})`);
+
+      // A profile carrying more sources than a support record holds (SMD-3896 PR 3): the record keeps 200 — the run's
+      // own sources first, then the carried newest first by their thoughts' created_at (the maintainer, 2026-12-20:
+      // derived_from is stored sorted by id, 025's rule, so review pass 1's cut from its end kept the largest ids, not
+      // the newest) — and says its coverage is unknown. The profile's 253 sources are written as bio-profile writes
+      // them, through update_thought, so derived_from is stored sorted as on a brain; the 250 fillers' ages are a fixed
+      // permutation of their id order (the p-th by id p * 101 mod 250 days old), so the newest are neither the largest
+      // ids nor the smallest. The run's 3 sources are carried too, sent again: they are this run's.
+      const wide = ((await sql.unsafe(
+        `INSERT INTO thoughts (content, metadata, content_fingerprint)
+         SELECT 'zqbio filler wide ' || n, '{}'::jsonb, content_fingerprint_of('zqbio filler wide ' || n) FROM generate_series(1, 250) n RETURNING id::text AS id`)) as { id: string }[]).map((f) => f.id).sort();
+      const ageOf = (p: number) => (p * 101) % 250;
+      await sql.unsafe(`UPDATE thoughts t SET created_at = now() - make_interval(days => v.age::int) FROM unnest($1::text[], $2::text[]) AS v(id, age) WHERE t.id = v.id::uuid`,
+        [sql.array(wide, "TEXT"), sql.array(wide.map((_, p) => String(ageOf(p))), "TEXT")]);
+      const [beforeWide] = await quinnRows();
+      const wideStore = new SqlStore(URL_!, { max: 1 });
+      let carriedWritten: Awaited<ReturnType<SqlStore["updateThought"]>>;
+      try {
+        carriedWritten = await wideStore.updateThought({ id: rival, provenance: { derivedFrom: [...wide, ...(beforeWide?.derived_from ?? [])] } });
+      } finally {
+        await wideStore.close();
+      }
+      const [carriedRow] = await quinnRows();
+      const storedFrom = carriedRow?.derived_from ?? [];
+      answer = "Canonical Profile: Quinn Ashe sells honey and keeps a ledger of two hundred and fifty jars.";
+      const widened = await bio(local, "--name", QUINN);
+      const sWide = await supportOf(rival);
+      const readQ = [lone, longQuinn, capNote].sort().join();
+      const byAge = wide.map((id, p) => ({ id, age: ageOf(p) })).sort((a, b) => a.age - b.age).map((x) => x.id);
+      const newest = byAge.slice(0, 197);
+      const keptCarried = (sWide?.entries ?? []).slice(3).map((e) => e.source_id);
+      assert(carriedWritten.ok && storedFrom.length === 253 && storedFrom.join() === [...storedFrom].sort().join()
+             && widened.code === 0 && sWide?.entries.length === 200 && named(sWide, "summarises") === readQ && sWide.entries.slice(0, 3).every((e) => e.relation === "summarises")
+             && sWide.entries.slice(3).every((e) => e.relation === "assumes") && keptCarried.join() === newest.join() && sWide.coverage === "unknown",
+        `a profile carrying 253 sources, its derived_from stored sorted by id: its support record holds 200, this run's 3 summarised first, then the 197 carried newest by created_at, newest first, assumed, coverage unknown (exit ${widened.code}: ${sWide?.entries.length} entries, ${sWide?.coverage}; derived_from ${storedFrom.length}, sorted ${storedFrom.join() === [...storedFrom].sort().join()}; kept ${keptCarried.filter((id) => newest.includes(id)).length} of the newest 197, in order ${keptCarried.join() === newest.join()}; ${widened.stderr.trim().slice(-160)})`);
+      // SMD-3896 PR 3 review pass 3: an undated carried source (created_at NULL) comes after every dated one, as the
+      // source selection puts it: Postgres sorts NULL first in a descending order, so undated sources counted as the
+      // newest and pushed the newest dated ones out at the cut. The 5 newest fillers made undated: the record keeps the
+      // 197 newest of the dated 245, in order, and the undated are cut.
+      const undated = byAge.slice(0, 5);
+      await sql`UPDATE thoughts SET created_at = NULL WHERE id = ANY(${sql.array(undated, "TEXT")}::uuid[])`;
+      answer = "Canonical Profile: Quinn Ashe sells honey; five of her jars are undated.";
+      const undatedRun = await bio(local, "--name", QUINN);
+      const keptDated = ((await supportOf(rival))?.entries ?? []).slice(3).map((e) => e.source_id);
+      assert(undatedRun.code === 0 && keptDated.length === 197 && keptDated.join() === byAge.slice(5, 202).join() && !undated.some((u) => keptDated.includes(u)),
+        `carried sources with no created_at come last, so past 200 entries the undated are cut before a dated one: the 197 newest dated kept in order (SMD-3896 PR 3 review pass 3; exit ${undatedRun.code}: ${keptDated.length} kept, ${undated.filter((u) => keptDated.includes(u)).length} undated among them, in order ${keptDated.join() === byAge.slice(5, 202).join()}; ${undatedRun.stderr.trim().slice(-160)})`);
+      // SMD-3896 PR 3 review pass 3: carried sources sharing one created_at across the cut: the id breaks the tie, the
+      // greatest first, so the same 197 are kept, in the same order, run after run.
+      await sql`UPDATE thoughts SET created_at = '2026-06-01T00:00:00Z'::timestamptz WHERE id = ANY(${sql.array(wide, "TEXT")}::uuid[])`;
+      const byIdDesc = [...wide].sort().reverse().slice(0, 197);
+      const tiedKept: string[][] = [];
+      for (const n of ["one", "two"]) {
+        answer = `Canonical Profile: Quinn Ashe sells honey; her jars were all filled on one day (${n}).`;
+        const tied = await bio(local, "--name", QUINN);
+        tiedKept.push(tied.code === 0 ? ((await supportOf(rival))?.entries ?? []).slice(3).map((e) => e.source_id) : [`exit ${tied.code}: ${tied.stderr.trim().slice(-160)}`]);
+      }
+      assert(tiedKept.length === 2 && tiedKept.every((k) => k.join() === byIdDesc.join()),
+        `carried sources at one created_at across the cut are kept by the greatest id first, the same 197 in the same order on each of two runs (SMD-3896 PR 3 review pass 3; ${tiedKept.map((k) => `${k.filter((id) => byIdDesc.includes(id)).length} of 197, in order ${k.join() === byIdDesc.join()}`).join("; ")})`);
+      // SMD-3896 PR 3 review pass 3: newestFirst's read raising (a preload failing its one statement) is the record's
+      // UNAVAILABLE, said beside the profile, which is written and stands; the run exits 0, and the record standing
+      // names the text before.
+      const faultShim = join(scratch, "newest-first-fault.ts");
+      writeFileSync(faultShim, [
+        "const Real = Bun.SQL;",
+        "function Faulting(...a) {",
+        "  const s = new Real(...a), unsafe = s.unsafe;",
+        "  s.unsafe = (q, ...r) => {",
+        "    if (String(q).startsWith(\"SELECT id::text AS id FROM thoughts WHERE id = ANY(\") && String(q).includes(\"ORDER BY created_at DESC\")) throw new Error(\"zqbio newestFirst read refused\");",
+        "    return unsafe.call(s, q, ...r);",
+        "  };",
+        "  return s;",
+        "}",
+        "Bun.SQL = Faulting;",
+        "",
+      ].join("\n"));
+      answer = "Canonical Profile: Quinn Ashe sells honey; the order of her sources was not read.";
+      const unordered = await runScript(["bun", "--preload", faultShim, join(HERE, "bio-profile.ts"), "--name", QUINN], { cwd: scratch, env: { ...base, ...local } });
+      const sUnordered = await supportOf(rival);
+      assert(unordered.code === 0 && (await quinnRows())[0]?.content === answer
+             && /its support record was not written \(UNAVAILABLE: store_fault\): zqbio newestFirst read refused; the profile stands/.test(unordered.stderr)
+             && sUnordered !== undefined && sUnordered.fingerprint !== sUnordered.current,
+        `newestFirst's read raising is said as the record's UNAVAILABLE beside the profile, written and standing, the run exiting 0; the record standing still names the text before (SMD-3896 PR 3 review pass 3; exit ${unordered.code}: ${unordered.stderr.trim().slice(-200)})`);
+      // A support write the brain cannot take (record_support renamed away for the run, a brain before 173): the run
+      // says so and the profile stands, rewritten, exit 0; the record standing still names the text before.
+      answer = "Canonical Profile: Quinn Ashe sells honey; the support record is not taken.";
+      await sql.unsafe(`ALTER FUNCTION record_support(uuid, jsonb) RENAME TO record_support_away`);
+      let untaken: Awaited<ReturnType<typeof bio>>;
+      try {
+        untaken = await bio(local, "--name", QUINN);
+      } finally {
+        await sql.unsafe(`ALTER FUNCTION record_support_away(uuid, jsonb) RENAME TO record_support`);
+      }
+      const sUntaken = await supportOf(rival);
+      assert(untaken.code === 0 && (await quinnRows())[0]?.content === answer && /its support record was not written \(UNAVAILABLE: no_record_support\): .*; the profile stands/.test(untaken.stderr)
+             && sUntaken?.fingerprint !== sUntaken?.current,
+        `a support record the brain cannot take is said, the profile written and standing, the run exiting 0; the record standing still names the text before (exit ${untaken.code}: ${untaken.stderr.trim().slice(-200)})`);
 
       // Past the cap on the sources a profile carries, it is rewritten from the run's sources alone, and records the
       // forgets it left behind, so the next run sends it (review passes 5, 6).

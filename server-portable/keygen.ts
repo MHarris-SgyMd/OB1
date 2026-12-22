@@ -10,6 +10,8 @@
  *   bun keygen.ts --name chatgpt --scope read
  *   bun keygen.ts --name session-hook --scope capture   # may add a thought, and state a priority on its own (SMD-1298, SMD-3664)
  *   bun keygen.ts --name mcp-forwarder --scope forward  # no caller's; names who forwarded a client's key (SMD-2284)
+ *   bun keygen.ts --name run-example --scope run        # no caller's; n8n's for one plugin's runs, read by nothing yet (SMD-5499)
+ *   bun keygen.ts --name coordinator --scope coordinate # no caller's; the coordinator's, read by nothing yet (SMD-5499)
  */
 
 import { randomBytes } from "node:crypto";
@@ -22,7 +24,7 @@ const name = flag("name");
 const scope = flag("scope") ?? "read";
 
 if (!name || !/^[A-Za-z0-9_-]+$/.test(name)) {
-  console.error("usage: bun keygen.ts --name <client> [--scope read|write|capture|forward]");
+  console.error(`usage: bun keygen.ts --name <client> [--scope ${SCOPES.join("|")}]`);
   console.error("  name must be [A-Za-z0-9_-]+ (it becomes part of the config line)");
   process.exit(2);
 }
@@ -36,7 +38,9 @@ const key = randomBytes(32).toString("hex");
 
 console.log(`\n  Key for "${name}" (${scope}) — shown once, not recoverable:\n`);
 console.log(`    ${key}\n`);
-console.log(`  Add this line to MCP_ACCESS_KEYS (the hash, never the key):\n`);
+console.log(minted === "run" || minted === "coordinate"
+  ? `  Its line for MCP_ACCESS_KEYS, once runs are built (the hash, never the key):\n`
+  : `  Add this line to MCP_ACCESS_KEYS (the hash, never the key):\n`);
 console.log(`    ${name}:${scope}:${hashKey(key)}\n`);
 if (minted === "read") {
   console.log(`  Read-only: the tools that write (capture_thought, update_thought,`);
@@ -59,6 +63,25 @@ if (minted === "read") {
   console.log(`  of this key lets its holder, inside the stack, learn of any key's digest`);
   console.log(`  whether that key is revoked or still listed, and of any caller's name whether`);
   console.log(`  an operator has ordered its listen streams ended (SMD-4493).`);
+  console.log(`  Use a name no key has had: the registry reads a known name as a rotation.\n`);
+} else if (minted === "run") {
+  console.log(`  Run: this key calls no tool — every server refuses it as a caller. It is for`);
+  console.log(`  n8n, on the run path the coordinator's record draws (SMD-3215, SMD-3477), one`);
+  console.log(`  key per plugin, held by that plugin's workflows alone (SMD-5535):`);
+  console.log(`  with an open run's id beside it, it will act as that run's caller, held to the`);
+  console.log(`  run's bound, and alone it will grant nothing. Nothing reads it yet (SMD-5499):`);
+  console.log(`  until runs are built it is refused wherever it is presented. Never a client's.`);
+  console.log(`  Do not list it yet: a release before this one fails its preflight on a run`);
+  console.log(`  line and its api does not start, so a rollback past this release would be down.`);
+  console.log(`  Use a name no key has had: the registry reads a known name as a rotation.\n`);
+} else if (minted === "coordinate") {
+  console.log(`  Coordinate: this key calls no tool — every server refuses it as a caller. It is`);
+  console.log(`  for the coordinator, on the run path the coordinator's record draws`);
+  console.log(`  (SMD-3215, SMD-3477): it will open the runs of declared tasks and report`);
+  console.log(`  a run's end. Nothing reads it yet (SMD-5499): until runs are built it is refused`);
+  console.log(`  wherever it is presented. Never a client's.`);
+  console.log(`  Do not list it yet: a release before this one fails its preflight on a`);
+  console.log(`  coordinate line and its api does not start, so a rollback would be down.`);
   console.log(`  Use a name no key has had: the registry reads a known name as a rotation.\n`);
 } else {
   console.log(`  Write scope: this key can capture and modify thoughts. Prefer --scope read`);

@@ -24,8 +24,8 @@
  */
 
 import { SQL } from "bun";
-import { createAssert, requireDatabaseUrl, resetSchema } from "../db/test-support.ts";
-import { mcpClient, mcpUnderTest, servedByMcpServer, SUITE_CARRIER } from "./test-support.ts";
+import { createAssert, requireDatabaseUrl } from "../db/test-support.ts";
+import { bootBrain, stubProvider, SUITE_CARRIER } from "./test-support.ts";
 import { hashKey, type Principal } from "./auth.ts";
 import { AgentResolver } from "./agents.ts";
 import type { AgentResolution, ThoughtStore } from "./store.ts";
@@ -35,62 +35,29 @@ const URL_ = requireDatabaseUrl("test-agents.ts");
 const { assert, report } = createAssert();
 
 const DIM = 64;
-const EMB_MODEL = "stub-embed";
-
-await resetSchema(URL_, { dim: DIM, model: EMB_MODEL });
 
 /** Deterministic provider — this suite is about identity, not about models. */
-const provider = Bun.serve({
-  port: 0,
-  hostname: "127.0.0.1",
-  async fetch(req) {
-    const url = new URL(req.url);
-    const body = (await req.json()) as Record<string, unknown>;
-    if (url.pathname.endsWith("/embeddings")) {
-      const v = new Array(DIM).fill(0);
-      v[String(body.input ?? "").length % DIM] = 1;
-      return Response.json({ data: [{ embedding: v }], model: body.model });
-    }
-    return Response.json({
-      choices: [{ message: { content: JSON.stringify({ topics: ["identity"], type: "observation", people: [] }) } }],
-    });
-  },
-});
+const provider = stubProvider({ dim: DIM, metadata: { topics: ["identity"], type: "observation", people: [] } });
 
 const KEY_A = "a".repeat(64);
 const KEY_B = "b".repeat(64);
 const HASH_A = hashKey(KEY_A);
 const HASH_B = hashKey(KEY_B);
 
-process.env.MCP_ACCESS_KEYS = [
-  `laptop:write:${HASH_A}`,
-  `importer:write:${HASH_B}`,
-].join(",");
-delete process.env.MCP_ACCESS_KEY;
-
-process.env.OB1_STORE = "sql";
-process.env.DATABASE_URL = URL_;
-process.env.OB1_LLM_BASE_URL = `http://127.0.0.1:${provider.port}/v1`;
-// Declared local to the egress gate (SMD-1903): the stub is on this box, and
-// the gate reads the flag, never the address — without it the default, deny,
-// refuses every call to it. test-egress.ts holds that case.
-process.env.OB1_LLM_LOCAL = "1";
-process.env.OB1_EMBEDDING_MODEL = EMB_MODEL;
-process.env.OB1_EMBEDDING_DIM = String(DIM);
-process.env.OB1_METADATA_MODEL = "stub-meta";
-// Resolve on every request. The cache's own behaviour is tested in [8] with an
-// injected clock; leaving a 60-second TTL here would make [6] assert nothing —
-// a revocation would not be visible within the run, and the test would pass
-// while proving the opposite of what it says.
-process.env.OB1_AGENT_CACHE_TTL_MS = "0";
-delete process.env.OPENROUTER_API_KEY;
-
-const worker = await mcpUnderTest();
-assert(servedByMcpServer(), "the server under test is the MCP server, the REST core behind it");
-const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: worker.fetch });
-const BASE = `http://127.0.0.1:${server.port ?? 0}`;
-const laptop = mcpClient(BASE, KEY_A);
-const importer = mcpClient(BASE, KEY_B);
+const { server, base: BASE, client } = await bootBrain(assert, {
+  url: URL_, dim: DIM, model: "stub-embed", provider: provider.base,
+  env: {
+    MCP_ACCESS_KEYS: [`laptop:write:${HASH_A}`, `importer:write:${HASH_B}`].join(","),
+    MCP_ACCESS_KEY: undefined,
+    // Resolve on every request. The cache's own behaviour is tested in [8] with an
+    // injected clock; leaving a 60-second TTL here would make [6] assert nothing —
+    // a revocation would not be visible within the run, and the test would pass
+    // while proving the opposite of what it says.
+    OB1_AGENT_CACHE_TTL_MS: "0",
+  },
+});
+const laptop = client(KEY_A);
+const importer = client(KEY_B);
 
 const sql = new SQL({ url: URL_, max: 2 });
 
@@ -330,7 +297,7 @@ console.log("\n[11] The registry holds digests, never keys");
          "neither raw key appears, so the table is not a credential store");
 }
 
-console.log("\n[11a] A forwarder key (SMD-2284) resolves with no scope recorded: an agent id, a revocation that reaches it, and 049's CHECK untouched");
+console.log("\n[11a] A forwarder key (SMD-2284), a run key and a coordinate key (SMD-5499) resolve with no scope recorded: an agent id, a revocation that reaches each, and 049's CHECK untouched");
 {
   // The resolver sends a forwarder's scope as none — 049's CHECK names read,
   // write and capture, and widening it would break `--reapply`, which runs 049
@@ -341,7 +308,10 @@ console.log("\n[11a] A forwarder key (SMD-2284) resolves with no scope recorded:
   const r = new AgentResolver(0, () => 0);
   await r.resolve(store, { name: "mcp-forwarder", scope: "forward", keyHash: H("f") });
   await r.resolve(store, { name: "session-hook", scope: "capture", keyHash: H("e") });
-  assert(sent[0] === undefined && sent[1] === "capture", `a forwarder's scope is sent as none, a caller's as presented (${JSON.stringify(sent)})`);
+  await r.resolve(store, { name: "n8n-run", scope: "run", keyHash: H("d") });
+  await r.resolve(store, { name: "coordinator", scope: "coordinate", keyHash: H("c") });
+  assert(sent.length === 4 && sent[0] === undefined && sent[1] === "capture" && sent[2] === undefined && sent[3] === undefined,
+    `a forwarder's, a run key's and a coordinate key's scope is sent as none, a caller's as presented (${JSON.stringify(sent)})`);
   // An authorization server's principal (SMD-2286, SMD-3064) is one row whatever scope its tokens hold: none recorded,
   // so tokens of two scopes from one client never rewrite the row in turn.
   sent.length = 0;
@@ -351,16 +321,18 @@ console.log("\n[11a] A forwarder key (SMD-2284) resolves with no scope recorded:
   // What the registry does with none, on the real schema (typed: an untyped NULL matches no form).
   const resolveTyped = async (hash: string, label: string, scope: string | null) =>
     (await sql`SELECT resolve_agent(${hash}::text, ${label}::text, ${scope}::text) AS r`)[0].r as Record<string, unknown>;
-  const fwd = H("9");
-  const first = await resolveTyped(fwd, "mcp-forwarder", null);
-  assert(first.ok === true && typeof first.agent_id === "string", `resolve_agent registers a key presenting no scope, with an agent id (${JSON.stringify(first)})`);
-  const [{ scope }] = await sql`SELECT scope FROM ob1_agent_keys WHERE key_hash = ${fwd}`;
-  assert(scope === null, `…recording its scope as NULL, which 049's CHECK admits (${scope})`);
-  const refused = await resolveTyped(H("8"), "would-be", "forward").then(() => "accepted", (e: Error) => e.message);
-  assert(/ob1_agent_keys_scope_check/.test(refused), `presenting \`forward\` itself would be refused by 049's CHECK — why none is sent (${refused.slice(0, 80)})`);
-  await revoke(fwd, "rotated");
-  const after = await resolveTyped(fwd, "mcp-forwarder", null);
-  assert(after.ok === false && after.error === "REVOKED" && after.agent_id === first.agent_id, `a revocation in the registry reaches the forwarder, which stays identified (${JSON.stringify(after)})`);
+  for (const [scopeName, label, digit, refusedDigit] of [["forward", "mcp-forwarder", "9", "8"], ["run", "n8n-run", "b", "c"], ["coordinate", "coordinator", "d", "c"]] as const) {
+    const hash = H(digit);
+    const first = await resolveTyped(hash, label, null);
+    assert(first.ok === true && typeof first.agent_id === "string", `resolve_agent registers a ${scopeName} key, presenting no scope, with an agent id (${JSON.stringify(first)})`);
+    const [{ scope }] = await sql`SELECT scope FROM ob1_agent_keys WHERE key_hash = ${hash}`;
+    assert(scope === null, `…recording its scope as NULL, which 049's CHECK admits (${scope})`);
+    const refused = await resolveTyped(H(refusedDigit), "would-be-" + scopeName, scopeName).then(() => "accepted", (e: Error) => e.message);
+    assert(/ob1_agent_keys_scope_check/.test(refused), `presenting \`${scopeName}\` itself would be refused by 049's CHECK — why none is sent (${refused.slice(0, 80)})`);
+    await revoke(hash, "rotated");
+    const after = await resolveTyped(hash, label, null);
+    assert(after.ok === false && after.error === "REVOKED" && after.agent_id === first.agent_id, `a revocation in the registry reaches the ${scopeName} key, which stays identified (${JSON.stringify(after)})`);
+  }
 }
 
 console.log("\n[11b] A server running against a database still at 009");
@@ -803,5 +775,5 @@ console.log("\n[17] The registry's revocations read fresh, for callers who are n
 
 await sql.close();
 server.stop();
-provider.stop();
+provider.server.stop();
 report();

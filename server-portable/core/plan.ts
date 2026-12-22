@@ -4,16 +4,20 @@
 //   board       the tickets those hits name, in one agenda call (migration 126's keys scope: the maintainer's choice,
 //               2026-11-09, so one ranking serves both reads), and the named ones it does not list — settled or of an
 //               unknown status type, not yet startable, or unknown to the brain — so each named ticket is said once;
+//               and beside them, whatever the request, the agenda's first AGENDA_TOP rows (SMD-5392), in a second
+//               call: what the agenda tool answers by default, so a "what next" request is not answered by the
+//               tickets old conversations named alone;
 //   specs       not available: SMD-2683 (a spec record) has not landed; deliverables (SMD-1715) are recorded, and read
 //               through deliverable_history, not here;
 //   procedures  not available: SMD-1721 has not landed;
 //   tools       what this key's scope may call here, core and plugin, and that other servers' tools are unknown to it;
 //   gaps        what it could not find, as values: no hit at all, every hit superseded or ingested, a named ticket the
 //               brain does not hold, tickets past the board's reach, semantic search unavailable, a board not read.
-// Bounded: one deadline, held by the two calls that wait on something else — the query's embedding (the provider),
-// stopped early enough to leave the board its reserve, and the board's agenda call (its statement timeout, what is
-// left). An embedding past its stop answers by exact matches alone, as a provider that did not answer does; a board
-// past the deadline, or failing, is a gap. The search's own SQL and the labels run under the database's statement
+// Bounded: one deadline, held by the calls that wait on something else — the query's embedding (the provider),
+// stopped early enough to leave the board its reserve, and the board's two agenda calls, side by side (each under what
+// is left, the wait for a pool connection counted). An embedding past its stop answers by exact matches alone, as a
+// provider that did not answer does; a board past the deadline, or failing, is a gap, and the agenda's first rows say
+// they were not read. The search's own SQL and the labels run under the database's statement
 // timeout, as every read does.
 // Logged as one query_log row of its own kind (126): the request, the hits' ids, the board's tickets, why it was not read.
 
@@ -26,12 +30,12 @@ import { knownMarks, labelHitsRead, markItems, runSearch, ticketsNamedBy, type M
 import { snipText } from "../consolidate.ts";
 import { faultCode, faultMessage, readFailedLine } from "../sqlstate.ts";
 import { itemKey, marksOn, showsFailure } from "./marks.ts";
-import type { Unreviewed, WaitingUnread } from "../store.ts";
+import type { ItemMarks, WaitingUnread } from "../store.ts";
 import { claimsUnread, holdsLapsed, namesLiveClaim, neighboursOf, ticketKeys, withNeighbours } from "./neighbours.ts";
 import { ok, refuse, type Outcome, type Refusal } from "./refusal.ts";
 import type { Input } from "./schemas.ts";
 
-/** The read's deadline, in ms: the query's embedding and the board's agenda call. */
+/** The read's deadline, in ms: the query's embedding and the board's two agenda calls (SMD-5392: the agenda's first rows beside the named tickets). */
 export const PLAN_DEADLINE_MS = 10_000;
 /**
  * What the embedding leaves the board: it is stopped this long before the deadline, or at half of it, whichever is
@@ -45,12 +49,15 @@ export const BOARD_KEYS = 500;
 export const BOARD_LIMIT = 100;
 
 /**
- * The reply's budget (SMD-4191: one canary answer ran to 63,108 characters for 8 hits): about 15,600 characters for that
- * answer's shape at the default 8 hits, 17,300 with claims and every hit's topics; every list capped by count and every
+ * The reply's budget (SMD-4191: one canary answer ran to 63,108 characters for 8 hits): about 16,400 characters for that
+ * answer's shape at the default 8 hits, 18,100 with claims and every hit's topics; every list capped by count and every
  * item by length, so a reply is bounded — 20 hits and every list full of items at their longest come to about
- * 61,800 (55,700 before SMD-4517 PR 2 gave each shown board line a claimed neighbour), and the largest shape
- * tested, that one with three long settled parts on every hit, to about 70,000
- * (HIT_STATEMENT, below, has both measures; review pass 7: this named the first as the largest tested). SMD-4446 PR
+ * 62,600 (55,700 before SMD-4517 PR 2 gave each shown board line a claimed neighbour), and the largest shape
+ * tested, that one with three long settled parts on every hit, to about 70,700 (HIT_STATEMENT, below, has both
+ * measures; review pass 7: this named the first as the largest tested). SMD-5392's agenda rows, at their longest
+ * (three, ids for keys, titles cut to TOP_TITLE), add about 740 characters to each shape: 15,626 became 16,367,
+ * 17,339 18,080, 18,990 19,731, 61,813 62,554 and 69,953 70,694 (measured 2026-12-17), and the maintainer chose that
+ * day to move test-server's ceilings by that, SMD-5233's size for the whole reply being still to choose. SMD-4446 PR
  * 3c-2's review pass 3 measured the figures without parts again: they were from before each hit's lean value
  * carried its count of settled parts, twelve characters a hit (`,"settled":0`). Every cap here is applied in
  * the core, so REST and MCP still give one record. What is left out is counted in the `trimmed` gap, and so is a
@@ -108,6 +115,16 @@ export type TicketMore = {
 };
 export const BOARD_SHOWN = 15;
 export const BOARD_TITLE = 72;
+/**
+ * The agenda's first rows on the board (SMD-5392): open, startable, unclaimed and unstarted work in the agenda's
+ * order, as the agenda tool answers with no argument, read whatever the request and marked as such. On 2026-12-15
+ * both brains answered "what is the highest value unstarted open issue?" with old "what next" session summaries,
+ * whose board ranked only the tickets those named, and the agenda's own first two were on neither. Each row is its
+ * place, key, title to TOP_TITLE and score; one the board lists too says so.
+ */
+export const AGENDA_TOP = 3;
+/** A top row's title, in characters: shorter than a board line's, the rows being pointers to the agenda's own lines. */
+export const TOP_TITLE = 40;
 export const OTHERS_TITLED = 5;
 /**
  * The lists that grew with the board's reach of 500 keys (review pass 1: 400 settled and 100 waiting tickets made a
@@ -126,8 +143,8 @@ export function headOf(s: string, n: number): string {
   return last >= 0xd800 && last <= 0xdbff ? head.slice(0, -1) : head;
 }
 
-const shortTitle = (t: string): { title: string; cut: boolean } =>
-  t.length <= BOARD_TITLE ? { title: t, cut: false } : { title: `${headOf(t, BOARD_TITLE - 1)}…`, cut: true };
+const shortTitle = (t: string, n = BOARD_TITLE): { title: string; cut: boolean } =>
+  t.length <= n ? { title: t, cut: false } : { title: `${headOf(t, n - 1)}…`, cut: true };
 /**
  * A kept part with its statement as its line reads it, held to HIT_STATEMENT characters: the line's own function
  * (consolidate.ts's snipText: one line, then a cut by code point), the cut shown by the ellipsis after HIT_STATEMENT
@@ -189,6 +206,11 @@ export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge
     };
   });
   let board = v.board;
+  // The agenda's first rows (SMD-5392), on either board: each title to TOP_TITLE, a cut counted as a board title's.
+  if (board.top?.read) {
+    const rows = board.top.rows.map((row) => { const c = shortTitle(row.title, TOP_TITLE); if (c.cut) trimmed.titles++; return { ...row, title: c.title }; });
+    board = { ...board, top: { ...board.top, rows } };
+  }
   if (board.available) {
     const shown = board.tickets.slice(0, BOARD_SHOWN);
     // Past the list, by key (review pass 1: the agenda tool takes no keys, so a cut ticket was out of reach).
@@ -203,9 +225,10 @@ export function budgetPlan(v: Omit<PlanContextResult, "knowledge"> & { knowledge
       const more: TicketMore = { blockers: Math.max(0, t.blockers.length - TICKET_LABELS.blockers), claimed: Math.max(0, t.claimed.length - TICKET_LABELS.claimed),
                                  lapsedClaim: Math.max(0, t.lapsedClaim.length - TICKET_LABELS.lapsedClaim),
                                  neighbours: Math.max(0, (t.claimedNeighbours?.length ?? 0) - TICKET_LABELS.neighbours) };
-      // The read lists the nearest first and a lapsed claim first within a neighbour (neighboursOf), so the neighbour
-      // kept is the nearest and its claim kept a lapsed one if it holds any; a neighbour holding a lapsed claim cut
-      // behind it is counted in `neighboursLapsed` (review passes 1 to 3).
+      // The read lists a neighbour holding a lapsed claim first, and a lapsed claim first within a neighbour
+      // (neighboursOf, one link away alone since SMD-5415), so the neighbour kept is one holding a lapsed claim if any
+      // does, and its claim kept a lapsed one if it holds any; a neighbour holding a lapsed claim cut behind it is
+      // counted in `neighboursLapsed` (review passes 1 to 3).
       const lapsedCut = (t.claimedNeighbours ?? []).slice(TICKET_LABELS.neighbours).filter(holdsLapsed).length;
       if (lapsedCut) more.neighboursLapsed = lapsedCut;
       // A kept neighbour's claims to their first few too, the rest counted on it (its `claimsMore`) and in the gap.
@@ -249,9 +272,26 @@ export const AGENDA_KEY = /^[A-Z][A-Z0-9]{1,15}-[1-9][0-9]{0,9}$/;
 export type NotAvailable = { available: false; reason: string; waitsOn: string[] };
 export type BoardNotRead = "deadline" | "failed" | "no_keys_scope";
 
+/**
+ * One of the agenda's first rows (SMD-5392): its place, kind, key, title and score as the agenda gives them, and
+ * `onBoard`, whether the board's read lists it too (review pass 1: from the keys the hits name, it was said of a board
+ * not read, and of a named ticket past the board's list).
+ */
+export type AgendaTopRow = { rank: number; kind: "ticket" | "item"; key: string; title: string; effective: number; onBoard: boolean };
+/**
+ * The agenda's first AGENDA_TOP rows, read whatever the request, and how many it ranks in all (`total`, its count of
+ * startable, unclaimed and unstarted work); `claimsRead`, the agenda's: false where this role may not read claims, so
+ * nothing was left out for a claim and claimed work may be among the rows (review pass 1). Or why they were not read:
+ * out of time (none left, the wait for a pool connection spent it, or the statement cancelled), or a failure the
+ * server's log names. Never a failure of the read.
+ */
+export type AgendaTop = { read: true; rows: AgendaTopRow[]; total: number; claimsRead: boolean } | { read: false; reason: "deadline" | "failed" };
+
 export type PlanBoard =
   | {
       available: true;
+      /** The agenda's first rows, whatever the request (SMD-5392). */
+      top: AgendaTop;
       /** The named tickets the agenda ranks, in its order, blocked, claimed and started ones included (each says so). */
       tickets: AgendaItem[];
       /** The named tickets it does not rank: settled, or a status type this brain does not know. */
@@ -271,7 +311,8 @@ export type PlanBoard =
       /** board-sync's last heartbeat, so a reader knows how fresh the statuses are. */
       boardSync: { at: string; outcome: unknown } | null;
     }
-  | { available: false; reason: BoardNotRead; waitsOn: string[] };
+  /** Read apart (SMD-5392), so a board not read still gives the agenda's first rows. */
+  | { available: false; reason: BoardNotRead; waitsOn: string[]; top: AgendaTop };
 
 /**
  * Where "the brain has little on this" begins (SMD-4212), measured once in its PR 1 (evals/eval-little.ts; the ticket's
@@ -310,7 +351,7 @@ export type PlanGap =
 /**
  * A note, not a gap (SMD-3671 PR 3, review pass 3: it sat among the gaps, which the words filtered): unreviewed marks
  * not read — the knowledge hits', in the knowledge's share of the deadline, or the board's, in what is left of it — out
- * of time, or failed. Each such mark is null.
+ * of time, or failed. Each such mark is null, and its override mark with it (SMD-5390 PR 2: one read).
  */
 export type PlanNote =
   | { note: "unreviewed_not_read"; section: "knowledge" | "board"; reason: "deadline" | "failed" }
@@ -430,19 +471,42 @@ export function embeddingIdOf(ctx: Partial<Pick<Ctx, "embedConfig">>): string | 
 }
 
 /**
- * The board section: the named tickets in one agenda call (126's keys scope), every flag on so blocked, claimed and
- * started tickets are listed and say so, under what is left of the deadline as its statement timeout. Its gaps: the
+ * The agenda's first AGENDA_TOP rows (SMD-5392): one agenda call as the agenda tool makes it with no argument — every
+ * scope, no flag on, by priority — under what is left of the deadline as its statement timeout. Each row's `onBoard`
+ * is false here; boardOf sets it from the board's read. Out of time (none left, or 57014) or failing, not read and
+ * why; an unexplained failure is logged. It never throws.
+ */
+export async function agendaTopOf(ctx: Pick<Ctx, "store">, leftMs: number): Promise<AgendaTop> {
+  if (leftMs <= 0) return { read: false, reason: "deadline" };
+  try {
+    const store = await ctx.store();
+    const a = await store.agenda({ scope: {}, limit: AGENDA_TOP, includeBlocked: false, includeClaimed: false, includeProposed: false, includeStarted: false, timeoutMs: leftMs });
+    return { read: true, total: a.total, claimsRead: a.claimsRead !== false,
+             rows: a.items.slice(0, AGENDA_TOP).map((i) => ({ rank: i.rank, kind: i.kind, key: i.key, title: i.title, effective: i.effective, onBoard: false })) };
+  } catch (e) {
+    if (faultCode(e) === "57014") return { read: false, reason: "deadline" };
+    console.error(`${readFailedLine("plan_context: the agenda's first rows failed", e)}; they are not read`);
+    return { read: false, reason: "failed" };
+  }
+}
+
+/**
+ * The board section: the named tickets in one agenda call (126's keys scope), and beside it, in a second, the agenda's
+ * first rows (agendaTopOf), each marked where this read lists it. The keyed call has every flag on, so blocked, claimed
+ * and started tickets are listed and say so, under what is left of the deadline as its statement timeout. Its gaps: the
  * named keys no thought records, tickets past the reach, and a board not read — out of time (none left, or a statement
  * cancelled, 57014: the deadline, or a stricter timeout the database keeps), an agenda before 126 (which refuses the
  * keys scope by name), or any other failure, which the server's log names. A failure never fails the read.
  */
 export async function boardOf(ctx: Pick<Ctx, "store">, given: { keys: string[]; notRead: number }, leftMs: number,
-  known: ReadonlyMap<string, Unreviewed | false> = new Map(), clock: () => number = () => performance.now()): Promise<{ board: PlanBoard; gaps: PlanGap[]; notes: PlanNote[] }> {
+  known: ReadonlyMap<string, ItemMarks> = new Map(), clock: () => number = () => performance.now()): Promise<{ board: PlanBoard; gaps: PlanGap[]; notes: PlanNote[] }> {
   const started = clock();
   const gaps: PlanGap[] = [];
   const notes: PlanNote[] = [];
   let named = given;
-  let board: PlanBoard;
+  // The agenda's first rows (SMD-5392), beside the named tickets' read and under the same time, whatever the hits name.
+  const topRead = agendaTopOf(ctx, leftMs);
+  let board: Omit<Extract<PlanBoard, { available: true }>, "top"> | Omit<Extract<PlanBoard, { available: false }>, "top">;
   if (named.keys.length === 0) {
     board = { available: true, tickets: [], others: [], waiting: [], claimsRead: null, claimsLive: null, boardSync: null };
   } else if (leftMs <= 0) {
@@ -488,7 +552,11 @@ export async function boardOf(ctx: Pick<Ctx, "store">, given: { keys: string[]; 
   // How many tickets the hits named, so a board not read still says what it would have read (review pass 2).
   if (!board.available) gaps.push({ gap: "section_unavailable", section: "board", reason: board.reason, named: named.keys.length });
   if (named.notRead > 0) gaps.push({ gap: "tickets_not_read", count: named.notRead });
-  return { board, gaps, notes };
+  // A top row the board's read lists says so (review pass 1): a board not read lists none.
+  const top = await topRead;
+  const listed = new Set(board.available ? board.tickets.map((t) => t.key) : []);
+  const marked: AgendaTop = top.read ? { ...top, rows: top.rows.map((row) => ({ ...row, onBoard: listed.has(row.key) })) } : top;
+  return { board: { ...board, top: marked }, gaps, notes };
 }
 
 /** The knowledge read: the shared search and its labels. A seam, so the whole read is tested with a stub (review pass 1). */

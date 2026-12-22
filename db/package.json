@@ -3,16 +3,18 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "bun test-schema.ts",
+    "test": "./with-postgres.sh bun test-schema.ts",
     "test:live": "./with-postgres.sh bun test-live.ts",
-    "test:replay": "bun test-replay.ts",
+    "test:replay": "./with-postgres.sh bun test-replay.ts",
     "migrate": "bun migrate.ts"
   },
-  "comment": "PGlite is real PostgreSQL 17 in WASM with pgvector, so the schema tests need no daemon or container. Pinned to 0.3.10 — the ./vector export was removed in 0.5.x.",
+  "comment": "pg (node-postgres) is how test-schema.ts and test-replay.ts reach their throwaway PostgreSQL 16 (suite-database.ts says why not Bun's client); postgres-array parses that server's arrays as PGlite, which the suites ran on until SMD-5549, did, but for a NULL element.",
   "devDependencies": {
-    "@electric-sql/pglite": "0.3.10",
     "@types/bun": "1.4.0",
     "@types/node": "26.6.2",
+    "@types/pg": "8.23.1",
+    "pg": "8.23.1",
+    "postgres-array": "2.0.0",
     "typescript": "5.9.3"
   }
 }

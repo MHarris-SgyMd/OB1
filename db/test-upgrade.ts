@@ -3,12 +3,12 @@
  * test-upgrade.ts — migrations applied INCREMENTALLY, onto a database with data
  * already in it.
  *
- * Every other suite calls `resetSchema`, which drops everything and applies all
- * ten from scratch against an empty database. That is the one situation a real
- * deployment is never in. A migration that silently only works on an empty
- * table — an ADD COLUMN with a NOT NULL and no default, an ALTER that a trigger
- * refuses, a CREATE OR REPLACE that reverts an earlier one — passes the entire
- * gate and fails the first time somebody upgrades.
+ * Every other suite calls `resetSchema`, which drops everything and applies
+ * every migration from scratch against an empty database. That is the one
+ * situation a real deployment is never in. A migration that silently only works
+ * on an empty table — an ADD COLUMN with a NOT NULL and no default, an ALTER
+ * that a trigger refuses, a CREATE OR REPLACE that reverts an earlier one —
+ * passes the entire gate and fails the first time somebody upgrades.
  *
  * Migration 010 made that gap concrete: it adds a column to `thought_audit`,
  * which is append-only and enforced by a trigger, and its header claims the
@@ -27,12 +27,17 @@
  */
 
 import { SQL } from "bun";
+import { createHash, randomBytes } from "node:crypto";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { COLUMN_COMMENT_SQL, TABLE_COMMENT_SQL, TID_PROBE, applyMigrations, createAssert, dropSchema, ledgerStrangers, ledgerNames, loadChunkRows, migrationFiles, migratorEnv, plantLedger, plantLegacyRow, requireDatabaseUrl, resetSchema, runMigrator, runScript, seededRandom, updatedAtTriggerState } from "./test-support.ts";
-import { ACCEPTED_CAVEAT_PREFIX, ACCEPTED_CLAIM_SQL, LOCK_TIMEOUT_S, ROLE_GRANT_GROUPS, UPDATE_THOUGHT_SIGNATURE, UPDATE_THOUGHT_SIGNATURE_9, UPDATE_THOUGHT_SIGNATURE_10, grantPresenceSql, grantStatements, grantedObjects, quoteIdent, reembedKey, supersededStatements } from "./config.mjs";
+import { COLUMN_COMMENT_SQL, TABLE_COMMENT_SQL, TID_PROBE, applyMigrations, createAssert, dropSchema, ledgerStrangers, ledgerNames, loadChunkRows, migrationFiles, migratorEnv, oneHot, plantLedger, plantLegacyRow, requireDatabaseUrl, resetSchema, runMigrator, runScript, seededRandom, updatedAtTriggerState } from "./test-support.ts";
+import { LOCK_TIMEOUT_S } from "./config.mjs";
+import { ROLE_GRANT_GROUPS, grantPresenceSql, grantStatements, grantedObjects } from "./grants.mjs";
+import { UPDATE_THOUGHT_SIGNATURE, UPDATE_THOUGHT_SIGNATURE_9, UPDATE_THOUGHT_SIGNATURE_10, quoteIdent } from "./plan-config.mjs";
+import { ACCEPTED_CAVEAT_PREFIX, ACCEPTED_CLAIM_SQL, reembedKey } from "./pass-keys.mjs";
+import { supersededStatements } from "./sql-rules.mjs";
 import { sameKeys, sweepSubjects } from "./subject-sweep.ts";
 
 /**
@@ -160,6 +165,120 @@ async function shape(sql: SQL): Promise<{ columns: string; functions: string }> 
   };
 }
 
+/*
+ * Helpers several sections share, each declared once (SMD-4305).
+ * One that queries the database takes the section's connection first. The two that open a section's database,
+ * schemaBefore and brainBefore at the block's end, reach it by URL_ instead. A section that starts from the file
+ * before a migration opens with `const sql = await brainBefore(stop)`, or `await schemaBefore(stop)` when it connects
+ * later or not at all; one that needs every migration calls `resetSchema(URL_, OPTS)`.
+ */
+
+/**
+ * A vector of the suite's width, 1 at `axis` and 0 elsewhere. Past the width it is the zero vector, as this suite's
+ * builder always gave it: [20bf], on migration 114, writes ten thoughts at width 8, the last two of them zero.
+ */
+const vec = (axis: number) => (axis < OPTS.dim ? oneHot(OPTS.dim, axis) : `[${new Array(OPTS.dim).fill(0).join(",")}]`);
+
+/** A vector of the suite's width, 1 at `axis`, 0.5 at the axis after it and 0 elsewhere. */
+const vec2 = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : i === axis + 1 ? 0.5 : 0)).join(",")}]`;
+
+/** A function's body, by its signature. */
+const bodyOf = async (sql: SQL, sig: string) => (await sql`SELECT prosrc FROM pg_proc WHERE oid = ${sig}::regprocedure`)[0].prosrc as string;
+
+/** A function's ACL, by its signature ("" for the default). */
+const aclOf = async (sql: SQL, sig: string) => String((await sql`SELECT proacl::text AS a FROM pg_proc WHERE oid = ${sig}::regprocedure`)[0].a ?? "");
+
+/** How many forms of match_thoughts the schema holds. */
+const matchThoughtsForms = async (sql: SQL) => Number((await sql`SELECT count(*)::int AS c FROM pg_proc WHERE proname = 'match_thoughts'`)[0].c);
+
+/** The ids of the first ten rows match_thoughts answers near axis 0 for a metadata `kind`, sorted, as one string. */
+const idsOfKind = async (sql: SQL, kind: string) => JSON.stringify((await sql`SELECT id FROM match_thoughts(${vec(0)}::vector, -1.0, 10, ${{ kind }}::jsonb)`).map((r: { id: string }) => r.id).sort());
+
+/** The ten-argument agenda's body ("" when there is none). */
+const agendaBody = async (sql: SQL) => String((await sql`SELECT prosrc FROM pg_proc WHERE proname = 'agenda' AND pronargs = 10`)[0]?.prosrc ?? "");
+
+/** The argument counts of every agenda the schema holds, in order. */
+const agendaArities = async (sql: SQL) => (await sql`SELECT pronargs::int AS n FROM pg_proc WHERE proname = 'agenda' ORDER BY pronargs`).map((r: { n: number }) => r.n).join(",");
+
+/** A new thought with only its content; its id. */
+const plainThought = async (sql: SQL, content: string) => String((await sql`INSERT INTO thoughts (content) VALUES (${content}) RETURNING id`)[0].id);
+
+/** A new thought with its content's fingerprint; its id. */
+const thoughtWithFingerprint = async (sql: SQL, content: string) => String((await sql`INSERT INTO thoughts (content, content_fingerprint) VALUES (${content}, content_fingerprint_of(${content})) RETURNING id`)[0].id);
+
+/** The fingerprint of a thought's content, computed now. */
+const fingerprintOfContent = async (sql: SQL, id: string) => String((await sql`SELECT content_fingerprint_of(content) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
+
+/** A thought's stored fingerprint, or its content's when none is stored. */
+const storedFingerprintOf = async (sql: SQL, id: string) => String((await sql`SELECT COALESCE(content_fingerprint, content_fingerprint_of(content)) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
+
+/** Every thought's id, content, metadata and updated_at, as one string. */
+const thoughtRows = async (sql: SQL) => JSON.stringify(await sql`SELECT id, content, metadata, updated_at::text AS u FROM thoughts ORDER BY id`);
+
+/** Every thought's id, content, metadata, created_at and updated_at, as one string. */
+const thoughtRowsWithCreated = async (sql: SQL) => JSON.stringify(await sql`SELECT id, content, metadata, created_at::text AS c, updated_at::text AS u FROM thoughts ORDER BY id`);
+
+/** Every thought's id, content, metadata, supersedes and updated_at, as one string. */
+const thoughtRowsWithSupersedes = async (sql: SQL) => JSON.stringify(await sql`SELECT id, content, metadata, supersedes, updated_at::text AS u FROM thoughts ORDER BY id`);
+
+/** Every thought's id, content, metadata, embedding and updated_at, as one string. */
+const thoughtRowsWithEmbedding = async (sql: SQL) => JSON.stringify(await sql`SELECT id, content, metadata, embedding::text AS e, updated_at::text AS u FROM thoughts ORDER BY id`);
+
+/** Every thought's id, content, fingerprint, metadata, embedding, embedding_model and updated_at, as one string. */
+const thoughtRowsWithModel = async (sql: SQL) => JSON.stringify(await sql`SELECT id, content, content_fingerprint, metadata, embedding::text AS e, embedding_model, updated_at::text AS u FROM thoughts ORDER BY id`);
+
+/** Every thought's id, fingerprint, metadata and updated_at, as one string. */
+const fingerprintRows = async (sql: SQL) => JSON.stringify(await sql`SELECT id, content_fingerprint, metadata, updated_at::text AS u FROM thoughts ORDER BY id`);
+
+/** Every facet's id, thought, kind, payload and valid_until, as one string. */
+const facetRows = async (sql: SQL) => JSON.stringify(await sql`SELECT id, thought_id, kind, payload, valid_until::text AS v FROM thought_facets ORDER BY id`);
+
+/** Every derivation's artifact, producer, produced_at and recipe, as one string. */
+const derivationStamps = async (sql: SQL) => JSON.stringify(await sql`SELECT artifact_kind, artifact_id, produced_by, produced_at::text AS at, recipe FROM derivations ORDER BY 1, 2, 3`);
+
+/** Every derivation's artifact, inputs, their fingerprints, producer and recipe, as one string. */
+const derivationInputs = async (sql: SQL) => JSON.stringify(await sql`SELECT artifact_kind, artifact_id, input_ids, input_fingerprints, produced_by, recipe FROM derivations ORDER BY id`);
+
+/** How many rows thought_audit holds. */
+const auditCount = async (sql: SQL) => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
+
+/** The agent id resolve_agent gives a key of `seed` repeated 64 times, with `label` and `scope`. */
+const agentOf = async (sql: SQL, seed: string, label: string, scope: string) => ((await sql`SELECT resolve_agent(${seed.repeat(64)}, ${label}, ${scope}) AS r`)[0].r as { agent_id: string }).agent_id;
+
+/** A hash of every priority assertion, in order. */
+const assertionsHash = async (sql: SQL) => String((await sql`SELECT md5(string_agg(a::text, '|' ORDER BY a.seq)) AS h FROM priority_assertions a`)[0].h);
+
+/** A priority assertion's close_reason (null when none is recorded). */
+const closeReasonOf = async (sql: SQL, id: string) => ((await sql`SELECT close_reason FROM priority_assertions WHERE id = ${id}::uuid`)[0] as { close_reason: string | null }).close_reason;
+
+/**
+ * The wait event (`advisory`, `tuple`, …) of the lock backend `pid` is seen waiting on while `answered` is pending,
+ * read from `sql` every 20 ms for at most 600 reads; or why none was seen.
+ */
+const lockWaitOf = async (sql: SQL, pid: number, answered: Promise<unknown>) => {
+  let done = false;
+  void answered.then(() => { done = true; }, () => { done = true; });
+  for (let i = 0; i < 600 && !done; i++) {
+    const w = (await sql`SELECT wait_event_type AS t, wait_event AS e FROM pg_stat_activity WHERE pid = ${pid}`)[0] as { t: string | null; e: string | null } | undefined;
+    if (w?.t === "Lock") return String(w.e);
+    await Bun.sleep(20);
+  }
+  return done ? "answered without waiting" : "never seen waiting";
+};
+
+/** A settled part of thought `o` that `n` updates, `statement` shown by `shownBy`, recorded under the pass key `key`; its id. */
+const settledPart = async (sql: SQL, key: string, o: string, n: string, statement: string, shownBy: string) =>
+  String(((await sql`SELECT record_settled_part(${o}::uuid, ${n}::uuid, 'older', ${statement}, ${shownBy}, 'updates', 'made up for the upgrade', ${key}, ${await fingerprintOfContent(sql, o)}, ${await fingerprintOfContent(sql, n)}, '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
+
+/** test-support's resetSchema up to `stop`: drop the schema, then apply every migration whose file sorts before `stop`. */
+const schemaBefore = (stop: string) => resetSchema(URL_, { ...OPTS, only: (f) => f < stop });
+
+/** `schemaBefore(stop)`, then one connection to the database; the section closes it. */
+const brainBefore = async (stop: string) => {
+  await schemaBefore(stop);
+  return new SQL({ url: URL_, max: 1 });
+};
+
 console.log("[1] Every migration applies onto a database that already holds data");
 {
   await dropSchema(URL_);
@@ -198,9 +317,7 @@ console.log("[1] Every migration applies onto a database that already holds data
 
 console.log("\n[2] Migration 010 onto a populated 009 — the actual upgrade");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "010" });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore("010");
 
   // History written by a server that predates the registry: it has a name,
   // because migration 008 recorded one, and it can never have an id.
@@ -286,9 +403,7 @@ console.log("\n[3] Re-applying is a no-op, not a second copy");
 
 console.log("\n[4] Migration 021 onto a populated 020 — the column, and the function it replaces");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "021" });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore("021");
   const vec = `[${[1, ...new Array(OPTS.dim - 1).fill(0)].join(",")}]`;
 
   // A corpus written before 021: through the writers and around them, and
@@ -365,10 +480,7 @@ console.log("\n[4] Migration 021 onto a populated 020 — the column, and the fu
 
 console.log("\n[5] Migration 022 onto a populated 021 — the chunks follow the vector on the 3-argument path");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "022" });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore("022");
   // Bound as an object, not pre-stringified: a string binds as a jsonb scalar
   // and jsonb_array_length fails with "cannot get array length of a scalar".
   const chunks = (axis: number) => [{ content: "window", embedding: vec(axis) }];
@@ -414,9 +526,7 @@ console.log("\n[5] Migration 022 onto a populated 021 — the chunks follow the 
 
 console.log("\n[6] Migration 023 onto a populated 022 — the legacy rows take their fingerprints once");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "023" });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore("023");
   const vec = `[${[1, ...new Array(OPTS.dim - 1).fill(0)].join(",")}]`;
   // A corpus from before 003, or loaded around upsert_thought: NULL
   // fingerprints throughout, and one row captured through the writer.
@@ -473,11 +583,10 @@ console.log("\n[6] Migration 023 onto a populated 022 — the legacy rows take t
 
 console.log("\n[7] --reapply onto a 020 under a ledger of every file — every migration in one transaction, 021's backfill with the acceptances out of its sight, and what the re-run refuses (SMD-1193, SMD-1421)");
 {
-  await dropSchema(URL_);
   // A ledger ahead of its schema: the schema as far as 020, applied bare, and a
   // ledger planted with every migration. reembed.ts refuses to run there and
   // names the remedy; this is the remedy.
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "021" });
+  await schemaBefore("021");
   await plantLedger(URL_);
   // The migrator's shell, for its runs below: the parent's without its OB1_*
   // variables, plus the suite's width and model (test-support's migratorEnv);
@@ -729,9 +838,7 @@ console.log("\n[7] --reapply onto a 020 under a ledger of every file — every m
 
 console.log("\n[8] Migration 030 onto a populated 029 — a label whose only evidence is an acceptance goes back to unknown (SMD-1193)");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "030" });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore("030");
   const vec = `[${[1, ...new Array(OPTS.dim - 1).fill(0)].join(",")}]`;
   const M = OPTS.model;
   const OWN = `reembed:${M}@${OPTS.dim}`;
@@ -833,8 +940,7 @@ console.log("\n[9] Migration 031 on a schema without 015 — refused up front, n
   // the table at first run) and its column COMMENT would fail bare; the file
   // opens with 030's guard instead, so a plain run — the compose stack's,
   // gating the server — fails naming what is missing and the remedy.
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "015" });
+  await schemaBefore("015");
   await plantLedger(URL_);
   const sql = new SQL({ url: URL_, max: 1 });
   const the031 = MIGRATIONS.find((f) => f.startsWith("031_"))!;
@@ -850,9 +956,7 @@ console.log("\n[9] Migration 031 on a schema without 015 — refused up front, n
 
 console.log("\n[10] Migration 032 onto a populated 031 — the nine-argument update_thought replaces 021's, the ACL crosses, and no row moves (SMD-1323)");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "032" });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore("032");
   const vec = `[${[1, ...new Array(OPTS.dim - 1).fill(0)].join(",")}]`;
   const UT_8 = "update_thought(uuid, text, jsonb, vector, jsonb, timestamptz, jsonb, text)";
 
@@ -905,8 +1009,7 @@ console.log("\n[11] 021 with the acceptances out of its sight on a plain run —
 {
   /** A brain through 020 with the fixture's corpus and an acceptance under a SUFFIXED key over an unlabelled thought — the row 030 can never correct. */
   const build = async () => {
-    await resetSchema(URL_, { ...OPTS, only: (f) => f < "021" });
-    const sql = new SQL({ url: URL_, max: 1 });
+    const sql = await brainBefore("021");
     const fx = evidenceFixture(sql);
     const corpus = await fx.corpus();
     const suffixed = await fx.plant("unlabelled; a backfill under a suffixed key was refused and accepted");
@@ -990,15 +1093,10 @@ console.log("\n[11] 021 with the acceptances out of its sight on a plain run —
 
 console.log("\n[12] Migration 033 onto a populated 032 — both capture forms take the fingerprint lock, no signature, row or privilege moves (SMD-1043)");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "033" });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore("033");
   const chunks = (axis: number) => [{ content: "window", embedding: vec(axis) }];
   const TWO = "upsert_thought(text, jsonb)";
   const THREE = "upsert_thought(text, jsonb, vector)";
-  const bodyOf = async (sig: string) => (await sql`SELECT prosrc FROM pg_proc WHERE oid = ${sig}::regprocedure`)[0].prosrc as string;
-  const aclOf = async (sig: string) => String((await sql`SELECT proacl::text AS a FROM pg_proc WHERE oid = ${sig}::regprocedure`)[0].a ?? "");
 
   // A corpus at 032: a windowed thought with provenance, a 2-argument
   // capture, and the 3-argument form hardened the way a Supabase brain's is.
@@ -1009,15 +1107,15 @@ console.log("\n[12] Migration 033 onto a populated 032 — both capture forms ta
   const id = (r as { id: string }).id;
   await sql`SELECT upsert_thought('a two-argument capture at 032', '{"metadata":{},"actor":{"name":"before","source":"test"}}'::jsonb)`;
   const windows = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_chunks WHERE thought_id = ${id}::uuid`)[0].c);
-  assert(!/ob1:capture-takes-fingerprint-lock/.test(await bodyOf(THREE)) && !/pg_advisory_xact_lock/.test(await bodyOf(TWO)), "at 032 neither capture body takes an advisory lock");
-  const edit032 = await bodyOf(UT_9);
+  assert(!/ob1:capture-takes-fingerprint-lock/.test(await bodyOf(sql, THREE)) && !/pg_advisory_xact_lock/.test(await bodyOf(sql, TWO)), "at 032 neither capture body takes an advisory lock");
+  const edit032 = await bodyOf(sql, UT_9);
   assert(edit032.indexOf("FROM thoughts WHERE id = p_id FOR NO KEY UPDATE") < edit032.indexOf("pg_advisory_xact_lock(hashtextextended"), "…and update_thought takes its row before the fingerprint lock (018's order)");
   const [{ a: unattributed }] = await sql`SELECT actor_name AS a FROM thought_audit WHERE action = 'capture' AND thought_id = (SELECT id FROM thoughts WHERE content = 'a two-argument capture at 032')`;
   assert(unattributed === null, "…and a capture through the 2-argument form is unattributed — 005's body never read the actor");
   await sql.unsafe(`DO $r$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ob1_upgrade_capturer33') THEN CREATE ROLE ob1_upgrade_capturer33 NOLOGIN; END IF; END $r$`);
   await sql.unsafe(`REVOKE ALL ON FUNCTION ${THREE} FROM PUBLIC`);
   await sql.unsafe(`GRANT EXECUTE ON FUNCTION ${THREE} TO ob1_upgrade_capturer33`);
-  const acl = await aclOf(THREE);
+  const acl = await aclOf(sql, THREE);
   const before = await shape(sql);
   const snapshot = async () => JSON.stringify(await sql`SELECT id, content_fingerprint, supersedes, derived_from, embedding_model, updated_at::text AS u FROM thoughts ORDER BY id`);
   const rows = await snapshot();
@@ -1030,13 +1128,13 @@ console.log("\n[12] Migration 033 onto a populated 032 — both capture forms ta
   assert((await snapshot()) === rows && (await windows()) === 1, "no row moved and no window went: nothing here is a backfill");
   const [{ c: auditAfter }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
   assert(Number(auditAfter) === Number(auditBefore), "…and no audit row was written");
-  assert((await aclOf(THREE)) === acl && !/(^\{|,)=X\//.test(acl), `CREATE OR REPLACE under the same signature keeps the 3-argument form's ACL: PUBLIC still revoked, the role still granted (${acl})`);
+  assert((await aclOf(sql, THREE)) === acl && !/(^\{|,)=X\//.test(acl), `CREATE OR REPLACE under the same signature keeps the 3-argument form's ACL: PUBLIC still revoked, the role still granted (${acl})`);
   const LOCK = "PERFORM pg_advisory_xact_lock(hashtextextended(v_fingerprint, 0));";
-  assert((await bodyOf(TWO)).includes(LOCK) && (await bodyOf(THREE)).includes(LOCK) && (await bodyOf(UT_9)).includes(LOCK), "both capture bodies spell the fingerprint lock as update_thought does");
-  const edit = await bodyOf(UT_9);
+  assert((await bodyOf(sql, TWO)).includes(LOCK) && (await bodyOf(sql, THREE)).includes(LOCK) && (await bodyOf(sql, UT_9)).includes(LOCK), "both capture bodies spell the fingerprint lock as update_thought does");
+  const edit = await bodyOf(sql, UT_9);
   assert(Number((await sql`SELECT count(*)::int AS c FROM pg_proc WHERE proname = 'update_thought'`)[0].c) === 1 && edit.indexOf(LOCK) < edit.indexOf("FROM thoughts WHERE id = p_id FOR NO KEY UPDATE") && /ob1:unchanged-edit-not-duplicate/.test(edit),
          "…and update_thought, one function still, takes the fingerprint lock before its row read, 018's sentinel kept");
-  assert(/ob1:vector-replaces-chunks/.test(await bodyOf(THREE)) && /p_payload->'derived_from'/.test(await bodyOf(THREE)) && /validate_derived_from\(/.test(await bodyOf(THREE)), "…the 3-argument body carrying 022's sentinel and 025's envelope, through 032's validate_derived_from");
+  assert(/ob1:vector-replaces-chunks/.test(await bodyOf(sql, THREE)) && /p_payload->'derived_from'/.test(await bodyOf(sql, THREE)) && /validate_derived_from\(/.test(await bodyOf(sql, THREE)), "…the 3-argument body carrying 022's sentinel and 025's envelope, through 032's validate_derived_from");
 
   // The mirror: the paths a brain uses the day after. A same-model
   // re-capture keeps the window (022's rule, unchanged); a re-capture naming
@@ -1057,7 +1155,7 @@ console.log("\n[12] Migration 033 onto a populated 032 — both capture forms ta
   }
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("033") });
-  assert((await aclOf(THREE)) === acl && JSON.stringify(await shape(sql)) === JSON.stringify(after) && (await windows()) === 1, "re-applying 033 is a no-op: the ACL, the shape and the window as they were");
+  assert((await aclOf(sql, THREE)) === acl && JSON.stringify(await shape(sql)) === JSON.stringify(after) && (await windows()) === 1, "re-applying 033 is a no-op: the ACL, the shape and the window as they were");
   await sql.unsafe(`DROP OWNED BY ob1_upgrade_capturer33`);
   await sql.unsafe(`DROP ROLE ob1_upgrade_capturer33`);
   await sql.close();
@@ -1065,14 +1163,9 @@ console.log("\n[12] Migration 033 onto a populated 032 — both capture forms ta
 
 console.log("\n[13] Migration 035 onto a populated 033 — a re-capture no longer fills provenance, no capture takes the supersession lock, no row or privilege moves (SMD-1453)");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "035" });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore("035");
   const TWO = "upsert_thought(text, jsonb)";
   const THREE = "upsert_thought(text, jsonb, vector)";
-  const bodyOf = async (sig: string) => (await sql`SELECT prosrc FROM pg_proc WHERE oid = ${sig}::regprocedure`)[0].prosrc as string;
-  const aclOf = async (sig: string) => String((await sql`SELECT proacl::text AS a FROM pg_proc WHERE oid = ${sig}::regprocedure`)[0].a ?? "");
   type R = { id: string; existed?: boolean };
   const cap = async (content: string, payload: Record<string, unknown>, axis: number) =>
     (await sql`SELECT upsert_thought(${content}, ${payload}::jsonb, ${vec(axis)}::vector) AS r`)[0].r as R;
@@ -1087,15 +1180,15 @@ console.log("\n[13] Migration 035 onto a populated 033 — a re-capture no longe
   const x = await cap("upgrade 035: the later note", { metadata: {}, supersedes: r.id }, 1);
   const filled = await cap(R_TEXT, { metadata: {}, supersedes: x.id }, 0);
   assert(filled.existed === undefined && (await pointer(r.id)) === x.id && (await twoRowLoops()) === 1, "at 033 a re-capture naming supersedes fills R's NULL pointer — R → X → R, one row from the header's query — and the return has no existed");
-  assert(/supersession-review/.test(await bodyOf(THREE)) && /COALESCE\(thoughts\.supersedes/.test(await bodyOf(THREE)) && !/ob1:re-capture-writes-no-provenance/.test(await bodyOf(THREE)), "…the 3-argument body takes the supersession lock, fills, and carries no 035 sentinel");
+  assert(/supersession-review/.test(await bodyOf(sql, THREE)) && /COALESCE\(thoughts\.supersedes/.test(await bodyOf(sql, THREE)) && !/ob1:re-capture-writes-no-provenance/.test(await bodyOf(sql, THREE)), "…the 3-argument body takes the supersession lock, fills, and carries no 035 sentinel");
   const plain = await cap("upgrade 035: a first-hand note", { metadata: {} }, 2);
   await sql.unsafe(`DO $r$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ob1_upgrade_capturer34') THEN CREATE ROLE ob1_upgrade_capturer34 NOLOGIN; END IF; END $r$`);
   await sql.unsafe(`REVOKE ALL ON FUNCTION ${THREE} FROM PUBLIC`);
   await sql.unsafe(`GRANT EXECUTE ON FUNCTION ${THREE} TO ob1_upgrade_capturer34`);
-  const acl = await aclOf(THREE);
+  const acl = await aclOf(sql, THREE);
   const before = await shape(sql);
-  const editBefore = await bodyOf(UT_9);
-  const twoBefore = await bodyOf(TWO);
+  const editBefore = await bodyOf(sql, UT_9);
+  const twoBefore = await bodyOf(sql, TWO);
   const snapshot = async () => JSON.stringify(await sql`SELECT id, content_fingerprint, supersedes, derived_from, embedding_model, updated_at::text AS u FROM thoughts ORDER BY id`);
   const rows = await snapshot();
   const [{ c: auditBefore }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
@@ -1107,12 +1200,12 @@ console.log("\n[13] Migration 035 onto a populated 033 — a re-capture no longe
   assert((await snapshot()) === rows && (await twoRowLoops()) === 1, "no row moved: the loop a re-capture wrote at 033 stays — nothing here is a backfill (the header says how to find and clear one)");
   const [{ c: auditAfter }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
   assert(Number(auditAfter) === Number(auditBefore), "…and no audit row was written");
-  assert((await aclOf(THREE)) === acl && !/(^\{|,)=X\//.test(acl), `CREATE OR REPLACE under the same signature keeps the 3-argument form's ACL: PUBLIC still revoked, the role still granted (${acl})`);
-  const three = await bodyOf(THREE);
+  assert((await aclOf(sql, THREE)) === acl && !/(^\{|,)=X\//.test(acl), `CREATE OR REPLACE under the same signature keeps the 3-argument form's ACL: PUBLIC still revoked, the role still granted (${acl})`);
+  const three = await bodyOf(sql, THREE);
   assert(/ob1:re-capture-writes-no-provenance/.test(three) && /ob1:capture-takes-fingerprint-lock/.test(three) && /ob1:vector-replaces-chunks/.test(three) && !/supersession-review/.test(three) && !/COALESCE\(thoughts\.(supersedes|derived_from)/.test(three),
          "…the 3-argument body carries 035's sentinel beside 022's and 033's, takes no supersession lock and fills nothing");
-  assert((await bodyOf(TWO)) === twoBefore, "…the 2-argument body is byte-identical to 033's — carried, not changed");
-  assert((await bodyOf(UT_9)) === editBefore && Number((await sql`SELECT count(*)::int AS c FROM pg_proc WHERE proname = 'update_thought'`)[0].c) === 1, "…and update_thought is untouched: one function, 033's body byte for byte");
+  assert((await bodyOf(sql, TWO)) === twoBefore, "…the 2-argument body is byte-identical to 033's — carried, not changed");
+  assert((await bodyOf(sql, UT_9)) === editBefore && Number((await sql`SELECT count(*)::int AS c FROM pg_proc WHERE proname = 'update_thought'`)[0].c) === 1, "…and update_thought is untouched: one function, 033's body byte for byte");
 
   // The mirror: the day after. A re-capture naming supersedes over a row with
   // none fills nothing and says existed; a first capture naming one writes
@@ -1130,7 +1223,7 @@ console.log("\n[13] Migration 035 onto a populated 033 — a re-capture no longe
   assert((await advisoryLocksHere(sql)) === 0, "…and no advisory lock is held once the calls return");
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("035") });
-  assert((await aclOf(THREE)) === acl && JSON.stringify(await shape(sql)) === JSON.stringify(after) && (await bodyOf(THREE)) === three, "re-applying 035 is a no-op: the ACL, the shape and the body as they were");
+  assert((await aclOf(sql, THREE)) === acl && JSON.stringify(await shape(sql)) === JSON.stringify(after) && (await bodyOf(sql, THREE)) === three, "re-applying 035 is a no-op: the ACL, the shape and the body as they were");
   await sql.unsafe(`DROP OWNED BY ob1_upgrade_capturer34`);
   await sql.unsafe(`DROP ROLE ob1_upgrade_capturer34`);
   await sql.close();
@@ -1138,15 +1231,8 @@ console.log("\n[13] Migration 035 onto a populated 033 — a re-capture no longe
 
 console.log("\n[14] Migration 037 onto a populated 036 — match_thoughts gains its gate; no signature, row or privilege moves; and a hand-re-applied 014's 4-argument form is dropped as 020 dropped it (SMD-1463)");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "037" });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore("037");
   const SIX = "match_thoughts(vector, float, int, jsonb, float, float)";
-  const bodyOf = async (sig: string) => (await sql`SELECT prosrc FROM pg_proc WHERE oid = ${sig}::regprocedure`)[0].prosrc as string;
-  const aclOf = async (sig: string) => String((await sql`SELECT proacl::text AS a FROM pg_proc WHERE oid = ${sig}::regprocedure`)[0].a ?? "");
-  const forms = async () => Number((await sql`SELECT count(*)::int AS c FROM pg_proc WHERE proname = 'match_thoughts'`)[0].c);
-  const answer = async (kind: string) => JSON.stringify((await sql`SELECT id FROM match_thoughts(${vec(0)}::vector, -1.0, 10, ${{ kind }}::jsonb)`).map((r: { id: string }) => r.id).sort());
 
   // A corpus at 035 — thirty rows of two kinds, both filters under the exact
   // threshold and the table far under the gate's floor — and a hardened
@@ -1157,32 +1243,31 @@ console.log("\n[14] Migration 037 onto a populated 036 — match_thoughts gains 
   await sql.unsafe(`DO $r$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ob1_upgrade_searcher36') THEN CREATE ROLE ob1_upgrade_searcher36 NOLOGIN; END IF; END $r$`);
   await sql.unsafe(`REVOKE ALL ON FUNCTION ${SIX} FROM PUBLIC`);
   await sql.unsafe(`GRANT EXECUTE ON FUNCTION ${SIX} TO ob1_upgrade_searcher36`);
-  const acl = await aclOf(SIX);
+  const acl = await aclOf(sql, SIX);
   const before = await shape(sql);
-  const snapshot = async () => JSON.stringify(await sql`SELECT id, content_fingerprint, metadata, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const rows = await snapshot();
-  const rareBefore = await answer("rare");
-  const commonBefore = await answer("common");
-  assert(!/TABLESAMPLE/.test(await bodyOf(SIX)) && (await forms()) === 1, "at 035 match_thoughts has no sample before its routing count, and one form");
+  const rows = await fingerprintRows(sql);
+  const rareBefore = await idsOfKind(sql, "rare");
+  const commonBefore = await idsOfKind(sql, "common");
+  assert(!/TABLESAMPLE/.test(await bodyOf(sql, SIX)) && (await matchThoughtsForms(sql)) === 1, "at 035 match_thoughts has no sample before its routing count, and one form");
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("037") });
 
   const after = await shape(sql);
   assert(before.columns === after.columns && before.functions === after.functions, "037 adds no column and changes no signature — one match_thoughts, as before");
-  assert((await snapshot()) === rows, "no row moved — nothing here is a backfill");
-  assert((await aclOf(SIX)) === acl && !/(^\{|,)=X\//.test(acl), `CREATE OR REPLACE under the same signature keeps the hardened ACL: PUBLIC still revoked, the role still granted (${acl})`);
-  const body = await bodyOf(SIX);
+  assert((await fingerprintRows(sql)) === rows, "no row moved — nothing here is a backfill");
+  assert((await aclOf(sql, SIX)) === acl && !/(^\{|,)=X\//.test(acl), `CREATE OR REPLACE under the same signature keeps the hardened ACL: PUBLIC still revoked, the role still granted (${acl})`);
+  const body = await bodyOf(sql, SIX);
   assert(/TABLESAMPLE SYSTEM \(v_pct\)/.test(body) && /IF NOT v_broad THEN/.test(body) && /ob1:filter-inside-scan/.test(body), "…the body samples the heap before it counts, runs the collection only when the sample did not decide, and carries 014's sentinel");
   const [{ cfg, prorows }] = await sql`SELECT array_to_string(proconfig, ',') AS cfg, prorows FROM pg_proc WHERE oid = ${SIX}::regprocedure`;
   assert(/hnsw\.iterative_scan=relaxed_order/.test(String(cfg)) && /enable_seqscan=off/.test(String(cfg)) && Number(prorows) === 10, `…with 014's and 019's clauses carried (${cfg}; ROWS ${prorows})`);
-  assert((await answer("rare")) === rareBefore && (await answer("common")) === commonBefore, "…and both filters — 3 and 27 matching rows — return exactly the rows they returned at 035");
+  assert((await idsOfKind(sql, "rare")) === rareBefore && (await idsOfKind(sql, "common")) === commonBefore, "…and both filters — 3 and 27 matching rows — return exactly the rows they returned at 035");
 
   // The state a hand re-apply of 014 leaves — the 4-argument form back beside
   // the 6-argument one, every 4-argument call ambiguous — and what the last
   // definer applied ALONE does about it, since that is what preflight's
   // remedy and the suites' restoreShipped apply: 037 carries 020's DROP.
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("014") });
-  assert((await forms()) === 2, "014 re-applied by hand puts the 4-argument form back beside 037's");
+  assert((await matchThoughtsForms(sql)) === 2, "014 re-applied by hand puts the 4-argument form back beside 037's");
   let ambiguous = "";
   try {
     await sql`SELECT count(*) FROM match_thoughts(${vec(0)}::vector, 0.0, 10, '{}'::jsonb)`;
@@ -1191,9 +1276,9 @@ console.log("\n[14] Migration 037 onto a populated 036 — match_thoughts gains 
   }
   assert(/not unique/.test(ambiguous), `…and a 4-argument call is ambiguous (${ambiguous.split("\n")[0] || "it succeeded"})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("037") });
-  assert((await forms()) === 1 && (await aclOf(SIX)) === acl && (await bodyOf(SIX)) === body,
+  assert((await matchThoughtsForms(sql)) === 1 && (await aclOf(sql, SIX)) === acl && (await bodyOf(sql, SIX)) === body,
          "re-applying 037 alone drops the 4-argument form again and leaves the 6-argument form's ACL and body as they were — the last definer restores the shipped state by itself");
-  assert((await answer("rare")) === rareBefore, "…and the filtered call answers as before");
+  assert((await idsOfKind(sql, "rare")) === rareBefore, "…and the filtered call answers as before");
   await sql.unsafe(`REVOKE ALL ON FUNCTION ${SIX} FROM ob1_upgrade_searcher36`);
   await sql.unsafe(`GRANT EXECUTE ON FUNCTION ${SIX} TO PUBLIC`);
   await sql.unsafe(`DROP OWNED BY ob1_upgrade_searcher36`);
@@ -1223,15 +1308,8 @@ console.log("\n[15] A kept bench corpus's ledger against the tree: a schema appl
 
 console.log("\n[16] Migration 038 onto a populated 037 — the gate's sample is drawn by TID range; no signature, row or privilege moves; and a hand-re-applied 014's 4-argument form is dropped as 020 dropped it (SMD-1526)");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "038" });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore("038");
   const SIX = "match_thoughts(vector, float, int, jsonb, float, float)";
-  const bodyOf = async (sig: string) => (await sql`SELECT prosrc FROM pg_proc WHERE oid = ${sig}::regprocedure`)[0].prosrc as string;
-  const aclOf = async (sig: string) => String((await sql`SELECT proacl::text AS a FROM pg_proc WHERE oid = ${sig}::regprocedure`)[0].a ?? "");
-  const forms = async () => Number((await sql`SELECT count(*)::int AS c FROM pg_proc WHERE proname = 'match_thoughts'`)[0].c);
-  const answer = async (kind: string) => JSON.stringify((await sql`SELECT id FROM match_thoughts(${vec(0)}::vector, -1.0, 10, ${{ kind }}::jsonb)`).map((r: { id: string }) => r.id).sort());
 
   // A corpus at 037 — thirty rows of two kinds, both filters under the exact
   // threshold and the table far under the gate's floor — and a hardened
@@ -1242,32 +1320,31 @@ console.log("\n[16] Migration 038 onto a populated 037 — the gate's sample is 
   await sql.unsafe(`DO $r$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ob1_upgrade_searcher38') THEN CREATE ROLE ob1_upgrade_searcher38 NOLOGIN; END IF; END $r$`);
   await sql.unsafe(`REVOKE ALL ON FUNCTION ${SIX} FROM PUBLIC`);
   await sql.unsafe(`GRANT EXECUTE ON FUNCTION ${SIX} TO ob1_upgrade_searcher38`);
-  const acl = await aclOf(SIX);
+  const acl = await aclOf(sql, SIX);
   const before = await shape(sql);
-  const snapshot = async () => JSON.stringify(await sql`SELECT id, content_fingerprint, metadata, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const rows = await snapshot();
-  const rareBefore = await answer("rare");
-  const commonBefore = await answer("common");
-  assert(/TABLESAMPLE SYSTEM \(v_pct\)/.test(await bodyOf(SIX)) && !TID_PROBE.test(await bodyOf(SIX)) && (await forms()) === 1, "at 037 match_thoughts samples through TABLESAMPLE SYSTEM, and has one form");
+  const rows = await fingerprintRows(sql);
+  const rareBefore = await idsOfKind(sql, "rare");
+  const commonBefore = await idsOfKind(sql, "common");
+  assert(/TABLESAMPLE SYSTEM \(v_pct\)/.test(await bodyOf(sql, SIX)) && !TID_PROBE.test(await bodyOf(sql, SIX)) && (await matchThoughtsForms(sql)) === 1, "at 037 match_thoughts samples through TABLESAMPLE SYSTEM, and has one form");
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("038") });
 
   const after = await shape(sql);
   assert(before.columns === after.columns && before.functions === after.functions, "038 adds no column and changes no signature — one match_thoughts, as before");
-  assert((await snapshot()) === rows, "no row moved — nothing here is a backfill");
-  assert((await aclOf(SIX)) === acl && !/(^\{|,)=X\//.test(acl), `CREATE OR REPLACE under the same signature keeps the hardened ACL: PUBLIC still revoked, the role still granted (${acl})`);
-  const body = await bodyOf(SIX);
+  assert((await fingerprintRows(sql)) === rows, "no row moved — nothing here is a backfill");
+  assert((await aclOf(sql, SIX)) === acl && !/(^\{|,)=X\//.test(acl), `CREATE OR REPLACE under the same signature keeps the hardened ACL: PUBLIC still revoked, the role still granted (${acl})`);
+  const body = await bodyOf(sql, SIX);
   assert(TID_PROBE.test(body) && !/TABLESAMPLE/.test(body) && /IF NOT v_broad THEN/.test(body) && /ob1:filter-inside-scan/.test(body), "…the body draws its sample by TID range and carries no TABLESAMPLE, runs the collection only when the sample did not decide, and carries 014's sentinel");
   const [{ cfg, prorows }] = await sql`SELECT array_to_string(proconfig, ',') AS cfg, prorows FROM pg_proc WHERE oid = ${SIX}::regprocedure`;
   assert(/hnsw\.iterative_scan=relaxed_order/.test(String(cfg)) && /enable_seqscan=off/.test(String(cfg)) && Number(prorows) === 10, `…with 014's and 019's clauses carried (${cfg}; ROWS ${prorows})`);
-  assert((await answer("rare")) === rareBefore && (await answer("common")) === commonBefore, "…and both filters — 3 and 27 matching rows — return exactly the rows they returned at 037");
+  assert((await idsOfKind(sql, "rare")) === rareBefore && (await idsOfKind(sql, "common")) === commonBefore, "…and both filters — 3 and 27 matching rows — return exactly the rows they returned at 037");
 
   // The state a hand re-apply of 014 leaves — the 4-argument form back beside
   // the 6-argument one, every 4-argument call ambiguous — and what the last
   // definer applied ALONE does about it, since that is what preflight's
   // remedy and the suites' restoreShipped apply: 038 carries 020's DROP.
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("014") });
-  assert((await forms()) === 2, "014 re-applied by hand puts the 4-argument form back beside 038's");
+  assert((await matchThoughtsForms(sql)) === 2, "014 re-applied by hand puts the 4-argument form back beside 038's");
   let ambiguous = "";
   try {
     await sql`SELECT count(*) FROM match_thoughts(${vec(0)}::vector, 0.0, 10, '{}'::jsonb)`;
@@ -1276,9 +1353,9 @@ console.log("\n[16] Migration 038 onto a populated 037 — the gate's sample is 
   }
   assert(/not unique/.test(ambiguous), `…and a 4-argument call is ambiguous (${ambiguous.split("\n")[0] || "it succeeded"})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("038") });
-  assert((await forms()) === 1 && (await aclOf(SIX)) === acl && (await bodyOf(SIX)) === body,
+  assert((await matchThoughtsForms(sql)) === 1 && (await aclOf(sql, SIX)) === acl && (await bodyOf(sql, SIX)) === body,
          "re-applying 038 alone drops the 4-argument form again and leaves the 6-argument form's ACL and body as they were — the last definer restores the shipped state by itself");
-  assert((await answer("rare")) === rareBefore, "…and the filtered call answers as before");
+  assert((await idsOfKind(sql, "rare")) === rareBefore, "…and the filtered call answers as before");
   await sql.unsafe(`REVOKE ALL ON FUNCTION ${SIX} FROM ob1_upgrade_searcher38`);
   await sql.unsafe(`GRANT EXECUTE ON FUNCTION ${SIX} TO PUBLIC`);
   await sql.unsafe(`DROP OWNED BY ob1_upgrade_searcher38`);
@@ -1288,14 +1365,10 @@ console.log("\n[16] Migration 038 onto a populated 037 — the gate's sample is 
 
 console.log("\n[17] Migration 039 onto a populated 038 — both HNSW indexes swapped for half precision under their names with rows in place; no signature, row or privilege moves; the walk agrees with the exact answer before and after; a re-apply rebuilds nothing, 001 re-applied leaves it, a staging index built beforehand is adopted and an invalid one is not (SMD-1501)");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "039" });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore("039");
   const { unitVector } = seededRandom(1501);
   const lit = () => `[${unitVector(OPTS.dim).join(",")}]`;
   const SIX = "match_thoughts(vector, float, int, jsonb, float, float)";
-  const bodyOf = async (sig: string) => (await sql`SELECT prosrc FROM pg_proc WHERE oid = ${sig}::regprocedure`)[0].prosrc as string;
-  const aclOf = async (sig: string) => String((await sql`SELECT proacl::text AS a FROM pg_proc WHERE oid = ${sig}::regprocedure`)[0].a ?? "");
   const def = async (name: string) => String((await sql`SELECT pg_get_indexdef(to_regclass(${name})) AS d`)[0].d ?? "");
   const oid = async (name: string) => (await sql`SELECT to_regclass(${name})::oid::text AS o`)[0].o as string | null;
   const validOf = async (name: string) => (await sql`SELECT indisvalid AS valid FROM pg_index WHERE indexrelid = to_regclass(${name})`)[0]?.valid as boolean | undefined;
@@ -1313,7 +1386,7 @@ console.log("\n[17] Migration 039 onto a populated 038 — both HNSW indexes swa
   await sql.unsafe(`DO $r$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ob1_upgrade_searcher38') THEN CREATE ROLE ob1_upgrade_searcher38 NOLOGIN; END IF; END $r$`);
   await sql.unsafe(`REVOKE ALL ON FUNCTION ${SIX} FROM PUBLIC`);
   await sql.unsafe(`GRANT EXECUTE ON FUNCTION ${SIX} TO ob1_upgrade_searcher38`);
-  const acl = await aclOf(SIX);
+  const acl = await aclOf(sql, SIX);
   const before = await shape(sql);
   const snapshot = async () => JSON.stringify(await sql`SELECT id, content_fingerprint, metadata, embedding::text AS e, updated_at::text AS u FROM thoughts ORDER BY id`);
   const rows = await snapshot();
@@ -1342,11 +1415,11 @@ console.log("\n[17] Migration 039 onto a populated 038 — both HNSW indexes swa
   const after = await shape(sql);
   assert(before.columns === after.columns && before.functions === after.functions, "039 adds no column and changes no signature — one match_thoughts, as before");
   assert((await snapshot()) === rows, "no row moved — the stored vectors are what they were (reembed.ts has nothing to do)");
-  assert((await aclOf(SIX)) === acl && !/(^\{|,)=X\//.test(acl), `CREATE OR REPLACE under the same signature keeps the hardened ACL (${acl})`);
+  assert((await aclOf(sql, SIX)) === acl && !/(^\{|,)=X\//.test(acl), `CREATE OR REPLACE under the same signature keeps the hardened ACL (${acl})`);
   assert(HALF.test(await def("thoughts_embedding_idx")) && HALF.test(await def("thought_chunks_embedding_idx")),
          `both indexes are HNSW over (embedding)::halfvec(${OPTS.dim}) with halfvec_cosine_ops, under their names`);
   assert((await oid("thoughts_embedding_halfvec_idx")) === null && (await oid("thought_chunks_embedding_halfvec_idx")) === null, "…and no staging index remains");
-  const body = await bodyOf(SIX);
+  const body = await bodyOf(sql, SIX);
   const CAST = `embedding::halfvec(${OPTS.dim}) <=> query_embedding::halfvec(${OPTS.dim})`;
   assert(body.split(CAST).length - 1 === 4 && TID_PROBE.test(body) && /ob1:filter-inside-scan/.test(body),
          "…the body orders the four walk ORDER BYs by the cast on both sides and carries 038's gate and 014's sentinel");
@@ -1431,16 +1504,9 @@ console.log("\n[17] Migration 039 onto a populated 038 — both HNSW indexes swa
 
 console.log("\n[18] Migration 040 onto a populated 039 — match_thoughts gains jit = off and nothing else: the body byte for byte 039's, no signature, row or privilege moves, and a hand-re-applied 014's 4-argument form is dropped as 020 dropped it (SMD-1624)");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "040" });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore("040");
   const SIX = "match_thoughts(vector, float, int, jsonb, float, float)";
-  const bodyOf = async (sig: string) => (await sql`SELECT prosrc FROM pg_proc WHERE oid = ${sig}::regprocedure`)[0].prosrc as string;
-  const aclOf = async (sig: string) => String((await sql`SELECT proacl::text AS a FROM pg_proc WHERE oid = ${sig}::regprocedure`)[0].a ?? "");
   const settingsOf = async (sig: string) => String((await sql`SELECT array_to_string(proconfig, ',') AS c FROM pg_proc WHERE oid = ${sig}::regprocedure`)[0].c ?? "");
-  const forms = async () => Number((await sql`SELECT count(*)::int AS c FROM pg_proc WHERE proname = 'match_thoughts'`)[0].c);
-  const answer = async (kind: string) => JSON.stringify((await sql`SELECT id FROM match_thoughts(${vec(0)}::vector, -1.0, 10, ${{ kind }}::jsonb)`).map((r: { id: string }) => r.id).sort());
 
   // A corpus at 039 — thirty rows of two kinds, both filters under the exact
   // threshold and the table far under the gate's floor — and a hardened
@@ -1451,33 +1517,32 @@ console.log("\n[18] Migration 040 onto a populated 039 — match_thoughts gains 
   await sql.unsafe(`DO $r$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ob1_upgrade_searcher40') THEN CREATE ROLE ob1_upgrade_searcher40 NOLOGIN; END IF; END $r$`);
   await sql.unsafe(`REVOKE ALL ON FUNCTION ${SIX} FROM PUBLIC`);
   await sql.unsafe(`GRANT EXECUTE ON FUNCTION ${SIX} TO ob1_upgrade_searcher40`);
-  const acl = await aclOf(SIX);
+  const acl = await aclOf(sql, SIX);
   const before = await shape(sql);
-  const snapshot = async () => JSON.stringify(await sql`SELECT id, content_fingerprint, metadata, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const rows = await snapshot();
-  const rareBefore = await answer("rare");
-  const commonBefore = await answer("common");
-  const body039 = await bodyOf(SIX);
+  const rows = await fingerprintRows(sql);
+  const rareBefore = await idsOfKind(sql, "rare");
+  const commonBefore = await idsOfKind(sql, "common");
+  const body039 = await bodyOf(sql, SIX);
   const settings039 = await settingsOf(SIX);
-  assert(TID_PROBE.test(body039) && /enable_seqscan=off/.test(settings039) && !/jit=off/.test(settings039) && (await forms()) === 1, `at 039 match_thoughts samples by TID range, carries 014's and 019's clauses and no jit clause (${settings039}), and has one form`);
+  assert(TID_PROBE.test(body039) && /enable_seqscan=off/.test(settings039) && !/jit=off/.test(settings039) && (await matchThoughtsForms(sql)) === 1, `at 039 match_thoughts samples by TID range, carries 014's and 019's clauses and no jit clause (${settings039}), and has one form`);
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("040") });
 
   const after = await shape(sql);
   assert(before.columns === after.columns && before.functions === after.functions, "040 adds no column and changes no signature — one match_thoughts, as before");
-  assert((await snapshot()) === rows, "no row moved — nothing here is a backfill");
-  assert((await aclOf(SIX)) === acl && !/(^\{|,)=X\//.test(acl), `CREATE OR REPLACE under the same signature keeps the hardened ACL: PUBLIC still revoked, the role still granted (${acl})`);
-  assert((await bodyOf(SIX)) === body039, "…the body is 039's byte for byte — 040 adds a SET clause and changes no statement");
+  assert((await fingerprintRows(sql)) === rows, "no row moved — nothing here is a backfill");
+  assert((await aclOf(sql, SIX)) === acl && !/(^\{|,)=X\//.test(acl), `CREATE OR REPLACE under the same signature keeps the hardened ACL: PUBLIC still revoked, the role still granted (${acl})`);
+  assert((await bodyOf(sql, SIX)) === body039, "…the body is 039's byte for byte — 040 adds a SET clause and changes no statement");
   const [{ cfg, prorows }] = await sql`SELECT array_to_string(proconfig, ',') AS cfg, prorows FROM pg_proc WHERE oid = ${SIX}::regprocedure`;
   assert(/hnsw\.iterative_scan=relaxed_order/.test(String(cfg)) && /enable_seqscan=off/.test(String(cfg)) && /(^|,)jit=off(,|$)/.test(String(cfg)) && Number(prorows) === 10, `…with 014's and 019's clauses carried and jit = off beside them (${cfg}; ROWS ${prorows})`);
-  assert((await answer("rare")) === rareBefore && (await answer("common")) === commonBefore, "…and both filters — 3 and 27 matching rows — return exactly the rows they returned at 039");
+  assert((await idsOfKind(sql, "rare")) === rareBefore && (await idsOfKind(sql, "common")) === commonBefore, "…and both filters — 3 and 27 matching rows — return exactly the rows they returned at 039");
 
   // The state a hand re-apply of 014 leaves — the 4-argument form back beside
   // the 6-argument one, every 4-argument call ambiguous — and what the last
   // definer applied ALONE does about it, since that is what preflight's
   // remedy and the suites' restoreShipped apply: 040 carries 020's DROP.
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("014") });
-  assert((await forms()) === 2, "014 re-applied by hand puts the 4-argument form back beside 040's");
+  assert((await matchThoughtsForms(sql)) === 2, "014 re-applied by hand puts the 4-argument form back beside 040's");
   let ambiguous = "";
   try {
     await sql`SELECT count(*) FROM match_thoughts(${vec(0)}::vector, 0.0, 10, '{}'::jsonb)`;
@@ -1486,9 +1551,9 @@ console.log("\n[18] Migration 040 onto a populated 039 — match_thoughts gains 
   }
   assert(/not unique/.test(ambiguous), `…and a 4-argument call is ambiguous (${ambiguous.split("\n")[0] || "it succeeded"})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("040") });
-  assert((await forms()) === 1 && (await aclOf(SIX)) === acl && (await bodyOf(SIX)) === body039 && /(^|,)jit=off(,|$)/.test(await settingsOf(SIX)),
+  assert((await matchThoughtsForms(sql)) === 1 && (await aclOf(sql, SIX)) === acl && (await bodyOf(sql, SIX)) === body039 && /(^|,)jit=off(,|$)/.test(await settingsOf(SIX)),
          "re-applying 040 alone drops the 4-argument form again and leaves the 6-argument form's ACL, body and clauses as they were — the last definer restores the shipped state by itself");
-  assert((await answer("rare")) === rareBefore, "…and the filtered call answers as before");
+  assert((await idsOfKind(sql, "rare")) === rareBefore, "…and the filtered call answers as before");
   await sql.unsafe(`REVOKE ALL ON FUNCTION ${SIX} FROM ob1_upgrade_searcher40`);
   await sql.unsafe(`GRANT EXECUTE ON FUNCTION ${SIX} TO PUBLIC`);
   await sql.unsafe(`DROP OWNED BY ob1_upgrade_searcher40`);
@@ -1498,16 +1563,9 @@ console.log("\n[18] Migration 040 onto a populated 039 — match_thoughts gains 
 
 console.log("\n[19] Migration 041 onto a populated 040 — match_thoughts gains enable_nestloop = on and enable_tidscan = on and nothing else: the body byte for byte 040's (039's), no signature, row or privilege moves, and a hand-re-applied 014's 4-argument form is dropped as 020 dropped it (SMD-1677, SMD-1703)");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "041" });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore("041");
   const SIX = "match_thoughts(vector, float, int, jsonb, float, float)";
-  const bodyOf = async (sig: string) => (await sql`SELECT prosrc FROM pg_proc WHERE oid = ${sig}::regprocedure`)[0].prosrc as string;
-  const aclOf = async (sig: string) => String((await sql`SELECT proacl::text AS a FROM pg_proc WHERE oid = ${sig}::regprocedure`)[0].a ?? "");
   const settingsOf = async (sig: string) => String((await sql`SELECT array_to_string(proconfig, ',') AS c FROM pg_proc WHERE oid = ${sig}::regprocedure`)[0].c ?? "");
-  const forms = async () => Number((await sql`SELECT count(*)::int AS c FROM pg_proc WHERE proname = 'match_thoughts'`)[0].c);
-  const answer = async (kind: string) => JSON.stringify((await sql`SELECT id FROM match_thoughts(${vec(0)}::vector, -1.0, 10, ${{ kind }}::jsonb)`).map((r: { id: string }) => r.id).sort());
 
   // A corpus at 040 — thirty rows of two kinds, both filters under the exact
   // threshold and the table far under the gate's floor — and a hardened
@@ -1518,33 +1576,32 @@ console.log("\n[19] Migration 041 onto a populated 040 — match_thoughts gains 
   await sql.unsafe(`DO $r$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'ob1_upgrade_searcher41') THEN CREATE ROLE ob1_upgrade_searcher41 NOLOGIN; END IF; END $r$`);
   await sql.unsafe(`REVOKE ALL ON FUNCTION ${SIX} FROM PUBLIC`);
   await sql.unsafe(`GRANT EXECUTE ON FUNCTION ${SIX} TO ob1_upgrade_searcher41`);
-  const acl = await aclOf(SIX);
+  const acl = await aclOf(sql, SIX);
   const before = await shape(sql);
-  const snapshot = async () => JSON.stringify(await sql`SELECT id, content_fingerprint, metadata, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const rows = await snapshot();
-  const rareBefore = await answer("rare");
-  const commonBefore = await answer("common");
-  const body040 = await bodyOf(SIX);
+  const rows = await fingerprintRows(sql);
+  const rareBefore = await idsOfKind(sql, "rare");
+  const commonBefore = await idsOfKind(sql, "common");
+  const body040 = await bodyOf(sql, SIX);
   const settings040 = await settingsOf(SIX);
-  assert(TID_PROBE.test(body040) && /enable_seqscan=off/.test(settings040) && /(^|,)jit=off(,|$)/.test(settings040) && !/enable_nestloop/.test(settings040) && !/enable_tidscan/.test(settings040) && (await forms()) === 1, `at 040 match_thoughts samples by TID range, carries 014's, 019's and 040's clauses and no pinned path (${settings040}), and has one form`);
+  assert(TID_PROBE.test(body040) && /enable_seqscan=off/.test(settings040) && /(^|,)jit=off(,|$)/.test(settings040) && !/enable_nestloop/.test(settings040) && !/enable_tidscan/.test(settings040) && (await matchThoughtsForms(sql)) === 1, `at 040 match_thoughts samples by TID range, carries 014's, 019's and 040's clauses and no pinned path (${settings040}), and has one form`);
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("041") });
 
   const after = await shape(sql);
   assert(before.columns === after.columns && before.functions === after.functions, "041 adds no column and changes no signature — one match_thoughts, as before");
-  assert((await snapshot()) === rows, "no row moved — nothing here is a backfill");
-  assert((await aclOf(SIX)) === acl && !/(^\{|,)=X\//.test(acl), `CREATE OR REPLACE under the same signature keeps the hardened ACL: PUBLIC still revoked, the role still granted (${acl})`);
-  assert((await bodyOf(SIX)) === body040, "…the body is 040's byte for byte — 041 adds two SET clauses and changes no statement");
+  assert((await fingerprintRows(sql)) === rows, "no row moved — nothing here is a backfill");
+  assert((await aclOf(sql, SIX)) === acl && !/(^\{|,)=X\//.test(acl), `CREATE OR REPLACE under the same signature keeps the hardened ACL: PUBLIC still revoked, the role still granted (${acl})`);
+  assert((await bodyOf(sql, SIX)) === body040, "…the body is 040's byte for byte — 041 adds two SET clauses and changes no statement");
   const [{ cfg, prorows }] = await sql`SELECT array_to_string(proconfig, ',') AS cfg, prorows FROM pg_proc WHERE oid = ${SIX}::regprocedure`;
   assert(/hnsw\.iterative_scan=relaxed_order/.test(String(cfg)) && /enable_seqscan=off/.test(String(cfg)) && /(^|,)jit=off(,|$)/.test(String(cfg)) && /(^|,)enable_nestloop=on(,|$)/.test(String(cfg)) && /(^|,)enable_tidscan=on(,|$)/.test(String(cfg)) && Number(prorows) === 10, `…with 014's, 019's and 040's clauses carried and the two pins beside them (${cfg}; ROWS ${prorows})`);
-  assert((await answer("rare")) === rareBefore && (await answer("common")) === commonBefore, "…and both filters — 3 and 27 matching rows — return exactly the rows they returned at 040");
+  assert((await idsOfKind(sql, "rare")) === rareBefore && (await idsOfKind(sql, "common")) === commonBefore, "…and both filters — 3 and 27 matching rows — return exactly the rows they returned at 040");
 
   // The state a hand re-apply of 014 leaves — the 4-argument form back beside
   // the 6-argument one, every 4-argument call ambiguous — and what the last
   // definer applied ALONE does about it, since that is what preflight's
   // remedy and the suites' restoreShipped apply: 041 carries 020's DROP.
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("014") });
-  assert((await forms()) === 2, "014 re-applied by hand puts the 4-argument form back beside 041's");
+  assert((await matchThoughtsForms(sql)) === 2, "014 re-applied by hand puts the 4-argument form back beside 041's");
   let ambiguous = "";
   try {
     await sql`SELECT count(*) FROM match_thoughts(${vec(0)}::vector, 0.0, 10, '{}'::jsonb)`;
@@ -1553,9 +1610,9 @@ console.log("\n[19] Migration 041 onto a populated 040 — match_thoughts gains 
   }
   assert(/not unique/.test(ambiguous), `…and a 4-argument call is ambiguous (${ambiguous.split("\n")[0] || "it succeeded"})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("041") });
-  assert((await forms()) === 1 && (await aclOf(SIX)) === acl && (await bodyOf(SIX)) === body040 && /(^|,)jit=off(,|$)/.test(await settingsOf(SIX)) && /(^|,)enable_nestloop=on(,|$)/.test(await settingsOf(SIX)) && /(^|,)enable_tidscan=on(,|$)/.test(await settingsOf(SIX)),
+  assert((await matchThoughtsForms(sql)) === 1 && (await aclOf(sql, SIX)) === acl && (await bodyOf(sql, SIX)) === body040 && /(^|,)jit=off(,|$)/.test(await settingsOf(SIX)) && /(^|,)enable_nestloop=on(,|$)/.test(await settingsOf(SIX)) && /(^|,)enable_tidscan=on(,|$)/.test(await settingsOf(SIX)),
          "re-applying 041 alone drops the 4-argument form again and leaves the 6-argument form's ACL, body and clauses as they were — the last definer restores the shipped state by itself");
-  assert((await answer("rare")) === rareBefore, "…and the filtered call answers as before");
+  assert((await idsOfKind(sql, "rare")) === rareBefore, "…and the filtered call answers as before");
   await sql.unsafe(`REVOKE ALL ON FUNCTION ${SIX} FROM ob1_upgrade_searcher41`);
   await sql.unsafe(`GRANT EXECUTE ON FUNCTION ${SIX} TO PUBLIC`);
   await sql.unsafe(`DROP OWNED BY ob1_upgrade_searcher41`);
@@ -1570,8 +1627,7 @@ console.log("\n[20] Migration 043 on a schema without 034 — refused up front, 
   // 043's two COMMENTs would fail bare there (relation "query_log" does not
   // exist), and a plain run — the compose stack's, gating the server — would
   // stop with no remedy named; the file opens with 031's guard instead.
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "034" });
+  await schemaBefore("034");
   await plantLedger(URL_);
   const sql = new SQL({ url: URL_, max: 1 });
   const the043 = MIGRATIONS.find((f) => f.startsWith("043_"))!;
@@ -1600,11 +1656,7 @@ console.log("\n[20] Migration 043 on a schema without 034 — refused up front, 
 
 console.log("\n[20b] Migration 046 onto a populated 044 — the audit row gains the event shape, the door moves from the blob to a column on rows already written, the append-only rule holds after the ALTER, update_thought's tenth argument crosses with its ACL, and no thought or audit row moves (SMD-1730)");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "046" });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
-  const aclOf = async (sig: string) => String((await sql`SELECT proacl::text AS a FROM pg_proc WHERE oid = ${sig}::regprocedure`)[0].a ?? "");
+  const sql = await brainBefore("046");
   const cols = async (table: string) => (await sql`SELECT column_name AS c FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ${table} ORDER BY 1`).map((r: { c: string }) => r.c);
   type Ev = { actor_name: string | null; source: string | null; actor_context: Record<string, unknown> | null; actor_kind?: string | null; trust?: string | null; origin?: string | null; stance?: string | null; backfilled_at?: string | null };
   // The row as whichever schema holds it: every column, read by name at call
@@ -1634,7 +1686,7 @@ console.log("\n[20b] Migration 046 onto a populated 044 — the audit row gains 
   await sql.unsafe(`GRANT INSERT ON thought_audit TO ob1_upgrade_capturer45`);
   const readsAgents = async () => (await sql`SELECT has_table_privilege('ob1_upgrade_capturer45', 'ob1_agents', 'SELECT') AS p`)[0].p as boolean;
   assert((await readsAgents()) === false, "at 044 a capturing role holds no SELECT on ob1_agents — the audit trigger did not read it");
-  const acl9 = await aclOf(UT_9);
+  const acl9 = await aclOf(sql, UT_9);
   const snapshot = async () => JSON.stringify(await sql`SELECT id, content_fingerprint, metadata, embedding_model, updated_at::text AS u FROM thoughts ORDER BY id`);
   const rows = await snapshot();
   // 008's and 010's columns on every audit row, byte for byte.
@@ -1664,7 +1716,7 @@ console.log("\n[20b] Migration 046 onto a populated 044 — the audit row gains 
   assert(forms.length === 1 && Number(forms[0].n) === 10, `one update_thought, of ten arguments — the 9-argument form dropped (${forms.map((f: { n: number }) => f.n).join(", ")})`);
   // 046's form is the 10-argument one — UPDATE_THOUGHT_SIGNATURE names 061's
   // eleven, which this brain, at 046, does not have (SMD-1731).
-  const acl10 = await aclOf(UPDATE_THOUGHT_SIGNATURE_10);
+  const acl10 = await aclOf(sql, UPDATE_THOUGHT_SIGNATURE_10);
   assert(acl10 === acl9 && !/(^\{|,)=X\//.test(acl10) && /ob1_upgrade_editor45=X\//.test(acl10), `the 9-argument form's ACL crosses the DROP onto the 10-argument one: PUBLIC still revoked, the role still granted (${acl10})`);
   const nine = (await sql`SELECT update_thought(${mcpRow.id}::uuid, NULL, ${{ k: 1 }}::jsonb, NULL, NULL, NULL, ${{ name: "laptop", agent_id: laptop.agent_id }}::jsonb, NULL, NULL) AS r`)[0].r as { ok: boolean };
   assert(nine.ok === true, "a 9-argument call — every caller before this change — still resolves, through the default");
@@ -1717,7 +1769,7 @@ console.log("\n[20b] Migration 046 onto a populated 044 — the audit row gains 
 
   const shapeAfter = await shape(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("046") });
-  assert(JSON.stringify(await shape(sql)) === JSON.stringify(shapeAfter) && (await aclOf(UPDATE_THOUGHT_SIGNATURE_10)) === acl10 && ((await sql`SELECT backfill_thought_audit_events() AS r`)[0].r as { rows: number }).rows === 0,
+  assert(JSON.stringify(await shape(sql)) === JSON.stringify(shapeAfter) && (await aclOf(sql, UPDATE_THOUGHT_SIGNATURE_10)) === acl10 && ((await sql`SELECT backfill_thought_audit_events() AS r`)[0].r as { rows: number }).rows === 0,
     "re-applying 046 is a no-op: the shape and the ACL as they were, the backfill finds nothing");
   await sql.unsafe(`DROP OWNED BY ob1_upgrade_editor45`);
   await sql.unsafe(`DROP ROLE ob1_upgrade_editor45`);
@@ -1734,8 +1786,7 @@ console.log("\n[20c] Migration 047 on a schema without 034 — refused up front,
   // server — would stop with no remedy named. [20] drives 043's guard and [20b]
   // 046's; 045 and 047 carry the same guard but had no driver, so a typo in 047's
   // refusal message or a guard that failed to fire went uncaught. This drives it.
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "034" });
+  await schemaBefore("034");
   await plantLedger(URL_);
   const sql = new SQL({ url: URL_, max: 1 });
   const the047 = MIGRATIONS.find((f) => f.startsWith("047_"))!;
@@ -1763,8 +1814,7 @@ console.log("\n[20d] Migration 049 on a schema without 010 — refused up front,
   // would otherwise fail bare (tenth review pass: every sibling carried the
   // guard, this file did not). Same drive: a ledger planted over a schema that
   // stops before 010, 049 alone made pending.
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "010" });
+  await schemaBefore("010");
   await plantLedger(URL_);
   const sql = new SQL({ url: URL_, max: 1 });
   const the049 = MIGRATIONS.find((f) => f.startsWith("049_"))!;
@@ -1781,10 +1831,7 @@ console.log("\n[20d] Migration 049 on a schema without 010 — refused up front,
 
 console.log("\n[20e] Migration 050 onto a populated 046 — every thought gains its writer's mark from the log, a planted claim is corrected, updated_at does not move, one audit row per row written, the trigger stamps every write after, and a re-apply writes nothing (SMD-1726)");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "050" });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore("050");
   const marks = async (id: string) => { const [r] = await sql`SELECT metadata->>'actor_kind' AS k, metadata->>'actor_name' AS n FROM thoughts WHERE id = ${id}::uuid`; return `${r.k ?? "-"}/${r.n ?? "-"}`; };
   // A corpus at 046: a classified key resolved through 010 writing through the
   // main server; an unclassified vendored key whose payload claims the operator's
@@ -1890,8 +1937,7 @@ console.log("\n[20f] Migration 052 on a schema without 008, and on 008's table w
   // refuses at apply instead, naming 008 — and, on 008's table as a hand-applied
   // 008 leaves it, naming 046. A guard with no driver is prose ([20c]'s
   // lesson), so both are driven.
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "008" });
+  await schemaBefore("008");
   await plantLedger(URL_);
   const sql = new SQL({ url: URL_, max: 1 });
   const the052 = MIGRATIONS.find((f) => f.startsWith("052_"))!;
@@ -1925,8 +1971,7 @@ console.log("\n[20g] Migration 053 on a schema without 016, and on 016's tables 
   // 016 — and, with 016's tables but not 042's thought_facets, naming 042. A guard
   // with no driver is prose ([20c]'s lesson), so both are driven (eighth
   // review pass: the guard had none).
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "016" });
+  await schemaBefore("016");
   await plantLedger(URL_);
   const sql = new SQL({ url: URL_, max: 1 });
   const the053 = MIGRATIONS.find((f) => f.startsWith("053_"))!;
@@ -1953,8 +1998,7 @@ console.log("\n[20h] Migration 054 on a schema without 010 — refused up front,
   // catalog at CREATE, so without it 054 would apply over a pre-010 schema and
   // fail bare at its COMMENT ON COLUMN. Same drive: a ledger planted over a
   // schema that stops before 010, 054 alone made pending.
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "010" });
+  await schemaBefore("010");
   await plantLedger(URL_);
   const sql = new SQL({ url: URL_, max: 1 });
   const the054 = MIGRATIONS.find((f) => f.startsWith("054_"))!;
@@ -1974,10 +2018,7 @@ console.log("\n[20h] Migration 054 on a schema without 010 — refused up front,
 
 console.log("\n[20i] Migration 055 onto a populated brain at the file before it — every capture row written before gains its payload from the log and the row at apply, the pass writes no event and moves no row, a second pass finds nothing; and on a schema without 046 or 050 the file is refused up front, naming the migration and --reapply (SMD-2115)");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "055" });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore("055");
   await sql`SELECT set_agent_kind('laptop', 'operator')`;
   const laptop = (await sql`SELECT resolve_agent(${"a".repeat(64)}, 'laptop', 'write') AS r`)[0].r as { agent_id: string };
   const actor = { name: "laptop", agent_id: laptop.agent_id, via: "open-brain" };
@@ -2031,8 +2072,7 @@ console.log("\n[20i] Migration 055 onto a populated brain at the file before it 
 
   // The guard, driven ([20g]'s shape): a brain with a ledger planted through
   // 055 whose schema stops before 046, then before 050.
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "046" });
+  await schemaBefore("046");
   await plantLedger(URL_);
   const sql2 = new SQL({ url: URL_, max: 1 });
   const the055 = MIGRATIONS.find((f) => f.startsWith("055_"))!;
@@ -2061,8 +2101,7 @@ console.log("\n[20j] Migration 056 on a schema without 016, and on 016's tables 
   // bare "function normalize_entity_name(text) does not exist", and one with
   // 016's tables but not 053's would apply, installing 053's writer body — the
   // structured-wins rule — without the table and facet kind 053 ships beside it.
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "016" });
+  await schemaBefore("016");
   await plantLedger(URL_);
   const sql = new SQL({ url: URL_, max: 1 });
   const the056 = MIGRATIONS.find((f) => f.startsWith("056_"))!;
@@ -2091,8 +2130,7 @@ console.log("\n[20k] Migration 058 on a schema without 025, and on 025's pointer
   // stopping before 025 would fail at node_lifecycle() with a bare "column
   // s.supersedes does not exist", and one with 025 but not 053 at
   // node_dependencies() with "relation thought_sources does not exist".
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "025" });
+  await schemaBefore("025");
   await plantLedger(URL_);
   const sql = new SQL({ url: URL_, max: 1 });
   const the058 = MIGRATIONS.find((f) => f.startsWith("058_"))!;
@@ -2120,8 +2158,7 @@ console.log("\n[20l] Migration 059 on a schema without 058, and on 058 without 0
   // stopping before 058 would fail at the wrapper with a bare "function
   // node_state(unknown) does not exist". 027 is older than every schema that
   // reaches 058, so the checks that can be reached here are 058 and 045.
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "058" });
+  await schemaBefore("058");
   await plantLedger(URL_);
   const sql = new SQL({ url: URL_, max: 1 });
   const the058 = MIGRATIONS.find((f) => f.startsWith("058_"))!;
@@ -2149,10 +2186,7 @@ console.log("\n[20l] Migration 059 on a schema without 058, and on 058 without 0
 
 console.log("\n[20m] Migration 060 onto a populated brain at the file before it — the snapshot seeded from every row holding key, model and vector and no other, no audit row written, no row moved, the writers redefined; a re-apply a no-op; refused up front without 042, 050 or 055, naming the migration and --reapply (SMD-2116)");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "060" });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore("060");
   await sql`SELECT set_agent_kind('laptop', 'operator')`;
   const laptop = (await sql`SELECT resolve_agent(${"a".repeat(64)}, 'laptop', 'write') AS r`)[0].r as { agent_id: string };
   const actor = { name: "laptop", agent_id: laptop.agent_id, via: "open-brain" };
@@ -2160,16 +2194,15 @@ console.log("\n[20m] Migration 060 onto a populated brain at the file before it 
   // unknown model), a row without a vector, a raw row with a NULL key, and
   // one edited so its stamp differs from its clock.
   const labelled = (await sql`SELECT upsert_thought('upgrade 060: labelled', ${{ metadata: { source: "mcp" }, actor, embedding_model: OPTS.model }}::jsonb, ${vec(0)}::vector) AS r`)[0].r as { id: string };
-  const unlabelled = (await sql`SELECT upsert_thought('upgrade 060: unlabelled', ${{ metadata: { source: "mcp" }, actor }}::jsonb, ${vec(1)}::vector) AS r`)[0].r as { id: string };
-  const bare = (await sql`SELECT upsert_thought('upgrade 060: no vector', ${{ metadata: { source: "mcp" }, actor }}::jsonb) AS r`)[0].r as { id: string };
+  await sql`SELECT upsert_thought('upgrade 060: unlabelled', ${{ metadata: { source: "mcp" }, actor }}::jsonb, ${vec(1)}::vector)`;
+  await sql`SELECT upsert_thought('upgrade 060: no vector', ${{ metadata: { source: "mcp" }, actor }}::jsonb)`;
   const RAW = "57575757-2057-4057-8057-000000000001";
   await sql.unsafe(`INSERT INTO thoughts (id, content, metadata, embedding, embedding_model) VALUES ('${RAW}', 'upgrade 060: raw, no key', '{"source": "load"}'::jsonb, '${vec(2)}'::vector, '${OPTS.model}')`);
   await sql.unsafe(`UPDATE thoughts SET content_fingerprint = NULL WHERE id = '${RAW}'`);
   const edited = (await sql`SELECT upsert_thought('upgrade 060: edited once', ${{ metadata: { source: "mcp" }, actor, embedding_model: OPTS.model }}::jsonb, ${vec(3)}::vector) AS r`)[0].r as { id: string };
   await sql`SELECT update_thought(${edited.id}::uuid, NULL, '{"k": 1}'::jsonb, NULL, NULL, NULL, ${actor}::jsonb, NULL, NULL, NULL)`;
   assert((await sql`SELECT to_regclass('ob1_embedding_snapshot') IS NULL AS none`)[0].none === true, "before 060 there is no snapshot table");
-  const stamps = async () => JSON.stringify(await sql`SELECT id, content, content_fingerprint, metadata, embedding::text AS e, embedding_model, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const before = await stamps();
+  const before = await thoughtRowsWithModel(sql);
   const [{ c: auditBefore }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
   const shapeBefore = await shape(sql);
 
@@ -2179,7 +2212,7 @@ console.log("\n[20m] Migration 060 onto a populated brain at the file before it 
   assert(snap.length === 2 && snap.every((r) => r.m === OPTS.model && r.dims === OPTS.dim && r.t === r.stamp) && snap.some((r) => r.id === labelled.id && r.e === vec(0)) && snap.some((r) => r.id === edited.id && r.e === vec(3)),
     `the seed holds exactly the rows with key, model and vector — the labelled and the edited thought, each under its key with the row's stamp as taken_at — and not the unlabelled vector, the row without one or the raw row with no key (${JSON.stringify(snap.map((r) => [r.id === labelled.id ? "labelled" : r.id === edited.id ? "edited" : r.id, r.m, r.dims]))})`);
   const [{ c: auditAfter }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
-  assert(Number(auditAfter) === Number(auditBefore) && (await stamps()) === before, "the seed is a read of the rows: no audit row written, no thought's content, key, vector or updated_at moved");
+  assert(Number(auditAfter) === Number(auditBefore) && (await thoughtRowsWithModel(sql)) === before, "the seed is a read of the rows: no audit row written, no thought's content, key, vector or updated_at moved");
   for (const [fn, sig] of [["upsert_thought", "upsert_thought(text, jsonb, vector)"], ["update_thought", "update_thought(uuid, text, jsonb, vector, jsonb, timestamptz, jsonb, text, jsonb, jsonb)"], ["delete_thought", "delete_thought(uuid, jsonb, boolean)"]]) {
     const [body] = await sql`SELECT prosrc AS s FROM pg_proc WHERE oid = to_regprocedure(${sig})`;
     assert(/ob1:capture-appends-then-projects/.test(String(body?.s ?? "")), `${fn} is 060's body`);
@@ -2198,11 +2231,11 @@ console.log("\n[20m] Migration 060 onto a populated brain at the file before it 
   const [{ u: stampAfter }] = await sql`SELECT updated_at::text AS u FROM thoughts WHERE id = ${fresh.id}::uuid`;
   assert(stampAfter === stampBefore && Number((await sql`SELECT count(*)::int AS c FROM thought_audit WHERE thought_id = ${fresh.id}::uuid`)[0].c) === 1, "…and an identical re-capture writes no event and moves no updated_at (the accepted delta)");
   // Re-apply: a no-op — the seed's ON CONFLICT DO NOTHING keeps the trigger's rows.
-  const shapeAfter = await shape(sql), again = await stamps();
+  const shapeAfter = await shape(sql), again = await thoughtRowsWithModel(sql);
   const snapAfter = JSON.stringify(await sql`SELECT content_fingerprint, embedding_model, embedding::text AS e, taken_at::text AS t FROM ob1_embedding_snapshot ORDER BY 1, 2`);
   const [{ c: auditAgain }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("060") });
-  assert(JSON.stringify(await shape(sql)) === JSON.stringify(shapeAfter) && (await stamps()) === again && Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c) === Number(auditAgain)
+  assert(JSON.stringify(await shape(sql)) === JSON.stringify(shapeAfter) && (await thoughtRowsWithModel(sql)) === again && Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c) === Number(auditAgain)
     && JSON.stringify(await sql`SELECT content_fingerprint, embedding_model, embedding::text AS e, taken_at::text AS t FROM ob1_embedding_snapshot ORDER BY 1, 2`) === snapAfter && JSON.stringify(shapeAfter) !== JSON.stringify(shapeBefore),
     "re-applying 060 is a no-op: the shape as it left it (four functions and a table more than 058), no row moved, no audit row added, no snapshot row re-seeded");
   await sql.close();
@@ -2210,8 +2243,7 @@ console.log("\n[20m] Migration 060 onto a populated brain at the file before it 
   // The guard, driven ([20g]'s shape): a brain with a ledger planted through
   // 060 whose schema stops before 042, then before 050, then before 055.
   for (const [stop, needs] of [["042", "migration 060 needs 042 \\(delete_thought\\(uuid, jsonb, boolean\\), thoughts_guard_citation_sources\\); this schema lacks it"], ["050", "migration 060 needs 050 \\(ob1_stamp_actor, thought_audit\\.seq\\); this schema lacks it"], ["055", "migration 060 needs 055 \\(ob1_thought_diff, ob1_append_thought_event, ob1_actor_stamp, ob1_actor_stamp_kept\\); this schema lacks it"]] as const) {
-    await dropSchema(URL_);
-    await applyMigrations(URL_, { ...OPTS, only: (f) => f < stop });
+    await schemaBefore(stop);
     await plantLedger(URL_);
     const sql2 = new SQL({ url: URL_, max: 1 });
     const the060 = MIGRATIONS.find((f) => f.startsWith("060_"))!;
@@ -2232,10 +2264,7 @@ console.log("\n[20m] Migration 060 onto a populated brain at the file before it 
 
 console.log("\n[20n] Migration 061 onto a populated brain at the file before it — every artifact standing gains its lineage row, marked legacy, at the thought's current fingerprint: the vectors (a raw row's NULL key hashed again), the chunk set, the extraction under each key, the proposals (the judge key parsed where it has 029's shape); no audit row written, no row moved, three arities moved under their own DROP; a re-apply a no-op; refused up front without 013, 029, 056 or 060, naming the migration and --reapply (SMD-1731)");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "061" });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore("061");
   await sql`SELECT set_agent_kind('laptop', 'operator')`;
   const laptop = (await sql`SELECT resolve_agent(${"a".repeat(64)}, 'laptop', 'write') AS r`)[0].r as { agent_id: string };
   const actor = { name: "laptop", agent_id: laptop.agent_id, via: "open-brain" };
@@ -2256,8 +2285,7 @@ console.log("\n[20n] Migration 061 onto a populated brain at the file before it 
   const p1 = (await sql`SELECT record_supersession_proposal(${labelled.id}::uuid, ${unlabelled.id}::uuid, 'newer_supersedes_older', 0.9, 'because', 0.8, 'consolidate:judge@p3', ${laptop.agent_id}::uuid) AS id`)[0].id as string;
   const p2 = (await sql`SELECT record_supersession_proposal(${labelled.id}::uuid, ${windowed.id}::uuid, 'conflict_undirected', 0.6, NULL, 0.7, 'test:1731') AS id`)[0].id as string;
   assert((await sql`SELECT to_regclass('derivations') IS NULL AS none`)[0].none === true, "before 061 there is no lineage table");
-  const stamps = async () => JSON.stringify(await sql`SELECT id, content, content_fingerprint, metadata, embedding::text AS e, embedding_model, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const before = await stamps();
+  const before = await thoughtRowsWithModel(sql);
   const [{ c: auditBefore }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
   const shapeBefore = await shape(sql);
   const [arities] = await sql`SELECT (SELECT pronargs FROM pg_proc WHERE proname = 'update_thought') AS u, (SELECT pronargs FROM pg_proc WHERE proname = 'record_thought_entities') AS e, (SELECT pronargs FROM pg_proc WHERE proname = 'record_supersession_proposal') AS p`;
@@ -2287,7 +2315,7 @@ console.log("\n[20n] Migration 061 onto a populated brain at the file before it 
   assert(pj !== undefined && pj.recipe.model === "judge" && pj.recipe.prompt_version === 3 && pj.fps.length === 2 && pj.agent === laptop.agent_id && pt !== undefined && !("model" in pt.recipe) && !("prompt_version" in pt.recipe) && pt.recipe.key === "test:1731",
     "two proposal rows: the judge key parsed into model and prompt version where it has 029's shape, the key alone where it has not");
   const [{ c: auditAfter }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
-  assert(Number(auditAfter) === Number(auditBefore) && (await stamps()) === before, "the backfill is a read of the artifacts: no audit row written, no thought moved");
+  assert(Number(auditAfter) === Number(auditBefore) && (await thoughtRowsWithModel(sql)) === before, "the backfill is a read of the artifacts: no audit row written, no thought moved");
   const [after] = await sql`SELECT (SELECT pronargs FROM pg_proc WHERE proname = 'update_thought') AS u, (SELECT count(*)::int FROM pg_proc WHERE proname = 'update_thought') AS un, (SELECT pronargs FROM pg_proc WHERE proname = 'record_thought_entities') AS e, (SELECT count(*)::int FROM pg_proc WHERE proname = 'record_thought_entities') AS en, (SELECT pronargs FROM pg_proc WHERE proname = 'record_supersession_proposal') AS p, (SELECT count(*)::int FROM pg_proc WHERE proname = 'record_supersession_proposal') AS pn`;
   assert(Number(after.u) === 11 && Number(after.un) === 1 && Number(after.e) === 7 && Number(after.en) === 1 && Number(after.p) === 11 && Number(after.pn) === 1, "…and the three producers stand alone at eleven, seven and eleven arguments — the older forms dropped");
   for (const [fn, sig] of [["upsert_thought", "upsert_thought(text, jsonb, vector)"], ["update_thought", UPDATE_THOUGHT_SIGNATURE], ["record_thought_entities", "record_thought_entities(uuid, text, jsonb, jsonb, text, uuid, jsonb)"], ["record_supersession_proposal", "record_supersession_proposal(uuid, uuid, text, numeric, text, float, text, uuid, text, text, jsonb)"]]) {
@@ -2299,19 +2327,17 @@ console.log("\n[20n] Migration 061 onto a populated brain at the file before it 
   const fresh = (await sql`SELECT upsert_thought('upgrade 061: captured after', ${{ metadata: { source: "mcp" }, actor, embedding_model: OPTS.model }}::jsonb, ${vec(5)}::vector) AS r`)[0].r as { id: string };
   const freshRows = (await sql`SELECT artifact_kind AS kind, recipe FROM derivations WHERE artifact_id = ${fresh.id}::uuid`) as { kind: string; recipe: Record<string, unknown> }[];
   assert(freshRows.length === 1 && freshRows[0].kind === "vector" && freshRows[0].recipe.legacy === undefined, "after 061 a capture's vector row is written live, not marked legacy");
-  const lineage = async () => JSON.stringify(await sql`SELECT artifact_kind, artifact_id, produced_by, produced_at::text AS at, recipe FROM derivations ORDER BY 1, 2, 3`);
-  const shapeAfter = await shape(sql), again = await stamps(), lineageAfter = await lineage();
+  const shapeAfter = await shape(sql), again = await thoughtRowsWithModel(sql), lineageAfter = await derivationStamps(sql);
   const [{ c: auditAgain }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("061") });
-  assert(JSON.stringify(await shape(sql)) === JSON.stringify(shapeAfter) && (await stamps()) === again && Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c) === Number(auditAgain) && (await lineage()) === lineageAfter && JSON.stringify(shapeAfter) !== JSON.stringify(shapeBefore),
+  assert(JSON.stringify(await shape(sql)) === JSON.stringify(shapeAfter) && (await thoughtRowsWithModel(sql)) === again && Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c) === Number(auditAgain) && (await derivationStamps(sql)) === lineageAfter && JSON.stringify(shapeAfter) !== JSON.stringify(shapeBefore),
     "re-applying 061 is a no-op: the shape as it left it (a table and five functions more than 060), no row moved, no audit row added, no lineage row re-seeded or moved");
   await sql.close();
 
   // The guard, driven ([20g]'s shape): a brain with a ledger planted through
   // 061 whose schema stops before 013, then 029, then 056, then 060.
   for (const [stop, needs] of [["013", "migration 061 needs 013 \\(thought_chunks\\.context, the 4-argument upsert_thought's context arm\\); this schema lacks it"], ["029", "migration 061 needs 029 \\(supersession_proposals\\); this schema lacks it"], ["056", "migration 061 needs 056 \\(entity_type_gate, record_thought_entities' body\\); this schema lacks it"], ["060", "migration 061 needs 060 \\(ob1_refresh_thought_vector, ob1_embedding_snapshot\\); this schema lacks it"]] as const) {
-    await dropSchema(URL_);
-    await applyMigrations(URL_, { ...OPTS, only: (f) => f < stop });
+    await schemaBefore(stop);
     await plantLedger(URL_);
     const sql2 = new SQL({ url: URL_, max: 1 });
     const the061 = MIGRATIONS.find((f) => f.startsWith("061_"))!;
@@ -2332,15 +2358,12 @@ console.log("\n[20n] Migration 061 onto a populated brain at the file before it 
 
 console.log("\n[20o] Migration 063 onto a populated brain at the file before it — the mark's two columns land NULL on every row, 029's status CHECK admits stale, the writer, the candidate filter and the proposal writer are 063's; a rebuild acts on the corpus as it stands (an orphan row deleted, a stale extraction and vector handed on, a stale proposal set stale); a re-apply is a no-op; refused by name without 016, 029, 060 or 061 (SMD-1732)");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "063" });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore("063");
   await sql`SELECT set_agent_kind('laptop', 'operator')`;
   const actor = { name: "laptop", via: "open-brain" };
   // A corpus at 062: an older and a newer thought sharing Alice, a pending
-  // proposal on the pair, a window set on the newer (raw, as PGlite's suite
-  // plants it) whose windows a raw delete then removes — an orphan lineage
+  // proposal on the pair, a window set on the newer (raw, as test-schema
+  // planted it on PGlite) whose windows a raw delete then removes — an orphan lineage
   // row — and a raw text move on the newer: its extraction, its vector and
   // the proposal stale by fingerprint.
   const older = (await sql`SELECT upsert_thought('upgrade 063: the older note', ${{ metadata: { source: "mcp" }, actor, embedding_model: OPTS.model }}::jsonb, ${vec(0)}::vector) AS r`)[0].r as { id: string; fingerprint: string };
@@ -2362,9 +2385,8 @@ console.log("\n[20o] Migration 063 onto a populated brain at the file before it 
   let refusedStale = "";
   try { await sql`UPDATE supersession_proposals SET status = 'stale' WHERE id = ${pid}::uuid`; } catch (e) { refusedStale = (e as Error).message; }
   assert(/check constraint/.test(refusedStale), "at 062 the status CHECK refuses stale");
-  const stamps = async () => JSON.stringify(await sql`SELECT id, content, content_fingerprint, metadata, embedding::text AS e, embedding_model, updated_at::text AS u FROM thoughts ORDER BY id`);
   const lineage = async () => JSON.stringify(await sql`SELECT id, artifact_kind, artifact_id, produced_by, produced_at::text AS at, recipe, input_fingerprints FROM derivations ORDER BY 1`);
-  const before = await stamps(), lineageBefore = await lineage();
+  const before = await thoughtRowsWithModel(sql), lineageBefore = await lineage();
   const [{ c: auditBefore }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("063") });
@@ -2379,7 +2401,7 @@ console.log("\n[20o] Migration 063 onto a populated brain at the file before it 
                                   (SELECT count(*)::int FROM pg_constraint WHERE conrelid = 'supersession_proposals'::regclass AND conname IN ('supersession_proposals_status_check', 'supersession_proposals_unreviewed_check')) AS checks`;
   assert(Number(post.marked) === 0 && Number(post.rows) === Number(pre.rows) && post.rb === true && post.walk === true && post.cands === true && post.writer === true && post.mark === true && Number(post.checks) === 2,
     "063 lands: the two columns NULL on every row, no row added or removed, the walk and the primitive present, the three bodies redefined, the two named CHECKs in place");
-  assert(Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c) === Number(auditBefore) && (await stamps()) === before && (await lineage()) === lineageBefore, "the file is DDL alone: no audit row, no thought moved, no lineage row moved");
+  assert(Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c) === Number(auditBefore) && (await thoughtRowsWithModel(sql)) === before && (await lineage()) === lineageBefore, "the file is DDL alone: no audit row, no thought moved, no lineage row moved");
   // The rebuild on the corpus as it stands: the orphan chunks row deleted,
   // the stale extraction handed on under its own key (ob1_config records no
   // extraction key on this brain), the stale vector to the reembed pool under the model 006
@@ -2391,10 +2413,10 @@ console.log("\n[20o] Migration 063 onto a populated brain at the file before it 
     `a rebuild the day after: the orphan row deleted, the extraction, the vector and the pair handed to three pools, the proposal stale (${JSON.stringify(r)}; claims ${claims})`);
   // A re-apply is a no-op: the same shape, no row moved, the marks kept.
   const checks = async () => JSON.stringify(await sql`SELECT conname, pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conrelid = 'supersession_proposals'::regclass AND contype = 'c' ORDER BY conname`);
-  const shapeAfter = await shape(sql), again = await stamps(), lineageAfter = await lineage(), checksAfter = await checks();
+  const shapeAfter = await shape(sql), again = await thoughtRowsWithModel(sql), lineageAfter = await lineage(), checksAfter = await checks();
   const marksAfter = JSON.stringify(await sql`SELECT id, stale_since::text AS s, stale_reason AS r FROM derivations ORDER BY 1`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("063") });
-  assert(JSON.stringify(await shape(sql)) === JSON.stringify(shapeAfter) && (await stamps()) === again && (await lineage()) === lineageAfter && JSON.stringify(await sql`SELECT id, stale_since::text AS s, stale_reason AS r FROM derivations ORDER BY 1`) === marksAfter
+  assert(JSON.stringify(await shape(sql)) === JSON.stringify(shapeAfter) && (await thoughtRowsWithModel(sql)) === again && (await lineage()) === lineageAfter && JSON.stringify(await sql`SELECT id, stale_since::text AS s, stale_reason AS r FROM derivations ORDER BY 1`) === marksAfter
       && (await checks()) === checksAfter && /'stale'/.test(checksAfter)
       && (await sql`SELECT status FROM supersession_proposals WHERE id = ${pid}::uuid`)[0].status === "stale",
     "re-applying 063 is a no-op: the shape as it left it, the proposal CHECKs as it wrote them (dropped and re-added by the same definitions), no row moved, the marks and the stale status kept");
@@ -2408,8 +2430,7 @@ console.log("\n[20o] Migration 063 onto a populated brain at the file before it 
     ["060", "migration 063 needs 060 \\(ob1_refresh_thought_vector, ob1_embedding_snapshot\\); this schema lacks it"],
     ["061", "migration 063 needs 061 \\(derivations, ob1_record_derivation, the 11-argument record_supersession_proposal\\); this schema lacks it"],
   ] as const) {
-    await dropSchema(URL_);
-    await applyMigrations(URL_, { ...OPTS, only: (f) => f < stop });
+    await schemaBefore(stop);
     await plantLedger(URL_);
     const sql2 = new SQL({ url: URL_, max: 1 });
     const the063 = MIGRATIONS.find((f) => f.startsWith("063_"))!;
@@ -2430,10 +2451,7 @@ console.log("\n[20o] Migration 063 onto a populated brain at the file before it 
 
 console.log("\n[20p] Migration 064 onto a populated brain at the file before it — the three tables and the store's functions added, 061's kind CHECK widened and its writer redefined on its own body, no audit row written, no row moved, no lineage row moved; a page written the day after is a thought with its render; a re-apply a no-op; refused up front without 025, 032, 060 or 061, naming the migration and --reapply (SMD-1812)");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "064" });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore("064");
   await sql`SELECT set_agent_kind('laptop', 'operator')`;
   const laptop = (await sql`SELECT resolve_agent(${"a".repeat(64)}, 'laptop', 'write') AS r`)[0].r as { agent_id: string };
   const actor = { name: "laptop", agent_id: laptop.agent_id, via: "open-brain" };
@@ -2444,8 +2462,7 @@ console.log("\n[20p] Migration 064 onto a populated brain at the file before it 
   // as pending, and 073's backfill stamps trust onto these rows on its first
   // apply — 073's own move, held by [20x], not 064's.
   const stamps = async () => JSON.stringify(await sql`SELECT id, content, content_fingerprint, metadata - 'trust' AS metadata, embedding::text AS e, embedding_model, derived_from, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const lineage = async () => JSON.stringify(await sql`SELECT artifact_kind, artifact_id, produced_by, produced_at::text AS at, recipe FROM derivations ORDER BY 1, 2, 3`);
-  const before = await stamps(), lineageBefore = await lineage();
+  const before = await stamps(), lineageBefore = await derivationStamps(sql);
   const [{ c: auditBefore }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
   const [pre] = await sql`SELECT to_regclass('pages') IS NULL AS no_pages, pg_get_constraintdef((SELECT oid FROM pg_constraint WHERE conname = 'derivations_artifact_kind_check')) AS chk`;
   assert(pre.no_pages === true && !/'section'/.test(String(pre.chk)), "before 064 there is no page store and the lineage kinds are 061's five");
@@ -2460,7 +2477,7 @@ console.log("\n[20p] Migration 064 onto a populated brain at the file before it 
   assert(post.pages === true && post.sections === true && post.revisions === true && /'section'/.test(String(post.chk)) && Number(post.fns) === 8 && Number(post.writers) === 1 && post.widened === true,
     "…and after: the three tables, the eight functions, the kind CHECK carrying section, one ob1_record_derivation admitting it");
   const [{ c: auditAfter }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
-  assert(Number(auditAfter) === Number(auditBefore) && (await stamps()) === before && (await lineage()) === lineageBefore, "the file is additive: no audit row written, no thought moved, no lineage row moved");
+  assert(Number(auditAfter) === Number(auditBefore) && (await stamps()) === before && (await derivationStamps(sql)) === lineageBefore, "the file is additive: no audit row written, no thought moved, no lineage row moved");
   assert(Number((await sql`SELECT count(*)::int AS c FROM pages`)[0].c) === 0, "no seed row: core ships no fixture page");
 
   // The day after: a page is a thought whose content is its render, its
@@ -2472,19 +2489,18 @@ console.log("\n[20p] Migration 064 onto a populated brain at the file before it 
   assert(pg.created === true && sec.action === "created" && th.content === "# Upgrade 064\n\n## Body\n\nWritten after the upgrade." && JSON.stringify(th.derived_from) === JSON.stringify([a.id]) && th.novec === true && th.source === "pages" && (ln.fps as string[]).join() === a.fingerprint && (ln.recipe as { deterministic: boolean }).deterministic === false,
     "a page written after the upgrade is a thought holding its render and its evidence, its generated section's lineage recorded at the evidence's fingerprint");
   // A re-apply moves nothing.
-  const stampsAfter = await stamps(), lineageAfter = await lineage();
+  const stampsAfter = await stamps(), lineageAfter = await derivationStamps(sql);
   const [{ c: revsBefore }] = await sql`SELECT count(*)::int AS c FROM page_section_revisions`;
   const re = await migrate("--reapply");
   const [{ c: revsAfter }] = await sql`SELECT count(*)::int AS c FROM page_section_revisions`;
-  assert(re.code === 0 && (await stamps()) === stampsAfter && (await lineage()) === lineageAfter && Number(revsAfter) === Number(revsBefore) && Number((await sql`SELECT count(*)::int AS c FROM pg_proc WHERE proname = 'write_page_section'`)[0].c) === 1,
+  assert(re.code === 0 && (await stamps()) === stampsAfter && (await derivationStamps(sql)) === lineageAfter && Number(revsAfter) === Number(revsBefore) && Number((await sql`SELECT count(*)::int AS c FROM pg_proc WHERE proname = 'write_page_section'`)[0].c) === 1,
     `a re-apply is a no-op: no thought, lineage row or revision moved, one write_page_section (exit ${re.code})`);
   await sql.close();
 
   // The guard, driven ([20n]'s shape): a brain with a ledger planted through
   // 064 whose schema stops before 025, then 032, then 060, then 061, then 063.
   for (const [stop, needs] of [["025", "migration 064 needs 025 \\(thoughts\\.derived_from\\); this schema lacks it"], ["032", "migration 064 needs 032 \\(validate_derived_from, update_thought's provenance envelope\\); this schema lacks it"], ["060", "migration 064 needs 060 \\(ob1_project_thought_event, the write functions that append then project\\); this schema lacks it"], ["061", "migration 064 needs 061 \\(derivations, ob1_record_derivation, ob1_actor_agent_id\\); this schema lacks it"], ["063", "migration 064 needs 063 \\(derivations\\.stale_since, the rebuild's mark ob1_record_derivation clears\\); this schema lacks it"]] as const) {
-    await dropSchema(URL_);
-    await applyMigrations(URL_, { ...OPTS, only: (f) => f < stop });
+    await schemaBefore(stop);
     await plantLedger(URL_);
     const sql2 = new SQL({ url: URL_, max: 1 });
     const the064 = MIGRATIONS.find((f) => f.startsWith("064_"))!;
@@ -2511,8 +2527,7 @@ console.log("\n[20q] Migration 065 on a schema without 016, and on 016's tables 
   // "function normalize_entity_name(text) does not exist", and one with 016's
   // tables but not 056's at the pass with a bare "apply_entity_type_gate() does
   // not exist".
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "016" });
+  await schemaBefore("016");
   await plantLedger(URL_);
   const sql = new SQL({ url: URL_, max: 1 });
   const the065 = MIGRATIONS.find((f) => f.startsWith("065_"))!;
@@ -2534,10 +2549,7 @@ console.log("\n[20q] Migration 065 on a schema without 016, and on 016's tables 
 
 console.log("\n[20r] Migration 066 onto a populated brain at the file before it — the candidate filter redefined on 063's body, no audit row written, no row moved, no lineage row moved; a page re-embedded and extracted at 064 listed its own evidence as a candidate before the file and lists the unrelated note alone after it; a re-apply a no-op; refused by name without 025, 029 or 063 (SMD-2292)");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "066" });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore("066");
   await sql`SELECT set_agent_kind('laptop', 'operator')`;
   const actor = { name: "laptop", via: "open-brain" };
   const SIG = "consolidation_candidates(uuid, int, float)";
@@ -2584,8 +2596,7 @@ console.log("\n[20r] Migration 066 onto a populated brain at the file before it 
   assert(sec.action === "created" && re.ok === true && pre.x === false && Number(pre.n) === 1 && (await cands()) === [d.id, e.id, e3.id].sort().join(),
     `before 066 the page's candidates are its own evidence, the unrelated note and the third evidence whose pair is stale (063 re-finds it) — the pairs SMD-2292 measured — and not the second evidence, whose pending proposal holds the pair (029's rule) (${(await cands()).split(",").map(name).join()})`);
   const stamps = async () => JSON.stringify(await sql`SELECT id, content, content_fingerprint, metadata, embedding::text AS e, embedding_model, derived_from, created_at::text AS c, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const lineage = async () => JSON.stringify(await sql`SELECT artifact_kind, artifact_id, produced_by, produced_at::text AS at, recipe FROM derivations ORDER BY 1, 2, 3`);
-  const before = await stamps(), lineageBefore = await lineage();
+  const before = await stamps(), lineageBefore = await derivationStamps(sql);
   const [{ c: auditBefore }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("066") });
@@ -2594,7 +2605,7 @@ console.log("\n[20r] Migration 066 onto a populated brain at the file before it 
   assert(post.x === true && Number(post.n) === 1 && (await cands()) === d.id, "…and after: one consolidation_candidates carrying the rule, and the page's candidates are the unrelated note alone");
   assert((await proposalRow()) === proposalBefore && (await proposals()) === proposalsBefore, "…and the proposals planted on the lineage pairs stand as they were — the pending one unreviewed with the same verdict and key, the stale one stale, the table whole: the file writes no verdict (SMD-2313 will flag them)");
   const [{ c: auditAfter }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
-  assert(Number(auditAfter) === Number(auditBefore) && (await stamps()) === before && (await lineage()) === lineageBefore, "the file is DDL alone: no audit row written, no thought moved, no lineage row moved");
+  assert(Number(auditAfter) === Number(auditBefore) && (await stamps()) === before && (await derivationStamps(sql)) === lineageBefore, "the file is DDL alone: no audit row written, no thought moved, no lineage row moved");
   // The other direction, on a real server: the page moved older than its
   // evidence (a created_at set by hand), E never lists it while D does. After
   // the DDL-alone read: the raw UPDATE moves updated_at through 001's
@@ -2632,8 +2643,7 @@ console.log("\n[20r] Migration 066 onto a populated brain at the file before it 
     ["029", "migration 066 needs 029 \\(supersession_proposals, consolidation_candidates\\); this schema lacks it"],
     ["063", "migration 066 needs 063 \\(the stale proposal status this body reads\\); this schema lacks it"],
   ] as const) {
-    await dropSchema(URL_);
-    await applyMigrations(URL_, { ...OPTS, only: (f) => f < stop });
+    await schemaBefore(stop);
     await plantLedger(URL_);
     const sql2 = new SQL({ url: URL_, max: 1 });
     const the066 = MIGRATIONS.find((f) => f.startsWith("066_"))!;
@@ -2654,10 +2664,7 @@ console.log("\n[20r] Migration 066 onto a populated brain at the file before it 
 
 console.log("\n[20s] Migration 067 onto a populated brain at 063 — settle_supersession_proposal lands, rebuild_derived is 067's, the status column's and the table's comments name it; a proposal the pass settled (its note carrying the marker) goes stale again on a text move while a person's rejection is kept; a re-apply is a no-op; refused by name without 036, 061 or 063 (SMD-2297)");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "067" });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore("067");
   await sql`SELECT set_agent_kind('laptop', 'operator')`;
   const actor = { name: "laptop", via: "open-brain" };
   const MARKER = "settled by the pass:";
@@ -2691,10 +2698,9 @@ console.log("\n[20s] Migration 067 onto a populated brain at 063 — settle_supe
   const at063 = (await sql`SELECT rebuild_derived(${settledNewer.id}::uuid, 'upgrade at 063') AS r`)[0].r as { ok: boolean; kept: number; stale_proposals: number };
   assert(at063.ok === true && at063.kept === 1 && at063.stale_proposals === 0 && (await status(pSettled)).status === "rejected", `at 063 the pass-noted rejection is kept as any decision (${JSON.stringify(at063)})`);
   await sql`DELETE FROM thought_work_claims WHERE thought_id = ${settledNewer.id}::uuid`;
-  const stamps = async () => JSON.stringify(await sql`SELECT id, content, content_fingerprint, metadata, embedding::text AS e, embedding_model, updated_at::text AS u FROM thoughts ORDER BY id`);
   const lineage = async () => JSON.stringify(await sql`SELECT id, artifact_kind, artifact_id, produced_by, produced_at::text AS at, recipe, input_fingerprints, stale_since::text AS s, stale_reason AS r FROM derivations ORDER BY 1`);
   const rows = async () => JSON.stringify(await sql`SELECT id, status, reviewed_at::text AS at, review_note, judge_key FROM supersession_proposals ORDER BY id`);
-  const before = await stamps(), lineageBefore = await lineage(), rowsBefore = await rows();
+  const before = await thoughtRowsWithModel(sql), lineageBefore = await lineage(), rowsBefore = await rows();
   const [{ c: auditBefore }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("067") });
@@ -2708,7 +2714,7 @@ console.log("\n[20s] Migration 067 onto a populated brain at 063 — settle_supe
                                   (SELECT count(*)::int FROM pg_proc WHERE proname = 'rebuild_derived') AS forms`;
   assert(post.settle === true && post.reopens === true && post.frontier === true && post.named === true && post.table_named === true && post.fn_named === true && Number(post.forms) === 1,
     "067 lands: the settle function present, rebuild_derived redefined in one form carrying both sentinels, the three comments naming 067");
-  assert(Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c) === Number(auditBefore) && (await stamps()) === before && (await lineage()) === lineageBefore && (await rows()) === rowsBefore, "the file is DDL alone: no audit row, no thought, lineage row or proposal moved");
+  assert(Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c) === Number(auditBefore) && (await thoughtRowsWithModel(sql)) === before && (await lineage()) === lineageBefore && (await rows()) === rowsBefore, "the file is DDL alone: no audit row, no thought, lineage row or proposal moved");
   // 067's rule: the pass-noted rejection is reopened by the move it kept at
   // 063 — stale, unreviewed, the note cleared, the pair requeued — while a
   // person's rejection is kept.
@@ -2728,9 +2734,9 @@ console.log("\n[20s] Migration 067 onto a populated brain at 063 — settle_supe
   assert(settled.ok === true && settled.settled === true && s2.status === "rejected" && s2.note === passNote && lin.length === 1 && lin[0].by === "consolidate:judge@p4" && lin[0].fps.join() === `${older.fingerprint},${settledFp}`,
     `the settle rejects the stale row with the marker and rewrites its lineage row at the texts judged under the settling key (${JSON.stringify(lin)})`);
   // A re-apply is a no-op.
-  const shapeAfter = await shape(sql), again = await stamps(), lineageAfter = await lineage(), rowsAfter = await rows();
+  const shapeAfter = await shape(sql), again = await thoughtRowsWithModel(sql), lineageAfter = await lineage(), rowsAfter = await rows();
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("067") });
-  assert(JSON.stringify(await shape(sql)) === JSON.stringify(shapeAfter) && (await stamps()) === again && (await lineage()) === lineageAfter && (await rows()) === rowsAfter,
+  assert(JSON.stringify(await shape(sql)) === JSON.stringify(shapeAfter) && (await thoughtRowsWithModel(sql)) === again && (await lineage()) === lineageAfter && (await rows()) === rowsAfter,
     "re-applying 067 is a no-op: the shape as it left it, no thought, lineage row or proposal moved");
   await sql.close();
 
@@ -2741,8 +2747,7 @@ console.log("\n[20s] Migration 067 onto a populated brain at 063 — settle_supe
     ["061", "migration 067 needs 036 \\(review_supersession_proposal\\) and 061 \\(ob1_record_derivation\\); this schema lacks them"],
     ["063", "migration 067 needs 063 \\(rebuild_derived, the mark's columns, the stale proposal status\\); this schema lacks it"],
   ] as const) {
-    await dropSchema(URL_);
-    await applyMigrations(URL_, { ...OPTS, only: (f) => f < stop });
+    await schemaBefore(stop);
     await plantLedger(URL_);
     const sql2 = new SQL({ url: URL_, max: 1 });
     const the067 = MIGRATIONS.find((f) => f.startsWith("067_"))!;
@@ -2767,8 +2772,7 @@ console.log("\n[20t] Migration 068 on a schema without 058 — refused up front,
   // reads: without the guard a schema stopping before 058 would fail at a
   // bare "function node_dependencies() does not exist". 025 is older than
   // every schema that reaches 058, so 058 is the check reached here.
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "058" });
+  await schemaBefore("058");
   await plantLedger(URL_);
   const sql = new SQL({ url: URL_, max: 1 });
   const the068 = MIGRATIONS.find((f) => f.startsWith("068_"))!;
@@ -2808,8 +2812,7 @@ console.log("\n[20u] Migration 069 adds the durable jobs table and prune_jobs wi
   // unlike the guarded migrations above there is nothing to refuse: a plain run
   // under a ledger ahead of an older schema just applies it. The point here is that it applies
   // cleanly through the upgrade harness and its table and function work.
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "069" });
+  await schemaBefore("069");
   await plantLedger(URL_);
   const sql = new SQL({ url: URL_, max: 1 });
   const the069 = MIGRATIONS.find((f) => f.startsWith("069_"))!;
@@ -2829,10 +2832,7 @@ console.log("\n[20u] Migration 069 adds the durable jobs table and prune_jobs wi
 
 console.log("\n[20v] Migration 070 onto a populated brain at 068 — the listing redefined on 029's body under three arguments with a lineage column, the two-argument form gone, no audit row written, no row moved, no lineage row moved; proposals planted on lineage pairs before the file (pending, and stale raw) read lineage after it while an unrelated one reads false, the selector works and the proposals table is whole; a re-apply a no-op; refused by name without 016, 025 or 029 (SMD-2313)");
 {
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "070" });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore("070");
   await sql`SELECT set_agent_kind('laptop', 'operator')`;
   const actor = { name: "laptop", via: "open-brain" };
   const SIG2 = "list_supersession_proposals(text, int)", SIG3 = "list_supersession_proposals(text, int, boolean)";
@@ -2864,12 +2864,11 @@ console.log("\n[20v] Migration 070 onto a populated brain at 068 — the listing
              WHERE oid = COALESCE(to_regprocedure('list_supersession_proposals(text, int, boolean, text, numeric, timestamptz, uuid)'), to_regprocedure('list_supersession_proposals(text, int, boolean, text)'), to_regprocedure(${SIG3}))) AS flags`)[0] as { two: boolean; three: boolean; n: number; flags: boolean | null };
   const proposals = async () => JSON.stringify(await sql`SELECT id, older_id, newer_id, status, verdict, judge_key, judged_at::text AS j, reviewed_at::text AS r, review_note FROM supersession_proposals ORDER BY id`);
   const stamps = async () => JSON.stringify(await sql`SELECT id, content, content_fingerprint, metadata, embedding::text AS e, embedding_model, derived_from, created_at::text AS c, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const lineage = async () => JSON.stringify(await sql`SELECT artifact_kind, artifact_id, produced_by, produced_at::text AS at, recipe FROM derivations ORDER BY 1, 2, 3`);
   const pre = await forms();
   const twoArgRows = (await sql`SELECT * FROM list_supersession_proposals(NULL::text, 50)`) as Record<string, unknown>[];
   assert(pre.two === true && pre.three === false && Number(pre.n) === 1 && pre.flags === null && twoArgRows.length === 3 && !("lineage" in twoArgRows[0]),
     `before 070 the listing is 029's two-argument form alone, and its rows carry no lineage column (${twoArgRows.length} rows: ${Object.keys(twoArgRows[0] ?? {}).length} columns)`);
-  const proposalsBefore = await proposals(), before = await stamps(), lineageBefore = await lineage();
+  const proposalsBefore = await proposals(), before = await stamps(), lineageBefore = await derivationStamps(sql);
   const [{ c: auditBefore }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("070") });
@@ -2888,7 +2887,7 @@ console.log("\n[20v] Migration 070 onto a populated brain at 068 — the listing
   assert(((await sql`SELECT lineage FROM list_supersession_proposals('pending', 50)`) as { lineage: boolean }[]).length === 2, "a two-argument call — the callers' form before this file — resolves to the new form through the default");
   assert((await proposals()) === proposalsBefore, "…and the proposals table is whole: every row as it was, the pending one unreviewed with the same verdict and key, the stale one stale — the file writes no verdict");
   const [{ c: auditAfter }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
-  assert(Number(auditAfter) === Number(auditBefore) && (await stamps()) === before && (await lineage()) === lineageBefore, "the file is DDL alone: no audit row written, no thought moved, no lineage row moved");
+  assert(Number(auditAfter) === Number(auditBefore) && (await stamps()) === before && (await derivationStamps(sql)) === lineageBefore, "the file is DDL alone: no audit row written, no thought moved, no lineage row moved");
   // A re-apply moves nothing. The ledger first, and the files after 070 first
   // (the planted ledger records every file as applied, so a later one would otherwise
   // apply for real under --reapply — [20r]'s lesson from 067; 109 redefines
@@ -2909,8 +2908,7 @@ console.log("\n[20v] Migration 070 onto a populated brain at 068 — the listing
     ["025", "migration 070 needs 025 \\(thoughts\\.derived_from\\); this schema lacks it"],
     ["029", "migration 070 needs 029 \\(supersession_proposals\\); this schema lacks it"],
   ] as const) {
-    await dropSchema(URL_);
-    await applyMigrations(URL_, { ...OPTS, only: (f) => f < stop });
+    await schemaBefore(stop);
     await plantLedger(URL_);
     const sql2 = new SQL({ url: URL_, max: 1 });
     const the070 = MIGRATIONS.find((f) => f.startsWith("070_"))!;
@@ -2936,8 +2934,7 @@ console.log("\n[20w] Migration 071 on a schema without 068 — refused up front,
   // the guard a schema stopping before 068 would fail at a bare "relation
   // ob1_superseded_by does not exist" in the first call. 053 is older than
   // every schema that reaches 058, so 068 is the check reached here.
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "068" });
+  await schemaBefore("068");
   await plantLedger(URL_);
   const sql = new SQL({ url: URL_, max: 1 });
   const the068 = MIGRATIONS.find((f) => f.startsWith("068_"))!;
@@ -3001,8 +2998,7 @@ console.log("\n[20x] Migration 073 on a schema without 061 — refused up front,
   // 073 redefines 061's writers on their bodies (the lineage writer among
   // their calls): without the guard a schema stopping before 061 would take
   // the bodies and fail at the first capture, not at the migration.
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "061" });
+  await schemaBefore("061");
   await plantLedger(URL_);
   let sql = new SQL({ url: URL_, max: 1 });
   const the073 = MIGRATIONS.find((f) => f.endsWith("_thought_trust_on_the_row.sql"))!;  // by name: renumbered when main takes its number
@@ -3016,9 +3012,7 @@ console.log("\n[20x] Migration 073 on a schema without 061 — refused up front,
   await sql.close();
 
   // A brain at the file before 073, written through its own writers.
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the073 });
-  sql = new SQL({ url: URL_, max: 1 });
+  sql = await brainBefore(the073);
   await sql`SELECT set_agent_kind('op-key', 'operator'), set_agent_kind('bot-key', 'agent'), set_agent_kind('imp-key', 'ingested')`;
   const cap = async (content: string, envelope: Record<string, unknown>) =>
     ((await sql`SELECT upsert_thought(${content}, ${JSON.stringify(envelope)}::text::jsonb) AS r`)[0].r as { id: string }).id;
@@ -3065,26 +3059,22 @@ console.log("\n[20x] Migration 073 on a schema without 061 — refused up front,
 
 console.log("\n[20y] Migration 074 onto a populated brain at the file before it — match_thoughts and search_thoughts_keyword replaced by their min_trust forms, the earlier forms gone, an operator's REVOKE on each carried to its successor, every call without min_trust answering row for row as before, min_trust read through the new index, no audit row and no row moved; a re-apply a no-op (SMD-1724)");
 {
-  await dropSchema(URL_);
   const the074 = MIGRATIONS.find((f) => f.endsWith("_min_trust.sql"))!;  // by name: renumbered when main takes its number
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the074 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the074);
   await sql`SELECT set_agent_kind('op-key', 'operator'), set_agent_kind('imp-key', 'ingested')`;
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : i === axis + 1 ? 0.5 : 0)).join(",")}]`;
   for (let i = 0; i < 6; i++) {
     const key = i % 2 === 0 ? "op-key" : "imp-key";
-    await sql`SELECT upsert_thought(${`[20y] row ${i}`}, ${JSON.stringify({ metadata: { kind: i < 3 ? "a" : "b" }, actor: { name: key, via: "test-upgrade" } })}::text::jsonb, ${vec(i)}::vector)`;
+    await sql`SELECT upsert_thought(${`[20y] row ${i}`}, ${JSON.stringify({ metadata: { kind: i < 3 ? "a" : "b" }, actor: { name: key, via: "test-upgrade" } })}::text::jsonb, ${vec2(i)}::vector)`;
   }
   // An operator's hardening on both forms before the upgrade.
   await sql.unsafe(`REVOKE ALL ON FUNCTION match_thoughts(vector, float, int, jsonb, float, float) FROM PUBLIC`);
   await sql.unsafe(`REVOKE ALL ON FUNCTION search_thoughts_keyword(text, int, int, jsonb) FROM PUBLIC`);
   const reads = async () => JSON.stringify({
-    mt: await sql.unsafe(`SELECT id, similarity, score FROM match_thoughts('${vec(1)}'::vector, -1.0, 10, '{}'::jsonb)`),
-    mtFiltered: await sql.unsafe(`SELECT id FROM match_thoughts('${vec(4)}'::vector, -1.0, 10, '{"kind":"b"}'::jsonb)`),
+    mt: await sql.unsafe(`SELECT id, similarity, score FROM match_thoughts('${vec2(1)}'::vector, -1.0, 10, '{}'::jsonb)`),
+    mtFiltered: await sql.unsafe(`SELECT id FROM match_thoughts('${vec2(4)}'::vector, -1.0, 10, '{"kind":"b"}'::jsonb)`),
     kw: await sql.unsafe(`SELECT id, occurrences, total_count FROM search_thoughts_keyword('[20y]', 25, 0, '{"kind":"a"}'::jsonb)`),
   });
-  const stamps = async () => JSON.stringify(await sql`SELECT id, content, metadata, embedding::text AS e, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const before = await reads(), rowsBefore = await stamps();
+  const before = await reads(), rowsBefore = await thoughtRowsWithEmbedding(sql);
   const [{ c: auditBefore }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the074 });
   const forms = (await sql`SELECT p.oid::regprocedure::text AS sig, p.proacl::text AS acl FROM pg_proc p WHERE p.proname IN ('match_thoughts', 'search_thoughts_keyword') AND p.pronamespace = 'public'::regnamespace ORDER BY 1`) as { sig: string; acl: string | null }[];
@@ -3094,9 +3084,9 @@ console.log("\n[20y] Migration 074 onto a populated brain at the file before it 
   await sql.unsafe(`GRANT EXECUTE ON FUNCTION match_thoughts(vector, float, int, jsonb, float, float, text) TO PUBLIC`);
   await sql.unsafe(`GRANT EXECUTE ON FUNCTION search_thoughts_keyword(text, int, int, jsonb, text) TO PUBLIC`);
   const [{ c: auditAfter }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
-  assert((await reads()) === before && (await stamps()) === rowsBefore && Number(auditAfter) === Number(auditBefore),
+  assert((await reads()) === before && (await thoughtRowsWithEmbedding(sql)) === rowsBefore && Number(auditAfter) === Number(auditBefore),
     "…every call without min_trust answers row for row as before (the unfiltered, a filtered and the keyword arm), and no row or audit row moved");
-  const op = (await sql.unsafe(`SELECT metadata->>'trust' AS t FROM match_thoughts('${vec(1)}'::vector, -1.0, 10, '{}'::jsonb, 0.0, 90.0, 'operator')`)) as { t: string }[];
+  const op = (await sql.unsafe(`SELECT metadata->>'trust' AS t FROM match_thoughts('${vec2(1)}'::vector, -1.0, 10, '{}'::jsonb, 0.0, 90.0, 'operator')`)) as { t: string }[];
   assert(op.length === 3 && op.every((r) => r.t === "operator"), `min_trust operator keeps the operator's three rows of six (${op.length})`);
   const [idx] = await sql`SELECT pg_get_indexdef(to_regclass('thoughts_trust_rank_idx')) AS d`;
   assert(/ob1_trust_rank\(\(metadata ->> 'trust'::text\)\)/.test(String(idx.d)), "…and thoughts_trust_rank_idx stands over the ladder");
@@ -3113,8 +3103,7 @@ console.log("\n[20z] Migration 075: refused without 074 or 068, naming each; ont
   // every search through the 7-argument forms fail at its first call.
   const the075 = MIGRATIONS.find((f) => f.endsWith("_min_trust_hybrid.sql"))!;  // by name: renumbered when main takes its number
   const the074 = MIGRATIONS.find((f) => f.endsWith("_min_trust.sql"))!;
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the074 });
+  await schemaBefore(the074);
   const planted = await plantLedger(URL_);
   let probe = new SQL({ url: URL_, max: 1 });
   await probe`DELETE FROM schema_migrations WHERE name = ${the075}`;
@@ -3131,23 +3120,19 @@ console.log("\n[20z] Migration 075: refused without 074 or 068, naming each; ont
   const no068 = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the075 }).then(() => "applied", (e: Error) => e.message);
   assert(no068 === "migration 075 needs 068 (node_state, ob1_superseded_by); this schema lacks it",
     `…and on a schema with 074 but not 068 it is refused, naming 068 (${no068})`);
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the075 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the075);
   await sql`SELECT set_agent_kind('op-key', 'operator'), set_agent_kind('imp-key', 'ingested')`;
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : i === axis + 1 ? 0.5 : 0)).join(",")}]`;
   for (let i = 0; i < 6; i++) {
     const key = i % 2 === 0 ? "op-key" : "imp-key";
-    await sql`SELECT upsert_thought(${`[20z] UPG-75 row ${i}`}, ${JSON.stringify({ metadata: {}, actor: { name: key, via: "test-upgrade" } })}::text::jsonb, ${vec(i)}::vector)`;
+    await sql`SELECT upsert_thought(${`[20z] UPG-75 row ${i}`}, ${JSON.stringify({ metadata: {}, actor: { name: key, via: "test-upgrade" } })}::text::jsonb, ${vec2(i)}::vector)`;
   }
   await sql.unsafe(`REVOKE ALL ON FUNCTION search_thoughts_hybrid(vector, text, float, int, jsonb, float, float) FROM PUBLIC`);
   await sql.unsafe(`REVOKE ALL ON FUNCTION search_thoughts_current(vector, text, float, int, jsonb, float, float) FROM PUBLIC`);
   const reads = async () => JSON.stringify({
-    hy: await sql.unsafe(`SELECT id, similarity, matched_needles, score FROM search_thoughts_hybrid('${vec(1)}'::vector, 'UPG-75', 0.0, 10, '{}'::jsonb)`),
-    cu: await sql.unsafe(`SELECT id, score FROM search_thoughts_current('${vec(2)}'::vector, 'UPG-75', 0.0, 10, '{}'::jsonb)`),
+    hy: await sql.unsafe(`SELECT id, similarity, matched_needles, score FROM search_thoughts_hybrid('${vec2(1)}'::vector, 'UPG-75', 0.0, 10, '{}'::jsonb)`),
+    cu: await sql.unsafe(`SELECT id, score FROM search_thoughts_current('${vec2(2)}'::vector, 'UPG-75', 0.0, 10, '{}'::jsonb)`),
   });
-  const stamps = async () => JSON.stringify(await sql`SELECT id, content, metadata, embedding::text AS e, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const before = await reads(), rowsBefore = await stamps();
+  const before = await reads(), rowsBefore = await thoughtRowsWithEmbedding(sql);
   const [{ c: auditBefore }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the075 });
   const forms = (await sql`SELECT p.oid::regprocedure::text AS sig, p.pronargs::int AS n, p.pronargdefaults::int AS d, p.proacl::text AS acl FROM pg_proc p
@@ -3157,10 +3142,10 @@ console.log("\n[20z] Migration 075: refused without 074 or 068, naming each; ont
   assert(forms.every((f) => f.acl !== null && !/(^|[{,])=X/.test(f.acl)), `…an operator's REVOKE FROM PUBLIC on each 7-argument form stands, and reaches the 8-argument form created beside it (${forms.map((f) => f.acl).join("; ")})`);
   for (const f of forms) await sql.unsafe(`GRANT EXECUTE ON FUNCTION ${f.sig} TO PUBLIC`);
   const [{ c: auditAfter }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
-  assert((await reads()) === before && (await stamps()) === rowsBefore && Number(auditAfter) === Number(auditBefore),
+  assert((await reads()) === before && (await thoughtRowsWithEmbedding(sql)) === rowsBefore && Number(auditAfter) === Number(auditBefore),
     "…every 7-argument call answers row for row as before (the hybrid and the current read), and no row or audit row moved");
-  const op = (await sql.unsafe(`SELECT metadata->>'trust' AS t FROM search_thoughts_hybrid('${vec(1)}'::vector, 'UPG-75', 0.0, 10, '{}'::jsonb, 0.0, 90.0, 'operator')`)) as { t: string }[];
-  const opCur = (await sql.unsafe(`SELECT metadata->>'trust' AS t FROM search_thoughts_current('${vec(1)}'::vector, 'UPG-75', 0.0, 10, '{}'::jsonb, 0.0, 90.0, 'operator')`)) as { t: string }[];
+  const op = (await sql.unsafe(`SELECT metadata->>'trust' AS t FROM search_thoughts_hybrid('${vec2(1)}'::vector, 'UPG-75', 0.0, 10, '{}'::jsonb, 0.0, 90.0, 'operator')`)) as { t: string }[];
+  const opCur = (await sql.unsafe(`SELECT metadata->>'trust' AS t FROM search_thoughts_current('${vec2(1)}'::vector, 'UPG-75', 0.0, 10, '{}'::jsonb, 0.0, 90.0, 'operator')`)) as { t: string }[];
   assert(op.length === 3 && op.every((r) => r.t === "operator") && opCur.length === 3 && opCur.every((r) => r.t === "operator"),
     `min_trust operator through the hybrid and the current read keeps the operator's three rows of six (${op.length}, ${opCur.length})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the075 });
@@ -3178,32 +3163,26 @@ console.log("\n[20aa] Migration 077: refused without 068 or 075, naming each; on
   const the077 = MIGRATIONS.find((f) => f.endsWith("_references_settled.sql"))!;  // by name: renumbered when main takes its number
   const the075 = MIGRATIONS.find((f) => f.endsWith("_min_trust_hybrid.sql"))!;
   const the068 = MIGRATIONS.find((f) => f.endsWith("_node_state_projection.sql"))!;
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the068 });
+  await schemaBefore(the068);
   const no068 = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the077 }).then(() => "applied", (e: Error) => e.message);
   assert(no068 === "migration 077 needs 068 (ob1_ticket_head, node_state); this schema lacks it", `077 on a schema without 068 is refused up front, naming 068 (${no068})`);
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the075 });
+  await schemaBefore(the075);
   const no075 = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the077 }).then(() => "applied", (e: Error) => e.message);
   assert(no075 === "migration 077 needs 075 (the 8-argument search_thoughts_current); this schema lacks it", `…and on a schema with 068 but not 075 it is refused, naming 075 (${no075})`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the077 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : i === axis + 1 ? 0.5 : 0)).join(",")}]`;
+  const sql = await brainBefore(the077);
   const put = async (content: string, axis: number, metadata: Record<string, unknown>) =>
-    ((await sql`SELECT upsert_thought(${content}, ${JSON.stringify({ metadata })}::text::jsonb, ${vec(axis)}::vector) AS r`)[0].r as { id: string }).id;
+    ((await sql`SELECT upsert_thought(${content}, ${JSON.stringify({ metadata })}::text::jsonb, ${vec2(axis)}::vector) AS r`)[0].r as { id: string }).id;
   const done = await put("[20aa] UPG-77 ticket", 0, { type: "task", source: "linear", issue: "SMD-7701", status: "Done", status_type: "completed", linear_updated_at: "2026-10-02T00:00:00.000Z" });
   const plainIds: string[] = [];
   for (let i = 0; i < 4; i++) plainIds.push(await put(`[20aa] UPG-77 note ${i}`, i, { type: "note" }));
   const summary = await put("Session summary — SMD-7701 — [20aa] UPG-77 recommends SMD-7701", 1, { type: "observation" });
   await sql.unsafe(`REVOKE ALL ON FUNCTION search_thoughts_current(vector, text, float, int, jsonb, float, float, text) FROM PUBLIC`);
   const read = async (only: "plain" | "all") => {
-    const rows = (await sql.unsafe(`SELECT id::text AS id, score, demoted FROM search_thoughts_current('${vec(1)}'::vector, 'UPG-77', 0.0, 10, '{}'::jsonb)`)) as { id: string; score: number; demoted: string[] | null }[];
+    const rows = (await sql.unsafe(`SELECT id::text AS id, score, demoted FROM search_thoughts_current('${vec2(1)}'::vector, 'UPG-77', 0.0, 10, '{}'::jsonb)`)) as { id: string; score: number; demoted: string[] | null }[];
     return only === "plain" ? JSON.stringify(rows.filter((r) => r.id !== summary)) : rows;
   };
-  const stamps = async () => JSON.stringify(await sql`SELECT id, content, metadata, embedding::text AS e, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const before = await read("plain"), rowsBefore = await stamps();
+  const before = await read("plain"), rowsBefore = await thoughtRowsWithEmbedding(sql);
   const [{ c: auditBefore }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the077 });
   const fns = (await sql`SELECT p.oid::regprocedure::text AS sig, p.proacl::text AS acl, pg_get_function_result(p.oid) AS r FROM pg_proc p
@@ -3215,7 +3194,7 @@ console.log("\n[20aa] Migration 077: refused without 068 or 075, naming each; on
   await sql.unsafe(`GRANT EXECUTE ON FUNCTION search_thoughts_current(vector, text, float, int, jsonb, float, float, text) TO PUBLIC`);
   const after = await read("all") as { id: string; score: number; demoted: string[] | null }[];
   const [{ c: auditAfter }] = await sql`SELECT count(*)::int AS c FROM thought_audit`;
-  assert((await read("plain")) === before && (await stamps()) === rowsBefore && Number(auditAfter) === Number(auditBefore),
+  assert((await read("plain")) === before && (await thoughtRowsWithEmbedding(sql)) === rowsBefore && Number(auditAfter) === Number(auditBefore),
     "…every row naming no settled ticket answers as before, and no row or audit row moved");
   const sum = after.find((r) => r.id === summary);
   const lastCurrent = Math.max(...after.map((r, i) => (r.demoted === null ? i : -1)));
@@ -3231,8 +3210,7 @@ console.log("\n[20ab] Migration 078: refused without 069, naming it; onto a jobs
 {
   const the078 = MIGRATIONS.find((f) => f.endsWith("_jobs_door.sql"))!;  // by name: renumbered when main takes its number
   const the069 = MIGRATIONS.find((f) => f.endsWith("_jobs.sql"))!;
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the069 });
+  await schemaBefore(the069);
   const planted = await plantLedger(URL_);
   let probe = new SQL({ url: URL_, max: 1 });
   await probe`DELETE FROM schema_migrations WHERE name = ${the078}`;
@@ -3242,9 +3220,7 @@ console.log("\n[20ab] Migration 078: refused without 069, naming it; onto a jobs
     /_jobs_door\.sql\s+FAILED: migration 078 needs 069 \(the jobs table\); this schema lacks it/.test(plain.out);
   assert(refusedOk, `078 on a schema without 069 is refused up front, naming 069 (exit ${plain.code})${refusedOk ? "" : `:\n${plain.out}`}`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the078 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the078);
   const OWNER = "c".repeat(64);
   await sql`INSERT INTO jobs (id, kind, owner_key_hash, actor, status) VALUES (gen_random_uuid(), 'scan_thoughts', ${OWNER}, 'a', 'running')`;
   await sql`INSERT INTO jobs (id, kind, owner_key_hash, actor, status, ended_at) VALUES (gen_random_uuid(), 'scan_thoughts', ${OWNER}, 'a', 'succeeded', now())`;
@@ -3274,20 +3250,15 @@ console.log("\n[20ac] Migration 079: refused by name without 025, 029, 053 or 06
   // has all of those but not 063's stale status.
   for (const [upTo, needs] of [["025", "migration 079 needs 025 (thoughts.derived_from); this schema lacks it"], ["029", "migration 079 needs 029 (supersession_proposals, consolidation_candidates); this schema lacks it"],
                                ["053", "migration 079 needs 053 (link rows on thought_facets, thought_facets_link_target_idx); this schema lacks it"]] as const) {
-    await dropSchema(URL_);
-    await applyMigrations(URL_, { ...OPTS, only: (f) => f < upTo });
+    await schemaBefore(upTo);
     const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the079 }).then(() => "applied", (e: Error) => e.message);
     assert(refused === needs, `079 on a schema stopped before ${upTo} is refused up front, naming ${upTo} (${refused})`);
   }
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "063" });
+  await schemaBefore("063");
   const no063 = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the079 }).then(() => "applied", (e: Error) => e.message);
   assert(no063 === "migration 079 needs 063 (the stale proposal status this body reads); this schema lacks it", `079 on a schema without 063 is refused up front, naming 063 (${no063})`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the079 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore(the079);
   await sql`SELECT set_agent_kind('laptop', 'operator')`;
   const actor = { name: "laptop", via: "open-brain" };
   const SIG = "consolidation_candidates(uuid, int, float)";
@@ -3342,16 +3313,12 @@ console.log("\n[20ac] Migration 079: refused by name without 025, 029, 053 or 06
 console.log("\n[20ad] Migration 080: refused by name without 073; onto a populated brain at the file before it — the three upsert_thought forms redefined with 'keep', an operator's REVOKE kept, no row and no audit row moved; a capture-only key's re-capture of a windowed thought through the 4-argument form leaves its vector, windows and lineage row, while a write key's still replaces them; a re-apply a no-op (SMD-2539)");
 {
   const the080 = MIGRATIONS.find((f) => f.endsWith("_recapture_keep.sql"))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "073" });
+  await schemaBefore("073");
   const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the080 }).then(() => "applied", (e: Error) => e.message);
   assert(refused === "migration 080 needs 060, 061 and 073 (ob1_refresh_thought_vector, ob1_record_derivation, ob1_declared_trust, ob1_actor_stamp); this schema lacks it",
     `080 on a schema stopped before 073 is refused up front, naming what it needs (${refused})`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the080 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore(the080);
   const WRITER = { name: "writer-key", via: "open-brain" }, HOOK = { name: "hook-key", via: "open-brain" };
   const FOUR = "upsert_thought(text, jsonb, vector, jsonb)";
   const windows = (n: number, axis: number) => Array.from({ length: n }, (_, i) => ({ content: `window ${i}`, embedding: vec(axis), context: null }));
@@ -3365,8 +3332,7 @@ console.log("\n[20ad] Migration 080: refused by name without 073; onto a populat
   const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, embedding::text AS e, embedding_model AS m, updated_at::text AS u FROM thoughts ORDER BY id`);
   const windowsOf = async () => JSON.stringify(await sql`SELECT chunk_index, content, embedding::text AS e FROM thought_chunks WHERE thought_id = ${w.id}::uuid ORDER BY chunk_index`);
   const lineageOf = async () => JSON.stringify(await sql`SELECT recipe, produced_at::text AS p FROM derivations WHERE artifact_kind = 'chunks' AND artifact_id = ${w.id}::uuid`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
-  const before = await rows(), windowsBefore = await windowsOf(), lineageBefore = await lineageOf(), auditBefore = await audits();
+  const before = await rows(), windowsBefore = await windowsOf(), lineageBefore = await lineageOf(), auditBefore = await auditCount(sql);
   assert(JSON.parse(windowsBefore).length === 2 && JSON.parse(lineageBefore).length === 1, "[20ad] setup: the writer's thought holds two windows and their lineage row");
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the080 });
   const forms = await sql`SELECT p.oid::regprocedure::text AS sig, p.prosrc LIKE '%ob1:recapture-keep-leaves-the-row%' AS keeps, p.proacl::text AS acl FROM pg_proc p WHERE p.proname = 'upsert_thought' ORDER BY 1`;
@@ -3374,13 +3340,13 @@ console.log("\n[20ad] Migration 080: refused by name without 073; onto a populat
   assert(forms.length === 3 && (forms as { keeps: boolean }[]).every((f) => f.keeps) && fourAcl !== null && !/(^|[{,])=X/.test(fourAcl),
     `three upsert_thought forms, each carrying 'keep', and the operator's REVOKE on the 4-argument form standing (${JSON.stringify(forms.map((f: { sig: string; keeps: boolean; acl: string | null }) => [f.sig, f.keeps, f.acl]))})`);
   await sql.unsafe(`GRANT EXECUTE ON FUNCTION ${FOUR} TO PUBLIC`);
-  assert((await rows()) === before && (await windowsOf()) === windowsBefore && (await lineageOf()) === lineageBefore && (await audits()) === auditBefore,
+  assert((await rows()) === before && (await windowsOf()) === windowsBefore && (await lineageOf()) === lineageBefore && (await auditCount(sql)) === auditBefore,
     "…no row, no window, no lineage row and no audit row moved");
   // The capture key re-sends the long text with its own windows and a vector
   // at another model: the row, its windows and their lineage row stand.
   const kept = await cap4(long, { metadata: { source: "codex", probe_note: "relabelled" }, actor: HOOK, embedding_model: "other-model", recapture: "keep", lineage: { chunks: { deterministic: true } } }, 2, windows(3, 3));
   assert(kept.id === w.id && kept.existed === true && kept.chunks === 0, `a 'keep' re-capture through the 4-argument form returns the row's id, existed, chunks 0 (${JSON.stringify(kept)})`);
-  assert((await rows()) === before && (await windowsOf()) === windowsBefore && (await lineageOf()) === lineageBefore && (await audits()) === auditBefore,
+  assert((await rows()) === before && (await windowsOf()) === windowsBefore && (await lineageOf()) === lineageBefore && (await auditCount(sql)) === auditBefore,
     "…and leaves the row, its two windows and their lineage row as they were, with no audit row");
   // A write key's re-capture is the merge, as before: its windows replace the row's.
   const merged = await cap4(long, { metadata: { source: "mcp", note: "the writer again" }, actor: WRITER, embedding_model: OPTS.model, lineage: { chunks: { deterministic: true } } }, 0, windows(3, 4));
@@ -3469,20 +3435,15 @@ console.log("\n[20ad] Migration 080: refused by name without 073; onto a populat
 console.log("\n[20ae] Migration 082: refused by name without 060; onto a populated brain at the file before it — the rule, its reads, the note, the lapse and the check at the write, no row and no audit row moved; a capture-scoped pointer written before the upgrade lapses when a write key takes its target after it, by a merge or by a re-capture that changes nothing, and an unmarked one stands; a re-apply a no-op (SMD-2638)");
 {
   const the082 = MIGRATIONS.find((f) => f.endsWith("_capture_pointer_lapse.sql"))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "060" });
+  await schemaBefore("060");
   const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the082 }).then(() => "applied", (e: Error) => e.message);
   assert(refused === "migration 082 needs 060 and 061 (ob1_append_thought_event, ob1_project_thought_event, ob1_actor_agent_id); this schema lacks it",
     `082 on a schema stopped before 060 is refused up front, naming what it needs (${refused})`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the082 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
-  const agent = async (seed: string, label: string, scope: string) => ((await sql`SELECT resolve_agent(${seed.repeat(64)}, ${label}, ${scope}) AS r`)[0].r as { agent_id: string }).agent_id;
-  const HOOK = { name: "hook-key", agent_id: await agent("e", "hook-key", "capture"), via: "open-brain", scope: "capture" };
+  const sql = await brainBefore(the082);
+  const HOOK = { name: "hook-key", agent_id: await agentOf(sql, "e", "hook-key", "capture"), via: "open-brain", scope: "capture" };
   const OLD_HOOK = { name: "hook-key", agent_id: HOOK.agent_id, via: "open-brain" };  // a server from before SMD-2638 marks no scope
-  const WRITER = { name: "writer-key", agent_id: await agent("f", "writer-key", "write"), via: "open-brain" };
+  const WRITER = { name: "writer-key", agent_id: await agentOf(sql, "f", "writer-key", "write"), via: "open-brain" };
   const cap = async (content: string, payload: Record<string, unknown>) =>
     (await sql`SELECT upsert_thought(${content}::text, ${payload}::jsonb, ${vec(1)}::vector) AS r`)[0].r as { id: string; existed: boolean };
   const pointerOf = async (id: string) => ((await sql`SELECT supersedes::text AS s FROM thoughts WHERE id = ${id}::uuid`)[0] as { s: string | null }).s;
@@ -3496,9 +3457,7 @@ console.log("\n[20ae] Migration 082: refused by name without 060; onto a populat
   const merged = await chain("a write key merges onto", HOOK);
   const noop = await chain("a write key re-captures unchanged", HOOK);
   const unmarked = await chain("from before the mark", OLD_HOOK);
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, supersedes, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
-  const before = await rows(), auditBefore = await audits();
+  const before = await thoughtRowsWithSupersedes(sql), auditBefore = await auditCount(sql);
   assert((await pointerOf(merged.s)) === merged.t && (await pointerOf(noop.s)) === noop.t && (await pointerOf(unmarked.s)) === unmarked.t, "[20ae] setup: the hook's three pointers are written at 080");
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the082 });
   const [made] = await sql`SELECT
@@ -3506,7 +3465,7 @@ console.log("\n[20ae] Migration 082: refused by name without 060; onto a populat
       (SELECT count(*)::int FROM pg_trigger WHERE tgname IN ('thought_audit_lapse_capture_pointers', 'thought_audit_check_capture_pointer') AND tgrelid = 'thought_audit'::regclass) AS trg,
       (SELECT count(*)::int FROM pg_proc WHERE proname = 'ob1_lapse_capture_pointers' AND prosrc LIKE '%ob1:capture-pointer-lapses%') AS sentinel`;
   assert(made?.fns === 6 && made?.trg === 2 && made?.sentinel === 1, `the six functions and the two triggers, the lapse's sentinel in its body (${JSON.stringify(made)})`);
-  assert((await rows()) === before && (await audits()) === auditBefore, "…no row and no audit row moved");
+  assert((await thoughtRowsWithSupersedes(sql)) === before && (await auditCount(sql)) === auditBefore, "…no row and no audit row moved");
   // The write key lands on two of the hook's targets after the upgrade.
   await cap(merged.text, { metadata: { source: "mcp", project: "upgrade" }, actor: WRITER });
   await sql`SELECT ob1_note_recapture(${merged.t}::uuid, ${WRITER}::jsonb)`;  // as the stores do after a capture that lands on a row
@@ -3517,26 +3476,22 @@ console.log("\n[20ae] Migration 082: refused by name without 060; onto a populat
   assert(again.existed === true && noted === true && (await pointerOf(noop.s)) === null, `…and when its re-capture that changed nothing is noted (${noted})`);
   assert((await pointerOf(unmarked.s)) === unmarked.t, "…while a pointer whose capture row carries no scope stands");
   // A re-apply moves nothing.
-  const rowsBeforeReapply = await rows(), auditsBeforeReapply = await audits();
+  const rowsBeforeReapply = await thoughtRowsWithSupersedes(sql), auditsBeforeReapply = await auditCount(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the082 });
   const [{ trg }] = await sql`SELECT count(*)::int AS trg FROM pg_trigger WHERE tgname IN ('thought_audit_lapse_capture_pointers', 'thought_audit_check_capture_pointer')`;
-  assert(trg === 2 && (await rows()) === rowsBeforeReapply && (await audits()) === auditsBeforeReapply, "a re-apply of 082 is a no-op: two triggers, and no row or audit row moved");
+  assert(trg === 2 && (await thoughtRowsWithSupersedes(sql)) === rowsBeforeReapply && (await auditCount(sql)) === auditsBeforeReapply, "a re-apply of 082 is a no-op: two triggers, and no row or audit row moved");
   await sql.close();
 }
 
 console.log("\n[20af] Migration 084: refused by name without 064; onto a populated brain at the file before it — the relation kind, the write, the two triggers and the lineage kind, no row moved and a link still admitted; a relation written after it; a re-apply a no-op (SMD-1873)");
 {
   const the084 = MIGRATIONS.find((f) => f.endsWith("_judged_relations.sql"))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "064" });
+  await schemaBefore("064");
   const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the084 }).then(() => "applied", (e: Error) => e.message);
   assert(refused === "migration 084 needs 042, 053, 061 and 064 (thought_facets, record_source_links, ob1_record_derivation, page_sections); this schema lacks them",
     `084 on a schema stopped before 064 is refused up front, naming what it needs (${refused})`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the084 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore(the084);
   const cap = async (content: string) => ((await sql`SELECT upsert_thought(${content}::text, ${{ metadata: { source: "mcp" } }}::jsonb, ${vec(1)}::vector) AS r`)[0].r as { id: string }).id;
   // A brain at 083: two thoughts, a link between them, their lineage rows.
   const older = await cap("upgrade 084: the older note"), newer = await cap("upgrade 084: the newer note");
@@ -3569,24 +3524,19 @@ console.log("\n[20af] Migration 084: refused by name without 064; onto a populat
 console.log("\n[20ag] Migration 085: refused by name without 074; onto a populated brain at the file before it — the restamp and the backfill's new body, no row and no audit row moved, a stamp a write key's re-capture kept before the upgrade left as it is; after it, a re-capture moves the stamp through the stores' path, a note written under 082 settles nothing, a backfill pass keeps the restamp, and an edit racing a restamp stays the writer by seq; a re-apply a no-op (SMD-2664)");
 {
   const the085 = MIGRATIONS.find((f) => f.endsWith("_recapture_restamps_trust.sql"))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "074" });
+  await schemaBefore("074");
   const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the085 }).then(() => "applied", (e: Error) => e.message);
   assert(refused === "migration 085 needs 055, 060, 073 and 074 (ob1_append_thought_event, ob1_project_thought_event, ob1_actor_stamp, ob1_trust_rank); this schema lacks it",
     `085 on a schema stopped before 074 is refused up front, naming what it needs (${refused})`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the085 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore(the085);
   await sql`SELECT set_agent_kind('hook-key', 'agent')`;
   await sql`SELECT set_agent_kind('writer-key', 'operator')`;
-  // Agent ids, as every key the server resolves carries: 082's note is written for them.
-  const agent = async (seed: string, label: string, scope: string) => ((await sql`SELECT resolve_agent(${seed.repeat(64)}, ${label}, ${scope}) AS r`)[0].r as { agent_id: string }).agent_id;
   await sql`SELECT set_agent_kind('other-key', 'operator')`;
-  const HOOK = { name: "hook-key", agent_id: await agent("a", "hook-key", "capture"), via: "open-brain", scope: "capture" };
-  const WRITER = { name: "writer-key", agent_id: await agent("b", "writer-key", "write"), via: "open-brain" };
-  const OTHER = { name: "other-key", agent_id: await agent("c", "other-key", "write"), via: "open-brain" };
+  // Agent ids, as every key the server resolves carries: 082's note is written for them.
+  const HOOK = { name: "hook-key", agent_id: await agentOf(sql, "a", "hook-key", "capture"), via: "open-brain", scope: "capture" };
+  const WRITER = { name: "writer-key", agent_id: await agentOf(sql, "b", "writer-key", "write"), via: "open-brain" };
+  const OTHER = { name: "other-key", agent_id: await agentOf(sql, "c", "other-key", "write"), via: "open-brain" };
   const cap = async (content: string, payload: Record<string, unknown>) =>
     (await sql`SELECT upsert_thought(${content}::text, ${payload}::jsonb, ${vec(1)}::vector) AS r`)[0].r as { id: string; fingerprint: string; existed: boolean };
   const marks = async (id: string) => {
@@ -3600,15 +3550,13 @@ console.log("\n[20ag] Migration 085: refused by name without 074; onto a populat
   const [{ notedAt082 }] = await sql`SELECT ob1_note_recapture(${kept.id}::uuid, ${WRITER}::jsonb) AS "notedAt082"`;  // as an 082 server does after it
   const later = await cap("upgrade 085: the hook's text the writer sends after", { metadata: { source: "codex" }, actor: HOOK, event: { trust: "ingested" }, recapture: "keep" });
   assert(notedAt082 === true && (await marks(kept.id)) === "agent/hook-key/ingested" && (await marks(later.id)) === "agent/hook-key/ingested", "[20af] setup: at 082 the writer's re-capture is noted and keeps the hook's lowered stamp");
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
-  const before = await rows(), auditBefore = await audits();
+  const before = await thoughtRows(sql), auditBefore = await auditCount(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the085 });
   const [made] = await sql`SELECT
       (SELECT count(*)::int FROM pg_proc WHERE proname = 'ob1_restamp_recapture' AND prosrc LIKE '%ob1:recapture-restamps-capture-key%') AS fn,
       (SELECT count(*)::int FROM pg_proc WHERE proname = 'backfill_thought_actors' AND prosrc LIKE '%a.diff ? ''restamped''%') AS bf`;
   assert(made?.fn === 1 && made?.bf === 1, `the restamp with its sentinel, and the backfill reading a restamp (${JSON.stringify(made)})`);
-  assert((await rows()) === before && (await audits()) === auditBefore && (await marks(kept.id)) === "agent/hook-key/ingested", "…no row and no audit row moved: a stamp kept before the upgrade stays until the writer's next re-capture");
+  assert((await thoughtRows(sql)) === before && (await auditCount(sql)) === auditBefore && (await marks(kept.id)) === "agent/hook-key/ingested", "…no row and no audit row moved: a stamp kept before the upgrade stays until the writer's next re-capture");
   // After it, the stores' path: the capture, 082's note, then the restamp.
   const again = await cap("upgrade 085: the hook's text the writer sends after", { metadata: { source: "mcp" }, actor: WRITER });
   await sql`SELECT ob1_note_recapture(${again.id}::uuid, ${WRITER}::jsonb)`;
@@ -3651,9 +3599,9 @@ console.log("\n[20ag] Migration 085: refused by name without 074; onto a populat
   const bfRaced = (await sql`SELECT backfill_thought_actors() AS r`)[0].r as { differing: number };
   assert(bfRaced.differing === 0 && (await marks(raced.id)) === "agent/editor-key/agent", `…and a backfill pass reads the edit as the writer, by seq, changing nothing (${JSON.stringify(bfRaced)}, ${await marks(raced.id)})`);
   // A re-apply moves nothing.
-  const rowsBeforeReapply = await rows(), auditsBeforeReapply = await audits();
+  const rowsBeforeReapply = await thoughtRows(sql), auditsBeforeReapply = await auditCount(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the085 });
-  assert((await rows()) === rowsBeforeReapply && (await audits()) === auditsBeforeReapply, "a re-apply of 085 is a no-op: no row or audit row moved");
+  assert((await thoughtRows(sql)) === rowsBeforeReapply && (await auditCount(sql)) === auditsBeforeReapply, "a re-apply of 085 is a no-op: no row or audit row moved");
   await sql.close();
 }
 
@@ -3661,23 +3609,18 @@ console.log("\n[20ah] Migration 086: refused by name without 085; onto a populat
 {
   const the086 = MIGRATIONS.find((f) => f.endsWith("_capture_stamp_reset.sql"))!;  // by name: renumbered when main takes its number
   const the085 = MIGRATIONS.find((f) => f.endsWith("_recapture_restamps_trust.sql"))!;
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the085 });
+  await schemaBefore(the085);
   const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the086 }).then(() => "applied", (e: Error) => e.message);
   assert(refused === "migration 086 needs 046 and 085 (ob1_registry_kind, ob1_restamp_recapture); this schema lacks it",
     `086 on a schema stopped before 085 is refused up front, naming what it needs (${refused})`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the086 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
-  const agent = async (seed: string, label: string, scope: string) => ((await sql`SELECT resolve_agent(${seed.repeat(64)}, ${label}, ${scope}) AS r`)[0].r as { agent_id: string }).agent_id;
+  const sql = await brainBefore(the086);
   await sql`SELECT set_agent_kind('hook-key', 'agent')`;
   await sql`SELECT set_agent_kind('bot-key', 'agent')`;
   await sql`SELECT set_agent_kind('op-key', 'operator')`;
-  const HOOK = { name: "hook-key", agent_id: await agent("d", "hook-key", "capture"), via: "open-brain", scope: "capture" };
-  const BOT = { name: "bot-key", agent_id: await agent("e", "bot-key", "write"), via: "open-brain" };
-  const OP = { name: "op-key", agent_id: await agent("f", "op-key", "write"), via: "open-brain" };
+  const HOOK = { name: "hook-key", agent_id: await agentOf(sql, "d", "hook-key", "capture"), via: "open-brain", scope: "capture" };
+  const BOT = { name: "bot-key", agent_id: await agentOf(sql, "e", "bot-key", "write"), via: "open-brain" };
+  const OP = { name: "op-key", agent_id: await agentOf(sql, "f", "op-key", "write"), via: "open-brain" };
   const cap = async (content: string, payload: Record<string, unknown>) =>
     (await sql`SELECT upsert_thought(${content}::text, ${payload}::jsonb, ${vec(1)}::vector) AS r`)[0].r as { id: string; fingerprint: string; existed: boolean };
   /** A re-capture as the stores make it: the capture, 082's note, 085's restamp. */
@@ -3699,16 +3642,14 @@ console.log("\n[20ah] Migration 086: refused by name without 085; onto a populat
   assert((await recapture(S, BOT, "ingested")) === false && (await recapture(S, OP)) === false && (await recapture(M, BOT)) === true
       && (await marks(settled.id)) === "agent/hook-key/ingested" && (await marks(moved.id)) === "agent/bot-key/agent",
     "[20ah] setup: at 085 the agent's equal re-capture settled one row against the operator, and its re-capture moved the other");
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
-  const before = await rows(), auditBefore = await audits();
+  const before = await thoughtRows(sql), auditBefore = await auditCount(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the086 });
   const [made] = await sql`SELECT
       (SELECT count(*)::int FROM pg_proc WHERE proname = 'ob1_reset_capture_stamp' AND prosrc LIKE '%ob1:reset-is-the-operators%') AS fn,
       (SELECT count(*)::int FROM pg_proc WHERE proname = 'ob1_restamp_recapture' AND prosrc LIKE '%v_since%') AS rs,
       (SELECT count(*)::int FROM pg_proc WHERE proname = 'backfill_thought_actors' AND prosrc LIKE '%a.diff ? ''restamp_reset''%') AS bf`;
   assert(made?.fn === 1 && made?.rs === 1 && made?.bf === 1, `the reset with its sentinel, the restamp reading since a reset, and the backfill reading a reset (${JSON.stringify(made)})`);
-  assert((await rows()) === before && (await audits()) === auditBefore, "…no row and no audit row moved");
+  assert((await thoughtRows(sql)) === before && (await auditCount(sql)) === auditBefore, "…no row and no audit row moved");
   // After it: the operator resets both, and its re-capture moves each.
   const reset = async (id: string, actor: Record<string, unknown>) => (await sql`SELECT ob1_reset_capture_stamp(${id}::uuid, ${actor}::jsonb) AS r`)[0].r as { ok: boolean; error?: string; reset?: boolean; restored?: boolean; declines?: number };
   const byAgent = await reset(settled.id, BOT);
@@ -3721,9 +3662,9 @@ console.log("\n[20ah] Migration 086: refused by name without 085; onto a populat
   const bf = (await sql`SELECT backfill_thought_actors() AS r`)[0].r as { differing: number };
   assert(bf.differing === 0, `…and a backfill pass after it changes nothing (${JSON.stringify(bf)})`);
   // A re-apply moves nothing.
-  const rowsBeforeReapply = await rows(), auditsBeforeReapply = await audits();
+  const rowsBeforeReapply = await thoughtRows(sql), auditsBeforeReapply = await auditCount(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the086 });
-  assert((await rows()) === rowsBeforeReapply && (await audits()) === auditsBeforeReapply, "a re-apply of 086 is a no-op: no row or audit row moved");
+  assert((await thoughtRows(sql)) === rowsBeforeReapply && (await auditCount(sql)) === auditsBeforeReapply, "a re-apply of 086 is a no-op: no row or audit row moved");
   await sql.close();
 }
 
@@ -3750,51 +3691,41 @@ console.log("\n[20ai] Migration 087: onto a populated brain at the file before i
 console.log("\n[20aj] Migration 088: refused by name without 073; onto a populated brain at the file before it — update_thought's new answer, no row and no audit row moved; after it, an edit answers its stamp, whether the text counts as the same and whether the patch merged; a re-apply a no-op (SMD-2744)");
 {
   const the088 = MIGRATIONS.find((f) => f.endsWith("_update_thought_says_what_it_did.sql"))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "073" });
+  await schemaBefore("073");
   const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the088 }).then(() => "applied", (e: Error) => e.message);
   assert(refused === "migration 088 needs 073 (ob1_declared_trust, ob1_actor_stamp); this schema lacks it",
     `088 on a schema stopped before 073 is refused up front, naming what it needs (${refused})`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the088 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore(the088);
   await sql`SELECT set_agent_kind('lap-key', 'agent')`;
   const LAP = { name: "lap-key", via: "open-brain" };
   const made = ((await sql`SELECT upsert_thought(${"upgrade 088: the laptop's note"}::text, ${{ metadata: { source: "mcp" }, actor: LAP }}::jsonb, ${vec(1)}::vector) AS r`)[0].r as { id: string }).id;
   const before088 = (await sql`SELECT update_thought(p_id := ${made}::uuid, p_metadata_patch := ${{ topic: "before" }}::jsonb, p_actor := ${LAP}::jsonb) AS r`)[0].r as Record<string, unknown>;
   assert(before088.ok === true && !("stamp" in before088) && !("metadata_merged" in before088), "[20aj] setup: before 088 the answer carries no stamp and no verdict");
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
-  const before = await rows(), auditBefore = await audits();
+  const before = await thoughtRows(sql), auditBefore = await auditCount(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the088 });
   const [made88] = await sql`SELECT count(*)::int AS fns, max(prosrc) AS body FROM pg_proc WHERE proname = 'update_thought'`;
   assert(made88?.fns === 1 && /ob1:patch-merged-beside-the-stamp/.test(String(made88.body)), `one update_thought, with 088's answer (${made88?.fns})`);
-  assert((await rows()) === before && (await audits()) === auditBefore, "…no row and no audit row moved");
+  assert((await thoughtRows(sql)) === before && (await auditCount(sql)) === auditBefore, "…no row and no audit row moved");
   const after = (await sql`SELECT update_thought(p_id := ${made}::uuid, p_metadata_patch := ${{ trust: "ingested", topic: "after" }}::jsonb, p_actor := ${LAP}::jsonb) AS r`)[0].r as { ok: boolean; stamp?: Record<string, unknown>; same_text?: boolean; metadata_merged?: boolean };
   assert(after.ok && after.stamp?.trust === "agent" && after.stamp?.actor_name === "lap-key" && after.same_text === true && after.metadata_merged === true,
     `after it, an edit answers the stamp the row keeps, the same text, and the patch merged by its other key (${JSON.stringify(after)})`);
   // A re-apply moves nothing.
-  const rowsBeforeReapply = await rows(), auditsBeforeReapply = await audits();
+  const rowsBeforeReapply = await thoughtRows(sql), auditsBeforeReapply = await auditCount(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the088 });
-  assert((await rows()) === rowsBeforeReapply && (await audits()) === auditsBeforeReapply, "a re-apply of 088 is a no-op: no row or audit row moved");
+  assert((await thoughtRows(sql)) === rowsBeforeReapply && (await auditCount(sql)) === auditsBeforeReapply, "a re-apply of 088 is a no-op: no row or audit row moved");
   await sql.close();
 }
 
 console.log("\n[20ak] Migration 090: refused by name without 086; onto a populated brain at the file before it — the weighing that answers, no row and no audit row moved; after it, a row 086's body settled answers settled, a fresh one moved, and 085's function still answers whether it moved; a re-apply a no-op (SMD-2898)");
 {
   const the090 = MIGRATIONS.find((f) => f.endsWith("_recapture_says_what_it_did.sql"))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "086" });
+  await schemaBefore("086");
   const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the090 }).then(() => "applied", (e: Error) => e.message);
   assert(refused === "migration 090 needs 085 and 086 (ob1_restamp_recapture, ob1_reset_capture_stamp); this schema lacks it",
     `090 on a schema stopped before 086 is refused up front, naming what it needs (${refused})`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the090 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore(the090);
   for (const [k, kind] of [["hook-key", "agent"], ["op-key", "operator"], ["bot-key", "agent"]]) await sql`SELECT set_agent_kind(${k}, ${kind})`;
   const HOOK = { name: "hook-key", via: "open-brain", scope: "capture" }, OP = { name: "op-key", via: "open-brain" }, BOT = { name: "bot-key", via: "open-brain" };
   const hookCapture = async (content: string) =>
@@ -3804,13 +3735,11 @@ console.log("\n[20ak] Migration 090: refused by name without 086; onto a populat
   assert(kept === false && (await sql`SELECT to_regprocedure('ob1_weigh_recapture(uuid, text, jsonb, text)') AS f`)[0].f === null,
     "[20ak] setup: before 090 an agent key's equal re-capture declines through 085's function, and nothing answers more");
   const fresh = await hookCapture("upgrade 090: the hook's outside text the operator lifts");
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
-  const before = await rows(), auditBefore = await audits();
+  const before = await thoughtRows(sql), auditBefore = await auditCount(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the090 });
   const [made] = await sql`SELECT count(*)::int AS fns, max(prosrc) AS body FROM pg_proc WHERE proname = 'ob1_weigh_recapture'`;
   assert(made?.fns === 1 && /ob1:recapture-weighed-once/.test(String(made.body)), `one ob1_weigh_recapture, carrying 086's body (${made?.fns})`);
-  assert((await rows()) === before && (await audits()) === auditBefore, "…no row and no audit row moved");
+  assert((await thoughtRows(sql)) === before && (await auditCount(sql)) === auditBefore, "…no row and no audit row moved");
   type Answer = { outcome: string; by?: string; stamp?: Record<string, unknown>; mine?: boolean };
   const onSettled = (await sql`SELECT ob1_weigh_recapture(${settled.id}::uuid, ${settled.fingerprint}::text, ${OP}::jsonb, NULL::text) AS r`)[0].r as Answer;
   assert(onSettled.outcome === "settled" && onSettled.by === "decline" && onSettled.stamp?.actor_name === "hook-key" && onSettled.stamp?.trust === "ingested",
@@ -3820,25 +3749,21 @@ console.log("\n[20ak] Migration 090: refused by name without 086; onto a populat
   assert(moved === true && onMoved.outcome === "settled" && onMoved.by === "restamp" && onMoved.mine === true && onMoved.stamp?.actor_name === "op-key",
     `…085's function still moves a fresh row and answers true, and the operator's next re-capture finds the label its own (${JSON.stringify(onMoved)})`);
   // A re-apply moves nothing.
-  const rowsBeforeReapply = await rows(), auditsBeforeReapply = await audits();
+  const rowsBeforeReapply = await thoughtRows(sql), auditsBeforeReapply = await auditCount(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the090 });
-  assert((await rows()) === rowsBeforeReapply && (await audits()) === auditsBeforeReapply, "a re-apply of 090 is a no-op: no row or audit row moved");
+  assert((await thoughtRows(sql)) === rowsBeforeReapply && (await auditCount(sql)) === auditsBeforeReapply, "a re-apply of 090 is a no-op: no row or audit row moved");
   await sql.close();
 }
 
 console.log("\n[20al] Migration 091: refused by name without 067; onto a populated brain at the file before it — a row the pass settled is backfilled with its reviewed_at, a pending, a stale and a person's rejected one start empty, no other column moved; after it a reopen keeps the settle; a re-apply a no-op (SMD-2913)");
 {
   const the091 = MIGRATIONS.find((f) => f.endsWith("_proposal_settles_kept.sql"))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "067" });
+  await schemaBefore("067");
   const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the091 }).then(() => "applied", (e: Error) => e.message);
   assert(refused === "migration 091 needs 067 (settle_supersession_proposal); this schema lacks it",
     `091 on a schema stopped before 067 is refused up front, naming what it needs (${refused})`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the091 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore(the091);
   const ACTOR = { name: "op-key", via: "open-brain" };
   const cap = async (content: string, axis: number) =>
     (await sql`SELECT upsert_thought(${content}::text, ${{ metadata: { source: "mcp" }, actor: ACTOR }}::jsonb, ${vec(axis)}::vector) AS r`)[0].r as { id: string; fingerprint: string };
@@ -3875,19 +3800,14 @@ console.log("\n[20al] Migration 091: refused by name without 067; onto a populat
 console.log("\n[20am] Migration 092: refused by name without 082; onto a populated brain at the file before it — another key's pointer among the takers and the lapse firing on it, no row and no audit row moved; after it, an accept made before reads taken while the hook's pointer written before stands (no sweep); a re-apply a no-op (SMD-2708)");
 {
   const the092 = MIGRATIONS.find((f) => f.endsWith("_pointer_takes_capture_thought.sql"))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "082" });
+  await schemaBefore("082");
   const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the092 }).then(() => "applied", (e: Error) => e.message);
   assert(refused === "migration 092 needs 082 (ob1_takes_thought, ob1_capturer_of, ob1_lapse_capture_pointers, ob1_check_capture_pointer, ob1_note_recapture); this schema lacks it",
     `092 on a schema stopped before 082 is refused up front, naming what it needs (${refused})`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the092 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
-  const agentOf = async (seed: string, label: string, scope: string) => ((await sql`SELECT resolve_agent(${seed.repeat(64)}, ${label}, ${scope}) AS r`)[0].r as { agent_id: string }).agent_id;
-  const HOOK = { name: "hook-key", agent_id: await agentOf("5", "hook-key", "capture"), via: "open-brain", scope: "capture" };
-  const WRITER = { name: "writer-key", agent_id: await agentOf("4", "writer-key", "write"), via: "open-brain" };
+  const sql = await brainBefore(the092);
+  const HOOK = { name: "hook-key", agent_id: await agentOf(sql, "5", "hook-key", "capture"), via: "open-brain", scope: "capture" };
+  const WRITER = { name: "writer-key", agent_id: await agentOf(sql, "4", "writer-key", "write"), via: "open-brain" };
   const cap = async (content: string, actor: Record<string, unknown>, supersedes?: string) =>
     ((await sql`SELECT upsert_thought(${content}::text, ${{ metadata: { source: "mcp" }, actor, ...(actor.scope === "capture" ? { recapture: "keep" } : {}), ...(supersedes ? { supersedes } : {}) }}::jsonb, ${vec(1)}::vector) AS r`)[0].r as { id: string }).id;
   const taken = async (id: string) => ((await sql`SELECT ob1_thought_taken(${id}::uuid) AS t`)[0] as { t: boolean }).t;
@@ -3899,21 +3819,19 @@ console.log("\n[20am] Migration 092: refused by name without 082; onto a populat
   const accepted = ((await sql`SELECT review_supersession_proposal(${pid}::uuid, 'accept', NULL, NULL, ${{ name: "consolidate", via: "consolidate" }}::jsonb, false) AS r`)[0] as { r: { ok: boolean } }).r;
   assert(accepted.ok === true && (await taken(C)) === false && (await pointerOf(N)) === C,
     "[20am] setup: before 092 an accept making the hook's thought current takes nothing, and the hook's pointer onto it stands");
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, supersedes, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
-  const before = await rows(), auditBefore = await audits();
+  const before = await thoughtRowsWithSupersedes(sql), auditBefore = await auditCount(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the092 });
   const [trg] = await sql`SELECT pg_get_triggerdef(oid) AS d FROM pg_trigger WHERE tgname = 'thought_audit_lapse_capture_pointers'`;
-  assert(/'supersedes'/.test(String(trg?.d)) && (await rows()) === before && (await audits()) === auditBefore, "092 applied: the lapse fires on a pointer too, and no row or audit row moved");
+  assert(/'supersedes'/.test(String(trg?.d)) && (await thoughtRowsWithSupersedes(sql)) === before && (await auditCount(sql)) === auditBefore, "092 applied: the lapse fires on a pointer too, and no row or audit row moved");
   assert((await taken(C)) === true && (await pointerOf(N)) === C,
     "after it, the accept made before reads as a taking — the hook's pointer written before it stands, no sweep (the documented gap)");
   let refusal = "written";
   try { await cap("upgrade 092: the hook's unreviewed word", HOOK, C); } catch (e) { refusal = (e as Error).message; }
   assert(/ob1_check_capture_pointer/.test(refusal), `…and a new pointer from the hook onto it is refused at the write (${refusal.slice(0, 80)})`);
   // A re-apply moves nothing.
-  const rowsBeforeReapply = await rows(), auditsBeforeReapply = await audits();
+  const rowsBeforeReapply = await thoughtRowsWithSupersedes(sql), auditsBeforeReapply = await auditCount(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the092 });
-  assert((await rows()) === rowsBeforeReapply && (await audits()) === auditsBeforeReapply, "a re-apply of 092 is a no-op: no row or audit row moved");
+  assert((await thoughtRowsWithSupersedes(sql)) === rowsBeforeReapply && (await auditCount(sql)) === auditsBeforeReapply, "a re-apply of 092 is a no-op: no row or audit row moved");
   await sql.close();
 }
 
@@ -3926,8 +3844,7 @@ console.log("\n[20an] Migration 093: onto a populated brain at the file before i
   await applyMigrations(URL_, { ...OPTS, only: (f) => f < "015" });
   const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the093 }).then(() => "applied", (e: Error) => e.message);
   assert(/^migration 0\d\d needs 015 \(thought_work_claims\); this schema lacks it$/.test(refused), `093 on a schema before 015 is refused up front, naming what it needs (${refused})`);
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the093 });
+  await schemaBefore(the093);
   const [{ id }] = await sql`INSERT INTO thoughts (content) VALUES ('upgrade 093: a long document') RETURNING id`;
   await sql`SELECT enqueue_thoughts('extract:stub@p2', ARRAY[${id}::uuid])`;
   await sql`SELECT * FROM claim_thoughts('extract:stub@p2', 'w-upgrade', 1, 900)`;
@@ -3949,20 +3866,14 @@ console.log("\n[20an] Migration 093: onto a populated brain at the file before i
 console.log("\n[20ao] Migration 094: refused by name without 092; onto a populated brain at the file before it — proposals recorded before it read their writers after it, 070's listing untouched, no row and no audit row moved; a re-apply a no-op (SMD-2707)");
 {
   const the094 = MIGRATIONS.find((f) => f.endsWith("_listing_names_the_writers.sql"))!;  // by name: renumbered when main takes its number
-  const before094 = (f: string) => f < the094;
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "092" });
+  await schemaBefore("092");
   const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the094 }).then(() => "applied", (e: Error) => e.message);
   assert(refused === "migration 094 needs 092 (ob1_capture_taken_by_log); this schema lacks it",
     `094 on a schema stopped before 092 is refused up front, naming what it needs (${refused})`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: before094 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
-  const agentOf = async (seed: string, label: string, scope: string) => ((await sql`SELECT resolve_agent(${seed.repeat(64)}, ${label}, ${scope}) AS r`)[0].r as { agent_id: string }).agent_id;
-  const HOOK = { name: "hook-key", agent_id: await agentOf("5", "hook-key", "capture"), via: "open-brain", scope: "capture" };
-  const WRITER = { name: "writer-key", agent_id: await agentOf("4", "writer-key", "write"), via: "open-brain" };
+  const sql = await brainBefore(the094);
+  const HOOK = { name: "hook-key", agent_id: await agentOf(sql, "5", "hook-key", "capture"), via: "open-brain", scope: "capture" };
+  const WRITER = { name: "writer-key", agent_id: await agentOf(sql, "4", "writer-key", "write"), via: "open-brain" };
   await sql`SELECT set_agent_kind('hook-key', 'agent'), set_agent_kind('writer-key', 'operator')`;
   const cap = async (content: string, actor: Record<string, unknown>, supersedes?: string) =>
     ((await sql`SELECT upsert_thought(${content}::text, ${{ metadata: { source: "mcp" }, actor, ...(actor.scope === "capture" ? { recapture: "keep" } : {}), ...(supersedes ? { supersedes } : {}) }}::jsonb, ${vec(1)}::vector) AS r`)[0].r as { id: string }).id;
@@ -3973,14 +3884,12 @@ console.log("\n[20ao] Migration 094: refused by name without 092; onto a populat
   // As Postgres spells it: the driver decodes the real similarity as 0.9 on one read and 0.8999999761581421 on the next.
   const listing = async () => String((await sql`SELECT jsonb_agg(l ORDER BY l.id)::text AS j FROM list_supersession_proposals(NULL::text, 200, NULL::boolean) l`)[0].j);
   const listingSrc = async () => String((await sql`SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure('list_supersession_proposals(text, int, boolean)')`)[0].prosrc);
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, supersedes, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
-  const before = await rows(), auditBefore = await audits(), listedBefore = await listing(), srcBefore = await listingSrc();
+  const before = await thoughtRowsWithSupersedes(sql), auditBefore = await auditCount(sql), listedBefore = await listing(), srcBefore = await listingSrc();
   assert((await sql`SELECT to_regprocedure('list_proposal_writers(uuid[])') AS f`)[0].f === null, "[20ao] setup: before 094 there is no writers' read");
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the094 });
   const listedAfter = await listing();
   const at = [...listedAfter].findIndex((ch, i) => ch !== listedBefore[i]);
-  assert((await rows()) === before && (await audits()) === auditBefore && listedAfter === listedBefore && (await listingSrc()) === srcBefore,
+  assert((await thoughtRowsWithSupersedes(sql)) === before && (await auditCount(sql)) === auditBefore && listedAfter === listedBefore && (await listingSrc()) === srcBefore,
     `094 applied: no row or audit row moved, and 070's listing reads and is defined as before (${at < 0 ? "same" : `${listedBefore.slice(at - 80, at + 80)} → ${listedAfter.slice(at - 80, at + 80)}`})`);
   const [w] = (await sql`SELECT * FROM list_proposal_writers(ARRAY[${pid}::uuid])`) as Record<string, unknown>[];
   const json = (v: unknown) => (typeof v === "string" ? JSON.parse(v) : v);
@@ -3990,9 +3899,9 @@ console.log("\n[20ao] Migration 094: refused by name without 092; onto a populat
     `after it, the proposal recorded before reads its writers: the writer's side an operator's, the hook's a capture-only key's text the hook has since superseded, the pointer an accept making it stand would lapse (${JSON.stringify(w)})`);
   // A re-apply moves nothing.
   const read = async () => JSON.stringify(await sql`SELECT * FROM list_proposal_writers(ARRAY[${pid}::uuid])`);
-  const readBefore = await read(), rowsBeforeReapply = await rows(), auditsBeforeReapply = await audits();
+  const readBefore = await read(), rowsBeforeReapply = await thoughtRowsWithSupersedes(sql), auditsBeforeReapply = await auditCount(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the094 });
-  assert((await read()) === readBefore && (await rows()) === rowsBeforeReapply && (await audits()) === auditsBeforeReapply, "a re-apply of 094 is a no-op: the same writers, no row or audit row moved");
+  assert((await read()) === readBefore && (await thoughtRowsWithSupersedes(sql)) === rowsBeforeReapply && (await auditCount(sql)) === auditsBeforeReapply, "a re-apply of 094 is a no-op: the same writers, no row or audit row moved");
   // 070 re-applied over it — the re-apply order passes through 070 first — stands, and the writers still read.
   await applyMigrations(URL_, { ...OPTS, only: (f) => f.startsWith("070_") });
   assert((await read()) === readBefore && (await listing()) === listedBefore, "070 re-applied after it: its listing and 094's read both stand");
@@ -4002,15 +3911,12 @@ console.log("\n[20ao] Migration 094: refused by name without 092; onto a populat
 console.log("\n[20ap] Migration 095: refused by name without 068; onto a populated brain at the file before it — the label's inputs read the tickets board-sync moved before it, in the log's order, and no row moved; a re-apply a no-op (SMD-2540)");
 {
   const the094 = MIGRATIONS.find((f) => f.endsWith("_ticket_status_inputs.sql"))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "068" });
+  await schemaBefore("068");
   const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the094 }).then(() => "applied", (e: Error) => e.message);
   assert(refused === "migration 095 needs 068 (ob1_ticket_head, node_state); this schema lacks it",
     `095 on a schema stopped before 068 is refused up front, naming what it needs (${refused})`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the094 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the094);
   const vec = `[${Array.from({ length: OPTS.dim }, (_, i) => (i === 0 ? 1 : 0)).join(",")}]`;
   const [{ r }] = await sql`SELECT upsert_thought('ticket SMD-1'::text, ${{ metadata: { source: "linear", issue: "SMD-1", status: "Backlog", status_type: "backlog" } }}::jsonb, ${vec}::vector) AS r`;
   const id = (r as { id: string }).id;
@@ -4035,19 +3941,15 @@ console.log("\n[20aq] Migration 097: refused by name without 092 or 094; onto a 
   const the097 = MIGRATIONS.find((f) => f.endsWith("_one_lapse_definition.sql"))!;  // by name: renumbered when main takes its number
   for (const [stop, needs] of [["092", "migration 097 needs 092 (ob1_lapse_capture_pointers, ob1_capture_taken_by_log); this schema lacks it"],
                                ["094", "migration 097 needs 094 (ob1_accept_takes, ob1_accept_lapses); this schema lacks it"]]) {
-    await dropSchema(URL_);
-    await applyMigrations(URL_, { ...OPTS, only: (f) => f < stop });
+    await schemaBefore(stop);
     const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the097 }).then(() => "applied", (e: Error) => e.message);
     assert(refused === needs, `097 on a schema stopped before ${stop} is refused up front, naming what it needs (${refused})`);
   }
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the097 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the097);
   const vec = `[${Array.from({ length: OPTS.dim }, (_, i) => (i === 1 ? 1 : 0)).join(",")}]`;
-  const agentOf = async (seed: string, label: string, scope: string) => ((await sql`SELECT resolve_agent(${seed.repeat(64)}, ${label}, ${scope}) AS r`)[0].r as { agent_id: string }).agent_id;
-  const HOOK = { name: "hook-key", agent_id: await agentOf("5", "hook-key", "capture"), via: "open-brain", scope: "capture" };
-  const WRITER = { name: "writer-key", agent_id: await agentOf("4", "writer-key", "write"), via: "open-brain" };
+  const HOOK = { name: "hook-key", agent_id: await agentOf(sql, "5", "hook-key", "capture"), via: "open-brain", scope: "capture" };
+  const WRITER = { name: "writer-key", agent_id: await agentOf(sql, "4", "writer-key", "write"), via: "open-brain" };
   const REVIEWER = { name: "consolidate", via: "consolidate", session: "job-20aq" };
   const cap = async (content: string, actor: Record<string, unknown>, supersedes?: string) =>
     ((await sql`SELECT upsert_thought(${content}::text, ${{ metadata: { source: "mcp" }, actor, ...(actor.scope === "capture" ? { recapture: "keep" } : {}), ...(supersedes ? { supersedes } : {}) }}::jsonb, ${vec}::vector) AS r`)[0].r as { id: string }).id;
@@ -4056,17 +3958,15 @@ console.log("\n[20aq] Migration 097: refused by name without 092 or 094; onto a 
   const N = await cap("upgrade 097: the hook's next word on the rota", HOOK, C);
   const pid = ((await sql`SELECT record_supersession_proposal(${W}::uuid, ${C}::uuid, 'newer_supersedes_older', 0.9, '[20aq]', 0.9, 'consolidate:stub@p95') AS id`)[0] as { id: string }).id;
   const lapses = async () => JSON.stringify((await sql`SELECT ob1_accept_lapses(${C}::uuid, ${W}::uuid) AS l`)[0].l);
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, supersedes, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
-  const before = await rows(), auditBefore = await audits(), lapsesBefore = await lapses();
+  const before = await thoughtRowsWithSupersedes(sql), auditBefore = await auditCount(sql), lapsesBefore = await lapses();
   assert(lapsesBefore === JSON.stringify([{ id: N, onto: C }]) && (await sql`SELECT to_regprocedure('ob1_lapse_walk(uuid, uuid)') AS f`)[0].f === null,
     `[20aq] setup: at 095 the read names the hook's pointer, and there is no walk of its own (${lapsesBefore})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the097 });
-  assert((await rows()) === before && (await audits()) === auditBefore && (await lapses()) === lapsesBefore,
+  assert((await thoughtRowsWithSupersedes(sql)) === before && (await auditCount(sql)) === auditBefore && (await lapses()) === lapsesBefore,
     "097 applied: no row or audit row moved, and the pending proposal's lapses read the same");
   // A re-apply moves nothing.
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the097 });
-  assert((await rows()) === before && (await audits()) === auditBefore && (await lapses()) === lapsesBefore, "a re-apply of 097 is a no-op");
+  assert((await thoughtRowsWithSupersedes(sql)) === before && (await auditCount(sql)) === auditBefore && (await lapses()) === lapsesBefore, "a re-apply of 097 is a no-op");
   // The accept after it clears what the read said, through the walk.
   const [{ r }] = await sql`SELECT review_supersession_proposal(${pid}::uuid, 'accept', NULL, NULL, ${REVIEWER}::jsonb, false) AS r`;
   const [{ s }] = await sql`SELECT supersedes::text AS s FROM thoughts WHERE id = ${N}::uuid`;
@@ -4079,15 +3979,12 @@ console.log("\n[20ar] Migration 098: refused by name without 095; onto a populat
   // By name: renumbered when main takes a number.
   const the095 = MIGRATIONS.find((f) => f.endsWith("_ticket_status_inputs.sql"))!;
   const the098 = MIGRATIONS.find((f) => f.endsWith("_ticket_status_inputs_bounded.sql"))!;
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the095 });
+  await schemaBefore(the095);
   const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the098 }).then(() => "applied", (e: Error) => e.message);
   assert(refused === "migration 098 needs 095 (ticket_status_inputs); this schema lacks it",
     `098 on a schema stopped before 095 is refused up front, naming what it needs (${refused})`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the098 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the098);
   const vec = `[${Array.from({ length: OPTS.dim }, (_, i) => (i === 0 ? 1 : 0)).join(",")}]`;
   const [{ r }] = await sql`SELECT upsert_thought('ticket SMD-1'::text, ${{ metadata: { source: "linear", issue: "SMD-1", status: "Backlog", status_type: "backlog" } }}::jsonb, ${vec}::vector) AS r`;
   const id = (r as { id: string }).id;
@@ -4107,16 +4004,12 @@ console.log("\n[20ar] Migration 098: refused by name without 095; onto a populat
 console.log("\n[20as] Migration 099: refused by name without 073; onto a populated brain at the file before it — an unlink there holds no review lock, after it holds one, and an edit answers as it did; no row and no audit row moved by the file; a re-apply a no-op (SMD-3045)");
 {
   const the099 = MIGRATIONS.find((f) => f.endsWith("_unlink_takes_review_lock.sql"))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "073" });
+  await schemaBefore("073");
   const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the099 }).then(() => "applied", (e: Error) => e.message);
   assert(refused === "migration 099 needs 073 (ob1_declared_trust, ob1_actor_stamp); this schema lacks it",
     `099 on a schema stopped before 073 is refused up front, naming what it needs (${refused})`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the099 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore(the099);
   await sql`SELECT set_agent_kind('lap-key', 'agent')`;
   const LAP = { name: "lap-key", via: "open-brain" };
   const made = async (content: string, axis: number) => ((await sql`SELECT upsert_thought(${content}::text, ${{ metadata: { source: "mcp" }, actor: LAP }}::jsonb, ${vec(axis)}::vector) AS r`)[0].r as { id: string }).id;
@@ -4137,24 +4030,22 @@ console.log("\n[20as] Migration 099: refused by name without 073; onto a populat
     });
     return { n, after: await locks(sql, false) };
   };
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, supersedes, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
   const beforeLock = await holdsReviewLock(third);
   assert(beforeLock.n === 0 && beforeLock.after === 0, `[20as] setup: at 098 an unlink holds no review lock (${beforeLock.n}/${beforeLock.after})`);
-  const before = await rows(), auditBefore = await audits();
+  const before = await thoughtRowsWithSupersedes(sql), auditBefore = await auditCount(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the099 });
   const [fn] = await sql`SELECT count(*)::int AS fns, max(prosrc) AS body FROM pg_proc WHERE proname = 'update_thought'`;
   assert(fn?.fns === 1 && /ob1:pointer-write-takes-review-lock/.test(String(fn.body)) && /ob1:patch-merged-beside-the-stamp/.test(String(fn.body)), `one update_thought, 099's gate on 088's body (${fn?.fns})`);
-  assert((await rows()) === before && (await audits()) === auditBefore, "…no row and no audit row moved");
+  assert((await thoughtRowsWithSupersedes(sql)) === before && (await auditCount(sql)) === auditBefore, "…no row and no audit row moved");
   const afterLock = await holdsReviewLock(newer);
   const edit = (await sql`SELECT update_thought(p_id := ${older}::uuid, p_metadata_patch := ${{ topic: "after" }}::jsonb, p_actor := ${LAP}::jsonb) AS r`)[0].r as { ok: boolean; stamp?: Record<string, unknown>; same_text?: boolean; metadata_merged?: boolean };
   const [{ s }] = await sql`SELECT supersedes::text AS s FROM thoughts WHERE id = ${newer}::uuid`;
   assert(afterLock.n === 1 && afterLock.after === 0 && s === null && edit.ok && edit.same_text === true && edit.metadata_merged === true && edit.stamp?.actor_name === "lap-key",
     `after it, an unlink holds the review lock, exclusive, to the end of its transaction and not past it, and clears the pointer (${afterLock.n}/${afterLock.after}, ${s}), and an edit answers as 088's did (${JSON.stringify(edit)})`);
   // A re-apply moves nothing.
-  const rowsBeforeReapply = await rows(), auditsBeforeReapply = await audits();
+  const rowsBeforeReapply = await thoughtRowsWithSupersedes(sql), auditsBeforeReapply = await auditCount(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the099 });
-  assert((await rows()) === rowsBeforeReapply && (await audits()) === auditsBeforeReapply, "a re-apply of 099 is a no-op: no row or audit row moved");
+  assert((await thoughtRowsWithSupersedes(sql)) === rowsBeforeReapply && (await auditCount(sql)) === auditsBeforeReapply, "a re-apply of 099 is a no-op: no row or audit row moved");
   await sql.close();
 }
 
@@ -4200,58 +4091,48 @@ console.log("\n[20at] Migration 101: refused by name without 093; onto a populat
 console.log("\n[20au] Migration 102: refused by name without 084; onto a populated brain at the file before it — the door refuses distinct there and takes it after, a relation standing before stands after, the sentinel the pass reads is in; no row and no audit row moved by the file; a re-apply a no-op (SMD-3117)");
 {
   const the102 = MIGRATIONS.find((f) => f.endsWith("_judged_distinct.sql"))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "084" });
+  await schemaBefore("084");
   const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the102 }).then(() => "applied", (e: Error) => e.message);
   assert(refused === "migration 102 needs 084 (thought_facets and record_thought_relation); this schema lacks them",
     `102 on a schema stopped before 084 is refused up front, naming what it needs (${refused})`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the102 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore(the102);
   const made = async (content: string, axis: number) => ((await sql`SELECT upsert_thought(${content}::text, ${{ metadata: { source: "mcp" } }}::jsonb, ${vec(axis)}::vector) AS r`)[0].r as { id: string }).id;
   const older = await made("upgrade 102: the older note", 1), newer = await made("upgrade 102: the newer note", 2), apart = await made("upgrade 102: a note about something else", 3);
   const relate = (n: string, o: string, word: string) => sql`SELECT record_thought_relation(${n}::uuid, ${o}::uuid, ${word}, 0.7, 'consolidate:t@p4', NULL, 'a', 'b', NULL) AS r`;
   await relate(newer, older, "related");
   const atBefore = await relate(apart, older, "distinct").then(() => "taken", (e: Error) => e.message);
   assert(/relation must be related, evolves, duplicate or NULL/.test(atBefore), `[20au] setup: at the file before it the door refuses distinct (${atBefore.slice(0, 80)})`);
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, updated_at::text AS u FROM thoughts ORDER BY id`);
   const facets = async () => JSON.stringify(await sql`SELECT id, thought_id, payload, valid_until IS NULL AS active FROM thought_facets WHERE kind = 'relation' ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
-  const before = await rows(), facetsBefore = await facets(), auditBefore = await audits();
+  const before = await thoughtRows(sql), facetsBefore = await facets(), auditBefore = await auditCount(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the102 });
   const [door] = await sql`SELECT prosrc AS body FROM pg_proc WHERE oid = to_regprocedure('record_thought_relation(uuid, uuid, text, numeric, text, uuid, text, text, jsonb)')`;
-  assert(/ob1:relation-distinct/.test(String(door?.body)) && (await rows()) === before && (await facets()) === facetsBefore && (await audits()) === auditBefore,
+  assert(/ob1:relation-distinct/.test(String(door?.body)) && (await thoughtRows(sql)) === before && (await facets()) === facetsBefore && (await auditCount(sql)) === auditBefore,
     "102 applied: the door carries the sentinel the pass reads, and no thought, relation or audit row moved");
   const taken = (await relate(apart, older, "distinct"))[0].r as { action: string };
   const [standing] = await sql`SELECT count(*) FILTER (WHERE payload->>'relation' = 'related')::int AS related, count(*) FILTER (WHERE payload->>'relation' = 'distinct')::int AS apart
                                  FROM thought_facets WHERE kind = 'relation' AND valid_until IS NULL`;
   assert(taken.action === "added" && standing.related === 1 && standing.apart === 1, `after it the door takes distinct, and the relation standing before stands (${JSON.stringify([taken, standing])})`);
   // A re-apply moves nothing.
-  const facetsBeforeReapply = await facets(), auditsBeforeReapply = await audits();
+  const facetsBeforeReapply = await facets(), auditsBeforeReapply = await auditCount(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the102 });
-  assert((await facets()) === facetsBeforeReapply && (await audits()) === auditsBeforeReapply, "a re-apply of 102 is a no-op: no relation or audit row moved");
+  assert((await facets()) === facetsBeforeReapply && (await auditCount(sql)) === auditsBeforeReapply, "a re-apply of 102 is a no-op: no relation or audit row moved");
   await sql.close();
 }
 
 console.log("\n[20av] Migration 104: refused by name without 097; onto a populated brain at the file before it — a pending proposal's lapses read the same after it, the accept clears what the read said through the locking trigger, no row and no audit row moved by the file; a re-apply a no-op (SMD-3046)");
 {
   const theFile = MIGRATIONS.find((f) => f.endsWith("_lapse_locks_its_tree.sql"))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "097" });
+  await schemaBefore("097");
   const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === theFile }).then(() => "applied", (e: Error) => e.message);
   assert(refused === "migration 104 needs 097 (ob1_lapse_walk, ob1_lapse_capture_pointers); this schema lacks it",
     `104 on a schema stopped before 097 is refused up front, naming what it needs (${refused})`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < theFile });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(theFile);
   const vec = `[${Array.from({ length: OPTS.dim }, (_, i) => (i === 1 ? 1 : 0)).join(",")}]`;
-  const agentOf = async (seed: string, label: string, scope: string) => ((await sql`SELECT resolve_agent(${seed.repeat(64)}, ${label}, ${scope}) AS r`)[0].r as { agent_id: string }).agent_id;
   // [20aq]'s two keys, as it made them.
-  const HOOK = { name: "hook-key", agent_id: await agentOf("5", "hook-key", "capture"), via: "open-brain", scope: "capture" };
-  const WRITER = { name: "writer-key", agent_id: await agentOf("4", "writer-key", "write"), via: "open-brain" };
+  const HOOK = { name: "hook-key", agent_id: await agentOf(sql, "5", "hook-key", "capture"), via: "open-brain", scope: "capture" };
+  const WRITER = { name: "writer-key", agent_id: await agentOf(sql, "4", "writer-key", "write"), via: "open-brain" };
   const REVIEWER = { name: "consolidate", via: "consolidate", session: "job-20at" };
   const cap = async (content: string, actor: Record<string, unknown>, supersedes?: string) =>
     ((await sql`SELECT upsert_thought(${content}::text, ${{ metadata: { source: "mcp" }, actor, ...(actor.scope === "capture" ? { recapture: "keep" } : {}), ...(supersedes ? { supersedes } : {}) }}::jsonb, ${vec}::vector) AS r`)[0].r as { id: string }).id;
@@ -4260,18 +4141,16 @@ console.log("\n[20av] Migration 104: refused by name without 097; onto a populat
   const N = await cap("upgrade 104: the hook's next word on the rota", HOOK, C);
   const pid = ((await sql`SELECT record_supersession_proposal(${W}::uuid, ${C}::uuid, 'newer_supersedes_older', 0.9, '[20av]', 0.9, 'consolidate:stub@p95') AS id`)[0] as { id: string }).id;
   const lapses = async () => JSON.stringify((await sql`SELECT ob1_accept_lapses(${C}::uuid, ${W}::uuid) AS l`)[0].l);
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, supersedes, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
-  const before = await rows(), auditBefore = await audits(), lapsesBefore = await lapses();
+  const before = await thoughtRowsWithSupersedes(sql), auditBefore = await auditCount(sql), lapsesBefore = await lapses();
   assert(lapsesBefore === JSON.stringify([{ id: N, onto: C }]) && (await sql`SELECT to_regprocedure('ob1_lapse_tree(uuid, uuid)') AS f`)[0].f === null,
     `[20av] setup: at 103 the read names the hook's pointer, and there is no tree (${lapsesBefore})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === theFile });
   const [fn] = await sql`SELECT (SELECT prosrc FROM pg_proc WHERE proname = 'ob1_lapse_capture_pointers') AS lapse, to_regprocedure('ob1_lapse_tree(uuid, uuid)') IS NOT NULL AS tree`;
-  assert(fn?.tree === true && /ob1:lapse-locks-its-tree/.test(String(fn?.lapse)) && (await rows()) === before && (await audits()) === auditBefore && (await lapses()) === lapsesBefore,
+  assert(fn?.tree === true && /ob1:lapse-locks-its-tree/.test(String(fn?.lapse)) && (await thoughtRowsWithSupersedes(sql)) === before && (await auditCount(sql)) === auditBefore && (await lapses()) === lapsesBefore,
     "104 applied: the tree, and the trigger locking it; no row or audit row moved, and the pending proposal's lapses read the same");
   // A re-apply moves nothing.
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === theFile });
-  assert((await rows()) === before && (await audits()) === auditBefore && (await lapses()) === lapsesBefore, "a re-apply of 104 is a no-op");
+  assert((await thoughtRowsWithSupersedes(sql)) === before && (await auditCount(sql)) === auditBefore && (await lapses()) === lapsesBefore, "a re-apply of 104 is a no-op");
   // The accept after it clears what the read said, through the locking trigger.
   const [{ r }] = await sql`SELECT review_supersession_proposal(${pid}::uuid, 'accept', NULL, NULL, ${REVIEWER}::jsonb, false) AS r`;
   const [{ s: left }] = await sql`SELECT supersedes::text AS s FROM thoughts WHERE id = ${N}::uuid`;
@@ -4283,17 +4162,14 @@ console.log("\n[20aw] Migration 105: refused by name without 058, then without 0
 {
   const the105 = MIGRATIONS.find((f) => f.endsWith("_duplicate_settles.sql"))!;  // by name: renumbered when main takes its number
   const refusal = async (before: string) => {
-    await dropSchema(URL_);
-    await applyMigrations(URL_, { ...OPTS, only: (f) => f < before });
+    await schemaBefore(before);
     return applyMigrations(URL_, { ...OPTS, only: (f) => f === the105 }).then(() => "applied", (e: Error) => e.message);
   };
   const no058 = await refusal("058"), no071 = await refusal("071");
   assert(no058 === "migration 105 needs 058 (node_lifecycle_types, node_settled_types); this schema lacks it" && no071 === "migration 105 needs 071 (ob1_source_gate, ob1_rebuild_source_gate); this schema lacks it",
     `105 on a schema stopped before 058, or before 071, is refused up front, naming what it needs (${no058}; ${no071})`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the105 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the105);
   const VEC = `[${Array.from({ length: OPTS.dim }, (_, i) => (i === 0 ? 1 : 0)).join(",")}]`;
   const ticket = async (key: string, status: string, type: string) =>
     ((await sql`INSERT INTO thoughts (content, metadata, embedding) VALUES (${`upgrade 105: ${key}`}, ${{ source: "linear", issue: key, status, status_type: type, linear_updated_at: "2026-10-19T00:00:00.000Z" }}::jsonb, ${VEC}::vector) RETURNING id::text AS id`)[0] as { id: string }).id;
@@ -4302,11 +4178,9 @@ console.log("\n[20aw] Migration 105: refused by name without 058, then without 0
   await sql`SELECT record_source_links(${open}::uuid, 'linear', '[{"relation": "blocked_by", "target": "UPG-2"}]'::jsonb)`;
   const state = async () => JSON.stringify(await sql`SELECT thought_id::text AS id, open, blocked, blockers, unknown_blockers FROM node_state(${sql.array([dup, open], "TEXT")}::uuid[]) ORDER BY thought_id`);
   const gate = async () => ((await sql`SELECT gates FROM ob1_source_gate WHERE thought_id = ${dup}::uuid`)[0] as { gates: boolean }).gates;
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
   const [was] = await sql`SELECT (SELECT open FROM node_state(ARRAY[${dup}::uuid])) AS dup_open, (SELECT blocked FROM node_state(ARRAY[${open}::uuid])) AS blocked`;
   assert(was.dup_open === null && was.blocked === true && (await gate()) === false, `[20aw] setup: at the file before 105 a Duplicate is an unknown status and blocks what it blocks, and its row does not gate (${JSON.stringify(was)})`);
-  const before = await rows(), auditBefore = await audits();
+  const before = await thoughtRows(sql), auditBefore = await auditCount(sql);
   // The warm session below reads node_state's path alone; every other
   // reader of the sets is held by its catalog row: each one's xmin moves
   // (review pass 2).
@@ -4334,10 +4208,10 @@ console.log("\n[20aw] Migration 105: refused by name without 058, then without 0
                                  (SELECT unknown_blockers FROM node_state(ARRAY[${open}::uuid])) AS unknown, (SELECT count(*)::int FROM ob1_node_projection_drift()) AS drift`;
   assert(now.dup_open === false && now.blocked === false && (now.unknown ?? []).length === 0 && (await gate()) === true && now.drift === 0,
     `after it the Duplicate is settled, the ticket it blocked is not blocked, and the file's own rebuild leaves the mirror exact (${JSON.stringify(now)})`);
-  assert((await rows()) === before && (await audits()) === auditBefore, "…no thought and no audit row moved");
+  assert((await thoughtRows(sql)) === before && (await auditCount(sql)) === auditBefore, "…no thought and no audit row moved");
   const stateBefore = await state();
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the105 });
-  assert((await state()) === stateBefore && (await rows()) === before && (await audits()) === auditBefore, "a re-apply of 105 is a no-op: no state, row or audit row moved");
+  assert((await state()) === stateBefore && (await thoughtRows(sql)) === before && (await auditCount(sql)) === auditBefore, "a re-apply of 105 is a no-op: no state, row or audit row moved");
   // The brain's own readers the text match alone missed — named in upper
   // case, quoted, or only by a BEGIN ATOMIC body's dependency — are altered;
   // a procedure, a function in another schema and one another role owns are
@@ -4403,15 +4277,12 @@ console.log("\n[20aw] Migration 105: refused by name without 058, then without 0
 console.log("\n[20ax] Migration 106: refused by name without 045; onto a brain at the file before it holding a row of every arm — `literal` refused there and taken after, every row as it was, any other word still refused; a re-apply a no-op (SMD-2891)");
 {
   const the106 = MIGRATIONS.find((f) => f.endsWith("_query_log_literal_arm.sql"))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "045" });
+  await schemaBefore("045");
   const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the106 }).then(() => "applied", (e: Error) => e.message);
   assert(refused === "migration 106 needs query_log (034) and its arm column (045); this schema lacks them",
     `106 on a schema stopped before 045 is refused up front, naming what it needs (${refused})`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the106 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the106);
   const log = (arm: string | null) => sql`INSERT INTO query_log (kind, tool, query, arm) VALUES ('search', 'search_thoughts', 'upgrade 106', ${arm})`.then(() => "taken", (e: Error) => e.message);
   for (const arm of ["hybrid", "keyword", "current", null]) assert((await log(arm)) === "taken", `[20ax] setup: at the file before it the log takes arm ${arm}`);
   assert(/query_log_arm_check/.test(await log("literal")), "at the file before it the log refuses arm literal");
@@ -4431,20 +4302,16 @@ console.log("\n[20ay] Migration 107: refused by name without 094; onto a populat
 {
   const theFile = MIGRATIONS.find((f) => f.endsWith("_listing_caps_its_walks.sql"))!;  // by name: renumbered when main takes its number
   const number = theFile.slice(0, 3);
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "094" });
+  await schemaBefore("094");
   const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === theFile }).then(() => "applied", (e: Error) => e.message);
   assert(refused === `migration ${number} needs 094 (list_proposal_writers, ob1_accept_takes, ob1_accept_lapses); this schema lacks it`,
     `${number} on a schema stopped before 094 is refused up front, naming what it needs (${refused})`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < theFile });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(theFile);
   const vec = `[${Array.from({ length: OPTS.dim }, (_, i) => (i === 1 ? 1 : 0)).join(",")}]`;
-  const agentOf = async (seed: string, label: string, scope: string) => ((await sql`SELECT resolve_agent(${seed.repeat(64)}, ${label}, ${scope}) AS r`)[0].r as { agent_id: string }).agent_id;
   // [20aq]'s two keys, as it made them.
-  const HOOK = { name: "hook-key", agent_id: await agentOf("5", "hook-key", "capture"), via: "open-brain", scope: "capture" };
-  const WRITER = { name: "writer-key", agent_id: await agentOf("4", "writer-key", "write"), via: "open-brain" };
+  const HOOK = { name: "hook-key", agent_id: await agentOf(sql, "5", "hook-key", "capture"), via: "open-brain", scope: "capture" };
+  const WRITER = { name: "writer-key", agent_id: await agentOf(sql, "4", "writer-key", "write"), via: "open-brain" };
   let serial = 0;
   const cap = async (content: string, actor: Record<string, unknown>, supersedes?: string) =>
     ((await sql`SELECT upsert_thought(${`upgrade ${number}: ${content} ${++serial}`}::text, ${{ metadata: { source: "mcp" }, actor, ...(actor.scope === "capture" ? { recapture: "keep" } : {}), ...(supersedes ? { supersedes } : {}) }}::jsonb, ${vec}::vector) AS r`)[0].r as { id: string }).id;
@@ -4465,47 +4332,40 @@ console.log("\n[20ay] Migration 107: refused by name without 094; onto a populat
   const far = await propose(below, S);
   const listed = async () => JSON.stringify(await sql`SELECT * FROM list_proposal_writers(${sql.array([near, far], "UUID")}::uuid[])`);
   const one = async (pid: string) => (await sql`SELECT * FROM list_proposal_writers(ARRAY[${pid}::uuid])`)[0] as Record<string, unknown>;
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, supersedes, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
-  const before = await rows(), auditBefore = await audits(), nearBefore = JSON.stringify(await one(near)), farBefore = await one(far);
+  const before = await thoughtRowsWithSupersedes(sql), auditBefore = await auditCount(sql), nearBefore = JSON.stringify(await one(near)), farBefore = await one(far);
   assert(farBefore.newer_takes === true && (await sql`SELECT to_regprocedure('ob1_listing_walk_fits(uuid, uuid)') AS f`)[0].f === null,
     `[20ay] setup: before ${number} the listing reads the side over the 26-row chain, and there is no cap (${farBefore.newer_takes})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === theFile });
   const farAfter = await one(far), listedAfter = await listed();
   assert(JSON.stringify(await one(near)) === nearBefore && farAfter.newer_takes === null && farAfter.newer_lapses === null
       && farAfter.older_takes === farBefore.older_takes && farAfter.newer_actor_name === farBefore.newer_actor_name && farAfter.same_capturer === farBefore.same_capturer
-      && (await rows()) === before && (await audits()) === auditBefore,
+      && (await thoughtRowsWithSupersedes(sql)) === before && (await auditCount(sql)) === auditBefore,
     `${number} applied: the proposal within the cap lists the same; the side over 26 rows has its takes and lapses unread, the rest of its row as before; no row or audit row moved`);
   // A re-apply moves nothing.
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === theFile });
-  assert((await listed()) === listedAfter && (await rows()) === before && (await audits()) === auditBefore, `a re-apply of ${number} is a no-op`);
+  assert((await listed()) === listedAfter && (await thoughtRowsWithSupersedes(sql)) === before && (await auditCount(sql)) === auditBefore, `a re-apply of ${number} is a no-op`);
   await sql.close();
 }
 
 console.log("\n[20az] Migration 108: refused by name without 071; onto a populated brain at the file before it — the keyed rebuild there, no thought, audit or gate row moved by the file; a status write and a source row's write wait for the keyed form's locks, as for the full rebuild's; a set change run by the recipe reaching a session that searched eight times before it; a re-apply a no-op (SMD-3160)");
 {
   const the108 = MIGRATIONS.find((f) => f.endsWith("_source_gate_keyed_rebuild.sql"))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "071" });
+  await schemaBefore("071");
   const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the108 }).then(() => "applied", (e: Error) => e.message);
   assert(refused === "migration 108 needs 071 (ob1_source_gate_reconcile, ob1_rebuild_source_gate); this schema lacks it",
     `108 on a schema stopped before 071 is refused up front, naming what it needs (${refused})`);
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the108 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the108);
   const ticket = async (key: string, type: string) =>
     ((await sql`INSERT INTO thoughts (content, metadata) VALUES (${`upgrade 108: ${key}`}, ${{ source: "linear", issue: key, status: type, status_type: type }}::jsonb) RETURNING id::text AS id`)[0] as { id: string }).id;
   const a = await ticket("UPK-1", "duplicate"), b = await ticket("UPK-2", "started");
   for (const [id, key] of [[a, "UPK-1"], [b, "UPK-2"]]) await sql`SELECT record_thought_source(${id}::uuid, 'linear', ${key}, ${key}, 'text/markdown')`;
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
   const mirror = async () => JSON.stringify(await sql`SELECT thought_id, system, gates FROM ob1_source_gate ORDER BY thought_id`);
-  const before = await rows(), auditBefore = await audits(), mirrorBefore = await mirror();
+  const before = await thoughtRows(sql), auditBefore = await auditCount(sql), mirrorBefore = await mirror();
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the108 });
   const [fn] = await sql`SELECT to_regprocedure('ob1_rebuild_source_gate_for_types(text[])') IS NOT NULL AS ok`;
   const [r] = await sql`SELECT * FROM ob1_rebuild_source_gate_for_types('{duplicate}')`;
-  assert(fn.ok && (await rows()) === before && (await audits()) === auditBefore && (await mirror()) === mirrorBefore && r.written === 0 && r.deleted === 0,
+  assert(fn.ok && (await thoughtRows(sql)) === before && (await auditCount(sql)) === auditBefore && (await mirror()) === mirrorBefore && r.written === 0 && r.deleted === 0,
     `108 onto the populated brain: the keyed rebuild there, finding the exact mirror exact (${JSON.stringify(r)}), and no thought, audit or gate row moved`);
 
   // The keyed form holds SHARE on thoughts and on thought_sources to its
@@ -4568,9 +4428,9 @@ console.log("\n[20az] Migration 108: refused by name without 071; onto a populat
   });
 
   // A re-apply moves nothing.
-  const rowsAgain = await rows(), mirrorAgain = await mirror(), auditsAgain = await audits();
+  const rowsAgain = await thoughtRows(sql), mirrorAgain = await mirror(), auditsAgain = await auditCount(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the108 });
-  assert((await rows()) === rowsAgain && (await mirror()) === mirrorAgain && (await audits()) === auditsAgain, "a re-apply of 108 is a no-op: no thought, gate or audit row moved");
+  assert((await thoughtRows(sql)) === rowsAgain && (await mirror()) === mirrorAgain && (await auditCount(sql)) === auditsAgain, "a re-apply of 108 is a no-op: no thought, gate or audit row moved");
   await sql.close();
 }
 
@@ -4583,16 +4443,12 @@ console.log("\n[20ba] Migration 109: refused by name without 016, 025 or 029; on
     ["025", "migration 109 needs 025 (thoughts.derived_from); this schema lacks it"],
     ["029", "migration 109 needs 029 (supersession_proposals); this schema lacks it"],
   ] as const) {
-    await dropSchema(URL_);
-    await applyMigrations(URL_, { ...OPTS, only: (f) => f < stop });
+    await schemaBefore(stop);
     const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the109 }).then(() => "applied", (e: Error) => e.message);
     assert(refused === needs, `109 on a schema stopped before ${stop} is refused up front, naming what it needs (${refused})`);
   }
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the109 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore(the109);
   await sql`SELECT set_agent_kind('laptop', 'operator')`;
   const actor = { name: "laptop", via: "open-brain" };
   const t: string[] = [];
@@ -4613,10 +4469,8 @@ console.log("\n[20ba] Migration 109: refused by name without 016, 025 or 029; on
   // The listing as a caller from before 109 reads it: three arguments, every status, each row whole.
   const listing = async () => String((await sql`SELECT jsonb_agg(l ORDER BY l.id)::text AS j FROM list_supersession_proposals(NULL::text, 200, NULL::boolean) l`)[0].j);
   const proposals = async () => JSON.stringify(await sql`SELECT id, older_id, newer_id, status, verdict, confidence::text AS c, judge_key, judged_at::text AS j FROM supersession_proposals ORDER BY id`);
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, created_at::text AS c, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
   const pre = await forms();
-  const listedBefore = await listing(), proposalsBefore = await proposals(), before = await rows(), auditBefore = await audits();
+  const listedBefore = await listing(), proposalsBefore = await proposals(), before = await thoughtRowsWithCreated(sql), auditBefore = await auditCount(sql);
   assert(pre.three === true && pre.four === false && Number(pre.n) === 1, "before 109 the listing is 070's three-argument form alone");
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the109 });
@@ -4629,7 +4483,7 @@ console.log("\n[20ba] Migration 109: refused by name without 016, 025 or 029; on
     "the proposals planted before the file list the same after it through a three-argument call — every column, every row");
   assert((await byKey(A)) === [a1, a2].join() && (await byKey(B)) === b1 && (await byKey(null)) === [b1, a1, a2].join(),
     "…and select by their judge key: the older pass's two, the newer's one, every pass on NULL, most confident first");
-  assert((await proposals()) === proposalsBefore && (await rows()) === before && (await audits()) === auditBefore,
+  assert((await proposals()) === proposalsBefore && (await thoughtRowsWithCreated(sql)) === before && (await auditCount(sql)) === auditBefore,
     "the file is DDL alone: no proposal, thought or audit row moved");
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the109 });
   const again = await forms();
@@ -4646,16 +4500,12 @@ console.log("\n[20bb] Migration 110: refused by name without 016, 025 or 029; on
     ["025", "migration 110 needs 025 (thoughts.derived_from); this schema lacks it"],
     ["029", "migration 110 needs 029 (supersession_proposals); this schema lacks it"],
   ] as const) {
-    await dropSchema(URL_);
-    await applyMigrations(URL_, { ...OPTS, only: (f) => f < stop });
+    await schemaBefore(stop);
     const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the110 }).then(() => "applied", (e: Error) => e.message);
     assert(refused === needs, `110 on a schema stopped before ${stop} is refused up front, naming what it needs (${refused})`);
   }
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the110 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore(the110);
   await sql`SELECT set_agent_kind('laptop', 'operator')`;
   const actor = { name: "laptop", via: "open-brain" };
   const t: string[] = [];
@@ -4678,10 +4528,8 @@ console.log("\n[20bb] Migration 110: refused by name without 016, 025 or 029; on
   const COLS = "id, status, verdict, confidence, reason, similarity, judge_key, judged_at, reviewed_at, review_note, superseding_id, older_id, older_content, older_created_at, newer_id, newer_content, newer_created_at, older_edited, newer_edited, lineage";
   const listing = async () => String((await sql.unsafe(`SELECT jsonb_agg(l ORDER BY l.id)::text AS j FROM (SELECT ${COLS} FROM list_supersession_proposals(NULL::text, 200, NULL::boolean, NULL::text)) l`))[0].j);
   const proposals = async () => JSON.stringify(await sql`SELECT id, older_id, newer_id, status, verdict, confidence::text AS c, judge_key, judged_at::text AS j FROM supersession_proposals ORDER BY id`);
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, created_at::text AS c, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
   const pre = await forms();
-  const listedBefore = await listing(), proposalsBefore = await proposals(), before = await rows(), auditBefore = await audits();
+  const listedBefore = await listing(), proposalsBefore = await proposals(), before = await thoughtRowsWithCreated(sql), auditBefore = await auditCount(sql);
   assert(pre.four === true && pre.seven === false && Number(pre.n) === 1, "before 110 the listing is 109's four-argument form alone");
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the110 });
@@ -4701,7 +4549,7 @@ console.log("\n[20bb] Migration 110: refused by name without 016, 025 or 029; on
     after = JSON.parse(page[page.length - 1].page_key) as string[];
   }
   assert(seen.join() === order.join() && order.length === 5, `walked in pages of two with the cursor: each of the five once, in the listing's order (${seen.length})`);
-  assert((await proposals()) === proposalsBefore && (await rows()) === before && (await audits()) === auditBefore, "the file is DDL alone: no proposal, thought or audit row moved");
+  assert((await proposals()) === proposalsBefore && (await thoughtRowsWithCreated(sql)) === before && (await auditCount(sql)) === auditBefore, "the file is DDL alone: no proposal, thought or audit row moved");
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the110 });
   const again = await forms();
   assert(Number(again.n) === 1 && again.sentinels === true && (await listing()) === listedBefore, "a re-apply is a no-op: one form, the same rows");
@@ -4719,43 +4567,34 @@ console.log("\n[20bc] Migration 111: refused by name without 016, 042, 061, 084 
     ["084", "migration 111 needs 084 (record_thought_relation); this schema lacks it"],
     ["102", "migration 111 needs 102 (record_thought_relation taking distinct); this schema lacks it"],
   ] as const) {
-    await dropSchema(URL_);
-    await applyMigrations(URL_, { ...OPTS, only: (f) => f < stop });
+    await schemaBefore(stop);
     const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the111 }).then(() => "applied", (e: Error) => e.message);
     assert(refused === needs, `111 on a schema stopped before ${stop} is refused up front, naming what it needs (${refused})`);
   }
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the111 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore(the111);
   await sql`SELECT set_agent_kind('laptop', 'operator')`;
   const actor = { name: "laptop", via: "open-brain" };
   const t: string[] = [];
   for (let i = 0; i < 3; i++)
     t.push(((await sql`SELECT upsert_thought(${`upgrade 111: Session summary — SMD-${3300 + i} — thought ${i}`}::text, ${{ metadata: { source: "mcp" }, actor, embedding_model: OPTS.model }}::jsonb, ${vec(i)}::vector) AS r`)[0].r as { id: string }).id);
-  const fpOf = async (id: string) => String((await sql`SELECT COALESCE(content_fingerprint, content_fingerprint_of(content)) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
   // A brain before 111 holds relations, with their lineage, and citations: planted here as the pass and a writer leave them.
-  await sql`SELECT record_thought_relation(${t[1]}::uuid, ${t[0]}::uuid, 'evolves', 0.8, 'consolidate:h2o-lightning-4b+qwen3.8:27b@p4d4', NULL::uuid, ${await fpOf(t[0])}::text, ${await fpOf(t[1])}::text, NULL::jsonb)`;
+  await sql`SELECT record_thought_relation(${t[1]}::uuid, ${t[0]}::uuid, 'evolves', 0.8, 'consolidate:h2o-lightning-4b+qwen3.8:27b@p4d4', NULL::uuid, ${await storedFingerprintOf(sql, t[0])}::text, ${await storedFingerprintOf(sql, t[1])}::text, NULL::jsonb)`;
   await sql`INSERT INTO thought_facets (thought_id, kind, payload) VALUES (${t[2]}::uuid, 'citation', ${{ text: "rests on thought 0", stance: "stated", source_id: t[0] }}::jsonb)`;
-  const facets = async () => JSON.stringify(await sql`SELECT id, thought_id, kind, payload, valid_until::text AS v FROM thought_facets ORDER BY id`);
-  const lineage = async () => JSON.stringify(await sql`SELECT artifact_kind, artifact_id, input_ids, input_fingerprints, produced_by, recipe FROM derivations ORDER BY id`);
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, created_at::text AS c, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
-  const facetsBefore = await facets(), lineageBefore = await lineage(), before = await rows(), auditBefore = await audits();
+  const facetsBefore = await facetRows(sql), lineageBefore = await derivationInputs(sql), before = await thoughtRowsWithCreated(sql), auditBefore = await auditCount(sql);
   const unregistered = await sql`INSERT INTO thought_facets (thought_id, kind, payload) VALUES (${t[0]}::uuid, 'subject', ${{ key: "ticket:SMD-3300", by: "first_line", judge_key: "subject:x@p1" }}::jsonb)`.then(() => "admitted", (e: Error) => e.message);
   assert(/is not a registered facet kind/.test(unregistered) && JSON.parse(facetsBefore).length === 2, `before 111 a subject is not a registered kind (${unregistered.slice(0, 80)})`);
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the111 });
 
-  assert((await facets()) === facetsBefore && (await lineage()) === lineageBefore && (await rows()) === before && (await audits()) === auditBefore,
+  assert((await facetRows(sql)) === facetsBefore && (await derivationInputs(sql)) === lineageBefore && (await thoughtRowsWithCreated(sql)) === before && (await auditCount(sql)) === auditBefore,
     "the file moves nothing it finds: the relation and the citation, their lineage, every thought and audit row stand as they were");
-  const w = (await sql`SELECT record_thought_subject(${t[0]}::uuid, 'ticket:SMD-3300', 'first_line', 'subject:qwen3.8:27b@p1', NULL::uuid, ${await fpOf(t[0])}::text, NULL::jsonb) AS r`)[0].r as { action: string; id: string };
+  const w = (await sql`SELECT record_thought_subject(${t[0]}::uuid, 'ticket:SMD-3300', 'first_line', 'subject:qwen3.8:27b@p1', NULL::uuid, ${await storedFingerprintOf(sql, t[0])}::text, NULL::jsonb) AS r`)[0].r as { action: string; id: string };
   const [row] = (await sql`SELECT artifact_kind AS k, input_ids::text[] AS i FROM derivations WHERE artifact_kind = 'subject' AND artifact_id = ${w.id}::uuid`) as { k: string; i: string[] }[];
   assert(w.action === "added" && row?.k === "subject" && row?.i.join() === t[0], `after it, record_thought_subject writes a subject with its lineage row (${JSON.stringify(w)})`);
-  const facetsAfter = await facets(), lineageAfter = await lineage();
+  const facetsAfter = await facetRows(sql), lineageAfter = await derivationInputs(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the111 });
-  assert((await facets()) === facetsAfter && (await lineage()) === lineageAfter && (await rows()) === before,
+  assert((await facetRows(sql)) === facetsAfter && (await derivationInputs(sql)) === lineageAfter && (await thoughtRowsWithCreated(sql)) === before,
     "a re-apply is a no-op: every facet, lineage row and thought as it was");
   await sql.close();
 }
@@ -4763,17 +4602,12 @@ console.log("\n[20bc] Migration 111: refused by name without 016, 042, 061, 084 
 console.log("\n[20bd] Migration 112: onto a populated brain at the file before it — thoughts with metadata, a caller's client_key among them, standing as they were, and one thought per key after it; rows a caller left sharing a key refused by name, nothing built, then applied once they are cleared; a re-apply a no-op (SMD-3314)");
 {
   const the112 = MIGRATIONS.find((f) => f.endsWith("_thought_client_key.sql"))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the112 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore(the112);
   const actor = { name: "laptop", via: "open-brain" };
   const key = "0d3f4e1a-2b3c-4d5e-8f60-718293a4b5c6";
   // A brain before 112: a caller's metadata could set client_key like any key of its own (SMD-2014).
   for (const [i, meta] of [{ source: "mcp" }, { source: "mcp", client_key: key }, { source: "mcp", note: "kept" }].entries())
     await sql`SELECT upsert_thought(${`upgrade 112: thought ${i}`}::text, ${{ metadata: meta, actor, embedding_model: OPTS.model }}::jsonb, ${vec(i)}::vector) AS r`;
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, created_at::text AS c, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
   const index = async () => String((await sql`SELECT pg_get_indexdef(to_regclass('thoughts_client_key_unique')) AS d`)[0].d ?? "");
 
   // A second row sharing the key: refused by name, nothing built, nothing recorded.
@@ -4783,16 +4617,16 @@ console.log("\n[20bd] Migration 112: onto a populated brain at the file before i
     `rows sharing a key: refused by name, no index built (${shared.slice(0, 100)})`);
   await sql`UPDATE thoughts SET metadata = metadata - 'client_key' WHERE content = 'upgrade 112: a second caller''s copy of the key'`;
 
-  const before = await rows(), auditBefore = await audits();
+  const before = await thoughtRowsWithCreated(sql), auditBefore = await auditCount(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the112 });
-  assert((await rows()) === before && (await audits()) === auditBefore && /^CREATE UNIQUE INDEX thoughts_client_key_unique /.test(await index()),
+  assert((await thoughtRowsWithCreated(sql)) === before && (await auditCount(sql)) === auditBefore && /^CREATE UNIQUE INDEX thoughts_client_key_unique /.test(await index()),
     "cleared, the file builds the index and moves nothing it finds: every thought and audit row as it was, the caller's key kept");
   const dup = await sql`SELECT upsert_thought('upgrade 112: a third copy'::text, ${{ metadata: { source: "mcp", client_key: key }, actor, embedding_model: OPTS.model }}::jsonb, ${vec(4)}::vector) AS r`.then(() => "admitted", (e: Error) => e.message);
   assert(/thoughts_client_key_unique/.test(dup), `after it, one thought per key (${dup.slice(0, 80)})`);
   const moved = await sql`UPDATE thoughts SET metadata = metadata || ${{ client_key: "0d3f4e1a-2b3c-4d5e-8f60-718293a4b5c7" }}::jsonb WHERE content = 'upgrade 112: thought 1'`.then(() => "applied", (e: Error) => e.message);
   assert(/^client_key is set once: thought /.test(moved), `…and the caller's key, kept from before, is set once: a write moving it refused (${moved.slice(0, 80)})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the112 });
-  assert((await rows()) === before && /^CREATE UNIQUE INDEX thoughts_client_key_unique /.test(await index()), "a re-apply is a no-op");
+  assert((await thoughtRowsWithCreated(sql)) === before && /^CREATE UNIQUE INDEX thoughts_client_key_unique /.test(await index()), "a re-apply is a no-op");
   await sql.close();
 }
 
@@ -4805,8 +4639,7 @@ console.log("\n[20be] Migration 113: refused by name without 015, 016 or 111; on
     ["016", "migration 113 needs 016 (requeue_thought_work); this schema lacks it"],
     ["111", "migration 113 needs 111 (record_thought_subject); this schema lacks it"],
   ] as const) {
-    await dropSchema(URL_);
-    await applyMigrations(URL_, { ...OPTS, only: (f) => f < stop });
+    await schemaBefore(stop);
     const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the113 }).then(() => "applied", (e: Error) => e.message);
     assert(refused === needs, `113 on a schema stopped before ${stop} is refused up front, naming what it needs (${refused})`);
   }
@@ -4828,10 +4661,7 @@ console.log("\n[20be] Migration 113: refused by name without 015, 016 or 111; on
     }
   }
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the113 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore(the113);
   const actor = { name: "laptop", via: "open-brain" };
   const POOL = "subjects:r1.2:p2r";
   // A brain before 113: the extraction pool named, so its trigger enqueues; a subject the sweep wrote.
@@ -4839,17 +4669,13 @@ console.log("\n[20be] Migration 113: refused by name without 015, 016 or 111; on
   const t: string[] = [];
   for (let i = 0; i < 2; i++)
     t.push(((await sql`SELECT upsert_thought(${`upgrade 113: thought ${i}`}::text, ${{ metadata: { source: "mcp" }, actor, embedding_model: OPTS.model }}::jsonb, ${vec(i)}::vector) AS r`)[0].r as { id: string }).id);
-  const fpOf = async (id: string) => String((await sql`SELECT COALESCE(content_fingerprint, content_fingerprint_of(content)) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
-  const subject = (await sql`SELECT record_thought_subject(${t[0]}::uuid, 'phrase:upgrade', 'model', 'subject:x@p2', NULL::uuid, ${await fpOf(t[0])}::text, NULL::jsonb) AS r`)[0].r as { id: string };
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, created_at::text AS c, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const facets = async () => JSON.stringify(await sql`SELECT id, thought_id, kind, payload, valid_until::text AS v FROM thought_facets ORDER BY id`);
+  const subject = (await sql`SELECT record_thought_subject(${t[0]}::uuid, 'phrase:upgrade', 'model', 'subject:x@p2', NULL::uuid, ${await storedFingerprintOf(sql, t[0])}::text, NULL::jsonb) AS r`)[0].r as { id: string };
   const claims = async () => JSON.stringify(await sql`SELECT thought_id, work_type, status FROM thought_work_claims ORDER BY thought_id, work_type`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
-  const before = await rows(), facetsBefore = await facets(), claimsBefore = await claims(), auditBefore = await audits();
+  const before = await thoughtRowsWithCreated(sql), facetsBefore = await facetRows(sql), claimsBefore = await claims(), auditBefore = await auditCount(sql);
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the113 });
 
-  assert((await rows()) === before && (await facets()) === facetsBefore && (await claims()) === claimsBefore && (await audits()) === auditBefore,
+  assert((await thoughtRowsWithCreated(sql)) === before && (await facetRows(sql)) === facetsBefore && (await claims()) === claimsBefore && (await auditCount(sql)) === auditBefore,
     "the file moves nothing it finds: every thought, facet, claim and audit row stands as it was");
   const inPool = async (id: string) => String((await sql`SELECT status FROM thought_work_claims WHERE thought_id = ${id}::uuid AND work_type = ${POOL}`)[0]?.status ?? "none");
   const third = ((await sql`SELECT upsert_thought('upgrade 113: thought 2, before a pool is named'::text, ${{ metadata: { source: "mcp" }, actor, embedding_model: OPTS.model }}::jsonb, ${vec(2)}::vector) AS r`)[0].r as { id: string }).id;
@@ -4865,18 +4691,18 @@ console.log("\n[20be] Migration 113: refused by name without 015, 016 or 111; on
   assert((await inPool(third)) === "pending", "…but filing it under a ticket does: the metadata rule reads it");
   await sql`SELECT update_thought(${fourth}::uuid, 'upgrade 113: thought 3, edited after it was asked')`;
   assert((await inPool(fourth)) === "pending", "…and a thought finished in the pool is put back in it once its text changes");
-  const closed = (await sql`SELECT close_thought_subject(${t[0]}::uuid, ${subject.id}::uuid, ${await fpOf(t[0])}::text) AS c`)[0].c as { action: string; id: string };
+  const closed = (await sql`SELECT close_thought_subject(${t[0]}::uuid, ${subject.id}::uuid, ${await storedFingerprintOf(sql, t[0])}::text) AS c`)[0].c as { action: string; id: string };
   assert(closed.action === "closed" && closed.id === subject.id, `close_thought_subject closes the subject read (${JSON.stringify(closed)})`);
   // The door 113 redefines, on the upgraded brain: a model's subject on a thought filed under a ticket is refused as
   // stale, the ticket's rule subject written (review pass 5).
   const door = async (id: string, key: string, by: string) =>
-    (await sql`SELECT record_thought_subject(${id}::uuid, ${key}, ${by}, ${`subject:${by}@r1`}, NULL, ${await fpOf(id)}, NULL) AS r`)[0].r as { action: string; stale?: boolean };
+    (await sql`SELECT record_thought_subject(${id}::uuid, ${key}, ${by}, ${`subject:${by}@r1`}, NULL, ${await storedFingerprintOf(sql, id)}, NULL) AS r`)[0].r as { action: string; stale?: boolean };
   const [modelUp, ruleUp] = [await door(third, "phrase:an upgraded note", "model"), await door(third, "ticket:SMD-113", "metadata")];
   assert(modelUp.action === "none" && modelUp.stale === true && ruleUp.action === "added",
     `the door 113 redefines: a model's subject on a thought filed under a ticket refused as stale, the rule's at its ticket added (${modelUp.action}, ${ruleUp.action})`);
-  const after = await rows(), facetsAfter = await facets(), claimsAfter = await claims();
+  const after = await thoughtRowsWithCreated(sql), facetsAfter = await facetRows(sql), claimsAfter = await claims();
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the113 });
-  assert((await rows()) === after && (await facets()) === facetsAfter && (await claims()) === claimsAfter, "a re-apply is a no-op: every thought, facet and claim as it was");
+  assert((await thoughtRowsWithCreated(sql)) === after && (await facetRows(sql)) === facetsAfter && (await claims()) === claimsAfter, "a re-apply is a no-op: every thought, facet and claim as it was");
   await sql.close();
   // A naming waits for the writers of this database's thoughts alone: a template copy of the brain, its thoughts the
   // same relation by oid, a capture open in it, holds up no naming here (review pass 7, run-it: without the lock read's
@@ -4928,16 +4754,12 @@ console.log("\n[20bf] Migration 114: refused by name without 008, 029, 046 or 05
     ["046", "migration 114 needs 046 (ob1_registry_kind); this schema lacks it"],
     ["050", "migration 114 needs 050 (thought_audit.seq); this schema lacks it"],
   ] as const) {
-    await dropSchema(URL_);
-    await applyMigrations(URL_, { ...OPTS, only: (f) => f < stop });
+    await schemaBefore(stop);
     const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the114 }).then(() => "applied", (e: Error) => e.message);
     assert(refused === needs, `114 on a schema stopped before ${stop} is refused up front, naming what it needs (${refused})`);
   }
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the114 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore(the114);
   const t: string[] = [];
   for (let i = 0; i < 10; i++)
     t.push(((await sql`SELECT upsert_thought(${`upgrade 114: thought ${i}`}::text, ${{ metadata: { source: "mcp" }, embedding_model: OPTS.model }}::jsonb, ${vec(i)}::vector) AS r`)[0].r as { id: string }).id);
@@ -4970,10 +4792,8 @@ console.log("\n[20bf] Migration 114: refused by name without 008, 029, 046 or 05
     `before 114 the audit holds a kind for both: the keyless accept's from the name, the late key's filled in (${JSON.stringify(auditKinds)})`);
   assert(decisions.every((d) => d.ok) && decisions[2].cleared === true && decisions[3].cleared === false && decisions[5].cleared === true && decisions[6].cleared === false,
     `the decisions before 114: an accept, a clearing reject, a reject clearing nothing, and a clear then a reject clearing nothing (${JSON.stringify(decisions)})`);
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, supersedes, updated_at::text AS u FROM thoughts ORDER BY id`);
   const decided = async () => JSON.stringify(await sql`SELECT id, status, reviewed_at::text AS r, review_note, superseding_id, pointer_written FROM supersession_proposals ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
-  const before = { rows: await rows(), decided: await decided(), audits: await audits() };
+  const before = { rows: await thoughtRowsWithSupersedes(sql), decided: await decided(), audits: await auditCount(sql) };
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the114 });
   const who = async (id: string) => JSON.stringify((await sql`SELECT reviewed_by AS by, reviewed_by_agent_id::text AS agent, reviewed_by_kind AS kind FROM supersession_proposals WHERE id = ${id}::uuid`)[0]);
@@ -4983,7 +4803,7 @@ console.log("\n[20bf] Migration 114: refused by name without 008, 029, 046 or 05
     `the backfill takes no kind from a name alone, nor one the audit filled in after the decision (${await who(keyless)}, ${await who(lateKind)})`);
   assert((await who(accepted)) === named && (await who(cleared)) === namedAgent && (await who(plain)) === none && (await who(reRejected)) === none,
     `the backfill names the reviewer the audit holds — the accept's write, and the clearing reject's by the other key, not the accept before it — and none for a reject that cleared nothing, after a clear or not (${await who(accepted)}, ${await who(cleared)}, ${await who(plain)}, ${await who(reRejected)})`);
-  assert((await rows()) === before.rows && (await decided()) === before.decided && (await audits()) === before.audits,
+  assert((await thoughtRowsWithSupersedes(sql)) === before.rows && (await decided()) === before.decided && (await auditCount(sql)) === before.audits,
     "nothing else moved: every thought, every decision and the audit's rows as they were");
   // After it, a reject that clears nothing records its key — the case SMD-2608 found recording nothing.
   const later = await propose(1, 4);
@@ -4997,15 +4817,10 @@ console.log("\n[20bf] Migration 114: refused by name without 008, 029, 046 or 05
 console.log("\n[20bg] Migration 115: onto a populated brain at the file before it — thoughts and their audit standing as they were; refused by name without 061's ob1_actor_agent_id, nothing created; then applied: a claim taken, another holder refused, the claims grant group issued by --grant; a re-apply a no-op, the claims kept (SMD-3597)");
 {
   const the115 = MIGRATIONS.find((f) => /^\d{3}_work_claims\.sql$/.test(f))!;  // by name: renumbered when main takes its number ("_work_claims.sql" alone also ends 015's)
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the115 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore(the115);
   const actor = { name: "laptop", via: "open-brain" };
   for (const i of [0, 1, 2])
     await sql`SELECT upsert_thought(${`upgrade 115: thought ${i} about SMD-9201`}::text, ${{ metadata: { source: "mcp" }, actor, embedding_model: OPTS.model }}::jsonb, ${vec(i)}::vector) AS r`;
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, created_at::text AS c, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
   const table = async () => String((await sql`SELECT to_regclass('work_claims')::text AS t`)[0].t ?? "");
 
   // Without 061's agent reader: refused by name, nothing created.
@@ -5015,37 +4830,34 @@ console.log("\n[20bg] Migration 115: onto a populated brain at the file before i
   assert(/^migration 115 needs 061 \(ob1_actor_agent_id\); this schema lacks it/.test(without) && (await table()) === "",
     `without 061's ob1_actor_agent_id: refused by name, no table created (${without.slice(0, 80)})`);
 
-  const before = await rows(), auditBefore = await audits();
+  const before = await thoughtRowsWithCreated(sql), auditBefore = await auditCount(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the115 });
   type Answer = { outcome: string; code: string | null; claim: { id: string; holder: string } | null };
   const claimed = ((await sql`SELECT claim_work('smd-9201', NULL, NULL, 14400, NULL, ${actor}::jsonb) AS r`)[0] as { r: Answer }).r;
   const other = ((await sql`SELECT claim_work('SMD-9201', 'PR 1', NULL, 14400, NULL, ${{ name: "desktop" }}::jsonb) AS r`)[0] as { r: Answer }).r;
-  assert((await rows()) === before && (await audits()) === auditBefore && claimed.outcome === "claimed" && claimed.claim?.holder === "laptop" && other.outcome === "refused" && other.code === "WORK_CLAIMED",
+  assert((await thoughtRowsWithCreated(sql)) === before && (await auditCount(sql)) === auditBefore && claimed.outcome === "claimed" && claimed.claim?.holder === "laptop" && other.outcome === "refused" && other.code === "WORK_CLAIMED",
     `applied, the file moves no thought nor audit row; a claim is taken under the envelope's key, and another holder's piece of it refused (${claimed.outcome}, ${other.code})`);
   const grants = grantStatements("ob1_upgrade_probe", { groups: ["claims"] });
-  assert(grants.length === 3 && /^GRANT SELECT, INSERT, UPDATE ON work_claims TO "ob1_upgrade_probe";$/.test(grants[0]) && /^GRANT SELECT, INSERT, UPDATE ON work_claim_cap_settings TO "ob1_upgrade_probe";$/.test(grants[1])
-      && /^GRANT SELECT, INSERT ON work_claim_waits TO "ob1_upgrade_probe";$/.test(grants[2]),
-    `--grant's claims group is SELECT, INSERT and UPDATE on work_claims and 140's work_claim_cap_settings, and SELECT and INSERT on 158's work_claim_waits, no DELETE (${grants.join("; ")})`);
+  assert(grants.length === 6 && /^GRANT SELECT, INSERT, UPDATE ON work_claims TO "ob1_upgrade_probe";$/.test(grants[0]) && /^GRANT SELECT, INSERT, UPDATE ON work_claim_cap_settings TO "ob1_upgrade_probe";$/.test(grants[1])
+      && /^GRANT SELECT, INSERT ON work_claim_waits TO "ob1_upgrade_probe";$/.test(grants[2])
+      && /^GRANT SELECT, INSERT, UPDATE ON ticket_approvals TO "ob1_upgrade_probe";$/.test(grants[3]) && /^GRANT SELECT ON approval_deciders TO "ob1_upgrade_probe";$/.test(grants[4])
+      && /^GRANT SELECT, INSERT, UPDATE ON ticket_text_provenance TO "ob1_upgrade_probe";$/.test(grants[5]),
+    `--grant's claims group is SELECT, INSERT and UPDATE on work_claims, 140's work_claim_cap_settings, 174's ticket_approvals and 176's ticket_text_provenance, SELECT and INSERT on 158's work_claim_waits, and SELECT alone on 174's approval_deciders, no DELETE (${grants.join("; ")})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the115 });
   const kept = Number((await sql`SELECT count(*)::int AS n FROM list_work_claims(ARRAY['SMD-9201'])`)[0].n);
-  assert((await rows()) === before && kept === 1, `a re-apply is a no-op: the thoughts as they were, the claim kept (${kept})`);
+  assert((await thoughtRowsWithCreated(sql)) === before && kept === 1, `a re-apply is a no-op: the thoughts as they were, the claim kept (${kept})`);
   await sql.close();
 }
 
 console.log("\n[20bh] Migration 116: onto a populated brain at the file before it — thoughts and their audit standing as they were; refused by name without 115's ob1_work_claim_issue, nothing created; then applied: an operator's and an agent's assertion on one thought, the operator's the winner; the priority grant group issued by --grant, the sources SELECT alone; a re-apply a no-op, the assertions and the projection kept (SMD-3663)");
 {
   const the116 = MIGRATIONS.find((f) => /^\d{3}_priority_assertions\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the116 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore(the116);
   const actor = { name: "upgrade-op", via: "open-brain" };
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator'), ('upgrade-bot', 'agent')`;
   for (const i of [0, 1])
     await sql`SELECT upsert_thought(${`upgrade 116: thought ${i}`}::text, ${{ metadata: { source: "mcp" }, actor, embedding_model: OPTS.model }}::jsonb, ${vec(i)}::vector) AS r`;
   const target = String((await sql`SELECT id FROM thoughts ORDER BY created_at, id LIMIT 1`)[0].id);
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, created_at::text AS c, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
   const table = async () => String((await sql`SELECT to_regclass('priority_assertions')::text AS t`)[0].t ?? "");
 
   // Without 115's ticket reader: refused by name, nothing created.
@@ -5055,12 +4867,12 @@ console.log("\n[20bh] Migration 116: onto a populated brain at the file before i
   assert(/^migration 116 needs 115 \(ob1_work_claim_issue\); this schema lacks it/.test(without) && (await table()) === "",
     `without 115's ob1_work_claim_issue: refused by name, no table created (${without.slice(0, 80)})`);
 
-  const before = await rows(), auditBefore = await audits();
+  const before = await thoughtRowsWithCreated(sql), auditBefore = await auditCount(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the116 });
   type Answer = { outcome: string; assertion: { tier_name: string } | null; winner: { maker: { name: string } } | null };
   const op = ((await sql`SELECT assert_priority('thought', ${target}, 3, p_actor => ${{ ...actor, scope: "write" }}::jsonb) AS r`)[0] as { r: Answer }).r;
   const bot = ((await sql`SELECT assert_priority('thought', ${target}, 4, p_actor => ${{ name: "upgrade-bot", scope: "write" }}::jsonb) AS r`)[0] as { r: Answer }).r;
-  assert((await rows()) === before && (await audits()) === auditBefore && op.outcome === "asserted" && op.assertion?.tier_name === "operator"
+  assert((await thoughtRowsWithCreated(sql)) === before && (await auditCount(sql)) === auditBefore && op.outcome === "asserted" && op.assertion?.tier_name === "operator"
          && bot.outcome === "asserted" && bot.assertion?.tier_name === "agent" && bot.winner?.maker.name === "upgrade-op",
     `applied, the file moves no thought nor audit row; an operator's High and an agent's Urgent on one thought, the operator's the winner (${op.outcome}, ${bot.assertion?.tier_name}, ${bot.winner?.maker.name})`);
   const grants = grantStatements("ob1_upgrade_probe", { groups: ["priority"] });
@@ -5080,17 +4892,14 @@ console.log("\n[20bh] Migration 116: onto a populated brain at the file before i
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the116 });
   const kept = Number((await sql`SELECT count(*)::int AS n FROM priority_assertions`)[0].n);
   const drift = Number((await sql`SELECT count(*)::int AS n FROM ob1_priority_projection_drift()`)[0].n);
-  assert((await rows()) === before && kept === 2 && drift === 0, `a re-apply is a no-op: the thoughts as they were, both assertions kept, the projection exact (${kept}, drift ${drift})`);
+  assert((await thoughtRowsWithCreated(sql)) === before && kept === 2 && drift === 0, `a re-apply is a no-op: the thoughts as they were, both assertions kept, the projection exact (${kept}, drift ${drift})`);
   await sql.close();
 }
 
 console.log("\n[20bi] Migration 117: onto a populated brain at the file before it — thoughts, their audit and 116's assertions standing as they were; refused by name without 116's ob1_priority_owns, nothing created; then applied: an open item opened from a thought, noted at its capture time, and a priority stated on it; the items grant group issued by --grant; a re-apply a no-op, the item, its event and the projection kept (SMD-3665)");
 {
   const the117 = MIGRATIONS.find((f) => /^\d{3}_open_items\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the117 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore(the117);
   const actor = { name: "upgrade-op", via: "open-brain" };
   const W = { ...actor, scope: "write" };
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator')`;
@@ -5099,8 +4908,6 @@ console.log("\n[20bi] Migration 117: onto a populated brain at the file before i
   const target = String((await sql`SELECT id FROM thoughts ORDER BY created_at, id LIMIT 1`)[0].id);
   const capturedAt = String((await sql`SELECT created_at::text AS c FROM thoughts WHERE id = ${target}::uuid`)[0].c);
   await sql`SELECT assert_priority('thought', ${target}, 3, p_actor => ${W}::jsonb)`;
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, created_at::text AS c, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
   const assertions = async () => JSON.stringify(await sql`SELECT id, closed_at FROM priority_assertions ORDER BY seq`);
   const table = async () => String((await sql`SELECT to_regclass('open_items')::text AS t`)[0].t ?? "");
 
@@ -5111,13 +4918,13 @@ console.log("\n[20bi] Migration 117: onto a populated brain at the file before i
   assert(/^migration 117 needs 116 \(ob1_priority_owns\); this schema lacks it/.test(without) && (await table()) === "",
     `without 116's ob1_priority_owns: refused by name, no table created (${without.slice(0, 80)})`);
 
-  const before = await rows(), auditBefore = await audits(), assertedBefore = await assertions();
+  const before = await thoughtRowsWithCreated(sql), auditBefore = await auditCount(sql), assertedBefore = await assertions();
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the117 });
   type Opened = { outcome: string; item: { id: string; status: string } | null };
   const opened = ((await sql`SELECT open_item('renew the passport', p_origin_thought => ${target}::uuid, p_actor => ${W}::jsonb) AS r`)[0] as { r: Opened }).r;
   const noted = String((await sql`SELECT noted_at::text AS c FROM open_items WHERE item_id = ${opened.item?.id ?? null}::uuid`)[0]?.c ?? "");
   // Read before the item's own priority, which adds an assertion of its own.
-  const unmoved = (await rows()) === before && (await audits()) === auditBefore && (await assertions()) === assertedBefore;
+  const unmoved = (await thoughtRowsWithCreated(sql)) === before && (await auditCount(sql)) === auditBefore && (await assertions()) === assertedBefore;
   const prio = ((await sql`SELECT assert_priority('item', ${opened.item?.id ?? ""}, 4, p_actor => ${W}::jsonb) AS r`)[0] as { r: { outcome: string } }).r;
   assert(unmoved
          && opened.outcome === "opened" && opened.item?.status === "open" && noted === capturedAt && prio.outcome === "asserted",
@@ -5131,17 +4938,14 @@ console.log("\n[20bi] Migration 117: onto a populated brain at the file before i
   const kept = Number((await sql`SELECT count(*)::int AS n FROM open_item_events`)[0].n);
   const items = Number((await sql`SELECT count(*)::int AS n FROM open_items`)[0].n);
   const drift = Number((await sql`SELECT count(*)::int AS n FROM ob1_item_projection_drift()`)[0].n);
-  assert((await rows()) === before && kept === 1 && items === 1 && drift === 0, `a re-apply is a no-op: the thoughts as they were, the item and its event kept, the projection exact (${kept}, ${items}, drift ${drift})`);
+  assert((await thoughtRowsWithCreated(sql)) === before && kept === 1 && items === 1 && drift === 0, `a re-apply is a no-op: the thoughts as they were, the item and its event kept, the projection exact (${kept}, ${items}, drift ${drift})`);
   await sql.close();
 }
 
 console.log("\n[20bj] Migration 118: onto a populated brain at the file before it — thoughts, their audit and the claims standing as they were; refused by name without 115's ob1_work_claim_lock, nothing created; then applied: a closed ticket's claims released with the reason, an open ticket's kept; EXECUTE not PUBLIC's; the closedclaims group issued by --grant; a re-apply a no-op, the release still held from PUBLIC (SMD-3600)");
 {
   const the118 = MIGRATIONS.find((f) => /^\d{3}_closed_ticket_claims\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the118 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore(the118);
   const board = { name: "upgrade-board", via: "sync-linear.ts" };
   const agent = { name: "upgrade-agent", via: "open-brain" };
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-board', 'ingested'), ('upgrade-agent', 'agent')`;
@@ -5150,8 +4954,6 @@ console.log("\n[20bj] Migration 118: onto a populated brain at the file before i
   await ticket("SMD-9701", "Done", "completed", 0);
   await ticket("SMD-9702", "In Progress", "started", 1);
   for (const issue of ["SMD-9701", "SMD-9702"]) await sql`SELECT claim_work(${issue}::text, NULL, NULL, 14400, NULL, ${agent}::jsonb)`;
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, created_at::text AS c, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
   const claims = async () => JSON.stringify(await sql`SELECT issue, released_at IS NULL AS open, release_reason FROM work_claims ORDER BY issue`);
   const fn = async () => String((await sql`SELECT to_regprocedure('release_closed_ticket_claims(text, boolean, jsonb)')::text AS t`)[0].t ?? "");
 
@@ -5162,9 +4964,9 @@ console.log("\n[20bj] Migration 118: onto a populated brain at the file before i
   assert(/^migration 118 needs 115 \(ob1_work_claim_lock\); this schema lacks it/.test(without) && (await fn()) === "",
     `without 115's ob1_work_claim_lock: refused by name, no function created (${without.slice(0, 80)})`);
 
-  const before = await rows(), auditBefore = await audits(), claimsBefore = await claims();
+  const before = await thoughtRowsWithCreated(sql), auditBefore = await auditCount(sql), claimsBefore = await claims();
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the118 });
-  assert((await rows()) === before && (await audits()) === auditBefore && (await claims()) === claimsBefore,
+  assert((await thoughtRowsWithCreated(sql)) === before && (await auditCount(sql)) === auditBefore && (await claims()) === claimsBefore,
     `applied, the file moves no thought, audit row or claim (${claimsBefore})`);
   type Released = { outcome: string; released: { issue: string; release_reason: string; released_by: string }[] };
   const r = ((await sql`SELECT release_closed_ticket_claims('upgrade-run', false, ${board}::jsonb) AS r`)[0] as { r: Released }).r;
@@ -5180,7 +4982,7 @@ console.log("\n[20bj] Migration 118: onto a populated brain at the file before i
     `--grant's closedclaims group: EXECUTE on the release, SELECT and UPDATE on the claims (${grants.join("; ")})`);
   const after = await claims();
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the118 });
-  assert((await rows()) === before && (await claims()) === after && !(await publicExec()),
+  assert((await thoughtRowsWithCreated(sql)) === before && (await claims()) === after && !(await publicExec()),
     `a re-apply is a no-op: the thoughts and the claims as they were, EXECUTE still not PUBLIC's`);
   await sql.close();
 }
@@ -5188,9 +4990,7 @@ console.log("\n[20bj] Migration 118: onto a populated brain at the file before i
 console.log("\n[20bk] Migration 119: onto a populated brain at the file before it — an open item due on a date stored at that day's start, as 117 read it; refused by name without 117's ob1_item_due, nothing changed; then applied: the stored due time unmoved, a new bare date due by the end of its day (the next day's start in UTC), a date and time with no offset that instant in UTC; a re-apply a no-op (SMD-3778)");
 {
   const the119 = MIGRATIONS.find((f) => /^\d{3}_due_date_end_of_day\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the119 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the119);
   const W = { name: "upgrade-op", via: "open-brain", scope: "write" };
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator')`;
   type Opened = { outcome: string; item: { id: string } | null };
@@ -5229,41 +5029,32 @@ console.log("\n[20bl] Migration 120: refused by name without 061, 084, 111 or 11
     ["111", "migration 120 needs 111 (subject_key_valid); this schema lacks it"],
     ["113", "migration 120 needs 113 (close_thought_subject); this schema lacks it"],
   ] as const) {
-    await dropSchema(URL_);
-    await applyMigrations(URL_, { ...OPTS, only: (f) => f < stop });
+    await schemaBefore(stop);
     const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the120 }).then(() => "applied", (e: Error) => e.message);
     assert(refused === needs, `120 on a schema stopped before ${stop} is refused up front, naming what it needs (${refused})`);
   }
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the120 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore(the120);
   await sql`SELECT set_agent_kind('laptop', 'operator')`;
   const actor = { name: "laptop", via: "open-brain" };
   const capture = async (i: number) =>
     ((await sql`SELECT upsert_thought(${`upgrade 120: a note on its ticket, the ${i}th`}::text, ${{ metadata: { source: "mcp" }, actor, embedding_model: OPTS.model }}::jsonb, ${vec(i)}::vector) AS r`)[0].r as { id: string }).id;
   const t: string[] = [];
   for (let i = 0; i < 4; i++) t.push(await capture(i));
-  const fpOf = async (id: string) => String((await sql`SELECT COALESCE(content_fingerprint, content_fingerprint_of(content)) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
   const subject = async (id: string, key: string) =>
-    (await sql`SELECT record_thought_subject(${id}::uuid, ${key}::text, 'first_line', 'subject:qwen3.8:27b@p1', NULL::uuid, ${await fpOf(id)}::text, NULL::jsonb) AS r`)[0].r as { action: string };
+    (await sql`SELECT record_thought_subject(${id}::uuid, ${key}::text, 'first_line', 'subject:qwen3.8:27b@p1', NULL::uuid, ${await storedFingerprintOf(sql, id)}::text, NULL::jsonb) AS r`)[0].r as { action: string };
   // A brain at 119: two threads' subjects written, and the judge's related on the first thread's pair.
   const K1 = "ticket:SMD-3400", K2 = "ticket:SMD-3401";
   for (const [i, key] of [[0, K1], [1, K1], [2, K2], [3, K2]] as const) await subject(t[i], key);
   const judge = () => sql`SELECT record_thought_relation(${t[1]}::uuid, ${t[0]}::uuid, 'related', 0.7, 'consolidate:h2o-lightning-4b+qwen3.8:27b@p4d4', NULL::uuid, ${"fo"}::text, ${"fn"}::text, NULL::jsonb) AS r`;
   await judge();
-  const facets = async () => JSON.stringify(await sql`SELECT id, thought_id, kind, payload, valid_until::text AS v FROM thought_facets ORDER BY id`);
-  const lineage = async () => JSON.stringify(await sql`SELECT artifact_kind, artifact_id, input_ids, input_fingerprints, produced_by, recipe FROM derivations ORDER BY id`);
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, created_at::text AS c, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
-  const facetsBefore = await facets(), lineageBefore = await lineage(), before = await rows(), auditBefore = await audits();
+  const facetsBefore = await facetRows(sql), lineageBefore = await derivationInputs(sql), before = await thoughtRowsWithCreated(sql), auditBefore = await auditCount(sql);
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the120 });
 
   const index = String((await sql`SELECT pg_get_indexdef(to_regclass('thought_facets_relation_active_uniq')) AS d`)[0].d ?? "");
   const judged = (await sql`SELECT payload->>'origin' AS o FROM thought_facets WHERE kind = 'relation' AND valid_until IS NULL`) as { o: string }[];
-  assert((await facets()) === facetsBefore && (await lineage()) === lineageBefore && (await rows()) === before && (await audits()) === auditBefore
+  assert((await facetRows(sql)) === facetsBefore && (await derivationInputs(sql)) === lineageBefore && (await thoughtRowsWithCreated(sql)) === before && (await auditCount(sql)) === auditBefore
          && judged.length === 1 && judged[0].o === "judged" && /NOT \(payload \? 'key'::text\)/.test(index),
     `the file moves nothing it finds and writes no edge: the subjects, the judged relation (origin judged, under 084's index made again with the judge's clause), their lineage, every thought and audit row as they were (${index})`);
   // Each thread in capture order, as the database orders it.
@@ -5283,9 +5074,9 @@ console.log("\n[20bl] Migration 120: refused by name without 061, 084, 111 or 11
   const backfill = ((await sql`SELECT thread_relink(${K2}, false) AS r`)[0].r as { added: number; closed: number; thoughts: number });
   assert(backfill.added === 1 && backfill.closed === 0 && backfill.thoughts === 2 && (await edges(K2)) === chain(await order([t[2], t[3]])),
     `a thread the upgrade left unlinked is linked by thread_relink, as db/threads.ts calls it (${JSON.stringify(backfill)})`);
-  const facetsAfter = await facets(), lineageAfter = await lineage(), rowsAfter = await rows();
+  const facetsAfter = await facetRows(sql), lineageAfter = await derivationInputs(sql), rowsAfter = await thoughtRowsWithCreated(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the120 });
-  assert((await facets()) === facetsAfter && (await lineage()) === lineageAfter && (await rows()) === rowsAfter,
+  assert((await facetRows(sql)) === facetsAfter && (await derivationInputs(sql)) === lineageAfter && (await thoughtRowsWithCreated(sql)) === rowsAfter,
     "a re-apply is a no-op: every facet, edge, lineage row and thought as it was");
   await sql.close();
 }
@@ -5293,9 +5084,7 @@ console.log("\n[20bl] Migration 120: refused by name without 061, 084, 111 or 11
 console.log("\n[20bm] Migration 122: onto a populated brain at the file before it — refused by name without 117's open items, nothing made; then applied: an operator's Medium due tomorrow on a ticket passes its High with no date, a child ticket inherits its Urgent parent's level less one, a ticket blocking three open ones takes +1; nothing stored moved; a re-apply a no-op (SMD-3667)");
 {
   const the122 = MIGRATIONS.find((f) => /^\d{3}_effective_priority\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the122 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the122);
   const W = { name: "upgrade-op", via: "open-brain", scope: "write" };
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator')`;
   const ticket = async (issue: string, links: { relation: string; target: string }[] = []) => {
@@ -5311,8 +5100,7 @@ console.log("\n[20bm] Migration 122: onto a populated brain at the file before i
   await ticket("SMD-9504", [{ relation: "child_of", target: "SMD-9503" }]);
   await ticket("SMD-9508", [{ relation: "blocks", target: "SMD-9505" }, { relation: "blocks", target: "SMD-9506" }, { relation: "blocks", target: "SMD-9507" }]);
   const outcomes = [await put("SMD-9501", 2, "2027-03-12T00:00:00Z"), await put("SMD-9502", 3), await put("SMD-9503", 4), await put("SMD-9508", 2)];
-  const stored = async () => String((await sql`SELECT md5(string_agg(a::text, '|' ORDER BY a.seq)) AS h FROM priority_assertions a`)[0].h);
-  const storedBefore = await stored();
+  const storedBefore = await assertionsHash(sql);
 
   // Without 117's open items: refused by name, nothing made.
   await sql`ALTER TABLE open_items RENAME TO open_items_away`;
@@ -5329,7 +5117,7 @@ console.log("\n[20bm] Migration 122: onto a populated brain at the file before i
   const r = await read();
   const fx = (k: string) => r.find((x) => x.item_key === k);
   assert(Number(fx("SMD-9501")?.effective) === 4 && Number(fx("SMD-9502")?.effective) === 3 && Number(fx("SMD-9504")?.effective) === 3 && fx("SMD-9504")?.inherited_from?.key === "SMD-9503"
-         && fx("SMD-9508")?.unblocks === 3 && Number(fx("SMD-9508")?.effective) === 3 && (await stored()) === storedBefore,
+         && fx("SMD-9508")?.unblocks === 3 && Number(fx("SMD-9508")?.effective) === 3 && (await assertionsHash(sql)) === storedBefore,
     `applied: the Medium due tomorrow (4) passes the High with no date (3); the child inherits its Urgent parent's 3; the blocker of three takes +1; no stored statement moved (${r.map((x) => `${x.item_key} ${x.effective}`).join(", ")})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the122 });
   assert(JSON.stringify(await read()) === JSON.stringify(r), "a re-apply is a no-op: the same read");
@@ -5339,9 +5127,7 @@ console.log("\n[20bm] Migration 122: onto a populated brain at the file before i
 console.log("\n[20bn] Migration 123: onto a populated brain at the file before it — refused by name without 122's effective_priority, nothing made; then applied: the agenda ranks a ticket due tomorrow above its High, leaves the completed one out, and an agenda row logs to query_log; nothing stored moved, the log's search and action rows among it; a re-apply a no-op (SMD-3669)");
 {
   const the123 = MIGRATIONS.find((f) => /^\d{3}_agenda\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the123 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the123);
   const W = { name: "upgrade-op", via: "open-brain", scope: "write" };
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator')`;
   const ticket = async (issue: string, st = "backlog") => {
@@ -5386,9 +5172,7 @@ console.log("\n[20bn] Migration 123: onto a populated brain at the file before i
 console.log("\n[20bo] Migration 124: onto a populated brain at the file before it — refused by name without 123's ob1_item_blockers, nothing made; then applied: one agenda, of nine arguments; a ticket row says its status; a started ticket is left out and counted unless asked; claims_live says how many live claims the brain holds (SMD-4162)");
 {
   const the124 = MIGRATIONS.find((f) => /^\d{3}_agenda_unstarted\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the124 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the124);
   const W = { name: "upgrade-op", via: "open-brain", scope: "write" };
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator')`;
   const ticket = async (issue: string, status: string, statusType: string) => {
@@ -5399,15 +5183,13 @@ console.log("\n[20bo] Migration 124: onto a populated brain at the file before i
   };
   await ticket("SMD-9701", "Backlog", "backlog"); await ticket("SMD-9702", "In Progress", "started");
   for (const k of ["SMD-9701", "SMD-9702"]) await sql`SELECT assert_priority('ticket', ${k}, 3, NULL, NULL, NULL, NULL, NULL, false, (${JSON.stringify(W)}::text)::jsonb)`;
-  const stored = async () => String((await sql`SELECT md5(string_agg(a::text, '|' ORDER BY a.seq)) AS h FROM priority_assertions a`)[0].h);
-  const storedBefore = await stored();
-  const agendas = async () => (await sql`SELECT pronargs::int AS n FROM pg_proc WHERE proname = 'agenda' ORDER BY pronargs`).map((r: { n: number }) => r.n).join(",");
+  const storedBefore = await assertionsHash(sql);
 
   // Without 123's blockers helper: refused by name, 123's agenda left as it was.
   await sql`ALTER FUNCTION ob1_item_blockers(text, text) RENAME TO ob1_item_blockers_away`;
   const without = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the124 }).then(() => "applied", (e: Error) => e.message);
   await sql`ALTER FUNCTION ob1_item_blockers_away(text, text) RENAME TO ob1_item_blockers`;
-  const kept = await agendas();
+  const kept = await agendaArities(sql);
   assert(/^migration 124 needs 034, 068, 115, 122 and 123 \(query_log, /.test(without) && kept === "8",
     `without 123's ob1_item_blockers the file is refused by name, and 123's eight-argument agenda stays alone (${without.slice(0, 80)} | ${kept})`);
 
@@ -5416,22 +5198,20 @@ console.log("\n[20bo] Migration 124: onto a populated brain at the file before i
   const read = async (started: boolean) => ((await sql`SELECT agenda('{"project": "Upgrade 124"}'::jsonb, NULL, 20, false, false, false, NULL, '2027-03-10T15:00:00Z', ${started}::boolean) AS a`)[0] as { a: A }).a;
   const plain = await read(false), all = await read(true);
   const eight = ((await sql`SELECT agenda('{"project": "Upgrade 124"}'::jsonb, NULL, 20, false, false, false, NULL, '2027-03-10T15:00:00Z') AS a`)[0] as { a: A }).a;
-  assert(await agendas() === "9" && plain.items.map((i) => `${i.key} ${i.status} ${i.status_type}`).join(" | ") === "SMD-9701 Backlog backlog" && plain.total === 1
+  assert(await agendaArities(sql) === "9" && plain.items.map((i) => `${i.key} ${i.status} ${i.status_type}`).join(" | ") === "SMD-9701 Backlog backlog" && plain.total === 1
       && plain.left_out.started === 1 && plain.claims_live === 0
       && all.items.map((i) => i.key).sort().join(" ") === "SMD-9701 SMD-9702" && all.left_out.started === 0
-      && JSON.stringify(eight) === JSON.stringify(plain) && (await stored()) === storedBefore,
-    `applied: one agenda, of nine arguments; the Backlog ticket listed with its status, the In Progress one left out and counted, listed with include_started; 123's eight positional arguments read as the default; no live claim; no stored statement moved (${await agendas()} | ${plain.items.map((i) => `${i.key} ${i.status}`).join(", ")} | started ${plain.left_out.started} | claims_live ${plain.claims_live})`);
+      && JSON.stringify(eight) === JSON.stringify(plain) && (await assertionsHash(sql)) === storedBefore,
+    `applied: one agenda, of nine arguments; the Backlog ticket listed with its status, the In Progress one left out and counted, listed with include_started; 123's eight positional arguments read as the default; no live claim; no stored statement moved (${await agendaArities(sql)} | ${plain.items.map((i) => `${i.key} ${i.status}`).join(", ")} | started ${plain.left_out.started} | claims_live ${plain.claims_live})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the124 });
-  assert(JSON.stringify(await read(false)) === JSON.stringify(plain) && await agendas() === "9", "a re-apply is a no-op: the same read, the one function");
+  assert(JSON.stringify(await read(false)) === JSON.stringify(plain) && await agendaArities(sql) === "9", "a re-apply is a no-op: the same read, the one function");
   await sql.close();
 }
 
 console.log("\n[20bp] Migration 125: onto a populated brain at the file before it — refused by name without 122's helpers, nothing replaced; then applied: a note whose open item is due tomorrow and stated High reads High +2 from that item, where 122 read it unknown; the agenda's answer unchanged; nothing stored moved; a re-apply a no-op (SMD-4149)");
 {
   const the125 = MIGRATIONS.find((f) => /^\d{3}_effective_priority_from_items\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the125 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the125);
   const W = { name: "upgrade-op", via: "open-brain", scope: "write" };
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator')`;
   const note = String((await sql`INSERT INTO thoughts (content) VALUES ('upgrade 125: the bill is due tomorrow') RETURNING id`)[0].id);
@@ -5470,9 +5250,7 @@ console.log("\n[20bp] Migration 125: onto a populated brain at the file before i
 console.log("\n[20bq] Migration 126: onto a populated brain at the file before it — refused by name without 123's ob1_item_blockers, nothing made; then applied: one agenda, of nine arguments, reading named tickets alone with the settled and missing ones beside; an agenda row logged before kept, a plan_context row taken; a re-apply a no-op (SMD-2684)");
 {
   const the126 = MIGRATIONS.find((f) => /^\d{3}_plan_context\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the126 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the126);
   const ticket = async (issue: string, status: string, statusType: string) => {
     const content = `upgrade 126: ${issue}`;
     const meta = { source: "linear", issue, status, status_type: statusType, project: "Upgrade 126", linear_updated_at: "2027-03-01T00:00:00Z" };
@@ -5481,7 +5259,6 @@ console.log("\n[20bq] Migration 126: onto a populated brain at the file before i
   };
   await ticket("SMD-9711", "Backlog", "backlog"); await ticket("SMD-9712", "Done", "completed");
   await sql`INSERT INTO query_log (kind, tool, match_count, filter, result_items) VALUES ('agenda', 'agenda', 20, '{}'::jsonb, '[]'::jsonb)`;
-  const agendas = async () => (await sql`SELECT pronargs::int AS n FROM pg_proc WHERE proname = 'agenda' ORDER BY pronargs`).map((r: { n: number }) => r.n).join(",");
   const kindCheck = async () => String((await sql`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conname = 'query_log_kind_check'`)[0]?.d ?? "");
 
   // Without 123's blockers helper: refused by name, 124's agenda and query_log's kinds left as they were.
@@ -5489,8 +5266,8 @@ console.log("\n[20bq] Migration 126: onto a populated brain at the file before i
   await sql`ALTER FUNCTION ob1_item_blockers(text, text) RENAME TO ob1_item_blockers_away`;
   const without = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the126 }).then(() => "applied", (e: Error) => e.message);
   await sql`ALTER FUNCTION ob1_item_blockers_away(text, text) RENAME TO ob1_item_blockers`;
-  assert(/^migration 126 needs 034, 068, 115, 122 and 123 \(query_log and its result_items, /.test(without) && await agendas() === "9" && await kindCheck() === kindsBefore && !/plan_context/.test(kindsBefore),
-    `without 123's ob1_item_blockers the file is refused by name, 124's agenda and the log's kinds left as they were (${without.slice(0, 80)} | ${await agendas()})`);
+  assert(/^migration 126 needs 034, 068, 115, 122 and 123 \(query_log and its result_items, /.test(without) && await agendaArities(sql) === "9" && await kindCheck() === kindsBefore && !/plan_context/.test(kindsBefore),
+    `without 123's ob1_item_blockers the file is refused by name, 124's agenda and the log's kinds left as they were (${without.slice(0, 80)} | ${await agendaArities(sql)})`);
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the126 });
   type A = { items: { key: string }[]; keyed: { others: { key: string; status: string | null; status_type: string | null; settled: boolean }[]; missing: string[] } | null };
@@ -5498,22 +5275,20 @@ console.log("\n[20bq] Migration 126: onto a populated brain at the file before i
   const named = await read();
   const agendaRows = Number((await sql`SELECT count(*)::int AS n FROM query_log WHERE kind = 'agenda'`)[0].n);
   const took = await sql`INSERT INTO query_log (kind, tool, query, match_count, result_ids, result_items) VALUES ('plan_context', 'plan_context', 'upgrade 126', 8, '{}', '[]'::jsonb)`.then(() => "ok", (e: Error) => e.message);
-  assert(await agendas() === "9" && named.items.map((i) => i.key).join(" ") === "SMD-9711"
+  assert(await agendaArities(sql) === "9" && named.items.map((i) => i.key).join(" ") === "SMD-9711"
       && named.keyed?.others.map((o) => `${o.key} ${o.status}/${o.status_type} ${o.settled}`).join(", ") === "SMD-9712 Done/completed true"
       && JSON.stringify(named.keyed?.missing) === '["SMD-9719"]'
       && agendaRows === 1 && took === "ok",
     `applied: one agenda, of nine arguments, the named open ticket listed, the Done one and the unknown key beside; the agenda row logged before kept; a plan_context row taken (${named.items.map((i) => i.key)} | ${JSON.stringify(named.keyed)} | ${agendaRows} | ${took})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the126 });
-  assert(JSON.stringify(await read()) === JSON.stringify(named) && await agendas() === "9", "a re-apply is a no-op: the same read, the one function");
+  assert(JSON.stringify(await read()) === JSON.stringify(named) && await agendaArities(sql) === "9", "a re-apply is a no-op: the same read, the one function");
   await sql.close();
 }
 
 console.log("\n[20br] Migration 127: onto a populated brain at the file before it — refused by name without 125's helpers, nothing replaced; then applied: an overdue note with no stated level, which read 5 above an Urgent ticket at 4, now reads 2.6 below it at 4, its terms the same names; 122's weights passed by name give 125's numbers back; nothing stored moved; a re-apply a no-op (SMD-4177)");
 {
   const the127 = MIGRATIONS.find((f) => /^\d{3}_effective_priority_level_first\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the127 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the127);
   const W = { name: "upgrade-op", via: "open-brain", scope: "write" };
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator')`;
   const note = String((await sql`INSERT INTO thoughts (content) VALUES ('upgrade 127: the gutters, two weeks overdue') RETURNING id`)[0].id);
@@ -5555,9 +5330,7 @@ console.log("\n[20br] Migration 127: onto a populated brain at the file before i
 console.log("\n[20bs] Migration 128: onto a populated brain at the file before it — refused by name without effective_priority, nothing made; then applied: the defaults function holds 127's weights, the span is 5.8, and every effective number reads as before; nothing stored moved; a re-apply a no-op (SMD-4194)");
 {
   const the128 = MIGRATIONS.find((f) => /^\d{3}_priority_defaults\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the128 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the128);
   const W = { name: "upgrade-op", via: "open-brain", scope: "write" };
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator')`;
   const ticket = async (issue: string) => {
@@ -5569,8 +5342,7 @@ console.log("\n[20bs] Migration 128: onto a populated brain at the file before i
   await ticket("SMD-9621"); await ticket("SMD-9622");
   await sql`SELECT assert_priority('ticket', 'SMD-9621', 3, '2027-03-12T00:00:00Z'::timestamptz, NULL, NULL, NULL, NULL, false, (${JSON.stringify(W)}::text)::jsonb)`;
   await sql`SELECT assert_priority('ticket', 'SMD-9622', 2, '2027-03-01T00:00:00Z'::timestamptz, NULL, NULL, NULL, NULL, false, (${JSON.stringify(W)}::text)::jsonb)`;
-  const stored = async () => String((await sql`SELECT md5(string_agg(a::text, '|' ORDER BY a.seq)) AS h FROM priority_assertions a`)[0].h);
-  const storedBefore = await stored();
+  const storedBefore = await assertionsHash(sql);
   const eff = async () => ((await sql`SELECT item_key, effective::text AS effective FROM effective_priority('[{"kind":"ticket","key":"SMD-9621"},{"kind":"ticket","key":"SMD-9622"}]'::jsonb, NULL, '2027-03-10T15:00:00Z')`) as { item_key: string; effective: string }[])
     .map((r) => `${r.item_key} ${Number(r.effective)}`).join(", ");
   const before = await eff();
@@ -5587,7 +5359,7 @@ console.log("\n[20bs] Migration 128: onto a populated brain at the file before i
   const span = Number((await sql`SELECT ob1_priority_span()::text AS s`)[0].s);
   const overdue = Number(((await sql`SELECT ob1_priority_defaults()->>'overdue' AS o`)[0] as { o: string }).o);
   const after = await eff();
-  assert(before === "SMD-9621 3.4, SMD-9622 2.6" && after === before && span === 5.8 && overdue === 0.6 && (await stored()) === storedBefore,
+  assert(before === "SMD-9621 3.4, SMD-9622 2.6" && after === before && span === 5.8 && overdue === 0.6 && (await assertionsHash(sql)) === storedBefore,
     `applied: the defaults hold 127's weights (overdue ${overdue}), the span is ${span}, and the High due tomorrow and the overdue Medium read as before (${before} → ${after}); nothing stored moved`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the128 });
   assert(await eff() === after && Number((await sql`SELECT ob1_priority_span()::text AS s`)[0].s) === 5.8, "a re-apply is a no-op: the same read, the same span");
@@ -5603,41 +5375,32 @@ console.log("\n[20bt] Migration 130: refused by name without 111, 113 or 120; on
     ["113", "migration 130 needs 113 (close_thought_subject); this schema lacks it"],
     ["120", "migration 130 needs 120 (thread_relink); this schema lacks it"],
   ] as const) {
-    await dropSchema(URL_);
-    await applyMigrations(URL_, { ...OPTS, only: (f) => f < stop });
+    await schemaBefore(stop);
     const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the130 }).then(() => "applied", (e: Error) => e.message);
     assert(refused === needs, `130 on a schema stopped before ${stop} is refused up front, naming what it needs (${refused})`);
   }
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the130 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore(the130);
   await sql`SELECT set_agent_kind('laptop', 'operator')`;
   const actor = { name: "laptop", via: "open-brain" };
   const capture = async (i: number) =>
     ((await sql`SELECT upsert_thought(${`upgrade 130: a session note, the ${i}th`}::text, ${{ metadata: { source: "mcp" }, actor, embedding_model: OPTS.model }}::jsonb, ${vec(i)}::vector) AS r`)[0].r as { id: string }).id;
   const t: string[] = [];
   for (let i = 0; i < 4; i++) t.push(await capture(i));
-  const fpOf = async (id: string) => String((await sql`SELECT COALESCE(content_fingerprint, content_fingerprint_of(content)) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
   const JUDGE = "subject:qwen3.8:27b@p2r";
   const subject = async (id: string, key: string | null) =>
-    (await sql`SELECT record_thought_subject(${id}::uuid, ${key}::text, 'model', ${JUDGE}, NULL::uuid, ${await fpOf(id)}::text, NULL::jsonb) AS r`)[0].r as { action: string; id?: string };
+    (await sql`SELECT record_thought_subject(${id}::uuid, ${key}::text, 'model', ${JUDGE}, NULL::uuid, ${await storedFingerprintOf(sql, id)}::text, NULL::jsonb) AS r`)[0].r as { action: string; id?: string };
   // A brain at the file before: two threads, their edges written by 120's triggers as the subjects landed, and history
   // beside them — t[1] keyed K1 first, then K2, leaving a closed subject, its lineage and a closed edge (review pass 3).
   const K1 = "ticket:SMD-3410", K2 = "ticket:SMD-3411", K3 = "pr:3412";
   for (const [i, key] of [[0, K1], [1, K1], [1, K2], [2, K1], [3, K2]] as const) await subject(t[i], key);
-  const facets = async () => JSON.stringify(await sql`SELECT id, thought_id, kind, payload, valid_until::text AS v FROM thought_facets ORDER BY id`);
-  const lineage = async () => JSON.stringify(await sql`SELECT artifact_kind, artifact_id, input_ids, input_fingerprints, produced_by, recipe FROM derivations ORDER BY id`);
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, created_at::text AS c, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const audits = async () => Number((await sql`SELECT count(*)::int AS c FROM thought_audit`)[0].c);
-  const facetsBefore = await facets(), lineageBefore = await lineage(), before = await rows(), auditBefore = await audits();
+  const facetsBefore = await facetRows(sql), lineageBefore = await derivationInputs(sql), before = await thoughtRowsWithCreated(sql), auditBefore = await auditCount(sql);
   const oldIndex = String((await sql`SELECT pg_get_indexdef(to_regclass('thought_facets_subject_active_uniq')) AS d`)[0].d ?? "");
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the130 });
 
   const [idx] = (await sql`SELECT pg_get_indexdef(to_regclass('thought_facets_subject_key_uniq')) AS uniq, to_regclass('thought_facets_subject_active_uniq')::text AS old`) as { uniq: string | null; old: string | null }[];
-  assert((await facets()) === facetsBefore && (await lineage()) === lineageBefore && (await rows()) === before && (await audits()) === auditBefore
+  assert((await facetRows(sql)) === facetsBefore && (await derivationInputs(sql)) === lineageBefore && (await thoughtRowsWithCreated(sql)) === before && (await auditCount(sql)) === auditBefore
          && /\(thought_id\)/.test(oldIndex) && /\(thought_id, \(\(payload ->> 'key'::text\)\)\)/.test(idx.uniq ?? "") && idx.old === null,
     `the file moves nothing it finds: the subjects and the threads' edges, standing and closed, their lineage, every thought and audit row as they were; 111's index on the thought (${oldIndex.slice(0, 60)}…) replaced by one on the thought and key (${idx.uniq})`);
   // Each thread in capture order, as the database orders it.
@@ -5647,7 +5410,7 @@ console.log("\n[20bt] Migration 130: refused by name without 111, 113 or 120; on
       .map((e) => `${e.n}>${e.o}`).sort().join(" ");
   const chain = (ids: string[]) => ids.slice(1).map((id, i) => `${id}>${ids[i]}`).sort().join(" ");
   const sets = async (id: string, keys: string[]) =>
-    (await sql`SELECT record_thought_subjects(${id}::uuid, ${sql.array(keys, "TEXT")}::text[], 'model', ${JUDGE}, NULL::uuid, ${await fpOf(id)}::text, NULL::jsonb) AS r`)[0].r as { action: string; added: number; kept: number; closed: number };
+    (await sql`SELECT record_thought_subjects(${id}::uuid, ${sql.array(keys, "TEXT")}::text[], 'model', ${JUDGE}, NULL::uuid, ${await storedFingerprintOf(sql, id)}::text, NULL::jsonb) AS r`)[0].r as { action: string; added: number; kept: number; closed: number };
   // A session on both tickets, captured after them: a set of two, standing in each thread.
   t.push(await capture(4));
   const both = await sets(t[4], [K2, K1]);
@@ -5665,9 +5428,9 @@ console.log("\n[20bt] Migration 130: refused by name without 111, 113 or 120; on
   const left = ((await sql`SELECT payload->>'key' AS k FROM thought_facets WHERE thought_id = ${t[4]}::uuid AND kind = 'subject' AND valid_until IS NULL`) as { k: string }[]).map((r) => r.k).join();
   assert(one.action === "replaced" && typeof one.id === "string" && left === K2 && (await edges(K3)) === "",
     `record_thought_subject on a thought's set narrows it to its one key, 113's answer (${JSON.stringify(one)})`);
-  const facetsAfter = await facets(), lineageAfter = await lineage(), rowsAfter = await rows();
+  const facetsAfter = await facetRows(sql), lineageAfter = await derivationInputs(sql), rowsAfter = await thoughtRowsWithCreated(sql);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the130 });
-  assert((await facets()) === facetsAfter && (await lineage()) === lineageAfter && (await rows()) === rowsAfter,
+  assert((await facetRows(sql)) === facetsAfter && (await derivationInputs(sql)) === lineageAfter && (await thoughtRowsWithCreated(sql)) === rowsAfter,
     "a re-apply is a no-op: every facet, edge, lineage row and thought as it was");
   await sql.close();
 }
@@ -5675,9 +5438,7 @@ console.log("\n[20bt] Migration 130: refused by name without 111, 113 or 120; on
 console.log("\n[20bu] Migration 129: onto a populated brain at the file before it — refused by name without 123's ob1_item_blockers, nothing replaced; then applied: the ten-argument agenda and the nine-argument wrapper; a nine-argument call, as a server before 129 makes, reads as before, in the priority order; the due order lists the overdue ticket first; a re-apply a no-op (SMD-4192)");
 {
   const the129 = MIGRATIONS.find((f) => /^\d{3}_agenda_order\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the129 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the129);
   const W = { name: "upgrade-op", via: "open-brain", scope: "write" };
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator')`;
   const ticket = async (issue: string, level: number, due: string | null) => {
@@ -5689,7 +5450,6 @@ console.log("\n[20bu] Migration 129: onto a populated brain at the file before i
   };
   // An Urgent with no date, a Low overdue.
   await ticket("SMD-9731", 4, null); await ticket("SMD-9732", 1, "2027-03-01T00:00:00Z");
-  const agendas = async () => (await sql`SELECT pronargs::int AS n FROM pg_proc WHERE proname = 'agenda' ORDER BY pronargs`).map((r: { n: number }) => r.n).join(",");
   type A = { items: { key: string }[]; order?: string };
   const nine = async () => ((await sql`SELECT agenda('{"project": "Upgrade 129"}'::jsonb, NULL, 100, false, false, false, NULL, '2027-03-10T15:00:00Z', false) AS a`)[0] as { a: A }).a;
   const keys = (a: A) => a.items.map((i) => i.key).join(" ");
@@ -5699,26 +5459,24 @@ console.log("\n[20bu] Migration 129: onto a populated brain at the file before i
   await sql`ALTER FUNCTION ob1_item_blockers(text, text) RENAME TO ob1_item_blockers_away`;
   const without = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the129 }).then(() => "applied", (e: Error) => e.message);
   await sql`ALTER FUNCTION ob1_item_blockers_away(text, text) RENAME TO ob1_item_blockers`;
-  assert(/^migration 129 needs 034, 068, 115, 122 and 123 \(query_log and its result_items, /.test(without) && await agendas() === "9",
-    `without 123's ob1_item_blockers the file is refused by name, 126's agenda left as it was (${without.slice(0, 80)} | ${await agendas()})`);
+  assert(/^migration 129 needs 034, 068, 115, 122 and 123 \(query_log and its result_items, /.test(without) && await agendaArities(sql) === "9",
+    `without 123's ob1_item_blockers the file is refused by name, 126's agenda left as it was (${without.slice(0, 80)} | ${await agendaArities(sql)})`);
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the129 });
   const after = await nine();
   const due = ((await sql`SELECT agenda('{"project": "Upgrade 129"}'::jsonb, NULL, 100, false, false, false, NULL, '2027-03-10T15:00:00Z', false, 'due') AS a`)[0] as { a: A }).a;
-  assert(await agendas() === "9,10" && keys(before) === "SMD-9731 SMD-9732" && keys(after) === keys(before) && after.order === "priority" && before.order === undefined
+  assert(await agendaArities(sql) === "9,10" && keys(before) === "SMD-9731 SMD-9732" && keys(after) === keys(before) && after.order === "priority" && before.order === undefined
       && keys(due) === "SMD-9732 SMD-9731" && due.order === "due",
-    `applied: two agendas, the nine-argument wrapper and the ten-argument one; a nine-argument call reads as before, in the priority order; due lists the overdue Low first (${await agendas()} | ${keys(before)} → ${keys(after)} | ${keys(due)})`);
+    `applied: two agendas, the nine-argument wrapper and the ten-argument one; a nine-argument call reads as before, in the priority order; due lists the overdue Low first (${await agendaArities(sql)} | ${keys(before)} → ${keys(after)} | ${keys(due)})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the129 });
-  assert(JSON.stringify(await nine()) === JSON.stringify(after) && await agendas() === "9,10", "a re-apply is a no-op: the same read, the same two functions");
+  assert(JSON.stringify(await nine()) === JSON.stringify(after) && await agendaArities(sql) === "9,10", "a re-apply is a no-op: the same read, the same two functions");
   await sql.close();
 }
 
 console.log("\n[20bv] Migration 131: onto a populated brain at the file before it — refused by name without 128's ob1_priority_defaults, nothing made; then applied: ob1_priority_span(jsonb) beside 128's, 9 under 122's weights, 5.8 under none, and the agenda under them puts an overdue Medium above a High with no date, which the defaults keep below it; a re-apply a no-op (SMD-4193)");
 {
   const the131 = MIGRATIONS.find((f) => /^\d{3}_priority_span_weights\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the131 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the131);
   const W = { name: "upgrade-op", via: "open-brain", scope: "write" };
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator')`;
   const ticket = async (issue: string, level: number, due: string | null) => {
@@ -5760,9 +5518,7 @@ console.log("\n[20bv] Migration 131: onto a populated brain at the file before i
 console.log("\n[20bw] Migration 132: onto a populated brain at the file before it — refused by name without 131's ob1_priority_span(jsonb), nothing made; then applied: no setting, every read as before; the operator's 122's weights put an overdue Medium above a High with no date for every reader, the span 9, a call's own weights overriding them; a clear restores the read; a re-apply with a setting standing a no-op (SMD-4193 PR 2)");
 {
   const the132 = MIGRATIONS.find((f) => /^\d{3}_priority_weight_setting\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the132 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the132);
   const W = { name: "upgrade-op", via: "open-brain", scope: "write" };
   const opId = String((await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator') RETURNING canonical_agent_id`)[0].canonical_agent_id);
   const OP = JSON.stringify({ ...W, agent_id: opId });
@@ -5824,9 +5580,7 @@ console.log("\n[20bw] Migration 132: onto a populated brain at the file before i
 console.log("\n[20bx] Migration 133: onto a populated brain at the file before it — refused by name without 122's ob1_priority_open, nothing replaced; then applied: a maker's two open statements across a ticket and its row (116's writers allowed them) closed to its newest, another maker's and a note's untouched, the projection exact; a write naming the row takes the ticket's lock; a clear on the ticket reaches the row; the priority group's roles given SELECT on thought_sources; a re-apply a no-op (SMD-4127)");
 {
   const the133 = MIGRATIONS.find((f) => /^\d{3}_priority_ticket_pool_writers\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the133 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the133);
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator'), ('upgrade-bot', 'agent')`;
   const OP = JSON.stringify({ name: "upgrade-op", via: "open-brain", scope: "write" }), BOT = JSON.stringify({ name: "upgrade-bot", via: "open-brain", scope: "write" });
   const content = "upgrade 133: SMD-9781";
@@ -5936,9 +5690,7 @@ console.log("\n[20bx] Migration 133: onto a populated brain at the file before i
 console.log("\n[20by] Migration 134: onto a populated brain at the file before it — refused by name without 120's thread_relink, nothing made; then applied: the facets standing as they were, a subject and a citation still judged by 120's rules; a deliverable recorded and verified, its facet the events' projection, a raw status UPDATE refused; a re-apply a no-op, its events and facet kept (SMD-1715)");
 {
   const the134 = MIGRATIONS.find((f) => /^\d{3}_deliverables\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the134 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the134);
   const thought = async (content: string) => String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, '{}'::jsonb) RETURNING id`)[0].id);
   const spec = await thought("upgrade 134: the spec"), out = await thought("upgrade 134: the output"), other = await thought("upgrade 134: a subject's thought");
   // The facets a brain at 133 holds: a citation and a subject.
@@ -5985,71 +5737,59 @@ console.log("\n[20bz] Migration 135: refused by name without 122 or 130; onto a 
   const the135 = MIGRATIONS.find((f) => f.endsWith("_item_serves_subject_set.sql"))!;  // by name: renumbered when main takes its number
   const the130 = MIGRATIONS.find((f) => f.endsWith("_subject_sets.sql"))!;
   // Each prerequisite in turn, the first missing named.
-  for (const [only, needs] of [
-    [(f: string) => f < "122", "migration 135 needs 122 (ob1_item_serves); this schema lacks it"],
-    [(f: string) => f < the130, "migration 135 needs 130 (record_thought_subjects); this schema lacks it"],
+  for (const [stop, needs] of [
+    ["122", "migration 135 needs 122 (ob1_item_serves); this schema lacks it"],
+    [the130, "migration 135 needs 130 (record_thought_subjects); this schema lacks it"],
   ] as const) {
-    await dropSchema(URL_);
-    await applyMigrations(URL_, { ...OPTS, only });
+    await schemaBefore(stop);
     const refused = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the135 }).then(() => "applied", (e: Error) => e.message);
     assert(refused === needs, `135 on a schema stopped before its prerequisite is refused up front, naming what it needs (${refused})`);
   }
 
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the135 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const vec = (axis: number) => `[${Array.from({ length: OPTS.dim }, (_, i) => (i === axis ? 1 : 0)).join(",")}]`;
+  const sql = await brainBefore(the135);
   await sql`SELECT set_agent_kind('laptop', 'operator')`;
   const actor = { name: "laptop", via: "open-brain" };
   const capture = async (i: number, metadata: Record<string, unknown> = {}) =>
     ((await sql`SELECT upsert_thought(${`upgrade 135: a session note, the ${i}th`}::text, ${{ metadata: { source: "mcp", ...metadata }, actor, embedding_model: OPTS.model }}::jsonb, ${vec(i)}::vector) AS r`)[0].r as { id: string }).id;
-  const fpOf = async (id: string) => String((await sql`SELECT COALESCE(content_fingerprint, content_fingerprint_of(content)) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
   const sets = async (id: string, keys: string[]) =>
-    sql`SELECT record_thought_subjects(${id}::uuid, ${sql.array(keys, "TEXT")}::text[], 'model', 'subject:qwen3.8:27b@p3r', NULL::uuid, ${await fpOf(id)}::text, NULL::jsonb)`;
+    sql`SELECT record_thought_subjects(${id}::uuid, ${sql.array(keys, "TEXT")}::text[], 'model', 'subject:qwen3.8:27b@p3r', NULL::uuid, ${await storedFingerprintOf(sql, id)}::text, NULL::jsonb)`;
   const serves = async (id: string) => ((await sql`SELECT kind, key FROM ob1_item_serves('thought', ${id})`) as { kind: string; key: string }[]).map((r) => `${r.kind}:${r.key}`).join(",");
   // A brain at the file before: a thought holding a set of two ticket subjects, and one filed under a ticket.
   const session = await capture(0), filed = await capture(1, { ticket: "SMD-3421" });
   await sets(session, ["ticket:SMD-3420", "ticket:SMD-3422"]);
-  const facets = async () => JSON.stringify(await sql`SELECT id, thought_id, kind, payload, valid_until::text AS v FROM thought_facets ORDER BY id`);
-  const lineage = async () => JSON.stringify(await sql`SELECT artifact_kind, artifact_id, input_ids, input_fingerprints, produced_by, recipe FROM derivations ORDER BY id`);
-  const rows = async () => JSON.stringify(await sql`SELECT id, content, metadata, created_at::text AS c, updated_at::text AS u FROM thoughts ORDER BY id`);
-  const facetsBefore = await facets(), lineageBefore = await lineage(), before = await rows();
+  const facetsBefore = await facetRows(sql), lineageBefore = await derivationInputs(sql), before = await thoughtRowsWithCreated(sql);
   const servedBefore = await serves(session);
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the135 });
 
   const servedAfter = await serves(session), filedAfter = await serves(filed);
-  assert((await facets()) === facetsBefore && (await lineage()) === lineageBefore && (await rows()) === before
+  assert((await facetRows(sql)) === facetsBefore && (await derivationInputs(sql)) === lineageBefore && (await thoughtRowsWithCreated(sql)) === before
          && /^ticket:SMD-342[02]$/.test(servedBefore) && servedAfter === "ticket:SMD-3420,ticket:SMD-3422" && filedAfter === "ticket:SMD-3421",
     `the file moves nothing it finds; before it the set's thought served one of its tickets (${servedBefore}), after it both (${servedAfter}), the filed one its ticket alone (${filedAfter})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the135 });
-  assert((await serves(session)) === servedAfter && (await facets()) === facetsBefore, "a re-apply is a no-op");
+  assert((await serves(session)) === servedAfter && (await facetRows(sql)) === facetsBefore, "a re-apply is a no-op");
   await sql.close();
 }
 
 console.log("\n[20ca] Migration 136: onto a populated brain at the file before it — refused by name without 133's ob1_priority_lock_key, nothing made; then applied: the statements a deleted thought and a merged-away entity left open at 133 close as deleted, a living thought's stay; after it a delete_thought closes its thought's, a merge restates the loser's on the survivor, and a role without the priority grants deletes as before; a re-apply a no-op (SMD-3711)");
 {
   const the136 = MIGRATIONS.find((f) => /^\d{3}_priority_deleted_items\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the136 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the136);
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator')`;
   const OP = JSON.stringify({ name: "upgrade-op", via: "open-brain", scope: "write" });
-  const thought = async (content: string) => String((await sql`INSERT INTO thoughts (content) VALUES (${content}) RETURNING id`)[0].id);
   const entity = async (name: string) => String((await sql`INSERT INTO ob1_entities (entity_type, name, normalized_name) VALUES ('tool', ${name}, lower(${name})) RETURNING id`)[0].id);
   const put = async (kind: string, key: string, level: number) =>
     ((await sql`SELECT assert_priority(${kind}, ${key}, ${level}::int, NULL, NULL, NULL, NULL, NULL, false, (${OP}::text)::jsonb) AS r`)[0] as { r: { assertion: { id: string } } }).r.assertion.id;
-  const reason = async (id: string) => ((await sql`SELECT close_reason FROM priority_assertions WHERE id = ${id}::uuid`)[0] as { close_reason: string | null }).close_reason;
   const drift = async () => Number((await sql`SELECT count(*)::int AS n FROM ob1_priority_projection_drift()`)[0].n);
 
   // At 133: a thought deleted and an entity merged away, each leaving an open statement; a living thought's.
-  const doomed = await thought("upgrade 136: a note deleted at 133"), living = await thought("upgrade 136: a note that stays");
+  const doomed = await plainThought(sql, "upgrade 136: a note deleted at 133"), living = await plainThought(sql, "upgrade 136: a note that stays");
   const onDoomed = await put("thought", doomed, 4), onLiving = await put("thought", living, 2);
   const s133 = await entity("upgrade 136 survivor"), l133 = await entity("upgrade 136 loser");
   const onL133 = await put("entity", l133, 3);
   await sql`SELECT delete_thought(${doomed}::uuid, (${OP}::text)::jsonb)`;
   await sql`SELECT merge_entities(${s133}::uuid, ${l133}::uuid)`;
-  const at133 = [await reason(onDoomed), await reason(onL133)];
+  const at133 = [await closeReasonOf(sql, onDoomed), await closeReasonOf(sql, onL133)];
 
   // A role granted the extraction group before 136 (DELETE on ob1_entities), which the file grants what closing takes.
   await sql.unsafe(`CREATE ROLE ob1_upgrade_136_extraction NOLOGIN; GRANT DELETE ON ob1_entities TO ob1_upgrade_136_extraction`);
@@ -6062,22 +5802,22 @@ console.log("\n[20ca] Migration 136: onto a populated brain at the file before i
   const without = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the136 }).then(() => "applied", (e: Error) => e.message);
   await sql`ALTER FUNCTION ob1_priority_lock_key_away(text, text) RENAME TO ob1_priority_lock_key`;
   const made = async () => (await sql`SELECT to_regprocedure('ob1_close_orphan_priorities()') IS NOT NULL AS m`)[0].m as boolean;
-  assert(/^migration 136 needs 133 \(ob1_priority_lock_key\); this schema lacks it/.test(without) && !(await made()) && await reason(onDoomed) === null,
+  assert(/^migration 136 needs 133 \(ob1_priority_lock_key\); this schema lacks it/.test(without) && !(await made()) && await closeReasonOf(sql, onDoomed) === null,
     `without 133's ob1_priority_lock_key the file is refused by name; nothing made, nothing closed (${without.slice(0, 80)})`);
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the136 });
-  assert(JSON.stringify(at133) === "[null,null]" && await reason(onDoomed) === "deleted" && await reason(onL133) === "deleted" && await reason(onLiving) === null && await drift() === 0,
+  assert(JSON.stringify(at133) === "[null,null]" && await closeReasonOf(sql, onDoomed) === "deleted" && await closeReasonOf(sql, onL133) === "deleted" && await closeReasonOf(sql, onLiving) === null && await drift() === 0,
     `applied: the statements a thought deleted and an entity merged away at 133 left open close as deleted; a living thought's stays open; no drift (at 133: ${JSON.stringify(at133)})`);
   assert(!closesBefore && await closes(), `the file grants a role holding DELETE on ob1_entities (the extraction group's) what closing takes`);
   await sql.unsafe(`DROP OWNED BY ob1_upgrade_136_extraction; DROP ROLE ob1_upgrade_136_extraction`);
 
   // After it: a delete_thought closes its thought's; a merge restates the loser's on the survivor.
-  const later = await thought("upgrade 136: a note deleted after"), onLater = await put("thought", later, 5);
+  const later = await plainThought(sql, "upgrade 136: a note deleted after"), onLater = await put("thought", later, 5);
   await sql`SELECT delete_thought(${later}::uuid, (${OP}::text)::jsonb)`;
   const s = await entity("upgrade 136 survivor two"), l = await entity("upgrade 136 loser two"), onL = await put("entity", l, 4);
   const merged = ((await sql`SELECT merge_entities(${s}::uuid, ${l}::uuid) AS r`)[0] as { r: { priorities_moved: number } }).r;
   const onS = (await sql`SELECT level FROM priority_assertions WHERE item_kind = 'entity' AND item_key = ${s} AND closed_at IS NULL`) as { level: number }[];
-  assert(await reason(onLater) === "deleted" && merged.priorities_moved === 1 && await reason(onL) === "replaced" && onS.length === 1 && onS[0].level === 4 && await drift() === 0,
+  assert(await closeReasonOf(sql, onLater) === "deleted" && merged.priorities_moved === 1 && await closeReasonOf(sql, onL) === "replaced" && onS.length === 1 && onS[0].level === 4 && await drift() === 0,
     `after it a delete_thought closes its thought's statement as deleted, and a merge restates the loser's on the survivor (${JSON.stringify(merged)})`);
 
   // A role holding the capture and server groups alone deletes as before, on Postgres's own privileges; the sweep closes
@@ -6089,7 +5829,7 @@ console.log("\n[20ca] Migration 136: onto a populated brain at the file before i
   const present136 = new Set(((await sql.unsafe(grantPresenceSql(grantedObjects(["capture", "server"])))) as { name: string; present: boolean }[])
     .filter((r) => r.present).map((r) => r.name));
   for (const st of grantStatements(ROLE, { groups: ["capture", "server"], present: present136 })) await sql.unsafe(st);
-  const byRole = await thought("upgrade 136: deleted by a role without the priority grants"), onByRole = await put("thought", byRole, 2);
+  const byRole = await plainThought(sql, "upgrade 136: deleted by a role without the priority grants"), onByRole = await put("thought", byRole, 2);
   let roleDelete = "";
   try {
     await sql.begin(async (tx) => {
@@ -6097,9 +5837,9 @@ console.log("\n[20ca] Migration 136: onto a populated brain at the file before i
       roleDelete = String(((await tx`SELECT delete_thought(${byRole}::uuid, (${OP}::text)::jsonb) AS r`)[0] as { r: { ok: boolean } }).r.ok);
     });
   } catch (e) { roleDelete = `raised: ${(e as Error).message.split("\n")[0]}`; }
-  const leftOpen = await reason(onByRole);
+  const leftOpen = await closeReasonOf(sql, onByRole);
   const swept = (await sql`SELECT * FROM ob1_close_orphan_priorities()`)[0] as { thoughts_closed: number };
-  assert(roleDelete === "true" && leftOpen === null && swept.thoughts_closed === 1 && await reason(onByRole) === "deleted",
+  assert(roleDelete === "true" && leftOpen === null && swept.thoughts_closed === 1 && await closeReasonOf(sql, onByRole) === "deleted",
     `a role without the priority grants deletes a thought as before, its statement left open; the sweep closes it (${roleDelete}, ${JSON.stringify(swept)})`);
   await sql.unsafe(`DROP OWNED BY ${ROLE}; DROP ROLE ${ROLE}`);
 
@@ -6107,16 +5847,14 @@ console.log("\n[20ca] Migration 136: onto a populated brain at the file before i
   const closed = async () => Number((await sql`SELECT count(*)::int AS n FROM priority_assertions WHERE closed_at IS NOT NULL`)[0].n);
   const closedBefore = await closed();
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the136 });
-  assert(await closed() === closedBefore && await reason(onLiving) === null, `a re-apply is a no-op: nothing more closed (${closedBefore})`);
+  assert(await closed() === closedBefore && await closeReasonOf(sql, onLiving) === null, `a re-apply is a no-op: nothing more closed (${closedBefore})`);
   await sql.close();
 }
 
 console.log("\n[20cb] Migration 137: onto a populated brain at the file before it — refused by name without 129's ten-argument agenda, nothing replaced; then applied: of two Mediums tied at 2.2, the one blocking 5 open tickets comes before the one blocking 3 whose key sorts first, under a nine-argument call too; a re-apply a no-op (SMD-4264)");
 {
   const the137 = MIGRATIONS.find((f) => /^\d{3}_agenda_unblocks_order\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the137 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the137);
   const W = { name: "upgrade-op", via: "open-brain", scope: "write" };
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator')`;
   const ticket = async (issue: string, blockedBy: string | null) => {
@@ -6138,21 +5876,20 @@ console.log("\n[20cb] Migration 137: onto a populated brain at the file before i
     ? await sql`SELECT agenda('{"project": "Upgrade 137"}'::jsonb, NULL, 100, false, false, false, NULL, '2027-03-10T15:00:00Z', false) AS a`
     : await sql`SELECT agenda('{"project": "Upgrade 137"}'::jsonb, NULL, 100, false, false, false, NULL, '2027-03-10T15:00:00Z', false, 'priority') AS a`)[0] as { a: A }).a;
   const keys = (a: A) => a.items.map((i) => `${i.key}:${i.effective}:${i.unblocks}`).join(" ");
-  const body = async () => String((await sql`SELECT prosrc FROM pg_proc WHERE proname = 'agenda' AND pronargs = 10`)[0]?.prosrc ?? "");
-  const before = await read(10), bodyBefore = await body();
+  const before = await read(10), bodyBefore = await agendaBody(sql);
 
   // Without 129's ten-argument agenda: refused by name, nothing replaced.
   await sql`ALTER FUNCTION agenda(jsonb, jsonb, int, boolean, boolean, boolean, jsonb, timestamptz, boolean, text) RENAME TO agenda_away`;
   const without = await applyMigrations(URL_, { ...OPTS, only: (f) => f === the137 }).then(() => "applied", (e: Error) => e.message);
   const made = Number((await sql`SELECT count(*)::int AS c FROM pg_proc WHERE proname = 'agenda' AND pronargs = 10`)[0].c);
   await sql`ALTER FUNCTION agenda_away(jsonb, jsonb, int, boolean, boolean, boolean, jsonb, timestamptz, boolean, text) RENAME TO agenda`;
-  assert(/^migration 137 needs 034, 068, 115, 122, 123 and 129 \(.*the ten-argument agenda\); this schema lacks one/.test(without) && made === 0 && await body() === bodyBefore,
+  assert(/^migration 137 needs 034, 068, 115, 122, 123 and 129 \(.*the ten-argument agenda\); this schema lacks one/.test(without) && made === 0 && await agendaBody(sql) === bodyBefore,
     `without 129's ten-argument agenda the file is refused by name, nothing replaced (${without.slice(0, 90)} | ${made})`);
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the137 });
   const after = await read(10), afterNine = await read(9);
   assert(keys(before) === "SMD-9741:2.2:3 SMD-9742:2.2:5" && keys(after) === "SMD-9742:2.2:5 SMD-9741:2.2:3" && keys(afterNine) === keys(after)
-      && /COALESCE\(\(k\.s->>'unblocks'\)::int, 0\) DESC/.test(await body()) && !/COALESCE\(\(k\.s->>'unblocks'\)::int, 0\) DESC/.test(bodyBefore),
+      && /COALESCE\(\(k\.s->>'unblocks'\)::int, 0\) DESC/.test(await agendaBody(sql)) && !/COALESCE\(\(k\.s->>'unblocks'\)::int, 0\) DESC/.test(bodyBefore),
     `applied: the tie at 2.2 goes to the one blocking 5, which key order put second; a nine-argument call the same (${keys(before)} → ${keys(after)} | ${keys(afterNine)})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the137 });
   assert(keys(await read(10)) === keys(after), "a re-apply is a no-op: the same read");
@@ -6162,9 +5899,7 @@ console.log("\n[20cb] Migration 137: onto a populated brain at the file before i
 console.log("\n[20cc] Migration 138: onto a populated brain at the file before it — refused by name without 133's ob1_priority_lock_key, nothing made; then applied: a key's two statements left open at 137 on a ticket and its row, a clear naming the ticket lists both, newest first, and names the ticket; a set closing two lists both; a set racing a delete that closed the key's statement replaces nothing, and a restatement of the one left open is unchanged; a re-apply a no-op (SMD-4238)");
 {
   const the138 = MIGRATIONS.find((f) => /^\d{3}_priority_replies_name_every_close\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the138 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the138);
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator')`;
   const OP = JSON.stringify({ name: "upgrade-op", via: "open-brain", scope: "write" });
   type Answer = { outcome: string; item?: { kind: string; key: string }; closed?: { id: string; item: { kind: string } }[]; assertion: { id: string } | null; replaced?: { id: string } | null };
@@ -6233,7 +5968,6 @@ console.log("\n[20cc] Migration 138: onto a populated brain at the file before i
       await other.close();
     }
   };
-  const reasonOf = async (id: string) => ((await sql`SELECT close_reason FROM priority_assertions WHERE id = ${id}::uuid`)[0] as { close_reason: string | null }).close_reason;
 
   // A delete racing a set (review pass 1): the delete's trigger closes the key's statement on the thought, and the set,
   // having read it open, waits on its row lock. Once the delete commits, the statement is no longer open: the set
@@ -6243,7 +5977,7 @@ console.log("\n[20cc] Migration 138: onto a populated brain at the file before i
   const raced = String((await sql`INSERT INTO thoughts (content) VALUES ('upgrade 138: a note deleted under a set') RETURNING id`)[0].id);
   const onRaced = (await put("thought", raced, 2)).assertion!.id;
   const raceAnswer = await underDelete(raced, () => put("thought", raced, 4), "the set");
-  const racedReason = await reasonOf(onRaced);
+  const racedReason = await closeReasonOf(sql, onRaced);
   assert(raceAnswer.outcome === "asserted" && raceAnswer.replaced === null && JSON.stringify(raceAnswer.closed) === "[]" && racedReason === "deleted",
     `a set racing a delete that closed the key's statement replaces nothing and lists nothing: the statement is the delete's, closed as deleted (${raceAnswer.outcome}, replaced ${JSON.stringify(raceAnswer.replaced ?? null)?.slice(0, 40)}, ${racedReason})`);
 
@@ -6255,7 +5989,7 @@ console.log("\n[20cc] Migration 138: onto a populated brain at the file before i
   const onTicket98 = (await put("ticket", "SMD-9998", 3)).assertion!.id;
   await raw("thought", row98, 5);
   const restated = await underDelete(row98, () => put("ticket", "SMD-9998", 3), "the restatement");
-  const ticketReason = await reasonOf(onTicket98);
+  const ticketReason = await closeReasonOf(sql, onTicket98);
   assert(restated.outcome === "unchanged" && restated.assertion?.id === onTicket98 && ticketReason === null,
     `a restatement racing a delete that closed the key's other statement in the pool is unchanged: the one left open says the same, and stays (${restated.outcome}, ${ticketReason})`);
 
@@ -6277,7 +6011,7 @@ console.log("\n[20cc] Migration 138: onto a populated brain at the file before i
            maker_name, maker_agent_id, maker_kind, maker_trust, maker_scope, maker_source, tier, clock_timestamp()
       FROM priority_assertions WHERE id = ${first96}::uuid`;
   const restated96 = await underDelete(row96, () => put("ticket", "SMD-9996", 3), "the restatement of the newest");
-  const ticket96Reason = await reasonOf(onTicket96);
+  const ticket96Reason = await closeReasonOf(sql, onTicket96);
   assert(restated96.outcome === "unchanged" && restated96.assertion?.id === onTicket96 && ticket96Reason === null,
     `a restatement racing a delete of the key's older statement in the pool is unchanged too: every open one is locked before the count (${restated96.outcome}, ${ticket96Reason})`);
 
@@ -6292,9 +6026,7 @@ console.log("\n[20cc] Migration 138: onto a populated brain at the file before i
 console.log("\n[20cd] Migration 140: onto a populated brain at the file before it — refused by name without 115's ob1_work_claims_in_the_way, nothing made; then applied: the built-in cap 50, an operator sets a cap of 1, a holder's second live claim refused CLAIM_LIMIT while its renewal is taken; two new claims by one holder racing under the per-holder lock, only one taken; a re-apply a no-op (SMD-3606)");
 {
   const the140 = MIGRATIONS.find((f) => /^\d{3}_work_claim_cap\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the140 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the140);
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('cap-op', 'operator'), ('cap-holder', 'agent')`;
   const idOf = async (label: string) => String((await sql`SELECT canonical_agent_id AS id FROM ob1_agents WHERE label = ${label}`)[0].id);
   // The actor envelope carries the key's agent id, as the server resolves and passes it (050): the operator check and the
@@ -6364,30 +6096,26 @@ console.log("\n[20cd] Migration 140: onto a populated brain at the file before i
 console.log("\n[20ce] Migration 141: onto a populated brain at the file before it — refused by name without 136's ob1_priority_can_close, nothing made; then applied: an extraction's prune spares an entity with an open statement (at the file before, the same prune closed one as deleted); a merge waits on the lock of an item whose due reference names the loser while another session writes there, then restates both statements to name the survivor, and on a ticket's pool restates one written on its other row; a merge with nothing to move takes no advisory lock; a re-apply a no-op (SMD-4241)");
 {
   const the141 = MIGRATIONS.find((f) => /^\d{3}_entity_priorities_follow\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the141 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the141);
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator'), ('upgrade-bot', 'agent')`;
   const OP = JSON.stringify({ name: "upgrade-op", via: "open-brain", scope: "write" });
   const BOT = JSON.stringify({ name: "upgrade-bot", via: "open-brain", scope: "write" });
   type Answer = { outcome: string; assertion: { id: string } | null };
-  const thought = async (content: string) => String((await sql`INSERT INTO thoughts (content) VALUES (${content}) RETURNING id`)[0].id);
   const extract = async (id: string, names: string[]) =>
     ((await sql`SELECT record_thought_entities(${id}::uuid, 'extract:upgrade', (${JSON.stringify(names.map((name) => ({ name, type: "tool", confidence: 0.9 })))}::text)::jsonb, '[]'::jsonb, NULL, NULL) AS r`)[0] as { r: { pruned_entities: number } }).r;
   const idOf = async (name: string) => String((await sql`SELECT id FROM ob1_entities WHERE entity_type = 'tool' AND normalized_name = normalize_entity_name(${name})`)[0]?.id ?? "");
   const put = async (kind: string, key: string, level: number, actor: string, ref: string | null = null) =>
     ((await sql`SELECT assert_priority(${kind}, ${key}, ${level}::int, NULL, NULL, ${ref ? "entity" : null}, ${ref}, NULL, false, (${actor}::text)::jsonb) AS r`)[0] as { r: Answer }).r;
-  const reasonOf = async (id: string) => ((await sql`SELECT close_reason FROM priority_assertions WHERE id = ${id}::uuid`)[0] as { close_reason: string | null }).close_reason;
   const exists = async (id: string) => Number((await sql`SELECT count(*)::int AS n FROM ob1_entities WHERE id = ${id}::uuid`)[0].n) === 1;
   const ent = async (name: string) => String((await sql`INSERT INTO ob1_entities (entity_type, name, normalized_name) VALUES ('tool', ${name}, ${name.toLowerCase()}) RETURNING id`)[0].id);
 
   // Before 141: the thought's next extraction names the entity no more, and the prune closes its statement as deleted.
-  const tBefore = await thought("upgrade 141: Halyard before it");
+  const tBefore = await plainThought(sql, "upgrade 141: Halyard before it");
   await extract(tBefore, ["Upgrade Halyard"]);
   const halyard = await idOf("Upgrade Halyard");
   const onHalyard = (await put("entity", halyard, 3, OP)).assertion!.id;
   const prunedBefore = await extract(tBefore, []);
-  const before141 = { pruned: prunedBefore.pruned_entities, gone: !(await exists(halyard)), reason: await reasonOf(onHalyard) };
+  const before141 = { pruned: prunedBefore.pruned_entities, gone: !(await exists(halyard)), reason: await closeReasonOf(sql, onHalyard) };
 
   // Without 136's ob1_priority_can_close: refused by name, nothing made.
   await sql`ALTER FUNCTION ob1_priority_can_close() RENAME TO ob1_priority_can_close_away`;
@@ -6399,13 +6127,13 @@ console.log("\n[20ce] Migration 141: onto a populated brain at the file before i
 
   // Applied: the same prune spares an entity with an open statement.
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the141 });
-  const tAfter = await thought("upgrade 141: Bowline at 141");
+  const tAfter = await plainThought(sql, "upgrade 141: Bowline at 141");
   await extract(tAfter, ["Upgrade Bowline"]);
   const bowline = await idOf("Upgrade Bowline");
   const onBowline = (await put("entity", bowline, 3, OP)).assertion!.id;
   const prunedAfter = await extract(tAfter, []);
   assert(before141.pruned === 1 && before141.gone && before141.reason === "deleted" && await made()
-         && prunedAfter.pruned_entities === 0 && await exists(bowline) && await reasonOf(onBowline) === null,
+         && prunedAfter.pruned_entities === 0 && await exists(bowline) && await closeReasonOf(sql, onBowline) === null,
     `applied: the prune spares the entity with an open statement, which stays open (before 141 it pruned one and closed its statement as deleted: ${JSON.stringify(before141)})`);
 
   // A merge beside a writer on an item whose due reference names the loser: the writer holds that item's priority lock,
@@ -6413,7 +6141,7 @@ console.log("\n[20ce] Migration 141: onto a populated brain at the file before i
   // its own backend's pid, never by timing — and, once the writer commits, restates both to name the survivor.
   const S = await ent("Upgrade Survivor");
   const L = await ent("Upgrade Loser");
-  const due = await thought("upgrade 141: due when the loser is");
+  const due = await plainThought(sql, "upgrade 141: due when the loser is");
   const onDue = (await put("thought", due, 3, OP, L)).assertion!.id;
   const mergePid = Number((await sql`SELECT pg_backend_pid() AS p`)[0].p);
   const other = new SQL({ url: URL_, max: 1 });
@@ -6436,7 +6164,7 @@ console.log("\n[20ce] Migration 141: onto a populated brain at the file before i
   }
   const answer = await merged;
   const openOnDue = (await sql`SELECT maker_name, due_ref_key FROM priority_assertions WHERE item_kind = 'thought' AND item_key = ${due} AND closed_at IS NULL ORDER BY maker_name`) as { maker_name: string; due_ref_key: string }[];
-  assert(answer.ok === true && answer.priority_refs_moved === 2 && await reasonOf(onDue) === "replaced" && await reasonOf(botId) === "replaced"
+  assert(answer.ok === true && answer.priority_refs_moved === 2 && await closeReasonOf(sql, onDue) === "replaced" && await closeReasonOf(sql, botId) === "replaced"
          && openOnDue.length === 2 && openOnDue.every((r) => r.due_ref_key === S),
     `a merge waits on the lock of an item whose due reference names the loser, then restates both statements there, the one written under the lock too, to name the survivor (${JSON.stringify(answer)})`);
 
@@ -6481,7 +6209,7 @@ console.log("\n[20ce] Migration 141: onto a populated brain at the file before i
 
   // A merge with nothing to move takes no advisory lock (review pass 3: the gate's merges share one transaction, and
   // their locks piled up one per entity until the shared lock table ran out); one with a statement to move takes them.
-  // Counted on Postgres, in the merge's own transaction (PGlite's pg_locks lists none).
+  // Counted on Postgres, in the merge's own transaction (written when test-schema ran on PGlite, whose pg_locks gave no pid).
   const sBare = await ent("Upgrade survivor bare"), lBare = await ent("Upgrade loser bare");
   const sHeld = await ent("Upgrade survivor held"), lHeld = await ent("Upgrade loser held");
   await put("entity", lHeld, 2, OP);
@@ -6495,7 +6223,7 @@ console.log("\n[20ce] Migration 141: onto a populated brain at the file before i
   // A re-apply is a no-op: the prune still spares the entity.
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the141 });
   await sql`SELECT prune_orphan_entities()`;
-  assert(await exists(bowline) && await reasonOf(onBowline) === null,
+  assert(await exists(bowline) && await closeReasonOf(sql, onBowline) === null,
     `a re-apply is a no-op: prune_orphan_entities still spares the entity with an open statement`);
   await sql.close();
 }
@@ -6503,9 +6231,7 @@ console.log("\n[20ce] Migration 141: onto a populated brain at the file before i
 console.log("\n[20cf] Migration 142: onto a populated brain at the file before it — refused by name without 122's ob1_item_settled, nothing made; then applied: the scan finds the disagreement a statement written at the file before left, one pending finding, and a second scan none new; a role holding the priority group before 142 gains its grant on priority_findings; a re-apply a no-op (SMD-3671)");
 {
   const the142 = MIGRATIONS.find((f) => /^\d{3}_priority_findings\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the142 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the142);
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator')`;
   const OP = JSON.stringify({ name: "upgrade-op", via: "open-brain", scope: "write" });
   // Before 142: a note the operator states 4 on and its source 1, two tiers apart.
@@ -6546,9 +6272,7 @@ console.log("\n[20cf] Migration 142: onto a populated brain at the file before i
 console.log("\n[20cg] Migration 139: onto a populated brain at the file before it — refused by name without 067's rebuild_derived, nothing made; then applied: a role that writes thoughts reads the ledger; a thought captured and edited at 138 forgotten, every event of it redacted with its actor kept, the text refused on its way back; while a forget runs, a capture of an earlier text waits on its fingerprint lock, then is refused OB005; an edit that commits while the forget waits on the row gives its text to the ledger, refused after; a priority writer holding the item's lock is waited for; a close decision in flight is waited for, its copied reason blanked; a re-apply a no-op (SMD-1723)");
 {
   const the139 = MIGRATIONS.find((f) => /^\d{3}_forget_thought\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the139 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the139);
   const SECRET = "upgrade 139: the door code is 2468";
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator')`;
   const ACT = JSON.stringify({ name: "upgrade-op", scope: "write" });
@@ -6693,9 +6417,7 @@ console.log("\n[20cg] Migration 139: onto a populated brain at the file before i
 console.log("\n[20ch] Migration 143: onto a populated brain at the file before it — refused by name without 115's ob1_work_claim_text, the eight-argument form not made; then applied: list_work_claims pages with the after-cursor, each claim once to the end, remaining counting down; a partial cursor refused; a re-apply a no-op (SMD-3606)");
 {
   const the143 = MIGRATIONS.find((f) => /^\d{3}_work_claims_cursor\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the143 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the143);
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('cur-holder', 'agent')`;
   const hid = String((await sql`SELECT canonical_agent_id AS id FROM ob1_agents WHERE label = 'cur-holder'`)[0].id);
   const H = JSON.stringify({ name: "cur-holder", agent_id: hid });
@@ -6746,9 +6468,7 @@ console.log("\n[20ch] Migration 143: onto a populated brain at the file before i
 console.log("\n[20ci] Migration 144: onto a populated brain at the file before it — refused by name without 139's forget_thought, nothing changed; then applied: forget_thought its owner's, EXECUTE no longer PUBLIC's but carried to the role 139's function was granted to; a role holding a plain --grant, refused at 142 for want of the stores' privileges, forgets a thought at 144; a replay's setting the role set first is not carried in, and is its own again after; a re-apply a no-op (SMD-1723)");
 {
   const the144 = MIGRATIONS.find((f) => /^\d{3}_forget_thought_definer\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the144 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the144);
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-144-op', 'operator')`;
   const ACT = JSON.stringify({ name: "upgrade-144-op", scope: "write" });
   const thought = async (content: string) => {
@@ -6759,7 +6479,7 @@ console.log("\n[20ci] Migration 144: onto a populated brain at the file before i
     });
     return id;
   };
-  // Roles made at 142: one granted every group a plain migrate.ts --grant issues (the objects there), one that may
+  // Roles made at 142: one granted every group (the objects there, so none of 180's runs group), one that may
   // delete a thought, one that may only read.
   const ROLE = "ob1_upgrade_144_granted";
   await sql.unsafe(`CREATE ROLE ${ROLE} NOLOGIN; GRANT USAGE ON SCHEMA public TO ${ROLE};
@@ -6831,9 +6551,7 @@ console.log("\n[20ci] Migration 144: onto a populated brain at the file before i
 console.log("\n[20cj] Migration 145: onto a populated brain at the file before it — refused by name without 115's ob1_work_claim_actor, release_holder_claims not made; then applied: an operator ends every live claim one holder holds with the reason, counted and named; an agent key refused NOT_OPERATOR, nothing more released; a re-apply a no-op (SMD-3606)");
 {
   const the145 = MIGRATIONS.find((f) => /^\d{3}_release_holder_claims\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the145 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the145);
   await sql`SELECT set_agent_kind('up-op', 'operator')`;
   await sql`SELECT set_agent_kind('up-h', 'agent')`;
   const opid = String((await sql`SELECT canonical_agent_id AS id FROM ob1_agents WHERE label = 'up-op'`)[0].id);
@@ -6873,9 +6591,7 @@ console.log("\n[20cj] Migration 145: onto a populated brain at the file before i
 console.log("\n[20ck] Migration 148: onto a populated brain at the file before it — a re-tag that came out the same records nothing there; refused by name without 063's derivations.stale_since, update_thought left as it was; then applied: the same re-tag records the tags' row, and settles it once marked stale, with no event; a re-apply a no-op (SMD-2298)");
 {
   const the148 = MIGRATIONS.find((f) => /^\d{3}_update_thought_settles_tags\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the148 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the148);
   const id = String((await sql`SELECT (upsert_thought(${"[20ck] a tagged thought on the release train"}, ${JSON.stringify({ metadata: { type: "note", topics: ["alpha"] } })}::text::jsonb))->>'id' AS id`)[0].id);
   const LINEAGE = JSON.stringify({ metadata: { deterministic: false, model: "up-m1", prompt_version: 1, prompt_hash: "h1", temperature: 0 } });
   const SAME = JSON.stringify({ type: "note", topics: ["alpha"] });
@@ -6917,9 +6633,7 @@ console.log("\n[20ck] Migration 148: onto a populated brain at the file before i
 console.log("\n[20cl] Migration 149: onto a populated brain at the file before it — refused by name without 068's ob1_superseded_by, thought_validity not made; then applied: the brain's own thoughts read, a superseded one superseded, a contested one contested, an untouched one unchallenged; a re-apply a no-op (SMD-3887)");
 {
   const the149 = MIGRATIONS.find((f) => /^\d{3}_thought_validity\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the149 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the149);
   const ins = async (content: string) => String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, '{}'::jsonb) RETURNING id`)[0].id);
   const older = await ins("up-149 older"), newer = await ins("up-149 newer"), plain = await ins("up-149 plain");
   const doubted = await ins("up-149 doubted"), doubter = await ins("up-149 doubter");
@@ -6952,9 +6666,7 @@ console.log("\n[20cl] Migration 149: onto a populated brain at the file before i
 console.log("\n[20cm] Migration 150: onto a populated brain at the file before it — a stale tags row there is marked alone though a retag key is recorded; refused by name without 016's requeue_thought_work, rebuild_derived left as it was; then applied: the stale tags row is requeued under the recorded key; a re-apply a no-op (SMD-2298)");
 {
   const the150 = MIGRATIONS.find((f) => /^\d{3}_rebuild_requeues_tags\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the150 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the150);
   const KEY = "retag:up-m1@p1";
   await sql`INSERT INTO ob1_config (key, value) VALUES ('retag_key', ${KEY})`;
   const LINEAGE = JSON.stringify({ metadata: { deterministic: false, model: "up-m1", prompt_version: 1, prompt_hash: "h1", temperature: 0 } });
@@ -7001,13 +6713,9 @@ console.log("\n[20cn] Migration 151: onto a populated brain at the file before i
 {
   const the151 = MIGRATIONS.find((f) => /^\d{3}_settled_parts\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   const NUM = the151.slice(0, 3);
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the151 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const thought = async (content: string) => String((await sql`INSERT INTO thoughts (content, content_fingerprint) VALUES (${content}, content_fingerprint_of(${content})) RETURNING id`)[0].id);
-  const fp = async (id: string) => String((await sql`SELECT content_fingerprint_of(content) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
-  const O = await thought("upgrade 151: the plan is to ship the importer by Friday");
-  const N = await thought("upgrade 151: the importer shipped on Thursday");
+  const sql = await brainBefore(the151);
+  const O = await thoughtWithFingerprint(sql, "upgrade 151: the plan is to ship the importer by Friday");
+  const N = await thoughtWithFingerprint(sql, "upgrade 151: the importer shipped on Thursday");
   const KEY = "consolidate:stub@p4d5";
   const pid = String((await sql`SELECT record_supersession_proposal(${O}::uuid, ${N}::uuid, 'newer_supersedes_older', 0.9, 'the plan is done', 0.8, ${KEY}, NULL, NULL, NULL, '{"deterministic": false, "model": "stub"}'::jsonb) AS id`)[0].id);
   const REVIEWER = "ob1_upgrade_151_reviewer", PASS = "ob1_upgrade_151_pass", READER = "ob1_upgrade_151_reader";
@@ -7057,7 +6765,7 @@ console.log("\n[20cn] Migration 151: onto a populated brain at the file before i
   // A part beside the proposal on the same pair, accepted: no pointer written, the proposal still pending.
   const RECIPE = `{"deterministic": false, "model": "stub"}`;
   const record = async (statement: string, shown: string, word: string) =>
-    String(((await sql`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', ${statement}, ${shown}, ${word}, 'the later note reports it done', ${KEY}, ${await fp(O)}, ${await fp(N)}, (${RECIPE}::text)::jsonb) AS r`)[0].r as { action: string; id: string }).id);
+    String(((await sql`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', ${statement}, ${shown}, ${word}, 'the later note reports it done', ${KEY}, ${await fingerprintOfContent(sql, O)}, ${await fingerprintOfContent(sql, N)}, (${RECIPE}::text)::jsonb) AS r`)[0].r as { action: string; id: string }).id);
   const part = await record("ship the importer by Friday", "the importer shipped on Thursday", "implements");
   // The reviewer says the status it read: another is refused, the row's own is not.
   const misread = (await sql`SELECT review_settled_part(${part}::uuid, 'accept', 'right', '{"name": "upgrade-151-op"}'::jsonb, false, 'stale') AS r`)[0].r as { ok: boolean; error?: string; status?: string };
@@ -7115,16 +6823,6 @@ console.log("\n[20cn] Migration 151: onto a populated brain at the file before i
   const NO_PART = "00000000-0000-4000-8000-000000000148";  // for a write that answered no id: a failed row, not a throw
   type Decided = { ok: boolean; error?: string; status?: string };
   type Written = { ok: boolean; action?: string; id?: string; replaced?: string | null; error?: string; older_edited?: boolean; newer_edited?: boolean };
-  const waitOf = async (answered: Promise<unknown>): Promise<string> => {
-    let done = false;
-    void answered.then(() => { done = true; }, () => { done = true; });
-    for (let i = 0; i < 600 && !done; i++) {
-      const w = (await sql`SELECT wait_event_type AS t, wait_event AS e FROM pg_stat_activity WHERE pid = ${thirdPid}`)[0] as { t: string | null; e: string | null } | undefined;
-      if (w?.t === "Lock") return String(w.e);
-      await Bun.sleep(20);
-    }
-    return done ? "answered without waiting" : "never seen waiting";
-  };
   // (1) The supersession lock first, then the row: while the lock is held elsewhere the decision waits on it, and the
   // part's row is free for another session to lock. Taken the other way round, the row would be held across the wait,
   // which is the order 036 took out of a proposal's review (a delete's cascade waits on that row holding the lock).
@@ -7133,7 +6831,7 @@ console.log("\n[20cn] Migration 151: onto a populated brain at the file before i
   await other.begin(async (held) => {
     await held`SELECT pg_advisory_xact_lock(hashtext('ob1:supersession-review'))`;
     decided = (async () => (await third`SELECT review_settled_part(${lockedPart}::uuid, 'reject', 'behind the lock', '{"name": "upgrade-151-op"}'::jsonb) AS r`)[0].r as Decided)();
-    waitedOn = await waitOf(decided);
+    waitedOn = await lockWaitOf(sql, thirdPid, decided);
     rowWhileWaiting = await sql`SELECT 1 FROM settled_parts WHERE id = ${lockedPart}::uuid FOR UPDATE NOWAIT`.then(() => "free", (e: { errno?: string; message: string }) => `held (${e.errno ?? e.message.slice(0, 40)})`);
   });
   const afterLock = await decided;
@@ -7144,9 +6842,9 @@ console.log("\n[20cn] Migration 151: onto a populated brain at the file before i
   await sql`UPDATE settled_parts SET status = 'stale' WHERE id = ${racedPart}::uuid`;
   let waitedOnRow = "", racedAgain: Written = { ok: false }, raced: Promise<Decided> = Promise.resolve({ ok: false });
   await other.begin(async (held) => {
-    racedAgain = (await held`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', 'a statement judged again under a decision', 'other words', 'resolves', 'judged again', ${KEY}, ${await fp(O)}, ${await fp(N)}, (${RECIPE}::text)::jsonb) AS r`)[0].r as Written;
+    racedAgain = (await held`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', 'a statement judged again under a decision', 'other words', 'resolves', 'judged again', ${KEY}, ${await fingerprintOfContent(sql, O)}, ${await fingerprintOfContent(sql, N)}, (${RECIPE}::text)::jsonb) AS r`)[0].r as Written;
     raced = (async () => (await third`SELECT review_settled_part(${racedPart}::uuid, 'accept', 'on what was read', '{"name": "upgrade-151-op"}'::jsonb, true, 'stale') AS r`)[0].r as Decided)();
-    waitedOnRow = await waitOf(raced);
+    waitedOnRow = await lockWaitOf(sql, thirdPid, raced);
   });
   const afterRow = await raced;
   const racedNow = (await sql`SELECT status, word, reviewed_at FROM settled_parts WHERE id = ${String(racedAgain.id ?? NO_PART)}::uuid`)[0] as { status: string; word: string; reviewed_at: Date | null } | undefined;
@@ -7158,7 +6856,7 @@ console.log("\n[20cn] Migration 151: onto a populated brain at the file before i
   await other.begin(async (held) => {
     await held`UPDATE settled_parts SET status = 'rejected', reviewed_at = clock_timestamp(), review_note = 'by hand' WHERE id = ${handPart}::uuid`;
     repeated = (async () => (await third`SELECT review_settled_part(${handPart}::uuid, 'reject', 'through the function', '{"name": "upgrade-151-op"}'::jsonb) AS r`)[0].r as Decided)();
-    waitedOnHand = await waitOf(repeated);
+    waitedOnHand = await lockWaitOf(sql, thirdPid, repeated);
   });
   const afterHand = await repeated;
   const handNote = String((await sql`SELECT review_note FROM settled_parts WHERE id = ${handPart}::uuid`)[0].review_note);
@@ -7170,9 +6868,9 @@ console.log("\n[20cn] Migration 151: onto a populated brain at the file before i
   const stoodPart = await record("a statement that stands under a delete by hand", "words that show it", "updates");
   let stoodAnswer: Written = { ok: false }, waitedOnStands = "", deleting: Promise<number> = Promise.resolve(-1);
   await other.begin(async (held) => {
-    stoodAnswer = (await held`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', 'a statement that stands under a delete by hand', 'other words', 'resolves', 'judged again', ${KEY}, ${await fp(O)}, ${await fp(N)}, (${RECIPE}::text)::jsonb) AS r`)[0].r as Written;
+    stoodAnswer = (await held`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', 'a statement that stands under a delete by hand', 'other words', 'resolves', 'judged again', ${KEY}, ${await fingerprintOfContent(sql, O)}, ${await fingerprintOfContent(sql, N)}, (${RECIPE}::text)::jsonb) AS r`)[0].r as Written;
     deleting = (async () => (await third`DELETE FROM settled_parts WHERE id = ${stoodPart}::uuid RETURNING 1 AS gone`).length)();
-    waitedOnStands = await waitOf(deleting);
+    waitedOnStands = await lockWaitOf(sql, thirdPid, deleting);
   });
   const deletedAfter = await deleting;
 
@@ -7185,7 +6883,7 @@ console.log("\n[20cn] Migration 151: onto a populated brain at the file before i
   // the lock, so it finds the part and sets it stale. Without the lock the rebuild could end first, and the part then
   // commit pending on a text no longer there with nothing queued to have the pair judged again (8 of 400 pairs,
   // review pass 3). A lock on the two thoughts' rows added nothing to that, and made the edit wait.
-  const [ofpHeld, nfpHeld] = [await fp(O), await fp(N)];
+  const [ofpHeld, nfpHeld] = [await fingerprintOfContent(sql, O), await fingerprintOfContent(sql, N)];
   const toO = moveTo(O, "upgrade 151: the plan was to ship the importer by Friday");
   let rowsUnderWrite = "", waitedOnWrite = "", heldPart = "", rebuildingO: Promise<{ ok: boolean; stale_parts: number }> = Promise.resolve({ ok: false, stale_parts: -1 });
   await other.begin(async (held) => {
@@ -7194,7 +6892,7 @@ console.log("\n[20cn] Migration 151: onto a populated brain at the file before i
     // Made only if the rows are free: an edit that waited here would wait for this transaction, which waits for it.
     if (rowsUnderWrite === "free") await sql`UPDATE thoughts SET content = ${toO.content}, content_fingerprint = content_fingerprint_of(${toO.content}) WHERE id = ${toO.id}::uuid`;
     rebuildingO = (async () => (await third`SELECT rebuild_derived(${toO.id}::uuid, 'edit') AS r`)[0].r as { ok: boolean; stale_parts: number })();
-    waitedOnWrite = await waitOf(rebuildingO);
+    waitedOnWrite = await lockWaitOf(sql, thirdPid, rebuildingO);
   });
   const rebuiltO = await rebuildingO;
   const heldNow = String((await sql`SELECT status FROM settled_parts WHERE id = ${heldPart}::uuid`)[0]?.status);
@@ -7202,13 +6900,13 @@ console.log("\n[20cn] Migration 151: onto a populated brain at the file before i
   // judgement of the text as it stands, which the edit is not yet, is made at once. The edit then commits, and the
   // part stands pending at the old text, as one recorded a moment before the edit would: an accept of it is refused
   // by its side, and the rebuild that follows the edit sets it stale.
-  const [ofpWas, nfpWas] = [await fp(O), await fp(N)];
+  const [ofpWas, nfpWas] = [await fingerprintOfContent(sql, O), await fingerprintOfContent(sql, N)];
   const toN = moveTo(N, "upgrade 151: the importer shipped on Tuesday");
   let waitedOnEdit = "", writing: Promise<Written> = Promise.resolve({ ok: false });
   await other.begin(async (held) => {
     await held`UPDATE thoughts SET content = ${toN.content}, content_fingerprint = content_fingerprint_of(${toN.content}) WHERE id = ${toN.id}::uuid`;
     writing = (async () => (await third`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', 'a statement judged under an edit', 'words that show it', 'updates', 'judged before the edit', ${KEY}, ${ofpWas}, ${nfpWas}, (${RECIPE}::text)::jsonb) AS r`)[0].r as Written)();
-    waitedOnEdit = await waitOf(writing);
+    waitedOnEdit = await lockWaitOf(sql, thirdPid, writing);
   });
   const written = await writing;
   const underEdit = String(written.id ?? NO_PART);
@@ -7225,7 +6923,7 @@ console.log("\n[20cn] Migration 151: onto a populated brain at the file before i
   await other.begin(async (held) => {
     await held`UPDATE settled_parts SET status = 'rejected', reviewed_at = clock_timestamp(), review_note = 'by hand' WHERE id = ${rebuildPart}::uuid`;
     rebuilding = (async () => (await third`SELECT rebuild_derived(${N}::uuid, 'edit') AS r`)[0].r as { ok: boolean; stale_parts: number })();
-    waitedOnPart = await waitOf(rebuilding);
+    waitedOnPart = await lockWaitOf(sql, thirdPid, rebuilding);
   });
   const rebuiltN = await rebuilding;
   const rebuildPartNow = String((await sql`SELECT status FROM settled_parts WHERE id = ${rebuildPart}::uuid`)[0].status);
@@ -7233,13 +6931,13 @@ console.log("\n[20cn] Migration 151: onto a populated brain at the file before i
   // it, with both thoughts' rows free to an edit; the newer text is edited meanwhile; the lock let go, the write reads
   // the text as the edit left it and is answered by its side. Read before the wait, the text would have been the old
   // one, and the judgement of it recorded.
-  const [ofpQ, nfpQ] = [await fp(O), await fp(N)];
+  const [ofpQ, nfpQ] = [await fingerprintOfContent(sql, O), await fingerprintOfContent(sql, N)];
   const toN4 = moveTo(N, "upgrade 151: the importer shipped on Saturday");
   let writeWaitedOn = "", thoughtsWhileWaiting = "", queued: Promise<Written> = Promise.resolve({ ok: true });
   await other.begin(async (held) => {
     await held`SELECT pg_advisory_xact_lock(hashtext('ob1:supersession-review'))`;
     queued = (async () => (await third`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', 'a statement written behind the lock', 'words that show it', 'updates', 'judged', ${KEY}, ${ofpQ}, ${nfpQ}, (${RECIPE}::text)::jsonb) AS r`)[0].r as Written)();
-    writeWaitedOn = await waitOf(queued);
+    writeWaitedOn = await lockWaitOf(sql, thirdPid, queued);
     thoughtsWhileWaiting = await sql`SELECT 1 FROM thoughts WHERE id IN (${O}::uuid, ${N}::uuid) FOR NO KEY UPDATE NOWAIT`.then(() => "free", (e: { errno?: string; message: string }) => `held (${e.errno ?? e.message.slice(0, 40)})`);
     if (thoughtsWhileWaiting === "free") await sql`UPDATE thoughts SET content = ${toN4.content}, content_fingerprint = content_fingerprint_of(${toN4.content}) WHERE id = ${toN4.id}::uuid`;
   });
@@ -7249,20 +6947,20 @@ console.log("\n[20cn] Migration 151: onto a populated brain at the file before i
   // behind a first not yet committed, and a second decision, of another part, behind a first. Taken shared, each would
   // run beside its like: nothing above would see it (a rebuild, a delete and a decision of the other kind would still
   // wait), the writes would no longer be single file, and two decisions would rest on the row's lock alone.
-  const [ofpFile, nfpFile] = [await fp(O), await fp(N)];
+  const [ofpFile, nfpFile] = [await fingerprintOfContent(sql, O), await fingerprintOfContent(sql, N)];
   const fileA = await record("a statement decided first of two", "words that show it", "updates");
   const fileB = await record("a statement decided second of two", "words that show it", "updates");
   let secondWriteWaitedOn = "", secondDecisionWaitedOn = "", secondWrite: Promise<Written> = Promise.resolve({ ok: false }), secondDecision: Promise<Decided> = Promise.resolve({ ok: false });
   await other.begin(async (held) => {
     await held`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', 'a statement written first of two', 'words that show it', 'updates', 'judged', ${KEY}, ${ofpFile}, ${nfpFile}, (${RECIPE}::text)::jsonb) AS r`;
     secondWrite = (async () => (await third`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', 'a statement written second of two', 'words that show it', 'updates', 'judged', ${KEY}, ${ofpFile}, ${nfpFile}, (${RECIPE}::text)::jsonb) AS r`)[0].r as Written)();
-    secondWriteWaitedOn = await waitOf(secondWrite);
+    secondWriteWaitedOn = await lockWaitOf(sql, thirdPid, secondWrite);
   });
   const afterSecondWrite = await secondWrite;
   await other.begin(async (held) => {
     await held`SELECT review_settled_part(${fileA}::uuid, 'reject', 'the first of two', '{"name": "upgrade-151-op"}'::jsonb) AS r`;
     secondDecision = (async () => (await third`SELECT review_settled_part(${fileB}::uuid, 'reject', 'the second of two', '{"name": "upgrade-151-op"}'::jsonb) AS r`)[0].r as Decided)();
-    secondDecisionWaitedOn = await waitOf(secondDecision);
+    secondDecisionWaitedOn = await lockWaitOf(sql, thirdPid, secondDecision);
   });
   const afterSecondDecision = await secondDecision;
   await third.close();
@@ -7295,9 +6993,7 @@ console.log("\n[20cn] Migration 151: onto a populated brain at the file before i
 console.log("\n[20co] Migration 152: onto a populated brain at the file before it — refused by name without 140's ob1_work_claim_cap, nothing added; then applied: the claims standing keep NULL (uncounted) and stay so through renewals, a claim after it starts at 0 and counts each renewal by either path, a refusal counting nothing; the server's listing (143's columns, renewals read by each claim's id) carries each count; a re-apply keeps them (SMD-4540)");
 {
   const the152 = MIGRATIONS.find((f) => /^\d{3}_claim_renewals\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the152 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the152);
   await sql`SELECT set_agent_kind('up-ren', 'agent')`;
   await sql`SELECT set_agent_kind('up-ren-b', 'agent')`;
   const H = JSON.stringify({ name: "up-ren" }), B = JSON.stringify({ name: "up-ren-b" });
@@ -7354,9 +7050,7 @@ console.log("\n[20cp] Migration 153: onto a populated brain at the file before i
 {
   const the153 = MIGRATIONS.find((f) => /^\d{3}_subject_repo_scope\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   const NUM = the153.slice(0, 3);
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the153 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the153);
   try {
     const K = "subject:upgrade-153@p1";
     const thought = async (content: string, mins: number) =>
@@ -7467,14 +7161,8 @@ console.log("\n[20cq] Migration 154: onto a populated brain at the file before i
 {
   const the154 = MIGRATIONS.find((f) => /^\d{3}_stale_parts\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   const NUM = the154.slice(0, 3);
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the154 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const thought = async (content: string) => String((await sql`INSERT INTO thoughts (content, content_fingerprint) VALUES (${content}, content_fingerprint_of(${content})) RETURNING id`)[0].id);
-  const fp = async (id: string) => String((await sql`SELECT content_fingerprint_of(content) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
+  const sql = await brainBefore(the154);
   const KEY = "consolidate:stub+writer@p4d6";
-  const part = async (o: string, n: string, statement: string, shown: string) =>
-    String(((await sql`SELECT record_settled_part(${o}::uuid, ${n}::uuid, 'older', ${statement}, ${shown}, 'updates', 'made up for the upgrade', ${KEY}, ${await fp(o)}, ${await fp(n)}, '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
   type Settle = { ok: boolean; action?: string; error?: string; was?: string; status?: string };
   const settle = async (id: string, o: string, n: string) => (await sql`SELECT settle_stale_part(${id}::uuid, ${o}, ${n}) AS r`)[0].r as Settle;
   type V = { thoughts: { freshness: { kinds: { kind: string; state: string }[] } }[] };
@@ -7484,15 +7172,15 @@ console.log("\n[20cq] Migration 154: onto a populated brain at the file before i
   const apply154 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the154 }).then(() => "applied", (e: Error) => e.message);
 
   // A brain at the file before it: a pair with two parts, one accepted, and the older text edited since.
-  const O = await thought("upgrade 154: the count stands at 40; the review is open");
-  const N = await thought("upgrade 154: the count is 52 now; the review closed");
-  const undecided = await part(O, N, "the count stands at 40", "the count is 52 now");
-  const decided = await part(O, N, "the review is open", "the review closed");
+  const O = await thoughtWithFingerprint(sql, "upgrade 154: the count stands at 40; the review is open");
+  const N = await thoughtWithFingerprint(sql, "upgrade 154: the count is 52 now; the review closed");
+  const undecided = await settledPart(sql, KEY, O, N, "the count stands at 40", "the count is 52 now");
+  const decided = await settledPart(sql, KEY, O, N, "the review is open", "the review closed");
   await sql`SELECT review_settled_part(${decided}::uuid, 'accept')`;
-  const oJudged = await fp(O);
+  const oJudged = await fingerprintOfContent(sql, O);
   const movedText = "upgrade 154: the count was 40 in March; the review is open";
   await sql`UPDATE thoughts SET content = ${movedText}, content_fingerprint = content_fingerprint_of(${movedText}) WHERE id = ${O}::uuid`;
-  const oNow = await fp(O), nNow = await fp(N);
+  const oNow = await fingerprintOfContent(sql, O), nNow = await fingerprintOfContent(sql, N);
   const before = await parts();
   // The read before the file has no arm for a part's row: both rows read as standing, at a moved text stale. Each
   // part's own record is read, since the kind is the worst of the two (review pass 5: `stale` before and after said
@@ -7520,7 +7208,7 @@ console.log("\n[20cq] Migration 154: onto a populated brain at the file before i
   const kept = await parts();
   const kindAfter = await partKind(N);
   const recordsAfter = await recordsOf(N);
-  // On a real Postgres, in one session ([139] runs on PGlite and reads the settle's order from its source): above
+  // On a real Postgres, in one session ([139] reads the settle's order from its source, as it did on PGlite, where test-schema ran until SMD-5549): above
   // READ COMMITTED the settle is refused with its code; and inside its caller's transaction it holds the supersession
   // advisory lock and the part's row, has read the thoughts with no row of theirs locked, and leaves no advisory lock
   // once that transaction ends (review pass 5: no row on a real Postgres held a lock or the level).
@@ -7560,9 +7248,7 @@ console.log("\n[20cr] Migration 155: onto a populated brain at the file before i
 {
   const the155 = MIGRATIONS.find((f) => /^\d{3}_subject_key_links\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   const NUM = the155.slice(0, 3);
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the155 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the155);
   try {
     const K = "subject:upgrade-155@p1";
     const thought = async (content: string, mins: number) =>
@@ -7641,9 +7327,7 @@ console.log("\n[20cs] Migration 156: onto a populated brain at the file before i
 {
   const the156 = MIGRATIONS.find((f) => /^\d{3}_agenda_gated_key\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   const NUM = the156.slice(0, 3);
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the156 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the156);
   const W = { name: "upgrade-op", via: "open-brain", scope: "write" };
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator')`;
   const ticket = async (issue: string, level: number, blocks: string[] = []) => {
@@ -7664,9 +7348,8 @@ console.log("\n[20cs] Migration 156: onto a populated brain at the file before i
     : await sql`SELECT agenda('{"project": "Upgrade 156"}'::jsonb, NULL, 100, false, false, false, NULL, '2027-03-10T15:00:00Z', false, 'priority') AS a`)[0] as { a: A }).a;
   const keys = (a: A) => a.items.map((i) => `${i.key}:${i.effective}`).join(" ");
   const said = (a: A) => a.items.map((i) => `${i.rank}/${i.score_rank ?? "-"}/${i.moved_by?.join("+") ?? "-"} ${i.gates ? `${i.gates.key}:${i.gates.level}:${i.gates.hops}` : i.gates === null ? "none" : "-"}`).join(" | ");
-  const body = async () => String((await sql`SELECT prosrc FROM pg_proc WHERE proname = 'agenda' AND pronargs = 10`)[0]?.prosrc ?? "");
   const made = async () => Number((await sql`SELECT count(*)::int AS c FROM pg_proc WHERE proname = 'ob1_gated_keys'`)[0].c);
-  const before = await read(10), bodyBefore = await body();
+  const before = await read(10), bodyBefore = await agendaBody(sql);
   const apply156 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the156 }).then(() => "applied", (e: Error) => e.message);
   const refused = new RegExp(`^migration ${NUM} needs 034, 068, 071, 115, 122, 123, 125, 128 and 137 \\(.*ob1_priority_due, ob1_priority_defaults, the ten-argument agenda\\); this schema lacks one`);
 
@@ -7678,14 +7361,14 @@ console.log("\n[20cs] Migration 156: onto a populated brain at the file before i
   await sql`ALTER FUNCTION ob1_priority_due(priority_assertions, text, text, boolean) RENAME TO ob1_priority_due_away`;
   const noDue = await apply156();
   await sql`ALTER FUNCTION ob1_priority_due_away(priority_assertions, text, text, boolean) RENAME TO ob1_priority_due`;
-  assert(refused.test(noAgenda) && refused.test(noDue) && tens === 0 && await made() === 0 && await body() === bodyBefore,
+  assert(refused.test(noAgenda) && refused.test(noDue) && tens === 0 && await made() === 0 && await agendaBody(sql) === bodyBefore,
     `without 137's ten-argument agenda, or 125's ob1_priority_due, the file is refused by name, nothing made or replaced (${noAgenda.slice(0, 80)} | ${noDue.slice(0, 40)} | ${tens}, ${await made()})`);
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the156 });
   const after = await read(10), afterNine = await read(9);
   assert(keys(before) === "SMD-9761:3.2 SMD-9762:3.1" && keys(after) === "SMD-9762:3.1 SMD-9761:3.2" && keys(afterNine) === keys(after)
       && said(before) === "1/-/- - | 2/-/- -" && said(after) === "1/2/gates SMD-97621:3:1 | 2/1/ SMD-97611:2:1" && await made() === 1
-      && /\(p\.gate->>'level'\)::int DESC NULLS LAST/.test(await body()) && !/ob1_gated_keys/.test(bodyBefore),
+      && /\(p\.gate->>'level'\)::int DESC NULLS LAST/.test(await agendaBody(sql)) && !/ob1_gated_keys/.test(bodyBefore),
     `applied: the High blocking a High comes before the High blocking three Mediums, which the count put first; the scores stand and each row names the item read and its score's place; a nine-argument call the same (${keys(before)} → ${keys(after)} | ${said(after)})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the156 });
   assert(keys(await read(10)) === keys(after) && said(await read(10)) === said(after) && await made() === 1, "a re-apply is a no-op: the same read, one ob1_gated_keys");
@@ -7696,9 +7379,7 @@ console.log("\n[20ct] Migration 157: onto a populated brain at the file before i
 {
   const the157 = MIGRATIONS.find((f) => /^\d{3}_agenda_blocked_above\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   const NUM = the157.slice(0, 3);
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the157 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the157);
   const W = { name: "upgrade-op", via: "open-brain", scope: "write" };
   await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator')`;
   const ticket = async (issue: string, level: number, blocks: string[] = []) => {
@@ -7720,9 +7401,8 @@ console.log("\n[20ct] Migration 157: onto a populated brain at the file before i
   const rest = (a: A) => JSON.stringify({ ...a, blocked_above: undefined });
   const said = (a: A) => a.blocked_above === undefined ? "-" : a.blocked_above === null ? "null"
     : `${a.blocked_above.floor}|${a.blocked_above.total}|${a.blocked_above.items.map((n) => `${n.key}[${n.startable.map((s) => `${s.key}@${s.rank}/${s.hops}`).join(",")};${n.startable_total}/${n.roots}]`).join(" ")}`;
-  const body = async () => String((await sql`SELECT prosrc FROM pg_proc WHERE proname = 'agenda' AND pronargs = 10`)[0]?.prosrc ?? "");
   const made = async () => Number((await sql`SELECT count(*)::int AS c FROM pg_proc WHERE proname = 'ob1_blocked_roots'`)[0].c);
-  const before = await read(10), bodyBefore = await body();
+  const before = await read(10), bodyBefore = await agendaBody(sql);
   const apply157 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the157 }).then(() => "applied", (e: Error) => e.message);
   const refused = new RegExp(`^migration ${NUM} needs 123 and 156 \\(ob1_item_blockers, ob1_gated_keys, the ten-argument agenda\\); this schema lacks one`);
 
@@ -7734,13 +7414,13 @@ console.log("\n[20ct] Migration 157: onto a populated brain at the file before i
   const noAgenda = await apply157();
   const tens = Number((await sql`SELECT count(*)::int AS c FROM pg_proc WHERE proname = 'agenda' AND pronargs = 10`)[0].c);
   await sql`ALTER FUNCTION agenda_away(jsonb, jsonb, int, boolean, boolean, boolean, jsonb, timestamptz, boolean, text) RENAME TO agenda`;
-  assert(refused.test(noKeys) && refused.test(noAgenda) && tens === 0 && await made() === 0 && await body() === bodyBefore,
+  assert(refused.test(noKeys) && refused.test(noAgenda) && tens === 0 && await made() === 0 && await agendaBody(sql) === bodyBefore,
     `without 156's ob1_gated_keys, or the ten-argument agenda, the file is refused by name, nothing made or replaced (${noKeys.slice(0, 80)} | ${noAgenda.slice(0, 40)} | ${tens}, ${await made()})`);
 
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the157 });
   const after = await read(10), afterNine = await read(9);
   assert(said(before) === "-" && before.left_out.blocked === 2 && said(after) === "3|1|SMD-9773[SMD-9771@2/2;1/1]" && said(afterNine) === said(after)
-      && rest(after) === rest(before) && await made() === 1 && /'blocked_above'/.test(await body()) && !/blocked_above/.test(bodyBefore),
+      && rest(after) === rest(before) && await made() === 1 && /'blocked_above'/.test(await agendaBody(sql)) && !/blocked_above/.test(bodyBefore),
     `applied: the blocked Critical, one of two the answer only counted, is named with the startable Medium two links back and its place; the Low between them is below the floor; no row, total or count moved; a nine-argument call the same (${said(before)} → ${said(after)})`);
   await applyMigrations(URL_, { ...OPTS, only: (f) => f === the157 });
   assert(said(await read(10)) === said(after) && rest(await read(10)) === rest(before) && await made() === 1, "a re-apply is a no-op: the same read, one ob1_blocked_roots");
@@ -7751,9 +7431,7 @@ console.log("\n[20cu] Migration 158: onto a populated brain at the file before i
 {
   const the158 = MIGRATIONS.find((f) => /^\d{3}_claim_waiting\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   const NUM = the158.slice(0, 3);
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the158 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the158);
   const READER = "ob1_upgrade_158_reader", WRITER = "ob1_upgrade_158_writer", NONE = "ob1_upgrade_158_none";
   try {
     await sql`SELECT set_agent_kind('up-wait', 'agent')`;
@@ -7822,9 +7500,7 @@ console.log("\n[20cv] Migration 159: onto a populated brain at the file before i
 {
   const the159 = MIGRATIONS.find((f) => /^\d{3}_review_list\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   const NUM = the159.slice(0, 3);
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the159 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the159);
   try {
     const W = { name: "upgrade-op", via: "open-brain", scope: "write" };
     await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator')`;
@@ -7905,9 +7581,7 @@ console.log("\n[20cv] Migration 159: onto a populated brain at the file before i
 console.log("\n[20cw] Migration 160: onto a populated brain at the file before it — refused by name without 115's ob1_work_claim_actor, neither the table nor order_listen_streams_end made; then applied: an operator orders a name's listen streams ended, a row; an agent key refused NOT_OPERATOR and a second order on the name TOO_SOON, nothing more written; a role that read and inserted ob1_agent_keys before reads and inserts the orders, one that only read them only reads, and no grant is PUBLIC's; two orders made at once on one name are one order and one refusal; above READ COMMITTED it raises; a re-apply a no-op that keeps the rows (SMD-4493)");
 {
   const the160 = MIGRATIONS.find((f) => /^\d{3}_listen_stream_orders\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the160 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the160);
   await sql`SELECT set_agent_kind('up-op', 'operator')`;
   await sql`SELECT set_agent_kind('up-h', 'agent')`;
   const opid = String((await sql`SELECT canonical_agent_id AS id FROM ob1_agents WHERE label = 'up-op'`)[0].id);
@@ -7977,9 +7651,7 @@ console.log("\n[20cx] Migration 161: onto a populated brain at the file before i
 {
   const the161 = MIGRATIONS.find((f) => /^\d{3}_claim_waiting_kind\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   const NUM = the161.slice(0, 3);
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the161 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the161);
   try {
     await sql`SELECT set_agent_kind('up-kind-op', 'operator')`;
     await sql`SELECT set_agent_kind('up-kind-h', 'agent')`;
@@ -8047,24 +7719,18 @@ console.log("\n[20cy] Migration 163: onto a populated brain at the file before i
 {
   const the163 = MIGRATIONS.find((f) => /^\d{3}_parts_listing\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   const NUM = the163.slice(0, 3);
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the163 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const thought = async (content: string) => String((await sql`INSERT INTO thoughts (content, content_fingerprint) VALUES (${content}, content_fingerprint_of(${content})) RETURNING id`)[0].id);
-  const fp = async (id: string) => String((await sql`SELECT content_fingerprint_of(content) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
+  const sql = await brainBefore(the163);
   const KEY = "consolidate:stub+writer@p4d6";
-  const part = async (o: string, n: string, statement: string, shown: string) =>
-    String(((await sql`SELECT record_settled_part(${o}::uuid, ${n}::uuid, 'older', ${statement}, ${shown}, 'updates', 'made up for the upgrade', ${KEY}, ${await fp(o)}, ${await fp(n)}, '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
   const SIG = "list_settled_parts(text, int, text, timestamptz, uuid, int)";
   const made = async () => { const [r] = await sql`SELECT to_regprocedure(${SIG}) IS NOT NULL AS f, to_regprocedure('ob1_quote_place(text, text)') IS NOT NULL AS h, to_regprocedure('ob1_part_quote_place(text, text, boolean)') IS NOT NULL AS p, to_regclass('settled_parts_listing_idx') IS NOT NULL AS i`; return `${r.f}/${r.h}/${r.p}/${r.i}`; };
   const parts = async () => JSON.stringify(await sql`SELECT id::text AS id, status, statement, shown_by, older_fingerprint, newer_fingerprint, judged_at::text AS judged_at FROM settled_parts ORDER BY id`);
   const apply163 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the163 }).then(() => "applied", (e: Error) => e.message);
 
   // A brain at the file before it: a pair with two parts, one of them accepted.
-  const O = await thought("upgrade 163: the count stands at 40; the review is open");
-  const N = await thought("upgrade 163: the count is 52 now; the review closed");
-  const undecided = await part(O, N, "the count stands at 40", "the count is 52 now");
-  const decided = await part(O, N, "the review is open", "the review closed");
+  const O = await thoughtWithFingerprint(sql, "upgrade 163: the count stands at 40; the review is open");
+  const N = await thoughtWithFingerprint(sql, "upgrade 163: the count is 52 now; the review closed");
+  const undecided = await settledPart(sql, KEY, O, N, "the count stands at 40", "the count is 52 now");
+  const decided = await settledPart(sql, KEY, O, N, "the review is open", "the review closed");
   await sql`SELECT review_settled_part(${decided}::uuid, 'accept')`;
   const before = await parts();
 
@@ -8116,11 +7782,11 @@ console.log("\n[20cy] Migration 163: onto a populated brain at the file before i
 
   // Who reads: a role holding SELECT on the parts, the thoughts and the proposals lists; one without the proposals
   // is refused by that table (the listing joins the whole-thought proposal on a part's pair), whatever the page holds;
-  // and one holding the parts and the proposals without the thoughts, which is what db/config.mjs's worker group
+  // and one holding the parts and the proposals without the thoughts, which is what db/grants.mjs's worker group
   // grants of the three, and its server group, is refused by thoughts (review pass 1: the file's header and the
   // README said the worker group held every table the listing reads).
   const READER = "ob1_upgrade_163_reader", NARROW = "ob1_upgrade_163_narrow", WORKER = "ob1_upgrade_163_worker", ALONE = "ob1_upgrade_163_alone";
-  const { grantRows } = await import("./config.mjs");
+  const { grantRows } = await import("./grants.mjs");
   const holds = (group: "worker" | "server" | "capture") => ["settled_parts", "supersession_proposals", "thoughts"]
     .filter((t) => (grantRows([group]) as { name: string; privileges: string[] }[]).some((r) => r.name === t && r.privileges.includes("SELECT"))).join(",");
   // (Review pass 3: the file's header said a role granted the parts alone, by hand, was refused by thoughts. It is
@@ -8164,8 +7830,8 @@ console.log("\n[20cy] Migration 163: onto a populated brain at the file before i
     helperSaid.push(r.helper);
     if (run !== typed || r.unmoved !== [...t.slice(0, t.indexOf(typed))].length + 1 || r.moved !== r.helper) seamed.push(`${JSON.stringify(typed)}: the pass records ${JSON.stringify(run)}, placed at ${r.unmoved} unmoved and ${r.moved} moved, the helper ${r.helper}`);
   }
-  const TO = await thought(SEAMS[0][0]), TN = await thought("upgrade 163: the system was switched off in May");
-  const seamPart = await part(TO, TN, SEAMS[0][1], "switched off in May"), seamAt = SEAMS[0][0].indexOf(SEAMS[0][1]);
+  const TO = await thoughtWithFingerprint(sql, SEAMS[0][0]), TN = await thoughtWithFingerprint(sql, "upgrade 163: the system was switched off in May");
+  const seamPart = await settledPart(sql, KEY, TO, TN, SEAMS[0][1], "switched off in May"), seamAt = SEAMS[0][0].indexOf(SEAMS[0][1]);
   const seamListed = (await list("pending")).find((r) => r.id === seamPart);
   await sql`UPDATE thoughts SET content = content || ' (checked)' WHERE id = ${TO}::uuid`;
   const seamMoved = (await list("pending")).find((r) => r.id === seamPart);
@@ -8184,25 +7850,19 @@ console.log("\n[20cz] Migration 164: onto a populated brain at the file before i
   // Review pass 3: the refusal names the listing's file too, and that number was text here. Read from the tree, a
   // renumber that renames the files and misses the migration's message fails the row below.
   const NEEDS = `migration ${NUM} needs 016, 151 and ${MIGRATIONS.find((f) => /^\d{3}_parts_listing\.sql$/.test(f))!.slice(0, 3)}`;
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the164 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const thought = async (content: string) => String((await sql`INSERT INTO thoughts (content, content_fingerprint) VALUES (${content}, content_fingerprint_of(${content})) RETURNING id`)[0].id);
-  const fp = async (id: string) => String((await sql`SELECT content_fingerprint_of(content) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
+  const sql = await brainBefore(the164);
   const KEY = "consolidate:stub+writer@p4d6";
-  const part = async (o: string, n: string, statement: string, shown: string) =>
-    String(((await sql`SELECT record_settled_part(${o}::uuid, ${n}::uuid, 'older', ${statement}, ${shown}, 'updates', 'made up for the upgrade', ${KEY}, ${await fp(o)}, ${await fp(n)}, '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
   const SIG = "settled_parts_on(uuid[], int)";
   const made = async () => { const [r] = await sql`SELECT to_regprocedure(${SIG}) IS NOT NULL AS f, to_regclass('settled_parts_accepted_holder_idx') IS NOT NULL AS i`; return `${r.f}/${r.i}`; };
   const parts = async () => JSON.stringify(await sql`SELECT id::text AS id, status, statement, shown_by, older_fingerprint, newer_fingerprint, judged_at::text AS judged_at, reviewed_at::text AS reviewed_at FROM settled_parts ORDER BY id`);
   const apply164 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the164 }).then(() => "applied", (e: Error) => e.message);
 
   // A brain at the file before it: a pair with three parts, two of them accepted and one pending.
-  const O = await thought("upgrade 164: the count stands at 40; the review is open; the rota is Ana's");
-  const N = await thought("upgrade 164: the count is 52 now; the review closed; the rota went to Cy");
-  const second = await part(O, N, "the review is open", "the review closed");
-  const first = await part(O, N, "the count stands at 40", "the count is 52 now");
-  const undecided = await part(O, N, "the rota is Ana's", "the rota went to Cy");
+  const O = await thoughtWithFingerprint(sql, "upgrade 164: the count stands at 40; the review is open; the rota is Ana's");
+  const N = await thoughtWithFingerprint(sql, "upgrade 164: the count is 52 now; the review closed; the rota went to Cy");
+  const second = await settledPart(sql, KEY, O, N, "the review is open", "the review closed");
+  const first = await settledPart(sql, KEY, O, N, "the count stands at 40", "the count is 52 now");
+  const undecided = await settledPart(sql, KEY, O, N, "the rota is Ana's", "the rota went to Cy");
   await sql`SELECT review_settled_part(${second}::uuid, 'accept')`;
   await sql`SELECT review_settled_part(${first}::uuid, 'accept')`;
   const before = await parts();
@@ -8284,8 +7944,8 @@ console.log("\n[20cz] Migration 164: onto a populated brain at the file before i
   const { evidenceIn, ownWords } = await import("../server-portable/consolidate.ts");
   const THAI = "upgrade 164: ระบบนี้ดีมากแล้ว ใช้งานได้", TYPED = "มากแล้ว";
   const run = evidenceIn(TYPED, THAI) ? ownWords(TYPED, THAI) : null;
-  const TO = await thought(THAI), TN = await thought("upgrade 164: the system was switched off in May");
-  const seamPart = await part(TO, TN, run ?? TYPED, "switched off in May");
+  const TO = await thoughtWithFingerprint(sql, THAI), TN = await thoughtWithFingerprint(sql, "upgrade 164: the system was switched off in May");
+  const seamPart = await settledPart(sql, KEY, TO, TN, run ?? TYPED, "switched off in May");
   await sql`SELECT review_settled_part(${seamPart}::uuid, 'accept')`;
   const helper = Number((await sql`SELECT ob1_quote_place(lower(${THAI}::text), lower(${run ?? TYPED}::text)) AS at`)[0].at);
   const seamOn = (await on([TO])).find((r) => r.id === seamPart);
@@ -8302,7 +7962,7 @@ console.log("\n[20cz] Migration 164: onto a populated brain at the file before i
   // small: 600 thoughts of 1,100 characters, written in no order of their ids, five accepted parts on every other
   // one, both tables analysed (the fourth code review's fixture; it measured PostgreSQL 17, and this leg runs 16).
   // Counted as Postgres counts it: the sequential scans this transaction started on `thoughts`, none for one holder
-  // and none for a page of ten. Here and not in test-schema: PGlite plans with enable_seqscan off. Rolled back.
+  // and none for a page of ten. Here and not in test-schema, which ran on PGlite (it planned with enable_seqscan off) when this was written. Rolled back.
   let planRead = "the seeded transaction did not run";
   try {
     await sql.begin(async (tx: SQL) => {
@@ -8343,18 +8003,161 @@ console.log("\n[20cz] Migration 164: onto a populated brain at the file before i
   await sql.close();
 }
 
+console.log("\n[20dd] Migration 172: onto a populated brain at the file before it — refused by name without 142's priority_findings or 138's ob1_priority_closed_json, nothing made; then applied: the scan finds the override an agent's statement under its source's, written at the file before, left, and a second scan none new; the agent's same statement again names it; while a transaction holds the scan's lock, an agent's set_priority lands at once and opens nothing, and once it ends the same call opens it; a scan started while a writer's step stands uncommitted waits for it, then keeps its pending finding, mooting nothing it did not read; a write while a decision holds the pending finding does not wait, leaving it to the decision, nor does a scan, and a decision landing while a scan waits to refresh its finding stands; a re-apply a no-op (SMD-5390)");
+{
+  const the172 = MIGRATIONS.find((f) => /^\d{3}_priority_override_findings\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const NUM = the172.slice(0, 3);
+  const sql = await brainBefore(the172);
+  const sqlA = new SQL({ url: URL_, max: 1 });
+  const sqlC = new SQL({ url: URL_, max: 1 });
+  try {
+    await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator'), ('upgrade-bot', 'agent')`;
+    await sql`SELECT declare_priority_source('upgrade-src')`;
+    const idOf = async (label: string) => String((await sql`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = ${label}`)[0].id);
+    const BOT = JSON.stringify({ name: "upgrade-bot", agent_id: await idOf("upgrade-bot"), scope: "write" });
+    const SRC = JSON.stringify({ name: "upgrade-src", agent_id: await idOf("upgrade-src"), scope: "write" });
+    type Over = { id: string; status: string; step: string } | null;
+    type Ans = { outcome: string; override_finding?: Over };
+    const say = async (db: SQL, key: string, level: number, actor: string) =>
+      (await db`SELECT assert_priority('thought', ${key}, ${level}::int, NULL, NULL, NULL, NULL, NULL, false, (${actor}::text)::jsonb) AS r`)[0].r as Ans;
+    const overrides = async (key: string) => (await sql`SELECT id::text AS id, status FROM priority_findings WHERE kind = 'override' AND item_key = ${key} ORDER BY found_at`) as { id: string; status: string }[];
+    // Before 172: the source states 3 on a note, an agent 2.
+    const before = await plainThought(sql, "upgrade 172: a note an agent put below its source");
+    await say(sql, before, 3, SRC);
+    const old = await say(sql, before, 2, BOT);
+    const apply172 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the172 }).then(() => "applied", (e: Error) => e.message);
+    const made = async () => String((await sql`SELECT to_regprocedure('ob1_priority_override_step(text, text, timestamptz)') IS NOT NULL AS m`)[0].m);
+
+    // Without 142's table, or 138's helper the carried writers call: refused by name, nothing made.
+    await sql`ALTER TABLE priority_findings RENAME TO priority_findings_away`;
+    const noTable = await apply172();
+    const madeNoTable = await made();
+    await sql`ALTER TABLE priority_findings_away RENAME TO priority_findings`;
+    await sql`ALTER FUNCTION ob1_priority_closed_json(uuid[]) RENAME TO ob1_priority_closed_json_away`;
+    const noHelper = await apply172();
+    const madeNoHelper = await made();
+    await sql`ALTER FUNCTION ob1_priority_closed_json_away(uuid[]) RENAME TO ob1_priority_closed_json`;
+    assert(old.outcome === "asserted" && !("override_finding" in old)
+        && noTable.startsWith(`migration ${NUM} needs 116 and 142 (priority_assertions, priority_findings); this schema lacks one`) && madeNoTable === "false"
+        && noHelper.startsWith(`migration ${NUM} needs 138 (ob1_priority_closed_json); this schema lacks it`) && madeNoHelper === "false",
+      `without 142's priority_findings, or 138's ob1_priority_closed_json, the file is refused by name, nothing made (${noTable.slice(0, 90)} | ${noHelper.slice(0, 90)})`);
+
+    const applied = await apply172();
+    const first = (await sql`SELECT ob1_priority_review() AS r`)[0].r as { found: number; refreshed: number; moot: number };
+    const second = (await sql`SELECT ob1_priority_review() AS r`)[0].r as { found: number; refreshed: number; moot: number };
+    const found = await overrides(before);
+    const restated = await say(sql, before, 2, BOT);
+    assert(applied === "applied" && first.found === 1 && second.found === 0 && second.refreshed === 1 && found.length === 1 && found[0].status === "pending"
+        && restated.outcome === "unchanged" && restated.override_finding?.id === found[0].id && restated.override_finding.step === "unchanged",
+      `applied: the scan finds the override the statements written before left, a second scan none new, and the agent's same statement again names it (${JSON.stringify(first)} ${JSON.stringify(restated.override_finding)})`);
+
+    // A transaction holding the scan's lock (as a running scan does): the agent's write does not wait for it, and opens
+    // nothing; once it ends, the same call opens the finding.
+    await sql`SET statement_timeout = '5s'`;
+    const heldT = await plainThought(sql, "upgrade 172: a note stated on while the scan runs");
+    await say(sql, heldT, 3, SRC);
+    let during = "" as Ans | string;
+    let duringMs = -1;
+    await sqlA.begin(async (tx) => {
+      await tx`SELECT pg_advisory_xact_lock(hashtextextended('ob1:priority-review', 0))`;
+      const t0 = Date.now();
+      try { during = await say(sql, heldT, 1, BOT); } catch (e) { during = `raised: ${(e as Error).message}`; }
+      duringMs = Date.now() - t0;
+    });
+    const duringRows = await overrides(heldT);
+    const after = await say(sql, heldT, 1, BOT);
+    assert(typeof during === "object" && during.outcome === "asserted" && during.override_finding === null && duringMs < 4000 && duringRows.length === 0
+        && after.outcome === "unchanged" && after.override_finding?.step === "found",
+      `while the scan's lock is held the agent's set_priority lands at once (${duringMs} ms), opening nothing; once released the same call opens the finding (${typeof during === "string" ? during : JSON.stringify(during.override_finding)} → ${JSON.stringify(after.override_finding)})`);
+
+    // A writer's step uncommitted, a scan started meanwhile: the scan waits for the writer's commit, then reads its
+    // pending finding and keeps it (refreshed, not moot).
+    const raceT = await plainThought(sql, "upgrade 172: a note stated on as a scan starts");
+    await say(sql, raceT, 3, SRC);
+    const pidA = Number((await sqlA`SELECT pg_backend_pid() AS p`)[0].p);
+    let scan: Promise<{ moot: number; found: number }> | null = null;
+    let raced: Ans | null = null;
+    let waited = false;
+    await sql.begin(async (tx) => {
+      raced = (await tx`SELECT assert_priority('thought', ${raceT}, 2, NULL, NULL, NULL, NULL, NULL, false, (${BOT}::text)::jsonb) AS r`)[0].r as Ans;
+      scan = sqlA`SELECT ob1_priority_review() AS r`.then((r) => r[0].r as { moot: number; found: number });
+      for (let i = 0; i < 100 && !waited; i++) {
+        waited = Number((await sqlC`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND pid = ${pidA}`)[0].n) === 1;
+        if (!waited) await Bun.sleep(50);
+      }
+    });
+    const scanned = await scan!;
+    const raceRows = await overrides(raceT);
+    const racedAns = raced as Ans | null;
+    assert(waited && racedAns?.override_finding?.step === "found" && raceRows.length === 1 && raceRows[0].id === racedAns.override_finding.id && raceRows[0].status === "pending" && scanned.found === 0,
+      `a scan started while a writer's step stands uncommitted waits on the lock, then finds that pending finding and keeps it: nothing moot it did not read (waited ${waited}; ${JSON.stringify(scanned)}; ${raceRows.map((r) => r.status).join(", ")})`);
+
+    // A decision in flight holding the pending finding (review_priority_finding locks it FOR UPDATE, then its writer takes
+    // the pool's lock): an agent's write on the item does not wait for it, and leaves the finding to the decision.
+    const heldId = (await overrides(heldT)).find((r) => r.status === "pending")!.id;
+    let inFlight = "" as Ans | string;
+    // Review pass 1: a scan meanwhile reads the held finding unlocked, as 142's did, and touches it only had its
+    // statements moved: it finishes without waiting on the decision.
+    let scanHeld = "";
+    await sqlA.begin(async (tx) => {
+      await tx`SELECT id FROM priority_findings WHERE id = ${heldId}::uuid FOR UPDATE`;
+      try { scanHeld = JSON.stringify((await sql`SELECT ob1_priority_review() AS r`)[0].r); } catch (e) { scanHeld = `raised: ${(e as Error).message}`; }
+      try { inFlight = await say(sql, heldT, 2, BOT); } catch (e) { inFlight = `raised: ${(e as Error).message}`; }
+    });
+    const heldRow = (await sql`SELECT status, assertion_ids::text[] AS ids FROM priority_findings WHERE id = ${heldId}::uuid`)[0] as { status: string; ids: string[] };
+    assert(typeof inFlight === "object" && inFlight.outcome === "asserted" && inFlight.override_finding === null && heldRow.status === "pending",
+      `a pending finding a decision holds: the agent's write lands without waiting, its step leaving the finding to the decision (${typeof inFlight === "string" ? inFlight : JSON.stringify(inFlight.override_finding)}; ${heldRow.status})`);
+    assert(/"ok":true/.test(scanHeld) && /"found":0/.test(scanHeld) && /"moot":0/.test(scanHeld),
+      `a scan while a decision holds a pending finding whose statements have not moved finishes without waiting on it (${scanHeld.slice(0, 120)})`);
+
+    // Review pass 1: a decision that lands while a scan waits to refresh the same finding stands. The held finding's
+    // statements moved above (the agent's 2), so the scan reads it pending, unlocked, and its refresh waits on the
+    // decision's row lock; once the decision commits, the refresh re-checks the status and writes nothing on it.
+    const decidedBefore = JSON.stringify((await sql`SELECT assertion_ids, evidence FROM priority_findings WHERE id = ${heldId}::uuid`)[0]);
+    const opId = await idOf("upgrade-op");
+    const pidScan = Number((await sql`SELECT pg_backend_pid() AS p`)[0].p);
+    let lateScan = null as Promise<unknown> | null;
+    let scanWaited = false;
+    await sqlA.begin(async (tx) => {
+      await tx`UPDATE priority_findings SET status = 'rejected', decided_at = now(), decided_by = 'upgrade-op', decided_by_agent_id = ${opId}::uuid,
+                 suppressed_until = now() + interval '60 days' WHERE id = ${heldId}::uuid`;
+      lateScan = sql`SELECT ob1_priority_review() AS r`.then((r) => r, (e: Error) => e);
+      for (let i = 0; i < 100 && !scanWaited; i++) {
+        scanWaited = Number((await sqlC`SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'transactionid' AND NOT granted AND pid = ${pidScan}`)[0].n) === 1;
+        if (!scanWaited) await Bun.sleep(50);
+      }
+    });
+    const lateOut: unknown = await lateScan;
+    const decidedRow = (await sql`SELECT status, assertion_ids, evidence FROM priority_findings WHERE id = ${heldId}::uuid`)[0] as { status: string; assertion_ids: unknown; evidence: unknown };
+    assert(scanWaited && !(lateOut instanceof Error) && decidedRow.status === "rejected"
+        && JSON.stringify({ assertion_ids: decidedRow.assertion_ids, evidence: decidedRow.evidence }) === decidedBefore,
+      `a decision landing while the scan waits to refresh its finding stands: the refresh re-checks the status and leaves the decided statements as they were (waited ${scanWaited}; ${decidedRow.status})`);
+
+    // A re-apply is a no-op: the findings stand. The scan after it finds one new, and only one: the held note's, whose
+    // agent's level (2) is not the one the decision above was on (1), which raises it again.
+    const findingsNow = async () => JSON.stringify(await sql`SELECT id, kind, status, assertion_ids, evidence FROM priority_findings ORDER BY id`);
+    const snap = await findingsNow();
+    const again = await apply172();
+    const kept = (await findingsNow()) === snap;
+    const rescan = (await sql`SELECT ob1_priority_review() AS r`)[0].r as { found: number; moot: number };
+    const raisedAgain = (await overrides(heldT)).filter((r) => r.status === "pending").length;
+    assert(again === "applied" && kept && rescan.found === 1 && raisedAgain === 1 && rescan.moot === 0,
+      `a re-apply is a no-op: the findings as they were; the scan after it raises only the held note's again, its agent's level moved since the decision, and moots nothing (${JSON.stringify(rescan)})`);
+  } catch (e) {
+    assert(false, `[20dd] ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    await sql.close();
+    await sqlA.close();
+    await sqlC.close();
+  }
+}
+
 console.log("\n[20da] Migration 165: onto a populated brain at the file before it — refused by name without 164's settled_parts_on or a table the read reads, the read left as it was; then applied: the parts standing are kept as they are, and every thought answers as it did with one key more, the accepted parts standing on it in its text's order beside a state that has not moved, superseded or unchallenged, a pending part in none and an empty list for a thought with none; a role that may not read the parts gets null and part in unread under a custom plan and a generic one, never a permission error, and one that may reads the mark; a re-apply is a no-op (SMD-4446 PR 3c-3)");
 {
   const the165 = MIGRATIONS.find((f) => /^\d{3}_partly_settled\.sql$/.test(f))!;  // by name: renumbered when main takes its number
   const NUM = the165.slice(0, 3);
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the165 });
-  const sql = new SQL({ url: URL_, max: 1 });
-  const thought = async (content: string) => String((await sql`INSERT INTO thoughts (content, content_fingerprint) VALUES (${content}, content_fingerprint_of(${content})) RETURNING id`)[0].id);
-  const fp = async (id: string) => String((await sql`SELECT content_fingerprint_of(content) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
+  const sql = await brainBefore(the165);
   const KEY = "consolidate:stub+writer@p4d6";
-  const part = async (o: string, n: string, statement: string, shown: string) =>
-    String(((await sql`SELECT record_settled_part(${o}::uuid, ${n}::uuid, 'older', ${statement}, ${shown}, 'updates', 'made up for the upgrade', ${KEY}, ${await fp(o)}, ${await fp(n)}, '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
   type Mark = { total: number; parts: { part: string; other: string; other_is: string; group: string; word: string; edited: boolean; shown_by_in_text: boolean }[] };
   type T = { id: string; found: boolean; validity: { state: string; found: string; settled?: Mark | null }; unread: string[] };
   const read = async (ids: string[]) => ((await sql`SELECT thought_validity(${sql.array(ids, "UUID")}::uuid[]) AS r`)[0].r as { thoughts: T[] }).thoughts;
@@ -8366,14 +8169,14 @@ console.log("\n[20da] Migration 165: onto a populated brain at the file before i
 
   // A brain at the file before it: a pair with three parts, two of them accepted and one pending; a superseded
   // thought with an accepted part; and a thought no part names.
-  const O = await thought("upgrade 165: the count stands at 40; the review is open; the rota is Ana's");
-  const N = await thought("upgrade 165: the count is 52 now; the review closed; the rota went to Cy");
-  const SO = await thought("upgrade 165: the gate opens at nine"), SN = await thought("upgrade 165: the gate opens at ten now");
-  const BARE = await thought("upgrade 165: a thought no part names");
-  const second = await part(O, N, "the review is open", "the review closed");
-  const first = await part(O, N, "the count stands at 40", "the count is 52 now");
-  const undecided = await part(O, N, "the rota is Ana's", "the rota went to Cy");
-  const gate = await part(SO, SN, "the gate opens at nine", "the gate opens at ten now");
+  const O = await thoughtWithFingerprint(sql, "upgrade 165: the count stands at 40; the review is open; the rota is Ana's");
+  const N = await thoughtWithFingerprint(sql, "upgrade 165: the count is 52 now; the review closed; the rota went to Cy");
+  const SO = await thoughtWithFingerprint(sql, "upgrade 165: the gate opens at nine"), SN = await thoughtWithFingerprint(sql, "upgrade 165: the gate opens at ten now");
+  const BARE = await thoughtWithFingerprint(sql, "upgrade 165: a thought no part names");
+  const second = await settledPart(sql, KEY, O, N, "the review is open", "the review closed");
+  const first = await settledPart(sql, KEY, O, N, "the count stands at 40", "the count is 52 now");
+  const undecided = await settledPart(sql, KEY, O, N, "the rota is Ana's", "the rota went to Cy");
+  const gate = await settledPart(sql, KEY, SO, SN, "the gate opens at nine", "the gate opens at ten now");
   await sql`SELECT review_settled_part(${second}::uuid, 'accept')`;
   await sql`SELECT review_settled_part(${first}::uuid, 'accept')`;
   await sql`SELECT review_settled_part(${gate}::uuid, 'accept')`;
@@ -8456,7 +8259,7 @@ console.log("\n[20da] Migration 165: onto a populated brain at the file before i
 
   // Review pass 4, on a real Postgres: the states the mark's handler answers, each made as a deployment meets it. No
   // Postgres-backed suite called the read while 164's read or a helper was away or closed, so both arms of the
-  // handler were held on PGlite alone, which is PostgreSQL 17 and one session. And since PR 3c-1's fourth pass that
+  // handler were held on PGlite alone, then test-schema's engine, which is PostgreSQL 17 and one session. And since PR 3c-1's fourth pass that
   // read gives up on a lock after 200 ms, which the handler did not name: the whole call would have failed. Each
   // time the call answers, the mark null with `part` read, and the envelope names the state.
   type Envelope = { thoughts: T[]; settled_unread?: { state?: string; message?: string } };
@@ -8541,9 +8344,7 @@ console.log("\n[20da] Migration 165: onto a populated brain at the file before i
 console.log("\n[20db] Migration 167: onto a populated brain at the file before it — refused by name without 152's renewals column, no place column added; then applied: the claims standing keep their place NULL, their count and their label, and answer it so through a renewal; their holder's fill records it, the latest place winning; claim_work and renew_work_claim keep 152's one form each; the server's listing (143's columns, the place read by each claim's id) carries it; a re-apply keeps every value (SMD-5193)");
 {
   const the167 = MIGRATIONS.find((f) => /^\d{3}_claim_place\.sql$/.test(f))!;  // by name: renumbered when main takes its number
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < the167 });
-  const sql = new SQL({ url: URL_, max: 1 });
+  const sql = await brainBefore(the167);
   try {
     await sql`SELECT set_agent_kind('up-place', 'agent')`;
     const H = JSON.stringify({ name: "up-place" });
@@ -8608,6 +8409,751 @@ console.log("\n[20db] Migration 167: onto a populated brain at the file before i
       `a re-apply keeps every place, and a claim never filled still answers NULL (${kept.p}, ${later.claim?.worktree})`);
   } finally {
     await sql.close();
+  }
+}
+
+console.log("\n[20dc] Migration 171: onto a populated brain at the file before it — refused by name without 166's helpers, 151's table or a column of it, nothing made; then applied: every part as it was and none holding an accept's record, the six-argument decision gone and the seven-argument one holding its grants, on Postgres; a decision with no actor refused where the file before made one; a part decided before the file, its time in microseconds, decided by the reader of that decision as the client holds it; a decision that waits behind two others, which leave the status it read, a stale read once they commit; a re-apply is a no-op (SMD-4446 PR 3b-1)");
+{
+  const the171 = MIGRATIONS.find((f) => /^\d{3}_part_decisions\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const NUM = the171.slice(0, 3);
+  const sql = await brainBefore(the171);
+  const KEY = "consolidate:stub+writer@p4d6";
+  const O = await thoughtWithFingerprint(sql, "upgrade 171: the count stands at 40; the review is open; the rota is Ana's; the gate opens at nine; the door is red");
+  const N = await thoughtWithFingerprint(sql, "upgrade 171: the count is 52 now; the review closed; the rota went to Cy; the gate opens at ten now; the door is blue");
+  const part = async (statement: string, shown: string) =>
+    String(((await sql`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', ${statement}, ${shown}, 'updates', 'made up for the upgrade', ${KEY}, ${await fingerprintOfContent(sql, O)}, ${await fingerprintOfContent(sql, N)}, '{"deterministic": false, "model": "stub"}'::jsonb) AS r`)[0].r as { id: string }).id);
+  const OLD = "review_settled_part(uuid, text, text, jsonb, boolean, text)", SIG = "review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz)";
+  const WHO = `{"name": "upgrade-171-op"}`;
+  type Decided = { ok: boolean; error?: string; status?: string; was?: string; was_at?: string | null; reviewed_at?: string | null; forced?: boolean };
+
+  // A brain at the file before it: a part accepted with no actor, as that file's decision allowed; one accepted and
+  // one rejected by a named reviewer; two left pending. A role granted the decision, and PUBLIC's EXECUTE revoked.
+  const unnamed = await part("the count stands at 40", "the count is 52 now");
+  const accepted = await part("the review is open", "the review closed");
+  const rejected = await part("the rota is Ana's", "the rota went to Cy");
+  const pending = await part("the gate opens at nine", "the gate opens at ten now");
+  const raced = await part("the door is red", "the door is blue");
+  const unnamedSaid = (await sql`SELECT review_settled_part(${unnamed}::uuid, 'accept') AS r`)[0].r as Decided;
+  await sql`SELECT review_settled_part(${accepted}::uuid, 'accept', 'right', (${WHO}::text)::jsonb)`;
+  await sql`SELECT review_settled_part(${rejected}::uuid, 'reject', 'not so', (${WHO}::text)::jsonb)`;
+  await sql`SELECT review_settled_part(${raced}::uuid, 'accept', 'right', (${WHO}::text)::jsonb)`;
+  // A time with microseconds, which the file before wrote (now()) and a client's Date does not hold.
+  await sql`UPDATE settled_parts SET reviewed_at = date_trunc('milliseconds', reviewed_at) + interval '456 microseconds' WHERE id IN (${accepted}::uuid, ${raced}::uuid)`;
+  const DECIDER = "ob1_upgrade_171_decider", OTHER = "ob1_upgrade_171_other";
+  await sql.unsafe(`DROP ROLE IF EXISTS ${DECIDER}; DROP ROLE IF EXISTS ${OTHER}; CREATE ROLE ${DECIDER} NOLOGIN; CREATE ROLE ${OTHER} NOLOGIN; REVOKE ALL ON FUNCTION ${OLD} FROM PUBLIC; GRANT EXECUTE ON FUNCTION ${OLD} TO ${DECIDER}`);
+  const parts = async () => JSON.stringify(await sql`SELECT id::text AS id, status, statement, shown_by, older_fingerprint, newer_fingerprint, judged_at::text AS judged_at, reviewed_at::text AS reviewed_at, reviewed_by, review_note FROM settled_parts ORDER BY id`);
+  const forms = async () => (await sql`SELECT pg_get_function_identity_arguments(oid) AS a FROM pg_proc WHERE proname = 'review_settled_part' ORDER BY 1`).map((r: { a: string }) => r.a.split(", ").length).join();
+  const columns = async () => Number((await sql`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_schema = current_schema() AND table_name IN ('settled_parts', 'settled_parts_away') AND column_name LIKE 'accepted\_%'`)[0].n);
+  const checks = async () => Number((await sql`SELECT count(*)::int AS n FROM pg_constraint WHERE conname = 'settled_parts_accept_record'`)[0].n)
+    + 10 * Number((await sql`SELECT count(*)::int AS n FROM pg_trigger WHERE tgname = 'settled_parts_clear_accept_record'`)[0].n);  // 11: the CHECK and the trigger
+  const apply171 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the171 }).then(() => "applied", (e: Error) => e.message);
+  const partsBefore = await parts();
+  assert(unnamedSaid.ok === true && unnamedSaid.status === "accepted" && (await forms()) === "6" && (await columns()) === 0,
+    `at the file before it the decision is the six-argument one, an accept with no actor is made, and no part holds an accept's record (${JSON.stringify(unnamedSaid)}; ${await forms()} arguments; ${await columns()} columns)`);
+
+  // Refused by name without either of 166's helpers, 151's table, or a column of it the decision reads: nothing made,
+  // the decision the brain had left standing with its grants.
+  const NEEDS = `migration ${NUM} needs 016, 151 and 166; this schema lacks `;
+  const unrefused: string[] = [];
+  const tryWithout = async (away: string, back: string, lacks: string) => {
+    await sql.unsafe(away);
+    const got = await apply171();
+    await sql.unsafe(back).catch((e: Error) => unrefused.push(`${lacks} could not be put back: ${e.message.slice(0, 60)}`));
+    if (got !== `${NEEDS}${lacks}` || (await columns()) !== 0 || (await checks()) !== 0 || (await forms()) !== "6") unrefused.push(`${lacks}: ${got.slice(0, 90)}`);
+  };
+  await tryWithout(`ALTER FUNCTION ob1_capture_function_acl(integer, text, text[]) RENAME TO ob1_capture_function_acl_away`, `ALTER FUNCTION ob1_capture_function_acl_away(integer, text, text[]) RENAME TO ob1_capture_function_acl`, "ob1_capture_function_acl");
+  await tryWithout(`ALTER FUNCTION ob1_replay_function_acl(regprocedure, text) RENAME TO ob1_replay_function_acl_away`, `ALTER FUNCTION ob1_replay_function_acl_away(regprocedure, text) RENAME TO ob1_replay_function_acl`, "ob1_replay_function_acl");
+  await tryWithout(`ALTER TABLE settled_parts RENAME TO settled_parts_away`, `ALTER TABLE settled_parts_away RENAME TO settled_parts`, "settled_parts, settled_parts.status, settled_parts.reviewed_at, settled_parts.review_note, settled_parts.older_fingerprint, settled_parts.newer_fingerprint");
+  await tryWithout(`ALTER TABLE settled_parts RENAME COLUMN review_note TO review_note_away`, `ALTER TABLE settled_parts RENAME COLUMN review_note_away TO review_note`, "settled_parts.review_note");
+  const can = async (role: string, sig: string) => Boolean((await sql`SELECT has_function_privilege(${role}, ${sig}, 'EXECUTE') AS y`)[0].y);
+  assert(unrefused.length === 0 && (await parts()) === partsBefore && (await can(DECIDER, OLD)) && !(await can(OTHER, OLD)),
+    `without either of 166's helpers, 151's table or a column the decision reads, the file is refused and names what is missing; no column and no CHECK made, the six-argument decision standing with its grants, every part as it was (${unrefused.join(" | ") || "4 tried"})`);
+
+  const applied = await apply171();
+  const record = await sql`SELECT count(*)::int AS n, count(*) FILTER (WHERE accepted_forced IS NULL AND accepted_older_fingerprint IS NULL AND accepted_newer_fingerprint IS NULL)::int AS none, count(*) FILTER (WHERE status = 'accepted')::int AS accepted FROM settled_parts`;
+  const formRow = await sql`SELECT migration, arg_types FROM ob1_function_forms WHERE function_name = 'review_settled_part'`;
+  assert(applied === "applied" && (await parts()) === partsBefore && (await columns()) === 3 && (await checks()) === 11 && Number(record[0].n) === 5 && Number(record[0].none) === 5 && Number(record[0].accepted) === 3,
+    `applied: every part as it was, the three accepted ones among them holding no accept's record, which that accept did not make; three columns, one CHECK and the trigger that clears the record made (${applied}; ${record[0].none} of ${record[0].n} with none, ${record[0].accepted} accepted)`);
+  assert((await forms()) === "7" && (await can(DECIDER, SIG)) && !(await can(OTHER, SIG)) && formRow.length === 1 && Number(formRow[0].migration) === Number(NUM),
+    `the six-argument decision is gone and the seven-argument one holds its grants: the role granted before the file may run it, and a role that was not may not, PUBLIC's EXECUTE revoked as it was; the form is recorded as ${NUM}'s (${await forms()} arguments; ${await can(DECIDER, SIG)}/${await can(OTHER, SIG)}; ${formRow.map((r: { migration: number }) => r.migration).join()})`);
+
+  // A decision with no actor is refused now, by position as a caller of the old form gave it, and the part stays pending.
+  const noActor = (await sql`SELECT review_settled_part(${pending}::uuid, 'accept') AS r`)[0].r as Decided;
+  const nullActor = (await sql`SELECT review_settled_part(${pending}::uuid, 'accept', 'right', NULL, false, 'pending') AS r`)[0].r as Decided;
+  const pendingStill = String((await sql`SELECT status FROM settled_parts WHERE id = ${pending}::uuid`)[0].status);
+  assert(noActor.ok === false && noActor.error === "ACTOR_REQUIRED" && nullActor.ok === false && nullActor.error === "ACTOR_REQUIRED" && pendingStill === "pending",
+    `a decision with no actor, which the file before made, is refused ACTOR_REQUIRED, called with two arguments and with the old form's six, and the part is left pending (${noActor.error}; ${nullActor.error}; ${pendingStill})`);
+
+  // Review pass 2: the name rule on Postgres, whose pattern engine reads white space by the database's ctype and
+  // takes the class's eight-digit escapes: a name of one character the listing reads as nothing is no actor, U+1680
+  // and the supplementary planes' among them, and the character after is a name (the id of no part: NOT_FOUND).
+  const nameSaid = async (cp: number) => String(((await sql`SELECT review_settled_part('00000000-0000-4000-8000-0000000020dc'::uuid, 'reject', 'a note', (${JSON.stringify({ name: String.fromCodePoint(cp) })}::text)::jsonb) AS r`)[0].r as Decided).error);
+  const unseenNames = [0x9, 0xa0, 0x200b, 0x600, 0x1680, 0xe000, 0xfff9, 0x110bd, 0x1d173, 0xe0061, 0xf0000, 0x10fffd], seenNames = [0x606, 0x1681, 0xf900, 0xfffc, 0x110be, 0xe0100];
+  const unseenSaid: string[] = [], seenSaid: string[] = [];
+  // Review pass 3: and the class's whole extent on this engine, as test-schema [155] asked it of PGlite's (its engine until SMD-5549).
+  const NAME_RUNS = "1-20 7f-a0 ad 600-605 61c 6dd 70f 890-891 8e2 1680 180e 2000-200f 2028-202f 205f-206f 3000 e000-f8ff feff fff9-fffb 110bd 110cd 13430-1343f 1bca0-1bca3 1d173-1d17a e0001 e0020-e007f f0000-ffffd 100000-10fffd";
+  const nameClass = /regexp_replace\(p_actor->>'name', '(\[[^']+\])', '', 'g'\)/.exec(String((await sql`SELECT prosrc FROM pg_proc WHERE proname = 'review_settled_part' AND pronargs = 7`)[0].prosrc))?.[1] ?? "";
+  const pgRuns = (await sql`WITH hit AS (SELECT cp FROM generate_series(1, 1114111) cp WHERE cp NOT BETWEEN 55296 AND 57343 AND regexp_replace(chr(cp), ${nameClass}, '', 'g') = ''),
+           grp AS (SELECT cp, cp - row_number() OVER (ORDER BY cp) AS g FROM hit)
+      SELECT min(cp)::int AS lo, max(cp)::int AS hi FROM grp GROUP BY g ORDER BY 1`).map((r: { lo: number; hi: number }) => (r.lo === r.hi ? r.lo.toString(16) : `${r.lo.toString(16)}-${r.hi.toString(16)}`)).join(" ");
+  for (const cp of unseenNames) unseenSaid.push(await nameSaid(cp));
+  for (const cp of seenNames) seenSaid.push(await nameSaid(cp));
+  assert(unseenSaid.every((e) => e === "ACTOR_REQUIRED") && seenSaid.every((e) => e === "NOT_FOUND") && nameClass.startsWith("[") && pgRuns === NAME_RUNS,
+    `on Postgres, a name of one character a reader does not see is no actor, ${unseenNames.length} of them, a format, a private-use and a supplementary one among them, and the character after is a name, ${seenNames.length} of them; the class asked of every code point strips the runs test-schema [155] holds and no other (${pgRuns === NAME_RUNS ? "the runs as written" : pgRuns.slice(0, 160)}; ${[...new Set(unseenSaid)].join()}; ${[...new Set(seenSaid)].join()})`);
+
+  // A part decided before the file keeps its time in microseconds. Its reader holds the time as the client gives it,
+  // a Date of milliseconds: that reader is on the row as read, and one that gives no time for a decided row is not let
+  // through on the status alone. The decision made then records what an accept records.
+  const before = (await sql`SELECT reviewed_at, to_char(reviewed_at AT TIME ZONE 'UTC', 'HH24:MI:SS.US') AS at FROM settled_parts WHERE id = ${accepted}::uuid`)[0] as { reviewed_at: Date; at: string };
+  const noTime = await sql`SELECT review_settled_part(${accepted}::uuid, 'reject', 'no time', (${WHO}::text)::jsonb, false, 'accepted') AS r`.then(() => "made", (e: { errno?: string; message: string }) => `${e.errno ?? "?"}: ${e.message}`);
+  const undone = (await sql`SELECT review_settled_part(${accepted}::uuid, 'reject', 'on a second look', (${WHO}::text)::jsonb, false, 'accepted', ${before.reviewed_at.toISOString()}::timestamptz) AS r`)[0].r as Decided;
+  const after = (await sql`SELECT reviewed_at, to_char(reviewed_at AT TIME ZONE 'UTC', 'HH24:MI:SS.US') AS at FROM settled_parts WHERE id = ${accepted}::uuid`)[0] as { reviewed_at: Date; at: string };
+  const redone = (await sql`SELECT review_settled_part(${accepted}::uuid, 'accept', 'right after all', (${WHO}::text)::jsonb, false, 'rejected', ${after.reviewed_at.toISOString()}::timestamptz) AS r`)[0].r as Decided;
+  const redoneRow = (await sql`SELECT accepted_forced AS forced, accepted_older_fingerprint = older_fingerprint AS o, accepted_newer_fingerprint = newer_fingerprint AS n FROM settled_parts WHERE id = ${accepted}::uuid`)[0] as { forced: boolean | null; o: boolean | null; n: boolean | null };
+  assert(/\.\d{3}456$/.test(before.at) && /^22023: review_settled_part: a p_was of accepted or rejected needs p_was_at/.test(noTime)
+         && undone.ok === true && undone.was === "accepted" && /\.\d{3}000$/.test(after.at) && after.reviewed_at.getTime() > before.reviewed_at.getTime()
+         && redone.ok === true && redone.forced === false && redoneRow.forced === false && redoneRow.o === true && redoneRow.n === true,
+    `a part accepted before the file, its time in microseconds, is decided by the reader that gives that time as a Date holds it, and not on its status with no time; the decision's own time is in milliseconds and later, and an accept after it records that it was not forced and both fingerprints (${before.at} -> ${after.at}; ${noTime.slice(0, 50)}; forced ${redoneRow.forced})`);
+
+  // Two sessions read one decision, an accept. The second makes two decisions in a transaction not yet committed, a
+  // reject and an accept, which leave the status as both read it. The first's reject waits behind them on the lock;
+  // when they commit it is a stale read, told the row's status and time, and the row is as the second left it. Under
+  // the file before, which compared the status alone, the first's reject landed.
+  const other = new SQL({ url: URL_, max: 1 }), third = new SQL({ url: URL_, max: 1 });
+  const thirdPid = Number((await third`SELECT pg_backend_pid() AS p`)[0].p);
+  const read = ((await sql`SELECT reviewed_at FROM settled_parts WHERE id = ${raced}::uuid`)[0].reviewed_at as Date).toISOString();
+  let waitedOn = "", late: Promise<Decided> = Promise.resolve({ ok: true }), between: Decided[] = [];
+  let noActorWaited = "not asked", noActorCall: Promise<Decided> = Promise.resolve({ ok: true });
+  try {
+    await other.begin(async (held) => {
+      between.push((await held`SELECT review_settled_part(${raced}::uuid, 'reject', 'the second, first', '{"name": "upgrade-171-second"}'::jsonb, false, 'accepted', ${read}::timestamptz) AS r`)[0].r as Decided);
+      between.push((await held`SELECT review_settled_part(${raced}::uuid, 'accept', 'the second, again', '{"name": "upgrade-171-second"}'::jsonb, false, 'rejected', ${String(between[0].reviewed_at)}::timestamptz) AS r`)[0].r as Decided);
+      // Review pass 1: a decision with no actor is refused before anything is locked. Sent now, while this
+      // transaction holds the lock every decision waits on, it answers without waiting. (The row for it asked a part
+      // that is not there, which no lock keeps a caller from: with the check moved after the lock every row passed.)
+      // Its answer is awaited after this transaction ends: a call that does wait here waits on this very lock, and
+      // awaiting it inside would hold the row up for good, where it should fail (it did, under the mutant).
+      noActorCall = (async () => (await third`SELECT review_settled_part(${raced}::uuid, 'reject') AS r`)[0].r as Decided)();
+      noActorWaited = await lockWaitOf(sql, thirdPid, noActorCall);
+      late = (async () => (await third`SELECT review_settled_part(${raced}::uuid, 'reject', 'the first, late', (${WHO}::text)::jsonb, false, 'accepted', ${read}::timestamptz) AS r`)[0].r as Decided)();
+      waitedOn = await lockWaitOf(sql, thirdPid, late);
+    });
+  } catch (e) { between = [{ ok: false, error: `threw: ${(e as Error).message.slice(0, 100)}` }]; }
+  const noActorSaid = await Promise.race([noActorCall, Bun.sleep(10_000).then(() => ({ ok: true, error: "still waiting 10 s after the commit" }) as Decided)]).catch((e: Error) => ({ ok: true, error: `threw: ${e.message.slice(0, 100)}` }) as Decided);
+  const lateSaid = await Promise.race([late, Bun.sleep(10_000).then(() => ({ ok: true, error: "still waiting 10 s after the commit" }) as Decided)]).catch((e: Error) => ({ ok: true, error: `threw: ${e.message.slice(0, 100)}` }) as Decided);
+  const racedRow = (await sql`SELECT status, reviewed_by, review_note, reviewed_at FROM settled_parts WHERE id = ${raced}::uuid`)[0] as { status: string; reviewed_by: string | null; review_note: string | null; reviewed_at: Date };
+  await other.close(); await third.close();
+  assert(noActorWaited === "answered without waiting" && noActorSaid.ok === false && noActorSaid.error === "ACTOR_REQUIRED",
+    `on Postgres, a decision with no actor answers ACTOR_REQUIRED while another session holds the lock a decision waits on: it is refused before anything is locked (${noActorWaited}; ${noActorSaid.error ?? "made"})`);
+  assert(between.length === 2 && between.every((b) => b.ok === true) && new Date(String(between[1].reviewed_at)).getTime() > new Date(String(between[0].reviewed_at)).getTime() && waitedOn !== "answered without waiting" && waitedOn !== "never seen waiting"
+         && lateSaid.ok === false && lateSaid.error === "STALE_READ" && lateSaid.status === "accepted" && new Date(String(lateSaid.reviewed_at)).getTime() === racedRow.reviewed_at.getTime() && racedRow.reviewed_at.toISOString() !== read
+         && racedRow.status === "accepted" && racedRow.reviewed_by === "upgrade-171-second" && racedRow.review_note === "the second, again",
+    `on Postgres, a reject by the reader of an accept waits on the lock behind another session's reject and accept of that part, each at its own time; once they commit it is STALE_READ, told the row's status, the one it read, and the row's time, which is not; the row is as the other session left it (waited on ${waitedOn}; ${lateSaid.error ?? "made"} ${lateSaid.status}; ${racedRow.reviewed_by}: ${racedRow.review_note})`);
+
+  // Review pass 1: a part whose last decision is ahead of the clock, at a time with microseconds, is decided one
+  // millisecond after that time's millisecond: a whole millisecond, as every time this function writes. (On PGlite,
+  // test-schema's engine until SMD-5549, the clock had no microseconds, and the cut of this branch could be dropped with
+  // no row there failing.)
+  await sql`UPDATE settled_parts SET reviewed_at = date_trunc('milliseconds', now()) + interval '1 hour 456 microseconds' WHERE id = ${rejected}::uuid`;
+  const aheadSaid = (await sql`SELECT review_settled_part(${rejected}::uuid, 'accept', 'ahead of the clock', (${WHO}::text)::jsonb) AS r`)[0].r as Decided;
+  const aheadRow = (await sql`SELECT to_char(reviewed_at AT TIME ZONE 'UTC', 'HH24:MI:SS.US') AS at, reviewed_at > now() + interval '59 minutes' AS ahead FROM settled_parts WHERE id = ${rejected}::uuid`)[0] as { at: string; ahead: boolean };
+  assert(aheadSaid.ok === true && /\.\d{3}000$/.test(aheadRow.at) && aheadRow.ahead === true && new Date(String(aheadSaid.reviewed_at)).getTime() - new Date(String(aheadSaid.was_at)).getTime() === 1,
+    `on Postgres, a part whose last decision is an hour ahead of the clock at a time with microseconds is decided at the next whole millisecond after it (${aheadSaid.was_at} then ${aheadRow.at})`);
+
+  // A re-apply is a no-op: the parts and what each accept recorded, the one form and its grants.
+  const whole = async () => `${await parts()} ${JSON.stringify(await sql`SELECT id::text AS id, accepted_forced, accepted_older_fingerprint, accepted_newer_fingerprint FROM settled_parts ORDER BY id`)}`;
+  const wholeBefore = await whole();
+  const again = await apply171();
+  assert(again === "applied" && (await whole()) === wholeBefore && (await forms()) === "7" && (await checks()) === 11 && (await can(DECIDER, SIG)) && !(await can(OTHER, SIG)),
+    `applied again is a no-op: every part and what its accept recorded as they were, one decision of seven arguments, one CHECK and one trigger, the grants kept (${again}; ${await forms()} arguments; ${await can(DECIDER, SIG)}/${await can(OTHER, SIG)})`);
+
+  await sql.unsafe(`DROP OWNED BY ${DECIDER}; DROP ROLE ${DECIDER}; DROP ROLE ${OTHER}`);
+  await sql.close();
+}
+
+console.log("\n[20de] Migration 174: onto a populated brain at the file before it — refused by name without 053's thought_sources or 115's ob1_work_claim_issue, nothing made; then applied: a ticket board-sync copied before the file is approved, its hashes sha256 of the copy's title and description, the copy's time before the approval's and the issue's updatedAt kept; a role granted the claims group before the file approves after it, board-sync's kind of role, SELECT and UPDATE on work_claims alone, gets nothing, and a PUBLIC grant of INSERT on work_claims is not carried; two approvals by one decider at once, the second waits for the first's lock and replaces it, one open; a role holding the capture, server and claims groups approves, withdraws and reads on Postgres's own privileges and cannot name a decider, one without the claims group refused naming the table; a re-apply keeps every row (SMD-5000)");
+{
+  const the174 = MIGRATIONS.find((f) => /^\d{3}_ticket_approvals\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const NUM = the174.slice(0, 3);
+  const sql = await brainBefore(the174);
+  const sqlA = new SQL({ url: URL_, max: 1 });
+  const ROLES = ["ob1_upgrade_174_claims", "ob1_upgrade_174_noclaims", "ob1_upgrade_174_before", "ob1_upgrade_174_closed"];
+  try {
+    const hex = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+    await sql`INSERT INTO ob1_agents (label, kind) VALUES ('upgrade-op', 'operator'), ('upgrade-bot', 'agent')`;
+    const idOf = async (label: string) => String((await sql`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = ${label}`)[0].id);
+    await sql`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES (${hex("upgrade-op key")}, ${await idOf("upgrade-op")}::uuid)`;
+    const OP = JSON.stringify({ name: "upgrade-op", agent_id: await idOf("upgrade-op"), scope: "write" });
+    // Before 174: board-sync's copy of a ticket, as Linear's API gave it.
+    const issue = { identifier: "SMD-9301", title: "Approve me — once", description: "## Problem\n\nThe café's line.\n", updatedAt: "2026-12-17T09:00:00.000Z" };
+    const t = String((await sql`INSERT INTO thoughts (content) VALUES ('SMD-9301 — upgrade 174: a ticket') RETURNING id`)[0].id);
+    await sql`SELECT record_thought_source(${t}::uuid, 'linear', 'SMD-9301', ${JSON.stringify(issue)}, 'application/vnd.linear.issue+json')`;
+    type Ans = { outcome: string; replaced?: string | null; approval?: { title_sha256: string; description_sha256: string; text_copied_at: string; approved_at: string; linear_updated_at: string | null } };
+    const approve = async (db: SQL, reasons: string, actor = OP) => (await db`SELECT approve_ticket('SMD-9301', NULL, ${reasons}, NULL, NULL, (${actor}::text)::jsonb) AS r`)[0].r as Ans;
+    const apply174 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the174 }).then(() => "applied", (e: Error) => e.message);
+    // Before 174: a role granted the capture, server and claims groups as a brain at the file before holds them (an
+    // object a later file adds is skipped, as migrate.ts --grant skips it), and one holding what board-sync's
+    // closedclaims group holds on work_claims, SELECT and UPDATE.
+    for (const r of ROLES) await sql.unsafe(`CREATE ROLE ${r} NOLOGIN; GRANT USAGE ON SCHEMA public TO ${r}`);
+    const presentBefore = new Set(((await sql.unsafe(grantPresenceSql(grantedObjects(["capture", "server", "claims"])))) as { name: string; present: boolean }[])
+      .filter((r) => r.present).map((r) => r.name));
+    for (const st of grantStatements(ROLES[2], { groups: ["capture", "server", "claims"], present: presentBefore })) await sql.unsafe(st);
+    await sql.unsafe(`GRANT SELECT, UPDATE ON work_claims TO ${ROLES[3]}`);
+    // A PUBLIC grant of INSERT on work_claims, a misconfiguration the carry must not copy onto the approvals.
+    await sql.unsafe(`GRANT INSERT ON work_claims TO PUBLIC`);
+    const made = async () => String((await sql`SELECT to_regclass('ticket_approvals') IS NOT NULL AS m`)[0].m);
+
+    // Without 053's table, or 115's ticket reader: refused by name, nothing made.
+    await sql`ALTER TABLE thought_sources RENAME TO thought_sources_away`;
+    const noTable = await apply174();
+    const madeNoTable = await made();
+    await sql`ALTER TABLE thought_sources_away RENAME TO thought_sources`;
+    await sql`ALTER FUNCTION ob1_work_claim_issue(text) RENAME TO ob1_work_claim_issue_away`;
+    const noFn = await apply174();
+    const madeNoFn = await made();
+    await sql`ALTER FUNCTION ob1_work_claim_issue_away(text) RENAME TO ob1_work_claim_issue`;
+    assert(noTable.startsWith(`migration ${NUM} needs 053 (thought_sources); this schema lacks it`) && madeNoTable === "false"
+        && noFn.startsWith(`migration ${NUM} needs 115 (ob1_work_claim_issue); this schema lacks it`) && madeNoFn === "false",
+      `without 053's thought_sources, or 115's ob1_work_claim_issue, the file is refused by name, nothing made (${noTable.slice(0, 80)} | ${noFn.slice(0, 80)})`);
+
+    const applied = await apply174();
+    const first = await approve(sql, "read it whole");
+    assert(applied === "applied" && first.outcome === "approved" && first.approval?.title_sha256 === hex(issue.title) && first.approval.description_sha256 === hex(issue.description)
+        && Date.parse(first.approval.text_copied_at) < Date.parse(first.approval.approved_at) && first.approval.linear_updated_at === issue.updatedAt,
+      `applied: the ticket board-sync copied before the file is approved, its hashes sha256 of the copy's title and description, the copy's time before the approval's and the issue's updatedAt kept (${first.outcome}, ${first.approval?.text_copied_at} < ${first.approval?.approved_at})`);
+
+    // The grant carried: the role granted the claims group before 174 holds the new tables' grants and approves; the
+    // role holding SELECT and UPDATE on work_claims alone holds nothing on them, and PUBLIC's INSERT is not carried.
+    const held = async (role: string) => (await sql`SELECT has_table_privilege(${role}, 'ticket_approvals', 'SELECT') AS s, has_table_privilege(${role}, 'ticket_approvals', 'INSERT') AS i,
+        has_table_privilege(${role}, 'ticket_approvals', 'UPDATE') AS u, has_table_privilege(${role}, 'approval_deciders', 'SELECT') AS d, has_table_privilege(${role}, 'approval_deciders', 'INSERT') AS di`)[0] as Record<string, boolean>;
+    const heldBefore = await held(ROLES[2]), heldClosed = await held(ROLES[3]);
+    const publicHeld = Number((await sql`SELECT count(*)::int AS n FROM pg_class c, aclexplode(c.relacl) a WHERE c.relname IN ('ticket_approvals', 'approval_deciders') AND a.grantee = 0`)[0].n);
+    await sql.unsafe(`REVOKE INSERT ON work_claims FROM PUBLIC`);
+    let carried = "";
+    try {
+      await sql.begin(async (tx) => {
+        await tx.unsafe(`SET LOCAL ROLE ${ROLES[2]}`);
+        carried = String(((await tx`SELECT approve_ticket('SMD-9301', NULL, 'granted before', NULL, NULL, (${OP}::text)::jsonb) AS r`)[0] as { r: Ans }).r.outcome);
+      });
+    } catch (e) { carried = `raised: ${(e as Error).message.split("\n")[0]}`; }
+    assert(heldBefore.s && heldBefore.i && heldBefore.u && heldBefore.d && !heldBefore.di && !heldClosed.s && !heldClosed.i && !heldClosed.u && !heldClosed.d && carried === "approved" && publicHeld === 0,
+      `a role granted the claims group before the file holds SELECT, INSERT and UPDATE on ticket_approvals and SELECT alone on approval_deciders after it, and approves; a role holding SELECT and UPDATE on work_claims alone holds nothing there, and a PUBLIC grant of INSERT on work_claims is not carried (${JSON.stringify(heldBefore)} ${JSON.stringify(heldClosed)} ${carried} ${publicHeld})`);
+
+    // Two approvals by one decider at once: the second waits for the first's lock, then replaces it; one stays open.
+    await sql`SET statement_timeout = '10s'`;
+    let waitedMs = -1;
+    let second = null as Ans | null;
+    await sqlA.begin(async (tx) => {
+      const held = (await tx`SELECT approve_ticket('SMD-9301', NULL, 'from A', NULL, NULL, (${OP}::text)::jsonb) AS r`)[0].r as Ans;
+      const t0 = Date.now();
+      const pending = approve(sql, "from B");
+      await Bun.sleep(400);
+      if (held.outcome !== "approved") throw new Error(`A's approval: ${held.outcome}`);
+      // A commits as the callback returns; B's call is still waiting on the ticket's lock here.
+      void pending.then((r) => { second = r; waitedMs = Date.now() - t0; });
+    });
+    for (let i = 0; i < 100 && second === null; i++) await Bun.sleep(50);
+    const rows = (await sql`SELECT reasons, closed_at IS NULL AS open, close_reason, closed_by::text AS closed_by, id::text AS id FROM ticket_approvals WHERE issue = 'SMD-9301' ORDER BY seq`) as { reasons: string; open: boolean; close_reason: string | null; closed_by: string | null; id: string }[];
+    const ans = second as Ans | null;
+    assert(ans?.outcome === "approved" && waitedMs >= 350 && rows.length === 4 && rows.filter((r) => r.open).length === 1 && rows[3].reasons === "from B" && rows[3].open
+        && rows[2].reasons === "from A" && rows[2].close_reason === "replaced" && rows[2].closed_by === rows[3].id && ans.replaced === rows[2].id,
+      `two approvals by one decider at once: the second waits for the first (${waitedMs} ms), then replaces it; one open (${JSON.stringify(rows.map((r) => [r.reasons, r.open, r.close_reason]))})`);
+
+    // A role holding the capture, server and claims groups approves, withdraws and reads on Postgres's own privileges, but
+    // cannot name a decider; one without the claims group is refused naming the table.
+    // Granted as the brain stands at the file: an object a later file adds (176's ticket_text_provenance) is skipped,
+    // as migrate.ts --grant skips it.
+    const presentNow = new Set(((await sql.unsafe(grantPresenceSql(grantedObjects(["capture", "server", "claims"])))) as { name: string; present: boolean }[])
+      .filter((r) => r.present).map((r) => r.name));
+    for (const st of grantStatements(ROLES[0], { groups: ["capture", "server", "claims"], present: presentNow })) await sql.unsafe(st);
+    for (const st of grantStatements(ROLES[1], { groups: ["capture", "server"], present: presentNow })) await sql.unsafe(st);
+    const asRole = async (role: string, call: string) => {
+      try {
+        let out = "";
+        await sql.begin(async (tx) => {
+          await tx.unsafe(`SET LOCAL ROLE ${role}`);
+          out = JSON.stringify((await tx.unsafe(call, [OP]))[0].r);
+        });
+        return out;
+      } catch (e) { return `raised: ${(e as Error).message.split("\n")[0]}`; }
+    };
+    const roleApprove = await asRole(ROLES[0], `SELECT approve_ticket('SMD-9301', NULL, 'by the role', NULL, NULL, ($1::text)::jsonb) AS r`);
+    const roleRead = await asRole(ROLES[0], `SELECT ticket_approvals('SMD-9301') AS r, $1::text AS x`);
+    const roleWithdraw = await asRole(ROLES[0], `SELECT withdraw_ticket_approval('SMD-9301', ($1::text)::jsonb) AS r`);
+    const roleDeclare = await asRole(ROLES[0], `SELECT declare_approval_decider('upgrade-bot') AS r, $1::text AS x`);
+    const noClaims = await asRole(ROLES[1], `SELECT approve_ticket('SMD-9301', NULL, 'refused', NULL, NULL, ($1::text)::jsonb) AS r`);
+    assert(/"outcome":"approved"/.test(roleApprove) && /"live":true/.test(roleRead) && /"outcome":"withdrawn"/.test(roleWithdraw)
+        && /^raised: permission denied for table approval_deciders/.test(roleDeclare) && /^raised: permission denied for table approval_deciders/.test(noClaims),
+      `a role holding the capture, server and claims groups approves, reads and withdraws; it cannot name a decider, and a role without the claims group is refused at the first of its tables the call reads, approval_deciders (${roleDeclare.slice(0, 70)} | ${noClaims.slice(0, 70)})`);
+
+    // A re-apply keeps every row.
+    const snap = async () => JSON.stringify(await sql`SELECT * FROM ticket_approvals ORDER BY seq`);
+    const before = await snap();
+    const again = await apply174();
+    assert(again === "applied" && (await snap()) === before, `a re-apply keeps every approval as it was (${again.slice(0, 80)})`);
+  } catch (e) {
+    assert(false, `[20de] ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    for (const r of ROLES) await sql.unsafe(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${r}') THEN EXECUTE 'DROP OWNED BY ${r}'; EXECUTE 'DROP ROLE ${r}'; END IF; END $$`);
+    await sql.close();
+    await sqlA.close();
+  }
+}
+
+console.log("\n[20df] Migration 175: onto a populated brain at the file before it — refused by name without the proposals' table or 063's stale status, nothing made; then applied: every proposal as it was, the function standing and the status column's comment naming it once; a pending proposal set stale on request, a decided one refused; a request sent while a reviewer's decision on the same proposal is uncommitted waits on the supersession lock, then answers by the status that decision left; one sent while the pass's replacement of the row is uncommitted waits on the row, is told the pair was judged and leaves the replaced row pending, and so is one that found the row pending and waited on the advisory lock while it was set stale and replaced; a re-apply is a no-op (SMD-4446 PR 4)");
+{
+  const theRejudge = MIGRATIONS.find((f) => /^\d{3}_rejudge_proposal\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const NUM = theRejudge.slice(0, 3);
+  const sql = await brainBefore(theRejudge);
+  const V5 = "consolidate:stub+writer@p4d5";
+  const WHO = `{"name": "upgrade-rejudge-op"}`;
+  const SIG = "rejudge_supersession_proposal(uuid)";
+  type Ans = { ok: boolean; error?: string; action?: string; id?: string; was?: string; status?: string; newer_id?: string };
+  // An answer by its keys in order: jsonb hands them back in its own.
+  const canon = (v: object) => JSON.stringify(Object.fromEntries(Object.entries(v).sort(([x], [y]) => (x < y ? -1 : 1))));
+
+  // A brain at the file before it: four pairs, each with a proposal an earlier pass wrote. Two are left pending, one
+  // is rejected by a reviewer, and one is left for a reviewer to decide while a request waits.
+  const pairs: { older: string; newer: string; id: string }[] = [];
+  for (const [o, n] of [["the count stands at 40", "the count is 52 now"], ["the review is open", "the review closed"], ["the rota is Ana's", "the rota went to Cy"], ["the gate opens at nine", "the gate opens at ten now"]]) {
+    const older = await thoughtWithFingerprint(sql, `upgrade 175: ${o}`), newer = await thoughtWithFingerprint(sql, `upgrade 175: ${n}`);
+    const id = String((await sql`SELECT record_supersession_proposal(${older}::uuid, ${newer}::uuid, 'newer_supersedes_older', 0.9, 'made up for the upgrade', 0.8, ${V5}, NULL, NULL, NULL, '{"deterministic": false, "model": "stub"}'::jsonb) AS id`)[0].id);
+    pairs.push({ older, newer, id });
+  }
+  const [asked, second, rejected, raced] = pairs;
+  await sql`SELECT review_supersession_proposal(${rejected.id}::uuid, 'reject', 'both stand', NULL, (${WHO}::text)::jsonb, false)`;
+  const proposals = async () => JSON.stringify(await sql`SELECT id::text AS id, status, verdict, confidence::text AS confidence, reason, judge_key, judged_at::text AS judged_at, older_fingerprint, newer_fingerprint, reviewed_at::text AS reviewed_at, review_note FROM supersession_proposals ORDER BY id`);
+  const lineage = async () => JSON.stringify(await sql`SELECT artifact_id::text AS a, produced_by, input_fingerprints, stale_since::text AS since FROM derivations WHERE artifact_kind = 'proposal' ORDER BY 1, 2`);
+  const forms = async () => Number((await sql`SELECT count(*)::int AS n FROM pg_proc WHERE proname = 'rejudge_supersession_proposal'`)[0].n);
+  const statusComment = async () => String((await sql`SELECT col_description('supersession_proposals'::regclass, (SELECT attnum::int FROM pg_attribute WHERE attrelid = 'supersession_proposals'::regclass AND attname = 'status')) AS c`)[0].c ?? "");
+  const statusOf = async (id: string) => String((await sql`SELECT status FROM supersession_proposals WHERE id = ${id}::uuid`)[0].status);
+  const applyRejudge = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === theRejudge }).then(() => "applied", (e: Error) => e.message);
+  const rejudge = async (id: string, on: SQL = sql) => (await on`SELECT rejudge_supersession_proposal(${id}::uuid) AS r`)[0].r as Ans;
+  const claims = async () => JSON.stringify(await sql`SELECT thought_id::text AS t, work_type, status FROM thought_work_claims ORDER BY 1, 2`);
+  const [before, lineageBefore, commentBefore] = [await proposals(), await lineage(), await statusComment()];
+  const claimsBefore = await claims();
+  assert((await forms()) === 0 && !commentBefore.includes("rejudge_supersession_proposal") && /067/.test(commentBefore) && JSON.parse(before).length === 4,
+    `at the file before it there is no request: no such function, the status column's comment 067's, four proposals standing (${await forms()} form(s); ${JSON.parse(before).length} proposals)`);
+
+  // Refused by name without the table, in the file's own words: nothing made. (The table moved aside, not dropped.)
+  await sql.unsafe(`ALTER TABLE supersession_proposals RENAME TO supersession_proposals_away`);
+  const tablelessSaid = await applyRejudge();
+  const formsTableless = await forms();
+  await sql.unsafe(`ALTER TABLE supersession_proposals_away RENAME TO supersession_proposals`);
+  assert(new RegExp(`migration ${NUM} needs 029 \\(supersession_proposals\\) and 063 \\(the stale proposal status\\); this schema lacks them`).test(tablelessSaid) && formsTableless === 0 && (await proposals()) === before,
+    `without the proposals' table the file is refused by name, in its own words, and makes nothing (${tablelessSaid.slice(0, 110)}; ${formsTableless} form(s))`);
+  // Refused by name without 063's stale status, nothing made: under 029's own CHECK, which admits three statuses,
+  // beside 063's other CHECK, which names stale and is not the one asked for. With 063's CHECK back, applied.
+  const check = String((await sql`SELECT pg_get_constraintdef(oid) AS d FROM pg_constraint WHERE conrelid = 'supersession_proposals'::regclass AND conname = 'supersession_proposals_status_check'`)[0].d);
+  await sql.unsafe(`ALTER TABLE supersession_proposals DROP CONSTRAINT supersession_proposals_status_check;
+    ALTER TABLE supersession_proposals ADD CONSTRAINT supersession_proposals_status_check CHECK (status IN ('pending', 'accepted', 'rejected'))`);
+  const otherNamesStale = Number((await sql`SELECT count(*)::int AS n FROM pg_constraint WHERE conrelid = 'supersession_proposals'::regclass AND conname <> 'supersession_proposals_status_check' AND pg_get_constraintdef(oid) LIKE '%''stale''%'`)[0].n);
+  const refusedSaid = await applyRejudge();
+  const formsRefused = await forms();
+  await sql.unsafe(`ALTER TABLE supersession_proposals DROP CONSTRAINT supersession_proposals_status_check;
+    ALTER TABLE supersession_proposals ADD CONSTRAINT supersession_proposals_status_check ${check}`);
+  assert(new RegExp(`migration ${NUM} needs 029 \\(supersession_proposals\\) and 063 \\(the stale proposal status\\); this schema lacks them`).test(refusedSaid) && formsRefused === 0 && (await statusComment()) === commentBefore && otherNamesStale >= 1 && /stale/.test(check),
+    `under a status CHECK that admits no stale the file is refused by name and makes nothing, though another CHECK of the table names stale (${refusedSaid.slice(0, 110)}; ${formsRefused} form(s); ${otherNamesStale} other CHECK(s) naming stale)`);
+  const applied = await applyRejudge();
+  const commentAfter = await statusComment();
+  assert(applied === "applied" && (await proposals()) === before && (await lineage()) === lineageBefore && (await forms()) === 1
+      && commentAfter.startsWith(commentBefore) && commentAfter.split("rejudge_supersession_proposal").length === 2 && new RegExp(`migration ${NUM}\\)\\.$`).test(commentAfter)
+      && new RegExp(`Migration ${NUM} / SMD-4446`).test(String((await sql`SELECT obj_description(${SIG}::regprocedure, 'pg_proc') AS c`)[0].c)),
+    `applied: every proposal and its lineage row as they were, the one function standing, its comment naming ${NUM}, and the status column's comment 067's with one sentence more that names it (${applied}; ${await forms()} form(s))`);
+
+  // The request on Postgres: a pending row stale, a second request standing, a reviewer's rejection refused.
+  const first = await rejudge(asked.id), again = await rejudge(asked.id), ofRejected = await rejudge(rejected.id);
+  const moved = JSON.parse(await proposals()) as { id: string; status: string }[];
+  const but = (rows: string, id: string) => JSON.stringify((JSON.parse(rows) as { id: string; status: string }[]).map((r) => (r.id === id ? { ...r, status: "pending" } : r)));
+  assert(canon(first) === canon({ ok: true, action: "requested", id: asked.id, was: "pending", newer_id: asked.newer })
+      && canon(again) === canon({ ok: true, action: "stands", id: asked.id, was: "stale", newer_id: asked.newer })
+      && canon(ofRejected) === canon({ ok: false, error: "NOT_PENDING", id: rejected.id, status: "rejected" })
+      && moved.find((r) => r.id === asked.id)?.status === "stale" && but(await proposals(), asked.id) === before && (await lineage()) === lineageBefore
+      && (await claims()) === claimsBefore,
+    `a pending proposal is set stale and nothing else of any proposal moves, no lineage row and no claim written; asked again the request stands; a reviewer's rejection is refused NOT_PENDING (${JSON.stringify(first)}; ${JSON.stringify(again)}; ${JSON.stringify(ofRejected)})`);
+
+  // The lock. A reviewer's rejection of a pending proposal is held uncommitted, and a request for that proposal is
+  // sent on another connection: it waits on the supersession advisory lock, which the decision holds, and once the
+  // decision commits it answers by the status the decision left. Without the lock the request would wait on the row
+  // alone; without the row's lock either it would read the row pending and set a rejected proposal stale.
+  const other = new SQL({ url: URL_, max: 1 }), third = new SQL({ url: URL_, max: 1 });
+  const thirdPid = Number((await third`SELECT pg_backend_pid() AS p`)[0].p);
+  let waitedOn = "not asked", late: Promise<Ans> = Promise.resolve({ ok: true });
+  let lockOnly = "not asked", lateFree: Promise<Ans> = Promise.resolve({ ok: true });
+  try {
+    await other.begin(async (held) => {
+      await held`SELECT review_supersession_proposal(${raced.id}::uuid, 'reject', 'decided while a request waits', NULL, (${WHO}::text)::jsonb, false)`;
+      // Awaited after this transaction ends: a call that waits here waits on this transaction's own lock, and
+      // awaiting it inside would hold the row up for good (SMD-4446 PR 3b's lesson).
+      late = rejudge(raced.id, third);
+      waitedOn = await lockWaitOf(sql, thirdPid, late);
+    });
+    // The advisory lock alone, no row of the proposal's touched: a request for another proposal waits all the same.
+    await other.begin(async (held) => {
+      await held`SELECT pg_advisory_xact_lock(hashtext('ob1:supersession-review'))`;
+      lateFree = rejudge(second.id, third);
+      lockOnly = await lockWaitOf(sql, thirdPid, lateFree);
+    });
+  } catch (e) { waitedOn = `threw: ${(e as Error).message.slice(0, 100)}`; }
+  // Each answer within ten seconds of its lock's release, or the row says it still waits (a suite that hangs says nothing).
+  const within = (p: Promise<Ans>) => Promise.race([p, Bun.sleep(10_000).then(() => ({ ok: false, error: "still waiting 10 s after the commit" }) as Ans)]).catch((e: Error) => ({ ok: false, error: `threw: ${e.message.slice(0, 80)}` } as Ans));
+  const [lateSaid, lateFreeSaid] = [await within(late), await within(lateFree)];
+  await other.close();
+  await third.close();
+  assert(waitedOn === "advisory" && canon(lateSaid) === canon({ ok: false, error: "NOT_PENDING", id: raced.id, status: "rejected" }) && (await statusOf(raced.id)) === "rejected",
+    `a request sent while a reviewer's rejection of the proposal is uncommitted waits on the advisory lock, then is refused by the status the decision left, the rejection standing (waited on ${waitedOn}; ${JSON.stringify(lateSaid)})`);
+  assert(lockOnly === "advisory" && lateFreeSaid.ok === true && lateFreeSaid.action === "requested" && (await statusOf(second.id)) === "stale",
+    `…and a request for a proposal nothing else touches waits while another transaction holds that lock alone, then is made (waited on ${lockOnly}; ${JSON.stringify(lateFreeSaid)})`);
+
+  // The row's own lock (review pass 2). The pass's replacement of a stale row takes the row alone, no advisory lock
+  // (063's record_supersession_proposal). Held uncommitted, it makes a request for that proposal wait on the row,
+  // and once it commits the request reads the row as replaced: pending. Read without the row's lock, the request
+  // saw the row still stale and answered at once that the request stands.
+  // Review pass 4: the row was stale when the request was made and the pass has judged its pair since, which is
+  // what a request asks. So it is told so and writes nothing: the replaced row stays pending, under the pass's
+  // key. (Pass 2 had it set the fresh row stale in its turn: that judgement thrown away, and the pair judged a
+  // third time.)
+  const V6 = "consolidate:stub+writer@p4d6";
+  const fourth = new SQL({ url: URL_, max: 1 }), fifth = new SQL({ url: URL_, max: 1 });
+  const fifthPid = Number((await fifth`SELECT pg_backend_pid() AS p`)[0].p);
+  let replacedWait = "not asked", afterReplace: Promise<Ans> = Promise.resolve({ ok: true });
+  try {
+    await fourth.begin(async (held) => {
+      await held`SELECT record_supersession_proposal(${asked.older}::uuid, ${asked.newer}::uuid, 'newer_supersedes_older', 0.9, 'found again', 0.8, ${V6}, NULL, NULL, NULL, '{"deterministic": false, "model": "stub"}'::jsonb)`;
+      afterReplace = rejudge(asked.id, fifth);
+      let done = false;
+      void afterReplace.then(() => { done = true; }, () => { done = true; });
+      replacedWait = "never seen waiting";
+      for (let i = 0; i < 600 && !done; i++) {
+        const w = (await sql`SELECT wait_event_type AS t, wait_event AS e FROM pg_stat_activity WHERE pid = ${fifthPid}`)[0] as { t: string | null; e: string | null } | undefined;
+        if (w?.t === "Lock") { replacedWait = String(w.e); break; }
+        await Bun.sleep(20);
+      }
+      if (done) replacedWait = "answered without waiting";
+    });
+  } catch (e) { replacedWait = `threw: ${(e as Error).message.slice(0, 100)}`; }
+  const afterReplaceSaid = await within(afterReplace);
+  const replacedRow = (await sql`SELECT status, judge_key FROM supersession_proposals WHERE id = ${asked.id}::uuid`)[0] as { status: string; judge_key: string };
+  await fourth.close();
+  await fifth.close();
+  assert(/^(transactionid|tuple)$/.test(replacedWait) && canon(afterReplaceSaid) === canon({ ok: true, action: "judged", id: asked.id, was: "stale", newer_id: asked.newer })
+      && replacedRow.status === "pending" && replacedRow.judge_key === V6,
+    `a request sent while the pass's replacement of the row is uncommitted waits on the row, which the replacement locks alone, then is told the pair was judged while it waited and writes nothing: the replaced row stays pending under the pass's key (waited on ${replacedWait}; ${JSON.stringify(afterReplaceSaid)}; ${JSON.stringify(replacedRow)})`);
+  // …and asked again now, of the row as it stands, pending: an ordinary request.
+  const ofReplaced = await rejudge(asked.id);
+  assert(canon(ofReplaced) === canon({ ok: true, action: "requested", id: asked.id, was: "pending", newer_id: asked.newer }) && (await statusOf(asked.id)) === "stale",
+    `…and a request made once the replacement has committed finds the row pending and sets it stale (${JSON.stringify(ofReplaced)})`);
+
+  // Review pass 5: judged again while the request waited on the ADVISORY lock, which a replacement does not take.
+  // The request finds the row pending and waits behind another transaction's hold of the lock. Meanwhile the row
+  // is set stale (by hand here; a rebuild takes the lock) and the pass's replacement makes it pending again,
+  // another judgement by its time. Pending both times: read by the status alone, the request set the fresh
+  // proposal stale. It is told the pair was judged, and writes nothing.
+  const flipOlder = await thoughtWithFingerprint(sql, "upgrade 175: the lamp is out"), flipNewer = await thoughtWithFingerprint(sql, "upgrade 175: the lamp was relit");
+  const flip = String((await sql`SELECT record_supersession_proposal(${flipOlder}::uuid, ${flipNewer}::uuid, 'newer_supersedes_older', 0.9, 'made up for the upgrade', 0.8, ${V5}, NULL, NULL, NULL, '{"deterministic": false, "model": "stub"}'::jsonb) AS id`)[0].id);
+  const flipJudged = String((await sql`SELECT judged_at::text AS t FROM supersession_proposals WHERE id = ${flip}::uuid`)[0].t);
+  const sixth = new SQL({ url: URL_, max: 1 }), seventh = new SQL({ url: URL_, max: 1 });
+  const seventhPid = Number((await seventh`SELECT pg_backend_pid() AS p`)[0].p);
+  let flipWait = "not asked", flipAsked: Promise<Ans> = Promise.resolve({ ok: true });
+  try {
+    await sixth.begin(async (held) => {
+      await held`SELECT pg_advisory_xact_lock(hashtext('ob1:supersession-review'))`;
+      flipAsked = rejudge(flip, seventh);
+      let done = false;
+      void flipAsked.then(() => { done = true; }, () => { done = true; });
+      flipWait = "never seen waiting";
+      for (let i = 0; i < 600 && !done; i++) {
+        const w = (await sql`SELECT wait_event_type AS t, wait_event AS e FROM pg_stat_activity WHERE pid = ${seventhPid}`)[0] as { t: string | null; e: string | null } | undefined;
+        if (w?.t === "Lock") { flipWait = String(w.e); break; }
+        await Bun.sleep(20);
+      }
+      if (done) flipWait = "answered without waiting";
+      await sql`UPDATE supersession_proposals SET status = 'stale' WHERE id = ${flip}::uuid`;
+      await sql`SELECT record_supersession_proposal(${flipOlder}::uuid, ${flipNewer}::uuid, 'newer_supersedes_older', 0.9, 'found again', 0.8, ${V6}, NULL, NULL, NULL, '{"deterministic": false, "model": "stub"}'::jsonb)`;
+    });
+  } catch (e) { flipWait = `threw: ${(e as Error).message.slice(0, 100)}`; }
+  const flipSaid = await within(flipAsked);
+  const flipRow = (await sql`SELECT status, judge_key, judged_at::text AS t FROM supersession_proposals WHERE id = ${flip}::uuid`)[0] as { status: string; judge_key: string; t: string };
+  await sixth.close();
+  await seventh.close();
+  assert(flipWait === "advisory" && canon(flipSaid) === canon({ ok: true, action: "judged", id: flip, was: "pending", newer_id: flipNewer })
+      && flipRow.status === "pending" && flipRow.judge_key === V6 && flipRow.t !== flipJudged,
+    `a request that finds the row pending and waits on the advisory lock while the row is set stale and replaced is told the pair was judged, by the row's judged time, and leaves the fresh proposal pending (waited on ${flipWait}; ${JSON.stringify(flipSaid)}; ${JSON.stringify(flipRow)}; judged first at ${flipJudged})`);
+
+  // A re-apply is a no-op: the rows, the one form, the comment's one sentence.
+  const [rowsNow, commentNow] = [await proposals(), await statusComment()];
+  const reapplied = await applyRejudge();
+  assert(reapplied === "applied" && (await proposals()) === rowsNow && (await forms()) === 1 && (await statusComment()) === commentNow,
+    `a re-apply is a no-op: every proposal as it was, one form, the comment unchanged (${reapplied})`);
+  await sql.close();
+}
+
+console.log("\n[20dg] Migration 176: onto a populated brain at the file before it — refused by name without 174's ob1_approval_copy or its table, nothing made; then applied: an operator's approval given before the file stays live, and a declared agent's, given before the file on text no record speaks for, reads not live (untrusted_text) until the text is recorded; a role granted the claims group before the file holds the new table's grants after it and records, board-sync's kind of role gets nothing; an agent's approval sent while a record of the same ticket is uncommitted waits for its lock, then approves the text the record made trusted; a role holding the capture, server and claims groups records, reads a thought's trust and withdraws on Postgres's own privileges, one without the claims group refused at its first table; a re-apply keeps every row (SMD-5001)");
+{
+  const the176 = MIGRATIONS.find((f) => /^\d{3}_ticket_text_provenance\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const NUM = the176.slice(0, 3);
+  const sql = await brainBefore(the176);
+  const sqlA = new SQL({ url: URL_, max: 1 });
+  const ROLES = ["ob1_upgrade_provenance_claims", "ob1_upgrade_provenance_noclaims", "ob1_upgrade_provenance_before", "ob1_upgrade_provenance_closed"];
+  try {
+    const hex = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+    await sql`INSERT INTO ob1_agents (label, kind) VALUES ('provenance-op', 'operator'), ('provenance-bot', 'agent')`;
+    const idOf = async (label: string) => String((await sql`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = ${label}`)[0].id);
+    for (const l of ["provenance-op", "provenance-bot"]) await sql`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES (${hex(`${l} key`)}, ${await idOf(l)}::uuid)`;
+    const OP = JSON.stringify({ name: "provenance-op", agent_id: await idOf("provenance-op"), scope: "write" });
+    const BOT = JSON.stringify({ name: "provenance-bot", agent_id: await idOf("provenance-bot"), scope: "write" });
+    await sql`SELECT declare_approval_decider('provenance-bot')`;
+    // Before the file: board-sync's copies of two tickets, an operator's note, and both keys' approvals of the first.
+    const copy = async (key: string, title: string) => {
+      const t = String((await sql`INSERT INTO thoughts (content) VALUES (${`${key} — upgrade provenance: a ticket`}) RETURNING id`)[0].id);
+      await sql`SELECT record_thought_source(${t}::uuid, 'linear', ${key}, ${JSON.stringify({ identifier: key, title, description: "Body.", updatedAt: "2026-12-19T09:00:00.000Z" })}, 'application/vnd.linear.issue+json')`;
+    };
+    await copy("SMD-9401", "Approved before the file");
+    await copy("SMD-9402", "Approved after the file");
+    let note = "";
+    await sql.begin(async (tx) => {
+      await tx`SELECT set_config('ob1.actor', ${OP}, true)`;
+      note = String((await tx`INSERT INTO thoughts (content) VALUES ('upgrade provenance: the maintainer''s note') RETURNING id`)[0].id);
+    });
+    type Ans = { outcome: string; class?: { class: string }; provenance?: { class: string } };
+    const approve = async (db: SQL, actor: string, issue: string) => (await db`SELECT approve_ticket(${issue}, p_actor => (${actor}::text)::jsonb) AS r`)[0].r as Ans;
+    const opBefore = await approve(sql, OP, "SMD-9401"), botBefore = await approve(sql, BOT, "SMD-9401");
+    const apply176 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the176 }).then(() => "applied", (e: Error) => e.message);
+    for (const r of ROLES) await sql.unsafe(`CREATE ROLE ${r} NOLOGIN; GRANT USAGE ON SCHEMA public TO ${r}`);
+    const presentBefore = new Set(((await sql.unsafe(grantPresenceSql(grantedObjects(["capture", "server", "claims"])))) as { name: string; present: boolean }[])
+      .filter((r) => r.present).map((r) => r.name));
+    for (const st of grantStatements(ROLES[2], { groups: ["capture", "server", "claims"], present: presentBefore })) await sql.unsafe(st);
+    await sql.unsafe(`GRANT SELECT, UPDATE ON work_claims TO ${ROLES[3]}`);
+    const made = async () => String((await sql`SELECT to_regclass('ticket_text_provenance') IS NOT NULL AS m`)[0].m);
+
+    // Without 174's copy reader, or its table: refused by name, nothing made.
+    await sql`ALTER FUNCTION ob1_approval_copy(text) RENAME TO ob1_approval_copy_away`;
+    const noFn = await apply176();
+    const madeNoFn = await made();
+    await sql`ALTER FUNCTION ob1_approval_copy_away(text) RENAME TO ob1_approval_copy`;
+    await sql`ALTER TABLE ticket_approvals RENAME TO ticket_approvals_away`;
+    const noTable = await apply176();
+    const madeNoTable = await made();
+    await sql`ALTER TABLE ticket_approvals_away RENAME TO ticket_approvals`;
+    assert(opBefore.outcome === "approved" && botBefore.outcome === "approved"
+        && noFn.startsWith(`migration ${NUM} needs 174 (ob1_approval_copy); this schema lacks it`) && madeNoFn === "false"
+        && noTable.startsWith(`migration ${NUM} needs 174 (ticket_approvals); this schema lacks it`) && madeNoTable === "false",
+      `before the file an operator and a declared agent approve; without 174's ob1_approval_copy, or its table, the file is refused by name, nothing made (${noFn.slice(0, 80)} | ${noTable.slice(0, 80)})`);
+
+    // Applied: the operator's approval stays live; the agent's, on text no record speaks for, is not live until the text is recorded.
+    const applied = await apply176();
+    type Row = { decider: { name: string }; live: boolean; not_live: string[] | null; text_class: string | null };
+    const approvals = async () => ((await sql`SELECT ticket_approvals('SMD-9401') AS r`)[0].r as { approvals: Row[] }).approvals;
+    const after = await approvals();
+    const recorded = (await sql`SELECT record_ticket_text('SMD-9401', (${JSON.stringify([{ kind: "thought", ref: note }])}::text)::jsonb, p_actor => (${BOT}::text)::jsonb) AS r`)[0].r as Ans;
+    const afterRecord = await approvals();
+    const op = (rows: Row[]) => rows.find((a) => a.decider.name === "provenance-op")!, bot = (rows: Row[]) => rows.find((a) => a.decider.name === "provenance-bot")!;
+    assert(applied === "applied" && op(after).live === true && op(after).text_class === null
+        && bot(after).live === false && JSON.stringify(bot(after).not_live) === JSON.stringify(["untrusted_text"])
+        && recorded.outcome === "recorded" && recorded.class?.class === "trusted" && bot(afterRecord).live === true,
+      `applied: the operator's approval given before stays live, reading no class; the agent's reads not live (untrusted_text) until the text is recorded from the operator's note, then live (${JSON.stringify(bot(after).not_live)}, ${recorded.class?.class}, ${bot(afterRecord).live})`);
+
+    // The grant carried: the role granted the claims group before the file holds the table's grants and records; board-sync's kind of role nothing.
+    const held = async (role: string) => (await sql`SELECT has_table_privilege(${role}, 'ticket_text_provenance', 'SELECT') AS s, has_table_privilege(${role}, 'ticket_text_provenance', 'INSERT') AS i,
+        has_table_privilege(${role}, 'ticket_text_provenance', 'UPDATE') AS u, has_table_privilege(${role}, 'ticket_text_provenance', 'DELETE') AS d`)[0] as Record<string, boolean>;
+    const heldBefore = await held(ROLES[2]), heldClosed = await held(ROLES[3]);
+    let carried = "";
+    try {
+      await sql.begin(async (tx) => {
+        await tx.unsafe(`SET LOCAL ROLE ${ROLES[2]}`);
+        carried = String(((await tx`SELECT record_ticket_text('SMD-9402', (${JSON.stringify([{ kind: "pr", ref: "1" }])}::text)::jsonb, p_actor => (${OP}::text)::jsonb) AS r`)[0] as { r: Ans }).r.outcome);
+      });
+    } catch (e) { carried = `raised: ${(e as Error).message.split("\n")[0]}`; }
+    assert(heldBefore.s && heldBefore.i && heldBefore.u && !heldBefore.d && !heldClosed.s && !heldClosed.i && !heldClosed.u && carried === "recorded",
+      `a role granted the claims group before the file holds SELECT, INSERT and UPDATE on ticket_text_provenance after it, not DELETE, and records; a role holding SELECT and UPDATE on work_claims alone holds nothing there (${JSON.stringify(heldBefore)} ${JSON.stringify(heldClosed)} ${carried})`);
+
+    // An agent's approval sent while a record of the same ticket is uncommitted waits on the ticket's lock, then
+    // approves: the record it waited for made the text trusted.
+    await sql`SET statement_timeout = '10s'`;
+    await sql`SELECT withdraw_ticket_text((SELECT id FROM ticket_text_provenance WHERE issue = 'SMD-9402' AND closed_at IS NULL), (${OP}::text)::jsonb)`;
+    let waitedMs = -1;
+    let late = null as Ans | null;
+    await sqlA.begin(async (tx) => {
+      const rec = (await tx`SELECT record_ticket_text('SMD-9402', (${JSON.stringify([{ kind: "thought", ref: note }])}::text)::jsonb, p_actor => (${BOT}::text)::jsonb) AS r`)[0].r as Ans;
+      const t0 = Date.now();
+      void approve(sql, BOT, "SMD-9402").then((r) => { late = r; waitedMs = Date.now() - t0; });
+      await Bun.sleep(400);
+      if (rec.outcome !== "recorded") throw new Error(`A's record: ${rec.outcome}`);
+      // A commits as the callback returns; B's approval must still be waiting on the ticket's lock here.
+      if (late !== null) throw new Error("the approval answered while the record's lock was held");
+    });
+    for (let i = 0; i < 100 && late === null; i++) await Bun.sleep(50);
+    const lateAns = late as Ans | null;
+    assert(lateAns?.outcome === "approved" && lateAns.provenance?.class === "trusted" && waitedMs >= 350,
+      `an agent's approval sent while a record of the ticket is uncommitted waits for its lock (${waitedMs} ms), then approves the text the record made trusted (${lateAns?.outcome}, ${lateAns?.provenance?.class})`);
+
+    // A role holding the capture, server and claims groups records (reading a thought's trust), reads and withdraws on
+    // Postgres's own privileges; one without the claims group is refused naming the table.
+    // Granted as the brain stands at the file: an object a later file adds to a group is skipped, as --grant skips it.
+    const presentNow = new Set(((await sql.unsafe(grantPresenceSql(grantedObjects(["capture", "server", "claims"])))) as { name: string; present: boolean }[])
+      .filter((r) => r.present).map((r) => r.name));
+    for (const st of grantStatements(ROLES[0], { groups: ["capture", "server", "claims"], present: presentNow })) await sql.unsafe(st);
+    for (const st of grantStatements(ROLES[1], { groups: ["capture", "server"], present: presentNow })) await sql.unsafe(st);
+    const asRole = async (role: string, call: string, params: unknown[]) => {
+      try {
+        let out = "";
+        await sql.begin(async (tx) => {
+          await tx.unsafe(`SET LOCAL ROLE ${role}`);
+          out = JSON.stringify((await tx.unsafe(call, params))[0].r);
+        });
+        return out;
+      } catch (e) { return `raised: ${(e as Error).message.split("\n")[0]}`; }
+    };
+    const src = JSON.stringify([{ kind: "thought", ref: note }]);
+    const roleRecord = await asRole(ROLES[0], `SELECT record_ticket_text('SMD-9402', ($1::text)::jsonb, 'by the role', p_actor => ($2::text)::jsonb) AS r`, [src, OP]);
+    const roleRead = await asRole(ROLES[0], `SELECT ticket_text_provenance('SMD-9402') AS r, $1::text AS x`, ["-"]);
+    const rid = String((await sql`SELECT id::text FROM ticket_text_provenance WHERE issue = 'SMD-9402' AND writer_name = 'provenance-op' AND closed_at IS NULL`)[0]?.id ?? "");
+    const roleWithdraw = await asRole(ROLES[0], `SELECT withdraw_ticket_text($1::uuid, ($2::text)::jsonb) AS r`, [rid, OP]);
+    const noClaims = await asRole(ROLES[1], `SELECT record_ticket_text('SMD-9402', ($1::text)::jsonb, p_actor => ($2::text)::jsonb) AS r`, [src, OP]);
+    assert(/"outcome":"recorded"/.test(roleRecord) && /"class":\{[^}]*"class":"trusted"/.test(roleRead) && /"outcome":"withdrawn"/.test(roleWithdraw)
+        && /^raised: permission denied for table approval_deciders/.test(noClaims),
+      `a role holding the capture, server and claims groups records, reads the class and withdraws; one without the claims group is refused at the first of the group's tables the call reads, 174's approval_deciders (${roleRecord.slice(0, 60)} | ${roleRead.slice(0, 60)} | ${noClaims.slice(0, 70)})`);
+
+    // A re-apply keeps every row.
+    const snap = async () => JSON.stringify(await sql`SELECT * FROM ticket_text_provenance ORDER BY seq`);
+    const before = await snap();
+    const again = await apply176();
+    assert(again === "applied" && (await snap()) === before, `a re-apply keeps every record as it was (${again.slice(0, 80)})`);
+  } catch (e) {
+    assert(false, `[20dg] ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    for (const r of ROLES) await sql.unsafe(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${r}') THEN EXECUTE 'DROP OWNED BY ${r}'; EXECUTE 'DROP ROLE ${r}'; END IF; END $$`);
+    await sql.close();
+    await sqlA.close();
+  }
+}
+
+console.log("\n[20dh] Migration 180: onto a populated brain at the file before it — applied, the two tables' columns, constraints, indexes, triggers, comments and grants and the five functions the same as a fresh brain's; nothing carried to a role granted every group before the file; a plain migrate.ts --grant leaving the runs group out and --groups naming it issuing it; a close and an input's write on two connections ordered by the run's lock: an input written while a close is uncommitted waits for it and is refused, a close sent while an input's write is uncommitted waits for it and then deletes that input; a re-apply keeps every row (SMD-5500)");
+{
+  const theRuns = MIGRATIONS.find((f) => /^\d{3}_coordinator_runs\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const sql = await brainBefore(theRuns);
+  const sqlA = new SQL({ url: URL_, max: 1 });
+  const sqlW = new SQL({ url: URL_, max: 1 });
+  let fresh: SQL | null = null;
+  const ROLES = ["ob1_upgrade_runs_every_group"];
+  const sha = (b: Buffer) => createHash("sha256").update(b).digest();
+  const KEY = createHash("sha256").update("upgrade runs key", "utf8").digest("hex");
+  type Run = { id: Buffer; digest: Buffer };
+  const newRun = (): Run => { const id = randomBytes(16); return { id, digest: sha(id) }; };
+  const open = (db: SQL, r: Run) => db`INSERT INTO coordinator_runs (id_sha256, caller_name, caller_scope, caller_key_sha256, plugin, declaration_kind, declaration, bound, class, deadline)
+    VALUES (${r.digest}, 'upgrade caller', 'write', ${KEY}, 'professional-crm', 'operation', 'add_contact', 'write', 'live', now() + interval '1 minute')`;
+  const input = (db: SQL, r: Run) => db`INSERT INTO coordinator_run_inputs (run_sha256, run_id, input, handle_sha256) VALUES (${r.digest}, ${r.id}, ${{ name: "upgrade contact" }}, ${sha(randomBytes(16))})`;
+  const close = (db: SQL, r: Run) => db`UPDATE coordinator_runs SET state = 'succeeded', closed_at = now() WHERE id_sha256 = ${r.digest}`;
+  const inputs = async (r: Run) => Number((await sqlW`SELECT count(*)::int AS n FROM coordinator_run_inputs WHERE run_sha256 = ${r.digest}`)[0].n);
+  // Wait, by the catalog and not a fixed sleep, until connection `pid` waits on a lock; false after 10 s.
+  const waitsOnLock = async (pid: number) => {
+    for (let i = 0; i < 200; i++) {
+      if ((await sqlW`SELECT wait_event_type = 'Lock' AS w FROM pg_stat_activity WHERE pid = ${pid}`)[0]?.w === true) return true;
+      await Bun.sleep(50);
+    }
+    return false;
+  };
+  // The two tables' and five functions' shape, as the catalog gives it: what a fresh brain and an upgraded one must share.
+  const SHAPE = `
+    SELECT 'col' AS k, c.relname || '.' || a.attname AS n, format_type(a.atttypid, a.atttypmod) || ' ' || a.attnotnull::text || ' ' || coalesce(pg_get_expr(d.adbin, d.adrelid), '') || ' ' || a.attidentity::text || ' ' || coalesce(col_description(c.oid, a.attnum), '') AS v
+      FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped LEFT JOIN pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+     WHERE c.relname IN ('coordinator_runs', 'coordinator_run_inputs')
+    UNION ALL SELECT 'con', conrelid::regclass::text || '.' || conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid IN ('coordinator_runs'::regclass, 'coordinator_run_inputs'::regclass)
+    UNION ALL SELECT 'idx', i.relname, pg_get_indexdef(i.oid) || ' ' || coalesce(obj_description(i.oid, 'pg_class'), '') FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid WHERE x.indrelid IN ('coordinator_runs'::regclass, 'coordinator_run_inputs'::regclass)
+    UNION ALL SELECT 'trg', tgname, pg_get_triggerdef(oid) FROM pg_trigger WHERE tgrelid IN ('coordinator_runs'::regclass, 'coordinator_run_inputs'::regclass) AND NOT tgisinternal
+    UNION ALL SELECT 'tbl', relname, coalesce(obj_description(oid, 'pg_class'), '') || ' ' || coalesce(relacl::text, '') FROM pg_class WHERE relname IN ('coordinator_runs', 'coordinator_run_inputs')
+    UNION ALL SELECT 'fn', oid::regprocedure::text, md5(pg_get_functiondef(oid)) || ' ' || coalesce(obj_description(oid, 'pg_proc'), '') || ' ' || coalesce(proacl::text, '')
+      FROM pg_proc WHERE proname IN ('ob1_coordinator_runs_guard', 'ob1_coordinator_run_closed', 'ob1_coordinator_run_inputs_guard', 'ob1_coordinator_run_fetched', 'prune_coordinator_runs')
+    ORDER BY 1, 2`;
+  const shape = async (db: SQL) => JSON.stringify(await db.unsafe(SHAPE));
+  try {
+    // Before 180: a thought, and a role granted every group as a brain at the file before holds them (an object a later
+    // file adds is skipped, as migrate.ts --grant skips it).
+    await sql`INSERT INTO thoughts (content) VALUES ('upgrade 180: a thought before the file')`;
+    for (const r of ROLES) await sql.unsafe(`CREATE ROLE ${r} NOLOGIN; GRANT USAGE ON SCHEMA public TO ${r}`);
+    const presentBefore = new Set(((await sql.unsafe(grantPresenceSql(grantedObjects(ROLE_GRANT_GROUPS)))) as { name: string; present: boolean }[])
+      .filter((r) => r.present).map((r) => r.name));
+    for (const st of grantStatements(ROLES[0], { groups: ROLE_GRANT_GROUPS, present: presentBefore })) await sql.unsafe(st);
+
+    const applied = await applyMigrations(URL_, { ...OPTS, only: (f) => f === theRuns }).then(() => "applied", (e: Error) => e.message);
+    const upgraded = await shape(sql);
+    const carried = Number((await sql`SELECT count(*)::int AS n FROM unnest(ARRAY['coordinator_runs', 'coordinator_run_inputs']) t, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) p
+      WHERE has_table_privilege(${ROLES[0]}, t, p)`)[0].n);
+    const thoughts = Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content = 'upgrade 180: a thought before the file'`)[0].n);
+    assert(applied === "applied" && thoughts === 1 && carried === 0,
+      `applied onto a populated brain, its thought kept; nothing carried to a role granted every group before the file (${applied.slice(0, 80)}, ${carried} privileges)`);
+
+    // migrate.ts --grant: a plain grant leaves the runs group out; --groups naming it issues it.
+    for (const r of ["ob1_upgrade_runs_plain", "ob1_upgrade_runs_named"]) await sql.unsafe(`DROP ROLE IF EXISTS ${r}; CREATE ROLE ${r} NOLOGIN`);
+    const plain = await migrate("--grant", "ob1_upgrade_runs_plain");
+    const named = await migrate("--grant", "ob1_upgrade_runs_named", "--groups", "capture,server,runs");
+    const privsOf = async (role: string) => String((await sql`SELECT coalesce(string_agg(t || ':' || p, ',' ORDER BY t, p), '') AS p FROM unnest(ARRAY['coordinator_runs', 'coordinator_run_inputs']) t,
+      unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) p WHERE has_table_privilege(${role}, t, p)`)[0].p);
+    const plainPrivs = await privsOf("ob1_upgrade_runs_plain"), namedPrivs = await privsOf("ob1_upgrade_runs_named");
+    const plainCapture = Boolean((await sql`SELECT has_table_privilege('ob1_upgrade_runs_plain', 'thoughts', 'INSERT') AS c`)[0].c);
+    for (const r of ["ob1_upgrade_runs_plain", "ob1_upgrade_runs_named"]) await sql.unsafe(`DROP OWNED BY ${r}; DROP ROLE ${r}`);
+    assert(plain.code === 0 && named.code === 0 && plainPrivs === "" && plainCapture && namedPrivs.split(",").length === 8,
+      `a plain migrate.ts --grant gives a role every other group's privileges and none on either runs table; --groups naming runs gives all four on both (exit ${plain.code}/${named.code}; plain: ${plainPrivs || "none"}; named: ${namedPrivs})`);
+
+    // An input written while a close is uncommitted waits for the close, then is refused: the run is closed.
+    const pidA = Number((await sqlA`SELECT pg_backend_pid() AS p`)[0].p);
+    const X = newRun();
+    await open(sql, X);
+    let xWaited = false;
+    let xInput: Promise<string> = Promise.resolve("not sent");
+    await sql.begin(async (tx) => {
+      await close(tx, X);
+      xInput = input(sqlA, X).then(() => "written", (e: Error) => e.message.split("\n")[0]);
+      xWaited = await waitsOnLock(pidA);
+    });
+    const xAnswer = await xInput;
+    assert(xWaited && /only for an open run within its deadline/.test(xAnswer) && (await inputs(X)) === 0,
+      `an input written while the run's close is uncommitted waits on the run's lock, then is refused, the run being closed (${xWaited}, ${xAnswer.slice(0, 80)})`);
+
+    // A close sent while an input's write is uncommitted waits for it, then deletes that input.
+    const pidMain = Number((await sql`SELECT pg_backend_pid() AS p`)[0].p);
+    const Y = newRun();
+    await open(sql, Y);
+    let yWaited = false;
+    let yClose: Promise<string> = Promise.resolve("not sent");
+    await sqlA.begin(async (tx) => {
+      await input(tx, Y);
+      yClose = close(sql, Y).then(() => "closed", (e: Error) => e.message.split("\n")[0]);
+      yWaited = await waitsOnLock(pidMain);
+    });
+    const yAnswer = await yClose;
+    assert(yWaited && yAnswer === "closed" && (await inputs(Y)) === 0,
+      `a close sent while an input's write is uncommitted waits on the run's lock, then closes the run and deletes that input (${yWaited}, ${yAnswer}, ${await inputs(Y)} left)`);
+
+    // A re-apply keeps every row: an open run and its input as they were.
+    const Z = newRun();
+    await open(sql, Z);
+    await input(sql, Z);
+    const snap = async () => JSON.stringify([await sql`SELECT encode(id_sha256, 'hex') AS id, state, closed_at::text FROM coordinator_runs ORDER BY seq`,
+      await sql`SELECT encode(run_sha256, 'hex') AS id, input, handles_made FROM coordinator_run_inputs ORDER BY 1`]);
+    const before = await snap();
+    const again = await applyMigrations(URL_, { ...OPTS, only: (f) => f === theRuns }).then(() => "applied", (e: Error) => e.message);
+    assert(again === "applied" && (await snap()) === before && (await shape(sql)) === upgraded,
+      `a re-apply keeps every run and input as it was, and the shape (${again.slice(0, 80)})`);
+
+    // A fresh brain holds the same shape: columns, constraints, indexes, triggers, comments, grants and functions.
+    await sql`UPDATE coordinator_runs SET state = 'outcome_unknown', closed_at = now() WHERE state = 'open'`;
+    await sql.close();
+    await sqlA.close();
+    await resetSchema(URL_, OPTS);  // every migration, as [21] after this expects the full brain
+    fresh = new SQL({ url: URL_, max: 1 });
+    const freshShape = await shape(fresh);
+    assert(freshShape === upgraded && JSON.parse(upgraded).length > 40,
+      `a fresh brain holds the same tables, constraints, indexes, triggers, comments, grants and functions as the upgraded one (${JSON.parse(upgraded).length} catalog rows${freshShape === upgraded ? "" : `; first difference near ${[...freshShape].findIndex((ch, i) => ch !== upgraded[i])}`})`);
+  } catch (e) {
+    assert(false, `[20dh] ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    const cleanup = fresh ?? sqlW;
+    for (const r of ROLES) await cleanup.unsafe(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${r}') THEN EXECUTE 'DROP OWNED BY ${r}'; EXECUTE 'DROP ROLE ${r}'; END IF; END $$`);
+    await sql.close();
+    await sqlA.close();
+    await sqlW.close();
+    if (fresh) await fresh.close();
   }
 }
 
@@ -8767,8 +9313,7 @@ console.log("\n[22] --baseline and --force are retired: each is refused by name,
   // thought in it, no ledger. The same --reapply runs every file in order over
   // it, the first seven again, and the thought comes through (review pass 1:
   // only the whole-schema case was driven).
-  await dropSchema(URL_);
-  await applyMigrations(URL_, { ...OPTS, only: (f) => f < "008" });
+  await schemaBefore("008");
   await probe`INSERT INTO thoughts (content, metadata) VALUES ('written before any ledger', '{}'::jsonb)`;
   const plainOlder = await migrate();
   assert(plainOlder.code === 2 && /refused: public\.thoughts is here/.test(plainOlder.out) && (await ledger()) === null,
@@ -8781,8 +9326,7 @@ console.log("\n[22] --baseline and --force are retired: each is refused by name,
   await probe.close();
 
   // Leave the database clean and migrated, as the blocks before this one do.
-  await dropSchema(URL_);
-  await applyMigrations(URL_, OPTS);
+  await resetSchema(URL_, OPTS);
 }
 
 console.log("\n[23] The migrator builds in public whatever the session's search_path puts first, and refuses, changing nothing, where the path reaches another brain or public cannot come first (SMD-2247)");
@@ -8990,8 +9534,7 @@ console.log("\n[23] The migrator builds in public whatever the session's search_
     await admin.close();
   }
   // Leave the database clean and migrated, as the blocks before this one do.
-  await dropSchema(URL_);
-  await applyMigrations(URL_, OPTS);
+  await resetSchema(URL_, OPTS);
 }
 
 console.log("\n[24] --reapply on a brain holding rows a later migration's rule admits — a judged relation, an own subject, a settled part, a literal search and a set of two subjects: an earlier file's narrower CHECK or unique index is left to the file that decides it last, said beside its line; every row stands, both CHECKs stand validated as they were and 111's index stays dropped (SMD-3149)");
@@ -9001,16 +9544,14 @@ console.log("\n[24] --reapply on a brain holding rows a later migration's rule a
   // thought, which 130 drops. Run again as written, each refuses the rows below.
   const sql = new SQL({ url: URL_, max: 1 });
   try {
-    const thought = async (content: string) => String((await sql`INSERT INTO thoughts (content, content_fingerprint) VALUES (${content}, content_fingerprint_of(${content})) RETURNING id`)[0].id);
-    const fp = async (id: string) => String((await sql`SELECT content_fingerprint_of(content) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
-    const O = await thought("reapply 24: the importer ships on Friday");
-    const N = await thought("reapply 24: the importer shipped on Thursday");
+    const O = await thoughtWithFingerprint(sql, "reapply 24: the importer ships on Friday");
+    const N = await thoughtWithFingerprint(sql, "reapply 24: the importer shipped on Thursday");
     await sql`SELECT ob1_record_derivation('relation', gen_random_uuid(), ARRAY[${O}::uuid, ${N}::uuid], ARRAY['x', 'y'], 'consolidate:stub@p24', '{"deterministic": false}'::jsonb)`;
     await sql`SELECT ob1_record_derivation('subject', gen_random_uuid(), ARRAY[${O}::uuid], ARRAY['x'], 'subject:stub@p24', '{"deterministic": true}'::jsonb)`;
-    await sql`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', 'the importer ships on Friday', 'the importer shipped on Thursday', 'updates', 'the later note reports it done', 'consolidate:stub@p24', ${await fp(O)}, ${await fp(N)}, '{"deterministic": false}'::jsonb)`;
+    await sql`SELECT record_settled_part(${O}::uuid, ${N}::uuid, 'older', 'the importer ships on Friday', 'the importer shipped on Thursday', 'updates', 'the later note reports it done', 'consolidate:stub@p24', ${await fingerprintOfContent(sql, O)}, ${await fingerprintOfContent(sql, N)}, '{"deterministic": false}'::jsonb)`;
     await sql`INSERT INTO query_log (kind, tool, arm, query) VALUES ('search', 'search', 'literal', 'reapply 24: a literal search')`;
-    const S = await thought("reapply 24: a session on two tickets");
-    await sql`SELECT record_thought_subjects(${S}::uuid, ARRAY['ticket:XYZ-1', 'ticket:XYZ-2']::text[], 'model', 'subject:stub@p24set', NULL::uuid, ${await fp(S)}::text, NULL::jsonb)`;
+    const S = await thoughtWithFingerprint(sql, "reapply 24: a session on two tickets");
+    await sql`SELECT record_thought_subjects(${S}::uuid, ARRAY['ticket:XYZ-1', 'ticket:XYZ-2']::text[], 'model', 'subject:stub@p24set', NULL::uuid, ${await fingerprintOfContent(sql, S)}::text, NULL::jsonb)`;
     const rows = async () => JSON.stringify((await sql`
       SELECT (SELECT count(*)::int FROM derivations WHERE artifact_kind = 'relation') AS relation,
              (SELECT count(*)::int FROM derivations WHERE artifact_kind = 'subject' AND produced_by = 'subject:stub@p24') AS subject,
@@ -9123,8 +9664,7 @@ console.log("\n[24] --reapply on a brain holding rows a later migration's rule a
   assert(lone.first === null, "a COMMENT on a constraint or index nothing later redefines or drops stands");
 
   // Leave the database clean and migrated, as the blocks before this one do.
-  await dropSchema(URL_);
-  await applyMigrations(URL_, OPTS);
+  await resetSchema(URL_, OPTS);
 }
 
 report();

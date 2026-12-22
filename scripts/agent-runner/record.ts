@@ -16,7 +16,19 @@ import { join } from "node:path";
 import { readNoFollow } from "./session.ts";
 import type { Bound } from "./size.ts";
 
-/** The steps a run passes through, in order. Cut 2b reaches `gate`; the claim, publish and end are cuts 2c and 3. */
+/**
+ * The steps a run passes through, in order. Cut 2b reaches `gate`; the claim, publish and end are cuts 2c and 3.
+ *
+ * The run's machine reads these lists (run-events.ts, run-machine.ts; SMD-5374): the steps a run writes, the
+ * outcomes below, the kinds of owed step, and how a claim and a PR ended. What a value added here and not there
+ * meets, each tried (review passes 4 and 5 of SMD-5374 PR 2): a kind of owed step, or an end, fails the typecheck. A
+ * step compiles, and run-machine-check.ts fails until it is placed among the steps a run writes or the ones none
+ * does. Placing it is not all: one a run writes needs the machine's events and states to take it as well, and one
+ * put between `prepare` and `publish` can't be left among those none writes, since every record past it implies a
+ * step to it. While a step is among those none writes, the fold refuses each record at it, and step 0 says so at
+ * every tick. An outcome compiles and the machine takes it as it takes any; run-machine-check.ts fails until the
+ * design page's tables are made again.
+ */
 export const STEPS = ["lock", "gates", "select", "claim", "prepare", "work", "review", "gate", "publish", "end"] as const;
 export type Step = (typeof STEPS)[number];
 
@@ -45,7 +57,7 @@ export type OwedStep = {
   stands?: true;
   /** For a `branch`: the run's branch on GitHub is deleted only while it is still at this commit, the PR's head when it closed (cut 3b-3b). */
   sha?: string;
-  /** For a `comment`: which comment it is (cut 3b-3b). A comment without it is the hand-back's, or, on a record from before cut 3b-3b, a published run's PR link. */
+  /** For a `comment`: which comment it is (cut 3b-3b). A comment without it is the hand-back's, or, on a record from before cut 3b-3b, a published run's PR link. For a `label`, `ci` when it is owed for a CI failure, which a pass on a later head drops (SMD-5327 PR 2a review pass 1). */
   about?: CommentAbout;
 };
 
@@ -70,6 +82,31 @@ export type SessionCost = {
    * count.
    */
   refusedEdits?: number;
+  /**
+   * The Claude Code version and the model the session's start event named (session.ts `InitSummary`), shown as text and
+   * capped (CLAUDE_CODE_CAP), so runs on different versions can be told apart (SMD-5250). Null for a session that never
+   * started (no start event). A session whose start event named another version or model than the pinned ones was
+   * ended at once, and its entry keeps what it named. An entry written before, or one whose end the run never recorded
+   * (`SESSION_UNENDED`: still running, or the session's call threw), has no such field.
+   */
+  claudeCode?: { version: string; model: string } | null;
+};
+
+/** The longest a version or a model the record keeps from a session's start event is shown, in characters. */
+export const CLAUDE_CODE_CAP = 80;
+
+/**
+ * A review as the record keeps it (SMD-4091): `read` is how the first report read (`unfinished`: the review session did
+ * not finish, so no report was read; `empty` and `unparsed`: run.ts `ReviewUnread`), and `resume` what became of the
+ * worker's resume (run.ts `ResumeKind`).
+ */
+export type ReviewCounts = {
+  read: "findings" | "none" | "unparsed" | "empty" | "unfinished";
+  findings: number;
+  addressed: number;
+  added: number;
+  open: number;
+  resume: "none" | "taken" | "way-out" | "no-commit" | "not-taken";
 };
 
 /**
@@ -79,6 +116,107 @@ export type SessionCost = {
  * SMD-4087 cut 3c-1 review pass 3).
  */
 export const SESSION_UNENDED = "unknown";
+
+/**
+ * One rework round of a published run, as the published run's record keeps it (`RunRecord.rounds`, SMD-5327). Each
+ * round number is read once, from the list's last entry for it (review pass 3):
+ *   - `n`, the round's number, a whole number from 1 (any other makes the rounds unreadable: `readRounds`);
+ *   - `run`, the round's own run id, whose record says the rest;
+ *   - `readAt`, when the round read its feedback from the PR. Only a round whose push landed (`pushed` `yes`) moves the
+ *     feedback's window to it, so feedback made after it is the next round's: a round that pushed nothing acted on
+ *     nothing it read, and that feedback stays the next round's (SMD-5327 PR 1 review pass 2). The latest such round's
+ *     time decides; one that doesn't parse holds the ticket rather than fall back to an earlier round's (review pass 3);
+ *   - `sessionStarted`, whether its worker session started. Such a round counts toward `limits.reworkRounds`, and so
+ *     does one that wrote a head to push, which only a worker's commits make (`readRounds`; SMD-5327 PR 2a review
+ *     pass 4). A round that ended before its session (a conflict at the merge, a service not answering) doesn't;
+ *   - `pushedHead`, the head the round would push to the PR, written before the push, or null while it has none;
+ *   - `pushed`, what came of that push: `yes`, GitHub took it; `no`, it didn't land (GitHub refused it, or it never ran,
+ *     `main`'s branch moved since); `maybe`, it ran and threw or failed in a way that leaves it unknown, until a read of
+ *     the PR settles it (step 0: landed when its head is the PR's head or among its commits). Absent while the round
+ *     hasn't pushed; absent with a `pushedHead` and no `endedAt`, the round stopped between writing its head and its
+ *     push's outcome, so the push may have run, read as a `maybe` (review pass 3). Only a `yes` makes `pushedHead` the
+ *     head the runner last pushed: the latest counted round's, by `n`, whose push is `yes`, else the record's `head`; a
+ *     later `maybe` leaves that unknown (`readRounds`);
+ *   - `endedAt` and `ended`, when the round ended and how, in the runner's words; absent while it runs;
+ *   - `again`, set by the caller when it ends the round short because step 8 answered `again` (precheck.ts
+ *     `RoundPrecheckAnswer`: agent-rework added again while the round worked, no other act found), as it writes
+ *     `endedAt` (PR 2c's `run()` and PR 2d's `live-run --rework` write it; nothing does before them). Such a round counts
+ *     not toward `limits.reworkRounds` (`readRounds`), though its session started: the maintainer's new add asks for a
+ *     round of its own (the maintainer's call, 2026-12-18, SMD-5327 PR 2b review pass 3). It still counts against the
+ *     day's runs and spend, which read the round's own record (gates.ts `dayUse`). It ends before its push, so it
+ *     writes no head; one that did is counted all the same, so its push is read. The next round's number must be past
+ *     every entry's, counted or not, so this entry is never read in place of another's: `readRounds` `lastN`, not the
+ *     count of rounds counted (rework.ts `PublishedRun.rounds`), which an `again` round leaves behind. PR 2c
+ *     numbers its round so (SMD-5327 PR 2b review pass 4).
+ */
+export type ReworkRound = { n: number; run: string; readAt: string; sessionStarted: boolean; pushedHead: string | null; pushed?: "yes" | "maybe" | "no"; endedAt?: string; ended?: string; again?: true };
+
+/**
+ * What a rework round's own record says it is (`RunRecord.round`, SMD-5327 PR 2a): its number; the published run whose
+ * PR it works (`published`, that run's id), the PR and the claim, both that run's; the PR's head it started from
+ * (`startHead`); and `main` as GitHub had it when the round read it, with the merge of it the runner made (`merged`), each
+ * null until the round has read or made it (none made when `main` was already in the head).
+ *
+ * A round's record keeps its own `pr` and `claimId` null: the published run's record holds both. `classify` and
+ * `isPublished` read a round first, and step 0's delete of a token left beside a settled record and its orphan sweep's
+ * named claims skip one (`isRound`, review pass 6); but live-run.ts `heldAfterStepZero` and live.ts `recordOfClaim`
+ * find a record by its claim alone, and would take a round naming the claim for its holder (review pass 4).
+ */
+export type RoundOf = { n: number; published: string; pr: number; claimId: string; startHead: string; main: string | null; merged: string | null };
+
+/**
+ * Whether a record is a rework round's own (`round` an object): every reader asks this one question, so a `round` of
+ * null, as the record's other unset fields are written, is no round (SMD-5327 PR 2a review pass 3).
+ */
+export const isRound = (r: Pick<RunRecord, "round">): boolean => typeof r.round === "object" && r.round !== null && !Array.isArray(r.round);
+
+/** What came of a round's push (`ReworkRound.pushed`); a head written with no outcome and no end is a round stopped between writing its head and its push's outcome (killed), whose push may have run: a `maybe` (SMD-5327 PR 1 review pass 3). */
+export const roundPushOf = (x: ReworkRound): ReworkRound["pushed"] => x.pushed ?? (typeof x.pushedHead === "string" && x.pushedHead !== "" && x.endedAt === undefined ? "maybe" : undefined);
+
+/**
+ * A published run's rounds as every reader takes them (rework-reads.ts `publishedRun`, reconcile.ts, report.ts; SMD-5327
+ * PR 2a), so the three can't read the head the runner last pushed apart:
+ *   - each round number once, from the list's last entry for it, the one written last (PR 1 review pass 3). `endedAt`
+ *     can't order them, since a round still running, or killed, has none;
+ *   - `counted`, those whose worker session started, or that wrote a head to push (only a worker's commits make one),
+ *     latest first: only they count toward the cap. A round that ended `again` with no head written is not among them
+ *     (`ReworkRound.again`, the maintainer's call, 2026-12-18);
+ *   - the latest counted round whose push ran decides the head the runner last pushed: a `yes`, its `pushedHead`; a
+ *     `maybe` may have landed or not, so the head is unknown (`unsettled`, that round's number) until step 0 settles it
+ *     from the PR; a `no`, or no push, leaves the head before it, back to the record's own `head`. `pushedHead` is ""
+ *     when unknown or never written;
+ *   - `lastLanded`, the latest counted round whose push landed, whose read time the feedback's window moves to;
+ *   - `lastN`, the highest number any entry holds, counted or not (0 when none): the next round's number is past it,
+ *     never `counted.length` + 1, since an `again` round is an entry not counted (SMD-5327 PR 2b review pass 4; PR 2c
+ *     numbers by it).
+ * An entry that isn't an object, or whose `n` isn't a whole number from 1 within `Number.MAX_SAFE_INTEGER` (past it,
+ * `n + 1` is `n`), makes the record's rounds unreadable, never skipped (review pass 12): nothing of them is read, so the
+ * head the runner last pushed is unknown (`pushedHead` "", none unsettled) and every reader holds or waits as for a
+ * record naming no head (rework.ts `reworkFirstReasons`, `lastPushedHead` null).
+ */
+export function readRounds(r: Pick<RunRecord, "rounds" | "head">): { counted: ReworkRound[]; unsettled: number | null; pushedHead: string; lastLanded: ReworkRound | undefined; lastN: number } {
+  const byN = new Map<number, ReworkRound>();
+  for (const x of Array.isArray(r.rounds) ? r.rounds : []) {
+    if (typeof x !== "object" || x === null || !(Number.isSafeInteger(x.n) && x.n >= 1)) return { counted: [], unsettled: null, pushedHead: "", lastLanded: undefined, lastN: 0 };
+    byN.set(x.n, x);
+  }
+  // A head written means the worker ran, whatever `sessionStarted` says (a round killed before its entry said so, or not
+  // yet settled by step 0): counted, so its push is read (review pass 4).
+  const wroteHead = (x: ReworkRound): boolean => typeof x.pushedHead === "string" && x.pushedHead !== "";
+  // A round that ended `again` asked for a round of its own and counts not toward the cap, unless it wrote a head, whose
+  // push must be read (SMD-5327 PR 2b review pass 3).
+  const counted = [...byN.values()].filter((x) => (x.sessionStarted === true && x.again !== true) || wroteHead(x)).sort((a, b) => b.n - a.n);
+  const lastPush = counted.find((x) => roundPushOf(x) === "yes" || roundPushOf(x) === "maybe");
+  const unsettled = lastPush !== undefined && roundPushOf(lastPush) === "maybe" ? lastPush.n : null;
+  const pushedHead = lastPush !== undefined && roundPushOf(lastPush) === "yes" ? (typeof lastPush.pushedHead === "string" ? lastPush.pushedHead : "") : unsettled === null && typeof r.head === "string" ? r.head : "";
+  return { counted, unsettled, pushedHead, lastLanded: counted.find((x) => roundPushOf(x) === "yes"), lastN: Math.max(0, ...byN.keys()) };
+}
+
+/** The commit the runner last pushed to a published run's PR (`readRounds`), or null while a round's push is unsettled or the record names none: CI is read, and said, on this head alone. */
+export function lastPushedHead(r: Pick<RunRecord, "rounds" | "head">): string | null {
+  const read = readRounds(r);
+  return read.unsettled === null && read.pushedHead !== "" ? read.pushedHead : null;
+}
 
 /**
  * A run's facts, the whole of `record.json`. The runner writes it; the agent can't. Every field a later cut needs is
@@ -117,9 +255,25 @@ export type RunRecord = {
    * mends it (`final`), whether someone acted (`acted`), whether its push landed, and whether it stopped before the push
    * ran (`unsent`, so nothing reached GitHub; absent in a record from before it was kept). An owed comment is rebuilt
    * from it in the runner's own words (live.ts `stopWords`); `lost` when the runner's token for its claim was gone, so
-   * it couldn't renew or release it (cut 3b-3c review pass 2). A record without the field never stopped a publish.
+   * it couldn't renew or release it (cut 3b-3c review pass 2); `workflow` when GitHub refused the push for a workflow
+   * file the App may not write, which `main` changed since the run's base (SMD-5306). A record without the field never
+   * stopped a publish.
    */
-  stop?: { step: string; final: boolean; acted: boolean; pushed: boolean; unsent?: boolean; lost?: true };
+  stop?: { step: string; final: boolean; acted: boolean; pushed: boolean; unsent?: boolean; lost?: true; workflow?: true };
+  /**
+   * What became of the run's commits once `main` as GitHub had it after the gate held other workflow files than the gated
+   * commit (SMD-5306, run.ts `ontoMain`). `onto` is that `main`, and `from` the commit the gate passed on the run's base.
+   * The outcome is one of four:
+   *   - `rebased`: the commits were put on `onto` and gated again, so `head` is the new commit, and the record's `head`
+   *     and `gate` are its;
+   *   - `conflict`: a commit conflicted, `at` naming it;
+   *   - `gate-failed`: the new commit (`head`) failed the gate, `failed` naming the checks;
+   *   - `failed`: git failed.
+   * In the last three the branch stays at `from`, whose push GitHub refuses. A record without the field had no such
+   * difference, or its run never read `main` (a run not asked to publish, or a `main` that couldn't be read, which a
+   * note says).
+   */
+  rebase?: { onto: string; from: string; outcome: "rebased" | "conflict" | "gate-failed" | "failed"; head?: string; at?: string; failed?: string[] };
   /** The worker session's process group, for the signal handling and reconcile (step 0). Nothing writes it yet: step 0's reconcile finds a dead run's processes by its run directory instead (reconcile.ts `strayProcesses`). */
   pgid: number | null;
   /**
@@ -144,8 +298,18 @@ export type RunRecord = {
   prEnd?: { state: "merged" | "closed" | "handed" | "taken"; at: string; to?: string; why?: string };
   /** What became of a published run's branch on GitHub once its PR closed (cut 3b-3b): deleted (or already gone), or left because it had moved since. A record without the field hasn't settled it. */
   branchEnd?: "deleted" | "left";
-  /** CI's result on the head the runner pushed, once it finished and was said on the ticket (cut 3b-3b): the head, and the names of its runs that didn't pass. Said once per head. */
+  /** CI's result on the head the runner pushed, once it finished and was said on the ticket (cut 3b-3b): the head, and the names of its runs that didn't pass. Said once per head: a rework round's head, once its push landed, replaces it. */
   ci?: { head: string; failed: string[] };
+  /** The first run's `ci`, kept here when a round's CI is said over it (SMD-5327 PR 2a review pass 3): the report's first go stands on it. Absent while `ci` is still the first run's, or none was said. */
+  firstCi?: { head: string; failed: string[] };
+  /**
+   * A published run's rework rounds, oldest first (SMD-5327; docs/agent-runner.md, "Responding to review"), each also a
+   * run with a record of its own, which is pruned after 90 days where this one is kept while its PR is open. The rework
+   * rule reads them (rework-reads.ts `publishedRun`). A record without the field has had no round.
+   */
+  rounds?: ReworkRound[];
+  /** On a rework round's own record, what round it is (`RoundOf`, SMD-5327 PR 2a); absent on every other run's. */
+  round?: RoundOf;
   /**
    * When a published run's claim's lease ends, as the brain last said at a renewal step 0's reconcile read (cut 3b-3b
    * review pass 1). Past it, the claim may have lapsed, and a renewal that doesn't say it revived the claim (its reply
@@ -203,6 +367,14 @@ export type RunRecord = {
   startedAt: string;
   endedAt: string | null;
   /**
+   * When the run's own work was over (SMD-4091, run.ts `finish`): its sessions, its gate and its container suites done,
+   * however it ended. `endedAt` is when the record got its outcome, which for a published run is when its PR ended,
+   * days on, and for a run step 0 settled is that tick's time; a report reads a run's time from this. Null from the
+   * record's start until then, so a record still null is at work or stopped before its work was over; a record without
+   * the field was made before it was kept.
+   */
+  workEndedAt?: string | null;
+  /**
    * The install of the base's packages before the worker started (SMD-4973, packages.ts): whether it finished, the
    * directories installed, in order, and the one it failed in (null when it finished, or failed before any install:
    * the workflow unread, or a directory refused). The hand-back comment says it. A record without the field never
@@ -225,6 +397,41 @@ export type RunRecord = {
    * record written before has none: it ran under the defaults, which stand in (gates.ts `UNRECORDED_CEILINGS`).
    */
   ceilings?: { workerUsd: number; reviewUsd: number };
+  /**
+   * What the run ran on (SMD-5250): the commit of the runner's own install, read when the run started (null when it
+   * couldn't be read, which live-run.ts says in its output), and the pinned Claude Code version the run was started
+   * with. The install moves with each runner change merged, so a change in how runs fare can be put down to the
+   * runner's code or to Claude Code. A record written before has none.
+   */
+  runner?: { commit: string | null; pinned: string };
+  /**
+   * What the review came to, as counts (SMD-4091, run.ts): how its first report read, its findings, those its second
+   * read found a taken resume addressed, the problems that read found new, everything listed open on the PR (the
+   * findings not addressed, the new ones, and a report or line the runner couldn't read), and what became of the
+   * resume. Counts and the runner's own words alone: a finding's text is model text, which the record never holds. A
+   * record without the field never reached its review's end, or was made before this was kept.
+   */
+  review?: ReviewCounts;
+  /**
+   * The checks the worker ran, as counts (SMD-4091, run.ts `checksRan`): each `bun` or `bunx` call of the worker's and
+   * of a taken resume's, by how it ended (`unended`: no result, the session ended first). Every one, not only the
+   * CHECKS_CAP the PR body lists. A record without the field never reached its review's end, or was made before this
+   * was kept.
+   */
+  checks?: { ran: number; passed: number; failed: number; unended: number };
+  /**
+   * What GitHub said of the run's PR when step 0 settled it as merged or closed (reconcile.ts, SMD-4091 PR 2): the
+   * facts report.ts reads from GitHub, kept once they can no longer change by the runner's hand, so the run's kept
+   * report and a report made with GitHub unread still give them. `ci` is GitHub's word of CI's first go then
+   * (`unread` when CI wasn't asked for, the record naming no commit GitHub knows by id), or null when the word then
+   * was the record's own (`ci`, above) or GitHub didn't answer for CI. In that last case `again` is set, and step 0
+   * makes the read again while it is due, for a day from the tick that found the PR ended (reconcile.ts
+   * `reportReadDue`). `unread` is what GitHub answered but couldn't tell, in the runner's words. All of it is as the
+   * read made at `readAt` found it: a CI run still going then stays `unfinished` here. Absent until then; when GitHub
+   * didn't answer for the PR or its commits within that day; and for a PR the runner let go while it was open, which
+   * step 0 never reads for this.
+   */
+  kept?: { readAt: string; pr: { state: "merged" | "closed"; changes: "none" | "some" | "unread"; commitsAfter: number | null; mergesAfter: number | null }; ci: { result: string; failed: string[] } | null; unread: string[]; again?: true };
   /** The gate's verdict, once it has run. */
   gate: GateSummary | null;
   /**
@@ -260,6 +467,10 @@ export const bundleFile = (dir: string): string => join(dir, "branch.bundle");
 export const diffFile = (dir: string): string => join(dir, "diff.txt");
 /** The PR body a publish built, kept for a retry (cut 3b-3c, `publishInput`): the runner's own, masked, scanned and fenced. */
 export const prBodyFile = (dir: string): string => join(dir, "pr-body.md");
+/** The run's kept report (reading.ts, SMD-4091 PR 2): what the runner knew of the run when it last wrote, as `report.ts` reads one. */
+export const reportFile = (dir: string): string => join(dir, "report.json");
+/** A session's whole output as Claude Code wrote it, kept by session.ts as it reads (`record/stream-<role>.jsonl`). */
+export const streamFile = (dir: string, role: "worker" | "review"): string => join(dir, "record", `stream-${role}.jsonl`);
 
 /** A run id from a time: the ISO string with ':' and '.' made '-', so it is a safe, sortable directory name. */
 export const runId = (at: Date = new Date()): string => at.toISOString().replace(/[:.]/g, "-");
@@ -280,8 +491,8 @@ export function branchFor(ticket: string, title: string): string {
 // (SMD-4325: the two were written out here as well), handed on to this module's importers.
 export { readNoFollow, writeNoFollow } from "./session.ts";
 
-/** A fresh record for a run, with only what the first steps know, and the ceilings its sessions get when given; the directory is made 0700. */
-export function startRecord(state: string, fields: { run: string; ticket: string; base: string; branch: string; ceilings?: { workerUsd: number; reviewUsd: number } }): RunRecord {
+/** A fresh record for a run, with only what the first steps know, and the ceilings its sessions get and what it runs on when given; the directory is made 0700. */
+export function startRecord(state: string, fields: { run: string; ticket: string; base: string; branch: string; ceilings?: { workerUsd: number; reviewUsd: number }; runner?: { commit: string | null; pinned: string } }): RunRecord {
   const dir = runDir(state, fields.run);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const record: RunRecord = {
@@ -298,8 +509,10 @@ export function startRecord(state: string, fields: { run: string; ticket: string
     owed: [],
     startedAt: new Date().toISOString(),
     endedAt: null,
+    workEndedAt: null,
     sessions: [],
     ...(fields.ceilings ? { ceilings: { workerUsd: fields.ceilings.workerUsd, reviewUsd: fields.ceilings.reviewUsd } } : {}),
+    ...(fields.runner ? { runner: { commit: fields.runner.commit, pinned: fields.runner.pinned } } : {}),
     gate: null,
     bound: null,
     notes: [],
@@ -309,15 +522,15 @@ export function startRecord(state: string, fields: { run: string; ticket: string
 }
 
 /**
- * Writes a record to its directory's `record.json`, pretty and newline-terminated, owner-only and never through a link,
- * whole or not at all (cut 3b-3a review pass 2): the text goes to a temp file beside it, created new (never through a
- * link), written in full and synced, then renamed over `record.json`. A runner that stops mid-write, or a disk that
- * fills, leaves the old record whole, never a torn one step 0 can't read.
+ * Writes a value as JSON to a file of a run's directory, pretty and newline-terminated, owner-only and never through a
+ * link, whole or not at all (cut 3b-3a review pass 2): the text goes to a temp file beside it, created new (never
+ * through a link), written in full and synced, then renamed over the file. A runner that stops mid-write, or a disk
+ * that fills, leaves the old file whole, never a torn one. The record is written so (`writeRecord`), and the run's
+ * kept report (reading.ts, SMD-4091 PR 2).
  */
-export function writeRecord(dir: string, record: RunRecord): void {
-  const file = recordFile(dir);
+export function writeJsonWhole(dir: string, file: string, value: unknown): void {
   const tmp = `${file}.${process.pid}.tmp`;
-  const text = Buffer.from(`${JSON.stringify(record, null, 2)}\n`);
+  const text = Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
   rmSync(tmp, { force: true });
   const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try {
@@ -346,6 +559,11 @@ export function writeRecord(dir: string, record: RunRecord): void {
   } catch {
     // A directory that can't be opened or synced here: the rename stands, as the system keeps it.
   }
+}
+
+/** Writes a record to its directory's `record.json`, whole or not at all (`writeJsonWhole`): step 0 never reads a torn one. */
+export function writeRecord(dir: string, record: RunRecord): void {
+  writeJsonWhole(dir, recordFile(dir), record);
 }
 
 /** Reads a run's record. Throws if it isn't there or isn't a record. */

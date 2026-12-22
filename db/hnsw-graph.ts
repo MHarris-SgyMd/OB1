@@ -131,15 +131,18 @@ function items(page: Uint8Array): Item[] {
   return out;
 }
 
+/** A neighbor tuple as decodePage reads it off a page: its version, its slot count, and a TID per slot (null for an unused one) (SMD-5391). */
+type NeighborTuple = { version: number; count: number; tids: (Tid | null)[] };
+
 /**
  * Decode one element page: its element tuples, and the neighbour tuples on
  * it keyed by TID so an element's list can be found wherever pgvector put it
  * (the same page, normally; a later one when the element's page was full).
  */
-export function decodePage(blkno: number, page: Uint8Array, m: number): { elements: HnswElement[]; neighborTuples: Map<Tid, { version: number; count: number; tids: (Tid | null)[] }> } {
+export function decodePage(blkno: number, page: Uint8Array, m: number): { elements: HnswElement[]; neighborTuples: Map<Tid, NeighborTuple> } {
   const v = new DataView(page.buffer, page.byteOffset, page.byteLength);
   const elements: HnswElement[] = [];
-  const neighborTuples = new Map<Tid, { version: number; count: number; tids: (Tid | null)[] }>();
+  const neighborTuples = new Map<Tid, NeighborTuple>();
   for (const it of items(page)) {
     const type = v.getUint8(it.off);
     if (type === ELEMENT_TUPLE) {
@@ -184,7 +187,7 @@ export async function readHnswGraph(sql: SQL, index: string, opts: { maxPages?: 
   const [metaRow] = (await sql`SELECT get_raw_page(${index}, 0) AS p`) as { p: unknown }[];
   const meta = decodeMeta(bytes(metaRow.p));
   const elements = new Map<Tid, HnswElement>();
-  const neighborTuples = new Map<Tid, { version: number; count: number; tids: (Tid | null)[] }>();
+  const neighborTuples = new Map<Tid, NeighborTuple>();
   // Every page in one statement: pageinspect reads each with a share lock and
   // releases it, so this is a snapshot page by page, not of the index — a
   // concurrent insert can appear on a later page with its neighbours' lists

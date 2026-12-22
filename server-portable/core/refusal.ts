@@ -10,6 +10,7 @@ import type { ItemProblem } from "../open-items.ts";
 import type { StandingFlag } from "../standing.ts";
 import type { FindingInputError } from "../priority-kinds.ts";
 import type { FindingSelection, PartSelection, ProposalSelection } from "./list-cursor.ts";
+import type { TextClassWord, TextOutside, TextSource } from "../approvals.ts";
 
 /**
  * Every refusal an operation returns. The SMD-1978 codes the session hook keys
@@ -27,6 +28,8 @@ export type Refusal =
   | { code: "REFUSED_EGRESS"; retryable: false; rule: string; reason: string; actor: string } // the query may not leave for its embedding (SMD-1903)
   | { code: "REFUSED_THREAD_INPUT"; retryable: false; problem: "key_or_id" | "key_shape" | "after_needs_key"; value?: string } // thread (SMD-3306 PR 7a-2a): neither or both of key and id; a key that is no subject key (value: it, in the text alone); after without key
   | { code: "REFUSED_SINCE"; retryable: false; value: string }        // a `since` that is neither a time nor a cursor
+  // The entity graph's reads (SMD-2993 PR 1; by id alone since PR 1b, a name being the listing's).
+  | { code: "ENTITY_NOT_FOUND"; retryable: false; id: string }  // entity: no entity has that id (a fact only where it is a uuid, else the text's)
   | { code: "REFUSED_CURSOR"; retryable: false; value: string; reason?: "shape" | "sort" | "filters"; sort?: "newest" | "oldest"; made?: ProposalSelection | FindingSelection | PartSelection } // list_thought_ids' `after` is not a thought id; list_thoughts' is none of this tool's cursors (shape) or was made under the other `sort` (sort: the one it was made under); list_supersession_proposals' is none of its cursors (shape, SMD-3249) or was made under other filters (filters, made: the status, lineage and judge_key it was made under — tokens, a boolean and a pass key, review pass 1); list_priority_findings' is none of its cursors (shape) or was made under another status or kind (filters, made: the status and kind it was made under, SMD-3671 PR 2); list_settled_parts' is none of its cursors (shape) or was made under another status or judge key (filters, made: the list, parts, with the status and judge_key it was made under, SMD-4446 PR 3a-2)
   // The compat search found nothing while its query's embedding provider did not answer (SMD-2891): what was
   // matched without a vector (the query's literals, or with none the query as one text) and why nothing came of it.
@@ -40,19 +43,30 @@ export type Refusal =
   // capture_thought's shapes, refused before any model call (032, SMD-2014).
   | { code: "REFUSED_SUPERSEDES_SHAPE"; retryable: false; value: string; orNull: boolean } // `supersedes` is not a thought id (update_thought's also takes null)
   | { code: "REFUSED_DERIVED_FROM_SHAPE"; retryable: false; value: string }               // a `derived_from` entry is not a thought id
-  | { code: "REFUSED_METADATA_SHAPE"; retryable: false; problem: MetadataProblem; key?: string; count?: number; length?: number } // a caller `metadata` key or value the boundary refuses (update_thought's `metadata_patch` naming `client_key` too)
+  | { code: "REFUSED_METADATA_SHAPE"; retryable: false; problem: MetadataProblem; key?: string; count?: number; length?: number; plugin?: string } // a caller `metadata` key or value the boundary refuses (update_thought's `metadata_patch` too: `client_key`, a plugin's key, a bad `source`)
   // capture_thought's `client_key` (SMD-3314, migration 112).
   | { code: "REFUSED_CLIENT_KEY_SHAPE"; retryable: false; value: string } // not a UUID
   | { code: "REFUSED_CLIENT_KEY_SCOPE"; retryable: false }                // a capture-only key sent one: its dedup reply would say whether an id exists
-  // capture_thought's `source` and update_thought's metadata_patch (SMD-3600): a label the board's importers write directly, which a ticket row's closing release reads (migration 118).
-  | { code: "REFUSED_SOURCE_RESERVED"; retryable: false; source: string }
+  // capture_thought's `support` (SMD-3896 PR 2, migration 173): a key that can read only, as client_key — a record's
+  // answers (SOURCE_NOT_FOUND, SOURCE_MOVED…) would say whether a thought exists (the maintainer, 2026-12-18).
+  | { code: "REFUSED_SUPPORT_SCOPE"; retryable: false }
+  // The input outside its schema by a rule asked once its names are read (SMD-3896 PR 2, review pass 2): a support
+  // record naming one thought twice in a set, by its id and its client_key. Alike a schema's refusal (rest/app.ts) in its
+  // code, its status (400) and its `issues` ({path, message} each), so a client reads either by those; unlike it, the
+  // REST body carries `retryable: false`, which the schema's has not, and over MCP the text is the server's
+  // ("Refused: <path>: <message>. Nothing was written."), not the SDK's "Input validation error: …". Each path and
+  // message the server's own words.
+  | { code: "REFUSED_INPUT"; retryable: false; issues: { path: string; message: string }[] }
+  // capture_thought's `source` and update_thought's metadata_patch (SMD-3600): a label the board's importers write directly, which a ticket row's closing release reads (migration 118);
+  // or a plugin's name, which only that plugin's own ctx.call writes (`plugin`, SMD-5384).
+  | { code: "REFUSED_SOURCE_RESERVED"; retryable: false; source: string; plugin?: string }
   // capture_thought's pointers (SMD-1298, SMD-1978).
   | { code: "SUPERSEDES_UNJUDGED"; retryable: true; cause: "check_failed"; detail: string; noPrivilege: boolean } // the target's capture record, or whether it stands, could not be read
   | { code: "SUPERSEDES_UNJUDGED"; retryable: true; cause: "registry_away" }  // a capture key's id is not to hand while the registry may answer — whatever the target (SMD-2473)
   | { code: "REFUSED_SUPERSEDES_UNKNOWN"; retryable: false }          // the supersedes names no thought
   | { code: "DERIVED_FROM_MISSING"; retryable: false; named: { position: number; id: string }[] } // derived_from entries that name no thought — empty for a key that cannot read (the existence-oracle rule)
   // update_thought and delete_thought: the store's refusals (018, 032, 042).
-  | { code: "REFUSED_NOTHING_TO_UPDATE"; retryable: false }           // none of content, metadata_patch, supersedes
+  | { code: "REFUSED_NOTHING_TO_UPDATE"; retryable: false }           // none of content, metadata_patch, supersedes, support
   | { code: "REFUSED_STALE_READ"; retryable: false; id: string; currentUpdatedAt?: string } // changed since the if_unchanged_since passed
   | { code: "REFUSED_DUPLICATE_CONTENT"; retryable: false }           // the text is another thought's
   | { code: "REFUSED_WOULD_CYCLE"; retryable: false; id: string }     // the supersedes pointer would close a loop
@@ -73,7 +87,7 @@ export type Refusal =
   | { code: "THOUGHT_MENTIONS_BUSY"; retryable: true; id: string } // a lock the statement waits for (the thought's row, an entity it names, the supersession lock) was held past 162's second, Postgres ended the statement as a deadlock's victim (40P01, mapped in the store), or the statement waited past the store's one-at-a-time gate (MentionsGate); nothing was written, and the same call can land a moment later
   // Work claims (115, SMD-3598): claim_work, renew_claim, release_claim. Never a token: 115 returns one only to the
   // caller who claimed, in the value, and no refusal carries one.
-  | { code: "WORK_CLAIMED"; retryable: false; ticket: string; piece: string | null; heldBy: HeldClaim[] } // live claims cover the work: another key's, the same key's without its token, or the caller's own on overlapping work
+  | { code: "WORK_CLAIMED"; retryable: false; ticket: string; piece: string | null; heldBy: HeldClaim[]; renewal?: true | "unread" } // live claims cover the work: another key's, the same key's without its token, or the caller's own on overlapping work; renewal, claim_work's alone: its token proved the caller's own unreleased claim on exactly this work, a renewal to 115, so that claim lapsed and another covers its work (SMD-5097) — "unread" where the read that says so failed
   | { code: "CLAIM_LIMIT"; retryable: false; ticket: string; piece: string | null; cap: number; held: number } // the holder already holds `held` live claims, the operator's cap (set_work_claim_cap); a new claim is refused until one ends or the cap is raised (SMD-3606)
   | { code: "CLAIM_NOT_FOUND"; retryable: false; id: string }         // no claim with that id
   | { code: "CLAIM_NOT_YOURS"; retryable: false; id: string; holder: string; forced: boolean; ownKey: boolean; expiresAt: string | null } // not this key with this token; forced: a force refused (the key is no operator named by its agent id); ownKey: the caller's own key holds it, under a token this call did not give
@@ -126,7 +140,7 @@ export type Refusal =
   | { code: "CONFIRM_NOT_YOURS"; retryable: false; item: string } // a capture-only key may dismiss a proposed item, never confirm it
   | { code: "READ_ONLY_KEY"; retryable: false; key: string }       // a key with neither write nor capture scope — 116's refusal, met by the core's own callers alone (the manifest gives a read key no writer)
   // Deliverables (134, SMD-1715 PR 2): the writers' refusals. NOT_FOUND above answers a thought deleted under a capture.
-  | { code: "WRITE_SCOPE_REQUIRED"; retryable: false; key: string } // a key without write scope reaching a deliverable writer, or deciding a priority finding (142's NOT_WRITE_SCOPE) — met by the core's own callers alone (the manifest gives no other key the writers)
+  | { code: "WRITE_SCOPE_REQUIRED"; retryable: false; key: string } // a key without write scope reaching a deliverable writer, an approval or provenance writer, or deciding a priority finding (142's NOT_WRITE_SCOPE) — met by the core's own callers alone (the manifest gives no other key the writers)
   | { code: "SPEC_NOT_FOUND"; retryable: false; spec: string; left?: string } // capture_deliverable: the spec names no thought; left: the thought a fresh capture wrote before the record found the spec gone, which stays, named by no deliverable
   | { code: "SPEC_IS_SELF"; retryable: false; id: string } // capture_deliverable: the content is the spec's own text, and a thought cannot be its own spec
   | { code: "ALREADY_A_DELIVERABLE"; retryable: false; id: string; recordedBy: string; spec: string; checkpoint: string } // the thought is a deliverable recorded by another key, or at another spec or checkpoint
@@ -134,6 +148,23 @@ export type Refusal =
   | { code: "NOT_A_DELIVERABLE"; retryable: false; id: string; deleted: boolean } // no deliverable was recorded on the thought, or its thought was deleted (deleted: its events stay as history)
   | { code: "ILLEGAL_TRANSITION"; retryable: false; id: string; from: string; to: string } // the status does not move from → to (unverified → verified or corrected, verified → corrected, corrected → verified)
   | { code: "VERIFY_NOT_YOURS"; retryable: false; id: string; as: "recorder" | "author" } // a move to verified by the key that recorded the deliverable, or a key the brain records as writing its thought
+  // Ticket approvals (174, SMD-5000 PR 1b): the two writers' refusals, and ticket_approvals' REFUSED_APPROVAL_INPUT.
+  // WRITE_SCOPE_REQUIRED above answers a key without write scope, asked before the store.
+  | { code: "APPROVAL_UNATTRIBUTED"; retryable: true; cause: "registry_away" } // this key's agent id is not to hand while the registry may answer: an approval names an agent, never a name
+  | { code: "APPROVAL_UNATTRIBUTED"; retryable: false; cause: "registry_misconfigured" | "registry_refused" | "registry_unknown" } // …the registry cannot answer until an operator acts, or knows no agent for the key (registry_unknown)
+  | { code: "REFUSED_NOT_A_DECIDER"; retryable: false; key: string; kind: string | null; agentId: string | null } // the key is neither of operator kind nor a decider the operator named (declare_approval_decider)
+  | { code: "REFUSED_NO_ACTIVE_KEY"; retryable: false; key: string } // the key's agent holds no key that is not revoked, so its approval would not be live, or its provenance record would not count (176)
+  | { code: "APPROVAL_NO_BOARD_COPY"; retryable: false; ticket: string; problem: "no_copy" | "media_type" | "not_json" | "shape" } // the brain holds no readable copy of the ticket's text: not copied yet, or never (no_copy: a board board-sync does not read), or a malformed copy
+  | { code: "APPROVAL_TEXT_DIFFERS"; retryable: false; ticket: string; differs: ("title" | "description")[]; copy: { titleSha256: string; descriptionSha256: string; copiedAt: string; linearUpdatedAt: string | null } } // a pinned hash the brain's copy does not match
+  | { code: "REFUSED_APPROVAL_INPUT"; retryable: false; problem: "ticket" | "policy" | "reasons" | "pin" | "cursor" | "other"; message: string } // an argument 174 refused (SQLSTATE 22023); message: the database's words
+  | { code: "REFUSED_UNTRUSTED_TEXT"; retryable: false; ticket: string; textClass: TextClassWord; why: string; outside: TextOutside[]; unchecked: TextSource[] } // 176 (SMD-5001): a decider not of operator kind approving text whose provenance is not trusted (outside, or unknown: no record counts)
+  // Ticket text provenance (176, SMD-5001 PR 2): the writers' refusals beside REFUSED_NO_ACTIVE_KEY above, and
+  // REFUSED_PROVENANCE_INPUT, record_ticket_text's and the read's. WRITE_SCOPE_REQUIRED answers a key without write
+  // scope, asked before the store.
+  | { code: "PROVENANCE_UNATTRIBUTED"; retryable: true; cause: "registry_away" } // this key's agent id is not to hand while the registry may answer: a record names an agent, never a name
+  | { code: "PROVENANCE_UNATTRIBUTED"; retryable: false; cause: "registry_misconfigured" | "registry_refused" | "registry_unknown" } // …the registry cannot answer until an operator acts, or knows no agent for the key (registry_unknown)
+  | { code: "PROVENANCE_NO_BOARD_COPY"; retryable: false; ticket: string; problem: "no_copy" | "media_type" | "not_json" | "shape" } // no hashes named, and the brain holds no readable copy of the ticket's text to record
+  | { code: "REFUSED_PROVENANCE_INPUT"; retryable: false; problem: "ticket" | "sources" | "note" | "pin" | "other"; message: string } // an argument 176 refused (SQLSTATE 22023), or a source the server refuses before 176 (problem sources); message: the database's words, or the server's
   // The agenda (123, SMD-3669): holder mine reads work_claims, which a role without the claims group may not.
   | { code: "CLAIMS_UNREADABLE"; retryable: false } // the server's database role lacks the claims group, so it cannot read whose claims are whose
   | { code: "ORDER_UNAVAILABLE"; retryable: false } // order due on a brain before migration 129 (SMD-4192), whose agenda has the priority order alone
@@ -152,7 +183,7 @@ export type Refusal =
   | { code: "REFUSED_FINDING_DECISION"; retryable: false; id: string; problem: "NOT_PENDING" | "NOTHING_TO_CLEAR" | "WRITER_REFUSED"; message: string; status?: "accepted" | "rejected" | "moot" | (string & {}); statusUnread?: true; writerCode?: string }
   // review_supersession_proposal (029/036, 070, 094; SMD-3338): `id` the proposal's. The first three are the checks
   // `force` waives on an accept, as the CLI's --force does.
-  | { code: "REFUSED_EDITED_SINCE"; retryable: false; id: string; olderEdited: boolean; newerEdited: boolean } // a text moved since the pair was judged (a stale row's is one)
+  | { code: "REFUSED_EDITED_SINCE"; retryable: false; id: string; olderEdited: boolean; newerEdited: boolean } // a text moved since the pair was judged (as a stale row's most often has)
   | { code: "REFUSED_LINEAGE_PAIR"; retryable: false; id: string; status: string | null; flags: StandingFlag[] } // one side's derived_from names the other (070); flags: a WRITER flag the force would also waive
   | { code: "REFUSED_WRITER"; retryable: false; id: string; status: string; flags: StandingFlag[]; edited: boolean; lapses: { older: number; newer: number } } // the side to stand is a capture-only key's text or of a lower trust (094)
   | { code: "REFUSED_REVIEW_ARGUMENT"; retryable: false; problem: ReviewArgumentProblem } // an argument the decision does not take
@@ -161,6 +192,16 @@ export type Refusal =
   | { code: "REFUSED_ALREADY_SUPERSEDES"; retryable: false; id: string; supersedingId: string; currentId: string } // the side to stand supersedes a third thought
   | { code: "REFUSED_PROPOSAL_WOULD_CYCLE"; retryable: false; id: string; supersedingId: string; supersededId: string; chainTooLong: boolean } // the pointer would close a loop, or the chain passes update_thought's walk (chainTooLong)
   | { code: "REFUSED_SUPERSEDED_GONE"; retryable: false; id: string; supersededId: string } // the thought to be superseded was deleted
+  // review_settled_part (171; SMD-4446 PR 3b-2): `id` the part's. It also answers REFUSED_EDITED_SINCE, which `force`
+  // waives on an accept, and REFUSED_REVIEW_ARGUMENT.
+  // A stale read carries the part's status now and whether that is the status the caller gave (then the decision's
+  // time is what differs). Not the time of the part's decision (review pass 1: with it the refusal was itself the
+  // read, and a caller overrode another reviewer's decision on it, unseen who had decided and with what note).
+  | { code: "REFUSED_PART_STALE_READ"; retryable: false; id: string; status: string; sameStatus: boolean } // the part is no longer the decision the caller read
+  | { code: "REFUSED_PART_ALREADY_DECIDED"; retryable: false; id: string; status: "accepted" | "rejected"; sinceRead: boolean } // the decision repeats the part's status; sinceRead: another reviewer made it after the caller's read
+  // SMD-4446 PR 3b-5: `shownBy` the thought whose words show the part settled, the one an accept believes; `edited`
+  // a text moved since the part was judged too, which force would also waive.
+  | { code: "REFUSED_PART_WRITER"; retryable: false; id: string; status: string; shownBy: "older" | "newer"; captureOnly: boolean; lowerTrust: boolean; edited: boolean } // the showing thought is a capture-only key's text or of lower trust (the proposals' WRITER rule, read for a part)
   // The worker actions (SMD-2132, SMD-2272).
   | { code: "REFUSED_EMPTY_WORK_TYPE"; retryable: false }            // a work_type required, or given but blank
   | { code: "REFUSED_LIVE_LEASE_NEEDS_WORKER"; retryable: false }    // release_stale_leases' include_live without a worker_id
@@ -168,8 +209,12 @@ export type Refusal =
 
 /** A claim in the way of a claim or a renewal, as a refusal names it: its id, work, holder, times and whether the caller's own key holds it — never its label, another key's free text, nor anything that proves ownership. */
 export type HeldClaim = { id: string; issue: string; piece: string | null; holder: string; holderKind: string | null; claimedAt: string; expiresAt: string; ownKey: boolean };
-/** What a decision does not take (SMD-3338), as the CLI refuses it: a direction or force on a reject, or a note beginning with the pass's own marker (067). */
-export type ReviewArgumentProblem = "direction_on_reject" | "force_on_reject" | "note_marker";
+/**
+ * What a decision does not take (SMD-3338), as the CLI refuses it: a direction or force on a reject, or a note
+ * beginning with the pass's own marker (067). And a part's (SMD-4446 PR 3b-2): the time of the decision read with a
+ * status that has none (pending, stale), or a decided status without it.
+ */
+export type ReviewArgumentProblem = "direction_on_reject" | "force_on_reject" | "note_marker" | "was_at_without_decision" | "was_at_missing";
 
 /** Why a thought's evidence list will not take an entry (SMD-2690 PR 3b). */
 export type EvidenceProblem = "full" | "not_list" | "metadata_not_object" | "unstamped";
@@ -183,7 +228,7 @@ export type EvidenceProblem = "full" | "not_list" | "metadata_not_object" | "uns
 export const EVIDENCE_LIMITS = { label: 200, excerpt: 2_000, source: 200, entries: 100, tries: 10 } as const;
 
 /** What is wrong with a caller's `metadata` argument (SMD-2014). */
-export type MetadataProblem = "too_many_keys" | "bad_key" | "reserved_key" | "ticket_key" | "bad_value" | "value_too_long" | "bad_kind" | "bad_text" | "bad_number" | "too_deep" | "too_large";
+export type MetadataProblem = "too_many_keys" | "bad_key" | "reserved_key" | "ticket_key" | "plugin_key" | "bad_source" | "bad_value" | "value_too_long" | "bad_kind" | "bad_text" | "bad_number" | "too_deep" | "too_large";
 /**
  * The keys a ticket's lifecycle is read from (068's head and node_lifecycle,
  * 071's dependencies, 079's pairing, board-sync's plan), which a key that cannot
@@ -193,6 +238,15 @@ export type MetadataProblem = "too_many_keys" | "bad_key" | "reserved_key" | "ti
 export const TICKET_META_KEYS = ["issue", "ticket", "status", "status_type", "linear_updated_at"] as const;
 /** The keys as the tool description and the refusal name them, one rendering for both. */
 export const TICKET_META_KEYS_TEXT = TICKET_META_KEYS.map((k) => `\`${k}\``).join(", ");
+/**
+ * The shape of a `source` label a capture may carry (SMD-1298): what the egress
+ * policy's `source:` term and a per-source weight can key on — lower-case, no
+ * spaces, bounded. Not a vocabulary: the hook says `claude-code` or `codex`,
+ * an importer says what it imports from, and the default stays `mcp`. An
+ * update_thought patch's `source` is held to it too (SMD-5384): here, beside
+ * the refusals, so the write path need not load the schemas.
+ */
+export const SOURCE_RE = /^[a-z0-9][a-z0-9-]{1,39}$/;
 /**
  * The bounds a caller's `metadata` is held to (SMD-2014, widened by SMD-4769): here, beside the refusal that names them,
  * so its words need not load the write path. At most META_KEYS_MAX keys; a key the brain reads (META_SCALAR_KEYS) a
@@ -236,6 +290,8 @@ const FACTS: Facts = {
   REFUSED_SINCE: none,
   // Which rule; a key that is no subject key is the caller's raw input, and stays in the text.
   REFUSED_THREAD_INPUT: (r) => ({ problem: r.problem }),
+  // The id only where it is a uuid: the caller's other text rides the words alone, so both doors give one value (review pass 1).
+  ENTITY_NOT_FOUND: (r) => (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(r.id) ? { id: r.id } : {}),
   // list_thoughts' (SMD-2995): which way the cursor would not do, and the sort it was made under — never the cursor itself;
   // list_supersession_proposals' (SMD-3249), list_priority_findings' and list_settled_parts' the filters it was made under.
   REFUSED_CURSOR: (r) => ({ ...(r.reason ? { reason: r.reason } : {}), ...(r.sort ? { sort: r.sort } : {}), ...(r.made ? { made: r.made } : {}) }),
@@ -251,10 +307,14 @@ const FACTS: Facts = {
   // caller's raw input, and stays in the text.
   // The counts a client trims by (SMD-4769 review pass 2): how many keys, how long a value, how many bytes in all —
   // numbers, never the caller's words.
-  REFUSED_METADATA_SHAPE: (r) => ({ problem: r.problem, ...(r.key !== undefined && r.problem !== "bad_key" ? { key: r.key } : {}), ...(r.count !== undefined ? { count: r.count } : {}), ...(r.length !== undefined ? { length: r.length } : {}) }),
+  // The plugin a `plugin_key`'s label belongs to (SMD-5384).
+  REFUSED_METADATA_SHAPE: (r) => ({ problem: r.problem, ...(r.key !== undefined && r.problem !== "bad_key" ? { key: r.key } : {}), ...(r.count !== undefined ? { count: r.count } : {}), ...(r.length !== undefined ? { length: r.length } : {}), ...(r.plugin !== undefined ? { plugin: r.plugin } : {}) }),
   REFUSED_CLIENT_KEY_SHAPE: none,
   REFUSED_CLIENT_KEY_SCOPE: none,
-  REFUSED_SOURCE_RESERVED: (r) => ({ source: r.source }),
+  REFUSED_SUPPORT_SCOPE: none,
+  // The paths and messages are the server's words, never the caller's text: the schema's issues are told so too.
+  REFUSED_INPUT: (r) => ({ issues: r.issues }),
+  REFUSED_SOURCE_RESERVED: (r) => ({ source: r.source, ...(r.plugin !== undefined ? { plugin: r.plugin } : {}) }),
   SUPERSEDES_UNJUDGED: none,
   REFUSED_SUPERSEDES_UNKNOWN: none,
   // The derived_from indices to drop — present only for a caller allowed to
@@ -279,8 +339,8 @@ const FACTS: Facts = {
   REFUSED_MENTION: (r) => ({ index: r.index, problem: r.problem }),
   THOUGHT_MENTIONS_BUSY: none,
   // The claims in the way, as values a client acts on: ids, holders (a key's name, the env's), kinds and times — the
-  // piece rides the text, being another key's words (SMD-3598).
-  WORK_CLAIMED: (r) => ({ heldBy: r.heldBy.map((c) => ({ id: c.id, holder: c.holder, holderKind: c.holderKind, claimedAt: c.claimedAt, expiresAt: c.expiresAt, ownKey: c.ownKey })) }),
+  // piece rides the text, being another key's words (SMD-3598). claim_work's renewal mark too, which its words say (SMD-5097).
+  WORK_CLAIMED: (r) => ({ heldBy: r.heldBy.map((c) => ({ id: c.id, holder: c.holder, holderKind: c.holderKind, claimedAt: c.claimedAt, expiresAt: c.expiresAt, ownKey: c.ownKey })), ...(r.renewal !== undefined ? { renewal: r.renewal } : {}) }),
   // The holder's cap and how many live claims it holds, as values a client acts on; the ticket and piece ride the text (the piece is the caller's own words).
   CLAIM_LIMIT: (r) => ({ cap: r.cap, held: r.held }),
   CLAIM_NOT_FOUND: none,
@@ -323,6 +383,16 @@ const FACTS: Facts = {
   NOT_A_DELIVERABLE: (r) => ({ id: r.id, deleted: r.deleted }),
   ILLEGAL_TRANSITION: (r) => ({ id: r.id, from: r.from, to: r.to }),
   VERIFY_NOT_YOURS: (r) => ({ id: r.id, as: r.as }),
+  APPROVAL_UNATTRIBUTED: (r) => ({ cause: r.cause }),
+  REFUSED_NOT_A_DECIDER: (r) => ({ kind: r.kind, agentId: r.agentId }),
+  REFUSED_NO_ACTIVE_KEY: none,
+  APPROVAL_NO_BOARD_COPY: (r) => ({ ticket: r.ticket, problem: r.problem }),
+  APPROVAL_TEXT_DIFFERS: (r) => ({ ticket: r.ticket, differs: r.differs, copy: r.copy }),
+  REFUSED_APPROVAL_INPUT: (r) => ({ problem: r.problem }),
+  PROVENANCE_UNATTRIBUTED: (r) => ({ cause: r.cause }),
+  PROVENANCE_NO_BOARD_COPY: (r) => ({ ticket: r.ticket, problem: r.problem }),
+  REFUSED_PROVENANCE_INPUT: (r) => ({ problem: r.problem }),
+  REFUSED_UNTRUSTED_TEXT: (r) => ({ ticket: r.ticket, textClass: r.textClass, why: r.why, outside: r.outside, unchecked: r.unchecked }),
   CLAIMS_UNREADABLE: none,
   ORDER_UNAVAILABLE: none,
   // The weights it names, from the known names alone: the database's words ride the text.
@@ -341,6 +411,9 @@ const FACTS: Facts = {
   REFUSED_ALREADY_SUPERSEDES: (r) => ({ id: r.id, supersedingId: r.supersedingId, currentId: r.currentId }),
   REFUSED_PROPOSAL_WOULD_CYCLE: (r) => ({ id: r.id, supersedingId: r.supersedingId, supersededId: r.supersededId, chainTooLong: r.chainTooLong }),
   REFUSED_SUPERSEDED_GONE: (r) => ({ id: r.id, supersededId: r.supersededId }),
+  REFUSED_PART_STALE_READ: (r) => ({ id: r.id, status: r.status, sameStatus: r.sameStatus }),
+  REFUSED_PART_ALREADY_DECIDED: (r) => ({ id: r.id, status: r.status, sinceRead: r.sinceRead }),
+  REFUSED_PART_WRITER: (r) => ({ id: r.id, status: r.status, shownBy: r.shownBy, captureOnly: r.captureOnly, lowerTrust: r.lowerTrust, edited: r.edited }),
   REFUSED_EMPTY_WORK_TYPE: none,
   REFUSED_LIVE_LEASE_NEEDS_WORKER: none,
   RUN_WORKER_DRAIN_NOT_AVAILABLE: none,

@@ -8,7 +8,7 @@ import { thoughtTitle, thoughtUrl } from "../thoughts.ts";
 import { mayLeaveBox, type EgressSubject } from "../egress.ts";
 import { providerDown, shownBase } from "../embed.ts";
 import { heardFrom } from "../provider-health.ts";
-import { fromItemTerm, ListCursorRefused, RELATIONS_FETCHED, storeKind, UUID_RE, type AuditChange, type EffectivePriority, type PriorityTerm, type PriorityWeights, type ListPosition, type ListSort, type LoggedSearchPage, type SupersessionProposal, type ThoughtHybridMatch, type ThoughtIdPage, type ThoughtKeywordMatch, type ThoughtListItem, type ThoughtStats, type ThoughtStore, type Unreviewed, type UnreviewedMark, type WorkerStatusRow } from "../store.ts";
+import { fromItemTerm, type FromItem, ListCursorRefused, RELATIONS_FETCHED, storeKind, UUID_RE, type AuditChange, type EffectivePriority, type PriorityTerm, type PriorityWeights, type ListPosition, type ListSort, type LoggedSearchPage, type SupersessionProposal, type ThoughtHybridMatch, type ThoughtIdPage, type ThoughtKeywordMatch, type ThoughtListItem, type ThoughtStats, type ThoughtStore, type ItemMarks, type OverrideMark, type UnreviewedMark, type WorkerStatusRow } from "../store.ts";
 import { keysInOrder, MOVED_READ, movedAmong, typesOf, type Moved, type MovedHit, type MovedType } from "../stated-status.ts";
 import { readJob, startJob, type JobHandle, type PublicJob, type StartJobOptions } from "../jobs.ts";
 import { brainInfo as readBrain, taskStates, type BrainInfo, type ReadOptions, type ServerFacts, type TaskStatusResult } from "../brain-info.ts";
@@ -26,10 +26,13 @@ import { parseSince } from "./since.ts";
 import { fetchedThreads, type FetchedThread } from "./threads.ts";
 import { relationsLabel, relationsOf, relationsResult } from "./relations.ts";
 import { settledLabel, settledOnFetch, settledOnPage, settledResult } from "./settled.ts";
+import { versionLabel, versionsOf } from "./versions.ts";
+import { eligibilityAmong, keepEligible, type LeftOut } from "./eligible-read.ts";
 import { SCAN_DEFAULT, SCAN_MAX, type Input } from "./schemas.ts";
 import { weightsRefused } from "./weights.ts";
 import { itemKey, marksOn, type Markable, type MarkItem } from "./marks.ts";
 import { faultCode, readFailedLine } from "../sqlstate.ts";
+import { priorityWindow } from "./search-window.ts";
 
 // ── The one search operation ─────────────────────────────────────────────────
 
@@ -300,9 +303,10 @@ export async function search(ctx: Ctx, principal: Principal, { query }: Input<"s
  * fetch's thought: ChatGPT's compat shape, its claims where a ticket it names is claimed, and `threads` where it stands
  * in a work thread (SMD-3306 PR 7a-2a) — the thought it continues and the one continuing it in each, null when they
  * could not be read — and `settled` where an accepted settled part stands on it (SMD-4446 PR 3c): each statement of
- * its text a later record settled, the words that show it and the thought they are from, null when not read.
+ * its text a later record settled, the words that show it and the thought they are from, null when not read; and its
+ * `version`, the version it was read at (SMD-3900 PR 2), null when not given.
  */
-export type FetchedThought = { id: string; title: string; text: string; url: string; metadata: Record<string, unknown>; threads?: FetchedThread[] | null } & ReturnType<typeof claimedResult> & ReturnType<typeof relationsResult> & ReturnType<typeof priorityResult> & ReturnType<typeof settledResult>;
+export type FetchedThought = { id: string; title: string; text: string; url: string; metadata: Record<string, unknown>; threads?: FetchedThread[] | null } & ReturnType<typeof versionLabel> & ReturnType<typeof claimedResult> & ReturnType<typeof relationsResult> & ReturnType<typeof priorityResult> & ReturnType<typeof settledResult>;
 
 export async function fetchThought(ctx: Ctx, principal: Principal, { id }: Input<"fetch">): Promise<Outcome<FetchedThought>> {
   const store = await ctx.store();
@@ -310,7 +314,7 @@ export async function fetchThought(ctx: Ctx, principal: Principal, { id }: Input
   if (!thought) return refuse({ code: "NOT_FOUND", retryable: false, id });
   // Click-through relevance (034): the caller opened this id after a
   // search. Only on a hit — a fetch of a missing id labels nothing.
-  const [, claimed, threads, related, priority, settled] = await Promise.all([ctx.logActions(principal, [{ tool: "fetch", targetId: id }]), claimedOf(store, principal, [thought]), fetchedThreads(store, thought.id), relationsOf(store, [thought], RELATIONS_FETCHED, true), priorityOf(store, [thought]), settledOnFetch(store, thought)]);
+  const [, claimed, threads, related, priority, settled, versions] = await Promise.all([ctx.logActions(principal, [{ tool: "fetch", targetId: id }]), claimedOf(store, principal, [thought]), fetchedThreads(store, thought.id), relationsOf(store, [thought], RELATIONS_FETCHED, true), priorityOf(store, [thought]), settledOnFetch(store, thought), versionsOf(store, [thought])]);
   return ok({
     id: thought.id,
     title: thoughtTitle(thought.content, thought.created_at),
@@ -321,6 +325,9 @@ export async function fetchThought(ctx: Ctx, principal: Principal, { id }: Input
       created_at: thought.created_at,
       updated_at: thought.updated_at,
     },
+    // SMD-3900 PR 2: the version it was read at, for revalidate; null where it was not read. Always given, so a client
+    // holding versions finds the field on every fetch.
+    ...versionLabel(versions, thought.id),
     ...claimedResult(claimed, thought.id),
     // SMD-2726: its judged relations, only where it has some, as `claimed` rides.
     ...relationsResult(related, thought.id),
@@ -350,10 +357,12 @@ export type QueryFacts = Pick<ThoughtHybridMatch, "needles" | "needleCounts" | "
  * (SMD-4446 PR 3c-2), null when not read.
  */
 export type SearchHit = Pick<ThoughtHybridMatch, "id" | "content" | "metadata" | "created_at" | "similarity" | "matchedNeedles" | "score" | "fused" | "demoted"> & { supersededBy: string | null; moved: Moved[] | null; movedNotRead: number } & ReturnType<typeof claimedLabel> & ReturnType<typeof relationsLabel> & ReturnType<typeof priorityLabel> & ReturnType<typeof settledLabel>;
+/** A search_thoughts hit: a labelled hit with the version it was read at (SMD-3900 PR 2), which plan_context's hits do not carry. */
+export type SearchThoughtsHit = SearchHit & ReturnType<typeof versionLabel>;
 export type SearchThoughtsResult = {
   query: string;
   preferCurrent: boolean;
-  hits: SearchHit[];
+  hits: SearchThoughtsHit[];
   /**
    * The query's facts: from the first hit, or — when nothing was returned —
    * from a one-row probe with no threshold, unfiltered, so the facts are the
@@ -367,6 +376,8 @@ export type SearchThoughtsResult = {
   priority: PriorityRanking | null;
   /** Present only when the provider did not answer for the query, and the hits are its exact matches alone (SMD-2891). */
   vectorFailed?: QueryVectorFailed;
+  /** Present only under the eligible mode (SMD-3900 PR 3): what it left out of the window it read, by reason. */
+  leftOut?: LeftOut;
 };
 
 const factsOf = (r: ThoughtHybridMatch | undefined): QueryFacts | null =>
@@ -522,8 +533,9 @@ export const claimedResult = (all: Record<string, ClaimedHit> | null, id: string
 
 // ── priority_weight and min_priority (SMD-3668) ─────────────────────────────
 
-/** The matches a priority-ranked search reads: prefer_current's window, min(100, 4 × limit) (077). */
-export const priorityWindow = (limit: number) => Math.min(100, 4 * limit);
+// The matches a priority-ranked or eligible search reads, min(100, 4 × limit): its own module, with no imports
+// (SMD-3900 PR 4), re-exported here for the callers that read it from this file.
+export { priorityWindow };
 
 /**
  * What a priority-ranked search did (SMD-3668): its weight and floor, how many matches it read, kept, and found a known
@@ -574,15 +586,17 @@ const knownPriority = (p: Pick<EffectivePriority, "level" | "inheritedFrom" | "t
  * or waiting on a not_before; every term, named, as the agenda shows them; and `unreviewed` (SMD-3671 PR 3), sleep's
  * pending stale finding on the item: a mark that never moves a weight, an order or a rank (UnreviewedMark). A level
  * read from an open item or inherited carries its source's mark on `fromItem` and `inheritedFrom` (review pass 1):
- * the statement under review is the source's, and the item itself is not said stale for it.
+ * the statement under review is the source's, and the item itself is not said stale for it. `override` (SMD-5390 PR 2),
+ * the item's pending override finding, read with it and carried alike, its sources' too (OverrideMark).
  */
 export type PriorityOn = {
   kind: "thought" | "ticket"; key: string; self: boolean; effective: number; level: number | null;
-  inheritedFrom: { kind: string; key: string; level: number; hops: number; unreviewed: UnreviewedMark } | null;
-  fromItem: { key: string; level: number; unreviewed: UnreviewedMark } | null;
+  inheritedFrom: { kind: string; key: string; level: number; hops: number; unreviewed: UnreviewedMark; override: OverrideMark } | null;
+  fromItem: FromItem | null;
   dueAt: string | null; urgency: number; overdue: boolean; unblocks: number; settled: boolean; notBefore: string | null; waiting: boolean;
   terms: PriorityTerm[];
   unreviewed: UnreviewedMark;
+  override: OverrideMark;
 };
 /**
  * A result's priorities: the first PRIORITY_SHOWN, how many more, and how many tickets it names that were not read;
@@ -668,10 +682,10 @@ const priorityOn = (p: EffectivePriority, self: boolean): PriorityOn => {
   const as = self ? readAs(p) : null;
   return {
     kind: as !== null || p.item.kind === "ticket" ? "ticket" : "thought", key: as ?? p.item.key, self, effective: p.effective, level: p.level,
-    inheritedFrom: p.inheritedFrom ? { ...p.inheritedFrom, unreviewed: null } : null, fromItem: fromItemTerm(p.terms), dueAt: p.dueAt, urgency: p.urgency, overdue: p.overdue, unblocks: p.unblocks, settled: p.settled,
+    inheritedFrom: p.inheritedFrom ? { ...p.inheritedFrom, unreviewed: null, override: null } : null, fromItem: fromItemTerm(p.terms), dueAt: p.dueAt, urgency: p.urgency, overdue: p.overdue, unblocks: p.unblocks, settled: p.settled,
     notBefore: p.notBefore, waiting: p.waiting, terms: p.terms,
     // Not read until priorityRead reads the findings, the sources' marks too.
-    unreviewed: null,
+    unreviewed: null, override: null,
   };
 };
 
@@ -705,21 +719,22 @@ export function priorityLabels(read: PriorityRead, rows: readonly { id: string }
  * The priority label (SMD-3668 PR 2) for a page: one read, best-effort, as claimedOf — a brain before 122, a server
  * role without its grants, or a read that fails gives null, which the replies say. A ranked page passes its window's
  * answers (`have`), so only its tickets are asked; an empty page asks nothing (review pass 1). `weights`: the ranked
- * search's own (SMD-4193), so its tickets read as its window did. Then the labelled items' unreviewed marks
- * (priorityRead). Every caller but plan_context takes the labels alone.
+ * search's own (SMD-4193), so its tickets read as its window did. Then the labelled items' unreviewed and override
+ * marks (priorityRead). Every caller but plan_context takes the labels alone.
  */
-export async function priorityOf(store: Pick<ThoughtStore, "effectivePriority" | "staleUnreviewedOn">, rows: readonly PriorityRow[], have?: ReadonlyMap<string, EffectivePriority>, weights?: Partial<PriorityWeights>): Promise<Record<string, PriorityHit> | null> {
+export async function priorityOf(store: Pick<ThoughtStore, "effectivePriority" | "pendingMarksOn">, rows: readonly PriorityRow[], have?: ReadonlyMap<string, EffectivePriority>, weights?: Partial<PriorityWeights>): Promise<Record<string, PriorityHit> | null> {
   return (await priorityRead(store, rows, have, weights)).labels;
 }
 
 /**
- * The priority label and its unreviewed marks and their sources' (SMD-3671 PR 3), whose failure leaves every mark null
- * and the priorities as read: a first read of the keys the priority read asks, beside it (review pass 1: after it, the
- * marks cost every read a round trip), and a second, only when 122's answer names an item the first did not ask — a
- * level's source, or a ticket a row reads as — and the first read something. `unread` says why the marks were not all
- * read, if they were not (review pass 3: a return, where a callback dropped a failure's reason): plan_context's note.
+ * The priority label and its unreviewed and override marks and their sources' (SMD-3671 PR 3; SMD-5390 PR 2), whose
+ * failure leaves every mark null and the priorities as read: a first read of the keys the priority read asks, beside it
+ * (review pass 1: after it, the marks cost every read a round trip), and a second, only when 122's answer names an item
+ * the first did not ask — a level's source, or a ticket a row reads as — and the first read something. `unread` says
+ * why the marks were not all read, if they were not (review pass 3: a return, where a callback dropped a failure's
+ * reason): plan_context's note.
  */
-export async function priorityRead(store: Pick<ThoughtStore, "effectivePriority" | "staleUnreviewedOn">, rows: readonly PriorityRow[], have?: ReadonlyMap<string, EffectivePriority>, weights?: Partial<PriorityWeights>,
+export async function priorityRead(store: Pick<ThoughtStore, "effectivePriority" | "pendingMarksOn">, rows: readonly PriorityRow[], have?: ReadonlyMap<string, EffectivePriority>, weights?: Partial<PriorityWeights>,
   marks: MarkOpts = {}): Promise<{ labels: Record<string, PriorityHit> | null; unread: UnreviewedRead["failed"] }> {
   // Every row's own thought (a ranked page's, which `have` answers, included) and the tickets the priority read asks.
   const ask = priorityAsk(rows, { have });
@@ -747,7 +762,7 @@ export async function priorityRead(store: Pick<ThoughtStore, "effectivePriority"
   return { labels: Object.fromEntries(Object.entries(labels).map(([id, h]) => [id, withMarks(h, reads)])), unread: reads.find((r) => r.failed)?.failed ?? null };
 }
 
-// ── The unreviewed mark (SMD-3671 PR 3) ─────────────────────────────────────
+// ── The unreviewed and override marks (SMD-3671 PR 3; SMD-5390 PR 2) ────────
 
 /**
  * How a reply's marks are read (review pass 2): `leftMs`, what is left of its deadline when each read starts —
@@ -757,24 +772,27 @@ export type MarkOpts = { leftMs?: () => number };
 /** The unreviewed read's reach: one statement asks at most this many items, as 122's read does. */
 export const UNREVIEWED_READ = 1000;
 /**
- * One unreviewed read: the items it asked (by `kind:key`), those past its reach (`cut`), the pending stale finding of
- * each asked item that has one, and why it read nothing, if it did not: out of the reply's time, or failed — then
- * `fault`, its log line, which the caller says (sayFault) unless another failure already speaks for the reply.
+ * One unreviewed read: the items it asked (by `kind:key`), those past its reach (`cut`), the marks of each asked item
+ * that has a pending stale or override finding (SMD-5390 PR 2: one read for both), and why it read nothing, if it did
+ * not: out of the reply's time, or failed — then `fault`, its log line, which the caller says (sayFault) unless another
+ * failure already speaks for the reply.
  */
-type UnreviewedRead = { asked: Set<string>; cut: Set<string>; by: Map<string, Unreviewed>; failed: "deadline" | "failed" | null; fault: string | null };
+type UnreviewedRead = { asked: Set<string>; cut: Set<string>; by: Map<string, ItemMarks>; failed: "deadline" | "failed" | null; fault: string | null };
 /** A failed read's log line, said once. */
 const sayFault = (r: UnreviewedRead) => { if (r.fault) console.error(r.fault); };
 
 /**
- * Sleep's pending stale findings on these items (SMD-3671 PR 3, the maintainer's decisions of 2026-11-18): one indexed
+ * Sleep's pending stale findings on these items (SMD-3671 PR 3, the maintainer's decisions of 2026-11-18), and their
+ * pending override findings in the same statement (SMD-5390 PR 2, the maintainer's decision of 2026-12-16): one indexed
  * read of priority_findings for the distinct items, the first UNREVIEWED_READ alone, and none when there are none; under
  * `timeoutMs` when given (plan_context's deadline, none left none asked). Best-effort, as claimedOf and priorityOf: a
  * brain before 142, a role without SELECT on the table, or a read that fails reads nothing and says why in `failed`
  * and `fault` (none for the deadline, as the board's agenda logs none); it never throws, nor logs itself. A mark, not
- * a weight: no order, rank or filter reads it. It lags sleep's scan, which writes and moots findings at most every six
- * hours, and with sleep off there are none to read.
+ * a weight: no order, rank or filter reads it. A stale mark lags sleep's scan, which writes and moots findings at most
+ * every six hours, and with sleep off there are none to read; an override one set_priority and clear_priority open and
+ * moot at once (migration 172), the scan keeping it.
  */
-export async function unreviewedOf(store: Pick<ThoughtStore, "staleUnreviewedOn">, items: readonly MarkItem[], opts: { timeoutMs?: number } = {}): Promise<UnreviewedRead> {
+export async function unreviewedOf(store: Pick<ThoughtStore, "pendingMarksOn">, items: readonly MarkItem[], opts: { timeoutMs?: number } = {}): Promise<UnreviewedRead> {
   const asked = new Set<string>(), cut = new Set<string>(), ask: MarkItem[] = [];
   for (const i of items) {
     const k = itemKey(i);
@@ -787,43 +805,52 @@ export async function unreviewedOf(store: Pick<ThoughtStore, "staleUnreviewedOn"
   if (ask.length === 0) return none(null);
   if (opts.timeoutMs !== undefined && opts.timeoutMs <= 0) return none("deadline");
   try {
-    const found = await (opts.timeoutMs === undefined ? store.staleUnreviewedOn(ask) : store.staleUnreviewedOn(ask, { timeoutMs: opts.timeoutMs }));
-    return { asked, cut, by: new Map(found.map((f) => [itemKey(f.item), f.unreviewed])), failed: null, fault: null };
+    const found = await (opts.timeoutMs === undefined ? store.pendingMarksOn(ask) : store.pendingMarksOn(ask, { timeoutMs: opts.timeoutMs }));
+    return { asked, cut, by: new Map(found.map((f) => [itemKey(f.item), { unreviewed: f.unreviewed ?? false, override: f.override ?? false }])), failed: null, fault: null };
   } catch (e) {
     if (opts.timeoutMs !== undefined && faultCode(e) === "57014") return none("deadline");
-    return none("failed", `${readFailedLine("unreviewed: the priority findings read failed", e)}; priorities carry unreviewed: null`);
+    return none("failed", `${readFailedLine("unreviewed: the priority findings read failed", e)}; priorities carry unreviewed: null and override: null`);
   }
 }
 
+/** An item's two marks, or null for both when not checked. */
+type Checked = { unreviewed: UnreviewedMark; override: OverrideMark };
+const UNCHECKED: Checked = { unreviewed: null, override: null };
+const NONE: ItemMarks = { unreviewed: false, override: false };
+
 /**
- * An item's mark from its reads: its finding, false for none; null when the read that asked it failed (`cut` false) or
- * none reached it (`cut` true) — unless the read that left it past its reach failed too (review pass 4): then no second
- * read ran for it, and it is that failure's, not unchecked.
+ * An item's marks from its reads: its findings, false for none; null when the read that asked it failed (`cut` false)
+ * or none reached it (`cut` true) — unless the read that left it past its reach failed too (review pass 4): then no
+ * second read ran for it, and it is that failure's, not unchecked. `mark` the unreviewed mark, `override` the override
+ * mark (SMD-5390 PR 2), one read's and so null together.
  */
-export function markOf(reads: readonly UnreviewedRead[], item: MarkItem): { mark: UnreviewedMark; cut: boolean } {
+export function markOf(reads: readonly UnreviewedRead[], item: MarkItem): { mark: UnreviewedMark; override: OverrideMark; cut: boolean } {
   const k = itemKey(item);
   const r = reads.find((x) => x.asked.has(k));
-  if (r) return { mark: r.failed ? null : (r.by.get(k) ?? false), cut: false };
-  return { mark: null, cut: reads.some((x) => x.cut.has(k) && !x.failed) };
+  if (r) {
+    const m = r.failed ? UNCHECKED : (r.by.get(k) ?? NONE);
+    return { mark: m.unreviewed, override: m.override, cut: false };
+  }
+  return { mark: null, override: null, cut: reads.some((x) => x.cut.has(k) && !x.failed) };
 }
 
-/** A priority, an agenda item or a board ticket with its mark and its level's sources' marks. */
-function marked<T extends Markable>(p: T, mark: (i: MarkItem) => UnreviewedMark): T & { unreviewed: UnreviewedMark } {
+/** A priority, an agenda item or a board ticket with its marks and its level's sources' marks. */
+function marked<T extends Markable>(p: T, mark: (i: MarkItem) => Checked): T & Checked {
   return {
-    ...p, unreviewed: mark(p),
-    ...(p.fromItem ? { fromItem: { ...p.fromItem, unreviewed: mark({ kind: "item", key: p.fromItem.key }) } } : {}),
-    ...(p.inheritedFrom ? { inheritedFrom: { ...p.inheritedFrom, unreviewed: mark(p.inheritedFrom) } } : {}),
+    ...p, ...mark(p),
+    ...(p.fromItem ? { fromItem: { ...p.fromItem, ...mark({ kind: "item", key: p.fromItem.key }) } } : {}),
+    ...(p.inheritedFrom ? { inheritedFrom: { ...p.inheritedFrom, ...mark(p.inheritedFrom) } } : {}),
   };
 }
 
 /** A mark function over some reads that keeps the distinct items no read reached, in the order met (review passes 2 and 3). */
-function marker(mark: (i: MarkItem) => { mark: UnreviewedMark; cut: boolean }) {
+function marker(mark: (i: MarkItem) => ReturnType<typeof markOf>) {
   const cut = new Map<string, MarkItem>();
   return {
-    mark: (i: MarkItem) => {
+    mark: (i: MarkItem): Checked => {
       const m = mark(i);
       if (m.cut) cut.set(itemKey(i), { kind: i.kind, key: i.key });
-      return m.mark;
+      return { unreviewed: m.mark, override: m.override };
     },
     unchecked: () => (cut.size ? { unreviewedUnchecked: [...cut.values()] } : {}),
   };
@@ -842,25 +869,32 @@ function withMarks(h: PriorityHit, reads: readonly UnreviewedRead[]): PriorityHi
  * the marks a reply already read, plan_context's knowledge hits' — are not asked again; under `timeoutMs` when given.
  * `failed` says why that read read nothing, if it did not; its log line is said here.
  */
-export async function markItems<T extends Markable>(store: Pick<ThoughtStore, "staleUnreviewedOn">, items: readonly T[],
-  opts: { timeoutMs?: number; known?: ReadonlyMap<string, Unreviewed | false> } = {}): Promise<{ items: (T & { unreviewed: UnreviewedMark; unreviewedUnchecked?: MarkItem[] })[]; failed: UnreviewedRead["failed"] }> {
-  const known = opts.known ?? new Map<string, Unreviewed | false>();
+export async function markItems<T extends Markable>(store: Pick<ThoughtStore, "pendingMarksOn">, items: readonly T[],
+  opts: { timeoutMs?: number; known?: ReadonlyMap<string, ItemMarks> } = {}): Promise<{ items: (T & Checked & { unreviewedUnchecked?: MarkItem[] })[]; failed: UnreviewedRead["failed"] }> {
+  const known = opts.known ?? new Map<string, ItemMarks>();
   const read = await unreviewedOf(store, items.flatMap(marksOn).map((m) => m.item).filter((i) => !known.has(itemKey(i))), { timeoutMs: opts.timeoutMs });
   sayFault(read);
   // Past the read's reach, an item's marks are not checked, said apart from a failed read (review pass 3), as search's are.
   return {
     items: items.map((i) => {
-      const m = marker((x) => { const had = known.get(itemKey(x)); return had !== undefined ? { mark: had, cut: false } : markOf([read], x); });
+      const m = marker((x) => { const had = known.get(itemKey(x)); return had !== undefined ? { mark: had.unreviewed, override: had.override, cut: false } : markOf([read], x); });
       return { ...marked(i, m.mark), ...m.unchecked() };
     }),
     failed: read.failed,
   };
 }
 
-/** The marks a page's results carry that were read (a finding or none), by `kind:key`, the sources' included: what a later read in the same reply need not ask again. */
-export function knownMarks(hits: readonly { priority?: readonly PriorityOn[] | null }[]): Map<string, Unreviewed | false> {
-  const out = new Map<string, Unreviewed | false>();
-  for (const m of hits.flatMap((h) => h.priority ?? []).flatMap(marksOn)) if (m.mark !== null && m.mark !== undefined) out.set(itemKey(m.item), m.mark);
+/**
+ * The marks a page's results carry that were read (a finding or none), by `kind:key`, the sources' included: what a
+ * later read in the same reply need not ask again. Both marks are one read's, so an item is known when its unreviewed
+ * mark was read and its override mark was too (SMD-5390 PR 2): one without it (a value built before the override
+ * mark) is asked again.
+ */
+export function knownMarks(hits: readonly { priority?: readonly PriorityOn[] | null }[]): Map<string, ItemMarks> {
+  const out = new Map<string, ItemMarks>();
+  for (const m of hits.flatMap((h) => h.priority ?? []).flatMap(marksOn)) {
+    if (m.mark !== null && m.mark !== undefined && m.override !== null && m.override !== undefined) out.set(itemKey(m.item), { unreviewed: m.mark, override: m.override });
+  }
   return out;
 }
 
@@ -925,7 +959,7 @@ export async function labelHitsRead(ctx: Ctx, principal: Principal, data: readon
 }
 
 export async function searchThoughts(ctx: Ctx, principal: Principal, input: Input<"search_thoughts">): Promise<Outcome<SearchThoughtsResult>> {
-  const { query, limit, threshold, recency_weight, prefer_current, min_trust, priority_weight, min_priority } = input;
+  const { query, limit, threshold, recency_weight, prefer_current, min_trust, priority_weight, min_priority, eligible } = input;
   // The call's own weights (SMD-4193): none given, or an empty set, is the defaults.
   const weights = input.weights && Object.keys(input.weights).length ? input.weights : undefined;
   // SMD-3668: a weight above 0 or a floor reads a window and its priorities; neither is today's search, untouched.
@@ -933,29 +967,44 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
   // SMD-4193: a call's own weights reweigh that read; with no ranking nothing would read them, so they are refused,
   // before the search runs, rather than ignored.
   if (weights !== undefined && !ranked) return refuse({ code: "REFUSED_WEIGHTS", retryable: false, problem: "unranked", message: "weights given without priority_weight above 0 or min_priority", named: [] });
-  const window = ranked ? priorityWindow(limit) : limit;
+  // SMD-3900 PR 3: the eligible mode reads the ranking's window too, so the page it keeps is full where the window
+  // holds enough thoughts fit to act on; like a ranked search it is not logged, a replay running it without the rule.
+  const window = ranked || eligible ? priorityWindow(limit) : limit;
   // parseFilter refuses a shape jsonb should not run.
   const f = searchFilter(input);
   if ("refusal" in f) return refuse(f.refusal);
   // The one search op, hybrid arm (SMD-1490): it gates the query
   // (SMD-1903), embeds it, runs the filter and logs.
-  const r = await runSearch(ctx, principal, { tool: "search_thoughts", arm: "hybrid", query, limit: window, threshold, recencyWeight: recency_weight, filter: f.filter, preferCurrent: prefer_current, minTrust: min_trust, unlogged: ranked });
+  const r = await runSearch(ctx, principal, { tool: "search_thoughts", arm: "hybrid", query, limit: window, threshold, recencyWeight: recency_weight, filter: f.filter, preferCurrent: prefer_current, minTrust: min_trust, unlogged: ranked || eligible });
   if (r.refusal) return refuse(r.refusal);
   let data = r.rows;
+  let leftOut: LeftOut | undefined;
+  // What the window read, before the mode's filter. The priority ranking reads the priorities of all of it and orders
+  // the fit, so its `read` and `known` are of one set, the window, whatever the mode left out (review pass 3: passes 1
+  // and 2 gave `read` the window's and `known` the fit's, and an emptied window no read at all).
+  const windowRows = data;
+  // The rule over the window, before the ranking and the cut to `limit`: what it leaves out is no candidate for either.
+  // A literal-only answer (the provider away) is judged alike: the verdict reads no vector.
+  if (eligible && data.length) {
+    const judged = keepEligible(data, await eligibilityAmong(await ctx.store(), data.map((t) => t.id)));
+    data = judged.kept;
+    leftOut = judged.leftOut;
+    if (!ranked) data = data.slice(0, limit);
+  } else if (eligible) leftOut = { read: 0, kept: 0, total: 0, reasons: [] };
   let priority: PriorityRanking | null = null;
   // A ranked search reads its window's own thoughts, which rank it, and refuses on a failed read, as PR 1's did. Its
   // label then reads the tickets of the page it keeps, best-effort, reusing the window's answers (SMD-3668 PR 2, review
   // pass 1: a window read of every ticket its rows name read up to 900 the page never shows, and could fail the search
   // on one). An unranked search reads its page's, best-effort, beside the claims.
   let labels: Promise<Record<string, PriorityHit> | null> | null = null;
-  if (ranked && data.length) {
+  if (ranked && windowRows.length) {
     const store = await ctx.store();
     // The blend's scale is the brain's own (SMD-4194): read beside the window, and only when a weight blends; a floor
     // alone at weight 0 never divides. The window read's failure is the one said when both fail (review pass 1: on a
     // brain before 122 the span's failed first, and the hint named 128 alone).
     // A call's own weights (SMD-4193) read the window and scale the blend: 131's span under them, 128's without.
     const blends = priority_weight > 0;
-    const [allRead, spanRead] = await Promise.allSettled([readPriorities(store, data, { tickets: false, ...(weights === undefined ? {} : { weights }) }), blends ? store.prioritySpan(weights) : Promise.resolve(1)]);
+    const [allRead, spanRead] = await Promise.allSettled([readPriorities(store, windowRows, { tickets: false, ...(weights === undefined ? {} : { weights }) }), blends ? store.prioritySpan(weights) : Promise.resolve(1)]);
     // 122's refusal of the weights (22023, naming the weight), from either read: the caller's to mend, not a fault.
     for (const s of [allRead, spanRead]) {
       const bad = s.status === "rejected" ? weightsRefused(s.reason, weights) : null;
@@ -964,12 +1013,13 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
     if (allRead.status === "rejected") throw allRead.reason;
     if (spanRead.status === "rejected") throw spanRead.reason;
     const all = allRead.value, span = spanRead.value;
-    const prio = prioritiesOf(all, data);
-    const read = data.length;
+    const prio = prioritiesOf(all, windowRows);
+    const read = windowRows.length;
     data = rankByPriority(data, prio, priority_weight, min_priority ?? null, limit, span);
     labels = priorityOf(store, data, all.by, weights);
     priority = { weight: priority_weight, min: min_priority ?? null, window, read, kept: data.length, known: Object.values(prio).filter((p) => p.known).length, weights: weights ?? null, span: blends ? span : null };
   } else if (ranked) {
+    // No priority was read: the window held none.
     priority = { weight: priority_weight, min: min_priority ?? null, window, read: 0, kept: 0, known: 0, weights: weights ?? null, span: null };
   }
   const failed = r.vectorFailed ? { vectorFailed: r.vectorFailed } : {};
@@ -986,7 +1036,7 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
     // Without a vector the facts are answerWithoutVector's (SMD-2891).
     const facts = r.vectorFailed ? (r.facts ?? null) : factsOf((await (await ctx.store()).hybridThoughts({ query, embedding: r.embedding, threshold: -1, limit: 1, filter: {} }))[0]);
     // A floor that kept none of the window's matches says so (SMD-3668): the facts are still the query's.
-    return ok({ query, preferCurrent: prefer_current, hits: [], facts, window: null, priority, ...failed });
+    return ok({ query, preferCurrent: prefer_current, hits: [], facts, window: null, priority, ...failed, ...(leftOut ? { leftOut } : {}) });
   }
 
   // 025 (SMD-1253): which of these hits a newer thought has superseded,
@@ -995,15 +1045,19 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
   // SMD-2255), priced by eval-supersession.ts. A hit ranked beside the
   // version that replaced it is the failure this ticket is about — say so
   // on the row rather than let it pass as current.
+  // SMD-3900 PR 2: the version each hit was read at, read beside its labels (labelHits is plan_context's too, whose
+  // hits carry none).
+  const [hits, versions] = await Promise.all([labelHits(ctx, principal, data, labels), versionsOf(await ctx.store(), data)]);
   return ok({
     query,
     preferCurrent: prefer_current,
-    hits: await labelHits(ctx, principal, data, labels),
+    hits: hits.map((h) => ({ ...h, ...versionLabel(versions, h.id) })),
     // A text match has no literal-only reading: unknown, not false (review pass 6).
     facts: r.vectorFailed?.matched === "text" ? { ...factsOf(data[0])!, literalOnly: null } : factsOf(data[0]),
     window: data[0].window ?? null,
     priority,
     ...failed,
+    ...(leftOut ? { leftOut } : {}),
   });
 }
 
@@ -1032,11 +1086,11 @@ export async function searchThoughtsKeyword(ctx: Ctx, principal: Principal, inpu
 
 // ── list_thoughts and list_supersession_proposals ────────────────────────────
 
-export type ListedThought = ThoughtListItem & { supersededBy: string | null } & ReturnType<typeof claimedLabel> & ReturnType<typeof relationsLabel> & ReturnType<typeof priorityLabel> & ReturnType<typeof settledLabel>;
+export type ListedThought = ThoughtListItem & { supersededBy: string | null } & ReturnType<typeof versionLabel> & ReturnType<typeof claimedLabel> & ReturnType<typeof relationsLabel> & ReturnType<typeof priorityLabel> & ReturnType<typeof settledLabel>;
 /** A page (SMD-2995): the thoughts, the sort they are in, and the cursor for the next page — null when no more follow. */
-export type ListThoughtsResult = { thoughts: ListedThought[]; sort: ListSort; cursor: string | null };
+export type ListThoughtsResult = { thoughts: ListedThought[]; sort: ListSort; cursor: string | null; leftOut?: LeftOut };
 
-export async function listThoughts(ctx: Ctx, principal: Principal, { limit, type, topic, person, days, said_by, actor, min_trust, sort, after }: Input<"list_thoughts">): Promise<Outcome<ListThoughtsResult>> {
+export async function listThoughts(ctx: Ctx, principal: Principal, { limit, type, topic, person, days, said_by, actor, min_trust, has_metadata, sort, after, eligible }: Input<"list_thoughts">): Promise<Outcome<ListThoughtsResult>> {
   // SMD-2995: the cursor is decided here, before any call: a string that is no
   // cursor of this tool's, or one made under the other sort, is refused, the
   // sort it was made under named so the caller can pass it.
@@ -1053,19 +1107,30 @@ export async function listThoughts(ctx: Ctx, principal: Principal, { limit, type
   // clause's sibling (no ob1_trust_rank call).
   let page;
   try {
-    page = await (await ctx.store()).listThoughts({ limit, type, topic, person, days, saidBy: said_by, actor, trustIn: min_trust === undefined ? undefined : trustAtOrAbove(min_trust), sort, after: from });
+    page = await (await ctx.store()).listThoughts({ limit, type, topic, person, days, saidBy: said_by, actor, trustIn: min_trust === undefined ? undefined : trustAtOrAbove(min_trust), hasMetadata: has_metadata, sort, after: from });
   } catch (e) {
     // A cursor of the right shape whose time Postgres cannot read (review pass 1): the same refusal, not a fault quoting it.
     if (e instanceof ListCursorRefused && after !== undefined) return refuse({ code: "REFUSED_CURSOR", retryable: false, value: after, reason: "shape" });
     throw e;
   }
   const cursor = page.next ? listCursor(sort, page.next.at, page.next.id) : null;
-  if (!page.thoughts.length) return ok({ thoughts: [], sort, cursor });
+  // SMD-3900 PR 3: under the eligible mode the page leaves out what the rule leaves out; the cursor is the page's as
+  // read, so the walk goes on past the thoughts it left out, and a page may be short, or empty with a cursor.
+  let rows = page.thoughts;
+  let leftOut: LeftOut | undefined;
+  if (eligible) {
+    const judged = rows.length ? keepEligible(rows, await eligibilityAmong(await ctx.store(), rows.map((t) => t.id))) : { kept: rows, leftOut: { read: 0, kept: 0, total: 0, reasons: [] } };
+    rows = judged.kept;
+    leftOut = judged.leftOut;
+  }
+  const mode = leftOut ? { leftOut } : {};
+  if (!rows.length) return ok({ thoughts: [], sort, cursor, ...mode });
   // 025 (SMD-1253): mark the listed thoughts a newer thought supersedes,
   // and name the replacement — the same label search_thoughts prints.
   const store = await ctx.store();
-  const [superseded, claimed, related, prioritised, settled] = await Promise.all([store.supersededAmong(page.thoughts.map((t) => t.id)), claimedOf(store, principal, page.thoughts), relationsOf(store, page.thoughts), priorityOf(store, page.thoughts), settledOnPage(store, page.thoughts)]);
-  return ok({ thoughts: page.thoughts.map((t) => ({ ...t, supersededBy: superseded[t.id] ?? null, ...claimedLabel(claimed, t.id), ...relationsLabel(related, t.id), ...priorityLabel(prioritised, t.id), ...settledLabel(settled, t.id) })), sort, cursor });
+  // SMD-3900 PR 2: and the version each was read at.
+  const [superseded, claimed, related, prioritised, settled, versions] = await Promise.all([store.supersededAmong(rows.map((t) => t.id)), claimedOf(store, principal, rows), relationsOf(store, rows), priorityOf(store, rows), settledOnPage(store, rows), versionsOf(store, rows)]);
+  return ok({ thoughts: rows.map((t) => ({ ...t, supersededBy: superseded[t.id] ?? null, ...versionLabel(versions, t.id), ...claimedLabel(claimed, t.id), ...relationsLabel(related, t.id), ...priorityLabel(prioritised, t.id), ...settledLabel(settled, t.id) })), sort, cursor, ...mode });
 }
 
 /**

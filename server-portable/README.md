@@ -344,9 +344,9 @@ fail 015's CHECK — and names any overload of the claim names no migration
 defines. `write privileges`: a role missing any privilege the capture path's
 writers need — SELECT/INSERT/DELETE on `thought_chunks`, INSERT on
 `thought_audit`, DML on `thoughts`, each writer running as its caller — is a
-failure naming each
-missing one with its GRANT (`db/config.mjs`'s `ROLE_GRANTS`, the same list
-`migrate.ts --grant` issues). `fingerprint backfill` (023): a thought without a fingerprint
+failure naming each missing one with its GRANT (`db/grants.mjs`'s
+`ROLE_GRANTS`, the same list `migrate.ts --grant` issues).
+`fingerprint backfill` (023): a thought without a fingerprint
 whose text no row holds is a capture doubled in waiting — a warning naming the
 migration, or after it the one statement `SELECT backfill_content_fingerprints();`
 as the table's owner; NULL rows that share their text with the row holding the
@@ -372,7 +372,7 @@ under 037's gate, at least 1 − 1/e of them for a filter at its boundary above 
 against `work_mem`, and a generic-plan walk's over the whole heap. A lossy
 routing count costs little under its LIMIT, and whether `match_thoughts` takes
 a generic plan is SMD-1464's to settle, so it recommends nothing.
-`db/config.mjs`'s `memorySizing` holds the arithmetic.
+`db/plan-config.mjs`'s `memorySizing` holds the arithmetic.
 
 ## Choosing a data layer
 
@@ -635,6 +635,29 @@ sleep off nothing is marked. An operator's accept or reject
 (`review_priority_finding`), or the scan mooting the finding, takes the mark
 away.
 
+**Override, a mark beside it (SMD-5390 PR 2).** The same read, in the same
+statement, reads each item's pending `override` finding (migration 172: an
+agent-tier key's newest statement at another level than the source's, which
+wins, that no operator has decided), and every place that carries `unreviewed`
+carries `override` beside it, the level's sources included: `{findingId, agents,
+agentsUnread, newestUnread, source, foundAt}`, `agents` each differing agent's
+`{maker, level}` in the evidence's order (oldest first), `agentsUnread` the
+evidence's agent entries this server could not read (counted, never dropped),
+`newestUnread` whether the last of them, the newest, was among those, `source`
+the source's `{maker, level}` (null when not read). `false` is none; `null` is
+not checked, for the same reasons and at the same time as `unreviewed`, so
+`unreviewedUnchecked`, `unreviewedRead: false`, `unreviewed_not_read` and the
+failed read's note speak for both. Over MCP a marked item reads `…, override
+pending: "claude-code" says medium (2), the source's high (3) wins until an
+operator decides (review_priority_finding)` (the newest agent, the last `agents`
+lists, named and quoted, as the unreviewed mark names its newest statement; the
+rest counted; nobody named, the agents counted alone, when the newest was not
+read), after an unreviewed mark when both stand and joined to it by a comma, in
+a source's brackets too (in an agenda or board line, one more of its bracketed
+notes), and the reply says once what it means; the compact value carries
+`override` without makers, only where present. A mark, never a weight: it moves
+no place. It goes when the finding is accepted, rejected or mooted.
+
 ### Tickets that moved since a hit was written (migration 095)
 
 Both searches label, and never rank lower, a hit naming a ticket whose status
@@ -716,6 +739,65 @@ read that fails, gives `claimed: null`, which the text tools say in a line and
 `claimsNote`, and the read goes on.
 Like `moved`, it never moves a rank.
 
+### The version a result was read at (SMD-3900 PR 2)
+
+`search_thoughts`, `list_thoughts` and `fetch` give each result its `version`,
+the version it was read at, so a client can hold it and give it to `revalidate`
+before a consequential step: `fingerprint` (the content fingerprint, the stored
+key, else the text's), `seq` (the seq of the newest event in its audit log, null
+where the log holds none) and `auditUnread` (true where the server's role may
+not read the audit log: then every seq is null, and given whole, `revalidate`
+compares the fingerprint alone). It is the version `validity` reads (165), from
+one read a page after the page's own, and only for a row whose text and metadata are still
+what the page returned: a row whose text or metadata moved between the two reads
+carries `version: null`, as does every result when the read fails (the log says
+why, once a reason), so a client never holds the version of a text or metadata
+it did not read. A row written between them and back carries the newer seq,
+still the version of what it shows. A row whose metadata holds a number
+JavaScript cannot hold exactly (an integer past 2^53, a decimal past a double's
+precision, one past its range), or whose stored key is not 64 hex digits,
+carries none at every read; `revalidate` then checks it by id alone. Over MCP
+the text says `Version: fingerprint <64 hex digits>, seq <n>` under the id
+(after the `By:` line in `list_thoughts`), and the structured value carries the
+field. `plan_context`'s hits carry none (SMD-5233), nor do `search` and
+`search_thoughts_keyword`'s: the maintainer named these three reads
+(2026-12-18). It never moves a rank.
+
+### The eligible mode (SMD-3900 PR 3)
+
+`search_thoughts` and `list_thoughts` take `eligible` (default false).
+Under it each result is judged by the rule `revalidate` applies, over the
+validity read (165), taken in calls of at most 100 ids: a result is fit to act on
+where its validity reads unchallenged or supported, its freshness current, legacy
+or none, and no axis unknown (`docs/claim-validity.md`, "What is fit to act on").
+
+- **`search_thoughts`** reads a window of min(100, 4 × limit) hits, as
+  `prefer_current` and the priority ranking do. It leaves out what the rule
+  leaves out before the ranking and the cut to `limit`, so the page stays full
+  where the window holds enough fit thoughts, and answers `leftOut`: `read`
+  (the window), `kept` (the window's fit, of which the page shows the first
+  `limit`), `total` (left out) and `reasons`, each reason with how many it held
+  for (a thought with two reasons counted under each). The priority ranking
+  reads the whole window's priorities and orders the fit, so its `read` and
+  `known` are the window's. A search under the mode is not logged, as a ranked
+  one is not: a replay would run it without the rule. A literal-only answer, the
+  provider away, is judged the same and says it is literal-only.
+- **`list_thoughts`** leaves out of each page what the rule leaves out, with the
+  page's `leftOut`. The cursor is the page's as read, so a walk goes on past the
+  thoughts it left out: a page may hold fewer than `limit`, or none, and still
+  give a cursor.
+- **`fetch`** takes no mode, nor does `search`: they keep ChatGPT's exact input
+  shapes, `{id}` and `{query}` (the maintainer, 2026-12-21).
+  `search_thoughts_keyword` takes no mode either. `revalidate` gives any
+  thought's verdict.
+
+Over MCP a page says `Eligible mode: only thoughts fit to act on; N of the M read
+left out (<reason> <count>, …); a higher limit does not bring those back.` at
+its head, and the value carries `leftOut`. A refusal of the validity read is a
+fault, never a page filtered by nothing. Without `eligible` none of this runs
+and no field of it is given: labels stay the default read. The agent-memory
+plugin's recall passes the mode on as `scope.eligible`.
+
 ## Steps
 
 ### 1. Install
@@ -749,7 +831,7 @@ up. `bun api.ts` serves it on `PORT` (default 8000).
 Required in every environment:
 
 ```
-MCP_ACCESS_KEYS              name:scope:sha256 entries, scope read | write | capture | forward (no caller's; SMD-2284) — bun keygen.ts mints one (or the legacy MCP_ACCESS_KEY, one raw key, write scope)
+MCP_ACCESS_KEYS              name:scope:sha256 entries, scope read | write | capture | forward (no caller's; SMD-2284) | run, coordinate (no caller's: n8n's and the coordinator's, read by nothing yet; SMD-5499) — bun keygen.ts mints one (or the legacy MCP_ACCESS_KEY, one raw key, write scope)
 DATABASE_URL                 the brain's postgres:// connection string — the SQL store, the default
 OPENROUTER_API_KEY           embeddings, and metadata extraction unless OB1_CHAT_BASE_URL gives chat its own endpoint — then OB1_CHAT_API_KEY (neither needed for a local endpoint)
 ```
@@ -859,9 +941,9 @@ how many are pending, how long ago the oldest was judged (a pass that re-judges
 a stale proposal restarts it), how many pair two tickets the board does not link
 — filed under two different tickets, `metadata.ticket` else `metadata.issue`,
 with no active Linear link between them now (079's `child_of`, `blocks`,
-`blocked_by`, `relates_to`, and a `duplicate_of` either way), so a link made
-after a verdict takes the pair out; not counted before 079 — and the stale
-ones; `none pending` when there is none.
+`blocked_by`, `relates_to`, 169's `parent_of`, and a `duplicate_of` either way),
+so a link made after a verdict takes the pair out; not counted before 079 — and
+the stale ones; `none pending` when there is none.
 `consolidate.ts --accept`/`--reject` and the `review_supersession_proposal` tool decide
 them (SMD-3338); `consolidate.ts --list` and the `list_supersession_proposals` tool list
 them — each accepted or rejected row with who decided it (114's columns, read by the
@@ -895,9 +977,15 @@ words is said gone (a text that has not moved is not judged again), and the
 whole-thought proposal on the same pair is named, one the pass itself settled
 as the pass's, with the settle's note. REST's answer carries each quote with its context
 and whether the text goes on beyond it; the tool's value
-carries ids, words and flags, and its text the rest. Oldest judged first, by
+carries ids, words and flags, and its text the rest. Of a decided part the
+value also says who decided it and with what note (the maintainer's word of
+2026-12-15: it gave the decision's time, which a later decision passes back,
+and neither of those): `reviewer.name`, the key's name where it is one with no
+space, and `reviewNote`, on one line and cut as the text's `note:` line cuts
+it. The note is the one sentence the value of a tool that answers in prose
+carries beside the reply's text. Oldest judged first, by
 `status` and `judge_key` (the GUI's page filters by status alone), with a cursor
-of its own. Nothing decides a part through a surface yet.
+of its own. `review_settled_part` decides one ("Deciding a settled part", below).
 An accepted part shows on its thought when it is fetched, and the search and list pages mark it ("Settled parts on a thought", below).
 `Settled parts` is their queue, as stored (SMD-4446 PR 3a-3): how many are
 pending, how long ago the oldest pending one was judged, the stale ones, and
@@ -1189,18 +1277,19 @@ shows its parts all the same, and `fetch` does not name what supersedes it (SMD-
   edited out of its thought, or that an edit ran on into a letter or digit ("5" to "52"), is on no read. One an edit
   continued past a punctuation mark ("$5" to "$5.50") is still said, and still shown, with `editedSince` true
   (SMD-4638); so is one run on from an end of its own that is an emphasis mark, an opening bracket or a closing
-  parenthesis, where the database's helper asks nothing ("the cost (est.)" in "(est.)imated"; SMD-4529). A pending,
+  parenthesis, where the database's helper asks nothing ("the cost (est.)" in "(est.)imated"). A pending,
   stale or rejected part never is.
   - **Standing is read from the words at each read**, a fetch's or a page's. A statement that left the text and is
     in it again is shown settled again, by the judgement made before it left. Nothing retires an accepted part when
     its text moves: migration 151's open question, for the surface that decides a part. Nor is a part read against
     another: one whose showing words a later accept settled in their own thought still shows, every flag clean, a
     second case of that question.
-  - **What is looked for is the run the pass stored.** A run stored with a mark at its edge that stands against a
-    letter (`_max is 3` from `x_max is 3`) is found: the store's rule does not ask what stands beside such an end
-    (PR 3a-1's review pass 2). Two runs the pass can take were found by no read, though their thought never moved
-    (SMD-4623), and a third kind beside a vowel sign or a circled letter: a thought unmoved since the part was judged
-    is not judged again now, so each is found there. SMD-4529 replaces the search that stores them.
+  - **What is looked for is the run the pass stored.** A run stored before SMD-4529 with a mark at its edge that
+    stands against a letter (`_max is 3` from `x_max is 3`) is found: the store's rule does not ask what stands beside
+    such an end (PR 3a-1's review pass 2). Since SMD-4529 the pass takes in only markup its fold dropped, and stores
+    `max is 3`. Two runs the pass can take were found by no read, though their thought never moved (SMD-4623), and a
+    third kind beside a vowel sign or a circled letter: a thought unmoved since the part was judged is not judged
+    again now, so each is found there.
   - **The thought and its parts are two reads.** An edit of the thought between them shows in that one reply.
 - **Over MCP the title** starts `[settled in part: N]`, after the other marks, where N counts every part standing. A
   part is one pair's judgement: a statement that several thoughts each show settled counts once for each. The text
@@ -1435,11 +1524,11 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
   source: the extraction's rows and another source's stay, and nothing here removes or
   corrects them. A word an importer also uses names a different key: `gmail` here is
   `source:api:gmail`, not the Gmail import's `source:gmail`.
-- **Nothing reads them back yet.** Search, fetch, `list_thoughts`' person filter and a
-  result's People line read the capture's metadata, not these mentions, and
-  `thought_changes` lists a `mentions` event without its names. The reply counts what
-  moved and stands but names none of it; naming it is SMD-5197, and the entity reads
-  SMD-2993.
+- **Read back by the entity reads.** `thought_entities` and `entity` (SMD-2993) read
+  them, each mention with its role and its `source:api:<source>` key. Search, fetch,
+  `list_thoughts`' person filter and a result's People line read the capture's metadata,
+  not these mentions, and `thought_changes` lists a `mentions` event without its names.
+  The reply counts what moved and stands but names none of it (SMD-5197).
 - **The extraction's entities.** Names resolve as the extraction worker's do (016's
   `normalize_entity_name`, within a type), so the same name and type is the entity
   extraction found. Names also pass the entity gate as an extraction's: a name it
@@ -1490,6 +1579,168 @@ one lower-case word, and the set is recorded under the key `source:api:<source>`
   On a brain before 162 the call faults: over MCP its words name the migration, and
   over REST the `FAILED` message names the function.
 
+## The entity graph, read (SMD-2993)
+
+Five **read-scoped** tools read migration 016's entity graph (`ob1_entities`,
+`thought_entities`, `ob1_entity_edges`, with 162's mention role): what the entity
+extraction recorded, and what callers of `record_thought_mentions` stated. Nothing they
+return is a table's shape, so a graph store can answer them later (SMD-2758). All need
+migration 162: on a brain before it they fault, the error naming the role column. The
+listing and the counts (PR 2) read migration 170's two indexes; without them they answer
+the same, slower.
+
+- **`thought_entities(id, after?, limit?)`** (REST `GET /v1/thoughts/{id}/entities`)
+  reads the entities one thought mentions, the most confident mention first: each
+  entity's id, type and name, and the thought's mention of it — its `role` (null for a
+  plain mention), `confidence` and `extractionKey`, the pass that recorded it
+  (`extract:<model>@p<prompt>` for the extraction, `source:api:<source>` for a caller's
+  statement, `source:<system>` for an importer's), and when it was recorded
+  (`extractedAt`). The reply gives the thought's `trust`: an ingested thought's entities
+  are a model's reading of outside text, and the MCP text says its notice before them.
+  `limit` is 1–200 (50 by default);
+  `total` counts every entity the thought mentions, and a `cursor` pages on, passed back
+  as `after` with the same id. A superseded thought's entities are read, the reply naming
+  the thought superseding it (`supersededBy`). No thought is `NOT_FOUND` (404).
+- **`entity(id, role?, extraction_key?, after?, limit?, neighbours?)`** (REST `GET
+  /v1/entities/{id}`) reads one entity by its id: an Entity ID `list_entities` or
+  `thought_entities` lists, or a neighbour's. Finding an entity by a name is the
+  listing's (`list_entities` with `name`): the maintainer moved it there on 2026-12-14, so
+  a name under two types is listed, one entity per type, rather than guessed. No entity by
+  that id is `ENTITY_NOT_FOUND` (404).
+  The reply carries:
+  - **the entity**: id, type, name (the first form written) and when the brain first and
+    last recorded a mention of it (a backfill's day, not the old thoughts' own), beside the `role` and `extractionKey` asked for (null for none). Not its
+    aliases: `forget_thought` (139) leaves an entity the aliases a
+    forgotten text gave it, so the read does not serve them. Its name can still be a
+    forgotten text's form, after a merge its words: SMD-5255;
+  - **its thoughts**, newest first, an undated thought first of all (as
+    `list_thoughts`' newest): each one's id, title, time, trust, the thought
+    superseding it (a superseded thought is listed all the same) and its mention's role,
+    confidence and pass. `role` and `extraction_key` keep one role's or one pass's
+    mentions alone, and `total` counts the thoughts under them. A thought holds one mention
+    of an entity, with one role and one pass: where another pass's row stood when a source
+    stated it (`heldElsewhere`), the thought is that pass's, not the source's, so a
+    source's count can fall short of what it stated. `limit` is 1–100 (20 by
+    default), and the `cursor`, passed back as `after` with the same entity, role and
+    extraction key, reads each thought mentioning the entity throughout the walk once: a
+    thought captured meanwhile is newer and lands before the walk's place (one backdated
+    past it, an importer's, is read in its turn);
+  - **its neighbours**: the entities it is related to, per relation and direction
+    (`out` from it, `in` to it, `both` for `related_to` and `co_occurs_with`, which 016
+    stores once, lower id first), each with its `support` (how many thoughts state the
+    relation: today every one, a superseded one's included, read at the call; read from
+    SMD-2248's `edge_w` it may count current thoughts alone) and the highest confidence among them; the
+    `neighbours` most supported (20 by default, 0 for none), and `neighboursTotal` (null
+    when none were asked for). Support
+    is the count of 016's edge rows until SMD-2248's `edge_w` exists.
+- **`list_entities(name?, type?, role?, extraction_key?, min_mentions?, order?, after?,
+  limit?)`** (REST `GET /v1/entities`, SMD-2993 PR 2) lists entities, each with its id,
+  type, name, first and last sighting, and `mentions`: how many thoughts mention it under
+  `role` and `extraction_key` (the `total` the entity read gives under the same filters).
+  - **By name**, every entity the name stands for as the writer resolves it (a name a
+    person merged into an entity finds that entity), one a type, in type order, with no
+    cursor: a name under two types lists both. `min_mentions` still applies (in either
+    order), and `nameMatched` says how many the name stood for before it, so "none by that
+    name" and "none at the minimum" read apart. A merged-in name finds its entity even
+    where only a since-forgotten thought gave it, so a read key can confirm such a guessed
+    name (SMD-5255).
+  - **Otherwise** the entities of `type` (all six when omitted) with at least
+    `min_mentions` mentions (1 by default; 0 lists the unmentioned too, but only one an
+    edge, a merge record or a priority statement, open or closed, holds: an entity nothing
+    holds, a deleted thought's residue (016's delete prunes nothing), is never listed nor
+    found by name, as forget_thought's rule (139) calls it bare; SMD-5348 prunes it at the
+    delete), in `order`: `recent`, the most recently seen first (last_seen_at, ties by
+    id), or `mentions`, the most mentioned first (ties by id; there a minimum of 0 reads
+    as 1, and the reply's `minMentions` says so). `limit` is 1–100 (20 by default); a
+    `cursor` pages on, passed back as `after` with the same selection, and one made under
+    another, or given with a name, is refused `REFUSED_CURSOR` (`filters`).
+  - **The most recently seen are walked** by migration 170's `(entity_type, last_seen_at
+    DESC, id DESC)` index, each type's run merged, a window at a time (`ENTITY_LIST` in
+    `store-sql.ts`: four pages or 100 entities first, each window four times the last up
+    to 20,000, five a call). An entity is kept once its mentions under the filters reach
+    the minimum, counted no further; the page's own are counted whole. A page still short
+    after five windows comes back with a cursor and `partial: true` (sparse filters, or a
+    high minimum, over many entities): pass it on for the rest. A walk lists each entity
+    once while its last sighting holds; one mentioned again meanwhile moves to the front,
+    behind the walk's place, and a walk from the start lists it. A writer stamps the time
+    its transaction began, so one that began before a page and commits after it can move an
+    entity back past the walk's place, and the walk lists it again (SMD-5338). A place in
+    the walk is one row comparison, `(last_seen_at, id) <`, which the index reads as its
+    condition, so a page deep in a group sharing one sighting starts at its place rather
+    than reading the group before it.
+  - **Under a source's key** (`source:…`) the key's mentions are counted first, by
+    migration 170's partial index on `(extraction_key, mention_role, entity_id)` over
+    `source:` keys: the statement names the index's predicate beside the key, so the plan
+    a prepared statement reuses for any key still reads it. The most mentioned are counted
+    first too, under any filters: every mention under them is read, and an entity whose
+    count moves during a walk may be listed twice or missed.
+- **`entity_counts(type?, role?, extraction_key?)`** (REST `GET /v1/entity-counts`, a
+  path of its own so no entity id is taken for it) counts, for each type (all six, or
+  `type` alone), its entities (every one, mentioned or not), those with a mention under
+  the role and pass (`mentioned`), and the mentions (`mentions`); the mentions by role
+  (`roles`: author, recipient, cc, participant, and null for a plain mention, those
+  present); and the whole (`total`), all three read in one statement, so one snapshot.
+  Under `source:api:gmail` it is a source's authors, recipients and copies (SMD-2140's
+  audit). A source's counts can fall short of what it stated where another structured
+  pass's row (another `source:` key) stood first (`heldElsewhere`, given only to the
+  writer: no read shows the shortfall), and a person stated in two roles of one thought
+  counts once. `entities` counts every row of the type whatever the filters.
+- **`entity_path(from, to, max_hops?)`** (REST `GET /v1/entity-path`, SMD-2993 PR 3)
+  finds the shortest path between two entities through 016's relations, either way
+  round, of `max_hops` or fewer (1–4, default 3). It searches breadth-first from both
+  ends. Each step expands the side whose frontier has fewer edge rows: a hub is one
+  entity and hundreds of thousands of rows, so choosing by the frontier's size alone
+  spent the budget on it. A side's rows are counted from the from- and to-indexes, each
+  read no further than one row past the rows left, and its count is kept until it
+  expands. The search reads
+  at most 20,000 edge rows (`ENTITY_PATH` in `store-sql.ts`), beside counting each
+  side's rows to that bound before a step. The whole read is one
+  `REPEATABLE READ READ ONLY` snapshot, so a write while it runs is not seen, and each
+  hop's link is made from the rows its expanded end's step read. `outcome` is `found`
+  (the entities in order, and a link a hop: the relation, with its direction, that the
+  most thoughts state between the two, the direction taken from the hop's first entity,
+  and its support and highest confidence), `none` (no path within the cap; `capReached`
+  false when an end's entities ran out, so none at any length) or `bound` (the next step
+  would read past the budget: a path may still exist). By id alone: an id no entity has
+  is `ENTITY_NOT_FOUND` (404); one no thought holds any longer (a deleted thought's
+  residue) is answered by its id, as the `entity` tool answers it, until SMD-5348. Cost (`changes/smd-2993-pr-3.md`): milliseconds at
+  stable's size; at a million thoughts (14.3 million edge rows), a run's p95 of 23 to
+  331 ms with a warm cache and seconds on a cold one, and a random pair `bound`
+  one time in thirty at three hops and one in seven at four. A* was weighed and
+  declined: entities have no coordinates, and a landmark table's bounds are weak in a
+  graph around a hub.
+- **Names ride the text.** Over MCP the structured value carries ids, types, roles,
+  confidences, counts, times and pass keys; an entity's name and a thought's title are
+  the text's alone, quoted, as other reads keep outside text out of the value. REST
+  answers the whole value.
+- **The server's role** needs `SELECT` on the three tables, which the extraction group
+  grants (`migrate.ts --grant <role> --groups extraction`); the compose stack's role holds
+  it. Without it both reads fault, the error naming the table. On a brain at 162 or
+  later, preflight's `thought mentions` row names the group's missing grants.
+- **The listing's cost** (PR 2, `changes/smd-2993-pr-2.md`), at a million thoughts
+  (4.95 million entities, 15.7 million mentions) with migration 170's indexes: a page of
+  the most recently seen, 1 ms; at a minimum of 50, 26 ms; under a source's key, 0.05 to
+  0.17 s most recently seen, and most mentioned 7 ms with a role or tens of milliseconds
+  without; the most mentioned under no key, 1.1 to 1.4 s. A walk under sparse filters
+  costs 0.1 to 2 s a call (a role under no key 0.2 to 0.5 s, an extraction's key with a
+  role it never carries up to 2 s) and can take many calls to its end; its short page
+  says so and names the reads that answer in one call. At a minimum of 0, a walk past
+  many entities nothing holds asks each what holds it: 0.15 to 0.6 s a call past 100,000
+  of them, all the newest (SMD-5348 prunes them). The counts: 0.2 to 0.6 s under a
+  source's key, 4 to 17 s under none or an extraction's. At stable's size every read is
+  tens of milliseconds at most. No read has a time bound yet (SMD-5256).
+- **Cost** at stable's size and at a million thoughts is in `changes/smd-2993-pr-1.md`.
+  Every read is a few milliseconds at stable's size, and at most a few tens of
+  milliseconds at a million thoughts, but two, for an entity on a large share of the
+  brain. A page filtered by role counts each of its mentions' rows: about 300 ms for one
+  on 414,390 of a million thoughts. Its neighbours group every edge it has: 2 to 4 s there,
+  until SMD-2248's `edge_w`; pass `neighbours: 0` to skip them. An entity on few thoughts
+  is paged by sorting its mentions. One on at least 5,000, and 1% of the brain, is paged
+  by walking the thoughts newest first by their `created_at` index and probing each
+  (`ENTITY_WALK` in `store-sql.ts`), where its budget of probes (a fifth of the sort's
+  cost) is expected to fill the page; past the budget the sort answers. The answer is the same either way. No read has a time
+  bound or a concurrency bound yet (SMD-5256).
+
 ## Deciding a supersession proposal (SMD-3338)
 
 **`review_supersession_proposal(id, decision, direction?, note?, force?)`** is a
@@ -1528,6 +1779,98 @@ then, or else the registry's kind now, said so.
 before it is refused the decision — the MCP reply naming the grant, REST answering
 `FAILED` with Postgres's "permission denied" — until `migrate.ts
 --grant <role> --groups server` is run for it; every other tool runs as before.
+
+## Deciding a settled part (SMD-4446)
+
+**`review_settled_part(id, decision, was, was_at?, note?, force?)`** is a
+**write-scoped** tool, `POST /v1/settled-parts/{id}/review` on the REST core. It
+accepts or rejects a part `list_settled_parts` listed. Any write key may decide,
+the key that recorded the part included (the maintainer's answer of 2026-12-13:
+no bar, as a proposal's). A read or capture key does not see it.
+
+It runs migration 171's `review_settled_part` and the read of who decided, in
+one transaction (`part-review.ts`). The function is always called with its
+seven arguments. `db/consolidate.ts --accept-part` and `--reject-part` make the
+same decision at a terminal (`db/README.md`).
+
+- **The caller says what it read.** `was` is the part's status in the listing,
+  and is required. With `accepted` or `rejected`, `was_at` is required too: the
+  time on the part's `decided at:` line there (`reviewedAt` in the value),
+  compared to the millisecond. With `pending` or `stale` it is left out. SQL
+  leaves this proof to its caller; the surface requires it.
+- **A part no longer as read is refused,** `REFUSED_PART_STALE_READ` (409):
+  another reviewer decided it since, even to the same status, or a rebuild set
+  it stale. The refusal carries the part's `status` now and `sameStatus`
+  (whether that is the status the caller gave). It does not carry the time of
+  the part's decision: the caller reads the part again, where the listing gives
+  that time beside who decided and with what note. With the time in the
+  refusal, the refusal was itself the read, and a caller overrode another
+  reviewer on it unseen (review pass 1).
+- **A decision another reviewer already made** since the caller's read is
+  `REFUSED_PART_ALREADY_DECIDED` (409) with `sinceRead: true`: there is nothing
+  to do. `sinceRead` is true only where the caller read another status. A
+  caller that read this status and gave another time is repeating the
+  decision, and is answered as any repeat, `sinceRead: false` (review pass 2:
+  it was told a reviewer had decided since, and the two answers told a guessed
+  time from the right one).
+- **Reading a part again** is the listing, oldest judged first and a page at a
+  time: no read takes a part's id, so a part judged lately can be pages on.
+  Each refusal that sends its reader there says so.
+- **A decision time written by hand as `infinity`** prints no `decided at:`
+  line, and `was_at` takes no such word: that part is decided in SQL, where
+  migration 171 steps the next decision past it.
+- **An accept** writes no thought, sets no `supersedes` and demotes nothing. It
+  is refused, `REFUSED_EDITED_SINCE` (409), when either thought's text was edited
+  since the part was judged. The caller then has three choices: `force: true`,
+  which waives that and nothing else (the part records that its accept was
+  forced, and each text's fingerprint as accepted); a reject, of a part not
+  rejected already; or, for an undecided part, leaving it, since a decide-mode
+  run of the pass takes a waiting part up where it can (the listing marks it
+  `WAITS`). A decided part stands whatever its texts do afterwards.
+- **An accept checks who wrote the thought that shows the part settled**
+  (SMD-4446 PR 3b-5, the maintainer's word of 2026-12-15): the proposals'
+  WRITER rule (SMD-2707) read for a part. A proposal's accept makes one side
+  stand, and is refused without force where that side's text is a capture-only
+  key's or of lower trust. A part's accept makes nothing stand: it settles a
+  statement of one thought on the word of the other, so the other, the showing
+  thought, is the one read. The accept is refused, `REFUSED_PART_WRITER` (409),
+  where that thought's text is still a capture-only key's alone and another
+  captured the statement's thought, or where both thoughts have a trust recorded
+  and its ranks below the holder's (ingested below agent below operator). The
+  refusal carries `shownBy` (older or newer), `captureOnly`, `lowerTrust`, the
+  part's `status` and `edited`, whether a text has moved too. `force: true`
+  waives it, with a moved text where there is one. A part no longer as read is
+  answered first, so no caller is told to force what its read would refuse. The
+  check is the store's (`part-review.ts`), so the CLI makes it too. An accept
+  forced over the writer says so in its reply (`writerForced` in the value);
+  the part's row does not record it: `accepted_forced` is migration 171's, true
+  for a moved text alone.
+- **A reject** records that the statement stands, and the pass does not propose
+  that statement for the pair again. Of an accepted part, it takes the part off
+  its thought and clears what the accept recorded. Either decision can be
+  reversed by the other; none returns a part to pending.
+- **Other refusals.** A decision that repeats the part's status is
+  `REFUSED_PART_ALREADY_DECIDED` (409). Force on a reject, a decided `was` with
+  no `was_at`, and a `was_at` with an undecided `was` are each
+  `REFUSED_REVIEW_ARGUMENT` (400), by its `problem`. A note that holds a NUL
+  character is refused as input (400), for this decision and a proposal's. No
+  such part is `NOT_FOUND`
+  (404): also the answer for a part the pass judged again at a text that moved,
+  which is another part with another id.
+- **The reply** says what the decision left and replaced, the read a later
+  decision of the part passes (`was` and `was_at`), and who the row records as
+  deciding it. The value carries `previousStatus`, `previousReviewedAt`,
+  `reviewedAt`, `forced` and the reviewer's agent id and kind.
+- **The listing gives the time:** a decided part's block has a `decided at:`
+  line with the time whole, and its value `reviewedAt`.
+
+On a brain short of migration 171 the tool faults: the MCP reply names the
+file, and REST answers `FAILED` with Postgres's words, as it does for every
+operation. The decision's transaction is READ COMMITTED by name, so a role or
+database whose default is stricter still decides. Where 151 was applied again
+by hand over 171, its six-argument form
+stands beside the seven-argument one: this server's decisions are still made,
+and preflight's `settled parts` row warns and names the file to apply.
 
 ## A write copied to another brain: `client_key` (SMD-3314)
 
@@ -1636,11 +1979,17 @@ and MCP alike:
   recorded) or the brain is before 167.
 - **`claimed_neighbours`** (`GET /v1/claims/neighbours?ticket=…`, read scope;
   SMD-5137): the tickets near one ticket that hold an unreleased claim, live or
-  lapsed, as the agenda's `claimedNeighbours` note says them for its rows (SMD-4517):
-  one Linear link away (parent or child, blocks, relates, duplicate), or two through
-  a Done, Canceled or Duplicate ticket linked to at most 20 Linear keys, over relates
-  or blocks links at each of the two hops. It answers `neighbours`, the nearest
-  first, each with its `key`, `relation`, `via` and `claims` (a lapsed one first),
+  lapsed: one Linear link away (parent or child, blocks, relates, duplicate; a child
+  read off its own row's `child_of` or its parent's `parent_of`, migration 169
+  (SMD-5218), so a child the brain holds no row for is still its parent's neighbour,
+  and one both rows name is listed once), as the agenda's `claimedNeighbours` note
+  says them for its rows (SMD-4517), or two through a Done, Canceled or Duplicate
+  ticket linked to at most 20 Linear keys, over relates or blocks links at each of the
+  two hops, which the note leaves out (SMD-5415). It answers `neighbours`, the nearest
+  first, each with its `key`, `relation`, `via` and `claims` (a lapsed one first,
+  each with its place, `worktree`, `branch` and `session`, as `list_claims` gives
+  them, since SMD-5193 PR 3; the agenda's and plan_context's notes leave the
+  place out),
   `waitingRead` and `waitingUnread` as `list_claims` says them, and `known`, whether
   the brain holds the ticket's own Linear row (053's source identity; SMD-5137 PR 2):
   false, the brain holds no row of its own for it (for example, not taken in, no
@@ -1728,7 +2077,9 @@ database's 24) and `weights`, the agenda's own, each a query parameter over REST
 {inWork, parked}, riseHours, weights, now}`, and each item:
 
 - `rank`, and the claim: `id`, `issue`, `piece`, `holder`, `holderKind`, `label`,
-  `claimedAt`, `expiresAt`.
+  `claimedAt`, `expiresAt`, and its place, `worktree`, `branch` and `session`, as
+  `list_claims` gives them (SMD-5193 PR 3; 159 builds none, so the store reads it
+  beside the call by the rows' claim ids).
 - `waiting`, as `list_claims` gives it. Its `source` says whether a stamp or the
   lease says the claim waits; a state read from the lease is never shown as a
   stamp.
@@ -1776,7 +2127,7 @@ calls does.
 
 | Code | Status | When |
 | --- | --- | --- |
-| `WORK_CLAIMED` | 409 | A live claim covers the work. `heldBy` names each claim: id, holder, kind, times and `ownKey` (the caller's own key holds it: another session of it, or this one without its token), never its label. |
+| `WORK_CLAIMED` | 409 | A live claim covers the work. `heldBy` names each claim: id, holder, kind, times and `ownKey` (the caller's own key holds it: another session of it, or this one without its token), never its label. On `claim_work`, `renewal: true` marks a call whose token names the caller's own unreleased claim on exactly this work, which makes it a renewal: that claim lapsed, and another covers its work, as `renew_claim`'s `WORK_CLAIMED` says. `renewal: "unread"` means the lease read that decides this failed. A token for other work, a token no claim has, or none gives no `renewal` (SMD-5097). |
 | `CLAIM_LIMIT` | 409 | The holder already holds its cap of live claims — the operator's per-holder cap, or the built-in 50 — so a new claim is refused until one ends or an operator raises the cap (`set_work_claim_cap`). `cap` and `held` name the cap and the holder's live-claim count; a renewal is never capped (SMD-3606, migration 140). |
 | `CLAIM_NOT_YOURS` | 403 | Not this key with this token. `forced: true` means a force refused: the key is no operator by agent id. `ownKey: true`: the caller's own key holds it under a token this call did not give. `set_claim_waiting` answers it for a `work` or `maintainer` stamp from any caller but the holder. |
 | `CLAIM_RELEASED` | 409 | A renewal of a claim that ended: released, or `takenOver` after it lapsed (stop work on it). `claim_work` with the caller's own ended claim's token, on that claim's work, answers it too, rather than making a new claim (SMD-3654); on other work the token is ignored and a new claim made. `set_claim_waiting` answers it for any stamp of an ended claim, the holder's or an operator's. |
@@ -1853,11 +2204,24 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   either replaces the caller's on the other, and the winner is the two's. The reply
   names the item asked (`item`) and every statement it replaced (`closed`, newest
   first, each on its own item; SMD-4238, migration 138); `replaced` is the newest.
+  `overrideFinding` (SMD-5390, migration 172) is what the write's override step did:
+  where the winner is a declared source's statement and an agent-tier key's newest
+  there states another level, the brain opens an override finding at once for an
+  operator to decide. `{id, status, step}`, step `found` (opened), `reopened` (the
+  item's newest moot override from within its window open again, one row while a
+  level flaps), `refreshed` or `unchanged` (pending already), `suppressed` (an
+  operator decided it at these same levels — the source's level and each agent's
+  level as they were — so a level said again raises nothing: `id` and `status` that
+  decision's) or `moot` (this write ended it); null when there is nothing to say, the
+  step was skipped (the scan running, or a role without the findings' grants), or
+  the key is capture-only, which is never shown it, as the winner. The text says it,
+  naming `review_priority_finding`.
 - **`clear_priority`** (`DELETE /v1/priorities/{kind}/{key}`, capture scope): closes
   the caller's own statement, never another key's, and names the winner after. On a
   ticket or one of its rows it closes the caller's statements on both, and the reply
   names the item asked (`item`) and every statement closed (`closed`, newest first;
-  `assertion` is the newest).
+  `assertion` is the newest), and `overrideFinding` as `set_priority`'s does (a clear
+  that closed nothing runs no step).
 - **`priority_history`** (`GET /v1/priorities/{kind}/{key}`, read scope): the winner
   and its level (null: unknown, not low), and every statement in the order written,
   each with its maker, tier, reason and how its window closed. A ticket's history and
@@ -1932,10 +2296,9 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   opened before it, once for each order, each recorded `ordered`
   (`deploy/README.md`, "An operator can order one caller's streams ended"): the
   REST core holds no stream, and an order made while the pass has no answer, or
-  cannot read the orders, waits for the pass that reads it. No MCP server holds
-  a listen stream yet (SMD-4347 turns them on), so until one does an order is
-  recorded and has nothing to end; the tool's description and its text say so
-  first, and that ticket's last change takes those sentences out.
+  cannot read the orders, waits for the pass that reads it. The MCP server
+  holds listen streams since SMD-4347's last pull request; until then the tool's
+  description and its text said that an order had nothing to end.
 - **`set_subject_repo`** (`POST /v1/subject-repo`, write scope; SMD-3887 PR 3b-2,
   migrations 153 and 155): the operator names the repository, `<owner>/<repo>` as
   GitHub names it, that the brain's bare `pr:` and `version:` subject keys stand in, or
@@ -1962,9 +2325,11 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   as history.
 - **`list_priority_findings`** (`GET /v1/priority-findings`, read scope; SMD-3671 PR 2,
   migration 142): the priority review's findings, which sleep's scan proposes —
-  `stale`, `overdue`, `disagree` and `settled` (`db/README.md`, migration 142). `status`
+  `stale`, `overdue`, `disagree` and `settled` (`db/README.md`, migration 142), and
+  `override` (migration 172: the source's level wins and an agent-tier key's newest
+  states another, which `set_priority` opens at once too). `status`
   (`pending` by default, `accepted`, `rejected`, `moot` or `all`), `kind` (one of the
-  four), `limit` (1 to 200, 20 by default) and `after` (the previous page's
+  five), `limit` (1 to 200, 20 by default) and `after` (the previous page's
   `cursor`). The answer is `{status, kind, total, before, findings, cursor}`: `total`
   counts every finding matching, `before` those ahead of the page, and `cursor`, while
   more follow (null at the end), is the last listed row's place, made under the status
@@ -1977,8 +2342,9 @@ entity (its id), addressed by its kind and key, or an open item (`item`, its id:
   recently decided or mooted first, ties by id. Each finding is `{id, kind, item: {kind, key}, status, statements,
   evidence, windowDays, foundAt, refreshedAt, mootAt, decidedAt, decidedBy, note,
   outcome, suppressedUntil}`: `statements` are read out of the evidence (a stale or
-  settled finding's statements; a disagreement's operator and source, each with its
-  `role`; an overdue finding names a due time, so none), and `evidence` keeps the rest
+  settled finding's statements; a disagreement's operator and source, and an
+  override's agents and source, each with its `role`; an overdue finding names a due
+  time, so none), and `evidence` keeps the rest
   (a stale finding's `last_activity` and `window_days`, an overdue one's `due_at`,
   `due_from` and `level`); `outcome` is what an accept's writer
   answered, in the shape `review_priority_finding`'s reply gives it (null for a
@@ -2061,8 +2427,8 @@ it, each over REST and MCP alike:
 | `decide_item_close` | `POST /v1/item-proposals/{id}/decision` | capture | `{outcome: accepted\|rejected, proposal, item, event}` |
 | `item_history` | `GET /v1/items/{id}` | read | `{item, events, proposals}` |
 | `list_items` | `GET /v1/items` | read | `{items, truncated}`, each item with `overdue` and `pendingProposals` |
-| `agenda` | `GET /v1/agenda` | read | `{items, total, unknown, leftOut, blockedAbove, boardSync, claimsRead, claimsLive, keyed, order, weights, neighboursUnread, neighboursWaitingUnread, now}`: open tickets and open items ranked by effective priority (migrations 123 and 124); among items of one level plus urgency by the sooner due time, then what the item gates (migration 156, SMD-4594: the highest stated level, then the soonest due time, of one open item behind it along blocks links), then the unblocks term, then the more open items it unblocks (migration 137, SMD-4264), then kind and key; each with its terms, claims and blockers, its `gates` (`{key, level, dueAt, hops}`, null for none and from a brain before 156) its `scoreRank` (the place the score alone gave it: the list does not always follow `effective`) and its `movedBy` (what put it above a row whose score's place is better: `gates`, `due`, both or neither; over MCP such a row says which item it blocks, or that its own due time moved it), a ticket with its `status` and `statusType`; `blockedAbove` (migration 157, SMD-4594; null with `include_blocked` and from a brain before 157) names the blocked items whose level is at or above the first listed row's, which the list only counts in `leftOut.blocked`: `{floor, total, items}`, the first 10, the higher level first, each with `counted` (the level compared: its stated `level`, else the one it inherits, `inheritedFrom`, or the unknown weight), its `blockers`, `claimed`, its `startable` (the first 5 rows of this agenda at the end of its chains of blockers: `{key, rank, hops}`), `startableTotal`, `roots` (every such end, a row or not) and `noWayOut` (its own blockers on a blocks ring, or behind one); a started ticket no live claim covers is left out unless `include_started` and counted in `leftOut.started` (a claimed one is `include_claimed`'s, or holder `mine`'s); `claimsLive` is how many live claims this brain records (0: no claim could leave anything out); `unknown` counts the items in `total` with no priority; holder `mine` on a database role without the claims group is refused 503 `CLAIMS_UNREADABLE`; `order=due` (migration 129, SMD-4192) lists the items with a due time first, soonest first, then the undated by priority (a stated None counts as undated), the answer's `order` saying which was applied; on a brain before 129 it is refused 503 `ORDER_UNAVAILABLE`; `weights[name]=value` (SMD-4193) overrides the default weights by name for this call, echoed as `weights` (null without), a bad one refused 400, naming it (`REFUSED_INPUT` for a name or a range, `REFUSED_WEIGHTS` for cap below `unblocks_many_at`); each listed ticket's `claimedNeighbours` (SMD-4517) names the tickets near it holding an unreleased claim, live or lapsed, the nearest first (one link ahead of two; among the equally near, one holding a lapsed claim first) — one Linear link away, or two through a settled ticket linked to at most 20 Linear keys over relates or blocks links — each `{key, relation, via, claims}`, an open item's empty: a note read after the list was decided, under a 2-second ceiling, which moves no row; null when that read did not answer, `neighboursUnread` saying why (`deadline`, `failed`, or `claims_unread` where `claimsRead` is false), and, where the notes hold a live claim, `neighboursWaitingUnread` says why their claims carry no `waiting` state, if they do not |
-| `plan_context` | `POST /v1/plan-context` | read | `{request, knowledge, board, specs, procedures, tools, gaps, notes, deadlineMs}` (SMD-2684; `notes` SMD-3671): what the brain holds for a request in one read. `knowledge` is search_thoughts' hybrid arm with `prefer_current`, each hit labelled as there; `board` the tickets those hits name in one agenda call (migration 126's `keys` scope: blocked, claimed and started ones listed and said, the settled and unknown-type ones under `others`, those not yet startable under `waiting`; the first 15 each with the agenda's `claimedNeighbours`, SMD-4517, in what is left of the deadline, a note in `notes` when not read, and one for a waiting state not read where a live claim is still said after the budget); `specs` and `procedures` not available, naming the tickets they wait on; `tools` those this key's scope may call; `gaps` what it could not find, as values, little on this among them (SMD-4212: the best similarity of the first 8 hits under 0.74, the bar measured on qwen3-embedding:4b@1024; on another embedding a `little_not_measured` note says so, a note and not a coverage gap). One deadline bounds the query's embedding (stopped 2 s before it, leaving the board a reserve; then exact matches alone) and the board (past it, or failing, a gap). The board reads up to 500 named tickets, lists 100, and counts the rest. The reply is held to a budget (SMD-4191), about 15,600 to 17,300 characters at the default 8 hits and about 61,800 for the largest shape tested (55,700 before SMD-4517 PR 2's claimed neighbours; about 3,400 and 8,100 more with settled parts on every hit, each with its marks): each hit's text cut to its share of 1,200 characters, never through a character (`contentChars` the whole); a hit's labels to 2 claims, 2 relations, 3 priorities and 1 settled part with its statement to 80 characters, and its topics, people and action items to 3, 3 and 2 of at most 60 characters; the board to 15 open tickets with 72-character titles, 3 blockers, one holder of each kind and one claimed neighbour with one of its claims kept whole (each line saying how many more), and the rest by key, settled ones past five by key and past 40 counted, 10 not yet startable, 20 missing keys; what is left out, and each text or title cut short, counted in a `trimmed` entry among the gaps, which is a cut and not a coverage gap, while a metadata item or a settled statement cut short ends in an ellipsis and is counted nowhere. A query_log row of its own kind (126), saying why a board was not read |
+| `agenda` | `GET /v1/agenda` | read | `{items, total, unknown, leftOut, blockedAbove, boardSync, claimsRead, claimsLive, keyed, order, weights, neighboursUnread, neighboursWaitingUnread, now}`: the read for "what should I work on next?" (SMD-5392: `plan_context` is for planning a request already in hand, and carries this read's first 3 rows); open tickets and open items ranked by effective priority (migrations 123 and 124); among items of one level plus urgency by the sooner due time, then what the item gates (migration 156, SMD-4594: the highest stated level, then the soonest due time, of one open item behind it along blocks links), then the unblocks term, then the more open items it unblocks (migration 137, SMD-4264), then kind and key; each with its terms, claims and blockers, its `gates` (`{key, level, dueAt, hops}`, null for none and from a brain before 156) its `scoreRank` (the place the score alone gave it: the list does not always follow `effective`) and its `movedBy` (what put it above a row whose score's place is better: `gates`, `due`, both or neither; over MCP such a row says which item it blocks, or that its own due time moved it), a ticket with its `status` and `statusType`; `blockedAbove` (migration 157, SMD-4594; null with `include_blocked` and from a brain before 157) names the blocked items whose level is at or above the first listed row's, which the list only counts in `leftOut.blocked`: `{floor, total, items}`, the first 10, the higher level first, each with `counted` (the level compared: its stated `level`, else the one it inherits, `inheritedFrom`, or the unknown weight), its `blockers`, `claimed`, its `startable` (the first 5 rows of this agenda at the end of its chains of blockers: `{key, rank, hops}`), `startableTotal`, `roots` (every such end, a row or not) and `noWayOut` (its own blockers on a blocks ring, or behind one); a started ticket no live claim covers is left out unless `include_started` and counted in `leftOut.started` (a claimed one is `include_claimed`'s, or holder `mine`'s); `claimsLive` is how many live claims this brain records (0: no claim could leave anything out); `unknown` counts the items in `total` with no priority; holder `mine` on a database role without the claims group is refused 503 `CLAIMS_UNREADABLE`; `order=due` (migration 129, SMD-4192) lists the items with a due time first, soonest first, then the undated by priority (a stated None counts as undated), the answer's `order` saying which was applied; on a brain before 129 it is refused 503 `ORDER_UNAVAILABLE`; `weights[name]=value` (SMD-4193) overrides the default weights by name for this call, echoed as `weights` (null without), a bad one refused 400, naming it (`REFUSED_INPUT` for a name or a range, `REFUSED_WEIGHTS` for cap below `unblocks_many_at`); each listed ticket's `claimedNeighbours` (SMD-4517) names the tickets one Linear link away from it holding an unreleased claim, live or lapsed, one holding a lapsed claim first — not those two links away through a settled ticket, which `claimed_neighbours` also lists (SMD-5415) — each `{key, relation, via, claims}`, `via` null, an open item's empty: a note read after the list was decided, under a 2-second ceiling, which moves no row; null when that read did not answer, `neighboursUnread` saying why (`deadline`, `failed`, or `claims_unread` where `claimsRead` is false), and, where the notes hold a live claim, `neighboursWaitingUnread` says why their claims carry no `waiting` state, if they do not |
+| `plan_context` | `POST /v1/plan-context` | read | `{request, knowledge, board, specs, procedures, tools, gaps, notes, deadlineMs}` (SMD-2684; `notes` SMD-3671): what the brain holds for a request in one read, for planning a request already in hand; choosing what to work on next is the agenda's question. `knowledge` is search_thoughts' hybrid arm with `prefer_current`, each hit labelled as there; `board.top` the agenda's first 3 rows whatever the request (SMD-5392: in a second agenda call beside the board's, as the agenda answers with no argument, each its place, kind (ticket or open item), key, title cut to 40 characters, score and whether the board lists it too, with how many the agenda ranks and whether claims were read (claimed work may be among the rows where not), or why they were not read; on a board not read too); `board` the tickets those hits name in one agenda call (migration 126's `keys` scope: blocked, claimed and started ones listed and said, the settled and unknown-type ones under `others`, those not yet startable under `waiting`; the first 15 each with the agenda's `claimedNeighbours`, SMD-4517, in what is left of the deadline, a note in `notes` when not read, and one for a waiting state not read where a live claim is still said after the budget); `specs` and `procedures` not available, naming the tickets they wait on; `tools` those this key's scope may call; `gaps` what it could not find, as values, little on this among them (SMD-4212: the best similarity of the first 8 hits under 0.74, the bar measured on qwen3-embedding:4b@1024; on another embedding a `little_not_measured` note says so, a note and not a coverage gap). One deadline bounds the query's embedding (stopped 2 s before it, leaving the board a reserve; then exact matches alone) and the board (past it, or failing, a gap; its agenda rows past it say they were not read). The board reads up to 500 named tickets, lists 100, and counts the rest. The reply is held to a budget (SMD-4191), about 16,400 to 18,100 characters at the default 8 hits and about 62,600 for the largest shape tested (55,700 before SMD-4517 PR 2's claimed neighbours, about 740 less before SMD-5392's agenda rows at their longest; about 3,400 and 8,100 more with settled parts on every hit, each with its marks): each hit's text cut to its share of 1,200 characters, never through a character (`contentChars` the whole); a hit's labels to 2 claims, 2 relations, 3 priorities and 1 settled part with its statement to 80 characters, and its topics, people and action items to 3, 3 and 2 of at most 60 characters; the board to 15 open tickets with 72-character titles, 3 blockers, one holder of each kind and one claimed neighbour with one of its claims kept whole (each line saying how many more), and the rest by key, settled ones past five by key and past 40 counted, 10 not yet startable, 20 missing keys; what is left out, and each text or title cut short, counted in a `trimmed` entry among the gaps, which is a cut and not a coverage gap, while a metadata item or a settled statement cut short ends in an ellipsis and is counted nowhere. A query_log row of its own kind (126), saying why a board was not read |
 
 - **Capture proposes items** (SMD-3665 PR 3a). A capture that writes a thought opens a
   `proposed` item for each distinct non-blank action item the extractor reads from it, at
@@ -2130,7 +2496,7 @@ it, each over REST and MCP alike:
 
 | Tool | REST | Group | Answers |
 | --- | --- | --- | --- |
-| `capture_deliverable` | `POST /v1/deliverables` | write | `{outcome: captured\|unchanged, deliverable, event, capture}`; `capture` null when nothing was captured |
+| `capture_deliverable` | `POST /v1/deliverables` | write | `{outcome: captured\|unchanged, deliverable, event, capture, support}`; `capture` null when nothing was captured; `support` the support record's write (SMD-3896 PR 3) |
 | `verify_deliverable` | `POST /v1/deliverables/{id}/verifications` | write | `{outcome: changed, deliverable, event, from, to}` |
 | `deliverable_history` | `GET /v1/deliverables/{id}` | read | `{deliverable, events}`; `deliverable` null when its thought was deleted |
 
@@ -2156,6 +2522,29 @@ it, each over REST and MCP alike:
   `SPEC_NOT_FOUND` names it (`left`), and a failed record leaves it for the same call to
   record again. A text is matched by the thought's fingerprint, which ignores letter case
   and runs of white space: two checkpoints that differ only there name one deliverable.
+- **Its support record** (SMD-3896 PR 3, `docs/support-records.md`). Once the
+  deliverable is recorded, its thought's support record is written: the spec, relation
+  `derived_from`, in set 1, coverage `unknown` — the spec is what the output was built
+  against, not all it rests on. It goes through `capture_thought`'s own path: a short
+  write of its own after the deliverable's, as the key, its fingerprint the deliverable's
+  text, the spec cited `capture_deliverable/support` in the query log when written.
+  `support` in the reply is that write's answer as `capture_thought`'s `support` gives it
+  (written, unchanged, a refusal, or `UNAVAILABLE` with its reason), the same value
+  through both doors, and MCP's text one line after the deliverable's. The deliverable
+  stands whichever it is. A deliverable found recorded already (the same call again)
+  gets the record only where none stands, so a record that did not land is written by
+  the same call again; a record standing, any writer's — one `update_thought` made fuller,
+  say — is left as it is (review pass 1), and `support` is that record read back in the
+  unchanged shape with `leftAsItIs: true`, MCP's line "Support record left as it is": its
+  state, each source fallen in a set that falls (a superseded one with its successor, as
+  record_support names it), and whether the text moved since. Unlike record_support's own
+  answer, which refuses a missing source, it can list a source `forgotten` or `gone`
+  since the record was written. A read of the standing record that raises writes
+  nothing, since the write could replace a fuller record (review pass 2): `support` is
+  `UNAVAILABLE` with `readFailed: true`, its words saying the read failed (review pass
+  3), the deliverable standing: a store's fault retryable, by the same call again; an
+  answer the server does not read `answer_unread`, an operator's to mend, as the write's
+  is. Only a write key calls it, so a key that cannot read never meets a record's refusal.
 - **What remains for SMD-4248:**
   - another key capturing the same text while this call's model calls run has its row
     merged into by this call's capture, before this call is refused;
@@ -2188,6 +2577,176 @@ capture.
 A role without the `deliverables` grant group has the deliverable calls fail, naming the
 table, and nothing else. Preflight's `deliverables` row checks the functions and the
 grant.
+Preflight's `link words` row (SMD-5218) reads the three bodies migration 169 gave the
+`parent_of` link: the facet validator, `record_source_links` and the linked-tickets
+rule. It names each that is older (169 not applied, an earlier file applied by hand
+over it, or an older tree's `--reapply`) and what goes wrong beside the others: a
+`parent_of` write refused where the validator alone is older, dropped where the writer
+is, a parent and child judged as unlinked where the rule is, and first, where the
+validator is from before 134, that it refuses whole facet kinds (the deliverable tools
+fail). It warns: a brain holding an older body starts today. Its remedy is 169,
+or the migrator's re-run from a tree that holds 169 where the ledger records it.
+Before 053, 079 or 134 it skips, naming what is missing.
+
+### Ticket approvals (SMD-5000)
+
+An approval is a decider's word that the agent runner may take a ticket, bound to the
+ticket's text and the key that gave it (migration 174, SMD-5000 PR 1a). The brain hashes
+the ticket's title and description as board-sync last copied them (sha256 of each as
+UTF-8, a null description as the empty string) and stamps the decider from the calling
+key, never from an argument. The runner (SMD-5000 PR 2) takes a ticket only with a live
+approval whose hashes match the ticket's text in Linear, so an edit voids it. Three tools
+reach it, each over REST and MCP alike:
+
+| Tool | REST | Group | Answers |
+| --- | --- | --- | --- |
+| `approve_ticket` | `POST /v1/approvals/{ticket}` | write | `{outcome: approved\|unchanged, approval, replaced, copy, provenance}` |
+| `withdraw_ticket_approval` | `DELETE /v1/approvals/{ticket}` | write | `{outcome: withdrawn\|nothing_to_withdraw, withdrawn}` |
+| `ticket_approvals` | `GET /v1/approvals?ticket=…&before_seq=…` | read | with `ticket`: `{ticket, copy, approvals, historyTruncated, closedMore}`; without: `{ticket: null, approvals, truncated, nextBeforeSeq}` |
+
+- **Who may approve.** A key with write scope that is of operator kind, or one the
+  operator named a decider (`declare_approval_decider`, by psql). The write scope is
+  stated in the envelope the server sends (`itemEnvelope`), since the actor's own
+  envelope states one for a capture key alone and 174 refuses any but write; a key
+  without it is refused before the store, as a key whose agent id the registry cannot
+  give is (`APPROVAL_UNATTRIBUTED`, retryable while the registry is away).
+- **Pinning.** `title_sha256` and `description_sha256` (either or both, any case) pin the
+  text the decider read; the approval is refused if the brain's copy differs. A pin is a
+  hash the decider computed: one copied from the brain's own answer always passes. Without
+  one, the copy's `linearUpdatedAt` (in `ticket_approvals`' copy, and in each approval as it
+  was when approved) against the ticket's `updatedAt` in Linear says whether board-sync has
+  copied the latest edit.
+- **The same approval again** (the same text, policy and reasons, by the same decider with
+  its name, kind and declaration as they were) is `unchanged` and writes nothing; anything
+  else replaces the decider's open approval. So the call is not idempotent: made again
+  without pins after board-sync copies an edit, it approves the new text.
+- **Withdrawing.** An operator key closes every open approval on the ticket, any other key
+  its own. A closed approval stays in the ticket's history.
+- **Reading.** One ticket's read holds its open approvals and its newest 100 closed ones;
+  the listing pages every ticket's open approvals 1000 at a time, the newest first, read on
+  with `before_seq` set to `nextBeforeSeq`. Each approval says whether it is `live` (open,
+  its agent a decider now and holding a key not revoked), why not (`notLive`), and whether
+  its hashes match the brain's copy now (`matchesCopy`). A withdrawn declaration, or an
+  agent's last key revoked, suspends its approvals until it is declared again or holds a
+  key again.
+- **Provenance (migration 176, SMD-5001).** A decider not of operator kind approves only
+  text whose provenance is trusted: refused `REFUSED_UNTRUSTED_TEXT` otherwise, and its
+  approval's answer carries the class as `provenance`. In the read, such an approval is
+  not live (`untrusted_text`) while its text is not trusted, and shows `textClass` and
+  `textUnchecked`, the commits and pull requests the class rests on, which the runner
+  is to check before it takes the ticket (SMD-5001 PR 3; the runner's dry run checks them;
+  nothing gates on them until SMD-5002). An operator's approval reads no provenance.
+  Applying 176 leaves every agent approval given before it not live, its text having no
+  record, until a record makes the text trusted (`record_ticket_text`, below: the
+  operator's vouch, or a record citing trusted sources); the operator's own approval of
+  the ticket is live meanwhile. In the read, a decider's kind is the lower of the kind
+  stored on the approval and the kind now.
+
+Their refusals:
+
+| Code | Status | When |
+| --- | --- | --- |
+| `WRITE_SCOPE_REQUIRED` | 403 | A key without write scope reaching a writer through a caller of the core's own; a read key is refused `FORBIDDEN` by the manifest before the core. Asked before the store. |
+| `APPROVAL_UNATTRIBUTED` | 503 | The key's agent id is not to hand: the registry is away (retryable), misconfigured, or knows no agent for the key (`registry_unknown`). |
+| `REFUSED_NOT_A_DECIDER` | 403 | The key is neither of operator kind nor a declared decider; `kind` and `agentId` say what it is. |
+| `REFUSED_NO_ACTIVE_KEY` | 403 | The key's agent holds no key that is not revoked, so its approval would not be live. |
+| `APPROVAL_NO_BOARD_COPY` | 422 | The brain holds no readable copy of the ticket: `problem` `no_copy` (board-sync has not copied it yet, or never will: a board it does not read), or `media_type`, `not_json` or `shape` for a malformed copy. Not retryable. |
+| `APPROVAL_TEXT_DIFFERS` | 409 | A pinned hash the copy does not match: `differs` names which, `copy` gives the copy's hashes and when it was copied. |
+| `REFUSED_UNTRUSTED_TEXT` | 403 | Migration 176 (SMD-5001): a decider not of operator kind approving text whose provenance is not trusted. `textClass` is `outside` or `unknown` (no record of where the text came from counts), with `why`, the records and sources found `outside` (each with its `record` id) and the `unchecked` GitHub ones. Over MCP the value keeps each entry's `record` id, `kind`, `writer` and a `ref` in a shape 176 checks (a sha, a pull request, a uuid, a ticket key); any other ref and every reason are nulled there, and the text quotes the first three entries whole. |
+| `REFUSED_APPROVAL_INPUT` | 400 | A malformed argument, `problem` naming it (`ticket`, `policy`, `reasons`, `pin`, `cursor`, or `other` for words of 174's this server does not name), the database's words in the MCP text; a cursor given with a ticket among them. |
+
+A NUL in the ticket, `policy` or `reasons` is refused `REFUSED_INPUT` (400) by the
+operation's schema, naming the field, before the database reads it (as capture's is).
+
+Each writer is one statement in its own READ COMMITTED transaction holding the ticket's
+lock (174's rule). A role without the claims group's grants on `ticket_approvals` and
+`approval_deciders` has the approval calls fail, naming the table, and nothing else; 174
+carries them to every role holding the claims group. Preflight's `approvals` row checks
+the functions and the grants.
+
+### Ticket text provenance (SMD-5001)
+
+A provenance record is a key's word on where one text of a ticket came from: the sources
+it drew on and a note, bound to the text's two hashes (migration 176's, the same sha256
+pair an approval binds) and stamped with the writer from the calling key, never from an
+argument (SMD-5001 PR 1). The records decide the text's class, which a decider not of
+operator kind needs `trusted` to approve (above). Three tools reach them, each over REST
+and MCP alike (SMD-5001 PR 2):
+
+| Tool | REST | Group | Answers |
+| --- | --- | --- | --- |
+| `record_ticket_text` | `POST /v1/provenance/{ticket}` | write | `{outcome: recorded\|unchanged, record, replaced, text, class}` |
+| `withdraw_ticket_text` | `DELETE /v1/provenance/records/{id}` | write | `{outcome: withdrawn\|nothing_to_withdraw, record}` |
+| `ticket_text_provenance` | `GET /v1/provenance/{ticket}?title_sha256=…&description_sha256=…` | read | `{ticket, copy, text, class, records, historyTruncated, more}` |
+
+- **Which text.** `title_sha256` and `description_sha256`, both or neither: with both the
+  record (or the read) names the text the writer wrote; with neither, the text as
+  board-sync last copied it, whose `copiedAt` and `linearUpdatedAt` the answer gives, as
+  the copy may lag Linear by a pass. No hashes and no readable copy is
+  `PROVENANCE_NO_BOARD_COPY`. A hash is of the text as Linear holds it: Linear rewrites
+  the markdown it is sent, so a writer hashes what it reads back, never what it sent, or
+  its record names a text no copy holds. The read says of each record whether its hashes
+  are the copy's (`matchesCopy`, the server's own comparison; null with no copy). A record
+  without hashes is the writer's word on whatever board-sync copied, another's later edit
+  included, so a writer records that way only when the last edit in Linear is its own.
+- **One exact text.** A class is of one text: after an edit the new text is `unknown`
+  until it is recorded, and the operator's vouch for the old text does not carry over. A
+  writer's record of the old text stays open against the old hashes.
+- **Sources.** At most 50 `{kind, ref}`, each kept once in one spelling (a sha and a uuid
+  lower-cased, a ticket key upper-cased, a pull request's bare `#` dropped, so `#12` is
+  `12`, and its `owner/repo` lower-cased; a control character in a ref a space). A
+  `thought` counts when the thought is at operator trust; a `commit` or `pr` is recorded
+  unchecked, for the runner to check (SMD-5001 PR 3; the runner's dry run checks them;
+  nothing gates on them until SMD-5002; its check can't say of a short sha or a bare
+  number, so cite a full sha and `owner/repo#12`); a `ticket` counts when its own text is
+  trusted, one level deep; any other kind is outside. 176 classes a ref of one of these
+  four kinds in another shape outside; the server refuses it instead
+  (`REFUSED_PROVENANCE_INPUT`, `sources`), naming the shapes, so a pull request given as
+  its URL is said rather than tainting the text (a link is kind `url`). It refuses as well
+  a kind that is not ASCII letters and underscores (Postgres's `lower()` folds some other
+  letters onto ASCII ones where JavaScript's does not), and a ticket citing itself, which
+  176 classes outside once the copy holds the text.
+- **The class.** `trusted` by the operator when an operator key's open record cites no
+  source, whatever any other record says; otherwise `outside` when any open record is (an
+  outside source, an agent key's record citing nothing, a writer of neither kind),
+  `trusted` when at least one counts and none is outside, `unknown` when none counts. A
+  writer's kind is the lower of the kind stored on its record and its kind now, and a
+  writer whose keys are all revoked counts only when its record is outside. So a text an
+  agent wrote from a conversation cites it as a source of its own kind (`conversation`),
+  which is outside: only the operator's vouch makes it trusted. A `note` counts for
+  nothing, so a conversation named only there, beside a trusted source, would read
+  trusted. An operator key vouches on its person's word, once they have read the exact
+  text.
+- **Who may write.** A key with write scope; to record, its agent must hold a key not
+  revoked (`REFUSED_NO_ACTIVE_KEY`), and a withdrawal asks no such thing. The envelope
+  states the write scope as the approvals' does. The same record again is `unchanged`;
+  another by the same agent (any of its keys) of the same text replaces its open one. A
+  withdrawal closes one record: an operator key any, any other key its own agent's.
+- **Reading.** The read takes no actor: any key with the read tool reads every record,
+  notes included. It gives the open records of the text read whole and the newest 100 of
+  the rest; `thisText` marks a record of the text read, open or closed (the open ones are
+  those its class counts). Over MCP the value is the answer's JSON whole, as the
+  approvals' is (a filing session and the runner read record ids, sources and hashes
+  from it); the text quotes a record's first five sources' refs and its note on one line,
+  cut, and prints a key's name cleaned to one line, as the approvals print a decider's.
+
+Their refusals, beside `WRITE_SCOPE_REQUIRED` and `REFUSED_NO_ACTIVE_KEY` above:
+
+| Code | Status | When |
+| --- | --- | --- |
+| `PROVENANCE_UNATTRIBUTED` | 503 | The key's agent id is not to hand: the registry is away (retryable), misconfigured, or knows no agent for the key (`registry_unknown`). |
+| `PROVENANCE_NO_BOARD_COPY` | 422 | No hashes named, and the brain holds no readable copy of the ticket: `problem` as `APPROVAL_NO_BOARD_COPY`'s. Not retryable. |
+| `REFUSED_PROVENANCE_INPUT` | 400 | A malformed argument, `problem` naming it (`ticket`, `sources` — a ref of a known kind in another shape, a kind not of ASCII letters and underscores, and a ticket citing itself among them, `note`, `pin` for one hash alone, or `other`), the database's or the server's words in the MCP text. |
+
+A NUL or a lone surrogate in the ticket, a source or the note is refused
+`REFUSED_INPUT` (400) by the operation's schema, as are a hash that is not 64
+hexadecimal digits and an id that is no uuid. Each writer is one statement in its own
+READ COMMITTED transaction holding the ticket's lock (174's). A role without the claims
+group's grants on `ticket_text_provenance` has the provenance calls fail, naming the
+table, and with SELECT missing an approval by a decider not of operator kind, and
+`ticket_approvals` whole wherever such an approval is open; 176 carries them to every
+role holding the claims group. Preflight's `text provenance` row (025's lineage row is
+`provenance`) checks the functions and the grants.
 
 ### Validity (SMD-3887)
 
@@ -2199,6 +2758,7 @@ REST and MCP alike:
 | Tool | REST | Group | Answers |
 | --- | --- | --- | --- |
 | `validity` | `GET /v1/validity?ids=…` (`ids` once per id) | read | `{cap, thoughts}`, and `settledUnread` where the partly settled mark was not read: each thought's three states with the records each was read from, the mark beside its validity state, its version and `unread`; an id that is no thought `found: false`, `forgotten` and `forgottenAt` |
+| `revalidate` | `POST /v1/revalidate` | read | `{cap, thoughts}` (SMD-3900 PR 1): the check before acting on what a client read. The body is `{thoughts: [{id, fingerprint?, seq?, auditUnread?}]}`, up to 100, each with the version it was read at (a hit's `version` from `search_thoughts`, `list_thoughts` or `fetch`, given whole as `{id, ...version}`, or validity's; a hit's `auditUnread`, true, says its seq was not read, and it is not compared, SMD-3900 PR 2). Each answers in the order asked, a repeat again: `held` (what was given), `now` (its fingerprint and newest audit seq, null for an id that is no thought), `moved` (a part held differs: an edit, or any later event), `textMoved` (the fingerprint held differs: it folds case and spacing, and is the stored key), `seqMoved` (the seq held differs), each null where nothing of the kind was held or compared (the seq's also where the audit log could not be read, `auditUnread` then true; a seq held as null, a thought read at no event, is compared, so a client gives a hit's `auditUnread` beside it, or no seq, where its version says `auditUnread`, and no seq where validity's `unread` named `audit`), and `eligible` with `reasons` and `othersMoved`. Fit to act on: validity unchallenged or supported, freshness current, legacy or none, and no axis unknown (the maintainer's rule, 2026-12-18, `docs/claim-validity.md`); the review axis alone leaves nothing out, so a pending proposal leaves out the side it would supersede by validity, and neither side by its review; a view stale only through another thought's edit or removal (a proposal's or a relation's row once the other side is edited) is not counted, and `othersMoved` lists those thoughts, so an edit of the side that falls leaves the standing side in, and an edit of the standing side's own text puts it out until the pass judges the pair again; requested counts whoever's text moved, so once an operator's rebuild or re-judge (`db/consolidate.ts --rejudge`), or a forget, marks the shared row, the standing side is out again until the pass judges the pair again (a generated section's row, until an operator writes the section). One read of `thought_validity` for the distinct ids; it labels nothing and moves no rank. Refused (400): an empty list or more than 100, an id that is no uuid, a fingerprint that is not 64 hex digits, a seq that is no whole number from 0, or any seq but null beside `auditUnread` true, and any other key (a `version` object among them: its fields go beside the id) |
 
 - **Up to 100 ids a call**, a repeat counted: the input's rule, so more is `REFUSED_INPUT`
   (400). A list of 100 ids fits the 16 KB request line Bun allows; 1,000 would not.
@@ -2280,6 +2840,155 @@ REST and MCP alike:
   function is missing. It warns where the read under the partly settled mark can't run:
   164's function or a helper under it missing, or closed to the server's role. Where a
   table is closed to the role as well, the row says both.
+
+### Support records (SMD-3896)
+
+What a derived thought rests on: each source at the version read, how it bears on the
+thought, and which sets of sources suffice (migration 173, `docs/support-records.md`). An
+argument writes it and two tools read it, over REST and MCP alike:
+
+| Tool | REST | Group | Answers |
+| --- | --- | --- | --- |
+| `capture_thought`'s `support` | `POST /v1/thoughts`, in the body | capture (refused a capture-only key) | the capture's value with `support`: record_support's answer, or null when none was sent |
+| `update_thought`'s `support` | `PATCH /v1/thoughts/{id}`, in the body | write | the edit's value with `support`; `supportOnly` when it came alone |
+| `thought_support` | `GET /v1/thoughts/{id}/support` | read | `{found, thoughtId, origin, state, coverage, thoughtMoved, entries, sets, facetId, writer, recipe, writtenAt}`; `{found: false}` for no thought, with `forgotten: true` for a forgotten one |
+| `thought_dependents` | `GET /v1/thoughts/{id}/dependents?limit=` | read | `{dependents: [{thoughtId, origin, relation, set, facetId}], truncated}` |
+
+- **The argument** is `{entries: [{source_id, source_fingerprint?, relation, set?}],
+  coverage, fingerprint?, recipe?}`, the record `record_support` takes. The schema holds
+  173's shape, so a malformed record is refused before the thought is written
+  (`REFUSED_INPUT`, 400; an error over MCP): 1 to 200 entries, a relation of the five, a
+  set 1 to 200 for every relation but `contradicts`, which is in none, a source at most
+  once in a set, coverage `complete` or `unknown`, a recipe exactly `{model,
+  prompt_version}`, no other key. A source is named by its thought id or by the
+  `client_key` it keeps, as `derived_from` is; a name that is neither goes on as given,
+  and `record_support` refuses it `SOURCE_NOT_FOUND`. The once-in-a-set rule is asked
+  again on the names, before anything is written (review pass 2): one thought named by
+  its id and by its `client_key` in one set is refused `REFUSED_INPUT` too, the entry's
+  path in `issues`.
+- **It is written after the thought, in a write of its own** (the maintainer,
+  2026-12-18): the capture stays one statement, and `record_support`'s locks are never
+  taken inside it. The store sets `ob1.actor` to the key's envelope with its scope, so the
+  record's writer is the key (name, agent id, kind, trust, scope).
+- **Its answer is a value beside the write that stands.** Written: `{ok, unchanged:
+  false, facetId, replacedFacetId, entries, sets, state, fallen, thoughtMoved}`;
+  unchanged (the same record again): `{ok, unchanged: true, facetId, state, fallen,
+  thoughtMoved}`. `state` is the record's as `thought_support` reads it at once; `fallen`
+  each source in a set that has already fallen, a superseded one with its successor
+  (`supersededBy`): a source already superseded is accepted, and said (design record
+  row 11). Refused: `{ok: false, error}` with what 173 named — `BAD_RECORD` (`reason`),
+  `SELF_REFERENCE`, `THOUGHT_NOT_FOUND`, `FORGOTTEN` (`forgottenAt`), `THOUGHT_MOVED`
+  (`fingerprint`, `now`), `SOURCE_NOT_FOUND` (`sources`, each with `forgotten`),
+  `SOURCE_MOVED` (`sources`, each with `fingerprint` and `now`) or `CONCURRENT_RECORD`;
+  `THOUGHT_NOT_FOUND` and `FORGOTTEN` beside a capture or an edit mean the thought was
+  deleted or forgotten between the two writes. A write with no answer the server reads —
+  the store down, a brain before 173, a role without the `support` group, an answer the
+  server does not read — is the server's own `{ok: false, error: "UNAVAILABLE", retryable,
+  reason}`, `reason` one of the server's words (the error itself goes to its log).
+  `store_fault` is retryable: the record was not written, and can be sent again with
+  `update_thought`'s `support` alone. The other three wait on an operator, `retryable`
+  false, and the record sent again meanwhile fails the same way: `no_record_support`
+  (migration 173 is not applied), `no_support_grant` (the server's role lacks the
+  `support` grant group: `bun migrate.ts --grant <role> --groups support`, preflight's
+  `support` row) and `answer_unread` (the server does not read the brain's answer, so the
+  two are of different versions; the brain answered, so the record may stand, and
+  `thought_support` reads it once the two are of one version). The thought stands either
+  way and the tool answers; a record refused can be sent again, mended, with
+  `update_thought`'s `support` alone. MCP's value leaves out the fingerprints and 173's
+  reason, which its text says.
+- **A capture-only key** is refused the argument, `REFUSED_SUPPORT_SCOPE` (403), before
+  any model call, nothing written: its answers would say whether a thought exists (the
+  maintainer, 2026-12-18). Its `derived_from` stays open to it, trimmed as before.
+- **On a capture** it is written on the thought the capture lands on, a new one or one
+  that held the text already; not when a `client_key` matches a thought holding other
+  text, which writes nothing.
+- **On an edit** it is written after the edit; with a change of text, a `fingerprint`
+  given must be the new text's (else `THOUGHT_MOVED`). Alone, it is an update of the
+  record and not of the thought: no embedding and no `update_thought` call,
+  `if_unchanged_since` read against the thought as it stands, and a thought
+  `record_support` does not find, never there or forgotten, `NOT_FOUND`, as an edit's.
+  Alone, a write with no answer the server reads fails the call (nothing else was
+  written). A record cannot be withdrawn here (SMD-5523); `support: null` is refused.
+- **The two writes are two transactions, so a record with no `fingerprint` names the
+  version the call wrote or read**, and an edit landing between them is refused
+  `THOUGHT_MOVED` rather than recorded over (review pass 1): a capture's or a change
+  of text's own text (hashed beside the record's write, `content_fingerprint_of`:
+  `update_thought`'s answer carries no fingerprint, and a read there would see the
+  other edit), the version read just before an edit that leaves the text, or for
+  `support` alone with `if_unchanged_since` the version that check read. Alone without
+  it, `record_support` reads the thought as it stands.
+- **A record written cites its sources** in the opt-in query log, `<writer>/support`
+  (SMD-1719), as a fresh row's `derived_from` does; an unchanged one cites none.
+- **The reads are one level deep.** `thought_support` is `support_of`: a record judged
+  (supported, unsupported or none), a thought known only through `derived_from` listed and
+  not judged (state unknown), each entry's source state. `thought_dependents` is
+  `support_dependents`, asked for one row past `limit` (1 to 1999, default 500) so
+  `truncated` says whether more stand: the cap is one under 173's own clamp of 2000, so
+  that row is always one the brain gives. Neither is a refusal: an id that is no thought
+  answers `thought_support` found false and `thought_dependents` no rows.
+- A role without the `support` grant group, holding the capture group, has
+  `update_thought` with `support` alone fail, naming the table; a capture or an edit with
+  `support` answers, the thought written and its `support` `UNAVAILABLE`
+  (`no_support_grant`). `thought_support` and `thought_dependents` still answer: the
+  capture group holds every table they read. Nothing else fails. Preflight's `support` row
+  checks the functions and the view, and the grant: before 173 a skip, a function or the
+  view missing where 173 stands a failure.
+
+### What correcting a thought touches (SMD-3897)
+
+Everything recorded as resting on a thought, walked down and paged (migration 177,
+`thought_impact`; db/README.md says what the walk follows and how it is bounded). One
+read, over REST and MCP alike:
+
+| Tool | REST | Group | Answers |
+| --- | --- | --- | --- |
+| `thought_impact` | `GET /v1/thoughts/{id}/impact?fingerprint=&max_depth=&work_cap=&after=&limit=` | read | `{found, thoughtId, fingerprint, replaced, maxDepth, workCap, complete, cut, reachedDepth, visited, rows, counts, unread, entries, cursor}`; `{found: false, forgotten}` for no thought |
+
+- **What it walks.** The edges a thought rests on another by are followed: a support
+  record's entry, a citation, `derived_from` on a thought with no record, and a lineage
+  row whose artifact is a thought. For each thought it reaches it lists the open items
+  raised from it, any status, and the lineage rows it fed; the root's judged relations
+  and thread edges are listed as context, not as dependents, and never followed: a
+  relation's `id` is the other thought, its `restsOn` the one asked about, and its
+  `relation` whether the other is the newer or the older. Each entry is `{class,
+  depth, id, restsOn, via, relation, set, exact, fingerprint, version, recordId, legacy,
+  producedBy}`, `class` one of item, thought, relation and artifact.
+- **Action-first.** Open and proposed items, then done and dropped ones, then thoughts,
+  relations and artifacts, each by depth, then id. An exact entry's `version` says
+  whether it rests on the version given as `fingerprint` (`replaced`, the one a
+  correction replaces), the current one, or an earlier one.
+- **Bounded, and said.** `max_depth` 1 to 10 (5 by default), `work_cap` 1 to 10,000 rows
+  (10,000, the most, by default: past it the walk is cut). `complete` is true when
+  neither cut the walk and every record kind was read; `cut` says which did; `unread`
+  names the kinds the server's role cannot read, left out. A work cut is spent in the
+  walk's order, thoughts before items within a level, so the level it cut loses its open
+  items before its thoughts: `list_items` with `origin_thought` reads a thought's items
+  whole. `counts` count every row of the walk, not the page's (under a work cut, the rows
+  found before the bound).
+- **Fingerprints.** `fingerprint` is taken in either case and lowered, as every write of
+  the brain stores a key and as `revalidate` reads one; 177 compares it exactly, so a key
+  a write outside the brain's functions stored in capitals never reads `replaced`. A
+  fingerprint in the answer that is not 64 hex digits (the database checks a stored key
+  only as text) reads null, as a lineage row's `producedBy` that is no pass key does.
+- **Paged by a cursor bound to its walk.** `limit` entries a page, 1 to 500 (100 by
+  default). The `cursor` carries 177's key with the walk it came from — the thought,
+  the fingerprint and both bounds — so one passed under another walk is refused
+  `REFUSED_CURSOR` (`reason` filters), one of no shape `reason` shape: 177 checks only a
+  key's shape, and a key read from another walk is shaped as one. Each page walks
+  again: no entry repeats while the records stand still, and one written or changed
+  between pages may be missed or listed again (an item whose status changed moves in
+  the order).
+- **Recorded dependencies only.** A thought that only mentions this one records no
+  dependency and is not listed; instruction kinds (SMD-1721) are not built, so none is.
+  The reply's text says so on every answer. Nothing is written and no model is called.
+- An id that is no thought answers found false, `forgotten` true for a forgotten one. A
+  capture-only key is refused, as for every read (403). A brain before 177 faults the
+  tool, naming `thought_impact`. Preflight's `impact` row checks both functions and
+  which tables the walk reads the server's role may SELECT: before 177 a skip, a
+  function missing where the ledger records 177 a failure, thoughts unreadable a warning
+  that the tool faults, another table unreadable a warning naming what the answer leaves
+  out. A role holding the capture group alone reads every table but `open_items`, which
+  the items group grants.
 
 ## Where a tool's logic lives (SMD-2283)
 
@@ -2415,7 +3124,13 @@ Claude Code, VS Code and Codex show the model `structuredContent` alone when it 
   most 200 UTF-16 units (`bad_value`, `value_too_long` with its `length`), and
   `kind`, read too, only a word as a key is, 2–40 lower-case letters, digits and
   underscores starting with a letter (`bad_kind`); a key's own value is the
-  first of the four levels; `evidence` is append_thought_evidence's (`reserved_key`)), SMD-1978's pointer
+  first of the four levels; `evidence` is append_thought_evidence's (`reserved_key`); a key that is a plugin's
+  name with hyphens made underscores, or starts with it and `_`, at any depth (compared as a reader takes it: case,
+  camel case and punctuation aside), and another key read as `source` (`source_`, a nested `source`) whose text, or
+  a list's, names a plugin, are that plugin's own (the example plugin owns none), refused to any other caller by a
+  capture and by an edit's patch alike (`plugin_key` with the `plugin`, SMD-5384); an edit's patch's `source` is
+  capture's alphabet once trimmed and lower-cased, and stored so, or null (`bad_source`)), `REFUSED_SOURCE_RESERVED`
+  (with the `source`: `linear`, the board's, SMD-3600, or a plugin's name, with the `plugin`, SMD-5384), SMD-1978's pointer
   codes (`DERIVED_FROM_MISSING` with a reader's `positions`, a reader's `REFUSED_SUPERSEDES_UNKNOWN`,
   `SUPERSEDES_UNJUDGED`; a capture-only key's `supersedes` it cannot prove its
   own is dropped, not refused, SMD-2473, and a thought another key or board-sync
@@ -2432,7 +3147,10 @@ Claude Code, VS Code and Codex show the model `structuredContent` alone when it 
   `flags` force would also waive), `REFUSED_REVIEW_ARGUMENT` (with its `problem`),
   `REFUSED_DIRECTION_REQUIRED` (with the `verdict`), `REFUSED_ALREADY_ACCEPTED`,
   `REFUSED_ALREADY_SUPERSEDES`, `REFUSED_PROPOSAL_WOULD_CYCLE`, `REFUSED_SUPERSEDED_GONE`
-  (with the thoughts' ids; SMD-3338). The worker actions': `REFUSED_EMPTY_WORK_TYPE`, `REFUSED_LIVE_LEASE_NEEDS_WORKER`,
+  (with the thoughts' ids; SMD-3338). A settled part's decision's (SMD-4446): `NOT_FOUND`, `REFUSED_PART_STALE_READ`
+  (with the part's `status` now and `sameStatus`), `REFUSED_PART_ALREADY_DECIDED` (with its `status` and `sinceRead`),
+  `REFUSED_PART_WRITER` (with `shownBy`, `captureOnly`, `lowerTrust`, the `status` and `edited`),
+  `REFUSED_EDITED_SINCE` and `REFUSED_REVIEW_ARGUMENT`. The worker actions': `REFUSED_EMPTY_WORK_TYPE`, `REFUSED_LIVE_LEASE_NEEDS_WORKER`,
   `RUN_WORKER_DRAIN_NOT_AVAILABLE` — the codes their REST POSTs answer as a 400. Which
   facts a refusal carries is declared beside its code (`core/refusal.ts`'s `FACTS`),
   so a new code does not compile until they are.
@@ -2454,10 +3172,10 @@ stripped (`X-Forwarded-Prefix`).
 
 - **Routes** come from `rest/routes.ts`, one per tool in the manifest (a tool
   without one does not compile): `GET /v1/thoughts`, `GET`/`PATCH`/`DELETE
-  /v1/thoughts/{id}`, `POST /v1/thoughts`, `POST
+  /v1/thoughts/{id}`, `GET /v1/thoughts/{id}/entities`, `GET /v1/entities/{id}`, `POST /v1/thoughts`, `POST
   /v1/thoughts/{id}/reset-capture-stamp`, `/evidence`, `/mentions` and `/forget`, `POST /v1/search` (and
   `/keyword`, `/compat`), `GET /v1/stats`, `/v1/changes`, `/v1/thought-ids`,
-  `/v1/logged-searches`, `/v1/proposals`, `/v1/settled-parts`, `/v1/brain`, `/v1/workers`, `POST
+  `/v1/logged-searches`, `/v1/proposals`, `/v1/settled-parts` (and `POST /v1/settled-parts/{id}/review`), `/v1/brain`, `/v1/workers`, `POST
   /v1/workers/retry`, `/release-leases`, `/run`, `POST /v1/scans`, `GET
   /v1/jobs/{job_id}` and its `/stream`. A GET or DELETE reads its input from the
   query string, a POST or PATCH from a JSON body, and input sent the other way is
@@ -2515,7 +3233,7 @@ stripped (`X-Forwarded-Prefix`).
   route is what the MCP server asks, once a minute, of the callers whose listen
   streams it holds (`docs/mcp-listen-streams.md`, SMD-4493); a server that
   holds none asks nothing, except while a pass of its has had no answer, when
-  it asks of no caller; and no server holds one yet.
+  it asks of no caller.
 - **Authorization** is the key's: `x-brain-key`, `x-access-key` or `Authorization:
   Bearer` — never `?key=`, which only URL-only MCP connectors need. No key or a
   wrong one is a 401 `UNAUTHORIZED`, a revoked one a 401 `REVOKED`, a busy registry

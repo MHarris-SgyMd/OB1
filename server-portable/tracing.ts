@@ -81,6 +81,42 @@ export function observeListenPass(read: () => number, provider: otel.MeterProvid
   }
 }
 
+/**
+ * How long the same pass's second question, which asks the authorization server which grants have ended, has gone
+ * without an answer (SMD-5037): the seconds since the pass that first had a request of it with no answer, read at
+ * each export from what the pass keeps; 0 once every request of one pass is answered. Unlike the one above it reads
+ * on with no stream held that such an answer could end: the count below says how many are. A gauge with no label,
+ * as the one above is. Keyed /health says since when, and the pass's line says when it began, once; this says how
+ * long, at each export, which an alert rule can read. Made only by a server whose pass has that question, which is
+ * one that trades OAuth tokens. By the unit's rule its series in the profile's Prometheus is
+ * `ob1_mcp_listen_pass_grants_unanswered_seconds`, read so on a scratch stack (SMD-5037's second pull request).
+ */
+export function observeListenGrants(read: () => number, provider: otel.MeterProvider = otel.metrics.getMeterProvider()): boolean {
+  try {
+    provider.getMeter("ob1").createObservableGauge("ob1.mcp.listen_pass.grants_unanswered", { unit: "s", description: "How long the MCP server's pass has had no answer to its second question, which asks the authorization server which grants of listen streams have ended" }).addCallback((reading) => reading.observe(read()));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * How many of the listen streams the MCP server holds name a grant (SMD-5037), read at each export from the streams
+ * the server holds: the streams that a grant's end can reach, and so the ones kept while the question above has no
+ * answer. Beside that gauge so that a rule can ask for both, a time with no answer and a stream it keeps. An up-down
+ * counter with no label, as the count of all the streams is, of which it is a part. Made only by a server whose
+ * pass has the second question. By the rule that count's name follows, its series in the profile's Prometheus is
+ * `ob1_mcp_listen_streams_granted`, with no suffix, read so on a scratch stack (SMD-5037's second pull request).
+ */
+export function observeListenGranted(read: () => number, provider: otel.MeterProvider = otel.metrics.getMeterProvider()): boolean {
+  try {
+    provider.getMeter("ob1").createObservableUpDownCounter("ob1.mcp.listen_streams.granted", { unit: "{stream}", description: "The listen streams the MCP server holds open that name a grant" }).addCallback((reading) => reading.observe(read()));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The spans not yet ended, so the stop's cut ends each with its request (cutOpenSpans). */
 const OPEN_SPANS = new Set<WorkSpan>();
 

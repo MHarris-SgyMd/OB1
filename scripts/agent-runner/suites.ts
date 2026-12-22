@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --no-install
 /**
  * suites.ts — the suites the runner runs itself, after the gate, in containers with no network (SMD-4998;
  * docs/agent-runner.md, "A run, step by step" step 7). The worker's sandbox denies loopback, and Claude Code's one switch
@@ -26,8 +26,9 @@
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, realpathSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { GitRun } from "./gate.ts";
+import { START_FLAGS, startFlagsProblem } from "./guard.ts";
 import { PIPE_GRACE_MS, dirProblem, readTail, walkProblem } from "./packages.ts";
-import { maskTokens, oneLine, scrubPaths, scrubUser } from "./text.ts";
+import { maskTokens, oneLine, scrubNames, scrubPaths } from "./text.ts";
 
 /** The image the containers run: the repository's own Bun pin (deploy/compose.yaml), by digest. */
 export const SUITE_IMAGE = "docker.io/oven/bun:1.4.3-alpine@sha256:629e17411f1f129dbec3af78d5af9c9f2a937435c80349437206c6b0b7422373";
@@ -181,6 +182,8 @@ export type SuitesInput = {
   runDir?: string;
   /** The runner's user name, shown as `<user>` where git's or podman's words or a container's output name it (SMD-5247 review pass 2): replaced in runSuites, before the cuts, so no cut leaves a piece of it. */
   hostUser?: string | null;
+  /** This host's names (SMD-5270; text.ts hostNameSpellings), shown as `<host>` where hostUser is shown as `<user>`, and replaced before it. */
+  hostNames?: string[];
 };
 
 /** Text cut to its last `n` code points (never half of a surrogate pair). */
@@ -218,16 +221,17 @@ export function lastWords(text: string, max: number): string {
 /**
  * Why an install failed, for the PR body: the directory its script said it failed in (FAILED_IN, read from the whole
  * output), or null, and the end of what it printed, the script's own lines taken out wherever they landed. `scrub`
- * replaces the host's paths; the user name (`user`, SMD-5247) is replaced in the rest alone, after the script's own
- * lines are read and taken out, and before the cut: the marker is the runner's words and the directory it names the
- * branch's, which a name that is one of their words (`install`, `auth`) would garble (review pass 3).
+ * replaces the host's paths; the user name (`user`, SMD-5247) and the host's names (`hosts`, SMD-5270) are replaced in
+ * the rest alone, after the script's own lines are read and taken out, and before the cut: the marker is the runner's
+ * words and the directory it names the branch's, which a name that is one of their words (`install`, `auth`) would
+ * garble (review pass 3).
  */
-export function installFailure(output: string, scrub: (t: string) => string, user: string | null = null): { dir: string | null; end: string } {
+export function installFailure(output: string, scrub: (t: string) => string, user: string | null = null, hosts: readonly string[] = []): { dir: string | null; end: string } {
   const plain = plainOf(output, scrub);
   // FAILED_IN holds no character a pattern treats as special.
   const marker = new RegExp(String.raw`^${FAILED_IN}(\S+) \(exit (\d+)\)$`, "gm");
   const said = [...plain.matchAll(marker)].at(-1);
-  const rest = scrubUser(plain.replace(marker, ""), user);
+  const rest = scrubNames(plain.replace(marker, ""), user, hosts);
   const end = lastWords(rest.split("\n").filter((l) => l.trim() !== "").slice(-12).join("\n"), 240) || "it printed nothing";
   return { dir: said?.[1] ?? null, end };
 }
@@ -252,12 +256,13 @@ const PODMAN_EXITS = new Set([125, 126, 127]);
  * node_modules is refused first. The suites run in containers with no network, CONCURRENCY at a time, the longest
  * first, while the deadline leaves a suite its floor past the stop margin (floorMs): a suite whose turn comes after,
  * whose needs the base can't install, or whose file the gated commit lacks is said not to have run. A checkout,
- * install or move that fails is `not-run`, with why. The host's paths and the user name in git's or podman's words or a
- * container's output are placeholders, put in before any cut; the runner's own words around them are left as they are.
+ * install or move that fails is `not-run`, with why. The host's paths, its names and the user name in git's or
+ * podman's words or a container's output are placeholders, put in before any cut; the runner's own words around them
+ * are left as they are.
  */
 export async function runSuites(input: SuitesInput): Promise<SuitesOutcome> {
   const paths = (t: string): string => scrubPaths(t, [[input.checkout, "<checkout>"], [input.installCheckout, "<install>"], [input.bareRepo, "<repository>"], [input.cacheDir, "<cache>"], [input.runDir ?? "", "<run>"], [input.home ?? "", "~"]]);
-  const scrub = (t: string): string => scrubUser(paths(t), input.hostUser);
+  const scrub = (t: string): string => scrubNames(paths(t), input.hostUser, input.hostNames);
   try {
     return await runSuitesRaw(input, scrub, paths);
   } catch (e) {
@@ -265,7 +270,7 @@ export async function runSuites(input: SuitesInput): Promise<SuitesOutcome> {
   }
 }
 
-/** The step: `scrub` replaces the host's paths and the user name in tools' words; `paths` replaces the paths alone, for the install's output, whose marker lines installFailure reads before the name pass. */
+/** The step: `scrub` replaces the host's paths, its names and the user name in tools' words; `paths` replaces the paths alone, for the install's output, whose marker lines installFailure reads before the name pass. */
 async function runSuitesRaw(input: SuitesInput, scrub: (t: string) => string, paths: (t: string) => string): Promise<SuitesOutcome> {
   const { checkout, installCheckout, bareRepo, branch, base, head, git, container, now, deadline } = input;
   const words = (t: string, n: number): string => oneLine(scrub(t), n);
@@ -301,7 +306,7 @@ async function runSuitesRaw(input: SuitesInput, scrub: (t: string) => string, pa
     const started = now().getTime();
     let out: ContainerOutcome;
     try { out = await container(installArgs(`${input.name}-install`, installCheckout, input.cacheDir, installs, limitMs / 1000), left); } catch (e) { out = { code: null, timedOut: false, output: String((e as Error)?.message ?? e) }; }
-    const failure = installFailure(out.output, paths, input.hostUser ?? null);
+    const failure = installFailure(out.output, paths, input.hostUser ?? null, input.hostNames);
     // Stopped by its time, the runner's own timer or the container's `timeout`: the script wrote no line of its own,
     // and one that looks like it is the packages' words.
     const stopped = out.timedOut || atLimit(out.code, now().getTime() - started, limitMs);
@@ -424,11 +429,11 @@ export const RM_TIMEOUT_MS = 30_000;
 
 /**
  * Whether podman answers: its machine up (on macOS) and its engine reachable. The reason it doesn't, or null. podman's
- * own words in it have the home as `~` and the user name (`user`, SMD-5247 review pass 3) as `<user>`, before the cut;
- * the runner's words around them don't.
+ * own words in it have the home as `~`, the host's names (`hosts`, SMD-5270) as `<host>` and the user name (`user`,
+ * SMD-5247 review pass 3) as `<user>`, before the cut; the runner's words around them don't.
  */
-export function podmanProblem(podman: string, home: string, timeoutMs = 30_000, user: string | null = null): string | null {
-  const theirs = (t: string): string => oneLine(scrubUser(scrubPaths(t, [[home, "~"]]), user), 160);
+export function podmanProblem(podman: string, home: string, timeoutMs = 30_000, user: string | null = null, hosts: readonly string[] = []): string | null {
+  const theirs = (t: string): string => oneLine(scrubNames(scrubPaths(t, [[home, "~"]]), user, hosts), 160);
   let r: ReturnType<typeof Bun.spawnSync>;
   try {
     r = Bun.spawnSync([podman, "info", "--format", "{{.Host.Arch}}"], { env: { PATH: `${dirname(podman)}:/usr/bin:/bin:/usr/sbin:/sbin`, HOME: home }, stdout: "pipe", stderr: "pipe", timeout: timeoutMs, killSignal: "SIGKILL" });
@@ -480,9 +485,28 @@ async function probe(): Promise<number> {
   }
 }
 
-if (import.meta.main) {
-  const args = process.argv.slice(2);
-  if (args.length === 1 && args[0] === "--probe") process.exit(await probe());
-  console.error("usage: bun --no-env-file --config=/dev/null scripts/agent-runner/suites.ts --probe");
-  process.exit(2);
+/**
+ * The command: `--probe` alone, started with the runner's three flags (SMD-5376 PR 2b; guard.ts startFlagsProblem).
+ * The probe is started by hand, from wherever the operator stands, and starts podman and a server on the host's
+ * loopback. The flags are asked first, whatever the arguments, as setup.ts asks them, and a start without them is
+ * refused with the usage after it. So a row can start this file for real with a flag gone and an argument that is no
+ * `--probe`: two checks then stand before the probe. No row starts it for real with the three: one check alone would
+ * then stand before it. `run` is the probe and `err` is where a line is said, or a self-check's stand-ins for them.
+ */
+export async function main(argv: readonly string[], execArgv: readonly string[], run: () => Promise<number> = probe, err: (line: string) => void = console.error): Promise<number> {
+  const usage = `usage: bun ${START_FLAGS.join(" ")} scripts/agent-runner/suites.ts --probe`;
+  const flags = startFlagsProblem(execArgv);
+  if (flags !== null) {
+    err(`${flags}\n${usage}`);
+    return 2;
+  }
+  if (argv.length !== 1 || argv[0] !== "--probe") {
+    err(usage);
+    return 2;
+  }
+  return run();
 }
+
+// Kept as written: run-check.ts reads this line as text, and holds it to be the one place here that writes the words
+// it asks by. A start asked for by other words is what no row sees.
+if (import.meta.main) process.exit(await main(process.argv.slice(2), process.execArgv));

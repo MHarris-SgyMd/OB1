@@ -30,8 +30,8 @@ export const FILE_CAP = 1_000_000;
 /**
  * How far a file the base already holds over FILE_CAP may grow past its size there, in any commit of the branch
  * (SMD-4967). Four of the repo's source files are over FILE_CAP (the suites and the consistency checker), so a worker
- * fixing one edits a file that size; this bounds what it adds. One merged change in 377 to those files grew one by
- * more (changes/smd-4967.md says how they were counted).
+ * fixing one edits a file that size; this bounds what it adds. One merged change in 377 to the four then over it,
+ * db/test-schema.ts among them, grew one by more (changes/smd-4967.md says how they were counted).
  */
 export const GROWTH_CAP = 256 * 1024;
 /** The most commits a branch may hold over its base. */

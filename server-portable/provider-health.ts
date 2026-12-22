@@ -153,7 +153,7 @@ export function heardFrom(health: ProviderHealth, startedAt: number, e?: unknown
   if (code === undefined) health.noteUp({ by: "call", fault: "its answer could not be used" });
 }
 
-/** What preflight's probe of a local endpoint found, by kind (preflight.ts probeFailure). */
+/** What preflight's probe of a local endpoint found, by kind (preflight/local-endpoint.ts's probeFailure). */
 export type ProbeKind = "silent" | "unresolved" | "refused" | "unroutable" | "reset" | "tls" | "other";
 
 /** Whether this process runs in a container: the marker file Docker writes, or podman's. */

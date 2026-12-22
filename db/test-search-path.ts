@@ -43,7 +43,8 @@ import { SQL } from "bun";
 import { readdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { EMBEDDING_DIM, EMBEDDING_MODEL, setPathWithoutTemp } from "./config.mjs";
+import { EMBEDDING_DIM, EMBEDDING_MODEL } from "./config.mjs";
+import { setPathWithoutTemp } from "./plan-config.mjs";
 import {
   applyMigrations,
   createAssert,
