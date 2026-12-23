@@ -40,9 +40,10 @@ Copy this block into a text editor and fill it in as you go.
 GMAIL SMART PULL -- CREDENTIAL TRACKER
 --------------------------------------
 
-FROM YOUR OPEN BRAIN SETUP
-  Project URL:                ____________
+PROVIDER KEY (one, for atomization)
   OpenRouter or Anthropic key:____________
+    (OPENROUTER_API_KEY or ANTHROPIC_API_KEY; the OpenRouter key
+     can be your brain's own, if it runs hosted models)
 
 GENERATED DURING SETUP
   Google Cloud Project ID:    ____________

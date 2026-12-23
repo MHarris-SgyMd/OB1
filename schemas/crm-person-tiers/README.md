@@ -44,9 +44,9 @@ Copy this block into a text editor and fill it in as you go.
 CRM PERSON TIERS -- CREDENTIAL TRACKER
 --------------------------------------
 
-SUPABASE (from your Open Brain setup)
-  Project URL:           ____________
-  Secret key:            ____________
+FROM YOUR DAEMONIC BRAIN SETUP
+  Postgres URL:          ____________  (DATABASE_URL — for psql and migrate.ts)
+  Your server's role:    ____________  (the <role> for migrate.ts --grant)
 
 --------------------------------------
 ```
@@ -126,7 +126,7 @@ SUPABASE (from your Open Brain setup)
 
 ## Security
 
-`crm_person_tiers` is `SECURITY INVOKER`: it returns only rows the calling role may read. Upstream granted `EXECUTE` to Supabase's `authenticated` and `service_role` only (not `anon`); in Daemonic Brain the file grants nothing (SMD-1796) — those roles do not exist off Supabase, and execute is `PUBLIC`'s by default, which on a single-operator brain (SMD-1716) means the roles you created. Upstream's reason for withholding `anon` stands on Supabase: if you ship your Supabase **anon** key to a browser or mobile app, any caller with that key could otherwise dump every person's `canonical_name`, `aliases`, and `metadata` from this table. The intended install path is:
+`crm_person_tiers` is `SECURITY INVOKER`: it returns only rows the calling role may read. Upstream granted `EXECUTE` to Supabase's `authenticated` and `service_role` only (not `anon`); in Daemonic Brain the file grants nothing (SMD-1796) — those roles do not exist off Supabase, and execute is `PUBLIC`'s by default, which on a single-operator brain (SMD-1716) means the roles you created. Upstream's reason for withholding `anon` stands on Supabase: if you ship your Supabase **anon** key to a browser or mobile app, any caller with that key could otherwise dump every person's `canonical_name`, `aliases`, and `metadata` from this table. On Supabase, the intended install path is:
 
 - Call the RPC from a **server-side** client that uses the `service_role` key (Next.js server components, Edge Functions, cron jobs), or
 - Call it from an **authenticated** client after you've enabled Row Level Security on `crm_persons` + `crm_person_mentions` with a policy that matches your auth model (e.g. `owner_id = auth.uid()` if you add an `owner_id` column).
