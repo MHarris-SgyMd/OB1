@@ -448,7 +448,7 @@ export function brainHelpers(db: Brain) {
   const shippedWalkIndex = () => walkIndexAsShipped;
   /**
    * One statement's rows and the scans of thoughts_embedding_idx it made, so a row can hold that a call walked the
-   * index and did not answer from a GIN bitmap and a sort (SMD-2151). In one transaction: pg_stat_get_xact_numscans
+   * index and did not answer from a sort of the matching rows (SMD-2151). In one transaction: pg_stat_get_xact_numscans
    * reads the backend's pending count, which is flushed only when the backend is idle outside a transaction, so the
    * two reads around the statement differ by its scans alone. `pinned` is for a row that holds a call OFF the walk:
    * the call is planned afresh with sorting off (SET LOCAL, gone at the commit), so a call that reaches the walk can

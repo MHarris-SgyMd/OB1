@@ -1722,16 +1722,23 @@ console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoug
   assert(walkReturned === 30 && walkShort === 0 && walkBelow === 0 && walkOverlap >= 25, `the walk returns 10 rows for each of 3 queries, every one the operator's, at least 25 of 30 the exact top-10 (${walkReturned} returned, ${walkOverlap} exact)`);
   // The gate reached: 074 applied with the floor at zero, so a min_trust
   // call samples the heap first; the table is not ten times the threshold,
-  // so the collection still runs and the exact branch's answers hold.
+  // so the collection still runs and the exact branch's answers hold. Its
+  // calls are pinned as the exact calls above are, so a gate that wrongly
+  // decided the filter broad would send them to the walk and be counted:
+  // walked, this fixture's recall usually matches the exact top-10 anyway
+  // (review pass 3).
   await applyLastDefiner("match_thoughts", 0);
   assert(/IF v_pages >= 0 AND v_min > 0 THEN/.test(await srcOf(MT)), `${String(lastDefinerOf("match_thoughts")).slice(0, 3)} applied with SchemaOptions.routeEstimateMinPages = 0: min_trust's sample runs on any heap`);
-  let gateOk = 0;
+  let gateOk = 0, gateScans = 0;
   for (let i = 0; i < 3; i++) {
     const qv = `[${unitVector(EMBEDDING_DIM).join(",")}]`;
     const want = await oracle(qv, 2, '{"kind":"odd"}');
-    const got = await call(qv, "agent", '{"kind":"odd"}');
+    const gateCall = await withWalkScans<{ id: string; t: string | null }>(`SELECT id, metadata->>'trust' AS t FROM match_thoughts($1::vector, -1.0, 10, $2::jsonb, 0.0, 90.0, $3)`, [qv, '{"kind":"odd"}', "agent"], { pinned: true });
+    const got = gateCall.rows;
+    gateScans += gateCall.scans;
     if (got.length === want.length && got.every((r, k) => r.id === want[k])) gateOk++;
   }
+  assert(gateScans === 0, `with the gate reached, none of the 3 min_trust agent calls scans thoughts_embedding_idx — each is the exact branch (${gateScans} scans)`);
   assert(gateOk === 3, `with the gate reached, min_trust agent under a filter still returns the exact top-10 (${gateOk}/3)`);
   await restoreShipped("match_thoughts");
   assert(new RegExp(`IF v_pages >= ${ROUTE_ESTIMATE_MIN_PAGES} AND v_min > 0 THEN`).test(await srcOf(MT)), "…and the shipped floor is back for the sections after");

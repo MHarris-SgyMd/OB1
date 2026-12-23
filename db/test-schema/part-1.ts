@@ -552,7 +552,10 @@ console.log("\n[8c] above the exact threshold, the walk branch agrees with an ex
   // Three calls: from the walk statement's sixth execution since the
   // function was compiled ([8b]'s restore compiles it afresh), plpgsql may
   // plan it generically, and that plan is the bitmap and the sort again
-  // (SMD-2468). [8d] and [8e] pin their calls' plans for the same reason.
+  // (SMD-2468). [8d], [8e] and [67]'s exact calls pin their plans against
+  // this and against stale statistics; this section does not, since it
+  // holds that the walk is the planner's own choice once the statistics are
+  // the table's (pinned, it would walk even without the ANALYZE).
   const QUERIES = 3;
   for (let i = 0; i < QUERIES; i++) {
     const qv = `[${(i === 0 ? q : unitVector(EMBEDDING_DIM)).join(",")}]`;
@@ -575,12 +578,13 @@ console.log("\n[8c] above the exact threshold, the walk branch agrees with an ex
   // but does not make it exact. Random vectors are its hardest case: 039
   // measured about 7 of 10 exact ids at ef_search 40. Rebuilding the index
   // (REINDEX draws a new graph) 600 times at each width, on eight servers,
-  // these three queries found 23 to 27 of the 30 at 1024 dimensions and 26 to 29 at 768
-  // (SMD-2151); the 23s came from a heap autovacuum had compacted, which
-  // loads the graph in another order. The floor is three under the least.
+  // these three queries found 23 to 27 of the 30 at 1024 dimensions and 26
+  // to 29 at 768 (SMD-2151); the 23s came from a server whose autovacuum had
+  // freed the earlier sections' space, so the reload placed the rows, and so
+  // built the graph, in another order. The floor is three under the least.
   // Measure again if pgvector's ef_search default (40), the index's build
-  // parameters or this fixture change. Without the walk's ORDER BY none would
-  // be found but by luck.
+  // parameters or this fixture change. Without the walk's ORDER BY none
+  // would be found but by luck.
   assert(overlap >= 20, `…and at least 20 of the 30 are the exact top-10 (got ${overlap})`);
 }
 
@@ -707,9 +711,9 @@ console.log("\n[8e] Migrations 037 and 038: the routing count is gated by a samp
     }
   };
   // Each call is pinned (withWalkScans), so one routed to the walk walks the
-  // index and the scan count sees it, the 10-row filter's too; the agreement
-  // sees one only when the walk misses (walked, the broad filter missed the
-  // exact top-10 on one or two of its three queries). Unpinned, a mis-routed
+  // index and the scan count sees it, the 10-row filter's too. The agreement
+  // sees one only when a walked broad filter misses its exact top-10, which
+  // it did on one to three of its three queries. Unpinned, a mis-routed
   // call was a GIN bitmap and a sort, from the statistics or from the
   // generic plan plpgsql caches from the walk statement's sixth execution,
   // exact as the right branch (SMD-2151, review passes 1 and 2).
