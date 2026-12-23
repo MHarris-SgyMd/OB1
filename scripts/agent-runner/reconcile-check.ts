@@ -992,6 +992,33 @@ export async function selfCheck(): Promise<number> {
       const gap = roundWorld({ pushedHead: null }, { step: "work", worker: false });
       await reconcile(pubDeps(gap, {}, {}, { pr: "open" }).d);
       ok(readRecord(gap.rdir).outcome === "env-failure" && readRecord(gap.dir).rounds?.[0]?.sessionStarted === false, "a round at step work with no worker session written: an environment failure, uncounted, as the day counts it");
+      // Killed between run.ts marking its entry started and writing its session's entry: the mark is cleared, as the
+      // day's count reads the round (SMD-5327 PR 2c-1 review pass 1).
+      const marked = roundWorld({ pushedHead: null, sessionStarted: true }, { step: "work", worker: false });
+      await reconcile(pubDeps(marked, {}, {}, { pr: "open" }).d);
+      ok(readRecord(marked.rdir).outcome === "env-failure" && readRecord(marked.dir).rounds?.[0]?.sessionStarted === false && readRecord(marked.dir).rounds?.[0]?.endedAt !== undefined, "a round killed after its entry was marked started but before its worker session's entry: an environment failure, its entry's mark cleared, uncounted (review pass 1)");
+      // Its only worker session left unanswered by the API before its first tool call: no start (record.ts `roundWorkerBegan`).
+      const outage = roundWorld({ pushedHead: null, sessionStarted: true }, { step: "work" });
+      updateRecord(outage.rdir, (r) => { r.sessions = [{ role: "worker", turns: 0, costUsd: 0, ended: "api-error", unansweredBeforeCall: true }]; });
+      await reconcile(pubDeps(outage, {}, {}, { pr: "open" }).d);
+      ok(readRecord(outage.rdir).outcome === "env-failure" && readRecord(outage.dir).rounds?.[0]?.sessionStarted === false, "a round whose only worker session the API left unanswered before its first tool call: an environment failure, its entry uncounted (review pass 1)");
+      // Stopped between run.ts ending its entry, with the outcome it meant, and writing its record's outcome: settled with
+      // that outcome and the entry's words, its entry as run.ts left it, never as a round that died (review pass 2).
+      const meant = async (what: string, outcome: "work-failure" | "env-failure" | "no-op", step: RunRecord["step"], worker: boolean, more: Partial<NonNullable<RunRecord["rounds"]>[number]> = {}) => {
+        const ended = `${what}, in run.ts's words`;
+        const wm = roundWorld({ pushedHead: null, sessionStarted: worker, endedAt: "2026-12-01T03:00:00.000Z", ended, outcome, ...more }, { step, worker });
+        await reconcile(pubDeps(wm, {}, {}, { pr: "open" }).d);
+        const own = readRecord(wm.rdir);
+        const e = readRecord(wm.dir).rounds?.[0];
+        ok(own.outcome === outcome && own.died === undefined && own.endedAt === "2026-12-01T03:00:00.000Z" && own.workEndedAt === "2026-12-01T03:00:00.000Z" && own.notes.includes(ended) && e?.ended === ended && e.sessionStarted === worker && e.outcome === outcome && e.endedAt === "2026-12-01T03:00:00.000Z", `${what}, stopped before its record's outcome: settled ${outcome} as its entry says, its work ended then too, not found dead (${own.outcome}, died ${JSON.stringify(own.died)}, work ended ${own.workEndedAt})`);
+      };
+      await meant("a step 7 workflow end", "env-failure", "gate", true, { step7End: true });
+      await meant("a merge conflict", "work-failure", "prepare", false);
+      await meant("a no-op", "no-op", "review", true);
+      // An entry naming no outcome a round can end with is read as none: the round settles as one that died.
+      const odd2 = roundWorld({ pushedHead: null, sessionStarted: true, endedAt: "2026-12-01T03:00:00.000Z", ended: "x", outcome: "published" }, { step: "gate" });
+      await reconcile(pubDeps(odd2, {}, {}, { pr: "open" }).d);
+      ok(readRecord(odd2.rdir).outcome === "work-failure" && readRecord(odd2.rdir).died?.step === "gate", "an ended entry naming an outcome no round ends with (`published`) is no outcome: settled as a round that died");
 
       // Settled with steps still owed (no round writes any yet: they are SMD-5328's): left as they are, never retried
       // as a first run's (review pass 1).

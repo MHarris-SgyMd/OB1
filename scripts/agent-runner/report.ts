@@ -128,6 +128,13 @@ export async function githubFacts(gh: ReportGitHub, r: RunRecord): Promise<GitHu
  * none the record names. `publish unfinished`: at its publish with no PR recorded, in flight or owed to step 0.
  * `unsettled`: no outcome yet: at work, or stopped and not found yet (`why` says which, by how long ago it started);
  * or an outcome the runner writes only with a PR (`published`), in a record that names none.
+ *
+ * A rework round's own record (record.ts `isRound`, SMD-5327 PR 2c-1) fares as a round, by the same outcomes
+ * (`roundFateOf`): `round pushable`, its gate and step 7 passed and its work ended (`workEndedAt`), its push to come
+ * (PR 2c-3), with no outcome yet; `round ended short`, a work failure (the way out, a conflict at the merge, a limit,
+ * the gate), whose label comes off; `round environment end`, an environment failure (a service not answering, the
+ * install, `main` changing a workflow since its merge), whose label stays for a later tick; `round no-op`, its worker
+ * made no commit.
  */
 export const FATES = [
   "merged unchanged",
@@ -141,6 +148,10 @@ export const FATES = [
   "environment failure",
   "handed over",
   "no-op",
+  "round pushable",
+  "round ended short",
+  "round environment end",
+  "round no-op",
   "unsettled",
 ] as const;
 export type Fate = (typeof FATES)[number];
@@ -364,7 +375,21 @@ function ciOf(r: RunRecord, gh: GitHubFacts | null, unread: string[]): CiReport 
   return { result: "unread", failed: [], from: gh ? "github" : "record" };
 }
 
+/** A rework round's fate from its own record (`FATES`), or null where it has none of its own and fares as any run. */
+function roundFateOf(r: RunRecord): Fate | null {
+  if (!isRound(r)) return null;
+  if (r.outcome === "work-failure") return "round ended short";
+  if (r.outcome === "env-failure") return "round environment end";
+  if (r.outcome === "no-op") return "round no-op";
+  // Its work ended at the gate's pass (run.ts `finish`, the one write of `workEndedAt` with no outcome): a round still
+  // at step 7 or its suites, or killed there, has none (SMD-5327 PR 2c-1 review pass 1).
+  if (r.outcome === null && r.step === "gate" && r.gate?.pass === true && r.died === undefined && typeof r.workEndedAt === "string") return "round pushable";
+  return null;
+}
+
 function fateOf(r: RunRecord, pr: PrReport | null): Fate {
+  const round = pr ? null : roundFateOf(r);
+  if (round) return round;
   if (pr) {
     if (pr.state === "merged") return pr.changes === "none" ? "merged unchanged" : pr.changes === "some" ? "merged after changes" : "merged, changes unread";
     return pr.state === "closed" ? "closed unmerged" : "PR open";

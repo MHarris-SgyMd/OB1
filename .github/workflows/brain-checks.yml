@@ -569,6 +569,23 @@ jobs:
       # input the rows pass. No key, no network.
       - name: The agent runner's feedback walk
         run: bun scripts/agent-runner/feedback-html-check.ts --self-check
+      # SMD-5327 PR 2c-1: a rework round in run.ts's steps 4 to 7, on real
+      # git, GitHub a local bare repository read through the round's seam:
+      # the round's record (its round from the first write, no claim or PR
+      # of its own) and its entry in the published run's record (numbered
+      # past an again round's, marked started before the worker, ended at
+      # every end); the base (the PR's head held to the runner's last push
+      # before any fetch, held under its ref through a sweep, main not kept
+      # a stop, a conflict ending short, the merge checked again); the
+      # install at main, the review's checkout at the base; the review's
+      # answers (no answer code resumes nothing; open, unanswered and new
+      # resume once, the second read labelled F); a rewritten history
+      # refused, no commit a no-op; the change record read against main;
+      # step 7's changed workflows an environment end, no commit put on
+      # main; each end's report fate; a first run unchanged. No key, no
+      # network.
+      - name: The agent runner's rework round in run()
+        run: bun scripts/agent-runner/round-run-check.ts --self-check
       # SMD-5658 PR 1: the operator's approvals from a terminal (approve.ts) on a
       # stubbed Linear and brain, a temp runner directory and key files — the
       # refusals before any request (start flags, environment, key file, config),

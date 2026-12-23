@@ -446,7 +446,14 @@ export async function selfCheck(): Promise<number> {
       const own = reportAt(rec({ outcome: "work-failure", claimId: null, round: { n: 2, published: "r0", pr: 12, claimId: CLAIM, startHead: HEAD, main: null, merged: null } }), NOTHING, null);
       ok(own.round?.n === 2 && own.round.pr === 12 && own.pr === null && render([own], summaryOf([own])).includes("round 2 on #12"), "a round's own record: its report names the round and the PR it worked, in the PR's column");
       const opened = reportAt(rec({ pr: 12 }), NOTHING, facts({ state: "open" }));
-      ok(summaryOf([opened, own]).perTicket[0]?.fate === "PR open" && summaryOf([own]).perTicket[0]?.fate === "work failure", "a ticket's latest run is its latest that is no round's: a round's row doesn't hide how its PR fared, and alone it stands (review pass 1)");
+      ok(summaryOf([opened, own]).perTicket[0]?.fate === "PR open" && summaryOf([own]).perTicket[0]?.fate === "round ended short", "a ticket's latest run is its latest that is no round's: a round's row doesn't hide how its PR fared, and alone it stands (review pass 1)");
+      // A round's own fates (SMD-5327 PR 2c-1): by the outcomes run.ts writes it, none added; a first run's unchanged.
+      const roundOf = { n: 2, published: "r0", pr: 12, claimId: CLAIM, startHead: HEAD, main: HEAD, merged: null };
+      const fateOfRound = (more: Partial<RunRecord>): string => reportAt(rec({ claimId: null, round: roundOf, ...more }), NOTHING, null).fate;
+      const passedGate = { pass: true, failed: [], ciCheckFiles: [] };
+      ok(fateOfRound({ outcome: "work-failure" }) === "round ended short" && fateOfRound({ outcome: "env-failure" }) === "round environment end" && fateOfRound({ outcome: "no-op" }) === "round no-op" && fateOfRound({ outcome: null, step: "gate", gate: passedGate, workEndedAt: "2026-12-22T00:00:00.000Z" }) === "round pushable", "a round's fates: ended short, environment end, no-op, and pushable at a gate that passed with no outcome, its work ended");
+      ok(fateOfRound({ outcome: null, step: "gate", gate: passedGate, workEndedAt: null }) === "unsettled", "a round at its gate, passed, no outcome and its work not ended (still at step 7 or its suites, or killed there): not pushable, unsettled (review pass 1)");
+      ok(fateOfRound({ outcome: null, step: "gate", gate: passedGate, workEndedAt: "2026-12-22T00:00:00.000Z", died: { step: "gate", at: "2026-12-22T00:00:00.000Z" } }) !== "round pushable" && fateOfRound({ outcome: null, step: "review" }) === "unsettled" && reportAt(rec({ outcome: "work-failure" }), NOTHING, null).fate === "work failure" && reportAt(rec({ outcome: "env-failure" }), NOTHING, null).fate === "environment failure", "a round found dead, or short of its gate, is not pushable; a first run's failures keep their fates");
     });
 
     await section("the command: what it refuses, and --help", async () => {
@@ -671,7 +678,7 @@ export async function selfCheck(): Promise<number> {
       const tf = render([], sf);
       const line = (label: string, value: string): string => `\n${`  ${label}`.padEnd(24)}${value}\n`;
       ok(tf.includes(line("PRs opened", "15 (10 ended, 5 open)")) && tf.includes(line("merged unchanged", "1 to 4 of 10 (10% to 40%) of the PRs that ended: 3 merged whose changes couldn't be read may be either")) && tf.includes(line("merged after changes", "2 to 5")) && tf.includes(line("closed unmerged", "4")), "and their four lines");
-      ok(tf.includes(line("runs with no PR", "63: 6 publish unfinished, 7 gate passed, not published, 8 work failure, 9 environment failure, 10 handed over, 11 no-op, 12 unsettled")), "the runs with no PR: how many, then each fate in the fates' order");
+      ok(tf.includes(line("runs with no PR", "121: 6 publish unfinished, 7 gate passed, not published, 8 work failure, 9 environment failure, 10 handed over, 11 no-op, 12 round pushable, 13 round ended short, 14 round environment end, 15 round no-op, 16 unsettled")), "the runs with no PR: how many, then each fate in the fates' order");
       // Where the runs with no PR stopped, within each fate: the most runs first, then by name.
       const stops: [Report["fate"], string, number][] = [["work failure", "at the gate", 3], ["work failure", "over a bound", 1], ["work failure", "found dead", 1], ["environment failure", "at the install", 2], ["gate passed, not published", "found dead", 1]];
       const byStop = stops.flatMap(([fate, stopped, n]) => Array.from({ length: n }, (_, k): Report => ({ ...base, run: `s-${stopped}-${k}`, fate, stopped, why: stopped, pr: null })));

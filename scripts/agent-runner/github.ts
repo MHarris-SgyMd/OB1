@@ -413,8 +413,9 @@ export function fetchMainCommand(opts: { bareRepo: string; remote: string; token
  * isn't a full commit id is refused here, before any argv is made: a name would fetch whatever the remote calls so.
  *
  * It guarantees only that the object is in the bare repository with FETCH_HEAD at it, NOT that GitHub holds it: where
- * the bare repository already holds the commit, git exits 0 without asking GitHub for it. The caller (PR 2c) takes the
- * PR's head from GitHub (`branchHead`, or the PR's read) and compares it with the head the runner last pushed.
+ * the bare repository already holds the commit, git exits 0 without asking GitHub for it. The caller (round-run.ts
+ * `roundBase`, SMD-5327 PR 2c-1) takes the PR's head from GitHub (`branchHead`) and compares it with the head the
+ * runner last pushed, before the fetch.
  */
 export function fetchCommitCommand(opts: { bareRepo: string; remote: string; commit: string; token: string; home: string }): { argv: string[]; env: Record<string, string> } {
   if (!COMMIT_ID.test(opts.commit)) throw new Error("refusing to fetch: the commit to fetch isn't a full commit id");
@@ -551,13 +552,14 @@ async function branchAt(fetchImpl: Fetch, repo: string, token: string, branch: s
 }
 
 /**
- * What a rework round asks of the App (SMD-5327 PR 2b; docs/agent-runner.md, "Responding to review"), offline until
- * PR 2c calls them:
+ * What a rework round asks of the App (SMD-5327 PR 2b; docs/agent-runner.md, "Responding to review"). run.ts `run`
+ * calls `branchHead`, `fetchCommit` and `fetchMain` through round-run.ts (PR 2c-1), and PR 2c-3 calls `pushRound`; no
+ * live run calls any until PR 2d's `live-run --rework`:
  *   - `fetchCommit`: the PR's head, by its id, fetched into the bare repository (fetchCommitCommand), and FETCH_HEAD
  *     checked to be that very commit. That guarantees only the object in the bare repository with FETCH_HEAD at it,
  *     NOT that GitHub holds it: a commit the bare repository already holds is "fetched" with GitHub never asked. The
- *     caller (PR 2c) takes the PR's head from GitHub (`branchHead`, or the PR's read) and compares it with the head
- *     the runner last pushed. No ref is written: until the caller holds the commit under a ref the sweep keeps
+ *     caller (round-run.ts `roundBase`, PR 2c-1) takes the PR's head from GitHub (`branchHead`) and compares it with
+ *     the head the runner last pushed. No ref is written: until the caller holds the commit under a ref the sweep keeps
  *     (live-run.ts BARE_REFS_KEPT), the next sweep may remove it. Never run at once with `fetchMain` on one bare
  *     repository: both fetch into its one FETCH_HEAD (`appClient`);
  *   - `pushRound`: the round's head pushed under a lease on the head the round started from (pushRoundCommand), after
@@ -674,7 +676,8 @@ export function appClient(d: AppClientDeps): GitHubClient & Pick<PublishedGitHub
       // that name is replaced, never written through to the ref it names. A write that fails (a stale `.lock`, say) still
       // gives the commit FETCH_HEAD named, marked `kept: false` with why (review pass 7): a first run's step 7 reads it as
       // it did before the ref (run.ts ontoMain), so a workflow main changed still moves the commit onto main; a round
-      // (PR 2c) takes `kept: false` as a stop, since its gate can't prove that main by the ref.
+      // (round-run.ts `roundBase` and `mainAtStep7`, PR 2c-1) takes `kept: false` as a stop, since its gate can't prove
+      // that main by the ref.
       let kept: GitOut;
       try {
         kept = await d.git([...ROUND_GIT, "-C", d.bareRepo, "update-ref", "--no-deref", GITHUB_MAIN_REF, r.sha], gitEnv(d.home));

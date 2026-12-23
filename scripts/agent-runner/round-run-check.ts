@@ -1,0 +1,750 @@
+/**
+ * round-run-check.ts — the offline self-check of a rework round in run.ts `run` (SMD-5327 PR 2c-1; docs/agent-runner.md,
+ * "Responding to review"): steps 4 to 7 of a round, end to end, on real git. "GitHub" is a local bare repository holding
+ * `main` and the PR's branch, read and fetched through the round's seam (run.ts `RunDeps.round`, round-run.ts
+ * `RoundDeps`) as github.ts `appClient` does; the runner's bare repository is another, its `main` behind GitHub's; the
+ * published run's record is made in a state directory. The worker and review sessions are stubs that commit on the
+ * real clone and write a real bundle, as run-check.ts's do, so the round's base, its merge, the clone, the import, the
+ * gate and the step 7 read of `main` all run against real objects. No key, no network. CI runs it.
+ *
+ * Its own file, not rows in run-check.ts: a round's harness (GitHub's repository, the published record, the seam's
+ * reads and their counts) shares nothing with a first run's beyond the session stubs, and run-check.ts is near 3,000
+ * lines.
+ *
+ *   bun scripts/agent-runner/round-run-check.ts --self-check
+ */
+
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import type { BriefTicket } from "./brief.ts";
+import { refOf } from "./bundle.ts";
+import { fixtureGit } from "./fixture-git.ts";
+import { fragmentFor } from "./gate.ts";
+import { dayUse } from "./gates.ts";
+import { realGitSpawn, type GitSpawn } from "./github.ts";
+import { RUNNER_MADE, SWEEP_PENDING, sweepBareRepo } from "./live-run.ts";
+import { WORKFLOW, type InstallRun } from "./packages.ts";
+import { readRecord, readRounds, runDir, runsDir, startRecord, updateRecord, type ReworkRound, type RunRecord } from "./record.ts";
+import { reportOf } from "./report.ts";
+import type { FeedbackItem } from "./rework.ts";
+import { addRoundEntry, type MainRead, type RoundDeps } from "./round-run.ts";
+import { run, type RunDeps, type RunLimits, type RunResult, type RunSession, type SessionRequest } from "./run.ts";
+import type { SessionOutcome } from "./session.ts";
+import { suitePath } from "./suites.ts";
+
+const TICKET: BriefTicket = { identifier: "SMD-9", title: "Fix the thing", description: "change the thing", verify: ["the thing changed"], named: [] };
+const BRANCH = "agent/smd-9-fix-the-thing";
+const PUBLISHED = "2026-12-20T10-00-00-000Z";
+const CLAIM = "11111111-2222-3333-4444-555555555555";
+const BOT = { name: "Agent Bot", email: "bot@runner" };
+/** A worker report that addresses the Verify item, so only the check under test fails in the gate. */
+const WORKED = "Work done. I changed the thing, and the thing changed as the Verify item asks. Checks passed.";
+const LIMITS: RunLimits = { workerBudgetUsd: 10, reviewBudgetUsd: 3, resumeMinUsd: 1, secondReviewMinUsd: 1, prepareMs: 60_000, suitesMs: 47_000, workerMs: 1000, reviewMs: 60_000, resumeMs: 1000, secondReviewMinMs: 20_000, maxTurns: 200 };
+
+/** A feedback item as the rework reads give one: the maintainer's comment, its HTML as GitHub renders it. */
+const item = (text: string, more: Partial<FeedbackItem> = {}): FeedbackItem => ({ kind: "comment", author: "maintainer", at: "2026-12-21T10:00:00Z", editedAt: null, body: text, html: `<p dir="auto">${text}</p>`, reviewState: null, ...more });
+const ITEMS = [item("Rename the helper."), item("Add a test for the bound."), item("Say why in the record.")];
+
+/** A SessionOutcome that finished, with its report, cost and session id. */
+function outcome(report: string, sessionId: string, cost = 1): SessionOutcome {
+  return {
+    ended: "result",
+    why: "its result: success",
+    init: { version: "v", permissionMode: "dontAsk", apiKeySource: "apiKeyHelper", tools: [], mcpServers: [], model: "m", cwd: "/", sessionId, skills: [], slashCommands: [], agents: [] },
+    result: { subtype: "success", isError: false, numTurns: 2, totalCostUsd: cost, permissionDenials: [], terminalReason: null, apiErrorStatus: undefined },
+    report,
+    exitCode: 0,
+    signal: null,
+    calls: [{ id: "t0", name: "Bash", input: {} }],
+    results: [],
+    refused: [],
+    stderr: "",
+  };
+}
+
+export async function selfCheck(): Promise<number> {
+  let passed = 0;
+  let failed = 0;
+  const ok = (cond: unknown, what: string): void => {
+    if (cond) passed++;
+    else failed++;
+    console.log(`  ${cond ? "✓" : "✗"} ${what}`);
+  };
+  const section = async (name: string, body: () => void | Promise<void>): Promise<void> => {
+    console.log(name);
+    try {
+      await body();
+    } catch (e) {
+      failed++;
+      console.log(`  ✗ ${name}: it threw (${String((e as Error)?.stack ?? (e as Error)?.message ?? e).slice(0, 400)})`);
+    }
+  };
+
+  const GIT = fixtureGit();
+  const fixture = mkdtempSync(join(tmpdir(), "obr-round-run-"));
+  let seq = 0;
+  try {
+    writeFileSync(join(fixture, "gitconfig"), `[user]\n\tname = Seed\n\temail = seed@x\n[init]\n\tdefaultBranch = main\n`);
+    const git = (args: string[], opts?: { maxBytes?: number }) => {
+      const r = Bun.spawnSync([GIT, ...args], { env: { PATH: "/usr/bin:/bin", HOME: fixture, GIT_CONFIG_GLOBAL: join(fixture, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1" }, stdout: "pipe", stderr: "pipe", ...(opts?.maxBytes === undefined ? {} : { maxBuffer: opts.maxBytes }) });
+      return { code: r.exitCode ?? -1, stdout: r.stdout.toString(), stderr: r.stderr.toString(), overflow: r.exitedDueToMaxBuffer === true, stdoutBytes: r.stdout.length, boundBytes: opts?.maxBytes };
+    };
+    const sh = (args: string[]): string => {
+      const r = git(args);
+      if (r.code !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
+      return r.stdout.trim();
+    };
+    const write = (root: string, files: Record<string, string>): void => {
+      for (const [name, content] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, name)), { recursive: true });
+        writeFileSync(join(root, name), content);
+      }
+    };
+    const RECORD = "---\ntype: fixed\nbump: patch\ntickets: [SMD-9]\nmigrations: []\n---\n\n## Changelog\n\nThe thing changed (SMD-9).\n\n## Record\n\nThe thing changed (SMD-9)\n";
+    const INSTALL_SEED: Record<string, string> = {
+      [WORKFLOW]: "jobs:\n  checks:\n    steps:\n      - name: Install the package's pinned packages\n        working-directory: pkg\n        run: bun install --frozen-lockfile\n",
+      "pkg/package.json": "{}\n",
+      "pkg/bun.lock": "{}\n",
+    };
+
+    type World = { gh: string; bare: string; main0: string; main1: string; startHead: string; state: string; pubDir: string };
+    /**
+     * GitHub's repository: `main` at main0, the PR's branch one commit over it (the first run's, its change record among
+     * it, and `startSeed`), and `main` moved on to main1 (`mainSeed`; null leaves it at main0). The runner's bare
+     * repository holds main0 as `main`, and the branch unless `bareHasBranch` is false. The published run's record names
+     * the PR, the claim and the head, with `rounds`.
+     */
+    const world = (o: { startSeed?: Record<string, string>; mainSeed?: Record<string, string> | null; bareHasBranch?: boolean; rounds?: ReworkRound[] } = {}): World => {
+      const id = `w${seq++}`;
+      const gh = join(fixture, `${id}-gh.git`);
+      sh(["init", "-q", "--bare", gh]);
+      const work = join(fixture, `${id}-work`);
+      sh(["clone", "-q", gh, work]);
+      write(work, { "README.md": "base\n", ...INSTALL_SEED });
+      sh(["-C", work, "add", "-A"]);
+      sh(["-C", work, "commit", "-q", "-m", "base"]);
+      sh(["-C", work, "push", "-q", "origin", "HEAD:refs/heads/main"]);
+      const main0 = sh(["-C", work, "rev-parse", "HEAD"]);
+      sh(["-C", work, "switch", "-q", "-c", BRANCH]);
+      write(work, { "f.txt": "the first run's\n", "changes/smd-9.md": RECORD, ...o.startSeed });
+      sh(["-C", work, "add", "-A"]);
+      sh(["-C", work, "commit", "-q", "-m", "[core] the first run (SMD-9)"]);
+      sh(["-C", work, "push", "-q", "origin", BRANCH]);
+      const startHead = sh(["-C", work, "rev-parse", "HEAD"]);
+      let main1 = main0;
+      if (o.mainSeed !== null) {
+        sh(["-C", work, "switch", "-q", "--detach", main0]);
+        write(work, { "m.txt": "main moved\n", ...o.mainSeed });
+        sh(["-C", work, "add", "-A"]);
+        sh(["-C", work, "commit", "-q", "-m", "main moves"]);
+        sh(["-C", work, "push", "-q", "origin", "HEAD:refs/heads/main"]);
+        main1 = sh(["-C", work, "rev-parse", "HEAD"]);
+      }
+      rmSync(work, { recursive: true, force: true });
+      const bare = join(fixture, `${id}.git`);
+      sh(["init", "-q", "--bare", bare]);
+      sh(["-C", bare, "fetch", "-q", "--no-tags", gh, `${main0}:refs/heads/main`]);
+      if (o.bareHasBranch !== false) sh(["-C", bare, "fetch", "-q", "--no-tags", gh, `refs/heads/${BRANCH}:refs/heads/${BRANCH}`]);
+      writeFileSync(join(bare, RUNNER_MADE), "made or swept by the agent runner (SMD-4574)\n");
+      const state = mkdtempSync(join(fixture, `${id}-state-`));
+      startRecord(state, { run: PUBLISHED, ticket: TICKET.identifier, base: main0, branch: BRANCH });
+      const pubDir = runDir(state, PUBLISHED);
+      updateRecord(pubDir, (r) => {
+        r.claimId = CLAIM;
+        r.pr = 12;
+        r.head = startHead;
+        r.step = "publish";
+        if (o.rounds) r.rounds = o.rounds;
+      });
+      return { gh, bare, main0, main1, startHead, state, pubDir };
+    };
+
+    /** Push a commit onto GitHub's `main` (its files over main1), as a merge elsewhere does while a round works. */
+    const moveMain = (w: World, files: Record<string, string>): string => {
+      const work = join(fixture, `w${seq++}-move`);
+      sh(["clone", "-q", "--branch", "main", w.gh, work]);
+      write(work, files);
+      sh(["-C", work, "add", "-A"]);
+      sh(["-C", work, "commit", "-q", "-m", "main moves again"]);
+      sh(["-C", work, "push", "-q", "origin", "HEAD:refs/heads/main"]);
+      const at = sh(["-C", work, "rev-parse", "HEAD"]);
+      rmSync(work, { recursive: true, force: true });
+      return at;
+    };
+
+    type Ctx = { root: string; bundlePath: string; w: World };
+    /** A worker that commits `files` on the clone's branch, as the bot (the clone's identity), and writes its bundle. */
+    const commits = (files: Record<string, string>, remove: string[] = []) => ({ root, bundlePath }: Ctx): void => {
+      write(root, files);
+      for (const p of remove) sh(["-C", root, "rm", "-q", p]);
+      sh(["-C", root, "add", "-A"]);
+      sh(["-C", root, "commit", "-q", "-m", "[core] rework the thing (SMD-9)"]);
+      sh(["-C", root, "bundle", "create", "-q", bundlePath, BRANCH]);
+    };
+    const ADDRESSED = commits({ "f.txt": "the thing changed\n" });
+    const RESUMED = commits({ "g.txt": "the findings addressed\n" });
+
+    type Opts = {
+      w?: World;
+      items?: FeedbackItem[];
+      worker?: (ctx: Ctx) => void;
+      workerReport?: string;
+      /** The resumed worker's report, where it differs from the first session's. */
+      resumeReport?: string;
+      /** The worker's first session's outcome, made over the one the stub gives (an API error, say). */
+      workerOut?: (out: SessionOutcome) => SessionOutcome;
+      resume?: (ctx: Ctx) => void;
+      /** The review's first report, given its answer code; by default every item addressed. */
+      review?: (code: string) => string;
+      /** The review's first read stopped by its turn limit, its report as `review` gives it. */
+      reviewLimit?: boolean;
+      /** The review's second read, given its code and brief; by default every F addressed. */
+      second?: (code: string, prompt: string) => string;
+      branchHead?: RoundDeps["github"]["branchHead"];
+      fetchCommit?: RoundDeps["github"]["fetchCommit"];
+      /** Each read of `main` in turn: a value stands in for the read; undefined reads GitHub's repository. */
+      mainReads?: (((w: World) => MainRead) | undefined)[];
+      /** Called as each read of `main` starts, with its number from 1. */
+      beforeMain?: (call: number, w: World) => void;
+      wrapSpawn?: (g: GitSpawn) => GitSpawn;
+      /** The run's own git, wrapped: a git that fails or lies on some reads (review pass 4). */
+      gitWrap?: (g: typeof git) => typeof git;
+      /** Read during the worker session, with the published run's record as it is then. */
+      duringWorker?: (pub: RunRecord, ctx: Ctx) => void;
+      /** The run's own `RunInput.claimId`, which a round's record must never keep. */
+      claimId?: string | null;
+      startHead?: string;
+      noRound?: boolean;
+    };
+
+    const scenario = async (o: Opts = {}) => {
+      const w = o.w ?? world();
+      const items = o.items ?? ITEMS;
+      const log: string[] = [];
+      let mains = 0;
+      const github: RoundDeps["github"] = {
+        async branchHead(branch) {
+          log.push("branchHead");
+          if (o.branchHead) return o.branchHead(branch);
+          const r = git(["-C", w.gh, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
+          return { ok: true, sha: r.code === 0 ? r.stdout.trim() : null };
+        },
+        async fetchCommit(sha) {
+          log.push("fetchCommit");
+          if (o.fetchCommit) return o.fetchCommit(sha);
+          const r = git(["-C", w.bare, "fetch", "-q", "--no-tags", w.gh, sha]);
+          if (r.code !== 0) return { ok: false, detail: r.stderr };
+          return git(["-C", w.bare, "rev-parse", "FETCH_HEAD"]).stdout.trim() === sha ? { ok: true } : { ok: false, final: true, detail: "FETCH_HEAD is another commit" };
+        },
+        async fetchMain() {
+          const call = ++mains;
+          log.push(`fetchMain${call}`);
+          o.beforeMain?.(call, w);
+          const forced = o.mainReads?.[call - 1];
+          if (forced) return forced(w);
+          const r = git(["-C", w.bare, "fetch", "-q", "--no-tags", w.gh, "refs/heads/main"]);
+          if (r.code !== 0) return { ok: false, detail: r.stderr };
+          const sha = git(["-C", w.bare, "rev-parse", "FETCH_HEAD"]).stdout.trim();
+          const kept = git(["-C", w.bare, "update-ref", "--no-deref", "refs/runner/github-main", sha]);
+          return { ok: true, sha, kept: kept.code === 0 };
+        },
+      };
+      const home = mkdtempSync(join(fixture, "home-"));
+      const workerTmp = mkdtempSync(join(fixture, "wtmp-"));
+      const bundlePath = join(workerTmp, "branch.bundle");
+      const installs: { head: string; npmrc: boolean }[] = [];
+      const workerPrompts: string[] = [];
+      const reviewPrompts: string[] = [];
+      const reviewAt: { head: string; holdsWorker: boolean }[] = [];
+      const sessions: string[] = [];
+      let mainNowCalls = 0;
+      const install: InstallRun = async (d) => {
+        const root = dirname(d);
+        installs.push({ head: git(["-C", root, "rev-parse", "HEAD"]).stdout.trim(), npmrc: existsSync(join(root, ".npmrc")) });
+        return { code: 0, timedOut: false, output: "1 package installed" };
+      };
+      const runWorker: RunSession = async (req: SessionRequest) => {
+        sessions.push(req.resume ? "resume" : "worker");
+        workerPrompts.push(req.prompt);
+        const ctx = { root: req.root, bundlePath, w };
+        o.duringWorker?.(readRecord(w.pubDir), ctx);
+        (req.resume ? o.resume ?? RESUMED : o.worker ?? ADDRESSED)(ctx);
+        const out = outcome((req.resume ? o.resumeReport : undefined) ?? o.workerReport ?? WORKED, "worker-1", req.resume ? 3 : 2);
+        return !req.resume && o.workerOut ? o.workerOut(out) : out;
+      };
+      const runReview: RunSession = async (req: SessionRequest) => {
+        sessions.push(req.resume ? "second" : "review");
+        reviewPrompts.push(req.prompt);
+        const code = /answer code for this read is (R[0-9a-f]{10})\b/.exec(req.prompt)?.[1] ?? "(no code)";
+        if (req.resume === undefined) {
+          // Read now, while the checkout is there: the worker's head is the bare branch's, imported before the review.
+          const worker = git(["-C", w.bare, "rev-parse", refOf(BRANCH)]).stdout.trim();
+          reviewAt.push({ head: git(["-C", req.root, "rev-parse", "HEAD"]).stdout.trim(), holdsWorker: git(["-C", req.root, "cat-file", "-e", `${worker}^{commit}`]).code === 0 });
+          const said = outcome(o.review ? o.review(code) : items.map((_, i) => `${code} R${i + 1}: addressed`).join("\n"), "review-1", 0.5);
+          return o.reviewLimit && said.result ? { ...said, result: { ...said.result, subtype: "error_max_turns", isError: true } } : said;
+        }
+        const all = [...req.prompt.matchAll(/^F(\d+)\. /gm)].map((m) => `${code} F${m[1]}: addressed`).join("\n");
+        return outcome(o.second ? o.second(code, req.prompt) : all, "review-1", 0.8);
+      };
+      const suitesSeam: RunDeps["suites"] = async (req) => {
+        mkdirSync(join(req.checkout, "server-portable"), { recursive: true });
+        mkdirSync(req.installCheckout, { recursive: true });
+        log.push(`suites at ${req.base}`);
+        return { kind: "ran", results: req.suites.map((x) => ({ suite: suitePath(x), ok: true, ms: 1, note: null, tail: "PASS" })) };
+      };
+      const deps: RunDeps = {
+        git: o.gitWrap ? o.gitWrap(git) : git,
+        install,
+        suites: suitesSeam,
+        runWorker,
+        runReview,
+        workerTmp,
+        commitlint: () => ({ ok: true, problems: [] }),
+        scanSecrets: () => [],
+        hostPaths: [],
+        hostUser: null,
+        hostNames: [],
+        // A first run's read of `main` (SMD-5306): a round must never call it (`ontoMain`).
+        mainNow: async () => {
+          mainNowCalls++;
+          return { ok: false, detail: "a round never reads main this way" };
+        },
+        round: { github, gitSpawn: o.wrapSpawn ? o.wrapSpawn(realGitSpawn) : realGitSpawn, home },
+        now: () => new Date(),
+      };
+      const result: RunResult = await run({
+        state: w.state,
+        ticket: TICKET,
+        base: w.main0,
+        claimId: o.claimId === undefined ? "the run's own claim, which a round's record never keeps" : o.claimId,
+        bareRepo: w.bare,
+        bot: BOT,
+        sizeCapBytes: 1_000_000,
+        limits: LIMITS,
+        deps,
+        ...(o.noRound ? {} : { round: { published: PUBLISHED, pr: 12, branch: BRANCH, claimId: CLAIM, startHead: o.startHead ?? w.startHead, readAt: "2026-12-22T10:00:00.000Z", items } }),
+      });
+      const pub = readRecord(w.pubDir);
+      const entry = (pub.rounds ?? []).at(-1);
+      return { w, result, record: result.record, pub, entry, log, installs, workerPrompts, reviewPrompts, reviewAt, sessions, mainNowCalls: () => mainNowCalls };
+    };
+    const note = (r: RunRecord, s: string): boolean => r.notes.some((n) => n.includes(s));
+    const fate = (r: RunRecord): string => reportOf(r, { trees: [], token: "none" }, null, new Date()).fate;
+    const descends = (w: World, from: string, to: string): boolean => git(["-C", w.bare, "merge-base", "--is-ancestor", from, to]).code === 0;
+
+    await section("a round that passes: its record, its entry, its base, its clone, its review and its gate (SMD-5327 PR 2c-1)", async () => {
+      let seen: ReworkRound | undefined;
+      const s = await scenario({ duringWorker: (pub) => { seen = (pub.rounds ?? []).at(-1); } });
+      const own = s.record;
+      const merged = own.round?.merged ?? "";
+      ok(s.result.outcome === null && s.result.gatePassed && s.result.publishable === null && s.result.round?.pushable !== null && s.result.round?.pushable !== undefined, `the round passes its gate and hands a pushable result, never a first run's publishable (${s.result.outcome}, ${own.notes.at(-1)})`);
+      ok(own.round?.n === 1 && own.round.published === PUBLISHED && own.round.pr === 12 && own.round.claimId === CLAIM && own.round.startHead === s.w.startHead && own.round.main === s.w.main1 && own.pr === null && own.claimId === null, "its own record is the round's: round 1 of the published run on PR 12 from the head the runner last pushed, `main` as read; its own pr and claimId null, the run's claimId given notwithstanding");
+      ok(seen?.n === 1 && seen.run === own.run && seen.sessionStarted === true && seen.pushedHead === null && seen.readAt === "2026-12-22T10:00:00.000Z" && seen.endedAt === undefined, "the worker, during its session, sees its round's entry in the published run's record already marked started, its read time the round's, no head and no end");
+      ok(s.entry?.run === own.run && s.entry.endedAt === undefined && s.entry.sessionStarted === true && own.outcome === null && own.step === "gate", "a round that passed leaves its entry open and its record at the gate with no outcome, for its push (PR 2c-3)");
+      ok(merged !== "" && own.base === merged && git(["-C", s.w.bare, "rev-parse", `${merged}^1`]).stdout.trim() === s.w.startHead && git(["-C", s.w.bare, "rev-parse", `${merged}^2`]).stdout.trim() === s.w.main1, "the round's base is the merge of GitHub's main into the PR's head, the head its first parent and main its second, the record's base");
+      const p = s.result.round?.pushable;
+      ok(p !== null && p !== undefined && p.startHead === s.w.startHead && p.ciBase === s.w.main1 && p.base === merged && descends(s.w, s.w.startHead, p.head) && descends(s.w, merged, p.head), "the pushable head descends from the head the round started from and from its base: no commit put on main (no `ontoMain`)");
+      ok(s.mainNowCalls() === 0 && s.log.join() === `branchHead,fetchCommit,fetchMain1,fetchMain2,suites at ${s.w.main1}`, `GitHub read in order, main twice (the base, step 7), a first run's read of main never; the suites install at the main the round merged (${s.log.join()})`);
+      ok(s.installs.length === 1 && s.installs[0].head === s.w.main1 && s.reviewAt[0]?.head === merged && s.reviewAt[0].holdsWorker === false, "the install ran in the clone at the main the round merged (GitHub's, not the bare repository's lagging one: review pass 3); the review's checkout is at the round's base, holding none of the worker's commits");
+      ok(p !== undefined && p !== null && p.items.length === 3 && p.items.every((x) => x.addressed && x.answered) && p.stray.length === 0 && p.resume === "none" && own.review?.read === "none", "every item answered addressed: no finding, no resume, the items so in the result");
+      ok(s.workerPrompts[0]?.includes("# This round: rework on draft PR #12") && s.workerPrompts[0].includes(`work under claim ${CLAIM}`) && s.workerPrompts[0].includes(`It is checked out at ${merged} on the branch ${BRANCH}`) && s.reviewPrompts[0]?.includes("You are a review session for a rework round"), "the worker's brief is the round's, at its base, under the published run's claim; the review's is the round's");
+      ok(fate(own) === "round pushable", `its report's fate: round pushable (${fate(own)})`);
+    });
+
+    await section("the round's number is past every entry's, an `again` round's among them", async () => {
+      const again: ReworkRound = { n: 1, run: "2026-12-21T10-00-00-000Z", readAt: "2026-12-21T09:00:00.000Z", sessionStarted: true, pushedHead: null, endedAt: "2026-12-21T11:00:00.000Z", ended: "agent-rework added again", again: true };
+      // Caught here, so a number taken wrongly fails this row, not the section (review pass 1's mutant run).
+      let threw = "";
+      const s = await scenario({ w: world({ rounds: [again] }) }).catch((e: unknown) => { threw = String((e as Error)?.message ?? e); return undefined; });
+      ok(s !== undefined && s.record.round?.n === 2 && s.entry?.n === 2 && s.pub.rounds?.length === 2 && s.pub.rounds[0].again === true, `an \`again\` round 1, counted toward no cap, still takes its number: this round is 2 (${s?.record.round?.n ?? threw.slice(0, 120)})`);
+      ok(s?.workerPrompts[0]?.includes("This is rework round 2."), "and its brief says round 2");
+    });
+
+    await section("the round's own record holds `round` from its first write; a start that doesn't match the published record writes nothing", async () => {
+      const w = world();
+      chmodSync(w.pubDir, 0o500);
+      let threw = "";
+      try {
+        await scenario({ w });
+      } catch (e) {
+        threw = String((e as Error)?.message ?? e);
+      } finally {
+        chmodSync(w.pubDir, 0o700);
+      }
+      const own = readdirSync(runsDir(w.state)).filter((n) => n !== PUBLISHED);
+      const rec = own.length === 1 ? readRecord(runDir(w.state, own[0])) : null;
+      ok(threw !== "" && rec !== null && rec.round?.n === 1 && rec.round.startHead === w.startHead && rec.pr === null && rec.claimId === null && rec.step === "prepare" && rec.notes.length === 0, `the entry's write failing, the run throws with its own record as first written: it already says it is round 1, with no PR or claim of its own (${threw.slice(0, 80)})`);
+      const v = world();
+      let refused = "";
+      try {
+        await scenario({ w: v, startHead: v.main0 });
+      } catch (e) {
+        refused = String((e as Error)?.message ?? e);
+      }
+      ok(refused.includes("the head the runner last pushed is") && readdirSync(runsDir(v.state)).join() === PUBLISHED && readRecord(v.pubDir).rounds === undefined, "a head that isn't the one the runner last pushed throws before any write: no record of the round, no entry");
+      const open: ReworkRound = { n: 1, run: "2026-12-21T10-00-00-000Z", readAt: "2026-12-21T09:00:00.000Z", sessionStarted: true, pushedHead: null };
+      const u = world({ rounds: [open] });
+      let held = "";
+      try {
+        await scenario({ w: u });
+      } catch (e) {
+        held = String((e as Error)?.message ?? e);
+      }
+      ok(held.includes("its round 1 hasn't ended") && readdirSync(runsDir(u.state)).join() === PUBLISHED && readRecord(u.pubDir).rounds?.length === 1, "an earlier round's entry still open (one step 0 hasn't settled) throws before any write");
+    });
+
+    await section("a published record the round wasn't taken on throws before any write, naming what differs (review pass 1)", async () => {
+      const refused = async (what: string, plant: (r: RunRecord) => void, says: string): Promise<void> => {
+        const v = world();
+        updateRecord(v.pubDir, plant);
+        const before = JSON.stringify(readRecord(v.pubDir).rounds);
+        let threw = "";
+        try {
+          await scenario({ w: v });
+        } catch (e) {
+          threw = String((e as Error)?.message ?? e);
+        }
+        ok(threw.includes(says) && readdirSync(runsDir(v.state)).join() === PUBLISHED && JSON.stringify(readRecord(v.pubDir).rounds) === before, `${what}: refused before any write, no record of the round, no entry (${threw.slice(0, 120)})`);
+      };
+      await refused("the record a round's own", (r) => { r.round = { n: 1, published: "2026-12-19T10-00-00-000Z", pr: 12, claimId: CLAIM, startHead: r.head ?? "", main: null, merged: null }; }, "that record is a round's own");
+      await refused("of another ticket", (r) => { r.ticket = "SMD-8"; }, "that record is of SMD-8, not SMD-9");
+      await refused("settled", (r) => { r.outcome = "work-failure"; }, "that record is settled (work-failure)");
+      await refused("naming another PR", (r) => { r.pr = 13; }, "that record names PR 13, not 12");
+      await refused("naming another branch", (r) => { r.branch = "agent/smd-9-another"; }, "that record names the branch agent/smd-9-another");
+      await refused("naming another claim", (r) => { r.claimId = "99999999-2222-3333-4444-555555555555"; }, "that record names another claim");
+      await refused("its rounds unreadable", (r) => { r.rounds = [{ n: 0, run: "x", readAt: "2026-12-21T09:00:00.000Z", sessionStarted: false, pushedHead: null, endedAt: "2026-12-21T10:00:00.000Z" }]; }, "its rounds can't be read");
+      const w = world({ rounds: [{ n: 1, run: "2026-12-21T10-00-00-000Z", readAt: "2026-12-21T09:00:00.000Z", sessionStarted: true, pushedHead: null, endedAt: "2026-12-21T11:00:00.000Z" }] });
+      let moved = "";
+      try {
+        addRoundEntry(w.pubDir, { n: 1, run: "2026-12-22T10-00-00-000Z", readAt: "2026-12-22T10:00:00.000Z", sessionStarted: false, pushedHead: null });
+      } catch (e) {
+        moved = String((e as Error)?.message ?? e);
+      }
+      ok(moved.includes("the record's rounds moved to 1") && readRecord(w.pubDir).rounds?.length === 1, `an entry whose number another took meanwhile is refused, nothing added (${moved.slice(0, 100)})`);
+    });
+
+    await section("ends before any session: each writes its entry's end, then its record's outcome; none starts a session", async () => {
+      const moved = world();
+      sh(["-C", moved.gh, "update-ref", `refs/heads/${BRANCH}`, moved.main1]);
+      const pushed = await scenario({ w: moved });
+      ok(pushed.result.outcome === "work-failure" && pushed.log.join() === "branchHead" && pushed.sessions.length === 0 && note(pushed.record, "someone pushed to it"), `the PR's branch at another commit on GitHub: ended short before any fetch or session (${pushed.log.join()})`);
+      ok(pushed.entry?.endedAt !== undefined && pushed.entry.ended?.includes("someone pushed to it") && pushed.entry.sessionStarted === false && pushed.record.endedAt !== null, "its entry ended in the runner's words, its session never started; its record has its end");
+      ok(fate(pushed.record) === "round ended short", `its report's fate: round ended short (${fate(pushed.record)})`);
+      const unread = await scenario({ branchHead: async () => ({ ok: false, detail: "GitHub didn't answer" }) });
+      ok(unread.result.outcome === "env-failure" && unread.entry?.sessionStarted === false && unread.entry.endedAt !== undefined && fate(unread.record) === "round environment end", "the branch's read failing: an environment end, its entry ended unstarted; its report's fate: round environment end");
+      const notKept = await scenario({ mainReads: [(w) => ({ ok: true, sha: w.main1, kept: false, detail: "a stale lock" })] });
+      ok(notKept.result.outcome === "env-failure" && notKept.sessions.length === 0 && notKept.record.round?.main === null && notKept.record.round.merged === null && note(notKept.record, "wasn't kept as the runner's ref"), "main read but not kept as the runner's ref: an environment end before the merge, its main unwritten");
+      const failedMain = await scenario({ mainReads: [() => ({ ok: false, detail: "GitHub didn't answer" })] });
+      ok(failedMain.result.outcome === "env-failure" && failedMain.sessions.length === 0, "main not read: an environment end");
+      const conflict = await scenario({ w: world({ mainSeed: { "f.txt": "main's own line\n" } }) });
+      ok(conflict.result.outcome === "work-failure" && conflict.sessions.length === 0 && note(conflict.record, "conflicts with the PR's head") && note(conflict.record, "f.txt") && conflict.record.round?.main === conflict.w.main1 && conflict.record.round.merged === null && conflict.entry?.outcome === "work-failure", "a merge that conflicts ends short before any session, naming the path; main written, no merge; its entry names the outcome (review pass 2)");
+      let guardThrew = "";
+      const refusedItem = await scenario({ items: [ITEMS[0], item("See the image.", { html: null })] }).catch((e: unknown) => { guardThrew = String((e as Error)?.message ?? e); return undefined; });
+      ok(refusedItem !== undefined && refusedItem.result.outcome === "work-failure" && refusedItem.log.length === 0 && refusedItem.sessions.length === 0 && note(refusedItem.record, "the maintainer's feedback R2 has no HTML"), `an item the brief refuses ends the round before anything is fetched and before any session, naming it (the guard)${guardThrew ? `: it threw (${guardThrew.slice(0, 120)})` : ""}`);
+    });
+
+    await section("the head's fetch and the branch's move: a fetch failing for good ends short; the move is made only from the head (review pass 1)", async () => {
+      const final = await scenario({ fetchCommit: async () => ({ ok: false, final: true, detail: "no such commit on GitHub" }) });
+      ok(final.result.outcome === "work-failure" && final.sessions.length === 0 && note(final.record, "couldn't be fetched") && final.entry?.endedAt !== undefined, "a fetch of the head that fails for good: ended short before any session");
+      const passing = await scenario({ fetchCommit: async () => ({ ok: false, detail: "GitHub didn't answer" }) });
+      ok(passing.result.outcome === "env-failure" && passing.sessions.length === 0 && note(passing.record, "couldn't be fetched"), "one that may mend: an environment end");
+      let other = "";
+      const raced = await scenario({
+        beforeMain: (call, w) => {
+          if (call !== 1) return;
+          // Something else moves the bare branch between the head's hold and the move to the merge.
+          other = w.main0;
+          sh(["-C", w.bare, "update-ref", "--no-deref", refOf(BRANCH), w.main0]);
+        },
+      });
+      const at = git(["-C", raced.w.bare, "rev-parse", refOf(BRANCH)]).stdout.trim();
+      ok(raced.result.outcome === "env-failure" && raced.sessions.length === 0 && note(raced.record, "couldn't be moved to the round's merge") && at === other, `the bare branch moved meanwhile: the move to the merge refused (compare and swap on the head), an environment end, the branch left where it was moved (${raced.record.notes.at(-1)?.slice(0, 100)})`);
+    });
+
+    await section("Anthropic not answering before the worker's first tool call counts the round neither toward the cap nor against the day's runs (review pass 1)", async () => {
+      const outage = (calls: SessionOutcome["calls"]) => (out: SessionOutcome): SessionOutcome => ({ ...out, report: "API Error: 529 overloaded", calls, result: out.result && { ...out.result, isError: true, terminalReason: "api_error", apiErrorStatus: 529, totalCostUsd: 0 } });
+      const w = world();
+      const first = await scenario({ w, worker: () => {}, workerOut: outage([]) });
+      const second = await scenario({ w, worker: () => {}, workerOut: outage([]) });
+      const pub = readRecord(w.pubDir);
+      ok(first.result.outcome === "env-failure" && second.result.outcome === "env-failure" && second.record.round?.n === 2 && note(second.record, "before its first tool call"), "two rounds the API left unanswered before any tool call: environment ends, the second round 2");
+      ok(pub.rounds?.length === 2 && pub.rounds.every((x) => x.sessionStarted === false && x.endedAt !== undefined) && readRounds(pub).counted.length === 0, "their entries ended, neither marked started: no round counted toward the PR's cap");
+      const day = dayUse(w.state, new Date());
+      ok(day.ok && !day.use.runs.includes(first.record.run) && !day.use.runs.includes(second.record.run) && first.record.sessions[0]?.unansweredBeforeCall === true, `nor against the day's runs, their sessions so marked (${day.ok ? day.use.runs.join() : day.problem})`);
+      const called = await scenario({ w, worker: () => {}, workerOut: outage([{ id: "t0", name: "Bash", input: {} }]) });
+      const after = readRecord(w.pubDir);
+      const day2 = dayUse(w.state, new Date());
+      ok(called.result.outcome === "work-failure" && after.rounds?.at(-1)?.sessionStarted === true && readRounds(after).counted.length === 1 && day2.ok && day2.use.runs.includes(called.record.run), "a worker that made a call, then the API failed: a work failure, counted toward the cap and the day's runs");
+    });
+
+    await section("the round's base is held: the PR's head under its ref through a sweep, and the merge checked again as the clone takes it", async () => {
+      const w = world({ bareHasBranch: false });
+      const swept = await scenario({
+        w,
+        beforeMain: (call) => {
+          if (call !== 1) return;
+          writeFileSync(join(w.bare, SWEEP_PENDING), "a sweep\n");
+          // Ten seconds on, so the sweep's prune takes objects written now too.
+          const r = sweepBareRepo(git, w.bare, true, Date.now() + 10_000);
+          if (!r.ok) throw new Error(`the sweep failed: ${r.problem}`);
+        },
+      });
+      ok(swept.result.round?.pushable && git(["-C", w.bare, "cat-file", "-e", `${w.startHead}^{commit}`]).code === 0, `a sweep between the head's fetch and the merge keeps the head (held as ${refOf(BRANCH)}): the round goes on (${swept.result.outcome}, ${swept.record.notes.at(-1)?.slice(0, 120)})`);
+      let reads = 0;
+      const forged = await scenario({
+        wrapSpawn: (g) => async (argv, env) => {
+          const out = await g(argv, env);
+          const at = argv.indexOf("cat-file");
+          if (at >= 0 && argv[at + 1] === "commit" && ++reads === 2) return { ...out, stdout: out.stdout.replace("\nauthor ", "\ngpgsig forged\nauthor ") };
+          return out;
+        },
+      });
+      ok(reads === 2 && forged.result.outcome === "work-failure" && forged.sessions.length === 0 && note(forged.record, "is not the runner's merge"), "the base, read as the clone takes it, held to the runner's merge: one that isn't (a signature in its header) ends short before any session");
+    });
+
+    await section("the clone installs from main's tree alone, then takes the base", async () => {
+      const s = await scenario({ w: world({ startSeed: { ".npmrc": "registry=https://registry.invalid/\n" } }), duringWorker: (_pub, ctx) => { if (!existsSync(join(ctx.root, ".npmrc"))) throw new Error("the worker's clone isn't at the round's base"); } });
+      ok(s.installs.length === 1 && s.installs[0].npmrc === false && s.installs[0].head === s.w.main1 && s.result.round?.pushable, "an `.npmrc` on the PR's branch: unseen by the install, at the main the round merged; the worker's clone holds it, at the round's base");
+      // The bare repository's main lags GitHub's (the checkout's origin/main), and GitHub's changed a lockfile and added
+      // an install directory: the prepare installs at the main the round merged, as the suites do (review pass 3).
+      const lagging = world({ mainSeed: { [WORKFLOW]: `${INSTALL_SEED[WORKFLOW]}      - name: Install the second package\n        working-directory: pkg2\n        run: bun install --frozen-lockfile\n`, "pkg/bun.lock": "{ \"lockfileVersion\": 1 }\n", "pkg2/package.json": "{}\n", "pkg2/bun.lock": "{}\n" } });
+      const lag = await scenario({ w: lagging });
+      const bareMain = git(["-C", lagging.bare, "rev-parse", "refs/heads/main"]).stdout.trim();
+      ok(bareMain === lagging.main0 && lag.installs.length === 2 && lag.installs.every((x) => x.head === lagging.main1) && JSON.stringify(lag.record.packages?.installed) === JSON.stringify(["pkg", "pkg2"]) && lag.log.includes(`suites at ${lagging.main1}`) && lag.result.round?.pushable, `the bare repository's main behind GitHub's: the prepare installs at the main the round merged, both directories it names, as the suites install there (${JSON.stringify(lag.record.packages?.installed)}, ${lag.result.outcome}, ${lag.record.notes.at(-1)?.slice(0, 100)})`);
+    });
+
+    await section("the review: no answer code resumes nothing; open, unanswered and new resume once, the second read labelled F", async () => {
+      const none = await scenario({ review: () => "I could not review this." });
+      ok(none.sessions.join() === "worker,review" && none.record.review?.read === "unparsed" && none.record.review.open >= 3 && note(none.record, "every feedback item is listed open, unanswered") && none.result.round?.pushable?.resume === "none", `a report with no line its code starts: the worker not resumed, every item listed open (${none.sessions.join()})`);
+      const limited = await scenario({ reviewLimit: true, review: (c) => ITEMS.map((_, i) => `${c} R${i + 1}: addressed`).join("\n") });
+      ok(limited.sessions.join() === "worker,review" && limited.record.review?.read === "unfinished" && limited.result.round?.pushable?.items.every((x) => !x.answered), "a review its limit stopped: its coded lines read as no answer, every item unanswered, the worker not resumed");
+      const empty = await scenario({ review: () => "" });
+      ok(empty.sessions.join() === "worker,review" && empty.record.review?.read === "empty", "an empty report: likewise, recorded empty");
+      const mixed = await scenario({ review: (c) => `${c} R1: addressed\n${c} R2: open — the bound has no test\n${c} new: the helper's caller still uses the old name\n${c} R7: addressed` });
+      const resume = mixed.workerPrompts[1] ?? "";
+      const second = mixed.reviewPrompts[1] ?? "";
+      ok(mixed.sessions.join() === "worker,review,resume,second", `open, unanswered and new: the worker resumed once, the review read again once (${mixed.sessions.join()})`);
+      ok(resume.includes("R2 (the maintainer's comment): Add a test for the bound. — the review's answer: open — the bound has no test") && resume.includes("R3 (the maintainer's comment): Say why in the record. — the review left it unanswered") && resume.includes("a new problem the review found: the helper's caller still uses the old name") && !resume.includes("Rename the helper."), "the resume's findings: R2 open with the review's words, R3 unanswered, the new problem; R1, addressed, not among them");
+      ok(/^F1\. R2 /m.test(second) && /^F2\. R3 /m.test(second) && /^F3\. a new problem/m.test(second) && !/^R\d+\. /m.test(second), "the second read is labelled F1 to F3, over the findings, never R");
+      const p = mixed.result.round?.pushable;
+      ok(p?.resume === "taken" && p.items[0].addressed && p.items[1].answered && p.items[1].answer.includes("no test") && !p.items[2].answered && p.stray.join() === "R7: addressed" && mixed.record.review?.findings === 3 && note(mixed.record, "1 answer(s) past the last item kept apart"), "the result keeps each item's first answer, the answer past the last item apart (stray), resuming nothing; the record counts three findings");
+      ok(p !== undefined && p !== null && p.items.every((x) => x.addressed && x.second === "") && p.openFindings.length === 0 && p.addressed.length === 3, "the second read addressing every finding: each item addressed in the result, as `addressed` and `openFindings` have it (review pass 1)");
+      const half = await scenario({ review: (c) => `${c} R1: addressed\n${c} R2: open — the bound has no test\n${c} new: the helper's caller still uses the old name`, second: (c) => `${c} F1: open — still no test of the bound\n${c} F2: addressed\n${c} F3: addressed` });
+      const h = half.result.round?.pushable;
+      ok(h?.resume === "taken" && h.items[0].addressed && !h.items[1].addressed && h.items[1].answer.includes("the bound has no test") && h.items[1].second.includes("still no test of the bound") && h.items[2].addressed && h.items[2].second === "" && h.openFindings.length === 1 && h.openFindings[0].includes("R2") && h.addressed.length === 2, `the second read leaving one item open: that item open with both reads' words, the rest addressed, as \`openFindings\` (one, R2) and \`addressed\` (two) say (${h?.openFindings.length})`);
+      // A coded report with no line in the form (review pass 1): read as unparsed, its text listed open, no resume.
+      for (const [what, said] of [["the way out after the code", "I could not review this: the diff is empty."], ["`no findings`, a first run's form", "no findings"]] as const) {
+        const coded = await scenario({ review: (c) => `${c} ${said}` });
+        const cp = coded.result.round?.pushable;
+        ok(coded.sessions.join() === "worker,review" && coded.record.review?.read === "unparsed" && note(coded.record, "answer no item within the list") && cp?.resume === "none" && cp.items.every((x) => !x.answered && !x.addressed) && cp.openFindings.some((f) => f.includes("couldn't read as findings") && f.includes(said)), `a coded report in neither form (${what}): unparsed, its text listed open, every item open, the worker not resumed (${coded.sessions.join()})`);
+      }
+      const beside = await scenario({ review: (c) => `${c} R1: addressed\n${c} R2: addressed\n${c} R3: addressed\n${c} I also read the tests.` });
+      const bp = beside.result.round?.pushable;
+      ok(beside.sessions.join() === "worker,review" && beside.record.review?.read === "none" && bp?.items.every((x) => x.addressed) && bp.openFindings.join() === "A line of the review's report the runner couldn't read as a finding: I also read the tests." && note(beside.record, "neither an answer to an item nor a new problem"), "a coded line in neither form beside answers: kept, listed open, resuming nothing");
+      const mid = await scenario({ review: (c) => `I read it; my code was ${c} R1: addressed` });
+      ok(mid.record.review?.read === "unparsed" && note(mid.record, "has no line starting with the read's code") && mid.sessions.join() === "worker,review", "a code mid-sentence is no code: the report has no line its code starts");
+      // Coded lines that answer no item and name no problem are no report in the form (review pass 2): unparsed, its
+      // text listed open, no resume; an answer past the last item is still kept apart.
+      for (const [what, said, stray] of [["an answer past the last item alone", "R9: addressed", "R9: addressed"], ["`new: none` alone", "new: none", ""], ["an empty `new:` alone", "new:", ""]] as const) {
+        const lone = await scenario({ review: (c) => `${c} ${said}` });
+        const lp = lone.result.round?.pushable;
+        ok(lone.sessions.join() === "worker,review" && lone.record.review?.read === "unparsed" && lp?.resume === "none" && lp.items.every((x) => !x.answered) && lp.openFindings.some((f) => f.includes("couldn't read as findings")) && lp.stray.join() === stray, `a coded report of ${what}: unparsed, its text and every item listed open, the worker not resumed, stray ${stray ? "kept" : "empty"} (review pass 2; ${lone.sessions.join()}, ${lone.record.review?.read})`);
+      }
+      // A `new:` line is no answer to an item, whatever it says (review pass 4): `new: none identified`, past
+      // NOTHING_NEW, or a real problem alone is unparsed, its text listed open; beside answers, a problem is a finding.
+      const noneSaid = await scenario({ review: (c) => `${c} new: none identified` });
+      const np = noneSaid.result.round?.pushable;
+      ok(noneSaid.sessions.join() === "worker,review" && noneSaid.record.review?.read === "unparsed" && np?.resume === "none" && np.items.every((x) => !x.answered) && np.openFindings.some((f) => f.includes("couldn't read as findings") && f.includes("none identified")), `a coded report of \`new: none identified\` alone: unparsed, its text and every item listed open, the worker not resumed (review pass 4; ${noneSaid.sessions.join()}, ${noneSaid.record.review?.read})`);
+      const onlyNew = await scenario({ review: (c) => `${c} new: the helper leaks a handle` });
+      const op = onlyNew.result.round?.pushable;
+      ok(onlyNew.sessions.join() === "worker,review" && onlyNew.record.review?.read === "unparsed" && op?.resume === "none" && op.items.every((x) => !x.answered) && op.openFindings.some((f) => f.includes("couldn't read as findings") && f.includes("the helper leaks a handle")) && note(onlyNew.record, "answer no item within the list"), `a coded report of a real \`new:\` problem alone: unparsed, the problem listed open in its text, the worker not resumed (review pass 4; ${onlyNew.sessions.join()}, ${onlyNew.record.review?.read})`);
+      const withNew = await scenario({ review: (c) => `${c} R1: addressed\n${c} R2: addressed\n${c} R3: addressed\n${c} new: the helper leaks a handle` });
+      const wp = withNew.result.round?.pushable;
+      ok(withNew.sessions.join() === "worker,review,resume,second" && withNew.record.review?.read === "findings" && withNew.record.review.findings === 1 && wp?.resume === "taken" && wp.items.every((x) => x.addressed) && /^F1\. a new problem the review found: the helper leaks a handle/m.test(withNew.reviewPrompts[1] ?? ""), `answers beside a \`new:\` problem: in form, the problem the one finding, the worker resumed on it (review pass 4; ${withNew.sessions.join()}, ${withNew.record.review?.read})`);
+      // The second read's coded line in neither form is listed open, as the first read's are (review pass 2).
+      const said2 = await scenario({ review: (c) => `${c} R1: addressed\n${c} R2: open — the bound has no test\n${c} R3: addressed`, second: (c) => `${c} F1: addressed\n${c} the tests still fail on CI` });
+      const s2 = said2.result.round?.pushable;
+      ok(s2?.resume === "taken" && s2.items.every((x) => x.addressed) && s2.openFindings.join() === "A line of the review's second read the runner couldn't read as an answer: the tests still fail on CI" && said2.record.review?.open === 1 && note(said2.record, "1 line(s) starting with its code in neither form"), `a second read's coded line in neither form beside its answers: the resume taken, the line listed open, not lost (review pass 2; ${JSON.stringify(s2?.openFindings)})`);
+      // After a taken resume the round gives one report, the gated work's (review pass 3).
+      const resumed = await scenario({ review: (c) => `${c} R1: addressed\n${c} R2: open — the bound has no test\n${c} R3: addressed`, workerReport: WORKED, resumeReport: `${WORKED} The bound's test added.` });
+      ok(resumed.result.round?.pushable?.resume === "taken" && resumed.result.round.workerReport === `${WORKED} The bound's test added.` && resumed.result.round.pushable.workerReport === resumed.result.round.workerReport, `a taken resume: the round's report is the resumed worker's, as its pushable's is (${resumed.result.round?.workerReport?.slice(-30)})`);
+    });
+
+    await section("the worker's commits: a rewritten history refused at the import; none made is a no-op", async () => {
+      const rewrite = await scenario({
+        worker: ({ root, bundlePath }) => {
+          sh(["-C", root, "reset", "-q", "--hard", "HEAD~1"]);
+          write(root, { "f.txt": "rewritten\n" });
+          sh(["-C", root, "commit", "-q", "-am", "[core] rewrite (SMD-9)"]);
+          sh(["-C", root, "bundle", "create", "-q", bundlePath, BRANCH]);
+        },
+      });
+      ok(rewrite.result.outcome === "work-failure" && rewrite.record.step === "review" && rewrite.sessions.join() === "worker" && note(rewrite.record, "the worker's bundle: git fetch from the bundle failed") && rewrite.entry?.sessionStarted === true && rewrite.entry.endedAt !== undefined, "a worker that dropped the round's base from its branch: refused at the import (no `+`), before any review; its entry ended, its session counted");
+      const idle = await scenario({ worker: ({ root, bundlePath }) => { sh(["-C", root, "bundle", "create", "-q", bundlePath, BRANCH]); }, workerReport: "Nothing to change: each item is already done." });
+      ok(idle.result.outcome === "no-op" && idle.result.round?.workerReport === "Nothing to change: each item is already done." && idle.sessions.join() === "worker" && fate(idle.record) === "round no-op" && idle.entry?.outcome === "no-op", "a worker with no commit over the base: a no-op, its words kept for the comment, its entry naming the outcome; its report's fate: round no-op");
+      // Commits that change nothing of the base's tree are no change (review pass 2): an empty commit, a commit and its revert.
+      const empty = await scenario({ worker: ({ root, bundlePath }) => { sh(["-C", root, "commit", "-q", "--allow-empty", "-m", "[core] nothing (SMD-9)"]); sh(["-C", root, "bundle", "create", "-q", bundlePath, BRANCH]); } });
+      ok(empty.result.outcome === "no-op" && empty.sessions.join() === "worker" && note(empty.record, "its commits change nothing"), `a worker's empty commit: a no-op, never reviewed or gated (review pass 2; ${empty.result.outcome}, ${empty.record.notes.at(-1)?.slice(0, 80)})`);
+      const reverted = await scenario({
+        worker: ({ root, bundlePath }) => {
+          write(root, { "f.txt": "the thing changed\n" });
+          sh(["-C", root, "commit", "-q", "-am", "[core] change (SMD-9)"]);
+          sh(["-C", root, "revert", "--no-edit", "HEAD"]);
+          sh(["-C", root, "bundle", "create", "-q", bundlePath, BRANCH]);
+        },
+      });
+      ok(reverted.result.outcome === "no-op" && reverted.sessions.join() === "worker" && note(reverted.record, "its commits change nothing"), `a worker's commit and its revert: a no-op (review pass 2; ${reverted.result.outcome})`);
+      // A taken resume that reverts the work leaves the head at the base's tree: a no-op too, never gated (review pass 4).
+      const undone = await scenario({
+        review: (c) => `${c} R1: addressed\n${c} R2: open — the bound has no test\n${c} R3: addressed`,
+        resume: ({ root, bundlePath }) => { sh(["-C", root, "revert", "--no-edit", "HEAD"]); sh(["-C", root, "bundle", "create", "-q", bundlePath, BRANCH]); },
+        resumeReport: "Reverted: the change broke the bound.",
+      });
+      ok(undone.result.outcome === "no-op" && undone.sessions.join() === "worker,review,resume,second" && undone.record.step === "review" && undone.record.gate === null && undone.result.round?.pushable === null && undone.result.round.workerReport === "Reverted: the change broke the bound." && note(undone.record, "the resumed worker made no change to the round's base's tree (its commits change nothing)") && undone.entry?.outcome === "no-op" && fate(undone.record) === "round no-op", `a taken resume that reverts the work: a no-op, never gated, the resumed worker's words the round's report (review pass 4; ${undone.result.outcome}, ${undone.sessions.join()}, ${undone.record.notes.at(-1)?.slice(0, 80)})`);
+      const wayOut = await scenario({ worker: () => {}, workerReport: "The feedback asks for a new dependency." });
+      ok(wayOut.result.outcome === "work-failure" && wayOut.result.round?.workerReport === "The feedback asks for a new dependency." && note(wayOut.record, "the worker's bundle"), "a worker that took the way out (no bundle): ended short, its words kept");
+    });
+
+    await section("the gate reads the change record against main: kept passes, deleted fails", async () => {
+      const deleted = await scenario({ worker: commits({ "f.txt": "the thing changed\n" }, ["changes/smd-9.md"]) });
+      ok(deleted.result.outcome === "work-failure" && deleted.record.gate?.failed.includes(fragmentFor("SMD-9").check) && fate(deleted.record) === "round ended short", `a round that deletes the first run's change record fails the gate on it (${deleted.record.gate?.failed.join(", ")})`);
+      const kept = await scenario({});
+      ok(kept.record.gate?.pass === true && !kept.workerPrompts[0]?.includes("adds or edits"), "one that leaves it as the first run wrote it passes: the record is read on the branch's net change against main");
+    });
+
+    await section("step 7: main read again; changed workflows end the round, its label kept; no commit put on main", async () => {
+      const same = await scenario({ beforeMain: (call, w) => { if (call === 2) moveMain(w, { "n.txt": "more of main\n" }); } });
+      ok(same.result.round?.pushable && note(same.record, "with the gated head's workflow files") && same.mainNowCalls() === 0 && descends(same.w, same.w.startHead, same.result.round.pushable.head), "main moved with the round's workflows: the round goes on, its head a fast-forward of the start head");
+      const changed = await scenario({ beforeMain: (call, w) => { if (call === 2) moveMain(w, { [WORKFLOW]: `${INSTALL_SEED[WORKFLOW]}# changed\n` }); } });
+      ok(changed.result.outcome === "env-failure" && changed.record.step === "gate" && changed.record.gate?.pass === true && note(changed.record, "changed a workflow file") && changed.entry?.endedAt !== undefined && changed.entry.sessionStarted === true && changed.mainNowCalls() === 0, "main moved and changed a workflow: an environment end after the gate, its entry ended; main never read for `ontoMain`");
+      ok(fate(changed.record) === "round environment end", `its report's fate: round environment end, the label kept (${fate(changed.record)})`);
+      let newer = "";
+      const unkept = await scenario({ beforeMain: (call, w) => { if (call === 2) newer = moveMain(w, { "n.txt": "more of main\n" }); }, mainReads: [undefined, () => ({ ok: true, sha: newer, kept: false, detail: "a stale lock" })] });
+      ok(unkept.result.outcome === "env-failure" && unkept.record.step === "gate" && note(unkept.record, "wasn't kept as the runner's ref"), "a newer main read after the gate but not kept as the runner's ref: an environment end");
+      const unkeptPub = readRecord(unkept.w.pubDir);
+      ok(unkeptPub.rounds?.at(-1)?.step7End === undefined && readRounds(unkeptPub).counted.length === 1, `…and counted toward the PR's cap, as any end after the worker's session is: only a changed workflow or main unread is exempt (${readRounds(unkeptPub).counted.length} counted)`);
+      // Main unread at step 7, or read as no commit id: counted toward no cap, as a changed workflow (the maintainer's
+      // second call, 2026-12-23).
+      for (const [what, read] of [["couldn't be read", () => ({ ok: false, detail: "GitHub didn't answer" })], ["read as no commit id", () => ({ ok: true, sha: "not-a-commit", kept: true })]] as [string, () => MainRead][]) {
+        const un = await scenario({ mainReads: [undefined, read] });
+        const unPub = readRecord(un.w.pubDir);
+        const x = unPub.rounds?.at(-1);
+        ok(un.result.outcome === "env-failure" && un.record.step === "gate" && x?.step7End === true && x.sessionStarted === true && x.outcome === "env-failure" && readRounds(unPub).counted.length === 0 && note(un.record, "counted toward no cap"), `main ${what} at step 7: an environment end, its entry marked step7End, counted toward no cap (${un.result.outcome}, ${readRounds(unPub).counted.length} counted)`);
+      }
+      // A newer main force-pushed off the one the round merged, its workflows unchanged: an environment end marked
+      // step7End, counted toward no cap (review pass 4, the runner's default); the ancestry read failing: counted.
+      const forced = await scenario({ beforeMain: (call, w) => {
+        if (call !== 2) return;
+        const work = join(fixture, `w${seq++}-forced`);
+        sh(["clone", "-q", w.gh, work]);
+        sh(["-C", work, "switch", "-q", "--detach", w.main0]);
+        write(work, { "n.txt": "main as rewritten\n" });
+        sh(["-C", work, "add", "-A"]);
+        sh(["-C", work, "commit", "-q", "-m", "main rewritten"]);
+        sh(["-C", work, "push", "-q", "-f", "origin", "HEAD:refs/heads/main"]);
+        rmSync(work, { recursive: true, force: true });
+      } });
+      const forcedPub = readRecord(forced.w.pubDir);
+      const fx = forcedPub.rounds?.at(-1);
+      ok(forced.result.outcome === "env-failure" && forced.result.round?.pushable === null && forced.record.step === "gate" && forced.record.gate?.pass === true && note(forced.record, `which doesn't hold ${forced.w.main1.slice(0, 12)}, the main the round merged`) && fx?.step7End === true && fx.sessionStarted === true && fx.outcome === "env-failure" && readRounds(forcedPub).counted.length === 0 && forced.log.every((x) => !x.startsWith("suites")), `main force-pushed off the round's main between the gate and step 7, its workflows unchanged: an environment end, its entry marked step7End, counted toward no cap, no suites run (review pass 4; ${forced.result.outcome}, ${readRounds(forcedPub).counted.length} counted)`);
+      const wa = world();
+      let moved = "";
+      const ancestryFails = await scenario({
+        w: wa,
+        beforeMain: (call, w) => { if (call === 2) moved = moveMain(w, { "n.txt": "more of main\n" }); },
+        gitWrap: (g) => (args, opts) => (args.includes("--is-ancestor") && args.at(-2) === wa.main1 && args.at(-1) === moved ? { code: 128, stdout: "", stderr: "fatal: unable to read object", overflow: false, stdoutBytes: 0, boundBytes: opts?.maxBytes } : g(args, opts)),
+      });
+      const afPub = readRecord(wa.pubDir);
+      ok(ancestryFails.result.outcome === "env-failure" && ancestryFails.record.step === "gate" && note(ancestryFails.record, "fatal: unable to read object") && afPub.rounds?.at(-1)?.step7End === undefined && readRounds(afPub).counted.length === 1, `a git that fails the ancestry read of a newer main at step 7: an environment end, counted toward the cap as a failed compare is (review pass 4; ${ancestryFails.result.outcome}, ${readRounds(afPub).counted.length} counted)`);
+      // The same main, its ref's write failing: the ref already holds it since the base, so the round goes on (review pass 3).
+      const same2 = await scenario({ mainReads: [undefined, (w) => ({ ok: true, sha: w.main1, kept: false, detail: "a stale lock" })] });
+      ok(same2.result.round?.pushable && same2.result.outcome === null && note(same2.record, "as the runner's ref already holds it"), `the main the round merged, read again but not kept: the round goes on (review pass 3; ${same2.result.outcome}, ${same2.record.notes.at(-1)?.slice(0, 100)})`);
+      // Two step 7 workflow ends on one PR: neither counts toward its cap, both against the day (the maintainer's call,
+      // 2026-12-23; review pass 3).
+      const w2 = world();
+      const wf = (k: number) => ({ beforeMain: (call: number, w: World) => { if (call === 2) moveMain(w, { [WORKFLOW]: `${INSTALL_SEED[WORKFLOW]}# changed ${k}\n` }); } });
+      const one = await scenario({ w: w2, ...wf(1) });
+      const two = await scenario({ w: w2, ...wf(2) });
+      const pub2 = readRecord(w2.pubDir);
+      const day = dayUse(w2.state, new Date());
+      ok(one.result.outcome === "env-failure" && two.result.outcome === "env-failure" && two.record.round?.n === 2 && pub2.rounds?.length === 2 && pub2.rounds.every((x) => x.step7End === true && x.sessionStarted === true && x.outcome === "env-failure") && readRounds(pub2).counted.length === 0 && readRounds(pub2).lastN === 2, `two rounds step 7 ended for a changed workflow: both entries marked so, neither counted toward the PR's cap, the next round numbered past them (${readRounds(pub2).counted.length} counted)`);
+      ok(day.ok && day.use.runs.includes(one.record.run) && day.use.runs.includes(two.record.run), `both still count against the day's runs (${day.ok ? day.use.runs.length : day.problem})`);
+    });
+
+    await section("a main rewritten under an earlier round's merge ends the round before any session (review pass 3)", async () => {
+      const w = world({ mainSeed: null });
+      const work = join(fixture, `w${seq++}-rewrite`);
+      sh(["clone", "-q", w.gh, work]);
+      sh(["-C", work, "switch", "-q", "--detach", w.main0]);
+      write(work, { "o.txt": "a main later force-pushed away\n" });
+      sh(["-C", work, "add", "-A"]);
+      sh(["-C", work, "commit", "-q", "-m", "main, later rewritten"]);
+      const oldMain = sh(["-C", work, "rev-parse", "HEAD"]);
+      sh(["-C", work, "switch", "-q", BRANCH]);
+      sh(["-C", work, "merge", "-q", "--no-ff", "--no-edit", oldMain]);
+      sh(["-C", work, "push", "-q", "origin", BRANCH]);
+      const head = sh(["-C", work, "rev-parse", "HEAD"]);
+      sh(["-C", work, "switch", "-q", "--detach", w.main0]);
+      write(work, { "n.txt": "main as rewritten\n" });
+      sh(["-C", work, "add", "-A"]);
+      sh(["-C", work, "commit", "-q", "-m", "main rewritten"]);
+      sh(["-C", work, "push", "-q", "--force", "origin", "HEAD:refs/heads/main"]);
+      rmSync(work, { recursive: true, force: true });
+      updateRecord(w.pubDir, (r) => { r.head = head; });
+      const s = await scenario({ w, startHead: head });
+      ok(s.result.outcome === "work-failure" && s.sessions.length === 0 && note(s.record, "doesn't sit on main") && note(s.record, `brings in ${oldMain.slice(0, 11)}`) && s.entry?.sessionStarted === false, `the PR's head holds a merge of a main GitHub's main no longer holds: ended short before any session, naming that merge's main (${s.result.outcome}, ${s.record.notes.at(-1)?.slice(0, 160)})`);
+      // The same test where the head already holds GitHub's main, so the round makes no merge (review pass 4: the
+      // no-merge path): the head merged the old main, then the rewritten one.
+      const w2 = world({ mainSeed: null });
+      const work2 = join(fixture, `w${seq++}-rewrite2`);
+      sh(["clone", "-q", w2.gh, work2]);
+      sh(["-C", work2, "switch", "-q", "--detach", w2.main0]);
+      write(work2, { "o.txt": "a main later force-pushed away\n" });
+      sh(["-C", work2, "add", "-A"]);
+      sh(["-C", work2, "commit", "-q", "-m", "main, later rewritten"]);
+      const oldMain2 = sh(["-C", work2, "rev-parse", "HEAD"]);
+      sh(["-C", work2, "switch", "-q", "--detach", w2.main0]);
+      write(work2, { "n.txt": "main as rewritten\n" });
+      sh(["-C", work2, "add", "-A"]);
+      sh(["-C", work2, "commit", "-q", "-m", "main rewritten"]);
+      const newMain2 = sh(["-C", work2, "rev-parse", "HEAD"]);
+      sh(["-C", work2, "push", "-q", "--force", "origin", "HEAD:refs/heads/main"]);
+      sh(["-C", work2, "switch", "-q", BRANCH]);
+      sh(["-C", work2, "merge", "-q", "--no-ff", "--no-edit", oldMain2]);
+      sh(["-C", work2, "merge", "-q", "--no-ff", "--no-edit", newMain2]);
+      sh(["-C", work2, "push", "-q", "origin", BRANCH]);
+      const head2 = sh(["-C", work2, "rev-parse", "HEAD"]);
+      rmSync(work2, { recursive: true, force: true });
+      updateRecord(w2.pubDir, (r) => { r.head = head2; });
+      const s2 = await scenario({ w: w2, startHead: head2 });
+      ok(s2.result.outcome === "work-failure" && s2.sessions.length === 0 && s2.record.round?.merged === null && s2.record.round.main === newMain2 && note(s2.record, "doesn't sit on main") && note(s2.record, `brings in ${oldMain2.slice(0, 11)}`), `the same with no merge to make (the head holds GitHub's main): ended short before any session (review pass 4; ${s2.result.outcome}, ${s2.sessions.join()}, ${s2.record.notes.at(-1)?.slice(0, 120)})`);
+      // A read of git failing in that test is the environment's, not the work's (review pass 4): before any session.
+      const listFails = await scenario({ gitWrap: (g) => (args, opts) => (args.includes("rev-list") && args.includes("--merges") ? { code: 128, stdout: "", stderr: "fatal: unable to read object (transient)", overflow: false, stdoutBytes: 0, boundBytes: opts?.maxBytes } : g(args, opts)) });
+      ok(listFails.result.outcome === "env-failure" && listFails.sessions.length === 0 && listFails.entry?.sessionStarted === false && listFails.entry.outcome === "env-failure" && note(listFails.record, "couldn't be read: the merges in the branch's history above main") && fate(listFails.record) === "round environment end", `a git whose listing of the merges above main exits 128: an environment end before any session, the label kept (review pass 4; ${listFails.result.outcome}, ${listFails.record.notes.at(-1)?.slice(0, 140)})`);
+    });
+
+    await section("a first run is unchanged: no round, no entry, no round read", async () => {
+      const s = await scenario({ noRound: true, claimId: "CLAIM-FIRST", worker: commits({ "f.txt": "the thing changed\n", "changes/smd-9.md": RECORD }) });
+      ok(s.record.round === undefined && s.record.claimId === "CLAIM-FIRST" && s.result.round === undefined && s.log.filter((x) => !x.startsWith("suites")).length === 0 && s.pub.rounds === undefined && s.mainNowCalls() === 1, `a run with no round: its record names its claim, keeps no round, adds no entry, reads none of the round's seam, and reads main as a first run does (${s.result.outcome}, ${s.log.join()})`);
+    });
+
+  } catch (e) {
+    // The sections catch their own throws: this is the fixtures' setup, which runs outside any.
+    failed++;
+    console.log(`  ✗ the fixtures' setup threw (${String((e as Error)?.stack ?? (e as Error)?.message ?? e).slice(0, 400)})`);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+  console.log(`${passed} passed, ${failed} failed`);
+  console.log(failed ? `${failed} failed` : "all passed");
+  return failed ? 1 : 0;
+}
+
+if (import.meta.main) {
+  if (!process.argv.slice(2).includes("--self-check")) {
+    console.error("usage: bun scripts/agent-runner/round-run-check.ts --self-check");
+    process.exit(2);
+  }
+  process.exit(await selfCheck());
+}

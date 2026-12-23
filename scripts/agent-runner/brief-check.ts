@@ -536,10 +536,35 @@ export async function selfCheck(): Promise<number> {
       git(["-C", seed, "push", "-q", "origin", ROUND, "refs/tags/round-tag"]);
       ok(git(["-C", bare, "rev-parse", "--verify", "-q", "refs/tags/round-tag"]).stdout.trim() === roundBase, "the fixture's bare repository holds a tag on the branch's commit, so a fetch that follows tags would bring it");
       const dest = join(fixture, "round-clone");
-      const r = prepareRoundClone({ bareRepo: bare, branch: ROUND, dest, git });
+      const r = prepareRoundClone({ bareRepo: bare, branch: ROUND, dest, git , main: base });
       ok(r.ok && r.problem === null, `prepareRoundClone succeeds${r.ok ? "" : `: ${r.problem}`}`);
       ok(existsSync(join(dest, "README.md")) && !existsSync(join(dest, "only-on-branch.txt")), "its work tree is main's: a file only on the branch is absent, so the install reads main's tree alone");
       ok(git(["-C", dest, "rev-parse", "HEAD"]).stdout.trim() === base && git(["-C", dest, "symbolic-ref", "-q", "HEAD"]).code !== 0, "it is detached at main");
+      // The round's main by its id (review pass 3): one the branch's history doesn't hold, kept at another ref of the bare
+      // repository (as `refs/runner/github-main` is), is fetched by its id; one the bare repository doesn't hold fails,
+      // and a short id is refused before any git runs.
+      git(["-C", seed, "switch", "-q", "--detach", base]);
+      writeFileSync(join(seed, "only-on-github-main.txt"), "GitHub's newer main\n");
+      git(["-C", seed, "add", "only-on-github-main.txt"]);
+      git(["-C", seed, "commit", "-q", "-m", "main on GitHub"]);
+      const ghMain = git(["-C", seed, "rev-parse", "HEAD"]).stdout.trim();
+      git(["-C", seed, "push", "-q", "origin", `${ghMain}:refs/runner/github-main`]);
+      git(["-C", seed, "switch", "-q", ROUND]);
+      const byId = join(fixture, "round-clone-10");
+      const fetched = prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: byId, git, main: ghMain });
+      ok(fetched.ok && git(["-C", byId, "rev-parse", "HEAD"]).stdout.trim() === ghMain && existsSync(join(byId, "only-on-github-main.txt")), `a round's main in neither the bare repository's main nor the branch: fetched by its id, the clone detached at it${fetched.ok ? "" : `: ${fetched.problem}`} (review pass 3)`);
+      const absentMain = prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: join(fixture, "round-clone-11"), git, main: "f".repeat(40) });
+      const ranShort: string[][] = [];
+      const shortMain = prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: join(fixture, "round-clone-12"), git: (args: string[]) => { ranShort.push(args); return git(args); }, main: base.slice(0, 12) });
+      // Review pass 4: a fetch by id that says it worked but brought nothing is refused by the second read of whether
+      // the clone holds the round's main; a switch that says it worked but left HEAD elsewhere, by HEAD read back.
+      const fetchLies = (args: string[]) => (args.includes("fetch") && args.at(-1) === ghMain ? { code: 0, stdout: "", stderr: "" } : git(args));
+      const emptyFetch = prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: join(fixture, "round-clone-13"), git: fetchLies, main: ghMain });
+      ok(!emptyFetch.ok && emptyFetch.problem?.includes("is not a commit the clone holds, even fetched by its id") === true, `a fetch of the round's main by its id that exits 0 but brings nothing is refused before the switch (review pass 4; ${emptyFetch.problem})`);
+      const switchLies = (args: string[]) => (args.includes("switch") ? { code: 0, stdout: "", stderr: "" } : git(args));
+      const stayed = prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: join(fixture, "round-clone-14"), git: switchLies, main: ghMain });
+      ok(!stayed.ok && stayed.problem?.includes(`the clone is at ${base.slice(0, 11)}`) === true && stayed.problem.includes(`not the round's main ${ghMain.slice(0, 12)}`), `a switch to the round's main that exits 0 but leaves HEAD at the bare repository's main is refused: HEAD is read back (review pass 4; ${stayed.problem})`);
+      ok(!absentMain.ok && absentMain.problem?.includes("by its id") === true && !shortMain.ok && shortMain.problem?.includes("not a full commit id") === true && ranShort.length === 0, `a round's main the bare repository doesn't hold fails at its fetch by id; a short one is refused before any git runs (${absentMain.problem})`);
       ok(git(["-C", dest, "cat-file", "-e", `${roundBase}^{commit}`]).code === 0 && git(["-C", dest, "rev-parse", `refs/remotes/origin/${ROUND}`]).stdout.trim() === roundBase && git(["-C", dest, "tag", "-l"]).stdout === "", "the branch's commits are fetched into the clone, under its remote's name, with no tag");
       const t = takeRoundBase({ clone: dest, branch: ROUND, base: roundBase, bot: BOT, git });
       ok(t.ok && t.problem === null, `takeRoundBase succeeds${t.ok ? "" : `: ${t.problem}`}`);
@@ -551,7 +576,7 @@ export async function selfCheck(): Promise<number> {
       ok(!short.ok && short.problem?.includes("not a full commit id"), "a base that isn't a full commit id is refused");
       const lying = (args: string[]) => (args.includes("switch") ? { code: 0, stdout: "", stderr: "" } : git(args));
       const elsewhere = join(fixture, "round-clone-2");
-      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: elsewhere, git });
+      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: elsewhere, git , main: base });
       const stuck = takeRoundBase({ clone: elsewhere, branch: ROUND, base: roundBase, bot: BOT, git: lying });
       ok(!stuck.ok && stuck.problem?.includes("on no branch"), "a switch that says it worked but left HEAD elsewhere is refused: HEAD is read back");
       // Review pass 11: HEAD at the base but on no branch, or on another, is refused too: the branch is read back, not
@@ -559,29 +584,29 @@ export async function selfCheck(): Promise<number> {
       const landing = (to: string[]) => (args: string[]) => (args.includes("switch") ? git([...args.slice(0, args.indexOf("switch") + 1), "--quiet", ...to]) : git(args));
       const detached = join(fixture, "round-clone-8");
       const other = join(fixture, "round-clone-9");
-      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: detached, git });
-      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: other, git });
+      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: detached, git , main: base });
+      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: other, git , main: base });
       const atBaseDetached = takeRoundBase({ clone: detached, branch: ROUND, base: roundBase, bot: BOT, git: landing(["--detach", roundBase]) });
       const atBaseElsewhere = takeRoundBase({ clone: other, branch: ROUND, base: roundBase, bot: BOT, git: landing(["--force-create", "agent/smd-9-elsewhere", roundBase]) });
       ok(!atBaseDetached.ok && atBaseDetached.problem?.includes(`on no branch, not ${roundBase.slice(0, 12)} on ${ROUND}`) === true && !atBaseElsewhere.ok && atBaseElsewhere.problem?.includes(`on refs/heads/agent/smd-9-elsewhere, not ${roundBase.slice(0, 12)} on ${ROUND}`) === true, `a switch that exits 0 but leaves HEAD at the base detached, or on another branch, is refused, naming where it is (review pass 11; ${atBaseDetached.problem}; ${atBaseElsewhere.problem})`);
-      const missing = prepareRoundClone({ bareRepo: bare, branch: "agent/smd-9-none", dest: join(fixture, "round-clone-3"), git });
+      const missing = prepareRoundClone({ bareRepo: bare, branch: "agent/smd-9-none", dest: join(fixture, "round-clone-3"), git , main: base });
       ok(!missing.ok && missing.problem?.includes("fetch of agent/smd-9-none"), "a branch the bare repository doesn't hold fails at the fetch");
       const ran: string[][] = [];
       const counting = (args: string[]) => { ran.push(args); return git(args); };
-      const glob = prepareRoundClone({ bareRepo: bare, branch: "agent/smd-9-*", dest: join(fixture, "round-clone-4"), git: counting });
-      const odd = prepareRoundClone({ bareRepo: bare, branch: "main", dest: join(fixture, "round-clone-5"), git: counting });
+      const glob = prepareRoundClone({ bareRepo: bare, branch: "agent/smd-9-*", dest: join(fixture, "round-clone-4"), git: counting , main: base });
+      const odd = prepareRoundClone({ bareRepo: bare, branch: "main", dest: join(fixture, "round-clone-5"), git: counting , main: base });
       const globBase = takeRoundBase({ clone: dest, branch: "agent/*", base: roundBase, bot: BOT, git: counting });
       ok(!glob.ok && glob.problem?.includes("is not the runner's agent/smd-<n>-<slug>") && !odd.ok && !globBase.ok && globBase.problem?.includes("is not the runner's") && ran.length === 0 && !existsSync(join(fixture, "round-clone-4")), "a branch outside the runner's shape (a `*` that would make the refspec a glob, or another name) is refused by both before any git runs (review pass 1)");
       // Review pass 3: a tracked file changed in the clone between prepare and the switch is carried across by `switch`.
       const changed = join(fixture, "round-clone-6");
-      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: changed, git });
+      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: changed, git , main: base });
       writeFileSync(join(changed, "README.md"), "changed after prepare\n");
       mkdirSync(join(changed, "node_modules"), { recursive: true });
       writeFileSync(join(changed, "node_modules", "installed.js"), "// the install's own\n");
       const carried = takeRoundBase({ clone: changed, branch: ROUND, base: roundBase, bot: BOT, git });
       ok(!carried.ok && carried.problem?.includes("tracked files differ from the round's base") === true && carried.problem.includes("README.md") && !carried.problem.includes("node_modules"), `a tracked file changed between prepare and the switch is refused, naming it, where the install's untracked files are not read (review pass 3; ${carried.problem})`);
       const clean = join(fixture, "round-clone-7");
-      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: clean, git });
+      prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: clean, git , main: base });
       mkdirSync(join(clean, "node_modules"), { recursive: true });
       writeFileSync(join(clean, "node_modules", "installed.js"), "// the install's own\n");
       const untracked = takeRoundBase({ clone: clean, branch: ROUND, base: roundBase, bot: BOT, git });

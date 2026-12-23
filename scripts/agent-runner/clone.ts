@@ -84,28 +84,44 @@ function asBot(dest: string, bot: { name: string; email: string }, git: GitRun):
 /**
  * A rework round's clone, before its base (SMD-5327 PR 2b; docs/agent-runner.md, "Responding to review", "Prepare"):
  * `main` of the bare repository through git's transport (CLONE_MAIN), then the PR's branch fetched from the bare
- * repository into the clone's own `refs/remotes/origin/<branch>`, no tags, the clone left detached at `main`. The
- * packages are then installed from `main`'s tree alone (packages.ts), so no file the first run's worker or a person put
- * on the branch (an `.npmrc`, a `bunfig.toml`) is read by an install outside the sandbox; `takeRoundBase` moves the
- * clone onto the round's base after. The round's base must be reachable from the bare repository's branch when it is
- * fetched here (the caller sets the branch to it, the merge of `main` included). A branch outside the runner's own shape
- * (`agent/smd-<n>-<slug>`, github.ts PUSH_BRANCH) is refused before any git runs: a `*` in it would make the refspec a
- * glob, fetching every branch it matches (review pass 1).
+ * repository into the clone's own `refs/remotes/origin/<branch>`, no tags, the clone left detached at `main`, the
+ * round's `main` by its commit id: the `main` the round merged (round-run.ts `roundBase`), GitHub's, never the bare
+ * repository's `refs/heads/main`, the main checkout's `origin/main`, which can lag it (SMD-5327 PR 2c-1 review pass
+ * 3), so the install reads the `main` the suites install at too (run.ts `containerSuites`). That commit is in the
+ * fetched branch's history (the merge's second parent, or an ancestor of the head where no merge was made); a clone
+ * that doesn't hold it fetches it by id from the bare repository, which keeps it as `refs/runner/github-main`, then
+ * holds it or fails. The caller runs no other fetch meanwhile. The packages are then installed from that tree alone
+ * (packages.ts), so no file the first run's worker or a person put on the branch (an `.npmrc`, a `bunfig.toml`) is read
+ * by an install outside the sandbox; `takeRoundBase` moves the clone onto the round's base after. The round's base must
+ * be reachable from the bare repository's branch when it is fetched here (the caller sets the branch to it, the merge of
+ * `main` included). A branch outside the runner's own shape (`agent/smd-<n>-<slug>`, github.ts PUSH_BRANCH) is refused
+ * before any git runs: a `*` in it would make the refspec a glob, fetching every branch it matches (review pass 1); so
+ * is a `main` that isn't a full commit id.
  */
-export function prepareRoundClone(input: Omit<CloneInput, "base" | "bot">): CloneResult {
-  const { bareRepo, branch, dest, git } = input;
+export function prepareRoundClone(input: Omit<CloneInput, "base" | "bot"> & { main: string }): CloneResult {
+  const { bareRepo, branch, dest, git, main } = input;
   const shape = branchProblem(branch);
   if (shape) return shape;
+  if (!OBJECT_ID.test(main)) return { ok: false, problem: `the round's main ${JSON.stringify(oneLine(main, 80))} is not a full commit id` };
   // The clone's first step is prepareClone's: main alone, through git's transport.
   const steps: [string, string[]][] = [
     ["git clone", [...CLONE_MAIN, bareRepo, dest]],
     [`fetch of ${branch}`, ["-C", dest, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", bareRepo, `refs/heads/${branch}:refs/remotes/origin/${branch}`]],
-    ["switch to main, detached", ["-C", dest, "switch", "--quiet", "--detach", "main"]],
   ];
   for (const [what, args] of steps) {
     const r = git(args);
     if (r.code !== 0) return failed(what, r.stderr);
   }
+  const holds = (): boolean => git(["-C", dest, "cat-file", "-e", `${main}^{commit}`]).code === 0;
+  if (!holds()) {
+    const byId = git(["-C", dest, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules", bareRepo, main]);
+    if (byId.code !== 0) return failed(`fetch of the round's main ${main.slice(0, 12)} by its id`, byId.stderr);
+    if (!holds()) return { ok: false, problem: `the round's main ${main.slice(0, 12)} is not a commit the clone holds, even fetched by its id` };
+  }
+  const sw = git(["-C", dest, "switch", "--quiet", "--detach", main]);
+  if (sw.code !== 0) return failed(`switch to the round's main ${main.slice(0, 12)}, detached`, sw.stderr);
+  const head = git(["-C", dest, "rev-parse", "--verify", "HEAD"]).stdout.trim();
+  if (head !== main) return { ok: false, problem: `the clone is at ${oneLine(head, 12) || "nothing"}, not the round's main ${main.slice(0, 12)}` };
   return { ok: true, problem: null };
 }
 

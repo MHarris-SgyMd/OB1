@@ -29,7 +29,7 @@
 import { closeSync, constants, existsSync, fsyncSync, lstatSync, openSync, renameSync, rmSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { lockFile, readPlain } from "./lock.ts";
-import { isRound, listRuns, readRecord, runDir, runsDir, SESSION_UNENDED, STEPS, type RunRecord } from "./record.ts";
+import { isRound, listRuns, readRecord, roundWorkerBegan, runDir, runsDir, SESSION_UNENDED, STEPS, type RunRecord } from "./record.ts";
 import { markerAt } from "./session.ts";
 import { shownText } from "./guard.ts";
 
@@ -398,8 +398,10 @@ export function dayUse(state: string, now: Date): { ok: true; use: DayUse } | { 
     if (started > now.getTime() + FUTURE_SLACK_MS) return { ok: false, problem: `the run record ${shownText(name, 60)} started at ${r.startedAt}, more than a day after now: the clock was wrong when it was written, so mend its start or remove it before the day's runs can be counted` };
     if (started <= now.getTime() && central(new Date(started)).day !== day) continue;
     // A rework round counts once its worker session started (run.ts writes the session's entry before it starts it):
-    // one that ended before, at a conflict or a service not answering, spent nothing (SMD-5327 PR 2a).
-    if (isRound(r) && !r.sessions.some((s) => s.role === "worker")) continue;
+    // one that ended before, at a conflict or a service not answering, spent nothing (SMD-5327 PR 2a); nor did one
+    // whose worker session Anthropic left unanswered before its first tool call (record.ts `roundWorkerBegan`, PR 2c-1
+    // review pass 1).
+    if (isRound(r) && !roundWorkerBegan(r)) continue;
     runs.push(name);
     usd += runSpend(r);
   }

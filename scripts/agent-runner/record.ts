@@ -90,6 +90,13 @@ export type SessionCost = {
    * (`SESSION_UNENDED`: still running, or the session's call threw), has no such field.
    */
   claudeCode?: { version: string; model: string } | null;
+  /**
+   * Set when the API didn't answer before the session made its first tool call (run.ts `sessionEnding`'s `api-error`,
+   * `unanswered`, and no call): Anthropic not answering, before any work. A rework round whose worker sessions all
+   * ended so counts neither toward its PR's cap nor against the day's runs (`roundWorkerBegan`; SMD-5327 PR 2c-1
+   * review pass 1). Absent otherwise, and on an entry written before.
+   */
+  unansweredBeforeCall?: true;
 };
 
 /** The longest a version or a model the record keeps from a session's start event is shown, in characters. */
@@ -128,7 +135,9 @@ export const SESSION_UNENDED = "unknown";
  *     time decides; one that doesn't parse holds the ticket rather than fall back to an earlier round's (review pass 3);
  *   - `sessionStarted`, whether its worker session started. Such a round counts toward `limits.reworkRounds`, and so
  *     does one that wrote a head to push, which only a worker's commits make (`readRounds`; SMD-5327 PR 2a review
- *     pass 4). A round that ended before its session (a conflict at the merge, a service not answering) doesn't;
+ *     pass 4). A round that ended before its session (a conflict at the merge, a service not answering) doesn't, nor
+ *     one whose worker session Anthropic left unanswered before its first tool call, which ends it with this cleared
+ *     (`roundWorkerBegan`; SMD-5327 PR 2c-1 review pass 1);
  *   - `pushedHead`, the head the round would push to the PR, written before the push, or null while it has none;
  *   - `pushed`, what came of that push: `yes`, GitHub took it; `no`, it didn't land (GitHub refused it, or it never ran,
  *     `main`'s branch moved since); `maybe`, it ran and threw or failed in a way that leaves it unknown, until a read of
@@ -140,16 +149,33 @@ export const SESSION_UNENDED = "unknown";
  *   - `endedAt` and `ended`, when the round ended and how, in the runner's words; absent while it runs;
  *   - `again`, set by the caller when it ends the round short because step 8 answered `again` (precheck.ts
  *     `RoundPrecheckAnswer`: agent-rework added again while the round worked, no other act found), as it writes
- *     `endedAt` (PR 2c's `run()` and PR 2d's `live-run --rework` write it; nothing does before them). Such a round counts
- *     not toward `limits.reworkRounds` (`readRounds`), though its session started: the maintainer's new add asks for a
- *     round of its own (the maintainer's call, 2026-12-18, SMD-5327 PR 2b review pass 3). It still counts against the
- *     day's runs and spend, which read the round's own record (gates.ts `dayUse`). It ends before its push, so it
- *     writes no head; one that did is counted all the same, so its push is read. The next round's number must be past
- *     every entry's, counted or not, so this entry is never read in place of another's: `readRounds` `lastN`, not the
- *     count of rounds counted (rework.ts `PublishedRun.rounds`), which an `again` round leaves behind. PR 2c
- *     numbers its round so (SMD-5327 PR 2b review pass 4).
+ *     `endedAt` (PR 2c-3's function before the push writes it, called by PR 2d's `live-run --rework`; nothing does
+ *     before it). Such a round counts not toward `limits.reworkRounds` (`readRounds`), though its session started: the
+ *     maintainer's new add asks for a round of its own (the maintainer's call, 2026-12-18, SMD-5327 PR 2b review pass
+ *     3). It still counts against the day's runs and spend, which read the round's own record (gates.ts `dayUse`). It
+ *     ends before its push, so it writes no head; one that did is counted all the same, so its push is read. The next
+ *     round's number must be past every entry's, counted or not, so this entry is never read in place of another's:
+ *     `readRounds` `lastN`, not the count of rounds counted (rework.ts `PublishedRun.rounds`), which an `again` round
+ *     leaves behind. run.ts `run` numbers its round so (round-run.ts `roundStart`; SMD-5327 PR 2b review pass 4);
+ *   - `step7End`, set by run.ts when step 7 ends the round because `main` changed a workflow since the round's merge,
+ *     or couldn't be read (the maintainer's second call, 2026-12-23: "yes, it should be exempt"), or was force-pushed
+ *     off the `main` the round merged (the runner's default, the maintainer's to overrule; SMD-5327 PR 2c-1 review
+ *     pass 4) (round-run.ts `mainAtStep7`), as it writes `endedAt`. Read as `again` is (the maintainer's call, 2026-12-23:
+ *     "treat it like an `again` round: not counted toward the cap, still counted against the day's runs and spend";
+ *     SMD-5327 PR 2c-1 review pass 3): the round ends after its worker session, through no act of the work's, and a
+ *     later tick takes the label again, so two such ends would otherwise spend the cap with nothing pushed;
+ *   - `outcome`, the outcome run.ts is about to write into the round's own record, written with `endedAt` (round-run.ts
+ *     `endRoundEntry`): a round stopped between the two writes is settled by step 0 with it and the entry's words
+ *     (reconcile.ts `settleRound`, read through `roundEndOutcome`; SMD-5327 PR 2c-1 review pass 2). Absent on an entry
+ *     step 0 ended, and on one written before.
  */
-export type ReworkRound = { n: number; run: string; readAt: string; sessionStarted: boolean; pushedHead: string | null; pushed?: "yes" | "maybe" | "no"; endedAt?: string; ended?: string; again?: true };
+export type ReworkRound = { n: number; run: string; readAt: string; sessionStarted: boolean; pushedHead: string | null; pushed?: "yes" | "maybe" | "no"; endedAt?: string; ended?: string; again?: true; step7End?: true; outcome?: Outcome };
+
+/** The outcomes a round's run can end with before its push (run.ts `run`'s `end`), and so the ones its entry's `outcome` may name. */
+export const ROUND_END_OUTCOMES: readonly Outcome[] = ["work-failure", "env-failure", "no-op"];
+
+/** The outcome a round's ended entry names (`ReworkRound.outcome`), read from disk: one of ROUND_END_OUTCOMES, else null (none written, or anything else). */
+export const roundEndOutcome = (x: ReworkRound): Outcome | null => (typeof x.outcome === "string" && ROUND_END_OUTCOMES.includes(x.outcome) ? x.outcome : null);
 
 /**
  * What a rework round's own record says it is (`RunRecord.round`, SMD-5327 PR 2a): its number; the published run whose
@@ -170,6 +196,15 @@ export type RoundOf = { n: number; published: string; pr: number; claimId: strin
  */
 export const isRound = (r: Pick<RunRecord, "round">): boolean => typeof r.round === "object" && r.round !== null && !Array.isArray(r.round);
 
+/**
+ * Whether a rework round's worker session began, as its PR's cap (`ReworkRound.sessionStarted`, written by run.ts and
+ * step 0's `settleRound` from this) and the day's runs (gates.ts `dayUse`) count it: a worker session's entry in its own
+ * record (run.ts writes it just before starting the session), one the API left unanswered before its first tool call
+ * not among them (`SessionCost.unansweredBeforeCall`): that round ended before its work, as one ending at a conflict at
+ * the merge does (SMD-5327 PR 2c-1 review pass 1).
+ */
+export const roundWorkerBegan = (r: Pick<RunRecord, "sessions">): boolean => r.sessions.some((s) => s.role === "worker" && s.unansweredBeforeCall !== true);
+
 /** What came of a round's push (`ReworkRound.pushed`); a head written with no outcome and no end is a round stopped between writing its head and its push's outcome (killed), whose push may have run: a `maybe` (SMD-5327 PR 1 review pass 3). */
 export const roundPushOf = (x: ReworkRound): ReworkRound["pushed"] => x.pushed ?? (typeof x.pushedHead === "string" && x.pushedHead !== "" && x.endedAt === undefined ? "maybe" : undefined);
 
@@ -180,15 +215,17 @@ export const roundPushOf = (x: ReworkRound): ReworkRound["pushed"] => x.pushed ?
  *     can't order them, since a round still running, or killed, has none;
  *   - `counted`, those whose worker session started, or that wrote a head to push (only a worker's commits make one),
  *     latest first: only they count toward the cap. A round that ended `again` with no head written is not among them
- *     (`ReworkRound.again`, the maintainer's call, 2026-12-18);
+ *     (`ReworkRound.again`, the maintainer's call, 2026-12-18), nor one step 7 ended for a workflow `main` changed, for
+ *     `main` unread, or for a `main` force-pushed off the round's (`ReworkRound.step7End`, the maintainer's calls,
+ *     2026-12-23, and the default of review pass 4);
  *   - the latest counted round whose push ran decides the head the runner last pushed: a `yes`, its `pushedHead`; a
  *     `maybe` may have landed or not, so the head is unknown (`unsettled`, that round's number) until step 0 settles it
  *     from the PR; a `no`, or no push, leaves the head before it, back to the record's own `head`. `pushedHead` is ""
  *     when unknown or never written;
  *   - `lastLanded`, the latest counted round whose push landed, whose read time the feedback's window moves to;
  *   - `lastN`, the highest number any entry holds, counted or not (0 when none): the next round's number is past it,
- *     never `counted.length` + 1, since an `again` round is an entry not counted (SMD-5327 PR 2b review pass 4; PR 2c
- *     numbers by it).
+ *     never `counted.length` + 1, since an `again` round is an entry not counted (SMD-5327 PR 2b review pass 4;
+ *     round-run.ts `roundStart` numbers by it).
  * An entry that isn't an object, or whose `n` isn't a whole number from 1 within `Number.MAX_SAFE_INTEGER` (past it,
  * `n + 1` is `n`), makes the record's rounds unreadable, never skipped (review pass 12): nothing of them is read, so the
  * head the runner last pushed is unknown (`pushedHead` "", none unsettled) and every reader holds or waits as for a
@@ -204,8 +241,8 @@ export function readRounds(r: Pick<RunRecord, "rounds" | "head">): { counted: Re
   // yet settled by step 0): counted, so its push is read (review pass 4).
   const wroteHead = (x: ReworkRound): boolean => typeof x.pushedHead === "string" && x.pushedHead !== "";
   // A round that ended `again` asked for a round of its own and counts not toward the cap, unless it wrote a head, whose
-  // push must be read (SMD-5327 PR 2b review pass 3).
-  const counted = [...byN.values()].filter((x) => (x.sessionStarted === true && x.again !== true) || wroteHead(x)).sort((a, b) => b.n - a.n);
+  // push must be read (SMD-5327 PR 2b review pass 3); a step 7 workflow end likewise (PR 2c-1 review pass 3).
+  const counted = [...byN.values()].filter((x) => (x.sessionStarted === true && x.again !== true && x.step7End !== true) || wroteHead(x)).sort((a, b) => b.n - a.n);
   const lastPush = counted.find((x) => roundPushOf(x) === "yes" || roundPushOf(x) === "maybe");
   const unsettled = lastPush !== undefined && roundPushOf(lastPush) === "maybe" ? lastPush.n : null;
   const pushedHead = lastPush !== undefined && roundPushOf(lastPush) === "yes" ? (typeof lastPush.pushedHead === "string" ? lastPush.pushedHead : "") : unsettled === null && typeof r.head === "string" ? r.head : "";
@@ -491,8 +528,12 @@ export function branchFor(ticket: string, title: string): string {
 // (SMD-4325: the two were written out here as well), handed on to this module's importers.
 export { readNoFollow, writeNoFollow } from "./session.ts";
 
-/** A fresh record for a run, with only what the first steps know, and the ceilings its sessions get and what it runs on when given; the directory is made 0700. */
-export function startRecord(state: string, fields: { run: string; ticket: string; base: string; branch: string; ceilings?: { workerUsd: number; reviewUsd: number }; runner?: { commit: string | null; pinned: string } }): RunRecord {
+/**
+ * A fresh record for a run, with only what the first steps know, and the ceilings its sessions get and what it runs on
+ * when given; the directory is made 0700. A rework round's record carries `round` in this first write (SMD-5327 PR
+ * 2c-1): written later, a round stopped between the two writes would leave a record that reads as a first run's.
+ */
+export function startRecord(state: string, fields: { run: string; ticket: string; base: string; branch: string; ceilings?: { workerUsd: number; reviewUsd: number }; runner?: { commit: string | null; pinned: string }; round?: RoundOf }): RunRecord {
   const dir = runDir(state, fields.run);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const record: RunRecord = {
@@ -513,6 +554,7 @@ export function startRecord(state: string, fields: { run: string; ticket: string
     sessions: [],
     ...(fields.ceilings ? { ceilings: { workerUsd: fields.ceilings.workerUsd, reviewUsd: fields.ceilings.reviewUsd } } : {}),
     ...(fields.runner ? { runner: { commit: fields.runner.commit, pinned: fields.runner.pinned } } : {}),
+    ...(fields.round ? { round: { ...fields.round } } : {}),
     gate: null,
     bound: null,
     notes: [],
