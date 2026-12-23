@@ -1584,15 +1584,16 @@ a stack with the `auth` profile also carries the authorization server's tokens:
 "Tokens at the REST core", SMD-2286), never from `?key=`, so a client of `/api` needs a header; a URL-only connector stays
 on `/mcp`. The proxy deletes `x-brain-forwarder` on the way in: a request's
 carrier (SMD-2284) is named only from inside the stack, where the MCP server
-names itself when it forwards a key (SMD-2287's `mcp-server/`). It deletes
-`x-brain-run`, a run's id, too, and does not route `/api/v1/run-input`, the
-fetch of a run's input: n8n presents both inside the stack only (SMD-5497). For the same
+names itself when it forwards a key (SMD-2287's `mcp-server/`). For the same
 reason the one route a forwarder's key reaches alone,
 `POST /v1/callers/standing` (SMD-4493), is not reached through `/api`: it
 reads that header. Inside the stack whoever holds the forwarder's key can ask
 it of any key's digest whether that key is revoked or still listed, and of any
 caller's name whether, and when, an operator has ordered that name's listen
 streams ended, so the forwarder's key is guarded as the stack's env file is.
+The proxy also deletes `x-brain-run`, a run's id, and does not route
+`/api/v1/run-input`, the fetch of a run's input: both stay inside the stack,
+where n8n presents the one and makes the other (SMD-5497).
 The REST core's writes record their door as `open-brain-api`
 (`thought_audit.origin`), the MCP server's at `/mcp` among them, carried by it,
 and the jobs it

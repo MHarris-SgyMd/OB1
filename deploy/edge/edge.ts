@@ -102,8 +102,8 @@ export const PROBE_HOST = (domain: string) => `_edge.${domain}`;
 
 /** The edge's route table for a registry and shape: its probe router, then a router by host per brain, its two middlewares, its service at the shape's dial host. No comment: Traefik renders the file as a Go template first.
  *  A brain's router leaves out the fetch of a run's input (`/api/v1/run-input`, the REST core's RUN_INPUT_PATH under
- *  /api), which is served inside the stack only, so it falls to Traefik's own 404; and edge-strip deletes a run's id
- *  (`X-Brain-Run`) with the forwarder slot, as the brain's own /api and /hooks routes do (SMD-5497). */
+ *  /api), which is served inside the stack only, so it falls to Traefik's own 404. The edge-strip middleware deletes
+ *  a run's id (`X-Brain-Run`) with the forwarder slot, as the brain's own /api and /hooks routes do (SMD-5497). */
 export function renderRoutes(r: Registry, shape: Shape): string {
   const probe = `    _edge-probe:\n      rule: "Host(\`${PROBE_HOST(r.domain)}\`)"\n      entryPoints: [${ENTRYPOINTS[shape]}]\n      service: noop@internal\n`;
   const routers = probe + r.brains.map((b) => `    ${b.name}:\n      rule: "Host(\`${b.name}.${r.domain}\`) && !(Path(\`/api/v1/run-input\`) || PathPrefix(\`/api/v1/run-input/\`))"\n      entryPoints: [${ENTRYPOINTS[shape]}]\n      middlewares: [edge-strip, brain-absent]\n      service: ${b.name}\n`).join("");

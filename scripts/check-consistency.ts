@@ -495,8 +495,8 @@
  *      rules and no other compose file beside it; and deploy/edge/edge.ts
  *      renders brains.example.yaml, in each shape, as EDGE_ROUTE_TABLE, byte
  *      for byte: a router by host per brain less the fetch of a run's input,
- *      its header strip and its 404 for a brain that is down, its service at the shape's dial host; each rule
- *      the sole catch of a probe
+ *      its header strip and its 404 for a brain that is down, its service at
+ *      the shape's dial host; each rule the sole catch of a probe
  *  37. the provisioned dashboard reads what the stack writes (SMD-1849 PR
  *      3c): compose.yaml's `grafana-dashboard` config is
  *      deploy/observability/dashboard.json with each `$` doubled, as its
@@ -9301,7 +9301,7 @@ const RUN_INPUT_PATH = /^export const RUN_INPUT_PATH = "(\/[^"]+)";$/m.exec(REST
 if (!RUN_INPUT_PATH) fail("server-portable/rest/app.ts", "holds no `export const RUN_INPUT_PATH = \"/…\";` line — the /api overlay's and the edge's tables are held to leave that path out (SMD-5497)");
 /** A run's id's header (SMD-5497): the REST core's RUN_HEADER, read from its text and written as the tables write a header, so the tables that delete it move with it (review pass 1). */
 const RUN_HEADER_NAME = (/^export const RUN_HEADER = "([a-z][a-z0-9-]*)";$/m.exec(REST_APP_TS)?.[1] ?? "").split("-").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join("-");
-if (!RUN_HEADER_NAME) fail("server-portable/rest/app.ts", "holds no `export const RUN_HEADER = \"…\";` line in lower case — every public route's table is held to delete that header (SMD-5497)");
+if (!RUN_HEADER_NAME) fail("server-portable/rest/app.ts", "holds no `export const RUN_HEADER = \"…\";` line in lower case — every public route to the REST core is held to delete that header (SMD-5497)");
 /** The part of a public router's rule that leaves the fetch of a run's input out, under /api (SMD-5497). */
 const NO_RUN_INPUT = ` && !(Path(\`/api${RUN_INPUT_PATH}\`) || PathPrefix(\`/api${RUN_INPUT_PATH}/\`))`;
 /** compose.api-public.yaml's route table, byte for byte, as Bun.YAML reads the block: /api less the fetch of a run's input, the forwarder slot and a run's id deleted. */
@@ -10086,7 +10086,8 @@ function checkPathTable() {
     if (readme.split(from).length !== 2) { fail(SELF, `check 28b's probe "${what}" finds its anchor ${readme.split(from).length - 1} times in ${rel}, not once — re-anchor it`); continue; }
     if (!pathTableProblems(readme.replace(from, to), tables).some((p) => p.includes(want))) fail(SELF, `check 28b no longer catches ${what} (its own probe, which expects "${want}")`);
   }
-  // ruleParts reads a trailing negation only after one group: Traefik's `&&` binds tighter than `||` (review pass 2).
+  // ruleParts reads a trailing negation after a `||` only when the `||` is inside one group: Traefik's `&&` binds
+  // tighter than `||` (review pass 2).
   const ungrouped = ruleParts("Path(`/a`) || PathPrefix(`/a/`) && !(Path(`/a/x`) || PathPrefix(`/a/x/`))");
   const grouped = ruleParts("(Path(`/a`) || PathPrefix(`/a/`)) && !(Path(`/a/x`) || PathPrefix(`/a/x/`))");
   if (!ungrouped.unread || grouped.unread || grouped.out.join() !== "/a/x" || grouped.paths.join() !== "/a") fail(SELF, "check 28b's ruleParts no longer refuses `A || B && !(C)` while reading `(A || B) && !(C)` (its own probe)");
@@ -10143,7 +10144,7 @@ const OTHER_BACKENDS = new Set([`http://${meshName("mcp")}.:8000`, "http://auth.
 /** A name 28c admits in a route to the REST core: lower-case letters, digits and hyphens, so no `@` and no `,`. */
 const ROUTE_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const RUN_ROW = "a run's id and the fetch of a run's input are inside the stack only (docs/brain-coordinator.md, row 16 of its decisions)";
-/** Where one route table's routers that may reach the REST core are neither held shape, one line each, led by its rule. */
+/** Where one route table's routers that may reach the REST core are neither held shape, one line each, led by `shapes: `. */
 function apiRouteProblems(file: string, table: string): string[] {
   const out: string[] = [];
   const http = (Bun.YAML.parse(table) as { http?: unknown } | null)?.http;
@@ -10230,7 +10231,7 @@ const ROUTE_NAMESPACE_PROBES: [string, string, [string, string][], string][] = [
   ["the web entrypoint's middleware made a stripPrefix, in front of every router", "compose.yaml", [['    strip-listener:\n      headers:\n        customRequestHeaders:\n          X-OB1-Listener: ""\n', '    strip-listener:\n      stripPrefix:\n        prefixes: ["/hooks"]\n']], "entrypoint"],
   ["the web entrypoint's middleware setting response headers beside its request headers", "compose.yaml", [['          X-OB1-Listener: ""\n  services:', '          X-OB1-Listener: ""\n        customResponseHeaders:\n          X-Other: ""\n  services:']], "entrypoint"],
   ["the web entrypoint's middleware setting a run's id", "compose.yaml", [['          X-OB1-Listener: ""\n  services:', `          X-OB1-Listener: ""\n          ${RUN_HEADER_NAME}: "x"\n  services:`]], "entrypoint"],
-  ["a forwardAuth middleware on a router not to the REST core", "compose.grafana-public.yaml", [["  middlewares:\n", `  middlewares:\n    check:\n      forwardAuth:\n        address: "${API_BACKEND}${RUN_INPUT_PATH}"\n`]], "requests"],
+  ["a forwardAuth middleware in a table whose router is not to the REST core", "compose.grafana-public.yaml", [["  middlewares:\n", `  middlewares:\n    check:\n      forwardAuth:\n        address: "${API_BACKEND}${RUN_INPUT_PATH}"\n`]], "requests"],
   ["an errors middleware answered by a service", "compose.grafana-public.yaml", [["        service: noop@internal\n", "        service: grafana\n"]], "requests"],
 ];
 function checkApiRoutes() {
@@ -10263,7 +10264,7 @@ function checkApiRoutes() {
   }
   judged("an entrypoint's middlewares under a lower-case key, read as Traefik reads it", "entrypoint", () => routeNamespaceProblems(tables, { ...PROXY_SERVICE.environment, TRAEFIK_ENTRYPOINTS_WEB_HTTP_middlewares: "api-strip@file" }));
   // What 28c must admit: an entrypoint deleting a run's id, a router not to the REST core with settings of its own
-  // (a rate limit, response headers, a health check), and a new backend once it is listed.
+  // (a rate limit, response headers, a health check).
   const deleting = PROXY_ROUTE_TABLE.replace('          X-OB1-Listener: ""\n  services:', `          X-OB1-Listener: ""\n          ${RUN_HEADER_NAME}: ""\n  services:`);
   if (deleting === PROXY_ROUTE_TABLE || routeNamespaceProblems(swapped("compose.yaml", deleting), PROXY_SERVICE.environment).length) fail(SELF, "check 28c refuses an entrypoint middleware that deletes a run's id, which it admits (its own control)");
   const busy = GRAFANA_ROUTE_TABLE.replace("middlewares: [grafana-absent]", "middlewares: [grafana-absent, hsts, slow]").replace("  middlewares:\n", '  middlewares:\n    hsts:\n      headers:\n        customResponseHeaders:\n          Strict-Transport-Security: "max-age=31536000"\n    slow:\n      rateLimit:\n        average: 10\n').replace("      loadBalancer:\n", "      loadBalancer:\n        healthCheck:\n          path: /api/health\n");
@@ -14565,12 +14566,13 @@ checkCiParity();
 //       mounted read-only, no socket;
 //   table  edge.ts renders the example registry, in each shape, as
 //       EDGE_ROUTE_TABLE: a router by host per brain, less the fetch of a
-//       run's input (`/api` + RUN_INPUT_PATH, SMD-5497), with the strip of
-//       X-Brain-Forwarder and X-OB1-Legacy-Route, which a brain's proxy reads
-//       from its own, and a run's id (RUN_HEADER), which only the stack
-//       presents, and the 404 for a brain that is down, and a service at the shape's dial host and the brain's
-//       port — nothing else, no comment (Traefik renders the file as a Go
-//       template), and parseRegistry refuses a name or domain that could carry one.
+//       run's input (`/api` + RUN_INPUT_PATH, SMD-5497), with the strip and
+//       the 404 for a brain that is down, and a service at the shape's dial
+//       host and the brain's port — nothing else, no comment (Traefik renders
+//       the file as a Go template), and parseRegistry refuses a name or domain
+//       that could carry one. The strip deletes X-Brain-Forwarder and
+//       X-OB1-Legacy-Route, which a brain's proxy reads from its own, and a
+//       run's id (RUN_HEADER), which only the stack presents.
 // That each shape reaches a brain, and the brain no network of the edge's, CI
 // holds live ("The edge proxy reaches both brains through their published ports").
 /** deploy/edge/compose.yaml's Traefik environment, each key named here rather than taken from the proxy's, so a
