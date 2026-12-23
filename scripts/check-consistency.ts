@@ -10174,16 +10174,18 @@ checkHostIpTemplates();
 //    is to read too (the ticket's second PR), so the two read one text; its
 //    planted cases run here. A rule that needs the manifest's word reads the
 //    declaration that says least (the module's leastFacts) until a manifest
-//    can name a workflow's (the `workflow` kind, SMD-5503): not idempotent, so no node retries; no outside credential
-//    declared, so none but the trigger key's and the plugin's own run key's;
-//    and no deadline, so the execution timeout is held to be set and each
+//    can name a workflow's (the `workflow` kind, SMD-5503): not idempotent,
+//    so no node retries; no outside credential declared, so none but the
+//    trigger key's and the plugin's own run key's; and no deadline, so the
+//    execution timeout is held to be set and each HTTP Request
 //    node's to be within it, not yet to a deadline. No two workflows of the
 //    tree take one trigger path or one name. A workflow is a regular file: a
 //    link under that name is refused unread, and so would a pipe be by this
 //    check's own read, though the checker hangs on a pipe at another of its
-//    reads all the same. The keys, node types and names the rules read by are
-//    told in plugins/README.md's table, which is held to the module's lists
-//    entry for entry: a list grows only with the page that tells authors of it;
+//    reads all the same (SMD-5674). The keys, credential types, node types
+//    and names the rules read by are told in plugins/README.md's table, which
+//    is held to the module's lists entry for entry: a list grows only with
+//    the page that tells authors of it;
 //  - its GUI pages (SMD-2280 PR 3), which the GUI renders, since a plugin's
 //    directory holds no Svelte: each page its manifest declares has its route
 //    at dashboard/src/routes/plugins/<name><path>/, a +page.svelte and a
@@ -10503,8 +10505,9 @@ const PLUGIN_PAGE_PROBES: [Record<string, string[]>, Record<string, string>, num
 /**
  * Where plugins/README.md's table of what the workflow rules read parts from the module's lists: the problems, none when
  * they agree. The table is read in the section "A plugin's workflows" alone, outside fenced code and HTML comments, a
- * row being `| <what> | <entries in backticks, comma and space between> |`. Each list has one row, each row is a list,
- * and a row holds its list's entries and no other. Pure, so the probes below can show it fail.
+ * row being `| <what, from a capital letter> | <entries in backticks, comma and space between> |`: a line of any other
+ * shape is no row. Each list has one row, each row is a list, and a row holds its list's entries and no other, each
+ * once. Pure, so the probes below can show it fail.
  */
 function workflowListProblems(readme: string, lists: Readonly<Record<string, readonly string[]>>): string[] {
   const at = readme.indexOf("\n## A plugin's workflows\n");
@@ -10620,7 +10623,7 @@ async function checkPlugins() {
       const rel = relative(join(base, d), f).split(sep).join("/");
       if (/^migrations\/[^/]+\.sql$/.test(rel)) { migrationFiles.push(rel.slice("migrations/".length)); continue; }
       if (rel === "README.md" || rel === "metadata.json") continue;
-      // A workflow (SMD-5502), read as the declaration that says least until a manifest names its own (above).
+      // A workflow (SMD-5502), read under the declaration that says least until a manifest names its own (above).
       if (/^workflows\/[^/]+$/.test(rel) && WORKFLOW_FILE.test(rel.slice("workflows/".length))) {
         // A regular file alone: a link could name a file outside the plugin, and a pipe would hang the read.
         if (!lstatSync(f).isFile()) { fail(`${where}/${rel}`, "is not a regular file: a plugin's workflow is a file of its own, not a link or a pipe (plugins/README.md, \"A plugin's workflows\"; check 31, SMD-5502)"); continue; }

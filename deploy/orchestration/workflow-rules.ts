@@ -3,8 +3,9 @@
  *
  * A plugin may ship workflows, `plugins/<name>/workflows/*.json`, which n8n
  * is to run for the brain's coordinator (docs/brain-coordinator.md, "What n8n
- * runs with"). The network does not bound them: n8n shares `egress` with the model
- * servers. These rules do, read from the workflow's JSON alone. Check 31
+ * runs with"). The network does not bound them: n8n shares `egress` with the
+ * model servers. These rules do, read from the workflow's JSON and what its
+ * manifest declares (WorkflowFacts), with nothing run. Check 31
  * (scripts/check-consistency.ts) reads every workflow file against them, and
  * provisioning is to read them before it loads one (SMD-5502's second PR).
  * One module, so the two read the same rules, in the same words.
@@ -15,7 +16,7 @@
  *   3. the node after the trigger is the fetch of the run's input, with the
  *      plugin's `run` credential, and a refused fetch ends the workflow;
  *   4. nothing is read from the trigger's request but the handle (best
- *      effort: expressions are code);
+ *      effort: expressions are code, and codeProblem says what one may hold);
  *   5. no `onError` that continues;
  *   6. no node retries unless the declaration is idempotent, none on the fetch;
  *   7. each HTTP Request node's timeout within the execution timeout, and
@@ -37,7 +38,10 @@
  * options each hold the keys listed below and no other. n8n gains settings
  * with each release, and one these rules never heard of must fail there, not
  * slip by. What sits under an allowed key, and the parameters of the nodes
- * that only shape items, are not read unless a rule says so.
+ * that only shape items, are not read unless a rule says so. A key refused
+ * among the trigger's parameters is rule 11's, one among an HTTP Request
+ * node's parameters or options rule 10's, and an error workflow rule 1's;
+ * any other is the file's shape.
  *
  * What a rule reads of a node depends on the node's version, so the two nodes
  * the rules read closely are held to the versions they were read on (n8n
@@ -45,8 +49,9 @@
  * Request node at 4.2.
  *
  * Not a sandbox. A workflow is reviewed code, as a plugin's TypeScript is;
- * this is the guard in front of that review. Redirects are not covered
- * (SMD-4142), and a compromised n8n holds every credential whatever a
+ * this is the guard in front of that review. Of a redirect (SMD-4142) the
+ * rules hold one thing: a node keeps its credential from one to another
+ * origin (rule 10). A compromised n8n holds every credential whatever a
  * workflow says ("What n8n can do").
  *
  * Pure: no file, no network, no environment.
@@ -56,7 +61,7 @@
 export const BRAIN_HOST = "api";
 /** The REST core as a workflow names it: that host and its port. */
 export const BRAIN_ORIGIN = `http://${BRAIN_HOST}:8000`;
-/** The fetch of a run's input, under the REST core. The route is the REST core's to name (SMD-5497's RUN_INPUT_PATH in server-portable/rest/app.ts): check 31 fails if that file declares another. */
+/** The fetch of a run's input, under the REST core. The route is the REST core's to name, as RUN_INPUT_PATH in server-portable/rest/app.ts (SMD-5497): once that file declares one, check 31 fails if it is another. */
 export const RUN_INPUT_PATH = "/v1/run-input";
 /** The one field of the trigger's body a workflow reads, and the fetch's one body field. */
 export const HANDLE_FIELD = "handle";
@@ -67,7 +72,7 @@ export const RUN_CREDENTIAL_PREFIX = "ob1run:";
 export const runCredentialId = (plugin: string) => `${RUN_CREDENTIAL_PREFIX}${plugin}`;
 /** The type of the two credentials above: a key in a header. */
 export const KEY_CREDENTIAL_TYPE = "httpHeaderAuth";
-/** A workflow file's name under `plugins/<name>/workflows/`: lower-case words and figures joined by single hyphens. */
+/** A workflow file's name under `plugins/<name>/workflows/`: lower-case words and figures joined by single hyphens, a letter first. */
 export const WORKFLOW_FILE = /^[a-z][a-z0-9]*(-[a-z0-9]+)*\.json$/;
 
 export const WEBHOOK = "n8n-nodes-base.webhook";
@@ -79,11 +84,10 @@ export const READ_VERSIONS: Readonly<Record<string, number>> = { [WEBHOOK]: 2, [
  * Rule 9's allowlist: the trigger, the one node that calls out, and nodes
  * that shape or route items in memory. In n8n 2.40.6 none of those runs
  * code of the workflow's, calls out or makes a file (a search of each one's
- * source). Sort
- * is left off because its Code type runs JavaScript, and Stop and Error
- * because n8n writes its message, with whatever an expression put in it, to
- * its event log file (measured on 2.40.6). A node joins by a reviewed change
- * here.
+ * source). Sort is left off because its Code type runs JavaScript, and Stop
+ * and Error because n8n writes its message, with whatever an expression put
+ * in it, to its event log file (measured on 2.40.6). A node joins by a
+ * reviewed change here.
  */
 export const NODE_ALLOWLIST: ReadonlySet<string> = new Set([
   WEBHOOK, HTTP_REQUEST,
@@ -202,7 +206,9 @@ function expressions(v: unknown): string[] {
  * servers' host alias ends `.internal`, and podman names a container
  * `<name>.dns.podman`), no list and no wildcard. A name a container network
  * gives under some other ending (`<service>.<network>`) is not told from an
- * outside one here: https and port 443 (rule 10) and review hold that.
+ * outside one here: https and port 443 (rule 10) and review hold that. A
+ * last label of one letter is refused with the addresses, and one spelled
+ * `xn--…` is taken as a name's.
  */
 export function outsideHostProblem(host: unknown): string | undefined {
   if (typeof host !== "string" || !host.trim()) return "is pinned to no host: n8n would send it wherever a node points";
@@ -229,13 +235,18 @@ type Token = { kind: "name" | "string" | "number" | "mark"; text: string };
 
 /**
  * The tokens of one `{{ }}` part's code, or why it cannot be read. A quoted
- * string is one token, whatever it holds. What would need more than a reading
- * of tokens to tell code from text is refused: a template literal (its `${}`
- * holds code), a comment, and a pattern written between slashes, which may
- * hold a quote. A `/` is taken as division only where the language can read
- * it no other way: after a number, a string, a name that is not an operator,
- * `)` or `]`. Anything outside a string that is not ASCII, and any backslash
- * there, is refused, since a name can be spelled with either.
+ * string is one token, whatever it holds, and is refused where it does not
+ * end or holds a line break with no backslash before it. What would need
+ * more than a reading of tokens to tell code from text is refused: a
+ * template literal (its `${}` holds code), a comment begun `//` or `/*`, and
+ * a pattern written between slashes, which may hold a quote. A `/` is taken
+ * as division only after a number, a string, a name that is not an operator,
+ * `)` or `]`. The language reads a pattern after some of those too, after a
+ * word such as `return` or `void` and after the `)` of `if (…)`: each such
+ * word is on no list, so codeProblem refuses it as a name. White space of
+ * any kind is passed over. Any other character outside a string that is not
+ * printable ASCII, and any backslash there, is refused: a name can be
+ * spelled with a backslash or with a letter that is not ASCII.
  */
 function tokensOf(code: string): Token[] | string {
   const out: Token[] = [];
@@ -273,6 +284,7 @@ function tokensOf(code: string): Token[] | string {
       out.push({ kind: "mark", text: c });
       i++;
     } else {
+      // Any other character is a mark of its own. A spread's three dots are one mark, so the name after them is not read as a name after a dot.
       const mark = code.startsWith("...", i) ? "..." : c;
       out.push({ kind: "mark", text: mark });
       i += mark.length;
@@ -287,10 +299,13 @@ function tokensOf(code: string): Token[] | string {
  * object, which answers to more than the `$` names: a bare `valueOf()` hands
  * back the whole object, and with it every node's data (run on 2.40.6). So
  * every name is read, not only those that begin with `$`. A name after a dot
- * reaches only what stands before the dot, and an object's key is no read at
- * all; any other name is free, and is one of EXPRESSION_NAMES, EXPRESSION_WORDS,
- * EXPRESSION_GLOBALS or EXPRESSION_PARAMETERS, or the `$` of `$('A node's
- * name')` with a plain quoted name that is not the trigger's.
+ * reaches only what stands before the dot, and an object's key (a name
+ * between `{` or `,` and `:`) is no read at all; any other name is free, and
+ * is one of EXPRESSION_NAMES, EXPRESSION_WORDS, EXPRESSION_GLOBALS or
+ * EXPRESSION_PARAMETERS, or the `$` of `$('A node's name')` with a plain
+ * quoted name (not empty, no backslash) that is not the trigger's. A free
+ * name of NAME_WHY is refused under its own rule; any other off the lists,
+ * and code tokensOf cannot read, under rule 4.
  */
 function codeProblem(code: string, trigger: string | undefined): [number, string] | undefined {
   const read = tokensOf(code);
@@ -321,7 +336,8 @@ function codeProblem(code: string, trigger: string | undefined): [number, string
  * `}}` left over outside the parts is refused, since n8n might end a part
  * elsewhere than this read does. Rule 4 is still the record's best effort:
  * this reads names, and n8n's own sandbox is what holds code that reaches for
- * more by other means.
+ * more by other means. One problem is told of an expression, the first
+ * found: a part's before a leftover's.
  */
 function expressionProblem(expression: string, trigger: string | undefined): [number, string] | undefined {
   const text = expression.slice(1);
@@ -413,7 +429,7 @@ export function workflowProblems(workflow: unknown, facts: WorkflowFacts): Workf
     if (declared.has(c.id)) say(8, `credential ${c.id}`, "is declared twice");
     const pin = outsideHostProblem(c.host);
     if (pin) say(8, `credential ${c.id}`, pin);
-    // A credential whose declaration is refused is named once, there: its nodes' hosts are not then compared with it.
+    // A credential refused for its id or its host is named once, there: its nodes' hosts are not then compared with it. One declared twice is held to the later declaration.
     declared.set(c.id, reserved || pin ? undefined : String(c.host).trim().toLowerCase());
   }
   const ownRun = runCredentialId(facts.plugin);
@@ -438,7 +454,7 @@ export function workflowProblems(workflow: unknown, facts: WorkflowFacts): Workf
   const trigger = triggers.length === 1 ? triggers[0] : undefined;
   const triggerName = trigger ? nameOf(trigger) : undefined;
 
-  // Rule 3: the trigger's one connection is to the fetch.
+  // Rule 3: the trigger's one connection is to the fetch, and nothing connects into the trigger. Read only where the connections could be: what they hold wrongly is said above.
   const after = triggerName !== undefined ? targets.get(triggerName) ?? [] : [];
   let fetchName: string | undefined;
   if (triggerName !== undefined && connectionsRead) {
@@ -486,7 +502,7 @@ export function workflowProblems(workflow: unknown, facts: WorkflowFacts): Workf
       } else if (!declared.has(id)) say(8, where, `carries the credential whose id is ${show(id)}, which is neither its own plugin's run key's (id ${show(ownRun)}) nor one the manifest declares for the plugin`);
     }
 
-    // Rule 4, with rules 1 and 8 where a name is theirs: what an expression may use. The fetch's own expression is read with the fetch, below.
+    // Rule 4, with rules 1 and 8 where a name is theirs: what an expression may use, in every node but two. The trigger holds none, its parameters being held to written values (rule 11), and the fetch's own expression is read with the fetch, below.
     if (!isTrigger && !isFetch) {
       for (const e of expressions(node.parameters)) {
         const why = expressionProblem(e, triggerName);
@@ -580,9 +596,10 @@ export function triggerPath(workflow: unknown): string | undefined {
 /**
  * What a set of workflows breaks together: two that take one trigger path,
  * or one name. n8n serves a path from one workflow, and provisioning
- * replaces a workflow by its name, so the second would take the first's place. Each problem names the
- * later file and the one that came first. The set is every workflow file of
- * the tree for check 31; for provisioning it is to be every one it loads.
+ * replaces a workflow by its name, so the second would take the first's
+ * place. Each problem names the later file and the one that came first. The
+ * set is every workflow file of the tree for check 31; for provisioning it
+ * is to be every one it loads.
  */
 export function workflowSetProblems(files: readonly { file: string; workflow: unknown }[]): (WorkflowProblem & { file: string })[] {
   const out: (WorkflowProblem & { file: string })[] = [];
@@ -598,9 +615,11 @@ export function workflowSetProblems(files: readonly { file: string; workflow: un
 }
 
 /**
- * The lists plugins/README.md's table tells, under the words it gives each. Check 31 holds that table to these, entry for
- * entry, so a key, a node or a name joins one only with the page that tells authors of it. The lists written where they
- * are used (the refused host endings, the two read versions, a trigger's answers) are not among them.
+ * The lists plugins/README.md's table tells, under the words it gives each.
+ * Check 31 holds that table to these, entry for entry, so a key, a node or a
+ * name joins one only with the page that tells authors of it. The lists the
+ * page tells in its sentences (the refused host endings, the two read
+ * versions, a trigger's answers) are not among them.
  */
 export const LISTED: Readonly<Record<string, readonly string[]>> = {
   "The file": FILE_KEYS,
@@ -688,8 +707,8 @@ export function keepsEveryRule(plugin = PLANTED_FACTS.plugin, vendor: { id: stri
  * change it makes to the workflow (in place, or a value handed back to stand
  * for it), and the facts it changes. It must draw one problem for each rule
  * it names, or `count` of them, and where it gives `says`, one of them must
- * hold those words: a case caught by another check than its own, or by one
- * of several, then fails.
+ * hold those words: a case caught by another check than its own, or by more
+ * or fewer than it counts, then fails.
  */
 export type Planted = { name: string; rules: number[]; plant?: (w: any) => unknown; facts?: Partial<WorkflowFacts>; count?: number; says?: string };
 
@@ -1020,7 +1039,8 @@ export const PASSING_TEXT = `{"name":"example: one thought","settings":{"executi
 /**
  * Each planted case run: the rules it broke, against the rules it names. Empty when every case is caught as itself, every
  * rule has a case of its own, and what the cases cannot show holds too: the written-out workflow, a file that is not JSON,
- * the least facts, a workflow file's name, and the set rule. A case that throws is a failure like any other, and is said.
+ * the least facts, facts that are none, a workflow file's name, and the set rule. A case that throws is a failure like
+ * any other, and is said.
  */
 export function plantedFailures(): string[] {
   const failures: string[] = [];
@@ -1069,7 +1089,8 @@ export function plantedFailures(): string[] {
   for (const [name, want] of [["one-thought.json", true], ["a1.json", true], ["add-contact-2.json", true], ["Bad_Name.json", false], ["a-.json", false], ["a--b.json", false], ["-a.json", false], ["1a.json", false], ["a.JSON", false], ["a.json5", false], [".json", false], ["a b.json", false], ["a.json.bak", false], ["a1json", false], ["a_b.json", false], ["A.json", false], ["oneThought.json", false], ["a.b.json", false], ["a.json\n", false]] as const) {
     if (WORKFLOW_FILE.test(name) !== want) failures.push(`the file name ${name} is ${want ? "refused" : "taken"}`);
   }
-  // The set: two files on one path, two of one name, two that share neither, and files that are no workflow.
+  // The set: two files on one path, two of one name, two that share neither, one file twice, three alike (each later one
+  // names the first), and files that are no workflow.
   attempt("the set rule", () => {
     const other = () => { const w = keepsEveryRule(); w.name = "example: another"; w.nodes[0].parameters.path = "example/another"; return w; };
     const set = (b: unknown) => workflowSetProblems([{ file: "a.json", workflow: keepsEveryRule() }, { file: "b.json", workflow: b }]);
