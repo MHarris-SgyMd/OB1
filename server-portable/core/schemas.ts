@@ -167,6 +167,22 @@ const SUPPORT_INPUT = z.object({
   recipe: z.object({ model: SUPPORT_TEXT, prompt_version: SUPPORT_TEXT }).strict().optional()
     .describe("Where a model wrote the record: the model and its prompt's version"),
 }).strict();
+/**
+ * The grounding arguments (SMD-1733, migration 184), said once for capture_thought and update_thought: a write that
+ * declares its content inferred names the thoughts it was inferred from, or says it may stand without.
+ */
+const STANCE_TEXT =
+  "How the content was arrived at: `stated` (a fact said, by you or the user), `retrieved` (read from a source, such as a document or a page) or `inferred` (your own conclusion, drawn from other things). " +
+  "Declare `inferred` for a conclusion you reached, and name what you reached it from: an inferred write that names nothing it rests on — no `cites`, no `derived_from` (capture_thought's), no support record source but a contradicting one — is refused UNGROUNDED and nothing is written, unless `allow_ungrounded` is true. " +
+  "Recorded on the write's audit event. Omitted: no stance, and the write is refused nothing new. `inferred` needs a key that can read (REFUSED_GROUNDING_SCOPE): a capture-only key's answer would say whether a thought exists.";
+const CITES_TEXT =
+  "The thoughts this content was inferred from, by id or by the client_key a thought keeps: what grounds an `inferred` write, beside `derived_from` and a support record's sources. Each must name a thought in the brain (refused CITES_MISSING, naming each position, before anything is written). " +
+  "Recorded on the write's audit event with the other sources it rests on, and there alone: what follows a thought's dependents (thought_impact, a delete's citation guard) reads support records, so give one (`support`) where the thought should be re-checked when a source is corrected. A key that can read only (REFUSED_GROUNDING_SCOPE).";
+const ALLOW_UNGROUNDED_TEXT =
+  "For an `inferred` write whose evidence is outside the brain (a page, a log, a conversation not captured): true lets it land with nothing it rests on in the brain. Loud on purpose — the reply says the write was let through, and its audit event reads inferred with no cites, which nothing else writes. " +
+  "Cite a thought instead where one holds the evidence. A key that can read only (REFUSED_GROUNDING_SCOPE).";
+const STANCE = ["stated", "retrieved", "inferred"] as const;
+
 /** What the `support` argument does, said once for capture_thought and update_thought. */
 const SUPPORT_TEXT_WHAT =
   "The thought's support record (SMD-3896): the thoughts it rests on, each at the version you read, how each bears on it, and which sets of them suffice. " +
@@ -702,7 +718,7 @@ export const SPECS = {
   capture_thought: {
     title: "Capture Thought",
     description:
-      "Save a new thought to the brain. Generates an embedding and extracts metadata automatically. Use this when the user wants to save something to their brain directly from any AI client — notes, insights, decisions, or migrated content from other systems.",
+      "Save a new thought to the brain. Generates an embedding and extracts metadata automatically. Use this when the user wants to save something to their brain directly from any AI client — notes, insights, decisions, or migrated content from other systems. Declare `stance` (stated, retrieved or inferred); a conclusion of your own is `inferred`, and names what it was inferred from (`cites`, `derived_from` or `support`).",
     annotations: {
       readOnlyHint: false,
       openWorldHint: false,
@@ -751,6 +767,10 @@ export const SPECS = {
       // SMD-3896 PR 2 (migration 173): the support record, written after the thought (the maintainer, 2026-12-18).
       support: SUPPORT_INPUT.optional()
         .describe(`${SUPPORT_TEXT_WHAT} Written on the thought this capture lands on, a new one or one holding this text already; not when a client_key matches a thought holding other text, which writes nothing.`),
+      // SMD-1733 (migration 184): the grounding rule's three arguments.
+      stance: z.enum(STANCE).optional().describe(STANCE_TEXT),
+      cites: z.array(z.string()).max(200).optional().describe(CITES_TEXT),
+      allow_ungrounded: z.boolean().optional().describe(ALLOW_UNGROUNDED_TEXT),
       // SMD-5645 PR 1: the version of each derived_from source the caller read, so the server records them. Open to a
       // capture-only key (the maintainer's option 1, 2026-12-22), which `support` is not.
       derived_from_versions: z.record(z.string().max(100), z.string().trim().regex(/^[0-9a-fA-F]{64}$/, "64 hex digits").toLowerCase())
@@ -761,7 +781,7 @@ export const SPECS = {
   update_thought: {
     title: "Update Thought",
     description:
-      "Correct or amend an existing thought by id. `search_thoughts`, `search_thoughts_keyword`, and `list_thoughts` print the id on an `ID:` line under each hit, and `capture_thought` reports it when it saves — so a thought found by search can be edited without re-capturing it. Provide `content` to replace the text — the embedding and its search chunks are regenerated to match. Provide `metadata_patch` to shallow-merge keys into the existing metadata, leaving unmentioned keys alone. Provide `supersedes` to record that this thought REPLACES an older one (search will label the older as superseded), or `null` to clear a pointer set wrongly. Pass `if_unchanged_since` with the `updated_at` you last read to avoid overwriting a concurrent edit. Provide `support` to record what the thought rests on (its support record), alone or beside an edit.",
+      "Correct or amend an existing thought by id. `search_thoughts`, `search_thoughts_keyword`, and `list_thoughts` print the id on an `ID:` line under each hit, and `capture_thought` reports it when it saves — so a thought found by search can be edited without re-capturing it. Provide `content` to replace the text — the embedding and its search chunks are regenerated to match. Provide `metadata_patch` to shallow-merge keys into the existing metadata, leaving unmentioned keys alone. Provide `supersedes` to record that this thought REPLACES an older one (search will label the older as superseded), or `null` to clear a pointer set wrongly. Pass `if_unchanged_since` with the `updated_at` you last read to avoid overwriting a concurrent edit. Provide `support` to record what the thought rests on (its support record), alone or beside an edit. Provide `stance` (and `cites`) to declare how it was arrived at: an `inferred` edit names what it was inferred from.",
     annotations: {
       readOnlyHint: false,
       openWorldHint: false,
@@ -788,6 +808,11 @@ export const SPECS = {
       // store-level operation with no client asking for it yet.
       supersedes: z.string().nullable().optional()
         .describe("The id of a prior thought this one REPLACES (a corrected or updated version), as capture_thought's `supersedes`; search will label the older thought as superseded. Pass null to clear a pointer recorded wrongly. Omit to leave it as it is."),
+      // SMD-1733 (migration 184): the grounding rule's three arguments. A stance or cites with nothing else to change
+      // is an edit all the same: the restatement is recorded, an audit event with an empty diff (046).
+      stance: z.enum(STANCE).optional().describe(`${STANCE_TEXT} With nothing else to change, the edit records the restatement: an audit event with its stance and cites, the text left as it is.`),
+      cites: z.array(z.string()).max(200).optional().describe(CITES_TEXT),
+      allow_ungrounded: z.boolean().optional().describe(ALLOW_UNGROUNDED_TEXT),
       // SMD-3896 PR 2 (migration 173): the support record, after the edit, or alone. No withdrawal: null is refused by
       // the schema (the maintainer, 2026-12-18; SMD-5523).
       support: SUPPORT_INPUT.optional()

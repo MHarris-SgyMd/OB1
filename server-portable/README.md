@@ -3018,6 +3018,50 @@ argument writes it and two tools read it, over REST and MCP alike:
   checks the functions and the view, and the grant: before 173 a skip, a function or the
   view missing where 173 stands a failure.
 
+### The grounding rule (SMD-1733)
+
+A write that declares its content inferred names the thoughts it was inferred from, or
+is refused (migration 184). `capture_thought` and `update_thought` take three arguments
+for it, over REST (in the body) and MCP alike:
+
+| Argument | Takes | What it does |
+| --- | --- | --- |
+| `stance` | `stated`, `retrieved` or `inferred` | recorded on the write's audit event; `inferred` must rest on something |
+| `cites` | thought ids, or the client_key a thought keeps, up to 200 | what an inferred write rests on, beside `derived_from` and a support record's sources |
+| `allow_ungrounded` | `true` | lets an inferred write with nothing it rests on in the brain land, loudly |
+
+- **What grounds an inferred write:** its `cites`, its `derived_from` (a capture's), or
+  its support record's sources but a `contradicts` entry's. The REST core puts every one
+  that exists on the write event's cites, which migration 184's `validate_write_event`
+  checks: a support record is written after the thought, in a write of its own, so its
+  sources ride the event. The write's own thought (an edit's, or the one already holding
+  a capture's text) is no ground of its own: a cite or support source naming it is left
+  out. Resting on nothing and not let through, the write is refused `UNGROUNDED` (422)
+  before any model call, and nothing is written.
+- **Refusals:** a `cites` entry that is no id, `REFUSED_CITES_SHAPE` (400); one naming
+  no thought, `CITES_MISSING` (422, its `positions`). A capture-only key may declare
+  `stated` or `retrieved`; `inferred`, `cites` and the override are refused it
+  (`REFUSED_GROUNDING_SCOPE`, 403, naming the `argument`): its answer would say whether
+  a thought it named exists.
+- **The reply** carries `grounding: {stance, restsOn, ungrounded}` when the write
+  declared a stance or cites (`stance` null for cites alone). Over MCP a capture's reply
+  says it on a line of its own, the override's starting `Note:`; an edit's says it in
+  the parentheses of its `Updated …` line. The audit event keeps the stance and what
+  the write rests on, and only it: `thought_impact` and a delete's citation guard
+  follow support records, so a write that should be re-checked when a source is
+  corrected gives one (`support`); the reply says "citing N thoughts"; an inferred
+  event with no cites is one the override let through, which nothing else writes.
+- **An edit** with a stance or cites and nothing else to change is recorded as a
+  restatement: an audit event with an empty diff (046), the text left as it is. An
+  empty `cites` declares nothing.
+- **A support record refused after the thought** (`SOURCE_MOVED`, `THOUGHT_MOVED`)
+  leaves the write grounded on the sources it named: the event records what the write
+  claimed to rest on, and the reply's `support` says the record was not written.
+- **A write declaring no stance** is refused nothing new, and sends no stance.
+- Preflight's `grounding rule` row warns where 046 re-applied by hand put a validator
+  without the rule back, and fails where 184's validator stands without
+  `ob1_write_event_grounded`; 046's remedy names 184 last.
+
 ### What correcting a thought touches (SMD-3897)
 
 Everything recorded as resting on a thought, walked down and paged (migration 177,
@@ -3219,7 +3263,10 @@ Claude Code, VS Code and Codex show the model `structuredContent` alone when it 
   `SUPERSEDES_UNJUDGED`; a capture-only key's `supersedes` it cannot prove its
   own is dropped, not refused, SMD-2473, and a thought another key or board-sync
   has since taken, or that something already supersedes, is not its own, a
-  pointer written before the taking lapsing, migration 082, SMD-2638). An
+  pointer written before the taking lapsing, migration 082, SMD-2638), the grounding
+  rule's (`UNGROUNDED` with `sourcesMissing` where a support source names no thought,
+  `CITES_MISSING` with its `positions`, `REFUSED_CITES_SHAPE`, `REFUSED_GROUNDING_SCOPE`
+  with the `argument`; an edit's too, SMD-1733). An
   edit's and a delete's: `NOT_FOUND`, `REFUSED_NOTHING_TO_UPDATE`,
   `REFUSED_SUPERSEDES_SHAPE`, `REFUSED_STALE_READ` (with the row's
   `currentUpdatedAt`, to retry from without a re-read), `REFUSED_DUPLICATE_CONTENT`,

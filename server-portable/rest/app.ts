@@ -170,6 +170,17 @@ export { headerKeys };
 export const FORWARDER_HEADER = "x-brain-forwarder";
 
 /**
+ * A run's id, as n8n presents it beside its plugin's `run` key (docs/brain-coordinator.md, "Identity"), and the
+ * route of the fetch of a run's input (its decisions' row 15). Neither is read or served yet: SMD-5501 builds both,
+ * here, through these two names. Both are inside the stack only (row 16), so every public route to the REST core
+ * deletes the header, and none reaches the path: the /api overlay and the edge leave it out, and the /hooks overlay
+ * keeps its own prefix (SMD-5497). Checks 28, 28c and 36 read both names from this file and hold the tables to them,
+ * so renaming the header or moving the route moves the tables too.
+ */
+export const RUN_HEADER = "x-brain-run";
+export const RUN_INPUT_PATH = "/v1/run-input";
+
+/**
  * Each field's JSON-schema type, for reading it from a query string: "number", "integer", "boolean", "array", "object",
  * or anything else as text; an object's own fields' types beside it (`props`).
  */
@@ -976,13 +987,14 @@ const wholeFor = <R = Refusal>(p: Principal, r: R): { refusal?: R } => (p.act ? 
  * gives it (render.ts's capture value) — the id, whether its embedding was
  * made, its chunks and context failures, and the word for a provider that did
  * not answer it (SMD-2888), and `support` (null: SMD-3896's record is refused
- * such a key) — and not the provider's address, the egress
+ * such a key), and `grounding` (SMD-1733: the stance it declared, the same
+ * whatever the brain holds) — and not the provider's address, the egress
  * gate's reasons or the extractor's tags (the maintainer's call, SMD-2284
  * review pass 1). A reader is told the whole value.
  */
 type Captured = Extract<Awaited<ReturnType<Core["capture"]>>, { ok: true }>["value"];
 const capturedFor = (p: Principal, v: Captured): object =>
-  canRead(p) ? v : { id: v.id, ...(v.existed === undefined ? {} : { existed: v.existed }), embeddingCall: v.embeddings.allowed, chunks: v.chunks, contextFailures: v.contextFailures, ...(v.vectorFailed ? { vectorFailed: v.vectorFailed.reason } : {}), support: v.support };
+  canRead(p) ? v : { id: v.id, ...(v.existed === undefined ? {} : { existed: v.existed }), embeddingCall: v.embeddings.allowed, chunks: v.chunks, contextFailures: v.contextFailures, ...(v.vectorFailed ? { vectorFailed: v.vectorFailed.reason } : {}), support: v.support, ...(v.grounding ? { grounding: v.grounding } : {}) };
 
 /**
  * Where this server's routes sit in the URL its caller used: "" on the mesh,

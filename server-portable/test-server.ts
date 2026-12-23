@@ -16302,6 +16302,13 @@ console.log("\n[45] The version on each hit (SMD-3900 PR 2): the core's read ask
   assert(st.includes(`ID: ${A}\nVersion: fingerprint ${FP2}, no seq (the audit log could not be read)`) && (st.match(/Version:/g) ?? []).length === 1
       && same(ssc[0]?.version, { fingerprint: FP2, seq: null, auditUnread: true }) && ssc[1] !== undefined && !("version" in ssc[1]),
     `search_thoughts: the line under the id, a fingerprint in capitals kept whole in the value; a hit with none neither (${st.split("\n").filter((l) => l.includes("Version") || l.startsWith("ID:")).join(" | ")})`);
+  // The session-capture hook reads these lines to send the versions a session read (SMD-5645 PR 2): its own reader over
+  // both pages, so a change to the line's wording fails here, not as a hook that quietly sends none (review pass 1, cold read).
+  const { readVersions } = await import(new URL("../recipes/session-capture-hook/session-capture.mjs", import.meta.url).href) as
+    { readVersions: (text: string) => Map<string, string> };
+  const hookRead = [...readVersions(lt), ...readVersions(st)];
+  assert(same(hookRead, [[A.toLowerCase(), FP.toLowerCase()], [A.toLowerCase(), FP2.toLowerCase()]]),
+    `the session-capture hook reads each page's version beside its id, none for a hit that gave none (${JSON.stringify(hookRead)})`);
 
   // fetch: the value's field by the same reading; a version of no shape null; a fetch from a core that sends none has none.
   const fetched = (version?: unknown) => JSON.parse(say.renderFetch({ ok: true, value: { id: A, title: "t", text: "x", url: "u", metadata: {}, ...(version === undefined ? {} : { version }) } } as never).content[0].text) as Record<string, unknown>;
