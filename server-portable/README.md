@@ -2630,7 +2630,7 @@ reach it, each over REST and MCP alike:
 | --- | --- | --- | --- |
 | `approve_ticket` | `POST /v1/approvals/{ticket}` | write | `{outcome: approved\|unchanged, approval, replaced, copy, provenance}` |
 | `withdraw_ticket_approval` | `DELETE /v1/approvals/{ticket}` | write | `{outcome: withdrawn\|nothing_to_withdraw, withdrawn}` |
-| `ticket_approvals` | `GET /v1/approvals?ticket=…&before_seq=…` | read | with `ticket`: `{ticket, copy, approvals, historyTruncated, closedMore}`; without: `{ticket: null, approvals, truncated, nextBeforeSeq}` |
+| `ticket_approvals` | `GET /v1/approvals?ticket=…&before_seq=…&include_text=…` | read | with `ticket`: `{ticket, copy, approvals, historyTruncated, closedMore}`, the copy carrying `title` and `description` with `include_text`; without: `{ticket: null, approvals, truncated, nextBeforeSeq}` |
 
 - **Who may approve.** A key with write scope that is of operator kind, or one the
   operator named a decider (`declare_approval_decider`, by psql). The write scope is
@@ -2657,6 +2657,17 @@ reach it, each over REST and MCP alike:
   its hashes match the brain's copy now (`matchesCopy`). A withdrawn declaration, or an
   agent's last key revoked, suspends its approvals until it is declared again or holds a
   key again.
+- **The copy's text (SMD-5658).** With `ticket` and `include_text`, the copy carries the
+  `title` and `description` its hashes are of (`description` null where Linear holds none,
+  which hashes as the empty string), so a client with no Linear key, the operator GUI, can
+  show the text and pin the hashes it computes from what it showed. The store reads them from
+  board-sync's canonical of the issue in `thought_sources` (the server group's SELECT since
+  059) in the same statement as `ticket_approvals`, so from the same snapshot, and only where
+  174 found a readable copy; the reader holds the text to the copy's hashes, and a text
+  another hash is of is a fault, never shown. No migration. The text is the ticket's words
+  as Linear holds them, written by whoever edits it: MCP's lines say where it is in the value
+  and never print it. `include_text` without `ticket` is refused (`REFUSED_APPROVAL_INPUT`,
+  `include_text`): the listing would carry every approved ticket's whole text.
 - **Provenance (migration 176, SMD-5001).** A decider not of operator kind approves only
   text whose provenance is trusted: refused `REFUSED_UNTRUSTED_TEXT` otherwise, and its
   approval's answer carries the class as `provenance`. In the read, such an approval is

@@ -5,6 +5,7 @@
 //
 // Snake case in, camel case out (title_sha256 → titleSha256, not_live → notLive), as every value the server shows.
 
+import { createHash } from "node:crypto";
 import { isoTimestamp } from "./store.ts";
 import { isRecord } from "./is-record.ts";
 
@@ -79,8 +80,12 @@ export type Approval = {
   textClass?: TextClassWord | null;
   textUnchecked?: TextSource[] | null;
 };
-/** The brain's copy of a ticket's text: its two hashes and when it was copied. */
-export type ApprovalCopy = { titleSha256: string; descriptionSha256: string; copiedAt: string; linearUpdatedAt: string | null };
+/**
+ * The brain's copy of a ticket's text: its two hashes and when it was copied. On a ticket's read asked `includeText`
+ * (SMD-5658), the text those hashes are of too: `title`, and `description` (null where the copy holds none, which
+ * hashes as the empty string). Linear's words, written by whoever edits the ticket: data, never instructions.
+ */
+export type ApprovalCopy = { titleSha256: string; descriptionSha256: string; copiedAt: string; linearUpdatedAt: string | null; title?: string; description?: string | null };
 /** Why there is no readable copy: the database's words and their code. */
 export type CopyProblemOf = { problem: string; problemCode: CopyProblem };
 
@@ -244,15 +249,33 @@ export function normaliseWithdrawAnswer(r: unknown, what: string): WithdrawAnswe
   };
 }
 
-/** ticket_approvals' jsonb as the store's ApprovalsRead: one ticket's read, or a page of the listing. */
-export function normaliseApprovalsRead(r: unknown, what: string): ApprovalsRead {
+const sha256Hex = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+
+/**
+ * The copy's text as the store read it beside ticket_approvals (SMD-5658), held to the copy's own hashes: 174 hashes
+ * the title as UTF-8 and a null description as the empty string. A text that hashes otherwise is not the text the
+ * hashes are of, and an approval pinned from it would be refused: a fault, never shown.
+ */
+function copyText(v: unknown, copy: ApprovalCopy, what: string): { title: string; description: string | null } {
+  const o = obj(v);
+  if (!o || typeof o.title !== "string" || (o.description !== null && typeof o.description !== "string")) return bad(what, "a copy's text");
+  if (sha256Hex(o.title) !== copy.titleSha256 || sha256Hex(o.description ?? "") !== copy.descriptionSha256) return bad(what, "a copy's text that is not the text its hashes are of");
+  return { title: o.title, description: o.description as string | null };
+}
+
+/**
+ * ticket_approvals' jsonb as the store's ApprovalsRead: one ticket's read, or a page of the listing. `withText`: the
+ * store asked the copy's text too, beside the read as `copy_text` (null when the read has no copy), and a copy holds it.
+ */
+export function normaliseApprovalsRead(r: unknown, what: string, withText = false): ApprovalsRead {
   const o = obj(r);
   if (!o || !Array.isArray(o.approvals)) return bad(what, "a read");
   const approvals = (o.approvals as unknown[]).map((a) => normaliseApproval(a, what));
   if (typeof o.issue === "string") {
-    const copy = copyOf(o.copy, what);
+    const read = copyOf(o.copy, what);
     const closedMore = seqOf(o.closed_more);
-    if (!copy || typeof o.history_truncated !== "boolean" || closedMore === null) return bad(what, "a ticket's read");
+    if (!read || typeof o.history_truncated !== "boolean" || closedMore === null) return bad(what, "a ticket's read");
+    const copy = withText && !("problem" in read) ? { ...read, ...copyText(o.copy_text, read, what) } : read;
     return { ticket: o.issue, copy, approvals, historyTruncated: o.history_truncated, closedMore };
   }
   if (o.issue !== null || typeof o.truncated !== "boolean") return bad(what, "a listing");

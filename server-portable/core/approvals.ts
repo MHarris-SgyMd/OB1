@@ -94,7 +94,11 @@ export async function ticketApprovals(ctx: Ctx, _principal: Principal, input: In
   if (input.ticket !== undefined && input.before_seq !== undefined) {
     return refuse({ code: "REFUSED_APPROVAL_INPUT", retryable: false, problem: "cursor", message: "before_seq pages the listing across tickets; a ticket's own read takes none" });
   }
-  const r = await asked(ApprovalInputRefused, async () => (await ctx.store()).ticketApprovals({ ticket: input.ticket, beforeSeq: input.before_seq }));
+  // The text is one ticket's (SMD-5658): the listing would carry every approved ticket's whole text in one answer.
+  if (input.include_text && input.ticket === undefined) {
+    return refuse({ code: "REFUSED_APPROVAL_INPUT", retryable: false, problem: "include_text", message: "include_text reads one ticket's text; name the ticket" });
+  }
+  const r = await asked(ApprovalInputRefused, async () => (await ctx.store()).ticketApprovals({ ticket: input.ticket, beforeSeq: input.before_seq, includeText: input.include_text === true }));
   if (r instanceof ApprovalInputRefused) return inputRefused(r);
   return ok(r);
 }

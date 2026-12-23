@@ -16410,6 +16410,29 @@ console.log("\n[46] Ticket approvals in the core and the words (SMD-5000 PR 1b, 
   assert(/approve_ticket answered an outcome this server does not read/.test(unread) && !cursorWithTicket.ok && cursorWithTicket.refusal.code === "REFUSED_APPROVAL_INPUT"
       && (cursorWithTicket.refusal as { problem?: string }).problem === "cursor" && asked.length === beforeRead,
     `a TEXT_DIFFERS without its facts is a fault, never a refusal missing them; a cursor with a ticket is refused before the store (${unread})`);
+  // SMD-5658: include_text names one ticket, refused before the store without one; with one, the store is asked for the
+  // text, and only then. The reader holds the copy's text to the copy's hashes: a text another hash is of is a fault,
+  // never shown; a null description hashes as the empty string; a copy problem carries no text.
+  const textNoTicket = await ticketApprovals(core({}) as never, P, { include_text: true } as never);
+  const textAsked = asked.length;
+  await ticketApprovals(core({ ticket: "SMD-7", copy: { problem: "none", problemCode: "no_copy" }, approvals: [], historyTruncated: false, closedMore: 0 }) as never, P, { ticket: "SMD-7", include_text: true } as never);
+  await ticketApprovals(core({ ticket: "SMD-7", copy: { problem: "none", problemCode: "no_copy" }, approvals: [], historyTruncated: false, closedMore: 0 }) as never, P, { ticket: "SMD-7" } as never);
+  const sha = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
+  const copyTextJ = (title: string, description: string | null) => ({ title_sha256: sha(title), description_sha256: sha(description ?? ""), copied_at: "2026-12-23T10:00:00.000Z", linear_updated_at: "2026-12-23T09:59:00.000Z" });
+  const readJ = (copy: unknown, copyText: unknown) => ({ issue: "SMD-1", copy, copy_text: copyText, approvals: [], history_truncated: false, closed_more: 0 });
+  const withText = normaliseApprovalsRead(readJ(copyTextJ("Café ✓", "## Body\n"), { title: "Café ✓", description: "## Body\n" }), "t", true) as { copy: Record<string, unknown> };
+  const nullDesc = normaliseApprovalsRead(readJ(copyTextJ("A title", null), { title: "A title", description: null }), "t", true) as { copy: Record<string, unknown> };
+  const notAsked = normaliseApprovalsRead(readJ(copyTextJ("A title", null), { title: "A title", description: null }), "t") as { copy: Record<string, unknown> };
+  const problemText = normaliseApprovalsRead(readJ({ problem: "none", problem_code: "no_copy" }, null), "t", true) as { copy: Record<string, unknown> };
+  assert(!textNoTicket.ok && textNoTicket.refusal.code === "REFUSED_APPROVAL_INPUT" && (textNoTicket.refusal as { problem?: string }).problem === "include_text" && textAsked === beforeRead
+      && (asked[textAsked] as { includeText?: boolean }).includeText === true && (asked[textAsked + 1] as { includeText?: boolean }).includeText === false
+      && withText.copy.title === "Café ✓" && withText.copy.description === "## Body\n" && nullDesc.copy.description === null && nullDesc.copy.title === "A title"
+      && !("title" in notAsked.copy) && !("title" in problemText.copy)
+      && /a copy's text that is not the text its hashes are of/.test(throws(() => normaliseApprovalsRead(readJ(copyTextJ("A title", "body"), { title: "A title", description: "another body" }), "t", true)))
+      && /a copy's text that is not the text its hashes are of/.test(throws(() => normaliseApprovalsRead(readJ(copyTextJ("A title", ""), { title: "A title!", description: null }), "t", true)))
+      && /a copy's text this server cannot read/.test(throws(() => normaliseApprovalsRead(readJ(copyTextJ("A title", null), null), "t", true)))
+      && /a copy's text this server cannot read/.test(throws(() => normaliseApprovalsRead(readJ(copyTextJ("A title", null), { title: "A title", description: 3 }), "t", true))),
+    `include_text without a ticket is refused before the store; with one the store is asked for the text, and not otherwise; the copy's text read beside the hashes (UTF-8, a null description as ""), absent when not asked or no copy; a text another hash is of, or none where a copy is, a fault (${JSON.stringify([withText.copy.title, nullDesc.copy.description])})`);
 
   // 176 (SMD-5001): an agent decider's approval of text not trusted is REFUSED_UNTRUSTED_TEXT 403, carrying the class;
   // an approval carries the text's class as provenance; the read's untrusted_text, text_class and text_unchecked read.

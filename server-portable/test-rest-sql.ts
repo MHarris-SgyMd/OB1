@@ -8450,7 +8450,7 @@ console.log("\n[42] Support records through both doors (SMD-3896 PR 2, migration
   }
 }
 
-console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migration 174): an operator key approves a ticket's text as board-sync copied it over REST, the same over MCP unchanged; a pin the copy does not match is APPROVAL_TEXT_DIFFERS 409 naming the title, a ticket with no copy APPROVAL_NO_BOARD_COPY 422, not retryable, a malformed key REFUSED_APPROVAL_INPUT 400, an agent key REFUSED_NOT_A_DECIDER 403 with its kind, a read key refused the writers; a NUL in any text argument REFUSED_INPUT 400 over both doors, never Postgres's words; the read of one ticket live and matching its copy, alike over both doors, and once board-sync copies an edit live but no longer matching, said so; the listing with no cursor while it fits, a cursor with a ticket refused; an agent the operator declared a decider is refused text nothing records (176), approves once the operator vouches for the text, reads not live while its declaration is withdrawn, withdraws its own, and the operator every open one");
+console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migration 174): an operator key approves a ticket's text as board-sync copied it over REST, the same over MCP unchanged; a pin the copy does not match is APPROVAL_TEXT_DIFFERS 409 naming the title, a ticket with no copy APPROVAL_NO_BOARD_COPY 422, not retryable, a malformed key REFUSED_APPROVAL_INPUT 400, an agent key REFUSED_NOT_A_DECIDER 403 with its kind, a read key refused the writers; a NUL in any text argument REFUSED_INPUT 400 over both doors, never Postgres's words; the read of one ticket live and matching its copy, alike over both doors, and once board-sync copies an edit live but no longer matching, said so; the listing with no cursor while it fits, a cursor with a ticket refused; an agent the operator declared a decider is refused text nothing records (176), approves once the operator vouches for the text, reads not live while its declaration is withdrawn, withdraws its own, and the operator every open one; with include_text, one ticket's read carries the copy's title and description beside its hashes (SMD-5658)");
 {
   const hex = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("hex");
   type Ap = { ticket: string; titleSha256: string; descriptionSha256: string; decider: { name: string; kind: string | null; declared: boolean }; live?: boolean; matchesCopy?: boolean | null; closedAt: string | null };
@@ -8524,6 +8524,41 @@ console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migrati
         && (listed.body.approvals as Ap[]).some((a) => a.ticket === T && a.live === true)
         && cursorWithTicket.status === 400 && cursorWithTicket.body.code === "REFUSED_APPROVAL_INPUT" && cursorWithTicket.body.problem === "cursor",
       `the listing holds the open approval, with no cursor while it fits; a cursor with a ticket is refused 400 (${listed.status}, ${cursorWithTicket.status} ${cursorWithTicket.body.code})`);
+
+    // SMD-5658: include_text carries the copy's title and description beside its hashes, alike over both doors, the
+    // words saying where the text is and never printing it; a description Linear holds none of (null, or no key at all)
+    // reads null; a ticket with no copy, or a copy 174 reads as not JSON, answers its problem and no text, never the
+    // cast's error; not asked, no text; without a ticket, refused.
+    const T3 = "SMD-99424", T4 = "SMD-99425", T5 = "SMD-99426";
+    const bare = { identifier: T3, title: "[43] No description", updatedAt: "2026-12-18T10:00:00.000Z" };
+    for (const [key, canonical] of [[T3, JSON.stringify(bare)], [T4, JSON.stringify({ ...bare, identifier: T4, description: null })], [T5, "{not json"]] as const) {
+      const [{ id: tid }] = await sql`INSERT INTO thoughts (content) VALUES (${`${key} — [43] a ticket`}) RETURNING id`;
+      await sql`SELECT record_thought_source(${tid}::uuid, 'linear', ${key}, ${canonical}, 'application/vnd.linear.issue+json')`;
+    }
+    type Copy = { titleSha256?: string; descriptionSha256?: string; title?: string; description?: string | null; problemCode?: string };
+    const [txt, txtMcp, plain, absent, nulled, broken, noCopyText, noTicket] = await Promise.all([
+      rest("GET", `/v1/approvals?ticket=${T.toLowerCase()}&include_text=true`, undefined, KEYS.reader),
+      mcp("ticket_approvals", { ticket: T, include_text: true }, KEYS.reader),
+      rest("GET", `/v1/approvals?ticket=${T}&include_text=false`, undefined, KEYS.reader),
+      rest("GET", `/v1/approvals?ticket=${T3}&include_text=true`, undefined, KEYS.reader),
+      rest("GET", `/v1/approvals?ticket=${T4}&include_text=true`, undefined, KEYS.reader),
+      rest("GET", `/v1/approvals?ticket=${T5}&include_text=true`, undefined, KEYS.reader),
+      rest("GET", `/v1/approvals?ticket=${NONE}&include_text=true`, undefined, KEYS.reader),
+      rest("GET", "/v1/approvals?include_text=true", undefined, KEYS.reader),
+    ]);
+    // A copy missing from a refused or failed answer reads as none, so the row fails red, never on its own message.
+    const c = (r: { body: Record<string, unknown> }) => (r.body.copy ?? {}) as Copy;
+    assert(txt.status === 200 && txt.body.ticket === T && c(txt).title === issue.title && c(txt).description === issue.description && c(txt).titleSha256 === hex(issue.title)
+        && same(txtMcp.sc, txt.body) && txtMcp.text.includes("are in the answer's value (copy.title, copy.description)") && !txtMcp.text.includes("café") && !txtMcp.text.includes("It waits")
+        && plain.status === 200 && !("title" in c(plain)) && !("description" in c(plain)) && same(plain.body.approvals, txt.body.approvals)
+        && absent.status === 200 && c(absent).title === bare.title && c(absent).description === null && c(absent).descriptionSha256 === hex("")
+        && nulled.status === 200 && c(nulled).description === null && c(nulled).descriptionSha256 === hex("")
+        && broken.status === 200 && c(broken).problemCode === "not_json" && !("title" in c(broken))
+        && noCopyText.status === 200 && c(noCopyText).problemCode === "no_copy" && !("title" in c(noCopyText))
+        && noTicket.status === 400 && noTicket.body.code === "REFUSED_APPROVAL_INPUT" && noTicket.body.problem === "include_text",
+      `include_text: the copy's title and description beside its hashes, a read key's, alike over both doors, the words pointing at the value and printing none of it; not asked, none; no description (null or no key) null, hashed as ""; a copy not JSON and no copy their problem, no text; without a ticket 400 (${[txt, plain, absent, nulled, broken, noCopyText, noTicket].map((r) => r.status).join(" ")}; ${JSON.stringify([c(absent).description, c(broken).problemCode, noTicket.body.code])})`);
+    // The copy that is not JSON leaves with its thought: a later section's read of every Linear copy is not this one's.
+    await sql`DELETE FROM thoughts WHERE content = ${`${T5} — [43] a ticket`}`;
 
     // An agent the operator declares a decider approves only text whose provenance is trusted (176, SMD-5001): on a
     // ticket nothing records the text of, it is refused 403 naming the class over both doors; once the operator's key
