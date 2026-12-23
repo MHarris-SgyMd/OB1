@@ -1010,7 +1010,7 @@ export async function selfCheck(): Promise<number> {
         await reconcile(pubDeps(wm, {}, {}, { pr: "open" }).d);
         const own = readRecord(wm.rdir);
         const e = readRecord(wm.dir).rounds?.[0];
-        ok(own.outcome === outcome && own.died === undefined && own.endedAt === "2026-12-01T03:00:00.000Z" && own.notes.includes(ended) && e?.ended === ended && e.sessionStarted === worker && e.outcome === outcome && e.endedAt === "2026-12-01T03:00:00.000Z", `${what}, stopped before its record's outcome: settled ${outcome} as its entry says, not found dead (${own.outcome}, died ${JSON.stringify(own.died)})`);
+        ok(own.outcome === outcome && own.died === undefined && own.endedAt === "2026-12-01T03:00:00.000Z" && own.workEndedAt === "2026-12-01T03:00:00.000Z" && own.notes.includes(ended) && e?.ended === ended && e.sessionStarted === worker && e.outcome === outcome && e.endedAt === "2026-12-01T03:00:00.000Z", `${what}, stopped before its record's outcome: settled ${outcome} as its entry says, its work ended then too, not found dead (${own.outcome}, died ${JSON.stringify(own.died)}, work ended ${own.workEndedAt})`);
       };
       await meant("a step 7 workflow end", "env-failure", "gate", true, { step7End: true });
       await meant("a merge conflict", "work-failure", "prepare", false);

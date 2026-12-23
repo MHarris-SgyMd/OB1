@@ -158,8 +158,9 @@ export const SESSION_UNENDED = "unknown";
  *     `readRounds` `lastN`, not the count of rounds counted (rework.ts `PublishedRun.rounds`), which an `again` round
  *     leaves behind. run.ts `run` numbers its round so (round-run.ts `roundStart`; SMD-5327 PR 2b review pass 4);
  *   - `step7End`, set by run.ts when step 7 ends the round because `main` changed a workflow since the round's merge,
- *     or couldn't be read (the maintainer's second call, 2026-12-23: "yes, it should be exempt")
- *     (round-run.ts `mainAtStep7`), as it writes `endedAt`. Read as `again` is (the maintainer's call, 2026-12-23:
+ *     or couldn't be read (the maintainer's second call, 2026-12-23: "yes, it should be exempt"), or was force-pushed
+ *     off the `main` the round merged (the runner's default, the maintainer's to overrule; SMD-5327 PR 2c-1 review
+ *     pass 4) (round-run.ts `mainAtStep7`), as it writes `endedAt`. Read as `again` is (the maintainer's call, 2026-12-23:
  *     "treat it like an `again` round: not counted toward the cap, still counted against the day's runs and spend";
  *     SMD-5327 PR 2c-1 review pass 3): the round ends after its worker session, through no act of the work's, and a
  *     later tick takes the label again, so two such ends would otherwise spend the cap with nothing pushed;
@@ -214,8 +215,9 @@ export const roundPushOf = (x: ReworkRound): ReworkRound["pushed"] => x.pushed ?
  *     can't order them, since a round still running, or killed, has none;
  *   - `counted`, those whose worker session started, or that wrote a head to push (only a worker's commits make one),
  *     latest first: only they count toward the cap. A round that ended `again` with no head written is not among them
- *     (`ReworkRound.again`, the maintainer's call, 2026-12-18), nor one step 7 ended for a workflow `main` changed or for `main` unread
- *     (`ReworkRound.step7End`, the maintainer's call, 2026-12-23);
+ *     (`ReworkRound.again`, the maintainer's call, 2026-12-18), nor one step 7 ended for a workflow `main` changed, for
+ *     `main` unread, or for a `main` force-pushed off the round's (`ReworkRound.step7End`, the maintainer's calls,
+ *     2026-12-23, and the default of review pass 4);
  *   - the latest counted round whose push ran decides the head the runner last pushed: a `yes`, its `pushedHead`; a
  *     `maybe` may have landed or not, so the head is unknown (`unsettled`, that round's number) until step 0 settles it
  *     from the PR; a `no`, or no push, leaves the head before it, back to the record's own `head`. `pushedHead` is ""

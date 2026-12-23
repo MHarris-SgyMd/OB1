@@ -629,14 +629,15 @@ function openedWith(lead: string): string {
  *   what the review said of them (`RoundPushable`, SMD-5327 PR 2c-1, for SMD-5328's comment; review pass 2);
  *   `roundResumeFindings` doesn't read it. With `F` it is always empty, its answers past the last finding being in
  *   `added` as before.
- * - `formed` counts the lines that say something of the work: an answer with words to a label within the list, and a
- *   `<code> new:` line that names a problem, one not empty and not saying there is none (`NOTHING_NEW`: `none`,
- *   `nothing`, `n/a`, a dash, `no new problems` and its kin). An answer past the last label (kept in `stray` or
- *   `added` as above), `new: none` and an empty `new:` are read but not counted: a report of those alone answers no
- *   item and names no problem (SMD-5327 PR 2c-1 review pass 2). `unread` keeps the other lines that start with the
- *   code, their text not empty, as `parseFindings` keeps its own. A rework round reads a report with none `formed` as
- *   unparsed, and lists `unread` open beside a report that has some (review pass 1); a first run's second read uses
- *   neither, its resume taken only when every finding is answered.
+ * - `formed` counts the answers with words to a label within the list, and nothing else (SMD-5327 PR 2c-1 review
+ *   pass 4): an answer past the last label (kept in `stray` or `added` as above) and every `<code> new:` line are read
+ *   but not counted, a problem it names still listed in `added`. A report of those alone answers no item: `new: none`
+ *   and its kin past `NOTHING_NEW` (`new: none identified`, `new: nothing to report`) read as no problem, and one that
+ *   names a real problem is no answer either (review passes 2 and 4). `NOTHING_NEW` is not widened for them: a real
+ *   problem may start `nothing handles…`. `unread` keeps the other lines that start with the code, their text not
+ *   empty, as `parseFindings` keeps its own. A rework round reads a report with none `formed` as unparsed, and lists
+ *   `unread` open beside a report that has some (review pass 1); a first run's second read uses neither, its resume
+ *   taken only when every finding is answered.
  */
 export function parseSecondReview(report: string, count: number, code: string, label: AnswerLabel = "F"): { addressed: boolean[]; answered: boolean[]; answers: string[]; added: string[]; stray: string[]; formed: number; unread: string[] } {
   const yes = new Set<number>();
@@ -675,10 +676,7 @@ export function parseSecondReview(report: string, count: number, code: string, l
     if (m !== null) {
       const said = unwrapped(opened, m[1]!);
       const trimmed = trimMarkup(said);
-      if (trimmed !== "" && !NOTHING_NEW.test(trimmed)) {
-        formed++;
-        added.push(said);
-      }
+      if (trimmed !== "" && !NOTHING_NEW.test(trimmed)) added.push(said);
       continue;
     }
     // In neither form: kept as `parseFindings` keeps such a line, a colon after the code and a table cell's bar off.
@@ -709,8 +707,8 @@ export function parseSecondReview(report: string, count: number, code: string, l
  *
  * The caller first checks the review produced a report: a line its answer code starts that is in the form
  * (`parseSecondReview` `formed`; SMD-5327 PR 2c-1 review pass 1). A review that took its way out, or wrote no report,
- * or wrote coded lines in neither form (`<code> no findings`), or only answers past the last item, `new: none` or an
- * empty `new:` (review pass 2), reads here as every item unanswered and would resume the worker on all of them, where a
+ * or wrote coded lines in neither form (`<code> no findings`), or only answers past the last item or `new:` lines
+ * (review passes 2 and 4), reads here as every item unanswered and would resume the worker on all of them, where a
  * first run sends a review with no report to a person (review pass 1).
  */
 export function roundResumeFindings(parsed: ReturnType<typeof parseSecondReview>, items: FeedbackItem[]): string[] {
@@ -1179,8 +1177,8 @@ export async function run(input: RunInput): Promise<RunResult> {
    * entry's `sessionStarted`, for a worker session Anthropic left unanswered before its first tool call: such a round
    * counts neither toward the PR's cap nor, by its session's entry, against the day's runs (record.ts
    * `roundWorkerBegan`; review pass 1). `step7End` marks the entry of a round step 7 ended because `main` changed a
-   * workflow or couldn't be read, which counts toward no cap, as an `again` round doesn't (`ReworkRound.step7End`; the
-   * maintainer's calls, 2026-12-23).
+   * workflow, couldn't be read, or was force-pushed off the `main` the round merged, which counts toward no cap, as an
+   * `again` round doesn't (`ReworkRound.step7End`; the maintainer's calls, 2026-12-23, and review pass 4's default).
    */
   const end = (step: Step, outcome: Outcome, note: string, opts: { unstarted?: boolean; step7End?: boolean } = {}): RunResult => {
     if (begun === null) return finish(step, outcome, note, false);
@@ -1283,18 +1281,24 @@ export async function run(input: RunInput): Promise<RunResult> {
   // A round whose worker changed nothing of its base's tree has nothing to push: a no-op, the worker's words kept for
   // the round's comment (`RoundResult.workerReport`). Read by the trees, never by the commits (SMD-5327 PR 2c-1 review
   // pass 2): an empty commit, or a commit and its revert, is a head past the base with no change, which the gate would
-  // pass, its change-record check reading the net change against `main`, where the first run's fragment stands.
-  if (begun !== null) {
+  // pass, its change-record check reading the net change against `main`, where the first run's fragment stands. Read
+  // on the first session's head, and again on a taken resume's (review pass 4): a resume that undoes the work is a
+  // no-op too, its words the round's report.
+  const roundNoOp = (at: string, by: string): RunResult | null => {
+    if (begun === null) return null;
     const treeOf = (commit: string): string | null => {
       const r = git(["-C", bareRepo, "rev-parse", "--verify", "--quiet", "--end-of-options", `${commit}^{tree}`]);
       const id = r.stdout.trim();
       return r.code === 0 && COMMIT_ID.test(id) ? id : null;
     };
     const baseTree = treeOf(base);
-    const headTree = treeOf(head);
-    if (baseTree === null || headTree === null) return end("review", "work-failure", `${baseTree === null ? `the round's base ${base}` : `the worker's head ${head}`}: its tree couldn't be read, so whether the worker changed anything can't be told`);
-    if (baseTree === headTree) return end("review", "no-op", `the worker made no change to the round's base's tree (${head === base ? "no commit over it" : "its commits change nothing"})`);
-  }
+    const atTree = treeOf(at);
+    if (baseTree === null || atTree === null) return end("review", "work-failure", `${baseTree === null ? `the round's base ${base}` : `${by}'s head ${at}`}: its tree couldn't be read, so whether the worker changed anything can't be told`);
+    if (baseTree === atTree) return end("review", "no-op", `${by} made no change to the round's base's tree (${at === base ? "no commit over it" : "its commits change nothing"})`);
+    return null;
+  };
+  const firstNoOp = roundNoOp(head, "the worker");
+  if (firstNoOp !== null) return firstNoOp;
   // Before any diff is taken, written or reviewed: a bundle is compressed, so its size says little about what its
   // branch expands to, and every later read (the diff, the review's brief, the gate) holds what it reads whole
   // (SMD-4635). The bound is recorded by its key, which the hand-back names in the runner's words; the note has the
@@ -1328,10 +1332,10 @@ export async function run(input: RunInput): Promise<RunResult> {
   const reviewed = revEnd.kind === "finished";
   const reading: ReviewReading | null = reviewed && ri === undefined ? parseFindings(rev.report, reviewCode) : null;
   // A round's review answers each feedback item by the label R (SMD-5327 PR 2b): only a report with a line its code
-  // starts (`reportHasCode`), one at least in the form (an answer to an item, a new problem named: `formed`; PR 2c-1
-  // review passes 1 and 2), is
-  // read so. Its findings are the items it answered open or left unanswered, and its new problems
-  // (`roundResumeFindings`); with no such report, every item, unanswered, listed open, resuming nothing.
+  // starts (`reportHasCode`), one at least of them an answer with words to an item within the list (`formed`; PR 2c-1
+  // review passes 1, 2 and 4: a `new:` line alone, whatever it says, is no answer), is read so. Its findings are the
+  // items it answered open or left unanswered, and its new problems (`roundResumeFindings`); with no such report, every
+  // item, unanswered, listed open, resuming nothing.
   const coded = ri !== undefined && reviewed && reportHasCode(rev.report, reviewCode);
   const roundParse = coded && ri !== undefined ? parseSecondReview(rev.report, ri.items.length, reviewCode, "R") : null;
   const inForm = roundParse !== null && roundParse.formed > 0;
@@ -1353,7 +1357,7 @@ export async function run(input: RunInput): Promise<RunResult> {
     if (!reviewed) updateRecord(dir, (r) => { r.notes.push(`the review did not finish (the review session ${revEnd.why}); ${open}`); });
     else if (reviewUnread === "empty") updateRecord(dir, (r) => { r.notes.push(`review: its report was empty, so it is recorded unparsed: ${open}`); });
     else if (reviewUnread === "unparsed" && !coded) updateRecord(dir, (r) => { r.notes.push(`review: its report has no line starting with the read's code, so it is recorded unparsed: ${open}, and its text is listed open for a person`); });
-    else if (reviewUnread === "unparsed") updateRecord(dir, (r) => { r.notes.push(`review: its report's lines starting with the read's code are none an answer to an item or a new problem, so it is recorded unparsed: ${open}, and its text is listed open for a person`); });
+    else if (reviewUnread === "unparsed") updateRecord(dir, (r) => { r.notes.push(`review: its report's lines starting with the read's code answer no item within the list, so it is recorded unparsed: ${open}, and its text is listed open for a person`); });
     else if (roundRead !== null) {
       const said = roundRead;
       updateRecord(dir, (r) => { r.notes.push(`review: ${said.addressed.filter(Boolean).length} of ${ri.items.length} feedback item(s) addressed, ${said.answered.filter((a, i) => a && !said.addressed[i]).length} open, ${said.answered.filter((a) => !a).length} unanswered, ${said.added.length} new problem(s)${said.stray.length ? `; ${said.stray.length} answer(s) past the last item kept apart, resuming nothing` : ""}`); });
@@ -1490,6 +1494,11 @@ export async function run(input: RunInput): Promise<RunResult> {
   };
   const checkCounts = { ran: checks.length, passed: checks.filter((c) => c.ok === true).length, failed: checks.filter((c) => c.ok === false).length, unended: checks.filter((c) => c.ok === null).length };
   updateRecord(dir, (r) => { r.review = reviewCounts; r.checks = checkCounts; });
+  // A taken resume's head read as the first session's was (review pass 4): one that undoes the work leaves nothing to push.
+  if (resumeKind === "taken") {
+    const resumedNoOp = roundNoOp(head, "the resumed worker");
+    if (resumedNoOp !== null) return resumedNoOp;
+  }
   // The branch in the bare repository, which the hand-back names, is the commit the gate reads: set here, once, as a
   // plain ref, never through a symbolic ref (no session can write the bare repository; a crash or a bug could leave one).
   const set = git(["-C", bareRepo, "update-ref", "--no-deref", refOf(branch), head]);
@@ -1527,8 +1536,8 @@ export async function run(input: RunInput): Promise<RunResult> {
   updateRecord(dir, (r) => { r.gate = summary; if (pathsFound) r.notes.push(`the gate found this host's paths or names: ${pathsFound.detail}`); });
   if (!result.pass) return end("gate", "work-failure", `the gate failed: ${summary.failed.join(", ")}`);
 
-  // A round reads `main` again (round-run.ts `mainAtStep7`): workflows it changed since the round's merge end the round
-  // short, its label kept, until PR 2c-2 merges that `main` in. Its commits are never put on `main` (`ontoMain`): its
+  // A round reads `main` again (round-run.ts `mainAtStep7`): workflows it changed since the round's merge, or a `main`
+  // force-pushed off the round's, end the round short, its label kept, until PR 2c-2 merges that `main` in. Its commits are never put on `main` (`ontoMain`): its
   // push is a fast-forward of the PR's head.
   if (begun !== null && deps.round !== undefined) {
     const now7 = await mainAtStep7({ bareRepo, head: firstGated, roundMain, git, deps: deps.round });

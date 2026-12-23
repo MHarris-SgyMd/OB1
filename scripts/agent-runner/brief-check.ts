@@ -556,6 +556,14 @@ export async function selfCheck(): Promise<number> {
       const absentMain = prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: join(fixture, "round-clone-11"), git, main: "f".repeat(40) });
       const ranShort: string[][] = [];
       const shortMain = prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: join(fixture, "round-clone-12"), git: (args: string[]) => { ranShort.push(args); return git(args); }, main: base.slice(0, 12) });
+      // Review pass 4: a fetch by id that says it worked but brought nothing is refused by the second read of whether
+      // the clone holds the round's main; a switch that says it worked but left HEAD elsewhere, by HEAD read back.
+      const fetchLies = (args: string[]) => (args.includes("fetch") && args.at(-1) === ghMain ? { code: 0, stdout: "", stderr: "" } : git(args));
+      const emptyFetch = prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: join(fixture, "round-clone-13"), git: fetchLies, main: ghMain });
+      ok(!emptyFetch.ok && emptyFetch.problem?.includes("is not a commit the clone holds, even fetched by its id") === true, `a fetch of the round's main by its id that exits 0 but brings nothing is refused before the switch (review pass 4; ${emptyFetch.problem})`);
+      const switchLies = (args: string[]) => (args.includes("switch") ? { code: 0, stdout: "", stderr: "" } : git(args));
+      const stayed = prepareRoundClone({ bareRepo: bare, branch: ROUND, dest: join(fixture, "round-clone-14"), git: switchLies, main: ghMain });
+      ok(!stayed.ok && stayed.problem?.includes(`the clone is at ${base.slice(0, 11)}`) === true && stayed.problem.includes(`not the round's main ${ghMain.slice(0, 12)}`), `a switch to the round's main that exits 0 but leaves HEAD at the bare repository's main is refused: HEAD is read back (review pass 4; ${stayed.problem})`);
       ok(!absentMain.ok && absentMain.problem?.includes("by its id") === true && !shortMain.ok && shortMain.problem?.includes("not a full commit id") === true && ranShort.length === 0, `a round's main the bare repository doesn't hold fails at its fetch by id; a short one is refused before any git runs (${absentMain.problem})`);
       ok(git(["-C", dest, "cat-file", "-e", `${roundBase}^{commit}`]).code === 0 && git(["-C", dest, "rev-parse", `refs/remotes/origin/${ROUND}`]).stdout.trim() === roundBase && git(["-C", dest, "tag", "-l"]).stdout === "", "the branch's commits are fetched into the clone, under its remote's name, with no tag");
       const t = takeRoundBase({ clone: dest, branch: ROUND, base: roundBase, bot: BOT, git });

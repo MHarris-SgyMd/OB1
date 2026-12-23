@@ -208,6 +208,8 @@ export async function selfCheck(): Promise<number> {
       /** Called as each read of `main` starts, with its number from 1. */
       beforeMain?: (call: number, w: World) => void;
       wrapSpawn?: (g: GitSpawn) => GitSpawn;
+      /** The run's own git, wrapped: a git that fails or lies on some reads (review pass 4). */
+      gitWrap?: (g: typeof git) => typeof git;
       /** Read during the worker session, with the published run's record as it is then. */
       duringWorker?: (pub: RunRecord, ctx: Ctx) => void;
       /** The run's own `RunInput.claimId`, which a round's record must never keep. */
@@ -292,7 +294,7 @@ export async function selfCheck(): Promise<number> {
         return { kind: "ran", results: req.suites.map((x) => ({ suite: suitePath(x), ok: true, ms: 1, note: null, tail: "PASS" })) };
       };
       const deps: RunDeps = {
-        git,
+        git: o.gitWrap ? o.gitWrap(git) : git,
         install,
         suites: suitesSeam,
         runWorker,
@@ -535,7 +537,7 @@ export async function selfCheck(): Promise<number> {
       for (const [what, said] of [["the way out after the code", "I could not review this: the diff is empty."], ["`no findings`, a first run's form", "no findings"]] as const) {
         const coded = await scenario({ review: (c) => `${c} ${said}` });
         const cp = coded.result.round?.pushable;
-        ok(coded.sessions.join() === "worker,review" && coded.record.review?.read === "unparsed" && note(coded.record, "none an answer to an item or a new problem") && cp?.resume === "none" && cp.items.every((x) => !x.answered && !x.addressed) && cp.openFindings.some((f) => f.includes("couldn't read as findings") && f.includes(said)), `a coded report in neither form (${what}): unparsed, its text listed open, every item open, the worker not resumed (${coded.sessions.join()})`);
+        ok(coded.sessions.join() === "worker,review" && coded.record.review?.read === "unparsed" && note(coded.record, "answer no item within the list") && cp?.resume === "none" && cp.items.every((x) => !x.answered && !x.addressed) && cp.openFindings.some((f) => f.includes("couldn't read as findings") && f.includes(said)), `a coded report in neither form (${what}): unparsed, its text listed open, every item open, the worker not resumed (${coded.sessions.join()})`);
       }
       const beside = await scenario({ review: (c) => `${c} R1: addressed\n${c} R2: addressed\n${c} R3: addressed\n${c} I also read the tests.` });
       const bp = beside.result.round?.pushable;
@@ -549,6 +551,17 @@ export async function selfCheck(): Promise<number> {
         const lp = lone.result.round?.pushable;
         ok(lone.sessions.join() === "worker,review" && lone.record.review?.read === "unparsed" && lp?.resume === "none" && lp.items.every((x) => !x.answered) && lp.openFindings.some((f) => f.includes("couldn't read as findings")) && lp.stray.join() === stray, `a coded report of ${what}: unparsed, its text and every item listed open, the worker not resumed, stray ${stray ? "kept" : "empty"} (review pass 2; ${lone.sessions.join()}, ${lone.record.review?.read})`);
       }
+      // A `new:` line is no answer to an item, whatever it says (review pass 4): `new: none identified`, past
+      // NOTHING_NEW, or a real problem alone is unparsed, its text listed open; beside answers, a problem is a finding.
+      const noneSaid = await scenario({ review: (c) => `${c} new: none identified` });
+      const np = noneSaid.result.round?.pushable;
+      ok(noneSaid.sessions.join() === "worker,review" && noneSaid.record.review?.read === "unparsed" && np?.resume === "none" && np.items.every((x) => !x.answered) && np.openFindings.some((f) => f.includes("couldn't read as findings") && f.includes("none identified")), `a coded report of \`new: none identified\` alone: unparsed, its text and every item listed open, the worker not resumed (review pass 4; ${noneSaid.sessions.join()}, ${noneSaid.record.review?.read})`);
+      const onlyNew = await scenario({ review: (c) => `${c} new: the helper leaks a handle` });
+      const op = onlyNew.result.round?.pushable;
+      ok(onlyNew.sessions.join() === "worker,review" && onlyNew.record.review?.read === "unparsed" && op?.resume === "none" && op.items.every((x) => !x.answered) && op.openFindings.some((f) => f.includes("couldn't read as findings") && f.includes("the helper leaks a handle")) && note(onlyNew.record, "answer no item within the list"), `a coded report of a real \`new:\` problem alone: unparsed, the problem listed open in its text, the worker not resumed (review pass 4; ${onlyNew.sessions.join()}, ${onlyNew.record.review?.read})`);
+      const withNew = await scenario({ review: (c) => `${c} R1: addressed\n${c} R2: addressed\n${c} R3: addressed\n${c} new: the helper leaks a handle` });
+      const wp = withNew.result.round?.pushable;
+      ok(withNew.sessions.join() === "worker,review,resume,second" && withNew.record.review?.read === "findings" && withNew.record.review.findings === 1 && wp?.resume === "taken" && wp.items.every((x) => x.addressed) && /^F1\. a new problem the review found: the helper leaks a handle/m.test(withNew.reviewPrompts[1] ?? ""), `answers beside a \`new:\` problem: in form, the problem the one finding, the worker resumed on it (review pass 4; ${withNew.sessions.join()}, ${withNew.record.review?.read})`);
       // The second read's coded line in neither form is listed open, as the first read's are (review pass 2).
       const said2 = await scenario({ review: (c) => `${c} R1: addressed\n${c} R2: open — the bound has no test\n${c} R3: addressed`, second: (c) => `${c} F1: addressed\n${c} the tests still fail on CI` });
       const s2 = said2.result.round?.pushable;
@@ -582,6 +595,13 @@ export async function selfCheck(): Promise<number> {
         },
       });
       ok(reverted.result.outcome === "no-op" && reverted.sessions.join() === "worker" && note(reverted.record, "its commits change nothing"), `a worker's commit and its revert: a no-op (review pass 2; ${reverted.result.outcome})`);
+      // A taken resume that reverts the work leaves the head at the base's tree: a no-op too, never gated (review pass 4).
+      const undone = await scenario({
+        review: (c) => `${c} R1: addressed\n${c} R2: open — the bound has no test\n${c} R3: addressed`,
+        resume: ({ root, bundlePath }) => { sh(["-C", root, "revert", "--no-edit", "HEAD"]); sh(["-C", root, "bundle", "create", "-q", bundlePath, BRANCH]); },
+        resumeReport: "Reverted: the change broke the bound.",
+      });
+      ok(undone.result.outcome === "no-op" && undone.sessions.join() === "worker,review,resume,second" && undone.record.step === "review" && undone.record.gate === null && undone.result.round?.pushable === null && undone.result.round.workerReport === "Reverted: the change broke the bound." && note(undone.record, "the resumed worker made no change to the round's base's tree (its commits change nothing)") && undone.entry?.outcome === "no-op" && fate(undone.record) === "round no-op", `a taken resume that reverts the work: a no-op, never gated, the resumed worker's words the round's report (review pass 4; ${undone.result.outcome}, ${undone.sessions.join()}, ${undone.record.notes.at(-1)?.slice(0, 80)})`);
       const wayOut = await scenario({ worker: () => {}, workerReport: "The feedback asks for a new dependency." });
       ok(wayOut.result.outcome === "work-failure" && wayOut.result.round?.workerReport === "The feedback asks for a new dependency." && note(wayOut.record, "the worker's bundle"), "a worker that took the way out (no bundle): ended short, its words kept");
     });
@@ -612,6 +632,31 @@ export async function selfCheck(): Promise<number> {
         const x = unPub.rounds?.at(-1);
         ok(un.result.outcome === "env-failure" && un.record.step === "gate" && x?.step7End === true && x.sessionStarted === true && x.outcome === "env-failure" && readRounds(unPub).counted.length === 0 && note(un.record, "counted toward no cap"), `main ${what} at step 7: an environment end, its entry marked step7End, counted toward no cap (${un.result.outcome}, ${readRounds(unPub).counted.length} counted)`);
       }
+      // A newer main force-pushed off the one the round merged, its workflows unchanged: an environment end marked
+      // step7End, counted toward no cap (review pass 4, the runner's default); the ancestry read failing: counted.
+      const forced = await scenario({ beforeMain: (call, w) => {
+        if (call !== 2) return;
+        const work = join(fixture, `w${seq++}-forced`);
+        sh(["clone", "-q", w.gh, work]);
+        sh(["-C", work, "switch", "-q", "--detach", w.main0]);
+        write(work, { "n.txt": "main as rewritten\n" });
+        sh(["-C", work, "add", "-A"]);
+        sh(["-C", work, "commit", "-q", "-m", "main rewritten"]);
+        sh(["-C", work, "push", "-q", "-f", "origin", "HEAD:refs/heads/main"]);
+        rmSync(work, { recursive: true, force: true });
+      } });
+      const forcedPub = readRecord(forced.w.pubDir);
+      const fx = forcedPub.rounds?.at(-1);
+      ok(forced.result.outcome === "env-failure" && forced.result.round?.pushable === null && forced.record.step === "gate" && forced.record.gate?.pass === true && note(forced.record, `which doesn't hold ${forced.w.main1.slice(0, 12)}, the main the round merged`) && fx?.step7End === true && fx.sessionStarted === true && fx.outcome === "env-failure" && readRounds(forcedPub).counted.length === 0 && forced.log.every((x) => !x.startsWith("suites")), `main force-pushed off the round's main between the gate and step 7, its workflows unchanged: an environment end, its entry marked step7End, counted toward no cap, no suites run (review pass 4; ${forced.result.outcome}, ${readRounds(forcedPub).counted.length} counted)`);
+      const wa = world();
+      let moved = "";
+      const ancestryFails = await scenario({
+        w: wa,
+        beforeMain: (call, w) => { if (call === 2) moved = moveMain(w, { "n.txt": "more of main\n" }); },
+        gitWrap: (g) => (args, opts) => (args.includes("--is-ancestor") && args.at(-2) === wa.main1 && args.at(-1) === moved ? { code: 128, stdout: "", stderr: "fatal: unable to read object", overflow: false, stdoutBytes: 0, boundBytes: opts?.maxBytes } : g(args, opts)),
+      });
+      const afPub = readRecord(wa.pubDir);
+      ok(ancestryFails.result.outcome === "env-failure" && ancestryFails.record.step === "gate" && note(ancestryFails.record, "fatal: unable to read object") && afPub.rounds?.at(-1)?.step7End === undefined && readRounds(afPub).counted.length === 1, `a git that fails the ancestry read of a newer main at step 7: an environment end, counted toward the cap as a failed compare is (review pass 4; ${ancestryFails.result.outcome}, ${readRounds(afPub).counted.length} counted)`);
       // The same main, its ref's write failing: the ref already holds it since the base, so the round goes on (review pass 3).
       const same2 = await scenario({ mainReads: [undefined, (w) => ({ ok: true, sha: w.main1, kept: false, detail: "a stale lock" })] });
       ok(same2.result.round?.pushable && same2.result.outcome === null && note(same2.record, "as the runner's ref already holds it"), `the main the round merged, read again but not kept: the round goes on (review pass 3; ${same2.result.outcome}, ${same2.record.notes.at(-1)?.slice(0, 100)})`);
@@ -649,6 +694,34 @@ export async function selfCheck(): Promise<number> {
       updateRecord(w.pubDir, (r) => { r.head = head; });
       const s = await scenario({ w, startHead: head });
       ok(s.result.outcome === "work-failure" && s.sessions.length === 0 && note(s.record, "doesn't sit on main") && note(s.record, `brings in ${oldMain.slice(0, 11)}`) && s.entry?.sessionStarted === false, `the PR's head holds a merge of a main GitHub's main no longer holds: ended short before any session, naming that merge's main (${s.result.outcome}, ${s.record.notes.at(-1)?.slice(0, 160)})`);
+      // The same test where the head already holds GitHub's main, so the round makes no merge (review pass 4: the
+      // no-merge path): the head merged the old main, then the rewritten one.
+      const w2 = world({ mainSeed: null });
+      const work2 = join(fixture, `w${seq++}-rewrite2`);
+      sh(["clone", "-q", w2.gh, work2]);
+      sh(["-C", work2, "switch", "-q", "--detach", w2.main0]);
+      write(work2, { "o.txt": "a main later force-pushed away\n" });
+      sh(["-C", work2, "add", "-A"]);
+      sh(["-C", work2, "commit", "-q", "-m", "main, later rewritten"]);
+      const oldMain2 = sh(["-C", work2, "rev-parse", "HEAD"]);
+      sh(["-C", work2, "switch", "-q", "--detach", w2.main0]);
+      write(work2, { "n.txt": "main as rewritten\n" });
+      sh(["-C", work2, "add", "-A"]);
+      sh(["-C", work2, "commit", "-q", "-m", "main rewritten"]);
+      const newMain2 = sh(["-C", work2, "rev-parse", "HEAD"]);
+      sh(["-C", work2, "push", "-q", "--force", "origin", "HEAD:refs/heads/main"]);
+      sh(["-C", work2, "switch", "-q", BRANCH]);
+      sh(["-C", work2, "merge", "-q", "--no-ff", "--no-edit", oldMain2]);
+      sh(["-C", work2, "merge", "-q", "--no-ff", "--no-edit", newMain2]);
+      sh(["-C", work2, "push", "-q", "origin", BRANCH]);
+      const head2 = sh(["-C", work2, "rev-parse", "HEAD"]);
+      rmSync(work2, { recursive: true, force: true });
+      updateRecord(w2.pubDir, (r) => { r.head = head2; });
+      const s2 = await scenario({ w: w2, startHead: head2 });
+      ok(s2.result.outcome === "work-failure" && s2.sessions.length === 0 && s2.record.round?.merged === null && s2.record.round.main === newMain2 && note(s2.record, "doesn't sit on main") && note(s2.record, `brings in ${oldMain2.slice(0, 11)}`), `the same with no merge to make (the head holds GitHub's main): ended short before any session (review pass 4; ${s2.result.outcome}, ${s2.sessions.join()}, ${s2.record.notes.at(-1)?.slice(0, 120)})`);
+      // A read of git failing in that test is the environment's, not the work's (review pass 4): before any session.
+      const listFails = await scenario({ gitWrap: (g) => (args, opts) => (args.includes("rev-list") && args.includes("--merges") ? { code: 128, stdout: "", stderr: "fatal: unable to read object (transient)", overflow: false, stdoutBytes: 0, boundBytes: opts?.maxBytes } : g(args, opts)) });
+      ok(listFails.result.outcome === "env-failure" && listFails.sessions.length === 0 && listFails.entry?.sessionStarted === false && listFails.entry.outcome === "env-failure" && note(listFails.record, "couldn't be read: the merges in the branch's history above main") && fate(listFails.record) === "round environment end", `a git whose listing of the merges above main exits 128: an environment end before any session, the label kept (review pass 4; ${listFails.result.outcome}, ${listFails.record.notes.at(-1)?.slice(0, 140)})`);
     });
 
     await section("a first run is unchanged: no round, no entry, no round read", async () => {
