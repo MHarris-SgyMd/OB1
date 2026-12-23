@@ -325,7 +325,7 @@ async function groundingEvent(ctx: Ctx, g: Grounding, reader: boolean, derivedFr
   if (missing.length) return refuse({ code: "CITES_MISSING", retryable: false, named: missing.map((i) => ({ position: i, id: (g.cites ?? [])[i] })) });
   // An inferred write's derived_from naming no thought: refused by position here (review pass 1), as it is what grounds
   // the write. Only for inferred (review pass 2): a stated write's derived_from goes on as one declaring nothing does,
-  // a re-capture's unchecked (035).
+  // to the write's own check.
   const derivedMissing = g.stance === "inferred" ? derived.map((d, i) => (live(d) ? -1 : i)).filter((i) => i >= 0) : [];
   if (derivedMissing.length) return refuse({ code: "DERIVED_FROM_MISSING", retryable: false, named: derivedMissing.map((i) => ({ position: i, id: (derivedFrom ?? [])[i] })) });
   const own = self?.toLowerCase();

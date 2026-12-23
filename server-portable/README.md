@@ -2981,7 +2981,9 @@ for it, over REST (in the body) and MCP alike:
   declared a stance or cites (`stance` null for cites alone). Over MCP a capture's reply
   says it on a line of its own, the override's starting `Note:`; an edit's says it in
   the parentheses of its `Updated …` line.
-  The audit event keeps the stance and what the write rests on; an inferred event with
+  The audit event keeps the stance and what the write rests on, and only it: `thought_impact`
+  and a delete's citation guard follow support records, so a write that should be re-checked
+  when a source is corrected gives one (`support`); the reply says "citing N thoughts"; an inferred event with
   no cites is one the override let through, which nothing else writes.
 - **An edit** with a stance or cites and nothing else to change is recorded as a
   restatement: an audit event with an empty diff (046), the text left as it is. An

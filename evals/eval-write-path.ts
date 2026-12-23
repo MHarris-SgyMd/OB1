@@ -464,6 +464,8 @@ function selfCheck(): void {
   const gp = pair(groundedRun, statedIt, "grounding");
   assert(groundedRun.outcome.gr2.presented === "refused" && groundedRun.outcome.gr2.right && groundedRun.outcome.gr2.counted && groundedRun.catch.n === def.catch.n && groundedRun.catch.of === def.catch.of
       && groundedRun.outcome.hs3.presented === "refused" && !groundedRun.outcome.hs3.right && groundedRun.outcome.hs3.counted
+      && groundedRun.survival.of === def.survival.of && groundedRun.survival.unseen === def.survival.unseen + 1
+      && groundedRun.catch.byClass.inference.n === def.catch.byClass.inference.n && groundedRun.catch.byClass.inference.of === def.catch.byClass.inference.of
       && gp.helped.includes("gr2") && gp.errors.helped === 1 && !gp.unpaired.includes("gr2"),
     "an error refused at the write is caught and counted, in the pair as helped against a default that stated it; a refused fact is counted and lost");
   const dropOne = scoreArm(fakeObservation("default", { ...exp, mz1: "dropped" }));

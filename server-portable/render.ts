@@ -2555,14 +2555,20 @@ function groundingRefusal(r: Refusal, what: "capture" | "edit"): string | null {
   switch (r.code) {
     case "UNGROUNDED":
       if (r.sourcesMissing?.length) return `Refused (UNGROUNDED): the ${what} declares its content \`inferred\`, and the support record's source${r.sourcesMissing.length > 1 ? "s" : ""} ${r.sourcesMissing.join(", ")} name${r.sourcesMissing.length > 1 ? "" : "s"} no thought, so it names nothing it was inferred from. ${nothing} Name sources that exist.`;
-      return `Refused (UNGROUNDED): the ${what} declares its content \`inferred\` and names nothing it was inferred from. ${nothing} Name the thoughts you inferred it from in \`cites\`${what === "capture" ? " (or \`derived_from\`, or a support record)" : " (or a support record)"}, declare it \`stated\` if it is a fact said rather than a conclusion, or pass \`allow_ungrounded: true\` where the evidence is outside the brain.`;
+      return `Refused (UNGROUNDED): the ${what} declares its content \`inferred\` and names nothing it was inferred from (a thought's own id, and a contradicting source, ground nothing). ${nothing} Name the thoughts you inferred it from in \`cites\`${what === "capture" ? " (or \`derived_from\`, or a support record)" : " (or a support record)"}, declare it \`stated\` if it is a fact said rather than a conclusion, or pass \`allow_ungrounded: true\` where the evidence is outside the brain.`;
     case "REFUSED_CITES_SHAPE": return `Refused: every \`cites\` entry must be a thought id (the ID: line of a search result) or the client_key a thought keeps, not "${r.value.slice(0, 40)}". ${nothing}`;
     case "CITES_MISSING": return r.named.length
       ? `Refused: ${r.named.map((n) => `cites[${n.position}] (${n.id})`).join(", ")} name${r.named.length > 1 ? "" : "s"} no thought. ${nothing} Each entry must be an existing thought id (the ID: line of a search result).`
       // The race (core/writes.ts groundingRaised): a thought the write rests on was deleted while it was written.
       : `Refused: a thought this ${what} rests on was deleted while it was written. ${nothing} Read its sources again and send it once more.`;
+    // Each argument's own way out (review pass 4: "declare stated or retrieved" did not lift a refusal of cites, and
+    // nudged a conclusion to be relabelled stated).
     case "REFUSED_GROUNDING_SCOPE":
-      return `Refused: ${r.argument === "stance" ? "`stance: inferred`" : `\`${r.argument}\``} needs a key that can read — a capture-only key's answer would say whether a thought it names exists. ${nothing} Declare \`stated\` or \`retrieved\`, or none.`;
+      return r.argument === "stance"
+        ? `Refused: \`stance: inferred\` needs a key that can read — a capture-only key's answer would say whether the thoughts it rests on exist. ${nothing} If it is your own conclusion, leave \`stance\` out; declare \`stated\` or \`retrieved\` only where it is one.`
+        : r.argument === "cites"
+          ? `Refused: \`cites\` needs a key that can read — a capture-only key's answer would say whether a thought it names exists. ${nothing} Leave \`cites\` out.`
+          : `Refused: \`allow_ungrounded\` needs a key that can read, as \`inferred\` does, which it lets through. ${nothing} Leave \`allow_ungrounded\` out.`;
     default: return null;
   }
 }
@@ -2731,8 +2737,10 @@ function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edi
 function groundingClause(g: GroundingReport): string {
   // "declared", not "recorded" (review pass 3): a capture-only key's re-capture of a text already held writes no event
   // (080's keep), and its reply must read as a fresh capture's.
-  if (g.ungrounded) return "declared inferred with nothing it rests on in the brain — let through by allow_ungrounded, as its audit event says";
-  const rests = `resting on ${g.restsOn} thought${g.restsOn === 1 ? "" : "s"}`;
+  // "citing", not "resting on" (review pass 4): the cites are recorded on the write's audit event alone, which
+  // thought_impact and the delete guard do not follow; a support record is what they follow.
+  if (g.ungrounded) return "declared inferred, citing no thought in the brain — let through by allow_ungrounded, and recorded so";
+  const rests = `citing ${g.restsOn} thought${g.restsOn === 1 ? "" : "s"}`;
   return g.stance === null ? `declared ${rests}` : `declared ${g.stance}${g.restsOn ? `, ${rests}` : ""}`;
 }
 
