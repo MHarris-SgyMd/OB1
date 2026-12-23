@@ -157,7 +157,8 @@ export const SESSION_UNENDED = "unknown";
  *     round's number must be past every entry's, counted or not, so this entry is never read in place of another's:
  *     `readRounds` `lastN`, not the count of rounds counted (rework.ts `PublishedRun.rounds`), which an `again` round
  *     leaves behind. run.ts `run` numbers its round so (round-run.ts `roundStart`; SMD-5327 PR 2b review pass 4);
- *   - `workflowEnd`, set by run.ts when step 7 ends the round because `main` changed a workflow since the round's merge
+ *   - `step7End`, set by run.ts when step 7 ends the round because `main` changed a workflow since the round's merge,
+ *     or couldn't be read (the maintainer's second call, 2026-12-23: "yes, it should be exempt")
  *     (round-run.ts `mainAtStep7`), as it writes `endedAt`. Read as `again` is (the maintainer's call, 2026-12-23:
  *     "treat it like an `again` round: not counted toward the cap, still counted against the day's runs and spend";
  *     SMD-5327 PR 2c-1 review pass 3): the round ends after its worker session, through no act of the work's, and a
@@ -167,7 +168,7 @@ export const SESSION_UNENDED = "unknown";
  *     (reconcile.ts `settleRound`, read through `roundEndOutcome`; SMD-5327 PR 2c-1 review pass 2). Absent on an entry
  *     step 0 ended, and on one written before.
  */
-export type ReworkRound = { n: number; run: string; readAt: string; sessionStarted: boolean; pushedHead: string | null; pushed?: "yes" | "maybe" | "no"; endedAt?: string; ended?: string; again?: true; workflowEnd?: true; outcome?: Outcome };
+export type ReworkRound = { n: number; run: string; readAt: string; sessionStarted: boolean; pushedHead: string | null; pushed?: "yes" | "maybe" | "no"; endedAt?: string; ended?: string; again?: true; step7End?: true; outcome?: Outcome };
 
 /** The outcomes a round's run can end with before its push (run.ts `run`'s `end`), and so the ones its entry's `outcome` may name. */
 export const ROUND_END_OUTCOMES: readonly Outcome[] = ["work-failure", "env-failure", "no-op"];
@@ -213,8 +214,8 @@ export const roundPushOf = (x: ReworkRound): ReworkRound["pushed"] => x.pushed ?
  *     can't order them, since a round still running, or killed, has none;
  *   - `counted`, those whose worker session started, or that wrote a head to push (only a worker's commits make one),
  *     latest first: only they count toward the cap. A round that ended `again` with no head written is not among them
- *     (`ReworkRound.again`, the maintainer's call, 2026-12-18), nor one step 7 ended for a workflow `main` changed
- *     (`ReworkRound.workflowEnd`, the maintainer's call, 2026-12-23);
+ *     (`ReworkRound.again`, the maintainer's call, 2026-12-18), nor one step 7 ended for a workflow `main` changed or for `main` unread
+ *     (`ReworkRound.step7End`, the maintainer's call, 2026-12-23);
  *   - the latest counted round whose push ran decides the head the runner last pushed: a `yes`, its `pushedHead`; a
  *     `maybe` may have landed or not, so the head is unknown (`unsettled`, that round's number) until step 0 settles it
  *     from the PR; a `no`, or no push, leaves the head before it, back to the record's own `head`. `pushedHead` is ""
@@ -239,7 +240,7 @@ export function readRounds(r: Pick<RunRecord, "rounds" | "head">): { counted: Re
   const wroteHead = (x: ReworkRound): boolean => typeof x.pushedHead === "string" && x.pushedHead !== "";
   // A round that ended `again` asked for a round of its own and counts not toward the cap, unless it wrote a head, whose
   // push must be read (SMD-5327 PR 2b review pass 3); a step 7 workflow end likewise (PR 2c-1 review pass 3).
-  const counted = [...byN.values()].filter((x) => (x.sessionStarted === true && x.again !== true && x.workflowEnd !== true) || wroteHead(x)).sort((a, b) => b.n - a.n);
+  const counted = [...byN.values()].filter((x) => (x.sessionStarted === true && x.again !== true && x.step7End !== true) || wroteHead(x)).sort((a, b) => b.n - a.n);
   const lastPush = counted.find((x) => roundPushOf(x) === "yes" || roundPushOf(x) === "maybe");
   const unsettled = lastPush !== undefined && roundPushOf(lastPush) === "maybe" ? lastPush.n : null;
   const pushedHead = lastPush !== undefined && roundPushOf(lastPush) === "yes" ? (typeof lastPush.pushedHead === "string" ? lastPush.pushedHead : "") : unsettled === null && typeof r.head === "string" ? r.head : "";

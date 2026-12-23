@@ -1178,11 +1178,11 @@ export async function run(input: RunInput): Promise<RunResult> {
    * the outcome the entry names (`ReworkRound.outcome`; SMD-5327 PR 2c-1 review pass 2). `unstarted` clears the
    * entry's `sessionStarted`, for a worker session Anthropic left unanswered before its first tool call: such a round
    * counts neither toward the PR's cap nor, by its session's entry, against the day's runs (record.ts
-   * `roundWorkerBegan`; review pass 1). `workflowEnd` marks the entry of a round step 7 ended because `main` changed a
-   * workflow, which counts toward no cap, as an `again` round doesn't (`ReworkRound.workflowEnd`; the maintainer's
-   * call, 2026-12-23).
+   * `roundWorkerBegan`; review pass 1). `step7End` marks the entry of a round step 7 ended because `main` changed a
+   * workflow or couldn't be read, which counts toward no cap, as an `again` round doesn't (`ReworkRound.step7End`; the
+   * maintainer's calls, 2026-12-23).
    */
-  const end = (step: Step, outcome: Outcome, note: string, opts: { unstarted?: boolean; workflowEnd?: boolean } = {}): RunResult => {
+  const end = (step: Step, outcome: Outcome, note: string, opts: { unstarted?: boolean; step7End?: boolean } = {}): RunResult => {
     if (begun === null) return finish(step, outcome, note, false);
     endRoundEntry(begun.publishedDir, begun.n, runName, deps.now().toISOString(), note, { outcome, ...opts });
     return { ...finish(step, outcome, note, false), round: { n: begun.n, pushable: null, workerReport: roundReport } };
@@ -1532,7 +1532,7 @@ export async function run(input: RunInput): Promise<RunResult> {
   // push is a fast-forward of the PR's head.
   if (begun !== null && deps.round !== undefined) {
     const now7 = await mainAtStep7({ bareRepo, head: firstGated, roundMain, git, deps: deps.round });
-    if (now7.end !== null) return end("gate", now7.end.outcome, now7.end.note, { workflowEnd: now7.end.workflowEnd === true });
+    if (now7.end !== null) return end("gate", now7.end.outcome, now7.end.note, { step7End: now7.end.step7End === true });
     const said = now7.note;
     updateRecord(dir, (r) => { r.notes.push(said); });
   }

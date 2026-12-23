@@ -124,16 +124,16 @@ export function markRoundSessionStarted(publishedDir: string, n: number, run: st
  * (record.ts `ReworkRound.outcome`), so step 0 settles a round stopped between this write and its record's with that
  * outcome, not one guessed from its sessions (reconcile.ts `settleRound`; SMD-5327 PR 2c-1 review pass 2).
  * `unstarted` clears its `sessionStarted`, for a worker session Anthropic left unanswered before its first tool call,
- * which counts the round toward no cap (record.ts `roundWorkerBegan`). `workflowEnd` marks a round step 7 ended because
- * `main` changed a workflow, which counts toward no cap either (`ReworkRound.workflowEnd`; the maintainer's call,
+ * which counts the round toward no cap (record.ts `roundWorkerBegan`). `step7End` marks a round step 7 ended because
+ * `main` changed a workflow or couldn't be read, which counts toward no cap either (`ReworkRound.step7End`; the maintainer's call,
  * 2026-12-23). Throws as updateRecord does.
  */
-export function endRoundEntry(publishedDir: string, n: number, run: string, at: string, ended: string, o: { outcome: Outcome; unstarted?: boolean; workflowEnd?: boolean }): void {
+export function endRoundEntry(publishedDir: string, n: number, run: string, at: string, ended: string, o: { outcome: Outcome; unstarted?: boolean; step7End?: boolean }): void {
   updateRecord(publishedDir, (r) => {
     const x = entryOf(r.rounds, n, run);
     if (x === undefined || x.endedAt !== undefined) return;
     if (o.unstarted === true) x.sessionStarted = false;
-    if (o.workflowEnd === true) x.workflowEnd = true;
+    if (o.step7End === true) x.step7End = true;
     x.endedAt = at;
     x.ended = oneLine(ended, 300);
     x.outcome = o.outcome;
@@ -243,16 +243,19 @@ export function prepareRoundReviewCheckout(git: GitRun, bareRepo: string, branch
  * is still the `main` the round merged (whether or not this read was kept: the runner's ref holds it since the base),
  * or where its workflow files are the gated head's; an environment end, the label kept, where `main` couldn't be read,
  * a newer one wasn't kept as the runner's ref or couldn't be compared, or it changed a workflow since the round's
- * merge, whose push GitHub would refuse the App. That last end is marked `workflowEnd`, which run.ts writes into the
- * round's entry so it counts toward no cap (record.ts `ReworkRound.workflowEnd`; the maintainer's call, 2026-12-23).
+ * merge, whose push GitHub would refuse the App. That end, and `main` not read, are marked `step7End`, which run.ts
+ * writes into the round's entry so it counts toward no cap (record.ts `ReworkRound.step7End`; the maintainer's calls,
+ * 2026-12-23). A newer `main` not kept, or not compared, counts as any environment end after the session does.
  * PR 2c-2 merges such a `main` in and gates the merge; until then the round ends here, and a later tick takes it again. The round's commits are never put on that `main` (run.ts `ontoMain`): a round's push is a
  * fast-forward of the PR's head.
  */
-export async function mainAtStep7(a: { bareRepo: string; head: string; roundMain: string; git: GitRun; deps: RoundDeps }): Promise<{ end: null; note: string } | { end: RoundEnd & { workflowEnd?: true } }> {
+export async function mainAtStep7(a: { bareRepo: string; head: string; roundMain: string; git: GitRun; deps: RoundDeps }): Promise<{ end: null; note: string } | { end: RoundEnd & { step7End?: true } }> {
   const env = (note: string) => ({ end: { outcome: "env-failure" as const, note } });
+  // `main` unread is marked as a changed workflow is: counted toward no cap (the maintainer's call, 2026-12-23).
+  const unread = (note: string) => ({ end: { outcome: "env-failure" as const, note: `${note}: the round ends, its label kept, for a later round, counted toward no cap`, step7End: true as const } });
   const read = await a.deps.github.fetchMain().catch((e: unknown): MainRead => ({ ok: false, detail: `the read threw: ${String((e as Error)?.message ?? e)}` }));
-  if (!read.ok) return env(`main as GitHub has it couldn't be read after the gate: ${trunc(read.detail)}`);
-  if (!OBJECT_ID.test(read.sha)) return env("main as GitHub has it was read as no commit id after the gate");
+  if (!read.ok) return unread(`main as GitHub has it couldn't be read after the gate: ${trunc(read.detail)}`);
+  if (!OBJECT_ID.test(read.sha)) return unread("main as GitHub has it was read as no commit id after the gate");
   // The same `main` first, before whether this read was kept (SMD-5327 PR 2c-1 review pass 3): the runner's ref already
   // holds it, kept at the round's base (`roundBase`), so a failed write of that ref now ends nothing.
   if (read.sha === a.roundMain) return { end: null, note: `main on GitHub is still ${read.sha.slice(0, 12)}, the main the round merged${read.kept === true ? "" : ", as the runner's ref already holds it"}` };
@@ -260,6 +263,6 @@ export async function mainAtStep7(a: { bareRepo: string; head: string; roundMain
   const mine = workflowsEntry(a.git, a.bareRepo, a.head);
   const theirs = workflowsEntry(a.git, a.bareRepo, read.sha);
   if ("problem" in mine || "problem" in theirs) return env(`main on GitHub at ${read.sha.slice(0, 12)} couldn't be compared with the gated head: ${trunc("problem" in mine ? mine.problem : "problem" in theirs ? theirs.problem : "")}`);
-  if (mine.entry !== theirs.entry) return { end: { outcome: "env-failure", note: `main on GitHub moved to ${read.sha.slice(0, 12)} and changed a workflow file since the round merged ${a.roundMain.slice(0, 12)}, so GitHub would refuse the App's push: the round ends short, its label kept, for a later round, counted toward no cap`, workflowEnd: true } };
+  if (mine.entry !== theirs.entry) return { end: { outcome: "env-failure", note: `main on GitHub moved to ${read.sha.slice(0, 12)} and changed a workflow file since the round merged ${a.roundMain.slice(0, 12)}, so GitHub would refuse the App's push: the round ends short, its label kept, for a later round, counted toward no cap`, step7End: true } };
   return { end: null, note: `main on GitHub moved to ${read.sha.slice(0, 12)}, with the gated head's workflow files` };
 }

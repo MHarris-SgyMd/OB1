@@ -602,6 +602,16 @@ export async function selfCheck(): Promise<number> {
       let newer = "";
       const unkept = await scenario({ beforeMain: (call, w) => { if (call === 2) newer = moveMain(w, { "n.txt": "more of main\n" }); }, mainReads: [undefined, () => ({ ok: true, sha: newer, kept: false, detail: "a stale lock" })] });
       ok(unkept.result.outcome === "env-failure" && unkept.record.step === "gate" && note(unkept.record, "wasn't kept as the runner's ref"), "a newer main read after the gate but not kept as the runner's ref: an environment end");
+      const unkeptPub = readRecord(unkept.w.pubDir);
+      ok(unkeptPub.rounds?.at(-1)?.step7End === undefined && readRounds(unkeptPub).counted.length === 1, `…and counted toward the PR's cap, as any end after the worker's session is: only a changed workflow or main unread is exempt (${readRounds(unkeptPub).counted.length} counted)`);
+      // Main unread at step 7, or read as no commit id: counted toward no cap, as a changed workflow (the maintainer's
+      // second call, 2026-12-23).
+      for (const [what, read] of [["couldn't be read", () => ({ ok: false, detail: "GitHub didn't answer" })], ["read as no commit id", () => ({ ok: true, sha: "not-a-commit", kept: true })]] as [string, () => MainRead][]) {
+        const un = await scenario({ mainReads: [undefined, read] });
+        const unPub = readRecord(un.w.pubDir);
+        const x = unPub.rounds?.at(-1);
+        ok(un.result.outcome === "env-failure" && un.record.step === "gate" && x?.step7End === true && x.sessionStarted === true && x.outcome === "env-failure" && readRounds(unPub).counted.length === 0 && note(un.record, "counted toward no cap"), `main ${what} at step 7: an environment end, its entry marked step7End, counted toward no cap (${un.result.outcome}, ${readRounds(unPub).counted.length} counted)`);
+      }
       // The same main, its ref's write failing: the ref already holds it since the base, so the round goes on (review pass 3).
       const same2 = await scenario({ mainReads: [undefined, (w) => ({ ok: true, sha: w.main1, kept: false, detail: "a stale lock" })] });
       ok(same2.result.round?.pushable && same2.result.outcome === null && note(same2.record, "as the runner's ref already holds it"), `the main the round merged, read again but not kept: the round goes on (review pass 3; ${same2.result.outcome}, ${same2.record.notes.at(-1)?.slice(0, 100)})`);
@@ -613,7 +623,7 @@ export async function selfCheck(): Promise<number> {
       const two = await scenario({ w: w2, ...wf(2) });
       const pub2 = readRecord(w2.pubDir);
       const day = dayUse(w2.state, new Date());
-      ok(one.result.outcome === "env-failure" && two.result.outcome === "env-failure" && two.record.round?.n === 2 && pub2.rounds?.length === 2 && pub2.rounds.every((x) => x.workflowEnd === true && x.sessionStarted === true && x.outcome === "env-failure") && readRounds(pub2).counted.length === 0 && readRounds(pub2).lastN === 2, `two rounds step 7 ended for a changed workflow: both entries marked so, neither counted toward the PR's cap, the next round numbered past them (${readRounds(pub2).counted.length} counted)`);
+      ok(one.result.outcome === "env-failure" && two.result.outcome === "env-failure" && two.record.round?.n === 2 && pub2.rounds?.length === 2 && pub2.rounds.every((x) => x.step7End === true && x.sessionStarted === true && x.outcome === "env-failure") && readRounds(pub2).counted.length === 0 && readRounds(pub2).lastN === 2, `two rounds step 7 ended for a changed workflow: both entries marked so, neither counted toward the PR's cap, the next round numbered past them (${readRounds(pub2).counted.length} counted)`);
       ok(day.ok && day.use.runs.includes(one.record.run) && day.use.runs.includes(two.record.run), `both still count against the day's runs (${day.ok ? day.use.runs.length : day.problem})`);
     });
 
