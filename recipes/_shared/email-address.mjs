@@ -71,15 +71,22 @@ function splitAddressList(raw) {
 
 /**
  * Lift a part's (comments) out of it: the text with each comment replaced by
- * a space, and the comments' own text, unescaped, nested parentheses kept. A
- * parenthesis inside a quoted string is text, not a comment.
+ * a space; `at`, each of the text's characters' index in the part, so a place
+ * in the text maps back to the part; and the comments' own text, unescaped,
+ * nested parentheses kept. A parenthesis inside a quoted string is text, not
+ * a comment.
  */
 function liftComments(s) {
   let text = "";
+  const at = [];
   let comment = "";
   const comments = [];
   let depth = 0;
   let inQuote = false;
+  const keep = (i) => {
+    text += s[i];
+    at.push(i);
+  };
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (depth > 0) {
@@ -92,6 +99,7 @@ function liftComments(s) {
         comments.push(comment.trim());
         comment = "";
         text += " ";
+        at.push(i);
         continue;
       }
       comment += c;
@@ -99,7 +107,8 @@ function liftComments(s) {
     }
     if (inQuote) {
       if (c === "\\" && i + 1 < s.length) {
-        text += c + s[++i];
+        keep(i);
+        keep(++i);
         continue;
       }
       if (c === '"') inQuote = false;
@@ -108,10 +117,10 @@ function liftComments(s) {
       depth = 1;
       continue;
     }
-    text += c;
+    keep(i);
   }
   if (depth > 0) comments.push(comment.trim()); // an unclosed comment runs to the end
-  return { text, comments: comments.filter(Boolean) };
+  return { text, at, comments: comments.filter(Boolean) };
 }
 
 /**
@@ -126,17 +135,17 @@ export function parseAddress(part) {
   const trimmed = part.trim();
   if (!trimmed || trimmed.endsWith(":;")) return null; // group syntax like "recipients:;"
 
-  const { text, comments } = liftComments(trimmed);
-  const s = text.trim();
-  const angleMatch = s.match(/^(.*?)<([^>]+)>\s*$/);
+  const { text, at, comments } = liftComments(trimmed);
+  const angleMatch = text.match(/^(.*?)<([^>]+)>\s*$/);
   let displayName = "";
   let email = "";
   if (angleMatch) {
-    // The name as the header writes it before its "<", a comment in it kept, as before SMD-5440.
-    displayName = trimmed.slice(0, trimmed.indexOf("<")).trim().replace(/^["']|["']$/g, "").trim();
+    // The name as the header writes it, up to the "<" this match opens the address with, mapped back to the part:
+    // a comment in the name is kept, and a "<" in a quoted name ("A <b> C" <a@x.com>) is the name's, as before SMD-5440.
+    displayName = trimmed.slice(0, at[angleMatch[1].length]).trim().replace(/^["']|["']$/g, "").trim();
     email = angleMatch[2].trim();
   } else {
-    email = s;
+    email = text.trim();
   }
 
   if (!EMAIL_RE.test(email)) return null;

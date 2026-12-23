@@ -228,6 +228,9 @@ console.log("\n[8] the address parser is one module, re-exported by recipes/atom
   assert(JSON.stringify(parseRfc2822Address("a@x.com (Ann Example)")) === JSON.stringify([{ displayName: "Ann Example", email: "a@x.com" }]), "'a@x.com (Ann Example)' is a@x.com, named Ann Example");
   const commented = parseRfc2822Address("a@x.com (Example, Ann: Co; Ltd), <b@y.com> (Bob \\(B\\) (Example)), Carol <c@z.com> (work), Dan (Sales) <d@w.com>");
   assert(JSON.stringify(commented) === JSON.stringify([{ displayName: "Example, Ann: Co; Ltd", email: "a@x.com" }, { displayName: "Bob (B) (Example)", email: "b@y.com" }, { displayName: "Carol", email: "c@z.com" }, { displayName: "Dan (Sales)", email: "d@w.com" }]), "a comment names a bare or bracketed address, nested and escaped; a name before '<' is kept as written, and a comment after it isn't added");
+  // SMD-5440 review pass 1: the name ends at the "<" the address opens with, not at a "<" in a quoted name or a comment.
+  const angled = parseRfc2822Address('"A <b> C" <a@x.com>, "<Unknown>" <u@x.com>, Ann (x <y) <n@x.com>');
+  assert(JSON.stringify(angled) === JSON.stringify([{ displayName: "A <b> C", email: "a@x.com" }, { displayName: "<Unknown>", email: "u@x.com" }, { displayName: "Ann (x <y)", email: "n@x.com" }]), "a '<' in a quoted name or a comment before the address is the name's, which keeps all of it");
   assert(normalizeEmail(" Alice+news@Example.COM ") === "alice+news@example.com" && parseAddress("not an address") === null, "normalizing keeps the +tag; garbage parses to null");
   assert(resolver.parseRfc2822Address === parseRfc2822Address && resolver.parseAddress === parseAddress && resolver.normalizeEmail === normalizeEmail, "atomizer's entity-resolver exports the same three functions, not copies");
 }
