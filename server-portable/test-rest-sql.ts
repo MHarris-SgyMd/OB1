@@ -8937,22 +8937,22 @@ console.log("\n[47] The valid window through both doors (SMD-2011 PR 2a, migrati
   }
 }
 
-console.log("\n[48] valid_now and valid_at through both doors (SMD-2011 PR 2b): a thought superseded a month later, its successor, and one captured later still; the default read labels and hides nothing; valid_now hides what had ended by now and counts it, the result the same as leaving out what a newer thought supersedes once the pass has run (the ticket's drop-the-flag control); valid_at at a past time marks what had not begun or had ended then and keeps it, the counts in validAt; the two together hide at that time; a time with no zone, or a zone's abbreviation, refused; search_thoughts the same, beside eligible; MCP says the marks and the counts");
+console.log("\n[49] valid_now and valid_at through both doors (SMD-2011 PR 2b): a thought superseded a month later, its successor, and one captured later still; the default read labels and hides nothing; valid_now hides what had ended by now and counts it, the result the same as leaving out what a newer thought supersedes once the pass has run (the ticket's drop-the-flag control); valid_at at a past time marks what had not begun or had ended then and keeps it, the counts in validAt; the two together hide at that time; a time with no zone, or a zone's abbreviation, refused; search_thoughts the same, beside eligible; MCP says the marks and the counts");
 {
   type Win = { from: string | null; until: string | null; closedBy: string | null };
   type Item = { id: string; supersededBy?: string | null; window?: Win | null; notValidAt?: boolean };
   type ValidAt = { at: string; read: number; hidden?: number; notValidAt?: number };
   const ins = async (content: string, created: string, supersedes: string | null = null) =>
-    String((await sql`INSERT INTO thoughts (content, metadata, created_at, supersedes) VALUES (${content}, '{"c48": true}'::jsonb, ${created}::timestamptz, ${supersedes}::uuid) RETURNING id`)[0].id);
+    String((await sql`INSERT INTO thoughts (content, metadata, created_at, supersedes) VALUES (${content}, '{"c49": true}'::jsonb, ${created}::timestamptz, ${supersedes}::uuid) RETURNING id`)[0].id);
   const drain = async () => { for (let i = 0; i < 20 && Number((await sql`SELECT (ob1_close_windows(10000)->>'queued')::int AS q`)[0].q) > 0; i++); };
   let a = "", b = "", d = "";
   try {
-    a = await ins("[48] valid window: the exporter ships on Friday", "2026-01-01T00:00:00Z");
-    b = await ins("[48] valid window: the exporter ships on Monday", "2026-02-01T00:00:00Z", a);
-    d = await ins("[48] valid window: the count stands at forty", "2026-03-01T00:00:00Z");
+    a = await ins("[49] valid window: the exporter ships on Friday", "2026-01-01T00:00:00Z");
+    b = await ins("[49] valid window: the exporter ships on Monday", "2026-02-01T00:00:00Z", a);
+    d = await ins("[49] valid window: the count stands at forty", "2026-03-01T00:00:00Z");
     await drain();
     const list = async (q: string) => {
-      const r = await rest("GET", `/v1/thoughts?has_metadata=c48&limit=10${q}`, undefined, KEYS.reader);
+      const r = await rest("GET", `/v1/thoughts?has_metadata=c49&limit=10${q}`, undefined, KEYS.reader);
       return { status: r.status, items: (r.body.thoughts ?? []) as Item[], validAt: r.body.validAt as ValidAt | undefined, body: r.body };
     };
     const ids = (xs: Item[]) => xs.map((t) => t.id).sort().join();
@@ -8996,7 +8996,7 @@ console.log("\n[48] valid_now and valid_at through both doors (SMD-2011 PR 2b): 
       `a valid_at with no zone, a zone's abbreviation, or no time is refused 400 (${refusedAt.map((r) => r.status).join(",")})`);
 
     // search_thoughts the same: valid_now over its window, valid_at marking its page; beside eligible.
-    const q = { query: "\"[48] valid window\"", limit: 10 };
+    const q = { query: "\"[49] valid window\"", limit: 10 };
     // valid_now at limit 100, the window's own size: the cut to the limit drops nothing, so the page is exactly what
     // held (with limit 10 the cut alone dropped the ended fact, and a filter that hid nothing passed: R2 survived).
     const s1 = await rest("POST", "/v1/search", { ...q, limit: 100, valid_now: true }, KEYS.reader);
@@ -9022,8 +9022,8 @@ console.log("\n[48] valid_now and valid_at through both doors (SMD-2011 PR 2b): 
       `valid_now at a limit below the matches reads a window of 4 × limit and cuts what held to the limit (${JSON.stringify(sv(small))} ${sh(small).length} hits)`);
 
     // Over MCP: the marks and the counts in words; the values as REST's.
-    const mcpPast = await mcp("list_thoughts", { has_metadata: "c48", limit: 10, valid_at: "2026-01-15T00:00:00Z" }, KEYS.reader);
-    const mcpNow = await mcp("list_thoughts", { has_metadata: "c48", limit: 10, valid_now: true }, KEYS.reader);
+    const mcpPast = await mcp("list_thoughts", { has_metadata: "c49", limit: 10, valid_at: "2026-01-15T00:00:00Z" }, KEYS.reader);
+    const mcpNow = await mcp("list_thoughts", { has_metadata: "c49", limit: 10, valid_now: true }, KEYS.reader);
     assert(!mcpPast.isError && mcpPast.text.includes("Valid at 2026-01-15T00:00:00.000Z: by their valid windows, 2 of the 3 shown did not hold then") && (mcpPast.text.match(/⚠ Not valid at 2026-01-15T00:00:00.000Z/g) ?? []).length === 2
         && (mcpPast.sc.validAt as ValidAt | undefined)?.notValidAt === 2
         && !mcpNow.isError && /Valid at \S+: by their valid windows, 1 of the 3 read did not hold then/.test(mcpNow.text) && !mcpNow.text.includes(a),

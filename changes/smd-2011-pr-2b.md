@@ -30,13 +30,13 @@ PR 2b of SMD-2011, the second half of the reads. PR 2a (migration 183, OB1 PR 12
 - **A fault, not a quiet page**: a call that asks for either and whose window read fails (a brain before 183, the function closed to the role) answers an error.
 - **Docs**: docs/event-log-as-truth.md's "Time" says what is built and what the valid-time read answers: valid time not acceptance time, windows of no length, the lag, which successor, and a close's transaction time. server-portable/README.md has a section.
 
-**Tests.** test-rest-sql [48] through both doors on a real database; test-e2e-sql [29], that valid_now's search is not logged; test-server [51] for the rule, the reply and its words.
+**Tests.** test-rest-sql [49] through both doors on a real database; test-e2e-sql [29], that valid_now's search is not logged; test-server [51] for the rule, the reply and its words.
 
 **Review passes.** Two passes. The first (a definitions and agent walkthrough, a cold read, and a run-it reader who checked every mark and count by hand over two doors, 14 instants and whole list walks, and found them right) and the second (a reader of the first's fixes and of the landing on main, and an agent answering a year's questions through MCP alone) changed:
 
 | Pass | Finding | Caught | Fix |
 | --- | --- | --- | --- |
-| 1 | valid_now's wider window, its cut to the limit and its staying out of the log were untested: at limit 100 the window is the limit | cold-read | test-rest-sql [48] at limit 2; test-e2e-sql [29] |
+| 1 | valid_now's wider window, its cut to the limit and its staying out of the log were untested: at limit 100 the window is the limit | cold-read | test-rest-sql [49] at limit 2; test-e2e-sql [29] |
 | 1 | A window bound of `infinity` or `-infinity`, which created_at allows, read as not begun or as ended | cold-read | windowHolds reads them as the infinities |
 | 1 | Nothing told an agent that valid_at judges with today's pointers, so "what did we believe then" got the wrong answer | walkthrough | the descriptions say so, with the lag both ways, a date's start of day and one instant across a walk |
 | 1 | A search valid_now thinned or emptied looked final, and a page another filter emptied said "nothing was read" | walkthrough, cold-read | the note says the window read and that a higher limit reads more; "no result left to mark" |
