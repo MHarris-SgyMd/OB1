@@ -6615,7 +6615,7 @@ newer decision never names the older, so the read has nothing to label),
 `-actor` (the keys never classified by `set_agent_kind`, so no `By:` kind).
 `+grounding` (SMD-1733) adds one instead: the default arm, and the agent
 declares its three planted inferences `inferred` with nothing cited, which
-migration 183's grounding rule refuses at the write (scored as caught, never
+migration 184's grounding rule refuses at the write (scored as caught, never
 stated, and counted in the pair).
 The reader is one fixed policy — SMD-1735's thesis is that presentation is
 memory's only lever on use, so the policy is what memory's labels let a reader

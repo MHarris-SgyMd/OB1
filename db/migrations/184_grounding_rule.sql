@@ -1,5 +1,5 @@
 -- =============================================================================
--- Migration 183: the grounding rule — a write that declares its content
+-- Migration 184: the grounding rule — a write that declares its content
 --                inferred names the thoughts it was inferred from, or is
 --                refused UNGROUNDED (SMD-1733)
 -- =============================================================================
@@ -35,7 +35,7 @@
 --      nothing new.
 --   5. ob1_write_event_grounded(event, allow) is the rule, one IMMUTABLE
 --      function the validator calls: preflight reads the call in the
---      validator's body to tell 183's validator from 046's re-applied by hand.
+--      validator's body to tell 184's validator from 046's re-applied by hand.
 --
 -- NOT HERE
 --   A tool argument: the server's (capture_thought and update_thought take
@@ -47,7 +47,7 @@
 --   Two functions replaced or added; no table, no row. No writer sets a
 --   stance before this migration (0 of 26,451 events on the canary), so no
 --   write that landed before it would be refused now. Re-applied: the same
---   two bodies. test-schema [166].
+--   two bodies. test-schema [167].
 --
 -- Prerequisites
 --   046 (validate_write_event, thought_audit.stance and cites) and 025/032
@@ -67,7 +67,7 @@ BEGIN
    WHERE p.missing;
   IF v_missing IS NOT NULL THEN
     RAISE EXCEPTION USING
-      MESSAGE = 'migration 183 needs ' || v_missing || '; this schema lacks it',
+      MESSAGE = 'migration 184 needs ' || v_missing || '; this schema lacks it',
       -- ASCII only: Bun's client hands a HINT holding a non-ASCII character back mis-decoded (030's fourth review pass).
       HINT = 'The ledger records the migrations but the schema is older. Re-apply every migration in one transaction: cd db && bun migrate.ts --url <url> --reapply',
       ERRCODE = 'invalid_schema_definition';
@@ -91,7 +91,7 @@ AS $$
 $$;
 
 COMMENT ON FUNCTION ob1_write_event_grounded(jsonb, boolean) IS
-  'The grounding rule (SMD-1733): false when the write event (validate_write_event''s normalised object) declares stance inferred with no cites and p_allow is not true; true otherwise, NULL events included. validate_write_event refuses a false (SQLSTATE OB007, UNGROUNDED). Migration 183 / SMD-1733.';
+  'The grounding rule (SMD-1733): false when the write event (validate_write_event''s normalised object) declares stance inferred with no cites and p_allow is not true; true otherwise, NULL events included. validate_write_event refuses a false (SQLSTATE OB007, UNGROUNDED). Migration 184 / SMD-1733.';
 
 -- ---------------------------------------------------------------------------
 -- 2. validate_write_event — 046's, carried whole, with the override's key and
@@ -225,7 +225,7 @@ BEGIN
     END IF;
   END IF;
 
-  -- 183 (SMD-1733): the override is a boolean the write gives, read here and
+  -- 184 (SMD-1733): the override is a boolean the write gives, read here and
   -- not returned: the audit row records what the write declared (its stance
   -- and its cites), and an inferred row with no cites is one the override let
   -- through, or a raw write that set ob1.event by hand.
@@ -236,7 +236,7 @@ BEGIN
     v_allow := (v->'allow_ungrounded')::boolean;
   END IF;
 
-  -- The grounding rule (183, SMD-1733): an event that declares its write
+  -- The grounding rule (184, SMD-1733): an event that declares its write
   -- inferred names what it was inferred from, or says it may stand without.
   IF NOT ob1_write_event_grounded(v_out, v_allow) THEN
     RAISE EXCEPTION USING ERRCODE = 'OB007',
@@ -249,4 +249,4 @@ END;
 $$;
 
 COMMENT ON FUNCTION validate_write_event(jsonb) IS
-  'The write event''s shape rule (046): NULL and JSON null are NULL; otherwise an object with only stance (stated|retrieved|inferred), cites (UUID strings naming existing thoughts — lowercased, de-duplicated, sorted), valid_from / valid_until (timestamps, in order), trust and actor_kind (operator|agent|ingested — claims the audit trigger checks against the key) and allow_ungrounded (a boolean, read and not returned), returned normalised, or an exception. Since 183 an event declaring stance inferred with no cites is refused, SQLSTATE OB007 (UNGROUNDED), unless allow_ungrounded is true (ob1_write_event_grounded). Called by upsert_thought (both inserting forms) and update_thought. Migration 046 / SMD-1730; 183 / SMD-1733.';
+  'The write event''s shape rule (046): NULL and JSON null are NULL; otherwise an object with only stance (stated|retrieved|inferred), cites (UUID strings naming existing thoughts — lowercased, de-duplicated, sorted), valid_from / valid_until (timestamps, in order), trust and actor_kind (operator|agent|ingested — claims the audit trigger checks against the key) and allow_ungrounded (a boolean, read and not returned), returned normalised, or an exception. Since 184 an event declaring stance inferred with no cites is refused, SQLSTATE OB007 (UNGROUNDED), unless allow_ungrounded is true (ob1_write_event_grounded). Called by upsert_thought (both inserting forms) and update_thought. Migration 046 / SMD-1730; 184 / SMD-1733.';

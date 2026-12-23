@@ -382,32 +382,32 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "gateBehind
   }
 
   /**
-   * The grounding rule (183, SMD-1733): validate_write_event refuses a write that declares its content inferred with
-   * nothing it rests on (UNGROUNDED). 183's validator calls ob1_write_event_grounded; 046 re-applied by hand puts its
+   * The grounding rule (184, SMD-1733): validate_write_event refuses a write that declares its content inferred with
+   * nothing it rests on (UNGROUNDED). 184's validator calls ob1_write_event_grounded; 046 re-applied by hand puts its
    * own validator back, which does not and knows no allow_ungrounded: the server still refuses an inferred write that
    * rests on nothing, but one the override lets through fails on the unknown key, and a raw SQL writer's inferred
-   * write lands ungrounded (review pass 1: the row said every inferred write lands). A warning. 183's validator without
-   * its function, a failure (review pass 3). Before 183, a skip.
+   * write lands ungrounded (review pass 1: the row said every inferred write lands). A warning. 184's validator without
+   * its function, a failure (review pass 3). Before 184, a skip.
    */
   {
     const g = await sql.unsafe(`
-            SELECT to_regprocedure('public.ob1_write_event_grounded(jsonb, boolean)') IS NOT NULL AS has_183,
+            SELECT to_regprocedure('public.ob1_write_event_grounded(jsonb, boolean)') IS NOT NULL AS has_184,
                    (SELECT p.prosrc LIKE '%ob1_write_event_grounded%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.validate_write_event(jsonb)')) AS asks`)
-      .then((r) => (r as { has_183: boolean; asks: boolean | null }[])[0], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+      .then((r) => (r as { has_184: boolean; asks: boolean | null }[])[0], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
     if (g instanceof Error) {
       add("grounding rule", "warn", `could not verify: ${g.message}`, "The check reads validate_write_event in pg_proc; the message says why it failed.");
     } else if (g.asks === null) {
       add("grounding rule", "skip", "not checked — validate_write_event does not exist (the audit events row names 046)");
-    } else if (!g.has_183 && g.asks) {
-      // 183's validator stands and its rule's function does not (review pass 3): every write carrying an event — a
+    } else if (!g.has_184 && g.asks) {
+      // 184's validator stands and its rule's function does not (review pass 3): every write carrying an event — a
       // trust, a stance — fails calling it.
-      add("grounding rule", "fail", "validate_write_event is 183's but ob1_write_event_grounded does not exist: every write that carries a write event (a trust or a stance) fails calling it",
-          ledgerRemedy("183", "Apply db/migrations/183_grounding_rule.sql."));
-    } else if (!g.has_183) {
-      add("grounding rule", "skip", "not checked — ob1_write_event_grounded does not exist (migration 183 not applied): a write the override (allow_ungrounded) lets through fails on a key the event's shape does not have");
+      add("grounding rule", "fail", "validate_write_event is 184's but ob1_write_event_grounded does not exist: every write that carries a write event (a trust or a stance) fails calling it",
+          ledgerRemedy("184", "Apply db/migrations/184_grounding_rule.sql."));
+    } else if (!g.has_184) {
+      add("grounding rule", "skip", "not checked — ob1_write_event_grounded does not exist (migration 184 not applied): a write the override (allow_ungrounded) lets through fails on a key the event's shape does not have");
     } else if (!g.asks) {
-      add("grounding rule", "warn", "validate_write_event is 046's where 183 stands: a re-applied 046 put it back, so a write the override (allow_ungrounded) lets through fails on a key the event's shape does not have, and a raw SQL writer's inferred write lands with nothing it rests on",
-          ledgerRemedy("183", "Apply db/migrations/183_grounding_rule.sql."));
+      add("grounding rule", "warn", "validate_write_event is 046's where 184 stands: a re-applied 046 put it back, so a write the override (allow_ungrounded) lets through fails on a key the event's shape does not have, and a raw SQL writer's inferred write lands with nothing it rests on",
+          ledgerRemedy("184", "Apply db/migrations/184_grounding_rule.sql."));
     } else {
       add("grounding rule", "ok", "validate_write_event refuses a write that declares its content inferred and names nothing it rests on (UNGROUNDED), save one that says it may stand without (allow_ungrounded)");
     }

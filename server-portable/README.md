@@ -2957,7 +2957,7 @@ argument writes it and two tools read it, over REST and MCP alike:
 ### The grounding rule (SMD-1733)
 
 A write that declares its content inferred names the thoughts it was inferred from, or
-is refused (migration 183). `capture_thought` and `update_thought` take three arguments
+is refused (migration 184). `capture_thought` and `update_thought` take three arguments
 for it, over REST (in the body) and MCP alike:
 
 | Argument | Takes | What it does |
@@ -2968,7 +2968,7 @@ for it, over REST (in the body) and MCP alike:
 
 - **What grounds an inferred write:** its `cites`, its `derived_from` (a capture's), or
   its support record's sources but a `contradicts` entry's. The REST core puts every one
-  that exists on the write event's cites, which migration 183's `validate_write_event`
+  that exists on the write event's cites, which migration 184's `validate_write_event`
   checks: a support record is written after the thought, in a write of its own, so its
   sources ride the event. The write's own thought (an edit's, or the one already holding
   a capture's text) is no ground of its own: a cite or support source naming it is left
@@ -2995,8 +2995,8 @@ for it, over REST (in the body) and MCP alike:
   claimed to rest on, and the reply's `support` says the record was not written.
 - **A write declaring no stance** is refused nothing new, and sends no stance.
 - Preflight's `grounding rule` row warns where 046 re-applied by hand put a validator
-  without the rule back, and fails where 183's validator stands without
-  `ob1_write_event_grounded`; 046's remedy names 183 last.
+  without the rule back, and fails where 184's validator stands without
+  `ob1_write_event_grounded`; 046's remedy names 184 last.
 
 ### What correcting a thought touches (SMD-3897)
 

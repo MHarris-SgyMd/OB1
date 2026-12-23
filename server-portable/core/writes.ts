@@ -273,7 +273,7 @@ const headWindowOf = (e: EmbeddedCapture | undefined): HeadWindow | null =>
 export type GateCall = { allowed: boolean; reason: string };
 
 /**
- * The grounding rule's arguments (SMD-1733, migration 183), as capture_thought and update_thought take them: the
+ * The grounding rule's arguments (SMD-1733, migration 184), as capture_thought and update_thought take them: the
  * write's stance, the thoughts it was inferred from, and the override for evidence outside the brain.
  */
 type Grounding = { stance?: "stated" | "retrieved" | "inferred"; cites?: string[]; allow_ungrounded?: boolean };
@@ -306,7 +306,7 @@ function groundingProblem(g: Grounding, reader: boolean): Refusal | null {
  * neither sends what it sent before. A reader's event names, as cites, every thought the write rests on that exists:
  * its `cites` (each must, refused CITES_MISSING by position otherwise), its derived_from and its support record's
  * sources but a contradicting one's — the record is written after the thought, in a write of its own, so its sources
- * ride the event the database checks (migration 183's validate_write_event, which refuses an inferred event with no
+ * ride the event the database checks (migration 184's validate_write_event, which refuses an inferred event with no
  * cites, OB007). An inferred write resting on nothing, and not let through, is refused here, before any model call.
  * A capture-only key's event carries its stance alone (stated or retrieved; groundingProblem refused the rest).
  * `cites` arrives named (an id, else the thought keeping it as its client_key). An empty `cites` declares nothing.
@@ -356,7 +356,7 @@ export function groundingEventOf(g: Pick<Grounding, "stance" | "allow_ungrounded
 }
 
 /**
- * The database's grounding refusals (migration 183) as values, for the race the check above cannot close: a thought
+ * The database's grounding refusals (migration 184) as values, for the race the check above cannot close: a thought
  * the event names deleted between the check and the write. OB007 is the rule's (UNGROUNDED); validate_write_event's
  * cites rule raises "event.cites references a thought that does not exist" (named: none, as the race's thought is
  * no longer one to name). Null for any other error.
@@ -956,7 +956,7 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
     });
   } catch (err: unknown) {
     const msg = (err as Error)?.message ?? "";
-    // 183's grounding rule, met by the database after the check above (a source deleted between them).
+    // 184's grounding rule, met by the database after the check above (a source deleted between them).
     const ungroundedRaised = groundingRaised(err);
     if (ungroundedRaised) return refuse(ungroundedRaised);
     // 139's refusal trigger: a forgotten text the ledger check above did not
@@ -1366,7 +1366,7 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
     // 139's refusal trigger, as at capture.
     const raised = forgottenRaised(e);
     if (raised) return refuse(forgottenText(raised.forgottenAt, canRead(principal)));
-    // 183's grounding rule, met by the database after the check above.
+    // 184's grounding rule, met by the database after the check above.
     const ungroundedRaised = groundingRaised(e);
     if (ungroundedRaised) return refuse(ungroundedRaised);
     throw e;
