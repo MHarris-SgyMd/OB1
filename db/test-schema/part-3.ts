@@ -1637,13 +1637,19 @@ console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoug
   const call = async (qv: string, min: string | null, filter: string, n = 10) =>
     (await q<{ id: string; t: string | null }>(`SELECT id, metadata->>'trust' AS t FROM match_thoughts($1::vector, -1.0, ${n}, $2::jsonb, 0.0, 90.0, $3)`, [qv, filter, min]));
   const LEVELS: [string, number][] = [["operator", 3], ["agent", 2], ["ingested", 1]];
-  let exactOk = 0, exactCases = 0, below = 0;
+  // Each exact call pinned (withWalkScans), so one routed to the walk walks
+  // the index and is counted: on these 160 rows the planner otherwise sorts
+  // the walk's rows, an exact answer this row cannot tell from the right
+  // branch's (review pass 2).
+  let exactOk = 0, exactCases = 0, below = 0, exactScans = 0;
   for (let i = 0; i < 3; i++) {
     const qv = `[${unitVector(EMBEDDING_DIM).join(",")}]`;
     for (const [word, rank] of LEVELS) {
       for (const filter of ["{}", '{"kind":"even"}']) {
         const want = await oracle(qv, rank, filter);
-        const got = await call(qv, word, filter);
+        const pinnedCall = await withWalkScans<{ id: string; t: string | null }>(`SELECT id, metadata->>'trust' AS t FROM match_thoughts($1::vector, -1.0, 10, $2::jsonb, 0.0, 90.0, $3)`, [qv, filter, word], { pinned: true });
+        const got = pinnedCall.rows;
+        exactScans += pinnedCall.scans;
         exactCases++;
         if (got.length === want.length && got.every((r, k) => r.id === want[k])) exactOk++;
         below += got.filter((r) => ob1Rank(r.t) < rank).length;
@@ -1651,6 +1657,7 @@ console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoug
     }
   }
   function ob1Rank(t: string | null) { return t === "operator" ? 3 : t === "agent" ? 2 : t === "ingested" ? 1 : 0; }
+  assert(exactScans === 0, `none of the ${exactCases} min_trust calls under the threshold scans thoughts_embedding_idx — each is the exact branch (${exactScans} scans)`);
   assert(exactOk === exactCases && below === 0, `on the exact branch every min_trust, with and without a filter, returns the exact top-10 in order and nothing below its trust (${exactOk}/${exactCases})`);
   const plainQ = `[${unitVector(EMBEDDING_DIM).join(",")}]`;
   const allRows = await call(plainQ, null, "{}", 200);
@@ -1707,8 +1714,11 @@ console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoug
     walkBelow += got.filter((r) => r.t !== "operator").length;
   }
   assert(walked === 3, `each of the 3 min_trust operator calls walks thoughts_embedding_idx (${walked} did)`);
-  // Over 200 builds of this graph at each width the three queries found 28 to
-  // 30 of the 30 (SMD-2151); the floor is three under the least.
+  // Rebuilding the index 400 times at each width, on four servers, the three
+  // queries found 29 to 30 of the 30 at 1024 dimensions and 28 to 30 at 768
+  // (SMD-2151); the floor is three under the least. Measure again if
+  // pgvector's ef_search default (40), the index's build parameters or this
+  // fixture change.
   assert(walkReturned === 30 && walkShort === 0 && walkBelow === 0 && walkOverlap >= 25, `the walk returns 10 rows for each of 3 queries, every one the operator's, at least 25 of 30 the exact top-10 (${walkReturned} returned, ${walkOverlap} exact)`);
   // The gate reached: 074 applied with the floor at zero, so a min_trust
   // call samples the heap first; the table is not ten times the threshold,

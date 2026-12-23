@@ -450,10 +450,15 @@ export function brainHelpers(db: Brain) {
    * One statement's rows and the scans of thoughts_embedding_idx it made, so a row can hold that a call walked the
    * index and did not answer from a GIN bitmap and a sort (SMD-2151). In one transaction: pg_stat_get_xact_numscans
    * reads the backend's pending count, which is flushed only when the backend is idle outside a transaction, so the
-   * two reads around the statement differ by its scans alone.
+   * two reads around the statement differ by its scans alone. `pinned` is for a row that holds a call OFF the walk:
+   * the call is planned afresh with sorting off (SET LOCAL, gone at the commit), so a call that reaches the walk can
+   * only plan it as the index's scan and is counted. Otherwise a small table's walk is a sort of its rows, an exact
+   * answer, chosen from the statistics or kept in a generic plan plpgsql cached from the statement's sixth execution
+   * since the function was compiled (review pass 2).
    */
-  async function withWalkScans<T>(sql: string, params: unknown[] = []): Promise<{ rows: T[]; scans: number }> {
+  async function withWalkScans<T>(sql: string, params: unknown[] = [], { pinned = false } = {}): Promise<{ rows: T[]; scans: number }> {
     return await db.transaction(async (tx) => {
+      if (pinned) await tx.exec(`SET LOCAL plan_cache_mode = force_custom_plan; SET LOCAL enable_sort = off`);
       const count = async () => (await tx.query<{ n: number }>(`SELECT pg_stat_get_xact_numscans('thoughts_embedding_idx'::regclass)::int AS n`)).rows[0].n;
       const before = await count();
       const rows = (await tx.query<T>(sql, params)).rows;
