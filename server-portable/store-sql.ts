@@ -48,6 +48,7 @@ import type {
   AgentResolution,
   VersionAsk,
   VersionsRead,
+  ThoughtWindow,
   ClaimAnswer,
   WaitingAnswer,
   WaitingUnread,
@@ -2507,6 +2508,22 @@ export class SqlStore implements ThoughtStore {
     } catch {
       return {};
     }
+  }
+
+  async windowsAmong(ids: string[]): Promise<Record<string, ThoughtWindow>> {
+    const valid = idList(ids);
+    if (valid.length === 0) return {};
+    // SMD-2011 PR 2a: 183's rule, which thought_validity writes out too (test-schema [166] holds the two to one
+    // answer), so a label and the validity read agree. It throws on a brain before 183: core/windows.ts says so once
+    // and labels every row not read.
+    const rows = await this.sql`
+      SELECT w.thought_id::text AS id, w.valid_from, w.valid_until, w.closed_by::text AS closed_by
+        FROM ob1_windows_of(${this.sql.array(valid, "TEXT")}::uuid[]) w`;
+    const out: Record<string, ThoughtWindow> = {};
+    for (const r of rows as Record<string, unknown>[]) {
+      out[String(r.id).toLowerCase()] = { from: isoTimestampOrNull(r.valid_from), until: isoTimestampOrNull(r.valid_until), closedBy: r.closed_by === null ? null : String(r.closed_by) };
+    }
+    return out;
   }
 
   async ticketStatusInputs(ids: string[], tickets: string[]): Promise<TicketStatusInputs | null> {

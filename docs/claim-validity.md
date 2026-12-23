@@ -129,7 +129,8 @@ The read is one SQL function and one core operation. Its names and file layout a
   "id": "…",
   "version": { "fingerprint": "…", "seq": 1234 },
   "validity": { "state": "contested", "records": [ { "kind": "proposal", "id": "…", "status": "pending", "verdict": "newer_supersedes_older", "falls": "this", "judge": { "confidence": 0.83, "calibrated": false } } ],
-                "settled": [ { "id": "…", "group": "no_longer_holds", "word": "revises", "otherIs": "newer", "by": { "id": "…" }, "acceptedAt": "…", "editedSince": false, "shownByInText": true } ], "settledMore": 0 },
+                "settled": [ { "id": "…", "group": "no_longer_holds", "word": "revises", "otherIs": "newer", "by": { "id": "…" }, "acceptedAt": "…", "editedSince": false, "shownByInText": true } ], "settledMore": 0,
+                "window": { "from": "…", "until": null, "closedBy": null } },
   "review": { "state": "pending", "records": [ { "kind": "proposal", "id": "…", "status": "pending" } ] },
   "freshness": { "state": "stale", "kinds": [ { "kind": "entities", "state": "stale", "produced_by": "…", "moved": ["…"] }, { "kind": "vector", "state": "current" } ] },
   "unread": []
@@ -137,6 +138,8 @@ The read is one SQL function and one core operation. Its names and file layout a
 ```
 
 `settled` and `settledMore` are the operation's names for the partly settled mark (migration 165), the ones the search and list pages give a part. The SQL function gives the same as `settled: {total, parts}` with the database's keys: `part`, `group`, `word`, `other`, `other_is`, `accepted_at`, `edited`, `shown_by_in_text`.
+
+`window` is the thought's valid window (migration 183, SMD-2011): `from`, its stated start, else when it was captured; `until`, when it stopped holding, null while open; and `closedBy`, the thought whose start closed it (the earliest-starting thought whose pointer names it, where `ob1_superseded_by`, which the superseded state reads, names the newest), null while open. The search and list pages and fetch label each result with the same, from one SQL rule (`ob1_windows_of`), which `thought_validity` writes out in its body so the read needs no function beside `thoughts`; the SQL function writes the last key `closed_by`. It sits beside the state and moves none: sleep's window pass (179) closes a window where a pointer names the thought, which then reads superseded already. Until that pass the two can disagree: a thought superseded since reads superseded with an open window, and one whose pointer was cleared reads a closed window with no `closedBy` until the pass reopens it. An end written by hand with no pointer reads closed with no `closedBy` too, and stays. Where the pass closed it, `until` is never before `from`: where any thought superseding it began earlier, the window closes where it opened.
 
 An id the caller gives twice is answered once, and the cap counts distinct ids. A call with more distinct ids than the cap is refused whole, naming the cap, over REST and MCP alike.
 
@@ -156,7 +159,7 @@ An id the caller gives twice is answered once, and the cap counts distinct ids. 
 | SMD-3901 | Row 8's revision trigger record | PR 2 |
 | SMD-3900 | The eligible mode and the revalidation read, over this read | PR 2 |
 | SMD-4446 | The settled-part store (151), and the partly settled mark on this read (165) | PR 2 for the mark |
-| SMD-2011 | The valid window on `thoughts`; the read gains it as one more input when it lands | — |
+| SMD-2011 | The valid window on `thoughts` (179); the read carries it beside the validity state, moving none (183) | — |
 
 ## What is fit to act on (SMD-3900)
 
@@ -176,7 +179,7 @@ An id that is no thought, or a forgotten one, is not eligible. An open reassessm
 
 ## Not decided here
 
-- **The valid window.** Assertion time and valid time are SMD-2011's: columns projected from 046's window, a valid-now flag and a `valid_at` read. This record names the window as one input to come, and repeats none of that work.
+- **The valid window.** Assertion time and valid time are SMD-2011's: columns projected from the log (179), a valid-now flag and a `valid_at` read. The read carries the window beside the validity state since 183 and reads no state from it; whether a stated end with no pointer leaves a thought out of what is fit to act on is SMD-2011's PR 3 to decide.
 - **"Moved since written."** It reads a subject's timeline against a thought's age (`docs/subject-anchored-claims.md`, row 1), not the thought's own validity, and SMD-2540's eval found that reading what a note states about a ticket is not reliable (precision 0.500 to 0.567). It stays a label where it is.
 - **Calibrating the judges.** Row 9 says the numbers are raw. Mapping them onto measured rates is a ticket of its own, from SMD-1809's ledger.
 - **Rewording the existing listings.** The proposal listing's `[confidence 0.83]` and the relations read's `confidence 0.83` keep their text here.

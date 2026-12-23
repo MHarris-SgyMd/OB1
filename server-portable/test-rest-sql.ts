@@ -2533,8 +2533,12 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
 
   // Through a plugin's own ctx.call its labels are its own, and only its own: another plugin's call is refused them.
   const { contextFor: ctxOf, hookPrincipal: hookOf } = await import("./core/plugins.ts");
+  const { TOOL_NAMES: TOOL_NAMES_ALL } = await import("./tools.ts");
+  // These rows reach the core through ctx.call as each principal would: each context is declared with the principal's
+  // own scope and every core call, so its bound (SMD-5498) is that scope and lists every call, as before declarations.
+  const everyCall = (p: { scope: string }) => ({ scope: p.scope as "read" | "capture" | "write", calls: TOOL_NAMES_ALL });
   type PlugOut = { ok: boolean; value?: Record<string, unknown>; refusal?: Record<string, unknown> };
-  const asPlugin = (name: string) => ctxOf(name, { core: direct, principal: hookOf(name) });
+  const asPlugin = (name: string) => ctxOf(name, { core: direct, principal: hookOf(name) }, everyCall(hookOf(name)));
   const ownCapture = await asPlugin("agent-memory").call("capture_thought", { content: "[13] a plugin's own labelled thought", source: "agent-memory", metadata: { agent_memory_provenance: "generated" } }) as PlugOut;
   const plugOwnId = String(ownCapture.value?.id ?? "00000000-0000-4000-8000-000000005384");
   const [ownLabels] = await sql`SELECT metadata->>'source' AS source, metadata->>'agent_memory_provenance' AS provenance FROM thoughts WHERE id = ${plugOwnId}::uuid`;
@@ -2547,7 +2551,7 @@ console.log("\n[13] A closed ticket's claims through both doors (SMD-3600): a cl
     `a plugin's own ctx.call captures under its name and its keys; another plugin's call is refused them, nothing written (${JSON.stringify(ownCapture)} | ${JSON.stringify(ownLabels)} | ${JSON.stringify(crossSource.refusal)} | ${JSON.stringify(crossKey.refusal)})`);
   // …and patches them, under a write key (review pass 1: no row held the update's exemption).
   const writePrincipal = { name: "writer", scope: "write", keyHash: "" } as unknown as Parameters<typeof direct.updateThought>[0];
-  const asPluginWriting = (name: string) => ctxOf(name, { core: direct, principal: writePrincipal });
+  const asPluginWriting = (name: string) => ctxOf(name, { core: direct, principal: writePrincipal }, everyCall(writePrincipal));
   const ownPatch = await asPluginWriting("agent-memory").call("update_thought", { id: plugOwnId, metadata_patch: { agent_memory_type: "decision" } }) as PlugOut;
   const crossPatch = await asPluginWriting("readwise").call("update_thought", { id: plugOwnId, metadata_patch: { agent_memory_provenance: "user_confirmed" } }) as PlugOut;
   const [patchedLabels] = await sql`SELECT metadata->>'agent_memory_type' AS type, metadata->>'agent_memory_provenance' AS provenance FROM thoughts WHERE id = ${plugOwnId}::uuid`;
@@ -2692,8 +2696,12 @@ console.log("\n[14] Open items through both doors (migration 117, SMD-3665 PR 2)
   // the plugin stamped on the envelope by the call and never an argument; it moves the due time and states a priority
   // on it; another plugin's hook may not touch it; with no row it opens nothing (ITEM_UNATTRIBUTED, no agent id).
   const { contextFor, hookPrincipal } = await import("./core/plugins.ts");
-  const hm2 = contextFor("home-maintenance", { core: direct, principal: hookPrincipal("home-maintenance") });
-  const fc = contextFor("family-calendar", { core: direct, principal: hookPrincipal("family-calendar") });
+  const { TOOL_NAMES: TOOL_NAMES_ALL } = await import("./tools.ts");
+  // These rows reach the core through ctx.call as each principal would: each context is declared with the principal's
+  // own scope and every core call, so its bound (SMD-5498) is that scope and lists every call, as before declarations.
+  const everyCall = (p: { scope: string }) => ({ scope: p.scope as "read" | "capture" | "write", calls: TOOL_NAMES_ALL });
+  const hm2 = contextFor("home-maintenance", { core: direct, principal: hookPrincipal("home-maintenance") }, everyCall(hookPrincipal("home-maintenance")));
+  const fc = contextFor("family-calendar", { core: direct, principal: hookPrincipal("family-calendar") }, everyCall(hookPrincipal("family-calendar")));
   type Out = { ok: boolean; value?: Record<string, unknown>; refusal?: Record<string, unknown> };
   const rowOpen = await hm2.call("open_item", { text: "omicron: replace the furnace filter", plugin_row: "task-7", due_at: "2026-11-01" }) as Out;
   const rowItem = rowOpen.value?.item as (I & { plugin: { name: string; row: string } | null }) | undefined;
@@ -2706,19 +2714,19 @@ console.log("\n[14] Open items through both doors (migration 117, SMD-3665 PR 2)
   // 117 decides, and a plugin row's item is the plugin's (review pass 1).
   const away = { name: "cap-away", scope: "capture", keyHash: "", agentUnresolved: "unreachable" } as unknown as Parameters<typeof direct.openItem>[0];
   const awayDirect = await direct.openItem(away, { text: "omicron: while the registry is away" } as never);
-  const awayPlugin = await contextFor("home-maintenance", { core: direct, principal: away }).call("open_item", { text: "omicron: a plugin row while the registry is away", plugin_row: "task-8" }) as Out;
+  const awayPlugin = await contextFor("home-maintenance", { core: direct, principal: away }, everyCall(away)).call("open_item", { text: "omicron: a plugin row while the registry is away", plugin_row: "task-8" }) as Out;
   // Review pass 2: decided after 117 answers. The hook key, its id not given, through a plugin on an item it opened
   // (no plugin row): told to retry, never a final "not yours"; through the plugin on its row's item, set_priority goes.
   const hookAway = { name: "hook", scope: "capture", keyHash: "", agentUnresolved: "unreachable" } as unknown as Parameters<typeof direct.openItem>[0];
-  const ownAway = await contextFor("home-maintenance", { core: direct, principal: hookAway }).call("update_item", { id: hookId, owner: "while away" }) as Out;
-  const prioAway = await contextFor("home-maintenance", { core: direct, principal: hookAway }).call("set_priority", { kind: "item", key: rowId, level: 2 }) as Out;
+  const ownAway = await contextFor("home-maintenance", { core: direct, principal: hookAway }, everyCall(hookAway)).call("update_item", { id: hookId, owner: "while away" }) as Out;
+  const prioAway = await contextFor("home-maintenance", { core: direct, principal: hookAway }, everyCall(hookAway)).call("set_priority", { kind: "item", key: rowId, level: 2 }) as Out;
   // SMD-3780: the registry set up wrong, or refusing, is final on the same item, each with its cause (claims' [10] and
   // priority's [11] read the set-up-wrong case too); and a read key's principal reaching a writer is READ_ONLY_KEY
   // naming the key, whether the core or 117 refuses it.
   const hookMisconfigured = { ...(hookAway as object), agentUnresolved: "misconfigured" } as unknown as Parameters<typeof direct.openItem>[0];
-  const ownMisconfigured = await contextFor("home-maintenance", { core: direct, principal: hookMisconfigured }).call("update_item", { id: hookId, owner: "while set up wrong" }) as Out;
+  const ownMisconfigured = await contextFor("home-maintenance", { core: direct, principal: hookMisconfigured }, everyCall(hookMisconfigured)).call("update_item", { id: hookId, owner: "while set up wrong" }) as Out;
   const hookRefused = { ...(hookAway as object), agentUnresolved: "refused" } as unknown as Parameters<typeof direct.openItem>[0];
-  const ownRefused = await contextFor("home-maintenance", { core: direct, principal: hookRefused }).call("update_item", { id: hookId, owner: "while refused" }) as Out;
+  const ownRefused = await contextFor("home-maintenance", { core: direct, principal: hookRefused }, everyCall(hookRefused)).call("update_item", { id: hookId, owner: "while refused" }) as Out;
   const readerDirect = await direct.openItem({ name: "reader", scope: "read", keyHash: "" } as unknown as Parameters<typeof direct.openItem>[0], { text: "omicron: a read key's item" } as never);
   const [stamp] = await sql`SELECT plugin, plugin_row FROM open_items WHERE item_id = ${rowId}::uuid`;
   assert(rowOpen.ok && rowItem?.plugin?.name === "home-maintenance" && rowItem.plugin.row === "task-7" && stamp?.plugin === "home-maintenance"
@@ -8882,6 +8890,53 @@ console.log("\n[46] The versions a capture read (SMD-5645 PR 1): capture_thought
       `refused before any write: beside support (with_support), a name derived_from does not hold (not_in_derived_from, the name said; a capture-only key's own argument, over MCP too), a fingerprint not hex (REFUSED_INPUT), and two versions of one source, by two cases of a name or two names of a thought (two_versions) (${JSON.stringify([withSupport.status, withSupport.body.reason, stray.body.reason, (strayMcp.sc as { code?: string }).code, badFp.status, after, twoCases.body.reason, twoNames.body.reason])})`);
   } finally {
     for (const id of made.reverse()) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+  }
+}
+
+console.log("\n[47] The valid window through both doors (SMD-2011 PR 2a, migration 183): a thought two newer thoughts supersede reads an open window until sleep's pass runs, then its window closed at the earlier one's start, closed by that one, where `supersededBy` names the newer; list_thoughts', search_thoughts', search_thoughts_keyword's and fetch's results and the validity read carry the same window; MCP's text says it on an `⚠ Expired` line and fetch's title marks it; an open window says nothing");
+{
+  type Win = { from: string | null; until: string | null; closedBy: string | null };
+  const ins = async (content: string, created: string, supersedes: string | null = null) =>
+    String((await sql`INSERT INTO thoughts (content, metadata, created_at, supersedes) VALUES (${content}, '{"c47": true}'::jsonb, ${created}::timestamptz, ${supersedes}::uuid) RETURNING id`)[0].id);
+  const drain = async () => { for (let i = 0; i < 20 && Number((await sql`SELECT (ob1_close_windows(10000)->>'queued')::int AS q`)[0].q) > 0; i++); };
+  let a = "", b = "", c = "";
+  try {
+    a = await ins("[47] window: the exporter ships on Friday", "2026-01-01T00:00:00Z");
+    b = await ins("[47] window: the exporter ships on Monday", "2026-02-01T00:00:00Z", a);
+    c = await ins("[47] window: the exporter shipped on Tuesday", "2026-03-01T00:00:00Z", a);
+    const winOf = async () => new Map((((await rest("GET", "/v1/thoughts?has_metadata=c47&limit=10", undefined, KEYS.reader)).body.thoughts ?? []) as { id: string; window?: Win | null; supersededBy?: string | null }[]).map((t) => [t.id, t]));
+    const lagging = (await winOf()).get(a);
+    await drain();
+    const listed = await winOf();
+    const CLOSED: Win = { from: "2026-01-01T00:00:00.000Z", until: "2026-02-01T00:00:00.000Z", closedBy: b };
+    const same = (w: unknown, x: unknown) => JSON.stringify(w) === JSON.stringify(x);
+    assert(lagging?.window?.until === null && lagging.supersededBy === c && same(listed.get(a)?.window, CLOSED) && listed.get(a)?.supersededBy === c
+        && same(listed.get(b)?.window, { from: "2026-02-01T00:00:00.000Z", until: null, closedBy: null }) && listed.get(c)?.window?.until === null,
+      `list_thoughts: an open window until the pass runs, then closed at the earlier superseder's start by that one, where supersededBy names the newer; the superseders open (${JSON.stringify([lagging?.window, listed.get(a)?.window, listed.get(a)?.supersededBy === c])})`);
+
+    // The other reads carry the same window, and the validity read beside its state.
+    const fetched = await rest("GET", `/v1/thoughts/${a}`, undefined, KEYS.reader);
+    const searched = await rest("POST", "/v1/search", { query: "\"the exporter ships on Friday\"", limit: 5 }, KEYS.reader);
+    const keyword = await rest("POST", "/v1/search/keyword", { query: "[47] window: the exporter ships on Friday", limit: 5 }, KEYS.reader);
+    const validity = await rest("GET", `/v1/validity?ids=${a}&ids=${b}`, undefined, KEYS.reader);
+    const sHit = ((searched.body.hits ?? []) as { id: string; window?: Win }[]).find((h) => h.id === a);
+    const kHit = ((keyword.body.hits ?? []) as { id: string; window?: Win }[]).find((h) => h.id === a);
+    const vs = (validity.body.thoughts ?? []) as { id: string; validity: { state: string; window?: Win } }[];
+    assert(fetched.status === 200 && same(fetched.body.window, CLOSED) && searched.status === 200 && same(sHit?.window, CLOSED) && keyword.status === 200 && same(kHit?.window, CLOSED)
+        && validity.status === 200 && same(vs[0]?.validity.window, CLOSED) && vs[0]?.validity.state === "superseded" && vs[1]?.validity.window?.until === null,
+      `fetch's, search_thoughts', search_thoughts_keyword's results and the validity read carry the same window, the read beside the state superseded (${fetched.status} ${searched.status} ${keyword.status} ${validity.status} ${JSON.stringify([fetched.body.window, sHit?.window, kHit?.window, vs[0]?.validity.window])})`);
+
+    // Over MCP: the Expired line after the Superseded line; fetch's title marks it; an open window says nothing.
+    const viaList = await mcp("list_thoughts", { has_metadata: "c47", limit: 10 }, KEYS.reader);
+    const viaFetch = await mcp("fetch", { id: a }, KEYS.reader);
+    const viaOpen = await mcp("fetch", { id: b }, KEYS.reader);
+    const fTitle = String((JSON.parse(viaFetch.text) as { title?: unknown }).title), oTitle = String((JSON.parse(viaOpen.text) as { title?: unknown }).title);
+    assert(!viaList.isError && viaList.text.includes(`⚠ Superseded by a newer thought — ID ${c}\n   ⚠ Expired 2026-02-01T00:00:00.000Z — closed by ${b}`) && (viaList.text.match(/⚠ Expired/g) ?? []).length === 1
+        && fTitle.startsWith("[expired 2026-02-01T00:00:00.000Z] ") && !oTitle.includes("[expired"),
+      `MCP: list_thoughts' Expired line after the Superseded line, one for the one closed window; fetch's title marks a closed window and not an open one (${viaList.text.split("\n").filter((l) => l.includes("⚠")).join(" | ")} ${fTitle.slice(0, 50)})`);
+  } finally {
+    for (const id of [c, b, a]) if (id) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+    await drain();
   }
 }
 

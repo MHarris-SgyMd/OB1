@@ -443,6 +443,7 @@ free_rows() {
   nodb .                 recipes/session-capture-hook/test-session-capture.mjs
   nodb server-portable    test-server.ts
   nodb .                 deploy/test-canary-upgrade.ts
+  nodb .                 deploy/operator-key.ts --self-check
   nodb mcp-server         test-mcp.ts
   nodb server-portable    test-thoughts.ts
   nodb db                 test-connect.ts
@@ -511,6 +512,8 @@ free_rows() {
   nodb .                 scripts/agent-runner/reading-check.ts --self-check
   nodb .                 scripts/agent-runner/rework-check.ts --self-check
   nodb .                 scripts/agent-runner/round-check.ts --self-check
+  nodb .                 scripts/agent-runner/feedback-html-check.ts --self-check
+  nodb .                 scripts/agent-runner/approve.ts --self-check
   nodb .                 .github/ci/test-counts-page.ts --self-check
   nodb .                 deploy/test-forwarding-sh.ts
   nodb server-portable    test-auth.ts

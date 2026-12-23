@@ -435,7 +435,7 @@ Migrations 024 onward are described in `changes/`, one numbered change each
 045 SMD-1490, 046 SMD-1730, 047 SMD-1492, 048 SMD-1804, 049 SMD-1298, 050 SMD-1726,
 051 SMD-1804, 052 SMD-1296, 053 SMD-1867, 054 SMD-2090, 055 SMD-2115, 056 SMD-1935, 057 SMD-1804,
 058 SMD-2074, 059 SMD-2255, 060 SMD-2116, 061 SMD-1731, 062 SMD-1804, 063 SMD-1732, 064 SMD-1812, 065 SMD-2300, 066 SMD-2292, 067 SMD-2297,
-068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000, 175 SMD-4446, 176 SMD-5001, 177 SMD-3897, 178 SMD-5632, 179 SMD-2011, 180 SMD-5500, 181 SMD-5472, 182 SMD-5645, 184 SMD-1733).
+068 SMD-2256, 069 SMD-2318, 070 SMD-2313, 071 SMD-2267, 072 SMD-1804, 073 SMD-1724, 074 SMD-1724, 075 SMD-1724, 076 SMD-1804, 077 SMD-2271, 078 SMD-2284, 079 SMD-2448, 080 SMD-2539, 081 SMD-1804, 082 SMD-2638, 083 SMD-1804, 084 SMD-1873, 085 SMD-2664, 086 SMD-2744, 087 SMD-2681, 088 SMD-2744, 089 SMD-1804, 090 SMD-2898, 091 SMD-2913, 092 SMD-2708, 093 SMD-2694, 094 SMD-2707, 095 SMD-2540, 096 SMD-1849, 097 SMD-3035, 098 SMD-2540, 099 SMD-3045, 100 SMD-3056, 101 SMD-3060, 102 SMD-3117, 103 SMD-1804, 104 SMD-3046, 105 SMD-2935, 106 SMD-2891, 107 SMD-3036, 108 SMD-3160, 109 SMD-3248, 110 SMD-3249, 111 SMD-3306, 112 SMD-3314, 113 SMD-3306, 114 SMD-2608, 115 SMD-3597, 116 SMD-3663, 117 SMD-3665, 118 SMD-3600, 119 SMD-3778, 120 SMD-3306, 121 SMD-1804, 122 SMD-3667, 123 SMD-3669, 124 SMD-4162, 125 SMD-4149, 126 SMD-2684, 127 SMD-4177, 128 SMD-4194, 129 SMD-4192, 130 SMD-3306, 131 SMD-4193, 132 SMD-4193, 133 SMD-4127, 134 SMD-1715, 135 SMD-3306, 136 SMD-3711, 137 SMD-4264, 138 SMD-4238, 139 SMD-1723, 140 SMD-3606, 141 SMD-4241, 142 SMD-3671, 143 SMD-3606, 144 SMD-1723, 145 SMD-3606, 146 SMD-1804, 147 SMD-1804, 148 SMD-2298, 149 SMD-3887, 150 SMD-2298, 151 SMD-4446, 152 SMD-4540, 153 SMD-3887, 154 SMD-4446, 155 SMD-3887, 156 SMD-4594, 157 SMD-4594, 158 SMD-4596, 159 SMD-4596, 160 SMD-4493, 161 SMD-4716, 162 SMD-3339, 163 SMD-4446, 164 SMD-4446, 165 SMD-4446, 166 SMD-4742, 167 SMD-5193, 168 SMD-1804, 169 SMD-5218, 170 SMD-2993, 171 SMD-4446, 172 SMD-5390, 173 SMD-3896, 174 SMD-5000, 175 SMD-4446, 176 SMD-5001, 177 SMD-3897, 178 SMD-5632, 179 SMD-2011, 180 SMD-5500, 181 SMD-5472, 182 SMD-5645, 183 SMD-2011, 184 SMD-1733).
 
 Migration 044 records `schema_version` in `ob1_config` — the version the brain was
 migrated under (`MAJOR.MINOR.PATCH`, plain from 2.0.0, SMD-3317; the releases before
@@ -3398,9 +3398,32 @@ trigger's insert. Preflight's `window pass` row checks that the bodies stand
 and reads what the queue holds. It warns once the oldest row is a day old:
 sleep is not running, its pass stopped, or one period has held it that long.
 Sleep wants every group (`migrate.ts --grant <role>`), the pass the worker
-and capture groups among them. The reads that label a closed window, a
-valid-now flag and a `valid_at` read are SMD-2011's next PR. A re-apply
+and capture groups among them. The reads label a closed window since 183;
+a valid-now flag and a `valid_at` read are SMD-2011's next PR. A re-apply
 moves no window. test-schema [162].
+
+Migration 183 puts the valid window on the reads (SMD-2011's PR 2a).
+`ob1_windows_of(ids)` gives each thought's window as the reads state it:
+its start, `valid_from`, else `created_at` (an unknown start read as the
+capture's time); its end, `valid_until`, NULL while open; and `closed_by`,
+the thought whose start closed it: the earliest-starting thought whose
+`supersedes` names it,
+the one 179's rule takes the close from, where 068's `ob1_superseded_by`
+names the newest. The server's labels read it (search_thoughts,
+search_thoughts_keyword, list_thoughts and fetch carry `window`), and
+`thought_validity`, carried whole from 165, carries it under `validity`
+beside the state, moving none, by the same rule written out in its body, so
+the read needs no function beside `thoughts` (test-schema holds the two to
+one answer). A window lags its pointer until sleep's pass runs, so until then
+`closed_by` can be NULL on a closed window or name a thought other than the
+one `until` came from; where the pass closed it, `until` is never before
+`from`. No grant changes: both read the window from `thoughts` alone.
+Preflight's validity row warns where `ob1_windows_of` is missing or closed to
+the server's role beside a body that carries the window (every page then
+carries `window: null`), and where the ledger records 183 and neither piece
+stands. 183 is `thought_validity`'s last definer: 149, 154 or 165 applied by
+hand over it puts back a read with no window, and preflight's validity row
+says so. A re-apply is a no-op. test-schema [166].
 
 Migration 157 has the agenda name a blocked item at or above its first row's
 level (SMD-4594's second PR). A blocks link takes the blocked item off the
@@ -4176,12 +4199,13 @@ than it loses to dilution. Measure before turning it on.
 The column exists whether or not the flag does, because it is the only way to
 tell the two kinds of chunk apart: a window is not a substring of its parent
 (`chunkContent` joins paragraph segments with a space), so nothing is recoverable
-by comparing text. `preflight.ts` counts both and reports a corpus captured under
-both settings. Turning the flag on without applying 013 is a **failure** at
-startup, not a warning: the functions from 007 and 009 would not select the key.
-The blurb still reaches the vector — the server composes the embedded text before
-the database sees it — so what is dropped is the record, and with it any way to
-tell a contextualized chunk from a bare one afterwards.
+by comparing text. Preflight's plan area (`preflight/schema/plan.ts`) counts
+both and reports a corpus captured under both settings. Turning the flag on
+without applying 013 is a **failure** at startup, not a warning: the functions
+from 007 and 009 would not select the key. The blurb still reaches the vector —
+the server composes the embedded text before the database sees it — so what is
+dropped is the record, and with it any way to tell a contextualized chunk from a
+bare one afterwards.
 
 The backfill is `reembed.ts` (next section): a pass under a job key of your own
 naming re-embeds every thought exactly as a capture would under the current
@@ -4347,7 +4371,8 @@ the pass over as before 021, since that key cannot judge by label.
 
 **What preflight sees.** A pass is *unfinished* while any row under its key is
 pending, leased or failed — `passUnfinished` in `pass-keys.mjs`, one rule for this
-tool and for `server-portable/preflight.ts`, which reads the claim table on
+tool and for preflight's passes area
+(`server-portable/preflight/schema/passes.ts`), which reads the claim table on
 every start and reports, in the counts `--status` prints, every unfinished
 key that starts with `reembed:` (the configured model's key, or a backfill's;
 extraction keys are left out because 016's trigger keeps that pool fed). A key
@@ -8861,10 +8886,11 @@ regardless is what makes enabling the index later a single statement instead of 
 statement plus a privilege.
 
 The flag is read only when 011 **applies**. Flipping it afterwards and re-running
-the migrator does nothing, so `preflight.ts` compares the setting against
-`pg_indexes` on every boot and prints the one statement to run. Every deployment
-that applied 011 before this change is in that state by default: keyword search
-works and sequentially scans until the index is built.
+the migrator does nothing, so preflight's plan area (`preflight/schema/plan.ts`)
+compares the setting against `pg_indexes` on every boot and prints the one
+statement to run. Every deployment that applied 011 before this change is in
+that state by default: keyword search works and sequentially scans until the
+index is built.
 
 The two extensions differ in what they demand of the role applying the migration.
 Measured on PG16 (`pg_available_extension_versions.trusted`), `pg_trgm` is a
@@ -11045,7 +11071,11 @@ A plain-JavaScript module a `.ts` file here imports needs a `.d.mts` beside it
 (`config.d.mts` beside `config.mjs`, `version.d.mts` beside `version.mjs`) —
 without one the import is an implicit `any` and the check refuses it, which is
 how SMD-1806's ingester met the step when it imported two `scripts/*.mjs`
-(TypeScript since SMD-1870, so their declaration files went).
+(TypeScript since SMD-1870, so their declaration files went). The typecheck
+reads the `.d.mts` alone, never the module, so `check-consistency` 68 reads
+the exports of each `.mjs` here that has a `.d.mts` beside it with Bun's
+parser, running none of its code, and fails on a value the module exports and
+its `.d.mts` does not declare, or one declared and not exported (SMD-5303). A declared type is still compared with nothing.
 
 `test-search-path.ts` relocates pgvector into a schema off the connection's
 `search_path` — how several managed providers ship it, where
