@@ -84,7 +84,7 @@ const KEYS = { writer: "writer-raw", reader: "reader-raw", hook: "hook-raw", gon
 // Both doors in one process, over the one process root (root.ts): one store. The MCP server is the REST core's
 // client (SMD-2287), so its reply is render.ts over the REST answer by construction; [2] holds both to a core of this
 // suite's own besides (`directly`).
-const { server: mcpServer, client: clientOf } = await bootBrain(assert, {
+const { server: mcpServer, client: clientOf, base: MCP_BASE } = await bootBrain(assert, {
   url: URL_, dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, provider: STUB_BASE,
   env: {
     OB1_STORE: undefined,
@@ -8868,6 +8868,31 @@ console.log("\n[46] The versions a capture read (SMD-5645 PR 1): capture_thought
         && mixedRead.entries?.find((e) => e.sourceId === b)?.set === null,
       `a caller's support record names a derived_from source in no set beside set 1: written, judged on set 1 alone, the consulted source listed in no set (${JSON.stringify([mixed.status, mixed.body.support, mixedRead.state, mixedRead.sets])})`);
 
+    // SMD-5645 PR 2 (Verify 1): the session-capture hook's own post, through this MCP server with its capture-only
+    // key, of a summary that read the review at its version now: the record is written at that version, and
+    // thought_impact reads the summary exact on the review, current; once the review is edited, earlier.
+    const { postCapture } = await import(new URL("../recipes/session-capture-hook/session-capture.mjs", import.meta.url).href) as
+      { postCapture: (cfg: { url: string; key: string }, payload: Record<string, unknown>) => Promise<{ id: string; note?: string }> };
+    const fpBNow = await fpOf(b);
+    const posted = await postCapture({ url: MCP_BASE, key: KEYS.hook }, { text: "[46] versions: the hook's session summary of the review", harness: "claude-code", derived_from: [b], derived_from_versions: { [b]: fpBNow } });
+    made.push(posted.id);
+    const impactOn = async () => ((await rest("GET", `/v1/thoughts/${b}/impact`, undefined, KEYS.reader)).body as { entries: { id: string; via: string; exact: boolean; version: string | null }[] }).entries.find((e) => e.id === posted.id);
+    const hookBefore = await impactOn();
+    await sql`UPDATE thoughts SET content = '[46] versions: the review of it, amended', content_fingerprint = content_fingerprint_of('[46] versions: the review of it, amended') WHERE id = ${b}::uuid`;
+    const hookAfter = await impactOn();
+    assert(typeof posted.id === "string" && !posted.note && (await recordOf(posted.id))?.entries[0]?.source_fingerprint === fpBNow
+        && hookBefore?.via === "support" && hookBefore.exact === true && hookBefore.version === "current" && hookAfter?.version === "earlier",
+      `the session-capture hook's post, its capture-only key and the versions it read: the summary's record is at that version, and thought_impact reads it exact on the review, current, then earlier once the review is edited (${JSON.stringify([posted.note ?? null, hookBefore, hookAfter?.version])})`);
+    // A summary whose sources printed no version: the hook sends the map empty, and the record names each source at its
+    // version now; a payload queued before the versions, with no map, writes none (review pass 2, cold read).
+    const fpBEdited = await fpOf(b);
+    const postedEmpty = await postCapture({ url: MCP_BASE, key: KEYS.hook }, { text: "[46] versions: the hook's summary that read no version", harness: "claude-code", derived_from: [b], derived_from_versions: {} });
+    const postedOld = await postCapture({ url: MCP_BASE, key: KEYS.hook }, { text: "[46] versions: the hook's summary queued before the versions", harness: "claude-code", derived_from: [b] });
+    made.push(postedEmpty.id, postedOld.id);
+    assert(!postedEmpty.note && (await recordOf(postedEmpty.id))?.entries[0]?.source_fingerprint === fpBEdited && fpBEdited !== fpBNow
+        && !postedOld.note && (await recordOf(postedOld.id)) === undefined,
+      `the hook's empty map writes the record, the source at its version now; a payload with no map writes none (${JSON.stringify([postedEmpty.note ?? null, (await recordOf(postedEmpty.id))?.entries[0]?.source_fingerprint === fpBEdited, await recordOf(postedOld.id)])})`);
+
     // Refused before anything is written: beside support; a name derived_from does not hold; a fingerprint not hex.
     const before = Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[46] versions: refused%'`)[0].n);
     const withSupport = await rest("POST", "/v1/thoughts", { content: "[46] versions: refused beside support", derived_from: [b], derived_from_versions: { [b]: fpB }, support: { entries: [{ source_id: b, relation: "supports", set: 1 }], coverage: "complete" } });
@@ -8887,6 +8912,53 @@ console.log("\n[46] The versions a capture read (SMD-5645 PR 1): capture_thought
       `refused before any write: beside support (with_support), a name derived_from does not hold (not_in_derived_from, the name said; a capture-only key's own argument, over MCP too), a fingerprint not hex (REFUSED_INPUT), and two versions of one source, by two cases of a name or two names of a thought (two_versions) (${JSON.stringify([withSupport.status, withSupport.body.reason, stray.body.reason, (strayMcp.sc as { code?: string }).code, badFp.status, after, twoCases.body.reason, twoNames.body.reason])})`);
   } finally {
     for (const id of made.reverse()) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+  }
+}
+
+console.log("\n[47] The valid window through both doors (SMD-2011 PR 2a, migration 183): a thought two newer thoughts supersede reads an open window until sleep's pass runs, then its window closed at the earlier one's start, closed by that one, where `supersededBy` names the newer; list_thoughts', search_thoughts', search_thoughts_keyword's and fetch's results and the validity read carry the same window; MCP's text says it on an `⚠ Expired` line and fetch's title marks it; an open window says nothing");
+{
+  type Win = { from: string | null; until: string | null; closedBy: string | null };
+  const ins = async (content: string, created: string, supersedes: string | null = null) =>
+    String((await sql`INSERT INTO thoughts (content, metadata, created_at, supersedes) VALUES (${content}, '{"c47": true}'::jsonb, ${created}::timestamptz, ${supersedes}::uuid) RETURNING id`)[0].id);
+  const drain = async () => { for (let i = 0; i < 20 && Number((await sql`SELECT (ob1_close_windows(10000)->>'queued')::int AS q`)[0].q) > 0; i++); };
+  let a = "", b = "", c = "";
+  try {
+    a = await ins("[47] window: the exporter ships on Friday", "2026-01-01T00:00:00Z");
+    b = await ins("[47] window: the exporter ships on Monday", "2026-02-01T00:00:00Z", a);
+    c = await ins("[47] window: the exporter shipped on Tuesday", "2026-03-01T00:00:00Z", a);
+    const winOf = async () => new Map((((await rest("GET", "/v1/thoughts?has_metadata=c47&limit=10", undefined, KEYS.reader)).body.thoughts ?? []) as { id: string; window?: Win | null; supersededBy?: string | null }[]).map((t) => [t.id, t]));
+    const lagging = (await winOf()).get(a);
+    await drain();
+    const listed = await winOf();
+    const CLOSED: Win = { from: "2026-01-01T00:00:00.000Z", until: "2026-02-01T00:00:00.000Z", closedBy: b };
+    const same = (w: unknown, x: unknown) => JSON.stringify(w) === JSON.stringify(x);
+    assert(lagging?.window?.until === null && lagging.supersededBy === c && same(listed.get(a)?.window, CLOSED) && listed.get(a)?.supersededBy === c
+        && same(listed.get(b)?.window, { from: "2026-02-01T00:00:00.000Z", until: null, closedBy: null }) && listed.get(c)?.window?.until === null,
+      `list_thoughts: an open window until the pass runs, then closed at the earlier superseder's start by that one, where supersededBy names the newer; the superseders open (${JSON.stringify([lagging?.window, listed.get(a)?.window, listed.get(a)?.supersededBy === c])})`);
+
+    // The other reads carry the same window, and the validity read beside its state.
+    const fetched = await rest("GET", `/v1/thoughts/${a}`, undefined, KEYS.reader);
+    const searched = await rest("POST", "/v1/search", { query: "\"the exporter ships on Friday\"", limit: 5 }, KEYS.reader);
+    const keyword = await rest("POST", "/v1/search/keyword", { query: "[47] window: the exporter ships on Friday", limit: 5 }, KEYS.reader);
+    const validity = await rest("GET", `/v1/validity?ids=${a}&ids=${b}`, undefined, KEYS.reader);
+    const sHit = ((searched.body.hits ?? []) as { id: string; window?: Win }[]).find((h) => h.id === a);
+    const kHit = ((keyword.body.hits ?? []) as { id: string; window?: Win }[]).find((h) => h.id === a);
+    const vs = (validity.body.thoughts ?? []) as { id: string; validity: { state: string; window?: Win } }[];
+    assert(fetched.status === 200 && same(fetched.body.window, CLOSED) && searched.status === 200 && same(sHit?.window, CLOSED) && keyword.status === 200 && same(kHit?.window, CLOSED)
+        && validity.status === 200 && same(vs[0]?.validity.window, CLOSED) && vs[0]?.validity.state === "superseded" && vs[1]?.validity.window?.until === null,
+      `fetch's, search_thoughts', search_thoughts_keyword's results and the validity read carry the same window, the read beside the state superseded (${fetched.status} ${searched.status} ${keyword.status} ${validity.status} ${JSON.stringify([fetched.body.window, sHit?.window, kHit?.window, vs[0]?.validity.window])})`);
+
+    // Over MCP: the Expired line after the Superseded line; fetch's title marks it; an open window says nothing.
+    const viaList = await mcp("list_thoughts", { has_metadata: "c47", limit: 10 }, KEYS.reader);
+    const viaFetch = await mcp("fetch", { id: a }, KEYS.reader);
+    const viaOpen = await mcp("fetch", { id: b }, KEYS.reader);
+    const fTitle = String((JSON.parse(viaFetch.text) as { title?: unknown }).title), oTitle = String((JSON.parse(viaOpen.text) as { title?: unknown }).title);
+    assert(!viaList.isError && viaList.text.includes(`⚠ Superseded by a newer thought — ID ${c}\n   ⚠ Expired 2026-02-01T00:00:00.000Z — closed by ${b}`) && (viaList.text.match(/⚠ Expired/g) ?? []).length === 1
+        && fTitle.startsWith("[expired 2026-02-01T00:00:00.000Z] ") && !oTitle.includes("[expired"),
+      `MCP: list_thoughts' Expired line after the Superseded line, one for the one closed window; fetch's title marks a closed window and not an open one (${viaList.text.split("\n").filter((l) => l.includes("⚠")).join(" | ")} ${fTitle.slice(0, 50)})`);
+  } finally {
+    for (const id of [c, b, a]) if (id) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+    await drain();
   }
 }
 
