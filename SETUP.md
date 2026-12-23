@@ -539,6 +539,32 @@ key is classified its rows say unknown, and preflight's `audit events` counts
 them; `SELECT backfill_thought_audit_events();` fills the rows written before
 the classification. A key can be classified before its first request.
 
+An approval for the agent runner counts only from an operator-kind key
+(SMD-5000). On a stack that is already running, one command makes such a key
+(SMD-5658). It mints the key, adds its line to `MCP_ACCESS_KEYS` after a 0600
+backup of the env file, recreates the api, checks `/v1/whoami` from inside the
+api's container and classifies the key `operator`. If a step before the
+classification fails or is interrupted, it puts the env file back (unless
+another hand changed it meanwhile, which it says), recreates the api on it and
+removes the key file; if whoami already reached the REST core, the name stays
+registered, and it says to take another `--name` next time. A classification
+that isn't read back is said, with the psql call to make. It writes the raw key
+to `~/.config/open-brain/operator.key` (0600) and never prints it.
+`scripts/agent-runner/approve.ts` reads the key from that file.
+
+```bash
+bun --no-env-file deploy/operator-key.ts --env-file deploy/.env --name maintainer \
+  -- podman compose -f deploy/compose.yaml
+```
+
+Give it the stack's compose command after `--`, the one its `up` runs, with
+the same files, profiles and project. It refuses a command whose `up` of the
+api would recreate or create the api or any service the api depends on, as the
+stack stands (compose's `--dry-run`, Docker Compose 2.17 or later), so the
+recreate it makes changes the api's keys and nothing else. A file that changes
+only other services (the proxy's `/api` route, say) passes, and that `up`
+leaves those services as they are.
+
 The shipped defaults are **local**: `qwen3-embedding:4b` at 1024 dimensions for
 embeddings and `qwen2.5:7b` for metadata, both via Ollama, with no credential
 needed. To use OpenRouter instead, set all four — `OB1_LLM_BASE_URL=https://openrouter.ai/api/v1`,

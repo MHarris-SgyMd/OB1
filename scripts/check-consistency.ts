@@ -398,7 +398,16 @@
  *      path in a row with no router is answered by the proxy's own 404; the
  *      row naming a router's first path names its backend (the first label
  *      of the service URL), says 404 for noop@internal, and names the
- *      overlay file for an overlay's router
+ *      overlay file for an overlay's router; a path a rule leaves out
+ *      (` && !(…)`) has a row that says 404, names the overlay file and
+ *      not the router's backend (SMD-5497)
+ *  28c. in check 28's tables, every router that may reach the REST core is
+ *      one of two held shapes, each deleting X-Brain-Forwarder and a run's id
+ *      (the REST core's RUN_HEADER) and never reaching the fetch of a run's
+ *      input (RUN_INPUT_PATH): /P stripped with /P<fetch> left out, or /Q/
+ *      with its path kept. Read together, no name is defined twice, an
+ *      entrypoint's own middlewares are headers middlewares setting neither
+ *      header, and no middleware sends a request of its own (SMD-5497)
  *  29. every service deploy/compose.yaml defines has its x-logging bound —
  *      the json-file driver with a max-size and a max-file — as its
  *      `logging:`, value for value (the file writes `logging: *logging`), so
@@ -490,9 +499,9 @@
  *      host's network on both loopbacks, joining no brain's — with check 28's character and tag
  *      rules and no other compose file beside it; and deploy/edge/edge.ts
  *      renders brains.example.yaml, in each shape, as EDGE_ROUTE_TABLE, byte
- *      for byte: a router by host per brain, its header strip and its 404 for
- *      a brain that is down, its service at the shape's dial host; each rule
- *      the sole catch of a probe
+ *      for byte: a router by host per brain less the fetch of a run's input,
+ *      its header strip and its 404 for a brain that is down, its service at
+ *      the shape's dial host; each rule the sole catch of a probe
  *  37. the provisioned dashboard reads what the stack writes (SMD-1849 PR
  *      3c): compose.yaml's `grafana-dashboard` config is
  *      deploy/observability/dashboard.json with each `$` doubled, as its
@@ -856,6 +865,16 @@
  *      such a main stops before it claims anything. Held here, so the pull
  *      request that would add one finds it first; an address passes. Its
  *      probes pin the reader it shares with the runner
+ *  68. a db/ module's `.d.mts` declares the values the module exports, no
+ *      more and no fewer (SMD-5303). The db and scripts typechecks read the
+ *      `.d.mts` alone (neither sets allowJs or checkJs), so an export renamed
+ *      in the `.mjs`, or a declaration with nothing behind it, passed them.
+ *      Each `.mjs` directly in db/ with a `.d.mts` beside it has its export
+ *      names read by Bun's parser, none of its code run, and compared with
+ *      the value names the `.d.mts` declares at its top level, wherever on
+ *      a line a statement starts; an `export` in a form this check does not
+ *      read fails, on either side, and so does a `.d.mts` with no module
+ *      beside it. A declared type is not compared with the code
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -9288,15 +9307,28 @@ const PROXY_ROUTE_TABLE = "http:\n  routers:\n"
   + "  services:\n" + routeService("mcp", `http://${meshName("mcp")}.:8000`)
   + routeService("auth", "http://auth.ob1.internal.:3000")
   + routeService("app", "http://app.ob1.internal.:8000");
-/** compose.api-public.yaml's route table, byte for byte, as Bun.YAML reads the block. */
+/**
+ * The fetch of a run's input (SMD-5497): the REST core's RUN_INPUT_PATH, read from its text, so the tables that leave
+ * it out are held to the route it serves (SMD-5501) and move with it. Served inside the stack only (docs/brain-coordinator.md,
+ * row 16): the /api overlay's router and each of the edge's brains' routers leave it and everything under it out.
+ */
+const REST_APP_TS = readFileSync(join(ROOT, "server-portable", "rest", "app.ts"), "utf8");
+const RUN_INPUT_PATH = /^export const RUN_INPUT_PATH = "(\/[^"]+)";$/m.exec(REST_APP_TS)?.[1] ?? "";
+if (!RUN_INPUT_PATH) fail("server-portable/rest/app.ts", "holds no `export const RUN_INPUT_PATH = \"/…\";` line — the /api overlay's and the edge's tables are held to leave that path out (SMD-5497)");
+/** A run's id's header (SMD-5497): the REST core's RUN_HEADER, read from its text and written as the tables write a header, so the tables that delete it move with it (review pass 1). */
+const RUN_HEADER_NAME = (/^export const RUN_HEADER = "([a-z][a-z0-9-]*)";$/m.exec(REST_APP_TS)?.[1] ?? "").split("-").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join("-");
+if (!RUN_HEADER_NAME) fail("server-portable/rest/app.ts", "holds no `export const RUN_HEADER = \"…\";` line in lower case — every public route to the REST core is held to delete that header (SMD-5497)");
+/** The part of a public router's rule that leaves the fetch of a run's input out, under /api (SMD-5497). */
+const NO_RUN_INPUT = ` && !(Path(\`/api${RUN_INPUT_PATH}\`) || PathPrefix(\`/api${RUN_INPUT_PATH}/\`))`;
+/** compose.api-public.yaml's route table, byte for byte, as Bun.YAML reads the block: /api less the fetch of a run's input, the forwarder slot and a run's id deleted. */
 const API_ROUTE_TABLE = "http:\n  routers:\n"
-  + routeRouter("api-public", "Path(`/api`) || PathPrefix(`/api/`)", 36, "api-no-forwarder, api-strip", "api")
-  + "  middlewares:\n    api-no-forwarder:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: \"\"\n    api-strip:\n      stripPrefix:\n        prefixes: [\"/api\"]\n"
+  + routeRouter("api-public", `(Path(\`/api\`) || PathPrefix(\`/api/\`))${NO_RUN_INPUT}`, 36, "api-no-forwarder, api-strip", "api")
+  + `  middlewares:\n    api-no-forwarder:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: ""\n          ${RUN_HEADER_NAME}: ""\n    api-strip:\n      stripPrefix:\n        prefixes: ["/api"]\n`
   + "  services:\n" + routeService("api", `http://${meshName("api")}.:8000`);
-/** compose.hooks-public.yaml's route table (SMD-2310), byte for byte, as Bun.YAML reads the block: /hooks/ to the REST core, path kept. */
+/** compose.hooks-public.yaml's route table (SMD-2310), byte for byte, as Bun.YAML reads the block: /hooks/ to the REST core, path kept (so it never reaches the fetch of a run's input), the forwarder slot and a run's id deleted (SMD-5497). */
 const HOOKS_ROUTE_TABLE = "http:\n  routers:\n"
   + routeRouter("hooks-public", "PathPrefix(`/hooks/`)", 36, "hooks-no-forwarder", "hooks")
-  + "  middlewares:\n    hooks-no-forwarder:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: \"\"\n"
+  + `  middlewares:\n    hooks-no-forwarder:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: ""\n          ${RUN_HEADER_NAME}: ""\n`
   + "  services:\n" + routeService("hooks", `http://${meshName("api")}.:8000`);
 /** compose.grafana-public.yaml's route table (SMD-1849 PR 3a), byte for byte, as Bun.YAML reads the block: /grafana to the observability profile's Grafana, path kept; its 502 — the profile off, the container stopped or starting — a bare 404. */
 const GRAFANA_ROUTE_TABLE = "http:\n  routers:\n"
@@ -9851,6 +9883,11 @@ const ROUTE_TABLE_PROBES: [string, string, string, string][] = [
   ["compose.host-ports.yaml naming the project behind a percent-escaped !%21binary key (measured, pass 7)", "compose.host-ports.yaml", "\nservices:\n", "\n!%21binary bmFtZQ==: open-brain-canary\n\nservices:\n"],
   ["compose.api-public.yaml defining a second config, which a later overlay could mount", "compose.api-public.yaml", "\nconfigs:\n  proxy-api-route:\n", "\nconfigs:\n  extra-routes:\n    content: \"http: {}\"\n  proxy-api-route:\n"],
   ["compose.api-public.yaml's config made external beside its content", "compose.api-public.yaml", "    content: *api-route\n", "    content: *api-route\n    external: true\n"],
+  // A run's id and the fetch of a run's input are inside the stack only (SMD-5497).
+  ["compose.api-public.yaml's table not deleting X-Brain-Run", "compose.api-public.yaml", "            X-Brain-Run: \"\"\n      api-strip:\n", "      api-strip:\n"],
+  ["compose.api-public.yaml's router serving the fetch of a run's input", "compose.api-public.yaml", "        rule: \"(Path(`/api`) || PathPrefix(`/api/`)) && !(Path(`/api/v1/run-input`) || PathPrefix(`/api/v1/run-input/`))\"\n", "        rule: \"Path(`/api`) || PathPrefix(`/api/`)\"\n"],
+  ["compose.hooks-public.yaml's table not deleting X-Brain-Run", "compose.hooks-public.yaml", "            X-Brain-Run: \"\"\n    services:\n", "    services:\n"],
+  ["compose.hooks-public.yaml stripping /hooks, so /hooks/v1/run-input reaches the fetch of a run's input", "compose.hooks-public.yaml", "        middlewares: [hooks-no-forwarder]\n        service: hooks\n    middlewares:\n", "        middlewares: [hooks-no-forwarder, hooks-strip]\n        service: hooks\n    middlewares:\n      hooks-strip:\n        stripPrefix:\n          prefixes: [\"/hooks\"]\n"],
   ["compose.host-ports.yaml including a file this check does not read", "compose.host-ports.yaml", "\nservices:\n", "\ninclude: [debug/extra.yaml]\n\nservices:\n"],
   ["compose.host-ports.yaml putting the mesh on another project's network (pass 3)", "compose.host-ports.yaml", "\nnetworks:\n  postgres-port: {}\n", "\nnetworks:\n  postgres-port: {}\n  mesh:\n    name: someone-elses_mesh\n    external: true\n"],
   // Another service taking the proxy's traffic (SMD-2685; SMD-2658's review pass 3 ran each live).
@@ -9960,7 +9997,13 @@ checkRouteTables();
 //   backend  the row naming a router's first path names, in backticks, the
 //       service compose runs behind it (its URL's first label: `mcp`, `auth`,
 //       `app`, `api`, `lgtm`), or says 404 for a router to noop@internal; an
-//       overlay's router's row names the overlay's file too.
+//       overlay's router's row names the overlay's file too;
+//   left out  a path a rule leaves out with one trailing ` && !(…)` (SMD-5497)
+//       has a row that says 404, names the overlay's file, and does not name
+//       the backend the router sends the rest to; a rule that negates any
+//       other way, or whose part before the negation is not one group and
+//       holds `||` (Traefik's `&&` binds tighter), is one this cannot read,
+//       and fails.
 // What each row says beyond that — a path kept or stripped, a 502 — is prose
 // this check does not read.
 type PathRow = { paths: string[]; answer: string };
@@ -9981,6 +10024,28 @@ function readmePathRows(readme: string): PathRow[] | string {
 }
 /** A router's paths, as its rule names them: each `Path(…)` and `PathPrefix(…)` literal, a trailing slash dropped, once each. */
 const rulePaths = (rule: string) => [...new Set([...rule.matchAll(/Path(?:Prefix)?\(`([^`]+)`\)/g)].map((m) => m[1].length > 1 ? m[1].replace(/\/$/, "") : m[1]))];
+/** Whether a rule's text is one parenthesised group: its first `(` closes at its last character. */
+const oneGroup = (s: string) => {
+  if (!s.startsWith("(") || !s.endsWith(")")) return false;
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    depth += s[i] === "(" ? 1 : s[i] === ")" ? -1 : 0;
+    if (depth === 0 && i < s.length - 1) return false;
+  }
+  return depth === 0;
+};
+/**
+ * A router's rule as the paths it routes and the paths it leaves out (SMD-5497): `A` routes A's paths, and `A && !(B)`, B
+ * a group closing the rule with no `!` in A or B, and A one group or holding no `||`, leaves out B's. Any other use of `!`
+ * is a rule this cannot read (`unread`): `(A && !(B)) || C` is never filed as leaving C out (review pass 1), nor
+ * `X || Y && !(B)`, which Traefik reads as `X || (Y && !(B))`, as leaving B out of X (review pass 2).
+ */
+const ruleParts = (rule: string): { paths: string[]; out: string[]; unread?: string } => {
+  if (!rule.includes("!")) return { paths: rulePaths(rule), out: [] };
+  const m = /^(.+) && !\(((?:[^()!]|\([^()!]*\))*)\)$/.exec(rule);
+  if (!m || m[1].includes("!") || (m[1].includes("||") && !oneGroup(m[1]))) return { paths: [], out: [], unread: `its rule ${JSON.stringify(rule)} negates other than as one trailing \` && !(…)\` after one group` };
+  return { paths: rulePaths(m[1]), out: rulePaths(m[2]) };
+};
 /** Where deploy/README.md's path table and the route tables disagree, one line each (empty when they agree). */
 function pathTableProblems(readme: string, tables: readonly (readonly [file: string, table: string])[]): string[] {
   const rows = readmePathRows(readme);
@@ -9990,15 +10055,24 @@ function pathTableProblems(readme: string, tables: readonly (readonly [file: str
   for (const [file, table] of tables) {
     const http = (Bun.YAML.parse(table) as { http: { routers: Record<string, { rule: string; service: string }>; services?: Record<string, { loadBalancer: { servers: { url: string }[] } }> } }).http;
     for (const [name, router] of Object.entries(http.routers)) {
-      const paths = rulePaths(router.rule);
+      const { paths, out: leftOut, unread } = ruleParts(router.rule);
+      if (unread) out.push(`cannot read ${file}'s router ${name}: ${unread}`);
       for (const p of paths) {
         routed.add(p);
         if (!rows.some((r) => r.paths.includes(p))) out.push(`names no row for \`${p}\`, which ${file}'s router ${name} routes`);
       }
-      const row = rows.find((r) => r.paths.includes(paths[0]));
-      if (!row) continue;
       const url = http.services?.[router.service]?.loadBalancer.servers[0]?.url;
       const backend = router.service === "noop@internal" ? null : url ? new URL(url).hostname.split(".")[0] : undefined;
+      // A path the router leaves out (SMD-5497) is answered by no backend of its: its row says 404, names the file, and
+      // names not the backend the router sends the rest to (review pass 1: a row naming `api` passed).
+      for (const p of leftOut) {
+        routed.add(p);
+        const row = rows.find((r) => r.paths.includes(p));
+        if (!row) out.push(`names no row for \`${p}\`, which ${file}'s router ${name} leaves out`);
+        else if (!/\b404\b/.test(row.answer) || (file !== "compose.yaml" && !row.answer.includes(`\`${file}\``)) || (backend && row.answer.includes(`\`${backend}\``))) out.push(`\`${p}\`'s row does not say 404${file === "compose.yaml" ? "" : ` and name \`${file}\``} alone, whose router ${name} leaves it out`);
+      }
+      const row = rows.find((r) => r.paths.includes(paths[0]));
+      if (!row) continue;
       if (backend === undefined) out.push(`cannot read the backend of ${file}'s router ${name} (service ${router.service})`);
       else if (backend === null ? !/\b404\b/.test(row.answer) : !row.answer.includes(`\`${backend}\``)) out.push(`\`${paths[0]}\`'s row ${backend === null ? "does not say 404" : `does not name \`${backend}\``}, where ${file}'s router ${name} sends it ${backend === null ? "to noop@internal" : `to ${backend}`}`);
       if (file !== "compose.yaml" && !row.answer.includes(`\`${file}\``)) out.push(`\`${paths[0]}\`'s row does not name \`${file}\`, whose router ${name} serves it`);
@@ -10015,6 +10089,9 @@ const PATH_TABLE_PROBES: [string, string, string, string][] = [
   ["an overlay's row not naming its file", "With `compose.hooks-public.yaml` named", "With the hooks overlay named", "does not name `compose.hooks-public.yaml`"],
   ["a noop@internal router's row not saying 404", "| `/register`, `/authorize`, `/token` | the proxy's bodiless 404:", "| `/register`, `/authorize`, `/token` | the proxy, refused:", "`/register`'s row does not say 404"],
   ["the table's header renamed", "| Path | Answered by |", "| Route | Answered by |", 'has no "| Path | Answered by |" table'],
+  ["a left-out path's row dropped", "| `/api/v1/run-input` and everything under it |", "| the fetch of a run's input |", "names no row for `/api/v1/run-input`"],
+  ["a left-out path's row not saying 404", "| `/api/v1/run-input` and everything under it | the proxy's bodiless 404", "| `/api/v1/run-input` and everything under it | refused", "`/api/v1/run-input`'s row does not say 404"],
+  ["a left-out path's row naming the backend its router serves the rest to (review pass 1)", "| `/api/v1/run-input` and everything under it | the proxy's bodiless 404", "| `/api/v1/run-input` and everything under it | `api`, the REST core; otherwise the proxy's 404", "`/api/v1/run-input`'s row does not say 404"],
 ];
 function checkPathTable() {
   const rel = "deploy/README.md";
@@ -10025,11 +10102,191 @@ function checkPathTable() {
     if (readme.split(from).length !== 2) { fail(SELF, `check 28b's probe "${what}" finds its anchor ${readme.split(from).length - 1} times in ${rel}, not once — re-anchor it`); continue; }
     if (!pathTableProblems(readme.replace(from, to), tables).some((p) => p.includes(want))) fail(SELF, `check 28b no longer catches ${what} (its own probe, which expects "${want}")`);
   }
+  // ruleParts reads a trailing negation after a `||` only when the `||` is inside one group: Traefik's `&&` binds
+  // tighter than `||` (review pass 2).
+  const ungrouped = ruleParts("Path(`/a`) || PathPrefix(`/a/`) && !(Path(`/a/x`) || PathPrefix(`/a/x/`))");
+  const grouped = ruleParts("(Path(`/a`) || PathPrefix(`/a/`)) && !(Path(`/a/x`) || PathPrefix(`/a/x/`))");
+  if (!ungrouped.unread || grouped.unread || grouped.out.join() !== "/a/x" || grouped.paths.join() !== "/a") fail(SELF, "check 28b's ruleParts no longer refuses `A || B && !(C)` while reading `(A || B) && !(C)` (its own probe)");
   // A router the README has never heard of, added to compose.yaml's table.
   const added = tables.map(([file, table]) => [file, file === "compose.yaml" ? table.replace("  routers:\n", `  routers:\n${routeRouter("probe", "PathPrefix(\`/probe/\`)", 30, "", "mcp")}`) : table] as const);
   if (!pathTableProblems(readme, added).some((p) => p.includes("`/probe`"))) fail(SELF, "check 28b no longer catches a router added to compose.yaml's table with no row (its own probe)");
 }
 checkPathTable();
+
+// ── 28c: every public route to the REST core keeps a run inside the stack (SMD-5497) ──
+//
+// Check 28 holds each route table and the proxy byte for byte, so an edit to
+// one is an edit to its held copy here, read in review. This holds what such
+// an edit, or a new overlay, must keep and a reviewer might not know to look
+// for (review passes 1-5): a route to the REST core is one of two shapes, and
+// the Traefik traps that open one from elsewhere are refused. It judges the
+// held tables, as the proxy reads them: one namespace, with each entrypoint's
+// own middlewares in front of every router.
+//   shapes  every router that may reach the REST core is one of two shapes,
+//       character for character. A router may reach it unless its service is
+//       noop@internal or a loadBalancer its own table defines under a plain
+//       name (no `@`, which names another file's) whose servers each dial a
+//       backend OTHER_BACKENDS lists, so a backend nobody listed is held as the
+//       REST core. The two:
+//       stripped  rule
+//           (Path(`/P`) || PathPrefix(`/P/`)) && !(Path(`/P/v1/run-input`) || PathPrefix(`/P/v1/run-input/`))
+//           with P lower-case letters, and middlewares [H, S] in that order,
+//           S a stripPrefix of ["/P"] alone;
+//       kept  rule PathPrefix(`/Q/`), Q lower-case letters and digits but not
+//           the fetch's first segment (v1), and middlewares [H];
+//       H in both a headers middleware whose customRequestHeaders delete
+//       X-Brain-Forwarder and a run's id and set nothing else; the middlewares
+//       and the service named in the router's own table, under names of
+//       lower-case letters, digits and hyphens (Traefik splits a list on `,`).
+//       To admit another shape, change apiRouteProblems on purpose;
+//   namespace  no router, middleware or service name is defined twice across
+//       the tables, where Traefik would keep one of the two;
+//   entrypoint  each middleware an entrypoint puts in front of every router
+//       (PROXY_SERVICE's TRAEFIK_ENTRYPOINTS_*_HTTP_MIDDLEWARES, the key read in
+//       any case, each `<name>@file`) is defined once, as a headers middleware
+//       with request headers alone, setting neither X-Brain-Forwarder nor a
+//       run's id to anything but "";
+//   requests  no middleware sends a request of its own, which would carry the
+//       client's headers from any router: no forwardAuth, and no errors
+//       middleware answered by anything but noop@internal. A middleware kind
+//       a later Traefik adds that sends one is not known here.
+// The proxy's own settings (a command, path sanitizing, another provider) are
+// check 28's PROXY_SERVICE, held whole; both shapes rely on its path
+// sanitizing, which is on. The edge's table is check 36's, held byte for byte
+// to the same two constants.
+/** The REST core as a route table's service dials it, and the backends that are not it, each by rooted mesh name and port. */
+const API_BACKEND = `http://${meshName("api")}.:8000`;
+const OTHER_BACKENDS = new Set([`http://${meshName("mcp")}.:8000`, "http://auth.ob1.internal.:3000", "http://app.ob1.internal.:8000", "http://lgtm.ob1.internal.:3000"]);
+/** A name 28c admits in a route to the REST core: lower-case letters, digits and hyphens, so no `@` and no `,`. */
+const ROUTE_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const RUN_ROW = "a run's id and the fetch of a run's input are inside the stack only (docs/brain-coordinator.md, row 16 of its decisions)";
+/** Where one route table's routers that may reach the REST core are neither held shape, one line each, led by `shapes: `. */
+function apiRouteProblems(file: string, table: string): string[] {
+  const out: string[] = [];
+  const http = (Bun.YAML.parse(table) as { http?: unknown } | null)?.http;
+  const section = (k: string) => (isMapping(http) && isMapping(http[k]) ? http[k] : {}) as Mapping;
+  const [routers, middlewares, services] = [section("routers"), section("middlewares"), section("services")];
+  /** The server URLs of a service its own table defines as a loadBalancer; null for anything else. */
+  const urls = (svc: string): string[] | null => {
+    const s = Object.hasOwn(services, svc) ? services[svc] : undefined;
+    const servers = isMapping(s) && isMapping(s.loadBalancer) && Array.isArray(s.loadBalancer.servers) ? s.loadBalancer.servers : null;
+    return servers ? servers.map((x) => (isMapping(x) && typeof x.url === "string" ? x.url : "")) : null;
+  };
+  const H = canonJson({ headers: { customRequestHeaders: { "X-Brain-Forwarder": "", [RUN_HEADER_NAME]: "" } } });
+  for (const [name, router] of Object.entries(routers)) {
+    const service = isMapping(router) ? router.service : undefined;
+    const u = typeof service === "string" ? urls(service) : null;
+    // A name holding `@` is another provider's or file's whatever its own table defines under it (Traefik reads `api@file`
+    // as the /api overlay's `api`), so only a plain name's own servers exempt a router (review pass 5).
+    if (service === "noop@internal" || (typeof service === "string" && ROUTE_NAME.test(service) && u !== null && u.length > 0 && u.every((x) => OTHER_BACKENDS.has(x)))) continue;
+    const r = isMapping(router) ? router : {};
+    const mws = Array.isArray(r.middlewares) ? r.middlewares : null;
+    const named = mws !== null && mws.every((m) => typeof m === "string" && ROUTE_NAME.test(m) && Object.hasOwn(middlewares, m)) && typeof service === "string" && ROUTE_NAME.test(service) && u !== null && u.length > 0;
+    const rule = String(r.rule);
+    const p = /^\(Path\(`(\/[a-z]+)`\) \|\| /.exec(rule)?.[1];
+    const isStripped = named && p !== undefined && rule === `(Path(\`${p}\`) || PathPrefix(\`${p}/\`)) && !(Path(\`${p}${RUN_INPUT_PATH}\`) || PathPrefix(\`${p}${RUN_INPUT_PATH}/\`))`
+      && mws!.length === 2 && canonJson(middlewares[mws![0] as string]) === H && canonJson(middlewares[mws![1] as string]) === canonJson({ stripPrefix: { prefixes: [p] } });
+    const kept = /^PathPrefix\(`\/([a-z0-9]+)\/`\)$/.exec(rule);
+    const isKept = named && kept !== null && kept[1] !== RUN_INPUT_PATH.split("/")[1] && mws!.length === 1 && canonJson(middlewares[mws![0] as string]) === H;
+    if (!isStripped && !isKept) out.push(`shapes: ${file}'s router ${name} may reach the REST core (its service is not noop@internal, nor dials only backends OTHER_BACKENDS lists) and is neither held shape: stripped, \`(Path(\`/P\`) || PathPrefix(\`/P/\`)) && !(Path(\`/P${RUN_INPUT_PATH}\`) || PathPrefix(\`/P${RUN_INPUT_PATH}/\`))\` behind [H, a stripPrefix of /P]; or kept, \`PathPrefix(\`/Q/\`)\` behind [H], Q not \`${RUN_INPUT_PATH.split("/")[1]}\`; H deleting X-Brain-Forwarder and ${RUN_HEADER_NAME} alone, every name its own table's. A backend that is not the REST core goes in OTHER_BACKENDS; another shape is admitted in apiRouteProblems, on purpose`);
+  }
+  return out;
+}
+/** Where the tables read together, as Traefik reads them, could let a run in: a name defined twice, an entrypoint's middleware, a middleware sending a request of its own. */
+function routeNamespaceProblems(tables: readonly (readonly [file: string, table: string])[], environment: Record<string, string>): string[] {
+  const out: string[] = [];
+  const defined = new Map<string, { file: string; value: unknown }[]>();
+  for (const [file, table] of tables) {
+    const http = (Bun.YAML.parse(table) as { http?: unknown } | null)?.http;
+    for (const kind of ["routers", "middlewares", "services"]) {
+      const section = isMapping(http) && isMapping(http[kind]) ? http[kind] as Mapping : {};
+      for (const [name, value] of Object.entries(section)) defined.set(`${kind}.${name}`, [...(defined.get(`${kind}.${name}`) ?? []), { file, value }]);
+    }
+  }
+  for (const [key, at] of defined) {
+    if (at.length > 1) out.push(`namespace: ${key} is defined in ${at.map((a) => a.file).join(" and ")}, where Traefik keeps one of them; rename one`);
+    const m = at[0].value;
+    if (key.startsWith("middlewares.") && isMapping(m) && ("forwardAuth" in m || (isMapping(m.errors) && m.errors.service !== "noop@internal"))) out.push(`requests: ${at[0].file}'s ${key} sends a request of its own (a forwardAuth, or errors answered by a service), which carries the client's headers to that service from any router`);
+  }
+  for (const [k, v] of Object.entries(environment)) {
+    if (!/^TRAEFIK_ENTRYPOINTS_[A-Z0-9]+_HTTP_MIDDLEWARES$/.test(k.toUpperCase())) continue;
+    for (const ref of v.split(",").map((s) => s.trim())) {
+      const name = ref.endsWith("@file") ? ref.slice(0, -"@file".length) : "";
+      const at = defined.get(`middlewares.${name}`) ?? [];
+      const m = at[0]?.value;
+      const set = isMapping(m) && isMapping(m.headers) && isMapping(m.headers.customRequestHeaders) ? Object.entries(m.headers.customRequestHeaders).map(([h, val]) => [h.toLowerCase(), val] as const) : null;
+      const guarded = ["x-brain-forwarder", RUN_HEADER_NAME.toLowerCase()];
+      if (!name || at.length !== 1 || keysOf(m) !== "headers" || keysOf((m as Mapping).headers) !== "customRequestHeaders" || !set || set.some(([h, val]) => guarded.includes(h) && val !== "")) out.push(`entrypoint: ${k} puts ${ref} in front of every router; keep it one headers middleware of the tables, with request headers alone, setting neither X-Brain-Forwarder nor ${RUN_HEADER_NAME} but to ""`);
+    }
+  }
+  return out;
+}
+/** The keys of a value that is a mapping, joined sorted; "" for anything else. */
+const keysOf = (v: unknown) => isMapping(v) ? Object.keys(v).sort().join() : "";
+/** [what, the table it starts from, [the text replaced there (once), its replacement]…] — each a drift 28c's shapes rule must catch in one table. */
+const API_ROUTE_PROBES: [string, string, [string, string][]][] = [
+  ["/api's table not deleting a run's id", API_ROUTE_TABLE, [[`          ${RUN_HEADER_NAME}: ""\n`, ""]]],
+  ["/hooks' table not deleting the forwarder's header", HOOKS_ROUTE_TABLE, [['          X-Brain-Forwarder: ""\n', ""]]],
+  ["/api's router serving the fetch", API_ROUTE_TABLE, [[NO_RUN_INPUT, ""]]],
+  ["/api's router leaving out the path but not what is under it", API_ROUTE_TABLE, [[` || PathPrefix(\`/api${RUN_INPUT_PATH}/\`))`, ")"]]],
+  ["/api's rule without its group, which Traefik reads as `Path || (PathPrefix && !(…))`", API_ROUTE_TABLE, [["rule: \"(Path(`/api`) || PathPrefix(`/api/`)) && !(", "rule: \"Path(`/api`) || PathPrefix(`/api/`) && !("]]],
+  ["/api stripping by a regular expression", API_ROUTE_TABLE, [['      stripPrefix:\n        prefixes: ["/api"]\n', '      stripPrefixRegex:\n        regex: ["^/api"]\n']]],
+  ["/hooks' router stripping /hooks", HOOKS_ROUTE_TABLE, [["      middlewares: [hooks-no-forwarder]\n", "      middlewares: [hooks-no-forwarder, hooks-strip]\n"], ["  middlewares:\n", '  middlewares:\n    hooks-strip:\n      stripPrefix:\n        prefixes: ["/hooks"]\n']]],
+  ["a router to the REST core at /v1, its path kept", HOOKS_ROUTE_TABLE, [["PathPrefix(`/hooks/`)", "PathPrefix(`/v1/`)"]]],
+  ["a router to the REST core by a regular expression", HOOKS_ROUTE_TABLE, [["PathPrefix(`/hooks/`)", "PathRegexp(`^/v1/`)"]]],
+  ["a router whose service dials a backend nobody listed, held as the REST core", GRAFANA_ROUTE_TABLE, [['url: "http://lgtm.ob1.internal.:3000"', 'url: "http://api:8000"']]],
+  ["a router naming a service from another file", GRAFANA_ROUTE_TABLE, [["      service: grafana\n", "      service: api@file\n"]]],
+  ["a router naming a middleware from another file", HOOKS_ROUTE_TABLE, [["middlewares: [hooks-no-forwarder]", "middlewares: [hooks-no-forwarder@file]"]]],
+  ["a middleware named with a comma, which Traefik may split into two", HOOKS_ROUTE_TABLE, [["middlewares: [hooks-no-forwarder]", 'middlewares: ["hooks-no-forwarder,hooks-strip"]'], ["    hooks-no-forwarder:\n", '    "hooks-no-forwarder,hooks-strip":\n']]],
+  ["a router's middlewares written as one string", HOOKS_ROUTE_TABLE, [["middlewares: [hooks-no-forwarder]", 'middlewares: "hooks-no-forwarder"']]],
+  ["a router naming `api@file`, which Traefik reads as /api's service, over a decoy of that name in its own table", GRAFANA_ROUTE_TABLE, [["      service: grafana\n", "      service: api@file\n"], ["    grafana:\n      loadBalancer:", '    "api@file":\n      loadBalancer:']]],
+];
+/** [what, the file in ROUTE_FILES whose table it edits, [the text replaced there (once), its replacement]…, the rule it must raise] — each a drift 28c must catch across the tables. */
+const ROUTE_NAMESPACE_PROBES: [string, string, [string, string][], string][] = [
+  ["/api's table defining /hooks' headers middleware again, as a strip", "compose.api-public.yaml", [["  middlewares:\n", `  middlewares:\n    hooks-no-forwarder:\n      stripPrefix:\n        prefixes: ["/hooks"]\n`]], "namespace"],
+  ["the web entrypoint's middleware made a stripPrefix, in front of every router", "compose.yaml", [['    strip-listener:\n      headers:\n        customRequestHeaders:\n          X-OB1-Listener: ""\n', '    strip-listener:\n      stripPrefix:\n        prefixes: ["/hooks"]\n']], "entrypoint"],
+  ["the web entrypoint's middleware setting response headers beside its request headers", "compose.yaml", [['          X-OB1-Listener: ""\n  services:', '          X-OB1-Listener: ""\n        customResponseHeaders:\n          X-Other: ""\n  services:']], "entrypoint"],
+  ["the web entrypoint's middleware setting a run's id", "compose.yaml", [['          X-OB1-Listener: ""\n  services:', `          X-OB1-Listener: ""\n          ${RUN_HEADER_NAME}: "x"\n  services:`]], "entrypoint"],
+  ["a forwardAuth middleware in a table whose router is not to the REST core", "compose.grafana-public.yaml", [["  middlewares:\n", `  middlewares:\n    check:\n      forwardAuth:\n        address: "${API_BACKEND}${RUN_INPUT_PATH}"\n`]], "requests"],
+  ["an errors middleware answered by a service", "compose.grafana-public.yaml", [["        service: noop@internal\n", "        service: grafana\n"]], "requests"],
+];
+function checkApiRoutes() {
+  const tables = ROUTE_FILES.map(([file, , , , , table]) => [file, table] as const);
+  for (const [file, table] of tables) for (const p of apiRouteProblems(file, table)) fail(`deploy/${file}`, `${p} — ${RUN_ROW} (check 28c, SMD-5497)`);
+  for (const p of routeNamespaceProblems(tables, PROXY_SERVICE.environment)) fail("deploy/compose.yaml", `${p} — ${RUN_ROW} (check 28c, SMD-5497)`);
+  const edited = (table: string, what: string, edits: [string, string][]) => {
+    let text = table;
+    for (const [from, to] of edits) {
+      if (text.split(from).length !== 2) { fail(SELF, `check 28c's probe "${what}" finds its anchor ${text.split(from).length - 1} times, not once — re-anchor it`); return null; }
+      text = text.replace(from, to);
+    }
+    return text;
+  };
+  const judged = (what: string, want: string, run: () => string[]) => {
+    let got: string[];
+    try { got = run(); } catch (e) { got = [`threw: ${(e as Error).message}`]; }
+    if (!got.some((p) => p.startsWith(`${want}: `))) fail(SELF, `check 28c no longer catches ${what} by its "${want}" rule (its own probe; it raised ${got.length ? got.join(" | ") : "nothing"})`);
+  };
+  for (const [what, table, edits] of API_ROUTE_PROBES) {
+    const text = edited(table, what, edits);
+    if (text !== null) judged(what, "shapes", () => apiRouteProblems("probe", text));
+  }
+  const swapped = (file: string, text: string) => tables.map(([f, tb]) => [f, f === file ? text : tb] as const);
+  for (const [what, file, edits, want] of ROUTE_NAMESPACE_PROBES) {
+    const at = tables.find(([f]) => f === file);
+    if (!at) { fail(SELF, `check 28c's probe "${what}" names ${file}, which ROUTE_FILES does not list`); continue; }
+    const text = edited(at[1], what, edits);
+    if (text !== null) judged(what, want, () => routeNamespaceProblems(swapped(file, text), PROXY_SERVICE.environment));
+  }
+  judged("an entrypoint's middlewares under a lower-case key, read as Traefik reads it", "entrypoint", () => routeNamespaceProblems(tables, { ...PROXY_SERVICE.environment, TRAEFIK_ENTRYPOINTS_WEB_HTTP_middlewares: "api-strip@file" }));
+  // What 28c must admit: an entrypoint deleting a run's id, a router not to the REST core with settings of its own
+  // (a rate limit, response headers, a health check).
+  const deleting = PROXY_ROUTE_TABLE.replace('          X-OB1-Listener: ""\n  services:', `          X-OB1-Listener: ""\n          ${RUN_HEADER_NAME}: ""\n  services:`);
+  if (deleting === PROXY_ROUTE_TABLE || routeNamespaceProblems(swapped("compose.yaml", deleting), PROXY_SERVICE.environment).length) fail(SELF, "check 28c refuses an entrypoint middleware that deletes a run's id, which it admits (its own control)");
+  const busy = GRAFANA_ROUTE_TABLE.replace("middlewares: [grafana-absent]", "middlewares: [grafana-absent, hsts, slow]").replace("  middlewares:\n", '  middlewares:\n    hsts:\n      headers:\n        customResponseHeaders:\n          Strict-Transport-Security: "max-age=31536000"\n    slow:\n      rateLimit:\n        average: 10\n').replace("      loadBalancer:\n", "      loadBalancer:\n        healthCheck:\n          path: /api/health\n");
+  if (busy === GRAFANA_ROUTE_TABLE || apiRouteProblems("control", busy).length || routeNamespaceProblems(swapped("compose.grafana-public.yaml", busy), PROXY_SERVICE.environment).length) fail(SELF, "check 28c refuses a router not to the REST core with response headers, a rate limit and a health check, which it admits (its own control)");
+}
+checkApiRoutes();
 
 // ── 29. Every service's log is bounded (SMD-1849) ───────────────────────────
 //
@@ -11673,8 +11930,8 @@ const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "FORK.md": { by: ["deploy/smoke.sh", "evals/eval-graphrag.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "recipes/readwise-import/import-readwise.py", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/changes-index.ts", "integrations/package.json"], why: "named in messages and integrations/package.json's comment; linked by the index changes-index.ts renders into changes/README.md (its writer until SMD-3765), which no gated job runs" },
   "MAINTAINING.md": { by: [".github/ci/reads.sh"], why: "named in the words of reads.sh's warning of a list that holds every folder, as where to read on (SMD-4627); the script never opens it" },
   "README.md": { by: ["db/ingest-records.ts", "integrations/openclaw-agent-memory/plugin/package.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/run-check.ts", "scripts/agent-runner/start-flags-check.ts", "scripts/changes-index.ts", "scripts/update-readme-contributions.ts"], why: "named in messages, by ingest-records.ts as the changes/ file it skips, in a plugin's npm files list, and by the agent-runner probe, gate, brief, bundle and run harnesses' \"README.md\" token (which resolves to the repo root's as well), not read; start-flags-check.ts's token is the runner's README, which it reads (that entry says why it may)" },
-  "SETUP.md": { by: ["recipes/session-capture-hook/test-session-capture.mjs", "server-portable/preflight/local-endpoint.ts"], why: "named in preflight's messages and by the hook's test (repo-consistency)" },
-  "db/README.md": { by: ["db/bench-hnsw.ts", "db/ingest-records.ts", "db/test-schema/part-1.ts", "db/test-schema/part-2.ts", "deploy/tier.sh", "evals/eval-jev-gate.ts", "scripts/assemble-release.ts", "scripts/check-landing.ts", "server-portable/brain-info.ts", "server-portable/preflight.ts", "server-portable/preflight/schema/audit.ts", "server-portable/preflight/schema/capture.ts", "server-portable/preflight/schema/claims.ts", "server-portable/preflight/schema/forget.ts", "server-portable/preflight/schema/ledger.ts", "server-portable/preflight/schema/passes.ts", "server-portable/preflight/schema/workers.ts", "server-portable/render.ts", "server-portable/test-server.ts", "server-portable/test-thoughts.ts"], why: "named in messages and as test data; its suites' counts moved to the wiki (SMD-3614), and no [doc] section reads it" },
+  "SETUP.md": { by: ["deploy/operator-key.ts", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/approve.ts", "server-portable/preflight/local-endpoint.ts"], why: "named in preflight's messages, by the hook's test (repo-consistency), and in the operator-key command's and approve.ts's words, which point the operator to its \"Configure\" (SMD-5658)" },
+  "db/README.md": { by: ["db/bench-hnsw.ts", "db/ingest-records.ts", "db/test-schema/part-1.ts", "db/test-schema/part-2.ts", "deploy/tier.sh", "evals/eval-jev-gate.ts", "scripts/assemble-release.ts", "scripts/check-landing.ts", "server-portable/brain-info.ts", "server-portable/preflight/data-layer.ts", "server-portable/preflight/schema/audit.ts", "server-portable/preflight/schema/capture.ts", "server-portable/preflight/schema/claims.ts", "server-portable/preflight/schema/forget.ts", "server-portable/preflight/schema/ledger.ts", "server-portable/preflight/schema/passes.ts", "server-portable/preflight/schema/workers.ts", "server-portable/render.ts", "server-portable/test-server.ts", "server-portable/test-thoughts.ts"], why: "named in messages and as test data; its suites' counts moved to the wiki (SMD-3614), and no [doc] section reads it" },
   "docs/01-getting-started.md": { by: ["db/test-schema/part-1.ts", "recipes/entity-wiki/generate-wiki.mjs"], why: "named in test-schema [3]'s label (its columns hard-coded) and by scripts no job runs" },
   "docs/agent-runner.md": { by: ["scripts/agent-runner/probes-check.ts", "scripts/agent-runner/run-machine-check.ts", "scripts/agent-runner/start-flags-check.ts"], why: "probes-check.ts names it in its assertion text (the probe list matches the design) and in a refused-path case, and opens no file; start-flags-check.ts reads it for how the start flags are written, and run-machine-check.ts for its four tables of the run's machine (SMD-5374), each in a step repo-consistency runs" },
   "docs/claim-validity.md": { by: ["db/test-schema/part-6.ts"], why: "named in the comment lines of the partly settled mark's migration, which test-schema [150] holds as text against the file; the suite opens no document" },
@@ -11684,7 +11941,7 @@ const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "evals/README.md": { by: ["db/config.mjs", "evals/eval-orchestration.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "scripts/check-landing.ts", "server-portable/entities.ts", "server-portable/preflight/provider.ts", "server-portable/test-local-provider.ts", "server-portable/test-thoughts.ts", "evals/consolidate-labels.json"], why: "named in messages, assertion text and a label file's note" },
   "integrations/openclaw-agent-memory/plugin/README.md": { by: ["integrations/openclaw-agent-memory/plugin/package.json"], why: "in the plugin's npm files list, which no job packs" },
   "jev/README.md": { by: ["db/consolidate.ts", "jev/test-jev.ts"], why: "named in messages" },
-  "jev/h2o/README.md": { by: ["db/consolidate.ts", "server-portable/preflight.ts", "server-portable/preflight/provider.ts"], why: "named in preflight's and decide mode's messages" },
+  "jev/h2o/README.md": { by: ["db/consolidate.ts", "server-portable/preflight/provider.ts", "server-portable/preflight/tier.ts"], why: "named in preflight's and decide mode's messages" },
   "recipes/gmail-smart-pull/README.md": { by: ["recipes/gmail-smart-pull/scripts/pull-gmail.mjs"], why: "named by the recipe's own script, which no job runs" },
   "recipes/session-capture-hook/README.md": { by: ["recipes/session-capture-hook/test-session-capture.mjs"], why: "named by the hook's test, which repo-consistency runs" },
   "scripts/agent-runner/README.md": { by: ["scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/run-check.ts", "scripts/agent-runner/start-flags-check.ts"], why: "the probe, gate, brief, bundle and run harnesses' \"README.md\" token resolves from their own directory to this file; they plant a README in the clone, not this one; start-flags-check.ts reads this one for how the start flags are written, in a step repo-consistency runs" },
@@ -13040,9 +13297,9 @@ const NAME_NON_PROBES = [
 const KEPT = {
   DATA: "data: test fixtures, eval inputs, recorded queries and probes use it as a name or a string",
   BOARD: "data: the Linear initiative and its projects are named \"Open Brain …\", which board-sync matches",
-  UPSTREAM: "upstream's own product, deployment or claim, its credential trackers among them (SMD-3877 rewrites those), kept as upstream's in SMD-3770's record",
+  UPSTREAM: "upstream's own product, deployment or claim, its clients' credential trackers among them (SMD-3877 rewrote the rest), kept as upstream's in SMD-3770's record",
   NBJ: "upstream's NBJ-branded material (its author's assistants, newsletter and handle), which SMD-1929 decides",
-  TRACKER: "a credential tracker asking for upstream's Supabase keys, whose contents SMD-3877 rewrites",
+  TRACKER: "the credential tracker of upstream's PostgREST or supabase-py client, asking for its Supabase keys, honest while SMD-2126's notes call the client upstream's (SMD-3877 rewrote the rest)",
   ORIGIN: "the origin, upstream's licence, or the naming rule itself",
   CREDIT: "a credit, a quote, an attribution or upstream's channel",
   HISTORY: "a pointer to the fork era's record: FORK.md, its numbered changes, its `## FORK` heading, CI's old names, the Grafana folder's old name",
@@ -13115,7 +13372,6 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["evals/fixtures/thought-kinds.json", { fork: { why: KEPT.DATA, lines: 1 } }],
   ["evals/store-composed.ts", { fork: { why: KEPT.HISTORY, lines: 2 } }],
   ["evals/store-readmodel.ts", { fork: { why: KEPT.HISTORY, lines: 2 } }],
-  ["integrations/_template/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["integrations/chrome-capture-extension/README.md", { name: { why: KEPT.NBJ, lines: 1 } }],
   ["integrations/chrome-capture-extension/icons/README.md", { name: { why: KEPT.NBJ, lines: 1 } }],
   ["integrations/hermes-agent-memory/README.md", { name: { why: KEPT.NBJ, lines: 1 } }],
@@ -13130,20 +13386,19 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["plugins/professional-crm/migrations/001_professional_crm.sql", { fork: { why: KEPT.MIGRATION, lines: 1 } }],
   ["primitives/rls/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
   ["primitives/troubleshooting/README.md", { name: { why: KEPT.CREDIT, lines: 1 } }],
-  ["recipes/_template/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["recipes/atomizer/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/atomizer/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
   ["recipes/authorship-edges/README.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/authorship-edges/backfill-authorship.mjs", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/chatgpt-conversation-import/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/chatgpt-conversation-import/README.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["recipes/editorial-policy/README.md", { fork: { why: KEPT.UPSTREAM, lines: 1 }, name: { why: KEPT.UPSTREAM, lines: 2 } }],
+  ["recipes/editorial-policy/README.md", { fork: { why: KEPT.UPSTREAM, lines: 1 }, name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/email-history-import/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/email-history-import/README.md", { name: { why: KEPT.UPSTREAM, lines: 3 } }],
   ["recipes/entity-wiki/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["recipes/fingerprint-dedup-backfill/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/fingerprint-dedup-backfill/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["recipes/gmail-smart-pull/README.md", { name: { why: KEPT.UPSTREAM, lines: 3 } }],
+  ["recipes/gmail-smart-pull/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
   ["recipes/gmail-smart-pull/scripts/pull-gmail.mjs", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/gmail-smart-pull/sql/001_merge_thought_metadata.sql", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/google-activity-import/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
@@ -13152,7 +13407,6 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["recipes/life-engine/README.md", { name: { why: KEPT.UPSTREAM, lines: 4 } }],
   ["recipes/life-engine/life-engine-skill.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/readwise-import/README.md", { name: [{ why: KEPT.UPSTREAM, lines: 4 }, { why: KEPT.CREDIT, lines: 1 }] }],
-  ["recipes/research-to-decision-workflow/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["recipes/session-capture-hook/session-capture.mjs", { fork: { why: KEPT.SENSE, lines: 1 } }],
   ["recipes/session-capture-hook/test-session-capture.mjs", { fork: { why: KEPT.DATA, lines: 14 }, name: { why: KEPT.DATA, lines: 2 } }],
   ["recipes/source-filtering/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
@@ -13164,20 +13418,14 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["recipes/wiki-compiler/README.md", { name: { why: KEPT.CREDIT, lines: 1 } }],
   ["recipes/wiki-synthesis/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["resources/README.md", { name: { why: KEPT.NBJ, lines: 1 } }],
-  ["schemas/_template/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["schemas/brain-stats-daily/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["schemas/crm-person-tiers/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["schemas/enhanced-thoughts/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
+  ["schemas/enhanced-thoughts/README.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["schemas/enhanced-thoughts/schema.sql", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
-  ["schemas/entity-extraction/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
-  ["schemas/per-agent-identity/README.md", { name: { why: KEPT.UPSTREAM, lines: 5 } }],
+  ["schemas/entity-extraction/README.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
+  ["schemas/per-agent-identity/README.md", { name: { why: KEPT.UPSTREAM, lines: 4 } }],
   ["schemas/per-agent-identity/metadata.json", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["schemas/per-agent-identity/schema.sql", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["schemas/readwise-books/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["schemas/thought-audit/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["schemas/typed-reasoning-edges/README.md", { name: { why: KEPT.UPSTREAM, lines: 4 } }],
+  ["schemas/typed-reasoning-edges/README.md", { name: { why: KEPT.UPSTREAM, lines: 3 } }],
   ["schemas/typed-reasoning-edges/schema.sql", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["schemas/workflow-status/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["scripts/agent-runner/README.md", { fork: { why: KEPT.SENSE, lines: 1 }, name: { why: KEPT.BOARD, lines: 1 } }],
   ["scripts/assemble-release.ts", { fork: [{ why: KEPT.IDENT, lines: 2 }, { why: KEPT.HISTORY, lines: 4 }] }],
   ["scripts/changes-index.ts", { fork: { why: KEPT.HISTORY, lines: 1 } }],
@@ -14423,11 +14671,14 @@ checkCiParity();
 //       read only, confined, the file provider alone on the rendered table
 //       mounted read-only, no socket;
 //   table  edge.ts renders the example registry, in each shape, as
-//       EDGE_ROUTE_TABLE: a router by host per brain with the strip of the two
-//       headers a brain's proxy reads from its own and the 404 for a brain
-//       that is down, and a service at the shape's dial host and the brain's
-//       port — nothing else, no comment (Traefik renders the file as a Go
-//       template), and parseRegistry refuses a name or domain that could carry one.
+//       EDGE_ROUTE_TABLE: a router by host per brain, less the fetch of a
+//       run's input (`/api` + RUN_INPUT_PATH, SMD-5497), with the strip and
+//       the 404 for a brain that is down, and a service at the shape's dial
+//       host and the brain's port — nothing else, no comment (Traefik renders
+//       the file as a Go template), and parseRegistry refuses a name or domain
+//       that could carry one. The strip deletes X-Brain-Forwarder and
+//       X-OB1-Legacy-Route, which a brain's proxy reads from its own, and a
+//       run's id (RUN_HEADER), which only the stack presents.
 // That each shape reaches a brain, and the brain no network of the edge's, CI
 // holds live ("The edge proxy reaches both brains through their published ports").
 /** deploy/edge/compose.yaml's Traefik environment, each key named here rather than taken from the proxy's, so a
@@ -14481,8 +14732,8 @@ const EDGE_COMPOSE = {
 /** What deploy/edge/edge.ts renders for deploy/edge/brains.example.yaml in a shape, byte for byte. */
 const edgeRouteTable = (dial: string, entrypoints: string) => "http:\n  routers:\n"
   + `    _edge-probe:\n      rule: "Host(\`_edge.localhost\`)"\n      entryPoints: [${entrypoints}]\n      service: noop@internal\n`
-  + ["canary", "stable"].map((b) => `    ${b}:\n      rule: "Host(\`${b}.localhost\`)"\n      entryPoints: [${entrypoints}]\n      middlewares: [edge-strip, brain-absent]\n      service: ${b}\n`).join("")
-  + "  middlewares:\n    edge-strip:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: \"\"\n          X-OB1-Legacy-Route: \"\"\n"
+  + ["canary", "stable"].map((b) => `    ${b}:\n      rule: "Host(\`${b}.localhost\`)${NO_RUN_INPUT}"\n      entryPoints: [${entrypoints}]\n      middlewares: [edge-strip, brain-absent]\n      service: ${b}\n`).join("")
+  + `  middlewares:\n    edge-strip:\n      headers:\n        customRequestHeaders:\n          X-Brain-Forwarder: ""\n          ${RUN_HEADER_NAME}: ""\n          X-OB1-Legacy-Route: ""\n`
   + routeErrors("brain-absent", "502")
   + "  services:\n" + [["canary", 8011], ["stable", 8010]].map(([b, p]) => routeService(String(b), `http://${dial}:${p}`)).join("");
 const EDGE_ROUTE_TABLE = { bridge: edgeRouteTable("host.containers.internal.", "web"), host: edgeRouteTable("127.0.0.1", "web, web6") } as const;
@@ -14527,7 +14778,10 @@ const EDGE_PROBES: [string, "compose.yaml" | "edge.ts" | "files", string, string
   ["the engine's socket mounted into the host shape's edge", "compose.yaml", "      - ./dynamic:/etc/traefik/dynamic:ro,z\n    labels:\n      ob1.edge-routes-sha256: ${EDGE_ROUTES_SHA256:-unrendered}\n      ob1.edge-addresses: \"127.0.0.1:${EDGE_PORT:-8090},[::1]:${EDGE_PORT:-8090},127.0.0.1:${EDGE_PING_PORT:-8091}\"\n", "      - ./dynamic:/etc/traefik/dynamic:ro,z\n      - /var/run/docker.sock:/var/run/docker.sock:ro\n    labels:\n      ob1.edge-routes-sha256: ${EDGE_ROUTES_SHA256:-unrendered}\n      ob1.edge-addresses: \"127.0.0.1:${EDGE_PORT:-8090},[::1]:${EDGE_PORT:-8090},127.0.0.1:${EDGE_PING_PORT:-8091}\"\n"],
   ["the edge trusting a PROXY line from the private ranges", "compose.yaml", "      TRAEFIK_ENTRYPOINTS_WEB_ADDRESS: \":8000\"\n", "      TRAEFIK_ENTRYPOINTS_WEB_ADDRESS: \":8000\"\n      TRAEFIK_ENTRYPOINTS_WEB_PROXYPROTOCOL_TRUSTEDIPS: \"10.0.0.0/8\"\n"],
   ["the edge's table not deleting X-Brain-Forwarder", "edge.ts", "          X-Brain-Forwarder: \\\"\\\"\\n", ""],
-  ["the edge's table routing a brain by path, beside its host", "edge.ts", "rule: \"Host(\\`${b.name}.${r.domain}\\`)\"", "rule: \"Host(\\`${b.name}.${r.domain}\\`) || PathPrefix(\\`/${b.name}\\`)\""],
+  ["the edge's table routing a brain by path, beside its host", "edge.ts", "rule: \"Host(\\`${b.name}.${r.domain}\\`) && !(", "rule: \"(Host(\\`${b.name}.${r.domain}\\`) || PathPrefix(\\`/${b.name}\\`)) && !("],
+  // A run's id and the fetch of a run's input are inside the stack only (SMD-5497).
+  ["the edge's table not deleting X-Brain-Run", "edge.ts", "          X-Brain-Run: \\\"\\\"\\n", ""],
+  ["the edge's table serving the fetch of a run's input", "edge.ts", "${r.domain}\\`) && !(Path(\\`/api/v1/run-input\\`) || PathPrefix(\\`/api/v1/run-input/\\`))", "${r.domain}\\`)"],
   ["the bridge shape dialling a brain's mesh name", "edge.ts", "bridge: \"host.containers.internal.\"", "bridge: \"mcp.ob1.internal.\""],
 ];
 async function checkEdge() {
@@ -17119,6 +17373,114 @@ function checkClaudeMdImports() {
   fail(`CLAUDE.md:${line}`, `holds "@${found.path}", which the agent runner refuses as an import: its sessions load this file as user memory, and Claude Code reads a CLAUDE.md's \`@path\` imports from anywhere and sends them to the model. A code span or fence counts too, though Claude Code skips it, so write a package as \`types/node\` and a handle without its @; an address (name@host) passes (check 67, SMD-5562)`);
 }
 checkClaudeMdImports();
+
+// ── 68: a db/ module's .d.mts declares the values the module exports, no more and no fewer ──
+//
+// SMD-5303. A plain-JavaScript module in db/ keeps its types in a hand-written .d.mts beside it, and the db and scripts
+// typechecks read the .d.mts alone, so nothing compared the two: with an export renamed in sql-rules.mjs the db
+// typecheck still passed, a static import of the old name failed only when its module loaded, and a dynamic one only
+// when the value was called. Each module's export names, as Bun's parser reads them (no code of the module runs, here or
+// in a child, so the checker loads no file by a path it builds), are compared with the value names its .d.mts declares.
+// A declared type is still not compared with the code: checkJs over the modules reads their JSDoc, not their
+// declaration files.
+/** The `export` statements at a .d.mts's top level (outside every bracket, comments cut, wherever on a line they
+ * start): the value names, which the module must export; the type names, which it cannot; and the line of each
+ * statement in a form not read here, which the check reports rather than skips, among them a const, let or var naming
+ * more than one binding. */
+function declaredExports(text: string): { values: Set<string>; types: Set<string>; unread: number[] } {
+  const code = blanked(text, true); // comments and string bodies blanked in place, line breaks kept
+  const values = new Set<string>(), types = new Set<string>(), unread: number[] = [];
+  // A `,` outside every bracket before the statement's `;` (or the next `export`): a second binding in one statement.
+  const NEXT_EXPORT = /\s*export\b/y;
+  const moreThanOne = (from: number) => {
+    let depth = 0;
+    for (let k = from; k < code.length; k++) {
+      const c = code[k];
+      if (c === "=" && code[k + 1] === ">") { k++; continue; }
+      if ("([{<".includes(c)) depth++;
+      else if (")]}>".includes(c)) depth--;
+      else if (depth === 0 && c === ";") return false;
+      else if (depth === 0 && c === ",") return true;
+      else if (depth === 0 && c === "\n") { NEXT_EXPORT.lastIndex = k + 1; if (NEXT_EXPORT.test(code)) return false; }
+    }
+    return false;
+  };
+  const VALUE = /export\s+(?:declare\s+)?(?:(?:async\s+)?function\s*\*?|(const|let|var)(?!\s+enum\b)|(?:abstract\s+)?class)\s+([A-Za-z_$][\w$]*)/y;
+  const TYPE = /export\s+(?:declare\s+)?(?:interface|type)\s+([A-Za-z_$][\w$]*)/y;
+  // Every `export` word outside every bracket is a top-level statement, indented, after a block comment or after
+  // another statement on its line alike; one inside a namespace's or a class's braces is not.
+  let depth = 0;
+  for (let k = 0; k < code.length; k++) {
+    const c = code[k];
+    if ("([{".includes(c)) { depth++; continue; }
+    if (")]}".includes(c)) { depth--; continue; }
+    if (depth !== 0 || !code.startsWith("export", k) || /[\w$.]/.test(code[k - 1] ?? "") || /[\w$]/.test(code[k + 6] ?? "")) continue;
+    VALUE.lastIndex = k;
+    TYPE.lastIndex = k;
+    const value = VALUE.exec(code), type = TYPE.exec(code);
+    if (value && !(value[1] && moreThanOne(VALUE.lastIndex))) values.add(value[2]);
+    else if (type) types.add(type[1]);
+    else unread.push(code.slice(0, k).split("\n").length);
+  }
+  return { values, types, unread };
+}
+const MODULE_EXPORTS = new Bun.Transpiler({ loader: "js" });
+/** A module's export names as Bun's parser reads them, none of its code run; `export * from`, whose names the parser
+ * does not list, is the line of each such statement in `unread`. */
+function moduleExports(text: string): { names: string[]; unread: number[] } {
+  const code = blanked(text, true);
+  const unread = [...code.matchAll(/(?<![\w$.])export\s*\*\s*from\b/g)].map((m) => code.slice(0, m.index).split("\n").length);
+  return { names: [...MODULE_EXPORTS.scan(text).exports], unread };
+}
+function checkDeclarationFiles() {
+  const probes: [string, string, string, string][] = [
+    // [why, text, the value names, the unread lines]
+    ["each form read, overloads once, a comment's and an indented export skipped",
+      "/**\nexport const InDoc: string;\n */\nexport const A: string;\nexport declare const B: Record<string, number>;\nexport function f(a: string, b: number): void;\nexport function f(a: string): void;\nexport async function g(): Promise<void>;\nexport function* h(): Generator<number>;\nexport class C { m(a: string, b: string): void }\nexport abstract class D {}\nexport let E: number;\nexport var F: number;\nexport const G: (a: string, b: number) => Map<string, number>;\nexport const H: { a: string; b: number };\nexport const I: \"a, b\";\nexport const J: {\n  a: string,\n  b: number,\n}\nexport interface K { a: string; b: number }\nexport type L = \"a,b\" | { x: string, y: number };\n// export const InLine: string;\nnamespace N {\n  export const Nested: string;\n}\n",
+      "A,B,f,g,h,C,D,E,F,G,H,I,J", ""],
+    ["a top-level export not at column 0: indented, after an inline block comment, a second on its line",
+      "  export const Indented: string;\n/** doc */ export const AfterDoc: string;\nexport const First: string; export const Second: string;\nexport function f(): void; export type T = string;\n",
+      "Indented,AfterDoc,First,Second,f", ""],
+    ["each form not read, at column 0 and not",
+      "export const X: string, Y: number;\nexport { Z };\nexport * from \"./x.mjs\";\nexport default Z;\nexport enum K { a }\nexport = Z;\nexport type { T } from \"./t.mjs\";\nexport const enum E { a }\nexport namespace M {}\nexport const Q: string; export { R };\n  export default R;\n/** doc */ export { S };\n",
+      "Q", "1,2,3,4,5,6,7,8,9,10,11,12"],
+  ];
+  const wrong = probes.filter(([, text, values, unread]) => {
+    const got = declaredExports(text);
+    return [...got.values].join(",") !== values || got.unread.join(",") !== unread;
+  }).map(([why]) => why);
+  if (wrong.length) fail(SELF, `check 68 no longer reads these probes as written: ${JSON.stringify(wrong)} (SMD-5303)`);
+  if ([...declaredExports(probes[0][1]).types].join(",") !== "K,L") fail(SELF, "check 68 no longer reads its probe's interface and type as types (SMD-5303)");
+  // The module side: Bun's parser lists each name, a re-export's and a default too; `export * from` lists none, so it is read as unread.
+  const moduleProbe = moduleExports("export const a = 1, b = 2;\nexport function f() {}\nconst c = 1;\nexport { c as d };\nexport default 1;\n  export * from \"./x.mjs\";\n");
+  if ([...moduleProbe.names].sort().join(",") !== "a,b,d,default,f" || moduleProbe.unread.join(",") !== "6") fail(SELF, `check 68 no longer reads its module probe as written: ${JSON.stringify(moduleProbe)} (SMD-5303)`);
+
+  // Tracked or would-be tracked, as check 21 lists its files, so a new pair joins before its first commit.
+  const declarations = citationFiles().filter((rel) => /^db\/[^/]+\.d\.mts$/.test(rel)).sort();
+  if (declarations.length === 0) fail(SELF, "check 68 found no .d.mts in db/ — the listing or its filter is broken, and the check would pass everything (SMD-5303)");
+  for (const decl of declarations) {
+    const rel = decl.replace(/\.d\.mts$/, ".mjs");
+    if (!existsSync(join(ROOT, rel))) { fail(decl, `declares types for ${rel}, which is not there: rename it with its module, or remove it with the module (check 68, SMD-5303)`); continue; }
+    const { values, unread } = declaredExports(readFileSync(join(ROOT, decl), "utf8"));
+    for (const line of unread) fail(`${decl}:${line}`, `an \`export\` in a form check 68 does not read, so the names it declares go uncompared with ${rel}'s: write it as one \`export const|let|var|function|class\` per name, or an \`export interface|type\` (check 68, SMD-5303)`);
+    let exported: string[];
+    try {
+      const read = moduleExports(readFileSync(join(ROOT, rel), "utf8"));
+      exported = read.names;
+      for (const line of read.unread) fail(`${rel}:${line}`, `an \`export * from\`, whose names check 68 cannot list, so they go uncompared with ${decl}'s: export each name it should carry (check 68, SMD-5303)`);
+    } catch (e) {
+      fail(rel, `does not parse, so check 68 cannot compare its exports with ${decl}'s: ${(e as Error).message.split("\n")[0]} (SMD-5303)`);
+      continue;
+    }
+    for (const name of exported) {
+      if (!values.has(name)) fail(decl, `does not declare ${name}, which ${rel} exports: a TypeScript caller cannot import it, and a renamed export leaves its old name declared here. Declare it, or take the export out (check 68, SMD-5303)`);
+    }
+    for (const name of values) {
+      if (!exported.includes(name)) fail(decl, `declares ${name}, which ${rel} does not export: the typecheck passes a caller of it, a static import fails when its module loads and a dynamic one when the value is used. Export it, or take the declaration out (check 68, SMD-5303)`);
+    }
+  }
+}
+checkDeclarationFiles();
 
 // No display-time filter. One excused `_template` violations, for a placeholder
 // link that contributionDirs() has skipped since the filter was written — so

@@ -27,7 +27,7 @@ import { PASS_SETTLED_PREFIX } from "../../server-portable/consolidate.ts";
 import { HERE, MIGRATIONS, assert, unit, files, lastDefinerOf, brainHelpers, partBrain, partEnds } from "./support.ts";
 
 const db = await partBrain(import.meta.url);
-const { q, one, src, refused, captureAs, reapply, fpOf, functionsNamed, restoreShipped, applyLastDefiner, withoutWalkIndex } = brainHelpers(db);
+const { q, one, src, refused, captureAs, reapply, fpOf, functionsNamed, restoreShipped, applyLastDefiner, withoutWalkIndex, withWalkScans } = brainHelpers(db);
 
 console.log("\n[60] Migration 066: a derivation and its inputs are never paired for judgement — consolidation_candidates leaves out every thought a thought's derived_from names, from either side (a page and its evidence, a digest and its sources); an unrelated near-duplicate is still listed (SMD-2292)");
 {
@@ -837,7 +837,7 @@ console.log("\n[64] Migration 070: a proposal standing on a lineage pair is visi
   const spelledInPreflight = () => ["preflight.ts", ...readdirSync(join(PREFLIGHT, "preflight"), { recursive: true }).map(String).filter((f) => f.endsWith(".ts")).map((f) => join("preflight", f))]
     .reduce((n, f) => n + readFileSync(join(PREFLIGHT, f), "utf8").split(PREDICATE).length - 1, 0);
   assert(spelled("../server-portable/proposal-review.ts") === 1 && spelled("consolidate-review.ts") === 1 && spelledInPreflight() === 1 && (await src(SIG)).split("COALESCE(n.derived_from @> jsonb_build_array(o.id::text), false)").length - 1 === 2,
-    `the TypeScript readers spell 066's predicate as the body does — once each in proposal-review.ts (the accept guard), consolidate-review.ts (--status, since SMD-4313) and preflight (the lineage census, now in audit.ts) (${spelled("../server-portable/proposal-review.ts")}, ${spelled("consolidate-review.ts")}, ${spelledInPreflight()})`);
+    `the TypeScript readers spell 066's predicate as the body does — once each in proposal-review.ts (the accept guard), consolidate-review.ts (--status, since SMD-4313) and preflight (the lineage census) (${spelled("../server-portable/proposal-review.ts")}, ${spelled("consolidate-review.ts")}, ${spelledInPreflight()})`);
   // A re-apply of the last definer is a no-op: one form, the flag reading the
   // same. (070 re-applied lands its form beside 110's: [97]'s case.)
   await reapply("110");
@@ -1636,14 +1636,22 @@ console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoug
   };
   const call = async (qv: string, min: string | null, filter: string, n = 10) =>
     (await q<{ id: string; t: string | null }>(`SELECT id, metadata->>'trust' AS t FROM match_thoughts($1::vector, -1.0, ${n}, $2::jsonb, 0.0, 90.0, $3)`, [qv, filter, min]));
+  /** call()'s ten rows, with the scans of thoughts_embedding_idx the call made (withWalkScans). */
+  const callScans = (qv: string, min: string | null, filter: string, opts: { pinned?: boolean } = {}) =>
+    withWalkScans<{ id: string; t: string | null }>(`SELECT id, metadata->>'trust' AS t FROM match_thoughts($1::vector, -1.0, 10, $2::jsonb, 0.0, 90.0, $3)`, [qv, filter, min], opts);
   const LEVELS: [string, number][] = [["operator", 3], ["agent", 2], ["ingested", 1]];
-  let exactOk = 0, exactCases = 0, below = 0;
+  // Each exact call pinned (withWalkScans), so one routed to the walk walks
+  // the index and is counted: on these 160 rows the planner otherwise sorts
+  // the walk's rows, an exact answer this row cannot tell from the right
+  // branch's (review pass 2).
+  let exactOk = 0, exactCases = 0, below = 0, exactScans = 0;
   for (let i = 0; i < 3; i++) {
     const qv = `[${unitVector(EMBEDDING_DIM).join(",")}]`;
     for (const [word, rank] of LEVELS) {
       for (const filter of ["{}", '{"kind":"even"}']) {
         const want = await oracle(qv, rank, filter);
-        const got = await call(qv, word, filter);
+        const { rows: got, scans } = await callScans(qv, word, filter, { pinned: true });
+        exactScans += scans;
         exactCases++;
         if (got.length === want.length && got.every((r, k) => r.id === want[k])) exactOk++;
         below += got.filter((r) => ob1Rank(r.t) < rank).length;
@@ -1651,6 +1659,7 @@ console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoug
     }
   }
   function ob1Rank(t: string | null) { return t === "operator" ? 3 : t === "agent" ? 2 : t === "ingested" ? 1 : 0; }
+  assert(exactScans === 0, `none of the ${exactCases} min_trust calls under the threshold scans thoughts_embedding_idx — each is the exact branch (${exactScans} scans)`);
   assert(exactOk === exactCases && below === 0, `on the exact branch every min_trust, with and without a filter, returns the exact top-10 in order and nothing below its trust (${exactOk}/${exactCases})`);
   const plainQ = `[${unitVector(EMBEDDING_DIM).join(",")}]`;
   const allRows = await call(plainQ, null, "{}", 200);
@@ -1684,6 +1693,10 @@ console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoug
     return (await tx.query<{ id: string }>(`INSERT INTO thoughts (content, metadata) VALUES ('074 a chunk-only ingested page', '{}'::jsonb) RETURNING id::text AS id`)).rows;
   });
   await db.query(`INSERT INTO thought_chunks (thought_id, chunk_index, content, embedding) VALUES ($1::uuid, 0, 'the page''s one window', $2::vector)`, [chunky.id, walkQs[1]]);
+  // The statistics a brain in use has. Without them the walk was planned from
+  // an earlier section's statistics as a sort over thoughts_trust_rank_idx, an
+  // exact answer, and never walked the index (SMD-2151).
+  await db.exec(`ANALYZE thoughts`);
   const opCount = (await one<{ c: number }>(`SELECT count(*)::int AS c FROM thoughts WHERE metadata->>'trust' = 'operator'`)).c;
   assert(opCount > 1000, `${opCount} operator rows, above the 1,000-row exact threshold: min_trust operator takes the walk`);
   const viaChunk = await call(walkQs[1], null, "{}", 3);
@@ -1691,29 +1704,42 @@ console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoug
     "the chunk-only ingested page is found through its chunk without min_trust, and the min_trust walk's chunk side leaves it out");
   const nearest = await Promise.all(walkQs.map((qv) => call(qv, null, "{}", 1)));
   assert(nearest.every((r) => r[0]?.t === "ingested"), "without min_trust each walk query's nearest row is the ingested one planted at it");
-  let walkOverlap = 0, walkReturned = 0, walkBelow = 0, walkShort = 0;
+  let walkOverlap = 0, walkReturned = 0, walkBelow = 0, walkShort = 0, walked = 0;
   for (let i = 0; i < 3; i++) {
     const qv = walkQs[i];
     const want = new Set(await oracle(qv, 3, "{}"));
-    const got = await call(qv, "operator", "{}");
+    const { rows: got, scans } = await callScans(qv, "operator", "{}");
+    if (scans > 0) walked++;
     walkReturned += got.length;
     if (got.length !== 10) walkShort++;
     walkOverlap += got.filter((r) => want.has(r.id)).length;
     walkBelow += got.filter((r) => r.t !== "operator").length;
   }
-  assert(walkReturned === 30 && walkShort === 0 && walkBelow === 0 && walkOverlap >= 27, `the walk returns 10 rows for each of 3 queries, every one the operator's, at least 27 of 30 the exact top-10 (${walkReturned} returned, ${walkOverlap} exact)`);
+  assert(walked === 3, `each of the 3 min_trust operator calls walks thoughts_embedding_idx (${walked} did)`);
+  // Rebuilding the index 400 times at each width, on four servers, the three
+  // queries found 29 to 30 of the 30 at 1024 dimensions and 28 to 30 at 768
+  // (SMD-2151); the floor is three under the least. Measure again if
+  // pgvector's ef_search default (40), the index's build parameters or this
+  // fixture change.
+  assert(walkReturned === 30 && walkShort === 0 && walkBelow === 0 && walkOverlap >= 25, `the walk returns 10 rows for each of 3 queries, every one the operator's, at least 25 of 30 the exact top-10 (${walkReturned} returned, ${walkOverlap} exact)`);
   // The gate reached: 074 applied with the floor at zero, so a min_trust
   // call samples the heap first; the table is not ten times the threshold,
-  // so the collection still runs and the exact branch's answers hold.
+  // so the collection still runs and the exact branch's answers hold. Its
+  // calls are pinned as the exact calls above are, so a gate that wrongly
+  // decided the filter broad would send them to the walk and be counted:
+  // walked, this fixture's recall usually matches the exact top-10 anyway
+  // (review pass 3).
   await applyLastDefiner("match_thoughts", 0);
   assert(/IF v_pages >= 0 AND v_min > 0 THEN/.test(await srcOf(MT)), `${String(lastDefinerOf("match_thoughts")).slice(0, 3)} applied with SchemaOptions.routeEstimateMinPages = 0: min_trust's sample runs on any heap`);
-  let gateOk = 0;
+  let gateOk = 0, gateScans = 0;
   for (let i = 0; i < 3; i++) {
     const qv = `[${unitVector(EMBEDDING_DIM).join(",")}]`;
     const want = await oracle(qv, 2, '{"kind":"odd"}');
-    const got = await call(qv, "agent", '{"kind":"odd"}');
+    const { rows: got, scans } = await callScans(qv, "agent", '{"kind":"odd"}', { pinned: true });
+    gateScans += scans;
     if (got.length === want.length && got.every((r, k) => r.id === want[k])) gateOk++;
   }
+  assert(gateScans === 0, `with the gate reached, none of the 3 min_trust agent calls scans thoughts_embedding_idx — each is the exact branch (${gateScans} scans)`);
   assert(gateOk === 3, `with the gate reached, min_trust agent under a filter still returns the exact top-10 (${gateOk}/3)`);
   await restoreShipped("match_thoughts");
   assert(new RegExp(`IF v_pages >= ${ROUTE_ESTIMATE_MIN_PAGES} AND v_min > 0 THEN`).test(await srcOf(MT)), "…and the shipped floor is back for the sections after");
@@ -2205,7 +2231,8 @@ console.log("\n[71] Migration 080: p_payload.recapture = 'keep' — a capture-on
   const vBefore = JSON.parse(await rowOf(v.id));
   await db.exec(`SELECT pg_sleep(0.01)`);
   await db.exec(`SELECT set_agent_kind('hook-key', 'agent')`);
-  await cap("[71] a thought stored without a vector", { metadata: { source: "codex", probe_note: "x", trust: "operator" }, actor: HOOK, embedding_model: EMBEDDING_MODEL, recapture: "keep", event: { trust: "ingested", stance: "inferred" } }, 2);
+  // allow_ungrounded since 184 (SMD-1733): this row holds what 'keep' records of a declared stance, not what grounds it.
+  await cap("[71] a thought stored without a vector", { metadata: { source: "codex", probe_note: "x", trust: "operator" }, actor: HOOK, embedding_model: EMBEDDING_MODEL, recapture: "keep", event: { trust: "ingested", stance: "inferred", allow_ungrounded: true } }, 2);
   const vAfter = JSON.parse(await rowOf(v.id));
   const [ev] = await q<{ action: string; diff: Record<string, unknown>; source: string; actor_name: string; trust: string | null; claimed: boolean; stance: string | null }>(`SELECT action, diff, source, actor_name, trust, COALESCE(actor_context ? 'claimed', false) AS claimed, stance FROM thought_audit WHERE thought_id = $1::uuid ORDER BY seq DESC LIMIT 1`, [v.id]);
   assert(vAfter.e !== null && vAfter.m === EMBEDDING_MODEL && JSON.stringify(vAfter.metadata) === JSON.stringify(vBefore.metadata) && vAfter.events === vBefore.events + 1 && vAfter.u !== vBefore.u,
