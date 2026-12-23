@@ -205,7 +205,8 @@ jobs:
       # import ../db/config.mjs, ../db/grants.mjs, ../db/plan-config.mjs,
       # ../db/sql-rules.mjs and ../db/version.mjs through their .d.mts files, and
       # ../db/linear-api.ts, ../db/sensitivity.ts, ../deploy/edge/edge.ts (with the
-      # ../deploy/instance.ts it imports), ../server-portable/tools.ts and the
+      # ../deploy/instance.ts it imports), ../deploy/operator-key.ts (with the
+      # ../server-portable/auth.ts it imports), ../server-portable/tools.ts and the
       # session-capture hook's module (recipes/session-capture-hook);
       # none of that needs a package installed, so this job installs only the types,
       # oxlint and jscpd for the steps after the typecheck, and the agent runner's one
@@ -568,6 +569,14 @@ jobs:
       # input the rows pass. No key, no network.
       - name: The agent runner's feedback walk
         run: bun scripts/agent-runner/feedback-html-check.ts --self-check
+      # SMD-5658 PR 1: the operator's approvals from a terminal (approve.ts) on a
+      # stubbed Linear and brain, a temp runner directory and key files — the
+      # refusals before any request (start flags, environment, key file, config),
+      # the pins of Linear's text, a copy behind Linear sending nothing, the
+      # question asked, the brain's refusals said with their codes, withdraw and
+      # list, and no key printed. No key, no network.
+      - name: The agent runner's approvals from a terminal
+        run: bun scripts/agent-runner/approve.ts --self-check
       # SMD-3614: the wiki's Test-counts page from the jobs' count lines, on
       # fixtures — the rows, their order, the jobs that did not succeed or
       # reported nothing. publish-test-counts writes it on a push to main.
@@ -591,6 +600,14 @@ jobs:
       # tree's, so a flag canary.sh drops fails here.
       - name: canary-upgrade.sh against a stub runtime, a stub git and git
         run: bun deploy/test-canary-upgrade.ts
+      # SMD-5658 PR 1: deploy/operator-key.ts, which makes a stack's operator
+      # key, on a stub compose command and a stub whoami: the guards refusing
+      # with nothing changed, the env file's one entry and its backup, the
+      # order of its steps, each failure and an interrupt undoing the edit and
+      # the key file, a classification that doesn't read back, and the real
+      # process with a stub compose on PATH. No stack, no key kept.
+      - name: operator-key.ts against a stub compose and whoami
+        run: bun deploy/operator-key.ts --self-check
       # SMD-2929: deploy/forwarding.sh, which a launcher sources to run
       # scripts/podman-forwarding.ts around its `up`, against a stub docker,
       # a stub podman and a stub script: the script is run where the engine

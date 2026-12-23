@@ -12,7 +12,7 @@ import { ROLE_GRANTS } from "../../../db/grants.mjs";
 import type { Context } from "../context.ts";
 import type { Base } from "./state.ts";
 import type { Out as CaptureOut } from "./capture.ts";
-import { REAPPLY } from "./shared.ts";
+import { REAPPLY, WINDOW_READS_FILE } from "./shared.ts";
 
 /** The rows this area adds, in the order it first adds each: its part of DIRECT_CHECKS (index.ts). */
 export const CHECKS = ["worker claims", "ticket claims", "claim place", "review list", "priority", "open items", "deliverables", "approvals", "text provenance", "support", "impact", "link words", "validity", "subject repository", "thought mentions"];
@@ -145,8 +145,14 @@ const APPLY_MARK_READ = `Apply db/migrations/${MARK_READ_HELPERS_FILE}, then db/
 
 const GRANT_MARK_READ = "Grant the server's role EXECUTE on what is closed to it (GRANT EXECUTE ON FUNCTION <name> TO <role>): a function is PUBLIC's to run unless a REVOKE took that away.";
 
-/** 149's by-hand remedy, by what the schema holds: the parts' table (151), and 164's read of the parts standing on a thought. */
-const apply149 = (hasParts: boolean, hasPartsOn: boolean): string => (!hasParts ? APPLY_149 : hasPartsOn ? APPLY_149_MARK : APPLY_149_PARTS);
+const APPLY_149_WINDOW = `Apply db/migrations/${WINDOW_READS_FILE} — it last defines thought_validity and carries the read whole (165's, with the partly settled mark, and the valid window beside the validity state), so the file alone restores it. 149, 154 or 165 applied after it puts back a read without the window.`;
+
+/**
+ * 149's by-hand remedy, by what the schema holds: the parts' table (151), 164's read of the parts standing on a
+ * thought, and 183's window read (SMD-2011 PR 2a), whose file is then the read's last definer.
+ */
+const apply149 = (hasParts: boolean, hasPartsOn: boolean, hasWindows: boolean): string =>
+  (!hasParts ? APPLY_149 : !hasPartsOn ? APPLY_149_PARTS : hasWindows ? APPLY_149_WINDOW : APPLY_149_MARK);
 
 /**
  * A grant group's row, as each group's grants query reads it: whether its table stands, the group's functions that
@@ -792,13 +798,17 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
                    to_regclass('public.settled_parts') IS NOT NULL AS has_parts,
                    to_regprocedure('public.settled_parts_on(uuid[], int)') IS NOT NULL AS has_parts_on,
                    COALESCE((SELECT p.prosrc LIKE '%ob1:partly-settled-sits-beside-the-state%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.thought_validity(uuid[])')), false) AS has_mark,
+                   to_regprocedure('public.ob1_windows_of(uuid[])') IS NOT NULL AS has_windows,
+                   CASE WHEN to_regprocedure('public.ob1_windows_of(uuid[])') IS NULL THEN false
+                        ELSE NOT has_function_privilege(to_regprocedure('public.ob1_windows_of(uuid[])'), 'EXECUTE') END AS windows_closed,
+                   COALESCE((SELECT p.prosrc LIKE '%ob1:validity-carries-the-window%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.thought_validity(uuid[])')), false) AS has_window,
                    ARRAY(SELECT f FROM unnest(ARRAY[${MARK_READ_FUNCTIONS.map((f) => `'${f}'`).join(", ")}]) f WHERE to_regprocedure('public.' || f) IS NULL) AS mark_read_missing,
                    ARRAY(SELECT f FROM unnest(ARRAY[${MARK_READ_FUNCTIONS.map((f) => `'${f}'`).join(", ")}]) f
                           WHERE to_regprocedure('public.' || f) IS NOT NULL AND NOT has_function_privilege(to_regprocedure('public.' || f), 'EXECUTE')) AS mark_read_closed,
                    -- CASE, not OR: the text form raises for a table not there.
                    ARRAY(SELECT t FROM unnest(ARRAY[${VALIDITY_TABLES.map((t) => `'${t}'`).join(", ")}]) t
                           WHERE CASE WHEN to_regclass('public.' || t) IS NULL THEN false ELSE NOT has_table_privilege('public.' || t, 'SELECT') END) AS unreadable`)
-      .then((r) => r as { has_fn: boolean; has_parts: boolean; has_parts_on: boolean; has_mark: boolean; mark_read_missing: string[]; mark_read_closed: string[]; unreadable: string[] }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+      .then((r) => r as { has_fn: boolean; has_parts: boolean; has_parts_on: boolean; has_mark: boolean; has_windows: boolean; windows_closed: boolean; has_window: boolean; mark_read_missing: string[]; mark_read_closed: string[]; unreadable: string[] }[], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
     const vl = Array.isArray(vRows) ? vRows[0] : null;
     if (!vl) {
       add("validity", "warn", `could not verify: ${(vRows as Error).message}`, "The check reads thought_validity and the tables it reads in public; the message says why it failed.");
@@ -810,7 +820,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
     } else if (!vl.has_fn && ledgerPresent && !ledgerRead) {
       // Missing, and this role cannot read whether the ledger records 149: a warning, the remedy naming both.
       add("validity", "warn", `thought_validity(uuid[]) missing, and ${whyUnread}, so whether migration 149 is recorded is unknown; the validity and revalidate tools fault until it is there`,
-          ledgerRemedy("149", apply149(vl.has_parts, vl.has_parts_on)));
+          ledgerRemedy("149", apply149(vl.has_parts, vl.has_parts_on, vl.has_windows)));
     } else if (!vl.has_fn) {
       add("validity", "skip", "not checked — thought_validity does not exist (migration 149 not applied); the validity and revalidate tools fault until it is");
     } else if (vl.unreadable.includes("thoughts")) {
@@ -828,9 +838,31 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
         ? { what: `the read under its partly settled mark cannot run: ${[missing.length ? `${missing.join(", ")} missing` : "", closed.length ? `${closed.join(", ")} closed to the server's role` : ""].filter(Boolean).join("; ")}. The validity tool answers partly settled not read, and fetch and the search and list pages answer settled: null`,
             remedy: [missing.length ? ledgerRemedy(MARK_READ_FILE.slice(0, 3), APPLY_MARK_READ) : "", closed.length ? GRANT_MARK_READ : ""].filter(Boolean).join(" ") }
         : null;
-      if (tables && mark) add("validity", "warn", `${tables.what}; and ${mark.what}`, `${tables.remedy} ${mark.remedy}`);
-      else if (tables) add("validity", "warn", tables.what, tables.remedy);
-      else if (mark) add("validity", "warn", `thought_validity present, but ${mark.what}`, mark.remedy);
+      // SMD-2011 PR 2a: 183's window read stands, and thought_validity is a body from before it (149, 154 or 165
+      // applied by hand over 183): the validity tool carries no window, where the pages label one.
+      const window = vl.has_windows && !vl.has_window
+        ? { what: `thought_validity is from before ${WINDOW_READS_FILE.slice(0, 3)} (an earlier file applied by hand over it): the validity tool answers with no valid window, where the search and list pages and fetch carry one`,
+            remedy: ledgerRemedy(WINDOW_READS_FILE.slice(0, 3), APPLY_149_WINDOW) }
+        : null;
+      // Review pass 1: the body that carries the window stands, and the pages' read of it (ob1_windows_of) is missing or
+      // closed to the server's role: the validity tool answers whole (it writes the rule out), and every search, list
+      // and fetch result carries `window: null`, which the server logs once.
+      const pages = vl.has_window && (!vl.has_windows || vl.windows_closed)
+        ? !vl.has_windows
+          ? { what: `${WINDOW_READS_FILE.slice(0, 3)}'s ob1_windows_of(uuid[]) is missing: every search, list and fetch result carries window: null, where the validity tool carries the window`,
+              remedy: ledgerRemedy(WINDOW_READS_FILE.slice(0, 3), APPLY_149_WINDOW) }
+          : { what: "ob1_windows_of(uuid[]) is closed to the server's role: every search, list and fetch result carries window: null, where the validity tool carries the window",
+              remedy: GRANT_MARK_READ }
+        : null;
+      // Review pass 2: the ledger records the window reads' file and neither its function nor thought_validity's window
+      // stands (both taken back by hand): the pages carry window: null and the validity tool none, which no row above
+      // says, since each reads one piece against the other.
+      const gone = ledger.has(WINDOW_READS_FILE.slice(0, 3)) && !vl.has_windows && !vl.has_window
+        ? { what: `the ledger records ${WINDOW_READS_FILE.slice(0, 3)}, and neither its ob1_windows_of(uuid[]) nor thought_validity's window stands: every search, list and fetch result carries window: null, and the validity tool carries none`,
+            remedy: ledgerRemedy(WINDOW_READS_FILE.slice(0, 3), APPLY_149_WINDOW) }
+        : null;
+      const said = [tables, mark, window, pages, gone].filter((x) => x !== null);
+      if (said.length) add("validity", "warn", `${tables ? "" : "thought_validity present, but "}${said.map((x) => x.what).join("; and ")}`, said.map((x) => x.remedy).join(" "));
       else add("validity", "ok", "thought_validity present; the server's role reads every table it reads");
     }
   }
