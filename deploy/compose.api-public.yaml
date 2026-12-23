@@ -19,11 +19,11 @@
 # here, and asks nothing: the one route it reaches alone (SMD-4493) reads this
 # header (`api-no-forwarder`: an empty value deletes the header). A run's id
 # (x-brain-run, SMD-5497) is deleted with it: n8n presents one only inside the
-# stack, so none arrives from outside. And the fetch of a run's input
-# (/v1/run-input, the REST core's RUN_INPUT_PATH) is not routed here at all:
-# the router leaves out /api/v1/run-input and everything under it, which falls
-# to api-off's bodiless 404, since that fetch is served inside the stack only
-# (docs/brain-coordinator.md, row 16). Traefik matches the cleaned, decoded
+# stack, so none arrives from outside. The fetch of a run's input
+# (/v1/run-input, the REST core's RUN_INPUT_PATH) is not routed here at all.
+# That fetch is served inside the stack only (docs/brain-coordinator.md, row
+# 16 of its decisions), so the router leaves out /api/v1/run-input and
+# everything under it, which falls to api-off's bodiless 404. Traefik matches the cleaned, decoded
 # path, so `/api//v1/run-input` and `/api/v1/run%2Dinput` are left out too;
 # what it passes with an encoded slash or a changed case the REST core's
 # router does not match (measured on v3.7.13). Dropping the file and running `up -d` again

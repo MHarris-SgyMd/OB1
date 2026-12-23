@@ -407,10 +407,11 @@
  *      a run's input (RUN_INPUT_PATH): /P stripped with /P<fetch> left out, or
  *      /Q/ with its path kept. Every table holds no Go template, defines only
  *      headers, stripPrefix and noop-answered errors middlewares, dials only
- *      the stack's own backends, and names in a router only what it defines;
- *      read together, no name is defined twice, and an entrypoint's own
- *      middlewares are headers middlewares that leave both headers alone
- *      (SMD-5497)
+ *      the stack's own backends, and names in a router only what it defines,
+ *      each name lower-case letters, digits and hyphens; read together, no
+ *      name is defined twice, and an entrypoint's own middlewares are headers
+ *      middlewares setting neither header; and the proxy has no `command` and
+ *      only the environment keys PROXY_STATIC_ADMITTED lists (SMD-5497)
  *  29. every service deploy/compose.yaml defines has its x-logging bound —
  *      the json-file driver with a max-size and a max-file — as its
  *      `logging:`, value for value (the file writes `logging: *logging`), so
@@ -497,8 +498,8 @@
  *      host's network on both loopbacks, joining no brain's — with check 28's character and tag
  *      rules and no other compose file beside it; and deploy/edge/edge.ts
  *      renders brains.example.yaml, in each shape, as EDGE_ROUTE_TABLE, byte
- *      for byte: a router by host per brain, its header strip and its 404 for
- *      a brain that is down, its service at the shape's dial host; each rule
+ *      for byte: a router by host per brain less the fetch of a run's input,
+ *      its header strip and its 404 for a brain that is down, its service at the shape's dial host; each rule
  *      the sole catch of a probe
  *  37. the provisioned dashboard reads what the stack writes (SMD-1849 PR
  *      3c): compose.yaml's `grafana-dashboard` config is
@@ -9297,14 +9298,14 @@ const PROXY_ROUTE_TABLE = "http:\n  routers:\n"
 /**
  * The fetch of a run's input (SMD-5497): the REST core's RUN_INPUT_PATH, read from its text, so the tables that leave
  * it out are held to the route it serves (SMD-5501) and move with it. Served inside the stack only (docs/brain-coordinator.md,
- * row 16): the /api overlay's router and each of the edge's brains' leave out it and everything under it.
+ * row 16): the /api overlay's router and each of the edge's brains' routers leave it and everything under it out.
  */
 const REST_APP_TS = readFileSync(join(ROOT, "server-portable", "rest", "app.ts"), "utf8");
 const RUN_INPUT_PATH = /^export const RUN_INPUT_PATH = "(\/[^"]+)";$/m.exec(REST_APP_TS)?.[1] ?? "";
-if (!RUN_INPUT_PATH) fail("server-portable/rest/app.ts", "holds no `export const RUN_INPUT_PATH = \"/…\";` line — check 28 holds the /api overlay's and the edge's tables to leave that path out (SMD-5497)");
+if (!RUN_INPUT_PATH) fail("server-portable/rest/app.ts", "holds no `export const RUN_INPUT_PATH = \"/…\";` line — the /api overlay's and the edge's tables are held to leave that path out (SMD-5497)");
 /** A run's id's header (SMD-5497): the REST core's RUN_HEADER, read from its text and written as the tables write a header, so the tables that delete it move with it (review pass 1). */
 const RUN_HEADER_NAME = (/^export const RUN_HEADER = "([a-z][a-z0-9-]*)";$/m.exec(REST_APP_TS)?.[1] ?? "").split("-").map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join("-");
-if (!RUN_HEADER_NAME) fail("server-portable/rest/app.ts", "holds no `export const RUN_HEADER = \"…\";` line in lower case — check 28 holds every public route to delete that header (SMD-5497)");
+if (!RUN_HEADER_NAME) fail("server-portable/rest/app.ts", "holds no `export const RUN_HEADER = \"…\";` line in lower case — every public route's table is held to delete that header (SMD-5497)");
 /** The part of a public router's rule that leaves the fetch of a run's input out, under /api (SMD-5497). */
 const NO_RUN_INPUT = ` && !(Path(\`/api${RUN_INPUT_PATH}\`) || PathPrefix(\`/api${RUN_INPUT_PATH}/\`))`;
 /** compose.api-public.yaml's route table, byte for byte, as Bun.YAML reads the block: /api less the fetch of a run's input, the forwarder slot and a run's id deleted. */
@@ -9984,7 +9985,13 @@ checkRouteTables();
 //   backend  the row naming a router's first path names, in backticks, the
 //       service compose runs behind it (its URL's first label: `mcp`, `auth`,
 //       `app`, `api`, `lgtm`), or says 404 for a router to noop@internal; an
-//       overlay's router's row names the overlay's file too.
+//       overlay's router's row names the overlay's file too;
+//   left out  a path a rule leaves out with one trailing ` && !(…)` (SMD-5497)
+//       has a row that says 404, names the overlay's file, and does not name
+//       the backend the router sends the rest to; a rule that negates any
+//       other way, or whose part before the negation is not one group and
+//       holds `||` (Traefik's `&&` binds tighter), is one this cannot read,
+//       and fails.
 // What each row says beyond that — a path kept or stripped, a 502 — is prose
 // this check does not read.
 type PathRow = { paths: string[]; answer: string };
@@ -10101,8 +10108,8 @@ checkPathTable();
 // or route the fetch of a run's input in from outside without this check
 // being changed on purpose too. It does not read Traefik's rules, which review
 // pass 2 found it could not do whole (precedence, other matchers, rewrites,
-// names from other files, templates): it admits a few shapes, character for
-// character, and fails everything else, a correct configuration of another
+// names from other files, templates): it admits the shapes below, character
+// for character, and fails everything else, a correct configuration of another
 // shape included (a service's health check, a rate limit on /hooks). Traefik's
 // file provider reads every table into one namespace, with the entrypoint's
 // own middlewares in front of each router (review pass 3), so the tables are
@@ -10112,16 +10119,27 @@ checkPathTable();
 //   keys  each table is `http` with routers, middlewares and services alone,
 //       and every router has rule, priority, entryPoints, middlewares and
 //       service alone (Traefik reads keys in any case);
-//   names  every router's middlewares and service are defined in its own
-//       table, noop@internal aside, and none holds `@`;
+//   names  every name a table defines or a router names is lower-case
+//       letters, digits and hyphens (noop@internal aside), so none holds `@`
+//       or the `,` Traefik splits a list on; a router's middlewares are a
+//       list; and they and its service are defined in its own table;
 //   namespace  no router, middleware or service name is defined twice across
 //       the tables, where Traefik would keep one of the two;
 //   entrypoint  each middleware an entrypoint puts in front of every router
-//       (PROXY_SERVICE's TRAEFIK_ENTRYPOINTS_*_HTTP_MIDDLEWARES, each
-//       `<name>@file`) is defined once, as a headers middleware setting
-//       request headers alone, neither of them X-Brain-Forwarder nor a run's id;
+//       (PROXY_SERVICE's TRAEFIK_ENTRYPOINTS_*_HTTP_MIDDLEWARES, the key read
+//       in any case, each `<name>@file`) is defined once, as a headers
+//       middleware with request headers alone, setting neither
+//       X-Brain-Forwarder nor a run's id to anything but "" (deleting them is
+//       allowed);
+//   proxy  PROXY_SERVICE has no `command` or `entrypoint`, whose flags Traefik
+//       would read in place of its environment, and its environment holds
+//       only the keys PROXY_STATIC_ADMITTED lists, spelt as listed, its file
+//       provider's directory the one the tables are mounted in: so no other
+//       provider adds routers no table shows, and path sanitizing, which both
+//       shapes rely on to clean `/./` and `/../` before matching, stays on;
 //   middlewares  every middleware defined is one of three kinds: headers
-//       (customRequestHeaders alone), stripPrefix (prefixes alone), or errors
+//       (customRequestHeaders, customResponseHeaders or both), stripPrefix
+//       (prefixes alone), or errors
 //       answered by noop@internal (status, service, statusRewrites alone), so
 //       none sends a request of its own (forwardAuth, errors to a service)
 //       or rewrites a path otherwise;
@@ -10149,11 +10167,17 @@ const keysOf = (v: unknown) => isMapping(v) ? Object.keys(v).sort().join() : "";
 function admittedMiddleware(m: unknown): boolean {
   if (!isMapping(m)) return false;
   const kind = keysOf(m);
-  if (kind === "headers") return keysOf(m.headers) === "customRequestHeaders" && isMapping((m.headers as Mapping).customRequestHeaders) && Object.values((m.headers as Mapping).customRequestHeaders as Mapping).every((v) => typeof v === "string");
+  if (kind === "headers") {
+    const h = m.headers;
+    const parts = keysOf(h).split(",");
+    return isMapping(h) && parts.length > 0 && parts.every((k) => (k === "customRequestHeaders" || k === "customResponseHeaders") && isMapping(h[k]) && Object.values(h[k] as Mapping).every((v) => typeof v === "string"));
+  }
   if (kind === "stripPrefix") return keysOf(m.stripPrefix) === "prefixes" && Array.isArray((m.stripPrefix as Mapping).prefixes) && ((m.stripPrefix as Mapping).prefixes as unknown[]).every((v) => typeof v === "string");
   if (kind === "errors") return isMapping(m.errors) && Object.keys(m.errors).every((k) => ["status", "service", "statusRewrites"].includes(k)) && m.errors.service === "noop@internal";
   return false;
 }
+/** A name 28c admits in a table: lower-case letters, digits and hyphens, so no `@` and no `,`. */
+const ROUTE_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 /** Where one route table could let a run's id or its input's fetch in from outside, one line each, led by its rule. */
 function apiRouteProblems(file: string, table: string): string[] {
   const out: string[] = [];
@@ -10167,6 +10191,7 @@ function apiRouteProblems(file: string, table: string): string[] {
   const routers = isMapping(http.routers) ? http.routers : {};
   const middlewares = isMapping(http.middlewares) ? http.middlewares : {};
   const services = isMapping(http.services) ? http.services : {};
+  for (const [kind, section] of [["router", routers], ["middleware", middlewares], ["service", services]] as const) for (const name of Object.keys(section)) if (!ROUTE_NAME.test(name)) flag("names", `defines ${kind} ${JSON.stringify(name)}, not lower-case letters, digits and hyphens`);
   for (const [name, m] of Object.entries(middlewares)) if (!admittedMiddleware(m)) flag("middlewares", `middleware ${name} is not a headers middleware, a stripPrefix or an errors middleware answered by noop@internal, each with its own keys alone`);
   const dials = new Map<string, string[]>();
   for (const [name, svc] of Object.entries(services)) {
@@ -10179,10 +10204,11 @@ function apiRouteProblems(file: string, table: string): string[] {
     if (!isMapping(router)) { flag("keys", `router ${name} is not a mapping`); continue; }
     const keys = Object.keys(router).filter((k) => !["rule", "priority", "entryPoints", "middlewares", "service"].includes(k));
     if (keys.length) flag("keys", `router ${name} carries ${keys.join(", ")}`);
+    if (router.middlewares !== undefined && !Array.isArray(router.middlewares)) flag("names", `router ${name}'s middlewares are not a list`);
     const mws = Array.isArray(router.middlewares) ? router.middlewares.map(String) : [];
     const service = String(router.service);
-    for (const m of mws) if (m.includes("@") || !isMapping(middlewares[m])) flag("names", `router ${name} names middleware ${m}, which its own table does not define`);
-    if (service !== "noop@internal" && (service.includes("@") || !dials.has(service))) flag("names", `router ${name} names service ${service}, which its own table does not define`);
+    for (const m of mws) if (!ROUTE_NAME.test(m) || !Object.hasOwn(middlewares, m)) flag("names", `router ${name} names middleware ${JSON.stringify(m)}, which its own table does not define under a name of lower-case letters, digits and hyphens`);
+    if (service !== "noop@internal" && (!ROUTE_NAME.test(service) || !dials.has(service))) flag("names", `router ${name} names service ${JSON.stringify(service)}, which its own table does not define under a name of lower-case letters, digits and hyphens`);
     if (!(dials.get(service) ?? []).includes(API_BACKEND)) continue;
     const headers = (m: string | undefined) => m !== undefined && canonJson(middlewares[m]) === canonJson({ headers: { customRequestHeaders: { "X-Brain-Forwarder": "", [RUN_HEADER_NAME]: "" } } });
     const rule = String(router.rule);
@@ -10208,18 +10234,43 @@ function routeNamespaceProblems(tables: readonly (readonly [file: string, table:
   }
   for (const [key, at] of defined) if (at.length > 1) out.push(`namespace: ${key} is defined in ${at.map((a) => a.file).join(" and ")}, where Traefik keeps one of them`);
   for (const [k, v] of Object.entries(environment)) {
-    if (!/^TRAEFIK_ENTRYPOINTS_[A-Z0-9]+_HTTP_MIDDLEWARES$/.test(k)) continue;
+    if (!/^TRAEFIK_ENTRYPOINTS_[A-Z0-9]+_HTTP_MIDDLEWARES$/.test(k.toUpperCase())) continue;
     for (const ref of v.split(",").map((s) => s.trim())) {
       const name = ref.endsWith("@file") ? ref.slice(0, -"@file".length) : "";
       const at = defined.get(`middlewares.${name}`) ?? [];
       const m = at[0]?.value;
-      const set = isMapping(m) && isMapping(m.headers) && isMapping(m.headers.customRequestHeaders) ? Object.keys(m.headers.customRequestHeaders).map((h) => h.toLowerCase()) : null;
-      if (!name || at.length !== 1 || keysOf(m) !== "headers" || keysOf((m as Mapping).headers) !== "customRequestHeaders" || !set || set.includes("x-brain-forwarder") || set.includes(RUN_HEADER_NAME.toLowerCase())) out.push(`entrypoint: ${k} puts ${ref} in front of every router, which is not one headers middleware of the tables setting request headers alone, neither X-Brain-Forwarder nor ${RUN_HEADER_NAME}`);
+      const set = isMapping(m) && isMapping(m.headers) && isMapping(m.headers.customRequestHeaders) ? Object.entries(m.headers.customRequestHeaders).map(([h, val]) => [h.toLowerCase(), val] as const) : null;
+      const guarded = ["x-brain-forwarder", RUN_HEADER_NAME.toLowerCase()];
+      if (!name || at.length !== 1 || keysOf(m) !== "headers" || keysOf((m as Mapping).headers) !== "customRequestHeaders" || !set || set.some(([h, val]) => guarded.includes(h) && val !== "")) out.push(`entrypoint: ${k} puts ${ref} in front of every router, which is not one headers middleware of the tables with request headers alone, setting neither X-Brain-Forwarder nor ${RUN_HEADER_NAME} but to ""`);
     }
   }
   return out;
 }
-/** [what, the table it starts from, [the text replaced there (once), its replacement]…, the rule it must raise] — each a drift 28c must catch in one table (review passes 1-3). */
+/** Every environment key the proxy may carry, spelt as Traefik's environment reader is given it: a new one is admitted here on purpose (review pass 4). */
+const PROXY_STATIC_ADMITTED = new Set([
+  "TRAEFIK_ENTRYPOINTS_WEB_ADDRESS", "TRAEFIK_ENTRYPOINTS_WEB_PROXYPROTOCOL_TRUSTEDIPS", "TRAEFIK_ENTRYPOINTS_WEB_HTTP_ALIASHEADERSSTRATEGY", "TRAEFIK_ENTRYPOINTS_WEB_HTTP_MIDDLEWARES",
+  "TRAEFIK_ENTRYPOINTS_BREAKGLASS_ADDRESS", "TRAEFIK_ENTRYPOINTS_BREAKGLASS_PROXYPROTOCOL_TRUSTEDIPS", "TRAEFIK_ENTRYPOINTS_BREAKGLASS_HTTP_ALIASHEADERSSTRATEGY",
+  "TRAEFIK_PROVIDERS_FILE_DIRECTORY", "TRAEFIK_ACCESSLOG", "TRAEFIK_ACCESSLOG_FORMAT", "TRAEFIK_ACCESSLOG_FIELDS_QUERYPARAMETERS_DEFAULTMODE", "TRAEFIK_ACCESSLOG_FIELDS_HEADERS_DEFAULTMODE",
+  "TRAEFIK_ACCESSLOG_FIELDS_NAMES_CLIENTUSERNAME", "TRAEFIK_PING", "TRAEFIK_PING_ENTRYPOINT", "TRAEFIK_ENTRYPOINTS_PING_ADDRESS", "TRAEFIK_GLOBAL_CHECKNEWVERSION", "TRAEFIK_GLOBAL_SENDANONYMOUSUSAGE",
+]);
+/** Where the proxy's own settings could change what the tables route, one line each. */
+function proxyStaticProblems(service: Mapping): string[] {
+  const out: string[] = [];
+  for (const k of ["command", "entrypoint"]) if (k in service) out.push(`proxy: the proxy carries \`${k}\`, whose flags Traefik reads in place of its environment`);
+  const env = isMapping(service.environment) ? service.environment : {};
+  for (const k of Object.keys(env)) if (!PROXY_STATIC_ADMITTED.has(k)) out.push(`proxy: the proxy's environment carries ${k}, which PROXY_STATIC_ADMITTED does not list`);
+  if (env.TRAEFIK_PROVIDERS_FILE_DIRECTORY !== "/etc/traefik/dynamic") out.push("proxy: the proxy's file provider does not read /etc/traefik/dynamic, where the tables are mounted");
+  return out;
+}
+/** [what, the change to the proxy's held service, the rule it must raise] — each a drift 28c must catch (review pass 4). */
+const PROXY_STATIC_PROBES: [string, (s: Mapping) => Mapping, string][] = [
+  ["a command whose flags replace the environment", (s) => ({ ...s, command: ["--entrypoints.web.http.middlewares=hooks-strip@file"] }), "proxy"],
+  ["path sanitizing turned off", (s) => ({ ...s, environment: { ...(s.environment as Mapping), TRAEFIK_ENTRYPOINTS_WEB_HTTP_SANITIZEPATH: "false" } }), "proxy"],
+  ["another provider beside the file's", (s) => ({ ...s, environment: { ...(s.environment as Mapping), TRAEFIK_PROVIDERS_HTTP_ENDPOINT: "http://x/" } }), "proxy"],
+  ["the entrypoint's middlewares under another spelling of their key", (s) => ({ ...s, environment: { ...(s.environment as Mapping), TRAEFIK_ENTRYPOINTS_WEB_HTTP_middlewares: "hooks-strip@file" } }), "proxy"],
+  ["the file provider reading another directory", (s) => ({ ...s, environment: { ...(s.environment as Mapping), TRAEFIK_PROVIDERS_FILE_DIRECTORY: "/etc/traefik/other" } }), "proxy"],
+];
+/** [what, the table it starts from, [the text replaced there (once), its replacement]…, the rule it must raise] — each a drift 28c must catch in one table (review passes 1-4). */
 const API_ROUTE_PROBES: [string, string, [string, string][], string][] = [
   ["/api's table not deleting a run's id", API_ROUTE_TABLE, [[`          ${RUN_HEADER_NAME}: ""\n`, ""]], "shapes"],
   ["/hooks' table not deleting the forwarder slot", HOOKS_ROUTE_TABLE, [['          X-Brain-Forwarder: ""\n', ""]], "shapes"],
@@ -10249,6 +10300,10 @@ const API_ROUTE_PROBES: [string, string, [string, string][], string][] = [
   ["a Go template in a rule", HOOKS_ROUTE_TABLE, [["PathPrefix(`/hooks/`)", "Path{{ `Prefix` }}(`/v1/`)"]], "template"],
   ["a second routers key Traefik reads as the same", HOOKS_ROUTE_TABLE, [["  middlewares:\n", "  Routers: {}\n  middlewares:\n"]], "keys"],
   ["a tcp section beside http", HOOKS_ROUTE_TABLE, [["http:\n", "tcp: {}\nhttp:\n"]], "keys"],
+  ["a middleware named with a comma, which Traefik may split into two", HOOKS_ROUTE_TABLE, [["middlewares: [hooks-no-forwarder]", 'middlewares: ["hooks-no-forwarder,hooks-strip"]'], ["    hooks-no-forwarder:\n", '    "hooks-no-forwarder,hooks-strip":\n']], "names"],
+  ["a router's middlewares written as one string", HOOKS_ROUTE_TABLE, [["middlewares: [hooks-no-forwarder]", 'middlewares: "hooks-no-forwarder,hooks-strip"']], "names"],
+  ["a router naming __proto__ as a middleware", GRAFANA_ROUTE_TABLE, [["middlewares: [grafana-absent]", "middlewares: [__proto__]"]], "names"],
+  ["a headers middleware carrying a key beside its custom headers", HOOKS_ROUTE_TABLE, [["      headers:\n", "      headers:\n        sslRedirect: true\n"]], "middlewares"],
 ];
 /** [what, the file in ROUTE_FILES whose table it edits, [the text replaced there (once), its replacement]…, the rule it must raise] — each a drift 28c must catch across the tables (review pass 3). */
 const ROUTE_NAMESPACE_PROBES: [string, string, [string, string][], string][] = [
@@ -10279,6 +10334,14 @@ function checkApiRoutes() {
     const text = edited(table, what, edits);
     if (text !== null) judged(what, want, () => apiRouteProblems("probe", text));
   }
+  for (const p of proxyStaticProblems(PROXY_SERVICE as unknown as Mapping)) fail("deploy/compose.yaml", `${p} — a run's id and the fetch of a run's input are inside the stack only (check 28c, SMD-5497)`);
+  for (const [what, change, want] of PROXY_STATIC_PROBES) judged(what, want, () => proxyStaticProblems(change(PROXY_SERVICE as unknown as Mapping)));
+  judged("an entrypoint's middlewares under a lower-case key, read as Traefik reads it", "entrypoint", () => routeNamespaceProblems(tables, { ...PROXY_SERVICE.environment, TRAEFIK_ENTRYPOINTS_WEB_HTTP_middlewares: "api-strip@file" }));
+  // What 28c must admit (review pass 4): an entrypoint deleting a run's id, and response headers on a router not to the REST core.
+  const deleting = tables.map(([f, tb]) => [f, f === "compose.yaml" ? tb.replace('          X-OB1-Listener: ""\n  services:', `          X-OB1-Listener: ""\n          ${RUN_HEADER_NAME}: ""\n  services:`) : tb] as const);
+  if (deleting.every(([f, tb], i) => tb === tables[i][1]) || routeNamespaceProblems(deleting, PROXY_SERVICE.environment).length) fail(SELF, "check 28c refuses an entrypoint middleware that deletes a run's id, which it admits (its own control)");
+  const hsts = GRAFANA_ROUTE_TABLE.replace("  middlewares:\n", '  middlewares:\n    hsts:\n      headers:\n        customResponseHeaders:\n          Strict-Transport-Security: "max-age=31536000"\n');
+  if (hsts === GRAFANA_ROUTE_TABLE || apiRouteProblems("control", hsts).length) fail(SELF, "check 28c refuses a headers middleware setting response headers, which it admits (its own control)");
   for (const [what, file, edits, want] of ROUTE_NAMESPACE_PROBES) {
     const at = tables.findIndex(([f]) => f === file);
     const text = at < 0 ? null : edited(tables[at][1], what, edits);
@@ -14581,9 +14644,11 @@ checkCiParity();
 //       read only, confined, the file provider alone on the rendered table
 //       mounted read-only, no socket;
 //   table  edge.ts renders the example registry, in each shape, as
-//       EDGE_ROUTE_TABLE: a router by host per brain with the strip of the two
-//       headers a brain's proxy reads from its own and the 404 for a brain
-//       that is down, and a service at the shape's dial host and the brain's
+//       EDGE_ROUTE_TABLE: a router by host per brain, less the fetch of a
+//       run's input (`/api` + RUN_INPUT_PATH, SMD-5497), with the strip of
+//       X-Brain-Forwarder and X-OB1-Legacy-Route, which a brain's proxy reads
+//       from its own, and a run's id (RUN_HEADER), which only the stack
+//       presents, and the 404 for a brain that is down, and a service at the shape's dial host and the brain's
 //       port — nothing else, no comment (Traefik renders the file as a Go
 //       template), and parseRegistry refuses a name or domain that could carry one.
 // That each shape reaches a brain, and the brain no network of the edge's, CI

@@ -356,7 +356,7 @@ Each step is its own PR. The ports run in parallel with handlers (decided 2026-1
    - `coordinator_runs`, a core migration, with `coordinator_run_inputs` beside it (row 15; built, SMD-5500: migration 180, whose triggers hold what a database can of "What a run must hold");
    - the `run` and `coordinate` scopes (built, SMD-5499: `recordedScope` records them with none), a `run` key per plugin, and the dispatch and trigger keys;
    - a run's input kept by the REST core, its fetch answered once per handle, and a new handle for a retry;
-   - `x-brain-run` deleted wherever `x-brain-forwarder` is, with the checker's pins for that stripping extended to it, and the fetch's route left out of the same routes (built, SMD-5497);
+   - `x-brain-run` deleted wherever `x-brain-forwarder` is, with the checker's pins for that stripping extended to it, and the fetch's route kept off the same routes: left out of the `/api` overlay and the edge, and out of reach of the hooks overlay, which keeps its prefix (built, SMD-5497);
    - declarations' call lists (built for operations and hooks, SMD-5498 PR 1), chained runs (the parent column, the depth, admission against the root and the child's own plugin's cap);
    - an implementation kind `workflow` in `plugin-sdk.ts`;
    - the coordinator's dispatch;
