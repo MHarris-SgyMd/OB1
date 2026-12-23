@@ -86,8 +86,8 @@ export async function postCapture(cfg, payload) {
     // A brain that refuses the versions — the map itself (REFUSED_DERIVED_VERSIONS), or a refusal naming the argument
     // — is met by dropping them and posting the summary with its derived_from alone: the versions make its sources
     // exact, the summary is the point (SMD-5645 PR 2). A brain from before the argument refuses nothing: its MCP server
-    // strips the argument unread, and the summary lands with no record and no note. Asked before derived_from's own
-    // rule, whose words match inside the argument's name.
+    // strips the argument unread, and the summary lands with no record and no note. verdictOf reads the
+    // words naming it after every known code and before derived_from's, whose words match inside the argument's name.
     if (v.mend === "versions" && args.derived_from_versions) { notes.push("versions dropped: " + oneLine(text).slice(0, 160)); delete args.derived_from_versions; }
     else if (v.mend === "derived" && args.derived_from) {
       // The POSITIONS the verdict names, dropped exactly (second review pass: a

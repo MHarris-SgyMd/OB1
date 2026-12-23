@@ -177,9 +177,9 @@ const fake = Bun.serve({
         refusedOnce.add(`metadata ${content}`); // keyed apart from [[refuse-derived]]'s, so one capture can be refused on both // a reserved-key clash, or a brain from before the metadata argument: the first call with metadata is refused (prose only, no code, as the real server's is), the retry without it lands
         return err("Refused: `metadata.redactions` is set by the server, not the caller — drop it.", null);
       }
-      // SMD-5645 PR 2: a refusal naming derived_from_versions, coded and in prose alone (no brain from before the argument
-      // sends one: its MCP server strips the argument unread), and the map itself refused, coded — each mended by the
-      // hook dropping the versions.
+      // SMD-5645 PR 2: a refusal naming derived_from_versions, coded, in prose alone and in the SDK's strict-parse
+      // words (no brain from before the argument sends one: its MCP server strips the argument unread), and the map
+      // itself refused, coded — each mended by the hook dropping the versions.
       if (/\[\[refuse-versions\]\]/.test(content) && args.derived_from_versions && !refusedOnce.has(`versions ${content}`)) {
         refusedOnce.add(`versions ${content}`);
         return err("Refused: capture_thought does not take derived_from_versions (an argument this server does not know).", { code: "REFUSED_INPUT", retryable: false });
@@ -7744,8 +7744,9 @@ try {
       && sentOld && JSON.stringify(sentOld.derived_from) === JSON.stringify([uuid(161)]) && !("derived_from_versions" in sentOld),
     `the versions go beside derived_from for its own ids alone (one the payload holds for no source of it not sent); a source a mend drops takes its version, and the map is sent empty beside the sources left, each recorded at its version now (review pass 2: with no map the brain wrote no record); a payload queued before the versions posts as it was (${JSON.stringify([sent1?.derived_from_versions && Object.keys(sent1.derived_from_versions).length, sent2[1]?.derived_from_versions, sent3[1]?.derived_from_versions, sentOld && "derived_from_versions" in sentOld])})`);
 
-  // A brain that refuses the versions: an argument it does not know, or the map coded; each time the summary lands
-  // with derived_from alone, the note saying so. With no derived_from, no versions are sent.
+  // A brain that refuses the versions: an argument it does not know (coded, in prose alone or by the SDK's strict
+  // parse), or the map coded; each time the summary lands with derived_from alone, the note saying so. With no
+  // derived_from, no versions are sent.
   const at4 = received.length;
   const r4 = await postCapture(cfg16, { text: "[[refuse-versions]] summary to a brain refusing the argument", harness: "claude-code", derived_from: [uuid(161)], derived_from_versions: { [uuid(161)]: F("c") } });
   const sent4 = received.slice(at4).map((x) => x.args);
