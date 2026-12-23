@@ -41,9 +41,8 @@ Copy this block into a text editor and fill it in as you go.
 BRAIN STATS DAILY -- CREDENTIAL TRACKER
 --------------------------------------
 
-SUPABASE (from your Open Brain setup)
-  Project URL:           ____________
-  Secret key:            ____________
+FROM YOUR DAEMONIC BRAIN SETUP
+  Postgres URL:          ____________  (DATABASE_URL — for psql)
 
 --------------------------------------
 ```
