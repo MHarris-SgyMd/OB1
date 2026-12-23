@@ -22,7 +22,7 @@
  *
  * Each source's version is the one that stood when the thought named it, read from `thought_audit`: the event
  * that last added the source to the thought's `derived_from` (its capture, or an edit) gives a place in the log's
- * order (050's seq); the first event after it that moved the source's text or key says what stood before it (the
+ * order (seq after 050, the time before it: preSeq); the first event after it that moved the source's text or key says what stood before it (the
  * fingerprint it records, else that of the text it records: decision D's fall-back to the event's own content);
  * with none, the source's version now. The record's own fingerprint is the thought's version at the last of those
  * places, read the same way, so a thought edited since reads `thought_moved`. A thought is left loose, through
@@ -41,7 +41,8 @@
  *   --url URL       the brain (else DATABASE_URL); it needs migration 182
  *   --dry-run       count what it would write, and write nothing
  *   --thought ID    this thought alone
- *   --limit N       at most N thoughts (default all), in id order
+ *   --limit N       write at most N records this run (default all), the first in id order; every thought is
+ *                   still planned and counted, so a run in batches moves past one left loose
  *   --list          a line for each thought: the record it writes, or why it is left loose
  *
  * Exits 0 done, 1 when the brain lacks migration 182 or a record was refused (each named, the rest written), 2 for a
@@ -72,71 +73,96 @@ const ENTRIES_MAX = 200;
 
 type Row = { thought: string; source_id: string; added: string | null; source_fp: string | null; source_now: string | null; thought_fp: string | null };
 type Loose = "no_event" | "undatable" | "too_many";
-type Plan = { thought: string; entries: { source_id: string; source_fingerprint: string; earlier: boolean }[]; fingerprint: string } | { thought: string; loose: Loose };
+/** A source dated at its version now (`current`), at one before it (`earlier`), or one that no longer stands (`gone`: deleted or forgotten since). */
+type Dated = "current" | "earlier" | "gone";
+type Plan = { thought: string; entries: { source_id: string; source_fingerprint: string; dated: Dated }[]; fingerprint: string } | { thought: string; loose: Loose };
+
+/**
+ * The log's order (review pass 1). 050's seq is the order rows were written in, exact for rows written after 050;
+ * the rows before it took theirs at the ALTER in heap order, which 046's backfill and VACUUM had moved, so 050 says
+ * to read those by created_at first and seq as the tie-break. Every row before 050 was written before every row
+ * after it (the ALTER rewrote the table under ACCESS EXCLUSIVE). So an event's place is (after 050, its time where
+ * it is from before 050, its seq): created_at, a transaction's start, is never compared across 050's line, and
+ * after it seq alone decides (a transaction that starts before another's capture can write its edit after it).
+ * `pre` is the highest seq a row from before 050 holds: those written before the ledger says 050 was applied. A
+ * brain with no ledger, or none naming 050, reads 0, every row by seq.
+ */
+async function preSeq(q: SQL): Promise<string> {
+  const [{ ledger }] = (await q`SELECT to_regclass('schema_migrations') IS NOT NULL AS ledger`) as { ledger: boolean }[];
+  if (!ledger) return "0";
+  const [{ pre }] = (await q`
+    SELECT COALESCE(max(a.seq), 0)::text AS pre FROM thought_audit a
+     WHERE a.created_at < (SELECT min(m.applied_at) FROM schema_migrations m WHERE m.name LIKE '050\\_%')`) as { pre: string }[];
+  return pre;
+}
 
 /**
  * Each thought's sources and their versions, as one query: the thoughts `thought_support_entries` lists through
  * derived_from (a thought with a standing record is listed through the record: 173's rule), `only` alone where
- * given. `added` is the seq of the thought's last event that added the source to its derived_from; `source_fp` the
- * version that stood there; `source_now` the source's version now (null for one no longer standing); `thought_fp`
- * the thought's own version at its last `added`. A null `added` or version is one nothing dates.
+ * given. `added` is the seq of the thought's last event, in the log's order (preSeq), that added the source to its
+ * derived_from; `source_fp` the version that stood there; `source_now` the source's version now (null for one no
+ * longer standing); `thought_fp` the thought's own version at its last `added`. A null `added` or version is one
+ * nothing dates.
  */
-async function planRows(q: SQL, only: string | null, max: number): Promise<Row[]> {
+async function planRows(q: SQL, only: string | null, pre: string): Promise<Row[]> {
   return await q`
-    WITH d AS (
-      SELECT DISTINCT e.thought_id AS id
+    WITH s AS (
+      SELECT DISTINCT e.thought_id AS thought, e.source_id
         FROM thought_support_entries e
-       WHERE e.origin = 'derived_from' AND (${only}::uuid IS NULL OR e.thought_id = ${only}::uuid)
-       ORDER BY 1
-       LIMIT ${max || null}::bigint),
-    s AS (
-      SELECT DISTINCT d.id AS thought, e.source_id
-        FROM d JOIN thought_support_entries e ON e.thought_id = d.id AND e.origin = 'derived_from'),
+       WHERE e.origin = 'derived_from' AND (${only}::uuid IS NULL OR e.thought_id = ${only}::uuid)),
     ad AS (
-      SELECT s.thought, s.source_id,
-             (SELECT a.seq FROM thought_audit a
-               WHERE a.thought_id = s.thought
-                 AND CASE WHEN a.action = 'capture' AND jsonb_typeof(a.diff->'derived_from') = 'array'
-                            THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(a.diff->'derived_from') x WHERE lower(x) = s.source_id::text)
-                          WHEN a.action = 'update' AND jsonb_typeof(a.diff->'derived_from'->'after') = 'array'
-                            THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(a.diff->'derived_from'->'after') x WHERE lower(x) = s.source_id::text)
-                             AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(
-                                               CASE WHEN jsonb_typeof(a.diff->'derived_from'->'before') = 'array' THEN a.diff->'derived_from'->'before' ELSE '[]'::jsonb END) x
-                                              WHERE lower(x) = s.source_id::text)
-                          ELSE false END
-               ORDER BY a.seq DESC LIMIT 1) AS added
-        FROM s),
-    last AS (SELECT ad.thought, max(ad.added) AS at FROM ad GROUP BY ad.thought)
+      SELECT s.thought, s.source_id, x.seq AS added, x.post, x.at
+        FROM s
+        LEFT JOIN LATERAL (
+          SELECT a.seq, a.seq > ${pre}::bigint AS post, CASE WHEN a.seq > ${pre}::bigint THEN '-infinity'::timestamptz ELSE a.created_at END AS at
+            FROM thought_audit a
+           WHERE a.thought_id = s.thought
+             AND CASE WHEN a.action = 'capture' AND jsonb_typeof(a.diff->'derived_from') = 'array'
+                        THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(a.diff->'derived_from') x WHERE lower(x) = s.source_id::text)
+                      WHEN a.action = 'update' AND jsonb_typeof(a.diff->'derived_from'->'after') = 'array'
+                        THEN EXISTS (SELECT 1 FROM jsonb_array_elements_text(a.diff->'derived_from'->'after') x WHERE lower(x) = s.source_id::text)
+                         AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(
+                                           CASE WHEN jsonb_typeof(a.diff->'derived_from'->'before') = 'array' THEN a.diff->'derived_from'->'before' ELSE '[]'::jsonb END) x
+                                          WHERE lower(x) = s.source_id::text)
+                      ELSE false END
+           ORDER BY 2 DESC, 3 DESC, 1 DESC LIMIT 1) x ON true),
+    last AS (
+      SELECT DISTINCT ON (ad.thought) ad.thought, ad.added, ad.post, ad.at
+        FROM ad ORDER BY ad.thought, ad.added IS NULL, ad.post DESC, ad.at DESC, ad.added DESC)
     SELECT ad.thought::text AS thought, ad.source_id::text AS source_id, ad.added::text AS added,
            CASE WHEN ad.added IS NULL THEN NULL WHEN sv.seq IS NOT NULL THEN sv.fp ELSE sn.fp END AS source_fp,
            sn.fp AS source_now,
-           CASE WHEN last.at IS NULL THEN NULL WHEN tv.seq IS NOT NULL THEN tv.fp ELSE tn.fp END AS thought_fp
+           CASE WHEN last.added IS NULL THEN NULL WHEN tv.seq IS NOT NULL THEN tv.fp ELSE tn.fp END AS thought_fp
       FROM ad
       JOIN last ON last.thought = ad.thought
       -- The version standing at a place in the log: the first event after it that moved the text or the key (an
       -- edit, or the delete) says what stood before it, and where that event can't (a forget redacted the text it
       -- would be read from) there is none, never the version now. With no such event, the version now.
       LEFT JOIN LATERAL (
-        SELECT a.seq, CASE WHEN a.action = 'update'
+        SELECT a.seq, a.seq > ${pre}::bigint AS post, CASE WHEN a.seq > ${pre}::bigint THEN '-infinity'::timestamptz ELSE a.created_at END AS at,
+               CASE WHEN a.action = 'update'
                              THEN COALESCE(a.diff->'content_fingerprint'->>'before',
                                            CASE WHEN a.redacted_at IS NULL AND a.diff ? 'content' THEN content_fingerprint_of(a.diff->'content'->>'before') END,
                                            CASE WHEN NOT a.diff ? 'content' THEN a.diff->'content_fingerprint'->>'after' END)
                            WHEN a.redacted_at IS NULL THEN content_fingerprint_of(a.diff->>'previous_content') END AS fp
           FROM thought_audit a
-         WHERE a.thought_id = ad.source_id AND a.seq > ad.added
+         WHERE a.thought_id = ad.source_id
+           AND (a.seq > ${pre}::bigint, CASE WHEN a.seq > ${pre}::bigint THEN '-infinity'::timestamptz ELSE a.created_at END, a.seq) > (ad.post, ad.at, ad.added)
            AND (a.action = 'delete' OR (a.action = 'update' AND (a.diff ? 'content' OR a.diff ? 'content_fingerprint')))
-         ORDER BY a.seq LIMIT 1) sv ON true
+         ORDER BY 2, 3, 1 LIMIT 1) sv ON ad.added IS NOT NULL
       LEFT JOIN LATERAL (SELECT COALESCE(t.content_fingerprint, content_fingerprint_of(t.content)) AS fp FROM thoughts t WHERE t.id = ad.source_id) sn ON true
       LEFT JOIN LATERAL (
-        SELECT a.seq, CASE WHEN a.action = 'update'
+        SELECT a.seq, a.seq > ${pre}::bigint AS post, CASE WHEN a.seq > ${pre}::bigint THEN '-infinity'::timestamptz ELSE a.created_at END AS at,
+               CASE WHEN a.action = 'update'
                              THEN COALESCE(a.diff->'content_fingerprint'->>'before',
                                            CASE WHEN a.redacted_at IS NULL AND a.diff ? 'content' THEN content_fingerprint_of(a.diff->'content'->>'before') END,
                                            CASE WHEN NOT a.diff ? 'content' THEN a.diff->'content_fingerprint'->>'after' END)
                            WHEN a.redacted_at IS NULL THEN content_fingerprint_of(a.diff->>'previous_content') END AS fp
           FROM thought_audit a
-         WHERE a.thought_id = ad.thought AND a.seq > last.at
+         WHERE a.thought_id = ad.thought
+           AND (a.seq > ${pre}::bigint, CASE WHEN a.seq > ${pre}::bigint THEN '-infinity'::timestamptz ELSE a.created_at END, a.seq) > (last.post, last.at, last.added)
            AND (a.action = 'delete' OR (a.action = 'update' AND (a.diff ? 'content' OR a.diff ? 'content_fingerprint')))
-         ORDER BY a.seq LIMIT 1) tv ON true
+         ORDER BY 2, 3, 1 LIMIT 1) tv ON last.added IS NOT NULL
       LEFT JOIN LATERAL (SELECT COALESCE(t.content_fingerprint, content_fingerprint_of(t.content)) AS fp FROM thoughts t WHERE t.id = ad.thought) tn ON true
      ORDER BY ad.thought, ad.source_id` as Row[];
 }
@@ -152,7 +178,7 @@ function plans(rows: Row[]): Plan[] {
     if (!fingerprint || rs.some((r) => !r.source_fp)) return { thought, loose: "undatable" };
     return {
       thought, fingerprint,
-      entries: rs.map((r) => ({ source_id: r.source_id, source_fingerprint: r.source_fp!, earlier: r.source_now !== r.source_fp })),
+      entries: rs.map((r) => ({ source_id: r.source_id, source_fingerprint: r.source_fp!, dated: r.source_now === null ? "gone" : r.source_now === r.source_fp ? "current" : "earlier" })),
     };
   });
 }
@@ -176,23 +202,27 @@ function payloadOf(p: Extract<Plan, { entries: unknown }>, writer: unknown): Rec
   };
 }
 
-type Written = "written" | "recorded" | "loose" | "gone";
+type Written = "written" | "recorded" | "emptied" | "loose" | "gone";
 
 /**
  * One thought's record, in a transaction of its own: record_support's advisory lock, then the thought's row (KEY
  * SHARE, as record_support takes it), then the plan read again, so a record written since the first read (the
  * server's, another run's) is seen and left as it is. A record that appears after this read is the unique index's
- * refusal, said as `recorded` too. The validator's refusal raises, for the caller to name.
+ * refusal, said as `recorded` too; a thought whose derived_from lists no source by then is `emptied`. The validator's
+ * refusal raises, for the caller to name.
  */
-async function writeOne(sql: SQL, thought: string): Promise<Written> {
+async function writeOne(sql: SQL, thought: string, pre: string): Promise<Written> {
   return await sql.begin(async (txn) => {
     const tx = txn as unknown as SQL;
     await tx`SELECT set_config('ob1.actor', ${JSON.stringify(ACTOR)}, true)`;
     await tx`SELECT pg_advisory_xact_lock(hashtext('ob1:supersession-review'))`;
     const held = (await tx`SELECT 1 FROM thoughts WHERE id = ${thought}::uuid FOR KEY SHARE`) as unknown[];
     if (held.length === 0) return "gone";
-    const [p] = plans(await planRows(tx, thought, 0));
-    if (!p) return "recorded";
+    const [p] = plans(await planRows(tx, thought, pre));
+    if (!p) {
+      const standing = (await tx`SELECT 1 FROM thought_facets WHERE thought_id = ${thought}::uuid AND kind = 'support' AND valid_until IS NULL AND superseded_by IS NULL`) as unknown[];
+      return standing.length ? "recorded" : "emptied";
+    }
     if ("loose" in p) return "loose";
     const [{ writer }] = (await tx`
       SELECT jsonb_strip_nulls(jsonb_build_object('name', m.name, 'agent_id', m.agent_id, 'kind', m.kind, 'trust', m.trust, 'scope', m.scope)) AS writer
@@ -222,20 +252,21 @@ try {
     process.exit(1);
   }
 
-  const planned = plans(await planRows(sql, one, limit));
+  const pre = await preSeq(sql);
+  const planned = plans(await planRows(sql, one, pre));
   const toWrite = planned.filter((p): p is Extract<Plan, { entries: unknown }> => "entries" in p);
   const loose = new Map<Loose, number>();
   for (const p of planned) if ("loose" in p) loose.set(p.loose, (loose.get(p.loose) ?? 0) + 1);
   const entries = toWrite.reduce((n, p) => n + p.entries.length, 0);
-  const earlier = toWrite.reduce((n, p) => n + p.entries.filter((e) => e.earlier).length, 0);
+  const dated = (d: Dated) => toWrite.reduce((n, p) => n + p.entries.filter((e) => e.dated === d).length, 0);
   const looseCount = planned.length - toWrite.length;
   const looseWords = (Object.keys(LOOSE_WORDS) as Loose[]).filter((k) => loose.get(k)).map((k) => `${loose.get(k)} ${LOOSE_WORDS[k]}`).join(", ");
-  console.log(`${planned.length} derived thought${planned.length === 1 ? "" : "s"} with no support record: ${toWrite.length} to record (${sources(entries)}, ${earlier} at a version before the one they hold now), ${looseCount} left loose${looseWords ? ` (${looseWords})` : ""}`);
+  console.log(`${planned.length} derived thought${planned.length === 1 ? "" : "s"} with no support record: ${toWrite.length} to record (${sources(entries)}: ${dated("earlier")} at a version before the one they hold now, ${dated("gone")} no longer standing), ${looseCount} left loose${looseWords ? ` (${looseWords})` : ""}`);
   if (list) {
     for (const p of planned) {
       console.log("loose" in p
         ? `${p.thought}: left loose, ${LOOSE_WORDS[p.loose]}`
-        : `${p.thought}: ${sources(p.entries.length)}, at ${p.fingerprint.slice(0, 12)}: ${p.entries.map((e) => `${e.source_id} at ${e.source_fingerprint.slice(0, 12)}${e.earlier ? " (earlier)" : ""}`).join(", ")}`);
+        : `${p.thought}: ${sources(p.entries.length)}, at ${p.fingerprint.slice(0, 12)}: ${p.entries.map((e) => `${e.source_id} at ${e.source_fingerprint.slice(0, 12)}${e.dated === "current" ? "" : ` (${e.dated})`}`).join(", ")}`);
     }
   }
   if (dryRun) {
@@ -243,17 +274,21 @@ try {
     process.exit(0);
   }
 
-  const outcome = { written: 0, recorded: 0, loose: 0, gone: 0 };
+  // --limit bounds the records this run writes, not the thoughts it plans (review pass 1: limiting the plan took
+  // the same first thoughts each run, and where those stayed loose a run in batches never moved on).
+  const batch = limit ? toWrite.slice(0, limit) : toWrite;
+  if (batch.length < toWrite.length) console.log(`--limit ${limit}: writing the first ${batch.length} of the ${toWrite.length}, in id order`);
+  const outcome = { written: 0, recorded: 0, emptied: 0, loose: 0, gone: 0 };
   let failed = 0;
-  for (const p of toWrite) {
+  for (const p of batch) {
     try {
-      outcome[await writeOne(sql, p.thought)]++;
+      outcome[await writeOne(sql, p.thought, pre)]++;
     } catch (e) {
       failed++;
       console.error(`thought ${p.thought}: not recorded: ${(e as Error)?.message ?? e}`);
     }
   }
-  console.log(`recorded ${outcome.written}; ${outcome.recorded} had a record by then, ${outcome.loose} were left loose and ${outcome.gone} were gone by then${failed ? `; ${failed} refused (named above)` : ""}`);
+  console.log(`recorded ${outcome.written}; by then ${outcome.recorded} had a record, ${outcome.emptied} listed no source, ${outcome.loose} were left loose and ${outcome.gone} were gone${failed ? `; ${failed} refused (named above)` : ""}`);
   process.exit(failed ? 1 : 0);
 } finally {
   await sql.close();

@@ -2932,16 +2932,16 @@ test-schema [165].
 `backfill-support.ts` (SMD-5645 PR 3) writes a support record for each derived
 thought that has none, at the versions its sources had when it named them, so
 `thought_impact` reads it exact rather than loose. Its sources are the ones
-`thought_support_entries` lists for it, each in no set, relation
-`derived_from`, coverage `unknown`, marked backfilled (writer
-`backfill-support`, recipe `{model: "backfill", prompt_version:
-"backfill-support/1"}`). A source's version is read from `thought_audit`: the
-event that last added it to the thought's `derived_from` gives a place in the
-log's order (`seq`), and the source's first later event that moved its text or
-key gives the version before it (the fingerprint it records, else that of the
-text it records), or, with none, the version now. A thought nothing dates (a
-forget redacted the text a version would be read from, or no event adds a
-source) is left loose and counted. It writes the facet itself, since
+`thought_support_entries` lists for it, each in no set, relation `derived_from`,
+coverage `unknown`, marked backfilled (writer `backfill-support`, recipe
+`{model: "backfill", prompt_version: "backfill-support/1"}`). A source's version
+is read from `thought_audit`: the event that last added it to the thought's
+`derived_from` gives a place in the log's order (`seq` after 050; before it, the
+time and then `seq`, as 050 says), and the source's first later event that moved
+its text or key gives the version before it (the fingerprint it records, else
+that of the text it records), or, with none, the version now. A thought nothing
+dates (a forget redacted the text a version would be read from, or no event adds
+a source) is left loose and counted. It writes the facet itself, since
 `record_support` refuses a source's earlier version (`SOURCE_MOVED`): a
 transaction a thought, under `record_support`'s advisory lock, leaving a record
 written meanwhile as it is. Board-sync's dated sections are recorded too, and
@@ -2953,7 +2953,8 @@ bun backfill-support.ts --url … --dry-run --list   # what it would write, a li
 bun backfill-support.ts --url …                    # writes them
 ```
 
-A second run takes only the thoughts still without a record. test-rest-sql [49].
+A second run takes only the thoughts still without a record; `--limit N` writes at
+most N records a run, every thought still planned and counted. test-rest-sql [49].
 
 Migration 173 adds support records for derived thoughts (SMD-3896 PR 1;
 [docs/support-records.md](../docs/support-records.md)). A thought's sources were a
