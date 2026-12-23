@@ -2,8 +2,8 @@
  * workflow-rules.ts — what a plugin's n8n workflow is held to (SMD-5502).
  *
  * A plugin may ship workflows, `plugins/<name>/workflows/*.json`, which n8n
- * runs for the brain's coordinator (docs/brain-coordinator.md, "What n8n runs
- * with"). The network does not bound them: n8n shares `egress` with the model
+ * is to run for the brain's coordinator (docs/brain-coordinator.md, "What n8n
+ * runs with"). The network does not bound them: n8n shares `egress` with the model
  * servers. These rules do, read from the workflow's JSON alone. Check 31
  * (scripts/check-consistency.ts) reads every workflow file against them, and
  * provisioning is to read them before it loads one (SMD-5502's second PR).
@@ -27,13 +27,17 @@
  *  10. every HTTP Request node credentialed, with a literal host, and every
  *      brain call made with the `run` credential to `http://api:8000`;
  *  11. the trigger's header auth set, and its answer the last node's.
- * A problem numbered 0 is the file's shape: what the rules cannot be read from.
+ * A problem numbered 0 is the file's shape, which stands for what belongs to
+ * no one rule: a file the rules cannot be read from, a key they do not read,
+ * a disabled node, two files that collide.
  *
- * A setting the rules do not read is refused, not passed over: the file, a
- * workflow's settings, a node, the trigger's settings and an HTTP Request
- * node's settings and options each hold the keys listed below and no other.
- * n8n gains settings with each release, and one these rules never heard of
- * must fail a push, not slip by.
+ * A key the rules do not read is refused, not passed over, at the places
+ * they read: the file, a workflow's settings, a node, the trigger's
+ * parameters and an HTTP Request node's parameters, options and response
+ * options each hold the keys listed below and no other. n8n gains settings
+ * with each release, and one these rules never heard of must fail there, not
+ * slip by. What sits under an allowed key, and the parameters of the nodes
+ * that only shape items, are not read unless a rule says so.
  *
  * What a rule reads of a node depends on the node's version, so the two nodes
  * the rules read closely are held to the versions they were read on (n8n
@@ -48,8 +52,10 @@
  * Pure: no file, no network, no environment.
  */
 
-/** The REST core as a workflow names it: its service name on `egress` and its port. */
-export const BRAIN_ORIGIN = "http://api:8000";
+/** The REST core's service name on `egress`, which a brain call's host is. */
+export const BRAIN_HOST = "api";
+/** The REST core as a workflow names it: that host and its port. */
+export const BRAIN_ORIGIN = `http://${BRAIN_HOST}:8000`;
 /** The fetch of a run's input, under the REST core. The route is the REST core's to name (SMD-5497's RUN_INPUT_PATH in server-portable/rest/app.ts): check 31 fails if that file declares another. */
 export const RUN_INPUT_PATH = "/v1/run-input";
 /** The one field of the trigger's body a workflow reads, and the fetch's one body field. */
@@ -71,8 +77,9 @@ export const READ_VERSIONS: Readonly<Record<string, number>> = { [WEBHOOK]: 2, [
 
 /**
  * Rule 9's allowlist: the trigger, the one node that calls out, and nodes
- * that shape or route items in memory. In n8n 2.40.6 none of them runs code
- * of its own, calls out or makes a file (read from each node's source). Sort
+ * that shape or route items in memory. In n8n 2.40.6 none of those runs
+ * code of the workflow's, calls out or makes a file (a search of each one's
+ * source). Sort
  * is left off because its Code type runs JavaScript, and Stop and Error
  * because n8n writes its message, with whatever an expression put in it, to
  * its event log file (measured on 2.40.6). A node joins by a reviewed change
@@ -118,17 +125,29 @@ const HTTP_OPTION_WHY: Readonly<Record<string, string>> = {
 const GENERIC_AUTH_TYPES = ["httpBasicAuth", "httpBearerAuth", "httpDigestAuth", "httpHeaderAuth", "httpQueryAuth", "httpCustomAuth", "httpTemplatedCustomAuth", "oAuth1Api", "oAuth2Api"];
 /**
  * The `$` names an expression may use after the fetch: the node's own input,
- * its place in the run, a clock, and helpers that reach nothing. Beside them
- * a node is named as `$('Its name')`. Every other name n8n gives an
- * expression is refused: `$node`, `$items`, `$item`, `$getPairedItem` and
- * `$evaluateExpression` are its ways to any node's data, the trigger's among
- * them (run on 2.40.6: `$node`, `$items` and `$item(0)[…]` with a name put
- * together each read it; the other two failed as they were tried), and
- * `$execution`, `$env`, `$secrets` and `$vars` reach what a run keeps or
- * n8n's own secrets.
+ * its place in the run, a clock, and helpers. Beside them a node is named as
+ * `$('Its name')`. No other `$` name is taken: `$node`, `$items`, `$item`,
+ * `$getPairedItem` and `$evaluateExpression` are n8n's ways to any node's
+ * data, the trigger's among them (run on 2.40.6: `$node`, `$items` and
+ * `$item(0)[…]` each read it), and `$execution`, `$env`, `$secrets` and
+ * `$vars` reach what a run keeps or n8n's own secrets.
  */
 export const EXPRESSION_NAMES = ["$json", "$input", "$itemIndex", "$runIndex", "$now", "$today", "$if", "$ifEmpty", "$max", "$min", "$jmespath"];
-/** The names refused under a rule of their own, each with why. Any other name off the list is rule 4's. */
+/** The words an expression may use: the language's literals, and four of its operators that are spelled as words. */
+export const EXPRESSION_WORDS = ["true", "false", "null", "undefined", "typeof", "new", "instanceof", "in"];
+/** Of those, the operators: a `/` after one would begin a pattern, not divide. */
+const OPERATOR_WORDS = ["typeof", "new", "instanceof", "in"];
+/** The globals an expression may name: values and makers of values. None hands back a workflow's data, runs text as code or calls out. */
+export const EXPRESSION_GLOBALS = ["Math", "JSON", "Object", "Array", "String", "Number", "Boolean", "Date", "DateTime", "RegExp", "parseInt", "parseFloat", "isNaN", "isFinite", "encodeURIComponent", "decodeURIComponent", "Infinity", "NaN"];
+/**
+ * The names an arrow function's parameter may take. Any free name in an
+ * expression is looked up on n8n's data object, and each of these is nothing
+ * there (run on 2.40.6), so one read where no arrow gives it a value is
+ * `undefined`. That is why a parameter is not any name: a list needs no
+ * reading of which arrow a name belongs to.
+ */
+export const EXPRESSION_PARAMETERS = ["a", "b", "i", "x", "it", "item", "key", "value", "acc", "entry", "index", "row", "el"];
+/** The names refused under a rule of their own, each with why. Any other name off the lists is rule 4's. */
 const NAME_WHY: Readonly<Record<string, [number, string]>> = {
   $execution: [1, "through which a workflow can set data n8n keeps with the run"],
   $env: [8, "n8n's own environment: what a workflow holds of a secret is its credentials, each pinned to its host"],
@@ -163,7 +182,7 @@ export const problemText = (p: WorkflowProblem) => `${p.where}: ${p.what} (${p.r
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const object = (v: unknown): Record<string, unknown> => (isObject(v) ? v : {});
-const show = (v: unknown) => (v === undefined ? "nothing" : JSON.stringify(v));
+const show = (v: unknown): string => { if (v === undefined) return "nothing"; try { return JSON.stringify(v) ?? String(v); } catch { return String(v); } };
 const strangers = (v: unknown, known: readonly string[]) => Object.keys(object(v)).filter((k) => !known.includes(k));
 
 /** Every expression under a value: n8n evaluates a string parameter that begins with `=`, and no other. */
@@ -205,29 +224,118 @@ function literalOrigin(url: unknown): { scheme: string; host: string; port: stri
 /** The handle read from the trigger's body, and nothing else. */
 const HANDLE_EXPRESSION = new RegExp(`^=\\{\\{\\s*\\$json\\.body\\.${HANDLE_FIELD}\\s*\\}\\}$`);
 
+/** One token of an expression's code: a name, a quoted string, a number, or one mark of punctuation. */
+type Token = { kind: "name" | "string" | "number" | "mark"; text: string };
+
 /**
- * What one expression of a node after the fetch may not hold, as the rule it
- * breaks and why, or undefined. Every `$` in it either begins a name on
- * EXPRESSION_NAMES or names a node as `$('Its name')`, with a plain quoted
- * name that is not the trigger's. So a `$` in text, in a pattern or in a
- * template literal is refused too: loud, and answered by writing it `\x24`.
- * A `\u` escape is refused, since a name can be spelled with one and no `$`.
- * Best effort all the same (the record's word for rule 4): expressions are
- * code, and this reads their text.
+ * The tokens of one `{{ }}` part's code, or why it cannot be read. A quoted
+ * string is one token, whatever it holds. What would need more than a reading
+ * of tokens to tell code from text is refused: a template literal (its `${}`
+ * holds code), a comment, and a pattern written between slashes, which may
+ * hold a quote. A `/` is taken as division only where the language can read
+ * it no other way: after a number, a string, a name that is not an operator,
+ * `)` or `]`. Anything outside a string that is not ASCII, and any backslash
+ * there, is refused, since a name can be spelled with either.
+ */
+function tokensOf(code: string): Token[] | string {
+  const out: Token[] = [];
+  for (let i = 0; i < code.length;) {
+    const c = code[i];
+    if (/\s/.test(c)) { i++; continue; }
+    if (c === "'" || c === '"') {
+      let j = i + 1;
+      for (; j < code.length && code[j] !== c; j++) {
+        if (code[j] === "\\") j++;
+        else if (code[j] === "\n" || code[j] === "\r") return "holds a string that runs past the end of its line";
+      }
+      if (j >= code.length) return "holds a string that does not end";
+      out.push({ kind: "string", text: code.slice(i, j + 1) });
+      i = j + 1;
+    } else if (/[0-9]/.test(c)) {
+      // A number and whatever is written on to it: figures, a point, an exponent's or a base's letters, a member read straight off it.
+      let j = i + 1;
+      while (j < code.length && /[A-Za-z0-9_.]/.test(code[j])) j++;
+      out.push({ kind: "number", text: code.slice(i, j) });
+      i = j;
+    } else if (/[A-Za-z_$]/.test(c)) {
+      let j = i + 1;
+      while (j < code.length && /[A-Za-z0-9_$]/.test(code[j])) j++;
+      out.push({ kind: "name", text: code.slice(i, j) });
+      i = j;
+    } else if (c === "`") return "holds a template literal, whose ${…} is code this read does not follow: join text with +";
+    else if (c === "\\") return "holds a backslash outside a string, by which a name can be spelled";
+    else if (c < " " || c > "~") return `holds ${show(c)} outside a string, a character these rules do not read there`;
+    else if (c === "/") {
+      if (code[i + 1] === "/" || code[i + 1] === "*") return "holds a comment";
+      const before = out.at(-1);
+      const divides = before !== undefined && (before.kind === "number" || before.kind === "string" || (before.kind === "name" && !OPERATOR_WORDS.includes(before.text)) || (before.kind === "mark" && (before.text === ")" || before.text === "]")));
+      if (!divides) return "holds a pattern written between slashes, which this read cannot tell from code: write it new RegExp('…')";
+      out.push({ kind: "mark", text: c });
+      i++;
+    } else {
+      const mark = code.startsWith("...", i) ? "..." : c;
+      out.push({ kind: "mark", text: mark });
+      i += mark.length;
+    }
+  }
+  return out;
+}
+
+/**
+ * What one `{{ }}` part's code may not hold, as the rule it breaks and why,
+ * or undefined. n8n looks up every free name of an expression on its data
+ * object, which answers to more than the `$` names: a bare `valueOf()` hands
+ * back the whole object, and with it every node's data (run on 2.40.6). So
+ * every name is read, not only those that begin with `$`. A name after a dot
+ * reaches only what stands before the dot, and an object's key is no read at
+ * all; any other name is free, and is one of EXPRESSION_NAMES, EXPRESSION_WORDS,
+ * EXPRESSION_GLOBALS or EXPRESSION_PARAMETERS, or the `$` of `$('A node's
+ * name')` with a plain quoted name that is not the trigger's.
+ */
+function codeProblem(code: string, trigger: string | undefined): [number, string] | undefined {
+  const read = tokensOf(code);
+  if (typeof read === "string") return [4, read];
+  const mark = (t: Token | undefined, text: string) => t !== undefined && t.kind === "mark" && t.text === text;
+  for (const [i, t] of read.entries()) {
+    if (t.kind !== "name") continue;
+    const before = read[i - 1], after = read[i + 1];
+    if (mark(before, ".")) continue;
+    if ((mark(before, "{") || mark(before, ",")) && mark(after, ":")) continue;
+    if (t.text === "$") {
+      const name = read[i + 2];
+      if (!mark(after, "(") || name === undefined || name.kind !== "string" || !mark(read[i + 3], ")") || name.text.includes("\\") || name.text.length < 3) return [4, "holds a `$` that does not name a node as $('Its name'), with a plain quoted name and nothing else between the brackets"];
+      if (trigger !== undefined && name.text.slice(1, -1) === trigger) return [4, `names the trigger's node (${show(trigger)})`];
+      continue;
+    }
+    if (EXPRESSION_NAMES.includes(t.text) || EXPRESSION_WORDS.includes(t.text) || EXPRESSION_GLOBALS.includes(t.text) || EXPRESSION_PARAMETERS.includes(t.text)) continue;
+    if (Object.hasOwn(NAME_WHY, t.text)) return [NAME_WHY[t.text][0], `uses ${t.text}, ${NAME_WHY[t.text][1]}`];
+    return [4, `uses the name ${t.text}, which is not one an expression may use: a name that stands neither after a dot nor as an object's key is on a list (plugins/README.md, "Names in an expression" and the two rows after it), and an arrow function's parameter is one of ${EXPRESSION_PARAMETERS.join(", ")}`];
+  }
+  return undefined;
+}
+
+/**
+ * What one expression of a node after the fetch may not hold: its text is
+ * literal but for its `{{ }}` parts, and each part's code is read by
+ * codeProblem. A part runs from `{{` to the first `}}` after it; a `{{` or a
+ * `}}` left over outside the parts is refused, since n8n might end a part
+ * elsewhere than this read does. Rule 4 is still the record's best effort:
+ * this reads names, and n8n's own sandbox is what holds code that reaches for
+ * more by other means.
  */
 function expressionProblem(expression: string, trigger: string | undefined): [number, string] | undefined {
-  if (expression.includes("\\u")) return [4, "holds a \\u escape, by which a name can be spelled without its `$`"];
-  for (const m of expression.matchAll(/\$([A-Za-z_][A-Za-z0-9_]*)?/g)) {
+  const text = expression.slice(1);
+  const outside: string[] = [];
+  let from = 0;
+  for (const m of text.matchAll(/\{\{([\s\S]*?)\}\}/g)) {
     const at = m.index ?? 0;
-    if (m[1] !== undefined) {
-      if (EXPRESSION_NAMES.includes(m[0])) continue;
-      if (Object.hasOwn(NAME_WHY, m[0])) return [NAME_WHY[m[0]][0], `uses ${m[0]}, ${NAME_WHY[m[0]][1]}`];
-      return [4, `uses ${m[0]}, which is not a name an expression may use here (${EXPRESSION_NAMES.join(", ")}, or $('A node's name'))`];
-    }
-    const named = /^\$\s*\(\s*(?:'([^'\\]*)'|"([^"\\]*)")\s*\)/.exec(expression.slice(at));
-    if (!named) return [4, `holds a \`$\` that neither begins a name nor names a node as $('Its name') (${expression.slice(at, at + 40)}…): in text or a pattern, write it \\x24`];
-    if (trigger !== undefined && (named[1] ?? named[2]) === trigger) return [4, `names the trigger's node (${show(trigger)})`];
+    outside.push(text.slice(from, at));
+    from = at + m[0].length;
+    const why = codeProblem(m[1], trigger);
+    if (why) return why;
   }
+  outside.push(text.slice(from));
+  if (outside.some((t) => t.includes("{{") || t.includes("}}"))) return [4, "holds {{ or }} outside a {{ … }} part, so where its code ends cannot be read: in JSON text, put a space between two closing braces"];
   return undefined;
 }
 
@@ -239,12 +347,14 @@ function expressionProblem(expression: string, trigger: string | undefined): [nu
 export function workflowProblems(workflow: unknown, facts: WorkflowFacts): WorkflowProblem[] {
   const out: WorkflowProblem[] = [];
   const say = (rule: number, where: string, what: string) => { out.push({ rule, where, what }); };
+  const said: unknown = facts;
+  if (!isObject(said) || typeof said.plugin !== "string" || !/^[a-z][a-z0-9]*(-[a-z0-9]+)*$/.test(said.plugin)) return [{ rule: 0, where: "the manifest", what: `names the plugin ${show(isObject(said) ? said.plugin : said)}, which is no plugin's name: lower-case words joined by hyphens` }];
   if (!isObject(workflow)) return [{ rule: 0, where: "workflow", what: "is not a JSON object" }];
 
   // The file's shape. Provisioning loads a workflow's name, nodes, connections and settings, nothing else.
   for (const k of strangers(workflow, FILE_KEYS)) say(0, "workflow", `holds ${show(k)}: a plugin's workflow file is its name, nodes, connections and settings alone (an export from the editor also carries pinned data, which is content, and static data)`);
   const under = `${facts.plugin}: `;
-  if (typeof workflow.name !== "string" || !workflow.name.startsWith(under) || !workflow.name.slice(under.length).trim()) say(0, "workflow", `its name is ${show(workflow.name)}, not ${show(`${under}…`)}: n8n holds one workflow of a name, and provisioning replaces by name, so a plugin's workflows are named under its own`);
+  if (typeof workflow.name !== "string" || !workflow.name.startsWith(under) || !workflow.name.slice(under.length).trim()) say(0, "workflow", `its name is ${show(workflow.name)}, not ${show(`${under}…`)}: provisioning replaces a workflow by its name, so a plugin's workflows are named under its own`);
   const nodes = Array.isArray(workflow.nodes) ? workflow.nodes : undefined;
   if (!nodes || !nodes.every((n) => isObject(n) && typeof n.name === "string" && n.name !== "" && typeof n.type === "string")) {
     say(0, "workflow", "its nodes are not a list of objects, each with a name and a type");
@@ -297,8 +407,9 @@ export function workflowProblems(workflow: unknown, facts: WorkflowFacts): Workf
   const declarations: unknown = facts.credentials;
   if (!Array.isArray(declarations) || !declarations.every((c) => isObject(c) && typeof c.id === "string" && c.id !== "")) say(8, "the manifest", "declares credentials that are not a list, each with an id and a host");
   for (const c of (Array.isArray(declarations) ? declarations : []).filter((c): c is { id: string; host: string } => isObject(c) && typeof c.id === "string" && c.id !== "")) {
-    const reserved = c.id === TRIGGER_CREDENTIAL_ID || c.id.startsWith(RUN_CREDENTIAL_PREFIX);
-    if (reserved) say(8, `credential ${c.id}`, "is declared under the trigger key's or a run key's own name");
+    // OB1's own credentials are all named ob1…: the trigger key's, a run key's, and each of the profile's templates'.
+    const reserved = c.id.trim().toLowerCase().startsWith("ob1");
+    if (reserved) say(8, `credential ${c.id}`, "is declared under an id that begins ob1, which is how OB1's own credentials are named (the trigger key's, a run key's, a template's)");
     if (declared.has(c.id)) say(8, `credential ${c.id}`, "is declared twice");
     const pin = outsideHostProblem(c.host);
     if (pin) say(8, `credential ${c.id}`, pin);
@@ -386,7 +497,7 @@ export function workflowProblems(workflow: unknown, facts: WorkflowFacts): Workf
     if (type !== HTTP_REQUEST) {
       if (isFetch) {
         say(3, where, `follows the trigger and is a ${type} node: the node after the trigger is the fetch of the run's input, an HTTP Request node`);
-        if (expressions(node.parameters).length > 0) say(4, where, "follows the trigger and holds an expression, which reads the request it is handed");
+        if (expressions(node.parameters).length > 0) say(4, where, "follows the trigger and holds an expression, which may read the request it is handed");
       }
       continue;
     }
@@ -396,18 +507,20 @@ export function workflowProblems(workflow: unknown, facts: WorkflowFacts): Workf
     // Rule 10: credentialed, a literal host, the brain with the run credential alone, and no setting that sends a request or its credential elsewhere.
     for (const k of strangers(p, HTTP_KEYS)) say(10, where, `sets ${show(k)}, an HTTP Request setting these rules do not read: they are ${HTTP_KEYS.join(", ")}`);
     for (const k of strangers(options, HTTP_OPTION_KEYS)) say(10, where, `sets the option ${show(k)}${Object.hasOwn(HTTP_OPTION_WHY, k) ? `, which is left out whatever its value: ${HTTP_OPTION_WHY[k]}` : `, which these rules do not read: an HTTP Request node's options are ${HTTP_OPTION_KEYS.join(", ")}`}`);
-    if (options.sendCredentialsOnCrossOriginRedirect !== undefined && options.sendCredentialsOnCrossOriginRedirect !== false) say(10, where, "sets sendCredentialsOnCrossOriginRedirect, so a credential goes with a redirect to another origin: leave it out, or set it false");
+    if (options.sendCredentialsOnCrossOriginRedirect !== false) say(10, where, `its option sendCredentialsOnCrossOriginRedirect is ${show(options.sendCredentialsOnCrossOriginRedirect)}, not false: at this node's version n8n sends a credential with a redirect to another origin unless the option says false`);
     for (const k of [...strangers(options.response, ["response"]), ...strangers(response, HTTP_RESPONSE_KEYS)]) say(10, where, `sets the response option ${show(k)}, which these rules do not read`);
     const auth = p.authentication;
     const field = auth === "genericCredentialType" ? p.genericAuthType : auth === "predefinedCredentialType" ? p.nodeCredentialType : undefined;
-    const credential = creds.length === 1 && typeof creds[0].id === "string" && creds[0].kind === field ? creds[0].id : undefined;
+    const written = typeof field === "string" && field !== "" && !field.startsWith("=");
+    const credential = written && creds.length === 1 && typeof creds[0].id === "string" && creds[0].kind === field ? creds[0].id : undefined;
     if (field === undefined) say(10, where, `is not credentialed: its authentication is ${show(auth)}, not genericCredentialType or predefinedCredentialType`);
+    else if (!written) say(10, where, `names its credential's type as ${show(field)}, not a written name`);
     else if (auth === "genericCredentialType" && !GENERIC_AUTH_TYPES.includes(field as string)) say(10, where, `names the generic credential type ${show(field)}, which the HTTP Request node does not know (${GENERIC_AUTH_TYPES.join(", ")}): n8n would send the request with no credential`);
     else if (creds.length !== 1) say(10, where, `carries ${creds.length} credentials, not the one its authentication names (${show(field)})`);
     else if (creds[0].kind !== field) say(10, where, `carries a ${creds[0].kind} credential, and its authentication names ${show(field)}: n8n would send none`);
     const origin = literalOrigin(p.url);
     if (!origin) say(10, where, `its URL is ${show(p.url)}: the scheme, host and port are written out before any expression, so no expression chooses where a credential goes`);
-    const toBrain = origin?.host === "api";
+    const toBrain = origin?.host === BRAIN_HOST;
     const brainOrigin = origin !== undefined && `${origin.scheme}://${origin.host}:${origin.port}` === BRAIN_ORIGIN;
     const withRun = credential !== undefined && credential.startsWith(RUN_CREDENTIAL_PREFIX);
     if (origin && credential !== undefined) {
@@ -429,7 +542,7 @@ export function workflowProblems(workflow: unknown, facts: WorkflowFacts): Workf
 
     // Rule 7.
     const timeout = options.timeout;
-    if (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout <= 0) say(7, where, `its timeout (options.timeout) is ${show(timeout)}, not a positive number of milliseconds: n8n's execution timeout does not stop a node mid-request, and the node's own does`);
+    if (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout <= 0) say(7, where, `its timeout (options.timeout) is ${show(timeout)}, not a positive number of milliseconds: n8n's execution timeout does not stop a node mid-request, so each node bounds its own wait for an answer`);
     else if (executionMs !== undefined && timeout > executionMs) say(7, where, `its timeout is ${timeout} ms, past the execution timeout of ${executionMs} ms`);
 
     // Rules 3 and 4: the fetch itself. The handle travels in its body and nowhere else, and it reads nothing more of the request it is handed.
@@ -457,7 +570,7 @@ export function workflowFileProblems(text: string, facts: WorkflowFacts): Workfl
   return workflowProblems(parsed, facts);
 }
 
-/** The path a workflow's trigger answers at, where it is a literal. */
+/** The path a workflow's first Webhook node gives, where it is a string. */
 export function triggerPath(workflow: unknown): string | undefined {
   const nodes = isObject(workflow) && Array.isArray(workflow.nodes) ? workflow.nodes : [];
   const path = object(object(nodes.find((n) => isObject(n) && n.type === WEBHOOK)).parameters).path;
@@ -466,8 +579,8 @@ export function triggerPath(workflow: unknown): string | undefined {
 
 /**
  * What a set of workflows breaks together: two that take one trigger path,
- * or one name. n8n serves a path from one workflow and holds one workflow of
- * a name, so the second would take the first's place. Each problem names the
+ * or one name. n8n serves a path from one workflow, and provisioning
+ * replaces a workflow by its name, so the second would take the first's place. Each problem names the
  * later file and the one that came first. The set is every workflow file of
  * the tree for check 31; for provisioning it is to be every one it loads.
  */
@@ -479,12 +592,16 @@ export function workflowSetProblems(files: readonly { file: string; workflow: un
     const path = triggerPath(workflow);
     const name = isObject(workflow) && typeof workflow.name === "string" ? workflow.name : undefined;
     if (path !== undefined) { const first = paths.get(path); if (first !== undefined) out.push({ file, rule: 0, where: "workflow", what: `its trigger's path (${path}) is ${first}'s too: n8n serves a path from one workflow` }); else paths.set(path, file); }
-    if (name !== undefined) { const first = names.get(name); if (first !== undefined) out.push({ file, rule: 0, where: "workflow", what: `its name (${name}) is ${first}'s too: n8n would hold one in the other's place` }); else names.set(name, file); }
+    if (name !== undefined) { const first = names.get(name); if (first !== undefined) out.push({ file, rule: 0, where: "workflow", what: `its name (${name}) is ${first}'s too: provisioning replaces a workflow by its name, so one would take the other's place` }); else names.set(name, file); }
   }
   return out;
 }
 
-/** Every list the rules read by, under the words plugins/README.md's table gives each. Check 31 holds that table to these, entry for entry, so a key, a node or a name joins a list only with the page that tells authors of it. */
+/**
+ * The lists plugins/README.md's table tells, under the words it gives each. Check 31 holds that table to these, entry for
+ * entry, so a key, a node or a name joins one only with the page that tells authors of it. The lists written where they
+ * are used (the refused host endings, the two read versions, a trigger's answers) are not among them.
+ */
 export const LISTED: Readonly<Record<string, readonly string[]>> = {
   "The file": FILE_KEYS,
   "Its settings": SETTING_KEYS,
@@ -496,6 +613,8 @@ export const LISTED: Readonly<Record<string, readonly string[]>> = {
   "Its generic credential types": GENERIC_AUTH_TYPES,
   "Node types": [...NODE_ALLOWLIST],
   "Names in an expression": EXPRESSION_NAMES,
+  "Words and globals in an expression": [...EXPRESSION_WORDS, ...EXPRESSION_GLOBALS],
+  "An arrow function's parameters": EXPRESSION_PARAMETERS,
 };
 
 // ── The planted cases ────────────────────────────────────────────────────────
@@ -522,7 +641,7 @@ const ANSWER = "Answer";
  */
 export function keepsEveryRule(plugin = PLANTED_FACTS.plugin, vendor: { id: string; host: string } | null = PLANTED_FACTS.credentials[0]): any {
   const run = () => ({ [KEY_CREDENTIAL_TYPE]: { id: runCredentialId(plugin), name: `OB1 run — ${plugin}` } });
-  const options = () => ({ timeout: 5000, response: { response: { responseFormat: "json" } } });
+  const options = () => ({ timeout: 5000, sendCredentialsOnCrossOriginRedirect: false, response: { response: { responseFormat: "json" } } });
   const link = (to: string) => ({ main: [[{ node: to, type: "main", index: 0 }]] });
   const ask = vendor && {
     id: "5b0e5502-0003-4e4c-8f20-000000000003", name: VENDOR, type: HTTP_REQUEST, typeVersion: 4.2, position: [440, 0],
@@ -601,10 +720,22 @@ export const PLANTED: Planted[] = [
   { name: "an output with nothing connected (null)", rules: [], plant: (w) => { w.connections[BRAIN].main.push(null); } },
   { name: "what n8n reads as the default, left out: the trigger's options, the fetch's body type, a connection's type", rules: [], plant: (w) => { delete node(w, "Run").parameters.options; const p = node(w, FETCH).parameters; delete p.contentType; delete p.specifyBody; delete w.connections[BRAIN].main[0][0].type; } },
   { name: "each off switch written out as off", rules: [], plant: (w) => { const n = node(w, BRAIN); n.disabled = false; n.continueOnFail = false; n.retryOnFail = false; n.onError = "stopWorkflow"; response(w, BRAIN).neverError = false; } },
-  { name: "the trigger's name held as text, and a price whose $ is written \\x24", rules: [], plant: (w) => { answer(w).value = "={{ $json.state === 'Run' ? 'costs \\x24' + $json.total : 0 }}"; } },
+  { name: "the trigger's name held as text, and a price with its $ in a string", rules: [], plant: (w) => { answer(w).value = "={{ $json.state === 'Run' ? 'costs $' + $json.total : 0 }}"; } },
+  { name: "a price in the text around a part", rules: [], plant: (w) => { answer(w).value = "=costs $5 for {{ $json.total }} of valueOf()"; } },
+  { name: "an arrow function with parameters from the list, a filter and a join", rules: [], plant: (w) => { answer(w).value = "={{ $input.all().map((item) => item.json.id).filter((x, i) => x !== null && i < 10).join(', ') }}"; } },
+  { name: "an object with keys before colons, one quoted, and a global", rules: [], plant: (w) => { answer(w).value = "={{ { id: $json.id, \"name\": $json.name, count: Math.max(1, $json.n) } }}"; } },
+  { name: "a choice, a division after a bracket and after a name, and the four word operators", rules: [], plant: (w) => { answer(w).value = "={{ typeof $json.a === 'number' && 'b' in $json && $json.d instanceof Date && ($json.a + 1) / $json.b[0] / 2 > 1 ? new Date().toISOString() : null }}"; } },
+  { name: "a pattern made with RegExp, its end anchor in a string", rules: [], plant: (w) => { answer(w).value = "={{ $json.name.replace(new RegExp('s$'), '') }}"; } },
+  { name: "names after a dot that would be refused alone", rules: [], plant: (w) => { answer(w).value = "={{ $json.process.valueOf().this?.globalThis.length }}"; } },
+  { name: "a spread and an optional read of what is allowed", rules: [], plant: (w) => { answer(w).value = "={{ [...$input.all()].length + ($json.a?.b ?? 0) + 1.5.toFixed(1).length }}"; } },
+  { name: "a division after a number, after a string and after a name, and a tilde", rules: [], plant: (w) => { answer(w).value = "={{ 4 / 2 + '8' / 2 + $json.a / 2 + ~~$json.b }}"; } },
+  { name: "a node named by one letter", rules: [], plant: (w) => { answer(w).value = "={{ $('A').item.json.a }}"; } },
+  { name: "text between two parts that would be refused as code", rules: [], plant: (w) => { answer(w).value = "={{ $json.a }} valueOf() and `this` {{ $json.b }}"; } },
+  { name: "every word, global and parameter on the lists, once", rules: [], plant: (w) => { answer(w).value = "={{ [true, false, null, undefined, typeof a, new Date(), b instanceof Date, 'k' in $json, Math, JSON, Object, Array, String, Number, Boolean, DateTime, RegExp, parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent, Infinity, NaN, i, x, it, item, key, value, acc, entry, index, row, el].length }}"; } },
+  { name: "JSON text around its parts, a space between its closing braces", rules: [], plant: (w) => { answer(w).value = '={ "a": {{ $json.a }}, "b": { "c": {{ $json.c }} } }'; } },
   { name: "every name an expression may use, once", rules: [], plant: (w) => { answer(w).value = "={{ $if($json.a, $max(1, 2), $min(1, 2)) + $ifEmpty($input.first().json.b, $itemIndex + $runIndex) + $now.toISO() + $today.toISO() + $jmespath($json, 'a') + $('Fetch the input').item.json.run }}"; } },
   { name: "a host followed at once by a query", rules: [], plant: (w) => { node(w, VENDOR).parameters.url = "https://api.vendor.example?since=1"; } },
-  { name: "credentials on a redirect to another origin turned off", rules: [], plant: (w) => { node(w, VENDOR).parameters.options.sendCredentialsOnCrossOriginRedirect = false; } },
+
   { name: "every listed key, each with a value that does no harm", rules: [], plant: (w) => {
     Object.assign(node(w, ANSWER), { notes: "Shapes the answer", notesInFlow: true, maxTries: 2, waitBetweenTries: 1000, alwaysOutputData: true, executeOnce: true });
     const p = node(w, VENDOR).parameters;
@@ -635,6 +766,9 @@ export const PLANTED: Planted[] = [
   { name: "no name", rules: [0], plant: (w) => { delete w.name; }, says: "its name is" },
   { name: "a name not under the plugin's own", rules: [0], plant: (w) => { w.name = "OB1 import — notes"; }, says: "its name is" },
   { name: "a name under a plugin whose name begins with this one's", rules: [0], plant: (w) => { w.name = "example-two: one thought"; }, says: "its name is" },
+  { name: "a plugin's name that is none", rules: [0], facts: { plugin: "Example" }, says: "which is no plugin's name" },
+  { name: "a plugin's name that holds a slash", rules: [0], facts: { plugin: "example/x" }, says: "which is no plugin's name" },
+  { name: "a plugin's name that is nothing", rules: [0], facts: { plugin: "" }, says: "which is no plugin's name" },
   { name: "a name that is the plugin's prefix and nothing more", rules: [0], plant: (w) => { w.name = "example: "; }, says: "its name is" },
   { name: "nodes that are no list", rules: [0], plant: (w) => { w.nodes = { Run: w.nodes[0] }; }, says: "its nodes are not a list" },
   { name: "a node with no type", rules: [0], plant: (w) => { delete node(w, ANSWER).type; }, says: "its nodes are not a list" },
@@ -670,6 +804,7 @@ export const PLANTED: Planted[] = [
   { name: "a fetch that sends no body", rules: [3], plant: (w) => { node(w, FETCH).parameters.sendBody = false; }, says: "its body is not the handle alone" },
   { name: "a fetch whose sending of a body is left out", rules: [3], plant: (w) => { delete node(w, FETCH).parameters.sendBody; }, says: "its body is not the handle alone" },
   { name: "a fetch whose body is a form", rules: [3], plant: (w) => { node(w, FETCH).parameters.contentType = "form-urlencoded"; }, says: "its body is not the handle alone" },
+  { name: "a fetch whose body is a multipart form", rules: [3], plant: (w) => { node(w, FETCH).parameters.contentType = "multipart-form-data"; }, says: "its body is not the handle alone" },
   { name: "a fetch whose one body field is not named handle", rules: [3], plant: (w) => { node(w, FETCH).parameters.bodyParameters.parameters[0].name = "token"; }, says: "its body is not the handle alone" },
   { name: "a fetch whose handle is a written value", rules: [3], plant: (w) => { node(w, FETCH).parameters.bodyParameters.parameters[0].value = "abc"; }, says: "its body is not the handle alone" },
   { name: "a fetch whose handle is text that only holds the expression", rules: [3], plant: (w) => { node(w, FETCH).parameters.bodyParameters.parameters[0].value = `handle${handle}`; }, says: "its body is not the handle alone" },
@@ -683,27 +818,52 @@ export const PLANTED: Planted[] = [
   // Rule 4.
   { name: "an expression reading the trigger's headers by its node's name", rules: [4], plant: (w) => { answer(w).value = "={{ $('Run').item.json.headers }}"; }, says: "names the trigger's node" },
   { name: "the same with the trigger's name in double quotes", rules: [4], plant: (w) => { answer(w).value = '={{ $("Run").item.json.headers }}'; }, says: "names the trigger's node" },
-  { name: "a name spelled with a \\u escape, and no $", rules: [4], plant: (w) => { answer(w).value = "={{ \\u0024node.Run.json.headers }}"; }, says: "holds a \\u escape" },
-  { name: "a name n8n gives that is on no list ($nodeVersion)", rules: [4], plant: (w) => { answer(w).value = "={{ $nodeVersion }}"; }, says: "): nothing is read from the trigger's request but the handle" },
-  { name: "a name that only begins as an allowed one ($jsonish)", rules: [4], plant: (w) => { answer(w).value = "={{ $jsonish }}"; }, says: "uses $jsonish, which is not a name" },
-  { name: "a price in text, its $ written out", rules: [4], plant: (w) => { answer(w).value = "=costs $5 for {{ $json.total }}"; }, says: "write it \\x24" },
-  { name: "a pattern's end anchor", rules: [4], plant: (w) => { answer(w).value = "={{ $json.name.replace(/s$/, '') }}"; }, says: "write it \\x24" },
-  { name: "another node reached through $node[…]", rules: [4], plant: (w) => { answer(w).value = '={{ $node["Fetch the input"].json.body }}'; }, says: "uses $node" },
-  { name: "the trigger reached through $node?.Run", rules: [4], plant: (w) => { node(w, BRAIN).parameters.headerParameters.parameters[0].value = "={{ $node?.Run.json.headers.host }}"; }, says: "uses $node" },
-  { name: "a node reached through $items(…)", rules: [4], plant: (w) => { answer(w).value = "={{ $items(name)[0].json }}"; }, says: "uses $items" },
-  { name: "the trigger reached through $item(0) and a name put together, which n8n 2.40.6 evaluates", rules: [4], plant: (w) => { answer(w).value = "={{ $item(0)[String.fromCharCode(36) + 'node'].Run.json.body.secret }}"; }, says: "uses $item," },
-  { name: "a node reached through $getPairedItem", rules: [4], plant: (w) => { answer(w).value = "={{ $getPairedItem(name, undefined, { item: 0 }) }}"; }, says: "uses $getPairedItem" },
-  { name: "a node reached through $evaluateExpression", rules: [4], plant: (w) => { answer(w).value = "={{ $evaluateExpression(text) }}"; }, says: "uses $evaluateExpression" },
-  { name: "a node named by a computed name", rules: [4], plant: (w) => { answer(w).value = "={{ $('R' + 'un').item.json.headers }}"; }, says: "neither begins a name" },
-  { name: "a node named in backticks", rules: [4], plant: (w) => { answer(w).value = "={{ $(`Fetch the input`).item.json.run }}"; }, says: "neither begins a name" },
-  { name: "a node named with an escape in its name", rules: [4], plant: (w) => { answer(w).value = "={{ $('R\\x75n').item.json.headers }}"; }, says: "neither begins a name" },
-  { name: "a node named with a second argument", rules: [4], plant: (w) => { answer(w).value = `={{ $('${FETCH}', 0).item.json.run }}`; }, says: "neither begins a name" },
-  { name: "the $ in brackets, then called", rules: [4], plant: (w) => { answer(w).value = "={{ ($)('R' + 'un').item.json.headers }}"; }, says: "neither begins a name" },
-  { name: "the $ handed to a function", rules: [4], plant: (w) => { answer(w).value = "={{ ((f) => f(name).item.json)($) }}"; }, says: "neither begins a name" },
+  { name: "the trigger named after another node is", rules: [4], plant: (w) => { answer(w).value = `={{ $('${FETCH}').item.json.run + $('Run').item.json.body.secret }}`; }, says: "names the trigger's node" },
+  { name: "a bare valueOf(), which hands back n8n's whole data object (run on 2.40.6)", rules: [4], plant: (w) => { answer(w).value = "={{ valueOf()['\\x24node']['Run'].json.headers }}"; }, says: "uses the name valueOf, which is not one an expression may use" },
+  { name: "the same object spread into a list", rules: [4], plant: (w) => { answer(w).value = "={{ [...valueOf()].length }}"; }, says: "uses the name valueOf," },
+  { name: "the same name as an object's method", rules: [4], plant: (w) => { answer(w).value = "={{ ({ valueOf() { return 1; } }).valueOf() }}"; }, says: "uses the name valueOf," },
+  { name: "n8n's process", rules: [4], plant: (w) => { answer(w).value = "={{ process.env.N8N_ENCRYPTION_KEY }}"; }, says: "uses the name process," },
+  { name: "this", rules: [4], plant: (w) => { answer(w).value = "={{ this.$node.Run.json.headers }}"; }, says: "uses the name this," },
+  { name: "globalThis", rules: [4], plant: (w) => { answer(w).value = "={{ globalThis['\\x24node'] }}"; }, says: "uses the name globalThis," },
+  { name: "a name of the author's own, assigned to", rules: [4], plant: (w) => { answer(w).value = "={{ (c = [].concat, c()) }}"; }, says: "uses the name c," },
+  { name: "an arrow function's parameter that is on no list", rules: [4], plant: (w) => { answer(w).value = "={{ $input.all().map((thing) => thing.json.id) }}"; }, says: "uses the name thing," },
+  { name: "an object's key written as a shorthand, which is a read", rules: [4], plant: (w) => { answer(w).value = "={{ { valueOf } }}"; }, says: "uses the name valueOf," },
+  { name: "another node reached through $node[…]", rules: [4], plant: (w) => { answer(w).value = '={{ $node["Fetch the input"].json.body }}'; }, says: "uses the name $node," },
+  { name: "the trigger reached through $node?.Run", rules: [4], plant: (w) => { node(w, BRAIN).parameters.headerParameters.parameters[0].value = "={{ $node?.Run.json.headers.host }}"; }, says: "uses the name $node," },
+  { name: "a node reached through $items(…)", rules: [4], plant: (w) => { answer(w).value = "={{ $items(key)[0].json }}"; }, says: "uses the name $items," },
+  { name: "the trigger reached through $item(0) and a name put together, which n8n 2.40.6 evaluates", rules: [4], plant: (w) => { answer(w).value = "={{ $item(0)[String.fromCharCode(36) + 'node'].Run.json.body.secret }}"; }, says: "uses the name $item," },
+  { name: "a node reached through $getPairedItem", rules: [4], plant: (w) => { answer(w).value = "={{ $getPairedItem(key, undefined, { item: 0 }) }}"; }, says: "uses the name $getPairedItem," },
+  { name: "a node reached through $evaluateExpression", rules: [4], plant: (w) => { answer(w).value = "={{ $evaluateExpression(key) }}"; }, says: "uses the name $evaluateExpression," },
+  { name: "a name n8n gives that is on no list ($nodeVersion)", rules: [4], plant: (w) => { answer(w).value = "={{ $nodeVersion }}"; }, says: "row, el: nothing is read from the trigger's request but the handle" },
+  { name: "a name that only begins as an allowed one ($jsonish)", rules: [4], plant: (w) => { answer(w).value = "={{ $jsonish }}"; }, says: "uses the name $jsonish," },
+  { name: "a name spelled with a \\u escape, and no $", rules: [4], plant: (w) => { answer(w).value = "={{ \\u0024node.Run.json.headers }}"; }, says: "holds a backslash outside a string" },
+  { name: "a name with a letter that is not ASCII", rules: [4], plant: (w) => { answer(w).value = "={{ $json.café + valuеOf() }}"; }, says: "outside a string, a character these rules do not read there" },
+  { name: "a node named by a computed name", rules: [4], plant: (w) => { answer(w).value = "={{ $('R' + 'un').item.json.headers }}"; }, says: "does not name a node as $('Its name')" },
+  { name: "a node named in backticks", rules: [4], plant: (w) => { answer(w).value = "={{ $(`Fetch the input`).item.json.run }}"; }, says: "holds a template literal" },
+  { name: "a node named with an escape in its name", rules: [4], plant: (w) => { answer(w).value = "={{ $('R\\x75n').item.json.headers }}"; }, says: "does not name a node as $('Its name')" },
+  { name: "a node named with a second argument", rules: [4], plant: (w) => { answer(w).value = `={{ $('${FETCH}', 0).item.json.run }}`; }, says: "does not name a node as $('Its name')" },
+  { name: "a node named by nothing, which n8n reads as the node before", rules: [4], plant: (w) => { answer(w).value = "={{ $('').item.json }}"; }, says: "does not name a node as $('Its name')" },
+  { name: "the $ in brackets, then called", rules: [4], plant: (w) => { answer(w).value = "={{ ($)('R' + 'un').item.json.headers }}"; }, says: "does not name a node as $('Its name')" },
+  { name: "the $ handed to a function", rules: [4], plant: (w) => { answer(w).value = "={{ ((a) => a(key).item.json)($) }}"; }, says: "does not name a node as $('Its name')" },
+  { name: "the $ handed to a function beside a string", rules: [4], plant: (w) => { answer(w).value = `={{ Object.keys($, '${FETCH}') }}`; }, says: "does not name a node as $('Its name')" },
+  { name: "a node named by a name, not a string", rules: [4], plant: (w) => { answer(w).value = "={{ $(key).item.json }}"; }, says: "does not name a node as $('Its name')" },
+  { name: "a name before a choice's colon, which is no object's key", rules: [4], plant: (w) => { answer(w).value = "={{ $json.a ? valueOf : 1 }}"; }, says: "uses the name valueOf," },
+  { name: "a pattern written between slashes", rules: [4], plant: (w) => { answer(w).value = "={{ $json.name.replace(/s$/, '') }}"; }, says: "a pattern written between slashes" },
+  { name: "a pattern after an operator that is a word, hiding code behind its quote", rules: [4], plant: (w) => { answer(w).value = "={{ typeof /'/, valueOf(), /'/ }}"; }, says: "a pattern written between slashes" },
+  ...["new", "$json.a instanceof", "'k' in"].map((before): Planted => ({ name: `a pattern after ${before}, hiding code behind its quote`, rules: [4], plant: (w) => { answer(w).value = `={{ ${before} /'/, valueOf(), /'/ }}`; }, says: "a pattern written between slashes" })),
+  { name: "a slash after a closing brace, where a pattern may begin", rules: [4], plant: (w) => { answer(w).value = "={{ ((a) => { {} /'/; valueOf(); /'/ })() }}"; }, says: "a pattern written between slashes" },
+  { name: "a division after a bracketed arrow function, which the language reads as this read does", rules: [], plant: (w) => { answer(w).value = "={{ ((a) => 1) / '/ + valueOf() + /' }}"; } },
+  { name: "a comment", rules: [4], plant: (w) => { answer(w).value = "={{ $json.a /* ' */ + 1 }}"; }, says: "holds a comment" },
+  { name: "a comment to the end of the line", rules: [4], plant: (w) => { answer(w).value = "={{ $json.a // '\n + 1 }}"; }, says: "holds a comment" },
+  { name: "a string that does not end", rules: [4], plant: (w) => { answer(w).value = "={{ 'a + valueOf() }}"; }, says: "holds a string that does not end" },
+  { name: "a string broken over two lines", rules: [4], plant: (w) => { answer(w).value = "={{ 'a\n' + 1 }}"; }, says: "holds a string that runs past the end of its line" },
+  { name: "a closing }} inside a string, after which n8n may read on as code", rules: [4], plant: (w) => { answer(w).value = "={{ 'a}}' + valueOf() }}"; }, says: "holds a string that does not end" },
+  { name: "braces left over outside a part", rules: [4], plant: (w) => { answer(w).value = '={"a":{"b":{{ $json.b }}}}'; }, says: "outside a {{ … }} part" },
+  { name: "a part that is opened and not closed", rules: [4], plant: (w) => { answer(w).value = "=count {{ $json.total"; }, says: "outside a {{ … }} part" },
   { name: "the fetch reading more of the request than the handle", rules: [4], plant: (w) => { const p = node(w, FETCH).parameters; p.sendHeaders = true; p.headerParameters = { parameters: [{ name: "x-seen", value: "={{ $json.headers['user-agent'] }}" }] }; }, says: "the fetch's one expression" },
   { name: "the handle sent in a header as well as the body", rules: [4], plant: (w) => { const p = node(w, FETCH).parameters; p.sendHeaders = true; p.headerParameters = { parameters: [{ name: "x-handle", value: handle }] }; }, says: "the fetch's one expression" },
   { name: "the fetch reaching for the request through $node", rules: [4], plant: (w) => { const p = node(w, FETCH).parameters; p.sendHeaders = true; p.headerParameters = { parameters: [{ name: "x-seen", value: "={{ $node.Run.json.headers.host }}" }] }; }, says: "the fetch's one expression" },
-  { name: "a node reached through $node where there are two triggers", rules: [4, 11], plant: (w) => { add(w, WEBHOOK, { typeVersion: 2, parameters: { httpMethod: "POST", path: "example/second", authentication: "headerAuth", responseMode: "lastNode" }, credentials: { httpHeaderAuth: { id: TRIGGER_CREDENTIAL_ID, name: "OB1 run trigger" } } }); answer(w).value = "={{ $node.Run.json.headers }}"; }, says: "uses $node" },
+  { name: "a node reached through $node where there are two triggers", rules: [4, 11], plant: (w) => { add(w, WEBHOOK, { typeVersion: 2, parameters: { httpMethod: "POST", path: "example/second", authentication: "headerAuth", responseMode: "lastNode" }, credentials: { httpHeaderAuth: { id: TRIGGER_CREDENTIAL_ID, name: "OB1 run trigger" } } }); answer(w).value = "={{ $node.Run.json.headers }}"; }, says: "uses the name $node," },
   { name: "the handle sent in the query as well as the body", rules: [4], plant: (w) => { const p = node(w, FETCH).parameters; p.sendQuery = true; p.queryParameters = { parameters: [{ name: "handle", value: handle }] }; }, says: "the fetch's one expression" },
   // Rule 5.
   { name: "an onError that continues", rules: [5], plant: (w) => { node(w, BRAIN).onError = "continueRegularOutput"; }, says: "its onError is" },
@@ -731,6 +891,8 @@ export const PLANTED: Planted[] = [
   { name: "an execution timeout written as text", rules: [7], plant: (w) => { w.settings.executionTimeout = "20"; }, says: "not a positive number of seconds" },
   { name: "an execution timeout past the deadline", rules: [7], facts: { deadlineMs: 10_000 }, says: "past the declaration's deadline" },
   { name: "a deadline that is no number", rules: [7], facts: { deadlineMs: Number.NaN }, says: "which is no length of time" },
+  { name: "a deadline without end", rules: [7], facts: { deadlineMs: Number.POSITIVE_INFINITY }, says: "which is no length of time" },
+  { name: "a deadline written as text", rules: [7], facts: { deadlineMs: "30000" as unknown as number }, says: "which is no length of time" },
   { name: "a deadline of nothing", rules: [7], count: 2, facts: { deadlineMs: 0 }, says: "which is no length of time" },
   { name: "a deadline below nothing", rules: [7], count: 2, facts: { deadlineMs: -5 }, says: "which is no length of time" },
   // Rule 8.
@@ -767,6 +929,10 @@ export const PLANTED: Planted[] = [
   { name: "a credential declared with no id", rules: [8], facts: { credentials: [...PLANTED_FACTS.credentials, { host: "api.other.example" } as unknown as WorkflowFacts["credentials"][number]] }, says: "declares credentials that are not a list" },
   { name: "a credential pinned to an address that ends in two figures", rules: [8], facts: vendorAt("10.0.0.77"), says: "whose last part is not a name's" },
   { name: "a credential declared twice", rules: [8], facts: { credentials: [...PLANTED_FACTS.credentials, { id: "exampleVendorKey", host: "api.vendor.example" }] }, says: "is declared twice" },
+  { name: "a credential declared under a template's id", rules: [8], facts: { credentials: [...PLANTED_FACTS.credentials, { id: "ob1inboundMcp001", host: "api.other.example" }] }, says: "begins ob1" },
+  { name: "a credential declared under a run key's name in capitals", rules: [8], facts: { credentials: [...PLANTED_FACTS.credentials, { id: " OB1RUN:other", host: "api.other.example" }] }, says: "begins ob1" },
+  { name: "a credential declared with an id that is nothing", rules: [8], facts: { credentials: [...PLANTED_FACTS.credentials, { id: "", host: "api.other.example" }] }, says: "declares credentials that are not a list" },
+  { name: "a credential pinned to a name whose last part is one letter", rules: [8], facts: vendorAt("api.vendor.x"), says: "whose last part is not a name's" },
   // Rule 9.
   { name: "a planted Code node", rules: [9], plant: (w) => { add(w, "n8n-nodes-base.code", { typeVersion: 2, parameters: { jsCode: "return [{ json: {} }];" } }); }, says: "the Code node runs JavaScript" },
   { name: "a Sort node, whose Code type runs JavaScript", rules: [9], plant: (w) => { add(w, "n8n-nodes-base.sort", { parameters: { type: "code", code: "return 0;" } }); }, says: "Sort's Code type" },
@@ -805,7 +971,12 @@ export const PLANTED: Planted[] = [
   { name: "pagination turned off, which is left out all the same", rules: [10], plant: (w) => { node(w, VENDOR).parameters.options.pagination = { pagination: { paginationMode: "off" } }; }, says: "which is left out whatever its value" },
   { name: "batching, which waits between requests", rules: [10], plant: (w) => { node(w, VENDOR).parameters.options.batching = { batch: { batchSize: 1, batchInterval: 3_600_000 } }; }, says: "waits between batches" },
   { name: "certificates unchecked", rules: [10], plant: (w) => { node(w, VENDOR).parameters.options.allowUnauthorizedCerts = true; }, says: "certificates unchecked" },
-  { name: "credentials sent on a redirect to another origin", rules: [10], plant: (w) => { node(w, VENDOR).parameters.options.sendCredentialsOnCrossOriginRedirect = true; }, says: "goes with a redirect to another origin" },
+  { name: "credentials sent on a redirect to another origin", rules: [10], plant: (w) => { node(w, VENDOR).parameters.options.sendCredentialsOnCrossOriginRedirect = true; }, says: "sendCredentialsOnCrossOriginRedirect is true, not false" },
+  { name: "that option left out, which at this version sends them", rules: [10], plant: (w) => { delete node(w, BRAIN).parameters.options.sendCredentialsOnCrossOriginRedirect; }, says: "sendCredentialsOnCrossOriginRedirect is nothing, not false" },
+  { name: "that option as an expression that says false", rules: [10], plant: (w) => { node(w, VENDOR).parameters.options.sendCredentialsOnCrossOriginRedirect = "={{ false }}"; }, says: "not false" },
+  { name: "that option as nought", rules: [10], plant: (w) => { node(w, FETCH).parameters.options.sendCredentialsOnCrossOriginRedirect = 0; }, says: "sendCredentialsOnCrossOriginRedirect is 0, not false" },
+  { name: "a credential type named by an expression", rules: [10], plant: (w) => { const n = node(w, VENDOR); n.parameters.genericAuthType = "={{ 'httpHeaderAuth' }}"; n.credentials = { "={{ 'httpHeaderAuth' }}": { id: "exampleVendorKey", name: "Example vendor" } }; }, says: "not a written name" },
+  { name: "a backslash straight after the host", rules: [10], plant: (w) => { node(w, VENDOR).parameters.url = "https://api.vendor.example\\@evil.example/v1/status"; }, says: "its URL is" },
   { name: "a generic credential type the node does not know, so no credential is sent", rules: [10], plant: (w) => { const n = node(w, VENDOR); n.parameters.genericAuthType = "noSuchAuth"; n.credentials = { noSuchAuth: { id: "exampleVendorKey", name: "Example vendor" } }; }, says: "which the HTTP Request node does not know" },
   { name: "an option named as one of an object's own (toString)", rules: [10], plant: (w) => { node(w, VENDOR).parameters.options.toString = true; }, says: "which these rules do not read: an HTTP Request node's options" },
   { name: "an option the rules do not read", rules: [10], plant: (w) => { node(w, VENDOR).parameters.options.webdavMethods = true; }, says: "which these rules do not read: an HTTP Request node's options" },
@@ -831,6 +1002,7 @@ export const PLANTED: Planted[] = [
   { name: "a trigger whose path takes a parameter in a later part", rules: [11], plant: (w) => { node(w, "Run").parameters.path = "example/ok/:id"; }, says: "its path is" },
   { name: "a trigger that answers binary data", rules: [11], plant: (w) => { node(w, "Run").parameters.responseData = "firstEntryBinary"; }, says: "answers with" },
   { name: "a trigger that answers nothing", rules: [11], plant: (w) => { node(w, "Run").parameters.responseData = "noData"; }, says: "answers with" },
+  { name: "a trigger that answers with a value n8n does not have", rules: [11], plant: (w) => { node(w, "Run").parameters.responseData = "everything"; }, says: "answers with" },
   { name: "a trigger with an option set (the raw body)", rules: [11], plant: (w) => { node(w, "Run").parameters.options = { rawBody: true }; }, says: "sets trigger options (rawBody)" },
   { name: "a trigger whose options are a list", rules: [11], plant: (w) => { node(w, "Run").parameters.options = ["rawBody"]; }, says: "sets trigger options ([\"rawBody\"])" },
   { name: "a trigger setting the rules do not read (its response code)", rules: [11], plant: (w) => { node(w, "Run").parameters.responseCode = 500; }, says: "sets \"responseCode\"" },
@@ -843,7 +1015,7 @@ export const PLANTED: Planted[] = [
  * file. The planted cases are built from this module's own constants, so a constant misspelled would misspell them too;
  * this text is not, and must pass as it stands.
  */
-export const PASSING_TEXT = `{"name":"example: one thought","settings":{"executionOrder":"v1","saveDataSuccessExecution":"none","saveDataErrorExecution":"none","saveManualExecutions":false,"saveExecutionProgress":false,"executionTimeout":20},"nodes":[{"id":"5b0e5502-0001-4e4c-8f20-000000000001","name":"Run","type":"n8n-nodes-base.webhook","typeVersion":2,"position":[0,0],"webhookId":"5b0e5502-0009-4e4c-8f20-000000000009","parameters":{"httpMethod":"POST","path":"example/one-thought","authentication":"headerAuth","responseMode":"lastNode","options":{}},"credentials":{"httpHeaderAuth":{"id":"ob1trigger","name":"OB1 run trigger"}}},{"id":"5b0e5502-0002-4e4c-8f20-000000000002","name":"Fetch the input","type":"n8n-nodes-base.httpRequest","typeVersion":4.2,"position":[220,0],"parameters":{"method":"POST","url":"http://api:8000/v1/run-input","authentication":"genericCredentialType","genericAuthType":"httpHeaderAuth","sendBody":true,"contentType":"json","specifyBody":"keypair","bodyParameters":{"parameters":[{"name":"handle","value":"={{ $json.body.handle }}"}]},"options":{"timeout":5000,"response":{"response":{"responseFormat":"json"}}}},"credentials":{"httpHeaderAuth":{"id":"ob1run:example","name":"OB1 run — example"}}},{"id":"5b0e5502-0004-4e4c-8f20-000000000004","name":"List one thought","type":"n8n-nodes-base.httpRequest","typeVersion":4.2,"position":[660,0],"parameters":{"method":"GET","url":"http://api:8000/v1/thoughts?limit=1","authentication":"genericCredentialType","genericAuthType":"httpHeaderAuth","sendHeaders":true,"headerParameters":{"parameters":[{"name":"x-brain-run","value":"={{ $('Fetch the input').item.json.run }}"}]},"options":{"timeout":5000,"response":{"response":{"responseFormat":"json"}}}},"credentials":{"httpHeaderAuth":{"id":"ob1run:example","name":"OB1 run — example"}}},{"id":"5b0e5502-0005-4e4c-8f20-000000000005","name":"Answer","type":"n8n-nodes-base.set","typeVersion":3.4,"position":[880,0],"parameters":{"assignments":{"assignments":[{"id":"5b0e5502-0006-4e4c-8f20-000000000006","name":"count","value":"={{ $json.total }}","type":"number"}]},"options":{}}}],"connections":{"Run":{"main":[[{"node":"Fetch the input","type":"main","index":0}]]},"Fetch the input":{"main":[[{"node":"List one thought","type":"main","index":0}]]},"List one thought":{"main":[[{"node":"Answer","type":"main","index":0}]]}}}`;
+export const PASSING_TEXT = `{"name":"example: one thought","settings":{"executionOrder":"v1","saveDataSuccessExecution":"none","saveDataErrorExecution":"none","saveManualExecutions":false,"saveExecutionProgress":false,"executionTimeout":20},"nodes":[{"id":"5b0e5502-0001-4e4c-8f20-000000000001","name":"Run","type":"n8n-nodes-base.webhook","typeVersion":2,"position":[0,0],"webhookId":"5b0e5502-0009-4e4c-8f20-000000000009","parameters":{"httpMethod":"POST","path":"example/one-thought","authentication":"headerAuth","responseMode":"lastNode","options":{}},"credentials":{"httpHeaderAuth":{"id":"ob1trigger","name":"OB1 run trigger"}}},{"id":"5b0e5502-0002-4e4c-8f20-000000000002","name":"Fetch the input","type":"n8n-nodes-base.httpRequest","typeVersion":4.2,"position":[220,0],"parameters":{"method":"POST","url":"http://api:8000/v1/run-input","authentication":"genericCredentialType","genericAuthType":"httpHeaderAuth","sendBody":true,"contentType":"json","specifyBody":"keypair","bodyParameters":{"parameters":[{"name":"handle","value":"={{ $json.body.handle }}"}]},"options":{"timeout":5000,"sendCredentialsOnCrossOriginRedirect":false,"response":{"response":{"responseFormat":"json"}}}},"credentials":{"httpHeaderAuth":{"id":"ob1run:example","name":"OB1 run — example"}}},{"id":"5b0e5502-0004-4e4c-8f20-000000000004","name":"List one thought","type":"n8n-nodes-base.httpRequest","typeVersion":4.2,"position":[660,0],"parameters":{"method":"GET","url":"http://api:8000/v1/thoughts?limit=1","authentication":"genericCredentialType","genericAuthType":"httpHeaderAuth","sendHeaders":true,"headerParameters":{"parameters":[{"name":"x-brain-run","value":"={{ $('Fetch the input').item.json.run }}"}]},"options":{"timeout":5000,"sendCredentialsOnCrossOriginRedirect":false,"response":{"response":{"responseFormat":"json"}}}},"credentials":{"httpHeaderAuth":{"id":"ob1run:example","name":"OB1 run — example"}}},{"id":"5b0e5502-0005-4e4c-8f20-000000000005","name":"Answer","type":"n8n-nodes-base.set","typeVersion":3.4,"position":[880,0],"parameters":{"assignments":{"assignments":[{"id":"5b0e5502-0006-4e4c-8f20-000000000006","name":"count","value":"={{ $json.total }}","type":"number"}]},"options":{}}}],"connections":{"Run":{"main":[[{"node":"Fetch the input","type":"main","index":0}]]},"Fetch the input":{"main":[[{"node":"List one thought","type":"main","index":0}]]},"List one thought":{"main":[[{"node":"Answer","type":"main","index":0}]]}}}`;
 
 /**
  * Each planted case run: the rules it broke, against the rules it names. Empty when every case is caught as itself, every
@@ -852,7 +1024,7 @@ export const PASSING_TEXT = `{"name":"example: one thought","settings":{"executi
  */
 export function plantedFailures(): string[] {
   const failures: string[] = [];
-  const attempt = (what: string, run: () => void) => { try { run(); } catch (e) { failures.push(`${what}: threw ${(e as Error).message}`); } };
+  const attempt = (what: string, run: () => void) => { try { run(); } catch (e) { failures.push(`${what}: threw ${e instanceof Error ? e.message : String(e)}`); } };
   for (const p of PLANTED) attempt(p.name, () => {
     const kept = keepsEveryRule();
     // A plant changes the workflow in place, or hands back what stands in its place.
@@ -886,8 +1058,15 @@ export function plantedFailures(): string[] {
     const retry = workflowProblems(retrying, leastFacts("example"));
     if (retry.length !== 1 || retry[0].rule !== 6) failures.push(`a retry under the least facts breaks [${retry.map((f) => f.rule).join(", ")}], not rule 6 once`);
   });
+  // Facts that are no facts are a problem, not a throw.
+  attempt("facts that are none", () => {
+    for (const none of [null, undefined, 7, "example", { idempotent: false, credentials: [] }]) {
+      const found = workflowProblems(keepsEveryRule("example", null), none as unknown as WorkflowFacts);
+      if (found.length !== 1 || found[0].rule !== 0 || found[0].where !== "the manifest") failures.push(`facts that are ${JSON.stringify(none) ?? "undefined"} draw [${found.map((f) => f.rule).join(", ")}], not the file's shape once`);
+    }
+  });
   // A workflow file's name.
-  for (const [name, want] of [["one-thought.json", true], ["a1.json", true], ["add-contact-2.json", true], ["Bad_Name.json", false], ["a-.json", false], ["a--b.json", false], ["-a.json", false], ["1a.json", false], ["a.JSON", false], ["a.json5", false], [".json", false], ["a b.json", false], ["a.json.bak", false]] as const) {
+  for (const [name, want] of [["one-thought.json", true], ["a1.json", true], ["add-contact-2.json", true], ["Bad_Name.json", false], ["a-.json", false], ["a--b.json", false], ["-a.json", false], ["1a.json", false], ["a.JSON", false], ["a.json5", false], [".json", false], ["a b.json", false], ["a.json.bak", false], ["a1json", false], ["a_b.json", false], ["A.json", false], ["oneThought.json", false], ["a.b.json", false], ["a.json\n", false]] as const) {
     if (WORKFLOW_FILE.test(name) !== want) failures.push(`the file name ${name} is ${want ? "refused" : "taken"}`);
   }
   // The set: two files on one path, two of one name, two that share neither, and files that are no workflow.
@@ -901,6 +1080,8 @@ export function plantedFailures(): string[] {
       ["one file twice", set(keepsEveryRule()), ["its trigger's path", "its name"]], ["a file that is null", set(null), []], ["a file that is a list", set([]), []],
       ["a file whose nodes are no list", set({ name: "example: odd", nodes: 1 }), []], ["a file whose one node is null", set({ name: "example: odd", nodes: [null] }), []],
     ];
+    const three = workflowSetProblems(["a.json", "b.json", "c.json"].map((file) => ({ file, workflow: keepsEveryRule() })));
+    if (three.length !== 4 || three.some((f) => !f.what.includes("is a.json's too")) || three.filter((f) => f.file === "c.json").length !== 2) failures.push(`three files on one path and name: ${three.map((f) => `${f.file} ${f.what}`).join("; ")}`);
     for (const [what, found, want] of cases) {
       if (found.length !== want.length || found.some((f, i) => f.file !== "b.json" || f.rule !== 0 || !f.what.startsWith(want[i]) || !f.what.includes("a.json"))) failures.push(`${what}: ${found.length} set problem(s), not ${want.length} against the later file — ${found.map((f) => `${f.file} ${f.what}`).join("; ")}`);
     }

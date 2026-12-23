@@ -10167,8 +10167,8 @@ checkHostIpTemplates();
 //    metadata.json, nothing else; plugins/registry.ts imports and lists
 //    exactly the plugin directories; a manifest's name is its directory's;
 //    migration files are named by the core's rule;
-//  - its workflows (SMD-5502), `workflows/<name>.json`, which n8n runs for the
-//    coordinator: each is read against the eleven rules of
+//  - its workflows (SMD-5502), `workflows/<name>.json`, which n8n is to run for
+//    the coordinator: each is read against the eleven rules of
 //    docs/brain-coordinator.md's "What n8n runs with". The rules are
 //    deploy/orchestration/workflow-rules.ts's, one module that provisioning
 //    is to read too (the ticket's second PR), so the two read one text; its
@@ -10500,10 +10500,34 @@ const PLUGIN_PAGE_PROBES: [Record<string, string[]>, Record<string, string>, num
   [{ example: ["/notes", "Notes"] }, { "example/notes/+page.svelte": "", "example/notes/+page.server.ts": GATED }, 1],
 ];
 
-/** The rows of plugins/README.md's table of what the workflow rules read: each row's first cell, and the entries its second holds in backticks. */
-function workflowListsIn(readme: string): Record<string, string[]> {
-  const out: Record<string, string[]> = {};
-  for (const m of readme.matchAll(/^\| ([A-Z][^|`]*?) \| ((?:`[^`|]+`(?:, )?)+) \|$/gm)) out[m[1]] = [...m[2].matchAll(/`([^`]+)`/g)].map((e) => e[1]);
+/**
+ * Where plugins/README.md's table of what the workflow rules read parts from the module's lists: the problems, none when
+ * they agree. The table is read in the section "A plugin's workflows" alone, outside fenced code and HTML comments, a
+ * row being `| <what> | <entries in backticks, comma and space between> |`. Each list has one row, each row is a list,
+ * and a row holds its list's entries and no other. Pure, so the probes below can show it fail.
+ */
+function workflowListProblems(readme: string, lists: Readonly<Record<string, readonly string[]>>): string[] {
+  const at = readme.indexOf("\n## A plugin's workflows\n");
+  if (at < 0) return [`has no section "A plugin's workflows"`];
+  const rest = readme.slice(at + 1);
+  const next = rest.indexOf("\n## ", 1);
+  const section = (next < 0 ? rest : rest.slice(0, next)).replace(/^```[\s\S]*?^```$/gm, "").replace(/<!--[\s\S]*?-->/g, "");
+  const out: string[] = [];
+  const told = new Map<string, string[]>();
+  for (const m of section.matchAll(/^\| ([A-Z][^|`]*?) \| ((?:`[^`|]+`(?:, )?)+) \|$/gm)) {
+    if (told.has(m[1])) out.push(`has two rows "${m[1]}" in its table of what the rules read`);
+    told.set(m[1], [...m[2].matchAll(/`([^`]+)`/g)].map((e) => e[1]));
+  }
+  for (const [list, entries] of Object.entries(lists)) {
+    const page = told.get(list);
+    if (!page) { out.push(`has no row "${list}" in its table of what the rules read: the module's list is ${entries.join(", ")}`); continue; }
+    const missing = entries.filter((e) => !page.includes(e));
+    const extra = page.filter((e) => !entries.includes(e));
+    if (missing.length) out.push(`row "${list}" lacks ${missing.join(", ")}`);
+    if (extra.length) out.push(`row "${list}" holds ${extra.join(", ")}, which deploy/orchestration/workflow-rules.ts's list does not`);
+    if (new Set(page).size !== page.length) out.push(`row "${list}" holds an entry twice`);
+  }
+  for (const list of told.keys()) if (!Object.hasOwn(lists, list)) out.push(`has a row "${list}" that is no list of deploy/orchestration/workflow-rules.ts's`);
   return out;
 }
 
@@ -10533,16 +10557,31 @@ async function checkPlugins() {
   if (restRunInput === undefined && /\bRUN_INPUT_PATH\b/.test(restApp)) fail("server-portable/rest/app.ts", `names RUN_INPUT_PATH and holds no \`export const RUN_INPUT_PATH = "/…";\` line: check 31 holds the workflow rules' route to that line, and reads no other spelling of it`);
   if (restRunInput !== undefined && restRunInput !== WORKFLOW_RUN_INPUT_PATH) fail("deploy/orchestration/workflow-rules.ts", `its RUN_INPUT_PATH (${WORKFLOW_RUN_INPUT_PATH}) is not server-portable/rest/app.ts's (${restRunInput}): the rules would hold a workflow's fetch to a route the REST core does not serve`);
   // The lists the rules read by, against the table that tells them in plugins/README.md: the same entries, list for list.
-  const told = workflowListsIn(readFileSync(join(ROOT, "plugins", "README.md"), "utf8"));
-  if (workflowListsIn("| The file | `name`, `nodes` |\n| Node types | `a.b` |\n")["The file"]?.join() !== "name,nodes") fail(SELF, "check 31 no longer reads a row of the README's table of lists");
-  for (const [list, entries] of Object.entries(WORKFLOW_LISTS)) {
-    const page = told[list];
-    if (!page) { fail("plugins/README.md", `"A plugin's workflows" has no row "${list}" in its table of what the rules read: the module's list is ${entries.join(", ")} (check 31, SMD-5502)`); continue; }
-    const missing = entries.filter((e) => !page.includes(e));
-    const extra = page.filter((e) => !entries.includes(e));
-    if (missing.length || extra.length) fail("plugins/README.md", `"A plugin's workflows", row "${list}": ${missing.length ? `lacks ${missing.join(", ")}` : ""}${missing.length && extra.length ? "; " : ""}${extra.length ? `holds ${extra.join(", ")}, which deploy/orchestration/workflow-rules.ts's list does not` : ""} (check 31, SMD-5502)`);
+  // The reader is probed both ways first: a page that agrees draws nothing, and each way of parting from the lists draws its own problem.
+  {
+    const lists = { "The file": ["name", "nodes"], "Node types": ["a.b"] };
+    const page = (table: string, around = "") => `# Plugins\n\n## A plugin's workflows\n\n| What | May hold |\n| --- | --- |\n${table}\n${around}\n## A plugin's webhooks\n`;
+    const good = "| The file | `name`, `nodes` |\n| Node types | `a.b` |";
+    const probes: [string, string, number][] = [
+      ["a page that agrees", page(good), 0],
+      ["a list that grew", page("| The file | `name` |\n| Node types | `a.b` |"), 1],
+      ["a row that holds more", page("| The file | `name`, `nodes`, `pinData` |\n| Node types | `a.b` |"), 1],
+      ["a row gone", page("| The file | `name`, `nodes` |"), 1],
+      ["a row that is no list", page(`${good}\n| Other things | \`x\` |`), 1],
+      ["a row twice, the last one right", page(`| The file | \`name\` |\n${good}`), 1],
+      ["the right row in a comment only", page("| Node types | `a.b` |", "<!--\n| The file | `name`, `nodes` |\n-->"), 1],
+      ["the right row in fenced code only", page("| Node types | `a.b` |", "```\n| The file | `name`, `nodes` |\n```"), 1],
+      ["the right row in another section only", `${page("| Node types | \`a.b\` |")}\n| The file | \`name\`, \`nodes\` |\n`, 1],
+      ["the right row above the section only", `| The file | \`name\`, \`nodes\` |\n${page("| Node types | \`a.b\` |")}`, 1],
+      ["an entry twice", page("| The file | `name`, `nodes`, `name` |\n| Node types | `a.b` |"), 1],
+      ["no such section", "# Plugins\n\n" + good + "\n", 1],
+    ];
+    for (const [what, text, want] of probes) {
+      const found = workflowListProblems(text, lists);
+      if (found.length !== want) fail(SELF, `check 31's reading of the README's table of lists: ${what} draws ${found.length} problem(s), not ${want} — ${found.join("; ")}`);
+    }
   }
-  for (const list of Object.keys(told)) if (!Object.hasOwn(WORKFLOW_LISTS, list)) fail("plugins/README.md", `"A plugin's workflows" has a row "${list}" that is no list of deploy/orchestration/workflow-rules.ts's (check 31, SMD-5502)`);
+  for (const problem of workflowListProblems(readFileSync(join(ROOT, "plugins", "README.md"), "utf8"), WORKFLOW_LISTS)) fail("plugins/README.md", `"A plugin's workflows" ${problem} (check 31, SMD-5502)`);
   const base = join(ROOT, "plugins");
   if (!existsSync(base)) return;
   const dirs = readdirSync(base).filter((d) => statSync(join(base, d)).isDirectory() && !d.startsWith(".") && d !== "node_modules");
