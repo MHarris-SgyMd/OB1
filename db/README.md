@@ -2926,8 +2926,34 @@ entry admitted with set null (sentinel `ob1:derived-from-in-no-set`), and
 pre-check comparing it, and the sources it says fell those in a set alone.
 `support_of` needs nothing: a record with no set reads state none.
 `capture_thought`'s `derived_from_versions` writes such records, and SMD-5645's
-backfill will. Needs 173; a re-apply replaces the functions as they were.
+backfill (below) does. Needs 173; a re-apply replaces the functions as they were.
 test-schema [165].
+
+`backfill-support.ts` (SMD-5645 PR 3) writes a support record for each derived
+thought that has none, at the versions its sources had when it named them, so
+`thought_impact` reads it exact rather than loose. Its sources are the ones
+`thought_support_entries` lists for it, each in no set, relation
+`derived_from`, coverage `unknown`, marked backfilled (writer
+`backfill-support`, recipe `{model: "backfill", prompt_version:
+"backfill-support/1"}`). A source's version is read from `thought_audit`: the
+event that last added it to the thought's `derived_from` gives a place in the
+log's order (`seq`), and the source's first later event that moved its text or
+key gives the version before it (the fingerprint it records, else that of the
+text it records), or, with none, the version now. A thought nothing dates (a
+forget redacted the text a version would be read from, or no event adds a
+source) is left loose and counted. It writes the facet itself, since
+`record_support` refuses a source's earlier version (`SOURCE_MOVED`): a
+transaction a thought, under `record_support`'s advisory lock, leaving a record
+written meanwhile as it is. Board-sync's dated sections are recorded too, and
+board-sync replaces each with its own record when it next visits the ticket.
+Needs 182:
+
+```bash
+bun backfill-support.ts --url … --dry-run --list   # what it would write, a line a thought; writes nothing
+bun backfill-support.ts --url …                    # writes them
+```
+
+A second run takes only the thoughts still without a record. test-rest-sql [49].
 
 Migration 173 adds support records for derived thoughts (SMD-3896 PR 1;
 [docs/support-records.md](../docs/support-records.md)). A thought's sources were a

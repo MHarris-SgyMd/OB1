@@ -9131,6 +9131,105 @@ console.log("\n[48] The grounding rule through both doors (SMD-1733, migration 1
   }
 }
 
+console.log("\n[49] The support records' backfill (SMD-5645 PR 3, db/backfill-support.ts): each derived thought with no record gets one at the versions its sources had when it named them, read from thought_audit (a source edited since at the version before the edit, by the fingerprint the edit recorded or, where it recorded none, by the text it held; one never edited at its version now; one deleted since at the text it held), every source in no set, coverage unknown, its writer backfill-support and its recipe the backfill's, the thought's own version at its capture; thought_impact reads each exact, earlier or current; a thought whose source a forget redacted stays loose and is counted; a thought with a record is left as it is; the dry run writes nothing; a second run finds nothing more");
+{
+  type Rec = { coverage: string; fingerprint: string; recipe?: { model: string; prompt_version: string }; writer: { name?: string };
+    entries: { source_id: string; source_fingerprint: string; relation: string; set: number | null }[] };
+  const ins = async (content: string, derived: string[] | null = null) =>
+    String((await sql`INSERT INTO thoughts (content, metadata, derived_from) VALUES (${content}, '{}'::jsonb, ${derived}::jsonb) RETURNING id`)[0].id);
+  const fpOf = async (id: string) => String((await sql`SELECT COALESCE(content_fingerprint, content_fingerprint_of(content)) AS f FROM thoughts WHERE id = ${id}::uuid`)[0].f);
+  const recordOf = async (id: string) => (await sql`SELECT id, payload FROM thought_facets WHERE thought_id = ${id}::uuid AND kind = 'support' AND valid_until IS NULL AND superseded_by IS NULL`)[0] as { id: string; payload: Rec } | undefined;
+  const records = async () => Number((await sql`SELECT count(*)::int AS n FROM thought_facets WHERE kind = 'support'`)[0].n);
+  const run = async (...args: string[]) => {
+    const p = Bun.spawn(["bun", "--no-env-file", new URL("../db/backfill-support.ts", import.meta.url).pathname, "--url", URL_!, ...args], { stdout: "pipe", stderr: "pipe" });
+    const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    return { out, err, code };
+  };
+  const made: string[] = [];
+  try {
+    // The sources: a note edited through the key (its edit records the fingerprint before), a log edited by its text
+    // alone (a raw insert's key is null, and its edit records no fingerprint: decision D's fall-back to the text), a
+    // design never edited, and a draft deleted since.
+    const note = await ins("[49] backfill: the release note"), log = await ins("[49] backfill: the build log"), design = await ins("[49] backfill: the design"),
+      draft = await ins("[49] backfill: the draft"), secret = await ins("[49] backfill: a note to forget");
+    made.push(note, log, design, draft, secret);
+    // The note gets its key, so its edit below records the fingerprint before (a raw insert's is null).
+    await sql`UPDATE thoughts SET content_fingerprint = content_fingerprint_of(content) WHERE id = ${note}::uuid`;
+    const fpNote0 = await fpOf(note), fpLog0 = await fpOf(log), fpDraft = await fpOf(draft);
+    // The dependents, captured as the session hook's were before 1.16.0: derived_from alone.
+    const summary = await ins("[49] backfill: the summary of the note and the log", [note, log]);
+    const review = await ins("[49] backfill: the review of the design and the draft", [design, draft]);
+    const leaning = await ins("[49] backfill: a summary resting on the note to forget", [secret, design]);
+    made.push(summary, review, leaning);
+    const fpSummary0 = await fpOf(summary);
+    // A spec whose key went stale before the summary of it was captured (a raw edit of its text alone): the brain read
+    // it at the stale key, which its later edit records as the fingerprint before, where its text would say otherwise.
+    // And a sketch with no key, given one after the summary (a key's move alone, as 023's fill or a re-embed writes).
+    const spec = await ins("[49] backfill: the spec"), sketch = await ins("[49] backfill: the sketch");
+    made.push(spec, sketch);
+    await sql`UPDATE thoughts SET content_fingerprint = content_fingerprint_of(content) WHERE id = ${spec}::uuid`;
+    const fpSpecKey = await fpOf(spec);
+    await sql`UPDATE thoughts SET content = '[49] backfill: the spec, retyped' WHERE id = ${spec}::uuid`;
+    const keyed = await ins("[49] backfill: the summary of the spec and the sketch", [spec, sketch]);
+    made.push(keyed);
+    await sql`UPDATE thoughts SET content = '[49] backfill: the spec, rewritten', content_fingerprint = content_fingerprint_of('[49] backfill: the spec, rewritten') WHERE id = ${spec}::uuid`;
+    await sql`UPDATE thoughts SET content_fingerprint = content_fingerprint_of(content) WHERE id = ${sketch}::uuid`;
+    const fpSketch = await fpOf(sketch);
+    await sql`UPDATE thoughts SET content = '[49] backfill: the release note, revised', content_fingerprint = content_fingerprint_of('[49] backfill: the release note, revised') WHERE id = ${note}::uuid`;
+    await sql`UPDATE thoughts SET content = '[49] backfill: the build log, rerun' WHERE id = ${log}::uuid`;
+    await sql`UPDATE thoughts SET content = '[49] backfill: the summary of the note and the log, amended' WHERE id = ${summary}::uuid`;
+    await sql`DELETE FROM thoughts WHERE id = ${draft}::uuid`;
+    // A summary written after the note's edit rests on the note as it is now; one with a record already is left alone.
+    const later = await ins("[49] backfill: a later summary of the note", [note]);
+    made.push(later);
+    const recorded = await rest("POST", "/v1/thoughts", { content: "[49] backfill: a summary the server recorded", derived_from: [design], derived_from_versions: {} });
+    const rid = String(recorded.body.id); made.push(rid);
+    const ridRecord = await recordOf(rid);
+    // A forget strips the note from the summary resting on it, and redacts its text: 181's ledger still lists it, and
+    // nothing dates the version the summary read, so that summary stays loose.
+    const forgot = await rest("POST", `/v1/thoughts/${secret}/forget`, { confirm: secret });
+    const fpDesign = await fpOf(design), fpNoteNow = await fpOf(note);
+
+    const recordsBefore = await records();
+    const dry = await run("--dry-run", "--list");
+    const recordsAfterDry = await records();
+    const one = await run("--thought", later, "--dry-run");
+    const real = await run();
+    const second = await run("--dry-run", "--list");
+    const kRec = (await recordOf(keyed))?.payload;
+    const sRec = (await recordOf(summary))?.payload, rRec = (await recordOf(review))?.payload, lRec = (await recordOf(later))?.payload;
+    const entry = (r: Rec | undefined, id: string) => r?.entries.find((e) => e.source_id === id);
+    const ridAfter = await recordOf(rid);
+    const leaningSupport = (await rest("GET", `/v1/thoughts/${leaning}/support`, undefined, KEYS.reader)).body as Record<string, unknown>;
+    const summarySupport = (await rest("GET", `/v1/thoughts/${summary}/support`, undefined, KEYS.reader)).body as Record<string, unknown>;
+    const impact = (await rest("GET", `/v1/thoughts/${note}/impact`, undefined, KEYS.reader)).body as { entries: { id: string; via: string; version: string | null }[] };
+    const viaNote = (id: string) => impact.entries.find((e) => e.id === id);
+    const mine = (out: string) => out.split("\n").filter((l) => [summary, review, leaning, later, rid, keyed].some((id) => l.startsWith(id)));
+
+    assert(forgot.status === 200 && ridRecord !== undefined && dry.code === 0 && /dry run: nothing written/.test(dry.out) && recordsAfterDry === recordsBefore
+        && mine(dry.out).length === 5 && mine(dry.out).some((l) => l === `${leaning}: left loose, a version nothing dates`)
+        && mine(dry.out).some((l) => l.startsWith(`${summary}: 2 sources, at ${fpSummary0.slice(0, 12)}`) && l.includes(`${note} at ${fpNote0.slice(0, 12)} (earlier)`))
+        && one.code === 0 && /^1 derived thought with no support record: 1 to record \(1 source, 0 at a version before the one they hold now\), 0 left loose$/m.test(one.out),
+      `the dry run lists what it would write and writes nothing: the summary at its capture's version, the note in it earlier, the summary resting on a forgotten note left loose, the thought with a record not listed; --thought takes one (${dry.code} ${mine(dry.out).join(" | ")} ${dry.err.trim()} | ${one.out.trim()})`);
+    assert(real.code === 0 && /^recorded \d+; 0 had a record by then/m.test(real.out)
+        && sRec?.coverage === "unknown" && sRec.fingerprint === fpSummary0 && sRec.writer.name === "backfill-support"
+        && sRec.recipe?.model === "backfill" && sRec.recipe.prompt_version === "backfill-support/1"
+        && sRec.entries.length === 2 && sRec.entries.every((e) => e.relation === "derived_from" && e.set === null)
+        && entry(sRec, note)?.source_fingerprint === fpNote0 && entry(sRec, log)?.source_fingerprint === fpLog0
+        && entry(rRec, design)?.source_fingerprint === fpDesign && entry(rRec, draft)?.source_fingerprint === fpDraft
+        && entry(lRec, note)?.source_fingerprint === fpNoteNow && (await recordOf(leaning)) === undefined
+        && entry(kRec, spec)?.source_fingerprint === fpSpecKey && entry(kRec, sketch)?.source_fingerprint === fpSketch
+        && ridAfter?.id === ridRecord?.id,
+      `the backfill records each at the version its sources had when it named them — the note before its edit (the fingerprint the edit recorded), the log before its (by the text it held), the design as it stands, the deleted draft by the text it held, the later summary's note as it is now, a spec read at its stale key (the fingerprint its later edit recorded, not its text's), a sketch keyed since at the key it was given — every source in no set, coverage unknown, written by backfill-support with the backfill's recipe, at the summary's version at capture; the forgotten note's summary left loose; the server's record left as it is (${real.out.trim()} ${real.err.trim()} | ${JSON.stringify([sRec?.entries, sRec?.fingerprint === fpSummary0, rRec?.entries.length, lRec?.entries.length, kRec?.entries])})`);
+    assert(viaNote(summary)?.via === "support" && viaNote(summary)?.version === "earlier" && viaNote(later)?.version === "current"
+        && summarySupport.origin === "support" && summarySupport.thoughtMoved === true && leaningSupport.origin === "derived_from"
+        && second.code === 0 && mine(second.out).length === 1 && mine(second.out)[0] === `${leaning}: left loose, a version nothing dates`,
+      `thought_impact reads the summary exact on the note it read before the edit (earlier), the later one current; the summary reads moved, as it was edited since its capture; the loose one still reads through derived_from; a second run finds only it (${JSON.stringify([viaNote(summary), viaNote(later), summarySupport.origin, summarySupport.thoughtMoved, leaningSupport.origin])} | ${mine(second.out).join(" | ")})`);
+  } finally {
+    for (const id of made) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+  }
+}
+
 apiServer.stop();
 mcpServer.stop();
 await sql.close();
