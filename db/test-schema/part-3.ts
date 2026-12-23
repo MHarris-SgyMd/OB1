@@ -1636,6 +1636,9 @@ console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoug
   };
   const call = async (qv: string, min: string | null, filter: string, n = 10) =>
     (await q<{ id: string; t: string | null }>(`SELECT id, metadata->>'trust' AS t FROM match_thoughts($1::vector, -1.0, ${n}, $2::jsonb, 0.0, 90.0, $3)`, [qv, filter, min]));
+  /** call()'s ten rows, with the scans of thoughts_embedding_idx the call made (withWalkScans). */
+  const callScans = (qv: string, min: string | null, filter: string, opts: { pinned?: boolean } = {}) =>
+    withWalkScans<{ id: string; t: string | null }>(`SELECT id, metadata->>'trust' AS t FROM match_thoughts($1::vector, -1.0, 10, $2::jsonb, 0.0, 90.0, $3)`, [qv, filter, min], opts);
   const LEVELS: [string, number][] = [["operator", 3], ["agent", 2], ["ingested", 1]];
   // Each exact call pinned (withWalkScans), so one routed to the walk walks
   // the index and is counted: on these 160 rows the planner otherwise sorts
@@ -1647,9 +1650,8 @@ console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoug
     for (const [word, rank] of LEVELS) {
       for (const filter of ["{}", '{"kind":"even"}']) {
         const want = await oracle(qv, rank, filter);
-        const pinnedCall = await withWalkScans<{ id: string; t: string | null }>(`SELECT id, metadata->>'trust' AS t FROM match_thoughts($1::vector, -1.0, 10, $2::jsonb, 0.0, 90.0, $3)`, [qv, filter, word], { pinned: true });
-        const got = pinnedCall.rows;
-        exactScans += pinnedCall.scans;
+        const { rows: got, scans } = await callScans(qv, word, filter, { pinned: true });
+        exactScans += scans;
         exactCases++;
         if (got.length === want.length && got.every((r, k) => r.id === want[k])) exactOk++;
         below += got.filter((r) => ob1Rank(r.t) < rank).length;
@@ -1706,7 +1708,7 @@ console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoug
   for (let i = 0; i < 3; i++) {
     const qv = walkQs[i];
     const want = new Set(await oracle(qv, 3, "{}"));
-    const { rows: got, scans } = await withWalkScans<{ id: string; t: string | null }>(`SELECT id, metadata->>'trust' AS t FROM match_thoughts($1::vector, -1.0, 10, $2::jsonb, 0.0, 90.0, $3)`, [qv, "{}", "operator"]);
+    const { rows: got, scans } = await callScans(qv, "operator", "{}");
     if (scans > 0) walked++;
     walkReturned += got.length;
     if (got.length !== 10) walkShort++;
@@ -1733,9 +1735,8 @@ console.log("\n[67] Migration 074: min_trust — match_thoughts and search_thoug
   for (let i = 0; i < 3; i++) {
     const qv = `[${unitVector(EMBEDDING_DIM).join(",")}]`;
     const want = await oracle(qv, 2, '{"kind":"odd"}');
-    const gateCall = await withWalkScans<{ id: string; t: string | null }>(`SELECT id, metadata->>'trust' AS t FROM match_thoughts($1::vector, -1.0, 10, $2::jsonb, 0.0, 90.0, $3)`, [qv, '{"kind":"odd"}', "agent"], { pinned: true });
-    const got = gateCall.rows;
-    gateScans += gateCall.scans;
+    const { rows: got, scans } = await callScans(qv, "agent", '{"kind":"odd"}', { pinned: true });
+    gateScans += scans;
     if (got.length === want.length && got.every((r, k) => r.id === want[k])) gateOk++;
   }
   assert(gateScans === 0, `with the gate reached, none of the 3 min_trust agent calls scans thoughts_embedding_idx — each is the exact branch (${gateScans} scans)`);
