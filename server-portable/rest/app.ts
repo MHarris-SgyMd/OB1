@@ -170,6 +170,17 @@ export { headerKeys };
 export const FORWARDER_HEADER = "x-brain-forwarder";
 
 /**
+ * A run's id, as n8n presents it beside its plugin's `run` key (docs/brain-coordinator.md, "Identity"), and the
+ * route of the fetch of a run's input (its decisions' row 15). Neither is read or served yet: SMD-5501 builds both,
+ * here, through these two names. Both are inside the stack only (row 16), so every public route to the REST core
+ * deletes the header, and none reaches the path: the /api overlay and the edge leave it out, and the /hooks overlay
+ * keeps its own prefix (SMD-5497). Checks 28, 28c and 36 read both names from this file and hold the tables to them,
+ * so renaming the header or moving the route moves the tables too.
+ */
+export const RUN_HEADER = "x-brain-run";
+export const RUN_INPUT_PATH = "/v1/run-input";
+
+/**
  * Each field's JSON-schema type, for reading it from a query string: "number", "integer", "boolean", "array", "object",
  * or anything else as text; an object's own fields' types beside it (`props`).
  */
