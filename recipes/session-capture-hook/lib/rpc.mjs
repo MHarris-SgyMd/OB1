@@ -177,7 +177,9 @@ export function verdictOf(result, text) {
   // store away, a pointer it could not judge) is a transient the payload keeps.
   const isRefused = REFUSAL_RE.test(text);
   const refused = isRefused || SDK_ERROR_RE.test(text);
-  const mend = isRefused ? (/derived_from_versions/.test(text) ? "versions" : /derived_from/.test(text) ? "derived" : /supersedes/.test(text) ? "supersedes" : /metadata/.test(text) ? "metadata" : null) : null;
+  // The versions are dropped on the SDK's own refusal too, a strict input parse naming the argument (`MCP error -32602:
+  // Input validation error … "derived_from_versions"`; review pass 4): the summary lands with derived_from alone.
+  const mend = (isRefused || SDK_ERROR_RE.test(text)) && /derived_from_versions/.test(text) ? "versions" : isRefused ? (/derived_from/.test(text) ? "derived" : /supersedes/.test(text) ? "supersedes" : /metadata/.test(text) ? "metadata" : null) : null;
   return {
     code: null, retryable: !refused, mend,
     positions: [...text.matchAll(/derived_from\[(\d+)\]/g)].map((m) => Number(m[1])),

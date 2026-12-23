@@ -188,6 +188,10 @@ const fake = Bun.serve({
         refusedOnce.add(`versions ${content}`);
         return err("Refused: derived_from_versions is not an argument this brain takes.", null);
       }
+      if (/\[\[refuse-versions-sdk\]\]/.test(content) && args.derived_from_versions && !refusedOnce.has(`versions ${content}`)) {
+        refusedOnce.add(`versions ${content}`);
+        return err('MCP error -32602: Input validation error: Invalid arguments for tool capture_thought: Unrecognized key: "derived_from_versions"', null);
+      }
       if (/\[\[refuse-versions-coded\]\]/.test(content) && args.derived_from_versions && !refusedOnce.has(`versions ${content}`)) {
         refusedOnce.add(`versions ${content}`);
         return err("Refused: `derived_from_versions` names a source `derived_from` does not.", { code: "REFUSED_DERIVED_VERSIONS", retryable: false, reason: "not_in_derived_from" });
@@ -7684,8 +7688,11 @@ try {
   const direct = readVersions(`ID: ${uuid(170)}\nVersion: fingerprint ${F("a")}, seq 1\n--- Result 2 ---\nID: ${uuid(171)}\nVersion: fingerprint ${F("b")}, seq 1`);
   readVersions(`Updated ${uuid(170)} (tags).`, direct);
   readVersions(`ID: ${uuid(171)}\n│ Version: fingerprint ${F("d")}, seq 9`, direct);
-  assert([uuid(166), uuid(167), uuid(168)].every((id) => idsB.includes(id)) && versionsOf(sb, idsB) === undefined && direct.size === 0,
-    `a version the session read past is dropped — its own edit of the thought, a keyword re-read, a re-read saying none given, a re-read whose text quotes one — so the brain stamps each as it stands (${JSON.stringify([versionsOf(sb, idsB), [...direct]])})`);
+  // A quoted edit line is no edit, and an id printed in capitals is the same thought.
+  const kept = readVersions(`ID: ${uuid(173).toUpperCase()}\nVersion: fingerprint ${F("a")}, seq 1\n--- Result 2 ---\nID: ${uuid(174)}\nVersion: fingerprint ${F("b")}, seq 1\n│ Updated ${uuid(173)} (content).`);
+  assert([uuid(166), uuid(167), uuid(168)].every((id) => idsB.includes(id)) && versionsOf(sb, idsB) === undefined && direct.size === 0
+      && JSON.stringify([...kept]) === JSON.stringify([[uuid(173), F("a")], [uuid(174), F("b")]]),
+    `a version the session read past is dropped — its own edit of the thought, a keyword re-read, a re-read saying none given, a re-read whose text quotes one — so the brain stamps each as it stands; an edit line a text quotes drops none, and an id in capitals is keyed as the thought (${JSON.stringify([versionsOf(sb, idsB), [...direct], [...kept]])})`);
 
   // prepare() queues the map empty for a session whose sources printed no version: the brain records each at its version
   // now (review pass 2, cold read: with no map it wrote no record).
@@ -7748,14 +7755,18 @@ try {
   const at5p = received.length;
   const r5p = await postCapture(cfg16, { text: "[[refuse-versions-prose]] summary refused in prose", harness: "claude-code", derived_from: [uuid(161), uuid(163)], derived_from_versions: { [uuid(161)]: F("c") } });
   const sent5p = received.slice(at5p).map((x) => x.args);
+  const atSdk = received.length;
+  const rSdk = await postCapture(cfg16, { text: "[[refuse-versions-sdk]] summary to a strict parse", harness: "claude-code", derived_from: [uuid(161)], derived_from_versions: { [uuid(161)]: F("c") } });
+  const sentSdk = received.slice(atSdk).map((x) => x.args);
   const at6 = received.length;
   await postCapture(cfg16, { text: "summary with no sources", harness: "claude-code", derived_from: [], derived_from_versions: { [uuid(161)]: F("c") } });
   const sent6 = received[at6]?.args;
   assert(r4.id && sent4.length === 2 && sent4[0].derived_from_versions && sent4[1].derived_from_versions === undefined && JSON.stringify(sent4[1].derived_from) === JSON.stringify([uuid(161)]) && /versions dropped/.test(r4.note ?? "")
       && r5.id && sent5.length === 2 && sent5[1].derived_from_versions === undefined && JSON.stringify(sent5[1].derived_from) === JSON.stringify([uuid(161)]) && /versions dropped/.test(r5.note ?? "")
       && r5p.id && sent5p.length === 2 && sent5p[1].derived_from_versions === undefined && JSON.stringify(sent5p[1].derived_from) === JSON.stringify([uuid(161), uuid(163)]) && /versions dropped/.test(r5p.note ?? "")
+      && rSdk.id && sentSdk.length === 2 && sentSdk[1].derived_from_versions === undefined && JSON.stringify(sentSdk[1].derived_from) === JSON.stringify([uuid(161)]) && /versions dropped/.test(rSdk.note ?? "")
       && sent6 && sent6.derived_from === undefined && sent6.derived_from_versions === undefined,
-    `a brain refusing the versions — the argument named, coded or in prose alone, whose words hold derived_from's, or its map coded — gets the summary again with derived_from whole and no versions, the note saying so; a payload with no sources sends no versions (${JSON.stringify([r4.note, r5.note, r5p.note])})`);
+    `a brain refusing the versions — the argument named, coded, in prose alone (whose words hold derived_from's) or by the SDK's strict parse, or its map coded — gets the summary again with derived_from whole and no versions, the note saying so; a payload with no sources sends no versions (${JSON.stringify([r4.note, r5.note, r5p.note, rSdk.note])})`);
 
   // A coded refusal is mended as its code says, even where its words quote the argument's name; the words name the
   // versions only for a code no rule knows (review pass 3, cold read: read first, a derived refusal dropped the versions
