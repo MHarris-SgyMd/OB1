@@ -4238,7 +4238,7 @@ else {
   // followed by 181's; 183 the validator 046 holds, named last.
   assert(pre046Files.length === 12 && pre046Files[8] === "db/migrations/181_forget_and_support.sql" && pre046Files[11] === "db/migrations/183_grounding_rule.sql"
       && /✓  grounding rule\s+validate_write_event refuses a write that declares its content inferred/.test(afterRemedy.out) && /✓  audit events\s+046's event shape present/.test(afterRemedy.out) && /✓  window pass/.test(afterRemedy.out) && /ob1:audit-amend-redacts-forgotten-only/.test(gate) && definer === true,
-    `…and the remedy's ${pre046Files.length} files, applied in its order, put the column and the trigger back (060's body over 055's over 046's — SMD-2115, SMD-2116), the refusal trigger 139's with the redact arm and forget_thought 181's (144's wrapper), run as its owner, and 179's window pass row ok (SMD-5098, SMD-2011; gate ${/ob1:audit-amend-redacts-forgotten-only/.test(gate) ? "139's" : "not 139's"}, definer ${definer})`);
+    `…and the remedy's ${pre046Files.length} files, applied in its order, put the column and the trigger back (060's body over 055's over 046's — SMD-2115, SMD-2116), the refusal trigger 139's with the redact arm and forget_thought 181's (144's wrapper), run as its owner, 179's window pass row ok, and 183 last, the grounding rule row ok (SMD-5098, SMD-2011, SMD-1733; gate ${/ob1:audit-amend-redacts-forgotten-only/.test(gate) ? "139's" : "not 139's"}, definer ${definer})`);
   // SMD-1733 (183): the rule's function gone while 183's validator stands, which calls it — every write carrying an
   // event fails: a failure naming 183 (review pass 3: it read as a brain before 183, a skip).
   {

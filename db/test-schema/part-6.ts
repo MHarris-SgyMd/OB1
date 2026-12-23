@@ -7294,7 +7294,7 @@ console.log("\n[166] Migration 183: the grounding rule (SMD-1733) — validate_w
   // By name, not number: main may take the number.
   const file = files.find((f) => f.endsWith("_grounding_rule.sql")) ?? "no NNN_grounding_rule.sql";
   const J_ = (x: unknown) => JSON.stringify(x);
-  // The SQLSTATE and the message of a statement that raises, or "" when it does not.
+  // The SQLSTATE, the message and the hint of a statement that raises, or "" when it does not.
   const raised = async (sql: string, params: unknown[] = []) => {
     try { await db.query(sql, params); return ""; } catch (e) { const x = e as { code?: string; message: string; hint?: string }; return `${x.code ?? "?"} ${x.message} | ${x.hint ?? ""}`; }
   };
@@ -7330,7 +7330,7 @@ console.log("\n[166] Migration 183: the grounding rule (SMD-1733) — validate_w
       `inferred with no cites is refused OB007 (UNGROUNDED, the hint naming the remedies), [] and allow false alike; a non-boolean allow is refused by name; cites ground it, returned canonical; allow true lets it through and is not returned, alone no event; stated, retrieved and no stance refused nothing (${bare.slice(0, 200)} | ${emptyCites.slice(0, 12)} ${falseAllow.slice(0, 12)} ${badAllow.slice(0, 60)} | ${J_(cited)} ${J_(allowed)} ${J_(allowAlone)})`);
 
     // Through the writers: a new text, a re-capture of a stored one and an edit, each refused whole without grounding;
-    // cites or the override let each through, and the audit row keeps what the write declared.
+    // cites or the override let a new text through, cites an edit, and the audit row keeps what the write declared.
     const before = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[166]%'`)).n;
     const refusedNew = await raised(captureSql, [`[166] an inference with nothing under it`, J_({ metadata: { source: "test" }, event: { stance: "inferred" } })]);
     const refusedDerived = await raised(captureSql, [`[166] a digest naming its source only in derived_from`, J_({ metadata: { source: "test" }, derived_from: [a1], event: { stance: "inferred" } })]);

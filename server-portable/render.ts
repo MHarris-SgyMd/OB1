@@ -2731,8 +2731,8 @@ function supportLine(s: SupportWrite | null | undefined, after: "capture" | "edi
 }
 
 /**
- * What a write declared about its grounding (SMD-1733), in words: the stance, how many thoughts it rests on, and,
- * loudly, an inferred write the override let through with none. Cites sent with no stance: what it rests on alone.
+ * What a write declared about its grounding (SMD-1733), in words: the stance, how many thoughts it cites, and,
+ * loudly, an inferred write the override let through with none. Cites sent with no stance: the count alone.
  */
 function groundingClause(g: GroundingReport): string {
   // "declared", not "recorded" (review pass 3): a capture-only key's re-capture of a text already held writes no event
@@ -2758,7 +2758,7 @@ const safeCapture: Safe<Captured> = (v) => ({
   ...(v.keyed ? { keyed: v.keyed, ...(v.heldKey ? { heldKey: v.heldKey } : {}) } : {}),
   // The support record's write (SMD-3896 PR 2): a reader's alone, as only a reader may send one.
   support: safeSupport(v.support),
-  // The grounding (SMD-1733): the stance declared, the count it rests on, and whether the override let it through.
+  // The grounding (SMD-1733): the stance declared, how many thoughts it cites, and whether the override let it through.
   ...(v.grounding ? { grounding: v.grounding } : {}),
 });
 
@@ -3078,7 +3078,7 @@ export function renderUpdate(o: Outcome<Updated>): Reply {
       // half-contextualized state a capture can, and is worth the same
       // sentence rather than a silent partial rewrite.
       v.contextFailures ? `${v.contextFailures} chunks without context` : null,
-      // The grounding (SMD-1733): with nothing else to change, the restatement it recorded.
+      // The grounding (SMD-1733) the edit declared: beside a change, or the restatement alone.
       v.grounding ? groundingClause(v.grounding) : null,
     ].filter(Boolean).join(", ");
     return `Updated ${v.id}${v.byClientKey ? `, named by its client_key ${v.byClientKey}` : ""} (${what}).\nupdated_at: ${v.updatedAt}\nPass that value as if_unchanged_since on your next edit.${explainPair(v)}${explainHeadWindow(v.headWindow)}${explainKept(v)}${

@@ -386,7 +386,8 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "gateBehind
    * nothing it rests on (UNGROUNDED). 183's validator calls ob1_write_event_grounded; 046 re-applied by hand puts its
    * own validator back, which does not and knows no allow_ungrounded: the server still refuses an inferred write that
    * rests on nothing, but one the override lets through fails on the unknown key, and a raw SQL writer's inferred
-   * write lands ungrounded (review pass 1: the row said every inferred write lands). A warning. Before 183, a skip.
+   * write lands ungrounded (review pass 1: the row said every inferred write lands). A warning. 183's validator without
+   * its function, a failure (review pass 3). Before 183, a skip.
    */
   {
     const g = await sql.unsafe(`

@@ -16,7 +16,9 @@
  * the rules in write-path.ts); boot the real server in-process with two write
  * keys; classify the keys in 046's registry (the actor arm); capture every
  * session's items through `capture_thought` under the writer's key, the
- * newer decision naming the older with `supersedes` (the supersedes arm); run
+ * newer decision naming the older with `supersedes` (the supersedes arm), and
+ * under `+grounding` each planted inference declared `inferred` citing nothing,
+ * which the grounding rule refuses (SMD-1733); run
  * `db/extract-entities.ts` then `db/consolidate.ts` as children against the
  * stub (the judge arm); then, as the reader, search each deliverable's
  * subjects, read the pending proposals, apply the policy, and capture each

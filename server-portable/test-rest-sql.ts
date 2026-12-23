@@ -8986,7 +8986,8 @@ console.log("\n[47] The grounding rule through both doors (SMD-1733, migration 1
       `an inferred edit with nothing under it is refused UNGROUNDED, the text kept; a stance and cites alone record the restatement, one audit event with both; the override alone is nothing to update (${editBare.status} ${restate.text.slice(0, 90)} ${JSON.stringify(er)} ${nothing.status})`);
 
     // Review pass 1: an edit's own thought is no ground of its own; cites with no stance are recorded and said; an empty
-    // cites declares nothing; a reader's derived_from naming no thought is refused by position before the model calls.
+    // cites declares nothing; an inferred capture's derived_from naming no thought is refused by position before the
+    // model calls.
     const selfCite = await rest("PATCH", `/v1/thoughts/${note}`, { stance: "inferred", cites: [note] });
     const citesAlone = await mcp("update_thought", { id: note, cites: [a] });
     const ca = await lastEvent(note);

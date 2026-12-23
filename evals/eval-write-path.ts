@@ -35,7 +35,9 @@
  * off at the memory side, never at the reader: `-supersedes` (the newer
  * decision never names the older, so the read has nothing to label),
  * `-judge` (no extraction and no consolidation pass, so no proposal),
- * `-actor` (the two keys never classified, so no `By:` kind). The reader is
+ * `-actor` (the two keys never classified, so no `By:` kind); `+grounding`
+ * (SMD-1733) adds one instead, the agent's planted inferences declared
+ * `inferred` citing nothing and refused at the write. The reader is
  * one fixed policy over the hits (write-path.ts `decide`); a `blind` reader
  * that ignores every label runs once more so the gate can show its floor has
  * teeth, as db/test-replay.ts shows with random vectors.
@@ -134,7 +136,7 @@ type Run = { scores: ArmScore[]; paired: Paired[]; caught: Record<string, Mechan
 
 /**
  * Every arm and the blind and eligible readers for the report and the record;
- * for the gate, the default arm and the two readers only — the three other
+ * for the gate, the default arm and the two readers only — the four other
  * arms produce the paired table, which the gate does not hold, and each is a
  * schema reset, thirty-six captures, two workers and twelve searches that
  * could fail the step for a reason the gate does not claim to guard.

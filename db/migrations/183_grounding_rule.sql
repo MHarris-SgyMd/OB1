@@ -16,20 +16,21 @@
 --   1. validate_write_event (046's, carried whole, the one copy of the event's
 --      shape rule, which upsert_thought and update_thought call: a raw write
 --      that sets ob1.event by hand is held to 046's stance CHECK alone, as it
---      was) refuses an event whose stance is
---      inferred and whose cites are empty, SQLSTATE OB007 (OB005 and OB006
---      are 139's), its message beginning UNGROUNDED.
+--      was) refuses an event whose stance is inferred and whose cites are
+--      empty, SQLSTATE OB007 (OB005 and OB006 are 139's), its message
+--      beginning UNGROUNDED.
 --   2. The event gains one key, allow_ungrounded (a boolean, write scope at
 --      the server), for an inference whose evidence is outside the brain: it
 --      lets the write through. It is read and not returned, so the audit row
 --      records the stance and the cites the write declared; an inferred row
---      with no cites is one the override let through, as nothing else does.
+--      with no cites is one the override let through, or a raw write that
+--      set ob1.event by hand (1).
 --   3. What grounds a write is its event's cites. The REST core puts there
 --      the call's cites, its derived_from and its support record's sources
---      (every relation but contradicts), those that exist, so a support
---      record written after the thought still grounds it (SMD-3896's record
---      is a write of its own). A raw SQL writer that declares inferred names
---      its sources in cites.
+--      (every relation but contradicts), those that exist, never the write's
+--      own thought, so a support record written after the thought still
+--      grounds it (SMD-3896's record is a write of its own). A raw SQL writer
+--      that declares inferred names its sources in cites.
 --   4. A write that declares no stance, or stated or retrieved, is refused
 --      nothing new.
 --   5. ob1_write_event_grounded(event, allow) is the rule, one IMMUTABLE
@@ -227,7 +228,7 @@ BEGIN
   -- 183 (SMD-1733): the override is a boolean the write gives, read here and
   -- not returned: the audit row records what the write declared (its stance
   -- and its cites), and an inferred row with no cites is one the override let
-  -- through, since nothing else does.
+  -- through, or a raw write that set ob1.event by hand.
   IF v ? 'allow_ungrounded' AND jsonb_typeof(v->'allow_ungrounded') <> 'null' THEN
     IF jsonb_typeof(v->'allow_ungrounded') <> 'boolean' THEN
       RAISE EXCEPTION 'event.allow_ungrounded must be true or false, got %.', left((v->'allow_ungrounded')::text, 80);
@@ -240,7 +241,7 @@ BEGIN
   IF NOT ob1_write_event_grounded(v_out, v_allow) THEN
     RAISE EXCEPTION USING ERRCODE = 'OB007',
       MESSAGE = 'UNGROUNDED: the write declares its content inferred and names nothing it was inferred from',
-      HINT = 'Name the thoughts it was inferred from in event.cites, record it as stated, or pass event.allow_ungrounded where the evidence is outside the brain.';
+      HINT = 'Name the thoughts it was inferred from in event.cites, declare it stated, or set event.allow_ungrounded to true where the evidence is outside the brain.';
   END IF;
 
   RETURN NULLIF(v_out, '{}'::jsonb);

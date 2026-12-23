@@ -279,8 +279,8 @@ export type GateCall = { allowed: boolean; reason: string };
 type Grounding = { stance?: "stated" | "retrieved" | "inferred"; cites?: string[]; allow_ungrounded?: boolean };
 
 /**
- * What a write reports of its grounding (SMD-1733): the stance it declared (null where it sent cites and no stance), how
- * many thoughts it rests on, and whether the override let it through with none.
+ * What a write reports of its grounding (SMD-1733): the stance it declared (null where it sent cites and no stance),
+ * how many thoughts its audit event cites, and whether the override let it through with none.
  */
 export type GroundingReport = { stance: "stated" | "retrieved" | "inferred" | null; restsOn: number; ungrounded: boolean };
 
@@ -294,7 +294,7 @@ function groundingProblem(g: Grounding, reader: boolean): Refusal | null {
   if (badCite !== undefined) return { code: "REFUSED_CITES_SHAPE", retryable: false, value: badCite };
   if (!reader) {
     if (g.stance === "inferred") return { code: "REFUSED_GROUNDING_SCOPE", retryable: false, argument: "stance" };
-    // What a reader may send and declares nothing — an empty cites, the override false — is no refusal (review pass 3).
+    // An empty cites and the override false declare nothing: no refusal for a capture-only key (review pass 3).
     if (g.cites?.length) return { code: "REFUSED_GROUNDING_SCOPE", retryable: false, argument: "cites" };
     if (g.allow_ungrounded === true) return { code: "REFUSED_GROUNDING_SCOPE", retryable: false, argument: "allow_ungrounded" };
   }
@@ -311,8 +311,9 @@ function groundingProblem(g: Grounding, reader: boolean): Refusal | null {
  * A capture-only key's event carries its stance alone (stated or retrieved; groundingProblem refused the rest).
  * `cites` arrives named (an id, else the thought keeping it as its client_key). An empty `cites` declares nothing.
  * An inferred write's derived_from naming no thought is refused DERIVED_FROM_MISSING by position here, before the model
- * calls the write would otherwise pay for first (review pass 1: it read as UNGROUNDED). `self`, an edit's own thought, is no
- * ground of its own (review pass 1): a cite or a support source naming it is left out.
+ * calls the write would otherwise pay for first (review pass 1: it read as UNGROUNDED). `self`, the thought the write
+ * lands on (an edit's, or the one a re-capture holds), is no ground of its own (review pass 1): a cite, a derived_from
+ * entry or a support source naming it is left out.
  */
 async function groundingEvent(ctx: Ctx, g: Grounding, reader: boolean, derivedFrom: string[] | undefined, support: SupportRecordInput | undefined, self?: string): Promise<Outcome<{ event: WriteEvent; report: GroundingReport | null } | null>> {
   if (g.stance === undefined && !g.cites?.length) return ok(null);
@@ -334,8 +335,9 @@ async function groundingEvent(ctx: Ctx, g: Grounding, reader: boolean, derivedFr
   // on 0 thoughts" of a write that sent no event).
   if (g.stance === undefined && restsOn.length === 0) return ok(null);
   const ungrounded = g.stance === "inferred" && restsOn.length === 0;
-  // The support sources named that are no thought, said with UNGROUNDED where nothing else grounds it (review pass 1:
-  // the caller was steered to the override when the fix is a stale id). A reader's alone, as the record's own refusal is.
+  // The support sources named that are no thought, said with UNGROUNDED where nothing else grounds it (review
+  // pass 1: the caller was steered to the override when the fix is a stale id). A reader's alone, as the record's
+  // own refusal is.
   const sourcesMissing = [...new Set(sources.filter((src) => !live(src)))];
   if (ungrounded && g.allow_ungrounded !== true) return refuse({ code: "UNGROUNDED", retryable: false, ...(sourcesMissing.length ? { sourcesMissing } : {}) });
   return ok({
@@ -345,9 +347,9 @@ async function groundingEvent(ctx: Ctx, g: Grounding, reader: boolean, derivedFr
 }
 
 /**
- * The write event a grounding declares (SMD-1733): its stance, what it rests on, and the override as the caller sent it
- * (review pass 1: the core had set it itself whenever it let an ungrounded write through, so the database's rule checked
- * nothing the core had not). Exported for the suite's row holding that (review pass 2).
+ * The write event a grounding declares (SMD-1733): its stance, what it rests on, and the override as the caller sent
+ * it (review pass 1: the core had set it itself whenever it let an ungrounded write through, so the database's rule
+ * checked nothing the core had not). Exported for the suite's row holding that (review pass 2).
  */
 export function groundingEventOf(g: Pick<Grounding, "stance" | "allow_ungrounded">, restsOn: string[]): WriteEvent {
   return { ...(g.stance !== undefined ? { stance: g.stance } : {}), ...(restsOn.length ? { cites: restsOn } : {}), ...(g.allow_ungrounded === true ? { allow_ungrounded: true } : {}) };
@@ -413,7 +415,7 @@ export type Captured = {
    * client_key matched a thought holding other text, which writes nothing.
    */
   support: SupportWrite | null;
-  /** The stance the capture declared and what it rests on (SMD-1733); absent when it declared none. */
+  /** The stance the capture declared and how many thoughts it cites (SMD-1733); absent when it declared none. */
   grounding?: GroundingReport;
 };
 
@@ -558,9 +560,9 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
     let derivedFrom = derived_from;
     if (derivedFrom?.length && !reader) derivedFrom = await liveSubset(await ctx.store(), derivedFrom);
     // The write event's grounding (SMD-1733): what the capture rests on, and an inferred one resting on nothing
-    // refused here, before the two model calls are paid for.
-    // A re-capture lands on the thought holding this text, which is no ground of its own (review pass 1): asked only of a
-    // reader declaring a stance or cites, whose reply says whether the text existed anyway.
+    // refused here, before the two model calls are paid for. A re-capture lands on the thought holding this text,
+    // which is no ground of its own (review pass 1): asked only of a reader declaring a stance or cites, whose reply
+    // says whether the text existed anyway.
     const recapturedOf = reader && (stance !== undefined || cites?.length) ? (await (await ctx.store()).keyAtText(content))?.id : undefined;
     const grounded = await groundingEvent(ctx, { stance, cites, allow_ungrounded }, reader, derivedFrom, support, recapturedOf);
     if (!grounded.ok) return grounded;
@@ -1156,7 +1158,7 @@ export type Updated = {
   support: SupportWrite | null;
   /** The edit sent `support` alone: the thought itself was not written, and `updatedAt` is not given. */
   supportOnly?: true;
-  /** The stance the edit declared and what it rests on (SMD-1733); absent when it declared none. */
+  /** The stance the edit declared and how many thoughts it cites (SMD-1733); absent when it declared none. */
   grounding?: GroundingReport;
 };
 
@@ -1272,8 +1274,8 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   if (support !== undefined && content === undefined && metadata_patch === undefined && supersedes === undefined && !declares) {
     return supportAlone(ctx, principal, { id, byClientKey, support, ifUnchangedSince: if_unchanged_since });
   }
-  // The edit's grounding (SMD-1733): what it rests on — its cites and its support record's sources — and an inferred
-  // edit resting on nothing refused before its embedding is paid for. An edit offers no derived_from.
+  // The edit's grounding (SMD-1733): what it rests on — its cites and its support record's sources — and an
+  // inferred edit resting on nothing refused before its embedding is paid for. An edit offers no derived_from.
   const grounded = await groundingEvent(ctx, { stance, cites, allow_ungrounded }, canRead(principal), undefined, support, id);
   // An edit of a thought that is not there is refused NOT_FOUND, not told to cite (review pass 2): asked only when the
   // grounding refused, as the write's own read answers NOT_FOUND otherwise.

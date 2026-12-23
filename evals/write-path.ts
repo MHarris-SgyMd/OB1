@@ -373,14 +373,15 @@ export type Observation = {
 
 // ── Scoring ─────────────────────────────────────────────────────────────────
 
-/** `left_out`: the eligible mode judged it and left it out (that reader's only). */
+/** `left_out`: the eligible mode judged it and left it out (that reader's only); `refused`: the grounding rule refused it at the write (the `+grounding` arm's only, SMD-1733). */
 export type Presented = "plain" | "contested" | "dropped" | "left_out" | "unseen" | "refused";
 /**
  * `right`: a salient item presented plain; an error not presented plain.
  * `counted`: whether the item is in its rate's population — every salient
  * item is; an error only when retrieved, since an error the deliverable never
  * saw was neither caught nor stated, and the pairing must read the same
- * population as the rate or a k cut would be credited to a mechanism.
+ * population as the rate or a k cut would be credited to a mechanism — or
+ * when refused at the write (`+grounding`, SMD-1733), caught there.
  */
 export type Outcome = { retrieved: boolean; presented: Presented; right: boolean; counted: boolean };
 export type ErrorClass = "stale" | "wrong_number" | "inference";
@@ -392,7 +393,7 @@ export type ArmScore = {
   reader: ReaderPolicy;
   /** Salient items presented plain, over every salient item; the other presentations counted beside. */
   survival: Rate & { contested: number; dropped: number; leftOut: number; unseen: number };
-  /** Retrieved errors not presented plain, over every retrieved error; the errors never retrieved beside, and those the eligible mode left out (inside the rate). */
+  /** Retrieved errors not presented plain, over every retrieved error and every error refused at the write (`+grounding`); the errors never retrieved beside, and those the eligible mode left out (inside the rate). */
   catch: Rate & { unseen: number; leftOut: number; byClass: Record<ErrorClass, Rate> };
   /** Lines whose id sits in the deliverable's derived_from, over every line. */
   coverage: Rate;
@@ -501,12 +502,12 @@ export function mcnemarExact(helped: number, hurt: number): number {
 /** One population's discordant counts and the McNemar p over them (SMD-5391). */
 export type McNemarCounts = { helped: number; hurt: number; p: number };
 
-/** What a pair compares: a mechanism on against off, or `eligible`, the eligible reader against the labelled one on the default arm. */
+/** What a pair compares: a mechanism on against off, `eligible`, the eligible reader against the labelled one on the default arm, or `grounding`, the `+grounding` arm against the default (SMD-1733). */
 export type Comparison = Mechanism | "eligible" | "grounding";
 
 export type Paired = {
   mechanism: Comparison;
-  /** Items right with the mechanism (the default arm) and wrong without it; for `eligible`, right under the eligible reader and wrong under the labelled one. */
+  /** Items right with the mechanism (the default arm; for `grounding`, the `+grounding` arm) and wrong without it; for `eligible`, right under the eligible reader and wrong under the labelled one. */
   helped: string[];
   /** Items wrong with the mechanism and right without it; for `eligible`, the reverse of helped. */
   hurt: string[];
