@@ -17027,4 +17027,94 @@ console.log("\n[50] The valid window on each result (SMD-2011 PR 2a, migration 1
     "the descriptions say what `window` holds, its Expired and Valid until lines, that it lags its pointer and with sleep off never closes, and that keyword's hits carry no supersededBy, on the four reads and the validity read");
 }
 
+
+console.log("\n[51] valid_now and valid_at in the core and the words (SMD-2011 PR 2b): a window holds from its start to its end, an undated one taken to have begun, one of no length at no instant; the split keeps order and faults on a row with no window; the window read a fault, not a quiet page, for a call that asked; valid_at's input refused unless a time with its zone or a date; the reply's validAt read by its shape, its note and the `⚠ Not valid at` line; the fields only where the value carries them; the guard keeping the instant a time; the descriptions");
+{
+  const { windowHolds, splitByWindow, windowsFor } = await import("./core/windows.ts");
+  const say = await import("./render.ts");
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  const A = "20110000-0000-4000-8000-0000000002a1", B = "20110000-0000-4000-8000-0000000002b2", C = "20110000-0000-4000-8000-0000000002c3";
+  const t = (s: string) => Date.parse(s);
+  const W = { from: "2026-01-01T00:00:00.000Z", until: "2026-02-01T00:00:00.000Z", closedBy: B };
+
+  // The rule: from inclusive, until exclusive; open holds after its start; undated taken to have begun; no length never.
+  assert(!windowHolds(W, t("2025-12-31T23:59:59Z")) && windowHolds(W, t("2026-01-01T00:00:00Z")) && windowHolds(W, t("2026-01-31T23:59:59Z")) && !windowHolds(W, t("2026-02-01T00:00:00Z"))
+      && windowHolds({ ...W, until: null, closedBy: null }, t("2099-01-01T00:00:00Z")) && windowHolds({ from: null, until: null, closedBy: null }, t("1990-01-01T00:00:00Z"))
+      && !windowHolds({ from: null, until: W.until, closedBy: B }, t("2026-03-01T00:00:00Z"))
+      && !windowHolds({ from: W.from, until: W.from, closedBy: B }, t(W.from)) && !windowHolds({ from: W.from, until: W.from, closedBy: B }, t("2025-12-31T00:00:00Z")),
+    "a window holds from its start (inclusive) to its end (exclusive), an open one after its start, an undated one taken to have begun, and one of no length at no instant");
+
+  // The split keeps order; a row with no window is a fault.
+  const wins = { [A.toLowerCase()]: W, [B.toLowerCase()]: { from: "2026-02-01T00:00:00.000Z", until: null, closedBy: null }, [C.toLowerCase()]: { from: "2026-03-01T00:00:00.000Z", until: null, closedBy: null } };
+  const split = splitByWindow([{ id: C }, { id: A }, { id: B }], wins, "2026-01-15T00:00:00.000Z");
+  let noWindow = "";
+  try { splitByWindow([{ id: "20110000-0000-4000-8000-0000000002d4" }], wins, "2026-01-15T00:00:00.000Z"); } catch (e) { noWindow = (e as Error).message; }
+  assert(same(split.holding.map((r) => r.id), [A]) && same(split.outside.map((r) => r.id), [C, B]) && /no valid window for/.test(noWindow),
+    `the split keeps the read's order on both sides, and a row with no window is a fault (${noWindow})`);
+
+  // The read for a call that asked: a failed read, or a row it did not answer, a fault, never a quiet page.
+  const realError = console.error;
+  console.error = () => {};
+  let failed = "", went = "";
+  try {
+    try { await windowsFor({ windowsAmong: async () => { throw Object.assign(new Error("function ob1_windows_of(uuid[]) does not exist"), { errno: "42883" }); } } as never, [{ id: A }]); } catch (e) { failed = (e as Error).message; }
+    try { await windowsFor({ windowsAmong: async () => ({}) } as never, [{ id: A }]); } catch (e) { went = (e as Error).message; }
+  } finally { console.error = realError; }
+  assert(/that read failed \(the brain needs migration 183/.test(failed) && /answered no window for/.test(went),
+    `a call that asked for valid_now or valid_at faults where the window read fails or a row went, never judging a page by nothing (${failed.slice(0, 60)} | ${went.slice(0, 60)})`);
+
+  // The input: a time with its zone or a date; a clock with no zone, an abbreviation, nonsense refused.
+  const { SPECS } = await import("./core/schemas.ts");
+  const { z } = await import("zod");
+  const takes = (tool: "search_thoughts" | "list_thoughts", v: string) => z.object(SPECS[tool].inputSchema).safeParse(tool === "search_thoughts" ? { query: "q", valid_at: v } : { valid_at: v }).success;
+  const given = ["2026-01-15T10:00:00Z", "2026-01-15T10:00:00+05:30", "2026-01-15", "2026-01-15T10:00", "2026-01-15 10:00 EST", "2026-01-15T10:00:00EST", "last week", ""];
+  const answers = given.map((v) => takes("search_thoughts", v)), listAnswers = given.map((v) => takes("list_thoughts", v));
+  assert(same(answers, [true, true, true, false, false, false, false, false]) && same(listAnswers, answers),
+    `valid_at takes a time with its zone or a date, on both reads, and refuses a clock with no zone, a zone's abbreviation, or no time (${answers.join(",")})`);
+
+  // The reply: validAt read by its shape; the note in each mode; the field only where carried; the line.
+  const at = "2026-01-15T00:00:00.000Z";
+  const notes = [
+    say.validAtNote({ validAt: { at, read: 3, notValidAt: 2 } }), say.validAtNote({ validAt: { at, read: 3, notValidAt: 0 } }),
+    say.validAtNote({ validAt: { at, read: 3, hidden: 1 } }), say.validAtNote({ validAt: { at, read: 3, hidden: 0 } }), say.validAtNote({ validAt: { at, read: 0, hidden: 0 } }),
+    say.validAtNote({}),
+  ];
+  assert(notes[0] === `Valid at ${at}: 2 of the 3 shown did not hold then, each marked \`⚠ Not valid at\`.` && notes[1] === `Valid at ${at}: every one of the 3 shown held then.`
+      && notes[2] === `Valid at ${at}: 1 of the 3 read did not hold then (their valid window had not begun or had ended) and are left out.` && notes[3] === `Valid at ${at}: every one of the 3 read held then.`
+      && notes[4] === `Valid at ${at}: nothing was read.` && notes[5] === null,
+    `the note says what valid_at marked or valid_now left out of what was read, a read of nothing, and nothing with neither (${notes.join(" | ")})`);
+  const badShapes = [{ at, read: 3 }, { at, read: 3, hidden: 1, notValidAt: 1 }, { at, read: 2, hidden: 3 }, { at: "yesterday", read: 3, hidden: 1 }, { at, read: -1, hidden: 0 }, "x", null];
+  assert(badShapes.every((b) => say.validAtNote({ validAt: b }) === "Valid time: what it judged could not be read."),
+    "a validAt of no shape (neither count or both, a count above what was read, an instant that is no time, a negative read, not an object) is said as not read");
+  assert(say.notValidLine({ notValidAt: true }, at) === `⚠ Not valid at ${at}: its valid window had not begun or had ended then` && say.notValidLine({ notValidAt: false }, at) === null && say.notValidLine({}, at) === null,
+    "the line marks a result that did not hold, and nothing for one that did or a value with no mark");
+
+  // The pages: list's mark and note; search's; the fields only where the value carries them; the guard keeps the instant.
+  const base = { content: "the lease runs a week", metadata: { type: "note" }, created_at: "2026-12-19T00:00:00.000Z", supersededBy: null };
+  const listed = say.renderListThoughts({ ok: true, value: { thoughts: [{ ...base, id: A, notValidAt: false }, { ...base, id: B, notValidAt: true }], sort: "newest", cursor: null, validAt: { at, read: 2, notValidAt: 1 } } } as never);
+  const lt = listed.content[0].text, lsc = listed.structuredContent as { thoughts: Record<string, unknown>[]; validAt?: unknown };
+  assert(lt.includes(`Valid at ${at}: 1 of the 2 shown did not hold then`) && (lt.match(/⚠ Not valid at 2026/g) ?? []).length === 1 && lt.indexOf(`ID: ${B}`) < lt.indexOf(`⚠ Not valid at ${at}`)
+      && lsc.thoughts[0]?.notValidAt === false && lsc.thoughts[1]?.notValidAt === true && same(lsc.validAt, { at, read: 2, notValidAt: 1 }),
+    `list_thoughts: the note under the header, the mark on the one that did not hold, the fields in the value (${lt.split("\n").filter((l) => l.includes("Valid at") || l.includes("Not valid")).join(" | ")})`);
+  const emptied = say.renderListThoughts({ ok: true, value: { thoughts: [], sort: "newest", cursor: "c", validAt: { at, read: 3, hidden: 3 } } } as never).content[0].text;
+  assert(emptied.startsWith(`No thoughts in this page held at ${at}.`) && emptied.includes("3 of the 3 read did not hold then"),
+    `list_thoughts: a page valid_now emptied says so and gives its cursor (${emptied.split("\n")[0]})`);
+  const NO_FACTS = { needles: [], needleCounts: [], commonNeedles: [], literalOnly: false };
+  const hit = (id: string, extra: Record<string, unknown>) => ({ ...base, id, similarity: 0.9, matchedNeedles: [], score: 0.01, fused: 0.01, demoted: [], moved: [], movedNotRead: 0, ...extra });
+  const searched = say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits: [hit(A, { notValidAt: true }), hit(B, {})], facts: NO_FACTS, window: null, priority: null, validAt: { at, read: 2, notValidAt: 1 } } } as never, false);
+  const st = searched.content[0].text, ssc = searched.structuredContent as { hits: Record<string, unknown>[]; validAt?: unknown };
+  const plain = say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits: [hit(A, {})], facts: NO_FACTS, window: null, priority: null } } as never, false);
+  assert(st.includes(`⚠ Not valid at ${at}`) && st.includes(`Valid at ${at}: 1 of the 2 shown`) && ssc.hits[0]?.notValidAt === true && !("notValidAt" in (ssc.hits[1] ?? {})) && same(ssc.validAt, { at, read: 2, notValidAt: 1 })
+      && !("validAt" in (plain.structuredContent as object)) && !plain.content[0].text.includes("Valid at"),
+    "search_thoughts: the line and the note, the fields where carried, and a default read's value and text as they were");
+  const emptySearch = say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits: [], facts: NO_FACTS, window: null, priority: null, validAt: { at, read: 4, hidden: 4 } } } as never, false).content[0].text;
+  assert(emptySearch.includes(`Valid at ${at}: 4 of the 4 read did not hold then`), `search_thoughts: an empty page says what valid_now left out (${emptySearch.slice(0, 120)})`);
+
+  // The descriptions.
+  const d = (n: keyof typeof SPECS) => String(SPECS[n].description);
+  assert(/`valid_at` \(an ISO-8601 time with its zone, or a date, read as UTC midnight\)/.test(d("search_thoughts")) && /`valid_now` leaves those out instead/.test(d("list_thoughts"))
+      && /This is valid time/.test(d("search_thoughts")) && /never a page judged by nothing/.test(d("list_thoughts")) && /min\(100, 4 × limit\)/.test(d("search_thoughts")),
+    "the descriptions of both reads say what valid_at and valid_now do, that it is valid time with its lag, and that a call gets it or an error");
+}
+
 report();

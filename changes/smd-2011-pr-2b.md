@@ -1,0 +1,33 @@
+---
+type: added
+bump: minor
+tickets: [SMD-2011]
+migrations: []
+---
+
+## Changelog
+
+`search_thoughts` and `list_thoughts` take `valid_at` and `valid_now`, which read each result's valid window at a time. `valid_at` (an ISO-8601 time with its zone, or a date) marks each result that did not hold then with `notValidAt`, and keeps it: "what did the brain hold true at that time?". `valid_now` leaves those out instead, at `valid_at`'s time or now, and counts them. The reply's `validAt` gives the time, how many results were judged, and how many were marked or left out; over MCP a marked result shows `⚠ Not valid at <time>`. Both are off by default, when the window stays a label. This is valid time, not what the brain had learned by then (that is `db/fold.ts --as-of`), and the window lags a supersession until sleep's window pass runs (SMD-2011 PR 2b).
+
+## Record
+
+valid_now and valid_at on the reads (SMD-2011)
+
+PR 2b of SMD-2011, the second half of the reads. PR 2a (migration 183, OB1 PR 1227) put each result's valid window on the reads as a label; this PR reads it at an instant. PR 3 is the stated window, as an argument of `capture_thought` and `update_thought`.
+
+**Why.** The ticket's payoff: "what did we believe about connectors before the taxonomy work?" becomes a query. The default read labels a closed window and hides nothing (025's and SMD-2255's measurements); a read that hides rows says how many it hid (SMD-1725).
+
+**Decided at PR 2's plan (2026-12-22, the maintainer):**
+- `valid_now` and `valid_at` filter like the eligible mode: over what the read already fetched, search's window of min(100, 4 × limit) and list's page, the counts of what was read.
+- A row outside `valid_at` carries `notValidAt`; the reply counts `notValidAt`, and `hidden` under `valid_now`.
+
+**What it adds.**
+- **The inputs**, on `search_thoughts` and `list_thoughts`: `valid_at`, refused unless an ISO-8601 time with its zone or a date (a clock with no zone, or a zone's abbreviation, is refused, as decided for PR 3's write argument), and `valid_now`.
+- **The rule** (core/windows.ts): a window holds at an instant when it had begun (`from` at or before it; an undated thought is taken to have begun) and had not ended (`until` after it, or open). A window of no length holds at no instant.
+- **valid_at alone** marks: every result carries `notValidAt`, and `validAt` gives `{at, read, notValidAt}`.
+- **valid_now** leaves out, at `valid_at`'s time or now: `validAt` gives `{at, read, hidden}`. Search reads the eligible mode's window, so a page stays full where the window holds enough, and is not logged (a replay runs no filter). With `eligible` too, the window is judged first and the rule judges what held.
+- **Over MCP**: a `⚠ Not valid at <time>` line on a marked result, and a line saying what the instant marked or left out.
+- **A fault, not a quiet page**: a call that asks for either and whose window read fails (a brain before 183, the function closed to the role) answers an error.
+- **Docs**: docs/event-log-as-truth.md's "Time" says what is built and what the valid-time read answers: valid time not acceptance time, windows of no length, the lag, which successor, and a close's transaction time. server-portable/README.md has a section.
+
+**Tests.** test-rest-sql [48] through both doors on a real database; test-server [51] for the rule, the reply and its words.

@@ -8937,6 +8937,89 @@ console.log("\n[47] The valid window through both doors (SMD-2011 PR 2a, migrati
   }
 }
 
+console.log("\n[48] valid_now and valid_at through both doors (SMD-2011 PR 2b): a thought superseded a month later, its successor, and one captured later still; the default read labels and hides nothing; valid_now hides what had ended by now and counts it, the result the same as leaving out what a newer thought supersedes once the pass has run (the ticket's drop-the-flag control); valid_at at a past time marks what had not begun or had ended then and keeps it, the counts in validAt; the two together hide at that time; a time with no zone, or a zone's abbreviation, refused; search_thoughts the same, beside eligible; MCP says the marks and the counts");
+{
+  type Win = { from: string | null; until: string | null; closedBy: string | null };
+  type Item = { id: string; supersededBy?: string | null; window?: Win | null; notValidAt?: boolean };
+  type ValidAt = { at: string; read: number; hidden?: number; notValidAt?: number };
+  const ins = async (content: string, created: string, supersedes: string | null = null) =>
+    String((await sql`INSERT INTO thoughts (content, metadata, created_at, supersedes) VALUES (${content}, '{"c48": true}'::jsonb, ${created}::timestamptz, ${supersedes}::uuid) RETURNING id`)[0].id);
+  const drain = async () => { for (let i = 0; i < 20 && Number((await sql`SELECT (ob1_close_windows(10000)->>'queued')::int AS q`)[0].q) > 0; i++); };
+  let a = "", b = "", d = "";
+  try {
+    a = await ins("[48] valid window: the exporter ships on Friday", "2026-01-01T00:00:00Z");
+    b = await ins("[48] valid window: the exporter ships on Monday", "2026-02-01T00:00:00Z", a);
+    d = await ins("[48] valid window: the count stands at forty", "2026-03-01T00:00:00Z");
+    await drain();
+    const list = async (q: string) => {
+      const r = await rest("GET", `/v1/thoughts?has_metadata=c48&limit=10${q}`, undefined, KEYS.reader);
+      return { status: r.status, items: (r.body.thoughts ?? []) as Item[], validAt: r.body.validAt as ValidAt | undefined, body: r.body };
+    };
+    const ids = (xs: Item[]) => xs.map((t) => t.id).sort().join();
+
+    // The default read labels and hides nothing; no validAt, no mark.
+    const plain = await list("");
+    assert(plain.status === 200 && ids(plain.items) === [a, b, d].sort().join() && plain.validAt === undefined && plain.items.every((t) => !("notValidAt" in t)),
+      `the default read returns all three, a closed window labelled and hidden by nothing, with no validAt and no mark (${plain.status} ${plain.items.length})`);
+
+    // valid_now: what had ended by now is left out and counted; the drop-the-flag control: the same set as leaving out
+    // what a newer thought supersedes, the pass having run.
+    const now = await list("&valid_now=true");
+    const current = plain.items.filter((t) => t.supersededBy === null).map((t) => t.id).sort().join();
+    assert(now.status === 200 && ids(now.items) === [b, d].sort().join() && ids(now.items) === current
+        && now.validAt?.read === 3 && now.validAt.hidden === 1 && now.validAt.notValidAt === undefined && typeof now.validAt.at === "string" && now.items.every((t) => !("notValidAt" in t)),
+      `valid_now leaves out what had ended by now, counted (hidden 1 of 3), and keeps what leaving out the superseded keeps once the pass has run (${JSON.stringify(now.validAt)} ${now.items.length})`);
+
+    // valid_at at a past time: A held (January), B and D had not begun; every result kept, each marked.
+    const past = await list(`&valid_at=${encodeURIComponent("2026-01-15T00:00:00Z")}`);
+    const mark = (xs: Item[], id: string) => xs.find((t) => t.id === id)?.notValidAt;
+    assert(past.status === 200 && ids(past.items) === [a, b, d].sort().join() && mark(past.items, a) === false && mark(past.items, b) === true && mark(past.items, d) === true
+        && past.validAt?.at === "2026-01-15T00:00:00.000Z" && past.validAt.read === 3 && past.validAt.notValidAt === 2 && past.validAt.hidden === undefined,
+      `valid_at at a past time keeps every result and marks what had not begun then, the earlier fact unmarked (${JSON.stringify(past.validAt)} ${past.items.map((t) => t.notValidAt).join()})`);
+    // …at a time after B began: A had ended, B and D... D had not begun until March.
+    const feb = await list("&valid_at=2026-02-15");
+    assert(feb.status === 200 && mark(feb.items, a) === true && mark(feb.items, b) === false && mark(feb.items, d) === true && feb.validAt?.at === "2026-02-15T00:00:00.000Z" && feb.validAt.notValidAt === 2,
+      `valid_at as a date reads UTC midnight: in February the superseded fact had ended, its successor held (${JSON.stringify(feb.validAt)})`);
+    // The window's edges: held from its start (inclusive), ended at its end (exclusive).
+    const atStart = await list(`&valid_at=${encodeURIComponent("2026-02-01T00:00:00Z")}`);
+    assert(mark(atStart.items, a) === true && mark(atStart.items, b) === false,
+      "at the instant the successor began, the older fact has ended and the successor holds: a window holds from its start and ends at its end");
+
+    // Together: hidden at that time.
+    const both = await list(`&valid_now=true&valid_at=${encodeURIComponent("2026-01-15T00:00:00Z")}`);
+    assert(both.status === 200 && ids(both.items) === a && both.validAt?.hidden === 2 && both.validAt.read === 3 && both.validAt.at === "2026-01-15T00:00:00.000Z",
+      `valid_now with valid_at hides at that time: only the January fact (${JSON.stringify(both.validAt)})`);
+
+    // Refused: a clock with no zone, a zone's abbreviation, not a time.
+    const refusedAt = await Promise.all(["2026-01-15T10:00", "2026-01-15 10:00 EST", "last week"].map((v) => list(`&valid_at=${encodeURIComponent(v)}`)));
+    assert(refusedAt.every((r) => r.status === 400 && /REFUSED_INPUT/.test(JSON.stringify(r.body))),
+      `a valid_at with no zone, a zone's abbreviation, or no time is refused 400 (${refusedAt.map((r) => r.status).join(",")})`);
+
+    // search_thoughts the same: valid_now over its window, valid_at marking its page; beside eligible.
+    const q = { query: "\"[48] valid window\"", limit: 10 };
+    const s1 = await rest("POST", "/v1/search", { ...q, valid_now: true }, KEYS.reader);
+    const s2 = await rest("POST", "/v1/search", { ...q, valid_at: "2026-01-15T00:00:00Z" }, KEYS.reader);
+    const s3 = await rest("POST", "/v1/search", { ...q, valid_now: true, eligible: true }, KEYS.reader);
+    const sh = (r: { body: Record<string, unknown> }) => (r.body.hits ?? []) as Item[];
+    const sv = (r: { body: Record<string, unknown> }) => r.body.validAt as ValidAt | undefined;
+    assert(s1.status === 200 && !sh(s1).some((h) => h.id === a) && sh(s1).some((h) => h.id === b) && (sv(s1)?.hidden ?? 0) >= 1
+        && s2.status === 200 && sh(s2).find((h) => h.id === a)?.notValidAt === false && sh(s2).find((h) => h.id === b)?.notValidAt === true && sv(s2)?.notValidAt !== undefined
+        && s3.status === 200 && s3.body.leftOut !== undefined && sv(s3)?.hidden !== undefined && !sh(s3).some((h) => h.id === a),
+      `search_thoughts: valid_now leaves the ended fact out of its window and counts it; valid_at marks; beside eligible both are said (${JSON.stringify([sv(s1), sv(s2), sv(s3)])})`);
+
+    // Over MCP: the marks and the counts in words; the values as REST's.
+    const mcpPast = await mcp("list_thoughts", { has_metadata: "c48", limit: 10, valid_at: "2026-01-15T00:00:00Z" }, KEYS.reader);
+    const mcpNow = await mcp("list_thoughts", { has_metadata: "c48", limit: 10, valid_now: true }, KEYS.reader);
+    assert(!mcpPast.isError && mcpPast.text.includes("Valid at 2026-01-15T00:00:00.000Z: 2 of the 3 shown did not hold then") && (mcpPast.text.match(/⚠ Not valid at 2026-01-15T00:00:00.000Z/g) ?? []).length === 2
+        && (mcpPast.sc.validAt as ValidAt | undefined)?.notValidAt === 2
+        && !mcpNow.isError && /Valid at \S+: 1 of the 3 read did not hold then/.test(mcpNow.text) && !mcpNow.text.includes(a),
+      `MCP: valid_at's marks on their results and its count in a line; valid_now's count, the ended fact absent (${mcpPast.text.split("\n").filter((l) => l.includes("Valid at") || l.includes("Not valid")).slice(0, 3).join(" | ")})`);
+  } finally {
+    for (const id of [b, a, d]) if (id) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+    await drain();
+  }
+}
+
 apiServer.stop();
 mcpServer.stop();
 await sql.close();

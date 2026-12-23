@@ -791,6 +791,36 @@ windows were not read (`[window not read]` in `fetch`'s title).
 `plan_context`'s hits and `search`'s results carry none. `validity` carries
 the same window beside the validity state, moving none.
 
+### valid_now and valid_at (SMD-2011 PR 2b)
+
+`search_thoughts` and `list_thoughts` take `valid_at`, a time (ISO-8601
+with its zone, or a date read as UTC midnight; a clock with no zone, or a
+zone's abbreviation, is refused), and `valid_now` (default false). They read
+each result's valid window at that instant, in valid time: a thought holds
+then when its window had begun (`from` at or before it; an undated thought is
+taken to have begun) and had not ended (`until` after it, or open). A window
+of no length holds at no instant.
+
+- `valid_at` alone keeps every result and marks each: `notValidAt` true for
+  one that did not hold then (over MCP a `⚠ Not valid at <time>` line), false
+  for the rest. The reply's `validAt` gives `{at, read, notValidAt}`: the
+  instant, how many results it judged, how many it marked.
+- `valid_now` leaves out what did not hold, at `valid_at`'s time or, without
+  one, now, and counts it: `validAt` gives `{at, read, hidden}`. On
+  `search_thoughts` it reads a window of min(100, 4 × limit) hits, as the
+  eligible mode does, so the page it keeps is full where the window holds
+  enough; on `list_thoughts` each page leaves them out, so a page may hold
+  fewer than `limit`, or none, while its cursor walks on. With `eligible` as
+  well, the window is judged first and the eligible rule judges what held;
+  `leftOut` counts the second.
+
+A call that asks for either gets it or an error, never a page judged by
+nothing: a brain before migration 183, or one whose `ob1_windows_of` is closed
+to the server's role, answers an error. The window lags its pointer until
+sleep's window pass runs, so a thought superseded since holds until then; and
+this is valid time, not what the brain had learned by a time, which is
+`db/fold.ts --as-of` (docs/event-log-as-truth.md, "Time").
+
 ### The eligible mode (SMD-3900 PR 3)
 
 `search_thoughts` and `list_thoughts` take `eligible` (default false).

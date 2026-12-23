@@ -36,6 +36,7 @@ import { parseEntitiesCursor, parseEntityCursor, parseListCursor, parsePartsCurs
 import type { EntityCountsResult, EntityListResult, EntityPathResult, EntityResult, ThoughtEntitiesResult } from "./core/graph.ts";
 import type { EntityNeighbour, EntityPathLink } from "./store.ts";
 import type { ThoughtWindow } from "./store.ts";
+import type { ValidAtRead } from "./core/windows.ts";
 import { judgeKeyText, PASS_KEY_CHARS } from "./pass-key.ts";
 import { adviceFor, type EmbeddingProviderError } from "./core/provider-refusal.ts";
 import { EVIDENCE_LIMITS, failure, META_BYTES_MAX, META_DEPTH_MAX, META_KEYS_MAX, META_SCALAR_KEYS, META_VALUE_MAX, TICKET_META_KEYS_TEXT, ok, refusalValue, type HeldClaim, type Outcome, type Refusal, type RefusalCode } from "./core/refusal.ts";
@@ -198,6 +199,10 @@ function guard(v: unknown, key = ""): unknown {
   // Held here, whatever a picker hands over, to what the text's `note:` line prints: one line, no control character,
   // cut at the listing's bound (snipText).
   if (typeof v === "string" && key === "reviewNote") return snipText(v, PROPOSAL_TEXT_MAX);
+  // A read's valid instant (SMD-2011 PR 2b): `validAt.at` a time; its counts are numbers, which pass as they are.
+  if (key === "validAt" && v !== null && typeof v === "object" && !Array.isArray(v)) {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, typeof x === "string" && k === "at" ? (TIME.test(x) ? x : null) : guard(x, k)]));
+  }
   // A result's valid window (SMD-2011 PR 2a): `from` and `until` times, `closedBy` a thought's uuid. Only under
   // `window`, and only those three: entity_path's `from` keeps its own rule, and search_thoughts' own `window`
   // (prefer_current's, 059) its keys' rules.
@@ -607,6 +612,45 @@ export function leftOutNote(v: { leftOut?: unknown }): string | null {
   return `Eligible mode: only thoughts fit to act on; ${r.total} of the ${r.read} read left out (${r.reasons.map((x) => `${reasonWords(x)} ${x.count}`).join(", ")}${counted > r.total ? "; a thought with two reasons counted under each" : ""}); a higher limit does not bring those back.`;
 }
 
+/**
+ * A page's `validAt` as the reply reads it (SMD-2011 PR 2b): undefined with neither valid_now nor valid_at (or from a
+ * REST core before them), null where it is of no such shape: a time, a count read, and exactly one of `hidden` (under
+ * valid_now) and `notValidAt` (valid_at alone), neither above `read`. One reading for the note, the field and an empty
+ * page's reply.
+ */
+function validAtRead(v: { validAt?: unknown }): ValidAtRead | null | undefined {
+  if (v.validAt === undefined) return undefined;
+  const a = v.validAt as { at?: unknown; read?: unknown; hidden?: unknown; notValidAt?: unknown } | null;
+  if (a === null || typeof a !== "object" || typeof a.at !== "string" || !TIME.test(a.at) || !isCount(a.read)) return null;
+  const hidden = a.hidden === undefined ? undefined : a.hidden, marked = a.notValidAt === undefined ? undefined : a.notValidAt;
+  if ((hidden === undefined) === (marked === undefined)) return null;
+  const n = hidden ?? marked;
+  if (!isCount(n) || n > a.read) return null;
+  return { at: a.at, read: a.read, ...(hidden !== undefined ? { hidden: n } : { notValidAt: n }) };
+}
+/** A page's `validAt` field: only under valid_now or valid_at, so a default read's value is as it was. */
+const validAtField = (v: { validAt?: unknown }): { validAt?: ValidAtRead | null } => {
+  const r = validAtRead(v);
+  return r === undefined ? {} : { validAt: r };
+};
+/**
+ * The valid instant's line (SMD-2011 PR 2b): under valid_now what it left out of what it read; valid_at alone how many
+ * of those shown it marked; a read of nothing said so, and a value of no shape said as not read; none with neither.
+ */
+export function validAtNote(v: { validAt?: unknown }): string | null {
+  const r = validAtRead(v);
+  if (r === undefined) return null;
+  if (r === null) return "Valid time: what it judged could not be read.";
+  if (r.read === 0) return `Valid at ${r.at}: nothing was read.`;
+  if (r.hidden !== undefined) return r.hidden === 0 ? `Valid at ${r.at}: every one of the ${r.read} read held then.` : `Valid at ${r.at}: ${r.hidden} of the ${r.read} read did not hold then (their valid window had not begun or had ended) and are left out.`;
+  return r.notValidAt === 0 ? `Valid at ${r.at}: every one of the ${r.read} shown held then.` : `Valid at ${r.at}: ${r.notValidAt} of the ${r.read} shown did not hold then, each marked \`⚠ Not valid at\`.`;
+}
+/** A result's mark under valid_at alone (SMD-2011 PR 2b): its window had not begun or had ended at the instant. */
+export const notValidLine = (t: { notValidAt?: unknown }, at: string | null): string | null =>
+  t.notValidAt === true ? `⚠ Not valid at ${at ?? "the time asked"}: its valid window had not begun or had ended then` : null;
+/** A result's `notValidAt` field: only where the value carries a boolean one. */
+const notValidField = (t: { notValidAt?: unknown }): { notValidAt?: boolean } => (typeof t.notValidAt === "boolean" ? { notValidAt: t.notValidAt } : {});
+
 /** search_thoughts: per hit its id, date, scores, the newer thought that supersedes it, why it was demoted, its trust, its moved tickets, its claims and its version; the window prefer_current read. */
 const safeSearch = (f: MarkFacts): Safe<SearchThoughtsResult> => (v) => ({
   preferCurrent: v.preferCurrent,
@@ -620,7 +664,9 @@ const safeSearch = (f: MarkFacts): Safe<SearchThoughtsResult> => (v) => ({
   priority: v.priority ?? null,
   // SMD-3900 PR 2: each hit's version, which plan_context's hits (safeHit's other reader) do not carry.
   // SMD-2011 PR 2a: and its valid window, which plan_context's hits do not carry either.
-  hits: v.hits.map((h) => ({ ...safeHit(h), ...versionField(h), ...windowField(h) })),
+  hits: v.hits.map((h) => ({ ...safeHit(h), ...versionField(h), ...windowField(h), ...notValidField(h) })),
+  // SMD-2011 PR 2b: the valid instant, under valid_now or valid_at.
+  ...validAtField(v),
   ...unreviewedReadField(f),
   // SMD-3900 PR 3: what the eligible mode left out, only under the mode.
   ...leftOutField(v),
@@ -644,11 +690,12 @@ const safeKeyword = (f: MarkFacts): Safe<KeywordResult> => (v) => ({
 });
 /** list_thoughts: per thought its id, date, the newer thought that supersedes it, its trust, its claims and its version; the page's sort and the next page's cursor (SMD-2995). */
 const safeList = (f: MarkFacts): Safe<ListThoughtsResult> => (v) => ({
-  thoughts: v.thoughts.map((t) => ({ id: t.id, created_at: t.created_at, supersededBy: t.supersededBy, trust: trustOf(t.metadata), ...versionField(t), ...windowField(t), ...claimedFields(t), ...relationsFields(t), ...priorityFields(t), ...settledFields(t) })),
+  thoughts: v.thoughts.map((t) => ({ id: t.id, created_at: t.created_at, supersededBy: t.supersededBy, trust: trustOf(t.metadata), ...versionField(t), ...windowField(t), ...notValidField(t), ...claimedFields(t), ...relationsFields(t), ...priorityFields(t), ...settledFields(t) })),
   sort: v.sort,
   cursor: v.cursor,
   ...unreviewedReadField(f),
   ...leftOutField(v),
+  ...validAtField(v),
 });
 /**
  * list_supersession_proposals: per proposal its ids, verdict, numbers, dates and the pass that judged it — the sides and the
@@ -1314,7 +1361,7 @@ export const renderFetch = (o: Outcome<FetchedThought>): Reply =>
  * search_thoughts' hit blocks, one a hit: its header, labels, who wrote it, its metadata one value a line, and its text
  * fenced. Shared with plan_context's knowledge section (SMD-2684), so a hit reads the same in both.
  */
-function hitBlocks(data: readonly (SearchHit & { version?: unknown; window?: unknown })[], literal: string | null): string[] {
+function hitBlocks(data: readonly (SearchHit & { version?: unknown; window?: unknown; notValidAt?: unknown })[], literal: string | null, validAt: string | null = null): string[] {
   const onPage = new Map(data.map((t, i) => [t.id, `Result ${i + 1}`]));
   return data.map(
     (t, i) => {
@@ -1341,6 +1388,9 @@ function hitBlocks(data: readonly (SearchHit & { version?: unknown; window?: unk
       // SMD-2011 PR 2a: when its valid window closed, and by which thought; a label, so the rank above is unchanged.
       const expired = expiredLine(t);
       if (expired) parts.push(expired);
+      // SMD-2011 PR 2b: under valid_at alone, that its window did not hold at the instant.
+      const notValid = notValidLine(t, validAt);
+      if (notValid) parts.push(notValid);
       // 059: a row prefer_current demoted says by what and why.
       const demotion = demotedLine(t);
       if (demotion) parts.push(demotion);
@@ -1421,10 +1471,13 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
       // SMD-3900 PR 3: under the eligible mode, what it read and left out.
       const left = leftOutNote(v);
       if (left) why.push(left);
+      // SMD-2011 PR 2b: under valid_now, what it read and left out.
+      const valid = validAtNote(v);
+      if (valid) why.push(valid);
       return `No thoughts found matching "${query}".${why.length ? ` ${why.join(" ")}` : ""}`;
     }
 
-    const results = hitBlocks(data, literal);
+    const results = hitBlocks(data, literal, validAtRead(v)?.at ?? null);
 
     // What the query was taken to mean, from the first row (every row
     // carries the same three): which literals were searched for exactly —
@@ -1465,6 +1518,9 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
     // SMD-3900 PR 3: under the eligible mode, what it read and left out.
     const left = leftOutNote(v);
     if (left) notes.push(left);
+    // SMD-2011 PR 2b: the valid instant's line.
+    const valid = validAtNote(v);
+    if (valid) notes.push(valid);
     // prefer_current's window rides the value once; the note reads it off the first row.
     const current = currentNote(data.map((t) => ({ demoted: t.demoted, window: v.window ?? undefined })), reranked);
     if (current) notes.push(current);
@@ -1564,9 +1620,16 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
     const { thoughts: data, sort, cursor } = v;
     // SMD-3900 PR 3: under the eligible mode, what this page left out; a page it emptied still gives its cursor.
     const left = leftOutNote(v);
+    // SMD-2011 PR 2b: the valid instant's line, beside the eligible mode's.
+    const valid = validAtNote(v);
+    const validRead = validAtRead(v);
     const walkOn = cursor ? `\n\nMore follow. Cursor: ${cursor} — pass it as \`after\`${sort === "oldest" ? " with `sort: oldest` and" : " with"} the same filters for the next page.` : "";
     // Review pass 2: a page that read nothing is no page the mode emptied, so it says what the default read says.
-    if (!data.length) return left && leftOutRead(v)?.read !== 0 ? `No thoughts fit to act on in this page.\n${left}${walkOn}` : `No thoughts found.${walkOn}`;
+    if (!data.length) {
+      if (left && leftOutRead(v)?.read !== 0) return `No thoughts fit to act on in this page.\n${left}${valid ? `\n${valid}` : ""}${walkOn}`;
+      if (valid && validRead && validRead.read !== 0) return `No thoughts in this page held at ${validRead.at}.\n${valid}${walkOn}`;
+      return `No thoughts found.${walkOn}`;
+    }
     const onPage = new Map(data.map((t, i) => [t.id, `item ${i + 1}`]));
     const results = data.map(
       (t, i) => {
@@ -1586,7 +1649,9 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
         const settled = settledWords(t, onPage);
         // SMD-2011 PR 2a: when its valid window closed, after the Superseded line, as search_thoughts prints it.
         const expired = expiredLine(t);
-        const mark = `${t.supersededBy ? `\n   ⚠ Superseded by a newer thought — ID ${t.supersededBy}` : ""}${expired ? `\n   ${expired}` : ""}${settled ? `\n   ⚠ Settled in part: ${settled}` : ""}${held ? `\n   ⚠ Claimed: ${held}` : ""}${prio ? `\n   Priority: ${prio}` : ""}${related ? `\n   ↔ Relations: ${related}` : ""}`;
+        // SMD-2011 PR 2b: under valid_at alone, that its window did not hold at the instant.
+        const notValid = notValidLine(t, validRead?.at ?? null);
+        const mark = `${t.supersededBy ? `\n   ⚠ Superseded by a newer thought — ID ${t.supersededBy}` : ""}${expired ? `\n   ${expired}` : ""}${notValid ? `\n   ${notValid}` : ""}${settled ? `\n   ⚠ Settled in part: ${settled}` : ""}${held ? `\n   ⚠ Claimed: ${held}` : ""}${prio ? `\n   Priority: ${prio}` : ""}${related ? `\n   ↔ Relations: ${related}` : ""}`;
         // SMD-1726: who wrote it, AFTER the id line, indented as the block
         // is — the content-then-ID adjacency stays, which this repo's own
         // e2e suite ([8]) matched on and a client may too.
@@ -1612,7 +1677,7 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
     const more = walkOn;
     // Newest first keeps main's header, which the old SvelteKit dashboard's parser read until SMD-3310 retired it;
     // oldest first says its order, since a page deep in the walk is not the oldest (review pass 3).
-    return `${data.length} ${sort === "oldest" ? "thought(s), oldest first" : "recent thought(s)"}:${left ? `\n${left}` : ""}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${windowsUnreadNote(data)}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}${more}`;
+    return `${data.length} ${sort === "oldest" ? "thought(s), oldest first" : "recent thought(s)"}:${left ? `\n${left}` : ""}${valid ? `\n${valid}` : ""}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${windowsUnreadNote(data)}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}${more}`;
   }, (r) => r.code === "REFUSED_CURSOR"
     ? r.reason === "sort"
       ? `Refused: that cursor was made with \`sort: ${r.sort}\` — pass the same sort with it, or leave out \`after\` to start the list again.`

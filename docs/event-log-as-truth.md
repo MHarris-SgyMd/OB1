@@ -393,6 +393,35 @@ were excluded. SMD-2255's eval scored exclusion 0.000 on its PREVIOUS class,
 the questions whose answer is the older version, and 059 shipped
 `prefer_current` opt-in; a valid-now read is opt-in the same way.
 
+**As built (SMD-2011).** The window is on the row (179), and sleep's window
+pass closes it, not the write that sets a pointer: at the earliest start
+(`valid_from`, else `created_at`) among the thoughts naming it, never before
+the thought's own start. Every read labels it (183: `window`, `⚠ Expired`),
+and `search_thoughts` and `list_thoughts` take `valid_at` (mark each result
+that did not hold then, `notValidAt`) and `valid_now` (leave those out,
+counted as `hidden`), at a time or now. What the valid-time read answers, and
+what it does not:
+
+- **It reads valid time, not when a supersession was written or accepted.**
+  A window closes at the superseder's own start, so `valid_at` at a time
+  before the newer thought was captured gives the state before it, whenever
+  the pointer was set. A pointer onto a newer thought (an older thought
+  re-pointed at it, or a late accept) closes that thought where it opened: a
+  window of no length, which holds at no time.
+- **The lag.** The window closes when the pass runs (each idle poll and each
+  period's start), not with the write. Until then a thought superseded since
+  holds under `valid_now`, so "the valid-now filter alone gives the current
+  state" holds once the queue is drained. With sleep off no window closes.
+  Preflight's `window pass` row warns when a queued thought is a day old.
+- **Which successor.** The window closes at the earliest-starting superseder
+  (`closedBy`), while 068's `ob1_superseded_by` names the newest
+  (`supersededBy`); the labels give both.
+- **Transaction time of a close.** The close is an event of its own, at the
+  pass's transaction time. A fold `--as-of` a time before the pass shows the
+  window open, and for the pointers 179 backfilled, no as-of read before the
+  migration's day shows one closed. That is right for transaction time: the
+  brain had not recorded the close then.
+
 ## Deletion and forgetting
 
 **Deletion stays real.** `delete_thought` removes the row; the event is a
