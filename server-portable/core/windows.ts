@@ -50,9 +50,14 @@ export const windowLabel = (all: Record<string, ThoughtWindow> | null, id: strin
  * window of no length (179's clamp, where a superseder began earlier) holds at no instant.
  */
 export function windowHolds(w: ThoughtWindow, at: number): boolean {
-  if (w.from !== null && !(Date.parse(w.from) <= at)) return false;
-  return w.until === null || Date.parse(w.until) > at;
+  if (w.from !== null && !(edge(w.from) <= at)) return false;
+  return w.until === null || edge(w.until) > at;
 }
+/**
+ * A window's bound as a number: `infinity` and `-infinity` (created_at allows both, so a window can carry either) as
+ * the infinities, where Date.parse gives NaN and read them as not begun or ended (review pass 1).
+ */
+const edge = (t: string): number => (t === "infinity" ? Infinity : t === "-infinity" ? -Infinity : Date.parse(t));
 
 /**
  * The windows of a read's rows for valid_now or valid_at: a call that asked for either gets it or a fault, never a
@@ -69,8 +74,9 @@ export async function windowsFor(store: Pick<ThoughtStore, "windowsAmong">, rows
 
 /**
  * What a read's valid instant did to what it read: `at`, the instant (an ISO time); `read`, how many results it judged
- * (search_thoughts' window, list_thoughts' page); and either `hidden` (under valid_now: those not holding then, left
- * out) or `notValidAt` (valid_at alone: those not holding then, kept and marked).
+ * (under valid_now, search_thoughts' window or list_thoughts' page, before the eligible rule; under valid_at alone, the
+ * page returned); and either `hidden` (under valid_now: those not holding then, left out) or `notValidAt` (valid_at
+ * alone: those not holding then, kept and marked).
  */
 export type ValidAtRead = { at: string; read: number; hidden?: number; notValidAt?: number };
 

@@ -7,7 +7,7 @@ migrations: []
 
 ## Changelog
 
-`search_thoughts` and `list_thoughts` take `valid_at` and `valid_now`, which read each result's valid window at a time. `valid_at` (an ISO-8601 time with its zone, or a date) marks each result that did not hold then with `notValidAt`, and keeps it: "what did the brain hold true at that time?". `valid_now` leaves those out instead, at `valid_at`'s time or now, and counts them. The reply's `validAt` gives the time, how many results were judged, and how many were marked or left out; over MCP a marked result shows `⚠ Not valid at <time>`. Both are off by default, when the window stays a label. This is valid time, not what the brain had learned by then (that is `db/fold.ts --as-of`), and the window lags a supersession until sleep's window pass runs (SMD-2011 PR 2b).
+`search_thoughts` and `list_thoughts` take `valid_at` and `valid_now`, which read each result's valid window at a time. `valid_at` (an ISO-8601 time with its zone, or a date) marks each result that did not hold then with `notValidAt`, and keeps it: what held at that time, by what the brain records now. `valid_now` leaves those out instead, at `valid_at`'s time or now, and counts them. The reply's `validAt` gives the time, how many results were judged, and how many were marked or left out; over MCP a marked result shows `⚠ Not valid at <time>`. Both are off by default, when the window stays a label. This is valid time, judged with the pointers as they stand now, not what the brain believed at that time (that is `db/fold.ts --as-of`), and the window lags a supersession until sleep's window pass runs (SMD-2011 PR 2b).
 
 ## Record
 
@@ -15,7 +15,7 @@ valid_now and valid_at on the reads (SMD-2011)
 
 PR 2b of SMD-2011, the second half of the reads. PR 2a (migration 183, OB1 PR 1227) put each result's valid window on the reads as a label; this PR reads it at an instant. PR 3 is the stated window, as an argument of `capture_thought` and `update_thought`.
 
-**Why.** The ticket's payoff: "what did we believe about connectors before the taxonomy work?" becomes a query. The default read labels a closed window and hides nothing (025's and SMD-2255's measurements); a read that hides rows says how many it hid (SMD-1725).
+**Why.** The ticket's payoff: "what held about connectors before the taxonomy work?" becomes a query, in valid time and by what the brain records now. What it believed then, before later supersessions were recorded, is a replay of the log (`db/fold.ts --as-of`, SMD-2117), which review pass 1 had the descriptions say. The default read labels a closed window and hides nothing (025's and SMD-2255's measurements); a read that hides rows says how many it hid (SMD-1725).
 
 **Decided at PR 2's plan (2026-12-22, the maintainer):**
 - `valid_now` and `valid_at` filter like the eligible mode: over what the read already fetched, search's window of min(100, 4 × limit) and list's page, the counts of what was read.
@@ -30,4 +30,14 @@ PR 2b of SMD-2011, the second half of the reads. PR 2a (migration 183, OB1 PR 12
 - **A fault, not a quiet page**: a call that asks for either and whose window read fails (a brain before 183, the function closed to the role) answers an error.
 - **Docs**: docs/event-log-as-truth.md's "Time" says what is built and what the valid-time read answers: valid time not acceptance time, windows of no length, the lag, which successor, and a close's transaction time. server-portable/README.md has a section.
 
-**Tests.** test-rest-sql [48] through both doors on a real database; test-server [51] for the rule, the reply and its words.
+**Tests.** test-rest-sql [48] through both doors on a real database; test-e2e-sql [29], that valid_now's search is not logged; test-server [51] for the rule, the reply and its words.
+
+**Review passes.** One pass so far: a definitions and agent walkthrough, a cold read, and a run-it reader who checked every mark and count by hand over two doors, 14 instants and whole list walks, and found them right. What changed:
+
+| Pass | Finding | Caught | Fix |
+| --- | --- | --- | --- |
+| 1 | valid_now's wider window, its cut to the limit and its staying out of the log were untested: at limit 100 the window is the limit | cold-read | test-rest-sql [48] at limit 2; test-e2e-sql [29] |
+| 1 | A window bound of `infinity` or `-infinity`, which created_at allows, read as not begun or as ended | cold-read | windowHolds reads them as the infinities |
+| 1 | Nothing told an agent that valid_at judges with today's pointers, so "what did we believe then" got the wrong answer | walkthrough | the descriptions say so, with the lag both ways, a date's start of day and one instant across a walk |
+| 1 | A search valid_now thinned or emptied looked final, and a page another filter emptied said "nothing was read" | walkthrough, cold-read | the note says the window read and that a higher limit reads more; "no result left to mark" |
+

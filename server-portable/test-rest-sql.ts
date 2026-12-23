@@ -9011,12 +9011,19 @@ console.log("\n[48] valid_now and valid_at through both doors (SMD-2011 PR 2b): 
         && s3.status === 200 && s3.body.leftOut !== undefined && sv(s3)?.hidden !== undefined && !sh(s3).some((h) => h.id === a),
       `search_thoughts: valid_now leaves the ended fact out of its window and counts it; valid_at marks; beside eligible both are said (${JSON.stringify([sv(s1), sv(s2), sv(s3)])})`);
 
+    // Review pass 1: at limit 2, below the matches, valid_now reads the eligible mode's window, min(100, 4 × 2) = 8, and
+    // cuts what held to the limit (at limit 100 the window is the limit, and both went unheld). That it is not logged
+    // is test-e2e-sql's [29]: this suite runs with the query log off.
+    const small = await rest("POST", "/v1/search", { ...q, limit: 2, valid_now: true }, KEYS.reader);
+    assert(small.status === 200 && sv(small)?.read === 8 && sh(small).length === 2 && sh(small).every((h) => holdsAt(h, sv(small)?.at)),
+      `valid_now at a limit below the matches reads a window of 4 × limit and cuts what held to the limit (${JSON.stringify(sv(small))} ${sh(small).length} hits)`);
+
     // Over MCP: the marks and the counts in words; the values as REST's.
     const mcpPast = await mcp("list_thoughts", { has_metadata: "c48", limit: 10, valid_at: "2026-01-15T00:00:00Z" }, KEYS.reader);
     const mcpNow = await mcp("list_thoughts", { has_metadata: "c48", limit: 10, valid_now: true }, KEYS.reader);
-    assert(!mcpPast.isError && mcpPast.text.includes("Valid at 2026-01-15T00:00:00.000Z: 2 of the 3 shown did not hold then") && (mcpPast.text.match(/⚠ Not valid at 2026-01-15T00:00:00.000Z/g) ?? []).length === 2
+    assert(!mcpPast.isError && mcpPast.text.includes("Valid at 2026-01-15T00:00:00.000Z: by their valid windows, 2 of the 3 shown did not hold then") && (mcpPast.text.match(/⚠ Not valid at 2026-01-15T00:00:00.000Z/g) ?? []).length === 2
         && (mcpPast.sc.validAt as ValidAt | undefined)?.notValidAt === 2
-        && !mcpNow.isError && /Valid at \S+: 1 of the 3 read did not hold then/.test(mcpNow.text) && !mcpNow.text.includes(a),
+        && !mcpNow.isError && /Valid at \S+: by their valid windows, 1 of the 3 read did not hold then/.test(mcpNow.text) && !mcpNow.text.includes(a),
       `MCP: valid_at's marks on their results and its count in a line; valid_now's count, the ended fact absent (${mcpPast.text.split("\n").filter((l) => l.includes("Valid at") || l.includes("Not valid")).slice(0, 3).join(" | ")})`);
   } finally {
     for (const id of [b, a, d]) if (id) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;

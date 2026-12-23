@@ -586,9 +586,11 @@ function leftOutRead(v: { leftOut?: unknown }): LeftOut | null | undefined {
  * left the unfit out of its order or its floor. Nothing without the mode, where its value is of no shape, or where it
  * left none out.
  */
-const modeBeforeRanking = (v: { leftOut?: unknown }): string => {
-  const r = leftOutRead(v);
-  return r && r.total > 0 ? ` The eligible mode left the ${r.total} not fit to act on out of its order.` : "";
+const modeBeforeRanking = (v: { leftOut?: unknown; validAt?: unknown }): string => {
+  const r = leftOutRead(v), w = validAtRead(v);
+  // Review pass 1: valid_now leaves out of the order what did not hold, before the eligible rule.
+  const valid = w && (w.hidden ?? 0) > 0 ? ` valid_now left the ${w.hidden} that did not hold at ${w.at} out of its order.` : "";
+  return `${valid}${r && r.total > 0 ? ` The eligible mode left the ${r.total} not fit to act on out of its order.` : ""}`;
 };
 /** A page's `leftOut` field: only under the mode, so a default read's value is as it was. */
 const leftOutField = (v: { leftOut?: unknown }): { leftOut?: LeftOut | null } => {
@@ -637,13 +639,18 @@ const validAtField = (v: { validAt?: unknown }): { validAt?: ValidAtRead | null 
  * The valid instant's line (SMD-2011 PR 2b): under valid_now what it left out of what it read; valid_at alone how many
  * of those shown it marked; a read of nothing said so, and a value of no shape said as not read; none with neither.
  */
-export function validAtNote(v: { validAt?: unknown }): string | null {
+export function validAtNote(v: { validAt?: unknown }, search = false): string | null {
   const r = validAtRead(v);
   if (r === undefined) return null;
   if (r === null) return "Valid time: what it judged could not be read.";
-  if (r.read === 0) return `Valid at ${r.at}: nothing was read.`;
-  if (r.hidden !== undefined) return r.hidden === 0 ? `Valid at ${r.at}: every one of the ${r.read} read held then.` : `Valid at ${r.at}: ${r.hidden} of the ${r.read} read did not hold then (their valid window had not begun or had ended) and are left out.`;
-  return r.notValidAt === 0 ? `Valid at ${r.at}: every one of the ${r.read} shown held then.` : `Valid at ${r.at}: ${r.notValidAt} of the ${r.read} shown did not hold then, each marked \`⚠ Not valid at\`.`;
+  // Review pass 1: valid_at alone marks the page returned, which another filter (eligible) may have emptied: "nothing
+  // was read" then stood beside that filter's count of what it read.
+  if (r.read === 0) return r.hidden !== undefined ? `Valid at ${r.at}: nothing was read.` : `Valid at ${r.at}: no result left to mark.`;
+  // Review pass 1: by the window, not "held" as a fact (the window lags its pointer until sleep's pass); and a search
+  // says the window it read, so a page valid_now thinned or emptied is not taken for all there is.
+  const wider = search && r.read < 100 ? ` The search read its top ${r.read} matches; a higher limit reads more, up to 100.` : "";
+  if (r.hidden !== undefined) return r.hidden === 0 ? `Valid at ${r.at}: by their valid windows, every one of the ${r.read} read held then.` : `Valid at ${r.at}: by their valid windows, ${r.hidden} of the ${r.read} read did not hold then (not begun, or ended) and are left out.${wider}`;
+  return r.notValidAt === 0 ? `Valid at ${r.at}: by their valid windows, every one of the ${r.read} shown held then.` : `Valid at ${r.at}: by their valid windows, ${r.notValidAt} of the ${r.read} shown did not hold then, each marked \`⚠ Not valid at\`.`;
 }
 /** A result's mark under valid_at alone (SMD-2011 PR 2b): its window had not begun or had ended at the instant. */
 export const notValidLine = (t: { notValidAt?: unknown }, at: string | null): string | null =>
@@ -1469,11 +1476,11 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
       const prio = priorityNote(v.priority);
       if (prio && v.priority!.read > 0) why.push(`${prio}${modeBeforeRanking(v)}`);
       // SMD-3900 PR 3: under the eligible mode, what it read and left out.
+      // SMD-2011 PR 2b: under valid_now, what it read and left out; before eligible's line, the order they run in.
+      const valid = validAtNote(v, true);
+      if (valid) why.push(valid);
       const left = leftOutNote(v);
       if (left) why.push(left);
-      // SMD-2011 PR 2b: under valid_now, what it read and left out.
-      const valid = validAtNote(v);
-      if (valid) why.push(valid);
       return `No thoughts found matching "${query}".${why.length ? ` ${why.join(" ")}` : ""}`;
     }
 
@@ -1516,11 +1523,11 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
     notes.push(...settledNotes(data));
     if (anyStale(data)) notes.push(STALE_KEY);
     // SMD-3900 PR 3: under the eligible mode, what it read and left out.
+    // SMD-2011 PR 2b: the valid instant's line, before eligible's: the order they run in.
+    const valid = validAtNote(v, true);
+    if (valid) notes.push(valid);
     const left = leftOutNote(v);
     if (left) notes.push(left);
-    // SMD-2011 PR 2b: the valid instant's line.
-    const valid = validAtNote(v);
-    if (valid) notes.push(valid);
     // prefer_current's window rides the value once; the note reads it off the first row.
     const current = currentNote(data.map((t) => ({ demoted: t.demoted, window: v.window ?? undefined })), reranked);
     if (current) notes.push(current);
@@ -1626,7 +1633,7 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
     const walkOn = cursor ? `\n\nMore follow. Cursor: ${cursor} — pass it as \`after\`${sort === "oldest" ? " with `sort: oldest` and" : " with"} the same filters for the next page.` : "";
     // Review pass 2: a page that read nothing is no page the mode emptied, so it says what the default read says.
     if (!data.length) {
-      if (left && leftOutRead(v)?.read !== 0) return `No thoughts fit to act on in this page.\n${left}${valid ? `\n${valid}` : ""}${walkOn}`;
+      if (left && leftOutRead(v)?.read !== 0) return `No thoughts fit to act on in this page.\n${valid ? `${valid}\n` : ""}${left}${walkOn}`;
       if (valid && validRead && validRead.read !== 0) return `No thoughts in this page held at ${validRead.at}.\n${valid}${walkOn}`;
       return `No thoughts found.${walkOn}`;
     }
@@ -1677,7 +1684,7 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
     const more = walkOn;
     // Newest first keeps main's header, which the old SvelteKit dashboard's parser read until SMD-3310 retired it;
     // oldest first says its order, since a page deep in the walk is not the oldest (review pass 3).
-    return `${data.length} ${sort === "oldest" ? "thought(s), oldest first" : "recent thought(s)"}:${left ? `\n${left}` : ""}${valid ? `\n${valid}` : ""}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${windowsUnreadNote(data)}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}${more}`;
+    return `${data.length} ${sort === "oldest" ? "thought(s), oldest first" : "recent thought(s)"}:${valid ? `\n${valid}` : ""}${left ? `\n${left}` : ""}${data.some((t) => t.claimed === null) ? `\n${CLAIMS_UNREAD}` : ""}${data.some((t) => t.priority === null) ? `\n${PRIORITY_UNREAD}` : ""}${unreviewedNotes(marks).map((n) => `\n${n}`).join("")}${data.some((t) => t.relations === null) ? `\n${RELATIONS_UNREAD}` : ""}${windowsUnreadNote(data)}${settledNotes(data).map((n) => `\n${n}`).join("")}${anyStale(data) ? `\n${STALE_KEY}` : ""}${data.some((t) => (t.claimed?.length ?? 0) > 0) ? `\n${CLAIMED_KEY}` : ""}\n\n${results.join("\n\n")}${more}`;
   }, (r) => r.code === "REFUSED_CURSOR"
     ? r.reason === "sort"
       ? `Refused: that cursor was made with \`sort: ${r.sort}\` — pass the same sort with it, or leave out \`after\` to start the list again.`
