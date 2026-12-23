@@ -860,6 +860,16 @@
  *      such a main stops before it claims anything. Held here, so the pull
  *      request that would add one finds it first; an address passes. Its
  *      probes pin the reader it shares with the runner
+ *  68. a db/ module's `.d.mts` declares the values the module exports, no
+ *      more and no fewer (SMD-5303). The db and scripts typechecks read the
+ *      `.d.mts` alone (neither sets allowJs or checkJs), so an export renamed
+ *      in the `.mjs`, or a declaration with nothing behind it, passed them.
+ *      Each `.mjs` directly in db/ with a `.d.mts` beside it has its export
+ *      names read by Bun's parser, none of its code run, and compared with
+ *      the value names the `.d.mts` declares at its top level, wherever on
+ *      a line a statement starts; an `export` in a form this check does not
+ *      read fails, on either side, and so does a `.d.mts` with no module
+ *      beside it. A declared type is not compared with the code
  *
  * Run: bun scripts/check-consistency.ts   (a Bun script — TypeScript, type-checked in CI
  * beside its run (SMD-1870); checks 13, 14, 18, 20, 23, 28, 29, 32, 33, 34, 35, 36, 37, 38, 40, 44, 48, 50, 51, 55, 56 and 60 parse YAML with Bun.YAML,
@@ -11815,8 +11825,8 @@ const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "FORK.md": { by: ["deploy/smoke.sh", "evals/eval-graphrag.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "recipes/readwise-import/import-readwise.py", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/changes-index.ts", "integrations/package.json"], why: "named in messages and integrations/package.json's comment; linked by the index changes-index.ts renders into changes/README.md (its writer until SMD-3765), which no gated job runs" },
   "MAINTAINING.md": { by: [".github/ci/reads.sh"], why: "named in the words of reads.sh's warning of a list that holds every folder, as where to read on (SMD-4627); the script never opens it" },
   "README.md": { by: ["db/ingest-records.ts", "integrations/openclaw-agent-memory/plugin/package.json", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/run-check.ts", "scripts/agent-runner/start-flags-check.ts", "scripts/changes-index.ts", "scripts/update-readme-contributions.ts"], why: "named in messages, by ingest-records.ts as the changes/ file it skips, in a plugin's npm files list, and by the agent-runner probe, gate, brief, bundle and run harnesses' \"README.md\" token (which resolves to the repo root's as well), not read; start-flags-check.ts's token is the runner's README, which it reads (that entry says why it may)" },
-  "SETUP.md": { by: ["recipes/session-capture-hook/test-session-capture.mjs", "server-portable/preflight/local-endpoint.ts"], why: "named in preflight's messages and by the hook's test (repo-consistency)" },
-  "db/README.md": { by: ["db/bench-hnsw.ts", "db/ingest-records.ts", "db/test-schema/part-1.ts", "db/test-schema/part-2.ts", "deploy/tier.sh", "evals/eval-jev-gate.ts", "scripts/assemble-release.ts", "scripts/check-landing.ts", "server-portable/brain-info.ts", "server-portable/preflight.ts", "server-portable/preflight/schema/audit.ts", "server-portable/preflight/schema/capture.ts", "server-portable/preflight/schema/claims.ts", "server-portable/preflight/schema/forget.ts", "server-portable/preflight/schema/ledger.ts", "server-portable/preflight/schema/passes.ts", "server-portable/preflight/schema/workers.ts", "server-portable/render.ts", "server-portable/test-server.ts", "server-portable/test-thoughts.ts"], why: "named in messages and as test data; its suites' counts moved to the wiki (SMD-3614), and no [doc] section reads it" },
+  "SETUP.md": { by: ["deploy/operator-key.ts", "recipes/session-capture-hook/test-session-capture.mjs", "scripts/agent-runner/approve.ts", "server-portable/preflight/local-endpoint.ts"], why: "named in preflight's messages, by the hook's test (repo-consistency), and in the operator-key command's and approve.ts's words, which point the operator to its \"Configure\" (SMD-5658)" },
+  "db/README.md": { by: ["db/bench-hnsw.ts", "db/ingest-records.ts", "db/test-schema/part-1.ts", "db/test-schema/part-2.ts", "deploy/tier.sh", "evals/eval-jev-gate.ts", "scripts/assemble-release.ts", "scripts/check-landing.ts", "server-portable/brain-info.ts", "server-portable/preflight/data-layer.ts", "server-portable/preflight/schema/audit.ts", "server-portable/preflight/schema/capture.ts", "server-portable/preflight/schema/claims.ts", "server-portable/preflight/schema/forget.ts", "server-portable/preflight/schema/ledger.ts", "server-portable/preflight/schema/passes.ts", "server-portable/preflight/schema/workers.ts", "server-portable/render.ts", "server-portable/test-server.ts", "server-portable/test-thoughts.ts"], why: "named in messages and as test data; its suites' counts moved to the wiki (SMD-3614), and no [doc] section reads it" },
   "docs/01-getting-started.md": { by: ["db/test-schema/part-1.ts", "recipes/entity-wiki/generate-wiki.mjs"], why: "named in test-schema [3]'s label (its columns hard-coded) and by scripts no job runs" },
   "docs/agent-runner.md": { by: ["scripts/agent-runner/probes-check.ts", "scripts/agent-runner/run-machine-check.ts", "scripts/agent-runner/start-flags-check.ts"], why: "probes-check.ts names it in its assertion text (the probe list matches the design) and in a refused-path case, and opens no file; start-flags-check.ts reads it for how the start flags are written, and run-machine-check.ts for its four tables of the run's machine (SMD-5374), each in a step repo-consistency runs" },
   "docs/claim-validity.md": { by: ["db/test-schema/part-6.ts"], why: "named in the comment lines of the partly settled mark's migration, which test-schema [150] holds as text against the file; the suite opens no document" },
@@ -11826,7 +11836,7 @@ const NAMED_NOT_READ: Record<string, { by: string[]; why: string }> = {
   "evals/README.md": { by: ["db/config.mjs", "evals/eval-orchestration.ts", "evals/rerank-crossencoder.py", "evals/rerank-llm-reranker.py", "scripts/check-landing.ts", "server-portable/entities.ts", "server-portable/preflight/provider.ts", "server-portable/test-local-provider.ts", "server-portable/test-thoughts.ts", "evals/consolidate-labels.json"], why: "named in messages, assertion text and a label file's note" },
   "integrations/openclaw-agent-memory/plugin/README.md": { by: ["integrations/openclaw-agent-memory/plugin/package.json"], why: "in the plugin's npm files list, which no job packs" },
   "jev/README.md": { by: ["db/consolidate.ts", "jev/test-jev.ts"], why: "named in messages" },
-  "jev/h2o/README.md": { by: ["db/consolidate.ts", "server-portable/preflight.ts", "server-portable/preflight/provider.ts"], why: "named in preflight's and decide mode's messages" },
+  "jev/h2o/README.md": { by: ["db/consolidate.ts", "server-portable/preflight/provider.ts", "server-portable/preflight/tier.ts"], why: "named in preflight's and decide mode's messages" },
   "recipes/gmail-smart-pull/README.md": { by: ["recipes/gmail-smart-pull/scripts/pull-gmail.mjs"], why: "named by the recipe's own script, which no job runs" },
   "recipes/session-capture-hook/README.md": { by: ["recipes/session-capture-hook/test-session-capture.mjs"], why: "named by the hook's test, which repo-consistency runs" },
   "scripts/agent-runner/README.md": { by: ["scripts/agent-runner/brief-check.ts", "scripts/agent-runner/bundle-check.ts", "scripts/agent-runner/gate-check.ts", "scripts/agent-runner/probes.ts", "scripts/agent-runner/run-check.ts", "scripts/agent-runner/start-flags-check.ts"], why: "the probe, gate, brief, bundle and run harnesses' \"README.md\" token resolves from their own directory to this file; they plant a README in the clone, not this one; start-flags-check.ts reads this one for how the start flags are written, in a step repo-consistency runs" },
@@ -13182,9 +13192,9 @@ const NAME_NON_PROBES = [
 const KEPT = {
   DATA: "data: test fixtures, eval inputs, recorded queries and probes use it as a name or a string",
   BOARD: "data: the Linear initiative and its projects are named \"Open Brain …\", which board-sync matches",
-  UPSTREAM: "upstream's own product, deployment or claim, its credential trackers among them (SMD-3877 rewrites those), kept as upstream's in SMD-3770's record",
+  UPSTREAM: "upstream's own product, deployment or claim, its clients' credential trackers among them (SMD-3877 rewrote the rest), kept as upstream's in SMD-3770's record",
   NBJ: "upstream's NBJ-branded material (its author's assistants, newsletter and handle), which SMD-1929 decides",
-  TRACKER: "a credential tracker asking for upstream's Supabase keys, whose contents SMD-3877 rewrites",
+  TRACKER: "the credential tracker of upstream's PostgREST or supabase-py client, asking for its Supabase keys, honest while SMD-2126's notes call the client upstream's (SMD-3877 rewrote the rest)",
   ORIGIN: "the origin, upstream's licence, or the naming rule itself",
   CREDIT: "a credit, a quote, an attribution or upstream's channel",
   HISTORY: "a pointer to the fork era's record: FORK.md, its numbered changes, its `## FORK` heading, CI's old names, the Grafana folder's old name",
@@ -13257,7 +13267,6 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["evals/fixtures/thought-kinds.json", { fork: { why: KEPT.DATA, lines: 1 } }],
   ["evals/store-composed.ts", { fork: { why: KEPT.HISTORY, lines: 2 } }],
   ["evals/store-readmodel.ts", { fork: { why: KEPT.HISTORY, lines: 2 } }],
-  ["integrations/_template/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["integrations/chrome-capture-extension/README.md", { name: { why: KEPT.NBJ, lines: 1 } }],
   ["integrations/chrome-capture-extension/icons/README.md", { name: { why: KEPT.NBJ, lines: 1 } }],
   ["integrations/hermes-agent-memory/README.md", { name: { why: KEPT.NBJ, lines: 1 } }],
@@ -13272,20 +13281,19 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["plugins/professional-crm/migrations/001_professional_crm.sql", { fork: { why: KEPT.MIGRATION, lines: 1 } }],
   ["primitives/rls/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
   ["primitives/troubleshooting/README.md", { name: { why: KEPT.CREDIT, lines: 1 } }],
-  ["recipes/_template/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["recipes/atomizer/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/atomizer/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
   ["recipes/authorship-edges/README.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/authorship-edges/backfill-authorship.mjs", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/chatgpt-conversation-import/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/chatgpt-conversation-import/README.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["recipes/editorial-policy/README.md", { fork: { why: KEPT.UPSTREAM, lines: 1 }, name: { why: KEPT.UPSTREAM, lines: 2 } }],
+  ["recipes/editorial-policy/README.md", { fork: { why: KEPT.UPSTREAM, lines: 1 }, name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/email-history-import/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/email-history-import/README.md", { name: { why: KEPT.UPSTREAM, lines: 3 } }],
   ["recipes/entity-wiki/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["recipes/fingerprint-dedup-backfill/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/fingerprint-dedup-backfill/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["recipes/gmail-smart-pull/README.md", { name: { why: KEPT.UPSTREAM, lines: 3 } }],
+  ["recipes/gmail-smart-pull/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
   ["recipes/gmail-smart-pull/scripts/pull-gmail.mjs", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/gmail-smart-pull/sql/001_merge_thought_metadata.sql", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/google-activity-import/.env.example", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
@@ -13294,7 +13302,6 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["recipes/life-engine/README.md", { name: { why: KEPT.UPSTREAM, lines: 4 } }],
   ["recipes/life-engine/life-engine-skill.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["recipes/readwise-import/README.md", { name: [{ why: KEPT.UPSTREAM, lines: 4 }, { why: KEPT.CREDIT, lines: 1 }] }],
-  ["recipes/research-to-decision-workflow/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["recipes/session-capture-hook/session-capture.mjs", { fork: { why: KEPT.SENSE, lines: 1 } }],
   ["recipes/session-capture-hook/test-session-capture.mjs", { fork: { why: KEPT.DATA, lines: 14 }, name: { why: KEPT.DATA, lines: 2 } }],
   ["recipes/source-filtering/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
@@ -13306,20 +13313,14 @@ const NAME_EXCEPTIONS = new Map<string, Partial<Record<NameKind, CountedExceptio
   ["recipes/wiki-compiler/README.md", { name: { why: KEPT.CREDIT, lines: 1 } }],
   ["recipes/wiki-synthesis/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["resources/README.md", { name: { why: KEPT.NBJ, lines: 1 } }],
-  ["schemas/_template/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["schemas/brain-stats-daily/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["schemas/crm-person-tiers/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["schemas/enhanced-thoughts/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
+  ["schemas/enhanced-thoughts/README.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["schemas/enhanced-thoughts/schema.sql", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
-  ["schemas/entity-extraction/README.md", { name: { why: KEPT.UPSTREAM, lines: 2 } }],
-  ["schemas/per-agent-identity/README.md", { name: { why: KEPT.UPSTREAM, lines: 5 } }],
+  ["schemas/entity-extraction/README.md", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
+  ["schemas/per-agent-identity/README.md", { name: { why: KEPT.UPSTREAM, lines: 4 } }],
   ["schemas/per-agent-identity/metadata.json", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
   ["schemas/per-agent-identity/schema.sql", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["schemas/readwise-books/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["schemas/thought-audit/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
-  ["schemas/typed-reasoning-edges/README.md", { name: { why: KEPT.UPSTREAM, lines: 4 } }],
+  ["schemas/typed-reasoning-edges/README.md", { name: { why: KEPT.UPSTREAM, lines: 3 } }],
   ["schemas/typed-reasoning-edges/schema.sql", { name: { why: KEPT.UPSTREAM, lines: 1 } }],
-  ["schemas/workflow-status/README.md", { name: { why: KEPT.TRACKER, lines: 1 } }],
   ["scripts/agent-runner/README.md", { fork: { why: KEPT.SENSE, lines: 1 }, name: { why: KEPT.BOARD, lines: 1 } }],
   ["scripts/assemble-release.ts", { fork: [{ why: KEPT.IDENT, lines: 2 }, { why: KEPT.HISTORY, lines: 4 }] }],
   ["scripts/changes-index.ts", { fork: { why: KEPT.HISTORY, lines: 1 } }],
@@ -17267,6 +17268,114 @@ function checkClaudeMdImports() {
   fail(`CLAUDE.md:${line}`, `holds "@${found.path}", which the agent runner refuses as an import: its sessions load this file as user memory, and Claude Code reads a CLAUDE.md's \`@path\` imports from anywhere and sends them to the model. A code span or fence counts too, though Claude Code skips it, so write a package as \`types/node\` and a handle without its @; an address (name@host) passes (check 67, SMD-5562)`);
 }
 checkClaudeMdImports();
+
+// ── 68: a db/ module's .d.mts declares the values the module exports, no more and no fewer ──
+//
+// SMD-5303. A plain-JavaScript module in db/ keeps its types in a hand-written .d.mts beside it, and the db and scripts
+// typechecks read the .d.mts alone, so nothing compared the two: with an export renamed in sql-rules.mjs the db
+// typecheck still passed, a static import of the old name failed only when its module loaded, and a dynamic one only
+// when the value was called. Each module's export names, as Bun's parser reads them (no code of the module runs, here or
+// in a child, so the checker loads no file by a path it builds), are compared with the value names its .d.mts declares.
+// A declared type is still not compared with the code: checkJs over the modules reads their JSDoc, not their
+// declaration files.
+/** The `export` statements at a .d.mts's top level (outside every bracket, comments cut, wherever on a line they
+ * start): the value names, which the module must export; the type names, which it cannot; and the line of each
+ * statement in a form not read here, which the check reports rather than skips, among them a const, let or var naming
+ * more than one binding. */
+function declaredExports(text: string): { values: Set<string>; types: Set<string>; unread: number[] } {
+  const code = blanked(text, true); // comments and string bodies blanked in place, line breaks kept
+  const values = new Set<string>(), types = new Set<string>(), unread: number[] = [];
+  // A `,` outside every bracket before the statement's `;` (or the next `export`): a second binding in one statement.
+  const NEXT_EXPORT = /\s*export\b/y;
+  const moreThanOne = (from: number) => {
+    let depth = 0;
+    for (let k = from; k < code.length; k++) {
+      const c = code[k];
+      if (c === "=" && code[k + 1] === ">") { k++; continue; }
+      if ("([{<".includes(c)) depth++;
+      else if (")]}>".includes(c)) depth--;
+      else if (depth === 0 && c === ";") return false;
+      else if (depth === 0 && c === ",") return true;
+      else if (depth === 0 && c === "\n") { NEXT_EXPORT.lastIndex = k + 1; if (NEXT_EXPORT.test(code)) return false; }
+    }
+    return false;
+  };
+  const VALUE = /export\s+(?:declare\s+)?(?:(?:async\s+)?function\s*\*?|(const|let|var)(?!\s+enum\b)|(?:abstract\s+)?class)\s+([A-Za-z_$][\w$]*)/y;
+  const TYPE = /export\s+(?:declare\s+)?(?:interface|type)\s+([A-Za-z_$][\w$]*)/y;
+  // Every `export` word outside every bracket is a top-level statement, indented, after a block comment or after
+  // another statement on its line alike; one inside a namespace's or a class's braces is not.
+  let depth = 0;
+  for (let k = 0; k < code.length; k++) {
+    const c = code[k];
+    if ("([{".includes(c)) { depth++; continue; }
+    if (")]}".includes(c)) { depth--; continue; }
+    if (depth !== 0 || !code.startsWith("export", k) || /[\w$.]/.test(code[k - 1] ?? "") || /[\w$]/.test(code[k + 6] ?? "")) continue;
+    VALUE.lastIndex = k;
+    TYPE.lastIndex = k;
+    const value = VALUE.exec(code), type = TYPE.exec(code);
+    if (value && !(value[1] && moreThanOne(VALUE.lastIndex))) values.add(value[2]);
+    else if (type) types.add(type[1]);
+    else unread.push(code.slice(0, k).split("\n").length);
+  }
+  return { values, types, unread };
+}
+const MODULE_EXPORTS = new Bun.Transpiler({ loader: "js" });
+/** A module's export names as Bun's parser reads them, none of its code run; `export * from`, whose names the parser
+ * does not list, is the line of each such statement in `unread`. */
+function moduleExports(text: string): { names: string[]; unread: number[] } {
+  const code = blanked(text, true);
+  const unread = [...code.matchAll(/(?<![\w$.])export\s*\*\s*from\b/g)].map((m) => code.slice(0, m.index).split("\n").length);
+  return { names: [...MODULE_EXPORTS.scan(text).exports], unread };
+}
+function checkDeclarationFiles() {
+  const probes: [string, string, string, string][] = [
+    // [why, text, the value names, the unread lines]
+    ["each form read, overloads once, a comment's and an indented export skipped",
+      "/**\nexport const InDoc: string;\n */\nexport const A: string;\nexport declare const B: Record<string, number>;\nexport function f(a: string, b: number): void;\nexport function f(a: string): void;\nexport async function g(): Promise<void>;\nexport function* h(): Generator<number>;\nexport class C { m(a: string, b: string): void }\nexport abstract class D {}\nexport let E: number;\nexport var F: number;\nexport const G: (a: string, b: number) => Map<string, number>;\nexport const H: { a: string; b: number };\nexport const I: \"a, b\";\nexport const J: {\n  a: string,\n  b: number,\n}\nexport interface K { a: string; b: number }\nexport type L = \"a,b\" | { x: string, y: number };\n// export const InLine: string;\nnamespace N {\n  export const Nested: string;\n}\n",
+      "A,B,f,g,h,C,D,E,F,G,H,I,J", ""],
+    ["a top-level export not at column 0: indented, after an inline block comment, a second on its line",
+      "  export const Indented: string;\n/** doc */ export const AfterDoc: string;\nexport const First: string; export const Second: string;\nexport function f(): void; export type T = string;\n",
+      "Indented,AfterDoc,First,Second,f", ""],
+    ["each form not read, at column 0 and not",
+      "export const X: string, Y: number;\nexport { Z };\nexport * from \"./x.mjs\";\nexport default Z;\nexport enum K { a }\nexport = Z;\nexport type { T } from \"./t.mjs\";\nexport const enum E { a }\nexport namespace M {}\nexport const Q: string; export { R };\n  export default R;\n/** doc */ export { S };\n",
+      "Q", "1,2,3,4,5,6,7,8,9,10,11,12"],
+  ];
+  const wrong = probes.filter(([, text, values, unread]) => {
+    const got = declaredExports(text);
+    return [...got.values].join(",") !== values || got.unread.join(",") !== unread;
+  }).map(([why]) => why);
+  if (wrong.length) fail(SELF, `check 68 no longer reads these probes as written: ${JSON.stringify(wrong)} (SMD-5303)`);
+  if ([...declaredExports(probes[0][1]).types].join(",") !== "K,L") fail(SELF, "check 68 no longer reads its probe's interface and type as types (SMD-5303)");
+  // The module side: Bun's parser lists each name, a re-export's and a default too; `export * from` lists none, so it is read as unread.
+  const moduleProbe = moduleExports("export const a = 1, b = 2;\nexport function f() {}\nconst c = 1;\nexport { c as d };\nexport default 1;\n  export * from \"./x.mjs\";\n");
+  if ([...moduleProbe.names].sort().join(",") !== "a,b,d,default,f" || moduleProbe.unread.join(",") !== "6") fail(SELF, `check 68 no longer reads its module probe as written: ${JSON.stringify(moduleProbe)} (SMD-5303)`);
+
+  // Tracked or would-be tracked, as check 21 lists its files, so a new pair joins before its first commit.
+  const declarations = citationFiles().filter((rel) => /^db\/[^/]+\.d\.mts$/.test(rel)).sort();
+  if (declarations.length === 0) fail(SELF, "check 68 found no .d.mts in db/ — the listing or its filter is broken, and the check would pass everything (SMD-5303)");
+  for (const decl of declarations) {
+    const rel = decl.replace(/\.d\.mts$/, ".mjs");
+    if (!existsSync(join(ROOT, rel))) { fail(decl, `declares types for ${rel}, which is not there: rename it with its module, or remove it with the module (check 68, SMD-5303)`); continue; }
+    const { values, unread } = declaredExports(readFileSync(join(ROOT, decl), "utf8"));
+    for (const line of unread) fail(`${decl}:${line}`, `an \`export\` in a form check 68 does not read, so the names it declares go uncompared with ${rel}'s: write it as one \`export const|let|var|function|class\` per name, or an \`export interface|type\` (check 68, SMD-5303)`);
+    let exported: string[];
+    try {
+      const read = moduleExports(readFileSync(join(ROOT, rel), "utf8"));
+      exported = read.names;
+      for (const line of read.unread) fail(`${rel}:${line}`, `an \`export * from\`, whose names check 68 cannot list, so they go uncompared with ${decl}'s: export each name it should carry (check 68, SMD-5303)`);
+    } catch (e) {
+      fail(rel, `does not parse, so check 68 cannot compare its exports with ${decl}'s: ${(e as Error).message.split("\n")[0]} (SMD-5303)`);
+      continue;
+    }
+    for (const name of exported) {
+      if (!values.has(name)) fail(decl, `does not declare ${name}, which ${rel} exports: a TypeScript caller cannot import it, and a renamed export leaves its old name declared here. Declare it, or take the export out (check 68, SMD-5303)`);
+    }
+    for (const name of values) {
+      if (!exported.includes(name)) fail(decl, `declares ${name}, which ${rel} does not export: the typecheck passes a caller of it, a static import fails when its module loads and a dynamic one when the value is used. Export it, or take the declaration out (check 68, SMD-5303)`);
+    }
+  }
+}
+checkDeclarationFiles();
 
 // No display-time filter. One excused `_template` violations, for a placeholder
 // link that contributionDirs() has skipped since the filter was written — so

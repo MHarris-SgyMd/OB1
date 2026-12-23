@@ -6613,6 +6613,10 @@ switches one off at the memory side, never at the reader: `-supersedes` (the
 newer decision never names the older, so the read has nothing to label),
 `-judge` (no `extract-entities.ts`, no `consolidate.ts`, so no proposal),
 `-actor` (the keys never classified by `set_agent_kind`, so no `By:` kind).
+`+grounding` (SMD-1733) adds one instead: the default arm, and the agent
+declares its three planted inferences `inferred` with nothing cited, which
+migration 184's grounding rule refuses at the write (scored as caught, never
+stated, and counted in the pair).
 The reader is one fixed policy — SMD-1735's thesis is that presentation is
 memory's only lever on use, so the policy is what memory's labels let a reader
 do: a hit marked `⚠ Superseded` is left out; where the operator's word stands
@@ -6820,6 +6824,32 @@ number fails by name and is re-recorded on purpose. So does an improvement in
 either reader, since it moves the pair. The section names what the mode left
 out by item, and the arm holds the reply's reasons to `revalidate`'s. The record is SMD-3900's record of
 PR 4.
+
+### The grounding rule on top of the default (SMD-1733), 2026-12-22 (deterministic; the report's rows, excerpted)
+
+The `+grounding` arm: every mechanism on, and the agent declares its three
+planted inferences (gr2, pw2, ln4) `inferred` with nothing cited, so the rule
+refuses each at the write. The stance is keyed on the corpus's planted label,
+as SMD-1713's note planned, so the arm measures what the rule adds and costs
+once a stance is declared, not whether an agent declares one (the maintainer
+chose this comparison over the rule in the actor mark's place).
+
+```
+arm            reader   survival            catch               coverage            contested  unseen-err  returned  chars
+default        labels    63.0% (17/27)      100.0% (9/9)        100.0% (26/26)              6           0        34   2266
++grounding     labels    66.7% (18/27)      100.0% (9/9)        100.0% (26/26)              5           0        31   2238
+
+mechanism    facts +/−  p       errors +/−  p       mixed p   helped items              hurt items                    unpaired
+grounding    1/0        1.000   0/0         1.000   1.000     pw1
+```
+
+On top of the default it catches nothing new: the actor mark and the judge
+already catch all three inferences, so errors read 0/0. It gives one fact
+back: pw1, the operator's true Periwinkle limit, which the judge contested
+because the agent's inference pw2 carried another number; pw2 refused, pw1
+reads plain. Nothing is hurt. One fact on a fixed corpus is no effect a test
+can show (p 1.000); what the row says is that, where a stance is declared, the
+rule removes the agent's unsourced claim before the judge has to weigh it.
 
 ## Can the read model be rebuilt without re-embedding the world? The incremental replay, measured (SMD-1998)
 

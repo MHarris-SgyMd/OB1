@@ -17,7 +17,7 @@ import { captureLineage } from "../lineage.ts";
 import { classifyGenre } from "../genre.ts";
 import { requestTimeoutMs, resolveJevConfig, type JevConfig } from "../jev.ts";
 import { decideCalls, type EgressSubject } from "../egress.ts";
-import { UUID_RE, type ActorStamp, type Citation, type ForgetEvidence, type ForgetResult, type RecaptureLabel, type ThoughtStore } from "../store.ts";
+import { UUID_RE, type ActorStamp, type Citation, type ForgetEvidence, type ForgetResult, type RecaptureLabel, type ThoughtStore, type WriteEvent } from "../store.ts";
 import { canRead, type Principal } from "../auth.ts";
 import { citeRows, type Ctx } from "./context.ts";
 import { SUPPORT_ENTRIES_MAX, supportUnavailable, type SupportRecordInput, type SupportWrite } from "../support.ts";
@@ -273,6 +273,103 @@ const headWindowOf = (e: EmbeddedCapture | undefined): HeadWindow | null =>
 export type GateCall = { allowed: boolean; reason: string };
 
 /**
+ * The grounding rule's arguments (SMD-1733, migration 184), as capture_thought and update_thought take them: the
+ * write's stance, the thoughts it was inferred from, and the override for evidence outside the brain.
+ */
+type Grounding = { stance?: "stated" | "retrieved" | "inferred"; cites?: string[]; allow_ungrounded?: boolean };
+
+/**
+ * What a write reports of its grounding (SMD-1733): the stance it declared (null where it sent cites and no stance),
+ * how many thoughts its audit event cites, and whether the override let it through with none.
+ */
+export type GroundingReport = { stance: "stated" | "retrieved" | "inferred" | null; restsOn: number; ungrounded: boolean };
+
+/**
+ * The grounding arguments' shapes and scope, before anything is named or any model call is paid for. `inferred`, cites
+ * and the override are a reader's alone (the existence-oracle rule, SMD-1298): an UNGROUNDED or CITES_MISSING answer
+ * to a capture-only key would say whether the thoughts it named exist. `stated` and `retrieved` are open to it.
+ */
+function groundingProblem(g: Grounding, reader: boolean): Refusal | null {
+  const badCite = g.cites?.find((c) => !UUID_RE.test(c));
+  if (badCite !== undefined) return { code: "REFUSED_CITES_SHAPE", retryable: false, value: badCite };
+  if (!reader) {
+    if (g.stance === "inferred") return { code: "REFUSED_GROUNDING_SCOPE", retryable: false, argument: "stance" };
+    // An empty cites and the override false declare nothing: no refusal for a capture-only key (review pass 3).
+    if (g.cites?.length) return { code: "REFUSED_GROUNDING_SCOPE", retryable: false, argument: "cites" };
+    if (g.allow_ungrounded === true) return { code: "REFUSED_GROUNDING_SCOPE", retryable: false, argument: "allow_ungrounded" };
+  }
+  return null;
+}
+
+/**
+ * The write event's grounding (SMD-1733): nothing unless the write declares a stance or cites, so a write declaring
+ * neither sends what it sent before. A reader's event names, as cites, every thought the write rests on that exists:
+ * its `cites` (each must, refused CITES_MISSING by position otherwise), its derived_from and its support record's
+ * sources but a contradicting one's — the record is written after the thought, in a write of its own, so its sources
+ * ride the event the database checks (migration 184's validate_write_event, which refuses an inferred event with no
+ * cites, OB007). An inferred write resting on nothing, and not let through, is refused here, before any model call.
+ * A capture-only key's event carries its stance alone (stated or retrieved; groundingProblem refused the rest).
+ * `cites` arrives named (an id, else the thought keeping it as its client_key). An empty `cites` declares nothing.
+ * An inferred write's derived_from naming no thought is refused DERIVED_FROM_MISSING by position here, before the model
+ * calls the write would otherwise pay for first (review pass 1: it read as UNGROUNDED). `self`, the thought the write
+ * lands on (an edit's, or the one a re-capture holds), is no ground of its own (review pass 1): a cite, a derived_from
+ * entry or a support source naming it is left out.
+ */
+async function groundingEvent(ctx: Ctx, g: Grounding, reader: boolean, derivedFrom: string[] | undefined, support: SupportRecordInput | undefined, self?: string): Promise<Outcome<{ event: WriteEvent; report: GroundingReport | null } | null>> {
+  if (g.stance === undefined && !g.cites?.length) return ok(null);
+  if (!reader) return ok({ event: { stance: g.stance }, report: g.stance ? { stance: g.stance, restsOn: 0, ungrounded: false } : null });
+  const explicit = (g.cites ?? []).map((c) => c.toLowerCase());
+  const sources = (support?.entries ?? []).filter((e) => e.relation !== "contradicts").map((e) => e.source_id.toLowerCase());
+  const derived = (derivedFrom ?? []).map((d) => d.toLowerCase());
+  const live = await liveIn(await ctx.store(), [...explicit, ...derived, ...sources]);
+  const missing = explicit.map((c, i) => (live(c) ? -1 : i)).filter((i) => i >= 0);
+  if (missing.length) return refuse({ code: "CITES_MISSING", retryable: false, named: missing.map((i) => ({ position: i, id: (g.cites ?? [])[i] })) });
+  // An inferred write's derived_from naming no thought: refused by position here (review pass 1), as it is what grounds
+  // the write. Only for inferred (review pass 2): a stated write's derived_from goes on as one declaring nothing does,
+  // to the write's own check.
+  const derivedMissing = g.stance === "inferred" ? derived.map((d, i) => (live(d) ? -1 : i)).filter((i) => i >= 0) : [];
+  if (derivedMissing.length) return refuse({ code: "DERIVED_FROM_MISSING", retryable: false, named: derivedMissing.map((i) => ({ position: i, id: (derivedFrom ?? [])[i] })) });
+  const own = self?.toLowerCase();
+  const restsOn = [...new Set([...explicit, ...derived.filter(live), ...sources.filter(live)])].filter((id) => id !== own);
+  // Cites with no stance that all name the write's own thought declare nothing (review pass 2: the reply said "resting
+  // on 0 thoughts" of a write that sent no event).
+  if (g.stance === undefined && restsOn.length === 0) return ok(null);
+  const ungrounded = g.stance === "inferred" && restsOn.length === 0;
+  // The support sources named that are no thought, said with UNGROUNDED where nothing else grounds it (review
+  // pass 1: the caller was steered to the override when the fix is a stale id). A reader's alone, as the record's
+  // own refusal is.
+  const sourcesMissing = [...new Set(sources.filter((src) => !live(src)))];
+  if (ungrounded && g.allow_ungrounded !== true) return refuse({ code: "UNGROUNDED", retryable: false, ...(sourcesMissing.length ? { sourcesMissing } : {}) });
+  return ok({
+    event: groundingEventOf(g, restsOn),
+    report: { stance: g.stance ?? null, restsOn: restsOn.length, ungrounded },
+  });
+}
+
+/**
+ * The write event a grounding declares (SMD-1733): its stance, what it rests on, and the override as the caller sent
+ * it (review pass 1: the core had set it itself whenever it let an ungrounded write through, so the database's rule
+ * checked nothing the core had not). Exported for the suite's row holding that (review pass 2).
+ */
+export function groundingEventOf(g: Pick<Grounding, "stance" | "allow_ungrounded">, restsOn: string[]): WriteEvent {
+  return { ...(g.stance !== undefined ? { stance: g.stance } : {}), ...(restsOn.length ? { cites: restsOn } : {}), ...(g.allow_ungrounded === true ? { allow_ungrounded: true } : {}) };
+}
+
+/**
+ * The database's grounding refusals (migration 184) as values, for the race the check above cannot close: a thought
+ * the event names deleted between the check and the write. OB007 is the rule's (UNGROUNDED); validate_write_event's
+ * cites rule raises "event.cites references a thought that does not exist" (named: none, as the race's thought is
+ * no longer one to name). Null for any other error.
+ */
+function groundingRaised(e: unknown): Refusal | null {
+  if (sqlState(e) === "OB007") return { code: "UNGROUNDED", retryable: false };
+  if (/event\.cites references a thought that does not exist/.test(String((e as Error)?.message ?? e))) {
+    return { code: "CITES_MISSING", retryable: false, named: [] };
+  }
+  return null;
+}
+
+/**
  * What a capture did, as its reply states it. `existed` and the re-capture's
  * pointers are the reader's only: a key that cannot read is not told whether
  * the text was already a thought, nor what it points at (SMD-1298, the
@@ -318,6 +415,8 @@ export type Captured = {
    * client_key matched a thought holding other text, which writes nothing.
    */
   support: SupportWrite | null;
+  /** The stance the capture declared and how many thoughts it cites (SMD-1733); absent when it declared none. */
+  grounding?: GroundingReport;
 };
 
 /**
@@ -346,7 +445,7 @@ export function captureCallSeconds(cfg: Pick<EmbedConfig, "timeoutMs" | "chunkCo
   return Math.max(rounds * cfg.timeoutMs, jev ? requestTimeoutMs(jev, 1) : 0) / 1000;
 }
 
-export async function capture(ctx: Ctx, principal: Principal, { content, derived_from, supersedes, source, trust, metadata: clientMetadata, client_key, support, derived_from_versions }: Input<"capture_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Captured>> {
+export async function capture(ctx: Ctx, principal: Principal, { content, derived_from, supersedes, source, trust, metadata: clientMetadata, client_key, support, derived_from_versions, stance, cites, allow_ungrounded }: Input<"capture_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Captured>> {
   // What a key that cannot read is told and allowed — decided once here
   // and read below, in the catch too (fifth review pass: six scattered
   // canRead tests; sixth: one survived in the catch).
@@ -387,6 +486,9 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
     // (SOURCE_NOT_FOUND, SOURCE_MOVED…) would tell a capture-only key whether a thought exists (the maintainer,
     // 2026-12-18). Refused before any model call, so nothing is written. Its derived_from stays open to it, trimmed.
     if (support !== undefined && !reader) return refuse({ code: "REFUSED_SUPPORT_SCOPE", retryable: false });
+    // The grounding arguments' shapes and scope (SMD-1733), before any name is read or model call paid for.
+    const groundingBad = groundingProblem({ stance, cites, allow_ungrounded }, reader);
+    if (groundingBad) return refuse(groundingBad);
     // The versions of derived_from's sources the caller read (SMD-5645 PR 1): its own arguments, checked before any
     // model call, so nothing of the brain is said. Not beside `support`, which names a record whole; each a source
     // derived_from names, as sent (an id or, for a reader, a client_key), case aside.
@@ -417,9 +519,9 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
     // A support record's sources are named so too (SMD-3896 PR 2, review pass 1), as derived_from's are: only a
     // reader sends one (refused above otherwise).
     let recaptureOfKeyed = false;
-    if (reader && (clientKey !== undefined || supersedes !== undefined || derived_from?.length || support !== undefined)) {
+    if (reader && (clientKey !== undefined || supersedes !== undefined || derived_from?.length || support !== undefined || cites?.length)) {
       const store = await ctx.store();
-      const named = await store.thoughtsNamed([...(clientKey ? [clientKey] : []), ...(supersedes !== undefined ? [supersedes] : []), ...(derived_from ?? []), ...(support?.entries.map((e) => e.source_id) ?? [])]);
+      const named = await store.thoughtsNamed([...(clientKey ? [clientKey] : []), ...(supersedes !== undefined ? [supersedes] : []), ...(derived_from ?? []), ...(support?.entries.map((e) => e.source_id) ?? []), ...(cites ?? [])]);
       // The record's sources named first, and its once-in-a-set rule asked again on the names (review pass 2): an id and
       // a client_key can name one thought, which the schema could not see. Refused before anything is written.
       if (support) {
@@ -445,6 +547,8 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
         }
         derived_from = derived_from.map((d) => named.get(d.toLowerCase()) ?? d);
       }
+      // The grounding's cites so too (SMD-1733): a name that is neither goes on as given, to be refused CITES_MISSING.
+      if (cites) cites = cites.map((c) => named.get(c.toLowerCase()) ?? c);
     }
     // A capture-only key's provenance is trimmed to the ids that exist
     // BEFORE the write, and the reply says nothing of it — not which
@@ -455,6 +559,13 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
     // deleted thought; the row's derived_from says what was recorded.
     let derivedFrom = derived_from;
     if (derivedFrom?.length && !reader) derivedFrom = await liveSubset(await ctx.store(), derivedFrom);
+    // The write event's grounding (SMD-1733): what the capture rests on, and an inferred one resting on nothing
+    // refused here, before the two model calls are paid for. A re-capture lands on the thought holding this text,
+    // which is no ground of its own (review pass 1): asked only of a reader declaring a stance or cites, whose reply
+    // says whether the text existed anyway.
+    const recapturedOf = reader && (stance !== undefined || cites?.length) ? (await (await ctx.store()).keyAtText(content))?.id : undefined;
+    const grounded = await groundingEvent(ctx, { stance, cites, allow_ungrounded }, reader, derivedFrom, support, recapturedOf);
+    if (!grounded.ok) return grounded;
     // A capture-only key may replace only what it captured itself (SMD-1298,
     // first review pass): `supersedes` marks the target superseded in every
     // search result — an alteration of a thought the key did not write, the
@@ -714,7 +825,8 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
       // SMD-1724: the content's trust as this write declares it — the event's
       // (046), which 073 clamps to the key's kind: a lowering stands, a raise
       // is filed as a claim on the audit row. Absent: the key's trust.
-      ...(trust !== undefined ? { event: { trust } } : {}),
+      // SMD-1733: the grounding beside it — the stance, the thoughts it rests on, the override (groundingEvent).
+      ...(trust !== undefined || grounded.value ? { event: { ...(trust !== undefined ? { trust } : {}), ...(grounded.value?.event ?? {}) } } : {}),
       // A capture-only key alters no thought it did not write (SMD-1298), and
       // a re-capture of text already in the brain lands on that thought's row:
       // "keep" has 080's upsert_thought leave it — no metadata, no source, no
@@ -840,9 +952,13 @@ export async function capture(ctx: Ctx, principal: Principal, { content, derived
       // A capture-only key is told nothing of a record written from derived_from_versions (SMD-5645 PR 1): it is
       // written on a new thought alone, so its outcome would say whether the text was already captured.
       support: support === undefined && !reader ? null : supportWrite?.support ?? null,
+      ...(grounded.value?.report ? { grounding: grounded.value.report } : {}),
     });
   } catch (err: unknown) {
     const msg = (err as Error)?.message ?? "";
+    // 184's grounding rule, met by the database after the check above (a source deleted between them).
+    const ungroundedRaised = groundingRaised(err);
+    if (ungroundedRaised) return refuse(ungroundedRaised);
     // 139's refusal trigger: a forgotten text the ledger check above did not
     // see (a forget that landed between the two), a refusal and not a fault —
     // it reached the caller as a 500 (SMD-1723 PR 2).
@@ -1042,6 +1158,8 @@ export type Updated = {
   support: SupportWrite | null;
   /** The edit sent `support` alone: the thought itself was not written, and `updatedAt` is not given. */
   supportOnly?: true;
+  /** The stance the edit declared and how many thoughts it cites (SMD-1733); absent when it declared none. */
+  grounding?: GroundingReport;
 };
 
 /**
@@ -1094,9 +1212,14 @@ export async function targetNamed(ctx: Ctx, principal: Principal, name: string):
   return id && id !== name.toLowerCase() ? { id, byClientKey: name.toLowerCase() } : { id: name };
 }
 
-export async function updateThought(ctx: Ctx, principal: Principal, { id: name, content, metadata_patch, if_unchanged_since, supersedes, support }: Input<"update_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Updated>> {
-  // A support record alone is an update (SMD-3896 PR 2): of the record, not of the thought.
-  if (content === undefined && metadata_patch === undefined && supersedes === undefined && support === undefined) return refuse({ code: "REFUSED_NOTHING_TO_UPDATE", retryable: false });
+export async function updateThought(ctx: Ctx, principal: Principal, { id: name, content, metadata_patch, if_unchanged_since, supersedes, support, stance, cites, allow_ungrounded }: Input<"update_thought">, opts: { plugin?: string } = {}): Promise<Outcome<Updated>> {
+  // A support record alone is an update (SMD-3896 PR 2): of the record, not of the thought. A stance or cites alone is
+  // one too (SMD-1733): the restatement, recorded as an audit event with an empty diff (046).
+  const declares = stance !== undefined || (cites?.length ?? 0) > 0;
+  if (content === undefined && metadata_patch === undefined && supersedes === undefined && support === undefined && !declares) return refuse({ code: "REFUSED_NOTHING_TO_UPDATE", retryable: false });
+  // The grounding arguments' shapes and scope (SMD-1733), before anything is read.
+  const groundingBad = groundingProblem({ stance, cites, allow_ungrounded }, canRead(principal));
+  if (groundingBad) return refuse(groundingBad);
   // The shape here, as the two named refusals are; the function would raise on
   // it, and a raised message reads as a failure rather than a refusal. The
   // string "null" is not a clear — clearing is JSON null, and a client that
@@ -1139,14 +1262,27 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
   // The thought and the pointer, each by id else by client_key (SMD-3314).
   const { id, byClientKey } = await targetNamed(ctx, principal, name);
   if (typeof supersedes === "string") supersedes = (await targetNamed(ctx, principal, supersedes)).id;
-  // The record's sources so too, in one read (review pass 1), as capture's are.
-  if (support !== undefined && canRead(principal)) support = sourcesNamed(support, await (await ctx.store()).thoughtsNamed(support.entries.map((e) => e.source_id)));
+  // The record's sources so too, in one read (review pass 1), as capture's are; and the grounding's cites (SMD-1733).
+  if ((support !== undefined || cites?.length) && canRead(principal)) {
+    const named = await (await ctx.store()).thoughtsNamed([...(support?.entries.map((e) => e.source_id) ?? []), ...(cites ?? [])]);
+    if (support !== undefined) support = sourcesNamed(support, named);
+    if (cites) cites = cites.map((c) => named.get(c.toLowerCase()) ?? c);
+  }
   // …and its once-in-a-set rule asked again on the names (review pass 2), before the thought or the record is written.
   const twice = support !== undefined ? supportTwice(support) : null;
   if (twice) return refuse(twice);
-  if (support !== undefined && content === undefined && metadata_patch === undefined && supersedes === undefined) {
+  if (support !== undefined && content === undefined && metadata_patch === undefined && supersedes === undefined && !declares) {
     return supportAlone(ctx, principal, { id, byClientKey, support, ifUnchangedSince: if_unchanged_since });
   }
+  // The edit's grounding (SMD-1733): what it rests on — its cites and its support record's sources — and an
+  // inferred edit resting on nothing refused before its embedding is paid for. An edit offers no derived_from.
+  const grounded = await groundingEvent(ctx, { stance, cites, allow_ungrounded }, canRead(principal), undefined, support, id);
+  // An edit of a thought that is not there is refused NOT_FOUND, not told to cite (review pass 2): asked only when the
+  // grounding refused, as the write's own read answers NOT_FOUND otherwise.
+  if (!grounded.ok && grounded.refusal.code === "UNGROUNDED" && !(await (await ctx.store()).thoughtVersion(id))) return refuse({ code: "NOT_FOUND", retryable: false, id });
+  if (!grounded.ok) return grounded;
+  // Cites that all named the edit's own thought, and nothing else to change: nothing to update (review pass 2).
+  if (grounded.value === null && content === undefined && metadata_patch === undefined && supersedes === undefined && support === undefined) return refuse({ code: "REFUSED_NOTHING_TO_UPDATE", retryable: false });
 
   // Only re-embed when the text actually changed. A metadata-only edit
   // must not spend two model calls, nor risk replacing a good vector.
@@ -1223,11 +1359,16 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
       // 032: only the key the caller named reaches the envelope — absent
       // must stay absent, since null means CLEAR at the function.
       provenance: supersedes !== undefined ? { supersedes } : undefined,
+      // 046's write event (SMD-1733): the edit's stance, what it rests on, the override; absent when it declares none.
+      ...(grounded.value ? { event: grounded.value.event } : {}),
     });
   } catch (e) {
     // 139's refusal trigger, as at capture.
     const raised = forgottenRaised(e);
     if (raised) return refuse(forgottenText(raised.forgottenAt, canRead(principal)));
+    // 184's grounding rule, met by the database after the check above.
+    const ungroundedRaised = groundingRaised(e);
+    if (ungroundedRaised) return refuse(ungroundedRaised);
     throw e;
   }
 
@@ -1294,6 +1435,7 @@ export async function updateThought(ctx: Ctx, principal: Principal, { id: name, 
     headWindow: headWindowOf(embedded),
     ...(gate && !gate.embeddings.allowed ? { noVectorReason: gate.embeddings.reason } : {}),
     support: supportWrite?.support ?? null,
+    ...(grounded.value?.report ? { grounding: grounded.value.report } : {}),
   });
 }
 

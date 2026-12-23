@@ -151,6 +151,15 @@ const THEN_169_UNDER_182 = " Then apply db/migrations/169_parent_of_link.sql —
 const THEN_173 = " Then apply db/migrations/173_support_records.sql — it last defines thought_facets_validate (on 169's body, so with every facet kind and the parent_of link), which 042, 134 and 169 also hold, so any of them applied alone puts back a validator that refuses every support record a write states, 042's and 134's every parent_of link too, and 042's every link, relation, subject and deliverable facet";
 
 /**
+ * 184 (SMD-1733) last defines validate_write_event, the write event's shape rule upsert_thought and update_thought
+ * call, which 046 holds: 046 applied by hand alone puts back a validator without the grounding rule and without its
+ * override key: the server still refuses an inferred write resting on nothing, but one the override lets through fails
+ * on the unknown key, and a raw SQL writer's inferred write lands ungrounded. So 046's remedy names 184 last, where 184
+ * stands (ob1_write_event_grounded) and the ledger, if read, records it.
+ */
+export const THEN_184 = " Then apply db/migrations/184_grounding_rule.sql — it last defines validate_write_event, which 046 also holds, so 046 applied alone puts back a validator without the grounding rule, under which a write the override lets through fails on a key the shape does not have and a raw SQL writer's inferred write lands with nothing it rests on";
+
+/**
  * 179 (SMD-2011) last defines the audit trigger and the projector, on 060's bodies with the valid window in the diff
  * and on the row. 060 applied by hand alone puts back a trigger that records no raw write of the window and checks no
  * projection against it, and a projector that writes no window — a fold loses every close. So a remedy that names 060
@@ -220,7 +229,7 @@ export async function check(ctx: Context, s: Base) {
     add("vector extension", "ok", `the vector type resolves${facts.pgvector ? ` (pgvector ${facts.pgvector.version} in schema ${facts.pgvector.schema})` : ""}`);
   } else if (!vec.schema) {
     // Not installed here at all — not this check's failure to raise:
-    // migration 001 runs CREATE EXTENSION, and preflight.ts's schema row
+    // migration 001 runs CREATE EXTENSION, and data-layer.ts's schema row
     // fails an un-migrated database with the migrate command. A skip, so
     // it does not double as an alarming FAIL on a database about to be built.
     add("vector extension", "skip", "pgvector is not installed in this database — migration 001 creates it, and the schema check covers an un-migrated database");
@@ -334,7 +343,9 @@ export async function check(ctx: Context, s: Base) {
                           WHERE n.nspname = 'public' AND p.proname = 'ob1_forget_stripped') AS has181,
                  EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                           WHERE n.nspname = 'public' AND p.proname IN ('thought_facets_validate', 'record_support')
-                            AND p.prosrc LIKE '%ob1:derived-from-in-no-set%') AS has182`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean; has169: boolean; has173: boolean; has179: boolean; has181: boolean; has182: boolean }[];
+                            AND p.prosrc LIKE '%ob1:derived-from-in-no-set%') AS has182,
+                 EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                          WHERE n.nspname = 'public' AND p.proname = 'ob1_write_event_grounded') AS has184`) as { has073: boolean; has139: boolean; has144: boolean; gate139: boolean; has162: boolean; has169: boolean; has173: boolean; has179: boolean; has181: boolean; has182: boolean; has184: boolean }[];
   /** The refusal trigger is from before 139 where 139's table stands: every forget fails. */
   const gateBehind = laterFiles.has139 && !laterFiles.gate139;
   /**
@@ -394,7 +405,10 @@ export async function check(ctx: Context, s: Base) {
     // 179 last, after any remedy that names 060 (SMD-2011; THEN_179 says why): 060's own, 046's, 055's, and 042's
     // delete remedy (THEN_060_DELETE).
     const last179 = laterFiles.has179 && byHand("179") ? [THEN_179] : [];
-    const applied = migration === "046" ? chain(THEN_055, ...(writers ? [THEN_073] : []), ...forget, ...last162, ...last179)
+    // 184 last after 046 alone (SMD-1733): it last defines validate_write_event, which no other file a remedy names
+    // holds.
+    const last184 = laterFiles.has184 && byHand("184") ? [THEN_184] : [];
+    const applied = migration === "046" ? chain(THEN_055, ...(writers ? [THEN_073] : []), ...forget, ...last162, ...last179, ...last184)
       : migration === "055" ? chain(THEN_060, ...(writers ? [THEN_073_AFTER_055] : []), ...forget, ...last162, ...last179)
       // 055 re-applied by hand over 060 reads as a brain before 060, and
       // 060 holds no refusal trigger: where the gate is from before 139,

@@ -217,7 +217,7 @@
  * ── What preflight sees ─────────────────────────────────────────────────────
  * A pass is UNFINISHED while any row under its key is pending, still leased or
  * failed — the rule is passUnfinished() in pass-keys.mjs, shared with
- * server-portable/preflight.ts, which reads the claim table on every start and
+ * preflight/schema/passes.ts, which reads the claim table on every start and
  * warns, in the counts printed here (formatPassCounts, the other shared
  * definition), for every unfinished key that starts with `reembed:`. The
  * record of the pass is the claim table and nothing else: no marker to clear,

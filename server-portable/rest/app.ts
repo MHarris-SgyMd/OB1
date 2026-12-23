@@ -987,13 +987,14 @@ const wholeFor = <R = Refusal>(p: Principal, r: R): { refusal?: R } => (p.act ? 
  * gives it (render.ts's capture value) — the id, whether its embedding was
  * made, its chunks and context failures, and the word for a provider that did
  * not answer it (SMD-2888), and `support` (null: SMD-3896's record is refused
- * such a key) — and not the provider's address, the egress
+ * such a key), and `grounding` (SMD-1733: the stance it declared, the same
+ * whatever the brain holds) — and not the provider's address, the egress
  * gate's reasons or the extractor's tags (the maintainer's call, SMD-2284
  * review pass 1). A reader is told the whole value.
  */
 type Captured = Extract<Awaited<ReturnType<Core["capture"]>>, { ok: true }>["value"];
 const capturedFor = (p: Principal, v: Captured): object =>
-  canRead(p) ? v : { id: v.id, ...(v.existed === undefined ? {} : { existed: v.existed }), embeddingCall: v.embeddings.allowed, chunks: v.chunks, contextFailures: v.contextFailures, ...(v.vectorFailed ? { vectorFailed: v.vectorFailed.reason } : {}), support: v.support };
+  canRead(p) ? v : { id: v.id, ...(v.existed === undefined ? {} : { existed: v.existed }), embeddingCall: v.embeddings.allowed, chunks: v.chunks, contextFailures: v.contextFailures, ...(v.vectorFailed ? { vectorFailed: v.vectorFailed.reason } : {}), support: v.support, ...(v.grounding ? { grounding: v.grounding } : {}) };
 
 /**
  * Where this server's routes sit in the URL its caller used: "" on the mesh,
