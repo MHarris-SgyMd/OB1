@@ -5305,7 +5305,9 @@ console.log("\n[43] Migration 046: the event shape at the write boundary — who
   // The Verify fixture: a payload claiming what the key cannot support is
   // stored as the key says, with the attempt on the same row.
   const claim = await cap("046: an agent's conclusion dressed as the operator's word", {
-    metadata: {}, actor: { name: "bot-key", agent_id: BOT, via: "test-door" }, event: { actor_kind: "operator", trust: "operator", stance: "inferred" },
+    // allow_ungrounded since 184 (SMD-1733): an inferred event with no cites is refused UNGROUNDED, and these rows hold
+    // 046's record of a stance, not what grounds it ([167] holds the rule).
+    metadata: {}, actor: { name: "bot-key", agent_id: BOT, via: "test-door" }, event: { actor_kind: "operator", trust: "operator", stance: "inferred", allow_ungrounded: true },
   }, 4);
   ev = await last(claim.id, "capture");
   assert(ev?.actor_kind === "agent" && ev?.trust === "agent", `an agent key claiming actor_kind operator and trust operator is stored as agent, agent — the key decides (${ev?.actor_kind}, ${ev?.trust})`);
@@ -5402,7 +5404,7 @@ console.log("\n[43] Migration 046: the event shape at the write boundary — who
     `the successor's pointer-cleared row carries no event left on the transaction: the BEFORE DELETE trigger cleared it before the RI action ran (${kidRows.map((r) => `${r.action}:${r.stance}`).join(", ")})`);
   assert((await one<{ c: number }>(`SELECT count(*)::int AS c FROM pg_trigger WHERE tgrelid = 'thoughts'::regclass AND tgname = 'thoughts_delete_clears_event' AND NOT tgisinternal AND tgtype & 1 = 0 AND tgtype & 2 = 2 AND tgtype & 8 = 8`)).c === 1,
     "…by a statement-level BEFORE DELETE trigger on thoughts, once per statement, not per row");
-  const restatedCap = await cap("046: a page the operator pasted, corrected", { metadata: {}, actor: { name: "op-key", agent_id: OP }, event: { stance: "inferred" } }, 3);
+  const restatedCap = await cap("046: a page the operator pasted, corrected", { metadata: {}, actor: { name: "op-key", agent_id: OP }, event: { stance: "inferred", allow_ungrounded: true } }, 3);
   // Counted, not "the latest": two statements can tie on created_at, and then
   // "latest" is arbitrary (on PGlite's millisecond clock a mutant run found
   // this arm flaky by that tie).
@@ -5418,7 +5420,7 @@ console.log("\n[43] Migration 046: the event shape at the write boundary — who
   // No inheritance inside one transaction: the second write's event is its
   // own (none), and a tombstone declares nothing even after an event.
   await db.exec(`BEGIN;
-    SELECT update_thought('${lowered.id}'::uuid, '046: an agent hands in a page it fetched, edited', NULL, NULL, NULL, NULL, '{"name": "bot-key", "agent_id": "${BOT}"}'::jsonb, NULL, NULL, '{"stance": "inferred", "valid_from": "2020-01-01T00:00:00Z"}'::jsonb);
+    SELECT update_thought('${lowered.id}'::uuid, '046: an agent hands in a page it fetched, edited', NULL, NULL, NULL, NULL, '{"name": "bot-key", "agent_id": "${BOT}"}'::jsonb, NULL, NULL, '{"stance": "inferred", "allow_ungrounded": true, "valid_from": "2020-01-01T00:00:00Z"}'::jsonb);
     SELECT update_thought('${feed.id}'::uuid, '046: an importer''s row, edited', NULL, NULL, NULL, NULL, '{"name": "feed-key"}'::jsonb, NULL, NULL, NULL::jsonb);
     SELECT delete_thought('${unk.id}'::uuid, '{"name": "mystery-key", "agent_id": "${MYSTERY}", "via": "tombstone-door"}'::jsonb);
     COMMIT;`);
