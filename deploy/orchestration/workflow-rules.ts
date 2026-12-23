@@ -243,7 +243,10 @@ type Token = { kind: "name" | "string" | "number" | "mark"; text: string };
  * comment's text is code to this read: a dot in it made the name after it a
  * member's), and a pattern written between slashes, which may hold a quote.
  * U+2028 and U+2029 are refused wherever they stand, a string included: each
- * ends a line of code, and with it a comment, inside one string. A `/` is taken
+ * ends a line of code, and with it a comment, inside one string. A `#` outside
+ * a string is refused too: a text that begins `#!` is a comment line to some
+ * parsers, though n8n 2.40.6's refuses it (run), and this read would take
+ * that line for code. A `/` is taken
  * as division only after a number, a string, a name that is not an operator,
  * `)` or `]`. The language reads a pattern after some of those too, after a
  * word such as `return` or `void` and after the `)` of `if (…)`: each such
@@ -281,6 +284,7 @@ function tokensOf(code: string): Token[] | string {
     } else if (c === "`") return "holds a template literal, whose ${…} is code this read does not follow: join text with +";
     else if (c === "\\") return "holds a backslash outside a string, by which a name can be spelled";
     else if (c < " " || c > "~") return `holds ${show(c)} outside a string, a character these rules do not read there`;
+    else if (c === "#") return "holds # outside a string, which begins a comment line to some parsers where a text begins #!: an expression has no use for it";
     else if (code.startsWith("<!--", i) || code.startsWith("-->", i)) return "holds <!-- or -->, which n8n reads as the start of a comment: put a space inside it";
     else if (c === "/") {
       if (code[i + 1] === "/" || code[i + 1] === "*") return "holds a comment";
@@ -904,6 +908,8 @@ export const PLANTED: Planted[] = [
   { name: "a paragraph separator inside a string", rules: [4], plant: (w) => { answer(w).value = "={{ 'a" + PARAGRAPH_SEPARATOR + "b'.length }}"; }, says: "holds a line separator" },
   { name: "a paragraph separator between two names", rules: [4], plant: (w) => { answer(w).value = "={{ $json.a +" + PARAGRAPH_SEPARATOR + "$json.b }}"; }, says: "holds a line separator" },
   { name: "less than a negation, and a decrement before a comparison, each with a space", rules: [], plant: (w) => { answer(w).value = "={{ 1 < !$json.a || 3 - -2 > $json.b }}"; } },
+  { name: "a part that begins #!, a comment line to some parsers, whose dot would make the next line's name a member's", rules: [4], plant: (w) => { answer(w).value = "={{#!.\nvalueOf()}}"; }, says: "holds # outside a string" },
+  { name: "a # inside a string", rules: [], plant: (w) => { answer(w).value = "={{ '#' + $json.a }}"; } },
   // Clauses a tidy reader's mutants showed no case held.
   { name: "a string broken by a carriage return", rules: [4], plant: (w) => { answer(w).value = "={{ 'a\r' + 1 }}"; }, says: "holds a string that runs past the end of its line" },
   { name: "a quote after a backslash inside a string", rules: [], plant: (w) => { answer(w).value = "={{ 'it" + BACKSLASH + "'s' + $json.a }}"; } },
