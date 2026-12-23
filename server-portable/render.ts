@@ -622,13 +622,14 @@ export function leftOutNote(v: { leftOut?: unknown }): string | null {
  */
 function validAtRead(v: { validAt?: unknown }): ValidAtRead | null | undefined {
   if (v.validAt === undefined) return undefined;
-  const a = v.validAt as { at?: unknown; read?: unknown; hidden?: unknown; notValidAt?: unknown } | null;
+  const a = v.validAt as { at?: unknown; read?: unknown; hidden?: unknown; notValidAt?: unknown; window?: unknown } | null;
   if (a === null || typeof a !== "object" || typeof a.at !== "string" || !TIME.test(a.at) || !isCount(a.read)) return null;
   const hidden = a.hidden === undefined ? undefined : a.hidden, marked = a.notValidAt === undefined ? undefined : a.notValidAt;
   if ((hidden === undefined) === (marked === undefined)) return null;
   const n = hidden ?? marked;
   if (!isCount(n) || n > a.read) return null;
-  return { at: a.at, read: a.read, ...(hidden !== undefined ? { hidden: n } : { notValidAt: n }) };
+  if (a.window !== undefined && (!isCount(a.window) || a.window < a.read)) return null;
+  return { at: a.at, read: a.read, ...(hidden !== undefined ? { hidden: n } : { notValidAt: n }), ...(a.window !== undefined ? { window: a.window } : {}) };
 }
 /** A page's `validAt` field: only under valid_now or valid_at, so a default read's value is as it was. */
 const validAtField = (v: { validAt?: unknown }): { validAt?: ValidAtRead | null } => {
@@ -639,22 +640,42 @@ const validAtField = (v: { validAt?: unknown }): { validAt?: ValidAtRead | null 
  * The valid instant's line (SMD-2011 PR 2b): under valid_now what it left out of what it read; valid_at alone how many
  * of those shown it marked; a read of nothing said so, and a value of no shape said as not read; none with neither.
  */
-export function validAtNote(v: { validAt?: unknown }, search = false): string | null {
+export function validAtNote(v: { validAt?: unknown; leftOut?: unknown }, search = false, shown: number | null = null): string | null {
   const r = validAtRead(v);
   if (r === undefined) return null;
   if (r === null) return "Valid time: what it judged could not be read.";
   // Review pass 1: valid_at alone marks the page returned, which another filter (eligible) may have emptied: "nothing
   // was read" then stood beside that filter's count of what it read.
-  if (r.read === 0) return r.hidden !== undefined ? `Valid at ${r.at}: nothing was read.` : `Valid at ${r.at}: no result left to mark.`;
+  if (r.read === 0) return r.hidden !== undefined ? `Valid at ${r.at}: nothing was read.` : `Valid at ${r.at}: no result to mark.`;
   // Review pass 1: by the window, not "held" as a fact (the window lags its pointer until sleep's pass); and a search
-  // says the window it read, so a page valid_now thinned or emptied is not taken for all there is.
-  const wider = search && r.read < 100 ? ` The search read its top ${r.read} matches; a higher limit reads more, up to 100.` : "";
-  if (r.hidden !== undefined) return r.hidden === 0 ? `Valid at ${r.at}: by their valid windows, every one of the ${r.read} read held then.` : `Valid at ${r.at}: by their valid windows, ${r.hidden} of the ${r.read} read did not hold then (not begun, or ended) and are left out.${wider}`;
+  // says the window it read, so a page valid_now thinned or emptied is not taken for all there is. Review pass 2: only
+  // where the window filled (read its size, under 100): where the matches ran out first, no limit reads more.
+  const wider = search && r.window !== undefined && r.read >= r.window && r.window < 100 ? ` The search read its top ${r.read} matches, the window for this limit; a higher limit reads more, up to 100.` : "";
+  // Review pass 2: what held beyond the page the limit cut is said, so a short page is not taken for all that held.
+  const held = r.hidden !== undefined ? r.read - r.hidden : 0;
+  const cut = search && shown !== null && v.leftOut === undefined && shown < held ? ` ${held} held; the first ${shown} are shown (limit).` : "";
+  if (r.hidden !== undefined) return r.hidden === 0 ? `Valid at ${r.at}: by their valid windows, every one of the ${r.read} read held then.${cut}` : `Valid at ${r.at}: by their valid windows, ${r.hidden} of the ${r.read} read did not hold then (not begun, or ended) and ${r.hidden === 1 ? "is" : "are"} left out.${cut}${wider}`;
   return r.notValidAt === 0 ? `Valid at ${r.at}: by their valid windows, every one of the ${r.read} shown held then.` : `Valid at ${r.at}: by their valid windows, ${r.notValidAt} of the ${r.read} shown did not hold then, each marked \`⚠ Not valid at\`.`;
 }
-/** A result's mark under valid_at alone (SMD-2011 PR 2b): its window had not begun or had ended at the instant. */
-export const notValidLine = (t: { notValidAt?: unknown }, at: string | null): string | null =>
-  t.notValidAt === true ? `⚠ Not valid at ${at ?? "the time asked"}: its valid window had not begun or had ended then` : null;
+/**
+ * A result's lines under valid_now or valid_at (SMD-2011 PR 2b). valid_at alone: a result that did not hold is marked,
+ * saying which side of its window the instant fell on (review pass 2: an agent had to work it out from the value),
+ * and one that held says so, since its `⚠ Superseded` and `⚠ Expired` lines say what holds now (review pass 2: an agent
+ * that read the ⚠ lines dropped the right answer). Either flag: a result whose pointer says superseded while its window
+ * is still open is the lag, said (review pass 2: valid_now kept the old fact beside the new one with no word of why).
+ */
+export function validLines(t: { notValidAt?: unknown; supersededBy?: unknown; window?: unknown }, r: ValidAtRead | null | undefined): string[] {
+  if (!r) return [];
+  const out: string[] = [];
+  const w = windowRead(t);
+  if (t.notValidAt === true) {
+    const at = Date.parse(r.at);
+    const side = w && w.from !== null && Date.parse(w.from) > at ? `its valid window had not begun (it holds from ${w.from})` : w && w.until !== null ? `its valid window had ended (at ${w.until})` : "its valid window had not begun or had ended then";
+    out.push(`⚠ Not valid at ${r.at}: ${side}`);
+  } else if (t.notValidAt === false) out.push(`✓ Held at ${r.at} by its valid window (the ⚠ lines say what holds now)`);
+  if (typeof t.supersededBy === "string" && w && w.until === null) out.push("⚠ Its pointer says superseded, but its valid window is not closed yet: sleep's window pass has not run since, so it counts as holding");
+  return out;
+}
 /** A result's `notValidAt` field: only where the value carries a boolean one. */
 const notValidField = (t: { notValidAt?: unknown }): { notValidAt?: boolean } => (typeof t.notValidAt === "boolean" ? { notValidAt: t.notValidAt } : {});
 
@@ -1368,7 +1389,7 @@ export const renderFetch = (o: Outcome<FetchedThought>): Reply =>
  * search_thoughts' hit blocks, one a hit: its header, labels, who wrote it, its metadata one value a line, and its text
  * fenced. Shared with plan_context's knowledge section (SMD-2684), so a hit reads the same in both.
  */
-function hitBlocks(data: readonly (SearchHit & { version?: unknown; window?: unknown; notValidAt?: unknown })[], literal: string | null, validAt: string | null = null): string[] {
+function hitBlocks(data: readonly (SearchHit & { version?: unknown; window?: unknown; notValidAt?: unknown })[], literal: string | null, validAt: ValidAtRead | null = null): string[] {
   const onPage = new Map(data.map((t, i) => [t.id, `Result ${i + 1}`]));
   return data.map(
     (t, i) => {
@@ -1395,9 +1416,8 @@ function hitBlocks(data: readonly (SearchHit & { version?: unknown; window?: unk
       // SMD-2011 PR 2a: when its valid window closed, and by which thought; a label, so the rank above is unchanged.
       const expired = expiredLine(t);
       if (expired) parts.push(expired);
-      // SMD-2011 PR 2b: under valid_at alone, that its window did not hold at the instant.
-      const notValid = notValidLine(t, validAt);
-      if (notValid) parts.push(notValid);
+      // SMD-2011 PR 2b: under valid_now or valid_at, what its window says at the instant.
+      parts.push(...validLines(t, validAt));
       // 059: a row prefer_current demoted says by what and why.
       const demotion = demotedLine(t);
       if (demotion) parts.push(demotion);
@@ -1475,16 +1495,16 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
       // SMD-3668: a floor that kept none of the window's matches.
       const prio = priorityNote(v.priority);
       if (prio && v.priority!.read > 0) why.push(`${prio}${modeBeforeRanking(v)}`);
-      // SMD-3900 PR 3: under the eligible mode, what it read and left out.
       // SMD-2011 PR 2b: under valid_now, what it read and left out; before eligible's line, the order they run in.
-      const valid = validAtNote(v, true);
+      const valid = validAtNote(v, true, 0);
       if (valid) why.push(valid);
+      // SMD-3900 PR 3: under the eligible mode, what it read and left out.
       const left = leftOutNote(v);
       if (left) why.push(left);
       return `No thoughts found matching "${query}".${why.length ? ` ${why.join(" ")}` : ""}`;
     }
 
-    const results = hitBlocks(data, literal, validAtRead(v)?.at ?? null);
+    const results = hitBlocks(data, literal, validAtRead(v) ?? null);
 
     // What the query was taken to mean, from the first row (every row
     // carries the same three): which literals were searched for exactly —
@@ -1522,10 +1542,10 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
     if (data.some((t) => windowRead(t) === null)) notes.push(WINDOWS_UNREAD);
     notes.push(...settledNotes(data));
     if (anyStale(data)) notes.push(STALE_KEY);
-    // SMD-3900 PR 3: under the eligible mode, what it read and left out.
     // SMD-2011 PR 2b: the valid instant's line, before eligible's: the order they run in.
-    const valid = validAtNote(v, true);
+    const valid = validAtNote(v, true, data.length);
     if (valid) notes.push(valid);
+    // SMD-3900 PR 3: under the eligible mode, what it read and left out.
     const left = leftOutNote(v);
     if (left) notes.push(left);
     // prefer_current's window rides the value once; the note reads it off the first row.
@@ -1656,9 +1676,9 @@ export function renderListThoughts(o: Outcome<ListThoughtsResult>): Reply {
         const settled = settledWords(t, onPage);
         // SMD-2011 PR 2a: when its valid window closed, after the Superseded line, as search_thoughts prints it.
         const expired = expiredLine(t);
-        // SMD-2011 PR 2b: under valid_at alone, that its window did not hold at the instant.
-        const notValid = notValidLine(t, validRead?.at ?? null);
-        const mark = `${t.supersededBy ? `\n   ⚠ Superseded by a newer thought — ID ${t.supersededBy}` : ""}${expired ? `\n   ${expired}` : ""}${notValid ? `\n   ${notValid}` : ""}${settled ? `\n   ⚠ Settled in part: ${settled}` : ""}${held ? `\n   ⚠ Claimed: ${held}` : ""}${prio ? `\n   Priority: ${prio}` : ""}${related ? `\n   ↔ Relations: ${related}` : ""}`;
+        // SMD-2011 PR 2b: under valid_now or valid_at, what its window says at the instant.
+        const valids = validLines(t, validRead).map((l) => `\n   ${l}`).join("");
+        const mark = `${t.supersededBy ? `\n   ⚠ Superseded by a newer thought — ID ${t.supersededBy}` : ""}${expired ? `\n   ${expired}` : ""}${valids}${settled ? `\n   ⚠ Settled in part: ${settled}` : ""}${held ? `\n   ⚠ Claimed: ${held}` : ""}${prio ? `\n   Priority: ${prio}` : ""}${related ? `\n   ↔ Relations: ${related}` : ""}`;
         // SMD-1726: who wrote it, AFTER the id line, indented as the block
         // is — the content-then-ID adjacency stays, which this repo's own
         // e2e suite ([8]) matched on and a client may too.

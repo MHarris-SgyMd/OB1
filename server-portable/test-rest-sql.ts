@@ -9014,8 +9014,11 @@ console.log("\n[48] valid_now and valid_at through both doors (SMD-2011 PR 2b): 
     // Review pass 1: at limit 2, below the matches, valid_now reads the eligible mode's window, min(100, 4 × 2) = 8, and
     // cuts what held to the limit (at limit 100 the window is the limit, and both went unheld). That it is not logged
     // is test-e2e-sql's [29]: this suite runs with the query log off.
+    // Review pass 2: the window read is 8 where at least 8 match, else every match, counted unfiltered first, so the
+    // row holds run alone too; validAt carries the window's size.
+    const matches = sh(await rest("POST", "/v1/search", { ...q, limit: 100 }, KEYS.reader)).length;
     const small = await rest("POST", "/v1/search", { ...q, limit: 2, valid_now: true }, KEYS.reader);
-    assert(small.status === 200 && sv(small)?.read === 8 && sh(small).length === 2 && sh(small).every((h) => holdsAt(h, sv(small)?.at)),
+    assert(small.status === 200 && sv(small)?.read === Math.min(8, matches) && (sv(small) as ValidAt & { window?: number })?.window === 8 && sh(small).length === Math.min(2, (sv(small)?.read ?? 0) - (sv(small)?.hidden ?? 0)) && sh(small).every((h) => holdsAt(h, sv(small)?.at)),
       `valid_now at a limit below the matches reads a window of 4 × limit and cuts what held to the limit (${JSON.stringify(sv(small))} ${sh(small).length} hits)`);
 
     // Over MCP: the marks and the counts in words; the values as REST's.

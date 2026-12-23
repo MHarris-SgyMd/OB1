@@ -25,14 +25,14 @@ PR 2b of SMD-2011, the second half of the reads. PR 2a (migration 183, OB1 PR 12
 - **The inputs**, on `search_thoughts` and `list_thoughts`: `valid_at`, refused unless an ISO-8601 time with its zone or a date (a clock with no zone, or a zone's abbreviation, is refused, as decided for PR 3's write argument), and `valid_now`.
 - **The rule** (core/windows.ts): a window holds at an instant when it had begun (`from` at or before it; an undated thought is taken to have begun) and had not ended (`until` after it, or open). A window of no length holds at no instant.
 - **valid_at alone** marks: every result carries `notValidAt`, and `validAt` gives `{at, read, notValidAt}`.
-- **valid_now** leaves out, at `valid_at`'s time or now: `validAt` gives `{at, read, hidden}`. Search reads the eligible mode's window, so a page stays full where the window holds enough, and is not logged (a replay runs no filter). With `eligible` too, the window is judged first and the rule judges what held.
+- **valid_now** leaves out, at `valid_at`'s time or now: `validAt` gives `{at, read, hidden}`, and on search `window`, the window's size. Search reads the eligible mode's window, so a page stays full where the window holds enough, and is not logged (a replay runs no filter). With `eligible` too, the window is judged first and the rule judges what held.
 - **Over MCP**: a `⚠ Not valid at <time>` line on a marked result, and a line saying what the instant marked or left out.
 - **A fault, not a quiet page**: a call that asks for either and whose window read fails (a brain before 183, the function closed to the role) answers an error.
 - **Docs**: docs/event-log-as-truth.md's "Time" says what is built and what the valid-time read answers: valid time not acceptance time, windows of no length, the lag, which successor, and a close's transaction time. server-portable/README.md has a section.
 
 **Tests.** test-rest-sql [48] through both doors on a real database; test-e2e-sql [29], that valid_now's search is not logged; test-server [51] for the rule, the reply and its words.
 
-**Review passes.** One pass so far: a definitions and agent walkthrough, a cold read, and a run-it reader who checked every mark and count by hand over two doors, 14 instants and whole list walks, and found them right. What changed:
+**Review passes.** Two passes. The first (a definitions and agent walkthrough, a cold read, and a run-it reader who checked every mark and count by hand over two doors, 14 instants and whole list walks, and found them right) and the second (a reader of the first's fixes and of the landing on main, and an agent answering a year's questions through MCP alone) changed:
 
 | Pass | Finding | Caught | Fix |
 | --- | --- | --- | --- |
@@ -40,4 +40,7 @@ PR 2b of SMD-2011, the second half of the reads. PR 2a (migration 183, OB1 PR 12
 | 1 | A window bound of `infinity` or `-infinity`, which created_at allows, read as not begun or as ended | cold-read | windowHolds reads them as the infinities |
 | 1 | Nothing told an agent that valid_at judges with today's pointers, so "what did we believe then" got the wrong answer | walkthrough | the descriptions say so, with the lag both ways, a date's start of day and one instant across a walk |
 | 1 | A search valid_now thinned or emptied looked final, and a page another filter emptied said "nothing was read" | walkthrough, cold-read | the note says the window read and that a higher limit reads more; "no result left to mark" |
+| 2 | The first pass's "a higher limit reads more" was said where the matches ran out before the window filled | cold-read, walkthrough | search's `validAt.window`; said only where the window filled |
+| 2 | Through MCP alone an agent could not see which side of its window a marked result fell, that a held result held beside today's ⚠ lines, that the lag kept an old fact as current, or that the limit cut what held | walkthrough | each result's line under the flags; the note's held and shown |
+| 2 | A bound JavaScript cannot read read as not begun or ended, where PR 2a's Expired line reads it as open | cold-read | read as begun, and as open |
 

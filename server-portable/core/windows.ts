@@ -50,8 +50,16 @@ export const windowLabel = (all: Record<string, ThoughtWindow> | null, id: strin
  * window of no length (179's clamp, where a superseder began earlier) holds at no instant.
  */
 export function windowHolds(w: ThoughtWindow, at: number): boolean {
-  if (w.from !== null && !(edge(w.from) <= at)) return false;
-  return w.until === null || edge(w.until) > at;
+  // Review pass 2: a bound JavaScript cannot read (a created_at past year 275760 comes back "Invalid Date") reads as
+  // PR 2a's windowEnded reads it: a start as begun, an end as open. It read as not begun and as ended, so one hit could
+  // show both `⚠ Valid until` and `⚠ Not valid at`.
+  if (w.from !== null) {
+    const from = edge(w.from);
+    if (!Number.isNaN(from) && !(from <= at)) return false;
+  }
+  if (w.until === null) return true;
+  const until = edge(w.until);
+  return Number.isNaN(until) || until > at;
 }
 /**
  * A window's bound as a number: `infinity` and `-infinity` (created_at allows both, so a window can carry either) as
@@ -76,9 +84,11 @@ export async function windowsFor(store: Pick<ThoughtStore, "windowsAmong">, rows
  * What a read's valid instant did to what it read: `at`, the instant (an ISO time); `read`, how many results it judged
  * (under valid_now, search_thoughts' window or list_thoughts' page, before the eligible rule; under valid_at alone, the
  * page returned); and either `hidden` (under valid_now: those not holding then, left out) or `notValidAt` (valid_at
- * alone: those not holding then, kept and marked).
+ * alone: those not holding then, kept and marked). `window`, under valid_now on search_thoughts alone: the window's
+ * size, min(100, 4 × limit), so a reader can tell a window that filled (a higher limit reads more) from matches that
+ * ran out (review pass 2).
  */
-export type ValidAtRead = { at: string; read: number; hidden?: number; notValidAt?: number };
+export type ValidAtRead = { at: string; read: number; hidden?: number; notValidAt?: number; window?: number };
 
 /** The rows holding at `at`, in their order, and those not. Throws on a row with no window (windowsFor's rule). */
 export function splitByWindow<T extends { id: string }>(rows: readonly T[], windows: Record<string, ThoughtWindow>, at: string): { holding: T[]; outside: T[] } {

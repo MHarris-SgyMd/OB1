@@ -17047,6 +17047,10 @@ console.log("\n[51] valid_now and valid_at in the core and the words (SMD-2011 P
   assert(windowHolds({ from: "-infinity", until: null, closedBy: null }, t("2026-01-01T00:00:00Z")) && windowHolds({ from: W.from, until: "infinity", closedBy: B }, t("2099-01-01T00:00:00Z"))
       && !windowHolds({ from: "infinity", until: null, closedBy: null }, t("2099-01-01T00:00:00Z")) && !windowHolds({ from: "-infinity", until: "-infinity", closedBy: B }, t("2026-01-01T00:00:00Z")),
     "a window from -infinity has begun, one until infinity has not ended, one from infinity never begins, and one until -infinity has always ended");
+  // Review pass 2: a bound JavaScript cannot read (Bun gives "Invalid Date" past year 275760) reads as PR 2a's windowEnded
+  // reads it: a start as begun, an end as open.
+  assert(windowHolds({ from: "Invalid Date", until: null, closedBy: null }, t("2026-01-01T00:00:00Z")) && windowHolds({ from: W.from, until: "Invalid Date", closedBy: B }, t("2099-01-01T00:00:00Z")),
+    "an unreadable start reads as begun and an unreadable end as open, as the Expired line reads them");
 
   // The split keeps order; a row with no window is a fault.
   const wins = { [A.toLowerCase()]: W, [B.toLowerCase()]: { from: "2026-02-01T00:00:00.000Z", until: null, closedBy: null }, [C.toLowerCase()]: { from: "2026-03-01T00:00:00.000Z", until: null, closedBy: null } };
@@ -17083,19 +17087,35 @@ console.log("\n[51] valid_now and valid_at in the core and the words (SMD-2011 P
     say.validAtNote({ validAt: { at, read: 3, hidden: 1 } }), say.validAtNote({ validAt: { at, read: 3, hidden: 0 } }), say.validAtNote({ validAt: { at, read: 0, hidden: 0 } }),
     say.validAtNote({}),
   ];
-  const labelledEmpty = say.validAtNote({ validAt: { at, read: 0, notValidAt: 0 } }), searchNote = say.validAtNote({ validAt: { at, read: 8, hidden: 8 } }, true);
+  const labelledEmpty = say.validAtNote({ validAt: { at, read: 0, notValidAt: 0 } });
+  // Review pass 2: the window said only where it filled (read its size, under 100); what held beyond the limit's cut said.
+  const filled = say.validAtNote({ validAt: { at, read: 8, hidden: 1, window: 8 } }, true, 2), ranOut = say.validAtNote({ validAt: { at, read: 5, hidden: 1, window: 8 } }, true, 4);
+  const full100 = say.validAtNote({ validAt: { at, read: 100, hidden: 1, window: 100 } }, true, 99), withEligible = say.validAtNote({ validAt: { at, read: 8, hidden: 1, window: 8 }, leftOut: { read: 7, kept: 7, total: 0, reasons: [] } }, true, 2);
   assert(notes[0] === `Valid at ${at}: by their valid windows, 2 of the 3 shown did not hold then, each marked \`⚠ Not valid at\`.` && notes[1] === `Valid at ${at}: by their valid windows, every one of the 3 shown held then.`
-      && notes[2] === `Valid at ${at}: by their valid windows, 1 of the 3 read did not hold then (not begun, or ended) and are left out.` && notes[3] === `Valid at ${at}: by their valid windows, every one of the 3 read held then.`
+      && notes[2] === `Valid at ${at}: by their valid windows, 1 of the 3 read did not hold then (not begun, or ended) and is left out.` && notes[3] === `Valid at ${at}: by their valid windows, every one of the 3 read held then.`
       && notes[4] === `Valid at ${at}: nothing was read.` && notes[5] === null
       // Review pass 1: valid_at alone on a page another filter emptied has nothing to mark, which is not "nothing was
       // read"; and a search's note says the window it read and that a higher limit reads more.
-      && labelledEmpty === `Valid at ${at}: no result left to mark.` && searchNote?.endsWith("The search read its top 8 matches; a higher limit reads more, up to 100.") === true,
+      && labelledEmpty === `Valid at ${at}: no result to mark.`
+      && filled === `Valid at ${at}: by their valid windows, 1 of the 8 read did not hold then (not begun, or ended) and is left out. 7 held; the first 2 are shown (limit). The search read its top 8 matches, the window for this limit; a higher limit reads more, up to 100.`
+      && ranOut === `Valid at ${at}: by their valid windows, 1 of the 5 read did not hold then (not begun, or ended) and is left out.` && !/higher limit/.test(full100 ?? "x") && !/held; the first/.test(withEligible ?? "x"),
     `the note says what valid_at marked or valid_now left out of what was read, a read of nothing, and nothing with neither (${notes.join(" | ")})`);
-  const badShapes = [{ at, read: 3 }, { at, read: 3, hidden: 1, notValidAt: 1 }, { at, read: 2, hidden: 3 }, { at: "yesterday", read: 3, hidden: 1 }, { at, read: -1, hidden: 0 }, "x", null];
+  const badShapes = [{ at, read: 3 }, { at, read: 3, hidden: 1, notValidAt: 1 }, { at, read: 2, hidden: 3 }, { at: "yesterday", read: 3, hidden: 1 }, { at, read: -1, hidden: 0 }, { at, read: 3, hidden: 1, window: 2 }, "x", null];
   assert(badShapes.every((b) => say.validAtNote({ validAt: b }) === "Valid time: what it judged could not be read."),
     "a validAt of no shape (neither count or both, a count above what was read, an instant that is no time, a negative read, not an object) is said as not read");
-  assert(say.notValidLine({ notValidAt: true }, at) === `⚠ Not valid at ${at}: its valid window had not begun or had ended then` && say.notValidLine({ notValidAt: false }, at) === null && say.notValidLine({}, at) === null,
-    "the line marks a result that did not hold, and nothing for one that did or a value with no mark");
+  // Review pass 2: the mark says which side of its window the instant fell on; a result that held says so; the lag is
+  // said under either flag; nothing with neither.
+  const marked = { at, read: 3, notValidAt: 1 }, hiding = { at, read: 3, hidden: 1 };
+  const begun = say.validLines({ notValidAt: true, window: { from: "2026-02-01T00:00:00.000Z", until: null, closedBy: null } }, marked);
+  const ended = say.validLines({ notValidAt: true, window: { from: "2025-12-01T00:00:00.000Z", until: "2026-01-10T00:00:00.000Z", closedBy: B } }, marked);
+  const unknown = say.validLines({ notValidAt: true }, marked), heldLines = say.validLines({ notValidAt: false, window: { from: "2025-12-01T00:00:00.000Z", until: null, closedBy: null } }, marked);
+  const lagging = say.validLines({ supersededBy: B, window: { from: "2025-12-01T00:00:00.000Z", until: null, closedBy: null } }, hiding);
+  const closed = say.validLines({ supersededBy: B, window: { from: "2025-12-01T00:00:00.000Z", until: "2026-01-10T00:00:00.000Z", closedBy: B } }, hiding);
+  assert(same(begun, [`⚠ Not valid at ${at}: its valid window had not begun (it holds from 2026-02-01T00:00:00.000Z)`]) && same(ended, [`⚠ Not valid at ${at}: its valid window had ended (at 2026-01-10T00:00:00.000Z)`])
+      && same(unknown, [`⚠ Not valid at ${at}: its valid window had not begun or had ended then`]) && same(heldLines, [`✓ Held at ${at} by its valid window (the ⚠ lines say what holds now)`])
+      && same(lagging, ["⚠ Its pointer says superseded, but its valid window is not closed yet: sleep's window pass has not run since, so it counts as holding"]) && same(closed, [])
+      && same(say.validLines({ notValidAt: true, supersededBy: B }, null), []),
+    `the lines: which side of its window a marked result's instant fell on, a held one said, the lag said, nothing with neither flag (${JSON.stringify([begun, ended, heldLines, lagging])})`);
 
   // The pages: list's mark and note; search's; the fields only where the value carries them; the guard keeps the instant.
   const base = { content: "the lease runs a week", metadata: { type: "note" }, created_at: "2026-12-19T00:00:00.000Z", supersededBy: null };
@@ -17115,7 +17135,7 @@ console.log("\n[51] valid_now and valid_at in the core and the words (SMD-2011 P
   assert(st.includes(`⚠ Not valid at ${at}`) && st.includes(`Valid at ${at}: by their valid windows, 1 of the 2 shown`) && ssc.hits[0]?.notValidAt === true && !("notValidAt" in (ssc.hits[1] ?? {})) && same(ssc.validAt, { at, read: 2, notValidAt: 1 })
       && !("validAt" in (plain.structuredContent as object)) && !plain.content[0].text.includes("Valid at"),
     "search_thoughts: the line and the note, the fields where carried, and a default read's value and text as they were");
-  const emptySearch = say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits: [], facts: NO_FACTS, window: null, priority: null, validAt: { at, read: 4, hidden: 4 } } } as never, false).content[0].text;
+  const emptySearch = say.renderSearchThoughts({ ok: true, value: { query: "q", preferCurrent: false, hits: [], facts: NO_FACTS, window: null, priority: null, validAt: { at, read: 4, hidden: 4, window: 4 } } } as never, false).content[0].text;
   assert(emptySearch.includes(`Valid at ${at}: by their valid windows, 4 of the 4 read did not hold then`) && emptySearch.includes("The search read its top 4 matches"), `search_thoughts: an empty page says what valid_now left out (${emptySearch.slice(0, 120)})`);
 
   // The descriptions.

@@ -1003,9 +1003,9 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
     if (data.length) {
       windows = await windowsFor(await ctx.store(), data);
       const split = splitByWindow(data, windows, at);
-      validAt = { at, read: data.length, hidden: split.outside.length };
+      validAt = { at, read: data.length, hidden: split.outside.length, window };
       data = split.holding;
-    } else validAt = { at, read: 0, hidden: 0 };
+    } else validAt = { at, read: 0, hidden: 0, window };
   }
   // The rule over the window, before the ranking and the cut to `limit`: what it leaves out is no candidate for either.
   // A literal-only answer (the provider away) is judged alike: the verdict reads no vector. Under valid_now it judges
