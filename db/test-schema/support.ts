@@ -428,10 +428,11 @@ export function brainHelpers(db: Brain) {
    * Run `body` with the walk's HNSW index dropped, then build it again from its
    * own definition. Grown a row at a time the graph was most of [8c]–[8e]'s run
    * time, and a VACUUM under it repaired it at length (SMD-2097: 28.6 s to load
-   * [8c] with it, 1.2 s without, 4.8 s to build it after). No behavioural
-   * assertion of those sections needs the index today — with no ANALYZE the
-   * walk is a GIN bitmap and a sort (SMD-2151) — so the rebuild keeps the
-   * shipped state, which [8e] reads back against the first definition read here.
+   * [8c] with it, 1.2 s without, 4.8 s to build it after). A section that
+   * needs a walk to read this index runs ANALYZE after it, or pins the plan, so
+   * the planner does not answer from an earlier section's statistics with a
+   * sort (SMD-2151); the rebuild keeps the shipped state, which [8e] reads back
+   * against the first definition read here.
    */
   async function withoutWalkIndex(body: () => Promise<void>): Promise<void> {
     const def = (await db.query<{ def: string }>(`SELECT pg_get_indexdef('thoughts_embedding_idx'::regclass) AS def`)).rows[0].def;
@@ -445,5 +446,24 @@ export function brainHelpers(db: Brain) {
   }
   /** The index's definition the first withoutWalkIndex call read, or null before one. */
   const shippedWalkIndex = () => walkIndexAsShipped;
-  return { q, one, src, refused, captureAs, reapply, fpOf, functionsNamed, restoreShipped, applyLastDefiner, withoutWalkIndex, shippedWalkIndex };
+  /**
+   * One statement's rows and the scans of thoughts_embedding_idx it made, so a row can hold that a call walked the
+   * index and did not answer from a sort of the matching rows (SMD-2151). In one transaction: pg_stat_get_xact_numscans
+   * reads the backend's pending count, which is flushed only when the backend is idle outside a transaction, so the
+   * two reads around the statement differ by its scans alone. `pinned` is for a row that holds a call OFF the walk:
+   * the call is planned afresh with sorting off (SET LOCAL, gone at the commit), so a call that reaches the walk can
+   * only plan it as the index's scan and is counted. Otherwise a small table's walk is a sort of its rows, an exact
+   * answer, chosen from the statistics or kept in a generic plan plpgsql cached from the statement's sixth execution
+   * since the function was compiled (review pass 2).
+   */
+  async function withWalkScans<T>(sql: string, params: unknown[] = [], { pinned = false } = {}): Promise<{ rows: T[]; scans: number }> {
+    return await db.transaction(async (tx) => {
+      if (pinned) await tx.exec(`SET LOCAL plan_cache_mode = force_custom_plan; SET LOCAL enable_sort = off`);
+      const count = async () => (await tx.query<{ n: number }>(`SELECT pg_stat_get_xact_numscans('thoughts_embedding_idx'::regclass)::int AS n`)).rows[0].n;
+      const before = await count();
+      const rows = (await tx.query<T>(sql, params)).rows;
+      return { rows, scans: (await count()) - before };
+    });
+  }
+  return { q, one, src, refused, captureAs, reapply, fpOf, functionsNamed, restoreShipped, applyLastDefiner, withoutWalkIndex, shippedWalkIndex, withWalkScans };
 }

@@ -87,7 +87,7 @@ const KEYS = { writer: "writer-raw", reader: "reader-raw", hook: "hook-raw", gon
 // Both doors in one process, over the one process root (root.ts): one store. The MCP server is the REST core's
 // client (SMD-2287), so its reply is render.ts over the REST answer by construction; [2] holds both to a core of this
 // suite's own besides (`directly`).
-const { server: mcpServer, client: clientOf } = await bootBrain(assert, {
+const { server: mcpServer, client: clientOf, base: MCP_BASE } = await bootBrain(assert, {
   url: URL_, dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, provider: STUB_BASE,
   env: {
     OB1_STORE: undefined,
@@ -8870,6 +8870,31 @@ console.log("\n[46] The versions a capture read (SMD-5645 PR 1): capture_thought
     assert((mixed.body.support as { ok?: boolean } | null)?.ok === true && mixedRead.state === "supported" && mixedRead.sets?.length === 1
         && mixedRead.entries?.find((e) => e.sourceId === b)?.set === null,
       `a caller's support record names a derived_from source in no set beside set 1: written, judged on set 1 alone, the consulted source listed in no set (${JSON.stringify([mixed.status, mixed.body.support, mixedRead.state, mixedRead.sets])})`);
+
+    // SMD-5645 PR 2 (Verify 1): the session-capture hook's own post, through this MCP server with its capture-only
+    // key, of a summary that read the review at its version now: the record is written at that version, and
+    // thought_impact reads the summary exact on the review, current; once the review is edited, earlier.
+    const { postCapture } = await import(new URL("../recipes/session-capture-hook/session-capture.mjs", import.meta.url).href) as
+      { postCapture: (cfg: { url: string; key: string }, payload: Record<string, unknown>) => Promise<{ id: string; note?: string }> };
+    const fpBNow = await fpOf(b);
+    const posted = await postCapture({ url: MCP_BASE, key: KEYS.hook }, { text: "[46] versions: the hook's session summary of the review", harness: "claude-code", derived_from: [b], derived_from_versions: { [b]: fpBNow } });
+    made.push(posted.id);
+    const impactOn = async () => ((await rest("GET", `/v1/thoughts/${b}/impact`, undefined, KEYS.reader)).body as { entries: { id: string; via: string; exact: boolean; version: string | null }[] }).entries.find((e) => e.id === posted.id);
+    const hookBefore = await impactOn();
+    await sql`UPDATE thoughts SET content = '[46] versions: the review of it, amended', content_fingerprint = content_fingerprint_of('[46] versions: the review of it, amended') WHERE id = ${b}::uuid`;
+    const hookAfter = await impactOn();
+    assert(typeof posted.id === "string" && !posted.note && (await recordOf(posted.id))?.entries[0]?.source_fingerprint === fpBNow
+        && hookBefore?.via === "support" && hookBefore.exact === true && hookBefore.version === "current" && hookAfter?.version === "earlier",
+      `the session-capture hook's post, its capture-only key and the versions it read: the summary's record is at that version, and thought_impact reads it exact on the review, current, then earlier once the review is edited (${JSON.stringify([posted.note ?? null, hookBefore, hookAfter?.version])})`);
+    // A summary whose sources printed no version: the hook sends the map empty, and the record names each source at its
+    // version now; a payload queued before the versions, with no map, writes none (review pass 2, cold read).
+    const fpBEdited = await fpOf(b);
+    const postedEmpty = await postCapture({ url: MCP_BASE, key: KEYS.hook }, { text: "[46] versions: the hook's summary that read no version", harness: "claude-code", derived_from: [b], derived_from_versions: {} });
+    const postedOld = await postCapture({ url: MCP_BASE, key: KEYS.hook }, { text: "[46] versions: the hook's summary queued before the versions", harness: "claude-code", derived_from: [b] });
+    made.push(postedEmpty.id, postedOld.id);
+    assert(!postedEmpty.note && (await recordOf(postedEmpty.id))?.entries[0]?.source_fingerprint === fpBEdited && fpBEdited !== fpBNow
+        && !postedOld.note && (await recordOf(postedOld.id)) === undefined,
+      `the hook's empty map writes the record, the source at its version now; a payload with no map writes none (${JSON.stringify([postedEmpty.note ?? null, (await recordOf(postedEmpty.id))?.entries[0]?.source_fingerprint === fpBEdited, await recordOf(postedOld.id)])})`);
 
     // Refused before anything is written: beside support; a name derived_from does not hold; a fingerprint not hex.
     const before = Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[46] versions: refused%'`)[0].n);
