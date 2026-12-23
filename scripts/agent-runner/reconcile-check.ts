@@ -1002,6 +1002,23 @@ export async function selfCheck(): Promise<number> {
       updateRecord(outage.rdir, (r) => { r.sessions = [{ role: "worker", turns: 0, costUsd: 0, ended: "api-error", unansweredBeforeCall: true }]; });
       await reconcile(pubDeps(outage, {}, {}, { pr: "open" }).d);
       ok(readRecord(outage.rdir).outcome === "env-failure" && readRecord(outage.dir).rounds?.[0]?.sessionStarted === false, "a round whose only worker session the API left unanswered before its first tool call: an environment failure, its entry uncounted (review pass 1)");
+      // Stopped between run.ts ending its entry, with the outcome it meant, and writing its record's outcome: settled with
+      // that outcome and the entry's words, its entry as run.ts left it, never as a round that died (review pass 2).
+      const meant = async (what: string, outcome: "work-failure" | "env-failure" | "no-op", step: RunRecord["step"], worker: boolean, more: Partial<NonNullable<RunRecord["rounds"]>[number]> = {}) => {
+        const ended = `${what}, in run.ts's words`;
+        const wm = roundWorld({ pushedHead: null, sessionStarted: worker, endedAt: "2026-12-01T03:00:00.000Z", ended, outcome, ...more }, { step, worker });
+        await reconcile(pubDeps(wm, {}, {}, { pr: "open" }).d);
+        const own = readRecord(wm.rdir);
+        const e = readRecord(wm.dir).rounds?.[0];
+        ok(own.outcome === outcome && own.died === undefined && own.endedAt === "2026-12-01T03:00:00.000Z" && own.notes.includes(ended) && e?.ended === ended && e.sessionStarted === worker && e.outcome === outcome && e.endedAt === "2026-12-01T03:00:00.000Z", `${what}, stopped before its record's outcome: settled ${outcome} as its entry says, not found dead (${own.outcome}, died ${JSON.stringify(own.died)})`);
+      };
+      await meant("a step 7 workflow end", "env-failure", "gate", true, { workflowEnd: true });
+      await meant("a merge conflict", "work-failure", "prepare", false);
+      await meant("a no-op", "no-op", "review", true);
+      // An entry naming no outcome a round can end with is read as none: the round settles as one that died.
+      const odd2 = roundWorld({ pushedHead: null, sessionStarted: true, endedAt: "2026-12-01T03:00:00.000Z", ended: "x", outcome: "published" }, { step: "gate" });
+      await reconcile(pubDeps(odd2, {}, {}, { pr: "open" }).d);
+      ok(readRecord(odd2.rdir).outcome === "work-failure" && readRecord(odd2.rdir).died?.step === "gate", "an ended entry naming an outcome no round ends with (`published`) is no outcome: settled as a round that died");
 
       // Settled with steps still owed (no round writes any yet: they are SMD-5328's): left as they are, never retried
       // as a first run's (review pass 1).
