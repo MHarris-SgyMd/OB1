@@ -218,6 +218,16 @@ console.log("\n[8] the address parser is one module, re-exported by recipes/atom
 {
   const got = parseRfc2822Address('"Doe, Alice" <Alice@Example.com>, bob@example.org, undisclosed-recipients:;');
   assert(JSON.stringify(got) === JSON.stringify([{ displayName: "Doe, Alice", email: "Alice@Example.com" }, { displayName: "", email: "bob@example.org" }]), "a quoted comma, a bare address, and group syntax dropped");
+  // SMD-5440: a group is read as its members, its name off the first and its ";" off the last.
+  const emails = (raw) => parseRfc2822Address(raw).map((p) => p.email).join(" ");
+  assert(emails("Team: b@y.com, c@z.com;") === "b@y.com c@z.com", "a group gives its members, the first without the group's name and the last without its ';'");
+  assert(emails("Ann <a@x.com>, Team: b@y.com, c@z.com;, d@w.com") === "a@x.com b@y.com c@z.com d@w.com", "a group between two addresses gives all four");
+  const named = parseRfc2822Address('Team: Bob <b@y.com>, "Doe; C: D" <c@z.com>; , undisclosed-recipients:;, e@v.com;');
+  assert(JSON.stringify(named) === JSON.stringify([{ displayName: "Bob", email: "b@y.com" }, { displayName: "Doe; C: D", email: "c@z.com" }, { displayName: "", email: "e@v.com" }]), "a group's named members keep their names, a quoted ':' or ';' is text, and a ';' after an address outside a group is not kept on it");
+  // SMD-5440: `addr (comment)` is the address, the comment its name when it has no other; a comment's ',' ':' ';' are its text.
+  assert(JSON.stringify(parseRfc2822Address("a@x.com (Ann Example)")) === JSON.stringify([{ displayName: "Ann Example", email: "a@x.com" }]), "'a@x.com (Ann Example)' is a@x.com, named Ann Example");
+  const commented = parseRfc2822Address("a@x.com (Example, Ann: Co; Ltd), <b@y.com> (Bob \\(B\\) (Example)), Carol <c@z.com> (work), Dan (Sales) <d@w.com>");
+  assert(JSON.stringify(commented) === JSON.stringify([{ displayName: "Example, Ann: Co; Ltd", email: "a@x.com" }, { displayName: "Bob (B) (Example)", email: "b@y.com" }, { displayName: "Carol", email: "c@z.com" }, { displayName: "Dan (Sales)", email: "d@w.com" }]), "a comment names a bare or bracketed address, nested and escaped; a name before '<' is kept as written, and a comment after it isn't added");
   assert(normalizeEmail(" Alice+news@Example.COM ") === "alice+news@example.com" && parseAddress("not an address") === null, "normalizing keeps the +tag; garbage parses to null");
   assert(resolver.parseRfc2822Address === parseRfc2822Address && resolver.parseAddress === parseAddress && resolver.normalizeEmail === normalizeEmail, "atomizer's entity-resolver exports the same three functions, not copies");
 }

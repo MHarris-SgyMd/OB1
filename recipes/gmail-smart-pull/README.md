@@ -241,7 +241,11 @@ Every pack record includes a structured correspondents block:
 }
 ```
 
-The parsing happens once at pull time (RFC 2822–aware; handles quoted commas and display-name variants). A downstream job can walk these arrays and upsert each unique email as a row in `public.entities` keyed by `canonical_email`, then create `thought_entities` edges with `mention_role ∈ {author, recipient, cc}`.
+The parsing happens once at pull time (RFC 2822–aware; handles quoted commas and display-name variants, a group as its members — `Team: bob@example.com, carol@example.com;` — and the comment form `alice@example.com (Alice Smith)`, whose comment is the name when the address has no other).
+
+**Packs pulled before SMD-5440** may hold wrong correspondents. The parser dropped a group's first member, kept the group's closing `;` on its last (`carol@example.com;`), and read nothing from the comment form, so a mail sent from one had no author. A re-pull corrects them: remove the message's line from `data/gmail-state/fetched.jsonl` (or the file, for every message), run again, and import the new pack.
+
+A downstream job can walk these arrays and upsert each unique email as a row in `public.entities` keyed by `canonical_email`, then create `thought_entities` edges with `mention_role ∈ {author, recipient, cc}`.
 
 The accompanying migration [`002_entities_canonical_email.sql`](./sql/002_entities_canonical_email.sql) adds the `canonical_email` column + indexes needed for that upsert path. It is idempotent and does not modify the core `thoughts` table.
 

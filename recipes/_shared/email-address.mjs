@@ -13,14 +13,21 @@
 export const EMAIL_RE = /^[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+$/;
 
 /**
- * Split a header value on commas, respecting quoted strings and <> brackets.
- * Handles the forms seen in real Gmail headers:
+ * Split a header value into its addresses, respecting quoted strings, <>
+ * brackets and (comments). Handles the forms seen in real Gmail headers:
  *   "Alice Example" <alice@example.com>
  *   Alice Example <alice@example.com>
  *   alice@example.com
+ *   alice@example.com (Alice Example)                  (comment form)
  *   Alice <alice@example.com>, Bob <bob@example.com>   (comma list)
  *   "Doe, Alice" <alice@example.com>                   (quoted comma)
- *   undisclosed-recipients:;                           (group syntax — ignored)
+ *   Team: bob@example.com, carol@example.com;          (group: its members)
+ *   undisclosed-recipients:;                           (empty group: nothing)
+ *
+ * A group (RFC 5322 `display-name ":" [mailbox-list] ";"`) is read as its
+ * members: the text before an unquoted ":" is the group's name and is
+ * dropped, and an unquoted ";" ends a member as a "," does, so neither stays
+ * on an address (SMD-5440). A comment's ",", ":" or ";" is its own text.
  */
 function splitAddressList(raw) {
   if (!raw || typeof raw !== "string") return [];
@@ -28,43 +35,112 @@ function splitAddressList(raw) {
   let buf = "";
   let inQuote = false;
   let inAngle = false;
+  let commentDepth = 0;
+  const flush = () => {
+    if (buf.trim()) parts.push(buf.trim());
+    buf = "";
+  };
   for (let i = 0; i < raw.length; i++) {
     const c = raw[i];
-    if (c === '"' && raw[i - 1] !== "\\") inQuote = !inQuote;
-    else if (c === "<" && !inQuote) inAngle = true;
-    else if (c === ">" && !inQuote) inAngle = false;
-    if (c === "," && !inQuote && !inAngle) {
-      if (buf.trim()) parts.push(buf.trim());
-      buf = "";
-    } else {
-      buf += c;
+    if ((inQuote || commentDepth > 0) && c === "\\" && i + 1 < raw.length) {
+      buf += c + raw[++i]; // a quoted pair: the next character is text
+      continue;
     }
+    if (inQuote) {
+      if (c === '"') inQuote = false;
+    } else if (commentDepth > 0) {
+      if (c === "(") commentDepth++;
+      else if (c === ")") commentDepth--;
+    } else if (c === '"') inQuote = true;
+    else if (c === "(") commentDepth = 1;
+    else if (inAngle) {
+      if (c === ">") inAngle = false;
+    } else if (c === "<") inAngle = true;
+    else if (c === "," || c === ";") {
+      flush();
+      continue;
+    } else if (c === ":") {
+      buf = ""; // a group's name: its members follow
+      continue;
+    }
+    buf += c;
   }
-  if (buf.trim()) parts.push(buf.trim());
+  flush();
   return parts;
 }
 
 /**
+ * Lift a part's (comments) out of it: the text with each comment replaced by
+ * a space, and the comments' own text, unescaped, nested parentheses kept. A
+ * parenthesis inside a quoted string is text, not a comment.
+ */
+function liftComments(s) {
+  let text = "";
+  let comment = "";
+  const comments = [];
+  let depth = 0;
+  let inQuote = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (depth > 0) {
+      if (c === "\\" && i + 1 < s.length) {
+        comment += s[++i];
+        continue;
+      }
+      if (c === "(") depth++;
+      else if (c === ")" && --depth === 0) {
+        comments.push(comment.trim());
+        comment = "";
+        text += " ";
+        continue;
+      }
+      comment += c;
+      continue;
+    }
+    if (inQuote) {
+      if (c === "\\" && i + 1 < s.length) {
+        text += c + s[++i];
+        continue;
+      }
+      if (c === '"') inQuote = false;
+    } else if (c === '"') inQuote = true;
+    else if (c === "(") {
+      depth = 1;
+      continue;
+    }
+    text += c;
+  }
+  if (depth > 0) comments.push(comment.trim()); // an unclosed comment runs to the end
+  return { text, comments: comments.filter(Boolean) };
+}
+
+/**
  * Parse a single address into {displayName, email}. Returns null when no
- * plausible email could be extracted (group syntax, garbage).
+ * plausible email could be extracted (group syntax, garbage). A comment is
+ * the display name when the address has no other: `alice@example.com (Alice
+ * Example)` is Alice Example's, and so is `<alice@example.com> (Alice
+ * Example)`; `Alice <alice@example.com> (work)` is Alice's (SMD-5440).
  */
 export function parseAddress(part) {
-  if (!part) return null;
-  const s = part.trim();
-  if (!s || s.endsWith(":;")) return null; // group syntax like "recipients:;"
+  if (!part || typeof part !== "string") return null;
+  const trimmed = part.trim();
+  if (!trimmed || trimmed.endsWith(":;")) return null; // group syntax like "recipients:;"
 
+  const { text, comments } = liftComments(trimmed);
+  const s = text.trim();
   const angleMatch = s.match(/^(.*?)<([^>]+)>\s*$/);
   let displayName = "";
   let email = "";
   if (angleMatch) {
-    displayName = angleMatch[1].trim().replace(/^["']|["']$/g, "").trim();
+    // The name as the header writes it before its "<", a comment in it kept, as before SMD-5440.
+    displayName = trimmed.slice(0, trimmed.indexOf("<")).trim().replace(/^["']|["']$/g, "").trim();
     email = angleMatch[2].trim();
   } else {
     email = s;
   }
 
   if (!EMAIL_RE.test(email)) return null;
-  return { displayName: displayName || "", email };
+  return { displayName: displayName || comments.join(" ").replace(/\s+/g, " ").trim(), email };
 }
 
 /**
