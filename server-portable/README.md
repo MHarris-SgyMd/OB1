@@ -2665,9 +2665,12 @@ reach it, each over REST and MCP alike:
   059) in the same statement as `ticket_approvals`, so from the same snapshot, and only where
   174 found a readable copy; the reader holds the text to the copy's hashes, and a text
   another hash is of is a fault, never shown. No migration. The text is the ticket's words
-  as Linear holds them, written by whoever edits it: MCP's lines say where it is in the value
-  and never print it. `include_text` without `ticket` is refused (`REFUSED_APPROVAL_INPUT`,
-  `include_text`): the listing would carry every approved ticket's whole text.
+  as Linear holds them, written by whoever edits it, of any length: it is served over REST
+  alone, to a client that shows it to a person. An MCP answer carries neither field, in its
+  lines or its value (`structuredContent`, which some clients hand the model alone), and its
+  lines say REST serves them. `include_text` without `ticket` is refused
+  (`REFUSED_APPROVAL_INPUT`, `include_text`): the listing would carry every approved ticket's
+  whole text.
 - **Provenance (migration 176, SMD-5001).** A decider not of operator kind approves only
   text whose provenance is trusted: refused `REFUSED_UNTRUSTED_TEXT` otherwise, and its
   approval's answer carries the class as `provenance`. In the read, such an approval is

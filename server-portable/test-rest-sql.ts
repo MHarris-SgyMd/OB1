@@ -8536,10 +8536,11 @@ console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migrati
       await sql`SELECT record_thought_source(${tid}::uuid, 'linear', ${key}, ${canonical}, 'application/vnd.linear.issue+json')`;
     }
     type Copy = { titleSha256?: string; descriptionSha256?: string; title?: string; description?: string | null; problemCode?: string };
-    const [txt, txtMcp, plain, absent, nulled, broken, noCopyText, noTicket] = await Promise.all([
+    const [txt, txtMcp, plain, plainMcp, absent, nulled, broken, noCopyText, noTicket] = await Promise.all([
       rest("GET", `/v1/approvals?ticket=${T.toLowerCase()}&include_text=true`, undefined, KEYS.reader),
       mcp("ticket_approvals", { ticket: T, include_text: true }, KEYS.reader),
       rest("GET", `/v1/approvals?ticket=${T}&include_text=false`, undefined, KEYS.reader),
+      mcp("ticket_approvals", { ticket: T }, KEYS.reader),
       rest("GET", `/v1/approvals?ticket=${T3}&include_text=true`, undefined, KEYS.reader),
       rest("GET", `/v1/approvals?ticket=${T4}&include_text=true`, undefined, KEYS.reader),
       rest("GET", `/v1/approvals?ticket=${T5}&include_text=true`, undefined, KEYS.reader),
@@ -8549,14 +8550,16 @@ console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migrati
     // A copy missing from a refused or failed answer reads as none, so the row fails red, never on its own message.
     const c = (r: { body: Record<string, unknown> }) => (r.body.copy ?? {}) as Copy;
     assert(txt.status === 200 && txt.body.ticket === T && c(txt).title === issue.title && c(txt).description === issue.description && c(txt).titleSha256 === hex(issue.title)
-        && same(txtMcp.sc, txt.body) && txtMcp.text.includes("are in the answer's value (copy.title, copy.description)") && !txtMcp.text.includes("café") && !txtMcp.text.includes("It waits")
+        && same(txtMcp.sc, { ...txt.body, copy: { titleSha256: c(txt).titleSha256, descriptionSha256: c(txt).descriptionSha256, copiedAt: (txt.body.copy as { copiedAt?: string }).copiedAt, linearUpdatedAt: (txt.body.copy as { linearUpdatedAt?: string }).linearUpdatedAt } })
+        && txtMcp.text.includes("are served over REST alone (GET /v1/approvals?ticket=…&include_text=true)") && !JSON.stringify(txtMcp).includes("café") && !JSON.stringify(txtMcp).includes("It waits")
+        && same(plainMcp.sc, plain.body) && !plainMcp.text.includes("served over REST alone")
         && plain.status === 200 && !("title" in c(plain)) && !("description" in c(plain)) && same(plain.body.approvals, txt.body.approvals)
         && absent.status === 200 && c(absent).title === bare.title && c(absent).description === null && c(absent).descriptionSha256 === hex("")
         && nulled.status === 200 && c(nulled).description === null && c(nulled).descriptionSha256 === hex("")
         && broken.status === 200 && c(broken).problemCode === "not_json" && !("title" in c(broken))
         && noCopyText.status === 200 && c(noCopyText).problemCode === "no_copy" && !("title" in c(noCopyText))
         && noTicket.status === 400 && noTicket.body.code === "REFUSED_APPROVAL_INPUT" && noTicket.body.problem === "include_text",
-      `include_text: the copy's title and description beside its hashes, a read key's, alike over both doors, the words pointing at the value and printing none of it; not asked, none; no description (null or no key) null, hashed as ""; a copy not JSON and no copy their problem, no text; without a ticket 400 (${[txt, plain, absent, nulled, broken, noCopyText, noTicket].map((r) => r.status).join(" ")}; ${JSON.stringify([c(absent).description, c(broken).problemCode, noTicket.body.code])})`);
+      `include_text: the copy's title and description beside its hashes, a read key's, over REST; MCP's answer the same but for the text, which neither its value nor its lines carry, its lines saying REST serves it (review pass 1); not asked, none, and MCP's lines silent of it; no description (null or no key) null, hashed as ""; a copy not JSON and no copy their problem, no text; without a ticket 400 (${[txt, plain, absent, nulled, broken, noCopyText, noTicket].map((r) => r.status).join(" ")}; ${JSON.stringify([c(absent).description, c(broken).problemCode, noTicket.body.code])})`);
     // The copy that is not JSON leaves with its thought: a later section's read of every Linear copy is not this one's.
     await sql`DELETE FROM thoughts WHERE content = ${`${T5} — [43] a ticket`}`;
 
