@@ -8997,12 +8997,16 @@ console.log("\n[48] valid_now and valid_at through both doors (SMD-2011 PR 2b): 
 
     // search_thoughts the same: valid_now over its window, valid_at marking its page; beside eligible.
     const q = { query: "\"[48] valid window\"", limit: 10 };
-    const s1 = await rest("POST", "/v1/search", { ...q, valid_now: true }, KEYS.reader);
+    // valid_now at limit 100, the window's own size: the cut to the limit drops nothing, so the page is exactly what
+    // held (with limit 10 the cut alone dropped the ended fact, and a filter that hid nothing passed: R2 survived).
+    const s1 = await rest("POST", "/v1/search", { ...q, limit: 100, valid_now: true }, KEYS.reader);
     const s2 = await rest("POST", "/v1/search", { ...q, valid_at: "2026-01-15T00:00:00Z" }, KEYS.reader);
     const s3 = await rest("POST", "/v1/search", { ...q, valid_now: true, eligible: true }, KEYS.reader);
     const sh = (r: { body: Record<string, unknown> }) => (r.body.hits ?? []) as Item[];
     const sv = (r: { body: Record<string, unknown> }) => r.body.validAt as ValidAt | undefined;
+    const holdsAt = (h: Item, at: string | undefined) => !!h.window && !!at && (h.window.until === null || Date.parse(h.window.until) > Date.parse(at));
     assert(s1.status === 200 && !sh(s1).some((h) => h.id === a) && sh(s1).some((h) => h.id === b) && (sv(s1)?.hidden ?? 0) >= 1
+        && sh(s1).every((h) => holdsAt(h, sv(s1)?.at)) && sh(s1).length + (sv(s1)?.hidden ?? 0) === sv(s1)?.read
         && s2.status === 200 && sh(s2).find((h) => h.id === a)?.notValidAt === false && sh(s2).find((h) => h.id === b)?.notValidAt === true && sv(s2)?.notValidAt !== undefined
         && s3.status === 200 && s3.body.leftOut !== undefined && sv(s3)?.hidden !== undefined && !sh(s3).some((h) => h.id === a),
       `search_thoughts: valid_now leaves the ended fact out of its window and counts it; valid_at marks; beside eligible both are said (${JSON.stringify([sv(s1), sv(s2), sv(s3)])})`);
