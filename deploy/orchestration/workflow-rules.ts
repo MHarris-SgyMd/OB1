@@ -51,10 +51,12 @@
  * Not a sandbox. A workflow is reviewed code, as a plugin's TypeScript is;
  * this is the guard in front of that review. Of a redirect (SMD-4142) the
  * rules hold one thing: a node keeps its credential from one to another
- * origin (rule 10). Where the credential is pinned to its host in n8n, n8n
- * refuses a redirect to another host outright (run on 2.40.6); making that
- * pin is provisioning's. A compromised n8n holds every credential whatever a
- * workflow says ("What n8n can do").
+ * origin (rule 10). By default the node follows the redirect itself, to
+ * another host of the stack too. Where the credential is pinned to its host
+ * in n8n, n8n refuses a redirect to another host outright (both run on
+ * 2.40.6); the rules cannot see that pin, and provisioning is to make it
+ * (SMD-5502's second PR). A compromised n8n holds every credential whatever
+ * a workflow says ("What n8n can do").
  *
  * Pure: no file, no network, no environment.
  */
@@ -63,7 +65,7 @@
 export const BRAIN_HOST = "api";
 /** The REST core as a workflow names it: that host and its port. */
 export const BRAIN_ORIGIN = `http://${BRAIN_HOST}:8000`;
-/** The fetch of a run's input, under the REST core. The route is the REST core's to name, as RUN_INPUT_PATH in server-portable/rest/app.ts (SMD-5497): once that file declares one, check 31 fails if it is another. */
+/** The fetch of a run's input, under the REST core. The route is the REST core's to name, as RUN_INPUT_PATH in server-portable/rest/app.ts (SMD-5497), and check 31 fails if this is another. */
 export const RUN_INPUT_PATH = "/v1/run-input";
 /** The one field of the trigger's body a workflow reads, and the fetch's one body field. */
 export const HANDLE_FIELD = "handle";
@@ -241,21 +243,22 @@ type Token = { kind: "name" | "string" | "number" | "mark"; text: string };
  * end or holds a line break with no backslash before it. What would need
  * more than a reading of tokens to tell code from text is refused: a
  * template literal (its `${}` holds code), a comment begun `//` or `/*`, the
- * marks `<!--` and `-->` (each begins a comment to n8n, run on 2.40.6, and a
- * comment's text is code to this read: a dot in it made the name after it a
- * member's), and a pattern written between slashes, which may hold a quote.
- * U+2028 and U+2029 are refused wherever they stand, a string included: each
- * ends a line of code, and with it a comment, inside one string. A `#` outside
- * a string is refused too: a text that begins `#!` is a comment line to some
+ * marks `<!--` and `-->` (n8n read `<!--`, and `-->` at a line's start, as a
+ * comment's start, run on 2.40.6, and a comment's text is code to this read:
+ * a dot in it made the name after it a member's), and a pattern written
+ * between slashes, which may hold a quote. U+2028 and U+2029 are refused
+ * wherever they stand, a string included: each ends a line of code, and with
+ * it a comment, inside what this read takes for one string. A `#` outside a
+ * string is refused too: a text that begins `#!` is a comment line to some
  * parsers, though n8n 2.40.6's refuses it (run), and this read would take
- * that line for code. A `/` is taken
- * as division only after a number, a string, a name that is not an operator,
- * `)` or `]`. The language reads a pattern after some of those too, after a
- * word such as `return` or `void` and after the `)` of `if (…)`: each such
- * word is on no list, so codeProblem refuses it as a name. White space of
- * any kind is passed over. Any other character outside a string that is not
- * printable ASCII, and any backslash there, is refused: a name can be
- * spelled with a backslash or with a letter that is not ASCII.
+ * that line for code. A `/` is taken as division only after a number, a
+ * string, a name that is not an operator, `)` or `]`. The language reads a
+ * pattern after some of those too, after a word such as `return` or `void`
+ * and after the `)` of `if (…)`: each such word is on no list, so
+ * codeProblem refuses it as a name. White space of any other kind is passed
+ * over. Any other character outside a string that is not printable ASCII,
+ * and any backslash there, is refused: a name can be spelled with a
+ * backslash or with a letter that is not ASCII.
  */
 function tokensOf(code: string): Token[] | string {
   for (let i = 0; i < code.length; i++) if (code.charCodeAt(i) === 0x2028 || code.charCodeAt(i) === 0x2029) return "holds a line separator (U+2028 or U+2029), which ends a line of code inside what this read takes for one string";
@@ -273,7 +276,7 @@ function tokensOf(code: string): Token[] | string {
       out.push({ kind: "string", text: code.slice(i, j + 1) });
       i = j + 1;
     } else if (/[0-9]/.test(c)) {
-      // A number and whatever is written on to it: figures, a point, an exponent's or a base's letters, a member read straight off it.
+      // A number and whatever is written on to it: figures, a point, an exponent's or a base's letters, a member read straight off it. A name or a spread written straight on goes with it too (`1valueOf()`, `1.5...valueOf()`): the rules pass each, and n8n's parser alone refuses it (run on 2.40.6).
       let j = i + 1;
       while (j < code.length && /[A-Za-z0-9_.]/.test(code[j])) j++;
       out.push({ kind: "number", text: code.slice(i, j) });
@@ -349,11 +352,12 @@ function codeProblem(code: string, trigger: string | undefined): [number, string
  * elsewhere than this read does, and so is a backslash before a part's `{{`:
  * to n8n that `{{` is text, and its part begins at the next one, which may
  * stand inside what this read took for a string (run on 2.40.6). A backslash
- * before `}}` needs no rule: it ends a part here on a backslash outside a
- * string or inside one that does not end. Rule 4 is still the record's best effort:
- * this reads names, and n8n's own sandbox is what holds code that reaches for
- * more by other means. One problem is told of an expression, the first
- * found: a part's before a leftover's.
+ * before `}}` needs no rule: this read ends the part there, on a backslash
+ * outside a string or inside one that does not end, and refuses either.
+ * Rule 4 is still the record's best effort: this reads names, and n8n's own
+ * sandbox is what holds code that reaches for more by other means. One
+ * problem is told of an expression, the first found: a part's before a
+ * leftover's.
  */
 function expressionProblem(expression: string, trigger: string | undefined): [number, string] | undefined {
   const text = expression.slice(1);
@@ -911,9 +915,10 @@ export const PLANTED: Planted[] = [
   { name: "a paragraph separator inside a string", rules: [4], plant: (w) => { answer(w).value = "={{ 'a" + PARAGRAPH_SEPARATOR + "b'.length }}"; }, says: "holds a line separator" },
   { name: "a paragraph separator between two names", rules: [4], plant: (w) => { answer(w).value = "={{ $json.a +" + PARAGRAPH_SEPARATOR + "$json.b }}"; }, says: "holds a line separator" },
   { name: "less than a negation, and a minus before a negative number, each with a space", rules: [], plant: (w) => { answer(w).value = "={{ 1 < !$json.a || 3 - -2 > $json.b }}"; } },
+  // The fourth review pass's: a # outside a string, which some parsers read as a comment's start where a text begins #! (n8n 2.40.6's own parser refuses that text).
   { name: "a part that begins #!, a comment line to some parsers, whose dot would make the next line's name a member's", rules: [4], plant: (w) => { answer(w).value = "={{#!.\nvalueOf()}}"; }, says: "holds # outside a string" },
   { name: "a # inside a string", rules: [], plant: (w) => { answer(w).value = "={{ '#' + $json.a }}"; } },
-  // Clauses a tidy reader's mutants showed no case held.
+  // Clauses a tidy reader's mutants showed no case held. Among them stand two cases of rule 10, for the refusal the fifth review pass wrote: a credential type left out.
   { name: "a free name after a number that ends in its point", rules: [4], plant: (w) => { answer(w).value = "={{ 1. valueOf() }}"; }, says: "uses the name valueOf," },
   { name: "generic authentication that names no credential type", rules: [10], plant: (w) => { delete node(w, VENDOR).parameters.genericAuthType; }, says: "names no credential type (genericAuthType)" },
   { name: "predefined authentication that names no credential type", rules: [10], plant: (w) => { const p = node(w, VENDOR).parameters; p.authentication = "predefinedCredentialType"; delete p.genericAuthType; }, says: "names no credential type (nodeCredentialType)" },

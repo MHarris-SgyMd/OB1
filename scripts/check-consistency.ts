@@ -10808,7 +10808,7 @@ async function checkPlugins() {
   }
   // The workflow rules' planted cases (SMD-5502): each breaks the rules it names and no other, and every rule has one of its own.
   for (const f of plantedFailures()) fail(SELF, `check 31's workflow rules, a planted case — ${f}`);
-  // The fetch's route is the REST core's to name (SMD-5497's RUN_INPUT_PATH): held to it once the REST core declares one. The read is
+  // The fetch's route is the REST core's to name (SMD-5497's RUN_INPUT_PATH): held to the one the REST core declares. The read is
   // probed, and a file that holds the name where the read finds no declaration fails, so a line spelled another way is not read as none.
   const runInputIn = (text: string) => /^export const RUN_INPUT_PATH = "(\/[^"]+)";$/m.exec(text)?.[1];
   if (runInputIn('import x from "y";\nexport const RUN_INPUT_PATH = "/v1/somewhere";\n') !== "/v1/somewhere" || runInputIn('const RUN_INPUT_PATH = "/v1/somewhere";') !== undefined) fail(SELF, "check 31 no longer reads a RUN_INPUT_PATH line as the REST core would declare it");
