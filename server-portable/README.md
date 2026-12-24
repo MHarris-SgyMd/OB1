@@ -799,7 +799,11 @@ zone's abbreviation, is refused), and `valid_now` (default false). They read
 each result's valid window at that instant, in valid time: a thought holds
 then when its window had begun (`from` at or before it; an undated thought is
 taken to have begun) and had not ended (`until` after it, or open). A window
-of no length holds at no instant.
+of no length holds at no instant. A time is read to the millisecond, and a
+bound with microseconds (a capture's `now()` carries them) is read, and
+labelled, rounded up to the next millisecond: the first at which the window
+holds, or no longer holds. So each instant is judged as the stored row would
+judge it.
 
 - `valid_at` alone keeps every result and marks each: `notValidAt` true for
   one that did not hold then (over MCP a `⚠ Not valid at <time>` line), false

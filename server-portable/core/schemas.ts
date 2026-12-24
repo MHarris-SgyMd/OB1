@@ -74,7 +74,7 @@ const RELATION_NOT_READ = "`relations: null` says they could not be read";
  */
 const VALID_AT_TEXT =
   "`valid_at` (an ISO-8601 time with its zone, or a date: the start of that day, UTC; give a time for the day's end) asks which results held at that time by their valid window: a result whose window had not begun or had ended then carries `notValidAt: true`, the rest `false`, and the reply's `validAt` gives the time, how many it judged (`read`) and how many it marked (`notValidAt`). " +
-  "`valid_now` leaves those out instead, at `valid_at`'s time or, without one, now, and counts them in `validAt.hidden`. " +
+  "`valid_now` leaves those out instead, at `valid_at`'s time or, without one, now, and counts them in `validAt.hidden` (on search_thoughts, `validAt.window` gives the window's size). " +
   "This is valid time, judged by the windows and pointers as the brain holds them now: a thought captured after the time had not begun then, and one whose superseder (by its own start) began before the time had ended, whenever that supersession was recorded. It is not what the brain believed at that time: that is a replay of the log to then, an operator's command (db/fold.ts --as-of); thought_changes lists when each change was recorded. " +
   "It is read from the window, which sleep's window pass closes after a pointer is set and reopens after one is cleared: until that pass a thought superseded since still holds and one whose pointer was cleared still does not, and with sleep off nothing ends. " +
   "Without `valid_at`, valid_now's now is each call's own: to judge a walk of pages at one instant, pass the first page's `validAt.at` as `valid_at`. `prefer_current` ranks what is superseded now lower, so with a past `valid_at` leave it off. " +

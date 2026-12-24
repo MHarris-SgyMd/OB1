@@ -32,7 +32,7 @@ PR 2b of SMD-2011, the second half of the reads. PR 2a (migration 183, OB1 PR 12
 
 **Tests.** test-rest-sql [49] through both doors on a real database; test-e2e-sql [29], that valid_now's search is not logged; test-server [51] for the rule, the reply and its words.
 
-**Review passes.** Two passes. The first (a definitions and agent walkthrough, a cold read, and a run-it reader who checked every mark and count by hand over two doors, 14 instants and whole list walks, and found them right) and the second (a reader of the first's fixes and of the landing on main, and an agent answering a year's questions through MCP alone) changed:
+**Review passes.** Three passes. The first (a definitions and agent walkthrough, a cold read, and a run-it reader who checked every mark and count by hand over two doors, 14 instants and whole list walks, and found them right), the second (a reader of the first's fixes and of the landing on main, and an agent answering a year's questions through MCP alone) and the third (after main's merge: a reader of every consumer, who found the reads without either flag byte-identical to main's, and a property test of random histories over 11 seeds against a SQL oracle) changed:
 
 | Pass | Finding | Caught | Fix |
 | --- | --- | --- | --- |
@@ -43,4 +43,6 @@ PR 2b of SMD-2011, the second half of the reads. PR 2a (migration 183, OB1 PR 12
 | 2 | The first pass's "a higher limit reads more" was said where the matches ran out before the window filled | cold-read, walkthrough | search's `validAt.window`; said only where the window filled |
 | 2 | Through MCP alone an agent could not see which side of its window a marked result fell, that a held result held beside today's ⚠ lines, that the lag kept an old fact as current, or that the limit cut what held | walkthrough | each result's line under the flags; the note's held and shown |
 | 2 | A bound JavaScript cannot read read as not begun or ended, where PR 2a's Expired line reads it as open | cold-read | read as begun, and as open |
+| 3 | A bound with microseconds, which a capture's now() gives, was cut down to its millisecond, so within that millisecond a thought not yet begun held and one ended still held | run-it | windowsAmong reads each bound rounded up to the next millisecond (the maintainer's choice); test-rest-sql [49] at each millisecond either side, against SQL |
+| 3 | The REST and tool descriptions did not name search's `validAt.window` | cold-read | named |
 

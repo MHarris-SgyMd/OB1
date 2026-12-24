@@ -9139,7 +9139,7 @@ console.log("\n[49] valid_now and valid_at through both doors (SMD-2011 PR 2b): 
   const ins = async (content: string, created: string, supersedes: string | null = null) =>
     String((await sql`INSERT INTO thoughts (content, metadata, created_at, supersedes) VALUES (${content}, '{"c49": true}'::jsonb, ${created}::timestamptz, ${supersedes}::uuid) RETURNING id`)[0].id);
   const drain = async () => { for (let i = 0; i < 20 && Number((await sql`SELECT (ob1_close_windows(10000)->>'queued')::int AS q`)[0].q) > 0; i++); };
-  let a = "", b = "", d = "";
+  let a = "", b = "", d = "", e = "", f = "";
   try {
     a = await ins("[49] valid window: the exporter ships on Friday", "2026-01-01T00:00:00Z");
     b = await ins("[49] valid window: the exporter ships on Monday", "2026-02-01T00:00:00Z", a);
@@ -9189,6 +9189,33 @@ console.log("\n[49] valid_now and valid_at through both doors (SMD-2011 PR 2b): 
     assert(refusedAt.every((r) => r.status === 400 && /REFUSED_INPUT/.test(JSON.stringify(r.body))),
       `a valid_at with no zone, a zone's abbreviation, or no time is refused 400 (${refusedAt.map((r) => r.status).join(",")})`);
 
+    // A bound with microseconds (review pass 3's property test): a capture's now() carries them, and the window is
+    // judged as the stored row is, not at the bound cut down to its millisecond. E began at 00.000391, F (superseding
+    // it) at 01.236061, so E's window ends there: at 00.000 E had not begun, at 00.001 it held; at 01.236 E still
+    // held and F had not begun, at 01.237 the reverse. Each label shows the bound rounded up, the first millisecond
+    // it holds or no longer holds.
+    {
+      const insUs = async (content: string, created: string, supersedes: string | null = null) =>
+        String((await sql`INSERT INTO thoughts (content, metadata, created_at, supersedes) VALUES (${content}, '{"c49us": true}'::jsonb, ${created}::timestamptz, ${supersedes}::uuid) RETURNING id`)[0].id);
+      e = await insUs("[49 us] the build runs nightly", "2026-05-01T00:00:00.000391Z");
+      f = await insUs("[49 us] the build runs hourly", "2026-05-01T00:00:01.236061Z", e);
+      await drain();
+      const at = async (t: string) => {
+        const r = await rest("GET", `/v1/thoughts?has_metadata=c49us&limit=10&valid_at=${encodeURIComponent(t)}`, undefined, KEYS.reader);
+        return (r.body.thoughts ?? []) as Item[];
+      };
+      const oracle = async (id: string, t: string) => Boolean((await sql`SELECT NOT ((w.valid_from IS NULL OR w.valid_from <= ${t}::timestamptz) AND (w.valid_until IS NULL OR w.valid_until > ${t}::timestamptz)) AS not_valid FROM ob1_windows_of(ARRAY[${id}]::uuid[]) w`)[0].not_valid);
+      const times = ["2026-05-01T00:00:00.000Z", "2026-05-01T00:00:00.001Z", "2026-05-01T00:00:01.236Z", "2026-05-01T00:00:01.237Z"];
+      const got = await Promise.all(times.map(at));
+      const want = [[true, true], [false, true], [false, true], [true, false]];
+      const oracles = await Promise.all(times.flatMap((t) => [oracle(e, t), oracle(f, t)]));
+      const marks = got.map((xs) => [mark(xs, e), mark(xs, f)]);
+      const eLabel = got[0].find((t) => t.id === e)?.window;
+      assert(JSON.stringify(marks) === JSON.stringify(want) && JSON.stringify(marks.flat()) === JSON.stringify(oracles)
+          && eLabel?.from === "2026-05-01T00:00:00.001Z" && eLabel.until === "2026-05-01T00:00:01.237Z" && eLabel.closedBy === f,
+        `a bound with microseconds is judged as the stored row is, at each millisecond either side, and labelled rounded up (${JSON.stringify(marks)} ${JSON.stringify(eLabel)})`);
+    }
+
     // search_thoughts the same: valid_now over its window, valid_at marking its page; beside eligible.
     const q = { query: "\"[49] valid window\"", limit: 10 };
     // valid_now at limit 100, the window's own size: the cut to the limit drops nothing, so the page is exactly what
@@ -9223,7 +9250,7 @@ console.log("\n[49] valid_now and valid_at through both doors (SMD-2011 PR 2b): 
         && !mcpNow.isError && /Valid at \S+: by their valid windows, 1 of the 3 read did not hold then/.test(mcpNow.text) && !mcpNow.text.includes(a),
       `MCP: valid_at's marks on their results and its count in a line; valid_now's count, the ended fact absent (${mcpPast.text.split("\n").filter((l) => l.includes("Valid at") || l.includes("Not valid")).slice(0, 3).join(" | ")})`);
   } finally {
-    for (const id of [b, a, d]) if (id) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+    for (const id of [b, a, d, f, e]) if (id) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
     await drain();
   }
 }
