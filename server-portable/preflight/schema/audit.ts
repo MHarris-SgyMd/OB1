@@ -10,10 +10,10 @@ import { REAPPLY_COMMAND } from "../../../db/plan-config.mjs";
 import type { Context } from "../context.ts";
 import type { Base } from "./state.ts";
 import type { Out as CaptureOut } from "./capture.ts";
-import { APPLY_046, APPLY_060, APPLY_061, PART_DECISIONS_FILE, keyRuleHolds } from "./shared.ts";
+import { APPLY_046, APPLY_060, APPLY_061, PART_DECISIONS_FILE, WINDOW_READS_FILE, keyRuleHolds } from "./shared.ts";
 
 /** The rows this area adds, in the order it first adds each: its part of DIRECT_CHECKS (index.ts). */
-export const CHECKS = ["audit trail", "audit events", "lineage", "agent identity"];
+export const CHECKS = ["audit trail", "audit events", "grounding rule", "lineage", "agent identity"];
 
 /**
  * The audit events check's finding where 139's table stands and the refusal
@@ -87,9 +87,17 @@ const APPLY_067_MARK = `${APPLY_067_CHAIN}, then db/migrations/165_partly_settle
 // shared.ts's docblock on PART_DECISIONS_FILE says why this sentence follows 151.
 const THEN_PART_DECISIONS = ` Then apply db/migrations/${PART_DECISIONS_FILE}: it last defines review_settled_part, under one more argument, and 151 applied by hand makes its six-argument form again beside that one, where a decision called with six arguments or fewer is refused as not unique.`;
 
-/** 067's by-hand remedy, by what the schema holds: the parts' table (151), 164's read of the parts standing on a thought, and the part decisions' form of the decision. */
-const apply067 = (hasParts: boolean, hasPartsOn: boolean, hasPartDecisions: boolean): string =>
-  (!hasParts ? APPLY_067 : `${hasPartsOn ? APPLY_067_MARK : APPLY_067_PARTS}${hasPartDecisions ? THEN_PART_DECISIONS : ""}`);
+// SMD-2011 PR 2a: where 183's window read stands (ob1_windows_of), the chain's 165 is no longer thought_validity's last
+// definer, and 165 applied by hand puts back a read without the valid window: there the chain's sentence says 165
+// defines it, not last defines it, and this sentence follows.
+const THEN_WINDOW_READS = ` Then apply db/migrations/${WINDOW_READS_FILE}: it last defines thought_validity (165's read, with the valid window beside the validity state), so 165 applied by hand leaves a read without the window.`;
+
+/**
+ * 067's by-hand remedy, by what the schema holds: the parts' table (151), 164's read of the parts standing on a
+ * thought, the part decisions' form of the decision, and 183's window read.
+ */
+const apply067 = (hasParts: boolean, hasPartsOn: boolean, hasPartDecisions: boolean, hasWindows: boolean): string =>
+  (!hasParts ? APPLY_067 : `${hasPartsOn ? (hasWindows ? APPLY_067_MARK.replace("165 last defines thought_validity", "165 defines thought_validity") : APPLY_067_MARK) : APPLY_067_PARTS}${hasPartDecisions ? THEN_PART_DECISIONS : ""}${hasPartsOn && hasWindows ? THEN_WINDOW_READS : ""}`);
 
 /** The most capture rows without content the `audit events` census derives one by one; above it the line says "at least" and the pass is the remedy (SMD-2115). */
 const PAYLOAD_CENSUS_BOUND = 2000;
@@ -382,6 +390,38 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "gateBehind
   }
 
   /**
+   * The grounding rule (184, SMD-1733): validate_write_event refuses a write that declares its content inferred with
+   * nothing it rests on (UNGROUNDED). 184's validator calls ob1_write_event_grounded; 046 re-applied by hand puts its
+   * own validator back, which does not and knows no allow_ungrounded: the server still refuses an inferred write that
+   * rests on nothing, but one the override lets through fails on the unknown key, and a raw SQL writer's inferred
+   * write lands ungrounded (review pass 1: the row said every inferred write lands). A warning. 184's validator without
+   * its function, a failure (review pass 3). Before 184, a skip.
+   */
+  {
+    const g = await sql.unsafe(`
+            SELECT to_regprocedure('public.ob1_write_event_grounded(jsonb, boolean)') IS NOT NULL AS has_184,
+                   (SELECT p.prosrc LIKE '%ob1_write_event_grounded%' FROM pg_proc p WHERE p.oid = to_regprocedure('public.validate_write_event(jsonb)')) AS asks`)
+      .then((r) => (r as { has_184: boolean; asks: boolean | null }[])[0], (e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+    if (g instanceof Error) {
+      add("grounding rule", "warn", `could not verify: ${g.message}`, "The check reads validate_write_event in pg_proc; the message says why it failed.");
+    } else if (g.asks === null) {
+      add("grounding rule", "skip", "not checked — validate_write_event does not exist (the audit events row names 046)");
+    } else if (!g.has_184 && g.asks) {
+      // 184's validator stands and its rule's function does not (review pass 3): every write carrying an event — a
+      // trust, a stance — fails calling it.
+      add("grounding rule", "fail", "validate_write_event is 184's but ob1_write_event_grounded does not exist: every write that carries a write event (a trust or a stance) fails calling it",
+          ledgerRemedy("184", "Apply db/migrations/184_grounding_rule.sql."));
+    } else if (!g.has_184) {
+      add("grounding rule", "skip", "not checked — ob1_write_event_grounded does not exist (migration 184 not applied): a write the override (allow_ungrounded) lets through fails on a key the event's shape does not have");
+    } else if (!g.asks) {
+      add("grounding rule", "warn", "validate_write_event is 046's where 184 stands: a re-applied 046 put it back, so a write the override (allow_ungrounded) lets through fails on a key the event's shape does not have, and a raw SQL writer's inferred write lands with nothing it rests on",
+          ledgerRemedy("184", "Apply db/migrations/184_grounding_rule.sql."));
+    } else {
+      add("grounding rule", "ok", "validate_write_event refuses a write that declares its content inferred and names nothing it rests on (UNGROUNDED), save one that says it may stand without (allow_ungrounded)");
+    }
+  }
+
+  /**
    * Lineage (061, SMD-1731): every derived artifact has a row in
    * `derivations` — the chunk sets, the extractions under each key, the
    * proposals, the vectors. A derived row without one is the fault the
@@ -454,6 +494,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "gateBehind
                      -- …and the part decisions' form of the decision (SMD-4446 PR 3b-1): where it stands, 151 by hand makes the
                      -- older form again beside it, and 067's remedy is followed by that file.
                      to_regprocedure('public.review_settled_part(uuid, text, text, jsonb, boolean, text, timestamptz)') IS NOT NULL AS has_part_decisions,
+                     to_regprocedure('public.ob1_windows_of(uuid[])') IS NOT NULL AS has_windows,
                      -- …and whether this role may read the parts' table: the server group's and the worker group's since 151. The census
                      -- reads the parts only then, and says so otherwise: unasked, a role without it lost the whole check.
                      COALESCE(has_table_privilege(to_regclass('public.settled_parts'), 'SELECT'), false) AS reads_parts,
@@ -476,7 +517,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "gateBehind
                 FROM pg_proc p JOIN pg_namespace ns ON ns.oid = p.pronamespace
                WHERE ns.nspname = 'public'
                  AND (p.proname IN ('update_thought', 'record_thought_entities', 'record_supersession_proposal', 'ob1_record_vector_lineage')
-                      OR (p.proname = 'upsert_thought' AND p.pronargs >= 3))`) as { records: boolean | null; n: number; trigger_on: boolean; has_063: boolean; marks_clear: boolean | null; replaces_stale: boolean | null; yields_stale: boolean | null; has_067: boolean; reopens_settled: boolean | null; has_parts: boolean; has_parts_on: boolean; has_part_decisions: boolean; reads_parts: boolean; reads_claims: boolean; excludes_lineage: boolean | null; excludes_tickets: boolean | null; lists_current: boolean | null; has_current_form: boolean; listing_forms: number }[];
+                      OR (p.proname = 'upsert_thought' AND p.pronargs >= 3))`) as { records: boolean | null; n: number; trigger_on: boolean; has_063: boolean; marks_clear: boolean | null; replaces_stale: boolean | null; yields_stale: boolean | null; has_067: boolean; reopens_settled: boolean | null; has_parts: boolean; has_parts_on: boolean; has_part_decisions: boolean; has_windows: boolean; reads_parts: boolean; reads_claims: boolean; excludes_lineage: boolean | null; excludes_tickets: boolean | null; lists_current: boolean | null; has_current_form: boolean; listing_forms: number }[];
       const producersCurrent = bodies.records === true && Number(bodies.n) === 6 && bodies.trigger_on === true;
       const rebuildOlder = bodies.has_063 && [["ob1_record_derivation", bodies.marks_clear], ["record_supersession_proposal", bodies.replaces_stale], ["consolidation_candidates", bodies.yields_stale]].filter(([, ok]) => ok !== true).map(([name]) => name as string);
       const reopenOlder = bodies.has_067 && bodies.reopens_settled !== true;
@@ -691,7 +732,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "gateBehind
       } else if (reopenOlder) {
         add("lineage", "warn",
             `every derived row has its lineage row, but rebuild_derived is from before 067 (063 re-applied by hand over it): a proposal the consolidation pass settled is kept as a person's decision on a later text move, so the pair is never judged again (SMD-2297). ${coverage}`,
-            ledgerRemedy("067", apply067(bodies.has_parts, bodies.has_parts_on, bodies.has_part_decisions)));
+            ledgerRemedy("067", apply067(bodies.has_parts, bodies.has_parts_on, bodies.has_part_decisions, bodies.has_windows)));
       } else if (Number(c.lineage_pairs)) {
         // 070 (SMD-2313): a proposal standing on a lineage pair — judged
         // before 066, or recorded raw — is a reviewer's alone: a pending

@@ -325,6 +325,13 @@ export type VersionAsk = { id: string; content: string; metadata: Record<string,
  * event, and wherever the log may not be read: `auditUnread`).
  */
 export type VersionsRead = { versions: Record<string, { fingerprint: string; seq: number | null }>; auditUnread: boolean };
+/**
+ * A thought's valid window as migration 183's ob1_windows_of reads it (SMD-2011 PR 2a): `from`, its valid_from, else
+ * its created_at (Work 6's default, null only for an undated thought); `until`, when it stopped holding, null while
+ * open; `closedBy`, the earliest-starting thought whose supersedes names it (the one the close was taken from, not
+ * 068's newest), null while open. It lags its pointer until sleep's window pass runs (179).
+ */
+export type ThoughtWindow = { from: string | null; until: string | null; closedBy: string | null };
 
 /**
  * list_thoughts' order (SMD-2995): by `created_at`, ties by id, in
@@ -3265,10 +3272,10 @@ export function captureEnvelope(
   lineage?: Lineage,
   /**
    * Migration 046's write event (SMD-1730), `p_payload.event`: what the write
-   * declares about itself, which validate_write_event checks. The server
-   * declares one key, the content's trust (SMD-1724), which 073 clamps to the
-   * key's kind — a lowering stands, a raise is filed as a claim. Absent: no
-   * `event` key, the key's trust.
+   * declares about itself, which validate_write_event checks: the content's
+   * trust (SMD-1724), which 073 clamps to the key's kind — a lowering stands, a
+   * raise is filed as a claim — and since 184 the stance, the cites and the
+   * override (SMD-1733, writeEventOf). Absent: no `event` key, the key's trust.
    */
   event?: WriteEvent,
   /**
@@ -3282,7 +3289,7 @@ export function captureEnvelope(
   return {
     ...payload,
     ...(recapture !== undefined ? { recapture } : {}),
-    ...(event?.trust !== undefined ? { event: { trust: event.trust } } : {}),
+    ...(writeEventOf(event) !== undefined ? { event: writeEventOf(event) } : {}),
     ...(actor ? { actor: actorPayload(actor) } : {}),
     ...(embeddingModel !== undefined ? { embedding_model: embeddingModel } : {}),
     ...(provenance?.derivedFrom !== undefined ? { derived_from: provenance.derivedFrom } : {}),
@@ -3291,8 +3298,23 @@ export function captureEnvelope(
   };
 }
 
-/** What a write declares about itself (046's event): the one key this server sends. */
-export type WriteEvent = { trust?: string };
+/**
+ * What a write declares about itself (046's event): the content's trust (SMD-1724) and, since 184 (SMD-1733), its
+ * stance, the thoughts it rests on (cites: the call's cites, derived_from and non-contradicting support sources,
+ * folded by the core) and the override the grounding rule reads.
+ */
+export type WriteEvent = { trust?: string; stance?: "stated" | "retrieved" | "inferred"; cites?: string[]; allow_ungrounded?: boolean };
+
+/** The event's keys the write names, or undefined for none: absent keys stay absent, so a write declaring nothing sends no event. */
+export function writeEventOf(event: WriteEvent | undefined): Record<string, unknown> | undefined {
+  if (!event) return undefined;
+  const out: Record<string, unknown> = {};
+  if (event.trust !== undefined) out.trust = event.trust;
+  if (event.stance !== undefined) out.stance = event.stance;
+  if (event.cites !== undefined && event.cites.length) out.cites = event.cites;
+  if (event.allow_ungrounded === true) out.allow_ungrounded = true;
+  return Object.keys(out).length ? out : undefined;
+}
 
 /**
  * The provenance an edit names (migration 032). Each key is tri-state at the
@@ -3726,6 +3748,8 @@ export interface ThoughtStore {
     actor?: Actor;
     /** As on captureThought; read only when `content` is given, since the label follows the vector (021). */
     embeddingModel?: string;
+    /** 046's write event, update_thought's tenth argument (SMD-1733): the edit's stance, cites and override. Absent: NULL, as before. */
+    event?: WriteEvent;
     /**
      * Migration 032 (SMD-1323): set, change or clear a thought's provenance
      * through the edit path. A key ABSENT leaves that column alone; `null`
@@ -4236,6 +4260,13 @@ export interface ThoughtStore {
   supersededAmong(ids: string[]): Promise<Record<string, string>>;
 
   /**
+   * The valid windows of the thoughts a read returned (SMD-2011 PR 2a), in one statement: migration 183's
+   * ob1_windows_of, by id lower-cased; a thought not found is absent. Throws on any failure (a brain before 183
+   * among them): the caller's label is best-effort (core/windows.ts).
+   */
+  windowsAmong(ids: string[]): Promise<Record<string, ThoughtWindow>>;
+
+  /**
    * What the stated-status label reads (migration 095, SMD-2540): which of
    * these hits carry a lifecycle of their own, and each named ticket's status
    * now and history in the log's order. One query, none when no ticket is
@@ -4520,7 +4551,7 @@ const STORE_OPERATIONS: Record<Exclude<keyof ThoughtStore, "kind">, boolean> = {
   listThoughtIds: true, listVectorless: true, mendLock: false, listLoggedSearches: true, workerStatus: true, heartbeats: true, retryFailed: true, releaseStaleLeases: true, dryRunClaim: true,
   statsSummary: true, databaseFacts: true, pageThoughtMeta: true, captureThought: true, updateThought: true, deleteThought: true, forgetThought: true, textForgottenAt: true, thoughtsKeyed: true, clientKeyOf: true,
   resetCaptureStamp: true, recordThoughtMentions: true, reviewProposal: true, reviewSettledPart: true, claimWork: true, renewClaim: true, releaseClaim: true, claimTokenIs: true, listClaims: true, setClaimWaiting: true, unreleasedClaimsOn: true, claimedNeighbours: true, closedTicket: true, claimLease: true, claimsMadeSince: true, assertPriority: true, clearPriority: true, priorityRecord: true, priorityItem: true, effectivePriority: true, agenda: true, reviewList: true, logAgenda: true, logPlanContext: true, openItem: true, updateItem: true, setItemStatus: true, proposeItemClose: true, decideItemClose: true, itemHistory: true, listItems: true, recordDeliverable: true, verifyDeliverable: true, deliverableHistory: true, approveTicket: true, withdrawTicketApproval: true, ticketApprovals: true, recordTicketText: true, withdrawTicketText: true, ticketTextProvenance: true, thoughtValidity: true, thoughtVersions: true, recordSupport: true, thoughtVersion: true, supportOf: true, supportDependents: true, thoughtImpact: true, derivedFromOf: true, resolveAgent: true, captureActorOf: true, takenFromCapturer: true, existingIds: true, thoughtsNamed: true, keyAtText: true, traceProvenance: true,
-  prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, pendingMarksOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, thoughtEntities: true, findEntities: true, entityPage: true, listEntities: true, entityCounts: true, entityPath: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
+  prioritySpan: true, setPriorityWeights: true, setWorkClaimCap: true, setSubjectRepo: true, releaseHolderClaims: true, listPriorityFindings: true, pendingMarksOn: true, reviewPriorityFinding: true, findDerivatives: true, supersededAmong: true, windowsAmong: true, settledPartsAmong: true, ticketStatusInputs: true, threadPage: true, threadPlaces: true, subjectRepo: true, relationsAmong: true, relationsPage: true, thoughtEntities: true, findEntities: true, entityPage: true, listEntities: true, entityCounts: true, entityPath: true, listSupersessionProposals: true, listSettledParts: true, listChanges: true, logSearch: true, logActions: true,
   pluginTx: true, trustCeiling: true, registryKind: true, revokedKeys: true, orderListenEnd: true, latestListenOrders: true, jobSink: false, close: false,
 };
 

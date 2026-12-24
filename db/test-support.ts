@@ -540,6 +540,8 @@ const FUNCTIONS = [
   "thoughts_queue_window()",
   "ob1_window_close_of(uuid)",
   "ob1_close_windows(integer)",
+  // 183 (SMD-2011 PR 2a): a thought's window and the thought that closed it, as the reads label it.
+  "ob1_windows_of(uuid[])",
   "ob1_priority_projection_drift()",
   "ob1_rebuild_priority_projection()",
   "ob1_priority_assertions_guard()",
@@ -732,6 +734,8 @@ const FUNCTIONS = [
   // 181 (SMD-5472): the sources a forget stripped that stand stripped, run as its owner, and one pair's question, run as its caller.
   "ob1_forget_stripped(uuid, uuid)",
   "ob1_forget_pair_stands(uuid, uuid, timestamp with time zone, uuid)",
+  // 184 (SMD-1733): the grounding rule validate_write_event asks.
+  "ob1_write_event_grounded(jsonb, boolean)",
 ];
 
 /**

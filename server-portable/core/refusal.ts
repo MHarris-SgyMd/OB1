@@ -68,9 +68,16 @@ export type Refusal =
   | { code: "SUPERSEDES_UNJUDGED"; retryable: true; cause: "check_failed"; detail: string; noPrivilege: boolean } // the target's capture record, or whether it stands, could not be read
   | { code: "SUPERSEDES_UNJUDGED"; retryable: true; cause: "registry_away" }  // a capture key's id is not to hand while the registry may answer — whatever the target (SMD-2473)
   | { code: "REFUSED_SUPERSEDES_UNKNOWN"; retryable: false }          // the supersedes names no thought
+  // The grounding rule (SMD-1733, migration 184): capture_thought's and update_thought's stance, cites and
+  // allow_ungrounded. `inferred`, cites and the override are a reader's alone: a refusal of a capture-only key's
+  // grounding would say whether a thought it named exists.
+  | { code: "UNGROUNDED"; retryable: false; sourcesMissing?: string[] } // stance inferred, and nothing it rests on: no cites, derived_from or support source (but contradicts) besides the write's own thought, and no allow_ungrounded; the support sources named that are no thought, to a reader
+  | { code: "REFUSED_CITES_SHAPE"; retryable: false; value: string }  // a `cites` entry is not a thought id
+  | { code: "CITES_MISSING"; retryable: false; named: { position: number; id: string }[] } // cites entries that name no thought (a reader's alone, so each named)
+  | { code: "REFUSED_GROUNDING_SCOPE"; retryable: false; argument: "stance" | "cites" | "allow_ungrounded" } // a capture-only key sent `inferred`, cites or the override
   | { code: "DERIVED_FROM_MISSING"; retryable: false; named: { position: number; id: string }[] } // derived_from entries that name no thought — empty for a key that cannot read (the existence-oracle rule)
   // update_thought and delete_thought: the store's refusals (018, 032, 042).
-  | { code: "REFUSED_NOTHING_TO_UPDATE"; retryable: false }           // none of content, metadata_patch, supersedes, support
+  | { code: "REFUSED_NOTHING_TO_UPDATE"; retryable: false }           // none of content, metadata_patch, supersedes, support, stance or cites (SMD-1733)
   | { code: "REFUSED_STALE_READ"; retryable: false; id: string; currentUpdatedAt?: string } // changed since the if_unchanged_since passed
   | { code: "REFUSED_DUPLICATE_CONTENT"; retryable: false }           // the text is another thought's
   | { code: "REFUSED_WOULD_CYCLE"; retryable: false; id: string }     // the supersedes pointer would close a loop
@@ -326,6 +333,12 @@ const FACTS: Facts = {
   // The derived_from indices to drop — present only for a caller allowed to
   // know they exist (SMD-1978); what the session hook mends by.
   DERIVED_FROM_MISSING: (r) => (r.named.length ? { positions: r.named.map((n) => n.position) } : {}),
+  // The grounding rule (SMD-1733): the support sources that name no thought, the cites positions to drop, and which
+  // argument a capture-only key may not send.
+  UNGROUNDED: (r) => (r.sourcesMissing?.length ? { sourcesMissing: r.sourcesMissing } : {}),
+  REFUSED_CITES_SHAPE: none,
+  CITES_MISSING: (r) => ({ positions: r.named.map((n) => n.position) }),
+  REFUSED_GROUNDING_SCOPE: (r) => ({ argument: r.argument }),
   REFUSED_NOTHING_TO_UPDATE: none,
   REFUSED_STALE_READ: (r) => (r.currentUpdatedAt ? { currentUpdatedAt: r.currentUpdatedAt } : {}),
   REFUSED_DUPLICATE_CONTENT: none,

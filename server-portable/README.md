@@ -763,6 +763,34 @@ field. `plan_context`'s hits carry none (SMD-5233), nor do `search` and
 `search_thoughts_keyword`'s: the maintainer named these three reads
 (2026-12-18). It never moves a rank.
 
+### The valid window on each result (SMD-2011 PR 2a)
+
+`search_thoughts`, `search_thoughts_keyword`, `list_thoughts` and `fetch` give
+each result its `window`, migration 183's reading of the valid window 179 put
+on the row: `from` (its stated start, else when it was captured), `until`
+(when it stopped holding, null while open; where a pointer closed it, never
+before `from`) and `closedBy` (the thought it closed at: the earliest-starting
+thought whose pointer names it, ties by the lower id, where `supersededBy`
+names the newest; null while open). A closed window is a label: the thought is
+returned all the same, and nothing ranks by it. Over MCP a closed window adds
+`⚠ Expired <when> — closed by <id>` after the Superseded line (`⚠ Valid until`
+where the end is still to come), and `fetch`'s title carries `[expired <when>]`
+(or `[valid until <when>]`) after its other marks.
+`fetch` and `search_thoughts_keyword` carry no `supersededBy`: there
+`closedBy` is the thought the window closed at, not the current replacement.
+The window closes at sleep's next window pass after a pointer is set, not with
+the write, so a thought superseded since reads an open window until then; one
+whose pointers were cleared reads a closed window with no `closedBy`, and the
+line says no thought names it (where a pointer was cleared, the next pass
+reopens it; an end written by hand is never queued, and stays). With sleep off
+no window closes. One read a page, after the page's own (`ob1_windows_of`,
+whose rule `validity` writes out); where it fails every result carries
+`window: null` and the log says why, once a reason (a result whose thought
+went between the two reads carries it too), and over MCP the page says
+windows were not read (`[window not read]` in `fetch`'s title).
+`plan_context`'s hits and `search`'s results carry none. `validity` carries
+the same window beside the validity state, moving none.
+
 ### The eligible mode (SMD-3900 PR 3)
 
 `search_thoughts` and `list_thoughts` take `eligible` (default false).
@@ -2771,7 +2799,7 @@ REST and MCP alike:
 
 | Tool | REST | Group | Answers |
 | --- | --- | --- | --- |
-| `validity` | `GET /v1/validity?ids=…` (`ids` once per id) | read | `{cap, thoughts}`, and `settledUnread` where the partly settled mark was not read: each thought's three states with the records each was read from, the mark beside its validity state, its version and `unread`; an id that is no thought `found: false`, `forgotten` and `forgottenAt` |
+| `validity` | `GET /v1/validity?ids=…` (`ids` once per id) | read | `{cap, thoughts}`, and `settledUnread` where the partly settled mark was not read: each thought's three states with the records each was read from, the mark and the valid window (`window`, 183) beside its validity state, its version and `unread`; an id that is no thought `found: false`, `forgotten` and `forgottenAt` |
 | `revalidate` | `POST /v1/revalidate` | read | `{cap, thoughts}` (SMD-3900 PR 1): the check before acting on what a client read. The body is `{thoughts: [{id, fingerprint?, seq?, auditUnread?}]}`, up to 100, each with the version it was read at (a hit's `version` from `search_thoughts`, `list_thoughts` or `fetch`, given whole as `{id, ...version}`, or validity's; a hit's `auditUnread`, true, says its seq was not read, and it is not compared, SMD-3900 PR 2). Each answers in the order asked, a repeat again: `held` (what was given), `now` (its fingerprint and newest audit seq, null for an id that is no thought), `moved` (a part held differs: an edit, or any later event), `textMoved` (the fingerprint held differs: it folds case and spacing, and is the stored key), `seqMoved` (the seq held differs), each null where nothing of the kind was held or compared (the seq's also where the audit log could not be read, `auditUnread` then true; a seq held as null, a thought read at no event, is compared, so a client gives a hit's `auditUnread` beside it, or no seq, where its version says `auditUnread`, and no seq where validity's `unread` named `audit`), and `eligible` with `reasons` and `othersMoved`. Fit to act on: validity unchallenged or supported, freshness current, legacy or none, and no axis unknown (the maintainer's rule, 2026-12-18, `docs/claim-validity.md`); the review axis alone leaves nothing out, so a pending proposal leaves out the side it would supersede by validity, and neither side by its review; a view stale only through another thought's edit or removal (a proposal's or a relation's row once the other side is edited) is not counted, and `othersMoved` lists those thoughts, so an edit of the side that falls leaves the standing side in, and an edit of the standing side's own text puts it out until the pass judges the pair again; requested counts whoever's text moved, so once an operator's rebuild or re-judge (`db/consolidate.ts --rejudge`), or a forget, marks the shared row, the standing side is out again until the pass judges the pair again (a generated section's row, until an operator writes the section). One read of `thought_validity` for the distinct ids; it labels nothing and moves no rank. Refused (400): an empty list or more than 100, an id that is no uuid, a fingerprint that is not 64 hex digits, a seq that is no whole number from 0, or any seq but null beside `auditUnread` true, and any other key (a `version` object among them: its fields go beside the id) |
 
 - **Up to 100 ids a call**, a repeat counted: the input's rule, so more is `REFUSED_INPUT`
@@ -2967,6 +2995,50 @@ argument writes it and two tools read it, over REST and MCP alike:
   capture group holds every table they read. Nothing else fails. Preflight's `support` row
   checks the functions and the view, and the grant: before 173 a skip, a function or the
   view missing where 173 stands a failure.
+
+### The grounding rule (SMD-1733)
+
+A write that declares its content inferred names the thoughts it was inferred from, or
+is refused (migration 184). `capture_thought` and `update_thought` take three arguments
+for it, over REST (in the body) and MCP alike:
+
+| Argument | Takes | What it does |
+| --- | --- | --- |
+| `stance` | `stated`, `retrieved` or `inferred` | recorded on the write's audit event; `inferred` must rest on something |
+| `cites` | thought ids, or the client_key a thought keeps, up to 200 | what an inferred write rests on, beside `derived_from` and a support record's sources |
+| `allow_ungrounded` | `true` | lets an inferred write with nothing it rests on in the brain land, loudly |
+
+- **What grounds an inferred write:** its `cites`, its `derived_from` (a capture's), or
+  its support record's sources but a `contradicts` entry's. The REST core puts every one
+  that exists on the write event's cites, which migration 184's `validate_write_event`
+  checks: a support record is written after the thought, in a write of its own, so its
+  sources ride the event. The write's own thought (an edit's, or the one already holding
+  a capture's text) is no ground of its own: a cite or support source naming it is left
+  out. Resting on nothing and not let through, the write is refused `UNGROUNDED` (422)
+  before any model call, and nothing is written.
+- **Refusals:** a `cites` entry that is no id, `REFUSED_CITES_SHAPE` (400); one naming
+  no thought, `CITES_MISSING` (422, its `positions`). A capture-only key may declare
+  `stated` or `retrieved`; `inferred`, `cites` and the override are refused it
+  (`REFUSED_GROUNDING_SCOPE`, 403, naming the `argument`): its answer would say whether
+  a thought it named exists.
+- **The reply** carries `grounding: {stance, restsOn, ungrounded}` when the write
+  declared a stance or cites (`stance` null for cites alone). Over MCP a capture's reply
+  says it on a line of its own, the override's starting `Note:`; an edit's says it in
+  the parentheses of its `Updated …` line. The audit event keeps the stance and what
+  the write rests on, and only it: `thought_impact` and a delete's citation guard
+  follow support records, so a write that should be re-checked when a source is
+  corrected gives one (`support`); the reply says "citing N thoughts"; an inferred
+  event with no cites is one the override let through, which nothing else writes.
+- **An edit** with a stance or cites and nothing else to change is recorded as a
+  restatement: an audit event with an empty diff (046), the text left as it is. An
+  empty `cites` declares nothing.
+- **A support record refused after the thought** (`SOURCE_MOVED`, `THOUGHT_MOVED`)
+  leaves the write grounded on the sources it named: the event records what the write
+  claimed to rest on, and the reply's `support` says the record was not written.
+- **A write declaring no stance** is refused nothing new, and sends no stance.
+- Preflight's `grounding rule` row warns where 046 re-applied by hand put a validator
+  without the rule back, and fails where 184's validator stands without
+  `ob1_write_event_grounded`; 046's remedy names 184 last.
 
 ### What correcting a thought touches (SMD-3897)
 
@@ -3169,7 +3241,10 @@ Claude Code, VS Code and Codex show the model `structuredContent` alone when it 
   `SUPERSEDES_UNJUDGED`; a capture-only key's `supersedes` it cannot prove its
   own is dropped, not refused, SMD-2473, and a thought another key or board-sync
   has since taken, or that something already supersedes, is not its own, a
-  pointer written before the taking lapsing, migration 082, SMD-2638). An
+  pointer written before the taking lapsing, migration 082, SMD-2638), the grounding
+  rule's (`UNGROUNDED` with `sourcesMissing` where a support source names no thought,
+  `CITES_MISSING` with its `positions`, `REFUSED_CITES_SHAPE`, `REFUSED_GROUNDING_SCOPE`
+  with the `argument`; an edit's too, SMD-1733). An
   edit's and a delete's: `NOT_FOUND`, `REFUSED_NOTHING_TO_UPDATE`,
   `REFUSED_SUPERSEDES_SHAPE`, `REFUSED_STALE_READ` (with the row's
   `currentUpdatedAt`, to retry from without a re-read), `REFUSED_DUPLICATE_CONTENT`,

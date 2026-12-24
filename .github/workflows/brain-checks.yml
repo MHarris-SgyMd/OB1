@@ -205,7 +205,8 @@ jobs:
       # import ../db/config.mjs, ../db/grants.mjs, ../db/plan-config.mjs,
       # ../db/sql-rules.mjs and ../db/version.mjs through their .d.mts files, and
       # ../db/linear-api.ts, ../db/sensitivity.ts, ../deploy/edge/edge.ts (with the
-      # ../deploy/instance.ts it imports), ../server-portable/tools.ts and the
+      # ../deploy/instance.ts it imports), ../deploy/operator-key.ts (with the
+      # ../server-portable/auth.ts it imports), ../server-portable/tools.ts and the
       # session-capture hook's module (recipes/session-capture-hook);
       # none of that needs a package installed, so this job installs only the types,
       # oxlint and jscpd for the steps after the typecheck, and the agent runner's one
@@ -568,6 +569,14 @@ jobs:
       # input the rows pass. No key, no network.
       - name: The agent runner's feedback walk
         run: bun scripts/agent-runner/feedback-html-check.ts --self-check
+      # SMD-5658 PR 1: the operator's approvals from a terminal (approve.ts) on a
+      # stubbed Linear and brain, a temp runner directory and key files — the
+      # refusals before any request (start flags, environment, key file, config),
+      # the pins of Linear's text, a copy behind Linear sending nothing, the
+      # question asked, the brain's refusals said with their codes, withdraw and
+      # list, and no key printed. No key, no network.
+      - name: The agent runner's approvals from a terminal
+        run: bun scripts/agent-runner/approve.ts --self-check
       # SMD-3614: the wiki's Test-counts page from the jobs' count lines, on
       # fixtures — the rows, their order, the jobs that did not succeed or
       # reported nothing. publish-test-counts writes it on a push to main.
@@ -591,6 +600,14 @@ jobs:
       # tree's, so a flag canary.sh drops fails here.
       - name: canary-upgrade.sh against a stub runtime, a stub git and git
         run: bun deploy/test-canary-upgrade.ts
+      # SMD-5658 PR 1: deploy/operator-key.ts, which makes a stack's operator
+      # key, on a stub compose command and a stub whoami: the guards refusing
+      # with nothing changed, the env file's one entry and its backup, the
+      # order of its steps, each failure and an interrupt undoing the edit and
+      # the key file, a classification that doesn't read back, and the real
+      # process with a stub compose on PATH. No stack, no key kept.
+      - name: operator-key.ts against a stub compose and whoami
+        run: bun deploy/operator-key.ts --self-check
       # SMD-2929: deploy/forwarding.sh, which a launcher sources to run
       # scripts/podman-forwarding.ts around its `up`, against a stub docker,
       # a stub podman and a stub script: the script is run where the engine
@@ -2616,14 +2633,15 @@ jobs:
           # The REST core's public overlay (SMD-2284) publishes nothing either, and
           # its route file is its label, as the base one is; it dials the REST
           # core by its rooted mesh name (SMD-2294; the table is check 28's
-          # API_ROUTE_TABLE).
+          # API_ROUTE_TABLE). It deletes a run's id with the forwarder slot, and
+          # leaves out the fetch of a run's input (SMD-5497).
           docker compose -f compose.yaml -f compose.api-public.yaml --profile local-models config --format json \
-            | jq -e '([.services[].ports[]?] | length == 1) and (.services.proxy.labels["ob1.proxy-api-route"] == .configs["proxy-api-route"].content) and (.configs["proxy-api-route"].content | test("middlewares: \\[api-no-forwarder, api-strip\\]") and test("X-Brain-Forwarder: \"\"")) and ([.configs["proxy-api-route"].content | scan("url: \"([^\"]*)\"")[]] == ["http://api.ob1.internal.:8000"])'
+            | jq -e '([.services[].ports[]?] | length == 1) and (.services.proxy.labels["ob1.proxy-api-route"] == .configs["proxy-api-route"].content) and (.configs["proxy-api-route"].content | test("middlewares: \\[api-no-forwarder, api-strip\\]") and test("X-Brain-Forwarder: \"\"") and test("X-Brain-Run: \"\"") and contains("&& !(Path(`/api/v1/run-input`) || PathPrefix(`/api/v1/run-input/`))")) and ([.configs["proxy-api-route"].content | scan("url: \"([^\"]*)\"")[]] == ["http://api.ob1.internal.:8000"])'
           # The webhooks' overlay (SMD-2310), the same way: no port, its route
-          # file its label, the forwarder slot deleted, the REST core by its
-          # rooted mesh name — and beside /api's, both routes on the proxy.
+          # file its label, the forwarder slot and a run's id deleted, the REST
+          # core by its rooted mesh name — and beside /api's, both routes on the proxy.
           docker compose -f compose.yaml -f compose.api-public.yaml -f compose.hooks-public.yaml --profile local-models config --format json \
-            | jq -e '([.services[].ports[]?] | length == 1) and (.services.proxy.labels["ob1.proxy-hooks-route"] == .configs["proxy-hooks-route"].content) and (.services.proxy.labels | has("ob1.proxy-api-route")) and (.configs["proxy-hooks-route"].content | test("X-Brain-Forwarder: \"\"")) and ([.configs["proxy-hooks-route"].content | scan("url: \"([^\"]*)\"")[]] == ["http://api.ob1.internal.:8000"])'
+            | jq -e '([.services[].ports[]?] | length == 1) and (.services.proxy.labels["ob1.proxy-hooks-route"] == .configs["proxy-hooks-route"].content) and (.services.proxy.labels | has("ob1.proxy-api-route")) and (.configs["proxy-hooks-route"].content | test("X-Brain-Forwarder: \"\"") and test("X-Brain-Run: \"\"")) and ([.configs["proxy-hooks-route"].content | scan("url: \"([^\"]*)\"")[]] == ["http://api.ob1.internal.:8000"])'
           # /grafana's overlay (SMD-1849 PR 3a), the same way: no port, its route
           # file its label, Grafana by its rooted mesh name, no wait on it.
           docker compose -f compose.yaml -f compose.grafana-public.yaml --profile observability config --format json \
@@ -3391,6 +3409,14 @@ jobs:
           if ! { [ "$c" = 200 ] && jq -e 'has("act") | not' /tmp/api-body >/dev/null; }; then echo "a forwarder through /api reached the REST core ($c): $(head -c 160 /tmp/api-body)" >&2; exit 1; fi
           c=$(code "$B/api/v1/whoami?key=$OB1_SMOKE_KEY")
           [ "$c" = 401 ] || { echo "a key in /api's query string was taken ($c): the REST core reads header keys only" >&2; exit 1; }
+          # The fetch of a run's input is served inside the stack only (SMD-5497): /api leaves it out, so it is
+          # api-off's bodiless 404, never the REST core's. A path beside it is the REST core's own 404, NO_ROUTE.
+          for p in /api/v1/run-input /api/v1/run-input/x /api//v1/run-input /api/v1/run%2Dinput; do
+            c=$(code -X POST -H "x-brain-key: $OB1_SMOKE_KEY" -H 'content-type: application/json' -d '{}' "$B$p")
+            { [ "$c" = 404 ] && [ ! -s /tmp/api-body ]; } || { echo "$p through /api answered $c '$(head -c 120 /tmp/api-body)', not the proxy's bodiless 404" >&2; exit 1; }
+          done
+          c=$(code -X POST -H "x-brain-key: $OB1_SMOKE_KEY" -H 'content-type: application/json' -d '{}' "$B/api/v1/run-inputs")
+          { [ "$c" = 404 ] && [ "$(jq -r '.code // empty' /tmp/api-body 2>/dev/null)" = NO_ROUTE ]; } || { echo "/api/v1/run-inputs answered $c '$(head -c 120 /tmp/api-body)', not the REST core's NO_ROUTE: the rows above prove nothing" >&2; exit 1; }
           c=$(code -X POST -H "x-brain-key: $OB1_SMOKE_KEY" -H 'content-type: application/json' -d '{"limit":5}' "$B/api/v1/scans")
           if ! { [ "$c" = 202 ] && jq -e '.poll | startswith("/api/v1/jobs/")' /tmp/api-body >/dev/null; }; then echo "a scan through /api answered $c or a link without the prefix: $(head -c 200 /tmp/api-body)" >&2; exit 1; fi
           [ "$(code "$B/api/openapi.json")" = 200 ] || { echo "/api/openapi.json is not served through the overlay" >&2; exit 1; }
@@ -3453,6 +3479,11 @@ jobs:
           grep -qF 'a capture through the example webhook' <<<"$fetched" || { echo "the hook's thought is not on the brain: ${fetched:0:200}" >&2; exit 1; }
           c=$(post -d '{}' "$B/hooks/nothing/here")
           [ "$c" = 404 ] || { echo "a plugin the REST core does not serve answered $c through /hooks" >&2; exit 1; }
+          # The path is kept, so /hooks/v1/run-input reaches the REST core as itself: its NO_ROUTE, never the fetch of a
+          # run's input (SMD-5497). Until the fetch is served (SMD-5501) a /hooks that stripped its prefix would answer the
+          # same; check 28c holds that, and this row bites once the route is there.
+          c=$(post -d '{}' "$B/hooks/v1/run-input")
+          { [ "$c" = 404 ] && [ "$(jq -r '.code // empty' /tmp/hook-body 2>/dev/null)" = NO_ROUTE ]; } || { echo "/hooks/v1/run-input answered $c '$(head -c 120 /tmp/hook-body)' through /hooks, not the REST core's NO_ROUTE" >&2; exit 1; }
           c=$(code "$B/hooks/example/capture")
           [ "$c" = 405 ] || { echo "a GET of the webhook answered $c, not 405" >&2; exit 1; }
           unset OB1_PLUGINS OB1_PLUGIN_DB_PASSWORD OB1_HOOKS OB1_HOOK_SECRETS
@@ -4815,6 +4846,12 @@ jobs:
           c="$(curl -s --max-time 10 -o /tmp/edge-nokey.body -w '%{http_code}' -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d "$list" http://stable.localhost:8090/mcp || true)"
           if ! { [ "$c" = 200 ] && grep -qF -- '-32001' /tmp/edge-nokey.body && ! grep -qF '"search_thoughts"' /tmp/edge-nokey.body; }; then echo "a call with no key through the edge answered $c, not the server's refusal" >&2; exit 1; fi
           [ "$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' http://other.localhost:8090/health || true)" = 404 ] || { echo "an unknown host was not the edge's 404" >&2; exit 1; }
+          # The fetch of a run's input is left out at the edge (SMD-5497): its own 404, whose body is Traefik's, where
+          # a brain's proxy would answer its bodiless api-off.
+          for p in /api/v1/run-input /api/v1/run-input/x /api//v1/run-input /api/v1/run%2Dinput; do
+            c="$(curl -s --max-time 10 -o /tmp/edge-run-input.body -w '%{http_code}' -X POST -d '{}' "http://stable.localhost:8090$p" || true)"
+            { [ "$c" = 404 ] && grep -qx '404 page not found' /tmp/edge-run-input.body; } || { echo "$p through the edge answered $c '$(head -c 120 /tmp/edge-run-input.body)', not the edge's own 404" >&2; exit 1; }
+          done
           edge="$(docker ps -q --filter label=com.docker.compose.project=ob1-edge)"
           [ -n "$edge" ] || { echo "no edge container is running" >&2; exit 1; }
           [ "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$edge")" = host ] || { echo "the edge is not on the host's network" >&2; exit 1; }

@@ -32,6 +32,7 @@ import { MENTION_ROLES, MENTION_TYPES } from "./mentions.ts";
 import { REFUSAL_STATUS } from "./rest/app.ts";
 import { TOOL_NAMES } from "./tools.ts";
 import { AGENDA_TOP } from "./core/plan.ts";
+import { groundingEventOf } from "./core/writes.ts";
 import { INFER_PROMPT, INFER_PROMPT_VERSION } from "./priority-infer.ts";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { checkerOver, subjectHash, tokenSettings } from "./oauth-token.ts";
@@ -54,11 +55,13 @@ const { assert, report } = createAssert();
 // ── Stub only the model provider (stubFetch, as test-e2e-sql.ts's) ───────────
 const STUB_BASE = "https://stub.invalid/v1";
 let inferCalls = 0;
+// The embedding calls (SMD-1733 review pass 2): a refusal made before the model calls is seen to make none.
+let embedCalls = 0;
 const realFetch = stubFetch(STUB_BASE, {
   dim: EMBEDDING_DIM,
   axis: axisFor(["alpha", "beta", "gamma"]),
   answer: ({ path, body }) => {
-    if (path.endsWith("/embeddings")) return undefined;
+    if (path.endsWith("/embeddings")) { embedCalls++; return undefined; }
     // The priority inference's call (SMD-3670's [20]): a capture marked "[20]" whose text says "Urgent" reads High on it,
     // due "by Friday"; any other text reads nothing. Counted, so a capture with the knob off is seen to make none.
     if (body.messages?.[0]?.content === INFER_PROMPT) {
@@ -84,7 +87,7 @@ const KEYS = { writer: "writer-raw", reader: "reader-raw", hook: "hook-raw", gon
 // Both doors in one process, over the one process root (root.ts): one store. The MCP server is the REST core's
 // client (SMD-2287), so its reply is render.ts over the REST answer by construction; [2] holds both to a core of this
 // suite's own besides (`directly`).
-const { server: mcpServer, client: clientOf } = await bootBrain(assert, {
+const { server: mcpServer, client: clientOf, base: MCP_BASE } = await bootBrain(assert, {
   url: URL_, dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, provider: STUB_BASE,
   env: {
     OB1_STORE: undefined,
@@ -8884,6 +8887,31 @@ console.log("\n[46] The versions a capture read (SMD-5645 PR 1): capture_thought
         && mixedRead.entries?.find((e) => e.sourceId === b)?.set === null,
       `a caller's support record names a derived_from source in no set beside set 1: written, judged on set 1 alone, the consulted source listed in no set (${JSON.stringify([mixed.status, mixed.body.support, mixedRead.state, mixedRead.sets])})`);
 
+    // SMD-5645 PR 2 (Verify 1): the session-capture hook's own post, through this MCP server with its capture-only
+    // key, of a summary that read the review at its version now: the record is written at that version, and
+    // thought_impact reads the summary exact on the review, current; once the review is edited, earlier.
+    const { postCapture } = await import(new URL("../recipes/session-capture-hook/session-capture.mjs", import.meta.url).href) as
+      { postCapture: (cfg: { url: string; key: string }, payload: Record<string, unknown>) => Promise<{ id: string; note?: string }> };
+    const fpBNow = await fpOf(b);
+    const posted = await postCapture({ url: MCP_BASE, key: KEYS.hook }, { text: "[46] versions: the hook's session summary of the review", harness: "claude-code", derived_from: [b], derived_from_versions: { [b]: fpBNow } });
+    made.push(posted.id);
+    const impactOn = async () => ((await rest("GET", `/v1/thoughts/${b}/impact`, undefined, KEYS.reader)).body as { entries: { id: string; via: string; exact: boolean; version: string | null }[] }).entries.find((e) => e.id === posted.id);
+    const hookBefore = await impactOn();
+    await sql`UPDATE thoughts SET content = '[46] versions: the review of it, amended', content_fingerprint = content_fingerprint_of('[46] versions: the review of it, amended') WHERE id = ${b}::uuid`;
+    const hookAfter = await impactOn();
+    assert(typeof posted.id === "string" && !posted.note && (await recordOf(posted.id))?.entries[0]?.source_fingerprint === fpBNow
+        && hookBefore?.via === "support" && hookBefore.exact === true && hookBefore.version === "current" && hookAfter?.version === "earlier",
+      `the session-capture hook's post, its capture-only key and the versions it read: the summary's record is at that version, and thought_impact reads it exact on the review, current, then earlier once the review is edited (${JSON.stringify([posted.note ?? null, hookBefore, hookAfter?.version])})`);
+    // A summary whose sources printed no version: the hook sends the map empty, and the record names each source at its
+    // version now; a payload queued before the versions, with no map, writes none (review pass 2, cold read).
+    const fpBEdited = await fpOf(b);
+    const postedEmpty = await postCapture({ url: MCP_BASE, key: KEYS.hook }, { text: "[46] versions: the hook's summary that read no version", harness: "claude-code", derived_from: [b], derived_from_versions: {} });
+    const postedOld = await postCapture({ url: MCP_BASE, key: KEYS.hook }, { text: "[46] versions: the hook's summary queued before the versions", harness: "claude-code", derived_from: [b] });
+    made.push(postedEmpty.id, postedOld.id);
+    assert(!postedEmpty.note && (await recordOf(postedEmpty.id))?.entries[0]?.source_fingerprint === fpBEdited && fpBEdited !== fpBNow
+        && !postedOld.note && (await recordOf(postedOld.id)) === undefined,
+      `the hook's empty map writes the record, the source at its version now; a payload with no map writes none (${JSON.stringify([postedEmpty.note ?? null, (await recordOf(postedEmpty.id))?.entries[0]?.source_fingerprint === fpBEdited, await recordOf(postedOld.id)])})`);
+
     // Refused before anything is written: beside support; a name derived_from does not hold; a fingerprint not hex.
     const before = Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE '[46] versions: refused%'`)[0].n);
     const withSupport = await rest("POST", "/v1/thoughts", { content: "[46] versions: refused beside support", derived_from: [b], derived_from_versions: { [b]: fpB }, support: { entries: [{ source_id: b, relation: "supports", set: 1 }], coverage: "complete" } });
@@ -8903,6 +8931,219 @@ console.log("\n[46] The versions a capture read (SMD-5645 PR 1): capture_thought
       `refused before any write: beside support (with_support), a name derived_from does not hold (not_in_derived_from, the name said; a capture-only key's own argument, over MCP too), a fingerprint not hex (REFUSED_INPUT), and two versions of one source, by two cases of a name or two names of a thought (two_versions) (${JSON.stringify([withSupport.status, withSupport.body.reason, stray.body.reason, (strayMcp.sc as { code?: string }).code, badFp.status, after, twoCases.body.reason, twoNames.body.reason])})`);
   } finally {
     for (const id of made.reverse()) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+  }
+}
+
+console.log("\n[47] The valid window through both doors (SMD-2011 PR 2a, migration 183): a thought two newer thoughts supersede reads an open window until sleep's pass runs, then its window closed at the earlier one's start, closed by that one, where `supersededBy` names the newer; list_thoughts', search_thoughts', search_thoughts_keyword's and fetch's results and the validity read carry the same window; MCP's text says it on an `⚠ Expired` line and fetch's title marks it; an open window says nothing");
+{
+  type Win = { from: string | null; until: string | null; closedBy: string | null };
+  const ins = async (content: string, created: string, supersedes: string | null = null) =>
+    String((await sql`INSERT INTO thoughts (content, metadata, created_at, supersedes) VALUES (${content}, '{"c47": true}'::jsonb, ${created}::timestamptz, ${supersedes}::uuid) RETURNING id`)[0].id);
+  const drain = async () => { for (let i = 0; i < 20 && Number((await sql`SELECT (ob1_close_windows(10000)->>'queued')::int AS q`)[0].q) > 0; i++); };
+  let a = "", b = "", c = "";
+  try {
+    a = await ins("[47] window: the exporter ships on Friday", "2026-01-01T00:00:00Z");
+    b = await ins("[47] window: the exporter ships on Monday", "2026-02-01T00:00:00Z", a);
+    c = await ins("[47] window: the exporter shipped on Tuesday", "2026-03-01T00:00:00Z", a);
+    const winOf = async () => new Map((((await rest("GET", "/v1/thoughts?has_metadata=c47&limit=10", undefined, KEYS.reader)).body.thoughts ?? []) as { id: string; window?: Win | null; supersededBy?: string | null }[]).map((t) => [t.id, t]));
+    const lagging = (await winOf()).get(a);
+    await drain();
+    const listed = await winOf();
+    const CLOSED: Win = { from: "2026-01-01T00:00:00.000Z", until: "2026-02-01T00:00:00.000Z", closedBy: b };
+    const same = (w: unknown, x: unknown) => JSON.stringify(w) === JSON.stringify(x);
+    assert(lagging?.window?.until === null && lagging.supersededBy === c && same(listed.get(a)?.window, CLOSED) && listed.get(a)?.supersededBy === c
+        && same(listed.get(b)?.window, { from: "2026-02-01T00:00:00.000Z", until: null, closedBy: null }) && listed.get(c)?.window?.until === null,
+      `list_thoughts: an open window until the pass runs, then closed at the earlier superseder's start by that one, where supersededBy names the newer; the superseders open (${JSON.stringify([lagging?.window, listed.get(a)?.window, listed.get(a)?.supersededBy === c])})`);
+
+    // The other reads carry the same window, and the validity read beside its state.
+    const fetched = await rest("GET", `/v1/thoughts/${a}`, undefined, KEYS.reader);
+    const searched = await rest("POST", "/v1/search", { query: "\"the exporter ships on Friday\"", limit: 5 }, KEYS.reader);
+    const keyword = await rest("POST", "/v1/search/keyword", { query: "[47] window: the exporter ships on Friday", limit: 5 }, KEYS.reader);
+    const validity = await rest("GET", `/v1/validity?ids=${a}&ids=${b}`, undefined, KEYS.reader);
+    const sHit = ((searched.body.hits ?? []) as { id: string; window?: Win }[]).find((h) => h.id === a);
+    const kHit = ((keyword.body.hits ?? []) as { id: string; window?: Win }[]).find((h) => h.id === a);
+    const vs = (validity.body.thoughts ?? []) as { id: string; validity: { state: string; window?: Win } }[];
+    assert(fetched.status === 200 && same(fetched.body.window, CLOSED) && searched.status === 200 && same(sHit?.window, CLOSED) && keyword.status === 200 && same(kHit?.window, CLOSED)
+        && validity.status === 200 && same(vs[0]?.validity.window, CLOSED) && vs[0]?.validity.state === "superseded" && vs[1]?.validity.window?.until === null,
+      `fetch's, search_thoughts', search_thoughts_keyword's results and the validity read carry the same window, the read beside the state superseded (${fetched.status} ${searched.status} ${keyword.status} ${validity.status} ${JSON.stringify([fetched.body.window, sHit?.window, kHit?.window, vs[0]?.validity.window])})`);
+
+    // Over MCP: the Expired line after the Superseded line; fetch's title marks it; an open window says nothing.
+    const viaList = await mcp("list_thoughts", { has_metadata: "c47", limit: 10 }, KEYS.reader);
+    const viaFetch = await mcp("fetch", { id: a }, KEYS.reader);
+    const viaOpen = await mcp("fetch", { id: b }, KEYS.reader);
+    const fTitle = String((JSON.parse(viaFetch.text) as { title?: unknown }).title), oTitle = String((JSON.parse(viaOpen.text) as { title?: unknown }).title);
+    assert(!viaList.isError && viaList.text.includes(`⚠ Superseded by a newer thought — ID ${c}\n   ⚠ Expired 2026-02-01T00:00:00.000Z — closed by ${b}`) && (viaList.text.match(/⚠ Expired/g) ?? []).length === 1
+        && fTitle.startsWith("[expired 2026-02-01T00:00:00.000Z] ") && !oTitle.includes("[expired"),
+      `MCP: list_thoughts' Expired line after the Superseded line, one for the one closed window; fetch's title marks a closed window and not an open one (${viaList.text.split("\n").filter((l) => l.includes("⚠")).join(" | ")} ${fTitle.slice(0, 50)})`);
+  } finally {
+    for (const id of [c, b, a]) if (id) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+    await drain();
+  }
+}
+
+console.log("\n[48] The grounding rule through both doors (SMD-1733, migration 184): a write that declares its content inferred names what it was inferred from — cites, derived_from or a support record's sources but a contradicting one's — or is refused 422 UNGROUNDED, nothing written; allow_ungrounded lets it through, loudly; cites naming no thought refused CITES_MISSING by position, a bad one REFUSED_CITES_SHAPE; a capture-only key may declare stated, and is refused inferred, cites and the override (403 REFUSED_GROUNDING_SCOPE); the audit event keeps the stance and what the write rests on; an edit alike, a stance and cites alone recorded as a restatement; a write declaring nothing as before");
+{
+  type G = { stance: string; restsOn: number; ungrounded: boolean };
+  const ins = async (content: string) => String((await sql`INSERT INTO thoughts (content, metadata) VALUES (${content}, '{}'::jsonb) RETURNING id`)[0].id);
+  // Null for a reply that carried no id (a refusal where a write was expected): the row then fails by name, not the
+  // suite by a cast (review pass 1).
+  const lastEvent = async (id: string) => (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)
+    ? ((await sql`SELECT stance, cites::text[] AS cites FROM thought_audit WHERE thought_id = ${id}::uuid ORDER BY seq DESC LIMIT 1`)[0] ?? null) as { stance: string | null; cites: string[] | null } | null
+    : null);
+  const count = async (like: string) => Number((await sql`SELECT count(*)::int AS n FROM thoughts WHERE content LIKE ${like}`)[0].n);
+  const made: string[] = [];
+  try {
+    const a = await ins("[48] grounding: a log line read"), b = await ins("[48] grounding: a second observation");
+    made.push(a, b);
+
+    // Inferred with nothing under it: refused 422 UNGROUNDED through both doors, nothing written.
+    const bareRest = await rest("POST", "/v1/thoughts", { content: "[48] grounding: the flake is the cache", stance: "inferred" });
+    const bareMcp = await mcp("capture_thought", { content: "[48] grounding: the flake is the cache, over MCP", stance: "inferred" });
+    const contraRest = await rest("POST", "/v1/thoughts", { content: "[48] grounding: resting on a contradiction alone", stance: "inferred", support: { entries: [{ source_id: a, relation: "contradicts" }], coverage: "unknown" } });
+    assert(bareRest.status === 422 && bareRest.body.code === "UNGROUNDED" && bareRest.body.retryable === false
+        && bareMcp.isError && bareMcp.sc.code === "UNGROUNDED" && bareMcp.text.startsWith("Refused (UNGROUNDED): the capture declares its content `inferred` and names nothing it was inferred from (a thought's own id, and a contradicting source, ground nothing). Nothing was written.")
+        && contraRest.status === 422 && contraRest.body.code === "UNGROUNDED"
+        && await count("[48] grounding: the flake is the cache%") === 0 && await count("[48] grounding: resting on a contradiction alone") === 0,
+      `an inferred capture resting on nothing is refused 422 UNGROUNDED through both doors, a contradicting support source no ground, nothing written (${bareRest.status} ${String(bareRest.body.code)} ${contraRest.status}; ${bareMcp.text.slice(0, 120)})`);
+
+    // Grounded: cites (one by the client_key it keeps), derived_from, a support record's source — each lands, the audit
+    // event keeping the stance and every thought it rests on, the reply saying how many.
+    const keyed = String((await rest("POST", "/v1/thoughts", { content: "[48] grounding: a keyed source", client_key: "48000000-0000-4000-8000-0000000000a1" })).body.id);
+    made.push(keyed);
+    const viaCites = await rest("POST", "/v1/thoughts", { content: "[48] grounding: inferred from two", stance: "inferred", cites: [a.toUpperCase(), "48000000-0000-4000-8000-0000000000a1"] });
+    const viaDerived = await rest("POST", "/v1/thoughts", { content: "[48] grounding: a digest of one", stance: "inferred", derived_from: [b] });
+    const viaSupport = await mcp("capture_thought", { content: "[48] grounding: resting on a record", stance: "inferred", support: { entries: [{ source_id: a, relation: "supports", set: 1 }, { source_id: b, relation: "contradicts" }], coverage: "complete" } });
+    for (const r of [viaCites.body.id, viaDerived.body.id, viaSupport.sc.id]) if (typeof r === "string") made.push(r);
+    const [ec, ed, es] = [await lastEvent(String(viaCites.body.id)), await lastEvent(String(viaDerived.body.id)), await lastEvent(String(viaSupport.sc.id))];
+    assert(viaCites.status === 201 && same(viaCites.body.grounding, { stance: "inferred", restsOn: 2, ungrounded: false }) && ec?.stance === "inferred" && same(ec.cites, [a, keyed].sort())
+        && viaDerived.status === 201 && (viaDerived.body.grounding as G | undefined)?.restsOn === 1 && same(ed?.cites, [b])
+        && !viaSupport.isError && (viaSupport.sc?.grounding as G | undefined)?.restsOn === 1 && same(es?.cites, [a]) && viaSupport.text.includes("\nDeclared inferred, citing 1 thought."),
+      `cites (one named by its client_key, one in capitals), derived_from and a support record's non-contradicting source each ground an inferred capture; the audit event keeps the stance and what it rests on; the reply counts it (${JSON.stringify(viaCites.body.grounding)} ${JSON.stringify(ec)} ${JSON.stringify(es)})`);
+
+    // The override: lands, loudly — the reply says so and the audit event reads inferred with no cites.
+    const overRest = await rest("POST", "/v1/thoughts", { content: "[48] grounding: from a page outside the brain", stance: "inferred", allow_ungrounded: true });
+    const overMcp = await mcp("capture_thought", { content: "[48] grounding: from a page outside the brain, over MCP", stance: "inferred", allow_ungrounded: true });
+    for (const r of [overRest.body.id, overMcp.sc.id]) if (typeof r === "string") made.push(r);
+    const eo = await lastEvent(String(overRest.body.id));
+    assert(overRest.status === 201 && same(overRest.body.grounding, { stance: "inferred", restsOn: 0, ungrounded: true }) && eo?.stance === "inferred" && eo.cites === null
+        && !overMcp.isError && overMcp.text.includes("\nNote: Declared inferred, citing no thought in the brain — let through by allow_ungrounded, and recorded so."),
+      `allow_ungrounded lets an inferred capture with nothing under it land: the reply says so, loudly, and its audit event reads inferred with no cites (${JSON.stringify(overRest.body.grounding)} ${JSON.stringify(eo)})`);
+
+    // cites naming no thought, and one that is no id: refused before anything is written.
+    const ghost = await ins("[48] grounding: deleted before it is cited");
+    await sql`DELETE FROM thoughts WHERE id = ${ghost}::uuid`;
+    const missing = await rest("POST", "/v1/thoughts", { content: "[48] grounding: citing a ghost", stance: "inferred", cites: [a, ghost] });
+    const missingMcp = await mcp("capture_thought", { content: "[48] grounding: citing a ghost", stance: "inferred", cites: [a, ghost] });
+    const shape = await rest("POST", "/v1/thoughts", { content: "[48] grounding: citing a word", stance: "inferred", cites: ["cache"] });
+    assert(missing.status === 422 && missing.body.code === "CITES_MISSING" && same(missing.body.positions, [1])
+        && missingMcp.isError && missingMcp.text.startsWith(`Refused: cites[1] (${ghost}) names no thought. Nothing was written.`)
+        && shape.status === 400 && shape.body.code === "REFUSED_CITES_SHAPE" && await count("[48] grounding: citing a%") === 0,
+      `cites naming no thought is refused 422 CITES_MISSING by position, one that is no id 400 REFUSED_CITES_SHAPE, nothing written (${missing.status} ${JSON.stringify(missing.body.positions)} ${shape.status}; ${missingMcp.text.slice(0, 100)})`);
+
+    // A capture-only key: stated lands; inferred, cites and the override are refused by scope, nothing written.
+    const hookStated = await rest("POST", "/v1/thoughts", { content: "[48] grounding: a hook's stated summary", stance: "stated" }, KEYS.hook);
+    if (typeof hookStated.body.id === "string") made.push(hookStated.body.id);
+    const hookInferred = await rest("POST", "/v1/thoughts", { content: "[48] grounding: a hook's inference", stance: "inferred", cites: [a] }, KEYS.hook);
+    const hookCites = await mcp("capture_thought", { content: "[48] grounding: a hook's cites", cites: [a] }, KEYS.hook);
+    const hookAllow = await rest("POST", "/v1/thoughts", { content: "[48] grounding: a hook's override", stance: "stated", allow_ungrounded: true }, KEYS.hook);
+    // Review pass 3: the two doors answer a capture-only key alike, and what declares nothing — an empty cites, the
+    // override false — is no refusal for it.
+    const hookMcp = await mcp("capture_thought", { content: "[48] grounding: a hook's stated note over MCP", stance: "stated" }, KEYS.hook);
+    const hookEmpty = await rest("POST", "/v1/thoughts", { content: "[48] grounding: a hook's empty cites", stance: "stated", cites: [], allow_ungrounded: false }, KEYS.hook);
+    for (const r of [hookMcp.sc?.id, hookEmpty.body.id]) if (typeof r === "string") made.push(r);
+    assert(hookStated.status === 201 && (await lastEvent(String(hookStated.body.id)))?.stance === "stated"
+        && hookInferred.status === 403 && hookInferred.body.code === "REFUSED_GROUNDING_SCOPE" && hookInferred.body.argument === "stance"
+        && hookCites.isError && hookCites.sc.code === "REFUSED_GROUNDING_SCOPE" && hookCites.sc.argument === "cites"
+        && hookAllow.status === 403 && hookAllow.body.argument === "allow_ungrounded"
+        && same(hookStated.body.grounding, { stance: "stated", restsOn: 0, ungrounded: false }) && same(hookMcp.sc?.grounding, hookStated.body.grounding) && hookMcp.text.includes("\nDeclared stated.")
+        && hookEmpty.status === 201 && await count("[48] grounding: a hook's %") === 3,
+      `a capture-only key may declare stated; inferred, cites and the override are refused 403 REFUSED_GROUNDING_SCOPE, naming the argument, nothing written (${hookStated.status} ${hookInferred.status} ${String(hookCites.sc.argument)} ${hookAllow.status})`);
+
+    // A capture declaring nothing: as before, no stance on its event.
+    const plain = await rest("POST", "/v1/thoughts", { content: "[48] grounding: a note declaring nothing" });
+    if (typeof plain.body.id === "string") made.push(plain.body.id);
+    assert(plain.status === 201 && !("grounding" in plain.body) && (await lastEvent(String(plain.body.id)))?.stance === null,
+      `a capture declaring no stance writes as before: no grounding in the reply, no stance on its event (${plain.status})`);
+
+    // An edit: inferred with nothing under it refused, the text kept; a stance and cites alone is a restatement, recorded.
+    const note = await ins("[48] grounding: a note an edit restates");
+    made.push(note);
+    const events = async () => Number((await sql`SELECT count(*)::int AS n FROM thought_audit WHERE thought_id = ${note}::uuid`)[0].n);
+    const before = await events();
+    const editBare = await rest("PATCH", `/v1/thoughts/${note}`, { content: "[48] grounding: a note, now a conclusion", stance: "inferred" });
+    const kept = String((await sql`SELECT content FROM thoughts WHERE id = ${note}::uuid`)[0].content);
+    const restate = await mcp("update_thought", { id: note, stance: "inferred", cites: [b] });
+    const er = await lastEvent(note);
+    const nothing = await rest("PATCH", `/v1/thoughts/${note}`, { allow_ungrounded: true });
+    assert(editBare.status === 422 && editBare.body.code === "UNGROUNDED" && kept === "[48] grounding: a note an edit restates"
+        && !restate.isError && (restate.sc.grounding as G)?.restsOn === 1 && restate.text.startsWith(`Updated ${note} (declared inferred, citing 1 thought).`)
+        && await events() === before + 1 && er?.stance === "inferred" && same(er.cites, [b])
+        && nothing.status === 400 && nothing.body.code === "REFUSED_NOTHING_TO_UPDATE",
+      `an inferred edit with nothing under it is refused UNGROUNDED, the text kept; a stance and cites alone record the restatement, one audit event with both; the override alone is nothing to update (${editBare.status} ${restate.text.slice(0, 90)} ${JSON.stringify(er)} ${nothing.status})`);
+
+    // Review pass 1: an edit's own thought is no ground of its own; cites with no stance are recorded and said; an empty
+    // cites declares nothing; an inferred capture's derived_from naming no thought is refused by position before the
+    // model calls.
+    const selfCite = await rest("PATCH", `/v1/thoughts/${note}`, { stance: "inferred", cites: [note] });
+    const citesAlone = await mcp("update_thought", { id: note, cites: [a] });
+    const ca = await lastEvent(note);
+    const emptyCites = await rest("PATCH", `/v1/thoughts/${note}`, { cites: [] });
+    const gone = await ins("[48] grounding: a source deleted before the digest");
+    await sql`DELETE FROM thoughts WHERE id = ${gone}::uuid`;
+    const embedsBefore = embedCalls;
+    const derivedGone = await rest("POST", "/v1/thoughts", { content: "[48] grounding: a digest of a ghost", stance: "inferred", derived_from: [a, gone] });
+    const embedsSpent = embedCalls - embedsBefore;
+    assert(selfCite.status === 422 && selfCite.body.code === "UNGROUNDED"
+        && !citesAlone.isError && same(citesAlone.sc.grounding, { stance: null, restsOn: 1, ungrounded: false }) && citesAlone.text.startsWith(`Updated ${note} (declared citing 1 thought).`) && ca?.stance === null && same(ca.cites, [a])
+        && emptyCites.status === 400 && emptyCites.body.code === "REFUSED_NOTHING_TO_UPDATE"
+        && derivedGone.status === 422 && derivedGone.body.code === "DERIVED_FROM_MISSING" && same(derivedGone.body.positions, [1]) && embedsSpent === 0 && await count("[48] grounding: a digest of a ghost") === 0,
+      `an edit citing itself rests on nothing (UNGROUNDED); cites with no stance are recorded and said; an empty cites is nothing to update; an inferred digest whose derived_from names a deleted thought is refused DERIVED_FROM_MISSING by position, before any embedding call (${embedsSpent} made; ${selfCite.status} ${citesAlone.text.slice(0, 80)} ${emptyCites.status} ${derivedGone.status} ${JSON.stringify(derivedGone.body.positions)})`);
+
+    // Review pass 1, run-it: a stance with a support record and nothing else is an edit (not the record alone), held to
+    // the rule; a re-capture citing its own thought rests on nothing; a support record naming no thought, alone, is
+    // refused UNGROUNDED naming its sources.
+    const withRecord = await rest("PATCH", `/v1/thoughts/${note}`, { stance: "inferred", support: { entries: [{ source_id: a, relation: "supports", set: 1 }], coverage: "unknown" } });
+    const wr = await lastEvent(note);
+    const contraOnly = await rest("PATCH", `/v1/thoughts/${note}`, { stance: "inferred", support: { entries: [{ source_id: b, relation: "contradicts" }], coverage: "unknown" } });
+    const selfRecapture = await rest("POST", "/v1/thoughts", { content: "[48] grounding: a keyed source", stance: "inferred", cites: ["48000000-0000-4000-8000-0000000000a1"] });
+    const recordGhost = await rest("POST", "/v1/thoughts", { content: "[48] grounding: resting on a ghost's record", stance: "inferred", support: { entries: [{ source_id: gone, relation: "supports", set: 1 }], coverage: "unknown" } });
+    assert(withRecord.status === 200 && !withRecord.body.supportOnly && same(withRecord.body.grounding, { stance: "inferred", restsOn: 1, ungrounded: false }) && wr?.stance === "inferred" && same(wr.cites, [a])
+        && (withRecord.body.support as { ok?: boolean })?.ok === true
+        && contraOnly.status === 422 && contraOnly.body.code === "UNGROUNDED"
+        && selfRecapture.status === 422 && selfRecapture.body.code === "UNGROUNDED"
+        && recordGhost.status === 422 && recordGhost.body.code === "UNGROUNDED" && same(recordGhost.body.sourcesMissing, [gone]) && await count("[48] grounding: resting on a ghost's record") === 0,
+      `a stance and a support record alone record the edit, its event grounded on the record's source; a contradicting source alone is refused; a re-capture citing its own thought (by its client_key) rests on nothing; a record naming no thought is refused UNGROUNDED, naming it (${withRecord.status} ${JSON.stringify(wr)} ${contraOnly.status} ${selfRecapture.status} ${recordGhost.status} ${JSON.stringify(recordGhost.body.sourcesMissing)})`);
+
+    // Review pass 2: the event carries the override only as the caller sent it, so the database's rule checks on its own;
+    // an inferred edit of a thought that is not there is refused NOT_FOUND, not told to cite.
+    const shapes = [groundingEventOf({ stance: "inferred" }, [a]), groundingEventOf({ stance: "inferred", allow_ungrounded: true }, []), groundingEventOf({ stance: "stated", allow_ungrounded: false }, [])];
+    const ghostEdit = await rest("PATCH", "/v1/thoughts/48000000-0000-4000-8000-0000000000ff", { stance: "inferred" });
+    const onlySelf = await rest("PATCH", `/v1/thoughts/${note}`, { cites: [note] });
+    const statedAgain = await rest("POST", "/v1/thoughts", { content: "[48] grounding: a keyed source", stance: "stated", derived_from: [gone] });
+    const plainAgain = await rest("POST", "/v1/thoughts", { content: "[48] grounding: a keyed source", derived_from: [gone] });
+    assert(same(shapes, [{ stance: "inferred", cites: [a] }, { stance: "inferred", allow_ungrounded: true }, { stance: "stated" }])
+        && ghostEdit.status === 404 && ghostEdit.body.code === "NOT_FOUND"
+        && onlySelf.status === 400 && onlySelf.body.code === "REFUSED_NOTHING_TO_UPDATE"
+        && statedAgain.status === plainAgain.status && statedAgain.body.code === plainAgain.body.code && same(statedAgain.body.positions, plainAgain.body.positions),
+      `the event carries the override only where the caller sent it; an inferred edit of no thought is refused NOT_FOUND; cites naming only the edit's own thought are nothing to update; a stated re-capture whose derived_from names a deleted thought is answered as one declaring nothing is (${JSON.stringify(shapes)} ${ghostEdit.status} ${String(ghostEdit.body.code)} ${onlySelf.status} ${statedAgain.status}/${plainAgain.status} ${String(statedAgain.body.code)}/${String(plainAgain.body.code)})`);
+
+    // Review pass 4 (a mutant sweep): an edit's cites by client_key and its shape check, its MCP refusal text, a
+    // cites-only re-capture citing its own thought, and the cap.
+    const editByKey = await rest("PATCH", `/v1/thoughts/${note}`, { stance: "inferred", cites: ["48000000-0000-4000-8000-0000000000A1"] });
+    const ebk = await lastEvent(note);
+    const editShape = await rest("PATCH", `/v1/thoughts/${note}`, { stance: "inferred", cites: ["cache"] });
+    const editMcp = await mcp("update_thought", { id: note, stance: "inferred" });
+    const selfCitesOnly = await rest("POST", "/v1/thoughts", { content: "[48] grounding: a keyed source", cites: ["48000000-0000-4000-8000-0000000000a1"] });
+    const overCap = await rest("POST", "/v1/thoughts", { content: "[48] grounding: past the cap", stance: "inferred", cites: Array.from({ length: 201 }, () => a) });
+    assert(editByKey.status === 200 && (editByKey.body.grounding as G | undefined)?.restsOn === 1 && same(ebk?.cites, [keyed])
+        && editShape.status === 400 && editShape.body.code === "REFUSED_CITES_SHAPE"
+        && editMcp.isError && editMcp.text.startsWith("Refused (UNGROUNDED): the edit declares its content `inferred` and names nothing it was inferred from") && editMcp.text.includes("Nothing was written; the thought keeps its text.") && editMcp.text.includes("in `cites` (or a support record),")
+        && selfCitesOnly.status === 201 && selfCitesOnly.body.existed === true && !("grounding" in selfCitesOnly.body)
+        && overCap.status === 400 && overCap.body.code === "REFUSED_INPUT",
+      `an edit's cites name a thought by its client_key (in capitals) and are shape-checked; an MCP edit's UNGROUNDED text names its own remedies; a re-capture whose cites name only its own thought declares nothing; 201 cites are past the cap (${editByKey.status} ${JSON.stringify(ebk)} ${editShape.status} ${selfCitesOnly.status} ${overCap.status}; ${editMcp.text.slice(0, 80)})`);
+  } finally {
+    for (const id of made) await sql`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+    await sql`DELETE FROM thoughts WHERE content LIKE '[48] grounding:%'`;
   }
 }
 
