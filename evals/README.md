@@ -5166,13 +5166,17 @@ $E --pin-values $D/run.jsonl
 * **One run, bound.** Before any round is drawn, the steps read only a run made by this tree's `priority-infer.ts`.
   From pilot round 1 on, they read only the run that round was drawn from, by its digest over every line's id, call
   and text, whatever the tree's inference becomes. The pin names that run inside the registered section
-  (`PINNED_RUN`: its source, its model with the reasoning setting, and its digest), and `--freeze` writes the fixture
-  once. So neither the guards nor the model, nor a second run of the same two, can be tuned or chosen on the labelled
+  (`PINNED_RUN`: its source, its model with the reasoning setting, its digest, and its inference's behaviour), and
+  `--freeze` writes the fixture once. So neither the guards nor the model, nor a second run of the same two, can be tuned or chosen on the labelled
   sample. The fixture records the source and its note the model.
-* **The verdict.** It gates only while the tree's `priority-infer.ts` is the pinned run's source, and only at both
-  pins: its own and SMD-3670's, whose draw, score, verdict and bar it borrows (every step checks SMD-3670's pin too).
-  Any edit to `priority-infer.ts` after the run, comments included, leaves the measurement standing and makes its
-  verdict gate nothing: merging a main that edits it mid-measurement costs the verdict, not the measurement.
+* **The verdict.** It gates only while the tree's inference behaves as the pinned run's did, and only at both pins:
+  its own and SMD-3670's, whose draw, score, verdict and bar it borrows (every step checks SMD-3670's pin too). The
+  behaviour is a fingerprint, registered with the rest (`behaviourDigest`): the prompt version, the request the
+  inference sends, and what it reads from each answer, and states for an agent and for an operator, over a set of
+  probes that takes each guard's shapes. A refactor that moves no request and no reading leaves the verdict standing
+  (the maintainer, 2026-12-23, after main's `isRecord` refactor of `priority-infer.ts` moved its byte hash); a change
+  the probes don't reach would too. `--pin-values` fingerprints the run's own source, found in this branch's history
+  by its hash and run from an archive of that commit.
 * **A pilot gates the pin.**
   - Each round is 5 calls and 5 others, by its number alone, less every earlier round's items and their successors.
     `--pilot` records it as drawn, with its run's source, model and digest, and prints its sheet only once that record

@@ -70,12 +70,13 @@
 
 import { SQL } from "bun";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAssert } from "../db/test-support.ts";
 import { resolveEmbedConfig, type EmbedEnv } from "../server-portable/embed.ts";
+import * as inferModule from "../server-portable/priority-infer.ts";
 import { forWriter, INFER_PROMPT_VERSION, INFERRED_CEILING, inferPriority, type Inferred } from "../server-portable/priority-infer.ts";
 import {
   BAR, CAPTURES_SQL, CEILING, CONVENTIONS, DRAW, LEVEL_WORDS, MIN_CALLS, callOf, dayOffset, drawSample, dueCategory, dueRead, fromFixture, isCall, kappa,
@@ -84,7 +85,7 @@ import {
 } from "./inferred-priority.ts";
 import {
   CAPTURES_SQL_V2, CONVENTIONS_V2, DRAW_V2, DUE_LIST_BOUND, FRAME_MARK, PILOT, PILOT_DIGEST, SEEN_DIGEST, conventionsDigest, conventionsIn, conventionsStamp, digest16, dueReadBounded,
-  barredConventions, fromDigits, frozen, idsDigest, PINNED_RUN, pilotGate, runDigest, pilotIds, pilotProblems, pilotSeed, registrationHashV2, seenOrAfter, toDigits,
+  barredConventions, behaviourDigest, fromDigits, frozen, idsDigest, PINNED_RUN, pilotGate, runDigest, pilotIds, pilotProblems, pilotSeed, registrationHashV2, seenOrAfter, toDigits,
   type PilotFixture, type PilotRound,
 } from "./inferred-priority-v2.ts";
 
@@ -542,7 +543,7 @@ export function boundRunProblems(lines: readonly RunLine[], p: PilotFixture): st
 }
 
 /** A run that is not the pinned one (PINNED_RUN): another source, model or digest, or no pinned run at all. */
-export function pinnedRunProblems(lines: readonly RunLine[], pinned: { source: string; model: string; digest: string } | null): string[] {
+export function pinnedRunProblems(lines: readonly RunLine[], pinned: { source: string; model: string; digest: string; behaviour: string } | null): string[] {
   if (pinned === null) return ["PINNED_RUN is not set: the pin names the run it reads"];
   const other = lines.find((l) => l.infer_hash !== pinned.source || l.model !== pinned.model);
   if (other) return [`the run holds lines of source ${other.infer_hash ?? "unrecorded"} and model ${other.model ?? "unrecorded"}, not the pinned run's ${pinned.source} and ${pinned.model}`];
@@ -556,7 +557,7 @@ export function pinnedRunProblems(lines: readonly RunLine[], pinned: { source: s
  * (`digest`) that is not the record's items, or, with `pinned`, a round drawn from another run than the pinned one.
  * Empty when the pin may be made (with `digest` the record's) or holds.
  */
-export function pinProblems(p: PilotFixture | null, conventions: string, digest: string | null, pinned: { source: string; model: string; digest: string } | null = null): string[] {
+export function pinProblems(p: PilotFixture | null, conventions: string, digest: string | null, pinned: { source: string; model: string; digest: string; behaviour: string } | null = null): string[] {
   if (p === null || p.rounds.length === 0) return ["no pilot round yet: --pilot, label, --pilot-freeze"];
   const problems = pilotProblems(p), last = p.rounds.at(-1)!;
   if (pinned !== null) for (const r of p.rounds) {
@@ -576,7 +577,7 @@ export const borrowedProblem = (current: string = registrationHash()): string | 
   current === REGISTERED ? null : `SMD-3670's registered section, which SMD-4226 borrows (its draw, ceiling, score, verdict and bar), is ${current}, not the pinned ${REGISTERED}`;
 
 /** Refuse a step that reads the registration once it is not the pinned one, and SMD-4226's before its pilot allows the pin. */
-function refuseUnpinned(m: Measure, step: string, pinned: { source: string; model: string; digest: string } | null = PINNED_RUN, pilotRecord: PilotFixture | null = readPilot()): void {
+function refuseUnpinned(m: Measure, step: string, pinned: { source: string; model: string; digest: string; behaviour: string } | null = PINNED_RUN, pilotRecord: PilotFixture | null = readPilot()): void {
   if (m.key === "smd-4226" && borrowedProblem()) throw new Error(borrowedProblem()!);
   if (m.registered === null) throw new Error(`${m.key}'s registration is not pinned yet: ${step} only after the pin`);
   if (m.hash() !== m.registered) throw new Error(`the registration is ${m.hash()}, not the pinned ${m.registered}: ${step} only at the pinned registration`);
@@ -805,16 +806,21 @@ function labelsOf(lines: readonly RunLine[], picked: readonly { id: string }[], 
 // ── --pin-values (SMD-4226) ───────────────────────────────────────────────────
 
 /**
- * The pin's values from the pilot record and the run: PILOT_DIGEST, PINNED_RUN, and the REGISTERED_V2 the rules file
- * hashes to once both are set in `rulesText`, with what would still refuse the pin. Pure (review pass 4).
+ * The pin's values from the pilot record and the run: PILOT_DIGEST, PINNED_RUN (with `behaviour`, the behaviourDigest
+ * of the source the run was made with), and the REGISTERED_V2 the rules file hashes to once both are set in
+ * `rulesText`, with what would still refuse the pin. Pure (review pass 4).
  */
-export function pinValues(rulesText: string, p: PilotFixture | null, lines: readonly RunLine[], conventions: string): {
-  pilotDigest: string; pinned: { source: string; model: string; digest: string } | null; registered: string | null; problems: string[];
+export function pinValues(rulesText: string, p: PilotFixture | null, lines: readonly RunLine[], conventions: string, behaviour: string | null): {
+  pilotDigest: string; pinned: { source: string; model: string; digest: string; behaviour: string } | null; registered: string | null; problems: string[];
 } {
   const pilotDigest = idsDigest(pilotIds(p)), first = lines[0];
-  const pinned = first?.infer_hash && first.model ? { source: first.infer_hash, model: first.model, digest: runDigest(lines) } : null;
-  const problems = [...(pinned ? [] : ["the run's first line records no source or model"]), ...pinProblems(p, conventions, pilotDigest, pinned)];
-  const from = "export const PILOT_DIGEST: string | null = null;", fromRun = "export const PINNED_RUN: { source: string; model: string; digest: string } | null = null;";
+  const pinned = first?.infer_hash && first.model && behaviour ? { source: first.infer_hash, model: first.model, digest: runDigest(lines), behaviour } : null;
+  const problems = [
+    ...(first?.infer_hash && first.model ? [] : ["the run's first line records no source or model"]),
+    ...(behaviour ? [] : ["the run's source was not found in this branch's history, so its behaviour is unknown"]),
+    ...pinProblems(p, conventions, pilotDigest, pinned),
+  ];
+  const from = "export const PILOT_DIGEST: string | null = null;", fromRun = "export const PINNED_RUN: { source: string; model: string; digest: string; behaviour: string } | null = null;";
   if (!rulesText.includes(from) || !rulesText.includes(fromRun)) problems.push("inferred-priority-v2.ts no longer holds the unpinned PILOT_DIGEST and PINNED_RUN lines");
   const registered = problems.length || !pinned ? null : registrationHashV2(rulesText
     .replace(from, pilotDigestLine(pilotDigest))
@@ -823,8 +829,39 @@ export function pinValues(rulesText: string, p: PilotFixture | null, lines: read
 }
 
 /** The PINNED_RUN line the pin sets, exactly as --pin-values prints it and pinValues hashes it. */
-export const pinnedRunLine = (pinned: { source: string; model: string; digest: string }): string =>
-  `export const PINNED_RUN: { source: string; model: string; digest: string } | null = { source: ${JSON.stringify(pinned.source)}, model: ${JSON.stringify(pinned.model)}, digest: ${JSON.stringify(pinned.digest)} };`;
+export const pinnedRunLine = (pinned: { source: string; model: string; digest: string; behaviour: string }): string =>
+  `export const PINNED_RUN: { source: string; model: string; digest: string; behaviour: string } | null = { source: ${JSON.stringify(pinned.source)}, model: ${JSON.stringify(pinned.model)}, digest: ${JSON.stringify(pinned.digest)}, behaviour: ${JSON.stringify(pinned.behaviour)} };`;
+
+/** This tree's inference's behaviour (behaviourDigest over priority-infer.ts as it stands). */
+export const treeBehaviour = (): string => behaviourDigest(inferModule);
+
+/**
+ * The behaviour of the inference a run was made with: the commit in HEAD's history whose priority-infer.ts is that
+ * source, its server-portable and db archived to a scratch directory outside the repo and fingerprinted there. Null
+ * when no commit holds the source.
+ */
+export async function behaviourAtSource(source: string): Promise<string | null> {
+  const git = (...a: string[]) => {
+    const r = Bun.spawnSync(["git", ...a], { cwd: REPO });
+    if (r.exitCode !== 0) throw new Error(`git ${a[0]} failed: ${r.stderr.toString().trim()}`);
+    return r.stdout.toString();
+  };
+  if (source === inferHash()) return treeBehaviour();
+  const commit = git("log", "--format=%H", "--", "server-portable/priority-infer.ts").trim().split("\n").find((c) =>
+    createHash("sha256").update(git("show", `${c}:server-portable/priority-infer.ts`).replace(/\r\n/g, "\n")).digest("hex").slice(0, 12) === source);
+  if (!commit) return null;
+  const dir = mkdtempSync(join(tmpdir(), "smd-4226-source-"));
+  try {
+    const archive = Bun.spawnSync(["git", "archive", commit, "server-portable", "db"], { cwd: REPO });
+    if (archive.exitCode !== 0) throw new Error(`git archive failed: ${archive.stderr.toString().trim()}`);
+    const tar = Bun.spawnSync(["tar", "-x", "-C", dir], { stdin: archive.stdout });
+    if (tar.exitCode !== 0) throw new Error(`tar failed: ${tar.stderr.toString().trim()}`);
+    for (const d of ["server-portable", "db"]) symlinkSync(join(REPO, d, "node_modules"), join(dir, d, "node_modules"));
+    return behaviourDigest(await import(join(dir, "server-portable", "priority-infer.ts")));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 /** The PILOT_DIGEST line the pin sets, exactly as --pin-values prints it and pinValues hashes it. */
 const pilotDigestLine = (digest: string): string => `export const PILOT_DIGEST: string | null = ${JSON.stringify(digest)};`;
@@ -867,7 +904,7 @@ const pct = (s: Share) => (s.share === null ? `— (0)` : `${s.share.toFixed(3)}
  * so the self-check reads them. SMD-4226's adds the due precision on labels listing at most DUE_LIST_BOUND days.
  */
 export function reportLines(
-  f: Fixture, current?: string, m: Measure = M3670, source: string = inferHash(), borrowed: string = registrationHash(), pinnedSource: string | null = PINNED_RUN?.source ?? null,
+  f: Fixture, current?: string, m: Measure = M3670, behaviour: string = treeBehaviour(), borrowed: string = registrationHash(), pinnedRun: { source: string; model: string; digest: string; behaviour: string } | null = PINNED_RUN,
 ): string[] {
   const cur = current ?? m.hash();
   const { items, problems } = fromFixture(f);
@@ -882,7 +919,9 @@ export function reportLines(
   const registered = f.registration.map((d) => d.toString(16)).join("");
   const pinned = m.registered !== null && registered === m.registered && cur === m.registered && (m.key !== "smd-4226" || borrowed === REGISTERED);
   const measuredSource = f.infer_source ? fromDigits(f.infer_source) : null;
-  const sameSource = m.key !== "smd-4226" || (measuredSource === source && measuredSource === pinnedSource);
+  // SMD-4226's verdict gates while the fixture is the pinned run's and the tree's inference behaves as that run's did:
+  // a change that moves no request and no reading on the registered probes leaves it (the maintainer, 2026-12-23).
+  const sameSource = m.key !== "smd-4226" || (pinnedRun !== null && measuredSource === pinnedRun.source && behaviour === pinnedRun.behaviour);
   const shipped = f.prompt_version === INFER_PROMPT_VERSION && sameSource;
   const outcome = v.passes ? "PASSES" : `FAILS — ${v.failures.join("; ")}`;
   const dueCalls = items.filter((i) => i.stratum === "call" && i.call.due !== null);
@@ -904,7 +943,9 @@ export function reportLines(
       : shipped
         ? `verdict: ${v.passes ? "PASSES — count_inferred may be turned on" : outcome}`
         : !sameSource
-          ? `verdict on inference source ${measuredSource ?? "unrecorded"}, not both this tree's ${source} and the pinned run's ${pinnedSource ?? "unset"}, so it gates nothing: ${outcome}`
+          ? measuredSource !== (pinnedRun?.source ?? null)
+            ? `verdict on inference source ${measuredSource ?? "unrecorded"}, not the pinned run's ${pinnedRun?.source ?? "unset"}, so it gates nothing: ${outcome}`
+            : `verdict on an inference that behaved as ${pinnedRun!.behaviour}; this tree's behaves as ${behaviour}, so it gates nothing: ${outcome}`
           : `verdict on prompt v${f.prompt_version}, not the shipped v${INFER_PROMPT_VERSION}, so it gates nothing: ${outcome}`,
   ];
 }
@@ -1279,7 +1320,7 @@ function selfCheck(): void {
   assert(REGISTERED_V2 !== null || /not pinned yet: a sheet is drawn only after the pin/.test(refusal(M4226)), "SMD-4226's draw is refused before its pin");
   assert(/not the pinned ffff/.test(refusal({ ...pinnedCopy, registered: "ffff" })) && refusal(M3670) === "", "a draw is refused at another registration; SMD-3670's at its own is taken");
   assert(PINNED_RUN !== null || /PINNED_RUN is not set/.test(refusal(pinnedCopy)), "SMD-4226's draw at its registration is refused until the pin names its run");
-  const treeRun = { source: inferHash(), model: "m@x t=0", digest: "0".repeat(16) };
+  const treeRun = { source: inferHash(), model: "m@x t=0", digest: "0".repeat(16), behaviour: "b".repeat(16) };
   assert(/no pilot round yet/.test(refusal(pinnedCopy, treeRun, null)) && /no pilot round yet/.test(refusal(pinnedCopy, { ...treeRun, source: "000000000000" }, null)),
     "at its registration, SMD-4226's draw is refused without a pilot that allows the pin, whatever the tree's inference (the verdict says whether it gates)");
 
@@ -1310,6 +1351,25 @@ function selfCheck(): void {
       && runLineOf(textAt, null, 5, "m", "h").ancestors === undefined, "a run line records its text's digest, and its thought's ancestors when listed");
   assert(borrowedProblem() === null && /SMD-3670's registered section, which SMD-4226 borrows .* is ffff, not the pinned/.test(borrowedProblem("ffff") ?? ""), "SMD-4226's steps check the section they borrow");
 
+  // The inference's behaviour (the maintainer, 2026-12-23).
+  const legacy = { ...inferModule } as Record<string, unknown>;
+  delete legacy.inferRequest;
+  assert(treeBehaviour() === behaviourDigest(legacy as never) && /^[0-9a-f]{16}$/.test(treeBehaviour()),
+    "a source without inferRequest is fingerprinted by the same request, built field for field: a refactor of how it is built moves nothing");
+  const wrapped = { ...inferModule, readAnswer: (a: unknown, t: string, d: string) => inferModule.readAnswer(a, t, d) };
+  assert(behaviourDigest(wrapped as never) === treeBehaviour(), "a reading reached another way, the same on every probe, leaves the behaviour");
+  const shifted = (over: Record<string, unknown>) => behaviourDigest({ ...inferModule, ...over } as never);
+  assert(behaviourDigest({ ...legacy, INFER_PROMPT: inferModule.INFER_PROMPT + " " } as never) !== treeBehaviour() && shifted({ INFER_PROMPT_VERSION: 3 }) !== treeBehaviour()
+      && shifted({ inferRequest: (t: string, d: string, c: never) => ({ ...(inferModule.inferRequest(t, d, c) as object), temperature: 0.1 }) }) !== treeBehaviour(),
+    "a moved prompt, version or request field moves the behaviour");
+  assert(shifted({ readAnswer: (a: unknown, t: string, d: string) => ({ ...inferModule.readAnswer(a, t, d), level: null }) }) !== treeBehaviour()
+      && shifted({ forWriter: (i: never) => i }) !== treeBehaviour(), "a moved reading or writer rule moves the behaviour");
+  const cut = (pred: (r: { cited?: boolean; floored?: boolean }) => boolean) => shifted({ readAnswer: (a: unknown, t: string, d: string) => {
+    const r = inferModule.readAnswer(a, t, d) as { level: { cited?: boolean } | null; due: { floored?: boolean } | null };
+    return { level: r.level && pred(r.level) ? { ...r.level, cited: undefined } : r.level, due: r.due && pred(r.due) ? { ...r.due, floored: undefined } : r.due };
+  } });
+  assert(cut((x) => x.cited === true) !== treeBehaviour() && cut((x) => x.floored === true) !== treeBehaviour(), "the probes reach the cited-label and the floor guards");
+
   // The frame's ancestry, and a run repaired.
   assert(CAPTURES_SQL_V2.includes("'ancestors', (SELECT coalesce(json_agg(a.id)") && /WITH RECURSIVE a\(id, depth\)/.test(CAPTURES_SQL_V2), "the frame lists each row's ancestors through supersedes");
   const seenSet = new Set([id(7)]);
@@ -1324,7 +1384,7 @@ function selfCheck(): void {
   try { pruneRun([rlp(1, "a")], [{ id: id(1), text: "a" }], "src000000000", "other@x t=0"); } catch (e) { pruneRefusal = String(e); }
   assert(/not this run's src000000000 and other@x t=0: start a new run file/.test(pruneRefusal), "a run file of another model or source is refused, not appended to");
   const runA = [rlp(1, "a"), rlp(2, "b")], runB = [rlp(1, "a"), { ...rlp(2, "b"), call: C(3) }];
-  const pinA = { source: "src000000000", model: "m@x t=0", digest: runDigest(runA) };
+  const pinA = { source: "src000000000", model: "m@x t=0", digest: runDigest(runA), behaviour: "b".repeat(16) };
   assert(pinnedRunProblems(runA, pinA).length === 0 && /not the pinned run's/.test(pinnedRunProblems(runA, { ...pinA, model: "n@x t=0" })[0] ?? "")
       && /another run of the same source and model/.test(pinnedRunProblems(runB, pinA)[0] ?? "") && /PINNED_RUN is not set/.test(pinnedRunProblems(runA, null)[0] ?? ""),
     "after the pin only the pinned run is read: by source, model and digest, so a second run of the same two is refused");
@@ -1404,7 +1464,7 @@ function selfCheck(): void {
   assert(pinProblems(null, conventionsDigest(), null)[0].startsWith("no pilot round yet"), "no pin before a pilot");
   const srcRound = pilotRound(1, ids10(950).map((x, i) => ({ id: x, stratum: (i < 5 ? "call" : "other") as "call" | "other" })),
     new Map(ids10(950).map((x) => [x, L([])])), new Map(ids10(950).map((x) => [x, L([])])), conventionsDigest(), "5c0000000000", "m@x t=0 r={}", "0".repeat(16));
-  const runOK = { source: "5c0000000000", model: "m@x t=0 r={}", digest: "0".repeat(16) };
+  const runOK = { source: "5c0000000000", model: "m@x t=0 r={}", digest: "0".repeat(16), behaviour: "b".repeat(16) };
   assert(fromDigits(srcRound.infer_source ?? []) === "5c0000000000" && fromDigits(srcRound.infer_model ?? []) === digest16("m@x t=0 r={}")
       && pinProblems(rec([srcRound]), conventionsDigest(), digestOf(rec([srcRound])), runOK).length === 0
       && pinProblems(rec([srcRound]), conventionsDigest(), digestOf(rec([srcRound])), { ...runOK, source: "0e0000000000" }).some((p) => /drawn from a run of source 5c0000000000, not the pinned 0e0000000000/.test(p))
@@ -1476,18 +1536,20 @@ function selfCheck(): void {
   assert(/the population is empty \(0 lines read\)/.test(empty), "an empty population is refused");
   const line1 = { ...rl(1), infer_hash: "5c0000000000", model: "m@x t=0 r={\"reasoning_effort\":\"none\"}", text_digest: "t" };
   const passRound = pilotRound(1, pk(1300), new Map(ids10(1300).map((x) => [x, L([])])), new Map(ids10(1300).map((x) => [x, L([])])), cur, "5c0000000000", line1.model, runDigest([line1]));
-  const pv = pinValues(src2, rec([passRound]), [line1], cur);
+  const pv = pinValues(src2, rec([passRound]), [line1], cur, "c".repeat(16));
   const pasted = src2.replace("export const PILOT_DIGEST: string | null = null;", `export const PILOT_DIGEST: string | null = "${pv.pilotDigest}";`)
-    .replace("export const PINNED_RUN: { source: string; model: string; digest: string } | null = null;", pinnedRunLine(pv.pinned!));
+    .replace("export const PINNED_RUN: { source: string; model: string; digest: string; behaviour: string } | null = null;", pinnedRunLine(pv.pinned!));
   const expected = registrationHashV2(pasted);
-  assert(pinnedRunLine({ source: "s", model: 'a"b', digest: "d" }) === 'export const PINNED_RUN: { source: string; model: string; digest: string } | null = { source: "s", model: "a\\"b", digest: "d" };',
+  assert(pv.pinned?.behaviour === "c".repeat(16) && pinValues(src2, rec([passRound]), [line1], cur, null).problems.some((p) => /its behaviour is unknown/.test(p))
+      && pinValues(src2, rec([passRound]), [line1], cur, null).registered === null, "--pin-values pins the run's behaviour, and pins nothing without it");
+  assert(pinnedRunLine({ source: "s", model: 'a"b', digest: "d", behaviour: "e" }) === 'export const PINNED_RUN: { source: string; model: string; digest: string; behaviour: string } | null = { source: "s", model: "a\\"b", digest: "d", behaviour: "e" };',
     "the PINNED_RUN line escapes the model string's quotes, as a pasted line must");
   assert(REGISTERED_V2 !== null || (pv.problems.length === 0 && pv.pilotDigest === digestOf(rec([passRound])) && pv.registered === expected && pv.registered !== registrationHashV2()),
     "--pin-values gives the pilot digest, the pinned run and the registration they make");
-  assert(pinValues(src2, rec([passRound]), [{ ...line1, infer_hash: "0e0000000000" }], cur).problems.some((p) => /not the pinned 0e0000000000/.test(p))
-      && pinValues(src2, rec([passRound]), [{ ...line1, text_digest: "other" }], cur).problems.some((p) => /another run than the pinned/.test(p)),
+  assert(pinValues(src2, rec([passRound]), [{ ...line1, infer_hash: "0e0000000000" }], cur, "c".repeat(16)).problems.some((p) => /not the pinned 0e0000000000/.test(p))
+      && pinValues(src2, rec([passRound]), [{ ...line1, text_digest: "other" }], cur, "c".repeat(16)).problems.some((p) => /another run than the pinned/.test(p)),
     "--pin-values refuses a run other than the one the pilot was drawn from");
-  assert(pinValues(src2, rec([dr1]), [line1], cur).registered === null && pinValues(src2, rec([passRound]), [{ ...rl(1) }], cur).problems.some((p) => /records no source or model/.test(p)),
+  assert(pinValues(src2, rec([dr1]), [line1], cur, "c".repeat(16)).registered === null && pinValues(src2, rec([passRound]), [{ ...rl(1) }], cur, "c".repeat(16)).problems.some((p) => /records no source or model/.test(p)),
     "--pin-values gives no registration while the pin would be refused");
 
 
@@ -1542,13 +1604,14 @@ function selfCheck(): void {
   const pinnedM = { ...M4226, registered: "0123456789abcdef", hash: () => "0123456789abcdef" };
   const abc = "abcabcabcabc";
   const fx2s = { ...fx2, infer_source: toDigits(abc) };
-  assert(reportLines(fx2s, undefined, pinnedM, abc, registrationHash(), abc).at(-1)!.startsWith("verdict: ") && !reportLines(fx2).some((l) => l.includes("at most 2 days")), "a verdict at SMD-4226's own pin; SMD-3670's report has no bounded line");
-  assert(reportLines(fx2s, undefined, pinnedM, "def000000000", registrationHash(), abc).at(-1)!.startsWith(`verdict on inference source ${abc}, not both this tree's def000000000 and the pinned run's ${abc}, so it gates nothing`)
-      && reportLines(fx2, undefined, pinnedM, abc, registrationHash(), abc).at(-1)!.startsWith("verdict on inference source unrecorded"),
-    "SMD-4226's verdict gates nothing for an inference source other than the tree's, or none recorded");
-  assert(reportLines(fx2s, undefined, pinnedM, abc, registrationHash(), "def000000000").at(-1)!.includes("gates nothing")
-      && reportLines(fx2s, undefined, pinnedM, abc, registrationHash(), null).at(-1)!.includes("the pinned run's unset, so it gates nothing"),
-    "nor for a source other than the pinned run's, or with no run pinned: a guard tuned on the labelled sample and re-run gates nothing");
+  const beh = "d".repeat(16), runPin = { source: abc, model: "m", digest: "0".repeat(16), behaviour: beh };
+  assert(reportLines(fx2s, undefined, pinnedM, beh, registrationHash(), runPin).at(-1)!.startsWith("verdict: ") && !reportLines(fx2).some((l) => l.includes("at most 2 days")), "a verdict at SMD-4226's own pin; SMD-3670's report has no bounded line");
+  assert(reportLines(fx2s, undefined, pinnedM, "e".repeat(16), registrationHash(), runPin).at(-1)!.startsWith(`verdict on an inference that behaved as ${beh}; this tree's behaves as ${"e".repeat(16)}, so it gates nothing`),
+    "SMD-4226's verdict gates nothing once the tree's inference behaves otherwise than the pinned run's: a request or a reading moved");
+  assert(reportLines(fx2, undefined, pinnedM, beh, registrationHash(), runPin).at(-1)!.startsWith("verdict on inference source unrecorded, not the pinned run's")
+      && reportLines(fx2s, undefined, pinnedM, beh, registrationHash(), { ...runPin, source: "def000000000" }).at(-1)!.includes("gates nothing")
+      && reportLines(fx2s, undefined, pinnedM, beh, registrationHash(), null).at(-1)!.includes("the pinned run's unset, so it gates nothing"),
+    "nor for a fixture of another run than the pinned one, or none recorded, or with no run pinned");
   assert(reportLines(fx2s, undefined, pinnedM, abc, "ffffffffffffffff").at(-1)!.startsWith("no verdict: SMD-3670's registered section (its score, verdict and bar, which this measurement borrows) is ffffffffffffffff"),
     "no SMD-4226 verdict while the score, verdict and bar it borrows have moved");
   assert(reportLines(fx2s, undefined, M3670, "def000000000", "ffffffffffffffff").at(-1)!.startsWith("no verdict: the fixture was labelled under registration 0123456789abcdef"), "SMD-3670's report reads no inference source");
@@ -1613,7 +1676,9 @@ if (import.meta.main) {
     if (m.key !== "smd-4226") throw new Error("--measure smd-4226 --pin-values <run.jsonl>");
     if (borrowedProblem()) throw new Error(borrowedProblem()!);
     const lines = measuredLines(M4226, flag("pin-values")!, null);
-    const v = pinValues(readFileSync(join(HERE, "inferred-priority-v2.ts"), "utf8"), readPilot(), lines, conventionsDigest());
+    const behaviour = lines[0]?.infer_hash ? await behaviourAtSource(lines[0].infer_hash) : null;
+    const v = pinValues(readFileSync(join(HERE, "inferred-priority-v2.ts"), "utf8"), readPilot(), lines, conventionsDigest(), behaviour);
+    console.log(`the run's inference (source ${lines[0]?.infer_hash}) behaves as ${behaviour}; this tree's as ${treeBehaviour()}`);
     if (v.problems.length) throw new Error(v.problems.join("\n"));
     console.log("in inferred-priority-v2.ts, the two lines that read null:");
     console.log(pilotDigestLine(v.pilotDigest));

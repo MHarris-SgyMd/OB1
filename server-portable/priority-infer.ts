@@ -532,6 +532,21 @@ export const inferMessage = (text: string, captureDay: string) =>
   `Captured: ${captureDay} (${weekdayOf(captureDay).replace(/^./, (c) => c.toUpperCase())})\n\n${text}`;
 
 /**
+ * The chat request the inference sends for a text captured on `captureDay`: the metadata model, a JSON answer, its
+ * temperature and reasoning setting, the prompt and the message. SMD-4226's eval fingerprints it.
+ */
+export const inferRequest = (text: string, captureDay: string, cfg: Pick<EmbedConfig, "metadataModel" | "metadataTemperature" | "metadataReasoning">) => ({
+  model: cfg.metadataModel,
+  response_format: { type: "json_object" },
+  temperature: cfg.metadataTemperature,
+  ...cfg.metadataReasoning,
+  messages: [
+    { role: "system", content: INFER_PROMPT },
+    { role: "user", content: inferMessage(text, captureDay) },
+  ],
+});
+
+/**
  * The text's level and due day, read by the metadata model. Null when the call failed in any way the provider
  * answers (a refusal by the egress gate, an outage, a status, a body that is not JSON, an answer that is not): an
  * inference is never worth failing a capture for, and an empty one states nothing. The runtime's own error (a
@@ -541,16 +556,7 @@ export async function inferPriority(text: string, capturedAt: Date, subject: Egr
   const day = dayOf(capturedAt);
   let d: { choices?: [{ message?: { content?: string } }] };
   try {
-    d = await providerCall(cfg, "/chat/completions", {
-      model: cfg.metadataModel,
-      response_format: { type: "json_object" },
-      temperature: cfg.metadataTemperature,
-      ...cfg.metadataReasoning,
-      messages: [
-        { role: "system", content: INFER_PROMPT },
-        { role: "user", content: inferMessage(text, day) },
-      ],
-    }, subject);
+    d = await providerCall(cfg, "/chat/completions", inferRequest(text, day, cfg), subject);
   } catch (e) {
     if (e instanceof ProviderError) {
       console.error(`inferPriority: ${providerDown(e)?.detail ?? e.message}`);

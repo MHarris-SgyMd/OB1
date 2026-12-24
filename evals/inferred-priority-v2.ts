@@ -92,12 +92,84 @@ export const PILOT_DIGEST: string | null = null;
 
 /**
  * The run the measurement reads, set at the pin from the run file the pilot was drawn from: its inference source (the
- * runner's inferHash), its model (`model@base t=… r=…`, the reasoning setting included), and its digest (runDigest:
- * every line's id, call and text). Every step after the pin reads only that run, by its digest, so neither the guards
- * nor the model, nor a second run of the same two, can be tuned or chosen on the labelled sample (review passes 3, 5).
- * The fixture records the source, and the verdict gates only while the tree's inference is that source. Null before.
+ * runner's inferHash), its model (`model@base t=… r=…`, the reasoning setting included), its digest (runDigest: every
+ * line's id, call and text), and its inference's behaviour (behaviourDigest, of the source the run was made with).
+ * Every step after the pin reads only that run, by its digest, so neither the guards nor the model, nor a second run of
+ * the same two, can be tuned or chosen on the labelled sample (review passes 3, 5). The fixture records the source, and
+ * the verdict gates only while the tree's inference behaves as the pinned run's did (the maintainer, 2026-12-23: a
+ * change that moves no request and no reading, such as a refactor, leaves the verdict standing). Null before.
  */
-export const PINNED_RUN: { source: string; model: string; digest: string } | null = null;
+export const PINNED_RUN: { source: string; model: string; digest: string; behaviour: string } | null = null;
+
+/** What of an inference module the behaviour digest reads: its prompt version, its request, and its readings. */
+export type InferenceModule = {
+  INFER_PROMPT: string;
+  INFER_PROMPT_VERSION: number;
+  inferMessage: (text: string, captureDay: string) => string;
+  readAnswer: (answer: unknown, text: string, captureDay: string) => unknown;
+  forWriter: (inf: never, kind: string | null) => unknown;
+  /** Absent from sources before 2026-12-23, which built the same request inline (behaviourRequest rebuilds it). */
+  inferRequest?: (text: string, captureDay: string, cfg: { metadataModel: string; metadataTemperature: number; metadataReasoning: Record<string, unknown> }) => unknown;
+};
+
+/**
+ * The probes the behaviour digest runs: a synthetic text, a capture day and the model answers read against it. Each
+ * guard's shapes are here, both ways: a quoted ticket label and a writer's own level, a board move, a table row, a
+ * ticket's own record and another's "Priority:" field, a rank, negation, a severity, floors and deadlines, the date
+ * rules, a day the model gives, a past day, a level that is a deadline, and answers that are not objects.
+ */
+export const BEHAVIOUR_PROBES: readonly { text: string; day: string; answers: readonly unknown[] }[] = [
+  { text: "Urgent: the landlord wants an answer by Friday.", day: "2026-11-03", answers: [
+    {}, { level: "urgent", level_phrase: "Urgent", due_phrase: "by Friday", due_date: "2026-11-06" }, { level: "high", level_phrase: "by Friday" }] },
+  { text: "Filed SMD-1768 (Medium) for the drift.", day: "2026-11-03", answers: [{ level: "medium", level_phrase: "Medium" }, { level: "medium", level_phrase: "SMD-1768 (Medium)" }] },
+  { text: "SMD-2719 is Backlog, Low now.", day: "2026-11-03", answers: [{ level: "low", level_phrase: "Backlog, Low" }, { level: "low", level_phrase: "Low" }] },
+  { text: "SMD-4300 was set to High after the review.", day: "2026-11-03", answers: [{ level: "high", level_phrase: "High" }] },
+  { text: "| SMD-12 | High | Todo |\n| SMD-13 | Low | Done |", day: "2026-11-03", answers: [{ level: "high", level_phrase: "High" }] },
+  { text: "SMD-77 · Rotate the keys\nPriority: High\nStatus: Todo", day: "2026-11-03", answers: [{ level: "high", level_phrase: "Priority: High" }] },
+  { text: "Filed SMD-4300 (Priority: High) for the cut.", day: "2026-11-03", answers: [{ level: "high", level_phrase: "Priority: High" }] },
+  { text: "It is the only High-priority open child of the epic.", day: "2026-11-03", answers: [{ level: "high", level_phrase: "High-priority" }] },
+  { text: "Not urgent at all; no rush on the garage.", day: "2026-11-03", answers: [{ level: "urgent", level_phrase: "urgent" }, { level: "low", level_phrase: "no rush" }] },
+  { text: "Fix SMD-12 (urgent) today, before the demo.", day: "2026-11-03", answers: [{ level: "urgent", level_phrase: "urgent", due_phrase: "today", due_date: "2026-11-03" }] },
+  { text: "The review found a high-severity bug in the parser.", day: "2026-11-03", answers: [{ level: "high", level_phrase: "high-severity" }] },
+  { text: "So, urgent: call the bank about the card.", day: "2026-11-03", answers: [{ level: "urgent", level_phrase: "urgent" }] },
+  { text: "The COVID-19 booster is important this month.", day: "2026-11-03", answers: [{ level: "high", level_phrase: "important" }] },
+  { text: "The cut can't happen before 11-03, whatever the board says.", day: "2026-11-01", answers: [{ due_phrase: "before 11-03", due_date: "2026-11-02" }] },
+  { text: "The report isn't due until Friday.", day: "2026-11-03", answers: [{ due_phrase: "until Friday", due_date: "2026-11-06" }] },
+  { text: "Starting Monday, at the earliest, the pool reopens.", day: "2026-11-03", answers: [{ due_phrase: "Starting Monday", due_date: "2026-11-09" }] },
+  { text: "Rent is due tomorrow.", day: "2026-11-03", answers: [{ due_phrase: "tomorrow", due_date: "2026-11-04" }] },
+  { text: "Submit the form before 2026-11-20, it is important.", day: "2026-11-03", answers: [{ level: "high", level_phrase: "important", due_phrase: "before 2026-11-20", due_date: "2026-11-19" }] },
+  { text: "Do it by the 12th, no later.", day: "2026-11-03", answers: [{ due_phrase: "by the 12th", due_date: "2026-11-12" }] },
+  { text: "The lease ended on 2026-10-02.", day: "2026-11-03", answers: [{ due_phrase: "2026-10-02", due_date: "2026-10-02" }] },
+  { text: "Send the slides around this time next week.", day: "2026-11-03", answers: [{ due_phrase: "around this time next week", due_date: "2026-11-10" }, { due_phrase: "next week", due_date: "not a day" }] },
+  { text: "A plain note about the weather.", day: "2026-11-03", answers: [null, [], "high", { level: "critical", level_phrase: "nowhere in the text" }, { level: "none", level_phrase: "A plain note" }] },
+];
+
+/** The request a module sends: its own inferRequest, or the request sources before it built inline, field for field. */
+export function behaviourRequest(mod: InferenceModule, text: string, day: string): unknown {
+  const cfg = { metadataModel: "probe-model", metadataTemperature: 0, metadataReasoning: { reasoning_effort: "none" } };
+  if (mod.inferRequest) return mod.inferRequest(text, day, cfg);
+  return {
+    model: cfg.metadataModel, response_format: { type: "json_object" }, temperature: cfg.metadataTemperature, ...cfg.metadataReasoning,
+    messages: [{ role: "system", content: mod.INFER_PROMPT }, { role: "user", content: mod.inferMessage(text, day) }],
+  };
+}
+
+/**
+ * An inference's behaviour: its prompt version, and for each probe the request it sends and what it reads from each
+ * answer, as its readAnswer marks it and as forWriter states it for an agent and for an operator; sha256's first 16
+ * digits over that JSON. A change that moves no request and no reading on the probes leaves it; one the probes do not
+ * reach would too, which is why they take each guard's shapes.
+ */
+export function behaviourDigest(mod: InferenceModule): string {
+  const out = BEHAVIOUR_PROBES.map((p) => ({
+    request: behaviourRequest(mod, p.text, p.day),
+    reads: p.answers.map((a) => {
+      const read = mod.readAnswer(a, p.text, p.day);
+      return [read, mod.forWriter(read as never, "agent"), mod.forWriter(read as never, "operator")];
+    }),
+  }));
+  return digest16(JSON.stringify({ version: mod.INFER_PROMPT_VERSION, out }));
+}
 
 /**
  * A run file's digest: each line's id, call (level, due, by rule) and text digest, sorted by id, joined by newlines,
