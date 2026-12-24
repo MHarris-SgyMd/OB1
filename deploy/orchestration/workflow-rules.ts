@@ -51,7 +51,9 @@
  * Not a sandbox. A workflow is reviewed code, as a plugin's TypeScript is;
  * this is the guard in front of that review. Of a redirect (SMD-4142) the
  * rules hold one thing: a node keeps its credential from one to another
- * origin (rule 10). A compromised n8n holds every credential whatever a
+ * origin (rule 10). Where the credential is pinned to its host in n8n, n8n
+ * refuses a redirect to another host outright (run on 2.40.6); making that
+ * pin is provisioning's. A compromised n8n holds every credential whatever a
  * workflow says ("What n8n can do").
  *
  * Pure: no file, no network, no environment.
@@ -267,7 +269,7 @@ function tokensOf(code: string): Token[] | string {
         if (code[j] === "\\") j++;
         else if (code[j] === "\n" || code[j] === "\r") return "holds a string that runs past the end of its line";
       }
-      if (j >= code.length) return "holds a string that does not end";
+      if (j >= code.length) return "holds a string that does not end (a }} inside a string ends the part there: write '}' + '}')";
       out.push({ kind: "string", text: code.slice(i, j + 1) });
       i = j + 1;
     } else if (/[0-9]/.test(c)) {
@@ -544,7 +546,8 @@ export function workflowProblems(workflow: unknown, facts: WorkflowFacts): Workf
     const field = auth === "genericCredentialType" ? p.genericAuthType : auth === "predefinedCredentialType" ? p.nodeCredentialType : undefined;
     const written = typeof field === "string" && field !== "" && !field.startsWith("=");
     const credential = written && creds.length === 1 && typeof creds[0].id === "string" && creds[0].kind === field ? creds[0].id : undefined;
-    if (field === undefined) say(10, where, `is not credentialed: its authentication is ${show(auth)}, not genericCredentialType or predefinedCredentialType`);
+    if (field === undefined && (auth === "genericCredentialType" || auth === "predefinedCredentialType")) say(10, where, `is not credentialed: its authentication is ${auth} and it names no credential type (${auth === "genericCredentialType" ? "genericAuthType" : "nodeCredentialType"})`);
+    else if (field === undefined) say(10, where, `is not credentialed: its authentication is ${show(auth)}, not genericCredentialType or predefinedCredentialType`);
     else if (!written) say(10, where, `names its credential's type as ${show(field)}, not a written name`);
     else if (auth === "genericCredentialType" && !GENERIC_AUTH_TYPES.includes(field as string)) say(10, where, `names the generic credential type ${show(field)}, which the HTTP Request node does not know (${GENERIC_AUTH_TYPES.join(", ")}): n8n would send the request with no credential`);
     else if (creds.length !== 1) say(10, where, `carries ${creds.length} credentials, not the one its authentication names (${show(field)})`);
@@ -732,7 +735,7 @@ const add = (w: any, type: string, extra: Record<string, unknown> = {}) => { w.n
 const response = (w: any, name: string) => node(w, name).parameters.options.response.response;
 const answer = (w: any) => node(w, ANSWER).parameters.assignments.assignments[0];
 const vendorAt = (host: string): Partial<WorkflowFacts> => ({ credentials: [{ id: "exampleVendorKey", host }] });
-/** Characters the cases plant, made by number so this file holds none of them. */
+/** Characters the cases plant, made by number: the separators and the control character so this file holds none of them, the backslash so a case reads the same through two layers of quoting. */
 const BACKSLASH = String.fromCharCode(92), LINE_SEPARATOR = String.fromCharCode(0x2028), PARAGRAPH_SEPARATOR = String.fromCharCode(0x2029), CONTROL_CHARACTER = String.fromCharCode(1);
 const handle = `={{ $json.body.${HANDLE_FIELD} }}`;
 
@@ -907,10 +910,13 @@ export const PLANTED: Planted[] = [
   { name: "a line separator inside a string", rules: [4], plant: (w) => { answer(w).value = "={{ 'a" + LINE_SEPARATOR + "b'.length }}"; }, says: "holds a line separator" },
   { name: "a paragraph separator inside a string", rules: [4], plant: (w) => { answer(w).value = "={{ 'a" + PARAGRAPH_SEPARATOR + "b'.length }}"; }, says: "holds a line separator" },
   { name: "a paragraph separator between two names", rules: [4], plant: (w) => { answer(w).value = "={{ $json.a +" + PARAGRAPH_SEPARATOR + "$json.b }}"; }, says: "holds a line separator" },
-  { name: "less than a negation, and a decrement before a comparison, each with a space", rules: [], plant: (w) => { answer(w).value = "={{ 1 < !$json.a || 3 - -2 > $json.b }}"; } },
+  { name: "less than a negation, and a minus before a negative number, each with a space", rules: [], plant: (w) => { answer(w).value = "={{ 1 < !$json.a || 3 - -2 > $json.b }}"; } },
   { name: "a part that begins #!, a comment line to some parsers, whose dot would make the next line's name a member's", rules: [4], plant: (w) => { answer(w).value = "={{#!.\nvalueOf()}}"; }, says: "holds # outside a string" },
   { name: "a # inside a string", rules: [], plant: (w) => { answer(w).value = "={{ '#' + $json.a }}"; } },
   // Clauses a tidy reader's mutants showed no case held.
+  { name: "a free name after a number that ends in its point", rules: [4], plant: (w) => { answer(w).value = "={{ 1. valueOf() }}"; }, says: "uses the name valueOf," },
+  { name: "generic authentication that names no credential type", rules: [10], plant: (w) => { delete node(w, VENDOR).parameters.genericAuthType; }, says: "names no credential type (genericAuthType)" },
+  { name: "predefined authentication that names no credential type", rules: [10], plant: (w) => { const p = node(w, VENDOR).parameters; p.authentication = "predefinedCredentialType"; delete p.genericAuthType; }, says: "names no credential type (nodeCredentialType)" },
   { name: "a string broken by a carriage return", rules: [4], plant: (w) => { answer(w).value = "={{ 'a\r' + 1 }}"; }, says: "holds a string that runs past the end of its line" },
   { name: "a quote after a backslash inside a string", rules: [], plant: (w) => { answer(w).value = "={{ 'it" + BACKSLASH + "'s' + $json.a }}"; } },
   { name: "a quote of the other kind inside a string, which ends nothing", rules: [4], plant: (w) => { answer(w).value = "={{ \"'\" + valueOf() + \"'\" }}"; }, says: "uses the name valueOf," },
