@@ -2088,8 +2088,9 @@ export class SqlStore implements ThoughtStore {
     // which the CASE settles before the cast is tried, so a copy 174 found not JSON is never cast here. The reader
     // holds the text to the hashes.
     if (opts.ticket !== undefined && opts.includeText) {
-      // MATERIALIZED: q.r is read three times, and a STABLE call in a subquery the planner flattens is made once a read.
-      // The cursor goes as given, so 174 refuses one with a ticket here too (22023), as on the read without text (review pass 1).
+      // MATERIALIZED: q.r is read three times, and a STABLE call in a subquery the planner flattens is made once a
+      // read. The cursor goes as given, so 174 refuses one with a ticket here too (22023), as on the read without text
+      // (review pass 1).
       return ticketCall("ticket_approvals", () => this.sql`
         WITH q AS MATERIALIZED (SELECT ticket_approvals(${opts.ticket}::text, ${opts.beforeSeq ?? null}::bigint) AS r)
         SELECT q.r || jsonb_build_object('copy_text', CASE WHEN q.r->'copy' ? 'title_sha256' THEN (

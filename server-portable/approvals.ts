@@ -260,22 +260,23 @@ function copyText(v: unknown, copy: ApprovalCopy, what: string): { title: string
   const o = obj(v);
   if (!o || typeof o.title !== "string" || (o.description !== null && typeof o.description !== "string")) return bad(what, "a copy's text");
   if (sha256Hex(o.title) !== copy.titleSha256 || sha256Hex(o.description ?? "") !== copy.descriptionSha256) throw new Error(`${what} answered a copy's text that is not the text its hashes are of`);
-  return { title: o.title, description: o.description as string | null };
+  return { title: o.title, description: o.description };
 }
 
 /**
  * ticket_approvals' jsonb as the store's ApprovalsRead: one ticket's read, or a page of the listing. `withText`: the
- * store asked the copy's text too, beside the read as `copy_text` (null when the read has no copy), and a copy holds it.
+ * store asked the copy's text too, beside the read as `copy_text` (null when the read has no copy); a readable copy
+ * then carries it.
  */
 export function normaliseApprovalsRead(r: unknown, what: string, withText = false): ApprovalsRead {
   const o = obj(r);
   if (!o || !Array.isArray(o.approvals)) return bad(what, "a read");
   const approvals = (o.approvals as unknown[]).map((a) => normaliseApproval(a, what));
   if (typeof o.issue === "string") {
-    const read = copyOf(o.copy, what);
+    const copied = copyOf(o.copy, what);
     const closedMore = seqOf(o.closed_more);
-    if (!read || typeof o.history_truncated !== "boolean" || closedMore === null) return bad(what, "a ticket's read");
-    const copy = withText && !("problem" in read) ? { ...read, ...copyText(o.copy_text, read, what) } : read;
+    if (!copied || typeof o.history_truncated !== "boolean" || closedMore === null) return bad(what, "a ticket's read");
+    const copy = withText && !("problem" in copied) ? { ...copied, ...copyText(o.copy_text, copied, what) } : copied;
     return { ticket: o.issue, copy, approvals, historyTruncated: o.history_truncated, closedMore };
   }
   if (o.issue !== null || typeof o.truncated !== "boolean") return bad(what, "a listing");

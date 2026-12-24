@@ -16432,7 +16432,7 @@ console.log("\n[46] Ticket approvals in the core and the words (SMD-5000 PR 1b, 
       && /a copy's text that is not the text its hashes are of/.test(throws(() => normaliseApprovalsRead(readJ(copyTextJ("A title", ""), { title: "A title!", description: null }), "t", true)))
       && /a copy's text this server cannot read/.test(throws(() => normaliseApprovalsRead(readJ(copyTextJ("A title", null), null), "t", true)))
       && /a copy's text this server cannot read/.test(throws(() => normaliseApprovalsRead(readJ(copyTextJ("A title", null), { title: "A title", description: 3 }), "t", true))),
-    `include_text without a ticket is refused before the store; with one the store is asked for the text, and not otherwise; the copy's text read beside the hashes (UTF-8, a null description as ""), absent when not asked or no copy; a text another hash is of, or none where a copy is, a fault (${JSON.stringify([withText.copy.title, nullDesc.copy.description])})`);
+    `include_text without a ticket is refused before the store; with one the store is asked for the text, and not otherwise; the copy's text read beside the hashes (UTF-8, a null description as ""), absent when not asked or no copy; a text another hash is of, none where a copy is, or a description neither text nor null, a fault (${JSON.stringify([withText.copy.title, nullDesc.copy.description])})`);
 
   // 176 (SMD-5001): an agent decider's approval of text not trusted is REFUSED_UNTRUSTED_TEXT 403, carrying the class;
   // an approval carries the text's class as provenance; the read's untrusted_text, text_class and text_unchecked read.

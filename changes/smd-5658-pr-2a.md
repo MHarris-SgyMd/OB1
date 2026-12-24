@@ -25,12 +25,12 @@ PR 1 (OB1 PR 1218) made the operator key and approvals from a terminal. The main
 
 **Bump.** Minor: a new argument and field on a shipped read, with no migration, tool or route. MAINTAINING.md lists neither case; SMD-3671's `unreviewed` mark on the reads took minor with no migration, and change 730's record left such a case the maintainer's to read, as this one is. Nothing that was answered changes: without `include_text` the answer is the same.
 
-**Checked.**
+**Held.**
 
 - `test-server.ts` [46]: `include_text` without a ticket refused before the store; the store asked for the text with it, and not otherwise; the reader's text beside the hashes, a null description as `""`, none when not asked or with no copy; a text another hash is of, a missing text and a description that is not text or null, each a fault.
 - `test-rest-sql.ts` [43], on Postgres: a read key's, the text beside the hashes over REST; over MCP the same answer but for the text, which neither its value nor its lines carry, its lines saying REST serves it; not asked, none, and MCP's lines silent of it; a description null or absent from the copy read as null, hashed as `""`; a copy 174 reads as not JSON, and no copy, each answering its problem and no text (the cast never tried); without a ticket 400.
 - `test-store-sql.ts` [26], on Postgres: under a role holding only the capture, server and claims groups, the copy's text read beside its hashes, a CR LF kept; a cursor with a ticket refused on the text read too. Its role is dropped first if an interrupted run left it, and dropped after only if it stands.
-- Mutants, each run against the suite that should catch it: the reader's hash check dropped; the CASE guard dropped, so the cast runs on any copy; the refusal without a ticket dropped; the text read whether asked or not.
+- Mutants, each run against the suite that should catch it: the reader's hash check dropped; the CASE guard dropped, so the cast runs on any copy; the refusal without a ticket dropped; the text read whether asked or not; and in pass 1, the MCP value keeping the text, and the text read's cursor dropped.
 
 **Review passes.** Three. Pass 3 ran the read on a scratch stack built from this branch, through its proxy's `/api` and its MCP server: a copy holding a CR LF, a bidi override, guillemets and an emoji came back as stored, hashed to its own hashes, and an approval pinned from it was approved and read live and matching; MCP's reply held none of the text. It found nothing to fix.
 
@@ -40,3 +40,5 @@ PR 1 (OB1 PR 1218) made the operator key and approvals from a terminal. The main
 | 1 | The text read passed no cursor, so a store caller's `beforeSeq` with a ticket was dropped, not refused as 174 refuses it | cold-read | the cursor goes as given; `test-store-sql.ts` [26] holds the refusal |
 | 2 | `test-store-sql.ts` [26] opened its cleanup before the role was made and dropped it unconditionally, so a failure before `CREATE ROLE` hid the real error and left the connection open, and a role an interrupted run left failed the next run | cold-read | dropped first if it stands, made inside the `try`, the cleanup dropping only what stands and closing the connection whatever fails |
 | 2 | `test-rest-sql.ts` [43] left two copies' thoughts behind, and skipped the third's delete when a row threw | cold-read | all three deleted after the row and again in the section's `finally` |
+
+**Tidied while the files were open.** A tidy read after the three passes: 15 items in 9 files, none a behaviour change. Comments, a section header and a row's message made true since pass 1, a redundant cast and a misleading local, wraps, the file's own hash import, this record's `Held` heading and its mutants line. Every suite's rows were the same but for timings and made-up ids, and all six mutants were killed again.

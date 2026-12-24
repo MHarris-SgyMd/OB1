@@ -2664,7 +2664,7 @@ reach it, each over REST and MCP alike:
   board-sync's canonical of the issue in `thought_sources` (the server group's SELECT since
   059) in the same statement as `ticket_approvals`, so from the same snapshot, and only where
   174 found a readable copy; the reader holds the text to the copy's hashes, and a text
-  another hash is of is a fault, never shown. No migration. The text is the ticket's words
+  another hash is of is a fault, never shown. The text is the ticket's words
   as Linear holds them, of any length: it is served over REST alone, to a client that shows
   it to a person. An MCP answer carries neither field, in its lines or its value
   (`structuredContent`, which some clients hand the model alone), and its lines say REST

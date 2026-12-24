@@ -5218,7 +5218,7 @@ export const renderWithdrawTicketApproval = (o: Outcome<WithdrawTicketApprovalRe
 
 // SMD-5658 (review pass 1): the copy's text is served over REST alone, to a client that shows it to a person (the
 // operator GUI). An MCP answer carries neither field, in its lines or its value: the value is structuredContent, which
-// Claude Code, VS Code and Codex hand the model alone (the header above), and an approvals read is no place for a
+// Claude Code, VS Code and Codex hand the model alone (this file's header), and an approvals read is no place for a
 // ticket's whole text, of any length, unmarked. An agent reads a ticket's words where the brain already gives them,
 // its board-sync thought, with the trust its writer has, or in Linear (review pass 2: the brain keeps them from no
 // model). The lines say where the text is instead.

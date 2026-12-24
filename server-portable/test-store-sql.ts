@@ -3078,7 +3078,7 @@ console.log("\n[26] ticketApprovals' copy text (SMD-5658 PR 2a): under a role ho
     let cursor: unknown;
     try { cursor = await reader.ticketApprovals({ ticket: T, beforeSeq: 3, includeText: true }); } catch (e) { cursor = e; }
     assert(read.ticket === T && copy.title === issue.title && copy.description === issue.description
-        && copy.titleSha256 === new Bun.CryptoHasher("sha256").update(issue.title).digest("hex")
+        && copy.titleSha256 === createHash("sha256").update(issue.title).digest("hex")
         && cursor instanceof ApprovalInputRefused && cursor.problem === "cursor",
       `a role of the capture, server and claims groups reads the copy's text beside its hashes, a CR LF and the marks kept as Linear wrote them; a cursor with a ticket is ApprovalInputRefused (cursor) on the text read too (${JSON.stringify(copy.description)}; ${cursor instanceof Error ? cursor.message.slice(0, 80) : JSON.stringify(cursor).slice(0, 80)})`);
   } finally {
