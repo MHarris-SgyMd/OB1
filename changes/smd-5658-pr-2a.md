@@ -32,7 +32,7 @@ PR 1 (OB1 PR 1218) made the operator key and approvals from a terminal. The main
 - `test-store-sql.ts` [26], on Postgres: under a role holding only the capture, server and claims groups, the copy's text read beside its hashes, a CR LF kept; a cursor with a ticket refused on the text read too. Its role is dropped first if an interrupted run left it, and dropped after only if it stands.
 - Mutants, each run against the suite that should catch it: the reader's hash check dropped; the CASE guard dropped, so the cast runs on any copy; the refusal without a ticket dropped; the text read whether asked or not.
 
-**Review passes.**
+**Review passes.** Three. Pass 3 ran the read on a scratch stack built from this branch, through its proxy's `/api` and its MCP server: a copy holding a CR LF, a bidi override, guillemets and an emoji came back as stored, hashed to its own hashes, and an approval pinned from it was approved and read live and matching; MCP's reply held none of the text. It found nothing to fix.
 
 | Pass | Finding | Caught | Fix |
 | --- | --- | --- | --- |
