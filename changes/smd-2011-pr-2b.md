@@ -30,20 +30,20 @@ PR 2b of SMD-2011, the second half of the reads. PR 2a (migration 183, OB1 PR 12
 - **A fault, not a quiet page**: a call that asks for either and whose window read fails (a brain before 183, the function closed to the role) answers an error.
 - **Docs**: docs/event-log-as-truth.md's "Time" says what is built and what the valid-time read answers: valid time not acceptance time, windows of no length, the lag, which successor, and a close's transaction time. server-portable/README.md has a section, and docs/claim-validity.md says the pages and fetch show a bound rounded up to its millisecond, where `validity` gives it as stored.
 
-**Tests.** test-rest-sql [49] through both doors on a real database; test-e2e-sql [29], that valid_now's search is not logged; test-server [51] for the rule, the reply and its words.
+**Tests.** test-rest-sql [50] through both doors on a real database; test-e2e-sql [29], that valid_now's search is not logged; test-server [51] for the rule, the reply and its words.
 
 **Review passes.** Three passes. The first (a definitions and agent walkthrough, a cold read, and a run-it reader who checked every mark and count by hand over two doors, 14 instants and whole list walks, and found them right), the second (a reader of the first's fixes and of the landing on main, and an agent answering a year's questions through MCP alone) and the third (after main's merge: a reader of every consumer, who found the reads without either flag byte-identical to main's, and a property test of random histories over 11 seeds against a SQL oracle) changed:
 
 | Pass | Finding | Caught | Fix |
 | --- | --- | --- | --- |
-| 1 | valid_now's wider window, its cut to the limit and its staying out of the log were untested: at limit 100 the window is the limit | cold-read | test-rest-sql [49] at limit 2; test-e2e-sql [29] |
+| 1 | valid_now's wider window, its cut to the limit and its staying out of the log were untested: at limit 100 the window is the limit | cold-read | test-rest-sql [50] at limit 2; test-e2e-sql [29] |
 | 1 | A window bound of `infinity` or `-infinity`, which created_at allows, read as not begun or as ended | cold-read | windowHolds reads them as the infinities |
 | 1 | Nothing told an agent that valid_at judges with today's pointers, so "what did we believe then" got the wrong answer | walkthrough | the descriptions say so, with the lag both ways, a date's start of day and one instant across a walk |
 | 1 | A search valid_now thinned or emptied looked final, and a page another filter emptied said "nothing was read" | walkthrough, cold-read | the note says the window read and that a higher limit reads more; "no result left to mark" |
 | 2 | The first pass's "a higher limit reads more" was said where the matches ran out before the window filled | cold-read, walkthrough | search's `validAt.window`; said only where the window filled |
 | 2 | Through MCP alone an agent could not see which side of its window a marked result fell, that a held result held beside today's ⚠ lines, that the lag kept an old fact as current, or that the limit cut what held | walkthrough | each result's line under the flags; the note's held and shown |
 | 2 | A bound JavaScript cannot read read as not begun or ended, where PR 2a's Expired line reads it as open | cold-read | read as begun, and as open |
-| 3 | A bound with microseconds, which a capture's now() gives, was cut down to its millisecond, so within that millisecond a thought not yet begun held and one ended still held | run-it | windowsAmong reads each bound rounded up to the next millisecond (the maintainer's choice); test-rest-sql [49] at each millisecond either side, against SQL |
+| 3 | A bound with microseconds, which a capture's now() gives, was cut down to its millisecond, so within that millisecond a thought not yet begun held and one ended still held | run-it | windowsAmong reads each bound rounded up to the next millisecond (the maintainer's choice); test-rest-sql [50] at each millisecond either side, against SQL |
 | 3 | The REST and tool descriptions did not name search's `validAt.window` | cold-read | named |
 
 
