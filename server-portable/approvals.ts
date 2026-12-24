@@ -259,7 +259,7 @@ const sha256Hex = (s: string) => createHash("sha256").update(s, "utf8").digest("
 function copyText(v: unknown, copy: ApprovalCopy, what: string): { title: string; description: string | null } {
   const o = obj(v);
   if (!o || typeof o.title !== "string" || (o.description !== null && typeof o.description !== "string")) return bad(what, "a copy's text");
-  if (sha256Hex(o.title) !== copy.titleSha256 || sha256Hex(o.description ?? "") !== copy.descriptionSha256) return bad(what, "a copy's text that is not the text its hashes are of");
+  if (sha256Hex(o.title) !== copy.titleSha256 || sha256Hex(o.description ?? "") !== copy.descriptionSha256) throw new Error(`${what} answered a copy's text that is not the text its hashes are of`);
   return { title: o.title, description: o.description as string | null };
 }
 

@@ -3062,8 +3062,12 @@ console.log("\n[26] ticketApprovals' copy text (SMD-5658 PR 2a): under a role ho
   const ROLE = "smd5658_copy_reader", T = "SMD-99431";
   const issue = { identifier: T, title: "[26] Read the copy's text, «quoted»", description: "Line one.\r\nLine two ✓\n", updatedAt: "2026-12-23T10:00:00.000Z" };
   let reader: SqlStore | null = null;
-  const [{ id }] = await admin`INSERT INTO thoughts (content) VALUES (${`${T} — [26] a ticket`}) RETURNING id`;
+  // The cleanup opens before anything is made, and drops only what stands (review pass 2, as [25]'s pass 4): a role
+  // left by an interrupted run is dropped first, and a failure before the role exists still closes the connection.
+  let id: string | null = null;
   try {
+    await admin.unsafe(`DROP ROLE IF EXISTS ${ROLE}`);
+    [{ id }] = await admin`INSERT INTO thoughts (content) VALUES (${`${T} — [26] a ticket`}) RETURNING id`;
     await admin`SELECT record_thought_source(${id}::uuid, 'linear', ${T}, ${JSON.stringify(issue)}, 'application/vnd.linear.issue+json')`;
     await admin.unsafe(`CREATE ROLE ${ROLE} LOGIN PASSWORD 'copy'`);
     await admin.unsafe(`GRANT USAGE ON SCHEMA public TO ${ROLE}`);
@@ -3078,11 +3082,16 @@ console.log("\n[26] ticketApprovals' copy text (SMD-5658 PR 2a): under a role ho
         && cursor instanceof ApprovalInputRefused && cursor.problem === "cursor",
       `a role of the capture, server and claims groups reads the copy's text beside its hashes, a CR LF and the marks kept as Linear wrote them; a cursor with a ticket is ApprovalInputRefused (cursor) on the text read too (${JSON.stringify(copy.description)}; ${cursor instanceof Error ? cursor.message.slice(0, 80) : JSON.stringify(cursor).slice(0, 80)})`);
   } finally {
-    await reader?.close();
-    await admin`DELETE FROM thoughts WHERE id = ${id}::uuid`;
-    await admin.unsafe(`DROP OWNED BY ${ROLE}`);
-    await admin.unsafe(`DROP ROLE IF EXISTS ${ROLE}`);
-    await admin.close();
+    try {
+      await reader?.close();
+      if (id) await admin`DELETE FROM thoughts WHERE id = ${id}::uuid`;
+      if ((await admin`SELECT 1 FROM pg_roles WHERE rolname = ${ROLE}`).length) {
+        await admin.unsafe(`DROP OWNED BY ${ROLE}`);
+        await admin.unsafe(`DROP ROLE ${ROLE}`);
+      }
+    } finally {
+      await admin.close();
+    }
   }
 }
 

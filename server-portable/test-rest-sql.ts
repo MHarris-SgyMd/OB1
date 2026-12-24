@@ -8560,8 +8560,9 @@ console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migrati
         && noCopyText.status === 200 && c(noCopyText).problemCode === "no_copy" && !("title" in c(noCopyText))
         && noTicket.status === 400 && noTicket.body.code === "REFUSED_APPROVAL_INPUT" && noTicket.body.problem === "include_text",
       `include_text: the copy's title and description beside its hashes, a read key's, over REST; MCP's answer the same but for the text, which neither its value nor its lines carry, its lines saying REST serves it (review pass 1); not asked, none, and MCP's lines silent of it; no description (null or no key) null, hashed as ""; a copy not JSON and no copy their problem, no text; without a ticket 400 (${[txt, plain, absent, nulled, broken, noCopyText, noTicket].map((r) => r.status).join(" ")}; ${JSON.stringify([c(absent).description, c(broken).problemCode, noTicket.body.code])})`);
-    // The copy that is not JSON leaves with its thought: a later section's read of every Linear copy is not this one's.
-    await sql`DELETE FROM thoughts WHERE content = ${`${T5} — [43] a ticket`}`;
+    // The three copies leave with their thoughts at once (the one not JSON above all: a later section's read of every
+    // Linear copy is not this one's), and again in the section's finally should a row throw first (review pass 2).
+    await sql`DELETE FROM thoughts WHERE content IN (${`${T3} — [43] a ticket`}, ${`${T4} — [43] a ticket`}, ${`${T5} — [43] a ticket`})`;
 
     // An agent the operator declares a decider approves only text whose provenance is trusted (176, SMD-5001): on a
     // ticket nothing records the text of, it is refused 403 naming the class over both doors; once the operator's key
@@ -8595,6 +8596,7 @@ console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migrati
         && none.status === 200 && none.body.outcome === "nothing_to_withdraw" && stillOpen.length === 0,
       `a declared agent approves; it withdraws its own over MCP; the operator withdraws every open one, its own and the agent's; then nothing, none left open (${declared.status}, ${ownOut.sc.outcome}, ${allOut.body.outcome} ${(allOut.body.withdrawn as Ap[] | undefined)?.length}, ${none.body.outcome})`);
   } finally {
+    await sql`DELETE FROM thoughts WHERE content IN ('SMD-99424 — [43] a ticket', 'SMD-99425 — [43] a ticket', 'SMD-99426 — [43] a ticket')`;
     await sql`SELECT declare_approval_decider('rival', false)`;
   }
 }

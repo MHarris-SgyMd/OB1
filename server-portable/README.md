@@ -2630,7 +2630,7 @@ reach it, each over REST and MCP alike:
 | --- | --- | --- | --- |
 | `approve_ticket` | `POST /v1/approvals/{ticket}` | write | `{outcome: approved\|unchanged, approval, replaced, copy, provenance}` |
 | `withdraw_ticket_approval` | `DELETE /v1/approvals/{ticket}` | write | `{outcome: withdrawn\|nothing_to_withdraw, withdrawn}` |
-| `ticket_approvals` | `GET /v1/approvals?ticket=…&before_seq=…&include_text=…` | read | with `ticket`: `{ticket, copy, approvals, historyTruncated, closedMore}`, the copy carrying `title` and `description` with `include_text`; without: `{ticket: null, approvals, truncated, nextBeforeSeq}` |
+| `ticket_approvals` | `GET /v1/approvals?ticket=…&before_seq=…&include_text=…` | read | with `ticket`: `{ticket, copy, approvals, historyTruncated, closedMore}`, the copy carrying `title` and `description` with `include_text`, over REST alone (an MCP answer leaves both out); without: `{ticket: null, approvals, truncated, nextBeforeSeq}` |
 
 - **Who may approve.** A key with write scope that is of operator kind, or one the
   operator named a decider (`declare_approval_decider`, by psql). The write scope is
@@ -2665,10 +2665,13 @@ reach it, each over REST and MCP alike:
   059) in the same statement as `ticket_approvals`, so from the same snapshot, and only where
   174 found a readable copy; the reader holds the text to the copy's hashes, and a text
   another hash is of is a fault, never shown. No migration. The text is the ticket's words
-  as Linear holds them, written by whoever edits it, of any length: it is served over REST
-  alone, to a client that shows it to a person. An MCP answer carries neither field, in its
-  lines or its value (`structuredContent`, which some clients hand the model alone), and its
-  lines say REST serves them. `include_text` without `ticket` is refused
+  as Linear holds them, of any length: it is served over REST alone, to a client that shows
+  it to a person. An MCP answer carries neither field, in its lines or its value
+  (`structuredContent`, which some clients hand the model alone), and its lines say REST
+  serves them: an agent reads a ticket's words in its board-sync thought, with the trust its
+  writer has, or in Linear. A pin computed from this text proves the copy did not change
+  between showing and approving, not that Linear still holds it: the runner compares with
+  Linear's text at each tick. `include_text` without `ticket` is refused
   (`REFUSED_APPROVAL_INPUT`, `include_text`): the listing would carry every approved ticket's
   whole text.
 - **Provenance (migration 176, SMD-5001).** A decider not of operator kind approves only

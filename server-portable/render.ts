@@ -5218,9 +5218,11 @@ export const renderWithdrawTicketApproval = (o: Outcome<WithdrawTicketApprovalRe
 
 // SMD-5658 (review pass 1): the copy's text is served over REST alone, to a client that shows it to a person (the
 // operator GUI). An MCP answer carries neither field, in its lines or its value: the value is structuredContent, which
-// Claude Code, VS Code and Codex hand the model alone (the header above), and the text is any Linear editor's words,
-// of any length and any characters. The lines say where the text is instead.
-const COPY_TEXT_OVER_REST = " Its title and description, asked with include_text, are served over REST alone (GET /v1/approvals?ticket=…&include_text=true), for a client that shows them to a person: they are any Linear editor's words, and an MCP answer carries neither.";
+// Claude Code, VS Code and Codex hand the model alone (the header above), and an approvals read is no place for a
+// ticket's whole text, of any length, unmarked. An agent reads a ticket's words where the brain already gives them,
+// its board-sync thought, with the trust its writer has, or in Linear (review pass 2: the brain keeps them from no
+// model). The lines say where the text is instead.
+const COPY_TEXT_OVER_REST = " Its title and description, asked with include_text, are served over REST alone (GET /v1/approvals?ticket=…&include_text=true), for a client that shows them to a person; an MCP answer carries neither, and the ticket's words are in its board-sync thought.";
 const withoutCopyText = (v: TicketApprovalsResult): TicketApprovalsResult =>
   v.ticket === null || "problem" in v.copy ? v
   : { ...v, copy: { titleSha256: v.copy.titleSha256, descriptionSha256: v.copy.descriptionSha256, copiedAt: v.copy.copiedAt, linearUpdatedAt: v.copy.linearUpdatedAt } };
