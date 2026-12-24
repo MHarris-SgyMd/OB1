@@ -19,7 +19,7 @@ import { actorOf } from "./writes.ts";
 
 /** provenance: 176's class of the text approved, for a decider not of operator kind; null for an operator's. */
 export type ApproveTicketResult = { outcome: "approved" | "unchanged"; approval: Approval; replaced: string | null; copy: ApprovalCopy | null; provenance: TextClass | null };
-export type ApproveTicketCode = "WRITE_SCOPE_REQUIRED" | "APPROVAL_UNATTRIBUTED" | "REFUSED_NOT_A_DECIDER" | "REFUSED_NO_ACTIVE_KEY" | "APPROVAL_NO_BOARD_COPY" | "APPROVAL_TEXT_DIFFERS" | "REFUSED_UNTRUSTED_TEXT" | "REFUSED_APPROVAL_INPUT";
+export type ApproveTicketCode = "WRITE_SCOPE_REQUIRED" | "APPROVAL_UNATTRIBUTED" | "REFUSED_NOT_A_DECIDER" | "REFUSED_NO_ACTIVE_KEY" | "APPROVAL_NO_BOARD_COPY" | "APPROVAL_TEXT_DIFFERS" | "REFUSED_UNTRUSTED_TEXT" | "REFUSED_AGENT_DECIDER_RULE" | "REFUSED_APPROVAL_INPUT";
 export type WithdrawTicketApprovalResult = { outcome: "withdrawn" | "nothing_to_withdraw"; withdrawn: Approval[] };
 export type WithdrawTicketApprovalCode = "WRITE_SCOPE_REQUIRED" | "APPROVAL_UNATTRIBUTED" | "REFUSED_APPROVAL_INPUT";
 export type TicketApprovalsResult = ApprovalsRead;
@@ -72,6 +72,16 @@ export async function approveTicket(ctx: Ctx, principal: Principal, input: Input
       if (a.provenance) {
         const p = a.provenance;
         return refuse({ code: "REFUSED_UNTRUSTED_TEXT", retryable: false, ticket, textClass: p.class, why: p.why, outside: p.outside, unchecked: p.unchecked });
+      }
+      break;
+    // 185 (SMD-5605): and, unless the operator vouched for it, only text an operator-kind key recorded, none of it recorded by
+    // the decider's own agent, citing no ticket whose text breaks either. Each fact 185 gives, or a fault (review pass 1).
+    case "AGENT_DECIDER_RULE":
+      // Each word with its facts: a decider's record for decider_recorded_text alone, tickets for cited_ticket_breaks_rule
+      // alone (review pass 3: an answer naming a word with an empty list was a refusal with nothing in it).
+      if (a.rules?.length && a.records && a.tickets
+          && a.rules.includes("decider_recorded_text") === a.records.length > 0 && a.rules.includes("cited_ticket_breaks_rule") === a.tickets.length > 0) {
+        return refuse({ code: "REFUSED_AGENT_DECIDER_RULE", retryable: false, ticket, rules: a.rules, recordIds: a.records, tickets: a.tickets });
       }
   }
   throw new Error("approve_ticket answered an outcome this server does not read");

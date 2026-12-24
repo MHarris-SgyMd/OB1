@@ -10,10 +10,18 @@ import { isRecord } from "./is-record.ts";
 
 /**
  * Why an approval is not live (174's ob1_approval_read): closed (replaced, withdrawn), or its agent no decider now or
- * holding no key not revoked; since 176 (SMD-5001), a decider not of operator kind whose text is not trusted.
+ * holding no key not revoked; since 176 (SMD-5001), a decider not of operator kind whose text is not trusted; since 185
+ * (SMD-5605), one whose text, trusted by its sources, breaks the agent decider's rule (AGENT_DECIDER_RULES).
  */
-export const NOT_LIVE_REASONS = ["replaced", "withdrawn", "not_a_decider", "no_active_key", "untrusted_text"] as const;
+export const NOT_LIVE_REASONS = ["replaced", "withdrawn", "not_a_decider", "no_active_key", "untrusted_text", "no_operator_record", "decider_recorded_text", "cited_ticket_breaks_rule"] as const;
 export type NotLiveReason = (typeof NOT_LIVE_REASONS)[number];
+/**
+ * 185's ob1_agent_decider_rule (SMD-5605): what an agent decider's approval of a text trusted by its sources breaks — no
+ * open record of the text by an operator-kind key, one by the decider's own agent, or a cited ticket whose text breaks the
+ * rule itself (review pass 1). Each is also a not-live reason.
+ */
+export const AGENT_DECIDER_RULES = ["no_operator_record", "decider_recorded_text", "cited_ticket_breaks_rule"] as const;
+export type AgentDeciderRule = (typeof AGENT_DECIDER_RULES)[number];
 /** Why the brain holds no readable copy of a ticket's text (174's ob1_approval_copy problem_code). */
 export const COPY_PROBLEMS = ["no_copy", "media_type", "not_json", "shape"] as const;
 export type CopyProblem = (typeof COPY_PROBLEMS)[number];
@@ -85,7 +93,7 @@ export type ApprovalCopy = { titleSha256: string; descriptionSha256: string; cop
 export type CopyProblemOf = { problem: string; problemCode: CopyProblem };
 
 /** The refusal codes 174's writers answer with. */
-export const APPROVAL_REFUSAL_CODES = ["APPROVAL_UNATTRIBUTED", "READ_ONLY_KEY", "NOT_A_DECIDER", "NO_ACTIVE_KEY", "NO_BOARD_COPY", "TEXT_DIFFERS", "UNTRUSTED_TEXT"] as const;
+export const APPROVAL_REFUSAL_CODES = ["APPROVAL_UNATTRIBUTED", "READ_ONLY_KEY", "NOT_A_DECIDER", "NO_ACTIVE_KEY", "NO_BOARD_COPY", "TEXT_DIFFERS", "UNTRUSTED_TEXT", "AGENT_DECIDER_RULE"] as const;
 export type ApprovalRefusalCode = (typeof APPROVAL_REFUSAL_CODES)[number];
 
 /** approve_ticket's jsonb, read: approved, unchanged (nothing written) or refused with its code and that code's facts. */
@@ -106,10 +114,17 @@ export type ApproveAnswer = {
   kind: string | null;
   agentId: string | null;
   /**
-   * 176: the text's class, for a decider not of operator kind (an approval, an unchanged one, UNTRUSTED_TEXT); null for
-   * an operator's.
+   * 176: the text's class, for a decider not of operator kind (an approval, an unchanged one, UNTRUSTED_TEXT,
+   * AGENT_DECIDER_RULE); null for an operator's.
    */
   provenance: TextClass | null;
+  /**
+   * AGENT_DECIDER_RULE (185): the rule's words the approval broke, the decider's agent's open record of the text (176 keeps
+   * one per text and writer), and the cited tickets whose text breaks the rule.
+   */
+  rules: AgentDeciderRule[] | null;
+  records: string[] | null;
+  tickets: string[] | null;
 };
 /** withdraw_ticket_approval's jsonb, read. */
 export type WithdrawAnswer = {
@@ -131,6 +146,7 @@ const CODES = new Set<string>(APPROVAL_REFUSAL_CODES);
 const NOT_LIVE = new Set<string>(NOT_LIVE_REASONS);
 const PROBLEMS = new Set<string>(COPY_PROBLEMS);
 const CLASSES = new Set<string>(TEXT_CLASSES);
+const RULES = new Set<string>(AGENT_DECIDER_RULES);
 // The readers' helpers, text-provenance.ts's too (SMD-5001 PR 2): a sha256, an object or undefined, a string or null, a time
 // as ISO, a whole number (a bigint as text too), and the two faults, naming the call and nothing of the answer.
 export const HEX = /^[0-9a-f]{64}$/;
@@ -220,6 +236,10 @@ export function normaliseApproveAnswer(r: unknown, what: string): ApproveAnswer 
   const differs = o.differs;
   if (differs != null && (!Array.isArray(differs) || differs.some((x) => x !== "title" && x !== "description"))) return bad(what, "differs");
   if (o.problem != null && !PROBLEMS.has(o.problem as string)) return bad(what, "a copy problem");
+  const rules = o.rules, records = o.records, tickets = o.tickets;
+  if (rules != null && (!Array.isArray(rules) || rules.some((x) => typeof x !== "string" || !RULES.has(x)))) return bad(what, "an agent decider's rules");
+  if (records != null && (!Array.isArray(records) || records.some((x) => typeof x !== "string"))) return bad(what, "an agent decider's records");
+  if (tickets != null && (!Array.isArray(tickets) || tickets.some((x) => typeof x !== "string"))) return bad(what, "an agent decider's cited tickets");
   return {
     outcome, code: (o.code ?? null) as ApprovalRefusalCode | null, message: text(o.message),
     approval: o.approval == null ? null : normaliseApproval(o.approval, what),
@@ -227,6 +247,7 @@ export function normaliseApproveAnswer(r: unknown, what: string): ApproveAnswer 
     differs: (differs ?? null) as ApproveAnswer["differs"], problem: (o.problem ?? null) as CopyProblem | null,
     kind: text(o.kind), agentId: text(o.agent_id),
     provenance: o.provenance == null ? null : normaliseTextClass(o.provenance, what),
+    rules: (rules ?? null) as AgentDeciderRule[] | null, records: (records ?? null) as string[] | null, tickets: (tickets ?? null) as string[] | null,
   };
 }
 

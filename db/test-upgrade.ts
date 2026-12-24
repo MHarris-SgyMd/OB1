@@ -9157,6 +9157,103 @@ console.log("\n[20dh] Migration 180: onto a populated brain at the file before i
   }
 }
 
+console.log("\n[20di] Migration 185: onto a populated brain at the file before it — refused by name without 176's ob1_text_class or its table, the rule's function not made; then applied: a declared agent's approval given before the file on text only a worker agent recorded reads not live (no_operator_record), one on text an operator-kind key recorded and one on vouched text stay live, and the operator's own approval stays live; a role holding the capture, server and claims groups approves on Postgres's own privileges under the rule; a re-apply leaves every approval as it read (SMD-5605)");
+{
+  const the185 = MIGRATIONS.find((f) => /^\d{3}_agent_decider_rule\.sql$/.test(f))!;  // by name: renumbered when main takes its number
+  const sql = await brainBefore(the185);
+  const ROLE = "ob1_upgrade_decider_rule_claims";
+  try {
+    const hex = (s: string) => createHash("sha256").update(s, "utf8").digest("hex");
+    await sql`INSERT INTO ob1_agents (label, kind) VALUES ('decider-rule-op', 'operator'), ('decider-rule-bot', 'agent'), ('decider-rule-worker', 'agent')`;
+    const idOf = async (label: string) => String((await sql`SELECT canonical_agent_id::text AS id FROM ob1_agents WHERE label = ${label}`)[0].id);
+    for (const l of ["decider-rule-op", "decider-rule-bot", "decider-rule-worker"]) await sql`INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id) VALUES (${hex(`${l} key`)}, ${await idOf(l)}::uuid)`;
+    const actor = async (label: string) => JSON.stringify({ name: label, agent_id: await idOf(label), scope: "write" });
+    const OP = await actor("decider-rule-op"), BOT = await actor("decider-rule-bot"), WORKER = await actor("decider-rule-worker");
+    await sql`SELECT declare_approval_decider('decider-rule-bot')`;
+    const copy = async (key: string, title: string) => {
+      const t = String((await sql`INSERT INTO thoughts (content) VALUES (${`${key} — upgrade decider rule: a ticket`}) RETURNING id`)[0].id);
+      await sql`SELECT record_thought_source(${t}::uuid, 'linear', ${key}, ${JSON.stringify({ identifier: key, title, description: "Body.", updatedAt: "2026-12-22T09:00:00.000Z" })}, 'application/vnd.linear.issue+json')`;
+    };
+    let note = "";
+    await sql.begin(async (tx) => {
+      await tx`SELECT set_config('ob1.actor', ${OP}, true)`;
+      note = String((await tx`INSERT INTO thoughts (content) VALUES ('upgrade decider rule: the maintainer''s note') RETURNING id`)[0].id);
+    });
+    const src = JSON.stringify([{ kind: "thought", ref: note }]);
+    const record = async (who: string, issue: string, sources: string) => sql`SELECT record_ticket_text(${issue}, (${sources}::text)::jsonb, p_actor => (${who}::text)::jsonb)`;
+    type Ans = { outcome: string; code?: string; rules?: string[] };
+    const approve = async (who: string, issue: string) => (await sql`SELECT approve_ticket(${issue}, p_actor => (${who}::text)::jsonb) AS r`)[0].r as Ans;
+    type Read = { approvals: { live: boolean; not_live: string[] | null; decider: { name: string } }[] };
+    const approval = async (issue: string, decider: string) => ((await sql`SELECT ticket_approvals(${issue}) AS r`)[0].r as Read).approvals.find((a) => a.decider.name === decider)!;
+
+    // Before the file: four tickets, their records, and the decider's approvals (and the operator's of the first), each approved.
+    await copy("SMD-9501", "Only a worker agent recorded it");
+    await copy("SMD-9502", "An operator recorded it");
+    await copy("SMD-9503", "Vouched");
+    await copy("SMD-9504", "Approved after the file by a role");
+    await record(WORKER, "SMD-9501", src);
+    await record(OP, "SMD-9502", src);
+    await record(OP, "SMD-9503", "[]");
+    await record(OP, "SMD-9504", src);
+    const before = [await approve(BOT, "SMD-9501"), await approve(OP, "SMD-9501"), await approve(BOT, "SMD-9502"), await approve(BOT, "SMD-9503")];
+    assert(before.every((a) => a.outcome === "approved"), `before the file every approval is given (${before.map((a) => a.outcome).join(", ")})`);
+
+    const apply185 = () => applyMigrations(URL_, { ...OPTS, only: (f) => f === the185 }).then(() => "applied", (e: Error) => e.message);
+    const made = async () => String((await sql`SELECT to_regprocedure('ob1_agent_decider_rule(text, text, text, uuid, jsonb)') IS NOT NULL AS m`)[0].m);
+
+    // Without 176's class rule, or its table: refused by name, nothing made.
+    await sql`ALTER FUNCTION ob1_text_class(text, text, text, integer) RENAME TO ob1_text_class_away`;
+    const noFn = await apply185();
+    const madeNoFn = await made();
+    await sql`ALTER FUNCTION ob1_text_class_away(text, text, text, integer) RENAME TO ob1_text_class`;
+    await sql`ALTER TABLE ticket_text_provenance RENAME TO ticket_text_provenance_away`;
+    const noTable = await apply185();
+    const madeNoTable = await made();
+    await sql`ALTER TABLE ticket_text_provenance_away RENAME TO ticket_text_provenance`;
+    assert(/migration 185 needs 176 \(ob1_text_class\); this schema lacks it/.test(noFn) && madeNoFn === "false"
+        && /migration 185 needs 176 \(ticket_text_provenance\) and 174 \(ticket_approvals\); this schema lacks them/.test(noTable) && madeNoTable === "false",
+      `without 176's ob1_text_class or its table the file is refused by name, the rule's function not made (${noFn.slice(0, 80)} | ${noTable.slice(0, 80)})`);
+
+    // Applied: the worker-only text's agent approval not live, the rest live.
+    const applied = await apply185();
+    const r1 = await approval("SMD-9501", "decider-rule-bot"), r1op = await approval("SMD-9501", "decider-rule-op");
+    const r2 = await approval("SMD-9502", "decider-rule-bot"), r3 = await approval("SMD-9503", "decider-rule-bot");
+    assert(applied === "applied" && !r1.live && JSON.stringify(r1.not_live) === JSON.stringify(["no_operator_record"]) && r1op.live && r2.live && r3.live,
+      `applied: the agent's approval of text only a worker agent recorded reads not live (no_operator_record); the operator's of it, the agent's of text an operator recorded and of vouched text stay live (${JSON.stringify(r1.not_live)}, ${r1op.live}, ${r2.live}, ${r3.live})`);
+
+    // A role holding the capture, server and claims groups approves under the rule on Postgres's own privileges.
+    await sql.unsafe(`CREATE ROLE ${ROLE} NOLOGIN; GRANT USAGE ON SCHEMA public TO ${ROLE}`);
+    const present = new Set(((await sql.unsafe(grantPresenceSql(grantedObjects(["capture", "server", "claims"])))) as { name: string; present: boolean }[])
+      .filter((r) => r.present).map((r) => r.name));
+    for (const st of grantStatements(ROLE, { groups: ["capture", "server", "claims"], present })) await sql.unsafe(st);
+    const asRole = async (issue: string) => {
+      try {
+        let out = "";
+        await sql.begin(async (tx) => {
+          await tx.unsafe(`SET LOCAL ROLE ${ROLE}`);
+          out = JSON.stringify((await tx.unsafe(`SELECT approve_ticket($1, p_actor => ($2::text)::jsonb) AS r`, [issue, BOT]))[0].r);
+        });
+        return out;
+      } catch (e) { return `raised: ${(e as Error).message.split("\n")[0]}`; }
+    };
+    const roleOnRecorded = await asRole("SMD-9504");
+    const roleOnWorker = await asRole("SMD-9501");
+    assert(/"outcome":"approved"/.test(roleOnRecorded) && /"code":"AGENT_DECIDER_RULE"/.test(roleOnWorker) && /"rules":\["no_operator_record"\]/.test(roleOnWorker),
+      `a role holding the capture, server and claims groups approves text an operator recorded, and is refused AGENT_DECIDER_RULE on text only a worker agent recorded (${roleOnRecorded.slice(0, 80)} | ${roleOnWorker.slice(0, 120)})`);
+
+    // A re-apply leaves every approval as it read.
+    const snap = async () => JSON.stringify((await sql`SELECT ticket_approvals(NULL) AS r`)[0].r);
+    const was = await snap();
+    const again = await apply185();
+    assert(again === "applied" && (await snap()) === was, `a re-apply leaves every approval as it read (${again.slice(0, 80)})`);
+  } catch (e) {
+    assert(false, `[20di] ran to its end (it threw: ${(e as Error).message.slice(0, 300)})`);
+  } finally {
+    await sql.unsafe(`DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${ROLE}') THEN EXECUTE 'DROP OWNED BY ${ROLE}'; EXECUTE 'DROP ROLE ${ROLE}'; END IF; END $$`);
+    await sql.close();
+  }
+}
+
 console.log("\n[21] test-support's schema reset leaves nothing of Daemonic Brain's in public — every table, function and type a migration creates is on its drop lists (SMD-1749)");
 {
   // The reset drops a hand-kept list, and a name a migration added without a

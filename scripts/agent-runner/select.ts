@@ -182,7 +182,8 @@ const time = (iso: string): number => Date.parse(iso);
 
 /**
  * An open approval as the stable brain's `ticket_approvals` listing answers it (server-portable/approvals.ts,
- * Approval), the fields read here. `live` is the brain's: open, its decider a decider now and holding a key not revoked.
+ * Approval), the fields read here. `live` is the brain's: open, its decider a decider now and holding a key not revoked, and
+ * for an agent decider's, its text held to SMD-5001's and SMD-5605's rules.
  */
 export type TicketApproval = {
   id: string;

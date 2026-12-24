@@ -16440,12 +16440,65 @@ console.log("\n[46] Ticket approvals in the core and the words (SMD-5000 PR 1b, 
       && read.textClass === null && read.textUnchecked === null && /text_class/.test(badClass)
       && untrustedText.startsWith("Refused: SMD-7's text is outside, and only an operator key approves text that is not trusted. What is outside: ")
       && untrustedText.includes(JSON.stringify(`${INJECTED}: a source of kind comment counts as outside`)) && untrustedText.includes(JSON.stringify("https://x: a source of kind url counts as outside"))
-      && !untrustedText.includes("more, each with its record id") && untrustedText.endsWith("Ask the operator to approve the ticket, or to vouch for its text (record_ticket_text citing no source, by an operator key).")
+      && !untrustedText.includes("more, each with its record id") && untrustedText.endsWith("Ask the operator to approve the ticket, or to vouch for its text (record_ticket_text citing no source, by an operator key). A record of it by your own agent never lets you approve it (SMD-5605).")
       && !/record it with its sources/.test(untrustedText)
       && sc.unchecked?.[0]?.ref === "12" && sc.unchecked[1]?.ref === "605899f11" && sc.outside?.[0]?.record === REC && sc.outside[0].writer === "claude-code@laptop"
       && sc.outside[0].ref === null && sc.outside[1]?.ref === null && sc.why === null
-      && /No record of where its text came from counts/.test(unknownWords) && unknownWords.endsWith("Ask the operator to approve the ticket, or to vouch for its text (record_ticket_text citing no source, by an operator key)."),
+      && /No record of where its text came from counts/.test(unknownWords) && unknownWords.endsWith("Ask the operator to approve the ticket, or to vouch for its text (record_ticket_text citing no source, by an operator key). A record of it by your own agent never lets you approve it (SMD-5605)."),
     `176's UNTRUSTED_TEXT is REFUSED_UNTRUSTED_TEXT 403 with the class, why, the outside records and sources and the unchecked ones; its words quote each of the first three outside entries and send the decider to the operator; over MCP the value keeps a ref of a shape 176 checks and a writer's key name, and nulls any other ref and the reason; one without its facts a fault; an approval carries the class as provenance (null with none); the read's untrusted_text, text_class and text_unchecked read, a class not 176's a fault (${ut?.code}, ${REFUSAL_STATUS.REFUSED_UNTRUSTED_TEXT}, ${untrustedText.slice(0, 80)})`);
+
+  // 185 (SMD-5605): an agent decider's approval of text trusted by its sources that breaks the rule is
+  // REFUSED_AGENT_DECIDER_RULE 403, with the rule's words, the decider's agent's record and the cited tickets that break
+  // it; each fact required (review pass 1); the words by rule, ids and keys quoted; the read's three words read.
+  const trustedJ = { ...classJ, class: "trusted", why: "every source trusted", outside: [], unchecked: [] };
+  const ruled = (over: Record<string, unknown>, ticket = "SMD-7") => caught(approveTicket(core(refused("AGENT_DECIDER_RULE", { provenance: trustedJ, copy: copyJ, ...over })) as never, P, { ticket } as never));
+  const [noOpRec, ownRec, citedRec, allRec] = await Promise.all([
+    ruled({ rules: ["no_operator_record"], records: [], tickets: [] }, "smd-7"),
+    ruled({ rules: ["no_operator_record", "decider_recorded_text"], records: [REC], tickets: [] }),
+    ruled({ rules: ["cited_ticket_breaks_rule"], records: [], tickets: ["SMD-8", "SMD-9"] }),
+    ruled({ rules: ["no_operator_record", "decider_recorded_text", "cited_ticket_breaks_rule"], records: [REC], tickets: ["SMD-8"] }),
+  ]);
+  const fault = (over: Record<string, unknown>) => approveTicket(core(refused("AGENT_DECIDER_RULE", { provenance: trustedJ, ...over })) as never, P, { ticket: "SMD-7" } as never).then(() => "", (e: Error) => e.message);
+  // An answer missing any fact, or with no word, is a fault, never a refusal missing it.
+  const faults = await Promise.all([fault({}), fault({ rules: ["no_operator_record"], records: null, tickets: [] }), fault({ records: [], tickets: [] }),
+    fault({ rules: [], records: [], tickets: [] }), fault({ rules: ["no_operator_record"], records: [] }),
+    // A word whose list is empty, or a list with no word (review pass 3).
+    fault({ rules: ["decider_recorded_text"], records: [], tickets: [] }), fault({ rules: ["cited_ticket_breaks_rule"], records: [], tickets: [] }),
+    fault({ rules: ["no_operator_record"], records: [REC], tickets: [] }), fault({ rules: ["no_operator_record"], records: [], tickets: ["SMD-8"] })]);
+  const badRule = await fault({ rules: ["probably"], records: [], tickets: [] });
+  // A not-live word that is no rule word (review pass 2: RULES built from NOT_LIVE_REASONS passed it).
+  const notARule = await fault({ rules: ["untrusted_text"], records: [], tickets: [] });
+  const badTickets = await fault({ rules: ["cited_ticket_breaks_rule"], records: [], tickets: [8] });
+  const readRule = normaliseApproval({ ...approvalJ(), live: false, not_live: ["no_operator_record", "decider_recorded_text", "cited_ticket_breaks_rule"], matches_copy: true, text_class: "trusted", text_unchecked: [] }, "t");
+  type RuleRefusal = { code: string; ticket?: string; rules?: string[]; recordIds?: string[]; tickets?: string[] };
+  const nr = noOpRec.ok ? undefined : (noOpRec.refusal as RuleRefusal);
+  const or = ownRec.ok ? undefined : (ownRec.refusal as RuleRefusal);
+  const cr = citedRec.ok ? undefined : (citedRec.refusal as RuleRefusal);
+  const words = (o: typeof noOpRec) => (o.ok ? "" : text(say.renderApproveTicket(o as never)));
+  const noOpWords = words(noOpRec), ownWords = words(ownRec), citedWords = words(citedRec), allWords = words(allRec);
+  // The other combinations' asks (review pass 2): each word alone and with the cited one.
+  const [noOpCited, ownOnly, ownCited] = await Promise.all([
+    ruled({ rules: ["no_operator_record", "cited_ticket_breaks_rule"], records: [], tickets: ["SMD-8"] }),
+    ruled({ rules: ["decider_recorded_text"], records: [REC], tickets: [] }),
+    ruled({ rules: ["decider_recorded_text", "cited_ticket_breaks_rule"], records: [REC], tickets: ["SMD-8"] }),
+  ]).then((os) => os.map(words));
+  const allSc = (allRec.ok ? {} : say.renderApproveTicket(allRec as never).structuredContent) as { rules?: string[]; recordIds?: string[]; tickets?: string[] };
+  const RULE = "Unless the operator vouched for it, an agent decider approves only text an operator key recorded with its sources, none of it recorded by its own agent, and citing no ticket whose text breaks either (SMD-5605). ";
+  assert(nr?.code === "REFUSED_AGENT_DECIDER_RULE" && nr.ticket === "SMD-7" && JSON.stringify(nr.rules) === '["no_operator_record"]' && JSON.stringify(nr.recordIds) === "[]" && JSON.stringify(nr.tickets) === "[]"
+      && JSON.stringify(or?.rules) === '["no_operator_record","decider_recorded_text"]' && JSON.stringify(or?.recordIds) === JSON.stringify([REC])
+      && JSON.stringify(cr?.tickets) === '["SMD-8","SMD-9"]'
+      && REFUSAL_STATUS.REFUSED_AGENT_DECIDER_RULE === 403
+      && faults.every((m) => /approve_ticket answered an outcome this server does not read/.test(m)) && /an agent decider's rules/.test(badRule) && /an agent decider's rules/.test(notARule) && /an agent decider's cited tickets/.test(badTickets)
+      && noOpCited.endsWith("a ticket it cites breaks the rule (SMD-8). " + RULE + "Ask the operator to vouch for this text or approve the ticket.")
+      && ownOnly.endsWith(`your agent recorded it (record ${REC}). ${RULE}Ask the operator to vouch for the text, or to approve the ticket.`)
+      && ownCited.endsWith(`and a ticket it cites breaks the rule (SMD-8). ${RULE}Ask the operator to vouch for the text, or to approve the ticket.`)
+      && readRule.live === false && JSON.stringify(readRule.notLive) === '["no_operator_record","decider_recorded_text","cited_ticket_breaks_rule"]'
+      && noOpWords === `Refused: SMD-7's text is trusted by its sources, but no operator key has recorded it. ${RULE}Ask the operator to record the text's sources (record_ticket_text by an operator key), to vouch for it, or to approve the ticket.`
+      && ownWords === `Refused: SMD-7's text is trusted by its sources, but no operator key has recorded it, and your agent recorded it (record ${REC}). ${RULE}Ask the operator to vouch for the text, or to approve the ticket.`
+      && citedWords === `Refused: SMD-7's text is trusted by its sources, but a ticket it cites breaks the rule (SMD-8, SMD-9). ${RULE}Ask the operator to vouch for this text or approve the ticket, or to vouch for the text of each ticket named (or, where no operator key has recorded it, to record its sources).`
+      && allWords.includes(`your agent recorded it (record ${REC}), and a ticket it cites breaks the rule (SMD-8). `) && allWords.endsWith("Ask the operator to vouch for the text, or to approve the ticket.")
+      && JSON.stringify(allSc.rules) === '["no_operator_record","decider_recorded_text","cited_ticket_breaks_rule"]' && JSON.stringify(allSc.recordIds) === JSON.stringify([REC]) && JSON.stringify(allSc.tickets) === '["SMD-8"]',
+    `185's AGENT_DECIDER_RULE is REFUSED_AGENT_DECIDER_RULE 403 with the rule's words, the decider's agent's record and the cited tickets; its words name each, with the record's id and the tickets, and ask the operator for what mends those words, in each of the seven combinations; the MCP value keeps all three; an answer missing a fact, or with no word, a fault, as is a word or a ticket not 185's; the read's three words read (${nr?.code}, ${faults.map((m) => (m ? "fault" : "refusal")).join(" ")}, ${noOpWords.slice(0, 60)} | ${citedWords.slice(-90)})`);
 
   // The words: what each says and asks, a reason quoted on one line.
   const approvedText = text(say.renderApproveTicket(approved));

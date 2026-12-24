@@ -978,7 +978,7 @@ else {
       assert(/✓  ticket claims\s+claim_work, renew_work_claim, release_work_claim and list_work_claims present; the server's role holds the claims group; the logging settings read print no bind value/.test(whole.out),
              `on a brain at 115 the four claim functions, the claims grant and no token-printing log: ok (${line(whole.out).trim()})`);
       // 174's approvals (SMD-5000 PR 1b): on the whole brain the three functions and the claims group's grants on its two tables.
-      assert(/✓  approvals\s+approve_ticket, withdraw_ticket_approval and ticket_approvals present; the server's role holds the claims group's grants on ticket_approvals and approval_deciders/.test(whole.out),
+      assert(/✓  approvals\s+approve_ticket, withdraw_ticket_approval and ticket_approvals present, both approval bodies calling migration 185's agent decider's rule; the server's role holds the claims group's grants on ticket_approvals and approval_deciders/.test(whole.out),
              `on a whole brain the approvals row is ok: 174's three functions and the claims group's grants on its two tables (${whole.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim()})`);
       // 176's provenance (SMD-5001 PR 2): the three functions and the claims group's grants on its table; one of them
       // missing is a fail naming it and 176's file, the server not starting.
@@ -987,8 +987,76 @@ else {
       await ticket.unsafe("ALTER FUNCTION withdraw_ticket_text(uuid, jsonb) RENAME TO withdraw_ticket_text_away");
       let noWithdraw: { code: number; out: string };
       try { noWithdraw = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE }); } finally { await ticket.unsafe("ALTER FUNCTION withdraw_ticket_text_away(uuid, jsonb) RENAME TO withdraw_ticket_text"); }
-      assert(noWithdraw.code === 1 && /text provenance\s+migration 176's withdraw_ticket_text\(uuid,jsonb\) missing under 176's signature; the provenance tools call them/.test(noWithdraw.out) && /176_ticket_text_provenance\.sql/.test(noWithdraw.out),
-             `withdraw_ticket_text missing under 176's signature: does not start, naming it and 176's file (exit ${noWithdraw.code}; ${noWithdraw.out.split("\n").find((l) => /\btext provenance\s/.test(l))?.trim().slice(0, 160)})`);
+      assert(noWithdraw.code === 1 && /text provenance\s+migration 176's withdraw_ticket_text\(uuid,jsonb\) missing under 176's signature; the provenance tools call them/.test(noWithdraw.out)
+             && /176_ticket_text_provenance\.sql, then 185_agent_decider_rule\.sql \(185 the last definer of approve_ticket and ob1_approval_read\)/.test(noWithdraw.out),
+             `withdraw_ticket_text missing under 176's signature: does not start, naming it and 176's file, then 185's, the last definer of the approval's two functions (exit ${noWithdraw.code}; ${noWithdraw.out.split("\n").find((l) => /\btext provenance\s/.test(l))?.trim().slice(0, 240)})`);
+      // One of 174's missing (SMD-5605): 174 by hand alone would put approve_ticket and ob1_approval_read back over
+      // 176's and 185's, so the remedy names both after it, in order.
+      await ticket.unsafe("ALTER FUNCTION withdraw_ticket_approval(text, jsonb) RENAME TO withdraw_ticket_approval_away");
+      let noApprovalWithdraw: { code: number; out: string };
+      try { noApprovalWithdraw = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE }); } finally { await ticket.unsafe("ALTER FUNCTION withdraw_ticket_approval_away(text, jsonb) RENAME TO withdraw_ticket_approval"); }
+      assert(noApprovalWithdraw.code === 1 && /approvals\s+migration 174's withdraw_ticket_approval\(text,jsonb\) missing under 174's signature; the approval tools call them/.test(noApprovalWithdraw.out)
+             && /174_ticket_approvals\.sql, then 176_ticket_text_provenance\.sql and 185_agent_decider_rule\.sql \(185 the last definer of approve_ticket and ob1_approval_read\)/.test(noApprovalWithdraw.out),
+             `withdraw_ticket_approval missing under 174's signature: does not start, and a by-hand remedy names 174, then 176 and 185, the last definer (exit ${noApprovalWithdraw.code}; ${noApprovalWithdraw.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim().slice(0, 240)})`);
+      // Each remedy names the files after it only where a ledger, if read, does not stop before them (review pass 1): a
+      // ledger stopping at 173 is told 174 alone; one holding 176 but not 174 or 185, 174 then 176; one stopping at 175,
+      // 176 alone.
+      const ledgerAway = async (away: string, back: string, names: string[]) => {
+        await ticket.unsafe(away);
+        await ticket.unsafe(`CREATE TABLE schema_migrations (name text PRIMARY KEY, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`);
+        try {
+          for (const n of names) await ticket.unsafe(`INSERT INTO schema_migrations (name, sha256) VALUES ('${n}', 'test')`);
+          return await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
+        } finally { await ticket.unsafe(`DROP TABLE schema_migrations`); await ticket.unsafe(back); }
+      };
+      const AWAY_174 = ["ALTER FUNCTION withdraw_ticket_approval(text, jsonb) RENAME TO withdraw_ticket_approval_away", "ALTER FUNCTION withdraw_ticket_approval_away(text, jsonb) RENAME TO withdraw_ticket_approval"] as const;
+      const AWAY_176 = ["ALTER FUNCTION withdraw_ticket_text(uuid, jsonb) RENAME TO withdraw_ticket_text_away", "ALTER FUNCTION withdraw_ticket_text_away(uuid, jsonb) RENAME TO withdraw_ticket_text"] as const;
+      const at173 = fix((await ledgerAway(...AWAY_174, ["173_support_records.sql"])).out, "approvals");
+      const at176only = fix((await ledgerAway(...AWAY_174, ["176_ticket_text_provenance.sql"])).out, "approvals");
+      const at175 = fix((await ledgerAway(...AWAY_176, ["175_rejudge_proposal.sql"])).out, "text provenance");
+      assert(/→ Apply db\/migrations\/174_ticket_approvals\.sql\.$/.test(at173.trim()) && !/176_|185_/.test(at173)
+             && /→ Apply db\/migrations\/174_ticket_approvals\.sql, then 176_ticket_text_provenance\.sql \(176 the last definer of approve_ticket and ob1_approval_read\)\./.test(at176only) && !/185_/.test(at176only)
+             && /→ Apply db\/migrations\/176_ticket_text_provenance\.sql\.$/.test(at175.trim()) && !/185_/.test(at175),
+             `a remedy names a later definer only where a ledger read does not stop before it: 174 alone at 173, 174 then 176 with 176 alone recorded, 176 alone at 175 (${at173.trim()} | ${at176only.trim()} | ${at175.trim()})`);
+      // …and names it where the ledger records it (review pass 2): 174's names 176 and 185, 176's names 185.
+      const at185 = fix((await ledgerAway(...AWAY_174, ["176_ticket_text_provenance.sql", "185_agent_decider_rule.sql"])).out, "approvals");
+      const at185prov = fix((await ledgerAway(...AWAY_176, ["185_agent_decider_rule.sql"])).out, "text provenance");
+      assert(/→ Apply db\/migrations\/174_ticket_approvals\.sql, then 176_ticket_text_provenance\.sql and 185_agent_decider_rule\.sql \(185 the last definer of approve_ticket and ob1_approval_read\)\./.test(at185)
+             && /→ Apply db\/migrations\/176_ticket_text_provenance\.sql, then 185_agent_decider_rule\.sql \(185 the last definer of approve_ticket and ob1_approval_read\)\./.test(at185prov),
+             `a ledger recording 185 has each remedy name it: 174 then 176 and 185, 176 then 185 (${at185.trim()} | ${at185prov.trim()})`);
+      // 176 applied by hand over 185 (SMD-5605 review pass 1): every function present, but approve_ticket and
+      // ob1_approval_read are 176's, holding an agent decider to no operator record; a fail naming them and 185, and 185
+      // applied again makes the row green.
+      await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_ticket_text_provenance\.sql$/.test(f) });
+      let unruled: { code: number; out: string };
+      let named: { code: number; out: string };
+      let reruled185 = "", byHand185 = "";
+      let before185: { code: number; out: string } = { code: -1, out: "" };
+      try {
+        unruled = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
+        // 176's bodies with the rule named in a comment in each (review pass 2): a name is not a call, so still a fail.
+        for (const fn of ["approve_ticket(text,text,text,text,text,jsonb)", "ob1_approval_read(ticket_approvals,text,text)"]) {
+          const [{ def }] = (await ticket.unsafe(`SELECT pg_get_functiondef('${fn}'::regprocedure) AS def`)) as { def: string }[];
+          await ticket.unsafe(def.replace("AS $function$", "AS $function$\n-- ob1_agent_decider_rule(a.issue) is not read here\n"));
+        }
+        named = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
+        // A ledger recording 185 gets the re-run, not a hand apply (review pass 2); and with the rule's function gone, as
+        // on a brain before 185, the row reads the bodies no further, green.
+        reruled185 = fix((await ledgerAway("SELECT 1", "SELECT 1", ["176_ticket_text_provenance.sql", "185_agent_decider_rule.sql"])).out, "approvals");
+        // …and one recording 176 but not 185, its rule applied by hand, is told to apply 185 (the remedy keyed on 185).
+        byHand185 = fix((await ledgerAway("SELECT 1", "SELECT 1", ["176_ticket_text_provenance.sql"])).out, "approvals");
+        await ticket.unsafe("ALTER FUNCTION ob1_agent_decider_rule(text, text, text, uuid, jsonb) RENAME TO ob1_agent_decider_rule_away");
+        try { before185 = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE }); }
+        finally { await ticket.unsafe("ALTER FUNCTION ob1_agent_decider_rule_away(text, text, text, uuid, jsonb) RENAME TO ob1_agent_decider_rule"); }
+      } finally { await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_agent_decider_rule\.sql$/.test(f) }); }
+      const reruled = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
+      assert(unruled.code === 1 && /✗  approvals\s+approve_ticket\(text,text,text,text,text,jsonb\) and ob1_approval_read\(ticket_approvals,text,text\) do not call migration 185's ob1_agent_decider_rule: an agent decider's approval is not held to an operator's record of its text/.test(unruled.out)
+             && /→ Apply db\/migrations\/185_agent_decider_rule\.sql\./.test(fix(unruled.out, "approvals")) && /✓  approvals\s/.test(reruled.out)
+             && named.code === 1 && /✗  approvals\s+approve_ticket\(text,text,text,text,text,jsonb\) and ob1_approval_read\(ticket_approvals,text,text\) do not call migration 185's ob1_agent_decider_rule/.test(named.out)
+             && /→ The ledger records that migration but the schema installed is older/.test(reruled185)
+             && /→ Apply db\/migrations\/185_agent_decider_rule\.sql\./.test(byHand185) && !/ledger records that migration/.test(byHand185)
+             && /✓  approvals\s/.test(before185.out),
+             `176 applied by hand over 185: does not start, naming both bodies and 185, and so with the rule named in a comment in each; a ledger recording 185 told to re-run, one recording 176 alone to apply 185; with the rule's function gone, as before 185, the row green; 185 applied again, the row is green (exit ${unruled.code}, ${named.code}, ${before185.code}; unruled → ${fix(unruled.out, "approvals").trim()} | rerun → ${reruled185.trim()} | by hand → ${byHand185.trim()} | before → ${before185.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim().slice(0, 120)} | ${unruled.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim().slice(0, 200)})`);
       // 143 redefined list_work_claims with the eight-argument keyset-cursor signature; its own, not 115's four, is what the check reads now.
       await ticket.unsafe("ALTER FUNCTION list_work_claims(text[], text, boolean, integer, text, text, timestamptz, uuid) RENAME TO list_work_claims_away");
       const missing = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
