@@ -27,8 +27,8 @@
  * fingerprint it records, else that of the text it records: decision D's fall-back to the event's own content);
  * with none, the source's version now. The record's own fingerprint is the thought's version at the last of those
  * places, read the same way, so a thought edited since reads `thought_moved`. A thought is left loose, through
- * its `derived_from` as before, and counted, where nothing dates a version: no event adds a source (a row written
- * before 025's provenance), or a forget redacted the text a version would be read from (decision D). One past 200
+ * its `derived_from` as before, and counted, where nothing dates a version: no event adds a source (a log not kept:
+ * a thought restored without its audit, or written with the triggers off), or a forget redacted the text a version would be read from (decision D). One past 200
  * sources is left too, as the validator caps a record.
  *
  * The record is written directly (an INSERT on thought_facets), not through record_support, which refuses a
@@ -47,8 +47,8 @@
  *                   still planned and counted, so a run in batches moves past one left loose
  *   --list          a line for each thought: the record it writes, or why it is left loose
  *
- * Exits 0 done, 1 when the brain lacks migration 182 or a record was refused (each named, the rest written), 2 for a
- * flag it does not take.
+ * Exits 0 done, 1 when the brain lacks migration 182 or a record was not written (a refusal or a fault, each named,
+ * the rest written), 2 for a flag it does not take.
  */
 import type { SQL } from "bun";
 import { commandLine } from "./cli.ts";
@@ -83,7 +83,7 @@ type Plan = { thought: string; entries: { source_id: string; source_fingerprint:
  * Each thought's sources and their versions, as one query: the thoughts `thought_support_entries` lists through
  * derived_from (a thought with a standing record is listed through the record: 173's rule), `only` alone where
  * given. The log is read in its
- * own order, the one a fold replays: `ob1_thought_events_in_order` (060, 095) over the thought and its sources, by
+ * own order, the one a fold replays: `ob1_thought_events_in_order` (060; its body now 162's) over the thought and its sources, by
  * seq since 055's recorded boundary (`ob1_config.audit_seq_exact_since`, when 050 began numbering rows in the order
  * they were written) and by time and then seq before it (review pass 2: pass 1 derived the boundary itself, from the
  * ledger, where the brain records it once). `added` is the place, in that order, of the thought's last event that
@@ -97,13 +97,16 @@ async function planRows(q: SQL, only: string | null): Promise<Row[]> {
       SELECT DISTINCT e.thought_id AS thought, e.source_id
         FROM thought_support_entries e
        WHERE e.origin = 'derived_from' AND (${only}::uuid IS NULL OR e.thought_id = ${only}::uuid)),
-    ids AS (SELECT array_agg(DISTINCT x.id) AS ids FROM (SELECT s.thought AS id FROM s UNION SELECT s.source_id FROM s) x),
+    -- An empty list, never NULL: given NULL the order reads the whole log (review pass 3, a run with nothing to do).
+    ids AS (SELECT COALESCE(array_agg(DISTINCT x.id), '{}') AS ids FROM (SELECT s.thought AS id FROM s UNION SELECT s.source_id FROM s) x),
     -- The events of these thoughts and their sources, in the log's order (ordinality), in one call so one order holds
     -- across them all (review pass 2: a call a thought took 27 ms each), each read once: the sources it adds
     -- to its derived_from (a capture's, or an edit's after and not its before), and, for an event that moved a text
     -- or a key (an edit, or the delete), the version that stood before it.
     ev AS (
-      SELECT e.thought_id, e.ordinality AS ord, e.action, e.diff,
+      -- Only what is read below, never a whole diff's texts (review pass 3: every event's content, carried for each
+      -- thought and source, filled the materialised rows).
+      SELECT e.thought_id, e.ordinality AS ord, e.action, e.diff->'derived_from' AS df,
              e.action = 'delete' OR (e.action = 'update' AND (e.diff ? 'content' OR e.diff ? 'content_fingerprint')) AS moved,
              CASE WHEN e.action = 'update'
                     THEN COALESCE(e.diff->'content_fingerprint'->>'before',
@@ -115,11 +118,11 @@ async function planRows(q: SQL, only: string | null): Promise<Row[]> {
       SELECT ev.thought_id AS owner, lower(x)::text AS source, max(ev.ord) AS ord
         FROM ev
         CROSS JOIN LATERAL jsonb_array_elements_text(
-               CASE WHEN ev.action = 'capture' AND jsonb_typeof(ev.diff->'derived_from') = 'array' THEN ev.diff->'derived_from'
-                    WHEN ev.action = 'update' AND jsonb_typeof(ev.diff->'derived_from'->'after') = 'array' THEN ev.diff->'derived_from'->'after'
+               CASE WHEN ev.action = 'capture' AND jsonb_typeof(ev.df) = 'array' THEN ev.df
+                    WHEN ev.action = 'update' AND jsonb_typeof(ev.df->'after') = 'array' THEN ev.df->'after'
                     ELSE '[]'::jsonb END) x
-       WHERE NOT (ev.action = 'update' AND jsonb_typeof(ev.diff->'derived_from'->'before') = 'array'
-                  AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(ev.diff->'derived_from'->'before') y WHERE lower(y) = lower(x)))
+       WHERE NOT (ev.action = 'update' AND jsonb_typeof(ev.df->'before') = 'array'
+                  AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(ev.df->'before') y WHERE lower(y) = lower(x)))
        GROUP BY 1, 2),
     ad AS (
       SELECT s.thought, s.source_id, a.ord AS added
@@ -153,7 +156,11 @@ async function planRows(q: SQL, only: string | null): Promise<Row[]> {
 /** The rows of one query as each thought's plan: its record, or why it stays loose. */
 function plans(rows: Row[]): Plan[] {
   const by = new Map<string, Row[]>();
-  for (const r of rows) by.set(r.thought, [...(by.get(r.thought) ?? []), r]);
+  for (const r of rows) {
+    const list = by.get(r.thought);
+    if (list) list.push(r);
+    else by.set(r.thought, [r]);
+  }
   return [...by].map(([thought, rs]): Plan => {
     if (rs.length > ENTRIES_MAX) return { thought, loose: "too_many" };
     if (rs.some((r) => r.added === null)) return { thought, loose: "no_event" };
@@ -271,7 +278,7 @@ try {
       console.error(`thought ${p.thought}: not recorded: ${(e as Error)?.message ?? e}`);
     }
   }
-  console.log(`recorded ${outcome.written}; by then ${outcome.recorded} had a record, ${outcome.changed} had another derived_from (left for the next run) and ${outcome.gone} were gone${failed ? `; ${failed} refused (named above)` : ""}`);
+  console.log(`recorded ${outcome.written}; by then ${outcome.recorded} had a record, ${outcome.changed} had another derived_from (left for the next run) and ${outcome.gone} were gone${failed ? `; ${failed} not recorded (named above)` : ""}`);
   process.exit(failed ? 1 : 0);
 } finally {
   await sql.close();
