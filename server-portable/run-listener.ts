@@ -19,10 +19,13 @@ export type RunListen = { host: string; port: number } | { problem: string } | n
  * `runs` network (compose gives the REST core `run.ob1.internal` there alone) or an IP address, and OB1_RUN_PORT
  * (`rawPort`). Null where the host is unset or blank: no run listener, as outside compose (compose itself puts its
  * default in for a blank value). The name must resolve (`lookup`, every address it has) to addresses of this host
- * (`mine`, each with its interface), link-local IPv6 aside, all on one interface: one network. Where that interface
- * has an IPv4 and IPv6 addresses (a network with IPv6 on), its one IPv4 address is taken. A name on no network of
- * this container's would not bind, and one on several would not be one network's alone (review pass 2: pass 1's
- * IPv4 preference took a `mesh` IPv4 address beside a `runs` IPv6 one). Whether that network is `runs` is the name's
+ * (`mine`, each with its interface), link-local IPv6 aside, all on one interface: one network, as Docker and podman
+ * give each network a container joins an interface of its own. Where that interface has an IPv4 and IPv6 addresses
+ * (a network with IPv6 on), its one IPv4 address is taken; several addresses there with no one IPv4 address among
+ * them are refused, as not one address to bind. A name on no network of this container's would not bind, and one on
+ * several would not be one network's alone (review pass 2: pass 1's IPv4 preference took a `mesh` IPv4 address
+ * beside a `runs` IPv6 one). An address the name has that is no address of this host is passed over: another
+ * replica's, were the REST core scaled. A literal IPv6 address is spelt as this host spells it first. Whether that network is `runs` is the name's
  * to say: an address on `mesh` or `egress` given here
  * would put run calls where every container there reaches them, and nothing here can tell. The port must be digits,
  * 1 to 65535, and not the main listener's (`mainPort`, unless 0, which the runtime picks). A problem stops the server at start, in
@@ -44,7 +47,8 @@ export async function runListenFrom(
   if (mainPort !== 0 && port === mainPort) return { problem: "OB1_RUN_PORT is the main listener's PORT, where run calls are refused, so the server did not start" };
   let addresses: string[];
   try {
-    addresses = isIP(host) ? [host] : await lookup(host);
+    // A literal IPv6 address in this host's spelling (lower case, compressed), as networkInterfaces gives it (review pass 3).
+    addresses = isIP(host) === 6 ? [new URL(`http://[${host}]/`).hostname.slice(1, -1)] : isIP(host) ? [host] : await lookup(host);
   } catch {
     return { problem: "OB1_RUN_LISTEN_HOST (a value not shown) does not resolve, so the server did not start: is this container on the `runs` network?" };
   }
@@ -55,7 +59,8 @@ export async function runListenFrom(
   const ifaces = new Set(ours.map((m) => m.iface));
   const unique = [...new Set(ours.map((m) => m.address))];
   const v4 = unique.filter((a) => isIP(a) === 4);
-  const chosen = ifaces.size !== 1 ? undefined : unique.length === 1 ? unique[0] : v4.length === 1 ? v4[0] : undefined;
-  if (chosen === undefined) return { problem: "OB1_RUN_LISTEN_HOST (a value not shown) names addresses of this host on more than one network, where the run listener takes one network's alone, so the server did not start" };
+  if (ifaces.size !== 1) return { problem: "OB1_RUN_LISTEN_HOST (a value not shown) names addresses of this host on more than one network, where the run listener takes one network's alone, so the server did not start" };
+  const chosen = unique.length === 1 ? unique[0] : v4.length === 1 ? v4[0] : undefined;
+  if (chosen === undefined) return { problem: "OB1_RUN_LISTEN_HOST (a value not shown) names several addresses of this host on its network and no one IPv4 address among them to bind, so the server did not start" };
   return { host: chosen, port };
 }

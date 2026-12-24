@@ -2148,6 +2148,8 @@ console.log("\n[17] Run calls are n8n's alone (SMD-5670): the run listener serve
   }
   r = await call("/health", { headers: read }, RUN);
   assert(r.status === 404 && r.body.code === "RUN_CALLS_ONLY", `the run listener answers its keyless liveness alone: a keyed /health, the brain's record, is no run call (${JSON.stringify(r)})`);
+  const head = await app.fetch(new Request("http://api/health", { method: "HEAD" }), RUN);
+  assert(head.status === 200 && (await head.text()) === "", `the run listener answers a keyless HEAD /health, its liveness too, with no body (${head.status})`);
   r = await call("/health", { method: "POST" }, RUN);
   assert(r.status === 404 && r.body.code === "RUN_CALLS_ONLY", `…and its liveness is a GET or a HEAD: a keyless POST /health is no run call either (${JSON.stringify(r)})`);
   r = await call("/v1/whoami", {}, RUN);
@@ -2160,12 +2162,16 @@ console.log("\n[17] Run calls are n8n's alone (SMD-5670): the run listener serve
     listenAt(["10.0.2.5", "fd00:2::5"]), listenAt(["10.0.1.5", "10.0.2.5"]), listenAt(["fe80::2"]), listenAt(["10.0.2.5", "192.0.2.9"]),
     listenAt(["10.0.2.5"], "0x1F41"), listenAt(["10.0.2.5"], "8001.0"), listenAt(["10.0.2.5"], " 8002 "),
     listenAt(["10.0.1.5", "fd00:2::5"]), listenAt(["fd00:2::5"]),
+    runListenFrom("FD00:2:0:0:0:0:0:5", "", async () => [], host, 8000),
+    runListenFrom("run.example", "", async () => ["fd00:2::5", "fd00:2::6"], [...host, { iface: "eth1", address: "fd00:2::6" }], 8000),
   ]);
   const said = (w: unknown) => JSON.stringify(w);
   assert(said(where[0]) === said({ host: "10.0.2.5", port: 8001 }), `a name with an IPv4 and an IPv6 address on one interface (a network with IPv6 on) listens on the IPv4 one, not stopping the server (${said(where[0])})`);
   assert(/more than one network/.test(said(where[1])), `a name with addresses on two interfaces, two networks, stops it (${said(where[1])})`);
   assert(/more than one network/.test(said(where[7])), `…an IPv4 address on one and an IPv6 address on another too, never the IPv4 one taken (review pass 2) (${said(where[7])})`);
   assert(said(where[8]) === said({ host: "fd00:2::5", port: 8001 }), `a name with one IPv6 address of this host listens there (${said(where[8])})`);
+  assert(said(where[9]) === said({ host: "fd00:2::5", port: 8001 }), `a literal IPv6 address in another spelling (upper case, uncompressed) is this host's, as it spells it (review pass 3) (${said(where[9])})`);
+  assert(/several addresses of this host on its network and no one IPv4 address/.test(said(where[10])), `two IPv6 addresses on one interface and no IPv4 one: refused, said as one network's, not two (${said(where[10])})`);
   assert(/not an address of this host/.test(said(where[2])), `a link-local IPv6 address, every interface's, is none of this host's to bind (${said(where[2])})`);
   assert(said(where[3]) === said({ host: "10.0.2.5", port: 8001 }), `an address of another host beside this host's one is passed over (${said(where[3])})`);
   assert(/is not a port/.test(said(where[4])) && /is not a port/.test(said(where[5])) && said(where[6]) === said({ host: "10.0.2.5", port: 8002 }), `a port is digits alone, blanks trimmed: 0x1F41 and 8001.0 stop it (${said(where.slice(4))})`);

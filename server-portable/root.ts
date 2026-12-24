@@ -60,9 +60,10 @@ export type Env = {
    * second listener serves run calls alone, the calls n8n makes for a run.
    * The main listener refuses them. Unset or blank, no run listener (compose
    * puts its default in for a blank). A name that does not resolve, or
-   * resolves to no address of this host's or to addresses on more than one of
-   * its interfaces, stops the server before it serves, exit 2; on one
-   * interface with IPv6 on, its IPv4 address is taken. compose sets it to
+   * resolves to no address of this host's, to addresses on more than one of
+   * its interfaces, or to several on one with no one IPv4 address among them,
+   * stops the server before it serves, exit 2; on one interface with IPv6 on,
+   * its IPv4 address is taken. compose sets it to
    * `run.ob1.internal`, the REST core's alias on `runs` alone.
    */
   OB1_RUN_LISTEN_HOST?: string;
