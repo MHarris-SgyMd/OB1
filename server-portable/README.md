@@ -2642,7 +2642,7 @@ reach it, each over REST and MCP alike:
   operator's vouch, or a record citing trusted sources); the operator's own approval of
   the ticket is live meanwhile. In the read, a decider's kind is the lower of the kind
   stored on the approval and the kind now.
-- **The agent decider's rule (migration 183, SMD-5605).** Text trusted by its sources is
+- **The agent decider's rule (migration 185, SMD-5605).** Text trusted by its sources is
   approved by a decider not of operator kind only when an operator key has an open record
   of its sources, the decider's own agent has none, and no ticket any of its counted
   records cites has text that breaks either: refused `REFUSED_AGENT_DECIDER_RULE`
@@ -2666,7 +2666,7 @@ Their refusals:
 | `APPROVAL_NO_BOARD_COPY` | 422 | The brain holds no readable copy of the ticket: `problem` `no_copy` (board-sync has not copied it yet, or never will: a board it does not read), or `media_type`, `not_json` or `shape` for a malformed copy. Not retryable. |
 | `APPROVAL_TEXT_DIFFERS` | 409 | A pinned hash the copy does not match: `differs` names which, `copy` gives the copy's hashes and when it was copied. |
 | `REFUSED_UNTRUSTED_TEXT` | 403 | Migration 176 (SMD-5001): a decider not of operator kind approving text whose provenance is not trusted. `textClass` is `outside` or `unknown` (no record of where the text came from counts), with `why`, the records and sources found `outside` (each with its `record` id) and the `unchecked` GitHub ones. Over MCP the value keeps each entry's `record` id, `kind`, `writer` and a `ref` in a shape 176 checks (a sha, a pull request, a uuid, a ticket key); any other ref and every reason are nulled there, and the text quotes the first three entries whole. |
-| `REFUSED_AGENT_DECIDER_RULE` | 403 | Migration 183 (SMD-5605): a decider not of operator kind approving text trusted by its sources that breaks the agent decider's rule. `rules` names which: `no_operator_record` (no operator key has an open record of the text's sources), `decider_recorded_text` (the decider's own agent has one; `recordIds` holds its id, 176 keeping one open record per text and writer) and `cited_ticket_breaks_rule` (a ticket any counted record of the text cites has text that breaks the rule itself; `tickets` names the first 10). A text the operator vouched for breaks none. Asked after `REFUSED_UNTRUSTED_TEXT`, which refuses a text not trusted first. |
+| `REFUSED_AGENT_DECIDER_RULE` | 403 | Migration 185 (SMD-5605): a decider not of operator kind approving text trusted by its sources that breaks the agent decider's rule. `rules` names which: `no_operator_record` (no operator key has an open record of the text's sources), `decider_recorded_text` (the decider's own agent has one; `recordIds` holds its id, 176 keeping one open record per text and writer) and `cited_ticket_breaks_rule` (a ticket any counted record of the text cites has text that breaks the rule itself; `tickets` names the first 10). A text the operator vouched for breaks none. Asked after `REFUSED_UNTRUSTED_TEXT`, which refuses a text not trusted first. |
 | `REFUSED_APPROVAL_INPUT` | 400 | A malformed argument, `problem` naming it (`ticket`, `policy`, `reasons`, `pin`, `cursor`, or `other` for words of 174's this server does not name), the database's words in the MCP text; a cursor given with a ticket among them. |
 
 A NUL in the ticket, `policy` or `reasons` is refused `REFUSED_INPUT` (400) by the
