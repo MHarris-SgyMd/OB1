@@ -4494,10 +4494,10 @@ export interface ThoughtStore {
    * The fetch of a run's input by its handle (SMD-5501; row 15): answered once per handle, the handle spent in the
    * same transaction as the read, so a second fetch with it finds it spent. Refused, and nothing spent, for a handle
    * no open run holds (none, replaced, or its run closed and its input gone), a `run` key whose agent names no plugin
-   * or another plugin than the run's, a run past its deadline, or a run whose caller's key the registry has revoked.
-   * Optional for a test's fake.
+   * or another plugin than the run's, a run past its deadline, or a run whose caller's key the registry has revoked or
+   * `callerStands` (the REST core's reading of the key list) no longer stands by. Optional for a test's fake.
    */
-  fetchRunInput?(handle: string, runKeyHash: string): Promise<RunFetch>;
+  fetchRunInput?(handle: string, runKeyHash: string, callerStands?: (caller: RunCaller) => boolean): Promise<RunFetch>;
 
   /**
    * What a run is now, for its pair's next call (SMD-5501): its caller, declaration and bound, whether it is open
@@ -4511,8 +4511,8 @@ export interface ThoughtStore {
    * closes"): the row taken FOR SHARE in a transaction of its own, on a pool apart from the store's, and its standing
    * read under that lock and handed to `fn`, which decides whether to make the call. The lock is held until `fn`
    * settles, so a close, an UPDATE of the row, waits for every call accepted before it, and each later call reads
-   * the run closed. Its own pool, so a call held here never waits for a connection another held call keeps.
-   * Optional for a test's fake.
+   * the run closed, while the hold's session lives. On a pool of its own, so held calls and the writes they make
+   * never wait on each other in a cycle. Optional for a test's fake.
    */
   withRunHeld?<T>(runId: string, runKeyHash: string, fn: (standing: RunStanding | null) => Promise<T>): Promise<T>;
 
@@ -4548,6 +4548,9 @@ export type RunOpened = { deadline: string };
 export type RunFetch =
   | { status: "ok"; runId: string; execution: number; input: unknown }
   | { status: "no_handle" | "spent" | "key_no_plugin" | "wrong_plugin" | "past_deadline" | "caller_revoked" };
+
+/** Who a run's caller is, as the REST core asks whether the key list still stands by it. */
+export type RunCaller = { callerName: string; callerKeyHash: string | null; bound: RunScope };
 
 /** A run as its next call finds it (runStanding, withRunHeld). */
 export type RunStanding = {

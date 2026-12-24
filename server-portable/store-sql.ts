@@ -47,8 +47,10 @@ import type {
   Actor,
   AgentResolution,
   RunFetch,
+  RunCaller,
   RunOpen,
   RunOpened,
+  RunScope,
   RunStanding,
   VersionAsk,
   VersionsRead,
@@ -487,8 +489,10 @@ export class SqlStore implements ThoughtStore {
   private lockSql: SQL | null = null;
   /** How often that connection has closed: an unlock on a new session after one is no pooler's doing. */
   private lockCloses = 0;
-  /** The pool that holds a run's row through each of its calls (SMD-5501, withRunHeld): opened at the first, never the store's own. */
+  /** The pool that holds a run's row through each of its calls (SMD-5501, withRunHeld): opened at the first, never the store's own, and as large. */
   private runSql: SQL | null = null;
+  /** The store's own pool's size, which the hold's pool takes too. */
+  private readonly poolMax: number;
 
   /**
    * When 158's state of a claim was last found readable here (SMD-4596): remembered a minute, so a brain that can
@@ -505,7 +509,8 @@ export class SqlStore implements ThoughtStore {
     // A bounded pool. PostgREST was stateless HTTP, so nothing upstream limits
     // concurrency for us any more — an unbounded pool would let a burst of
     // captures exhaust the server's connection slots.
-    this.sql = new SQL({ url, max: opts.max ?? poolSizeFrom(process.env.OB1_PG_POOL) });
+    this.poolMax = opts.max ?? poolSizeFrom(process.env.OB1_PG_POOL);
+    this.sql = new SQL({ url, max: this.poolMax });
     // Kept, not turned into the login URL here: a URL that cannot carry the
     // login role (no host) is the plugin's transaction to refuse, not the
     // whole server's start (final review).
@@ -2328,14 +2333,15 @@ export class SqlStore implements ThoughtStore {
     return { deadline: isoTimestamp(deadline) };
   }
 
-  async fetchRunInput(handle: string, runKeyHash: string): Promise<RunFetch> {
+  async fetchRunInput(handle: string, runKeyHash: string, callerStands: (caller: RunCaller) => boolean = () => true): Promise<RunFetch> {
     // The input's row first, FOR UPDATE, as a close takes it (180's lock order: the input's row, then the run's); its
-    // guard takes the run's row FOR SHARE as the spend is written. Every refusal is decided before the spend, so a
-    // refused fetch spends nothing: the key's plugin before anything of the run, so another plugin's key learns no more.
+    // guard takes the run's row FOR SHARE as the spend is written, and on a run's first spend 180's AFTER trigger
+    // updates the run's row (fetched_at), which waits for any call held on it. Every refusal is decided before the
+    // spend, so a refused fetch spends nothing: the key's plugin before anything else of the run.
     return await this.sql.begin("isolation level read committed", async (tx) => {
       const [r] = await tx`
         SELECT i.run_sha256, encode(i.run_id, 'hex') AS run_id, i.input::text AS input, i.handle_spent_at IS NOT NULL AS spent, i.handles_made,
-               r.plugin, r.deadline > clock_timestamp() AS within,
+               r.plugin, r.caller_name, r.caller_key_sha256, r.bound, r.deadline > clock_timestamp() AS within,
                (r.caller_key_sha256 IS NOT NULL AND EXISTS (SELECT 1 FROM ob1_agent_keys k WHERE k.key_hash = r.caller_key_sha256 AND k.revoked_at IS NOT NULL)) AS caller_revoked,
                (SELECT a.metadata->>'plugin' FROM ob1_agent_keys k JOIN ob1_agents a ON a.canonical_agent_id = k.canonical_agent_id WHERE k.key_hash = ${runKeyHash}::text) AS key_plugin
           FROM coordinator_run_inputs i JOIN coordinator_runs r ON r.id_sha256 = i.run_sha256
@@ -2347,6 +2353,7 @@ export class SqlStore implements ThoughtStore {
       if (r.spent === true) return { status: "spent" } as const;
       if (r.within !== true) return { status: "past_deadline" } as const;
       if (r.caller_revoked === true) return { status: "caller_revoked" } as const;
+      if (!callerStands({ callerName: String(r.caller_name), callerKeyHash: r.caller_key_sha256 == null ? null : String(r.caller_key_sha256), bound: r.bound as RunScope })) return { status: "caller_revoked" } as const;
       await tx`UPDATE coordinator_run_inputs SET handle_spent_at = clock_timestamp() WHERE run_sha256 = ${r.run_sha256}`;
       return { status: "ok", runId: String(r.run_id), execution: Number(r.handles_made), input: JSON.parse(String(r.input)) } as const;
     }) as RunFetch;
@@ -2360,10 +2367,14 @@ export class SqlStore implements ThoughtStore {
   async withRunHeld<T>(runId: string, runKeyHash: string, fn: (standing: RunStanding | null) => Promise<T>): Promise<T> {
     // A pool of its own, as large as the store's: a call held here makes its writes through the store's pool, so
     // were the hold one of its connections, a burst of held calls as large as the pool would wait for connections
-    // they hold themselves. The transaction sits idle while `fn` runs; a role whose
-    // idle_in_transaction_session_timeout is shorter than a call ends the hold, and the call, early.
-    this.runSql ??= new SQL({ url: this.url, max: poolSizeFrom(process.env.OB1_PG_POOL) });
+    // they hold themselves, with nothing to end it. Past this pool's size a held call queues for a connection here.
+    // The transaction sits idle while `fn` runs, so a role's idle_in_transaction_session_timeout is set off for it
+    // alone. A hold whose session ends some other way (a dropped connection, a terminated backend) rejects here while
+    // `fn` runs on: its writes go through the store's pool and may commit, after a close the hold no longer kept
+    // waiting. The REST core answers such a call RUN_HOLD_LOST, no retry (review pass 1).
+    this.runSql ??= new SQL({ url: this.url, max: this.poolMax });
     return await this.runSql.begin("isolation level read committed", async (tx) => {
+      await tx`SET LOCAL idle_in_transaction_session_timeout = 0`;
       const rows = await tx.unsafe(`${RUN_STANDING_SQL} FOR SHARE OF r`, [runId, runKeyHash]);
       return await fn(rows[0] ? runStandingOf(rows[0]) : null);
     }) as T;

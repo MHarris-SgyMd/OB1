@@ -10379,7 +10379,7 @@ export interface operations {
                     "application/json": components["schemas"]["Refusal"];
                 };
             };
-            /** @description No `run` key (UNAUTHORIZED, `credential: "run"`), a revoked one (REVOKED), a run past its deadline (RUN_PAST_DEADLINE), or one whose caller's key the agent registry has revoked (RUN_CALLER_REVOKED). Nothing is spent. */
+            /** @description No `run` key (UNAUTHORIZED, `credential: "run"`), a revoked one (REVOKED, `credential: "run"`), a forwarder slot beside it (UNAUTHORIZED, `credential: "forwarder"`), a run past its deadline (RUN_PAST_DEADLINE), or one whose caller the agent registry has revoked, or whose caller's key the key list no longer holds at a scope covering the run's (RUN_CALLER_REVOKED). Nothing is spent. */
             401: {
                 headers: {
                     [name: string]: unknown;

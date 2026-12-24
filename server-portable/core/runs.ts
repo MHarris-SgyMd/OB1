@@ -22,7 +22,9 @@ export const RUN_SECRET_RE = /^[0-9a-f]{32}$/;
 /**
  * What `x-brain-run` carries (the maintainer's choice of 2026-12-24): the run's id and, after a dot, the execution
  * the fetch answered, the run's count of handles at that fetch. A call whose execution is not the run's current
- * count is refused: a retry's new handle ends what an earlier execution may still do (row 16).
+ * count is refused, so once a retry's new handle is made no call of an earlier execution begins (row 16). A call of
+ * it already begun goes on: a new handle writes the input's row alone, which takes no lock a held call holds. Whether
+ * making one waits for those is SMD-5501's PR 2's (review pass 1).
  */
 export const RUN_HEADER_RE = /^([0-9a-f]{32})\.([1-9][0-9]{0,8})$/;
 
@@ -46,7 +48,9 @@ export function parseRunHeader(value: string): { runId: string; execution: numbe
 
 /**
  * Why a run's pair may not call now, or null when it may (SMD-5501, the ticket's "Refuse"). The key's plugin is
- * asked first, so another plugin's key learns nothing of a run but that it is not its own.
+ * asked before anything of the run, so a key that is not the run's own is told only that, not whether the run is
+ * open, past its deadline, superseded or its caller revoked. That an id names a run at all it is told, by its code
+ * against NO_SUCH_RUN's; knowing an id needs its 128-bit secret.
  * - NO_SUCH_RUN: the id names no run, or a run closed;
  * - RUN_KEY_NO_PLUGIN: the `run` key's agent names no plugin in the registry (an operator's to set: SMD-5675);
  * - RUN_WRONG_PLUGIN: it names another plugin than the run's;
@@ -68,42 +72,54 @@ export function runRefusalOf(standing: RunStanding | null, execution: number): R
 }
 
 /**
- * The declaration a run's row names, as the enabled plugins declare it now: an operation's or a hook's scope and the
- * calls it lists. Null when the plugin is no longer enabled or no longer declares it: such a run calls nothing. A
- * task declares nothing yet (the record's step 4), so a task's run lists no call.
+ * An operation's or a hook's declaration as an enabled plugin declares it now: its scope and the calls it lists (a
+ * hook's scope is capture, "A webhook"). Null for a plugin not enabled or a name it does not declare. A task
+ * declares nothing yet (the record's step 4), so it has none.
  */
-export function runDeclaration(plugins: readonly LoadedPlugin[], standing: Pick<RunStanding, "plugin" | "declarationKind" | "declaration" | "bound">): Declaration | null {
-  const plugin = plugins.find((p) => p.name === standing.plugin);
-  if (!plugin) return null;
-  if (standing.declarationKind === "operation") {
-    const op = plugin.operations.find((o) => o.key === standing.declaration);
+export function declarationOf(plugins: readonly LoadedPlugin[], plugin: string, kind: "operation" | "hook" | "task", name: string): Declaration | null {
+  const pl = plugins.find((p) => p.name === plugin);
+  if (!pl) return null;
+  if (kind === "operation") {
+    const op = pl.operations.find((o) => o.key === name);
     return op ? { scope: op.scope, calls: op.calls } : null;
   }
-  if (standing.declarationKind === "hook") {
-    const hook = plugin.hooks.find((h) => h.name === standing.declaration);
+  if (kind === "hook") {
+    const hook = pl.hooks.find((h) => h.name === name);
     return hook ? { scope: "capture", calls: hook.calls } : null;
   }
-  return { scope: standing.bound, calls: [] };
+  return null;
 }
 
 /**
- * The run's bound for its next call: the scope its row records (the caller's intersected with the declaration's
- * when it opened) and the calls its declaration lists now. A declaration narrowed since narrows the run; one widened
- * since cannot widen it past the recorded scope.
+ * The declaration a run's row names, as the enabled plugins declare it now (declarationOf). Null when the plugin is
+ * no longer enabled or no longer declares it: such a run calls nothing. A task's run, which only the coordinator will
+ * open (SMD-5504), lists no call yet: its scope is its row's.
  */
-export function runBound(standing: Pick<RunStanding, "bound">, declared: Declaration): Bound {
-  return { scope: standing.bound, calls: new Set(declared.calls) };
+export function runDeclaration(plugins: readonly LoadedPlugin[], standing: Pick<RunStanding, "plugin" | "declarationKind" | "declaration" | "bound">): Declaration | null {
+  if (standing.declarationKind === "task") return plugins.some((p) => p.name === standing.plugin) ? { scope: standing.bound, calls: [] } : null;
+  return declarationOf(plugins, standing.plugin, standing.declarationKind, standing.declaration);
+}
+
+/**
+ * The run's bound for its next call: its row's scope (the caller's intersected with the declaration's when it
+ * opened) intersected with the declaration's scope now, and the calls its declaration lists now (boundOf). So a
+ * declaration narrowed since narrows the run, in its scope and its calls; one widened past the run's scope gives no
+ * bound, and the run calls nothing more (review pass 1).
+ */
+export function runBound(standing: Pick<RunStanding, "bound">, declared: Declaration): Bound | null {
+  return boundOf({ scope: standing.bound }, declared);
 }
 
 /**
  * The principal a run's pair acts as (docs/brain-coordinator.md, "Identity"): the run's caller as the subject, its
- * scope the run's bound, `act` the `run` key that presented the run, and `run` the run's digest. A hook's or a task's
- * service principal holds no key, so its digest is empty, as hookPrincipal's is.
+ * scope the run's bound for this call (runBound: its row's, narrowed by its declaration now), `act` the `run` key that
+ * presented the run, and `run` the run's digest. A hook's or a task's service principal holds no key, so its digest
+ * is empty, as hookPrincipal's is.
  */
-export function runPrincipal(standing: RunStanding, runKey: Principal, runId: string): Principal {
+export function runPrincipal(standing: RunStanding, bound: Bound, runKey: Principal, runId: string): Principal {
   return {
     name: standing.callerName,
-    scope: standing.bound,
+    scope: bound.scope,
     keyHash: standing.callerKeyHash ?? "",
     ...(standing.callerAgentId ? { agentId: standing.callerAgentId } : {}),
     act: { name: runKey.name, ...(runKey.agentId ? { agentId: runKey.agentId } : {}) },
@@ -111,13 +127,14 @@ export function runPrincipal(standing: RunStanding, runKey: Principal, runId: st
   };
 }
 
-/** What openRun needs: the caller the REST core checked, the declaration it runs, and the run's input. */
+/** What openRun needs: the caller the REST core checked, the enabled plugins, the declaration it runs, and the run's input. */
 export type RunOpening = {
   caller: Principal;
+  /** The enabled plugins, whose declaration of the run's operation or hook bounds it: never one the opener hands in. */
+  plugins: readonly LoadedPlugin[];
   plugin: string;
-  declarationKind: "operation" | "hook" | "task";
+  declarationKind: "operation" | "hook";
   declaration: string;
-  declared: Declaration;
   class: "live" | "background";
   deadlineSeconds: number;
   input: unknown;
@@ -127,17 +144,21 @@ export type RunOpening = {
 export type OpenedRun = { runId: string; handle: string } & RunOpened;
 
 /**
- * Opens a run (SMD-5501's Work 1): its bound is the caller's scope intersected with the declaration's (boundOf, the
- * one a handler's ctx.call is held to), and its id and first handle are minted here, 128 random bits each, and kept
- * in the brain as digests but for the id in the input's row (row 16). Throws on a caller whose key does not cover
- * the declaration, a service's scope, or a deadline out of range: the REST core refuses those before it opens a run,
- * so a throw here is a caller's bug, never an answer. Migration 180's guards refuse the rest.
+ * Opens a run of an operation or a hook (SMD-5501's Work 1): its bound is the caller's scope intersected with the
+ * declaration's as the enabled plugin declares it (boundOf, the one a handler's ctx.call is held to), never a
+ * declaration the opener hands in (review pass 1). Its id and first handle are minted here, 128 random bits each,
+ * and kept in the brain as digests but for the id in the input's row (row 16). Throws on a declaration no enabled
+ * plugin has, a caller whose key does not cover it, a service's scope, or a deadline out of range: the REST core
+ * refuses those before it opens a run, so a throw here is a caller's bug, never an answer. Migration 180's guards
+ * refuse the rest. A task's run is the coordinator's to open (SMD-5504).
  */
 export async function openRun(store: ThoughtStore, o: RunOpening): Promise<OpenedRun> {
   if (!store.openRun) throw new Error(`a run needs the SQL store; this brain runs the ${store.kind} store`);
   if (!isClientScope(o.caller.scope)) throw new Error(`a run's caller holds a caller's scope, not ${o.caller.scope}`);
-  const bound = boundOf(o.caller, o.declared);
-  if (!bound) throw new Error(`${o.caller.name}'s ${o.caller.scope} key does not cover ${o.plugin}'s ${o.declaration}, which needs ${o.declared.scope}`);
+  const declared = declarationOf(o.plugins, o.plugin, o.declarationKind, o.declaration);
+  if (!declared) throw new Error(`no enabled plugin declares ${o.plugin}'s ${o.declarationKind} ${o.declaration}`);
+  const bound = boundOf(o.caller, declared);
+  if (!bound) throw new Error(`${o.caller.name}'s ${o.caller.scope} key does not cover ${o.plugin}'s ${o.declaration}, which needs ${declared.scope}`);
   if (!(Number.isFinite(o.deadlineSeconds) && o.deadlineSeconds > 0 && o.deadlineSeconds <= RUN_DEADLINE_MAX_S)) {
     throw new Error(`a run's deadline is more than 0 and at most ${RUN_DEADLINE_MAX_S} seconds away, not ${o.deadlineSeconds}`);
   }

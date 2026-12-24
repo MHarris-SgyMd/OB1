@@ -195,6 +195,8 @@ const realFetch = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input instanceof Request ? input.url : input);
   if (url.startsWith(STUB_BASE)) {
+    // [7b]'s lost hold (SMD-5501 review pass 1): a capture marked so waits, so its hold can be ended while it runs.
+    if (String(init?.body ?? "").includes("[slow-5501]")) await Bun.sleep(1_500);
     if (url.endsWith("/embeddings")) {
       const v = new Array(EMBEDDING_DIM).fill(0);
       v[0] = 1;
@@ -215,13 +217,13 @@ process.env.OB1_PLUGIN_DB_PASSWORD = PLUGIN_PW;
 const HOOK_SECRET = "smd2310-hook-secret";
 process.env.OB1_HOOKS = "example";
 process.env.OB1_HOOK_SECRETS = `example=${HOOK_SECRET}`;
-const KEYS = { writer: "writer-raw", reader: "reader-raw", hook: "hook-raw", runCaller: "run-caller-raw", runExample: "run-example-raw", runOther: "run-other-raw", runBare: "run-bare-raw" } as const;
+const KEYS = { writer: "writer-raw", reader: "reader-raw", hook: "hook-raw", runCaller: "run-caller-raw", runExample: "run-example-raw", runOther: "run-other-raw", runBare: "run-bare-raw", runGone: "run-gone-raw" } as const;
 process.env.MCP_ACCESS_KEYS = [
   `writer:write:${hashKey(KEYS.writer)}`, `reader:read:${hashKey(KEYS.reader)}`, `hook:capture:${hashKey(KEYS.hook)}`,
-  // [7b]'s runs (SMD-5501): a caller whose key is revoked mid-run, and three `run` keys, whose agents the section has
-  // name the example, another plugin and none.
+  // [7b]'s runs (SMD-5501): a caller whose key is revoked mid-run, and four `run` keys, whose agents the section has
+  // name the example, another plugin and none, and one the registry holds revoked.
   `run-caller:write:${hashKey(KEYS.runCaller)}`,
-  `run-example:run:${hashKey(KEYS.runExample)}`, `run-other:run:${hashKey(KEYS.runOther)}`, `run-bare:run:${hashKey(KEYS.runBare)}`,
+  `run-example:run:${hashKey(KEYS.runExample)}`, `run-other:run:${hashKey(KEYS.runOther)}`, `run-bare:run:${hashKey(KEYS.runBare)}`, `run-gone:run:${hashKey(KEYS.runGone)}`,
 ].join(",");
 // The MCP server over the REST core (SMD-2287 PR 4a).
 const mcpServer = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (await mcpUnderTest()).fetch });
@@ -614,6 +616,7 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
   const { SqlStore } = await import("./store-sql.ts");
   const { openRun, runDigestOf } = await import("./core/runs.ts");
   const { hookPrincipal } = await import("./core/plugins.ts");
+  const { plugins: enabledPlugins } = await import("./root.ts");
   const store = new SqlStore(URL_, { max: 2 });
   try {
     type Answer = { status: number; body: Record<string, unknown> };
@@ -635,9 +638,8 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     const writerAgent = await agentOf(KEYS.writer);
     const runKeyAgent = await agentOf(KEYS.runExample);
     const callerOf = (name: string, raw: string, scope: "read" | "write", agentId?: string) => ({ name, scope, keyHash: hashKey(raw), ...(agentId ? { agentId } : {}) });
-    const RECENT = { scope: "read", calls: ["list_thoughts"] } as const;
-    const open = (o: { caller: ReturnType<typeof callerOf> | ReturnType<typeof hookPrincipal>; declaration?: string; declarationKind?: "operation" | "hook"; declared?: { scope: "read" | "capture" | "write"; calls: readonly string[] }; class?: "live" | "background"; deadlineSeconds?: number; input?: unknown }) =>
-      openRun(store, { plugin: "example", declarationKind: o.declarationKind ?? "operation", declaration: o.declaration ?? "recent", declared: (o.declared ?? RECENT) as never, class: o.class ?? "live", deadlineSeconds: o.deadlineSeconds ?? 60, input: o.input ?? { limit: 2 }, caller: o.caller as never });
+    const open = (o: { caller: ReturnType<typeof callerOf> | ReturnType<typeof hookPrincipal>; declaration?: string; declarationKind?: "operation" | "hook"; class?: "live" | "background"; deadlineSeconds?: number; input?: unknown }) =>
+      openRun(store, { plugins: enabledPlugins(), plugin: "example", declarationKind: o.declarationKind ?? "operation", declaration: o.declaration ?? "recent", class: o.class ?? "live", deadlineSeconds: o.deadlineSeconds ?? 60, input: o.input ?? { limit: 2 }, caller: o.caller as never });
     const rowOf = (runId: string) => one<{ bound: string; caller_name: string; fetched_at: string | null; state: string } | undefined>(sql`SELECT bound, caller_name, fetched_at, state FROM coordinator_runs WHERE id_sha256 = sha256(decode(${runId}, 'hex'))`);
 
     // The bound: a write key's run of a read operation is a read-scope run.
@@ -667,6 +669,11 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     const again = await fetchInput(KEYS.runExample, a.handle);
     assert(again.status === 409 && again.body.code === "HANDLE_SPENT", `a second fetch with the spent handle: 409 HANDLE_SPENT (${said(again)})`);
     const pair = String(first.body.run);
+    // Five fetches at once with one handle: one is answered, four are told it is spent (review pass 1).
+    const raced = await open({ caller: callerOf("writer", KEYS.writer, "write", writerAgent) });
+    const racing = await Promise.all(Array.from({ length: 5 }, () => fetchInput(KEYS.runExample, raced.handle)));
+    assert(racing.filter((x) => x.status === 200).length === 1 && racing.filter((x) => x.status === 409 && x.body.code === "HANDLE_SPENT").length === 4,
+      `five fetches at once with one handle: one answered, four HANDLE_SPENT (${racing.map((x) => x.status).join(", ")})`);
     // Any JSON value comes back as it went in: a string stays a string, an object an object, nested values and all.
     const shapesIn: unknown[] = ["a string input", [1, "two", null], { nested: { a: [true, 1.5] }, text: "{\"not\": \"parsed\"}" }];
     const roundTrips: unknown[] = [];
@@ -741,18 +748,24 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     assert(late.status === 401 && late.body.code === "RUN_PAST_DEADLINE" && lateFetch.status === 401 && lateFetch.body.code === "RUN_PAST_DEADLINE",
       `a run past its deadline: its call and its fetch are refused RUN_PAST_DEADLINE (${said(late)}; ${said(lateFetch)})`);
 
-    // A declaration its plugin no longer has: the run calls nothing.
-    const g = await open({ caller: callerOf("writer", KEYS.writer, "write", writerAgent), declaration: "no_such_op" });
+    // A declaration its plugin no longer has: the run calls nothing. openRun opens none (it reads the enabled plugins'
+    // declarations), so the run is written as a plugin since narrowed would have left it.
+    let unopened = "";
+    try { await open({ caller: callerOf("writer", KEYS.writer, "write", writerAgent), declaration: "no_such_op" }); } catch (e) { unopened = (e as Error).message; }
+    assert(/no enabled plugin declares/.test(unopened), `openRun opens no run of a declaration no enabled plugin has (${unopened.slice(0, 100)})`);
+    const { mintRunSecret } = await import("./core/runs.ts");
+    const g = { runId: mintRunSecret(), handle: mintRunSecret() };
+    await store.openRun({ ...g, caller: { name: "writer", scope: "write", keyHash: hashKey(KEYS.writer), agentId: writerAgent ?? null, actName: null, actAgentId: null }, plugin: "example", declarationKind: "operation", declaration: "no_such_op", bound: "read", class: "live", deadlineSeconds: 60, input: {} });
     const gone = await call("GET", "/v1/thoughts?limit=1", undefined, pairOf(KEYS.runExample, String((await fetchInput(KEYS.runExample, g.handle)).body.run)));
     assert(gone.status === 403 && gone.body.code === "RUN_DECLARATION_GONE", `a run whose declaration the plugin no longer has: 403 RUN_DECLARATION_GONE (${said(gone)})`);
 
     // A key that does not cover the declaration opens no run.
     let refusedOpen = "";
-    try { await open({ caller: callerOf("reader", KEYS.reader, "read"), declaration: "add_note", declared: { scope: "write", calls: ["fetch"] } }); } catch (e) { refusedOpen = (e as Error).message; }
+    try { await open({ caller: callerOf("reader", KEYS.reader, "read"), declaration: "add_note" }); } catch (e) { refusedOpen = (e as Error).message; }
     assert(/does not cover/.test(refusedOpen), `a read key's run of a write operation is not opened (${refusedOpen.slice(0, 100)})`);
 
     // The audit: a write through a run names the caller as subject, the run key as act, and the run's digest.
-    const h = await open({ caller: hookPrincipal("example"), declarationKind: "hook", declaration: "capture", declared: { scope: "capture", calls: ["capture_thought"] }, class: "background", input: { text: "x" } });
+    const h = await open({ caller: hookPrincipal("example"), declarationKind: "hook", declaration: "capture", class: "background", input: { text: "x" } });
     const hPair = String((await fetchInput(KEYS.runExample, h.handle)).body.run);
     const captured = await call("POST", "/v1/thoughts", { content: "a capture through a hook's run" }, pairOf(KEYS.runExample, hPair));
     const audit = await one<{ actor_name: string; act: string | null; act_agent: string | null; run: string | null } | undefined>(sql`
@@ -761,6 +774,67 @@ console.log("\n[7b] Runs (SMD-5501): a run opened as its caller, its input fetch
     assert(captured.status === 201 && audit?.actor_name === "hook:example" && audit.act === "run-example" && audit.act_agent === runKeyAgent && audit.run === runDigestOf(h.runId),
       `a capture through the hook's run is audited as the hook's caller, the run key as act and the run's digest as run (${said(captured)}; ${JSON.stringify(audit)})`);
     assert(audit?.run !== h.runId, "the audit row holds the digest, never the run's id");
+    // Answered as its caller's own key would be (review pass 1): a capture-bound run is told what a capture key is,
+    // never the tags, the embedding call's reasons or the provider, which the forwarder alone is given whole.
+    assert(!("tags" in captured.body) && !("embeddings" in captured.body) && "embeddingCall" in captured.body,
+      `a capture through a capture-bound run is answered as a capture key's, trimmed (${Object.keys(captured.body).join(", ")})`);
+    // What the example's hook handler captures, its run captures too. The example reserves no source (core/index.ts's
+    // LABEL_FREE_PLUGINS), so that its plugin rides with the call is test-rest [17]'s to show.
+    const owned = await call("POST", "/v1/thoughts", { content: "a capture under the example hook's source", source: "example-hook", trust: "ingested" }, pairOf(KEYS.runExample, hPair));
+    assert(owned.status === 201, `the hook's run captures as its handler does, under its source and trust (${said(owned)})`);
+
+    // A run key the registry has revoked: refused REVOKED at a call and at a fetch, nothing spent (review pass 1).
+    await sql`WITH a AS (INSERT INTO ob1_agents (label, metadata) VALUES ('run-gone', '{"plugin": "example"}'::jsonb) RETURNING canonical_agent_id)
+              INSERT INTO ob1_agent_keys (key_hash, canonical_agent_id, revoked_at, revoked_reason) SELECT ${hashKey(KEYS.runGone)}, canonical_agent_id, now(), 'SMD-5501 [7b]' FROM a`;
+    const k = await open({ caller: callerOf("writer", KEYS.writer, "write", writerAgent) });
+    const goneFetch = await fetchInput(KEYS.runGone, k.handle);
+    const goneCall = await call("GET", "/v1/thoughts?limit=1", undefined, pairOf(KEYS.runGone, pair));
+    assert(goneFetch.status === 401 && goneFetch.body.code === "REVOKED" && goneFetch.body.credential === "run" && goneCall.status === 401 && goneCall.body.code === "REVOKED" && goneCall.body.credential === "run",
+      `a revoked run key is refused REVOKED, credential run, at the fetch and at a call (${said(goneFetch)}; ${said(goneCall)})`);
+    assert((await rowOf(k.runId))?.fetched_at === null, "and its refused fetch spent nothing");
+
+    // A caller the key list no longer stands by (review pass 1): a key not listed, or one listed below the run's bound.
+    const ghost = await open({ caller: callerOf("ghost", "ghost-raw", "write") });
+    const narrowed = await open({ caller: callerOf("reader", KEYS.reader, "write"), declaration: "add_note" });
+    const ghostFetch = await fetchInput(KEYS.runExample, ghost.handle);
+    const narrowedFetch = await fetchInput(KEYS.runExample, narrowed.handle);
+    assert(ghostFetch.status === 401 && ghostFetch.body.code === "RUN_CALLER_REVOKED" && narrowedFetch.status === 401 && narrowedFetch.body.code === "RUN_CALLER_REVOKED",
+      `a run whose caller's key is not listed, or listed below the run's bound, is refused RUN_CALLER_REVOKED (${said(ghostFetch)}; ${said(narrowedFetch)})`);
+    assert((await rowOf(ghost.runId))?.fetched_at === null && (await rowOf(narrowed.runId))?.fetched_at === null, "and neither refused fetch spent its handle");
+
+    // The run read again under the hold (review pass 1): a call that passed the first read while a close was being
+    // written waits for that close at the hold, then reads the run closed, and writes nothing.
+    const f = await open({ caller: hookPrincipal("example"), declarationKind: "hook", declaration: "capture", class: "background", input: {} });
+    const fPair = String((await fetchInput(KEYS.runExample, f.handle)).body.run);
+    let releaseClose!: () => void;
+    const closeGate = new Promise<void>((r) => { releaseClose = r; });
+    const closing = sql.begin(async (tx) => {
+      await tx`UPDATE coordinator_runs SET state = 'succeeded', closed_at = clock_timestamp() WHERE id_sha256 = sha256(decode(${f.runId}, 'hex'))`;
+      await closeGate;
+    });
+    await Bun.sleep(100);
+    const racingCall = call("POST", "/v1/thoughts", { content: "a capture racing its run's close" }, pairOf(KEYS.runExample, fPair));
+    await Bun.sleep(500);
+    releaseClose();
+    await closing;
+    const racedCall = await racingCall;
+    const racedRows = await one<{ n: number }>(sql`SELECT count(*)::int AS n FROM thoughts WHERE content = 'a capture racing its run''s close'`);
+    assert(racedCall.status === 401 && racedCall.body.code === "NO_SUCH_RUN" && racedRows.n === 0,
+      `a call that met its run's close at the hold is refused NO_SUCH_RUN, and writes nothing (${said(racedCall)}; ${racedRows.n} row(s))`);
+
+    // A hold lost while its call runs (review pass 1): the call goes on and its write may land, so it is answered
+    // RUN_HOLD_LOST, no retry. That the write lands is the limit a hold has, which the record says.
+    const l = await open({ caller: hookPrincipal("example"), declarationKind: "hook", declaration: "capture", class: "background", input: {} });
+    const lPair = String((await fetchInput(KEYS.runExample, l.handle)).body.run);
+    const slow = call("POST", "/v1/thoughts", { content: "[slow-5501] a capture whose hold is lost" }, pairOf(KEYS.runExample, lPair));
+    await Bun.sleep(500);
+    const ended = await one<{ n: number }>(sql`SELECT count(pg_terminate_backend(pid))::int AS n FROM pg_stat_activity
+      WHERE datname = current_database() AND state = 'idle in transaction' AND query LIKE '%FOR SHARE OF r%'`);
+    const lost = await slow;
+    const lostRows = await one<{ n: number }>(sql`SELECT count(*)::int AS n FROM thoughts WHERE content = '[slow-5501] a capture whose hold is lost'`);
+    assert(ended.n === 1 && lost.status === 500 && lost.body.code === "RUN_HOLD_LOST" && lost.body.retryable === false,
+      `a call whose hold's session ends under it is answered 500 RUN_HOLD_LOST, no retry (${ended.n} hold ended; ${said(lost)})`);
+    assert(lostRows.n === 1, `…once the call has ended: its write landed, unheld, which is why no retry is offered (${lostRows.n} row(s))`);
 
     // A closed run: its pair calls nothing, and an unspent handle no longer finds its input.
     const d = await open({ caller: callerOf("writer", KEYS.writer, "write", writerAgent) });

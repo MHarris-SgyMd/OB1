@@ -2119,4 +2119,107 @@ console.log("\n[16] The served idle timeout is Bun's ceiling: its 10 s default c
   assert(/^cut: .*ECONNRESET|^cut: .*closed/i.test(cut), `…where Bun's default cuts it, the connection reset — the setting's reason, still true on this runtime; if this fails after a Bun bump, revisit IDLE_TIMEOUT_S (api.ts, mcp-server/index.ts) and sse.ts's comment (${cut})`);
 }
 
+console.log("\n[17] A run's pair over a stub core (SMD-5501 review pass 1): answered as its caller's own key, its plugin carried, its bound read now, its caller's listing read at each call, the run read again under the hold, and a hold lost under a begun call answered as no retry");
+{
+  const RUN = "a".repeat(32);
+  const W = hashKey("write-raw");
+  type Standing = { plugin: string; declarationKind: "operation" | "hook" | "task"; declaration: string; callerName: string; callerScope: "read" | "capture" | "write"; callerKeyHash: string | null; callerAgentId: string | null; actName: string | null; actAgentId: string | null; bound: "read" | "capture" | "write"; open: boolean; withinDeadline: boolean; handlesMade: number | null; callerRevoked: boolean; keyPlugin: string | null };
+  const base: Standing = { plugin: "example", declarationKind: "operation", declaration: "op", callerName: "w", callerScope: "write", callerKeyHash: W, callerAgentId: "agent-w", actName: null, actAgentId: null, bound: "read", open: true, withinDeadline: true, handlesMade: 1, callerRevoked: false, keyPlugin: "example" };
+  let standing: Standing = base;
+  let heldStanding: Standing | null = base;
+  let heldThrowsAfterCall = false;
+  let opScope: "read" | "capture" | "write" = "read";
+  const runCalls: { name: string; principal: Principal; opts: unknown }[] = [];
+  let runAnswer: () => Promise<unknown> = async () => ok({ thoughts: [] });
+  const runCore = new Proxy({}, {
+    get: (_t, prop) => {
+      if (prop === "runs") {
+        return {
+          standing: async () => standing,
+          held: async (_id: string, _key: string, fn: (s: Standing | null) => Promise<unknown>) => {
+            const out = await fn(heldStanding);
+            if (heldThrowsAfterCall) throw new Error("the hold's connection was ended");
+            return out;
+          },
+        };
+      }
+      return async (principal: Principal, _input: unknown, opts: unknown) => { runCalls.push({ name: String(prop), principal, opts }); return runAnswer(); };
+    },
+  }) as unknown as Core;
+  const plugins = () => [{ name: "example", title: "", description: "", pages: [], hooks: [], operations: [{ key: "op", scope: opScope, calls: ["capture_thought", "list_thoughts"] }] }] as never;
+  const runApp = createRestApp({
+    core: runCore, init: () => {}, plugins,
+    keys: () => ({ MCP_ACCESS_KEYS: `r:read:${hashKey("read-raw")},w:write:${W},u:run:${hashKey("run-raw")}` }),
+    resolve: async (p) => ({ status: "ok", agentId: p.name === "u" ? "agent-u" : "agent-x" }),
+    revoked: async () => [], track: (run) => run(), log: () => {},
+  });
+  const pairHit = async (path: string, init: RequestInit = {}) => json(await runApp.fetch(new Request(`http://api${path}`, { ...init, headers: { "x-brain-key": "run-raw", "x-brain-run": `${RUN}.1`, ...(init.body ? { "content-type": "application/json" } : {}) } })));
+  const reset = () => { standing = base; heldStanding = base; heldThrowsAfterCall = false; opScope = "read"; runCalls.length = 0; runAnswer = async () => ok({ thoughts: [] }); };
+
+  reset();
+  let r = await pairHit("/v1/thoughts?limit=1");
+  const listed = runCalls[0];
+  assert(r.status === 200 && listed?.name === "listThoughts" && listed.principal.scope === "read" && listed.principal.name === "w" && listed.principal.act?.name === "u" && typeof listed.principal.run === "string" && listed.principal.run.length === 64,
+    `a write key's run bound read acts as its caller at the bound's scope, act the run key, run a digest (${r.status} ${JSON.stringify(listed?.principal)})`);
+
+  reset();
+  r = await pairHit("/v1/thoughts", { method: "POST", body: JSON.stringify({ content: "x" }) });
+  assert(r.status === 403 && r.body.code === "FORBIDDEN" && r.body.needs === "capture" && runCalls.length === 0, `a call its declaration lists past the run's bound is refused FORBIDDEN, the operation never run (${r.status} ${JSON.stringify(r.body)})`);
+
+  // A capture-bound run: its refusal is its caller's own key's, never the forwarder's whole one, and its plugin rides with the call.
+  reset();
+  standing = { ...base, bound: "capture", callerScope: "capture" };
+  heldStanding = standing;
+  opScope = "capture";
+  runAnswer = async () => ({ ok: false, refusal: { code: "REFUSED_SOURCE_RESERVED", retryable: false, source: "x" } });
+  r = await pairHit("/v1/thoughts", { method: "POST", body: JSON.stringify({ content: "x" }) });
+  assert(r.status === 400 && r.body.code === "REFUSED_SOURCE_RESERVED" && !("refusal" in r.body), `a run's refusal is answered as its caller's key would be: no whole refusal beside it (${JSON.stringify(r.body)})`);
+  assert((runCalls[0]?.opts as { plugin?: string } | undefined)?.plugin === "example", `a run's call carries its plugin, as a handler's ctx.call does (${JSON.stringify(runCalls[0]?.opts)})`);
+
+  // The run read again under the hold: a close that landed between the two reads refuses the call, its operation never run.
+  reset();
+  heldStanding = { ...base, open: false };
+  r = await pairHit("/v1/thoughts?limit=1");
+  assert(r.status === 401 && r.body.code === "NO_SUCH_RUN" && runCalls.length === 0, `a run closed between the first read and the hold is refused there, the operation never run (${r.status} ${JSON.stringify(r.body)})`);
+  reset();
+  heldStanding = { ...base, handlesMade: 2 };
+  r = await pairHit("/v1/thoughts?limit=1");
+  assert(r.status === 401 && r.body.code === "RUN_SUPERSEDED" && runCalls.length === 0, `a newer handle made between the two reads is seen under the hold (${r.status} ${r.body.code})`);
+
+  // The caller's listing, read at each call: taken out, or narrowed below the run's bound, ends its runs.
+  for (const [label, s] of [["a caller whose key is no longer listed", { ...base, callerKeyHash: hashKey("gone-raw") }], ["a caller whose listed key no longer covers the run's bound", { ...base, callerName: "r", callerKeyHash: hashKey("read-raw"), bound: "write" as const }]] as const) {
+    reset();
+    standing = s;
+    heldStanding = s;
+    if (s.bound === "write") opScope = "write";
+    r = await pairHit("/v1/thoughts?limit=1");
+    assert(r.status === 401 && r.body.code === "RUN_CALLER_REVOKED" && runCalls.length === 0, `${label}: RUN_CALLER_REVOKED (${r.status} ${r.body.code})`);
+  }
+  reset();
+  standing = { ...base, callerName: "oauth:sub+client", callerKeyHash: "b".repeat(64) };
+  heldStanding = standing;
+  r = await pairHit("/v1/thoughts?limit=1");
+  assert(r.status === 200, `a token caller is the registry's to end, not the key list's (${r.status} ${r.body.code})`);
+
+  // The bound read now: a declaration narrowed since narrows the run; one widened past it ends its calls.
+  reset();
+  standing = { ...base, bound: "write" };
+  heldStanding = standing;
+  opScope = "read";
+  r = await pairHit("/v1/thoughts?limit=1");
+  assert(r.status === 200 && runCalls[0]?.principal.scope === "read", `a run opened write whose declaration is read now acts read (${r.status} ${runCalls[0]?.principal.scope})`);
+  reset();
+  standing = { ...base, bound: "read" };
+  heldStanding = standing;
+  opScope = "write";
+  r = await pairHit("/v1/thoughts?limit=1");
+  assert(r.status === 403 && r.body.code === "RUN_DECLARATION_GONE" && runCalls.length === 0, `a declaration widened past the run's bound ends its calls: RUN_DECLARATION_GONE (${r.status} ${r.body.code})`);
+
+  // A hold lost under a begun call: the call waited out, and answered as no retry.
+  reset();
+  heldThrowsAfterCall = true;
+  r = await pairHit("/v1/thoughts?limit=1");
+  assert(r.status === 500 && r.body.code === "RUN_HOLD_LOST" && r.body.retryable === false && runCalls.length === 1, `a hold lost while its call ran: 500 RUN_HOLD_LOST, no retry, the call made once (${r.status} ${JSON.stringify(r.body)})`);
+}
+
 report();

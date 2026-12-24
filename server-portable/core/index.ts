@@ -34,7 +34,7 @@ import { pluginChat, type ModelAnswer, type ModelCaller, type ModelRequest } fro
 import { PROBE_WORD, startProviderReprobe } from "../provider-health.ts";
 import { mayLeaveBox } from "../egress.ts";
 import { resolveJevConfig } from "../jev.ts";
-import type { LatestListenOrder, PluginSql, RunFetch, RunStanding } from "../store.ts";
+import type { LatestListenOrder, PluginSql, RunCaller, RunFetch, RunStanding } from "../store.ts";
 import * as runs from "./runs.ts";
 import { PLUGINS } from "../../plugins/registry.ts";
 
@@ -196,10 +196,10 @@ export function createCore(deps: CoreDeps) {
      */
     runs: {
       open: async (o: runs.RunOpening): Promise<runs.OpenedRun> => runs.openRun(await ctx.store(), o),
-      fetchInput: async (handle: string, runKeyHash: string): Promise<RunFetch> => {
+      fetchInput: async (handle: string, runKeyHash: string, callerStands?: (caller: RunCaller) => boolean): Promise<RunFetch> => {
         const store = await ctx.store();
         if (!store.fetchRunInput) throw new Error(`a run needs the SQL store; this brain runs the ${store.kind} store`);
-        return store.fetchRunInput(handle, runKeyHash);
+        return store.fetchRunInput(handle, runKeyHash, callerStands);
       },
       standing: async (runId: string, runKeyHash: string): Promise<RunStanding | null> => {
         const store = await ctx.store();

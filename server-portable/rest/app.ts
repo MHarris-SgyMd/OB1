@@ -9,7 +9,7 @@
 
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { authenticate, bearerOf, canRead, CLIENT_SCOPES, hashKey, headerKeys, isClientScope, parseKeyRecords, queryOf, type AuthConfig, type Principal } from "../auth.ts";
+import { authenticate, bearerOf, canRead, CLIENT_SCOPES, hashKey, headerKeys, isClientScope, parseKeyRecords, queryOf, type AuthConfig, type ClientScope, type Principal } from "../auth.ts";
 import type { AgentOutcome } from "../agents.ts";
 import { HEALTH_DEADLINE_MS, SPECS, type Core } from "../core/index.ts";
 import { failure, refusalValue, RETRY_AFTER_SECONDS, type Refusal } from "../core/refusal.ts";
@@ -32,7 +32,9 @@ export type TransportCode = "UNAUTHORIZED" | "REVOKED" | "BUSY" | "FORBIDDEN" | 
   // A run's pair (SMD-5501): a `run` key with no run id, a run id with no `run` key, a refusal of the run (core/runs.ts's
   // RunRefusalCode), its declaration no longer enabled, a call the run's declaration does not list; and the fetch's own,
   // a handle no open run holds and one spent.
-  | "RUN_KEY_ALONE" | "RUN_ID_ALONE" | RunRefusalCode | "RUN_DECLARATION_GONE" | "CALL_NOT_DECLARED" | "NO_SUCH_HANDLE" | "HANDLE_SPENT";
+  | "RUN_KEY_ALONE" | "RUN_ID_ALONE" | RunRefusalCode | "RUN_DECLARATION_GONE" | "CALL_NOT_DECLARED" | "NO_SUCH_HANDLE" | "HANDLE_SPENT"
+  // A run's call whose hold ended while the call ran: answered as no retry, since it may have acted.
+  | "RUN_HOLD_LOST";
 
 export interface RestDeps {
   core: Core;
@@ -105,6 +107,16 @@ function callerDigests(cfg: AuthConfig): Set<string> {
   const digests = new Set(cfg.MCP_ACCESS_KEYS ? parseKeyRecords(cfg.MCP_ACCESS_KEYS).keys.filter((k) => isClientScope(k.scope)).map((k) => k.sha256) : []);
   if (cfg.MCP_ACCESS_KEY) digests.add(hashKey(cfg.MCP_ACCESS_KEY));
   return digests;
+}
+
+/**
+ * The scope the key list holds now for a caller's key digest (SMD-5501): a listed caller's key's own scope, the old
+ * single key's write, or null for a digest no caller's key in the list has (taken out, rotated, or a service's key).
+ */
+function listedScopeOf(cfg: AuthConfig, digest: string): ClientScope | null {
+  const listed = cfg.MCP_ACCESS_KEYS ? parseKeyRecords(cfg.MCP_ACCESS_KEYS).keys.find((k) => k.sha256 === digest && isClientScope(k.scope)) : undefined;
+  if (listed) return listed.scope as ClientScope;
+  return cfg.MCP_ACCESS_KEY && hashKey(cfg.MCP_ACCESS_KEY) === digest ? "write" : null;
 }
 
 /** The most a webhook delivery's body may be: 1 MiB, past which it is refused (413) before a handler reads it. */
@@ -288,7 +300,7 @@ type RestEnv = { Variables: { template?: string; carrier?: Principal | null; run
  * the `run` key's digest, and the run's bound for this call. The route makes the call with the run's row held
  * (core.runs.held) and the run read again under that hold.
  */
-type RunCall = { runId: string; execution: number; keyHash: string; bound: Bound };
+type RunCall = { runId: string; execution: number; keyHash: string; bound: Bound; plugin: string };
 
 export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   const app = new Hono<RestEnv>();
@@ -617,12 +629,11 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
     if (header === null) return refuse(c, 401, { code: "RUN_KEY_ALONE", credential: "run" }, { "WWW-Authenticate": "Bearer" });
     if (c.req.raw.headers.get(FORWARDER_HEADER) !== null) return refuse(c, 401, { code: "UNAUTHORIZED", credential: "forwarder" }, { "WWW-Authenticate": "Bearer" });
     const trace = traceOf(c.req.raw);
+    // The key's own standing first, so a revoked `run` key is told so whatever it sends beside it (review pass 1).
+    const keyRefused = await runKeyStanding(c, runKey);
+    if (keyRefused) return keyRefused;
     const parsed = parseRunHeader(header);
     if (!parsed) return refuse(c, 401, { code: "NO_SUCH_RUN" });
-    const identity = await deps.resolve(runKey);
-    if (identity.status === "revoked") return refuse(c, 401, { code: "REVOKED", credential: "run" }, { "WWW-Authenticate": "Bearer" });
-    if (identity.status === "busy") return refuse(c, 503, { code: "BUSY", retryable: true, credential: "run" }, RETRY_AFTER);
-    runKey.agentId = identity.agentId;
     let standing;
     try {
       standing = await deps.core.runs.standing(parsed.runId, runKey.keyHash);
@@ -630,14 +641,40 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
       trace?.fault(err);
       return refuse(c, 503, { code: "STORE_UNAVAILABLE", retryable: true }, RETRY_AFTER);
     }
-    const why = runRefusalOf(standing, parsed.execution);
+    const why = runRefusalOf(standing, parsed.execution) ?? (callerStands(standing!) ? null : "RUN_CALLER_REVOKED");
     if (why) return refuse(c, RUN_REFUSAL_STATUS[why], { code: why });
+    // The run's bound now: the scope its row records, held to its declaration as the plugin declares it now, and the
+    // calls listed there. A declaration gone, or widened past what the run was opened with, ends the run's calls.
     const declared = runDeclaration(deps.plugins?.() ?? [], standing!);
-    if (!declared) return refuse(c, 403, { code: "RUN_DECLARATION_GONE" });
-    const principal = runPrincipal(standing!, runKey, parsed.runId);
+    const bound = declared ? runBound(standing!, declared) : null;
+    if (!bound) return refuse(c, 403, { code: "RUN_DECLARATION_GONE" });
+    const principal = runPrincipal(standing!, bound, runKey, parsed.runId);
     if (trace) trace.agent = principal.name;
-    c.set("run", { runId: parsed.runId, execution: parsed.execution, keyHash: runKey.keyHash, bound: runBound(standing!, declared) });
+    c.set("run", { runId: parsed.runId, execution: parsed.execution, keyHash: runKey.keyHash, bound, plugin: standing!.plugin });
     return principal;
+  }
+
+  /** The registry's word on a `run` key itself, as on any key: null where it stands, else the answer that refuses it. */
+  async function runKeyStanding(c: Context, runKey: Principal): Promise<Response | null> {
+    const identity = await deps.resolve(runKey);
+    if (identity.status === "revoked") return refuse(c, 401, { code: "REVOKED", credential: "run" }, { "WWW-Authenticate": "Bearer" });
+    if (identity.status === "busy") return refuse(c, 503, { code: "BUSY", retryable: true, credential: "run" }, RETRY_AFTER);
+    runKey.agentId = identity.agentId;
+    return null;
+  }
+
+  /**
+   * Whether a run's caller is still a caller the key list stands by (SMD-5501, "each use checks … its caller is still
+   * valid"; review pass 1): a keyed caller's key still listed, at a scope that still covers the run's bound. A key
+   * taken out of the list, rotated, or narrowed below the run's bound ends its runs at their next call and fetch, as a
+   * revocation in the registry does (read beside it, fresh, by the store). A hook's or a task's service principal holds
+   * no key, and a token caller (`oauth:…`) is the registry's and the authorization server's to end: its revocation in
+   * the registry ends its runs; a token that lapses does not, until the run's deadline.
+   */
+  function callerStands(caller: { callerName: string; callerKeyHash: string | null; bound: ClientScope }): boolean {
+    if (caller.callerKeyHash === null || caller.callerName.startsWith("oauth:")) return true;
+    const listed = listedScopeOf(deps.keys(), caller.callerKeyHash);
+    return listed !== null && unlocks({ scope: listed }, caller.bound);
   }
 
   // The enabled plugins (SMD-2310), for the operator GUI's nav (SMD-2280):
@@ -818,14 +855,15 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
     const runKey = runKeyOf(c.req.raw, deps.keys());
     if (!runKey) return refuse(c, 401, { code: "UNAUTHORIZED", credential: "run" }, { "WWW-Authenticate": "Bearer" });
     if (named) named.agent = runKey.name;
-    const identity = await deps.resolve(runKey);
-    if (identity.status === "revoked") return refuse(c, 401, { code: "REVOKED", credential: "run" }, { "WWW-Authenticate": "Bearer" });
-    if (identity.status === "busy") return refuse(c, 503, { code: "BUSY", retryable: true, credential: "run" }, RETRY_AFTER);
+    // As at a run's call: no fetch is forwarded (review pass 1).
+    if (c.req.raw.headers.get(FORWARDER_HEADER) !== null) return refuse(c, 401, { code: "UNAUTHORIZED", credential: "forwarder" }, { "WWW-Authenticate": "Bearer" });
+    const keyRefused = await runKeyStanding(c, runKey);
+    if (keyRefused) return keyRefused;
     const read = await jsonBody(c, RUN_INPUT_BODY_LIMIT, RUN_INPUT_BODY);
     if (read instanceof Response) return read;
     let got;
     try {
-      got = await deps.core.runs.fetchInput(read.value.handle, runKey.keyHash);
+      got = await deps.core.runs.fetchInput(read.value.handle, runKey.keyHash, callerStands);
     } catch (err) {
       named?.fault(err);
       return refuse(c, 503, { code: "STORE_UNAVAILABLE", retryable: true }, RETRY_AFTER);
@@ -937,16 +975,23 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
       if (head) return head;
 
       let outcome;
+      // A run's call carries its plugin, as a handler's ctx.call does (core/plugins.ts), so a workflow is refused
+      // and allowed what its handler would be: a source or a label its plugin owns among them (review pass 1).
+      const call = () => traced(name, route.fault ?? "FAILED", () => route.call(deps.core, p, read.input as never, { track: deps.track, ...(run ? { plugin: run.plugin } : {}) }));
+      // The call begun under a hold, so a hold lost while it runs is waited out and answered as the call's (below).
+      let begun: Promise<unknown> | null = null;
       try {
-        const call = () => traced(name, route.fault ?? "FAILED", () => route.call(deps.core, p, read.input as never, { track: deps.track }));
         if (run) {
           // With the run's row held, and the run read again under the hold (row 16: nothing the REST core accepted for
           // a run commits after the run closes): a close waits for this call to end, and a call after a close, past
           // the deadline, or after a newer handle or a revocation is refused here, its operation never begun.
           type Held = { why: RunRefusalCode } | { outcome: Awaited<ReturnType<typeof call>> };
           const held = await deps.core.runs.held<Held>(run.runId, run.keyHash, async (standing) => {
-            const why = runRefusalOf(standing, run.execution);
-            return why ? { why } : { outcome: await call() };
+            const why = runRefusalOf(standing, run.execution) ?? (standing && !callerStands(standing) ? "RUN_CALLER_REVOKED" : null);
+            if (why) return { why };
+            const going = call();
+            begun = going;
+            return { outcome: await going };
           });
           if ("why" in held) return refuse(c, RUN_REFUSAL_STATUS[held.why], { code: held.why });
           outcome = held.outcome;
@@ -954,6 +999,14 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
           outcome = await call();
         }
       } catch (err) {
+        // The hold ended under a call already begun (its session ended, or its commit failed): the call's own writes go
+        // through the store's pool, not the hold's connection, so they may commit, and after a close that the lost hold
+        // no longer kept waiting. So the call is waited out and answered as no retry: whether it acted is not known
+        // here (row 16's first invariant). What a hold cannot stop is SMD-5501's record's to say (review pass 1).
+        if (begun) {
+          await Promise.resolve(begun).catch(() => {});
+          return answerError(c, { code: "RUN_HOLD_LOST", retryable: false, message: failure(err).message }, 500);
+        }
         // A fault: FAILED with what was thrown, as the MCP tool's text says it
         // to the same key; no `retryable` until SMD-2461 classifies faults —
         // but capture's, the transient the session hook retries, as the tool
@@ -1139,7 +1192,15 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
  * kind, or its name, not said in full). A caller with no carrier gets the
  * facts alone.
  */
-const wholeFor = <R = Refusal>(p: Principal, r: R): { refusal?: R } => (p.act ? { refusal: r } : {});
+const wholeFor = <R = Refusal>(p: Principal, r: R): { refusal?: R } => (forwarded(p) ? { refusal: r } : {});
+
+/**
+ * Whether the MCP server carried the request (SMD-2284): a forwarder named as `act`, which words what it is answered
+ * with render.ts, so it is answered whole. A run's `act` is its `run` key (SMD-5501): n8n, which renders nothing, so
+ * a run is answered as its caller's own key would be (review pass 1: a capture-only run was told the tags and the
+ * egress gate's words).
+ */
+const forwarded = (p: Principal): boolean => p.act !== undefined && p.run === undefined;
 
 /**
  * What a key that cannot read is told of its capture: the fields the MCP tool
@@ -1184,7 +1245,7 @@ function answered(c: Context, name: ToolName, status: 200 | 201 | 202, value: ob
     // (wholeFor): the MCP server words it with render.ts, which picks from it
     // what a key that cannot read is told — the trimmed value had no tags, so
     // a capture key's capture threw there (SMD-2287 PR 3a review pass 1).
-    return c.json({ ...(p.act ? v : capturedFor(p, v)), embeddingAttached: v.embeddings.allowed && !v.vectorFailed }, 201, { Location: `${linkBase(c)}/v1/thoughts/${v.id}` });
+    return c.json({ ...(forwarded(p) ? v : capturedFor(p, v)), embeddingAttached: v.embeddings.allowed && !v.vectorFailed }, 201, { Location: `${linkBase(c)}/v1/thoughts/${v.id}` });
   }
   if (name === "scan_thoughts") {
     const { jobId } = value as { jobId: string };
