@@ -40,7 +40,7 @@
 import { refuseEgress, refuseRedirect, type EmbedConfig } from "./embed.ts";
 import { mayLeaveBox } from "./egress.ts";
 import { modelCall } from "./model-call.ts";
-import { buildJudgeMessages, consolidateKey, CONSOLIDATE_PROMPT_VERSION, cutByCodePoint, DECIDE_KEY_TAIL_SQL, evidenceIn, isDecideKey, oneLine, outdatesConfidence, ownWords, PASS_SETTLED_PREFIX, REASON_MAX, VERDICTS, type Judgement, type PairSide, type PartToRecord, type Verdict } from "./consolidate.ts";
+import { buildJudgeMessages, consolidateKey, CONSOLIDATE_PROMPT_VERSION, cutByCodePoint, DECIDE_KEY_TAIL_SQL, evidenceIn, evidenceRuns, isDecideKey, oneLine, outdatesConfidence, ownWords, PASS_SETTLED_PREFIX, REASON_MAX, VERDICTS, type Judgement, type PairSide, type PartToRecord, type Verdict } from "./consolidate.ts";
 import { jevChoose, type JevConfig, type JevModelInfo, type JevOption } from "./jev.ts";
 import { CONSOLIDATE_KEY_PREFIX } from "../db/pass-keys.mjs";
 import { isRecord } from "./is-record.ts";
@@ -261,6 +261,18 @@ export type PartWord = (typeof PART_WORDS)[number];
  * writer named 49 parts on those pairs, the maintainer kept 29, 29 of the 30 real ones were in the right thought, and
  * the word was right by its group on all 29 (docs/subject-anchored-claims.md, Measured). They ask for the parts and
  * for whether either thought falls whole, which they say is almost never.
+ *
+ * Since decide version 8 (SMD-5667) two rules more, frozen on 2026-12-23 before their one full run: work on a branch
+ * or in a local commit is not the change made, and one statement holds one claim. A review of the canary's 660 parts
+ * had refused parts of both kinds: 9 and 4, every one in the 40 pairs the wording was tried on, where the two rules
+ * leave 1 of the 9 and 2 of the 4 standing. No pair outside those 40 holds such a part, so that is not a held-out
+ * result. The rules also change which other statements the writer names: 97 kept parts are no longer named, and 110
+ * new ones stand. Read blind, once each, 96 of the 97 and 83 of the 110 were good, so the parts that stand went from
+ * 78% good to 80%. The run's two registered bars counted marked parts named again and standing, and were missed (406
+ * of 514 on the canary; 18 of the maintainer's 29, where the earlier rules reach 24); the maintainer shipped the
+ * rules over them on that reading (2026-12-23). A sentence telling the writer to copy until its words stand once was
+ * tried and taken out: of 16 such statements it named 13 by the same short quote and 1 by a longer one, and
+ * checkParts drops those.
  */
 export const PARTS_RULES = `
 
@@ -278,6 +290,8 @@ A part must be shown, not inferred:
 - "shown_by" must be words that state the new fact themselves: the later value, the fix, the closure, the build, the changed decision. A ticket number, a title, or a remark that work went on is not enough.
 - If telling that the statement is outdated takes a guess, it is not a part. When your reason would need a word like "implies", "suggests", "probably" or "likely", leave the part out.
 - A plan, a proposal or a ticket for future work does not outdate a description of how things are now. Until the other thought reports the change made, there is no part.
+- Work on a branch or in a local commit is not the change made. When the statement is a to-do, a bug, a request or a work item, the other thought must report the change merged, released or closed. A commit that is not pushed or merged settles only the choice it made.
+- One statement, one claim. When a sentence or a list holds several items and the other thought settles only some of them, copy each settled item alone, as a part of its own. Do not copy a list of which any item still holds.
 - A count, a total or a list is a later value only when both thoughts count the same things over the same scope.
 - A follow-up, a next step, added detail, or later work on the same subject is not a part. Two thoughts that share a subject, a project or a ticket number have no part for that alone.
 - Many pairs have no part at all. An empty list is a good answer.
@@ -303,7 +317,7 @@ Decide from the texts: the capture dates alone decide nothing. A ticket's text m
 A record of past work (a ticket marked done, a session summary, a change record) is not outdated by the work going on, and it still stands. A statement in it that the other thought shows is no longer true or no longer open is a part.
 A ticket's status line is not its body. When a ticket's body states a problem, a plan or a request, and the other thought reports that very work done, the body's statement is a part ("resolves" or "implements"), even when the ticket's own status line already reads Done.
 `;
-export const PARTS_RULES_SHA256 = "2ba5c835a1562ed8c462a12ab660dcf6302f8bfa49f6ceeb6fc823e176c351a9";
+export const PARTS_RULES_SHA256 = "f180bce43cbc8a56aef58b279dbb3773836bb41236a4225201e0c0ad59c6c13f";
 
 /** The writer's question since version 6: the head, the pair as prompt 4 renders it, the rules. */
 export const partsMessages = (p: { older: PairSide; newer: PairSide }) =>
@@ -416,17 +430,27 @@ export function parseParts(raw: string): PartsAnswer {
  * (evidenceIn both ways, the proposal's rule; SMD-4442 decides a rule for parts). `statement` and `shown` are each
  * thought's own characters for the quote (ownWords), null where they could not be read back or the quote failed.
  * `repeated`: the same statement of the same thought, by its own characters, named earlier in this answer by a part
- * that was read back.
+ * that was read back. `sole`: the statement's words stand once in its own thought, as the check reads it
+ * (evidenceRuns, SMD-5667); false too where the statement was not found.
  */
-export type CheckedPart = NamedPart & { stale_found: boolean; shown_found: boolean; statement: string | null; shown: string | null; repeated: boolean };
+export type CheckedPart = NamedPart & { stale_found: boolean; shown_found: boolean; statement: string | null; shown: string | null; repeated: boolean; sole: boolean };
 
 /**
  * Whether a checked part is one the pass records: both quotes passed, both were read back in their thoughts' own
- * characters, and it is the first naming of its statement. A row holds a run of its thought or there is no row
+ * characters, it is the first naming of its statement, and since version 8 the statement is the only run of its words
+ * in its thought (the maintainer, 2026-12-22: a statement with a second run is dropped, and the dump keeps it). A row holds a run of its thought or there is no row
  * (review pass 2): the writer's typing can hold words of its own that the check folds away, and the quote as the
  * check read it can hold a word the thought never wrote, its asterisks dropped (`10**6` as "106").
  */
-export const partStands = (c: CheckedPart): boolean => c.stale_found && c.shown_found && c.statement !== null && c.shown !== null && !c.repeated;
+export const partStands = (c: CheckedPart): boolean => partShown(c) && c.sole;
+
+/**
+ * A part the answer shows, whether or not its statement stands once: both quotes passed, both read back, the first
+ * naming. partStands is this and `sole`. Review pass 1 (SMD-5667): the test of a second run says where a row would be
+ * shown, not whether the other thought holds a later statement, so what a part says against a whole is read by this
+ * (wholeOf), as version 7 read it.
+ */
+export const partShown = (c: CheckedPart): boolean => c.stale_found && c.shown_found && c.statement !== null && c.shown !== null && !c.repeated;
 
 /** The writer's parts against the two texts (pure): each part's two quote checks, and both spans in their thoughts' own characters. */
 export function checkParts(answer: PartsAnswer, older: string, newer: string): CheckedPart[] {
@@ -440,7 +464,7 @@ export function checkParts(answer: PartsAnswer, older: string, newer: string): C
     const key = statement !== null && shown !== null ? `${part.holder}\n${statement.replace(/\s+/g, " ").trim().toLowerCase()}` : null;
     const repeated = key !== null && seen.has(key);
     if (key !== null) seen.add(key);
-    return { ...part, stale_found, shown_found, statement, shown, repeated };
+    return { ...part, stale_found, shown_found, statement, shown, repeated, sole: stale_found && evidenceRuns(part.stale, own) === 1 };
   });
 }
 
@@ -448,7 +472,8 @@ export function checkParts(answer: PartsAnswer, older: string, newer: string): C
  * The statements an answer quotes in items that make no row, read as a recorded part's statement is read (review
  * pass 5): each in its thought's own characters (ownWords), which is what a part's row holds and what the store
  * compares. The items: a read one that does not stand and is no repeat (a quote fails the check, or is not read
- * back), one that is no part by its shape, one past the PARTS_MAX read. For each, in the thought it names, or in
+ * back, or since version 8 the statement's words stand more than once in its thought), one that is no part by its
+ * shape, one past the PARTS_MAX read. For each, in the thought it names, or in
  * each of the two where it names none:
  *   read back there: the run, with that thought (`aside`). The pass asks the store which waiting part it is.
  *   in that thought as the quote check reads one (evidenceIn), and not read back: the pass cannot say which
@@ -456,7 +481,8 @@ export function checkParts(answer: PartsAnswer, older: string, newer: string): C
  *   the pair and is not recorded again.
  *   not in that thought: it names no statement of it. (An item that gives the other thought as the statement's
  *   names another statement, whatever its words.)
- * A repeat is left out: the part it repeats stands, and names the statement by a row.
+ * A repeat is left out: the part it repeats names the statement, by a row where it stands and as an aside where it
+ * does not (a statement with a second run, named twice).
  *
  * Pass 4 compared the statement as the writer TYPED it with the row's, which is its thought's own run, by case and
  * white space alone. The same quote with its closing full stop, in straight quotes for the thought's curly ones or
@@ -641,7 +667,7 @@ export const DECIDE_PROMPT = [RELATION_QUESTION, ...OFFERED.map((v) => DESCRIPTI
  * are read back in their thoughts' own characters (checkParts, partStands) is recorded as a proposal for review
  * (record_settled_part, migration 151), both thoughts standing; a whole-thought proposal is written only when the
  * writer says a thought falls whole, such a part in it stands and none in the other thought does (partsJudgement,
- * wholeOf). It changes what the writer is asked and what a judgement records, so it moves the key. 7, the pass's
+ * wholeOf). It changes what the writer is asked and what a judgement records, so it moves the key. 7
  * (key `@p4d7`, SMD-4529): version 6, each quote read back in its thought's own characters off one fold of the text
  * that keeps where each folded character came from (ownWords), where version 6 searched candidate runs. The writer is
  * asked the same. The run a part's row holds changes for some quotes (one opening on a link whose text begins with a
@@ -651,8 +677,21 @@ export const DECIDE_PROMPT = [RELATION_QUESTION, ...OFFERED.map((v) => DESCRIPTI
  * beside the earlier row, which stays pending where its texts have not moved: migration 154 removes an undecided part
  * only where they have, and leaves what a later decide version does with an earlier one's parts undecided. On the
  * canary every pending part, 85 of 85, read back to its stored run, both quotes (SMD-4529's review, 2026-12-15).
+ * 8, the pass's (key `@p4d8`, SMD-5667): version 7, the writer's rules with two more (PARTS_RULES: local work is not
+ * the change made; one statement, one claim), and a part recorded only when its statement is the only run of its
+ * words in its thought (checkParts, `sole`; evidenceRuns). A read shows a part at the first run of its words: of the
+ * canary's 660 recorded parts 16 quoted words with a second run, 12 saying one claim twice and 4 naming another item
+ * there, and the maintainer chose to drop them all (2026-12-22). A dropped one is kept in the dump (`more_runs`) and
+ * as an aside, so a part that waits on its statement stays. Both change what the writer is asked or what a judgement
+ * records, so they move the key. A part an earlier version recorded stands (14 of the 16 are version 7's, 2 version
+ * 6's): the store keys a part by its pair, its side and its statement, and no migration removes one for having a
+ * second run. One that waits at a moved text and is named again with a second run is kept, as for any statement
+ * named in an item that makes no row, and its thought's claim fails saying so (db/consolidate.ts,
+ * removeAfterJudgement). A whole is shown only by a part that stands, and held back by any part shown, a second run
+ * or not (wholeOf, partShown: review pass 1). The test counts runs in the pass's fold of the text, which drops struck
+ * words: the listing places a statement in the raw text, and can show it at a struck run the test did not count.
  */
-export const DECIDE_VERSION = 7;
+export const DECIDE_VERSION = 8;
 
 /**
  * Decide mode's pass key: the decider, the writer, and the two versions it reads the pair under, prompt 4's (both
@@ -671,9 +710,19 @@ export function consolidatePassKey(cfg: Pick<EmbedConfig, "judgeModel" | "decide
  * A part as the decide note keeps it (version 6): which thought holds the statement, the word, both quotes as the
  * writer typed them with their checks, the reason, and for each quote whether it was read back in its thought's own
  * characters (ownWords): where either was not, the part has no row. `repeated`: the same statement of the same
- * thought named earlier in the answer.
+ * thought named earlier in the answer. `more_runs` (version 8): the statement's quote passed and its words stand
+ * more than once in its thought, so the part has no row.
  */
-export type PartNote = { holder: "older" | "newer"; word: PartWord; stale: string; stale_found: boolean; shown_by: string; shown_found: boolean; reason: string; own: { statement: boolean; shown_by: boolean }; repeated?: true };
+export type PartNote = { holder: "older" | "newer"; word: PartWord; stale: string; stale_found: boolean; shown_by: string; shown_found: boolean; reason: string; own: { statement: boolean; shown_by: boolean }; repeated?: true; more_runs?: true };
+
+/**
+ * What became of a part, read from its note: the one of partStands' tests it failed first, in the order the pass's
+ * summary counts them, or `stands` (the pass then writes it). Each note has one end, so the summary's counts add up
+ * to the parts read (review pass 1, SMD-5667: a part dropped for a second run was in none of them).
+ */
+export type PartNoteEnd = "quotes" | "not_own" | "repeated" | "more_runs" | "stands";
+export const partNoteEnd = (p: Pick<PartNote, "stale_found" | "shown_found" | "own" | "repeated" | "more_runs">): PartNoteEnd =>
+  !(p.stale_found && p.shown_found) ? "quotes" : !(p.own.statement && p.own.shown_by) ? "not_own" : p.repeated ? "repeated" : p.more_runs ? "more_runs" : "stands";
 
 /** What decide mode adds to a judgement's recipe: who decided, what H2O said, and what the writer wrote. */
 export type DecideNote = {
@@ -689,8 +738,8 @@ export type DecideNote = {
    * under another quote rule. Since version 6 (SMD-4446): its model; `falls`, the thought it said falls whole
    * ("none" for neither, "unparsed" when the answer was not the JSON asked for); `parts`, every part it named, in its
    * order, with both quotes as it typed them, both checks, whether each span was read back in its thought's own
-   * characters (`own`), and whether it repeats an earlier one; and `dropped`, the items of its list that were no
-   * part. When a whole is proposed (wholeOf: a thought falls whole, a part in it stands and none of the other
+   * characters (`own`), whether it repeats an earlier one, and since version 8 whether its statement's words stand
+   * more than once in its thought (`more_runs`); and `dropped`, the items of its list that were no part. When a whole is proposed (wholeOf: a thought falls whole, a part in it stands and none of the other
    * thought's does), the six keys `current` to `reason` are kept too, from that part: `current` the thought that
    * stands, `evidence` its words that show it, `stale` the statement, so a reader of an earlier version's proposal
    * reads this one the same way.
@@ -765,13 +814,17 @@ function proposesNothing(p: Record<Verdict, number>, writer: string, fold: boole
  * later statement than the other's, which the rules' own test for a whole rules out ("everything in it that a reader
  * could still need is repeated or replaced in the other"). The pass proposed it all the same (review pass 4), and the
  * maintainer decided that it is held back (2026-11-22). The answer's parts are recorded either way.
+ * Since version 8 the two tests read a part differently (review pass 1, SMD-5667). The part that shows a whole must
+ * stand, its statement the only run of its words, because the whole is written beside that part's row: with none,
+ * the whole is held back ("no part"). A part against a whole need only be shown (partShown): one dropped for a
+ * second run still says the other thought holds a later statement, and holds the whole back as it did under 7.
  */
 export function wholeOf(answer: PartsAnswer, checked: CheckedPart[]): { shows: CheckedPart; held?: undefined } | { shows?: undefined; held: "no part" | "against" } | null {
   if (!answer.falls) return null;
   const standing = checked.filter(partStands);
   const shows = standing.find((c) => c.holder === answer.falls);
   if (!shows) return { held: "no part" };
-  return standing.some((c) => c.holder !== answer.falls) ? { held: "against" } : { shows };
+  return checked.some((c) => c.holder !== answer.falls && partShown(c)) ? { held: "against" } : { shows };
 }
 
 /**
@@ -812,6 +865,7 @@ export function partsJudgement(p: Record<Verdict, number>, answer: PartsAnswer, 
     : whole?.held === "against" ? `the writer said the ${answer.falls} thought falls whole, and a part in the other thought stands against it`
     : answer.falls ? `the writer said the ${answer.falls} thought falls whole, and no part in it stands`
     : standing.length ? `the writer named ${standing.length} settled part${standing.length === 1 ? "" : "s"}, and neither thought falls whole`
+    : checked.some((c) => partShown(c) && !c.sole) ? "a part the writer named quotes words that stand more than once in its thought"
     : checked.some((c) => c.stale_found && c.shown_found) ? "no part the writer named was read back in its thought's own characters"
     : checked.length ? "the writer's quotes did not check out"
     : "the writer named no settled part";
@@ -833,7 +887,7 @@ export function partsNote(model: string, answer: PartsAnswer, checked: CheckedPa
     ...(whole?.held === "against" ? { against: true as const } : {}),
     parts: checked.map((c) => ({
       holder: c.holder, word: c.word, stale: c.stale, stale_found: c.stale_found, shown_by: c.shown_by, shown_found: c.shown_found, reason: c.reason,
-      own: { statement: c.statement !== null, shown_by: c.shown !== null }, ...(c.repeated ? { repeated: true as const } : {}),
+      own: { statement: c.statement !== null, shown_by: c.shown !== null }, ...(c.repeated ? { repeated: true as const } : {}), ...(c.stale_found && !c.sole ? { more_runs: true as const } : {}),
     })),
     dropped: answer.dropped,
     ...(answer.over ? { over: answer.over } : {}),

@@ -403,6 +403,19 @@ export function evidenceIn(evidence: string, content: string, other?: string): b
 }
 
 /**
+ * How many places `evidence` stands in `content`, read as evidenceIn reads both, `limit` at most (SMD-5667). A
+ * settled part's statement must be the only run of its words in its thought: a read shows a part at the first run,
+ * and of the canary's 660 recorded parts 16 quoted words with a second run, 4 of them about another item there
+ * (one status phrase for four tickets in an inventory, a number that is a release range at one run and a brain's
+ * migration at the next).
+ */
+export function evidenceRuns(evidence: string, content: string, limit = 2): number {
+  const q = foldQuote(evidence);
+  if (q.length < 3) return 0;
+  return wordPlaces(plainText(withoutMarkdown(content.slice(0, CONTENT_LIMIT_CHARS))), q, limit).length;
+}
+
+/**
  * The emphasis marks a run takes in at either edge, where the whole text's fold dropped them, so `**done**` is kept
  * whole.
  */
