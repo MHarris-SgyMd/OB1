@@ -429,14 +429,19 @@
  *      LISTEN, DISCARD); its TypeScript imports the SDK and its own files
  *      alone, no test file from code the server runs, and calls no fetch,
  *      Bun, process, Deno, eval or import(); its directory holds TypeScript,
- *      migrations/*.sql, a README and metadata.json alone;
+ *      migrations/*.sql, workflows/*.json, a README and metadata.json alone;
+ *      each workflow keeps the eleven rules of docs/brain-coordinator.md's
+ *      "What n8n runs with" (deploy/orchestration/workflow-rules.ts, which
+ *      provisioning is to read too: SMD-5502), and no two take one trigger
+ *      path or one name;
  *      plugins/registry.ts imports and lists exactly the plugin directories,
  *      a manifest's name is its directory's, and its migration files are
  *      named by the core's rule; each GUI page a manifest declares has its
  *      route at dashboard/src/routes/plugins/<name><path>/ (a +page.svelte
  *      and a +page.server.ts whose load reaches the plugin through
  *      pluginAccess alone), and no route there is undeclared (SMD-2280 PR 3);
- *      each held by in-memory probes
+ *      each held by in-memory probes, the workflow rules by their module's
+ *      planted cases
  *  32. every service deploy/compose.yaml defines has the restart policy
  *      RESTART_POLICIES holds for it, value for value — what serves
  *      `unless-stopped`, so it comes back after a reboot with what it reads;
@@ -900,6 +905,7 @@ import { DISPOSITION_PATH, FACET_SETS, FETCHERS, REGISTRY_PATH, SPEC_PATH, VENDO
 import type { Family, Problem, Registry, Tree } from "./connector-registry.ts";
 import { pinsOf } from "./agent-runner/install-packages.ts";
 import { CATEGORIES, contributionDirs } from "./contributions.ts";
+import { LISTED as WORKFLOW_LISTS, RUN_INPUT_PATH as WORKFLOW_RUN_INPUT_PATH, WORKFLOW_FILE, leastFacts, plantedFailures, problemText, workflowFileProblems, workflowSetProblems } from "../deploy/orchestration/workflow-rules.ts";
 import type { ContribDir } from "./contributions.ts";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -2597,34 +2603,60 @@ const DENO_EXCEPTIONS = new Map<string, CountedException>([]);
  * Function idiom; SMD-1799's first review pass found the whole literal
  * blanked, its second found the expression's end read by a scanner that knew
  * no regex). A `/` opens a regex literal where a value cannot end — after `(`,
- * `,`, `=`, `:`, `[`, `!`, `&`, `|`, `?`, `{`, `}`, `;`, an arithmetic
- * operator, the start of the text, or a keyword such as `return` (not a member
- * named like one: `a.return / b`) — and is blanked to its closing `/` on the
- * same line (a `]`-closed class may hold one); a `/` with no close on its line
- * is a division, and so is one after `)` or `<` (`</td>` is JSX's closer, and
+ * `,`, `=`, `:`, `[`, `!`, `&`, `|`, `?`, `{`, `;`, `<`, `>`, an arithmetic
+ * operator, the start of the text, a keyword such as `return` (not a member
+ * named like one, `a.return / b` or the private `this.#if(a) / 2`, nor
+ * `await` or `yield` once a `const`, `let` or `var` declares it,
+ * `var await = 4; await / 2`, where the `const` of `x as const` declares
+ * nothing, nor `of` outside a `for` head, the one place it is a keyword:
+ * `const of = 4; of / 2`), the `)` of an `if`, `while`, `for` or `with` head
+ * (`if (ok) /'/.test(v)`; not in a file read as markup, `blanked`'s `markup`,
+ * a .svelte or .html file read whole, whose prose has `for (now) / see`: there
+ * every `)` ends a value), or a block's `}` — and is blanked to its closing
+ * `/` on the same line (a `]`-closed class may hold one); a `/` with no close
+ * on its line is a
+ * division, and so is one after any other `)`, after an object literal's `}`
+ * on the `/`'s line (`{} / 2`: a `{` opens one after an operator, `(`, `,`,
+ * `[`, a key's `:` or a keyword that takes a value; with a line between, the
+ * `}` is read as a type literal's at a statement's end, `type T = { a: 1 }`,
+ * which the parser ends there), right after `<` (`</td>` is JSX's closer, and
  * two on a line read as a regex spanning the cell between, .tsx being in
- * scope), after a postfix `++` or `--`, and after a non-null `x!` — a `!`
- * right after a name or a closing bracket, unless that name is a keyword not
- * led by a `.` (`return!/re/` still negates; SMD-3323). What this cannot read:
- * a regex after `)` with a quote inside hides the rest of that line, never a
- * later one (a string stops at the newline), as does one after `)!` with no
- * space (`if (a)!/'/`, read as a non-null) — but a backtick in such a regex
- * opens a template that runs on, which check 42 reports at a later line; a
- * `/` after a non-null with a space or a block comment before its `!`
- * (`x ! / 2`) or after a tagged template's `!` reads as a regex to the
- * next `/` on its line; an apostrophe in JSX text
+ * scope; `n < /'/` is a regex), after a postfix `++` or `--`, and after a
+ * non-null `x!` — a `!` right after a name or a closing bracket, unless that
+ * name reads as a keyword by the rule above or that bracket closes a control
+ * head (`return!/re/` and `if (a)!/re/` still negate; SMD-3323). SMD-3658's
+ * review found a head's `)`, `<`, an object literal's `}` and a keyword's
+ * spelling on a name each read the other way, hiding the rest of the line
+ * (SMD-3716).
+ * What this cannot read: a regex right after `<` (`n </'/` in a .ts file), a
+ * division after a function or class expression's `}` (`function () {} / 2`,
+ * read as a block's), after an object literal a ternary's `:` opens
+ * (`c ? a : {} / 2`), or on the line after an object literal's `}` — each
+ * hides the rest of its line, never a later one (a string stops at the
+ * newline), but a backtick in such a regex opens a template that runs on,
+ * which check 42 reports at a later line; a `/` after a non-null with a space
+ * or a block comment before its `!` (`x ! / 2`) or after a tagged template's
+ * `!` reads as a regex to the next `/` on its line; an apostrophe in JSX text
  * (`<td>it's</td><td>{Deno.pid}</td>`) does the same — the .tsx analogue of
  * the prose hazard check 22 met — and matters only when `Deno` shares the
- * line, as does a keyword before a `/` in JSX text (`<p>default / custom</p>`).
- * A `/` after an object literal's `}` (`{} / 2`) or after a name spelled like
- * a keyword (`const of = 4; of / 2`) reads as a regex, and a regex after `<`
- * (`n < /'/.source`) as a division: each hides the rest of its line (SMD-3658).
+ * line, as does a keyword before a `/` in JSX text (`<p>default / custom</p>`),
+ * or `if`, `while`, `for` or `with` before a parenthesis and a `/` there
+ * (`<p>for (now) / see</p>` in a .tsx file, which is read as code).
  * `blankedWithOpen` also says where a template or `${` the text ends inside
  * began, which check 42 reports rather than trusts.
  */
 const REGEX_AFTER_WORD = new Set(["return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void", "throw", "yield", "await", "instanceof", "default"]);
-function blanked(text: string, stringsToo: boolean): string {
-  return scan(text, 0, stringsToo, false).out;
+/** The keywords whose `(` opens a control head, after whose `)` a statement, so a regex, may start; `for`'s is FOR_HEAD. */
+const CONTROL_HEAD = new Set(["if", "while", "with"]);
+const FOR_HEAD = 2;
+/** Of REGEX_AFTER_WORD, those a `{` after opens a block, not an object literal (`function f(): void {`). */
+const BLOCK_AFTER_WORD = new Set(["do", "else", "void"]);
+/** The declarators whose first name, if DECLARABLE and then `=`, `:`, `,` or `;`, is read as a name after (SMD-3716). */
+const DECLARATORS = new Set(["const", "let", "var"]);
+/** The REGEX_AFTER_WORD words a script can declare (`var await = 4`); the rest are reserved, and `of` reads by its `for` head. */
+const DECLARABLE = new Set(["await", "yield"]);
+function blanked(text: string, stringsToo: boolean, markup = false): string {
+  return scan(text, 0, stringsToo, false, false, markup).out;
 }
 /**
  * `blanked`, and where the text ends inside a template literal or `${` (-1 for none): the innermost `${` left open,
@@ -2640,9 +2672,9 @@ function blankedWithOpen(text: string, stringsToo: boolean): { out: string; open
  * The scanner behind `blanked`: from `from`; when `inExpression`, stops at the first `}` at depth 0 and says where;
  * `openAt` is where the text ends inside a template or `${`: the innermost `${` left open, else the template; -1 for
  * none. `regexesKept` keeps a regex literal's body, which check 49 reads for the checks it names
- * (SMD-3658).
+ * (SMD-3658). `markup` reads no `)` as a control head's (SMD-3716).
  */
-function scan(text: string, from: number, stringsToo: boolean, inExpression: boolean, regexesKept = false): { out: string; end: number; openAt: number } {
+function scan(text: string, from: number, stringsToo: boolean, inExpression: boolean, regexesKept = false, markup = false): { out: string; end: number; openAt: number } {
   let out = "";
   let openAt = -1;
   // The last code character that is not a space, the last identifier (kept across the spaces after it) and whether it
@@ -2654,6 +2686,13 @@ function scan(text: string, from: number, stringsToo: boolean, inExpression: boo
   // the growing string (PR 2a review pass 1: indexing `out` flattened it at every character, and the checker took
   // 178 s, where it takes about 5). A string, template or regex leaves it behind, so what follows one is never adjacent.
   let beforeLast = "", wordBeforeLast = "", dotBeforeLast = false, lastEnd = -1;
+  // Each open `(`: a control head's (`if`, `while`, `with`), a `for` head's, or neither; and each open `{`: an object
+  // literal's or a block's. `closedHead` and `closedObject` say which the last `)` and `}` closed, `headBeforeLast` that
+  // the `)` right before `last` closed a head (`if (a)!/re/` negates), `prevWord` the identifier before `word` with
+  // nothing but spaces between (`for await (`), and `declared` the DECLARABLE names a `const`, `let` or `var` declared
+  // (SMD-3716).
+  const parens: number[] = [], braces: boolean[] = [], declared = new Set<string>();
+  let closedHead = false, closedObject = false, headBeforeLast = false, prevWord = "", declaring = false;
   const blank = (s: string) => s.replace(/[^\n]/g, " ");
   const emit = (ch: string) => {
     out += ch;
@@ -2662,10 +2701,22 @@ function scan(text: string, from: number, stringsToo: boolean, inExpression: boo
     beforeLast = adjacent ? last : "";
     wordBeforeLast = adjacent ? word : "";
     dotBeforeLast = adjacent && afterDot;
+    headBeforeLast = adjacent && last === ")" && closedHead;
     lastEnd = out.length - 1;
-    if (/[\w$]/.test(ch)) { if (!wordOpen) afterDot = last === "."; word = wordOpen ? word + ch : ch; wordOpen = true; } else { word = ""; wordOpen = false; }
+    const inWord = /[\w$]/.test(ch);
+    // The declared name ended at a `=`, `:`, `,` or `;` (`x as const` and a `return` on the next line declare nothing).
+    if (declaring && !inWord && "=:,;".includes(ch) && DECLARABLE.has(word)) declared.add(word);
+    if (inWord) {
+      // `prevWord` is still the word before `word` here: `as` before a `const` makes it an assertion, which declares
+      // nothing, so a `yield;` on the next line stays a keyword. A `#` leads a private member as a `.` leads any other.
+      if (!wordOpen) { declaring = !afterDot && DECLARATORS.has(word) && prevWord !== "as"; prevWord = word; afterDot = last === "." || last === "#"; }
+      word = wordOpen ? word + ch : ch; wordOpen = true;
+    } else { declaring = false; word = ""; wordOpen = false; }
     last = ch;
   };
+  // A word read as the keyword it is spelled like: not a member (`a.of`), not a name declared, and `of`, which no
+  // module reserves, only where it can be one, in a `for` head. The regex test and the non-null test both read it.
+  const isKeyword = (w: string, dot: boolean) => REGEX_AFTER_WORD.has(w) && !dot && (w === "of" ? parens[parens.length - 1] === FOR_HEAD : !declared.has(w));
   let i = from;
   for (; i < text.length;) {
     const c = text[i], d = text[i + 1];
@@ -2691,7 +2742,7 @@ function scan(text: string, from: number, stringsToo: boolean, inExpression: boo
       while (i < text.length && text[i] !== "`") {
         if (text[i] === "\\") { const esc = text.slice(i, i + 2); out += stringsToo ? blank(esc) : esc; i += esc.length; continue; }
         if (text[i] === "$" && text[i + 1] === "{") {
-          const inner = scan(text, i + 2, stringsToo, true, regexesKept);
+          const inner = scan(text, i + 2, stringsToo, true, regexesKept, markup);
           if (openAt < 0) openAt = inner.openAt >= 0 ? inner.openAt : inner.end >= text.length ? i : -1;
           out += "${" + inner.out + (inner.end < text.length ? "}" : "");
           i = inner.end + 1;
@@ -2707,8 +2758,13 @@ function scan(text: string, from: number, stringsToo: boolean, inExpression: boo
     // `a++ / 2` and `a-- / 2` divide: a postfix operator ends a value. So does TypeScript's non-null `x!`, where the `!`
     // follows a value with nothing between (`return!/re/` still negates a regex).
     const postfix = (last === "+" || last === "-") && beforeLast === last;
-    const nonNull = last === "!" && /[\w$)\]]/.test(beforeLast) && !(REGEX_AFTER_WORD.has(wordBeforeLast) && !dotBeforeLast);
-    if (c === "/" && !postfix && !nonNull && (last === "" || "(,=:[!&|?{};+-*%>~^".includes(last) || (REGEX_AFTER_WORD.has(word) && !afterDot))) {
+    const nonNull = last === "!" && /[\w$)\]]/.test(beforeLast) && !isKeyword(wordBeforeLast, dotBeforeLast) && !headBeforeLast;
+    // A value ends at a `)` that closes no control head and at an object literal's `}` with no line between it and the
+    // `/` (one a line before is read as a type literal's at a statement's end, `type T = { a: 1 }`, which the parser ends
+    // there), and a `<` right before the `/` is JSX's closer, `</`; a control head's `)`, a block's `}` or a spaced `<`
+    // ends no value, so a regex may follow.
+    const valueEnded = c === "/" && ((last === ")" && !closedHead) || (last === "}" && closedObject && !out.includes("\n", lastEnd)) || (last === "<" && lastEnd === out.length - 1));
+    if (c === "/" && !postfix && !nonNull && !valueEnded && (last === "" || "(,=:[!&|?{};+-*%<>~^)".includes(last) || isKeyword(word, afterDot))) {
       // A regex literal, if one closes on this line; else the `/` is a division.
       let j = i + 1, inClass = false, closed = false;
       for (; j < text.length && text[j] !== "\n"; j++) {
@@ -2728,6 +2784,14 @@ function scan(text: string, from: number, stringsToo: boolean, inExpression: boo
       if (c === "{") depth++;
       else if (c === "}") { if (depth === 0) return { out, end: i, openAt }; depth--; }
     }
+    if (c === "(") parens.push(word === "" || afterDot ? 0 : word === "for" || (word === "await" && prevWord === "for") ? FOR_HEAD : CONTROL_HEAD.has(word) ? 1 : 0);
+    // In markup no `)` closes a head: prose reads "for (now) / see", and a `/` there divides, as every `)`'s did before.
+    else if (c === ")") closedHead = (parens.pop() ?? 0) !== 0 && !markup;
+    // An object literal opens where a value is wanted: after an operator, `(`, `,`, `[`, a key's `:` (one inside an
+    // object literal: a label's or a `case`'s opens a block), a keyword that takes a value (`return {`; not `else`, `do`,
+    // or `void`, a return type before a body), or at a `${`'s start; else a block.
+    else if (c === "{") braces.push(last === "" ? inExpression : last === ":" ? braces[braces.length - 1] === true : "(,=[!&|?+-*%<~^".includes(last) || (isKeyword(word, afterDot) && !BLOCK_AFTER_WORD.has(word)));
+    else if (c === "}") closedObject = braces.pop() ?? false;
     emit(c); i++;
   }
   return { out, end: text.length, openAt };
@@ -8945,6 +9009,31 @@ function checkLoopbackListeners() {
     ["export default /'/.source; const s = Bun.serve({ port: 0 });", ["site@1"]],
     ["if (a) !/'/.test(s) && f(); const s = Bun.serve({ port: 0 });", ["site@1"]],
     ["const n = a + +/'/.source.length; const s = Bun.serve({ port: 0 });", ["site@1"]],
+    // A regex after a control head's `)` (and its `)!`) or a spaced `<`, a division after an object literal's `}` on the
+    // `/`'s line or a name spelled like a keyword (`of`, before a non-null `!` too, or a declared `await`; SMD-3716);
+    // beside them the readings kept: a call's `)` divides, JSX's `</` closes, `as const` declares no `return`, and a
+    // block's `}`, a type literal's a line before and the `of` of a `for` or `for await` head precede a regex.
+    ["if (a) /'/.test(s) && f(); const s = Bun.serve({ port: 0 });", ["site@1"]],
+    ["while (a) /'/.test(s) && f(); const s = Bun.serve({ port: 0 });", ["site@1"]],
+    ["for (;;) /'/.test(s) && f(); const s = Bun.serve({ port: 0 });", ["site@1"]],
+    ["if (a)!/'/.test(s) && f(); const s = Bun.serve({ port: 0 });", ["site@1"]],
+    ['const r = f(a) / 2 + "/"; const s = Bun.serve({ port: 0 });', ["site@1"]],
+    ["if (n < /'/.source.length) f(); const s = Bun.serve({ port: 0 });", ["site@1"]],
+    ["const e = <td>{a}</td>; const s = Bun.serve({ port: 0 }); const w = b / 3;", ["site@1"]],
+    ['const n = {} / 2 + "/"; const s = Bun.serve({ port: 0 });', ["site@1"]],
+    ['const o = { a: {} / 2, b: "/" }; const s = Bun.serve({ port: 0 });', ["site@1"]],
+    ["if (a) {} /'/.test(s) && f(); const s = Bun.serve({ port: 0 });", ["site@1"]],
+    ["type T = { a: 1 }\n/'/.test(s) && f(); const s = Bun.serve({ port: 0 });", ["site@2"]],
+    ['const of = 4; const n = of / 2 + "/"; const s = Bun.serve({ port: 0 });', ["site@1"]],
+    ['const of = a; const n = of! / 2 + "/"; const s = Bun.serve({ port: 0 });', ["site@1"]],
+    ['var await = 4; const n = await / 2 + "/"; const s = Bun.serve({ port: 0 });', ["site@1"]],
+    ["const t = x as const\nreturn t; const ok = () => { return /'/.test(s); }; const s = Bun.serve({ port: 0 });", ["site@2"]],
+    // The review's: `as const` before a `yield;` declares no `yield` (this row fails without that), and a private member
+    // named like a control keyword, `this.#if(a)`, is a call, so a `/` after its `)` divides.
+    ["function* g() { const t = [1] as const\nyield;\nyield /'/.test(s) && f(); const s = Bun.serve({ port: 0 }); }", ["site@3"]],
+    ['class C { #if(a: number) { return a; } m() { return this.#if(1) / 2 + "/"; } } const s = Bun.serve({ port: 0 });', ["site@1"]],
+    ["for (const x of /'/.exec(s) ?? []) f(); const s = Bun.serve({ port: 0 });", ["site@1"]],
+    ["for await (const x of /'/.exec(s) ?? []) f(); const s = Bun.serve({ port: 0 });", ["site@1"]],
     ['const v = a++ / 2; const s = Bun.serve({ port: 0 }); const w = b / 3;', 1],
     ['const s = Bun.serve({ port: 0, hostname: "127.0.0.1" ];', 1],
     ['server.listen("0", () => done());', 1],
@@ -10414,10 +10503,29 @@ checkHostIpTemplates();
 //    one, and no global that reaches past ctx — fetch, eval, Function,
 //    Reflect, globalThis, self, Bun, process, Deno, require, Worker,
 //    WebSocket, XMLHttpRequest, EventSource, import() — by name, aliased or not;
-//  - its directory: TypeScript, its migrations, a README and metadata.json,
-//    nothing else; plugins/registry.ts imports and lists exactly the plugin
-//    directories; a manifest's name is its directory's; migration files are
-//    named by the core's rule;
+//  - its directory: TypeScript, its migrations, its workflows, a README and
+//    metadata.json, nothing else; plugins/registry.ts imports and lists
+//    exactly the plugin directories; a manifest's name is its directory's;
+//    migration files are named by the core's rule;
+//  - its workflows (SMD-5502), `workflows/<name>.json`, which n8n is to run for
+//    the coordinator: each is read against the eleven rules of
+//    docs/brain-coordinator.md's "What n8n runs with". The rules are
+//    deploy/orchestration/workflow-rules.ts's, one module that provisioning
+//    is to read too (the ticket's second PR), so the two read one text; its
+//    planted cases run here. A rule that needs the manifest's word reads the
+//    declaration that says least (the module's leastFacts) until a manifest
+//    can name a workflow's (the `workflow` kind, SMD-5503): not idempotent,
+//    so no node retries; no outside credential declared, so none but the
+//    trigger key's and the plugin's own run key's; and no deadline, so the
+//    execution timeout is held to be set and each HTTP Request
+//    node's to be within it, not yet to a deadline. No two workflows of the
+//    tree take one trigger path or one name. A workflow is a regular file: a
+//    link under that name is refused unread, and so would a pipe be by this
+//    check's own read, though the checker hangs on a pipe at another of its
+//    reads all the same (SMD-5674). The keys, credential types, node types
+//    and names the rules read by are told in plugins/README.md's table, which
+//    is held to the module's lists entry for entry: a list grows only with
+//    the page that tells authors of it;
 //  - its GUI pages (SMD-2280 PR 3), which the GUI renders, since a plugin's
 //    directory holds no Svelte: each page its manifest declares has its route
 //    at dashboard/src/routes/plugins/<name><path>/, a +page.svelte and a
@@ -10734,6 +10842,38 @@ const PLUGIN_PAGE_PROBES: [Record<string, string[]>, Record<string, string>, num
   [{ example: ["/notes", "Notes"] }, { "example/notes/+page.svelte": "", "example/notes/+page.server.ts": GATED }, 1],
 ];
 
+/**
+ * Where plugins/README.md's table of what the workflow rules read parts from the module's lists: the problems, none when
+ * they agree. The table is read in the section "A plugin's workflows" alone, outside fenced code and HTML comments, a
+ * row being `| <what, from a capital letter> | <entries in backticks, comma and space between> |`: a line of any other
+ * shape is no row. Each list has one row, each row is a list, and a row holds its list's entries and no other, each
+ * once. Pure, so the probes below can show it fail.
+ */
+function workflowListProblems(readme: string, lists: Readonly<Record<string, readonly string[]>>): string[] {
+  const at = readme.indexOf("\n## A plugin's workflows\n");
+  if (at < 0) return [`has no section "A plugin's workflows"`];
+  const rest = readme.slice(at + 1);
+  const next = rest.indexOf("\n## ", 1);
+  const section = (next < 0 ? rest : rest.slice(0, next)).replace(/^```[\s\S]*?^```$/gm, "").replace(/<!--[\s\S]*?-->/g, "");
+  const out: string[] = [];
+  const told = new Map<string, string[]>();
+  for (const m of section.matchAll(/^\| ([A-Z][^|`]*?) \| ((?:`[^`|]+`(?:, )?)+) \|$/gm)) {
+    if (told.has(m[1])) out.push(`has two rows "${m[1]}" in its table of what the rules read`);
+    told.set(m[1], [...m[2].matchAll(/`([^`]+)`/g)].map((e) => e[1]));
+  }
+  for (const [list, entries] of Object.entries(lists)) {
+    const page = told.get(list);
+    if (!page) { out.push(`has no row "${list}" in its table of what the rules read: the module's list is ${entries.join(", ")}`); continue; }
+    const missing = entries.filter((e) => !page.includes(e));
+    const extra = page.filter((e) => !entries.includes(e));
+    if (missing.length) out.push(`row "${list}" lacks ${missing.join(", ")}`);
+    if (extra.length) out.push(`row "${list}" holds ${extra.join(", ")}, which deploy/orchestration/workflow-rules.ts's list does not`);
+    if (new Set(page).size !== page.length) out.push(`row "${list}" holds an entry twice`);
+  }
+  for (const list of told.keys()) if (!Object.hasOwn(lists, list)) out.push(`has a row "${list}" that is no list of deploy/orchestration/workflow-rules.ts's`);
+  return out;
+}
+
 async function checkPlugins() {
   const { migrationNameProblem } = await import("../db/config.mjs");
   const core = coreTables();
@@ -10749,6 +10889,42 @@ async function checkPlugins() {
     const found = pluginPageProblems(declared, files);
     if (found.length !== n) fail(SELF, `check 31's page rule finds ${found.length} problem(s), not ${n}, in its probe ${JSON.stringify(files)}: ${found.map((h) => h.what).join("; ")}`);
   }
+  // The workflow rules' planted cases (SMD-5502): each breaks the rules it names and no other, and every rule has one of its own.
+  for (const f of plantedFailures()) fail(SELF, `check 31's workflow rules, a planted case — ${f}`);
+  // The fetch's route is the REST core's to name (SMD-5497's RUN_INPUT_PATH): held to the one the REST core declares. The read is
+  // probed, and a file that holds the name where the read finds no declaration fails, so a line spelled another way is not read as none.
+  const runInputIn = (text: string) => /^export const RUN_INPUT_PATH = "(\/[^"]+)";$/m.exec(text)?.[1];
+  if (runInputIn('import x from "y";\nexport const RUN_INPUT_PATH = "/v1/somewhere";\n') !== "/v1/somewhere" || runInputIn('const RUN_INPUT_PATH = "/v1/somewhere";') !== undefined) fail(SELF, "check 31 no longer reads a RUN_INPUT_PATH line as the REST core would declare it");
+  const restApp = readFileSync(join(ROOT, "server-portable", "rest", "app.ts"), "utf8");
+  const restRunInput = runInputIn(restApp);
+  if (restRunInput === undefined && /\bRUN_INPUT_PATH\b/.test(restApp)) fail("server-portable/rest/app.ts", `names RUN_INPUT_PATH and holds no \`export const RUN_INPUT_PATH = "/…";\` line: check 31 holds the workflow rules' route to that line, and reads no other spelling of it`);
+  if (restRunInput !== undefined && restRunInput !== WORKFLOW_RUN_INPUT_PATH) fail("deploy/orchestration/workflow-rules.ts", `its RUN_INPUT_PATH (${WORKFLOW_RUN_INPUT_PATH}) is not server-portable/rest/app.ts's (${restRunInput}): the rules would hold a workflow's fetch to a route the REST core does not serve`);
+  // The lists the rules read by, against the table that tells them in plugins/README.md: the same entries, list for list.
+  // The reader is probed both ways first: a page that agrees draws nothing, and each way of parting from the lists draws its own problem.
+  {
+    const lists = { "The file": ["name", "nodes"], "Node types": ["a.b"] };
+    const page = (table: string, around = "") => `# Plugins\n\n## A plugin's workflows\n\n| What | May hold |\n| --- | --- |\n${table}\n${around}\n## A plugin's webhooks\n`;
+    const good = "| The file | `name`, `nodes` |\n| Node types | `a.b` |";
+    const probes: [string, string, number][] = [
+      ["a page that agrees", page(good), 0],
+      ["a list that grew", page("| The file | `name` |\n| Node types | `a.b` |"), 1],
+      ["a row that holds more", page("| The file | `name`, `nodes`, `pinData` |\n| Node types | `a.b` |"), 1],
+      ["a row gone", page("| The file | `name`, `nodes` |"), 1],
+      ["a row that is no list", page(`${good}\n| Other things | \`x\` |`), 1],
+      ["a row twice, the last one right", page(`| The file | \`name\` |\n${good}`), 1],
+      ["the right row in a comment only", page("| Node types | `a.b` |", "<!--\n| The file | `name`, `nodes` |\n-->"), 1],
+      ["the right row in fenced code only", page("| Node types | `a.b` |", "```\n| The file | `name`, `nodes` |\n```"), 1],
+      ["the right row in another section only", `${page("| Node types | \`a.b\` |")}\n| The file | \`name\`, \`nodes\` |\n`, 1],
+      ["the right row above the section only", `| The file | \`name\`, \`nodes\` |\n${page("| Node types | \`a.b\` |")}`, 1],
+      ["an entry twice", page("| The file | `name`, `nodes`, `name` |\n| Node types | `a.b` |"), 1],
+      ["no such section", "# Plugins\n\n" + good + "\n", 1],
+    ];
+    for (const [what, text, want] of probes) {
+      const found = workflowListProblems(text, lists);
+      if (found.length !== want) fail(SELF, `check 31's reading of the README's table of lists: ${what} draws ${found.length} problem(s), not ${want} — ${found.join("; ")}`);
+    }
+  }
+  for (const problem of workflowListProblems(readFileSync(join(ROOT, "plugins", "README.md"), "utf8"), WORKFLOW_LISTS)) fail("plugins/README.md", `"A plugin's workflows" ${problem} (check 31, SMD-5502)`);
   const base = join(ROOT, "plugins");
   if (!existsSync(base)) return;
   const dirs = readdirSync(base).filter((d) => statSync(join(base, d)).isDirectory() && !d.startsWith(".") && d !== "node_modules");
@@ -10763,6 +10939,8 @@ async function checkPlugins() {
   const imported = new Map<string, string>();
   for (const m of registryCode.matchAll(/\bimport\s+(?!type\b)([A-Za-z_$][\w$]*)\s+from\s*["']\.\/([^/"']+)\/index\.ts["']/g)) imported.set(m[2], m[1]);
   const listed = new Set([...(registryCode.match(/\bPLUGINS\b[^=]*=\s*\[([^\]]*)\]/)?.[1] ?? "").matchAll(/[A-Za-z_$][\w$]*/g)].map((m) => m[0]));
+  /** Every workflow file of the tree that parses, for what two of them break together. */
+  const workflows: { file: string; workflow: unknown }[] = [];
   for (const d of dirs) {
     const where = `plugins/${d}`;
     const index = join(base, d, "index.ts");
@@ -10776,7 +10954,7 @@ async function checkPlugins() {
     // loud false positive (its route then "declared by no manifest"), never a silent pass; the core's own check rules.
     declared[d] = [...(manifest.match(/\bgui\s*:\s*\{\s*pages\s*:\s*\[([\s\S]*?)\]/)?.[1] ?? "").matchAll(/\bpath\s*:\s*["']([^"']*)["']/g)].map((m) => m[1]);
     if (name !== d) fail(`${where}/index.ts`, `its manifest's name is ${JSON.stringify(name ?? null)}, not its directory's (${d}): OB1_PLUGINS, the migrator and the server name a plugin by one name`);
-    // Every file in the directory: TypeScript, its migrations, a README and metadata.json — a .js file is code this check would not read.
+    // Every file in the directory: TypeScript, its migrations, its workflows, a README and metadata.json — a .js file is code this check would not read.
     // Every file, dotfiles included: Bun imports `./.helper.ts`, so a dotfile is code this check must refuse (review pass 4).
     // Finder's .DS_Store alone is passed over: no runtime imports it as code (review pass 5).
     const files = walk(join(base, d), [], /^(?!\.DS_Store$)/).filter((f) => !f.includes(`${sep}node_modules${sep}`));
@@ -10785,7 +10963,16 @@ async function checkPlugins() {
       const rel = relative(join(base, d), f).split(sep).join("/");
       if (/^migrations\/[^/]+\.sql$/.test(rel)) { migrationFiles.push(rel.slice("migrations/".length)); continue; }
       if (rel === "README.md" || rel === "metadata.json") continue;
-      if (!rel.endsWith(".ts") || rel.endsWith(".d.ts")) { fail(`${where}/${rel}`, "a plugin holds TypeScript, its migrations/*.sql, a README.md and a metadata.json, nothing else: a file of another kind is code or data this check does not read (check 31, SMD-2310)"); continue; }
+      // A workflow (SMD-5502), read under the declaration that says least until a manifest names its own (above).
+      if (/^workflows\/[^/]+$/.test(rel) && WORKFLOW_FILE.test(rel.slice("workflows/".length))) {
+        // A regular file alone: a link could name a file outside the plugin, and a pipe would hang the read.
+        if (!lstatSync(f).isFile()) { fail(`${where}/${rel}`, "is not a regular file: a plugin's workflow is a file of its own, not a link or a pipe (plugins/README.md, \"A plugin's workflows\"; check 31, SMD-5502)"); continue; }
+        const text = readFileSync(f, "utf8");
+        for (const h of workflowFileProblems(text, leastFacts(d))) fail(`${where}/${rel}`, `${problemText(h)} (check 31, SMD-5502)`);
+        try { workflows.push({ file: `${where}/${rel}`, workflow: JSON.parse(text) }); } catch { /* not JSON: said above */ }
+        continue;
+      }
+      if (!rel.endsWith(".ts") || rel.endsWith(".d.ts")) { fail(`${where}/${rel}`, "a plugin holds TypeScript, its migrations/*.sql, its workflows/*.json (each named in lower-case words and figures joined by single hyphens), a README.md and a metadata.json, nothing else: a file of another kind is code or data this check does not read (check 31, SMD-2310)"); continue; }
       for (const h of pluginTsProblems(readFileSync(f, "utf8"), core, { testFile: PLUGIN_TEST_FILE.test(rel) })) fail(`${where}/${rel}:${h.line}`, `${h.what} (check 31, SMD-2310)`);
     }
     const problem = migrationNameProblem(migrationFiles);
@@ -10795,6 +10982,7 @@ async function checkPlugins() {
     }
   }
   for (const d of imported.keys()) if (!dirs.includes(d)) fail("plugins/registry.ts", `imports ./${d}/index.ts, which is no plugin directory`);
+  for (const h of workflowSetProblems(workflows)) fail(h.file, `${problemText(h)} (check 31, SMD-5502)`);
   // The GUI's routes for the pages: one directory each, asking the registry, and none undeclared (SMD-2280 PR 3).
   const routes = join(ROOT, ...PLUGIN_ROUTES.split("/"));
   const files: Record<string, string> = {};
@@ -12012,7 +12200,7 @@ checkJobTimeouts();
  * each number cited is listed, a lettered one by its own header or entry (17c by its docblock), each number in a
  * range and each letter in a lettered one (`17a–17e`). And every check a line's code names, its comments cut by the
  * scanner `blanked` uses, regex literals kept (on each of the repo's .ts files it reads the names the TypeScript
- * parser does; a regex after `)` it reads as a division, with the other limits its docblock gives), is its section's
+ * parser does, within the limits its docblock gives: a regex right after `<`, say), is its section's
  * — the section's own number, its base, or a sub-check of it — so a renumber that moved the headers and missed a code
  * line fails, even where the old number is still listed because another check took it: some 320 names today, all in
  * their own section but the eight pairs CROSS_SECTION_MESSAGES names with why (an entry no line needs fails), and
@@ -12930,7 +13118,8 @@ function chargesToken(pattern: string): RegExp {
 /** A file's code with its comments blanked, by its kind; null for a file this check does not read. */
 function codeForCharges(rel: string, text: string): string | null {
   if (text.includes("\0")) return null;
-  if (/\.(?:[cm]?[jt]sx?|svelte|html)$/.test(rel)) return blanked(text, false);
+  // A .svelte or .html file is read whole, its prose with its scripts, so as markup (SMD-3716).
+  if (/\.(?:[cm]?[jt]sx?|svelte|html)$/.test(rel)) return blanked(text, false, MARKUP_FILE.test(rel));
   if (text.startsWith("#!")) return hashCommentsBlanked(text, true);
   if (/\.(?:sh|ya?ml|toml|py)$|(?:^|\/)(?:Dockerfile|[\w.-]+\.Dockerfile|\.dockerignore|\.gitignore)$/.test(rel)) return hashCommentsBlanked(text, SHELL_FILE.test(rel));
   if (/\.sql$/.test(rel)) return text.replace(/--.*$/gm, "");
@@ -13028,6 +13217,8 @@ function checkJobMap() {
     ["a new reader by cd", T, R, F({ "b.sh": "cd changes && ls" }), B, ["b.sh names changes/*"]],
     ["a Svelte file importing a record", T, R, F({ "r/+page.svelte": `<script>import s from "../changes/smd-1.md?raw";</script>` }), B, ["r/+page.svelte names changes/*"]],
     ["a shebang script with no extension", T, R, F({ "hooks/pre": "#!/bin/sh\nls changes/" }), B, ["hooks/pre names changes/*"]],
+    // SMD-3716's review: prose's "for (now) / see" opens no regex in markup, which would hide the link after it.
+    ["markup prose with a parenthesis after a control word, then a link", T, R, F({ "docs/p.html": `<p>Use it for (now) / see <a href="changes/smd-1.md">x</a></p>`, "r/+page.svelte": `<p>Wait while (busy) / see <a href="changes/smd-1.md">x</a></p>` }), B, ["docs/p.html names changes/*", "r/+page.svelte names changes/*"]],
     ["a word ending in the name, quoted", T, R, F({ "a.ts": `say("the row changes"); const v = "x changes";` }), B, []],
     // review pass 7: each form and kind the token claims, held (a whole-diff mutation pass found them unpinned)
     ["a new reader by a ./ path", T, R, F({ "b.ts": `readdirSync("./changes")` }), B, ["b.ts names changes/*"]],
