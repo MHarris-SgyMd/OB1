@@ -8547,9 +8547,12 @@ console.log("\n[43] Ticket approvals through both doors (SMD-5000 PR 1b, migrati
     const ruleRest = await rest("POST", `/v1/approvals/${T2}`, {}, KEYS.rival);
     const ruleMcp = await mcp("approve_ticket", { ticket: T2 }, KEYS.rival);
     const selfId = (selfRecord as { record?: { id: string }; class?: { class: string } }).record?.id;
+    // The provenance read says a text trusted by its sources is not yet an agent decider's to approve (review pass 3).
+    const provRead = await mcp("ticket_text_provenance", { ticket: T2 });
     assert((selfRecord as { class?: { class: string } }).class?.class === "trusted"
         && ruleRest.status === 403 && ruleRest.body.code === "REFUSED_AGENT_DECIDER_RULE" && ruleRest.body.ticket === T2
         && same(ruleRest.body.rules, ["no_operator_record", "decider_recorded_text"]) && same(ruleRest.body.recordIds, [selfId])
+        && provRead.text.includes("an agent decider approves it only where an operator key's record of it stands, none by the decider's own agent, and each ticket its records cite passes the same (SMD-5605)")
         && ruleMcp.isError && same(ruleMcp.sc.recordIds, [selfId]) && ruleMcp.text.includes(`no operator key has recorded it, and your agent recorded it (record ${selfId})`) && same(ruleRest.body.tickets, []),
       `a declared agent approving text trusted by its own record of an operator-trust thought is refused 403 REFUSED_AGENT_DECIDER_RULE, naming no_operator_record and decider_recorded_text and its record, over both doors (${ruleRest.status} ${ruleRest.body.code} ${JSON.stringify(ruleRest.body.rules)}; ${ruleMcp.text.slice(0, 100)})`);
     await sql`SELECT record_ticket_text(${T}, NULL, '[43] the operator typed it', NULL, NULL, ${JSON.stringify({ name: "writer", scope: "write" })}::text::jsonb)`;

@@ -1476,7 +1476,7 @@ export const SPECS = {
     title: "Record Ticket Text",
     description:
       "Record where one text of a ticket came from (SMD-5001): the sources you drew on (`sources`, each `{kind, ref}`) and a `note`, stamped with your key, never with an argument. " +
-      "A decider of agent kind approves a ticket (approve_ticket) only when its text is trusted, so record the sources of a ticket you file or edit; and since migration 185 only when an operator key has recorded the text too (its sources, or its vouch), so a record by an agent key alone never lets one approve (SMD-5605). " +
+      "A decider of agent kind approves a ticket (approve_ticket) only when its text is trusted, so record the sources of a ticket you file or edit; and since migration 185 only when an operator key has recorded the text too (its sources, or its vouch), none of it is recorded by the decider's own agent, and every ticket its records cite passes the same, so a record by an agent key alone never lets one approve (SMD-5605). " +
       "A class is of one exact text: after an edit the new text is unknown until it is recorded, with every source the whole text rests on, and the operator's vouch for the old text does not carry over; a ticket's record never cites the ticket itself (refused: once the copy holds the text, the citation would make it outside). " +
       "Name the text by `title_sha256` and `description_sha256` (both), or neither to record the text as board-sync last copied it; the brain's copy lags Linear by up to a board-sync pass. " +
       "A hash is sha256 of the text as Linear holds it, as UTF-8 with nothing added (no trailing newline; a missing description the empty string): Linear rewrites markdown it is sent, so read the ticket back from Linear and hash what it returns, never the text you sent. " +
@@ -1509,7 +1509,7 @@ export const SPECS = {
     title: "Withdraw Ticket Text Record",
     description:
       "Withdraw one provenance record by its id (record_ticket_text's answer, or ticket_text_provenance's records and outside entries): an operator key any open record, any other key its own agent's (written by any of its keys). " +
-      "It closes as withdrawn, naming your key, and stays in the ticket's history; the text's class no longer counts it, and nor does migration 185's agent decider's rule, which reads open records alone (a decider whose agent withdraws its record of a text no longer breaks that rule's `decider_recorded_text` half, the operator's record still required: SMD-5605). `nothing_to_withdraw` when the id names no open record your key may withdraw. " +
+      "It closes as withdrawn, naming your key, and stays in the ticket's history; the text's class no longer counts it. Migration 185's agent decider's rule still counts a record a decider's own agent wrote citing a source outside and withdrew itself (SMD-5605). `nothing_to_withdraw` when the id names no open record your key may withdraw. " +
       "Refused: a key without write scope (FORBIDDEN for a read key; WRITE_SCOPE_REQUIRED through a caller of the core's own), one whose agent id the registry does not give (PROVENANCE_UNATTRIBUTED), an id that is no uuid (REFUSED_INPUT).",
     annotations: { readOnlyHint: false, openWorldHint: false, destructiveHint: true, idempotentHint: true },
     inputSchema: {

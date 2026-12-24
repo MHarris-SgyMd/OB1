@@ -42,26 +42,34 @@
 --        Its sources trusted, such a record is one the class counts: the
 --        operator recorded the text. An agent's records alone, whatever they
 --        cite, never make a text an agent decider may approve;
---      * `decider_recorded_text`: an open record of the text was written by
---        the decider's own agent (by agent id, whatever its key). The
---        decider's agent holds a key not revoked whenever its approval could
---        count, so such a record is one the class counts. Open records only:
---        a record withdrawn no longer supports the text's trust, so a decider
---        whose agent withdrew its record, or never recorded the text, passes
---        this word, and the operator's record is what keeps outside text out;
+--      * `decider_recorded_text`: the decider's own agent (by agent id,
+--        whatever its key) has an open record of the text, or wrote one
+--        citing a source outside and closed it itself, withdrawn or replaced
+--        by its own later record (ob1_agent_decider_own_records; review pass
+--        3, the maintainer's decision of 2026-12-23: otherwise it could clear
+--        its own agent's finding that the text holds outside words, then
+--        approve). The decider's agent holds a key not revoked whenever its
+--        approval could count, so its open record is one the class counts.
+--        A record of trusted sources it withdrew counts for nothing: it no
+--        longer supports the text's trust (the maintainer's decision of
+--        2026-12-22), so a decider whose agent withdrew such a record, or
+--        never recorded the text, passes this word, and the operator's record
+--        is what keeps outside text out; a record another key withdrew counts
+--        for nothing either;
 --      * `cited_ticket_breaks_rule`: a ticket any counted open record of the
 --        text cites (a writer holding a key not revoked, whoever it is) has
 --        copied text that breaks this rule itself, for the same decider: no
 --        copy, or, unless the operator vouched for it, no open record by an
---        operator-kind key whose agent holds a key not revoked, or one by the
---        decider's agent. The text trusted by its sources, each such ticket's
+--        operator-kind key whose agent holds a key not revoked, or one of the
+--        decider's agent's that the second word counts. The text trusted by its sources, each such ticket's
 --        text is trusted already, as 176 reads a cited ticket's, one level
 --        down: so this reads the two records alone, with no class read and no
 --        recursion (review pass 2: read again for each cited ticket, the
 --        class doubled the cost of an approvals listing an agent's records
 --        can make slow).
---      With them `records`, the id of the decider's agent's open record of
---      the text (176 keeps one open record per text and writer), and
+--      With them `records`, the ids of the decider's agent's records the
+--      second word counts, the first 10 in the order written (176 keeps one
+--      open record per text and writer; the closed ones may be more), and
 --      `tickets`, the first 10 cited tickets that break the rule, in the
 --      order their records were written.
 --      NULL, the rule not read, when the text is not trusted (176's
@@ -82,6 +90,9 @@
 --      operator's record withdrawn after the approval, a record by the
 --      decider's agent made after it, or a cited ticket's text changed so it
 --      breaks the rule, suspends the approval until the rule holds again.
+--      Preflight's approvals row matches each body's call to the rule
+--      exactly, so a later file that carries either body keeps that call's
+--      text, or updates the row.
 --
 -- WHAT IT DOES NOT DO
 --   It does not tie a source to the text it is cited for, or check that an
@@ -102,7 +113,7 @@
 --   174's and 176's.
 --
 -- SAFETY
---   One new function; two of 176's replaced, carried whole with the rule
+--   Two new functions; two of 176's replaced, carried whole with the rule
 --   added. No row changes, but an open approval a decider not of operator
 --   kind gave before this file, on text trusted by its sources, reads not
 --   live once it is applied unless the rule holds for it; the operator's own
@@ -122,6 +133,7 @@ DECLARE
   v_need text[][] := ARRAY[
     ARRAY['ob1_text_class(text, text, text, integer)', '176 (ob1_text_class)'],
     ARRAY['ob1_text_writer_kind(text, text)', '176 (ob1_text_writer_kind)'],
+    ARRAY['ob1_text_source_class(text, text, integer)', '176 (ob1_text_source_class)'],
     ARRAY['ob1_work_claim_issue(text)', '115 (ob1_work_claim_issue)'],
     ARRAY['ob1_approval_actor(jsonb, text)', '174 (ob1_approval_actor)'],
     ARRAY['ob1_approval_copy(text)', '174 (ob1_approval_copy)'],
@@ -150,6 +162,30 @@ $qc$;
 -- ---------------------------------------------------------------------------
 -- The rule
 -- ---------------------------------------------------------------------------
+
+-- The decider's agent's records of one text that bar it from approving: its
+-- open record, and each record of the text it wrote citing a source outside
+-- (ob1_text_source_class at p_depth) that it closed itself, by withdrawing it
+-- or replacing it with another of its own (review pass 3, the maintainer's
+-- decision of 2026-12-23: withdrawing its own agent's finding that the text
+-- holds outside words, then approving, cleared a taint the decider's agent had
+-- found). A record another key withdrew, the operator's withdrawal among
+-- them, is not the decider's to clear and counts for nothing here.
+CREATE OR REPLACE FUNCTION ob1_agent_decider_own_records(p_issue text, p_title_sha256 text, p_description_sha256 text, p_decider uuid, p_depth int)
+RETURNS TABLE (id uuid, seq bigint)
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT p.id, p.seq FROM ticket_text_provenance p
+   WHERE p.issue = p_issue AND p.title_sha256 = p_title_sha256 AND p.description_sha256 = p_description_sha256
+     AND p.writer_agent_id = p_decider
+     AND (p.closed_at IS NULL
+          OR ((p.close_reason = 'replaced' OR (p.close_reason = 'withdrawn' AND p.withdrawn_by_agent_id = p_decider))
+              AND EXISTS (SELECT 1 FROM jsonb_array_elements(p.sources) AS s
+                           WHERE ob1_text_source_class(s->>'kind', s->>'ref', p_depth)->>'class' = 'outside')))
+$$;
+COMMENT ON FUNCTION ob1_agent_decider_own_records(text, text, text, uuid, int) IS
+  'The decider''s agent''s records of one text of a ticket that bar it from approving it (SMD-5605): its open record, and each record of the text it wrote citing a source ob1_text_source_class classes outside at p_depth that it closed itself, withdrawn by its own agent or replaced by its own later record (review pass 3, the maintainer''s decision of 2026-12-23). A record another key withdrew counts for nothing. Read by ob1_agent_decider_rule for the text (depth 1) and for each ticket it cites (depth 0). Migration 185 / SMD-5605.';
 
 -- What an agent decider's approval of a text trusted by its sources breaks:
 -- {rules, records, tickets}, or NULL when nothing does, the text is not
@@ -184,10 +220,8 @@ BEGIN
          AND EXISTS (SELECT 1 FROM ob1_agent_keys k WHERE k.canonical_agent_id = p.writer_agent_id AND k.revoked_at IS NULL)) THEN
     v_rules := v_rules || 'no_operator_record'::text;
   END IF;
-  SELECT COALESCE(jsonb_agg(p.id ORDER BY p.seq), '[]'::jsonb) INTO v_own
-    FROM ticket_text_provenance p
-   WHERE p.issue = p_issue AND p.title_sha256 = p_title_sha256 AND p.description_sha256 = p_description_sha256
-     AND p.closed_at IS NULL AND p.writer_agent_id = p_decider;
+  SELECT COALESCE(jsonb_agg(o.id ORDER BY o.seq), '[]'::jsonb) INTO v_own
+    FROM (SELECT * FROM ob1_agent_decider_own_records(p_issue, p_title_sha256, p_description_sha256, p_decider, 1) ORDER BY seq LIMIT 10) o;
   IF jsonb_array_length(v_own) > 0 THEN
     v_rules := v_rules || 'decider_recorded_text'::text;
   END IF;
@@ -222,10 +256,7 @@ BEGIN
                      AND q.closed_at IS NULL
                      AND ob1_text_writer_kind(q.writer_kind, ob1_registry_kind(q.writer_agent_id, NULL)) = 'operator'
                      AND EXISTS (SELECT 1 FROM ob1_agent_keys k WHERE k.canonical_agent_id = q.writer_agent_id AND k.revoked_at IS NULL))
-                OR EXISTS (
-                  SELECT 1 FROM ticket_text_provenance q
-                   WHERE q.issue = v_key AND q.title_sha256 = v_copy.title_sha256 AND q.description_sha256 = v_copy.description_sha256
-                     AND q.closed_at IS NULL AND q.writer_agent_id = p_decider))) THEN
+                OR EXISTS (SELECT 1 FROM ob1_agent_decider_own_records(v_key, v_copy.title_sha256, v_copy.description_sha256, p_decider, 0)))) THEN
       v_tickets := v_tickets || to_jsonb(v_key);
       EXIT WHEN jsonb_array_length(v_tickets) >= 10;
     END IF;
@@ -240,7 +271,7 @@ BEGIN
 END;
 $$;
 COMMENT ON FUNCTION ob1_agent_decider_rule(text, text, text, uuid, jsonb) IS
-  'What an agent decider''s approval of one text of a ticket breaks (SMD-5605, the maintainer''s decisions of 2026-12-22), given the text''s class as ob1_text_class read it, which it trusts: for a text trusted by its sources, {rules, records, tickets}, rules holding no_operator_record when no open record of the text was written by a key of operator kind (ob1_text_writer_kind) whose agent holds a key not revoked, decider_recorded_text when an open record of it was written by the decider''s own agent (p_decider), and cited_ticket_breaks_rule when a ticket any counted open record cites has copied text that breaks this rule for the same decider (no copy; or, not vouched for by the operator, no open record by an operator-kind key holding a key not revoked, or one by the decider''s agent), read from those records alone, since the text''s class has read each such ticket trusted; records the id of the decider''s agent''s open record of the text, tickets the first 10 cited tickets breaking it; NULL when it breaks none, when the text is not trusted, and when the operator vouched for it (by operator). Open records only: a record withdrawn counts for nothing here. Migration 185 / SMD-5605.';
+  'What an agent decider''s approval of one text of a ticket breaks (SMD-5605, the maintainer''s decisions of 2026-12-22), given the text''s class as ob1_text_class read it, which it trusts: for a text trusted by its sources, {rules, records, tickets}, rules holding no_operator_record when no open record of the text was written by a key of operator kind (ob1_text_writer_kind) whose agent holds a key not revoked, decider_recorded_text when the decider''s own agent (p_decider) has an open record of it, or closed one citing a source outside itself (ob1_agent_decider_own_records), and cited_ticket_breaks_rule when a ticket any counted open record cites has copied text that breaks this rule for the same decider (no copy; or, not vouched for by the operator, no open record by an operator-kind key holding a key not revoked, or one of the decider''s agent''s that the second word counts), read from those records alone, since the text''s class has read each such ticket trusted; records the ids of the decider''s agent''s records that word counts, the first 10, tickets the first 10 cited tickets breaking it; NULL when it breaks none, when the text is not trusted, and when the operator vouched for it (by operator). A record withdrawn counts for nothing here unless the decider''s agent wrote it citing a source outside and closed it itself. Migration 185 / SMD-5605.';
 
 -- ---------------------------------------------------------------------------
 -- 176's approval, held to the rule (carried whole, the rule added)

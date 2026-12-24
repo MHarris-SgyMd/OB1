@@ -978,7 +978,7 @@ else {
       assert(/✓  ticket claims\s+claim_work, renew_work_claim, release_work_claim and list_work_claims present; the server's role holds the claims group; the logging settings read print no bind value/.test(whole.out),
              `on a brain at 115 the four claim functions, the claims grant and no token-printing log: ok (${line(whole.out).trim()})`);
       // 174's approvals (SMD-5000 PR 1b): on the whole brain the three functions and the claims group's grants on its two tables.
-      assert(/✓  approvals\s+approve_ticket, withdraw_ticket_approval and ticket_approvals present; the server's role holds the claims group's grants on ticket_approvals and approval_deciders/.test(whole.out),
+      assert(/✓  approvals\s+approve_ticket, withdraw_ticket_approval and ticket_approvals present, both approval bodies calling migration 185's agent decider's rule; the server's role holds the claims group's grants on ticket_approvals and approval_deciders/.test(whole.out),
              `on a whole brain the approvals row is ok: 174's three functions and the claims group's grants on its two tables (${whole.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim()})`);
       // 176's provenance (SMD-5001 PR 2): the three functions and the claims group's grants on its table; one of them
       // missing is a fail naming it and 176's file, the server not starting.
@@ -1050,13 +1050,13 @@ else {
         finally { await ticket.unsafe("ALTER FUNCTION ob1_agent_decider_rule_away(text, text, text, uuid, jsonb) RENAME TO ob1_agent_decider_rule"); }
       } finally { await applyMigrations(LIVE, { dim: EMBEDDING_DIM, model: EMBEDDING_MODEL, only: (f) => /^\d{3}_agent_decider_rule\.sql$/.test(f) }); }
       const reruled = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });
-      assert(unruled.code === 1 && /✗  approvals\s+approve_ticket\(text,text,text,text,text,jsonb\) and ob1_approval_read\(ticket_approvals,text,text\) do not call migration 185's ob1_agent_decider_rule: an agent decider's approval is held to no operator record of its text/.test(unruled.out)
+      assert(unruled.code === 1 && /✗  approvals\s+approve_ticket\(text,text,text,text,text,jsonb\) and ob1_approval_read\(ticket_approvals,text,text\) do not call migration 185's ob1_agent_decider_rule: an agent decider's approval is not held to an operator's record of its text/.test(unruled.out)
              && /→ Apply db\/migrations\/185_agent_decider_rule\.sql\./.test(fix(unruled.out, "approvals")) && /✓  approvals\s/.test(reruled.out)
              && named.code === 1 && /✗  approvals\s+approve_ticket\(text,text,text,text,text,jsonb\) and ob1_approval_read\(ticket_approvals,text,text\) do not call migration 185's ob1_agent_decider_rule/.test(named.out)
              && /→ The ledger records that migration but the schema installed is older/.test(reruled185)
              && /→ Apply db\/migrations\/185_agent_decider_rule\.sql\./.test(byHand185) && !/ledger records that migration/.test(byHand185)
              && /✓  approvals\s/.test(before185.out),
-             `176 applied by hand over 185: does not start, naming both bodies and 185, and so with the rule named in a comment in each; a ledger recording 185 told to re-run, one recording 176 alone to apply 185; with the rule's function gone, as before 185, the row green; 185 applied again, the row is green (exit ${unruled.code}, ${named.code}, ${before185.code}; ${unruled.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim().slice(0, 200)})`);
+             `176 applied by hand over 185: does not start, naming both bodies and 185, and so with the rule named in a comment in each; a ledger recording 185 told to re-run, one recording 176 alone to apply 185; with the rule's function gone, as before 185, the row green; 185 applied again, the row is green (exit ${unruled.code}, ${named.code}, ${before185.code}; unruled → ${fix(unruled.out, "approvals").trim()} | rerun → ${reruled185.trim()} | by hand → ${byHand185.trim()} | before → ${before185.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim().slice(0, 120)} | ${unruled.out.split("\n").find((l) => /\bapprovals\s/.test(l))?.trim().slice(0, 200)})`);
       // 143 redefined list_work_claims with the eight-argument keyset-cursor signature; its own, not 115's four, is what the check reads now.
       await ticket.unsafe("ALTER FUNCTION list_work_claims(text[], text, boolean, integer, text, text, timestamptz, uuid) RENAME TO list_work_claims_away");
       const missing = await run({ ...BASE_OK, ...NO_DB, OB1_STORE: "sql", DATABASE_URL: LIVE });

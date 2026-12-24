@@ -2679,9 +2679,16 @@ reach it, each over REST and MCP alike:
   `cited_ticket_breaks_rule`) while the rule does not hold. An agent's records alone,
   whatever they cite, never make a text an agent decider may approve: an agent
   manipulated by outside text could otherwise cite any trusted thought or ticket. A text
-  the operator vouched for is approved as before. The rule reads open records: a decider
-  whose agent withdraws its record, or never records the text, does not break the
-  second half, and the operator's record is what keeps outside text out.
+  the operator vouched for is approved as before. The second half counts the decider's
+  agent's open record, and a record it wrote citing a source outside and closed itself
+  (withdrew, or replaced with its own): it cannot clear its own agent's finding and
+  approve. A record of trusted sources it withdrew counts for nothing, nor one another
+  key withdrew. What the operator does for each word: `no_operator_record`, record the
+  text's sources with an operator key, vouch for it, or approve the ticket;
+  `decider_recorded_text`, vouch for the text or approve the ticket; and
+  `cited_ticket_breaks_rule`, record or vouch for each ticket named, vouch for this
+  text, or approve the ticket. A decider meant to approve tickets sessions file is best
+  an agent of its own: each record a session makes with the decider's agent bars it.
 
 Their refusals:
 
@@ -2694,7 +2701,7 @@ Their refusals:
 | `APPROVAL_NO_BOARD_COPY` | 422 | The brain holds no readable copy of the ticket: `problem` `no_copy` (board-sync has not copied it yet, or never will: a board it does not read), or `media_type`, `not_json` or `shape` for a malformed copy. Not retryable. |
 | `APPROVAL_TEXT_DIFFERS` | 409 | A pinned hash the copy does not match: `differs` names which, `copy` gives the copy's hashes and when it was copied. |
 | `REFUSED_UNTRUSTED_TEXT` | 403 | Migration 176 (SMD-5001): a decider not of operator kind approving text whose provenance is not trusted. `textClass` is `outside` or `unknown` (no record of where the text came from counts), with `why`, the records and sources found `outside` (each with its `record` id) and the `unchecked` GitHub ones. Over MCP the value keeps each entry's `record` id, `kind`, `writer` and a `ref` in a shape 176 checks (a sha, a pull request, a uuid, a ticket key); any other ref and every reason are nulled there, and the text quotes the first three entries whole. |
-| `REFUSED_AGENT_DECIDER_RULE` | 403 | Migration 185 (SMD-5605): a decider not of operator kind approving text trusted by its sources that breaks the agent decider's rule. `rules` names which: `no_operator_record` (no operator key has an open record of the text's sources), `decider_recorded_text` (the decider's own agent has one; `recordIds` holds its id, 176 keeping one open record per text and writer) and `cited_ticket_breaks_rule` (a ticket any counted record of the text cites has text that breaks the rule itself; `tickets` names the first 10). A text the operator vouched for breaks none. Asked after `REFUSED_UNTRUSTED_TEXT`, which refuses a text not trusted first. |
+| `REFUSED_AGENT_DECIDER_RULE` | 403 | Migration 185 (SMD-5605): a decider not of operator kind approving text trusted by its sources that breaks the agent decider's rule. `rules` names which: `no_operator_record` (no operator key has an open record of the text's sources), `decider_recorded_text` (the decider's own agent has one open, or closed itself one citing a source outside; `recordIds` holds their ids, the first 10) and `cited_ticket_breaks_rule` (a ticket any counted record of the text cites has text that breaks the rule itself; `tickets` names the first 10). A text the operator vouched for breaks none. Asked after `REFUSED_UNTRUSTED_TEXT`, which refuses a text not trusted first. |
 | `REFUSED_APPROVAL_INPUT` | 400 | A malformed argument, `problem` naming it (`ticket`, `policy`, `reasons`, `pin`, `cursor`, or `other` for words of 174's this server does not name), the database's words in the MCP text; a cursor given with a ticket among them. |
 
 A NUL in the ticket, `policy` or `reasons` is refused `REFUSED_INPUT` (400) by the

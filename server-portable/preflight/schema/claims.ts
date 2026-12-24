@@ -514,7 +514,8 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
    * Once 185's rule stands (SMD-5605), approve_ticket and ob1_approval_read must call it: 174 or 176 applied by hand
    * puts back a body that holds an agent decider to no operator record, every function still present (review pass 1).
    * Each body is matched on its own call, exactly, with no LIKE wildcard: a body that names the rule in a comment, or
-   * calls it and drops the answer, is not 185's (review pass 2).
+   * calls it and drops the answer, is not 185's (review pass 2). So a later migration that carries either body keeps
+   * that call's text, or updates the two strings here (review pass 3).
    */
   {
     const APPROVAL_FNS = ["approve_ticket(text,text,text,text,text,jsonb)", "withdraw_ticket_approval(text,jsonb)", "ticket_approvals(text,bigint)"];
@@ -550,8 +551,10 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
             ? "Apply db/migrations/174_ticket_approvals.sql, then 176_ticket_text_provenance.sql (176 the last definer of approve_ticket and ob1_approval_read)."
             : "Apply db/migrations/174_ticket_approvals.sql."));
     } else if (ap.has_rule && ap.unruled.length) {
-      add("approvals", "fail", `${ap.unruled.join(" and ")} ${ap.unruled.length > 1 ? "do" : "does"} not call migration 185's ob1_agent_decider_rule: an agent decider's approval is held to no operator record of its text (174 or 176 applied by hand over 185)`,
-          ledgerRemedy("185", "Apply db/migrations/185_agent_decider_rule.sql."));
+      // The grants said too, so a role short of them is not found only at the next start (review pass 3).
+      add("approvals", "fail", `${ap.unruled.join(" and ")} ${ap.unruled.length > 1 ? "do" : "does"} not call migration 185's ob1_agent_decider_rule: an agent decider's approval is not held to an operator's record of its text (174 or 176 applied by hand over 185, or a later file that carries the body without 185's call)`
+          + (ap.ungranted?.length ? `; and the server's role holds no ${ap.ungranted.join(", ")}` : ""),
+          ledgerRemedy("185", "Apply db/migrations/185_agent_decider_rule.sql.") + (ap.ungranted?.length ? " Then grant the claims group (SMD-5000): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups claims." : ""));
     } else if (ap.ungranted?.length) {
       // What each grant breaks: a SELECT every tool (each reads the tables); UPDATE both writers (an approval
       // closes the one it replaces, a withdrawal closes); INSERT approve_ticket alone (review pass 1).
@@ -560,7 +563,7 @@ export async function check(ctx: Context, s: Base & Pick<CaptureOut, "SIG_SQL" |
       add("approvals", "warn", `the server's role holds no ${ap.ungranted.join(", ")}: ${fails} naming the table, and nothing else does`,
           "Grant the claims group (SMD-5000): cd db && bun migrate.ts --url <the owner's connection string> --grant <role> --groups claims (db/README.md, Grants for a capturing role).");
     } else {
-      add("approvals", "ok", "approve_ticket, withdraw_ticket_approval and ticket_approvals present; the server's role holds the claims group's grants on ticket_approvals and approval_deciders");
+      add("approvals", "ok", `approve_ticket, withdraw_ticket_approval and ticket_approvals present${ap.has_rule ? ", both approval bodies calling migration 185's agent decider's rule" : ""}; the server's role holds the claims group's grants on ticket_approvals and approval_deciders`);
     }
   }
 

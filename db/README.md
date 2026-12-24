@@ -3435,19 +3435,19 @@ ticket, and an agent decider could approve text its own agent recorded.
 agent decider's approval of it breaks: `no_operator_record` when no open
 record of the text was written by a key of operator kind (the lower of the
 kind stored and the kind now) whose agent holds a key not revoked;
-`decider_recorded_text` when an open record of the text was written by the
-decider's own agent, with that record's id (176 keeps one open record per text
-and writer); and `cited_ticket_breaks_rule` when a ticket any counted record
+`decider_recorded_text` when the decider's own agent has an open record of
+the text, or wrote one citing a source outside and closed it itself (withdrew
+it, or replaced it with its own; `ob1_agent_decider_own_records`), with those
+records' ids; and `cited_ticket_breaks_rule` when a ticket any counted record
 of the text cites has copied text that breaks the rule itself for the same
 decider (no copy; or, not vouched for by the operator, no open operator-kind
 record or one by the decider's agent), with the tickets' keys. The text
 trusted by its sources, each such ticket is trusted already, so the rule
 reads those two records alone, with no class read and no recursion. None applies to a text the operator
 vouched for, whose vouch stands whatever another record says, nor to one not
-trusted, which `untrusted_text` already covers. The rule reads open records: a
-decider whose agent withdrew its record, or never recorded the text, does not
-break its second word, and the operator's record is what keeps outside text
-out. 185
+trusted, which `untrusted_text` already covers. A record of trusted sources
+the decider's agent withdrew counts for nothing, nor one another key withdrew:
+the operator's record is what keeps outside text out. 185
 carries 176's `approve_ticket` and `ob1_approval_read` whole with the rule
 added, for a decider not of operator kind alone: such a decider's approval of
 text trusted by its sources that breaks the rule is refused
@@ -3459,7 +3459,7 @@ a cited ticket's text that stops passing suspends it. An operator's approval
 reads no provenance, as before. A rule that an operator wrote a cited source
 would close nothing, an operator-trust thought being an operator key's by
 definition. Once 185 is applied, an open agent approval of text trusted by its
-sources reads not live unless the rule holds for it. Needs 115, 174 and 176;
+sources reads not live unless the rule holds for it. Two new functions, the rule and that helper. Needs 115, 174 and 176;
 no grant is new; a re-apply is a no-op. test-schema [168], test-upgrade
 [20di].
 

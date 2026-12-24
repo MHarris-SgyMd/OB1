@@ -340,7 +340,9 @@ function _refusals(d: LastDefiner, r: Restored, file: string): void {
  * 182 is 173's thought_facets_validate and record_support with a
  * derived_from source in no set (SMD-5645), and carries 173: a restore of
  * either re-runs 173, which holds the table's comment, support_of and the
- * rest of the record's file, then 182.
+ * rest of the record's file, then 182. 185 is 176's approve_ticket and
+ * ob1_approval_read with the agent decider's rule (SMD-5605), and carries
+ * 176: a restore of either re-runs 176 (and, through it, 174), then 185.
  */
 const CARRIES: Record<string, string[]> = { "148": ["073"], "120": ["102", "111"], "134": ["120"], "137": ["129"], "139": ["055"], "141": ["061"], "151": ["067", "111", "154"], "152": ["115", "140"], "153": ["130"], "155": ["153"], "156": ["137"], "157": ["156"], "161": ["158"], "162": ["052", "095", "139", "141"], "167": ["152"], "169": ["134"], "176": ["174"], "181": ["144", "173"], "182": ["173"], "185": ["176"] };
 /** The text of the file that last defines `fn`: [20] reads its `requires:` header, as migrate.ts does. */

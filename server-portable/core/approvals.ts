@@ -77,7 +77,12 @@ export async function approveTicket(ctx: Ctx, principal: Principal, input: Input
     // 185 (SMD-5605): and, unless the operator vouched for it, only text an operator-kind key recorded, none of it recorded by
     // the decider's own agent, citing no ticket whose text breaks either. Each fact 185 gives, or a fault (review pass 1).
     case "AGENT_DECIDER_RULE":
-      if (a.rules?.length && a.records && a.tickets) return refuse({ code: "REFUSED_AGENT_DECIDER_RULE", retryable: false, ticket, rules: a.rules, recordIds: a.records, tickets: a.tickets });
+      // Each word with its facts: a decider's record for decider_recorded_text alone, tickets for cited_ticket_breaks_rule
+      // alone (review pass 3: an answer naming a word with an empty list was a refusal with nothing in it).
+      if (a.rules?.length && a.records && a.tickets
+          && a.rules.includes("decider_recorded_text") === a.records.length > 0 && a.rules.includes("cited_ticket_breaks_rule") === a.tickets.length > 0) {
+        return refuse({ code: "REFUSED_AGENT_DECIDER_RULE", retryable: false, ticket, rules: a.rules, recordIds: a.records, tickets: a.tickets });
+      }
   }
   throw new Error("approve_ticket answered an outcome this server does not read");
 }
