@@ -483,6 +483,17 @@ The pass shows each of its models the first 6,000 characters of a thought (`CONT
 - **One reading names about two thirds of what the two name between them** (24 and 26 of 39). That is the writer's reach, and it bears on the parts it does not name (SMD-5567) more than on the cut.
 - **What the test does not show.** Whether any of these parts is right: no reader marked them. Nor the tier and the link step, which these pairs had passed at 6,000, nor the pairs the tier never sent to the writer.
 
+### Two rules more for the writer, and a quote that stands once (2026-12-23)
+
+SMD-5667. A review of the canary's 660 recorded parts (2026-12-22; model readers, SMD-3340's second-look guide) kept 549 and refused 111. A closer reading of the 66 it was unsure of refused 56: 9 for work reported only locally, 4 for a quote that lists several items of which some still hold, 3 for quoted words that stand more than once in their thought. Read with the pass's own fold, 16 of the 660 statements have a second run: 12 say one claim twice, and 4 name another item at the other run.
+
+- **Registered before any call:** the candidate rules, at most two wording rounds on 40 pairs, then one full run on the canary's 381 marked pairs and on version 5's 41. Three bars: at least 26 of the maintainer's 29 kept parts named again and standing; at least 90% of the canary's 514 kept; at most 3 of the 13 local-only or mixed-list parts standing, and no standing part with a second run.
+- **The writer is deterministic.** Asked again under version 7's rules it named every marked part of the 40 pairs again (68 of 68). A difference under other rules is the rules'.
+- **A sentence asking for words that stand once does nothing.** In round 1 the writer named the same short quote in 15 of 16 cases. It was taken out, and the check drops those.
+- **The full run** (422 pairs, no failed call). Bar 3 met: 1 of 9 local-only parts and 2 of 4 mixed lists are still named, and no standing part has a second run. Bars 1 and 2 missed: 18 of the maintainer's 29 (version 7's rules reach 24 through the same kit, so 26 was out of reach), and 406 of 514 (79%).
+- **What the bars counted.** The writer names a handful of a pair's settled statements, and other rules make it name others: 97 kept parts are not named again, and 110 parts are new. Two blind readers marked both sets in one shuffled sheet: 96 of the 97 and 83 of the 110 are good. So of the parts that stand, 503 of 644 are good under version 7's rules with the check (78%), and 489 of 610 under version 8 (80%).
+- **Read from it:** a bar on marked parts named again measures overlap, not what stands. And two sentences added to a prompt changed about a fifth of the answers they were not aimed at, which is SMD-5668's question.
+
 ## What this amends
 
 - **SMD-3203's title** proposed superseding a claim about a third subject on that subject's timeline. Row 1 reads the timeline instead, and writes nothing.
@@ -513,6 +524,8 @@ The pass shows each of its models the first 6,000 characters of a thought (`CONT
    The build's PR 4 settles it with a request, and not with SMD-3285's pairs mode (amended 2026-12-17): `consolidate.ts --rejudge <proposal id>` sets a pending proposal stale (migration 175), and the next pass judges its pair again, as it does for any stale row (migrations 063 and 067). Version 6 then records the pair's parts. The whole-thought row is replaced, pending under version 6's key, where the writer says a thought falls whole; otherwise the pass settles it, rejected with the pass's own note, which a later text move reopens. No rule had to be made for the rows: that is what the pass does with every stale proposal. SMD-3285's pairs mode stays what its ticket says, a dump that stores nothing. The canary's 32 are asked for once it runs the cut; until then they stay pending.
 
    Beside it, SMD-4441 measures a local check for the parts the writer names, and SMD-4442 the quote check's rule for a part. After it, SMD-3665's PR 4 produces row 12's closes.
+
+6. **SMD-5667 gives the writer two rules more, and the check one test more** (amended 2026-12-23, decide version 8). The rules: work on a branch or in a local commit is not the change made, and one statement holds one claim. The test: a part is recorded only when its statement is the only run of its words in its thought. Measured below. The maintainer chose to drop a repeated statement (2026-12-22) and shipped the rules over two missed bars (2026-12-23). SMD-5668 asks whether such rules belong in the writer's prompt at all, or in a rule set that reads gathered evidence.
 
 ## Not decided here
 

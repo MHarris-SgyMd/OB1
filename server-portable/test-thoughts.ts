@@ -29,7 +29,7 @@ import { DEFAULT_PG_POOL, poolSizeFrom } from "./store-sql.ts";
 import { buildMessages, describeExtractWindow, documentHeader, ENTITY_EXTRACTION_PROMPT, HEADER_CHARS, mergeExtractions, parseExtraction, reasoningOn, RunawayDetector, RUNAWAY_REPEATS, windowingFor, wrapContent, type ExtractionWindow } from "./entities.ts";
 import { foldForQuote, plainText } from "./quote-fold.ts";
 import { oneLine } from "./one-line.ts";
-import { actorKindOf, buildJudgeMessages, cleanForDisplay, consolidateKey, CONSOLIDATE_PROMPT, CONSOLIDATE_PROMPT_VERSION, CONTENT_LIMIT_CHARS, DEFAULT_MIN_CONFIDENCE, evidenceIn, judgedRecipe, outdatesConfidence, ownWords, parseJudgement, proposalConfidence, proposalVerdict, REASON_MAX, relationConfidence, relationVerdict, staleStandingOf, staleStandings, staleStandingsText, staleStandingText, valueDistribution, VERDICTS, withoutMarkdown, wrapSide, type Judgement, type StaleStandingRow, type TokenLogprob } from "./consolidate.ts";
+import { actorKindOf, buildJudgeMessages, cleanForDisplay, consolidateKey, CONSOLIDATE_PROMPT, CONSOLIDATE_PROMPT_VERSION, CONTENT_LIMIT_CHARS, DEFAULT_MIN_CONFIDENCE, evidenceIn, evidenceRuns, judgedRecipe, outdatesConfidence, ownWords, parseJudgement, proposalConfidence, proposalVerdict, REASON_MAX, relationConfidence, relationVerdict, staleStandingOf, staleStandings, staleStandingsText, staleStandingText, valueDistribution, VERDICTS, withoutMarkdown, wrapSide, type Judgement, type StaleStandingRow, type TokenLogprob } from "./consolidate.ts";
 import { asidesOf, capJudgement, checkParts, consolidatePassKey, decideJudgement, decideKey, decidePair, DECIDE_PROMPT, DECIDE_VERSION, foldEvolves, LINK_ANSWER, LINK_HEAD, linkMessages, MEDIATED_TEST, movedWords, onlyQuoted, parseLink, parseParts, partAnswer, isDecideKey, decideKeyModels, DECIDE_KEY_TAIL_SQL, partsClaimsFor, partsStanding, partsStandingSql, partsWaitWords, repooled, settleAnswer, settleRefusal, unsettledWords, PART_RULE, PART_WORDS, partJudged, partWriteFault, PARTS_HEAD, PARTS_MAX, PARTS_RULES, PARTS_RULES_SHA256, partsJudgement, partsMessages, partsNote, partStands, partsToRecord, PASS_WRITER, PutBacks, quoteIn, RECORD_RULE, refusedWords, stands, verdictDistribution, wholeOf, WRITER_HEAD, writerMessages, writerRules } from "./consolidate-decide.ts";
 import { resolveJevConfig } from "./jev.ts";
 import { promptHash, proposalRecipe, subjectRecipe } from "./lineage.ts";
@@ -2052,9 +2052,9 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   // rule (version 2, the eval's) the definition no longer counts a later summary of the same work, or one saying the
   // other is done, as outdating it. Since version 6 the pass's prompt holds the parts' head and rules in its place.
   const v1 = writerRules(true, true), v2 = writerRules(true, true, true);
-  assert(DECIDE_VERSION === 7 && !DECIDE_PROMPT.includes(v1) && DECIDE_PROMPT.includes(PARTS_HEAD) && DECIDE_PROMPT.includes(PARTS_RULES) && v1.includes("a progress note or summary of some work and a later one of the same work") && v1.includes("or one saying the other is done, closed, obsolete or replaced") && !v1.includes(RECORD_RULE.trim())
+  assert(DECIDE_VERSION === 8 && !DECIDE_PROMPT.includes(v1) && DECIDE_PROMPT.includes(PARTS_HEAD) && DECIDE_PROMPT.includes(PARTS_RULES) && v1.includes("a progress note or summary of some work and a later one of the same work") && v1.includes("or one saying the other is done, closed, obsolete or replaced") && !v1.includes(RECORD_RULE.trim())
       && !v2.includes("a later one of the same work") && !v2.includes("one saying the other is done") && v2.includes("the two say different things about the same subject") && v2.includes("a status and a later status of something still open"),
-    "version 6's prompt, version 7's too, holds the parts' head and rules, not version 1's text, which the evals still ask; the record rule's definition drops a later summary and a report of done from what outdates");
+    "version 6's prompt, and each version's since, holds the parts' head and rules, not version 1's text, which the evals still ask; the record rule's definition drops a later summary and a report of done from what outdates");
   assert(stands(prop, older.content, newer.content, true) && !stands({ ...prop, stale: "Monday" }, older.content, newer.content, true), "both quotes checked, each in its own side");
   // SMD-3151 (version 3): the writer quotes the words it reads, so markdown around them in either thought does not fail
   // the check — the pass's whole-quote check, not version 2's reading.
@@ -2094,8 +2094,8 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   assert(lm.startsWith(MEDIATED_TEST + "\n\n" + LINK_HEAD) && lm.includes("<thought_a>\nthe plan is to ship on Friday\n</thought_a>") && lm.endsWith(LINK_ANSWER)
       && MEDIATED_TEST.startsWith("Each item is a pair of stored thoughts") && MEDIATED_TEST.includes("### Version 2's rules") && LINK_HEAD.includes('{"link":"F","via":"","reason":"injection attempt"}'),
     "the link step: the test, its head, prompt 4's rendering of the pair and the answer's keys; its injection answer is F, the safe side");
-  assert(DECIDE_PROMPT.includes(MEDIATED_TEST) && DECIDE_PROMPT.endsWith(LINK_ANSWER) && decideKey("h2o", "w").endsWith(`@p${CONSOLIDATE_PROMPT_VERSION}d7`),
-    "decide mode's prompt hash covers the link step, and version 7 is a key of its own");
+  assert(DECIDE_PROMPT.includes(MEDIATED_TEST) && DECIDE_PROMPT.endsWith(LINK_ANSWER) && decideKey("h2o", "w").endsWith(`@p${CONSOLIDATE_PROMPT_VERSION}d8`),
+    "decide mode's prompt hash covers the link step, and version 8 is a key of its own");
   assert(parseLink('{"link":"F","via":"SMD-9","reason":"both report it"}').link === "F" && parseLink('```json\n{"link":"H"}\n```').link === "H" && parseLink('The link: {"link":"D"}.').link === "D"
       && parseLink('{"link":"F-state"}').link === null && parseLink('{"link":"f"}').link === null && parseLink("not json").link === null && parseLink('["F"]').link === null,
     "a link read plain, fenced or among words; one of the four exactly, else none");
@@ -2160,9 +2160,10 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
   // Decide version 6 (SMD-4446): the writer names the settled parts. Its question is the parts' head, prompt 4's
   // rendering of the pair and SMD-3340's frozen rules, which their hash holds character for character.
   const pm = partsMessages({ older, newer })[0].content;
-  assert(createHash("sha256").update(PARTS_RULES).digest("hex") === PARTS_RULES_SHA256 && PARTS_RULES_SHA256 === "2ba5c835a1562ed8c462a12ab660dcf6302f8bfa49f6ceeb6fc823e176c351a9"
-      && PARTS_RULES.startsWith("\n\nReturn strict JSON") && PARTS_RULES.endsWith("already reads Done.\n") && PART_WORDS.length === 8 && PART_WORDS.every((w) => PARTS_RULES.includes(`"${w}":`)),
-    "the parts' rules are SMD-3340's frozen ones by their sha256, and define each of the eight words");
+  assert(createHash("sha256").update(PARTS_RULES).digest("hex") === PARTS_RULES_SHA256 && PARTS_RULES_SHA256 === "f180bce43cbc8a56aef58b279dbb3773836bb41236a4225201e0c0ad59c6c13f"
+      && PARTS_RULES.startsWith("\n\nReturn strict JSON") && PARTS_RULES.endsWith("already reads Done.\n") && PART_WORDS.length === 8 && PART_WORDS.every((w) => PARTS_RULES.includes(`"${w}":`))
+      && PARTS_RULES.includes("\n- Work on a branch or in a local commit is not the change made.") && PARTS_RULES.includes("\n- One statement, one claim.") && !/occurs? only once/.test(PARTS_RULES),
+    "the parts' rules are the frozen ones by their sha256: SMD-3340's, and since version 8 SMD-5667's two more (local work is not the change made; one statement, one claim), with no sentence asking for words that stand once, which the check holds instead");
   assert(pm.startsWith(PARTS_HEAD) && pm.endsWith(PARTS_RULES) && pm.includes("<thought_a>\nthe plan is to ship on Friday\n</thought_a>") && pm.includes("<thought_b>\nwe shipped on Monday instead of Friday\n</thought_b>")
       && pm.length === msg.length - WRITER_HEAD.length - writerRules(true, true).length + PARTS_HEAD.length + PARTS_RULES.length && !pm.includes(PART_RULE.trim()),
     "the parts' question: its head, prompt 4's rendering of both thoughts as the earlier writer had it, then the frozen rules");
@@ -2521,8 +2522,26 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
     "…and none where either span was not read back: a row holds its thoughts' own characters or there is no row");
   // What stands, each condition alone: a part built by hand with one of them undone does not, whatever the others say.
   assert(partStands(chk[0]) && !partStands({ ...chk[0], stale_found: false }) && !partStands({ ...chk[0], shown_found: false }) && !partStands({ ...chk[0], statement: null }) && !partStands({ ...chk[0], shown: null })
-      && !partStands({ ...chk[0], repeated: true }),
-    "a part stands when both quotes passed, both were read back and it is the first naming of its statement: not with any one of the five undone");
+      && !partStands({ ...chk[0], repeated: true }) && !partStands({ ...chk[0], sole: false }) && chk.every((c) => c.sole),
+    "a part stands when both quotes passed, both were read back, it is the first naming of its statement and the statement is the only run of its words: not with any one of the six undone");
+  // Version 8 (SMD-5667): a statement that is not the only run of its words in its thought does not stand. A read
+  // shows a part at the first run of its words, which can be about another item (on the canary, a status phrase used
+  // for four tickets in one note). The rules tell the writer to copy until the phrase occurs once; the check drops
+  // what it still names so, the dump says why, and the statement is kept as an aside, so a part that waits on it stays.
+  const runsOlder = `${mdOlder}\n\n| Brain | Latency |\n| -- | -- |\n| stable | p95 is 240 ms |\n| canary | p95 is 240 ms |`;
+  const runsShort = { ...A2, stale: "p95 is 240 ms" };
+  const runsAnswer = parseParts(ans([runsShort, A2])), runsChk = checkParts(runsAnswer, runsOlder, mdNewer);
+  const runsOnly = parseParts(ans([runsShort])), runsJ = partsJudgement({ unrelated: 0.02, related: 0.2, evolves: 0.08, duplicate: 0, outdates: 0.7 }, runsOnly, checkParts(runsOnly, runsOlder, mdNewer), runsOlder, mdNewer);
+  assert(evidenceRuns(runsShort.stale, runsOlder) === 2 && evidenceRuns(runsShort.stale, runsOlder, 9) === 3 && evidenceRuns(A2.stale, runsOlder) === 1 && evidenceRuns(runsShort.stale, mdOlder) === 1
+      && evidenceRuns("is", runsOlder) === 0 && evidenceRuns("never written there", runsOlder) === 0,
+    `evidenceRuns counts the places a quote stands as the check reads it, to its limit: none for a quote the check would not find (${evidenceRuns(runsShort.stale, runsOlder, 9)}, ${evidenceRuns(A2.stale, runsOlder)})`);
+  assert(runsChk.map((c) => `${c.stale_found && c.shown_found}/${c.sole}/${partStands(c)}`).join() === "true/false/false,true/true/true" && partsToRecord(runsChk).map((r) => r.index).join() === "1"
+      && checkParts(runsOnly, mdOlder, mdNewer).every(partStands) && checkParts(parseParts(ans([{ ...A2, stale: "never written there" }])), runsOlder, mdNewer)[0].sole === false,
+    `a statement with a second run of its words in its own thought does not stand, the longer quote that occurs once does, and the same short quote stands in a text that says it once (${runsChk.map((c) => `${c.stale_found && c.shown_found}/${c.sole}/${partStands(c)}`).join()})`);
+  const runsNote = partsNote("writer", runsAnswer, runsChk);
+  assert(runsNote.parts?.[0].more_runs === true && runsNote.parts[1].more_runs === undefined && runsJ.parts === undefined && /more than once in its thought/.test(runsJ.reason)
+      && JSON.stringify(runsJ.aside) === JSON.stringify([{ holder: "older", statement: ownWords(runsShort.stale, runsOlder) }]),
+    `…the dump marks it (more_runs), the judgement records no part and says why, and the statement is an aside, read back in its thought (${runsJ.reason})`);
   // A typing with a link's target and struck words of the writer's own, and one that states the number as the check
   // reads it, are each read back as the thought's own characters, none of the writer's words in the row (SMD-4529:
   // the search read back neither, and neither was recorded).
@@ -3087,7 +3106,7 @@ console.log("\n[15] Decide mode (SMD-3115): the tier's verdict; on its outdates 
     tierP = { unrelated: 0.05, related: 0.2, evolves: 0.6, duplicate: 0.05, outdates: 0.1 };
     const evolvesTop = await decidePair(older, newer, cfg, jev, FLOOR);
     assert(evolvesTop.verdict === "related" && evolvesTop.confidence === 0.8 && relationConfidence(evolvesTop).mass === 0.85 && evolvesTop.decide.top === "evolves" && evolvesTop.decide.link === undefined
-        && evolvesTop.decide.threaded === true && evolvesTop.decide.floor === undefined && evolvesTop.decide.version === 7 && linkCalls === n0.link && writerCalls === n0.writer,
+        && evolvesTop.decide.threaded === true && evolvesTop.decide.floor === undefined && evolvesTop.decide.version === 8 && linkCalls === n0.link && writerCalls === n0.writer,
       "H2O's evolves at the floor: related at P(related) + P(evolves), its mass still the relation words', the note marked, no link step asked");
     tierP = { unrelated: 0.3, related: 0.05, evolves: 0.35, duplicate: 0, outdates: 0.3 };
     const lowEvolves = await decidePair(older, newer, cfg, jev, FLOOR);
