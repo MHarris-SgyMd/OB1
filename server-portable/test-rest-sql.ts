@@ -9135,7 +9135,7 @@ console.log("\n[49] valid_now and valid_at through both doors (SMD-2011 PR 2b): 
 {
   type Win = { from: string | null; until: string | null; closedBy: string | null };
   type Item = { id: string; supersededBy?: string | null; window?: Win | null; notValidAt?: boolean };
-  type ValidAt = { at: string; read: number; hidden?: number; notValidAt?: number };
+  type ValidAt = { at: string; read: number; hidden?: number; notValidAt?: number; window?: number };
   const ins = async (content: string, created: string, supersedes: string | null = null) =>
     String((await sql`INSERT INTO thoughts (content, metadata, created_at, supersedes) VALUES (${content}, '{"c49": true}'::jsonb, ${created}::timestamptz, ${supersedes}::uuid) RETURNING id`)[0].id);
   const drain = async () => { for (let i = 0; i < 20 && Number((await sql`SELECT (ob1_close_windows(10000)->>'queued')::int AS q`)[0].q) > 0; i++); };
@@ -9170,7 +9170,7 @@ console.log("\n[49] valid_now and valid_at through both doors (SMD-2011 PR 2b): 
     assert(past.status === 200 && ids(past.items) === [a, b, d].sort().join() && mark(past.items, a) === false && mark(past.items, b) === true && mark(past.items, d) === true
         && past.validAt?.at === "2026-01-15T00:00:00.000Z" && past.validAt.read === 3 && past.validAt.notValidAt === 2 && past.validAt.hidden === undefined,
       `valid_at at a past time keeps every result and marks what had not begun then, the earlier fact unmarked (${JSON.stringify(past.validAt)} ${past.items.map((t) => t.notValidAt).join()})`);
-    // …at a time after B began: A had ended, B and D... D had not begun until March.
+    // …at a time after B began: A had ended, B held, and D had not begun (it begins in March).
     const feb = await list("&valid_at=2026-02-15");
     assert(feb.status === 200 && mark(feb.items, a) === true && mark(feb.items, b) === false && mark(feb.items, d) === true && feb.validAt?.at === "2026-02-15T00:00:00.000Z" && feb.validAt.notValidAt === 2,
       `valid_at as a date reads UTC midnight: in February the superseded fact had ended, its successor held (${JSON.stringify(feb.validAt)})`);
@@ -9189,11 +9189,11 @@ console.log("\n[49] valid_now and valid_at through both doors (SMD-2011 PR 2b): 
     assert(refusedAt.every((r) => r.status === 400 && /REFUSED_INPUT/.test(JSON.stringify(r.body))),
       `a valid_at with no zone, a zone's abbreviation, or no time is refused 400 (${refusedAt.map((r) => r.status).join(",")})`);
 
-    // A bound with microseconds (review pass 3's property test): a capture's now() carries them, and the window is
-    // judged as the stored row is, not at the bound cut down to its millisecond. E began at 00.000391, F (superseding
-    // it) at 01.236061, so E's window ends there: at 00.000 E had not begun, at 00.001 it held; at 01.236 E still
-    // held and F had not begun, at 01.237 the reverse. Each label shows the bound rounded up, the first millisecond
-    // it holds or no longer holds.
+    // A bound with microseconds (found by review pass 3's property test): a capture's now() carries them, and the
+    // window is judged as the stored row is, not at the bound cut down to its millisecond. E began at 00.000391, F
+    // (superseding it) at 01.236061, so E's window ends there: at 00.000 E had not begun, at 00.001 it held; at
+    // 01.236 E still held and F had not begun, at 01.237 the reverse. Each label shows the bound rounded up, the
+    // first millisecond it holds or no longer holds.
     {
       const insUs = async (content: string, created: string, supersedes: string | null = null) =>
         String((await sql`INSERT INTO thoughts (content, metadata, created_at, supersedes) VALUES (${content}, '{"c49us": true}'::jsonb, ${created}::timestamptz, ${supersedes}::uuid) RETURNING id`)[0].id);
@@ -9219,7 +9219,7 @@ console.log("\n[49] valid_now and valid_at through both doors (SMD-2011 PR 2b): 
     // search_thoughts the same: valid_now over its window, valid_at marking its page; beside eligible.
     const q = { query: "\"[49] valid window\"", limit: 10 };
     // valid_now at limit 100, the window's own size: the cut to the limit drops nothing, so the page is exactly what
-    // held (with limit 10 the cut alone dropped the ended fact, and a filter that hid nothing passed: R2 survived).
+    // held (with limit 10 the cut alone dropped the ended fact, so a filter that hid nothing still passed).
     const s1 = await rest("POST", "/v1/search", { ...q, limit: 100, valid_now: true }, KEYS.reader);
     const s2 = await rest("POST", "/v1/search", { ...q, valid_at: "2026-01-15T00:00:00Z" }, KEYS.reader);
     const s3 = await rest("POST", "/v1/search", { ...q, valid_now: true, eligible: true }, KEYS.reader);
@@ -9232,14 +9232,14 @@ console.log("\n[49] valid_now and valid_at through both doors (SMD-2011 PR 2b): 
         && s3.status === 200 && s3.body.leftOut !== undefined && sv(s3)?.hidden !== undefined && !sh(s3).some((h) => h.id === a),
       `search_thoughts: valid_now leaves the ended fact out of its window and counts it; valid_at marks; beside eligible both are said (${JSON.stringify([sv(s1), sv(s2), sv(s3)])})`);
 
-    // Review pass 1: at limit 2, below the matches, valid_now reads the eligible mode's window, min(100, 4 × 2) = 8, and
-    // cuts what held to the limit (at limit 100 the window is the limit, and both went unheld). That it is not logged
-    // is test-e2e-sql's [29]: this suite runs with the query log off.
+    // Review pass 1: at limit 2, below the matches, valid_now reads the eligible mode's window, min(100, 4 × 2) = 8,
+    // and cuts what held to the limit (at limit 100 the window is the limit, and neither was checked). That it is not
+    // logged is test-e2e-sql's [29]: this suite runs with the query log off.
     // Review pass 2: the window read is 8 where at least 8 match, else every match, counted unfiltered first, so the
     // row holds run alone too; validAt carries the window's size.
     const matches = sh(await rest("POST", "/v1/search", { ...q, limit: 100 }, KEYS.reader)).length;
     const small = await rest("POST", "/v1/search", { ...q, limit: 2, valid_now: true }, KEYS.reader);
-    assert(small.status === 200 && sv(small)?.read === Math.min(8, matches) && (sv(small) as ValidAt & { window?: number })?.window === 8 && sh(small).length === Math.min(2, (sv(small)?.read ?? 0) - (sv(small)?.hidden ?? 0)) && sh(small).every((h) => holdsAt(h, sv(small)?.at)),
+    assert(small.status === 200 && sv(small)?.read === Math.min(8, matches) && sv(small)?.window === 8 && sh(small).length === Math.min(2, (sv(small)?.read ?? 0) - (sv(small)?.hidden ?? 0)) && sh(small).every((h) => holdsAt(h, sv(small)?.at)),
       `valid_now at a limit below the matches reads a window of 4 × limit and cuts what held to the limit (${JSON.stringify(sv(small))} ${sh(small).length} hits)`);
 
     // Over MCP: the marks and the counts in words; the values as REST's.

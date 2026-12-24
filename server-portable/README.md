@@ -810,14 +810,14 @@ judge it.
   for the rest. The reply's `validAt` gives `{at, read, notValidAt}`: the
   instant, how many results it judged, how many it marked.
 - `valid_now` leaves out what did not hold, at `valid_at`'s time or, without
-  one, now, and counts it: `validAt` gives `{at, read, hidden}`, and on
-  `search_thoughts` `window`, the window's size. On
+  one, now, and counts it: `validAt` gives `{at, read, hidden}`. On
   `search_thoughts` it reads a window of min(100, 4 × limit) hits, as the
   eligible mode does, so the page it keeps is full where the window holds
-  enough; on `list_thoughts` each page leaves them out, so a page may hold
-  fewer than `limit`, or none, while its cursor walks on. With `eligible` as
-  well, the window is judged first and the eligible rule judges what held;
-  `leftOut` counts the second.
+  enough, and `validAt.window` gives the window's size; on `list_thoughts`
+  each page leaves them out, so a page may hold fewer than `limit`, or none,
+  while its cursor walks on. With `eligible` as well, the window is judged
+  first and the eligible rule judges what held; `leftOut` counts what that
+  rule left out.
 
 Over MCP a marked result says which side of its window the instant fell on,
 a result that held says so (its `⚠ Superseded` and `⚠ Expired` lines say what

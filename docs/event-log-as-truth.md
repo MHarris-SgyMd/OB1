@@ -396,11 +396,11 @@ the questions whose answer is the older version, and 059 shipped
 **As built (SMD-2011).** The window is on the row (179), and sleep's window
 pass closes it, not the write that sets a pointer: at the earliest start
 (`valid_from`, else `created_at`) among the thoughts naming it, never before
-the thought's own start. Every read labels it (183: `window`, `⚠ Expired`),
-and `search_thoughts` and `list_thoughts` take `valid_at` (mark each result
-that did not hold then, `notValidAt`) and `valid_now` (leave those out,
-counted as `hidden`), at a time or now. What the valid-time read answers, and
-what it does not:
+the thought's own start. The search and list reads and `fetch` label it
+(183: `window`, `⚠ Expired`), and `search_thoughts` and `list_thoughts` take
+`valid_at` (mark each result that did not hold then, `notValidAt`) and
+`valid_now` (leave those out, counted as `hidden`), at a time or now. What the
+valid-time read answers, and what it does not:
 
 - **It reads valid time, not when a supersession was written or accepted.**
   A window closes at the superseder's own start, so `valid_at` at a time

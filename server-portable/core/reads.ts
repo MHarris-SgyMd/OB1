@@ -8,7 +8,7 @@ import { thoughtTitle, thoughtUrl } from "../thoughts.ts";
 import { mayLeaveBox, type EgressSubject } from "../egress.ts";
 import { providerDown, shownBase } from "../embed.ts";
 import { heardFrom } from "../provider-health.ts";
-import { fromItemTerm, type FromItem, ListCursorRefused, RELATIONS_FETCHED, storeKind, UUID_RE, type AuditChange, type EffectivePriority, type PriorityTerm, type PriorityWeights, type ListPosition, type ListSort, type LoggedSearchPage, type SupersessionProposal, type ThoughtHybridMatch, type ThoughtIdPage, type ThoughtKeywordMatch, type ThoughtListItem, type ThoughtStats, type ThoughtStore, type ItemMarks, type OverrideMark, type UnreviewedMark, type WorkerStatusRow } from "../store.ts";
+import { fromItemTerm, type FromItem, ListCursorRefused, RELATIONS_FETCHED, storeKind, UUID_RE, type AuditChange, type EffectivePriority, type PriorityTerm, type PriorityWeights, type ListPosition, type ListSort, type LoggedSearchPage, type SupersessionProposal, type ThoughtHybridMatch, type ThoughtIdPage, type ThoughtKeywordMatch, type ThoughtListItem, type ThoughtStats, type ThoughtStore, type ThoughtWindow, type ItemMarks, type OverrideMark, type UnreviewedMark, type WorkerStatusRow } from "../store.ts";
 import { keysInOrder, MOVED_READ, movedAmong, typesOf, type Moved, type MovedHit, type MovedType } from "../stated-status.ts";
 import { readJob, startJob, type JobHandle, type PublicJob, type StartJobOptions } from "../jobs.ts";
 import { brainInfo as readBrain, taskStates, type BrainInfo, type ReadOptions, type ServerFacts, type TaskStatusResult } from "../brain-info.ts";
@@ -27,9 +27,7 @@ import { fetchedThreads, type FetchedThread } from "./threads.ts";
 import { relationsLabel, relationsOf, relationsResult } from "./relations.ts";
 import { settledLabel, settledOnFetch, settledOnPage, settledResult } from "./settled.ts";
 import { versionLabel, versionsOf } from "./versions.ts";
-import { splitByWindow, windowLabel, windowsFor, windowsOf, type ValidAtRead } from "./windows.ts";
-import type { ThoughtWindow } from "../store.ts";
-import { isoTime } from "./since.ts";
+import { splitByWindow, validInstant, windowLabel, windowsFor, windowsOf, type ValidAtRead } from "./windows.ts";
 import { eligibilityAmong, keepEligible, type LeftOut } from "./eligible-read.ts";
 import { SCAN_DEFAULT, SCAN_MAX, type Input } from "./schemas.ts";
 import { weightsRefused } from "./weights.ts";
@@ -968,9 +966,8 @@ export async function labelHitsRead(ctx: Ctx, principal: Principal, data: readon
 
 export async function searchThoughts(ctx: Ctx, principal: Principal, input: Input<"search_thoughts">): Promise<Outcome<SearchThoughtsResult>> {
   const { query, limit, threshold, recency_weight, prefer_current, min_trust, priority_weight, min_priority, eligible, valid_now, valid_at } = input;
-  // SMD-2011 PR 2b: the valid instant, valid_at's (the schema took only a time isoTime reads) or, under valid_now alone,
-  // the call's now; null with neither, the window a label only.
-  const at = valid_at !== undefined ? isoTime(valid_at, true) : valid_now ? new Date().toISOString() : null;
+  // SMD-2011 PR 2b: the valid instant; null with neither flag, the window a label only.
+  const at = validInstant(valid_at, valid_now);
   // The call's own weights (SMD-4193): none given, or an empty set, is the defaults.
   const weights = input.weights && Object.keys(input.weights).length ? input.weights : undefined;
   // SMD-3668: a weight above 0 or a floor reads a window and its priorities; neither is today's search, untouched.
@@ -991,9 +988,9 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
   if (r.refusal) return refuse(r.refusal);
   let data = r.rows;
   let leftOut: LeftOut | undefined;
-  // What the window read, before the mode's filter. The priority ranking reads the priorities of all of it and orders
-  // the fit, so its `read` and `known` are of one set, the window, whatever the mode left out (review pass 3: passes 1
-  // and 2 gave `read` the window's and `known` the fit's, and an emptied window no read at all).
+  // What the window read, before valid_now's and the eligible mode's filters. The priority ranking reads the priorities
+  // of all of it and orders what they kept, so its `read` and `known` are of one set, the window, whatever they left out
+  // (review pass 3: passes 1 and 2 gave `read` the window's and `known` the fit's, and an emptied window no read at all).
   const windowRows = data;
   // SMD-2011 PR 2b: valid_now over the window first, before the eligible rule, the ranking and the cut to `limit`:
   // what did not hold at the instant is no candidate for any of them. The windows read here label the page too.
@@ -1060,9 +1057,9 @@ export async function searchThoughts(ctx: Ctx, principal: Principal, input: Inpu
     // the facts are the query's, not the filtered scope's.
     // Without a vector the facts are answerWithoutVector's (SMD-2891).
     const facts = r.vectorFailed ? (r.facts ?? null) : factsOf((await (await ctx.store()).hybridThoughts({ query, embedding: r.embedding, threshold: -1, limit: 1, filter: {} }))[0]);
-    // A floor that kept none of the window's matches says so (SMD-3668): the facts are still the query's.
     // valid_at alone marks the page it returns, and there is none.
     if (at !== null && !valid_now) validAt = { at, read: 0, notValidAt: 0 };
+    // A floor that kept none of the window's matches says so (SMD-3668): the facts are still the query's.
     return ok({ query, preferCurrent: prefer_current, hits: [], facts, window: null, priority, ...failed, ...(leftOut ? { leftOut } : {}), ...(validAt ? { validAt } : {}) });
   }
 
@@ -1132,7 +1129,7 @@ export type ListThoughtsResult = { thoughts: ListedThought[]; sort: ListSort; cu
 
 export async function listThoughts(ctx: Ctx, principal: Principal, { limit, type, topic, person, days, said_by, actor, min_trust, has_metadata, sort, after, eligible, valid_now, valid_at }: Input<"list_thoughts">): Promise<Outcome<ListThoughtsResult>> {
   // SMD-2011 PR 2b: the valid instant, as search_thoughts takes it.
-  const at = valid_at !== undefined ? isoTime(valid_at, true) : valid_now ? new Date().toISOString() : null;
+  const at = validInstant(valid_at, valid_now);
   // SMD-2995: the cursor is decided here, before any call: a string that is no
   // cursor of this tool's, or one made under the other sort, is refused, the
   // sort it was made under named so the caller can pass it.

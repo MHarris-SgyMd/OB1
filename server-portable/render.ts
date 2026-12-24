@@ -582,9 +582,9 @@ function leftOutRead(v: { leftOut?: unknown }): LeftOut | null | undefined {
   return { read: l.read, kept: l.kept, total: l.total, reasons: (l.reasons as ReasonCount[]).map((r) => ({ axis: r.axis, state: r.state, count: r.count }) as ReasonCount) };
 }
 /**
- * The priority note's word on the mode (review pass 3): the ranking read the whole window's priorities, and the mode
- * left the unfit out of its order or its floor. Nothing without the mode, where its value is of no shape, or where it
- * left none out.
+ * The priority note's word on the modes (review pass 3; SMD-2011 PR 2b): the ranking read the whole window's
+ * priorities, and valid_now left what did not hold, and the eligible mode the unfit, out of its order or its floor.
+ * Nothing for a mode that is off, whose value is of no shape, or that left none out.
  */
 const modeBeforeRanking = (v: { leftOut?: unknown; validAt?: unknown }): string => {
   const r = leftOutRead(v), w = validAtRead(v);
@@ -616,15 +616,15 @@ export function leftOutNote(v: { leftOut?: unknown }): string | null {
 
 /**
  * A page's `validAt` as the reply reads it (SMD-2011 PR 2b): undefined with neither valid_now nor valid_at (or from a
- * REST core before them), null where it is of no such shape: a time, a count read, and exactly one of `hidden` (under
- * valid_now) and `notValidAt` (valid_at alone), neither above `read`. One reading for the note, the field and an empty
- * page's reply.
+ * REST core before them), null where it is of no such shape: a time, a count read, exactly one of `hidden` (under
+ * valid_now) and `notValidAt` (valid_at alone), neither above `read`, and any `window` a count not below it. One
+ * reading for the note, the field and an empty page's reply.
  */
 function validAtRead(v: { validAt?: unknown }): ValidAtRead | null | undefined {
   if (v.validAt === undefined) return undefined;
   const a = v.validAt as { at?: unknown; read?: unknown; hidden?: unknown; notValidAt?: unknown; window?: unknown } | null;
   if (a === null || typeof a !== "object" || typeof a.at !== "string" || !TIME.test(a.at) || !isCount(a.read)) return null;
-  const hidden = a.hidden === undefined ? undefined : a.hidden, marked = a.notValidAt === undefined ? undefined : a.notValidAt;
+  const hidden = a.hidden, marked = a.notValidAt;
   if ((hidden === undefined) === (marked === undefined)) return null;
   const n = hidden ?? marked;
   if (!isCount(n) || n > a.read) return null;
@@ -647,15 +647,15 @@ export function validAtNote(v: { validAt?: unknown; leftOut?: unknown }, search 
   // Review pass 1: valid_at alone marks the page returned, which another filter (eligible) may have emptied: "nothing
   // was read" then stood beside that filter's count of what it read.
   if (r.read === 0) return r.hidden !== undefined ? `Valid at ${r.at}: nothing was read.` : `Valid at ${r.at}: no result to mark.`;
+  if (r.hidden === undefined) return r.notValidAt === 0 ? `Valid at ${r.at}: by their valid windows, every one of the ${r.read} shown held then.` : `Valid at ${r.at}: by their valid windows, ${r.notValidAt} of the ${r.read} shown did not hold then, each marked \`⚠ Not valid at\`.`;
   // Review pass 1: by the window, not "held" as a fact (the window lags its pointer until sleep's pass); and a search
   // says the window it read, so a page valid_now thinned or emptied is not taken for all there is. Review pass 2: only
   // where the window filled (read its size, under 100): where the matches ran out first, no limit reads more.
   const wider = search && r.window !== undefined && r.read >= r.window && r.window < 100 ? ` The search read its top ${r.read} matches, the window for this limit; a higher limit reads more, up to 100.` : "";
   // Review pass 2: what held beyond the page the limit cut is said, so a short page is not taken for all that held.
-  const held = r.hidden !== undefined ? r.read - r.hidden : 0;
+  const held = r.read - r.hidden;
   const cut = search && shown !== null && v.leftOut === undefined && shown < held ? ` ${held} held; the first ${shown} are shown (limit).` : "";
-  if (r.hidden !== undefined) return r.hidden === 0 ? `Valid at ${r.at}: by their valid windows, every one of the ${r.read} read held then.${cut}` : `Valid at ${r.at}: by their valid windows, ${r.hidden} of the ${r.read} read did not hold then (not begun, or ended) and ${r.hidden === 1 ? "is" : "are"} left out.${cut}${wider}`;
-  return r.notValidAt === 0 ? `Valid at ${r.at}: by their valid windows, every one of the ${r.read} shown held then.` : `Valid at ${r.at}: by their valid windows, ${r.notValidAt} of the ${r.read} shown did not hold then, each marked \`⚠ Not valid at\`.`;
+  return r.hidden === 0 ? `Valid at ${r.at}: by their valid windows, every one of the ${r.read} read held then.${cut}` : `Valid at ${r.at}: by their valid windows, ${r.hidden} of the ${r.read} read did not hold then (not begun, or ended) and ${r.hidden === 1 ? "is" : "are"} left out.${cut}${wider}`;
 }
 /**
  * A result's lines under valid_now or valid_at (SMD-2011 PR 2b). valid_at alone: a result that did not hold is marked,
@@ -1389,7 +1389,7 @@ export const renderFetch = (o: Outcome<FetchedThought>): Reply =>
  * search_thoughts' hit blocks, one a hit: its header, labels, who wrote it, its metadata one value a line, and its text
  * fenced. Shared with plan_context's knowledge section (SMD-2684), so a hit reads the same in both.
  */
-function hitBlocks(data: readonly (SearchHit & { version?: unknown; window?: unknown; notValidAt?: unknown })[], literal: string | null, validAt: ValidAtRead | null = null): string[] {
+function hitBlocks(data: readonly (SearchHit & { version?: unknown; window?: unknown; notValidAt?: unknown })[], literal: string | null, validAt?: ValidAtRead | null): string[] {
   const onPage = new Map(data.map((t, i) => [t.id, `Result ${i + 1}`]));
   return data.map(
     (t, i) => {
@@ -1504,7 +1504,7 @@ export function renderSearchThoughts(o: Outcome<SearchThoughtsResult>, askedPref
       return `No thoughts found matching "${query}".${why.length ? ` ${why.join(" ")}` : ""}`;
     }
 
-    const results = hitBlocks(data, literal, validAtRead(v) ?? null);
+    const results = hitBlocks(data, literal, validAtRead(v));
 
     // What the query was taken to mean, from the first row (every row
     // carries the same three): which literals were searched for exactly —

@@ -28,7 +28,7 @@ PR 2b of SMD-2011, the second half of the reads. PR 2a (migration 183, OB1 PR 12
 - **valid_now** leaves out, at `valid_at`'s time or now: `validAt` gives `{at, read, hidden}`, and on search `window`, the window's size. Search reads the eligible mode's window, so a page stays full where the window holds enough, and is not logged (a replay runs no filter). With `eligible` too, the window is judged first and the rule judges what held.
 - **Over MCP**: a `⚠ Not valid at <time>` line on a marked result, and a line saying what the instant marked or left out.
 - **A fault, not a quiet page**: a call that asks for either and whose window read fails (a brain before 183, the function closed to the role) answers an error.
-- **Docs**: docs/event-log-as-truth.md's "Time" says what is built and what the valid-time read answers: valid time not acceptance time, windows of no length, the lag, which successor, and a close's transaction time. server-portable/README.md has a section.
+- **Docs**: docs/event-log-as-truth.md's "Time" says what is built and what the valid-time read answers: valid time not acceptance time, windows of no length, the lag, which successor, and a close's transaction time. server-portable/README.md has a section, and docs/claim-validity.md says the pages and fetch show a bound rounded up to its millisecond, where `validity` gives it as stored.
 
 **Tests.** test-rest-sql [49] through both doors on a real database; test-e2e-sql [29], that valid_now's search is not logged; test-server [51] for the rule, the reply and its words.
 
@@ -46,3 +46,5 @@ PR 2b of SMD-2011, the second half of the reads. PR 2a (migration 183, OB1 PR 12
 | 3 | A bound with microseconds, which a capture's now() gives, was cut down to its millisecond, so within that millisecond a thought not yet begun held and one ended still held | run-it | windowsAmong reads each bound rounded up to the next millisecond (the maintainer's choice); test-rest-sql [49] at each millisecond either side, against SQL |
 | 3 | The REST and tool descriptions did not name search's `validAt.window` | cold-read | named |
 
+
+**Tidied while the files were open.** One valid-instant helper and one pair of input schemas where search and list each wrote their own, dead arms in the note, comments and labels made true to the code (one said valid_at filters; it marks).

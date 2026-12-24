@@ -65,10 +65,6 @@ const RELATION_TITLE_TEXT = "`other` carries its `title` (over MCP's text an out
 const RELATION_NO_TITLE = "no title (fetch and the `relations` tool give it); over MCP a `↔ Relations:` line names another result on the page by its place, any other by its id";
 const RELATION_NOT_READ = "`relations: null` says they could not be read";
 /**
- * The valid window a result carries (SMD-2011 PR 2a, migration 183), said once in search_thoughts' description (the
- * other three reads that label it point there) and in the validity read's, which carries it beside its state.
- */
-/**
  * valid_now and valid_at (SMD-2011 PR 2b), said once for the two reads that take them: valid time, the window, not
  * what the brain had learned by a time (db/fold.ts's --as-of).
  */
@@ -79,6 +75,10 @@ const VALID_AT_TEXT =
   "It is read from the window, which sleep's window pass closes after a pointer is set and reopens after one is cleared: until that pass a thought superseded since still holds and one whose pointer was cleared still does not, and with sleep off nothing ends. " +
   "Without `valid_at`, valid_now's now is each call's own: to judge a walk of pages at one instant, pass the first page's `validAt.at` as `valid_at`. `prefer_current` ranks what is superseded now lower, so with a past `valid_at` leave it off. " +
   "An undated thought is taken to have begun. A call that asks for either gets it or an error, never a page judged by nothing";
+/**
+ * The valid window a result carries (SMD-2011 PR 2a, migration 183), said once in search_thoughts' description (the
+ * other three reads that label it point there) and in the validity read's, which carries it beside its state.
+ */
 const WINDOW_TEXT =
   "its valid window, `window`: `from`, when it began to hold (its stated start; until one is stated, when it was captured), `until`, when it stopped because another thought superseded it (null while open; where a pointer closed it, never before `from`: where a thought superseding it began earlier, it closes where it opened), and `closedBy`, the thought it closed at (the earliest-starting that supersedes it, ties by the lower id, where `supersededBy` names the newest; null while open). " +
   "A closed window is a label: the thought is returned all the same. The window closes at sleep's next window pass after a pointer is set, not with the write, and reopens there once a cleared pointer leaves no thought naming it (an end written by hand stays); with sleep off it never closes. Until that pass the window and the pointers can disagree: a thought superseded since reads an open window, and `closedBy` is read from the pointers standing now, so it can be null on a closed window or name another thought";
@@ -119,6 +119,12 @@ const LISTING_AFTER = z.string().max(512).optional().describe("Keyset cursor —
 // so the database takes it as a parameter on 014's route (074, 075).
 const minTrustInput = z.enum(TRUST).optional()
   .describe("Only thoughts whose trust is at least this: operator (typed by the operator) above agent (an agent's own output) above ingested (outside text an importer copied in). The trust is the one on a hit's `By:` line, decided by the key that wrote the text and what that write declared, never by the text; a thought with no trust recorded is below every word. Omit for every thought.");
+// SMD-2011 PR 2b: a valid instant, and whether to leave out what did not hold then, search_thoughts' and list_thoughts'
+// alike. Off by default: the window is a label.
+const validAtInput = z.string().max(64).refine((s) => isoTime(s, true) !== null, "must be an ISO-8601 time with its zone (2026-01-01T12:00:00Z, or an offset; a clock with none, or a zone's abbreviation, is refused) or a day (2026-05-15), read as UTC midnight; a month alone (2026-05) is no time: give a day, or ask twice").optional()
+  .describe("A time to judge each result's valid window at: an ISO-8601 time with its zone, or a date (UTC midnight). Alone it marks each result `notValidAt`; with `valid_now` it leaves those out.");
+const validNowInput = z.boolean().optional().default(false)
+  .describe("Leave out results whose valid window does not hold at `valid_at`, or now without it, and count them (`validAt.hidden`). Off (default): every result, its window a label.");
 
 /** No lone UTF-16 surrogate: JSON.stringify writes one as an escape jsonb refuses (SMD-3669 review pass 6). */
 const WELL_FORMED = (v: string) => !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(v);
@@ -349,11 +355,8 @@ export const SPECS = {
       // SMD-3900 PR 3: the eligible mode, opt-in; labels stay the default read.
       eligible: z.boolean().optional().default(false)
         .describe("Return only thoughts fit to act on (revalidate's rule: validity unchallenged or supported, freshness current, legacy or none, no axis unknown). Off (default): every hit, labelled as ever. On: the search reads a window of min(100, 4 × limit) hits, leaves out those the rule leaves out, keeps the first `limit` of the rest, and the reply's `leftOut` counts what it left out by reason: `read` (the window, or under valid_now what held in it), `kept` (the window's fit, of which the page shows the first `limit`), `total` (left out) and `reasons`, a thought with two counted under each; a literal-only answer during a provider outage is judged the same"),
-      // SMD-2011 PR 2b: a valid instant, and whether to leave out what did not hold then. Off by default: the window is a label.
-      valid_at: z.string().max(64).refine((s) => isoTime(s, true) !== null, "must be an ISO-8601 time with its zone (2026-01-01T12:00:00Z, or an offset; a clock with none, or a zone's abbreviation, is refused) or a day (2026-05-15), read as UTC midnight; a month alone (2026-05) is no time: give a day, or ask twice").optional()
-        .describe("A time to judge each result's valid window at: an ISO-8601 time with its zone, or a date (UTC midnight). Alone it marks each result `notValidAt`; with `valid_now` it leaves those out."),
-      valid_now: z.boolean().optional().default(false)
-        .describe("Leave out results whose valid window does not hold at `valid_at`, or now without it, and count them (`validAt.hidden`). Off (default): every result, its window a label."),
+      valid_at: validAtInput,
+      valid_now: validNowInput,
     },
   },
   search_thoughts_keyword: {
@@ -433,11 +436,8 @@ export const SPECS = {
       // SMD-3900 PR 3: the eligible mode, opt-in.
       eligible: z.boolean().optional().default(false)
         .describe("Return only thoughts fit to act on (revalidate's rule: validity unchallenged or supported, freshness current, legacy or none, no axis unknown). Off (default): every thought, labelled as ever. On: each page leaves out those the rule leaves out, so a page may hold fewer than `limit`, or none, while its cursor still walks on from the last thought read; the reply's `leftOut` counts what this page left out by reason"),
-      // SMD-2011 PR 2b: a valid instant, and whether to leave out what did not hold then. Off by default: the window is a label.
-      valid_at: z.string().max(64).refine((s) => isoTime(s, true) !== null, "must be an ISO-8601 time with its zone (2026-01-01T12:00:00Z, or an offset; a clock with none, or a zone's abbreviation, is refused) or a day (2026-05-15), read as UTC midnight; a month alone (2026-05) is no time: give a day, or ask twice").optional()
-        .describe("A time to judge each result's valid window at: an ISO-8601 time with its zone, or a date (UTC midnight). Alone it marks each result `notValidAt`; with `valid_now` it leaves those out."),
-      valid_now: z.boolean().optional().default(false)
-        .describe("Leave out results whose valid window does not hold at `valid_at`, or now without it, and count them (`validAt.hidden`). Off (default): every result, its window a label."),
+      valid_at: validAtInput,
+      valid_now: validNowInput,
     },
   },
   // Work threads (SMD-3306 PR 7a-2a): a subject's thoughts in order, read from their standing subjects (111).
