@@ -57,7 +57,7 @@ The direction joins the two. One runtime runs every task a brain has, whether a 
 | 13 | **One status surface for the brain's tasks:** the coordinator's view, built from the core passes' heartbeat rows and the runs' rows, read by preflight, `brain_info` and a GUI page. n8n's own templates keep their history in n8n. | Accepted (2026-10-28) | n8n's run history; a separate surface per task |
 | 14 | **No brain content is saved in n8n.** A plugin workflow saves neither its successful nor its failed runs. Content passes through n8n's memory for a run's life. | Decided (maintainer, 2026-10-28). Measured 2026-12-18: it did not hold as the run path was first drawn, since n8n wrote the trigger's request into its store. With row 15 it held for JSON that nodes carried, given progress saving off and each HTTP Request node told how to read its response: the lint's rules 1 and 2 ("What n8n runs with") | n8n's 24-hour window for plugin runs |
 | 15 | **A run's input goes by reference.** The REST core keeps it, and the trigger gets a handle alone. The workflow's first node fetches the input with its plugin's `run` key and the handle. The answer carries the input and the run's id, and the handle is then spent. A retry is a new execution with a handle of its own. | Decided (maintainer, 2026-12-18); the handle, where the input is kept and the lint's rules, 2026-12-21 (SMD-5535) | The input in the trigger's request (row 14 did not hold, measured); the run's id as the handle, fetched as often as the run is open |
-| 16 | **A run holds seven invariants** ("What a run must hold"): a caller told to retry only when nothing ran, or for an idempotent operation; two executions of a run never both acting; nothing the REST core accepted committing after the close; every run closing; the run id in the clear in the input's row; the fetch inside the stack; a child run counted against its own plugin's cap. | Decided (maintainer, 2026-12-21; proposed by SMD-5535's review) | Wiring designed in this record, which the review found at odds with itself pass after pass |
+| 16 | **A run holds seven invariants** ("What a run must hold"): a caller told to retry only when nothing ran, or for an idempotent operation; two executions of a run never both acting; nothing the REST core accepted committing after the close; every run closing; the run id in the clear in the input's row; the fetch inside the stack; a child run counted against its own plugin's cap. | Decided (maintainer, 2026-12-21; proposed by SMD-5535's review); the fetch inside the stack is n8n's alone, over a `runs` network, 2026-12-23 (SMD-5670) | Wiring designed in this record, which the review found at odds with itself pass after pass; any container beside the REST core able to make run calls |
 
 ## The shape
 
@@ -70,8 +70,8 @@ Take `add_contact`, professional-crm's operation (a plugin since SMD-2311), once
 3. The REST core keeps the input (see "Data") and makes the run's first handle: 128 random bits, as the chosen option put it, kept in the brain only as a digest (built, SMD-5500: `coordinator_run_inputs`), as the run id is in `coordinator_runs`. It asks the coordinator to start the run, authenticated with the dispatch key (see "Credentials"). It passes the run id, the handle, the class and the deadline, and nothing of the input. The request's whole shape (the plugin, the trigger's path, the root of a chained run, whether the declaration is idempotent) is SMD-5503's and SMD-5504's to settle and write here.
 4. The coordinator admits the run against the plugin's limit, the brain's and n8n's (see "Failure and limits"). It POSTs to the workflow's Webhook trigger with the trigger key in a header and the handle in the body, and nothing else, then waits up to the deadline. n8n writes this request into its store (measured 2026-12-18), so the store holds the trigger key and a handle, never the input.
 5. The workflow runs its steps:
-   - its first node fetches the input from the REST core, with its plugin's `run` key credential and the handle. The REST core answers once per handle, with the input and the run id; a second fetch with the same handle is refused, and a refused fetch ends the workflow (the lint's rule 3);
-   - its other brain calls go to the REST core (`http://api:8000`) with the `run` key credential and the run id in `x-brain-run`, each one a call its declaration lists: its plugin's data operations, core operations (for example `capture_thought`), another plugin's operations, and a model call through the egress gate;
+   - its first node fetches the input from the REST core's run listener, with its plugin's `run` key credential and the handle. The REST core answers once per handle, with the input and the run id; a second fetch with the same handle is refused, and a refused fetch ends the workflow (the lint's rule 3);
+   - its other brain calls go to the REST core's run listener on the `runs` network (SMD-5670, "Identity") with the `run` key credential and the run id in `x-brain-run`, each one a call its declaration lists: its plugin's data operations, core operations (for example `capture_thought`), another plugin's operations, and a model call through the egress gate;
    - its outside calls go through n8n credentials pinned to their hosts.
 6. The last node's answer goes back to the coordinator, which returns it to the REST core. The REST core holds it to the output schema, closes the run and answers the client. A workflow refuses as a handler does: its last node answers `{ "refusal": { "status", "code", … } }`, which the REST core answers as a `PluginRefusal`.
 
@@ -178,6 +178,12 @@ What bounds each run is the run, not the workflow: the calls its declaration lis
 - **The audit** records the caller as the subject, as for a forwarded key. `actor_context.act` is the `run` key's `{name, agent_id}`, as the forwarder's is (`server-portable/auth.ts:133`). The run id is a new member of `actor_context`, `run`, so the row's columns do not change (accepted on 2026-10-28; proposed, amending it: the digest of the id, not the id itself, since the id is a bearer secret while the run is open).
 - **The fetch is inside the stack only** (decided 2026-12-21, row 16): the handle never travels in a header, and the edges that delete `x-brain-run` deny the fetch's route too. Without that, whoever holds a plugin's `run` key and a live handle could fetch a run's input through the public `/api`. Built (SMD-5497): the fetch's route is `/v1/run-input` (the REST core's `RUN_INPUT_PATH`; SMD-5501 serves it). The `/api` overlay's router and each of the edge's brains' routers leave out `/api/v1/run-input` and everything under it, so a request there gets the proxy's bodiless 404, or the edge's own. The hooks overlay keeps its path, so nothing under `/hooks` reaches it. Checks 28 and 36 hold the two tables to `RUN_INPUT_PATH`, so moving the route moves them, and check 28c admits a route to the REST core only in the two shapes the `/api` and hooks overlays use.
 - **The headers are inside the stack only.** `x-brain-run` is deleted wherever `x-brain-forwarder` is: the `/api` overlay (`deploy/compose.api-public.yaml`), the hooks overlay (`deploy/compose.hooks-public.yaml`) and the edge (`deploy/edge/edge.ts`). Built (SMD-5497), with the checker's planted cases for each.
+- **Inside the stack means n8n alone** (decided by the maintainer on 2026-12-23, SMD-5670). Without it, any container that reaches the REST core could make run calls with a leaked `run` key. The REST core is on `data`, `egress` and `mesh`. n8n reaches it on `egress`, beside the MCP server, the coordinator, the import runner, Ollama and Jev. So run calls get a network of their own:
+  - **`runs`,** an internal network that the REST core and n8n alone join;
+  - **a second listener** the REST core binds to its own address on `runs`, which serves run calls alone: the fetch of a run's input and the calls a run's id makes. A container on any other network cannot connect to it;
+  - **the main listener refuses every run credential:** a run-scope key, `x-brain-run` and the fetch's route.
+
+  n8n's other calls (its templates' capture and read keys, the import runner) stay on `egress`. Not built yet: SMD-5670's second PR builds the network and the listener, and SMD-5501 serves its run routes there. Declined: one listener refusing a run call by its source address, which needs the `runs` subnet pinned (stacks would collide) and is a check, where the second listener is a closed door.
 
 This answers `orchestration-tool.md` decision 7's objection to the brain's tools behind n8n: no caller reads as n8n's key.
 
@@ -209,7 +215,7 @@ Plugin tables stay where SMD-2310 put them: schema `plugin_<name>`, owned by rol
   11. the trigger's header auth set, and its answer the last node's.
 
   Provisioning refuses a plugin workflow that breaks any of these, as it refuses a misplaced brain credential today. Its brain-scope rule, which takes only capture and read (`deploy/orchestration/provision.ts`), gains `run` for plugin workflows alone. The Code node is barred because it runs arbitrary JavaScript, network calls included, that the credential rules cannot see. Expressions are code in every node too, which is why hosts must be literal. Whether n8n keeps credentials from a Code node has not been measured.
-- **Networks.** n8n stays on `egress` alone (SMD-2583). The coordinator joins `egress` to reach it and `data` for the core passes, as the followers do. The dispatch key is what lets only the REST core start a run: the coordinator listens on `egress`, beside n8n and the model servers.
+- **Networks.** n8n stays on `egress` (SMD-2583), and joins `runs` for its run calls alone (decided 2026-12-23, SMD-5670; "Identity"). The coordinator joins `egress` to reach it and `data` for the core passes, as the followers do. The dispatch key is what lets only the REST core start a run: the coordinator listens on `egress`, beside n8n and the model servers.
 - **Outside services.** Every credential is pinned to its host, as SMD-2211 requires. A workflow that sends brain content out is a sink, and waits on SMD-2211's checkpoint (`orchestration-tool.md` decision 9).
 
 ## Measured
@@ -304,7 +310,7 @@ Decided by the maintainer on 2026-12-21 (row 16), as SMD-5535's review proposed 
 - **Nothing the REST core accepted for a run commits after the run closes.**
 - **Every run closes, and its input row goes,** by its deadline and the hold grace, whatever was lost: `api`, the coordinator or n8n.
 - **A run's input row keeps its run id in the clear until the run closes,** amending "only as a digest" ("Identity"), so a fetch after an `api` restart can answer; without it the chosen table does not do what it was chosen for.
-- **The fetch is served inside the stack only** ("Identity").
+- **The fetch is served inside the stack only** ("Identity"): to n8n alone, on the `runs` network (decided 2026-12-23, SMD-5670).
 - **A child run counts against its own plugin's cap as well as its root's**, amending "Chained runs", so one plugin's bursts cannot pass another's.
 
 ## Failure and limits
@@ -357,6 +363,7 @@ Each step is its own PR. The ports run in parallel with handlers (decided 2026-1
    - the `run` and `coordinate` scopes (built, SMD-5499: `recordedScope` records them with none), a `run` key per plugin, and the dispatch and trigger keys;
    - a run's input kept by the REST core, its fetch answered once per handle, and a new handle for a retry;
    - `x-brain-run` deleted wherever `x-brain-forwarder` is, with the checker's pins for that stripping extended to it, and the fetch's route kept off the same routes: left out of the `/api` overlay and the edge, and out of reach of the hooks overlay, which keeps its prefix (built, SMD-5497);
+   - the `runs` network that the REST core and n8n alone share, the REST core's run listener on it, and its main listener refusing run credentials (SMD-5670);
    - declarations' call lists (built for operations and hooks, SMD-5498 PR 1), chained runs (the parent column, the depth, admission against the root and the child's own plugin's cap);
    - an implementation kind `workflow` in `plugin-sdk.ts`;
    - the coordinator's dispatch;
@@ -399,6 +406,10 @@ The federated coordinator comes with SMD-3379's third PR, its slot service, and 
    - **Still the maintainer's:** whether the reported 100 ms moves for two brain calls ("Not decided here"); the figure the step fails on, which nothing here sets and which, by the author's suggestion, is set once the built path is timed on runners; and how that figure is read. The author carries over "one at a time, at p95" from how the ceiling is read, and reads the run's start and end from n8n's event log; the maintainer has said neither of this figure.
    - **The author's reasons against the two forms not taken,** not the maintainer's: a processor's name only stands for a kind of host, and with n8n's data in memory one runner, the AMD EPYC 7763, was still at 88 to 98 ms at p95.
    - **A limit on the figures it was made with:** every figure for the workflow's own run was taken with n8n's statement log on.
+12. **Who is inside the stack: answered 2026-12-23 (SMD-5670), n8n alone, by a network of its own.** SMD-5497's review found that any container reaching the REST core could make run calls with a leaked `run` key, Grafana's alerting among them. Of three answers the maintainer chose the second, with a second listener, built ahead of SMD-5501:
+   - **(a) declined:** inside the stack as built, the `run` key the one guard;
+   - **(b) chosen:** n8n alone, by network: the `runs` network and the REST core's run listener ("Identity");
+   - **(c) declined:** n8n alone, by the caller's address.
 
 ## Not decided here
 
