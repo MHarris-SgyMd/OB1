@@ -466,6 +466,25 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
   const headOnly = (c: Context, type = "application/json") => c.req.method === "HEAD" ? c.body(null, 200, { "content-type": type }) : null;
 
   /**
+   * A service route's JSON body (the standing route's, the fetch of a run's input): read until `limit` and no further,
+   * then held to `schema`. Its value, or the answer that refuses it: 413 past the limit, 400 REFUSED_INPUT for a body
+   * that is not JSON or does not fit, naming each issue's path and never the value.
+   */
+  async function jsonBody<T>(c: Context, limit: number, schema: z.ZodType<T>): Promise<{ value: T } | Response> {
+    const raw = await boundedBody(c.req.raw, limit);
+    if (raw === null) return answerError(c, { code: "REFUSED_INPUT", retryable: false }, 413);
+    let body: unknown;
+    try {
+      body = JSON.parse(new TextDecoder().decode(raw));
+    } catch {
+      return refuse(c, 400, { code: "REFUSED_INPUT", issues: [{ path: "", message: "the body is not JSON" }] });
+    }
+    const parsed = schema.safeParse(body);
+    if (!parsed.success) return refuse(c, 400, { code: "REFUSED_INPUT", issues: issuesOf(parsed.error) });
+    return { value: parsed.data };
+  }
+
+  /**
    * The forward-scope key the forwarder slot holds — null for none, or a slot
    * that holds no such key — checked by its digest once, before the request's
    * span starts, so the span continues the forwarder's trace (SMD-2287 PR 4c),
@@ -714,17 +733,9 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
     const carried = await deps.resolve(carrier);
     if (carried.status === "revoked") return refuse(c, 401, { code: "REVOKED", credential: "forwarder" }, { "WWW-Authenticate": "Bearer" });
     if (carried.status === "busy") return refuse(c, 503, { code: "BUSY", retryable: true, credential: "forwarder" }, RETRY_AFTER);
-    const raw = await boundedBody(c.req.raw, STANDING_BODY_LIMIT);
-    if (raw === null) return answerError(c, { code: "REFUSED_INPUT", retryable: false }, 413);
-    let body: unknown;
-    try {
-      body = JSON.parse(new TextDecoder().decode(raw));
-    } catch {
-      return refuse(c, 400, { code: "REFUSED_INPUT", issues: [{ path: "", message: "the body is not JSON" }] });
-    }
-    const parsed = STANDING_INPUT.safeParse(body);
-    if (!parsed.success) return refuse(c, 400, { code: "REFUSED_INPUT", issues: issuesOf(parsed.error) });
-    const { callers } = parsed.data;
+    const read = await jsonBody(c, STANDING_BODY_LIMIT, STANDING_INPUT);
+    if (read instanceof Response) return read;
+    const { callers } = read.value;
     let revoked: Set<string>;
     try {
       if (!deps.revoked) throw new Error("this REST core was given no read of the agent registry");
@@ -810,19 +821,11 @@ export function createRestApp(deps: RestDeps): Hono<RestEnv> {
     const identity = await deps.resolve(runKey);
     if (identity.status === "revoked") return refuse(c, 401, { code: "REVOKED", credential: "run" }, { "WWW-Authenticate": "Bearer" });
     if (identity.status === "busy") return refuse(c, 503, { code: "BUSY", retryable: true, credential: "run" }, RETRY_AFTER);
-    const raw = await boundedBody(c.req.raw, RUN_INPUT_BODY_LIMIT);
-    if (raw === null) return answerError(c, { code: "REFUSED_INPUT", retryable: false }, 413);
-    let body: unknown;
-    try {
-      body = JSON.parse(new TextDecoder().decode(raw));
-    } catch {
-      return refuse(c, 400, { code: "REFUSED_INPUT", issues: [{ path: "", message: "the body is not JSON" }] });
-    }
-    const parsed = RUN_INPUT_BODY.safeParse(body);
-    if (!parsed.success) return refuse(c, 400, { code: "REFUSED_INPUT", issues: issuesOf(parsed.error) });
+    const read = await jsonBody(c, RUN_INPUT_BODY_LIMIT, RUN_INPUT_BODY);
+    if (read instanceof Response) return read;
     let got;
     try {
-      got = await deps.core.runs.fetchInput(parsed.data.handle, runKey.keyHash);
+      got = await deps.core.runs.fetchInput(read.value.handle, runKey.keyHash);
     } catch (err) {
       named?.fault(err);
       return refuse(c, 503, { code: "STORE_UNAVAILABLE", retryable: true }, RETRY_AFTER);
